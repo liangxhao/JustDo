@@ -28,7 +28,7 @@ const createStore = (permissionMode: unknown): CoworkStore => {
 describe('CoworkStore session permissions', () => {
   test('creates new sessions with full access by default', () => {
     const run = vi.fn();
-    const store = new CoworkStore({ prepare: () => ({ run }) } as never);
+    const store = new CoworkStore({ prepare: () => ({ run, get: () => undefined }) } as never);
 
     const session = store.createSession('New session', 'C:\\workspace');
 

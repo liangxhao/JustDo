@@ -16,7 +16,12 @@ import {
 } from 'openclaw/plugin-sdk/string-coerce-runtime';
 
 import type { AcpRuntime } from '../runtime-api.js';
-import { type AcpxAgentCommand, renderAgentCommand, splitCommandParts } from './command-line.js';
+import {
+  type AcpxAgentCommand,
+  GENERATED_WRAPPER_BASENAMES,
+  renderAgentCommand,
+  splitCommandParts,
+} from './command-line.js';
 import {
   type AcpxProcessLease,
   type AcpxProcessLeaseIdentity,
@@ -139,13 +144,7 @@ export function readOpenClawGatewayInstanceIdFromRecord(record: unknown): string
 
 export function extractGeneratedWrapperPath(command: AcpxAgentCommand | undefined): string {
   const parts = splitCommandParts(command ?? '');
-  return (
-    parts.find(
-      part =>
-        (part.split(/[\\/]/).pop() ?? '') === 'codex-acp-wrapper.mjs' ||
-        (part.split(/[\\/]/).pop() ?? '') === 'claude-agent-acp-wrapper.mjs',
-    ) ?? ''
-  );
+  return parts.find(part => GENERATED_WRAPPER_BASENAMES.has(part.split(/[\\/]/).pop() ?? '')) ?? '';
 }
 
 export function selectCurrentSessionLease(params: {

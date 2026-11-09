@@ -11,7 +11,9 @@ import {
   createDefaultAgentRuntimeSettings,
 } from '../../../shared/agents/agentRuntimeSettings';
 import type { Agent } from '../../../shared/agents/agents';
+import { runtimeAgentId } from '../../../shared/agents/runtimeAgents';
 import { BrowserMode, type BrowserMode as BrowserModeValue } from '../../../shared/browser/browser';
+import { createDefaultExternalAgentSettings } from '../../../shared/integrations/externalAgents';
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
 import { type NativeMcpDataBinding,nativeMcpDataDirectory, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
 import { inspectBundledOpenClawExtensions, inspectLocalOpenClawExtensions } from '../../plugins/extensions/openclawLocalExtensions';
@@ -102,6 +104,7 @@ const createConfigurationFixture = (
   existing?: Record<string, unknown>,
   bindings: NativeMcpDataBinding[] = [],
   agents: Agent[] = [],
+  externalSettings = createDefaultExternalAgentSettings(),
 ) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-config-contract-'));
   temporaryDirectories.push(stateDir);
@@ -137,10 +140,32 @@ const createConfigurationFixture = (
     }),
     getBrowserMode: () => BrowserMode.User,
     getAgents: () => agents,
+    getExternalAgentSettings: () => externalSettings,
     getNativeMcpDataBindings: () => bindings,
   } as never);
   return { appConfig, configPath, stateDir, sync, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
 };
+
+test.each([true, false])('keeps runtime role identities consistent across configured=%s startup, auth and target withdrawal', configured => {
+  const settings = createDefaultExternalAgentSettings();
+  settings.agents.codex.enabled = true;
+  const f = createConfigurationFixture(configured, 'local', undefined, [], [], settings);
+  const id = runtimeAgentId('codex');
+  for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin, BuiltinModelSyncReason.AuthLogout]) {
+    expect(f.sync.sync(reason).ok).toBe(true);
+    const config = f.read();
+    expect(config.agents.entries[id]).toEqual({ identity: { name: 'Codex' },
+      workspace: path.join(f.stateDir, 'agent-workspaces', id) });
+    expect(config.agents.defaults.skipBootstrap).toBe(true);
+    expect(config.agents.entries.codex.runtime.type).toBe('acp');
+  }
+  const historyFile = path.join(f.stateDir, 'history-metadata-preserved');
+  fs.writeFileSync(historyFile, 'native ownership stays outside config');
+  settings.agents.codex.enabled = false;
+  expect(f.sync.sync('external-agent-settings').ok).toBe(true);
+  expect(f.read().agents.entries).not.toHaveProperty(id);
+  expect(fs.readFileSync(historyFile, 'utf8')).toBe('native ownership stays outside config');
+});
 
 test.each([
   { configured: true, inventoryComplete: true },

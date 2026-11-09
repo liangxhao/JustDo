@@ -231,3 +231,57 @@ test('changing a specialist model does not replace the application default', asy
   expect(set).not.toHaveBeenCalled();
   expect(updateAgent).toHaveBeenCalledWith('review', { model: 'openai/review-model' });
 });
+
+test('updates an OpenClaw specialist execution preference with its model using the current revision', async () => {
+  const saveAgentProfile = vi.fn(input => ({ ...input, executionRevision: 5 }));
+  const updateAgent = vi.fn();
+  registerDefaultModelHandlers({
+    getStore: () => ({ get: () => ({ providers }) }) as never,
+    getCoworkStore: () => ({ getAgent: () => ({ id: 'review', model: '',
+      executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } }, executionRevision: 4,
+    }), saveAgentProfile, updateAgent }) as never,
+    syncOpenClawConfig: async () => ({ success: true }),
+  });
+  await expect(handlers.get('config:setDefaultModel')?.({},
+    { agentId: 'review', providerKey: 'openai', modelId: 'review-model' })).resolves.toMatchObject({ success: true });
+  expect(saveAgentProfile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'openai/review-model',
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'provider', ref: 'openai/review-model' } }, executionRevision: 4 }));
+  expect(updateAgent).not.toHaveBeenCalled();
+});
+
+test('cannot replace a specialist external runtime by changing an application model default', async () => {
+  const updateAgent = vi.fn();
+  const syncOpenClawConfig = vi.fn();
+  registerDefaultModelHandlers({
+    getStore: () => ({ get: () => ({ providers }) }) as never,
+    getCoworkStore: () => ({ getAgent: () => ({ id: 'review', model: '',
+      executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
+    }), updateAgent }) as never,
+    syncOpenClawConfig,
+  });
+  await expect(handlers.get('config:setDefaultModel')?.({},
+    { agentId: 'review', providerKey: 'openai', modelId: 'review-model' })).resolves.toMatchObject({ success: false });
+  expect(updateAgent).not.toHaveBeenCalled();
+  expect(syncOpenClawConfig).not.toHaveBeenCalled();
+});
+
+test('a model preference rollback preserves a concurrent profile-name update', async () => {
+  let agent = { id: 'review', name: 'Before', model: '', executionRevision: 4,
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } },
+  };
+  const saveAgentProfile = vi.fn(input => { agent = { ...input, executionRevision: input.executionRevision + 1 }; return agent; });
+  const syncOpenClawConfig = vi.fn().mockImplementationOnce(async () => {
+    agent = { ...agent, name: 'Renamed while applying' };
+    return { success: false, error: 'apply failed' };
+  }).mockResolvedValue({ success: true });
+  registerDefaultModelHandlers({
+    getStore: () => ({ get: () => ({ providers }) }) as never,
+    getCoworkStore: () => ({ getAgent: () => agent, saveAgentProfile }) as never,
+    syncOpenClawConfig,
+  });
+  await expect(handlers.get('config:setDefaultModel')?.({},
+    { agentId: 'review', providerKey: 'openai', modelId: 'review-model' })).resolves.toMatchObject({ success: false });
+  expect(agent).toMatchObject({ name: 'Renamed while applying', model: '', executionRevision: 6,
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } },
+  });
+});

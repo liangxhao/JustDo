@@ -13,16 +13,13 @@ import { CODEX_ACP_PACKAGE, LEGACY_CODEX_ACP_PACKAGE } from './codex-adapter.js'
 import {
   type AcpxAgentCommand,
   commandContainsPathUnderRoot,
+  GENERATED_WRAPPER_BASENAMES,
   splitCommandParts,
 } from './command-line.js';
 import { resolveAcpxPluginRoot, resolveOpenClawRoot } from './config.js';
 import { readAcpxProcessLeaseIdentity } from './process-lease.js';
 
 const requireFromHere = createRequire(import.meta.url);
-const GENERATED_WRAPPER_BASENAMES = new Set([
-  'codex-acp-wrapper.mjs',
-  'claude-agent-acp-wrapper.mjs',
-]);
 const OPENCLAW_PLUGIN_DEPS_MARKER = '/plugin-runtime-deps/';
 const ACPX_PROCESS_LIST_TIMEOUT_MS = 2_000;
 const OWNED_ACP_PACKAGE_NAMES = [

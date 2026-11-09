@@ -7,6 +7,8 @@ import { tryDispatchAcpReplyHook } from 'openclaw/plugin-sdk/acp-runtime-backend
 import { createAcpxRuntimeService } from './register.runtime.js';
 import type { OpenClawPluginApi } from './runtime-api.js';
 import { getAcpRuntimeBackend } from './runtime-api.js';
+import { registerAgentRuntimeCandidates } from './src/agent-runtime-candidates.js';
+import { registerManagedAgentHarnesses } from './src/agent-runtime-registration.js';
 import { registerPiSessionCatalog } from './src/pi-session-catalog-plugin.js';
 
 function resolveDoctorAgentIds(pluginConfig?: Record<string, unknown>): ReadonlySet<string> {
@@ -28,13 +30,24 @@ const plugin = {
   register(api: OpenClawPluginApi) {
     const doctorAgentIds = resolveDoctorAgentIds(api.pluginConfig);
     registerPiSessionCatalog(api);
-    api.registerService(
-      createAcpxRuntimeService({
-        pluginConfig: api.pluginConfig,
-        getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
-        openKeyedStore: options => api.runtime.state.openKeyedStore(options),
+    const service = createAcpxRuntimeService({
+      pluginConfig: api.pluginConfig,
+      getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
+      openKeyedStore: options => api.runtime.state.openKeyedStore(options),
+    });
+    api.registerService(service);
+    const agentRuntimes = registerManagedAgentHarnesses(
+      api,
+      () => service.getRuntime({
+        config: structuredClone(api.runtime.config.current()) as Parameters<
+          typeof service.getRuntime
+        >[0]['config'],
+        stateDir: api.runtime.state.resolveStateDir(),
+        logger: api.logger,
       }),
+      () => getAcpRuntimeBackend('acpx')?.runtime,
     );
+    registerAgentRuntimeCandidates(api, agentRuntimes);
     api.registerGatewayMethod(
       'acpx.agent.doctor',
       async ({ params, respond }) => {

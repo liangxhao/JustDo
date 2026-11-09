@@ -16,6 +16,8 @@ export interface ExternalAgentDefinition {
   id: string;
   /** Product name shown in settings. */
   name: string;
+  /** Optional execution-member label; settings keep the established product label. */
+  runtimeDisplayName?: string;
   /** User-installed CLI behind a wrapper; direct ACP entries use adapter.command. */
   cliCommand?: string;
   /** New and newly added agents should normally remain opt-in. */
@@ -28,6 +30,9 @@ export interface ExternalAgentDefinition {
    */
   adapter?: ExternalAgentAdapterDefinition;
 }
+
+export const getExternalAgentRuntimeDisplayName = (definition: ExternalAgentDefinition): string =>
+  definition.runtimeDisplayName ?? definition.name;
 
 const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/u;
 
@@ -65,6 +70,9 @@ export const defineExternalAgentCatalog = <const T extends readonly ExternalAgen
     if (!definition.name.trim() || definition.name.includes('\0')) {
       throw new Error(`External agent ${definition.id} requires display metadata.`);
     }
+    if (definition.runtimeDisplayName !== undefined &&
+        (!definition.runtimeDisplayName.trim() || definition.runtimeDisplayName.includes('\0')))
+      throw new Error(`External agent ${definition.id} requires a valid runtime label.`);
     if (
       definition.cliCommand !== undefined &&
       (!definition.cliCommand.trim() || definition.cliCommand.includes('\0'))
@@ -88,6 +96,7 @@ export const EXTERNAL_AGENT_CATALOG = defineExternalAgentCatalog([
   {
     id: 'claude',
     name: 'Claude',
+    runtimeDisplayName: 'Claude Code',
     cliCommand: 'claude',
     defaultEnabled: false,
   },

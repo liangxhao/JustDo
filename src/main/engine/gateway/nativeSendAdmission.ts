@@ -12,6 +12,7 @@ export async function prepareNativeSendBinding(context: {
   sessionKey: string;
   nativeSessionId: string;
   clientGeneration: number;
+  assertSession?: (session: Readonly<Record<string, unknown>>) => void;
 }): Promise<CoworkNativeSendBinding> {
   const response = await context.client.request<unknown>('sessions.describe', { key: context.sessionKey });
   if (!context.isCurrent()) throw notSent('The prepared native connection changed.');
@@ -21,6 +22,12 @@ export async function prepareNativeSendBinding(context: {
     session.lifecycleRevision.trim() !== session.lifecycleRevision) {
     throw notSent('The prepared native identity could not be confirmed.');
   }
+  const validation: unknown = context.assertSession?.(session);
+  if (isRecord(validation) && typeof validation.then === 'function') {
+    void Promise.resolve(validation).catch((): void => undefined);
+    throw notSent('Final native session validation must be synchronous.');
+  }
+  if (!context.isCurrent()) throw notSent('The prepared native connection changed.');
   return Object.freeze({
     sessionKey: context.sessionKey,
     nativeSessionId: context.nativeSessionId,

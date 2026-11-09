@@ -94,6 +94,16 @@ Native 客户端先通过公开 `api.lifecycle.runInBackgroundContext` 在原注
 
 写操作使用独立 owner 租约。客户端登记随机 proof RPC，Required 服务通过公开 Gateway method descriptor 核对实际插件归属，在同一绑定 Gateway 上完成单次 nonce 挑战；密钥只交给该注册的回调。只读 provider token、请求体中的插件 ID 和 Main 代码审核都不能授权写入。租约绑定原注册、provider scope 和真实 lifecycle，退休后旧回调不能写入。Required 服务继续保留已登记资源的收据与取消/清理围栏；owner 退休不构成执行已结算。
 
+会话级策略由可选插件负责时，在首个执行效果前通过 `sessionPolicyOwner` 登记精确 key、SID、lifecycle revision 和已证明的策略 owner。Required 的常驻工具围栏只核对 owner 是否仍有效，不保存或解释业务策略，也不授予工具权限。插件停用、注册退休、Gateway 重启或读取不明后，已登记会话的工具继续被拒绝；重新启用须由同插件的新原生租约先重验业务元数据，再按 generation CAS 接管原身份。不能借新 SID 或清除围栏恢复执行。
+
+需要在创建原生会话之前建立保护的插件，可先调用 `sessionPolicyOwner.reserve`。该操作只接受已证明 owner 和尚不存在的 native key，持久建立不可清除的预留负围栏；它不创建会话，也不授予任何执行。插件拿到创建结果后以预留引用登记精确 SID/revision，首次绑定只允许原 registration/scope。ACK 丢失、插件停用或创建中断后仍拒绝工具，不自动重试创建或由新注册接管 pending 预留。已完成的绑定沿原有 generation CAS 恢复；Required 不识别房间、成员或讨论模式。
+
+`gateway_start` 可在公开接口发布后恢复既有元数据，但 HELLO 不证明该异步工作已完成。Main 最终发送使用有界、只读的 `waitForActive` 屏障，等待 Required 收到精确身份的真实 enrollment 通知后再读 active 事实；没有通知、身份不明或到期即拒绝。屏障不触发业务重绑、模型请求或输入重放，默认 inspect 仍即时返回，供 owner 自身执行 CAS。
+
+业务重验 hook 先执行，Required 在公开 `before_prompt_build` 的较低优先级持久捕获本轮 SID/run、lifecycle revision 与当前 owner generation/reference。原生恢复可能沿用同一 logical run ID，首次捕获必须按精确身份定点读取、原子创建且不可覆盖；终态、拒绝和 owner 退休另存永久退休标记。重启、重绑、重复 prompt hook 和迟到终态不能使已观察的旧 run 获得新 owner 权限。取消、读取和精确删除等合法清理 RPC 不依赖工具围栏。这是通用权限收紧能力，Required 不导入可选插件。
+
+Required 同时在原生 `before_agent_run` 作受管输入负校验：只读取既有捕获、持久退休记录、精确原生身份和当前 owner，不创建授权、恢复 owner 或补造执行开始。无当前策略 owner 时在模型输入前拒绝；具体业务插件仍负责自己的输入和工具政策。外部 harness 必须执行公开输入门禁，不能仅遵守工具围栏。
+
 ### 发布、quiesce 和迟到握手
 
 热替换先启动候选 service，成功后才发布候选的 Gateway 方法表。因此 owner 客户端和 proof RPC 仍在注册期创建，但 service.start 只初始化本地资源，不能要求候选 proof 已能从当前 Gateway 调用。已发布的实际业务请求在副作用前等待 `ensureBound()`，并在握手前后重新核对调用权限、service 代次、停止状态及原生生命周期；失败直接拒绝该请求，不重放业务。停止后或跨越停止/重启的迟到握手不能恢复旧请求。只读回执快照不持久恢复状态，也不借查询取得写租约。
@@ -350,6 +360,8 @@ Gateway 关闭只有真实正常 close/exit 才证明退休。异常、超时、
 完整可信清单确认插件缺席后，宿主撤回其业务、界面、维护和提交/删除参与者，并仅解除该 owner 在 `app_plugin_resources` 中的关联。同一来源的其他插件保护保持不变，普通聊天、普通会话删除及其他插件操作不等待已移除插件的历史清理。卸载不删除插件业务元数据、助手、已关联产品会话、原生历史和执行安全回执；重新安装后由当前插件初始化并读取原有数据，重建资源关联，不重放未知发送。借用清理实例由其原 registry 退休，旧异步调用不能继续写入或调用 Native。
 
 整个运行时或扩展目录不可用、清单损坏、权限错误和单个入口字节不匹配不构成卸载证据。只有完整清单不再包含该 owner，或可读取的实际扩展目录确认特定包目录不存在，才解除其参与。开发准备、资源同步和裁剪会核对已退出当前源码及构建清单的旧应用插件；仅在与保留构建包逐文件一致、路径无链接且确认没有相关 Gateway 进程时清除旧 Native 副本，同 ID 的第三方改包不按目录名删除。产品用户数据与保留构建收据不随该步骤删除。
+
+Main SDK 的 Gateway 请求可显式传入有界 `timeoutMs`，通过 registry、资源端口和原生 alias 保留同一请求与 owner；只允许 1–300,000 毫秒的整数，不接收其它 transport 控制。`gatewayRequestTimeoutMaxMs` 表明当前宿主能力，旧宿主缺失时使用者必须在效果前拒绝依赖长等待的准备。省略参数保留既有默认期限；它只改变等待响应的上限，不延长来源发起、权限或 owner 租约，也不在超时后重放输入。
 
 ## 提交、数据和界面契约
 

@@ -310,7 +310,9 @@ Plan 的 segments 表，也不探测并销毁旧 handoff 表。旧环境由启�
 | `cowork_external_session_tombstones` | 外部会话删除防复活                                       |
 | `cowork_plan_handoffs`               | planId、文件身份、实施接收状态                           |
 | `cowork_config`                      | Cowork 设置和产品执行快照                                |
-| `agents`                             | 助手档案、启用/默认状态及 deleted_at                     |
+| `agent_execution_preferences`       | 助手的固定运行时/模型选择、版本及元数据                  |
+| `session_execution_bindings`         | 产品会话的固定执行选择与精确原生准备回执                  |
+| `agents`                             | 助手档案、外部运行时的受管执行身份、启用/默认状态及 deleted_at |
 | `mcp_servers`                        | 用户 MCP 配置，name 唯一                                 |
 | `openclaw_hooks`                     | Hook 开关及配置                                          |
 | `session_groups`                     | 分组名称、颜色和排序                                     |
@@ -583,6 +585,18 @@ builtin provider 的 apiKey，以及选中 builtin 时或与 builtin key 相同�
 `cowork_config.allowMainAgentSwitch` 保存会话助手选择开关，缺失时为 `false`。关闭后新会话选择回到 main，已有 `cowork_sessions.agent_id` 和原生历史不变；该配置不需要 schema 迁移。
 
 agents 的 model 为空表示继承；main 不以遗留档案 model 作为用户会话默认。角色文件归原生 agents.files，旧 system_prompt/identity 列不作为另一套编辑 backing store。
+
+助手执行选择保存在可选表 `agent_execution_preferences`，以 agent_id 为主键和外键，包含 schema_version、结构化 selection_json、revision 与 updated_at。selection 仅包含 runtimeId、provider/native/runtime-default 模型判别以及可选认证引用；不能保存凭据或命令。保存使用期望 revision 做比较，同值保存不增加版本。旧调用省略该字段时保留原选择；角色和偏好在同一事务提交。Gateway 配置应用失败时恢复旧值并返回恢复后的权威版本，界面保留草稿供重试。
+
+已启用的外部 Agent 由宿主在 `agents` 中维护稳定的受管执行身份，沿用现有会话和插件的外键。启用状态来自外部 Agent 设置，身份不进入可编辑的助手档案列表。停用保留身份及其历史关联。运行时、模型和用途仍在新会话准备时由原生执行层校验。
+
+新产品会话在创建事务内捕获执行选择，外部运行时写入 `session_execution_bindings`。表以产品 session_id 为主键，保存 agent_id、精确 expected_session_key、selection_json、origin、source_revision、prepared_model_ref、required_policy_owner_id、preparation_state、native_binding_json、自身 revision 和时间。运行时默认模型先经所属适配器解析为精确模型，再固定 prepared_model_ref；后续默认变更不能重定向该会话。confirmed 必须包含原生 key、SID、lifecycleRevision、runtimeId 和模型的读回证据。unknown 不能重置为 preparing，原生查询为空也不授权重新创建；只有精确原生证据可完成核实。已有无绑定的会话继续原有行为，不根据助手的新默认补造绑定。
+
+插件为新外部会话要求原生策略所有者时，可以把已解析的精确模型随原始选择写入同一创建事务。Main 在原生创建前核对当前运行时资格和该助手已发布的精确模型。策略所有者仍须登记后才允许发送。
+
+插件可在原子创建时要求策略 owner，通用宿主用实际插件 ID 固定 `required_policy_owner_id`，后续不能清空或替换。Main 每次最终发送前只读核对 Required 服务的 active owner 及精确原生身份；未完成策略登记的产品成员即使已经可见或 native 已 prepared，也不能抢先发送输入。此字段只收紧准入，不复制业务策略或授予原生权限；普通无该要求的会话保持原路径。
+
+这两张表只保存配置和准备元数据，不能建立消息副本或证明当前运行授权。原生执行、历史和精确终态仍由 Gateway 管理；每次执行还须校验当前用途资格和权限。表按声明完整创建；遇到不兼容列、外键或数据时拒绝操作并保留原表，不执行 ALTER 或迁移旧运行时数据库。
 
 删除助手原子设置 deleted_at 并清除 enabled，保留名称及关联键。设置页隐藏、后续变更拒绝，历史图仍能显示身份。原生 agents.delete 会清索引，因此不用于这个保留历史的删除流程。同名重建使用新 ID。
 

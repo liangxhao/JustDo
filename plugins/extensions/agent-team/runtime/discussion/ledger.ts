@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { isTeamDiscussionId, type TeamDiscussionExecution } from '../../contracts/discussionInput';
@@ -18,10 +18,24 @@ export interface DiscussionReceipt {
   interrupted?: boolean;
 }
 
+/** A marker classifies the room; it never grants execution or tool access. */
+function hasManagedDiscussionRoom(directory: string, id: string): boolean {
+  if (!isTeamDiscussionId(id)) throw new Error('teamDiscussionInvalidInput');
+  try {
+    const stat = lstatSync(path.join(directory, `${id}.json.managed`));
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 0) throw new Error('teamDiscussionExecutionConflict');
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 /** Native extension admission receipts contain identities, never message bodies. */
 export class DiscussionLedger {
   readonly owner = randomUUID();
   private directoryReady = false;
+  private readonly managedRooms = new Set<string>();
 
   constructor(
     private readonly directory: string,
@@ -45,6 +59,19 @@ export class DiscussionLedger {
   }
   isRoomClosed(id: string): boolean {
     return existsSync(`${this.file(id)}.closed`);
+  }
+  /** Monotonic guard marker only; selection and preparation remain owned by Main. */
+  markManagedRoom(id: string): void {
+    const target = `${this.file(id)}.managed`;
+    this.prepareDirectory();
+    writeFileSync(target, '', { mode: 0o600 });
+    this.managedRooms.add(id);
+  }
+  isManagedRoom(id: string): boolean {
+    const marked = hasManagedDiscussionRoom(this.directory, id);
+    if (!marked && this.managedRooms.has(id)) throw new Error('teamDiscussionExecutionConflict');
+    if (marked) this.managedRooms.add(id);
+    return marked;
   }
   read(id: string, recoverPreviousOwner = true): DiscussionReceipt | undefined {
     return this.readReceipt(id, recoverPreviousOwner, true);

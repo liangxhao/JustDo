@@ -14,11 +14,23 @@ import {
   TrashIcon,
 } from '@heroicons/react/24/outline';
 import {
+  type AgentExecutionAvailability,
+  AgentExecutionAvailabilityReason,
+} from '@shared/agents/agentExecutionAvailability';
+import {
+  AGENT_EXECUTION_RUNTIME_CATALOG,
+  AgentExecutionRuntimeId,
+  createDefaultAgentExecutionSelection,
+  getAgentExecutionRuntimeDefinition,
+  RuntimeModelKind,
+} from '@shared/agents/agentExecutionSelection';
+import {
   type AgentFileName,
   AgentFiles,
   type AgentFileSnapshot,
   type AgentProfileInput,
 } from '@shared/agents/agents';
+import type { ExternalAgentSettings } from '@shared/integrations/externalAgents';
 import { type MutableRefObject, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector } from 'react-redux';
@@ -47,8 +59,10 @@ export type AgentLeaveGuard = (proceed: () => void) => void;
 
 export default function AgentManager({
   leaveGuard,
+  savedExternalAgents,
 }: {
   leaveGuard: MutableRefObject<AgentLeaveGuard | null>;
+  savedExternalAgents: ExternalAgentSettings['agents'] | undefined;
 }) {
   const allowMainAgentSwitch = useSelector(
     (state: RootState) => state.cowork.config.allowMainAgentSwitch === true,
@@ -59,6 +73,7 @@ export default function AgentManager({
   const agents = roster.filter(agent => !agent.deletedAt);
   const models = useSelector((state: RootState) => state.model.availableModels);
   const [profile, setProfile] = useState<AgentProfileInput>(emptyProfile);
+  const [runtimeAvailability, setRuntimeAvailability] = useState<AgentExecutionAvailability[]>([]);
   const [original, setOriginal] = useState(() => JSON.stringify(emptyProfile()));
   const [fileName, setFileName] = useState<AgentFileName>('AGENTS.md');
   const [snapshot, setSnapshot] = useState<AgentFileSnapshot | null>(null);
@@ -112,7 +127,28 @@ export default function AgentManager({
   });
   useEffect(() => {
     void agentService.loadAgents();
+    let current = true;
+    void window.electron.agents.runtimes?.().then(result => {
+      if (current && result.success) setRuntimeAvailability(result.value);
+    }).catch(() => {});
+    return () => { current = false; };
   }, []);
+  const executionSelection = profile.executionSelection ?? createDefaultAgentExecutionSelection(profile.model);
+  const externalExecution = executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+  const selectableRuntimes = AGENT_EXECUTION_RUNTIME_CATALOG.filter(
+    runtime =>
+      runtime.kind === 'openclaw' ||
+      (runtime.targetId !== undefined && savedExternalAgents?.[runtime.targetId].enabled),
+  );
+  const showSavedRuntime = !selectableRuntimes.some(runtime => runtime.runtimeId === executionSelection.runtimeId);
+  const executionAvailability = showSavedRuntime
+    ? undefined
+    : runtimeAvailability.find(runtime => runtime.runtimeId === executionSelection.runtimeId);
+  const selectRuntime = (runtimeId: string) => setProfile({ ...profile,
+    ...(runtimeId === AgentExecutionRuntimeId.OpenClaw ? { model: '' } : {}),
+    executionSelection: { runtimeId, model: { kind: RuntimeModelKind.RuntimeDefault } },
+    executionRevision: profile.executionRevision ?? 0,
+  });
   const selectProfile = (id?: string) =>
     canLeave(() => {
       initialized.current = true;
@@ -126,6 +162,8 @@ export default function AgentManager({
             model: source.id === 'main' ? '' : source.model,
             enabled: source.enabled,
             isDefault: source.isDefault,
+            executionSelection: source.executionSelection,
+            executionRevision: source.executionRevision,
           }
         : emptyProfile();
       setRoleDraft(null);
@@ -172,6 +210,9 @@ export default function AgentManager({
       name: t('agentCopyName').replace('{name}', source.name).slice(0, 80),
       description: source.description,
       model: source.id === 'main' ? '' : source.model,
+      ...(source.executionSelection ? {
+        executionSelection: source.executionSelection, executionRevision: 0,
+      } : {}),
     });
   };
   const changeFile = (next: AgentFileName) => {
@@ -236,6 +277,8 @@ export default function AgentManager({
     try {
       const result = await window.electron.agents.save(profile);
       if (!result.success) {
+        if (result.executionRevision !== undefined) setProfile(current => current.id === profile.id
+          ? { ...current, executionRevision: result.executionRevision } : current);
         setError(result.error);
         return;
       }
@@ -248,6 +291,8 @@ export default function AgentManager({
         model: saved.id === 'main' ? '' : saved.model,
         enabled: saved.enabled,
         isDefault: saved.isDefault,
+        executionSelection: saved.executionSelection,
+        executionRevision: saved.executionRevision,
       };
       let roleSaved = true;
       if (!profile.id && roleDraft !== null) {
@@ -592,13 +637,63 @@ export default function AgentManager({
                   onChange={e => setProfile({ ...profile, description: e.target.value })}
                 />
               </label>
-              {profile.id !== 'main' && (
+              <label className="agent-profile-field text-xs font-medium text-secondary">
+                {t('agentExecutionRuntime')}
+                <span className="grid min-w-0 gap-1.5">
+                  <select
+                    className={inputClass}
+                    value={executionSelection.runtimeId}
+                    onChange={e => selectRuntime(e.target.value)}
+                  >
+                    {showSavedRuntime && (
+                      <option value={executionSelection.runtimeId} disabled hidden>
+                        {getAgentExecutionRuntimeDefinition(executionSelection.runtimeId)?.name ??
+                          executionSelection.runtimeId}
+                      </option>
+                    )}
+                    {selectableRuntimes.map(runtime => (
+                      <option key={runtime.runtimeId} value={runtime.runtimeId}>
+                        {runtime.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="leading-relaxed">{t('agentExecutionNewSessionsOnly')}</span>
+                  {externalExecution && !executionAvailability?.verifiedUseCases.includes('conversation') && (
+                    <span role="status" className="leading-relaxed text-amber-600 dark:text-amber-400">
+                      {t(
+                        executionAvailability?.reason === AgentExecutionAvailabilityReason.TargetPermissionRestriction
+                          ? 'agentExecutionTargetPermissionRequired'
+                          : executionAvailability?.reason === AgentExecutionAvailabilityReason.NotVerified
+                            ? 'agentExecutionNotVerified'
+                            : 'agentExecutionUnavailable',
+                      )}
+                    </span>
+                  )}
+                </span>
+              </label>
+              {externalExecution && <label className="agent-profile-field text-xs font-medium text-secondary">
+                {t('agentExecutionNativeModel')}
+                <input className={inputClass} maxLength={768}
+                  value={executionSelection.model.kind === RuntimeModelKind.Native ? executionSelection.model.id : ''}
+                  placeholder={t('agentExecutionDefaultModel')}
+                  onChange={e => setProfile({ ...profile, executionRevision: profile.executionRevision ?? 0,
+                    executionSelection: { ...executionSelection, model: e.target.value
+                      ? { kind: RuntimeModelKind.Native, id: e.target.value }
+                      : { kind: RuntimeModelKind.RuntimeDefault } },
+                  })} />
+              </label>}
+              {!externalExecution && profile.id !== 'main' && (
                 <label className="agent-profile-field text-xs font-medium text-secondary">
                   {t('agentModel')}
                   <select
                     className={inputClass}
                     value={profile.model}
-                    onChange={e => setProfile({ ...profile, model: e.target.value })}
+                    onChange={e => setProfile({ ...profile, model: e.target.value,
+                      ...(profile.executionSelection ? {
+                        executionRevision: profile.executionRevision ?? 0,
+                        executionSelection: createDefaultAgentExecutionSelection(e.target.value),
+                      } : {}),
+                    })}
                   >
                     <option value="">{t('agentInheritModel')}</option>
                     {profile.model &&

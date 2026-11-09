@@ -577,6 +577,48 @@ test('does not import pending-input harness rows even when native metadata claim
 });
 
 test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
+  'rejects %s for a fixed external runtime before creating a branch', async channel => {
+    const createSession = vi.fn();
+    const requestGateway = vi.fn();
+    registerCoworkSessionHandlers({
+      getCoworkStore: () => ({ getSession: () => ({ id: 'source',
+        executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
+      }), createSession }) as unknown as CoworkStore,
+      getCoworkEngineRouter: () => ({}) as CoworkEngineRouter,
+      setSessionPermissionMode: vi.fn(), requestGateway,
+    });
+    const handler = mocks.handle.mock.calls.find(([name]) => name === channel)![1] as IpcHandler;
+    await expect(handler(null, { sessionId: 'source', title: 'Copy', entryId: 'entry-1' }))
+      .resolves.toMatchObject({ success: false });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(requestGateway).not.toHaveBeenCalled();
+  },
+);
+
+test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
+  'rejects %s for an unbound native external runtime before creating a branch', async channel => {
+    const createSession = vi.fn();
+    const requestGateway = vi.fn().mockResolvedValue({ session: {
+      sessionId: 'native-source', agentRuntimeOverride: 'acp-claude',
+    } });
+    registerCoworkSessionHandlers({
+      getCoworkStore: () => ({ getSession: () => ({ id: 'source', agentId: 'main',
+        executionMode: 'local', cwd: 'E:\\project', permissionMode: 'full',
+      }), createSession }) as unknown as CoworkStore,
+      getCoworkEngineRouter: () => ({ getSessionRuntimeStatus: vi.fn().mockResolvedValue({
+        known: true, running: false,
+      }) }) as unknown as CoworkEngineRouter,
+      setSessionPermissionMode: vi.fn(), requestGateway,
+    });
+    const handler = mocks.handle.mock.calls.find(([name]) => name === channel)![1] as IpcHandler;
+    await expect(handler(null, { sessionId: 'source', title: 'Branch', entryId: 'entry-1' }))
+      .resolves.toMatchObject({ success: false });
+    expect(requestGateway).toHaveBeenCalledExactlyOnceWith('sessions.describe', expect.any(Object));
+    expect(createSession).not.toHaveBeenCalled();
+  },
+);
+
+test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
   'rejects %s for a worktree source instead of sharing its checkout without ownership',
   async channel => {
     const createSession = vi.fn();
@@ -1592,6 +1634,7 @@ test('copies an idle session from its canonical transcript', async () => {
     source.agentId,
     source.permissionMode,
     source.modelRef,
+    undefined, undefined, undefined, { captureExecutionDefault: false },
   );
   expect(requestGateway).toHaveBeenCalledWith('sessions.create', {
     key: 'agent:main:justdo:copied-session',
@@ -1948,6 +1991,7 @@ test('forks after a historical assistant response by cutting before the next use
     source.permissionMode,
     source.modelRef,
     { sessionId: source.id, title: source.title, entryId: 'entry-1' },
+    undefined, undefined, { captureExecutionDefault: false },
   );
   expect(requestGateway).toHaveBeenCalledWith('sessions.fork', {
     sessionKey: 'agent:main:justdo:source-session',

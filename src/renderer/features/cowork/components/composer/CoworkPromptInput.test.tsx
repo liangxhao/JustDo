@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom';
 import { Provider, useSelector } from 'react-redux';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { setAgents } from '@/features/agents/agentSlice';
 import {
   addDraftAttachment,
   removeDraftBrowserRecording,
@@ -22,6 +23,7 @@ import { store } from '@/store';
 
 import { readAppInput } from '../../../../../../plugins/extensions/runtime-services/contracts/app-input';
 import CoworkPromptInput, { type CoworkPromptInputRef } from './CoworkPromptInput';
+import { captureHomeComposerModelSelection } from './selection/homeModelSelection';
 import * as composerModelSelection from './selection/selectComposerModel';
 const desktop = vi.hoisted(() => ({
   modes: [] as AppMode[],
@@ -89,6 +91,7 @@ vi.mock('@/app/shell/startup/routing/useEngineReadiness', () => ({
 
 const originalModels = store.getState().model.availableModels;
 const originalSelectedModel = store.getState().model.selectedModel;
+const originalAgents = store.getState().agent.agents;
 
 afterEach(() => {
   cleanup();
@@ -97,6 +100,7 @@ afterEach(() => {
   desktop.readiness = { ready: true, pending: false, failed: false };
   store.dispatch(setAvailableModels(originalModels));
   store.dispatch(setSelectedModel(originalSelectedModel));
+  store.dispatch(setAgents(originalAgents));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -180,6 +184,52 @@ test('offers Stop during automatic retry before a native run starts, even with a
   expect(onQueue).not.toHaveBeenCalled();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(draft).toHaveProperty('value', 'Keep this draft');
+});
+
+test('a new external-runtime conversation can send without an application model', async () => {
+  store.dispatch(setAvailableModels([]));
+  store.dispatch(
+    setAgents([
+      {
+        id: 'main',
+        name: 'Main',
+        description: '',
+        icon: '',
+        model: '',
+        enabled: true,
+        isDefault: true,
+        skillIds: [],
+        executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
+      },
+    ]),
+  );
+  const listModels = vi.fn().mockResolvedValue({
+    success: true,
+    models: [{ id: 'default', name: 'OpenClaw model', provider: 'team', isExternal: true, tags: ['default'] }],
+  });
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+    openclaw: { models: { list: listModels } },
+  });
+  const onSubmit = vi.fn(() => false);
+  render(
+    <Provider store={store}>
+      <CoworkPromptInput
+        draftKeyOverride="external-runtime-draft"
+        size="large"
+        showModelSelector
+        onSubmit={onSubmit}
+      />
+    </Provider>,
+  );
+  expect(screen.getByText(/Claude/)).toBeTruthy();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use the selected runtime' } });
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(listModels).not.toHaveBeenCalled();
+  expect(captureHomeComposerModelSelection(store.getState(), 'main', 'team/default')).toEqual({});
 });
 
 test('keeps inline voice alive across task start and both composer layouts with text editing intact', async () => {

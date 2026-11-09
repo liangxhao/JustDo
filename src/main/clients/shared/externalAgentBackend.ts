@@ -321,6 +321,7 @@ export class ExternalAgentBackendFactory {
           agentId,
           store().getConfig().permissionMode,
           modelRef,
+          undefined, undefined, undefined, { captureExecutionDefault: false },
         );
         const id = session.id;
         const created = { id, cwd, agentId, modelRef };

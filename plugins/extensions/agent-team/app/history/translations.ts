@@ -1,5 +1,9 @@
 export const agentTeamTranslations = {
   zh: {
+    teamExecutionSelectionInvalid: '成员的运行时选择或会话绑定已失效，请检查团队设置。',
+    teamExecutionSelectionSchemaUnsupported: '成员运行时设置格式暂不受支持，原有数据已保留。',
+    teamExecutionRuntimeNotVerified: '所选运行时尚未通过此团队用途的验证。',
+    teamCollaborationSourcePolicyUnsupported: '来源会话的安全限制尚不能用于此运行时的任务协作。',
     collaborationInvalidReview:
       '验收必须由本批独立助手针对成功完成的具体执行报告，请检查执行回执。',
     collaborationReviewConflict: '本次验收已报告不同结论。请发起新的验收回合，不要覆盖已有记录。',
@@ -232,7 +236,6 @@ export const agentTeamTranslations = {
     teamContinueTask: '继续任务对话',
     teamRequestContinue: '发送',
     teamContinueMessage: '输入消息',
-    teamContinueScope: '这里仅与当前助手对话；新的协作流程请在主会话发起。',
     teamContinue_target_accepted: '已发送。',
     teamContinue_unknown: '正在确认是否发送成功…',
     teamContinue_rejected: '未发送，内容已保留。',
@@ -306,6 +309,10 @@ export const agentTeamTranslations = {
     teamDiscussionUnavailable: '讨论服务暂时不可用，请检查运行时连接和扩展状态。',
   },
   en: {
+    teamExecutionSelectionInvalid: 'The member runtime selection or session binding is no longer valid. Check the team settings.',
+    teamExecutionSelectionSchemaUnsupported: 'The member runtime settings format is unsupported. Existing data has been preserved.',
+    teamExecutionRuntimeNotVerified: 'The selected runtime has not been verified for this Team operation.',
+    teamCollaborationSourcePolicyUnsupported: 'The source safety restrictions are not supported for collaboration with this runtime.',
     collaborationInvalidReview:
       'An independent assistant in this batch must review exact completed executions. Check the execution receipts.',
     collaborationReviewConflict:
@@ -563,7 +570,6 @@ export const agentTeamTranslations = {
     teamContinueTask: 'Continue task chat',
     teamRequestContinue: 'Send',
     teamContinueMessage: 'Type a message',
-    teamContinueScope: 'Chat with this assistant here. Start a new collaboration in the source chat.',
     teamContinue_target_accepted: 'Message sent.',
     teamContinue_unknown: 'Checking whether the message was sent…',
     teamContinue_rejected: 'Not sent. Your draft is preserved.',

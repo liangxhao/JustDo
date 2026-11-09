@@ -7,7 +7,7 @@ import {
   AppPluginError,
   type AppPluginManifest,
 } from '../../../../plugins/sdk/app-plugin-sdk/contracts';
-import type { AppMainHost, AppMainRegistration } from '../../../../plugins/sdk/app-plugin-sdk/main';
+import type { AppGatewayRequestOptions, AppMainHost, AppMainRegistration } from '../../../../plugins/sdk/app-plugin-sdk/main';
 import type { VerifiedAppArtifact } from './artifact';
 import { type AppHostResources, AppPluginRegistry } from './registry';
 
@@ -32,10 +32,10 @@ const binding = {
   processId: 123,
   gatewayMethods: [],
 };
-const setup = async (register: (host: AppMainHost) => AppMainRegistration) => {
+const setup = async (register: (host: AppMainHost) => AppMainRegistration, resources = {} as AppHostResources) => {
   let enabled = true;
   const registry = new AppPluginRegistry(() => ({ enabled, confirmed: true, binding }));
-  await registry.prepare(artifact, {} as AppHostResources, async () => ({ register }));
+  await registry.prepare(artifact, resources, async () => ({ register }));
   registry.activate();
   return {
     registry,
@@ -98,7 +98,71 @@ it('checks only the changing owner while preserving global unresolved-inventory 
   } finally { registry.dispose(); }
 });
 
+it('binds a requested session policy to the actual plugin instead of a caller-supplied owner', async () => {
+  const create = vi.fn(() => ({ id: 'member-1' }));
+  let input = { requirePolicyOwner: true, requiredPolicyOwnerId: 'foreign-policy' } as unknown as
+    Parameters<NonNullable<ReturnType<AppMainHost['getSessions']>['createSessionWithExecution']>>[0];
+  const h = await setup(host => ({ commands: [{ id: 'read', invoke: () =>
+    host.getSessions().createSessionWithExecution!(input) }] }),
+  { getSessions: () => ({ createSessionWithExecution: create }) } as unknown as AppHostResources);
+  try {
+    await h.registry.invoke(h.request());
+    expect(create).toHaveBeenLastCalledWith(input, 'fixture');
+    input = { ...input, requirePolicyOwner: false };
+    await h.registry.invoke(h.request());
+    expect(create).toHaveBeenLastCalledWith(input);
+    input = { ...input, requirePolicyOwner: 'yes' } as unknown as typeof input;
+    await h.registry.invoke(h.request());
+    expect(create).toHaveBeenCalledTimes(2);
+  } finally { h.registry.dispose(); }
+});
 
+it('keeps private creation options outside the ordinary session SDK call', async () => {
+  const createSession = vi.fn(() => ({ id: 'member-1' }));
+  const h = await setup(host => ({ commands: [{ id: 'read', invoke: () => {
+    const create = host.getSessions().createSession as (...args: unknown[]) => unknown;
+    return create('Member', '/tmp', 'local', [], 'main', 'full', 'fixture/model',
+      undefined, undefined, undefined, { requiredPolicyOwnerId: 'foreign-policy' });
+  } }] }), { getSessions: () => ({ createSession }) } as unknown as AppHostResources);
+  try {
+    await h.registry.invoke(h.request());
+    expect(createSession).toHaveBeenCalledExactlyOnceWith('Member', '/tmp', 'local', [], 'main', 'full', 'fixture/model');
+  } finally { h.registry.dispose(); }
+});
+
+it.each(['requestGateway', 'requestConnectedGateway'] as const)('forwards a bounded %s wait without changing ownership or default calls', async method => {
+  const request = vi.fn(async (_method: string, _params?: unknown, _options?: AppGatewayRequestOptions) => 'native-receipt');
+  let options: { timeoutMs: number } | undefined;
+  const h = await setup(host => ({ commands: [{ id: 'read', invoke: () => {
+    expect(host.gatewayRequestTimeoutMaxMs).toBe(300_000);
+    return host[method]('fixture.prepare', { subject: 'fixed' }, options);
+  } }] }), { [method]: request } as unknown as AppHostResources);
+  try {
+    await h.registry.invoke(h.request());
+    expect(request).toHaveBeenLastCalledWith('fixture.prepare', { subject: 'fixed' });
+    options = { timeoutMs: 120_000 };
+    await h.registry.invoke(h.request());
+    expect(request).toHaveBeenLastCalledWith('fixture.prepare', { subject: 'fixed' }, options);
+    expect(request.mock.calls.at(-1)?.[2]).not.toBe(options);
+    h.setEnabled(false);
+    await expect(h.registry.invoke(h.request())).resolves.toMatchObject({ success: false });
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally { h.registry.dispose(); }
+});
+
+it.each([0, -1, 300_001, 1.5, NaN, Infinity, '120000', null, { timeoutMs: 90_000, expectFinal: true }])(
+  'rejects an invalid transport timeout without issuing or retrying a native request: %j', async value => {
+    const request = vi.fn();
+    const options = typeof value === 'object' && value !== null ? value : { timeoutMs: value };
+    const h = await setup(host => ({ commands: [{ id: 'read', invoke: () =>
+      host.requestGateway('fixture.prepare', {}, options as { timeoutMs: number }) }] }),
+    { requestGateway: request } as unknown as AppHostResources);
+    try {
+      await expect(h.registry.invoke(h.request())).resolves.toMatchObject({ success: false, error: AppPluginError.Unavailable });
+      expect(request).not.toHaveBeenCalled();
+    } finally { h.registry.dispose(); }
+  },
+);
 it.each([
   undefined,
   { ...binding, gatewayMethods: undefined },

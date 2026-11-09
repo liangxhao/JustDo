@@ -378,9 +378,12 @@ export default function CollaborationPanel({
       ? room?.members.find(member => member.agentId === activeReceipt.to)?.sessionId
       : undefined);
   const detailMember = room?.members.find(member => member.sessionId === detailMemberId);
-  const detailName =
-    agents.find(agent => agent.id === detailMember?.agentId)?.name || detailMember?.agentId || '';
-  const organizerName = agents.find(agent => agent.id === source.agentId)?.name ?? source.agentId;
+  const memberName = (id: string) =>
+    agents.find(agent => agent.id === id)?.name ||
+    room?.members.find(member => member.agentId === id)?.name ||
+    id;
+  const detailName = detailMember ? memberName(detailMember.agentId) : '';
+  const organizerName = memberName(source.agentId);
   const organizerLabel = `${i18nService.t('teamOrganizer')}: ${organizerName}`;
   const roundStatus = selectedRound
     ? [
@@ -511,7 +514,7 @@ export default function CollaborationPanel({
                 peerNames={Object.fromEntries(
                   room.members.map(member => [
                     member.agentId,
-                    agents.find(agent => agent.id === member.agentId)?.name || member.agentId,
+                    memberName(member.agentId),
                   ]),
                 )}
               />
@@ -563,8 +566,7 @@ export default function CollaborationPanel({
                     }}
                   >
                     {i18nService.t('teamIndependentReview')} ·{' '}
-                    {agents.find(agent => agent.id === review.reviewerAgentId)?.name ??
-                      review.reviewerAgentId}
+                    {memberName(review.reviewerAgentId)}
                     {' · '}
                     {i18nService.t(
                       review.state === CollaborationReviewState.CONFIRMED

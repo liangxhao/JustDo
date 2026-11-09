@@ -191,7 +191,7 @@ it.each([false, true])(
       borrowedSource,
     );
     expect(onExecution.mock.calls.map(([execution]) => execution.runId)).toEqual(['run-alice-1']);
-    expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed');
+    expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed', 'run-alice-1');
     expect(sdk.append).toHaveBeenCalledOnce();
   },
 );

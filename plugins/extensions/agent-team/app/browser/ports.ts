@@ -1,5 +1,8 @@
-type TeamDiscussionResult<T> = { success: true; value: T } | { success: false; error: string };
+import type { AppServices } from '@app-plugin/sdk/application';
 import type { AppBrowserHost } from '@app-plugin/sdk/browser';
+
+import { bindContinueDraftStorage } from '../../browser/collaboration/collaborationContinueDraft';
+import { bindDiscussionDraftStorage } from '../../browser/discussion/teamDiscussionDraft';
 import type {
   AgentTeamKind,
   AgentTeamOverrides,
@@ -7,12 +10,9 @@ import type {
   AgentTeamSettingsSnapshot,
   AgentTeamSettingsView,
 } from '../../contracts/agentTeamSettings';
-
-import type { AppServices } from '@app-plugin/sdk/application';
 import type { TeamApis } from './api';
-import { bindContinueDraftStorage } from '../../browser/collaboration/collaborationContinueDraft';
-import { bindDiscussionDraftStorage } from '../../browser/discussion/teamDiscussionDraft';
 
+type TeamDiscussionResult<T> = { success: true; value: T } | { success: false; error: string };
 let current: AppBrowserHost | undefined;
 export const bindBrowserHost = (host: AppBrowserHost): (() => void) => {
   current = host;
@@ -65,6 +65,7 @@ const methods = (mapping: Record<string, string>) =>
     ]),
   );
 export const teamApi: TeamApis = {
+  memberCandidates: input => invoke('members.candidates', input),
   agentTeamSettings: settingsApi,
   teamDiscussion: methods({
     participation: 'discussion.participation',

@@ -1,5 +1,7 @@
 {
   "id": "acpx",
+  "categories": ["agent-runtimes"],
+  "providers": ["acp-claude", "acp-codex", "acp-opencode", "acp-deepseek-harness", "acp-hermes"],
   "backupResources": [
     {
       "disposition": "regenerable",
@@ -13,7 +15,8 @@
     }
   ],
   "activation": {
-    "onStartup": true
+    "onStartup": true,
+    "onAgentHarnesses": ["acp-claude", "acp-codex", "acp-opencode", "acp-deepseek-harness", "acp-hermes"]
   },
   "enabledByDefault": true,
   "name": "ACPX Runtime",

@@ -1,3 +1,4 @@
+import type { AgentExecutionUseCase } from '../../../plugins/sdk/app-plugin-sdk/agent-execution';
 import { AskUserInteractionEvent } from '../../shared/cowork/interactions/askUserQuestion';
 import type { SessionRuntimeActivity } from '../../shared/cowork/sessionRun';
 import type { CoworkSubtaskChangedEvent } from '../../shared/cowork/subagentDetails';
@@ -207,6 +208,7 @@ export type CoworkStopOptions = {
 };
 
 export type CoworkPrepareSessionOptions = {
+  requiredUseCase?: AgentExecutionUseCase;
   /** Cancels read-only preparation before native creation or input admission. */
   signal?: AbortSignal;
   /** Explicit initial selection; ordinary continuation preparation preserves native choices. */

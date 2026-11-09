@@ -24,7 +24,8 @@
     ],
     "trustedToolPolicies": [
       "external-mcp",
-      "execution-admission"
+      "execution-admission",
+      "session-policy-owner"
     ],
     "tools": [
       "external_mcp",

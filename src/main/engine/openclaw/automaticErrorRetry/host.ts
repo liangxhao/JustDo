@@ -7,6 +7,7 @@ import {
   type AutomaticErrorRetryPresentation,
   isAutomaticErrorRetryActive,
 } from '../../../../shared/cowork/automaticErrorRetry';
+import { assertUnboundSessionExecution } from '../../../agents/sessionExecutionPreparation';
 import type { CoworkStore } from '../../../data/coworkStore';
 import { readPublishedRetryBudget } from '../../../openclaw/config/retryBudgetPublication';
 import { assertStorageExecutionAdmission } from '../../../storage/relocationAdmission';
@@ -54,7 +55,7 @@ const sourceIdentity = (store: CoworkStore, sessionId: string): string => {
   const session = store.getSession(sessionId);
   return JSON.stringify(session && [session.agentId, session.cwd, session.permissionMode,
     session.modelRef, session.activeSkillIds, session.nativeSessionKey, session.historyBinding, session.external,
-    session.nativeParentSessionId]);
+    session.nativeParentSessionId, session.executionSelection]);
 };
 
 /** Application transport adapter. The policy coordinator has no Goal dependencies. */
@@ -113,7 +114,7 @@ export class AutomaticErrorRetryHost {
     const session = store.getSession(sessionId);
     const maxContinuations = readPublishedRetryBudget(store);
     const client = this.dependencies.getClient();
-    if (!client || !maxContinuations || !session || session.external ||
+    if (!client || !maxContinuations || !session || session.external || session.executionSelection ||
       session.nativeParentSessionId || session.branchCreationPending || !expectedNativeSessionId ||
       this.dependencies.isBlocked(sessionId) || (owner && !owner.isCurrent())) return;
     const sessionKey = this.dependencies.sessionKey(sessionId);
@@ -141,6 +142,7 @@ export class AutomaticErrorRetryHost {
         if (this.sources.get(sessionId) === captured) this.sources.delete(sessionId);
         return;
       }
+      assertUnboundSessionExecution(native);
       const armed = this.coordinator.arm({
         sessionId, clientTurnId, runId: clientTurnId, sessionKey,
         nativeSessionId: native.sessionId as string,
@@ -310,6 +312,7 @@ export class AutomaticErrorRetryHost {
         !Array.isArray(native.activeRunIds) || native.activeRunIds.length > 0) {
         return { status: 'rejected' as const };
       }
+      assertUnboundSessionExecution(native);
       assertStorageExecutionAdmission();
       this.dependencies.beforeSuccessor(sessionId, predecessorRunId);
       const previous = store.getSessionRunByClientTurnId(predecessorClientTurnId);

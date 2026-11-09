@@ -3,6 +3,9 @@ import path from 'node:path';
 
 import { describe, expect, test } from 'vitest';
 
+import { MANAGED_AGENT_DEFINITIONS } from '../../../plugins/extensions/acpx/src/agent-runtime-candidates';
+import { EXTERNAL_AGENT_IDS } from '../../../src/shared/integrations/externalAgentCatalog';
+
 const repositoryRoot = path.resolve(__dirname, '..', '..', '..');
 const extensionRoot = path.join(repositoryRoot, 'plugins/extensions', 'acpx');
 
@@ -41,6 +44,13 @@ describe('vendored ACPX plugin contract', () => {
     expect(schema.properties).toHaveProperty('diagnosticAgents');
     expect(schema.properties).toHaveProperty('startupProbe');
     expect(fs.existsSync(path.join(extensionRoot, 'package-lock.json'))).toBe(true);
+  });
+
+  test('publishes both Gateway ownership records for all managed external agents', () => {
+    const manifest = readJson(path.join(extensionRoot, 'openclaw.plugin.json'));
+    const runtimeIds = MANAGED_AGENT_DEFINITIONS.map(({ target }) => `acp-${target}`);
+    expect(runtimeIds).toEqual(EXTERNAL_AGENT_IDS.map(target => `acp-${target}`));
+    expect(manifest).toMatchObject({ providers: runtimeIds, activation: { onAgentHarnesses: runtimeIds } });
   });
 
   test('fails closed when bundled adapters are missing instead of downloading at runtime', () => {

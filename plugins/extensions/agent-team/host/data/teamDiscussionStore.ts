@@ -18,6 +18,10 @@ import {
   initializeTeamDiscussionQueueTables,
   TeamDiscussionQueueStore,
 } from './teamDiscussionQueueStore';
+import {
+  initializeTeamDiscussionRuntimeSelectionTable,
+  TeamDiscussionRuntimeSelectionStore,
+} from './teamDiscussionRuntimeSelectionStore';
 
 /** Metadata only. Native OpenClaw transcripts remain the sole message store. */
 export function initializeTeamDiscussionTables(db: Database.Database): void {
@@ -88,6 +92,7 @@ export function initializeTeamDiscussionTables(db: Database.Database): void {
   ); CREATE INDEX IF NOT EXISTS idx_team_summary_pending ON team_discussion_summaries(state, updated_at);
   CREATE INDEX IF NOT EXISTS idx_team_summary_room_state ON team_discussion_summaries(room_id, state);`);
   initializeTeamDiscussionQueueTables(db);
+  initializeTeamDiscussionRuntimeSelectionTable(db);
 }
 
 interface RunRow {
@@ -137,6 +142,9 @@ function projectRoom(row: RoomRow): TeamDiscussionRoom {
 }
 
 export class TeamDiscussionStore {
+  get runtimeSelections(): TeamDiscussionRuntimeSelectionStore {
+    return new TeamDiscussionRuntimeSelectionStore(this.db);
+  }
   get queue(): TeamDiscussionQueueStore {
     return new TeamDiscussionQueueStore(this.db);
   }
@@ -343,6 +351,7 @@ export class TeamDiscussionStore {
       this.db.prepare('DELETE FROM team_discussion_task_links WHERE room_id = ?').run(id);
       this.db.prepare('DELETE FROM team_discussion_summaries WHERE room_id = ?').run(id);
       this.queue.remove(id);
+      this.runtimeSelections.removeRoom(id);
       this.db.prepare('DELETE FROM team_discussion_runs WHERE room_id = ?').run(id);
       this.db
         .prepare('INSERT OR IGNORE INTO team_discussion_deleted_rooms VALUES (?, ?)')

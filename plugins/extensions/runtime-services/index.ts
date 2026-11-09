@@ -11,6 +11,7 @@ import {
 } from 'openclaw/plugin-sdk/ssrf-runtime';
 
 import { registerExecutionAdmission } from './admission';
+import { registerSessionPolicyOwner } from './session-policy-owner';
 import {
   HISTORY_FAILURE_PARTIAL_BATCH_MAX_CHARS,
   type HistoryFailurePartial,
@@ -264,6 +265,7 @@ const plugin = {
     registerGoalResultPolicy(api);
     const ownerProvider = registerOwnerProvider(api);
     const admission = registerExecutionAdmission(api, ownerProvider);
+    registerSessionPolicyOwner(api, ownerProvider);
     registerCustody(api, ownerProvider);
     registerRuntimeServicesProvider(api, {
       readExecutionAdmission: admission.read,

@@ -861,6 +861,16 @@ describe('OpenClaw managed ACP config', () => {
     });
   });
 
+  test('does not replace an unrelated native agent with a managed ACP target', () => {
+    const settings = createDefaultExternalAgentSettings();
+    settings.agents.codex.enabled = true;
+    const managed = buildManagedExternalAgentEntries('/managed', settings);
+    const existing = { codex: { model: { primary: 'internal/model' }, workspace: '/role' } };
+    expect(() => mergeAgentEntriesWithManagedMainSettings(managed, existing))
+      .toThrow('agentExecutionTargetConflict');
+    expect(existing.codex.workspace).toBe('/role');
+  });
+
   test('registers native ACP commands without a runtime downloader', () => {
     const settings = createDefaultExternalAgentSettings();
     settings.agents.opencode.enabled = true;

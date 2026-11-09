@@ -177,11 +177,14 @@ describe('peer collaboration graph', () => {
   });
   it('shows all members without fabricating message edges', () => {
     const select = vi.fn();
+    const members = room.members.map(member =>
+      member.agentId === 'b' ? { ...member, name: 'Review' } : member,
+    );
     render(
       <CollaborationGraph
-        room={room}
+        room={{ ...room, members }}
         deliveries={[]}
-        names={{ a: 'Research', b: 'Review', c: 'Build' }}
+        names={{ a: 'Research', c: 'Build' }}
         onSelectMember={select}
       />,
     );

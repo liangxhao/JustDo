@@ -1,7 +1,16 @@
 type TeamDiscussionResult<T> = { success: true; value: T } | { success: false; error: string };
 import type { TeamDiscussionRoom, TeamDiscussionSend } from '../../contracts/teamDiscussion';
 type AgentResult<T> = { success: true; value: T } | { success: false; error: string };
+export interface TeamMemberCandidate {
+  id: string;
+  name: string;
+  description: string;
+}
 export interface TeamApis {
+  memberCandidates: (input: {
+    useCase: 'collaboration' | 'discussion';
+    permissionMode: TeamDiscussionRoom['permissionMode'];
+  }) => Promise<AgentResult<TeamMemberCandidate[]>>;
   teamDiscussion: {
     participation: (input: {
       roomId: string;

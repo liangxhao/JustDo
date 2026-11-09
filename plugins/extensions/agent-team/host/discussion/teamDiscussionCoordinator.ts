@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
+import { AgentExecutionRuntimeId, AgentExecutionUseCase, type ExecutionBindingConfirmation,
+  RuntimeModelKind, SessionExecutionPreparationState } from '@app-plugin/sdk/agent-execution';
 import { CUSTODY_RPC, type CustodyCloseResult, type CustodyIdentity,
   type CustodyUnlockResult } from '@runtime-services/sdk/custody';
 import { custodyResourceId } from '@runtime-services/sdk/custody-client';
+import type { PermissionMode } from '@runtime-services/sdk/permissions';
 import { buildCoworkSessionKey as buildManagedSessionKey } from '@runtime-services/sdk/session-key';
 import type Database from 'better-sqlite3';
 
@@ -12,6 +15,9 @@ import {
   effectiveDiscussionDefaults,
   resolveDiscussionResources,
 } from '../../contracts/agentTeamSettings';
+import { type DiscussionMemberExecution,parseDiscussionMemberExecutions } from '../../contracts/discussionExecution';
+import { captureTeamMemberExecutionSelections } from '../../contracts/memberExecutionSelections';
+import { verifyTeamRuntimeUseCase } from '../../contracts/runtimeAdmission';
 import {
   discussionMemberSessionKey,
   isTeamDiscussionId,
@@ -20,6 +26,7 @@ import {
   parseTeamDiscussionRounds,
   parseTeamDiscussionSend,
   TEAM_DISCUSSION_CHANNEL,
+  TEAM_DISCUSSION_MAX_MEMBERS,
   type TeamDiscussionExecution,
   TeamDiscussionGateway,
   type TeamDiscussionMessage,
@@ -33,7 +40,14 @@ import {
 import { AgentTeamSettingsService } from '../data/agentTeamSettingsService';
 import type { PendingInputRecord } from '../data/teamDiscussionQueueStore';
 import { TeamDiscussionStore } from '../data/teamDiscussionStore';
-import type { TeamHostStore as CoworkStore } from '../ports';
+import {
+  discoverTeamMembers,
+  listTeamMemberCandidates,
+  resolveTeamMemberId,
+  type TeamMemberCandidate,
+  TeamMembersUnavailableError,
+} from '../memberCandidates';
+import type { TeamHostGatewayRequest, TeamHostStore as CoworkStore } from '../ports';
 import { type CustodyRequest, executionReceiptOutcome, holdingCustodyIdentity,
   readExecutionReceipt, TEAM_CUSTODY_OWNER } from './nativeCustody';
 import {
@@ -46,19 +60,26 @@ export interface TeamDiscussionDependencies {
   isExtensionEnabled?: () => boolean;
   isSourceDeleting?: (sessionId: string) => boolean;
   getDatabase: () => Database.Database;
-  getStore: () => Pick<CoworkStore, 'getSession' | 'getAgent' | 'createSession'>;
+  getStore: () => Pick<CoworkStore,
+    'getSession' | 'getSessionExecutionBinding' | 'getAgent' | 'listAgents' | 'listRuntimeAgents' | 'createSession'>;
   ensureReady: () => Promise<unknown>;
-  requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
+  gatewayRequestTimeoutMaxMs?: number;
+  requestGateway: TeamHostGatewayRequest;
   /** Background reads must never start or reconnect a Gateway. */
-  requestConnectedGateway?: <T>(method: string, params?: unknown) => Promise<T>;
+  requestConnectedGateway?: TeamHostGatewayRequest;
   onChanged: () => void;
 }
+
+const DISCUSSION_RUNTIME_PREPARATION_BASE_MS = 60_000;
+const DISCUSSION_RUNTIME_PREPARATION_MEMBER_MS = 30_000;
+const DISCUSSION_RUNTIME_PREPARATION_MAX_MS = 240_000;
 interface NativeMember {
   agentId: string;
   sessionId: string;
   lifecycleRevision: string;
   sessionRoot: string;
   permissionMode: string;
+  executionBinding?: ExecutionBindingConfirmation;
 }
 interface NativeStatus {
   roomId?: string;
@@ -67,6 +88,12 @@ interface NativeStatus {
   executions?: TeamDiscussionExecution[];
   /** Required custody reconciliation cannot enqueue fresh business summaries. */
   suppressSummary?: boolean;
+}
+interface OrganizerPreparation {
+  assertActive(): void;
+  expiresAt?: number;
+  /** Only live model resolutions from this create followed by its initial send. */
+  resolvedModels: Map<string, string>;
 }
 function inputRecord(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -86,6 +113,28 @@ export class TeamDiscussionCoordinator {
   private reconcileTimer?: ReturnType<typeof setInterval>;
   private reconciling = false;
   private reconcileOffset = 0;
+  private preparationTimeout(externalMembers: number): number | undefined {
+    if (!externalMembers) return;
+    const timeoutMs = Math.min(DISCUSSION_RUNTIME_PREPARATION_MAX_MS,
+      DISCUSSION_RUNTIME_PREPARATION_BASE_MS + externalMembers * DISCUSSION_RUNTIME_PREPARATION_MEMBER_MS);
+    if (!Number.isSafeInteger(this.deps.gatewayRequestTimeoutMaxMs) || this.deps.gatewayRequestTimeoutMaxMs! < timeoutMs)
+      throw new Error('teamExecutionRuntimeNotVerified');
+    return timeoutMs;
+  }
+  private externalMemberCount(room: TeamDiscussionRoom): number {
+    return room.members.filter(member => member.ownership !== 'source').filter(member => {
+      const selection = this.metadata.runtimeSelections.get(room.id, member.agentId);
+      return !!selection && selection.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+    }).length;
+  }
+  private requestPreparation<T>(request: TeamHostGatewayRequest, room: TeamDiscussionRoom,
+    method: typeof TeamDiscussionGateway.Prepare | typeof TeamDiscussionGateway.Start |
+      typeof TeamDiscussionGateway.ResolveExecution | 'acpx.agentRuntimes.resolve',
+    params: unknown): Promise<T> {
+    const timeoutMs = this.preparationTimeout(this.externalMemberCount(room));
+    return timeoutMs ? request<T>(method, params, { timeoutMs })
+      : request<T>(method, params);
+  }
   constructor(private readonly deps: TeamDiscussionDependencies) {
     this.metadata = new TeamDiscussionStore(deps.getDatabase());
     this.settings = new AgentTeamSettingsService(deps.getDatabase());
@@ -105,6 +154,10 @@ export class TeamDiscussionCoordinator {
               agentId: source.agentId,
               cwd: source.cwd,
               permissionMode: source.permissionMode,
+              executionMode: source.executionMode,
+              external: source.external,
+              nativeSessionKey: source.nativeSessionKey,
+              historyBinding: source.historyBinding,
             }
           : null;
       },
@@ -271,6 +324,7 @@ export class TeamDiscussionCoordinator {
     inputValue: unknown,
     identity: string,
     assertActive: () => void,
+    expiresAt?: number,
   ): Promise<unknown> {
     assertActive();
     const input = inputRecord(inputValue);
@@ -279,7 +333,8 @@ export class TeamDiscussionCoordinator {
       typeof input.organizerParticipates !== 'boolean'
     )
       throw new Error('teamDiscussionInvalidInput');
-    const source = this.deps.getStore().getSession(sourceSessionId);
+    const store = this.deps.getStore();
+    const source = store.getSession(sourceSessionId);
     if (!source || source.external) throw new Error('teamDiscussionInvalidInput');
     const requestId = createHash('sha256').update(identity).digest('hex');
     const assertCurrent = this.admissionGuard(
@@ -288,15 +343,37 @@ export class TeamDiscussionCoordinator {
       assertActive,
     );
     let room: TeamDiscussionRoom;
+    const preparation: OrganizerPreparation = { assertActive: assertCurrent, expiresAt, resolvedModels: new Map() };
     if (
       ['create', 'send'].includes(String(input.action)) &&
       (typeof input.message !== 'string' || !input.message.trim() || input.message.length > 16000)
     )
       throw new Error('teamDiscussionInvalidInput');
     if (input.action === 'create') {
-      let summarySource: TeamDiscussionSource | undefined =
-        this.metadata.get(requestId)?.summarySource;
-      if (!this.metadata.get(requestId)) {
+      const existing = this.metadata.get(requestId);
+      const selectors = input.agentIds;
+      if (!Array.isArray(selectors) || selectors.length < 1 || selectors.length > TEAM_DISCUSSION_MAX_MEMBERS)
+        throw new Error('teamDiscussionInvalidMembers');
+      const discovery = existing ? undefined : await discoverTeamMembers(
+        store,
+        this.deps.requestConnectedGateway ?? this.deps.requestGateway,
+        source.permissionMode,
+        AgentExecutionUseCase.Discussion,
+      );
+      assertCurrent();
+      const candidates = discovery ? [...discovery.available, ...discovery.unavailable] :
+        existing?.members.filter(member => member.ownership !== 'source').map(member => ({
+        id: member.agentId,
+        name: member.name,
+        runtimeTargetId: store.getAgent(member.agentId)?.runtimeTargetId,
+      })) ?? [];
+      const resolved = selectors.map(selector => resolveTeamMemberId(candidates, selector));
+      const blocked = discovery?.unavailable.filter(candidate => resolved.includes(candidate.id));
+      if (blocked?.length) throw new TeamMembersUnavailableError('teamDiscussionInvalidMembers', blocked);
+      const agentIds = parseTeamDiscussionAgentIds(resolved.map((id, index) =>
+        id ?? (existing ? selectors[index] : undefined)), 1);
+      let summarySource = existing?.summarySource;
+      if (!existing) {
         const sessionKey = buildManagedSessionKey(source.id, source.agentId);
         const description = await this.deps.requestGateway<{
           source?: { sessionId?: string; lifecycleRevision?: string };
@@ -317,21 +394,23 @@ export class TeamDiscussionCoordinator {
         {
           id: requestId,
           title: input.title,
-          agentIds: input.agentIds,
+          agentIds,
           rounds:
             input.rounds ??
-            this.metadata.get(requestId)?.rounds ??
+            existing?.rounds ??
             this.settings.read().value.discussion.defaultRounds,
           cwd: source.cwd,
           permissionMode: source.permissionMode,
           sourceSessionId,
         },
         summarySource,
-        this.metadata.get(requestId)
-          ? this.metadata.get(requestId)!.members.some(member => member.ownership === 'source')
+        existing
+          ? existing.members.some(member => member.ownership === 'source')
           : input.organizerParticipates === undefined
             ? this.settings.read().value.discussion.organizerParticipates
             : input.organizerParticipates === true,
+        discovery?.available,
+        preparation,
       );
       assertCurrent();
     } else {
@@ -373,8 +452,10 @@ export class TeamDiscussionCoordinator {
             this.settings.readTeam('discussion', room.id).team.value,
           ).defaultRounds,
       },
-      assertActive,
+      assertCurrent,
       source.agentId,
+      undefined,
+      preparation,
     );
     return {
       roomId: result.id,
@@ -432,7 +513,9 @@ export class TeamDiscussionCoordinator {
     const sourcePolicy = () => {
       const source = sourceSessionId && this.deps.getStore().getSession(sourceSessionId);
       return source
-        ? JSON.stringify([source.id, source.agentId, source.cwd, source.permissionMode])
+        ? JSON.stringify([source.id, source.agentId, source.cwd, source.permissionMode, source.executionMode,
+            source.external, source.nativeSessionKey, source.historyBinding,
+            this.deps.getStore().getSessionExecutionBinding?.(source.id)?.selection])
         : null;
     };
     const policy = sourcePolicy();
@@ -512,6 +595,8 @@ export class TeamDiscussionCoordinator {
     value: unknown,
     summarySource?: TeamDiscussionSource,
     organizerParticipates = false,
+    discovered?: readonly TeamMemberCandidate[],
+    preparation?: OrganizerPreparation,
   ): Promise<TeamDiscussionRoom> {
     const input = inputRecord(value);
     if (
@@ -530,12 +615,27 @@ export class TeamDiscussionCoordinator {
       throw new Error('teamDiscussionInvalidInput');
     const sourceSessionId = input.sourceSessionId as string | undefined;
     const existing = this.metadata.get(input.id);
+    const requestedIds = parseTeamDiscussionAgentIds(input.agentIds, 1);
+    const store = this.deps.getStore();
+    const requestedMembers = existing ? [] : requestedIds.map(agentId => {
+      const agent = store.getAgent(agentId);
+      if (!agent?.enabled || agent.deletedAt != null) throw new Error('teamDiscussionInvalidMembers');
+      return agent;
+    });
+    const frozenSelections = captureTeamMemberExecutionSelections(requestedMembers, '__group_source__');
+    const automaticDefaults = new Map(requestedMembers
+      .filter(agent => agent.runtimeTargetId && agent.executionSelection?.model.kind === RuntimeModelKind.RuntimeDefault)
+      .map(agent => [agent.id, agent.runtimeTargetId]));
+    this.preparationTimeout(existing ? this.externalMemberCount(existing)
+      : frozenSelections.filter(member => member.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw).length);
     summarySource ??= existing?.summarySource;
-    const assertCurrent = this.admissionGuard(input.id, sourceSessionId);
+    const assertCurrent = this.admissionGuard(input.id, sourceSessionId, preparation?.assertActive);
     assertCurrent();
     if (sourceSessionId && (!existing || summarySource)) {
       const source = this.deps.getStore().getSession(sourceSessionId)!;
       if (source.external) throw new Error('teamDiscussionInvalidInput');
+      if (this.deps.getStore().getSessionExecutionBinding?.(sourceSessionId))
+        throw new Error('teamExecutionRuntimeNotVerified');
       input.cwd = source.cwd;
       input.permissionMode = source.permissionMode;
       if (!summarySource) {
@@ -601,10 +701,16 @@ export class TeamDiscussionCoordinator {
     const create = async () => {
       if (!(await stat(input.cwd as string)).isDirectory())
         throw new Error('teamDiscussionInvalidInput');
+      const candidates = automaticDefaults.size ? discovered ?? await listTeamMemberCandidates(
+        store,
+        this.deps.requestConnectedGateway ?? this.deps.requestGateway,
+        input.permissionMode as PermissionMode,
+        AgentExecutionUseCase.Discussion,
+      ) : [];
       assertCurrent();
       const members = ids.map(agentId => {
-        const agent = this.deps.getStore().getAgent(agentId);
-        if (!agent?.enabled) throw new Error('teamDiscussionInvalidMembers');
+        const agent = store.getAgent(agentId);
+        if (!agent?.enabled || agent.deletedAt != null) throw new Error('teamDiscussionInvalidMembers');
         return { agentId, name: agent.name };
       });
       const sourceMember =
@@ -627,35 +733,60 @@ export class TeamDiscussionCoordinator {
         if (members.length + sourceMember.length > limits.maxMembers)
           throw new Error('agentTeamSettingsMembersExceeded');
         if (rounds > limits.maxRounds) throw new Error('agentTeamSettingsRoundsExceeded');
-        this.metadata.create({
-          id,
-          title: (input.title as string).trim(),
-          members: [...members, ...sourceMember],
-          ...(summarySource ? { summarySource } : {}),
-          rounds,
-          cwd: input.cwd as string,
-          permissionMode: input.permissionMode as TeamDiscussionRoom['permissionMode'],
-          revision: 1,
-          generation: 0,
-          state: TeamDiscussionState.PREPARING,
-          readOnly: false,
-          ...(input.sourceSessionId ? { sourceSessionId: input.sourceSessionId as string } : {}),
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        });
+        const recommendedModels = new Map(candidates.flatMap(candidate =>
+          candidate.discussionDefaultModelId && candidate.runtimeTargetId &&
+          candidate.runtimeTargetId === automaticDefaults.get(candidate.id)
+            ? [[candidate.id, candidate.discussionDefaultModelId] as const] : []));
+        this.deps.getDatabase().transaction(() => {
+          this.metadata.create({
+            id,
+            title: (input.title as string).trim(),
+            members: [...members, ...sourceMember],
+            ...(summarySource ? { summarySource } : {}),
+            rounds,
+            cwd: input.cwd as string,
+            permissionMode: input.permissionMode as TeamDiscussionRoom['permissionMode'],
+            revision: 1,
+            generation: 0,
+            state: TeamDiscussionState.PREPARING,
+            readOnly: false,
+            ...(input.sourceSessionId ? { sourceSessionId: input.sourceSessionId as string } : {}),
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+          for (const member of frozenSelections) {
+            const modelId = recommendedModels.get(member.agentId);
+            const selection = modelId ? { ...member.selection, model: { kind: RuntimeModelKind.Native, id: modelId } }
+              : member.selection;
+            this.metadata.runtimeSelections.reserve({
+              roomId: id, agentId: member.agentId, selection,
+              selectionRevision: member.selectionRevision, origin: member.origin, expectedModelRef: null,
+            });
+          }
+        })();
       }
       try {
+        const assertRoomCurrent = () => {
+          assertCurrent();
+          this.assertEnabled(this.room(id));
+        };
         await this.deps.ensureReady();
-        assertCurrent();
-        const prepared = await this.deps.requestGateway<{ members: NativeMember[] }>(
+        assertRoomCurrent();
+        const executions = await this.prepareMemberExecutions(this.room(id), this.deps.requestGateway,
+          assertRoomCurrent, true, preparation?.resolvedModels);
+        assertRoomCurrent();
+        const prepared = await this.requestPreparation<{ members: NativeMember[] }>(
+          this.deps.requestGateway, this.room(id),
           TeamDiscussionGateway.Prepare,
           {
             roomId: id,
             agentIds: ids,
             cwd: input.cwd,
             permissionMode: input.permissionMode,
+            ...(preparation?.expiresAt === undefined ? {} : { organizerExpiresAt: preparation.expiresAt }),
             ...(summarySource ? { summarySource } : {}),
             ...(sourceSessionId ? { sourceSessionId } : {}),
+            ...(executions ? { executionSelections: executions } : {}),
             ...(existing?.members
               .filter(member => member.ownership !== 'source')
               .every(member => member.sessionId && member.lifecycleRevision)
@@ -686,6 +817,7 @@ export class TeamDiscussionCoordinator {
         )
           throw new Error('teamDiscussionSessionChanged');
         assertCurrent();
+        if (executions) this.confirmMemberExecutions(this.room(id), prepared.members);
         this.assertEnabled(this.room(id));
         this.metadata.updatePreparation(
           id,
@@ -772,16 +904,105 @@ export class TeamDiscussionCoordinator {
     return { state: outcome === 'cancelled' || outcome === 'failed' ? outcome : 'unknown',
       ...(receipt?.subjects.length === 1 ? { runId: receipt.subjects[0].runId } : {}) };
   }
+  private async prepareMemberExecutions(
+    room: TeamDiscussionRoom,
+    request: TeamDiscussionDependencies['requestGateway'],
+    assertCurrent: () => void,
+    allowCreation: boolean,
+    resolvedModels?: Map<string, string>,
+  ): Promise<DiscussionMemberExecution[] | undefined> {
+    const members = room.members.filter(member => member.ownership !== 'source');
+    const rows = members.map(member => this.metadata.runtimeSelections.get(room.id, member.agentId));
+    if (rows.every(row => !row)) return undefined;
+    if (rows.some(row => !row)) throw new Error('teamExecutionSelectionInvalid');
+    const result: DiscussionMemberExecution[] = [];
+    for (let index = 0; index < members.length; index++) {
+      assertCurrent();
+      let row = rows[index]!;
+      const external = row.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+      const needsResolution = row.expectedModelRef === null;
+      if (external) {
+        const source = room.sourceSessionId && this.deps.getStore().getSession(room.sourceSessionId);
+        if (room.permissionMode !== 'full' || (source && source.executionMode !== 'local'))
+          throw new Error('teamExecutionRuntimeNotVerified');
+      }
+      if (needsResolution) {
+        if (!allowCreation || row.state !== SessionExecutionPreparationState.Preparing) throw new Error('teamFeatureStatusUnknown');
+        const resolved = await this.requestPreparation<{ runtimeId?: string; modelRef?: string }>(
+          request, room, TeamDiscussionGateway.ResolveExecution, {
+            roomId: room.id, agentId: row.agentId, selection: row.selection,
+            cwd: room.cwd, permissionMode: room.permissionMode,
+            ...(room.summarySource ? { summarySource: room.summarySource, sourceSessionId: room.sourceSessionId } : {}),
+          },
+        );
+        assertCurrent();
+        if (resolved.runtimeId !== row.selection.runtimeId || typeof resolved.modelRef !== 'string' ||
+            (row.selection.model.kind === 'provider' && resolved.modelRef !== row.selection.model.ref) ||
+            (row.selection.model.kind === 'native' && resolved.modelRef !== `${row.selection.runtimeId}/${row.selection.model.id}`))
+          throw new Error('teamExecutionSelectionInvalid');
+        row = this.metadata.runtimeSelections.bindModel(row, resolved.modelRef);
+        if (external) resolvedModels?.set(row.agentId, resolved.modelRef);
+      }
+      // A retained choice still needs a live selected-model check on each new submission.
+      // The initial send may reuse a model qualified by this same create request.
+      if (external && !needsResolution && resolvedModels?.get(row.agentId) !== row.expectedModelRef) {
+        const inventory = await request('acpx.agentRuntimes.list', {});
+        assertCurrent();
+        const evidence = await verifyTeamRuntimeUseCase({ inventory, selection: row.selection,
+          expectedModelRef: row.expectedModelRef!, useCase: AgentExecutionUseCase.Discussion,
+          permissionMode: room.permissionMode,
+          resolve: params => this.requestPreparation(request, room, 'acpx.agentRuntimes.resolve', params) });
+        assertCurrent();
+        if (evidence.modelRef) resolvedModels?.set(row.agentId, evidence.modelRef);
+      }
+      const create = allowCreation && row.state === SessionExecutionPreparationState.Preparing;
+      if (!allowCreation && row.state !== SessionExecutionPreparationState.Confirmed) throw new Error('teamFeatureStatusUnknown');
+      if (row.state === SessionExecutionPreparationState.Blocked) throw new Error('teamFeatureStatusUnknown');
+      result.push({ agentId: row.agentId, selection: row.selection, selectionRevision: row.selectionRevision,
+        origin: row.origin, modelRef: row.expectedModelRef!, create,
+        ...(row.confirmation ? { confirmation: row.confirmation } : {}) });
+    }
+    assertCurrent();
+    this.deps.getDatabase().transaction(() => {
+      // No member receives a replayable creation after any batch effect is issued.
+      for (const member of result.filter(item => item.create)) {
+        const intent = this.metadata.runtimeSelections.get(room.id, member.agentId)!;
+        this.metadata.runtimeSelections.recordPreparationFailure(intent, 'unknown');
+      }
+    })();
+    return parseDiscussionMemberExecutions(result);
+  }
+
+  private confirmMemberExecutions(room: TeamDiscussionRoom, members: NativeMember[]): void {
+    this.deps.getDatabase().transaction(() => {
+      for (const member of room.members.filter(item => item.ownership !== 'source')) {
+        const intent = this.metadata.runtimeSelections.get(room.id, member.agentId);
+        const native = members.find(item => item.agentId === member.agentId);
+        if (!intent || !native?.executionBinding || native.executionBinding.sessionId !== native.sessionId ||
+            native.executionBinding.lifecycleRevision !== native.lifecycleRevision)
+          throw new Error('teamExecutionSelectionInvalid');
+        this.metadata.runtimeSelections.confirm(intent, native.executionBinding);
+      }
+    })();
+  }
+
   private async prepareForSend(
     room: TeamDiscussionRoom,
     request: TeamDiscussionDependencies['requestGateway'],
+    assertCurrent: () => void,
+    preparation?: OrganizerPreparation,
   ): Promise<NativeMember[]> {
+    this.preparationTimeout(this.externalMemberCount(room));
     const members = room.members.filter(member => member.ownership !== 'source');
-    const prepared = await request<{ members: NativeMember[] }>(TeamDiscussionGateway.Prepare, {
+    const executions = await this.prepareMemberExecutions(room, request, assertCurrent, false, preparation?.resolvedModels);
+    assertCurrent();
+    const prepared = await this.requestPreparation<{ members: NativeMember[] }>(request, room, TeamDiscussionGateway.Prepare, {
       roomId: room.id,
       agentIds: members.map(member => member.agentId),
       cwd: room.cwd,
       permissionMode: room.permissionMode,
+      ...(preparation?.expiresAt === undefined ? {} : { organizerExpiresAt: preparation.expiresAt }),
+      ...(executions ? { executionSelections: executions } : {}),
       ...(room.summarySource
         ? { summarySource: room.summarySource, sourceSessionId: room.sourceSessionId }
         : {}),
@@ -791,6 +1012,7 @@ export class TeamDiscussionCoordinator {
         lifecycleRevision,
       })),
     });
+    assertCurrent();
     if (
       !Array.isArray(prepared.members) ||
       prepared.members.length !== members.length ||
@@ -814,6 +1036,7 @@ export class TeamDiscussionCoordinator {
     assertActive: () => void = () => {},
     initiatorAgentId?: string,
     pendingInput?: PendingInputRecord,
+    preparation?: OrganizerPreparation,
   ): Promise<TeamDiscussionRoom> {
     const send = parseTeamDiscussionSend(value);
     const room = this.room(send.roomId);
@@ -834,12 +1057,13 @@ export class TeamDiscussionCoordinator {
     if (!pendingInput) await this.deps.ensureReady();
     assertCurrent();
     this.metadata.assertSettled(room.id);
-    const prepared = await this.prepareForSend(room, request);
+    const prepared = await this.prepareForSend(room, request, assertCurrent, preparation);
     assertCurrent();
     const validation = await request<{ valid: boolean; error?: string }>(
       TeamDiscussionGateway.Validate,
-      { room, send },
+      { room, send, members: prepared },
     );
+    assertCurrent();
     if (!validation.valid) throw new Error(validation.error || 'teamDiscussionInvalidInput');
     let nativeMessage = send.message;
     if (send.quotes?.length) {
@@ -915,8 +1139,9 @@ export class TeamDiscussionCoordinator {
         throw new Error('teamDiscussionAttachmentChanged');
       assertCurrent();
       admitted = true;
-      const status = await request<NativeStatus>(TeamDiscussionGateway.Start, {
+      const status = await this.requestPreparation<NativeStatus>(request, room, TeamDiscussionGateway.Start, {
         room,
+        ...(preparation?.expiresAt === undefined ? {} : { organizerExpiresAt: preparation.expiresAt }),
         initiator: initiatorAgentId
           ? {
               kind: 'organizer',
@@ -934,7 +1159,7 @@ export class TeamDiscussionCoordinator {
                 sessionId: member.sessionId,
                 lifecycleRevision: member.lifecycleRevision,
                 sessionRoot: room.cwd,
-                permissionMode: prepared[0].permissionMode,
+                permissionMode: ({ ask: 'guarded', auto: 'workspace', full: 'full' } as const)[room.permissionMode],
               }
             : prepared.find(native => native.agentId === member.agentId)!,
         ),

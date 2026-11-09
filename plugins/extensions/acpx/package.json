@@ -14,6 +14,7 @@
     "@anthropic-ai/sdk": "0.125.0",
     "@modelcontextprotocol/sdk": "1.31.0",
     "acpx": "0.19.5",
+    "jsonc-parser": "3.3.1",
     "smol-toml": "1.9.0",
     "zod": "4.6.5"
   },
@@ -22,7 +23,12 @@
       "./index.ts"
     ],
     "build": {
-      "splitRuntime": true
+      "bundleFromSource": true,
+      "splitRuntime": true,
+      "workerEntries": [
+        "./src/harness/claude-policy.ts",
+        "./src/harness/codex-policy.ts"
+      ]
     },
     "compat": {
       "pluginApi": ">=2026.10.7"

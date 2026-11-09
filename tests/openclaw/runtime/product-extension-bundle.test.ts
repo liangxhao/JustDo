@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -5,6 +6,46 @@ import path from 'node:path';
 import { expect, test, vi } from 'vitest';
 
 const { bundleProductExtension, syncLocalExtensions } = require('../../../scripts/openclaw/sync-openclaw-runtime-resources.cjs');
+const { precompileOpenClawExtensions } = require('../../../scripts/openclaw/precompile-openclaw-extensions.cjs');
+
+test.each(['sync', 'precompile'])('resolves ACPX worker assets from the split runtime after %s', async mode => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acpx-split-bundle-'));
+  const source = path.resolve(__dirname, '../../../plugins/extensions/acpx');
+  const target = path.join(root, 'dist/extensions/acpx');
+  try {
+    fs.cpSync(source, target, { recursive: true,
+      filter: entry => path.relative(source, entry).split(path.sep)[0] !== 'node_modules' });
+    if (mode === 'sync') bundleProductExtension(source, target);
+    await precompileOpenClawExtensions(root, { required: true });
+    const chunks = fs.readdirSync(target);
+    const bridge = chunks.find(name => /^runtime-run-tool-bridge-.+\.js$/u.test(name));
+    const service = chunks.find(name => /^runtime-service-.+\.js$/u.test(name));
+    expect(bridge).toBeDefined();
+    expect(service).toBeDefined();
+    expect(fs.readFileSync(path.join(target, service!), 'utf8')).toMatch(/from ['"]acpx\/runtime['"]/u);
+    for (const file of ['claude-policy', 'codex-policy']) {
+      expect(fs.existsSync(path.join(target, `src/harness/${file}.js`))).toBe(true);
+      expect(fs.existsSync(path.join(target, `src/harness/${file}.ts`))).toBe(false);
+    }
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import { pathToFileURL } from 'node:url';
+      const [root, bridge] = process.argv.slice(1);
+      const { startRunToolBridge } = await import(pathToFileURL(path.join(root, bridge)).href);
+      const running = await startRunToolBridge({ grantId: 'fixture', listTools: () => [], revoke() {}, async drain() {} });
+      try {
+        assert.deepEqual(running.mcpServer.args, [path.join(root, 'scripts/stdio-run-tools.mjs')]);
+        assert.ok(fs.statSync(running.mcpServer.args[0]).isFile());
+      } finally { await running.stop(); }
+    `, target, bridge!], { timeout: 10_000, windowsHide: true });
+  } finally {
+    expect(path.dirname(root)).toBe(path.resolve(os.tmpdir()));
+    expect(path.basename(root)).toMatch(/^acpx-split-bundle-/u);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('stages a self-contained native extension before runtime source pruning', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-bundle-fixture-'));

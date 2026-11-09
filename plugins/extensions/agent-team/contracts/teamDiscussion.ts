@@ -9,6 +9,8 @@ import {
 
 export * from './discussionInput';
 
+export const DISCUSSION_HOST_PREPARATION_TIMEOUT_MS = 240_000;
+
 export const TeamDiscussionGateway = {
   ...RequiredTeamDiscussionGateway,
   Summary: 'teamDiscussion.summary',
@@ -18,6 +20,7 @@ export const TeamDiscussionGateway = {
   Start: 'teamDiscussion.start',
   Status: 'teamDiscussion.status',
   Prepare: 'teamDiscussion.prepare',
+  ResolveExecution: 'teamDiscussion.resolveExecution',
   Stop: 'teamDiscussion.stop',
   History: 'teamDiscussion.history',
 } as const;

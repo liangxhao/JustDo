@@ -1,3 +1,5 @@
+import { agentExecutionTranslations } from '@shared/agents/agentExecutionTranslations';
+
 import assistantBaseTemplate from '../../../../resources/openclaw/docs/reference/templates/AGENTS.md?raw';
 
 const assistantBaseRules = assistantBaseTemplate.replace(/\r\n?/g, '\n').trim();
@@ -192,6 +194,15 @@ export const assistantTranslations = {
     agentName: '名称',
     agentDescription: '职责说明',
     agentModel: '默认模型',
+    agentExecutionRuntime: '执行运行时',
+    agentExecutionNewSessionsOnly: '只影响新会话。已有会话继续使用原来的运行时。',
+    agentExecutionNativeModel: '运行时模型',
+    agentExecutionDefaultModel: '留空使用运行时默认模型',
+    agentExecutionRuntimeDefaultLabel: '运行时默认模型',
+    ...agentExecutionTranslations.zh,
+    agentExecutionNotVerified: '配置可以保存；此运行时尚未通过执行与团队协作验证，暂不能运行。',
+    agentExecutionUnavailable: '此运行时当前不可用。请检查外部 Agent 的安装、启用与运行时支持。',
+    agentExecutionTargetPermissionRequired: '此运行时需要外部 Agent 的完全权限和当前会话的完全权限。请分别在外部 Agent 设置和会话权限中选择。',
     agentInheritModel: '继承应用默认模型',
     agentEnabled: '参与协作',
     agentDisabled: '已停用',
@@ -318,6 +329,15 @@ export const assistantTranslations = {
     agentName: 'Name',
     agentDescription: 'Role description',
     agentModel: 'Default model',
+    agentExecutionRuntime: 'Execution runtime',
+    agentExecutionNewSessionsOnly: 'Applies to new conversations. Existing conversations keep their original runtime.',
+    agentExecutionNativeModel: 'Runtime model',
+    agentExecutionDefaultModel: 'Leave empty to use the runtime default',
+    agentExecutionRuntimeDefaultLabel: 'Runtime default model',
+    ...agentExecutionTranslations.en,
+    agentExecutionNotVerified: 'You can save this configuration. Execution and team collaboration are unavailable until this runtime is verified.',
+    agentExecutionUnavailable: 'This runtime is unavailable. Check the external agent installation, enabled state and runtime support.',
+    agentExecutionTargetPermissionRequired: 'This runtime requires full permissions for both the external agent and the current conversation. Select them in the external agent settings and conversation permissions.',
     agentInheritModel: 'Inherit application default',
     agentEnabled: 'Available for collaboration',
     agentDisabled: 'Disabled',

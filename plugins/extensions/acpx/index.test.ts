@@ -63,7 +63,11 @@ describe('managed ACP plugin registration', () => {
     } as never);
 
     const respond = vi.fn();
-    await registerGatewayMethod.mock.calls[0][1]({ params: { agentId: 'fixture' }, respond });
+    const registration = registerGatewayMethod.mock.calls.find(
+      ([name]) => name === 'acpx.agent.doctor',
+    );
+    expect(registration).toBeDefined();
+    await registration![1]({ params: { agentId: 'fixture' }, respond });
 
     expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
       code: 'UNAVAILABLE',

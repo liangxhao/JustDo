@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { configureStore } from '@reduxjs/toolkit';
+import { createDefaultExternalAgentSettings, type ExternalAgentId } from '@shared/integrations/externalAgents';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +45,11 @@ const profile = {
   isDefault: false,
   skillIds: [],
 };
-function mount(profiles = [profile]) {
+function mount(profiles = [profile], enabledExternalAgents: ExternalAgentId[] = []) {
+  const savedExternalAgents = {
+    ...createDefaultExternalAgentSettings().agents,
+    ...Object.fromEntries(enabledExternalAgents.map(id => [id, { enabled: true }])),
+  };
   const store = configureStore({
     reducer: {
       agent: agentReducer,
@@ -56,7 +61,7 @@ function mount(profiles = [profile]) {
   const leaveGuard = { current: null as AgentLeaveGuard | null };
   render(
     <Provider store={store}>
-      <AgentManager leaveGuard={leaveGuard} />
+      <AgentManager leaveGuard={leaveGuard} savedExternalAgents={savedExternalAgents} />
     </Provider>,
   );
   return { leaveGuard };
@@ -72,6 +77,86 @@ beforeEach(() => {
     success: true,
     value: { workspace: '/roles/review', content: 'Read only', missing: false },
   });
+});
+
+it('offers only OpenClaw and enabled external runtimes without gateway availability data', async () => {
+  mount([profile], ['codex', 'opencode']);
+  const selector = screen.getByRole('combobox', { name: /agentExecutionRuntime/ });
+  expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual([
+    'OpenClaw',
+    'Codex',
+    'OpenCode',
+  ]);
+  await waitFor(() => expect(readFile).toHaveBeenCalled());
+});
+
+it('preserves a saved disabled runtime and model when editing the assistant', async () => {
+  const configuredProfile = {
+    ...profile,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'claude-local' } },
+    executionRevision: 2,
+  };
+  save.mockResolvedValueOnce({ success: true, value: { ...configuredProfile, name: 'Edited reviewer' } });
+  mount([configuredProfile]);
+
+  const selector = screen.getByRole('combobox', { name: /agentExecutionRuntime/ });
+  expect(selector).toHaveProperty('value', 'acp-claude');
+  expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual(['OpenClaw']);
+  expect(screen.getByRole('textbox', { name: 'agentExecutionNativeModel' })).toHaveProperty('value', 'claude-local');
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'agentName' }), { target: { value: 'Edited reviewer' } });
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Edited reviewer',
+    executionSelection: configuredProfile.executionSelection,
+    executionRevision: 2,
+  })));
+});
+
+it('keeps a failed runtime draft and adopts its rollback revision for retry', async () => {
+  const choice = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } };
+  save.mockResolvedValueOnce({ success: false, error: 'sync-failed', executionRevision: 2 })
+    .mockResolvedValueOnce({ success: true, value: { ...profile,
+      executionSelection: choice, executionRevision: 3 } });
+  mount([profile], ['claude']);
+  fireEvent.change(screen.getByRole('combobox', { name: /agentExecutionRuntime/ }),
+    { target: { value: 'acp-claude' } });
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await screen.findByText('sync-failed');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'save' }).hasAttribute('disabled')).toBe(false));
+  expect((screen.getByRole('combobox', { name: /agentExecutionRuntime/ }) as HTMLSelectElement).value).toBe('acp-claude');
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1][0]).toMatchObject({ executionSelection: choice, executionRevision: 2 });
+});
+
+it('clears the previous legacy model when switching back to the OpenClaw default', async () => {
+  save.mockResolvedValue({ success: true, value: { ...profile, executionRevision: 1,
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } } } });
+  mount([{ ...profile, model: 'provider/previous' }], ['codex']);
+  fireEvent.change(screen.getByRole('combobox', { name: /agentExecutionRuntime/ }),
+    { target: { value: 'acp-codex' } });
+  fireEvent.change(screen.getByRole('combobox', { name: /agentExecutionRuntime/ }),
+    { target: { value: 'openclaw' } });
+  expect(screen.getByRole('combobox', { name: 'agentModel' })).toHaveProperty('value', '');
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ model: '',
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } }, executionRevision: 0 })));
+});
+
+it('explains the external target and conversation permission requirements without changing them', async () => {
+  window.electron.agents.runtimes = vi.fn().mockResolvedValue({ success: true, value: [
+    { runtimeId: 'openclaw', name: 'OpenClaw', registered: true,
+      permissionModes: ['ask', 'auto', 'full'], verifiedUseCases: ['conversation'] },
+    { runtimeId: 'acp-codex', name: 'Codex', registered: false, permissionModes: [], verifiedUseCases: [],
+      reason: 'target-permission-restriction' },
+  ] });
+  mount([profile], ['codex']);
+  fireEvent.change(screen.getByRole('combobox', { name: /agentExecutionRuntime/ }),
+    { target: { value: 'acp-codex' } });
+  await screen.findByText('agentExecutionTargetPermissionRequired');
+  expect(save).not.toHaveBeenCalled();
+  expect(coworkService.updateConfig).not.toHaveBeenCalled();
 });
 afterEach(() => {
   cleanup();

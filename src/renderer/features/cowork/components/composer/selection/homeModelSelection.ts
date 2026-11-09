@@ -1,3 +1,5 @@
+import { AgentExecutionRuntimeId } from '@shared/agents/agentExecutionSelection';
+
 import type { CoworkStartOptions } from '@/features/cowork/coworkTypes';
 import { toOpenClawModelRef } from '@/features/models/openclawModelRef';
 import type { RootState } from '@/store';
@@ -10,6 +12,13 @@ export function captureHomeComposerModelSelection(
   agentId: string,
   displayedExternalModelRef?: string,
 ): Pick<CoworkStartOptions, 'modelRef' | 'requireExternalModel'> {
+  const agent = state.agent.agents.find(agent => agent.id === agentId);
+  if (
+    agent?.executionSelection &&
+    agent.executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw
+  ) {
+    return {};
+  }
   const contextKey = `__home__\0${agentId}`;
   const hasManualSelection = Object.prototype.hasOwnProperty.call(state.cowork.manualModelSelections, contextKey);
   if (!hasManualSelection && displayedExternalModelRef) {
@@ -19,7 +28,7 @@ export function captureHomeComposerModelSelection(
     ? state.cowork.manualModelSelections[contextKey]
     : resolveAgentModelSelection({
         agentId,
-        agentModel: state.agent.agents.find(agent => agent.id === agentId)?.model ?? '',
+        agentModel: agent?.model ?? '',
         availableModels: state.model.availableModels,
         fallbackModel: state.model.selectedModel,
       }).selectedModel;

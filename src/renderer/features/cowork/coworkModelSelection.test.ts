@@ -184,3 +184,23 @@ test('only a confirmed main default updates the settings cache', async () => {
   await service.setDefaultModel({ modelId: 'selected', providerKey: 'p' });
   expect(accept).toHaveBeenCalledWith('selected', 'p');
 });
+
+test('refreshes authoritative execution metadata after a default preference rollback', async () => {
+  const service = new CoworkService();
+  const previousAgents = store.getState().agent.agents;
+  const list = vi.fn().mockResolvedValue([{ id: 'review', name: 'Reviewer', description: '',
+    icon: '', model: '', enabled: true, isDefault: false, skillIds: [],
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } }, executionRevision: 7,
+  }]);
+  vi.stubGlobal('window', { electron: { agents: { list }, cowork: {
+    setDefaultModel: vi.fn().mockResolvedValue({ success: false, error: 'apply failed' }),
+  } } });
+  try {
+    await service.setDefaultModel({ modelId: 'next', providerKey: 'p', agentId: 'review' });
+    expect(list).toHaveBeenCalledOnce();
+    expect(store.getState().agent.agents.find(agent => agent.id === 'review')?.executionRevision).toBe(7);
+  } finally {
+    const { setAgents } = await import('@/features/agents/agentSlice');
+    store.dispatch(setAgents(previousAgents));
+  }
+});

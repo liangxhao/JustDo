@@ -9,6 +9,7 @@ import { setTestExtensionAvailability } from '../../../tests/fixtures/extensions
 import { OwnerDocumentContext } from '../../../tests/fixtures/ownerDocument';
 import { store } from '../../../tests/fixtures/store';
 import { teamDiscussionSessionKey } from '../../contracts/teamDiscussion';
+import { teamApi } from '../ports';
 import {
   deleteDiscussionDraft,
   getDiscussionDraft,
@@ -20,6 +21,10 @@ import TeamDiscussionView from './TeamDiscussionView';
 
 const pending = vi.hoisted(() => ({ requests: [] as Record<string, unknown>[] }));
 const speech = vi.hoisted(() => ({ callbacks: [] as Array<(text: string) => void> }));
+const agents = vi.hoisted(() => [
+  { id: 'alice', name: 'Alice', enabled: true },
+  { id: 'bob', name: 'Bob', enabled: true },
+]);
 
 vi.mock('../collaboration/CollaborationMemberHistory', () => ({
   default: ({
@@ -81,12 +86,7 @@ vi.mock('react-redux', () => ({
         sessions: [{ id: 'source', agentId: 'alice' }],
         pendingInteractions: pending.requests,
       },
-      agent: {
-        agents: [
-          { id: 'alice', name: 'Alice', enabled: true },
-          { id: 'bob', name: 'Bob', enabled: true },
-        ],
-      },
+      agent: { agents },
     }),
 }));
 vi.mock(
@@ -1030,6 +1030,96 @@ it('creates independent groups with their selected permissions and no read-only 
   await waitFor(() => expect(create).toHaveBeenCalledOnce());
   expect(create.mock.calls[0][0]).toMatchObject({ permissionMode: 'full' });
   expect(create.mock.calls[0][0]).not.toHaveProperty('readOnly');
+});
+
+it('offers automatic runtime members for the current permission and sends their exact IDs', async () => {
+  const claude = { id: 'runtime-claude', name: 'Claude Code', description: '' };
+  const result = {
+    success: true as const,
+    value: [{ id: 'alice', name: 'Alice', description: '' }, claude],
+  };
+  let resolvePrevious!: (value: typeof result) => void;
+  const previous = new Promise<typeof result>(resolve => {
+    resolvePrevious = resolve;
+  });
+  const list = vi
+    .spyOn(teamApi, 'memberCandidates')
+    .mockRejectedValueOnce(new Error('Old host'))
+    .mockReturnValueOnce(previous)
+    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockResolvedValueOnce(result);
+  try {
+    render(
+      <TeamDiscussionView entry={{ cwd: '/project', draft: 'Please discuss' }} onClose={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'teamGroup' }));
+    expect(list).toHaveBeenLastCalledWith({ useCase: 'discussion', permissionMode: 'ask' });
+    const permission = screen.getByRole('combobox', { name: 'teamPermission' });
+    fireEvent.click(screen.getByLabelText('Alice'));
+    fireEvent.change(permission, { target: { value: 'full' } });
+    expect(list).toHaveBeenLastCalledWith({ useCase: 'discussion', permissionMode: 'full' });
+    fireEvent.change(permission, { target: { value: 'ask' } });
+    await act(async () => resolvePrevious(result));
+    expect(screen.queryByLabelText('Claude Code')).toBeNull();
+    expect(screen.getByLabelText('Bob')).toBeTruthy();
+
+    fireEvent.change(permission, { target: { value: 'full' } });
+    fireEvent.click(await screen.findByLabelText('Claude Code'));
+    expect(screen.getByLabelText('Alice')).toHaveProperty('checked', true);
+    expect(screen.queryByLabelText('Bob')).toBeNull();
+    create.mockResolvedValueOnce({
+      success: true,
+      value: {
+        ...room,
+        members: [room.members[0], { agentId: claude.id, name: claude.name }],
+      },
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: 'teamMessage' }), {
+      target: { value: 'Please discuss @Claude' },
+    });
+    fireEvent.click(screen.getByRole('option', { name: /Claude Code/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'teamSend' }));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ agentIds: ['alice', claude.id], permissionMode: 'full' }),
+    );
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ selectedAgentIds: [claude.id] }));
+  } finally {
+    list.mockRestore();
+  }
+});
+
+it('refreshes the open member picker and ignores a superseded same-permission response', async () => {
+  const alice = { id: 'alice', name: 'Alice', description: '' };
+  const previousResult = {
+    success: true as const,
+    value: [alice, { id: 'runtime-claude', name: 'Claude Code', description: '' }],
+  };
+  let resolvePrevious!: (value: typeof previousResult) => void;
+  const previous = new Promise<typeof previousResult>(resolve => {
+    resolvePrevious = resolve;
+  });
+  const list = vi
+    .spyOn(teamApi, 'memberCandidates')
+    .mockResolvedValueOnce({ success: true, value: [alice] })
+    .mockReturnValueOnce(previous)
+    .mockResolvedValueOnce({
+      success: true,
+      value: [alice, { id: 'runtime-codex', name: 'Codex', description: '' }],
+    });
+  try {
+    render(<TeamDiscussionView entry={{ cwd: '/project' }} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'teamGroup' }));
+    await waitFor(() => expect(screen.queryByLabelText('Bob')).toBeNull());
+    fireEvent(window, new Event('focus'));
+    fireEvent(window, new Event('config-updated'));
+    expect(await screen.findByLabelText('Codex')).toBeTruthy();
+    await act(async () => resolvePrevious(previousResult));
+    expect(screen.queryByLabelText('Claude Code')).toBeNull();
+    expect(screen.getByLabelText('Codex')).toBeTruthy();
+  } finally {
+    list.mockRestore();
+  }
 });
 
 it('shows source settings inheritance instead of a separate permission choice for linked groups', async () => {

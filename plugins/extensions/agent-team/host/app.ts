@@ -1,16 +1,17 @@
 import type { AppMainHost, AppMainRegistration } from '@app-plugin/sdk/main';
 
-import { CollaborationGateway } from '../contracts/collaboration';
-import { settingsRecord, type AgentTeamKind } from '../contracts/agentTeamSettings';
-import { CollaborationCoordinator } from './collaboration/collaborationCoordinator';
-import { CollaborationStore, initializeCollaborationTables } from './data/collaborationStore';
-import { initializeTeamDiscussionTables, TeamDiscussionStore } from './data/teamDiscussionStore';
-import { AgentTeamSettingsService } from './data/agentTeamSettingsService';
-import { TeamDiscussionCoordinator } from './discussion/teamDiscussionCoordinator';
-import { AgentTeamLaunchCoordinator } from './launch/agentTeamLaunchCoordinator';
+import { type AgentTeamKind, settingsRecord } from '../contracts/agentTeamSettings';
+import { CollaborationGateway, type CollaborationRoom } from '../contracts/collaboration';
 import { TEAM_DISCUSSION_CHANNEL } from '../contracts/teamDiscussion';
 import { allowTeamCleanupGatewayRequest, TEAM_CLEANUP_GATEWAY_METHODS } from './cleanupGateway';
+import { CollaborationCoordinator } from './collaboration/collaborationCoordinator';
+import { AgentTeamSettingsService } from './data/agentTeamSettingsService';
+import { CollaborationStore, initializeCollaborationTables } from './data/collaborationStore';
+import { initializeTeamDiscussionTables, TeamDiscussionStore } from './data/teamDiscussionStore';
+import { TeamDiscussionCoordinator } from './discussion/teamDiscussionCoordinator';
 import { resolveTeamExecutionSession } from './executionSession';
+import { AgentTeamLaunchCoordinator } from './launch/agentTeamLaunchCoordinator';
+import { listTeamMemberCandidates, parseTeamMemberCandidateQuery } from './memberCandidates';
 
 /** App entry only. Never import this module from the native registration. */
 export function register(host: AppMainHost): AppMainRegistration {
@@ -37,6 +38,7 @@ export function register(host: AppMainHost): AppMainRegistration {
       getDatabase: host.getDatabase,
       getStore: host.getSessions,
       ensureReady: host.ensureReady,
+      gatewayRequestTimeoutMaxMs: host.gatewayRequestTimeoutMaxMs,
       requestGateway: host.requestGateway,
       requestConnectedGateway: host.requestConnectedGateway,
       onChanged: notifySessionsChanged,
@@ -48,9 +50,10 @@ export function register(host: AppMainHost): AppMainRegistration {
       getRouter: host.getExecution,
       getRuntime: host.getRuntime,
       requestGateway: host.requestGateway,
+      requestConnectedGateway: host.requestConnectedGateway,
       stopDiscussions: (id, settled) => getDiscussion().stopForSource(id, settled),
-      discussion: (id, input, identity, assertActive) =>
-        getDiscussion().fromAgent(id, input, identity, assertActive),
+      discussion: (id, input, identity, assertActive, expiresAt) =>
+        getDiscussion().fromAgent(id, input, identity, assertActive, expiresAt),
       createAssistant: host.createAssistant,
       onSessionsChanged: notifySessionsChanged,
     }));
@@ -84,9 +87,29 @@ export function register(host: AppMainHost): AppMainRegistration {
     if (typeof value !== 'string' || !value) throw new Error('collaborationInvalidMembers');
     return value;
   };
+  const displayMembers = <T extends CollaborationRoom>(room: T): T => {
+    const store = host.getSessions();
+    return {
+      ...room,
+      members: room.members.map(member => {
+        const name = store.getAgent(member.agentId)?.name;
+        return name ? { ...member, name } : member;
+      }),
+    };
+  };
   let creating: Promise<unknown> = Promise.resolve();
   const commands: AppMainRegistration['commands'] = [
-    { id: 'collaboration.list', invoke: result(() => roomStore().listRoomEntries()) },
+    {
+      id: 'members.candidates',
+      invoke: result(async input => {
+        const { useCase, permissionMode } = parseTeamMemberCandidateQuery(input);
+        const candidates = await listTeamMemberCandidates(
+          host.getSessions(), host.requestConnectedGateway, permissionMode, useCase,
+        );
+        return candidates.map(({ id, name, description }) => ({ id, name, description }));
+      }),
+    },
+    { id: 'collaboration.list', invoke: result(() => roomStore().listRoomEntries().map(displayMembers)) },
     {
       id: 'collaboration.read',
       invoke: result(id => {
@@ -94,6 +117,7 @@ export function register(host: AppMainHost): AppMainRegistration {
         if (!snapshot.room) return snapshot;
         return {
           ...snapshot,
+          room: displayMembers(snapshot.room),
           hasStoppableDiscussion: getDiscussion().metadata.hasStoppableWorkForSource(
             snapshot.room.anchorSessionId,
           ),

@@ -8,12 +8,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TeamDiscussionGateway } from '../../contracts/teamDiscussion';
 import type { executeGroupDiscussion } from '../../discussion/discussion-execution';
 import { registerDiscussionService } from '../../discussion/discussion-service';
+import { DiscussionLedger } from '../../runtime/discussion/ledger';
 import { discussionOperationId } from '../../runtime/discussion/receipt';
 import { createCustodyClientFixture, createNativeLifecycleFixture } from './fixtures/custodyClient';
 import { prepareTeamPluginData } from './fixtures/pluginData';
 
 const custody = createCustodyClientFixture();
 vi.mock('@runtime-services/sdk/custody-client', () => ({ createCustodyClient: () => custody }));
+vi.mock('@runtime-services/sdk/session-policy-owner-client', () => ({ createSessionPolicyOwnerClient: () => ({
+  isCurrent: () => true, bind: async () => true, inspect: async () => ({ state: 'unmanaged', generation: 0 }),
+}) }));
 beforeEach(() => custody.reset());
 
 const sdk = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -96,7 +100,15 @@ async function sourcePolicyFixture(policy: Record<string, unknown> = {}, partici
     entries.set(params.agentId!, updated);
     return updated as never;
   });
-  const gateway = vi.fn(async (_method, params) => {
+  const gateway = vi.fn(async (method, params) => {
+    if (methods.has(method)) {
+      let result: unknown, failure: { message: string } | undefined;
+      await methods.get(method)!({ params, respond: ((ok: boolean, value: unknown, error?: { message: string }) => {
+        if (ok) result = value; else failure = error;
+      }) as never });
+      if (failure) throw new Error(failure.message);
+      return result;
+    }
     const agentId = params.key.split(':')[1];
     entries.set(agentId, { ...entries.get(agentId)!, permissionMode: params.permissionMode });
   });
@@ -129,6 +141,7 @@ async function sourcePolicyFixture(policy: Record<string, unknown> = {}, partici
     },
     registerChannel: vi.fn(),
     registerTrustedToolPolicy: toolPolicy,
+    on: vi.fn(),
     registerGatewayMethod: (
       name: string,
       method: typeof methods extends Map<string, infer M> ? M : never,
@@ -194,10 +207,60 @@ async function sourcePolicyFixture(policy: Record<string, unknown> = {}, partici
   };
 }
 
+it('keeps a new all-builtin frozen room on the original source inheritance and native tool path', async () => {
+  const f = await sourcePolicyFixture();
+  for (const agentId of ['alice', 'bob']) f.entries.set(agentId, { ...f.entries.get(agentId)!,
+    agentRuntimeOverride: 'openclaw', providerOverride: 'internal', modelOverride: `${agentId}-frozen` } as never);
+  const executionSelections = ['alice', 'bob'].map(agentId => ({ agentId, selectionRevision: 1, origin: 'assistant-default',
+    selection: { runtimeId: 'openclaw', model: { kind: 'provider', ref: `internal/${agentId}-frozen` } },
+    modelRef: `internal/${agentId}-frozen`, create: false }));
+  const respond = vi.fn();
+  await f.methods.get(TeamDiscussionGateway.Prepare)!({ params: { roomId: 'room', cwd: f.root,
+    permissionMode: 'ask', sourceSessionId: 'source', summarySource: f.source, agentIds: ['alice', 'bob'], executionSelections }, respond });
+  expect(respond).toHaveBeenCalledWith(true, { members: expect.arrayContaining([
+    expect.objectContaining({ agentId: 'alice', frozenBuiltinModelRef: 'internal/alice-frozen' }),
+  ]) });
+  const prepared = respond.mock.calls[0][1].members;
+  expect(prepared.every((member: { runtimeId?: string }) => member.runtimeId === undefined)).toBe(true);
+  const validated = vi.fn();
+  await f.methods.get(TeamDiscussionGateway.Validate)!({
+    params: { room: f.params.room, send: f.params.send },
+    respond: validated,
+  });
+  expect(validated).toHaveBeenCalledWith(true, { valid: true });
+  expect(new DiscussionLedger(path.join(f.root, 'plugin-data', 'agent-team', 'discussion-receipts')).isManagedRoom('room')).toBe(false);
+  expect(await f.toolPolicy.mock.calls[0][0].evaluate({ toolName: 'read' }, {
+    sessionKey: 'agent:alice:agent-team:group:room', sessionId: 'native-alice', runId: 'native-builtin-run',
+  })).toBeUndefined();
+  const start = vi.fn();
+  await f.methods.get(TeamDiscussionGateway.Start)!({ params: { ...f.params, members: prepared }, respond: start });
+  expect(sdk.execute).toHaveBeenCalledWith(expect.objectContaining({
+    beforeParticipant: undefined,
+    cfg: expect.objectContaining({ agents: expect.objectContaining({ entries: expect.objectContaining({
+      alice: expect.objectContaining({ model: { primary: 'internal/alice-frozen', fallbacks: [] },
+        tools: { allow: ['read', 'exec'] } }),
+    }) }) }),
+  }));
+});
+
 it('starts a candidate discussion service before its cross-plugin proof can be published', async () => {
   custody.bind.mockResolvedValue(false);
   await sourcePolicyFixture();
   expect(custody.bind).not.toHaveBeenCalled();
+});
+
+it('leaves legacy group tools on their native policy while denying unowned runs of a persistently managed room', async () => {
+  const f = await sourcePolicyFixture();
+  const ledger = new DiscussionLedger(path.join(f.root, 'plugin-data', 'agent-team', 'discussion-receipts'));
+  ledger.markManagedRoom('new-managed');
+  const policy = f.toolPolicy.mock.calls[0][0];
+  await expect(policy.evaluate({ toolName: 'read', params: {} }, {
+    sessionKey: 'agent:alice:agent-team:group:room', sessionId: 'native-alice', runId: 'legacy-run',
+  })).resolves.toBeUndefined();
+  await expect(policy.evaluate({ toolName: 'read', params: {} }, {
+    sessionKey: 'agent:alice:agent-team:group:new-managed', sessionId: 'native-alice', runId: 'unowned-run',
+  })).resolves.toMatchObject({ allow: false });
+  await f.service.stop();
 });
 
 it.each([
@@ -281,11 +344,13 @@ it.each(['stop', 'abort', 'authority'] as const)(
       hasCurrentClientAuthority: () => authority,
     });
     await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
-    if (changed === 'stop') await f.service.stop();
+    const stopping = changed === 'stop' ? f.service.stop() : undefined;
+    if (changed === 'stop') expect(respond).not.toHaveBeenCalled();
     else if (changed === 'abort') controller.abort();
     else authority = false;
     resolve(true);
     await running;
+    await stopping;
     expect(respond).toHaveBeenCalledWith(
       false,
       undefined,
@@ -316,7 +381,7 @@ it('keeps accepted discussion work bound to the service after its opening reques
     });
     return new Promise<void>(resolve => {
       finish = () => {
-        options.onOutcome('alice', 'completed');
+        options.onOutcome('alice', 'completed', 'accepted');
         resolve();
       };
     });
@@ -355,7 +420,7 @@ it('enrolls exact native execution identities and cleanup without copying discus
   };
   sdk.execute.mockImplementation(async (options: Parameters<typeof executeGroupDiscussion>[0]) => {
     options.onExecution?.({ ...execution, outcome: 'running' });
-    options.onOutcome?.('alice', 'completed');
+    options.onOutcome?.('alice', 'completed', 'actual-run');
   });
   await fixture.methods.get(TeamDiscussionGateway.Start)!({
     params: fixture.params,
@@ -454,7 +519,7 @@ it('refreshes existing member policy from the exact source without replacing ses
     inheritedToolDeny: undefined,
     toolOverrides: undefined,
   });
-  expect(fixture.toolPolicy).not.toHaveBeenCalled();
+  expect(fixture.toolPolicy).toHaveBeenCalledOnce();
 });
 
 it('creates independent members and copies source selection without linking its operator-owned session', async () => {
@@ -762,6 +827,7 @@ it.each(['before-rejection', 'after-rejection'] as const)(
       },
       registerChannel: vi.fn(),
       registerTrustedToolPolicy: vi.fn(),
+      on: vi.fn(),
       registerGatewayMethod: (
         name: string,
         method: typeof methods extends Map<string, infer M> ? M : never,
@@ -771,7 +837,7 @@ it.each(['before-rejection', 'after-rejection'] as const)(
     } as never);
     await service!.start({ stateDir: root });
     let reject!: (error: Error) => void;
-    let outcome!: (agentId: string, state: string) => void;
+    let outcome!: (agentId: string, state: string, runId: string) => void;
     sdk.execute.mockImplementation(options => {
       outcome = options.onOutcome;
       options.onExecution({
@@ -809,7 +875,7 @@ it.each(['before-rejection', 'after-rejection'] as const)(
       respond: stopped,
     });
     if (timing === 'before-rejection') {
-      outcome('alice', 'cancelled');
+      outcome('alice', 'cancelled', 'native');
       const status = vi.fn();
       await methods.get(TeamDiscussionGateway.Status)!({
         params: { roomId: 'room', discussionId: 'batch' },
@@ -832,7 +898,7 @@ it.each(['before-rejection', 'after-rejection'] as const)(
         undefined,
         expect.objectContaining({ message: 'teamDiscussionBusy' }),
       );
-      outcome('alice', 'cancelled');
+      outcome('alice', 'cancelled', 'native');
     }
     const status = vi.fn();
     await methods.get(TeamDiscussionGateway.Status)!({

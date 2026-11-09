@@ -1,14 +1,13 @@
-import { ChevronRightIcon } from '@heroicons/react/24/outline';
-import type { CollaborationRoom } from '../../../contracts/collaboration';
-import { useEffect, useState } from 'react';
-import { useSelector } from '../state';
-
-import { coworkService } from '../state';
 import type { CoworkSessionSummary } from '@app-plugin/sdk/application';
-import { i18nService } from '../ui';
-import type { RootState } from '../state';
+import { ChevronRightIcon } from '@heroicons/react/24/outline';
+import { useEffect, useState } from 'react';
 
+import type { CollaborationRoom } from '../../../contracts/collaboration';
 import { COLLABORATION_PALETTE } from '../shared/collaborationPalette';
+import type { RootState } from '../state';
+import { useSelector } from '../state';
+import { coworkService } from '../state';
+import { i18nService } from '../ui';
 
 type Detail = Awaited<ReturnType<typeof coworkService.getSessionDetails>>;
 
@@ -54,7 +53,8 @@ export default function CollaborationTaskDetails({
       <ul className="space-y-2">
         {room.members.map((member, index) => {
           const row = rows?.[index];
-          const name = agents.find(agent => agent.id === member.agentId)?.name || member.agentId;
+          const name =
+            agents.find(agent => agent.id === member.agentId)?.name || member.name || member.agentId;
           return (
             <li key={member.sessionId}>
               <button

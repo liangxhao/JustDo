@@ -1,4 +1,12 @@
+import type {
+  AgentExecutionSelection,
+  AgentExecutionSelectionOrigin,
+  SessionExecutionBindingMetadata,
+} from '@app-plugin/sdk/agent-execution';
+import type { AppMainHost } from '@app-plugin/sdk/main';
 import type { PermissionMode } from '@runtime-services/sdk/permissions';
+
+export type TeamHostGatewayRequest = AppMainHost['requestGateway'];
 
 /** Live host capabilities. The plugin never imports or owns the application's controllers. */
 export interface TeamHostSession {
@@ -20,6 +28,14 @@ export interface TeamHostAgent {
   description: string;
   model: string;
   enabled: boolean;
+  deletedAt?: number | null;
+  executionSelection?: AgentExecutionSelection;
+  executionRevision?: number;
+  runtimeTargetId?: string;
+}
+
+export interface TeamHostRuntimeAgent extends TeamHostAgent {
+  runtimeTargetId: string;
 }
 
 export interface TeamHostRun {
@@ -32,9 +48,11 @@ export interface TeamHostRun {
 
 export interface TeamHostStore {
   getSession(id: string): TeamHostSession | null;
+  getSessionExecutionBinding?(id: string): SessionExecutionBindingMetadata | null;
   getSessionByNativeKey(key: string): TeamHostSession | null;
   getAgent(id: string): TeamHostAgent | null;
   listAgents(): TeamHostAgent[];
+  listRuntimeAgents?(): TeamHostRuntimeAgent[];
   getSessionRuns(sessionId: string): TeamHostRun[];
   getSessionRunByClientTurnId(clientTurnId: string): TeamHostRun | null;
   getGoalExecutionSnapshot(sessionId: string): unknown;
@@ -48,11 +66,30 @@ export interface TeamHostStore {
     permissionMode?: PermissionMode,
     modelRef?: string,
   ): TeamHostSession;
+  createSessionWithExecution?(input: {
+    title: string;
+    cwd: string;
+    executionMode?: TeamHostSession['executionMode'];
+    skillIds?: string[];
+    agentId: string;
+    permissionMode?: PermissionMode;
+    modelRef?: string;
+    requirePolicyOwner?: boolean;
+    execution: {
+      selection: AgentExecutionSelection;
+      sourceRevision: number | null;
+      origin: AgentExecutionSelectionOrigin;
+      preparedModelRef?: string;
+    };
+  }): TeamHostSession;
   deleteSession(sessionId: string): void;
 }
 
 export interface TeamHostRouter {
-  prepareSession(sessionId: string): Promise<{ sessionKey: string; gatewaySessionId: string }>;
+  prepareSession(sessionId: string, options?: {
+    requiredUseCase?: 'conversation' | 'collaboration' | 'discussion' | 'organizer';
+    modelRef?: string;
+  }): Promise<{ sessionKey: string; gatewaySessionId: string }>;
   getSessionRuntimeStatus(
     sessionId: string,
     options?: {

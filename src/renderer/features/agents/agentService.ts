@@ -15,6 +15,8 @@ class AgentService {
           description: a.description,
           icon: a.icon,
           model: a.model ?? '',
+          executionSelection: a.executionSelection,
+          executionRevision: a.executionRevision,
           enabled: a.enabled,
           deletedAt: a.deletedAt,
           isDefault: a.isDefault,

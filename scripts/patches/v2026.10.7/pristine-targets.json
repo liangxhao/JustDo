@@ -457,6 +457,15 @@
         "dist/agents-models-skills-Bqpau12X.mjs",
         "dist/skills-Y9xSqBdN.mjs"
       ]
+    },
+    {
+      "file": "050-harness-workspace-file-access.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/execution-environment-vhGltHa_.mjs",
+        "dist/config-contracts-Db6WHFol.d.ts"
+      ]
     }
   ],
   "targets": [
@@ -831,6 +840,10 @@
     {
       "file": "dist/settled-turn-finalization-result-36KdhcIS.mjs",
       "sha256": "f79771bb01f3a2492d8eb95224ba704ec384ffaf21e138938c32ebe3f87f6b95"
+    },
+    {
+      "file": "dist/execution-environment-vhGltHa_.mjs",
+      "sha256": "9cf18569b4f426a6e24f6be3115155b3c477fb943730aff31c2220d4e08afd6f"
     }
   ]
 }

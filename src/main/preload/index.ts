@@ -857,6 +857,7 @@ contextBridge.exposeInMainWorld('electron', {
     },
   },
   agents: {
+    runtimes: () => ipcRenderer.invoke(AgentIpc.Runtimes),
     delete: (agentId: string) => ipcRenderer.invoke(AgentIpc.Delete, agentId),
     save: (input: AgentProfileInput) => ipcRenderer.invoke(AgentIpc.Save, input),
     readFile: (agentId: string, name: AgentFileName) =>

@@ -22,6 +22,10 @@ import {
 } from '../../../../plugins/extensions/runtime-services/contracts/model-auth';
 import { SPEECH_SYNTHESIS_METHOD } from '../../../../plugins/extensions/runtime-services/contracts/speech';
 import runtimeServicesPlugin from '../../../../plugins/extensions/runtime-services/index';
+import {
+  SESSION_POLICY_OWNER_METHOD,
+  SESSION_POLICY_OWNER_POLICY,
+} from '../../../../plugins/extensions/runtime-services/sdk/session-policy-owner';
 
 const sdk = vi.hoisted(() => ({
   getSessionEntry: vi.fn(),
@@ -232,6 +236,12 @@ describe('runtime services startup and progress', () => {
       registerService,
       registerRuntimeLifecycle,
     } = registerPlugin();
+    expect(registerGatewayMethod).toHaveBeenCalledWith(SESSION_POLICY_OWNER_METHOD, expect.any(Function), {
+      scope: 'operator.admin', profileAccess: 'independent',
+    });
+    expect(registerTrustedToolPolicy).toHaveBeenCalledWith(expect.objectContaining({
+      id: SESSION_POLICY_OWNER_POLICY, evaluate: expect.any(Function),
+    }));
     expect(registerGatewayMethod).toHaveBeenCalledWith(
       'runtimeServices.historyDetails',
       expect.any(Function),

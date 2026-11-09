@@ -52,6 +52,13 @@ adapter 内实现最小化的认证衔接，并验证文件权限、刷新流程
 
 测试时至少覆盖“未登录”“凭据过期”“凭据格式损坏”和“登录状态有效”四种情况。
 
+Claude ACP 委派和托管会话通过锁定的 Claude ACP 0.85.1 与 Claude Code 2.1.259 接入
+Claude 用户设置。当部署进程未提供认证或路由时，启动器从 `CLAUDE_CONFIG_DIR/settings.json`
+（默认 `~/.claude/settings.json`）读取明确配置的 HTTP(S) 端点和一项 API key 或
+bearer token，并保留同一配置中的 Claude 原生模型 ID。启动器只向当前适配器进程传递这些值。
+此回退关闭文件系统设置来源和隐式 MCP 服务器，避免工作目录中的设置重定向凭据。ACPX
+明确提供的工具服务器和代理权限继续经原有准入。托管会话还会校验已锁定的设置和工具策略。
+
 ## 进程生命周期
 
 取消当前回合与关闭会话是两件事：取消应停止当前工作，会话是否保留由原生生命周期决定；
@@ -77,6 +84,8 @@ Skills 不因开启 MCP 自动共享。外部 Agent 可使用它自身支持的�
 
 `acpx.agent.doctor` 只证明启动和基础 ACP 初始化；未启用但已登记的项可诊断，诊断不能扩大任务准入。应区分缺失程序、协议错误、启动超时与握手后的认证失败，不能把一次 doctor 成功宣称为任务、权限、模型或取消均验收。
 
+原生 `sessions_spawn(runtime="acp")` 使用外部 Agent 的 ACP 目标配置。使用内置 `opencode acp` 命令时，OpenCode 2.2.7 的首个无 MCP 会话可能在项目插件激活期间返回 `ServiceUnavailableError`。启动器仅在同一进程提供了同一工作目录前后完整、一致的会话清单时，再发出一次该 `session/new`。恢复条件不足时返回原错误。已建立会话的操作及用户输入各按原请求执行。
+
 启动探测默认关闭，避免缺失可选 adapter 使整个后端不健康。连接超时约束启动和控制操作，不代替原生整轮时限。停止服务必须等待会话和诊断清理完成；清理失败时，不在该服务实例上激活替代 owner。恢复只使用精确未消费的 resumable 记录，不继承前次 Gateway 的进程租约。
 
 Windows 命令包装器、隔离认证、平台依赖裁剪和来源记录见 [README](overview.md) 与 [UPSTREAM](../../../../plugins/extensions/acpx/UPSTREAM.md)。包内实现不导入宿主应用源码，也不把 Core 调度和持久任务状态移进插件。
@@ -90,3 +99,171 @@ Windows 命令包装器、隔离认证、平台依赖裁剪和来源记录见 [R
 包内 `tests/`、`src/*.test.ts` 及注册入口测试覆盖认证、命令 shim、运行代次、session owner、reset／恢复、进程租约、reaper、runtime proxy 和 service lifecycle。测试工作区必须提供匹配的原生 SDK。宿主另测产品目录／设置、MCP 投影、安装包归档以及禁止运行时安装时的真实握手和任务。
 
 正式接入须覆盖非 ASCII 路径、协议污染、格式错误、非零退出、未登录／过期凭据、所有已声明权限与恢复能力；纯聊天、模拟进程和合成协议测试不能替代真实 CLI 及最终安装包验收。每个目标平台记录实际版本、认证前提、通过项及未验证项。
+
+## Ordinary-session tool policy
+
+The initial supported policy is local full-permission execution through the
+Gateway tool surface. Other permission modes, sandbox execution and organizer
+roles require their own qualification. Native CLI tools, ambient MCP,
+plugins, skills and uncontrolled project/user settings are disabled by versioned
+adapters. Unknown adapter/CLI policy versions fail closed. A successful ACP
+handshake or installation is not a qualification.
+
+The managed adapters support the configured `tools.fs.workspaceOnly` policy in
+ordinary local sessions. The Gateway classifies the run and the ACPX bridge
+applies the effective workspace restriction through the bound host file tools
+at the confirmed session root. Shell execution follows its own Gateway policy.
+Native placement and additional workspace requirements still apply before a
+managed adapter is launched.
+
+Scheduled jobs, heartbeat, memory maintenance and overflow continuation are not
+qualified by conversation support. Their specialized authority envelopes are
+rejected before host-tool construction or CLI launch; this adapter does not
+recreate their native permission rules.
+
+`acp-claude` currently requires Claude ACP 0.85.1 and Claude Code 2.1.259.
+Every launch checks the actual native executable version and requires an explicit
+`ANTHROPIC_BASE_URL`; there is no default public endpoint. New, loaded and resumed
+sessions use the same restricted tool/settings policy. Programmatic settings
+disable native hooks, command plugin sources and Claude.ai connectors. Native
+catalog IDs such as `sonnet` retain their native meaning; an unresolved `default`
+alias is rejected instead of being replaced with a model from another provider.
+The fixed SDK session title suppresses the locked adapter's idle title helper
+when its persisted custom-title metadata is readable. Normal new/load/resume
+acceptance observed no extra model requests; this is not a hard RPC fence for
+arbitrary metadata I/O failure. Tool and MCP admission retain their own checks.
+
+`acp-codex` requires Codex ACP 2.1.1 and codex-cli 0.166.0-alpha.5.1,
+0.166.0-alpha.6, 0.167.0-alpha.3.2 or 0.167.0-alpha.4.1. It offers
+`gpt-5.4`. Its configured custom provider must have an explicit HTTP
+endpoint. The private home imports only that provider's routing and the owning
+prepared authentication, without importing native MCP, plugin or project settings.
+Each native session has its own home; catalog discovery uses a separate temporary
+scope. The app-server proxy supplies no native execution environments for every
+model turn and admits only this attempt's prepared MCP server. Cold resume restores
+metadata and applies the same execution fence before any model turn starts.
+
+`acp-opencode`, `acp-deepseek-harness` and `acp-hermes` use the same managed
+ACPX transport with separate versioned launch policies. Each exact session has
+a private native home and working directory. Gateway keeps the admitted project
+root, composes the assistant role and project rules, and owns tool calls through
+the run's MCP grant. Catalog probes use temporary homes and do not submit a turn.
+
+| Managed runtime | Installed version and model route |
+| --- | --- |
+| OpenCode | OpenCode 2.2.7, with an explicitly configured default `provider/model` using its built-in OpenAI-compatible transport. The launcher reads global `opencode.json` and `opencode.jsonc`, then any explicit configuration file and inline configuration, including compatible CC-Switch settings. Route settings follow that order and provider restrictions use native precedence. Active machine/MDM OpenCode configuration must be absent for this policy. |
+| DeepSeek Harness | The npm CLI `@deepseek-ai/dsh` 0.2.3-alpha.3 and a compatible installed Node version (`^24.22.3` or `>=26.13.1`). The isolated ACP profile registers `deepseek-flash` with an explicit Messages-compatible `DEEPSEEK_BASE_URL` and `DEEPSEEK_API_KEY` pair, from the process environment or the native `DSH_HOME/.env`. |
+| Hermes | Hermes 0.21.6 from revision `dce1e9b37581dd62e480a9064dc04a709c2940d3`, installed with Python and the pinned ACP dependencies. The managed entry requires a `custom` Chat Completions route with an explicit context size of at least 64000 tokens. It accepts the custom endpoint's key from the same profile's `.env` and its per-model context in both `custom_providers` and `providers` configuration. `HERMES_PYTHON_EXECUTABLE` can identify the interpreter from the installed environment. |
+
+The native ACP policies advertise only the selected route returned by the ACP
+session. A new automatic group resolves that runtime's current default. An
+existing member keeps its fixed model selection. Changing a model or installing
+a different CLI version requires the corresponding native checks to succeed.
+When an OpenCode layer changes the effective endpoint, the new route requires
+a credential selected for that endpoint.
+
+DeepSeek Harness can persist a queued input before the result reaches ACPX.
+Its managed run records the exact pending submission before dispatch. A
+confirmed completion and transcript commit, or cancellation before the ACP
+backend receives the turn, can clear the record after transport cleanup. If
+ACPX cannot prove whether DeepSeek accepted or drained the input, the original
+native session stays fenced. Starting a new discussion or a new collaboration
+from a new source session creates a separate execution identity.
+
+Discussion qualification is narrower than conversation support:
+
+| Runtime policy | Conversation and collaboration | Discussion member |
+| --- | --- | --- |
+| Claude Code 2.1.259 / Claude ACP 0.85.1 | Verified native catalog | `sonnet` |
+| Codex 0.166.0-alpha.5.1 / Codex ACP 2.1.1 | `gpt-5.4` | Unqualified |
+| Codex 0.166.0-alpha.6 / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
+| Codex 0.167.0-alpha.3.2 / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
+| Codex 0.167.0-alpha.4.1 / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
+| OpenCode 2.2.7 | Exact configured default | Same verified route |
+| DeepSeek Harness 0.2.3-alpha.3 | `deepseek-flash` | Same verified route |
+| Hermes 0.21.6 / pinned ACP policy | Exact configured `custom` model | Same verified route |
+
+The runtime list advertises whether any model has this capability; resolution
+returns the selected model's qualified uses. Each group run checks its actual
+factory policy again, and the Codex proxy binds startup to the exact attested CLI
+version. A model or CLI change cannot borrow another selection's qualification.
+Exact run inspection reports qualified uses for the fixed model once ACP
+submission starts. The Gateway can inspect that live producer from a separate
+ACPX registration bound to the same active backend. The execution registration
+owns the transport and tool grant. Proof expires with the grant or backend
+ownership.
+
+Group members receive the real native group context, their own canonical role
+files and the project `AGENTS.md`. Native group privacy filtering excludes
+private canonical memory. The optional owning discussion plugin supplies the
+source ceiling, participant permits and public native delivery; its persistent
+Required policy-owner enrollment remains a negative fence after disable or
+restart. These capabilities do not qualify external organizers.
+
+The 2026-11-06 private loopback acceptance passed two rounds with owned OpenClaw, Claude Code
+and Codex members plus a borrowed OpenClaw source: eight distinct whole runs,
+owned-member Gateway reads, native public mirrors, and one source summary with an
+exact successful whole terminal and settled Required receipt. The same checks
+passed after cold restart with the original native identities. Active bare-group
+and disabled-owner direct inputs submitted no model request; both CLI members
+also passed held-request Stop and cleanup. A source `read` denial reached the
+actual native MCP target, returned no file result and settled cleanup.
+That fixture returned text directly for the borrowed source; its reads,
+canonical role, group context and canonical MEMORY exclusion were not checked.
+
+The 2026-11-10 private acceptance separately qualified Codex 0.167.0-alpha.3.2
+with two OpenClaw assistants. Collaboration passed six actual deliveries,
+including an OpenClaw-to-Codex relay, exact whole outcomes, native history and
+source/producer cleanup. A fresh group passed two rounds with all three members
+actually reading, checking canonical roles and group context, excluding canonical
+MEMORY, and publishing six native replies. Its separate source summary required
+an exact successful whole and settled Required cleanup. The borrowed source now
+uses native group context on its existing session; its summary remains direct.
+These are real CLI/Gateway/coordinator paths with controlled loopback model
+responses and fixture product/profile ports; they do not establish autonomous
+model organization, full UI acceptance or group Stop/restart on the new CLI.
+
+The 2026-11-12 Windows probes qualified Codex 0.167.0-alpha.4.1 with
+Codex ACP 2.1.1, policy version 1 and `gpt-5.4`. The private collaboration
+and group runs each included two OpenClaw assistants, Claude Code 2.1.259
+with `sonnet`, and Codex. Collaboration verified six deliveries and three
+worker runs. Group discussion verified two rounds, eight exact participant
+runs and one source summary. Both runs used real CLIs, Gateway tools and
+native history with controlled loopback model responses.
+
+The external-agent settings remain an additional permission ceiling. This first
+full-session subset also requires external-agent tool permission **Full access**
+(`permissionMode: approve-all` in ACPX configuration). Read-only and deny-all
+external settings reject ordinary harness execution even if the conversation
+itself has full permission. Both checks are repeated for each tool invocation;
+selecting a runtime never upgrades either permission setting.
+
+Each attempt receives one immutable tool grant bound to the original native
+session incarnation, run and plugin generation. MCP parameters cannot choose
+another run or tool-call identity. Calls pass native policy, hooks, argument and
+result middleware, and permission checks. Stop revokes admission, joins in-flight
+tools and native process cleanup, and prevents a replacement turn if cleanup is
+uncertain. Native history and whole-run terminal receipts remain authoritative.
+Compact Tool Search and Code Mode targets use the same native invocation boundary;
+delivery facts come from the executed target's receipt before result presentation.
+Every turn reloads canonical assistant-role files and the admitted project's root
+`AGENTS.md` through native context filtering and budgets. Project-local memory or
+persona files do not replace the canonical assistant role. Restoring an external session
+preserves its identity while applying current instructions and a fresh tool grant.
+
+Before external submission, every attempt honors the native `before_agent_run`
+input gate after prompt admission. A rejection never submits the input to the
+external session. Its native disposition references the exact admitted entry,
+which is excluded from later hook context and external history deltas while the
+original native history remains authoritative. A pending file containing only
+the native identity and run reference is committed before admission. A failed
+disposition write or cancellation retains that negative fence across restart
+and refuses continuation; it is never removed by an automatic replay or retry.
+A new native session incarnation has a separate identity.
+
+See [UPSTREAM.md](../../../../plugins/extensions/acpx/UPSTREAM.md) for the three-way source comparison, retained
+customizations, automated checks and remaining real-agent acceptance work.
+
+## 输入处置持久负记录
+
+ACPX 在 `stateDir/acpx/managed-input-dispositions/` 按 `[agentId, key, SID]` 的 SHA-256 保存输入门禁的 pending 负记录，只含身份、runId、随机登记 ID 和状态。存在门禁时先持久记录，再提交原生 user row；通过门禁才清除，拒绝则先在原生 transcript 写入关联精确 admitted entry ID 的脱敏处置。后续 hook 上下文和 ACP delta 排除该被拒输入，原始历史仍由原生保存。清除须核对本轮原始记录，处置写入失败、取消或读取不明时保留 pending 并跨重启拒绝续体，不自动清除或重发；新 SID 不继承旧记录。该文件不保存正文、凭据或模型授权。

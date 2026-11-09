@@ -136,11 +136,11 @@ async function precompileOpenClawExtensions(runtimeDir, options = {}) {
     const manifest = fs.existsSync(manifestPath)
       ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
       : {};
+    const preservePackageLayout = pkg.openclaw?.runtimeBundled === true ||
+      pkg.openclaw?.build?.bundleFromSource === true;
     const declaredEntries = [
       manifest.capabilityCatalogEntry,
-      ...(pkg.openclaw?.runtimeBundled === true || pkg.openclaw?.build?.bundleFromSource === true
-        ? (pkg.openclaw?.build?.workerEntries ?? [])
-        : []),
+      ...(preservePackageLayout ? (pkg.openclaw?.build?.workerEntries ?? []) : []),
     ];
     for (const entryRel of declaredEntries) {
       if (typeof entryRel !== 'string' || !/\.(?:ts|mts|cts)$/.test(entryRel)) continue;
@@ -204,11 +204,11 @@ async function precompileOpenClawExtensions(runtimeDir, options = {}) {
                 chunkNames: 'runtime-[name]-[hash]',
               }
             : { outfile: outFile }),
-          // Bundle all dependencies except SDK imports (resolved by jiti at runtime).
-          // This inlines typebox and other small deps so the runtime
-          // doesn't need them in node_modules.
+          // Match resource sync for source-bundled packages so dependencies can
+          // still load their workers and native assets next to their own modules.
+          // Other extensions continue to inline dependencies except native SDKs.
           external: [...SDK_EXTERNALS, ...NATIVE_EXTERNALS],
-          ...(pkg.openclaw?.runtimeBundled === true ? { packages: 'external' } : {}),
+          ...(preservePackageLayout ? { packages: 'external' } : {}),
           plugins: [appSdkSourcesPlugin, openclawInternalsPlugin],
           // Silence warnings about __dirname/__filename in ESM
           logLevel: 'warning',

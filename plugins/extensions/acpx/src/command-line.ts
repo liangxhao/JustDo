@@ -4,6 +4,14 @@ import { normalizeOptionalLowercaseString } from 'openclaw/plugin-sdk/string-coe
 import { CODEX_ACP_PACKAGE } from './codex-adapter.js';
 
 export type AcpxAgentCommand = string | string[];
+export const OPENCODE_ACP_WRAPPER_NAME = 'opencode-acp-wrapper.mjs';
+export const NATIVE_ACP_WRAPPER_NAME = 'native-acp-wrapper.mjs';
+export const GENERATED_WRAPPER_BASENAMES: ReadonlySet<string> = new Set([
+  'codex-acp-wrapper.mjs',
+  'claude-agent-acp-wrapper.mjs',
+  OPENCODE_ACP_WRAPPER_NAME,
+  NATIVE_ACP_WRAPPER_NAME,
+]);
 
 /** Serialization used only by generated JavaScript wrappers. */
 export function quoteCommandPart(value: string): string {

@@ -1,0 +1,432 @@
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+
+import type { AgentHarnessV2 } from 'openclaw/plugin-sdk/agent-harness-runtime';
+
+import type { OpenClawPluginApi } from '../runtime-api.js';
+import { MANAGED_AGENT_DEFINITIONS, type ManagedAgentRuntimeDescriptor } from './agent-runtime-candidates.js';
+import { createManagedInputDisposition } from './harness/input-disposition.js';
+import type { ActiveHarnessRun } from './harness/managed-harness.js';
+import { isNativeAcpTarget, type ManagedHarnessPolicy, verifiedDiscussionModels } from './harness/runtime-qualification.js';
+import { managedHarnessSupport, managedHarnessToolPolicy } from './harness/runtime-support.js';
+import type { CompleteAcpxRuntime } from './runtime-proxy.js';
+
+type HarnessServer = Parameters<
+  NonNullable<CompleteAcpxRuntime['createHarnessRuntime']>
+>[0]['mcpServer'];
+type Target = (typeof MANAGED_AGENT_DEFINITIONS)[number]['target'];
+type RuntimeConfig = ReturnType<OpenClawPluginApi['runtime']['config']['current']>;
+type CatalogObservation = {
+  settings: string;
+  models: ReadonlyMap<string, { id: string; name: string }>;
+  policy?: ManagedHarnessPolicy;
+};
+type Catalogs = Map<Target, CatalogObservation>;
+type PublishedRun = {
+  readonly run: ActiveHarnessRun;
+  isCurrent(): boolean;
+};
+const CATALOGS_KEY = Symbol.for('acpx.managed-model-catalogs');
+const RUNS_KEY = Symbol.for('acpx.managed-run-proofs');
+const processState = process as typeof process & {
+  [CATALOGS_KEY]?: WeakMap<object, Catalogs>;
+  [RUNS_KEY]?: WeakMap<object, Map<string, PublishedRun>>;
+};
+
+function isTargetEnabled(config: RuntimeConfig, target: Target): boolean {
+  return config.plugins?.enabled !== false && config.plugins?.entries?.acpx?.enabled !== false &&
+    config.acp?.allowedAgents?.includes(target) === true;
+}
+
+function catalogSettings(config: RuntimeConfig, target: Target): string | undefined {
+  const settings = config.plugins?.entries?.acpx?.config;
+  if (!isTargetEnabled(config, target) || settings?.permissionMode !== 'approve-all') return undefined;
+  const serialized = JSON.stringify(settings, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value,
+  );
+  return createHash('sha256').update(serialized).digest('hex');
+}
+
+type RuntimeState = {
+  target: Target;
+  runtimeId: string;
+  label: string;
+  catalogModelIds?: readonly string[];
+  discussionDefaultModelId?: string;
+  registered: boolean;
+  disposed?: boolean;
+  publication?: { catalogs: Catalogs; observation: CatalogObservation };
+};
+
+/** Lightweight registration; no executor, credential read or CLI process at startup. */
+export function registerManagedAgentHarnesses(
+  api: OpenClawPluginApi,
+  getRuntime: () => Promise<CompleteAcpxRuntime>,
+  getBackendOwner?: () => object | undefined,
+) {
+  // The Gateway and execution can load separate registrations of this plugin.
+  // Only the active backend can observe the owner's catalog and live run proof.
+  const catalogsByOwner = (processState[CATALOGS_KEY] ??= new WeakMap());
+  const runsByOwner = (processState[RUNS_KEY] ??= new WeakMap());
+  const localOwner = {};
+  const backendOwner = getBackendOwner ?? (() => localOwner);
+  const ownerGeneration = randomUUID();
+  const localRuns = new Map<string, { runtimeId: string; retire(): void }>();
+  const catalogOwners = new Map<Target, Set<() => Promise<void>>>();
+  const states: RuntimeState[] = MANAGED_AGENT_DEFINITIONS.map(definition => ({
+    ...definition,
+    runtimeId: `acp-${definition.target}`,
+    registered: false,
+  }));
+  const runKey = (value: {
+    runtimeId: string;
+    sessionKey: string;
+    sessionId: string;
+    runId: string;
+  }) => JSON.stringify([value.runtimeId, value.sessionKey, value.sessionId, value.runId]);
+  const enabled = (state: RuntimeState) =>
+    !state.disposed && isTargetEnabled(api.runtime.config.current(), state.target);
+  const targetPolicyAllowed = () =>
+    api.runtime.config.current().plugins?.entries?.acpx?.config?.permissionMode === 'approve-all';
+  const readCatalog = (state: RuntimeState, config = api.runtime.config.current()) => {
+    if (state.disposed) return undefined;
+    const owner = backendOwner();
+    const observation = owner && catalogsByOwner.get(owner)?.get(state.target);
+    return observation && observation.settings === catalogSettings(config, state.target)
+      ? observation : undefined;
+  };
+  const retractCatalog = (state: RuntimeState, publication = state.publication) => {
+    if (publication && publication.catalogs.get(state.target) === publication.observation)
+      publication.catalogs.delete(state.target);
+  };
+  const qualification = (state: RuntimeState, catalog = readCatalog(state)) =>
+    !targetPolicyAllowed()
+      ? { supported: false, reason: 'target-permission-restriction' }
+      : catalog
+        ? { supported: true }
+        : { supported: false, reason: 'runtime-policy-check-required' };
+  const createRuntime = async (
+    state: RuntimeState,
+    mcpServer: HarnessServer,
+    modelId?: string,
+    cwd?: string,
+    scopeKey?: string,
+  ) => {
+    const runtime = await getRuntime();
+    if (!runtime.createHarnessRuntime)
+      throw new Error('The prepared ACP runtime cannot create isolated run transports.');
+    return runtime.createHarnessRuntime({
+      target: state.target,
+      mcpServer,
+      modelId,
+      cwd,
+      scopeKey,
+    });
+  };
+  for (const state of states) {
+    if (typeof api.registerAgentHarness !== 'function') continue;
+    let loaded:
+      | ReturnType<(typeof import('./harness/managed-harness.js'))['createManagedAcpHarness']>
+      | undefined;
+    const load = async () =>
+      (loaded ??= (await import('./harness/managed-harness.js')).createManagedAcpHarness({
+        target: state.target,
+        generation: ownerGeneration,
+        inputDispositions: createManagedInputDisposition(path.join(api.runtime.state.resolveStateDir(), 'acpx', 'managed-input-dispositions')),
+        isEnabled: () => enabled(state),
+        qualification: () => qualification(state),
+        isModelSupported: id => readCatalog(state)?.models.has(id) === true,
+        isDiscussionModelSupported: id => {
+          const catalog = readCatalog(state);
+          return catalog?.models.has(id) === true && verifiedDiscussionModels(catalog.policy).includes(id);
+        },
+        createRuntime: (server, input) =>
+          createRuntime(
+            state,
+            server,
+            input.modelId,
+            input.workspaceDir,
+            JSON.stringify([input.agentId, input.sessionKey, input.sessionId]),
+          ),
+        onRun: run => {
+          const owner = backendOwner() ?? localOwner;
+          const key = runKey(run);
+          const published = runsByOwner.get(owner) ?? new Map<string, PublishedRun>();
+          if (localRuns.has(key) || published.has(key))
+            throw new Error('The exact managed ACP run is already registered.');
+          const proof: PublishedRun = {
+            run,
+            isCurrent: () => backendOwner() === owner && run.isCurrent(),
+          };
+          const retire = () => {
+            if (published.get(key) === proof) published.delete(key);
+            if (localRuns.get(key)?.retire === retire) localRuns.delete(key);
+          };
+          localRuns.set(key, { runtimeId: run.runtimeId, retire });
+          published.set(key, proof);
+          runsByOwner.set(owner, published);
+          return retire;
+        },
+      }));
+    const harness: AgentHarnessV2 = {
+      id: state.runtimeId,
+      label: `Managed ${state.label}`,
+      authBootstrap: 'harness',
+      autoSelection: { providerIds: [] },
+      ...managedHarnessToolPolicy,
+      supports: context => {
+        const catalog = readCatalog(state);
+        return context.modelId && catalog?.models.has(context.modelId)
+          ? managedHarnessSupport(context, state.runtimeId, enabled(state), qualification(state, catalog))
+          : {
+              supported: false,
+              reason: 'Choose a model from the verified native runtime catalog.',
+            };
+      },
+      loadModelCatalog: async params => {
+        const catalog = readCatalog(state, params.config);
+        return {
+          outcomes: [{ provider: state.runtimeId, status: catalog ? 'ready' : 'unavailable' }],
+          entries: [...(catalog?.models.values() ?? [])].map(model => ({
+            provider: state.runtimeId,
+            id: model.id,
+            name: model.name,
+            nativeRuntime: state.runtimeId,
+          })),
+        };
+      },
+      runAttempt: async input => (await load()).runAttempt(input),
+      dispose: async () => {
+        state.disposed = true;
+        retractCatalog(state);
+        for (const run of localRuns.values())
+          if (run.runtimeId === state.runtimeId) run.retire();
+        const settled = await Promise.allSettled(
+          [...(catalogOwners.get(state.target) ?? [])].map(stop => stop()),
+        );
+        await loaded?.dispose?.();
+        const failure = settled.find(value => value.status === 'rejected');
+        if (failure) throw failure.reason;
+      },
+    };
+    api.registerAgentHarness(harness);
+    state.registered = true;
+  }
+  const list = (): ManagedAgentRuntimeDescriptor[] =>
+    states.map(state => {
+      const catalog = readCatalog(state);
+      const policy = qualification(state, catalog);
+      const ready = state.registered && enabled(state) && policy.supported;
+      const needsVerification = state.registered && enabled(state) &&
+        policy.reason === 'runtime-policy-check-required';
+      const availableDiscussionModels = ready && catalog ? verifiedDiscussionModels(catalog.policy)
+        .filter(id => catalog.models.has(id)) : [];
+      const discussionDefault = state.discussionDefaultModelId;
+      const canVerifyDiscussion = !!discussionDefault || isNativeAcpTarget(state.target);
+      return {
+        runtimeId: state.runtimeId,
+        target: state.target,
+        registered: state.registered,
+        verifiedUseCases: ready ? ['conversation', 'collaboration',
+          ...(availableDiscussionModels.length ? ['discussion' as const] : [])] : [],
+        permissionModes: ready ? ['full'] : [],
+        ...(availableDiscussionModels.length ? { verifiedDiscussionModelIds: availableDiscussionModels } : {}),
+        ...(needsVerification ? {
+          potentialUseCases: ['conversation', 'collaboration', ...(canVerifyDiscussion ? ['discussion' as const] : [])],
+          potentialPermissionModes: ['full'],
+        } : {}),
+        ...(discussionDefault && (needsVerification || availableDiscussionModels.includes(discussionDefault))
+          ? { discussionDefaultModelId: discussionDefault } : {}),
+        ...(ready
+          ? {}
+          : { reason: enabled(state) ? policy.reason : 'target-disabled' }),
+      };
+    });
+  return {
+    list,
+    describeRun(request: {
+      runtimeId: string;
+      sessionKey: string;
+      sessionId: string;
+      runId: string;
+    }) {
+      const owner = backendOwner();
+      const proof = owner && runsByOwner.get(owner)?.get(runKey(request));
+      if (!proof?.isCurrent())
+        return { ...request, lifecycleRevision: null, active: false, proven: false };
+      const found = proof.run;
+      return {
+        runtimeId: found.runtimeId,
+        sessionKey: found.sessionKey,
+        sessionId: found.sessionId,
+        runId: found.runId,
+        lifecycleRevision: found.lifecycleRevision,
+        modelRef: found.modelRef,
+        verifiedUseCases: [...found.verifiedUseCases],
+        ownerGeneration: found.generation,
+        active: true,
+        proven: true,
+      };
+    },
+    async resolve(request: {
+      runtimeId: string;
+      model: { kind: 'native'; id: string } | { kind: 'runtime-default' };
+    }) {
+      const state = states.find(value => value.runtimeId === request.runtimeId);
+      const owner = backendOwner();
+      const settings = state && catalogSettings(api.runtime.config.current(), state.target);
+      if (!state || !state.registered || state.disposed || !owner || !settings)
+        throw new Error('The managed agent runtime is unavailable.');
+      const isCurrent = () => !state.disposed && backendOwner() === owner &&
+        catalogSettings(api.runtime.config.current(), state.target) === settings;
+      const currentCatalogs = catalogsByOwner.get(owner);
+      const previous = currentCatalogs?.get(state.target);
+      const invalidatePrevious = () => {
+        if (currentCatalogs && previous?.settings === settings &&
+            (!previous.policy?.modelId || request.model.kind === 'runtime-default' ||
+              request.model.id === previous.policy.modelId))
+          retractCatalog(state, { catalogs: currentCatalogs, observation: previous });
+      };
+      // The versioned Codex policy admits only this explicit model. Reject a
+      // different choice before launch, without revoking other verified runs.
+      if (
+        request.model.kind === 'native' &&
+        state.catalogModelIds && !state.catalogModelIds.includes(request.model.id)
+      )
+        throw new Error('The native model cannot be resolved to a verified explicit selection.');
+      const { startRunToolBridge } = await import('./harness/run-tool-bridge.js');
+      const grantId = randomUUID();
+      let closed = false;
+      const bridge = await startRunToolBridge({
+        grantId,
+        listTools: provided => {
+          if (closed || provided !== grantId) throw new Error('Catalog transport is retired.');
+          return [];
+        },
+        call: () => {
+          throw new Error('Model discovery has no tool execution authority.');
+        },
+        revoke: () => {
+          closed = true;
+        },
+        drain: async () => {
+          closed = true;
+        },
+      });
+      let runtime: CompleteAcpxRuntime | undefined;
+      let handle: Awaited<ReturnType<CompleteAcpxRuntime['ensureSession']>> | undefined;
+      let discoveryCleanupFailure: { reason: unknown } | undefined;
+      let discoveryFailure: { reason: unknown } | undefined;
+      let unresolvedSelection = false;
+      let resolved: { observation: CatalogObservation; id: string } | undefined;
+      let finishDiscovery!: () => void;
+      const discoveryFinished = new Promise<void>(resolve => {
+        finishDiscovery = resolve;
+      });
+      const stopDiscovery = async () => {
+        const results = await Promise.allSettled([
+          bridge.stop(),
+          ...(runtime ? [runtime.shutdown()] : []),
+        ]);
+        // A factory may still be resolving when disposal begins. Its owner
+        // checks below prevent startup, and its finally owns any late cleanup.
+        await discoveryFinished;
+        if (discoveryCleanupFailure) throw discoveryCleanupFailure.reason;
+        const failed = results.find(value => value.status === 'rejected');
+        if (failed) throw failed.reason;
+      };
+      const owners = catalogOwners.get(state.target) ?? new Set<() => Promise<void>>();
+      catalogOwners.set(state.target, owners);
+      owners.add(stopDiscovery);
+      try {
+        if (!isCurrent()) throw new Error('The native runtime discovery owner was retired.');
+        runtime = await createRuntime(
+          state,
+          bridge.mcpServer,
+          request.model.kind === 'native' ? request.model.id : undefined,
+        );
+        if (!isCurrent()) throw new Error('The native runtime discovery owner was retired.');
+        handle = await runtime.ensureSession({
+          sessionKey: `agent:runtime-catalog:harness:${state.runtimeId}:${randomUUID()}`,
+          agent: state.target,
+          mode: 'oneshot',
+        });
+        if (!isCurrent()) throw new Error('The native runtime discovery owner was retired.');
+        const status = await runtime.getStatus({ handle });
+        if (!isCurrent()) throw new Error('The native runtime discovery owner was retired.');
+        const nativePolicy = runtime.managedHarnessPolicy;
+        const fixedModel = nativePolicy?.modelId;
+        if (isNativeAcpTarget(state.target) &&
+            (nativePolicy?.target !== state.target || !fixedModel || status.models?.currentModelId !== fixedModel))
+          throw new Error('The native ACP catalog did not confirm its fixed model.');
+        const models = status.models?.availableModels ?? [];
+        const discovered = new Map<string, { id: string; name: string }>();
+        for (const model of models)
+          if (
+            model.modelId !== 'default' &&
+            (!fixedModel || model.modelId === fixedModel) &&
+            (!state.catalogModelIds || state.catalogModelIds.includes(model.modelId))
+          )
+            discovered.set(model.modelId, { id: model.modelId, name: model.name });
+        if (!discovered.size) throw new Error('The verified native model catalog is empty.');
+        const id =
+          request.model.kind === 'native' ? request.model.id : status.models?.currentModelId;
+        if (!id || id === 'default' || !discovered.has(id)) {
+          unresolvedSelection = true;
+          throw new Error('The native model cannot be resolved to a verified explicit selection.');
+        }
+        resolved = { observation: { settings, models: discovered, policy: nativePolicy }, id };
+      } catch (error) {
+        // A successful native policy/catalog check with an invalid requested
+        // model rejects only this selection. It cannot revoke other sessions'
+        // already verified runtime or replace their published catalog.
+        if (!unresolvedSelection) invalidatePrevious();
+        discoveryFailure = { reason: error };
+      } finally {
+        try {
+          const results = await Promise.allSettled([
+            bridge.stop(),
+            ...(runtime
+              ? [
+                  (async () => {
+                    try {
+                      if (handle)
+                        await runtime.close({ handle, reason: 'model-discovery-complete' });
+                    } finally {
+                      await runtime.shutdown();
+                    }
+                  })(),
+                ]
+              : []),
+          ]);
+          const failure = results.find(result => result.status === 'rejected');
+          if (failure) {
+            invalidatePrevious();
+            discoveryCleanupFailure = { reason: failure.reason };
+          }
+        } finally {
+          owners.delete(stopDiscovery);
+          finishDiscovery();
+        }
+      }
+      if (discoveryCleanupFailure) throw discoveryCleanupFailure.reason;
+      if (discoveryFailure) throw discoveryFailure.reason;
+      if (!isCurrent())
+        throw new Error('The native runtime discovery owner was retired.');
+      if (!resolved) throw new Error('Native model discovery returned no resolution.');
+      const { observation, id } = resolved;
+      const catalogs = catalogsByOwner.get(owner) ?? new Map<Target, CatalogObservation>();
+      catalogs.set(state.target, observation);
+      catalogsByOwner.set(owner, catalogs);
+      state.publication = { catalogs, observation };
+      return {
+        ...list().find(value => value.runtimeId === request.runtimeId)!,
+        verifiedUseCases: ['conversation', 'collaboration',
+          ...(verifiedDiscussionModels(observation.policy).includes(id) ? ['discussion' as const] : [])],
+        modelRef: `${request.runtimeId}/${id}`,
+      };
+    },
+  };
+}

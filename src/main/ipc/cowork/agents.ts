@@ -2,6 +2,11 @@ import { randomUUID } from 'crypto';
 import { ipcMain } from 'electron';
 
 import {
+  createAgentExecutionAvailability,
+  projectAgentExecutionAvailability,
+} from '../../../shared/agents/agentExecutionAvailability';
+import { createDefaultAgentExecutionSelection } from '../../../shared/agents/agentExecutionSelection';
+import {
   AgentFiles,
   type AgentFileSnapshot,
   AgentIpc,
@@ -33,7 +38,11 @@ export const registerAgentHandlers = ({
     try {
       return { success: true, value: await operation() };
     } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : 'agentSaveFailed' };
+      const revision = (error as { executionRevision?: unknown } | null)?.executionRevision;
+      return { success: false, error: error instanceof Error ? error.message : 'agentSaveFailed',
+        ...(typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0
+          ? { executionRevision: revision } : {}),
+      };
     }
   };
   const requireAgent = (id: unknown) => {
@@ -76,6 +85,14 @@ export const registerAgentHandlers = ({
   ipcMain.handle(AgentIpc.List, async () => ({
     success: true,
     agents: getStore().listAgents(),
+  }));
+  ipcMain.handle(AgentIpc.Runtimes, () => result(async () => {
+    try {
+      return projectAgentExecutionAvailability(await requestGateway('acpx.agentRuntimes.list', {}));
+    } catch {
+      // Missing or disabled optional runtimes do not prevent editing existing profiles.
+      return createAgentExecutionAvailability();
+    }
   }));
   ipcMain.handle(AgentIpc.Delete, (_event, id: unknown) =>
     serialize(() =>
@@ -124,11 +141,19 @@ export const registerAgentHandlers = ({
           await readFile(id, 'AGENTS.md');
           return saved;
         } catch (error) {
-          if (previous) store.saveAgentProfile(previous);
+          if (previous) store.saveAgentProfile({ ...previous,
+            ...(input.executionSelection !== undefined ? {
+              executionSelection: previous.executionSelection ?? createDefaultAgentExecutionSelection(previous.model),
+              executionRevision: saved.executionRevision,
+            } : {}),
+          });
           else store.removeUnstartedAgent(id);
-          if (previousDefault) store.saveAgentProfile(previousDefault);
+          if (previousDefault && previousDefault.id !== previous?.id) store.saveAgentProfile(previousDefault);
           const rollback = await syncConfig();
           if (!rollback.success) throw new Error('agentRollbackFailed');
+          if (previous && input.executionSelection !== undefined && error instanceof Error) {
+            throw Object.assign(error, { executionRevision: store.executionSelections.getPreference(id)?.revision ?? 0 });
+          }
           throw error;
         }
       }),
@@ -147,12 +172,14 @@ export const registerAgentHandlers = ({
         result(async () => {
           if (
             !input ||
+            typeof input.agentId !== 'string' ||
             typeof input.content !== 'string' ||
             input.content.length > 100_000 ||
             !input.expected ||
             typeof input.expected.content !== 'string'
           )
             throw new Error('agentInvalidFile');
+          if ('runtimeTargetId' in requireAgent(input.agentId)) throw new Error('agentInvalidFile');
           await requireIdle();
           const current = await readFile(input.agentId, input.name);
           if (

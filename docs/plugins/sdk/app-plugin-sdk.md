@@ -34,6 +34,58 @@ provides only the generic bounded namespace transport and does not interpret Pla
 Mode fields. An omitted display projection cannot establish unrestricted execution.
 Plugin business protocols and receipt schemas stay inside their owning package.
 
+SDK 1.5 adds bounded transport waits to Main `requestGateway` and
+`requestConnectedGateway`: pass `{ timeoutMs }` as the third argument. Check the
+optional `gatewayRequestTimeoutMaxMs` host capability before relying on this
+argument; older hosts must fail closed rather than silently use their default
+wait. The host accepts one integer from 1 through 300,000 milliseconds, clones
+the option and rejects additional transport controls. Omitting it preserves the
+ordinary request timeout. A longer wait does not extend a native owner lease,
+execution permission or source admission, and an unknown timeout never permits
+replay. Keep reads and cancellation on their normal short path.
+
+`@app-plugin/sdk/agent-execution` defines pure runtime/model selections and fixed
+session preparation metadata. Shape parsing does not grant runtime or tool
+authority. Hosts may expose `AppSessionStore.createSessionWithExecution` to atomically
+create a new product subject from a fixed intent, and `getSessionExecutionBinding`
+for read-only metadata inspection. Plugins must feature-detect these optional
+ports. `prepareSession` accepts a required use case; execution still requires native
+runtime qualification. Its optional `modelRef` pins the caller's frozen initial
+model through native preparation; it must not be used to reinterpret an existing
+member from a newer profile default. Execution also requires
+exact session identity and current-run authorization. An
+unknown preparation cannot authorize replay, and native-only discussion sessions
+must stay in their owning plugin rather than creating product placeholder sessions.
+
+For a new external session created with `requirePolicyOwner`, the owning plugin
+can supply `execution.preparedModelRef` after resolving its selection through the
+native runtime. The host atomically saves the exact reference with the original
+selection. A runtime-default selection keeps its original intent and the resolved
+model stays fixed. Before native creation the host checks current runtime
+qualification and the assistant's published model catalog.
+
+Hosts may expose the optional, read-only `AppSessionStore.listRuntimeAgents()`
+port for enabled managed runtime candidates. `AppRuntimeAgent.runtimeTargetId`
+identifies the external target separately from its protected product execution
+identity. These are not editable assistant profiles, and `listAgents()` keeps
+its existing profile-only meaning. Feature-detect this port; an older host has
+no automatic runtime candidates. Each candidate starts with its runtime default,
+which must resolve to an exact native model before native session creation or execution. The
+candidate list is not a qualification receipt: the owning native runtime must
+still verify the requested use case, permissions and current native identity.
+
+For an owned external session that requires a native policy, set
+`requirePolicyOwner: true` during atomic creation. The scoped host records the
+actual plugin ID in immutable `requiredPolicyOwnerId` metadata; the caller cannot
+select another owner. Before every product send the host requires an active
+Runtime Services session-policy-owner receipt for that exact native key, SID and
+revision. A bounded, read-only readiness barrier may await actual enrollment
+after Gateway publication; it does not infer readiness from HELLO or retry input.
+Missing, retired or mismatched ownership rejects the input without replaying it.
+Preparing a native session is still allowed before enrollment;
+the plugin must enroll its policy before exposing a ready member or sending any
+native input. The receipt is a negative dispatch fence, not tool authorization.
+
 The source package must include:
 
 - `openclaw.plugin.json` and a single `package.json.openclaw.extensions` native entry.

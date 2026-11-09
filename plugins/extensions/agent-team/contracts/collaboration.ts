@@ -16,6 +16,8 @@ export const COLLABORATION_MESSAGE_BUDGET = 16;
 
 export interface CollaborationMember {
   agentId: string;
+  /** Optional display projection on host reads. Execution uses the native identity below. */
+  name?: string;
   sessionId: string;
   sessionKey: string;
 }
@@ -172,6 +174,8 @@ export const CollaborationGateway = {
   Requested: 'plugin.agent-team.requested',
   Resolve: 'collaboration.resolve',
   Health: 'collaboration.health',
+  SourceSafety: 'collaboration.sourceSafety',
+  ReserveSubject: 'collaboration.reserveSubject',
   Messages: 'collaboration.messages',
 } as const;
 

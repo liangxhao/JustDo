@@ -1,5 +1,5 @@
-import { beforeEach, expect, it, vi } from 'vitest';
 import { readAppExecutionSourceBinding } from '@app-plugin/sdk/execution-source';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import { executeGroupDiscussion } from '../../discussion/discussion-execution';
 import { discussionExecutionPolicyFingerprint } from '../../discussion/discussion-source-policy';
@@ -47,7 +47,45 @@ beforeEach(() => {
   }));
 });
 
-it('keeps normal tools on a borrowed source turn and waits for its whole-run outcome', async () => {
+it.each(['stop-during-setup', 'native-preflight-error'] as const)(
+  'keeps a managed dispatched run with no public native identity unknown: %s', async mode => {
+    const members = ['alice', 'bob'].map(agentId => ({ agentId, name: agentId, sessionId: agentId,
+      lifecycleRevision: 'rev', sessionRoot: '/project', permissionMode: 'read-only' }));
+    const controller = new AbortController();
+    let release!: () => void;
+    let entered = false;
+    let joined = false;
+    const onExecution = vi.fn();
+    const onUnobservedExecution = vi.fn();
+    const dispatcher = vi.fn(async () => {
+      entered = true;
+      if (mode === 'native-preflight-error') throw new Error('Native preflight rejected after dispatch');
+      await new Promise<void>(resolve => { release = resolve; });
+      return { queuedFinal: false };
+    });
+    sdk.dispatch.mockImplementation(turn => turn.dispatchReplyFromConfig({
+      ctx: { AgentId: turn.route.agentId }, replyOptions: turn.replyOptions,
+    }));
+    const work = executeGroupDiscussion({ cfg: {}, room: { id: 'room', title: 'Fixture', members,
+      rounds: 1, revision: 1, generation: 0, state: 'ready', cwd: '/project', permissionMode: 'full', createdAt: 1, updatedAt: 1 },
+    send: { roomId: 'room', requestId: 'request', expectedRevision: 1, message: 'Discuss', selectedAgentIds: ['alice'], rounds: 1 },
+    discussionId: 'discussion', members, signal: controller.signal, requireNativeRunIdentity: true,
+    onUnobservedExecution, onExecution, onReference: vi.fn(),
+    channelRuntime: { commands: { isControlCommandMessage: () => false }, reply: { dispatchReplyFromConfig: dispatcher } } as never,
+    }).then(() => { joined = true; return undefined; }, error => { joined = true; return error; });
+    await vi.waitFor(() => expect(entered).toBe(true));
+    if (mode === 'stop-during-setup') {
+      controller.abort();
+      expect(joined).toBe(false);
+      release();
+    }
+    expect((await work)?.message).toBe('teamDiscussionExecutionUnknown');
+    expect(onUnobservedExecution).toHaveBeenCalledOnce();
+    expect(onExecution).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps group context and normal tools on the exact borrowed source while waiting for its whole-run outcome', async () => {
   const members = ['alice', 'main'].map(agentId => ({
     agentId,
     name: agentId,
@@ -69,6 +107,15 @@ it('keeps normal tools on a borrowed source turn and waits for its whole-run out
   const tool = vi.fn();
   const onOutcome = vi.fn();
   const dispatcher = vi.fn(async params => {
+    expect(params.ctx).toMatchObject({
+      SessionKey: 'agent:main:justdo:source',
+      RuntimePolicySessionKey: 'agent:main:justdo:source',
+      Provider: 'webchat',
+      Surface: 'webchat',
+      OriginatingChannel: 'webchat',
+      ChatType: 'group',
+    });
+    expect(params.replyOptions).toMatchObject({ expectedExistingSessionId: 'main', pinExpectedExistingSession: true });
     expect(
       readAppExecutionSourceBinding(params.ctx.GatewayRunToolBindings, {
         sessionKey: 'agent:main:justdo:source',
@@ -153,7 +200,7 @@ it('keeps normal tools on a borrowed source turn and waits for its whole-run out
   });
   expect(tool).toHaveBeenCalledOnce();
   expect(dispatcher).toHaveBeenCalledOnce();
-  expect(onOutcome).toHaveBeenCalledExactlyOnceWith('main', 'completed');
+  expect(onOutcome).toHaveBeenCalledExactlyOnceWith('main', 'completed', 'source-run');
 });
 
 it.each(['automatic-selection', 'tool-policy'] as const)(
@@ -456,7 +503,7 @@ it('preserves accepted native ownership when the start callback rejects a change
     stream: 'lifecycle',
     data: { phase: 'end', executionSettled: true },
   } as never);
-  expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed');
+  expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed', 'native-alice');
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
@@ -881,8 +928,8 @@ it('retains late lifecycle listening while another acquired dispatch is still pr
   await expect(run).rejects.toThrow('teamDiscussionExecutionUnknown');
   expect(onExecution).toHaveBeenCalledTimes(2);
   expect(onOutcome.mock.calls).toEqual([
-    ['alice', 'completed'],
-    ['bob', 'completed'],
+    ['alice', 'completed', 'native-alice'],
+    ['bob', 'completed', 'native-bob'],
   ]);
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
@@ -993,8 +1040,8 @@ it('blocks queued Native preparation once an accepted participant becomes unknow
   expect(started).toEqual(['alice', 'carol']);
   expect(unsubscribe).toHaveBeenCalledOnce();
   expect(onOutcome.mock.calls).toEqual([
-    ['carol', 'completed'],
-    ['alice', 'completed'],
+    ['carol', 'completed', 'native-carol'],
+    ['alice', 'completed', 'native-alice'],
   ]);
 });
 
@@ -1075,7 +1122,7 @@ it('retains late lifecycle listening until the outer delivery pipeline finishes'
     stream: 'lifecycle',
     data: { phase: 'end', executionSettled: true },
   } as never);
-  expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed');
+  expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed', 'native-alice');
   expect(unsubscribe).not.toHaveBeenCalled();
   expect(sdk.dispatch).toHaveBeenCalledOnce();
   releaseDelivery();

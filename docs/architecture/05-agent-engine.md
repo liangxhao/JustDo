@@ -24,6 +24,56 @@ Main complete 通知携带明确状态，运行快照携带正 revision；字段
 
 ## 1. 三层控制各管什么
 
+### 普通会话的执行运行时
+
+OpenClaw 继续拥有会话、执行与 transcript；助手选择的是普通 Agent Harness，而非另一个产品后端。可选 ACPX 插件通过公开 SDK 注册显式运行时，使用 `sessions.create` 的 model/agentRuntime 原子准备。应用模型与 ACP native 模型分别处理，未知或不兼容模型不能回落到另一运行时。无固定产品绑定的外部原生会话、未验收的外部复制/分叉入口拒绝继续执行，不根据当前助手偏好补造历史选择。
+
+`acpx.agentRuntimes.list` 是无进程探测的只读注册/用途目录；`resolve` 负责所属适配器的 CLI 政策版本、账号与模型目录检查，解析后再校验当前用途及权限模式。继续既有会话时重新检查固定模型，不能重新解析变化后的默认。`describeRun` 只证明精确 runtimeId/key/SID/runId 对应的当前 producer，不返回令牌或用最新运行代替指定运行。目录、模型准备和运行证明分别服务不同边界。
+
+适配器的目录缓存不等于原生模型发布。准备 owner 必须先调用公开 `models.list({agentId,provider,refresh:true})` 发布该助手的原生目录，并核对固定 provider/model 存在，再创建原生会话。native ID 为 `default` 且无法解析时拒绝准备，不猜测底层模型或换用应用 Provider。
+
+```mermaid
+flowchart TB
+  UI[助手设置 / Team 成员选择] --> Main[Main：固定执行意图]
+  Main --> Gateway[OpenClaw：模型目录发布、会话及执行准入]
+  Gateway --> OC[OpenClaw 内置运行时]
+  Gateway --> ACP[ACPX 普通会话 harness]
+  ACP --> External[Codex / Claude ACP 持久会话]
+  ACP --> Tools[逐轮 Gateway 工具面 / MCP]
+  Tools --> Team[Team 工具与发送准入]
+  Team --> Gateway
+  Gateway --> History[原生历史及 whole-run 生命周期]
+  History --> Chat[既有聊天控制器]
+```
+
+普通 ACP harness 每轮创建独立受管 transport 和不可重新绑定的 MCP grant，捕获原生 host 准备的工具面及调用链；SID、lifecycle revision、Gateway/插件 generation、工程和权限变化会撤销调用。原生工具、环境 MCP、插件、skills 与不受控设置由所属版本化适配器关闭。工具参数验证、before/after hook 与权限仍经原生公共调用边界，不能把 MCP 名称或模型提供的 run/tool ID 当作授权。
+
+停止与超时先撤销工具准入，等待在途工具、原生 exec scope 和私有 ACP 子进程清理；清理不明时保留占用并拒绝下一轮。原生 transcript recorder 负责用户输入和模型输出，应用不保存正文副本。attempt 返回、模型 final 与 Stop ACK 仍不能代替整轮 `executionSettled:true` 终态。
+
+```mermaid
+sequenceDiagram
+  participant T as Team / Main
+  participant G as OpenClaw Gateway
+  participant H as owning harness
+  participant A as 外部 Agent
+  T->>G: 固定 runtime/model，准备成员会话
+  G-->>T: 精确 SID/revision 与路由确认
+  T->>G: sessions_send / 群聊 dispatch
+  G->>H: 已准入 run 与本轮工具面
+  H->>A: 同一持久外部会话的一次输入
+  A->>H: 输出 / 本轮工具调用
+  H->>G: 原生工具执行及 transcript 投影
+  T->>G: 按精确 key/run 停止
+  G->>H: 取消信号
+  H->>A: 取消并等待资源收束
+  H-->>G: attempt 及清理实际结束
+  G-->>T: whole-run executionSettled:true
+```
+
+上图只表示成功核实的结算路径。断线、未知接纳和清理失败保留原身份及资源责任，不重发输入、换 owner 或据 idle 补造完成；关闭可选插件也不能删除 borrowed source 或跳过通用收据重核。持久外部会话可在已核实空闲后恢复，但每轮使用新的 MCP grant。
+
+插件策略约束的原生会话由 Required 服务提供持久的 owner 负围栏，模型输入与工具分别校验；创建前预留、精确身份登记、generation CAS 与只读就绪屏障的通用接口见 [SDK 宿主合同](../plugins/sdk/app-plugin-runtime.md)。原生开始或精确终态不能由提示钩子补造。群聊的成员入站、participant 与来源安全上限由 [Agent Team](../plugins/extensions/agent-team/integration.md#成员运行时的固定与恢复) 维护，外部适配器政策与输入处置由 [ACPX](../plugins/extensions/acpx/adapters.md#ordinary-session-tool-policy) 维护。
+
 | 层                           | 所有状态                                               | 主要入口                     |
 | ---------------------------- | ------------------------------------------------------ | ---------------------------- |
 | Router / CoworkEngineService | 产品会话到执行适配器的路由、停止与运行汇总             | `src/main/engine/cowork/`    |

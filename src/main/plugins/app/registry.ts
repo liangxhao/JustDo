@@ -26,8 +26,10 @@ import type {
   AppResolvedExecutionSession,
   AppSession,
   AppSessionExecution,
+  AppSessionStore,
   AppSubmissionParticipant,
 } from '../../../../plugins/sdk/app-plugin-sdk/main';
+import { APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS, type AppGatewayRequestOptions } from '../../../../plugins/sdk/app-plugin-sdk/main';
 import { isAppNativeBinding } from '../../../../plugins/sdk/app-plugin-sdk/native-contract';
 import { createResourceScope } from '../../../../plugins/sdk/app-plugin-sdk/resources';
 import {
@@ -39,6 +41,18 @@ import type { VerifiedAppArtifact } from './artifact';
 import { createAppDatabasePort } from './databasePort';
 import { AppProtectionJournal } from './protectionJournal';
 
+function gatewayRequestOptions(value: unknown): AppGatewayRequestOptions | undefined {
+  if (value === undefined) return;
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+      Object.keys(value).length !== 1 || !Object.hasOwn(value, 'timeoutMs'))
+    throw new Error(AppPluginError.Invalid);
+  const timeoutMs = (value as AppGatewayRequestOptions).timeoutMs;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS)
+    throw new Error(AppPluginError.Invalid);
+  return { timeoutMs };
+}
+
 export type AppHostResources = Omit<
   AppMainHost,
   | 'manifest'
@@ -48,10 +62,14 @@ export type AppHostResources = Omit<
   | 'assertActive'
   | 'onExecutionReceipt'
   | 'publishEvent'
+  | 'getSessions'
   | 'getPluginDataDirectory'
   | 'getRetainedPluginDataDirectory'
+  | 'gatewayRequestTimeoutMaxMs'
   | 'executionSessionsChanged'
->;
+> & { getSessions(): Omit<AppSessionStore, 'createSessionWithExecution'> & {
+  createSessionWithExecution?(input: Parameters<NonNullable<AppSessionStore['createSessionWithExecution']>>[0], requiredPolicyOwnerId?: string): ReturnType<AppSessionStore['createSession']>;
+} };
 export interface AppNativeState {
   enabled: boolean;
   confirmed: boolean;
@@ -251,7 +269,7 @@ export class AppPluginRegistry {
     type NativeClient = NonNullable<ReturnType<AppNativeRuntime['getGatewayClient']>>;
     const gatewayClients = new WeakMap<NativeClient, NativeClient>();
     const scopedResources: AppHostResources & Pick<AppMainHost,
-      'getPluginDataDirectory' | 'getRetainedPluginDataDirectory'> = {
+      'getPluginDataDirectory' | 'getRetainedPluginDataDirectory' | 'gatewayRequestTimeoutMaxMs'> = {
       ...resources,
       getDatabase: () => {
         if (instance.databasePort) return instance.databasePort;
@@ -287,17 +305,38 @@ export class AppPluginRegistry {
       },
       getSessions: () => ({
         getSession: id => resources.getSessions().getSession(id),
+        ...(resources.getSessions().getSessionExecutionBinding ? {
+          getSessionExecutionBinding: (id: string) => resources.getSessions().getSessionExecutionBinding!(id),
+        } : {}),
         getSessionByNativeKey: key => resources.getSessions().getSessionByNativeKey(key),
         getAgent: id => resources.getSessions().getAgent(id),
         listAgents: () => resources.getSessions().listAgents(),
+        ...(resources.getSessions().listRuntimeAgents ? {
+          listRuntimeAgents: () => {
+            assertBusinessEffect();
+            return resources.getSessions().listRuntimeAgents!();
+          },
+        } : {}),
         getSessionRuns: id => resources.getSessions().getSessionRuns(id),
         getSessionRunByClientTurnId: id => resources.getSessions().getSessionRunByClientTurnId(id),
         getGoalExecutionSnapshot: id => resources.getSessions().getGoalExecutionSnapshot(id),
         listPlanHandoffs: id => resources.getSessions().listPlanHandoffs(id),
-        createSession: (...args) => {
+        createSession: (title, cwd, executionMode, skillIds, agentId, permissionMode, modelRef) => {
           assertBusinessEffect();
-          return resources.getSessions().createSession(...args);
+          return resources.getSessions().createSession(title, cwd, executionMode, skillIds, agentId, permissionMode, modelRef);
         },
+        ...(resources.getSessions().createSessionWithExecution ? {
+          createSessionWithExecution: (input: Parameters<NonNullable<ReturnType<AppHostResources['getSessions']>['createSessionWithExecution']>>[0]) => {
+            assertBusinessEffect();
+            const create = resources.getSessions().createSessionWithExecution;
+            if (!create) throw new Error(AppPluginError.Unavailable);
+            if (input.requirePolicyOwner !== undefined && typeof input.requirePolicyOwner !== 'boolean')
+              throw new Error(AppPluginError.Unavailable);
+            return input.requirePolicyOwner
+              ? create.call(resources.getSessions(), input, manifest.id)
+              : create.call(resources.getSessions(), input);
+          },
+        } : {}),
         deleteSession: id => {
           assertCleanupEffect();
           resources.getSessions().deleteSession(id);
@@ -311,10 +350,10 @@ export class AppPluginRegistry {
           if (resources.getExecution() !== execution) throw new Error(AppPluginError.Unavailable);
         };
         const scopedExecution: AppSessionExecution = {
-          prepareSession: id => {
+          prepareSession: (id, options) => {
             assertBusinessEffect();
             assertCurrent();
-            return execution.prepareSession(id);
+            return options ? execution.prepareSession(id, options) : execution.prepareSession(id);
           },
           getSessionRuntimeStatus: (id, options) => {
             assertCurrent();
@@ -334,13 +373,16 @@ export class AppPluginRegistry {
         executions.set(execution, scopedExecution);
         return scopedExecution;
       },
-      requestGateway: (method, params) => {
+      gatewayRequestTimeoutMaxMs: APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS,
+      requestGateway: (method, params, options) => {
         assertGatewayEffect(method, params);
-        return resources.requestGateway(method, params);
+        const transport = gatewayRequestOptions(options);
+        return transport ? resources.requestGateway(method, params, transport) : resources.requestGateway(method, params);
       },
-      requestConnectedGateway: (method, params) => {
+      requestConnectedGateway: (method, params, options) => {
         assertGatewayEffect(method, params);
-        return resources.requestConnectedGateway(method, params);
+        const transport = gatewayRequestOptions(options);
+        return transport ? resources.requestConnectedGateway(method, params, transport) : resources.requestConnectedGateway(method, params);
       },
       ensureReady: () => {
         assertCleanupEffect();

@@ -126,6 +126,24 @@ describe('agent profile and file IPC', () => {
     expect(h.store.saveAgentProfile).toHaveBeenLastCalledWith(profile);
     expect(h.syncConfig).toHaveBeenCalledTimes(2);
   });
+  it('returns the authoritative preference revision after rollback so a retry can succeed', async () => {
+    const h = setup();
+    const selection = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } };
+    let revision = 0;
+    h.store.saveAgentProfile.mockImplementation(input => {
+      if (input.executionSelection) {
+        if (input.executionRevision !== revision) throw new Error('agentExecutionRevisionConflict');
+        revision += 1;
+      }
+      return { ...input, executionRevision: revision };
+    });
+    Object.assign(h.store, { executionSelections: { getPreference: () => ({ revision }) } });
+    h.syncConfig.mockResolvedValueOnce({ success: false, error: 'apply failed' });
+    expect(await h.call(AgentIpc.Save, { ...profile, executionSelection: selection, executionRevision: 0 }))
+      .toEqual({ success: false, error: 'apply failed', executionRevision: 2 });
+    expect(await h.call(AgentIpc.Save, { ...profile, executionSelection: selection, executionRevision: 2 }))
+      .toMatchObject({ success: true, value: { executionRevision: 3 } });
+  });
   it('does not overwrite a changed role file', async () => {
     const h = setup();
     expect(

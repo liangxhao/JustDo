@@ -6,6 +6,7 @@ import type { ForkCoworkSessionInput } from '../../../shared/cowork/sessionFork'
 import { normalizeSessionGoal } from '../../../shared/cowork/sessionGoal';
 import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import { toOpenClawSessionPermissionMode } from '../../../shared/security/approvals';
+import { assertUnboundSessionExecution } from '../../agents/sessionExecutionPreparation';
 import { t } from '../../core/i18n';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine';
@@ -102,6 +103,9 @@ export async function copyCoworkSession(
   if (!source) {
     return { success: false, errorCode: SessionCopyErrorCode.SourceUnavailable, error: 'Source session not found.' };
   }
+  if (source.executionSelection) {
+    return { success: false, errorCode: SessionCopyErrorCode.SourceRestricted, error: t('agentExecutionBranchUnavailable') };
+  }
   if (source.branchCreationPending) {
     return { success: false, errorCode: SessionCopyErrorCode.SourceUnavailable, error: t('coworkBranchCreationPending') };
   }
@@ -157,10 +161,11 @@ export async function copyCoworkSession(
       buildManagedSessionKey(sourceSessionId, source.agentId || DEFAULT_MANAGED_AGENT_ID);
     if (isManagedSession?.(sourceSessionId))
       throw new Error('collaborationCopyUnavailable');
-    const described = await requestGateway<{ session?: { pluginExtensions?: unknown } }>(
+    const described = await requestGateway<{ session?: Record<string, unknown> }>(
       'sessions.describe',
       { key: parentSessionKey },
     );
+    assertUnboundSessionExecution(described.session);
     const pluginExtensions = Array.isArray(described.session?.pluginExtensions)
       ? described.session.pluginExtensions
       : [];
@@ -180,6 +185,7 @@ export async function copyCoworkSession(
       source.agentId,
       source.permissionMode,
       source.modelRef,
+      undefined, undefined, undefined, { captureExecutionDefault: false },
     );
     copiedSessionKey = buildManagedSessionKey(
       copiedSession.id,
@@ -282,6 +288,7 @@ export async function forkCoworkSession(
   const router = getCoworkEngineRouter();
   const source = store.getSession(sourceSessionId);
   if (!source) return { success: false, error: 'Source session not found.' };
+  if (source.executionSelection) return { success: false, error: t('agentExecutionBranchUnavailable') };
   if (source.branchCreationPending)
     return { success: false, error: t('coworkBranchCreationPending') };
   if (source.nativeSessionKey && !source.historyBinding)
@@ -324,6 +331,10 @@ export async function forkCoworkSession(
         throw new Error('The historical source identity changed before forking.');
     }
 
+    const sourceRouting = await requestGateway<{ session?: Record<string, unknown> | null }>(
+      'sessions.describe', { key: sourceSessionKey, agentId: source.agentId || DEFAULT_MANAGED_AGENT_ID },
+    );
+    assertUnboundSessionExecution(sourceRouting.session);
     forkedSession = store.createSession(
       title,
       source.cwd,
@@ -333,6 +344,7 @@ export async function forkCoworkSession(
       source.permissionMode,
       source.modelRef,
       { sessionId: source.id, title: source.title, entryId },
+      undefined, undefined, { captureExecutionDefault: false },
     );
     forkedSessionKey = buildManagedSessionKey(
       forkedSession.id,

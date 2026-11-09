@@ -236,7 +236,15 @@ const session = (permissionMode: 'ask' | 'auto' | 'full'): CoworkSession => ({
 });
 
 describe('explicit first-message model selection', () => {
-  const setup = (duringPreparation?: () => void, hasNativeLanguageModel?: (ref: string) => boolean) => {
+  const setup = ({
+    duringPreparation,
+    hasNativeLanguageModel,
+    executionSelection,
+  }: {
+    duringPreparation?: () => void;
+    hasNativeLanguageModel?: (ref: string) => boolean;
+    executionSelection?: { runtimeId: string; model: { kind: 'native'; id: string } | { kind: 'runtime-default' } };
+  } = {}) => {
     const created = session('ask');
     const createSession = vi.fn().mockReturnValue(created);
     const nativeSend = vi.fn();
@@ -253,7 +261,7 @@ describe('explicit first-message model selection', () => {
       ensureEngineRunning,
       getCoworkStore: () => ({
         getConfig: () => ({ workingDirectory: workspaceRoot, permissionMode: 'ask' }),
-        getAgent: () => ({ enabled: true, model: 'outdated/model' }),
+        getAgent: () => ({ enabled: true, model: 'outdated/model', ...(executionSelection ? { executionSelection, executionRevision: 4 } : {}) }),
         getSession: () => created,
         createSession,
         updateSession: vi.fn(),
@@ -268,6 +276,40 @@ describe('explicit first-message model selection', () => {
     });
     return { start, createSession, startSession, ensureEngineRunning, nativeSend };
   };
+
+  test('pins a runtime model without requiring application provider credentials', async () => {
+    const selection = { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'Vendor/Model' } };
+    const h = setup({ executionSelection: selection });
+    await expect(h.start(undefined)).resolves.toMatchObject({ success: true });
+    expect(h.createSession.mock.calls[0][6]).toBe('acp-claude/Vendor/Model');
+    expect(h.createSession.mock.calls[0][10]).toMatchObject({ executionDefault: {
+      selection, sourceRevision: 4, origin: 'assistant-default',
+    } });
+    expect(providerCatalog).not.toHaveBeenCalled();
+  });
+
+  test('rejects an application provider choice with the same reference as the fixed runtime model', async () => {
+    const modelRef = 'acp-claude/Vendor/Model';
+    const h = setup({
+      executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'Vendor/Model' } },
+      hasNativeLanguageModel: ref => ref === modelRef,
+    });
+
+    await expect(h.start(modelRef, true)).resolves.toMatchObject({
+      success: false, error: 'agentExecutionBindingConflict',
+    });
+    expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  test('resolves a runtime default later and rejects a stale application model override', async () => {
+    const selection = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } };
+    const h = setup({ executionSelection: selection });
+    await expect(h.start('internal/stale')).resolves.toMatchObject({ success: false, error: 'agentExecutionBindingConflict' });
+    expect(h.createSession).not.toHaveBeenCalled();
+    await expect(h.start(undefined)).resolves.toMatchObject({ success: true });
+    expect(h.createSession.mock.calls[0][6]).toBeUndefined();
+    expect(h.startSession.mock.calls[0][2]).not.toHaveProperty('initialModelRef');
+  });
 
   test('captures a configured slash-containing model without inheriting the older default', async () => {
     providerCatalog.mockReturnValue([{
@@ -294,7 +336,7 @@ describe('explicit first-message model selection', () => {
 
   test('pins an external chat model on the first send without a model in app settings', async () => {
     const modelRef = 'team/family/Chat';
-    const h = setup(undefined, ref => ref === modelRef);
+    const h = setup({ hasNativeLanguageModel: ref => ref === modelRef });
 
     await expect(h.start(modelRef, true)).resolves.toMatchObject({ success: true });
     expect(h.startSession).toHaveBeenCalledWith('session-1', 'hello', expect.objectContaining({
@@ -309,7 +351,10 @@ describe('explicit first-message model selection', () => {
       { providerName: 'builtin_models', models: [{ id: modelRef }] },
     ]);
     let externalAvailable = removedDuringPreparation;
-    const h = setup(() => { externalAvailable = false; }, ref => externalAvailable && ref === modelRef);
+    const h = setup({
+      duringPreparation: () => { externalAvailable = false; },
+      hasNativeLanguageModel: ref => externalAvailable && ref === modelRef,
+    });
 
     await expect(h.start(modelRef, true)).resolves.toMatchObject({ success: false });
     expect(h.startSession).toHaveBeenCalledTimes(removedDuringPreparation ? 1 : 0);
@@ -350,7 +395,7 @@ describe('explicit first-message model selection', () => {
     providerCatalog.mockReturnValue([{
       providerName: 'internal', models: [{ id: 'chosen' }],
     }]);
-    const h = setup(() => providerCatalog.mockReturnValue([]));
+    const h = setup({ duringPreparation: () => providerCatalog.mockReturnValue([]) });
     await expect(h.start('internal/chosen')).resolves.toMatchObject({ success: false });
     expect(h.createSession).toHaveBeenCalledOnce();
     expect(h.nativeSend).not.toHaveBeenCalled();

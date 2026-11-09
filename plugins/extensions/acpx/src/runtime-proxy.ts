@@ -41,7 +41,17 @@ export type CompleteAcpRuntime = Omit<
 
 /** Product diagnostics retain the managed catalog's individual agent probe. */
 export type CompleteAcpxRuntime = CompleteAcpRuntime & {
+  readonly managedHarnessPolicy?: import('./harness/runtime-qualification.js').ManagedHarnessPolicy;
+  /** Native ACP config discovery stays in a private workspace; host tools retain the project cwd. */
+  readonly managedHarnessCwd?: string;
   doctorAgent(agentName: string): Promise<AcpRuntimeDoctorReport>;
+  createHarnessRuntime?(input: {
+    target: import('./harness/runtime-qualification.js').ManagedAcpTarget;
+    modelId?: string;
+    cwd?: string;
+    scopeKey?: string;
+    mcpServer: import('./harness/claude-policy.js').HarnessMcpServer;
+  }): Promise<CompleteAcpxRuntime>;
 };
 
 /** Start an ACP turn through a lazy runtime resolver without awaiting resolution up front. */
@@ -95,6 +105,11 @@ export function createLazyAcpRuntimeProxy(
     doctorAgent(agentName) {
       return resolveRuntime().then(runtime => runtime.doctorAgent(agentName));
     },
+    createHarnessRuntime: bind(runtime => async input => {
+      if (!runtime.createHarnessRuntime)
+        throw new Error('ACP run-scoped transport is unavailable.');
+      return runtime.createHarnessRuntime(input);
+    }),
     prepareFreshSession: bind(runtime => runtime.prepareFreshSession.bind(runtime)),
     cancel: bind(runtime => runtime.cancel.bind(runtime)),
     close: bind(runtime => runtime.close.bind(runtime)),

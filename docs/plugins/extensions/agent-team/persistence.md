@@ -22,6 +22,7 @@ OpenClaw 拥有消息、公开群发言、Thinking、工具结果与待发正文
 | `collaboration_deletions`          | 删除冻结记录                            |
 | `collaboration_deleted_members`    | 已确认原生删除的成员                    |
 | `team_discussion_rooms`            | 固定成员、来源身份及房间状态            |
+| `team_discussion_runtime_selections` | owned 成员的固定执行意图与精确原生准备确认 |
 | `team_discussion_runs`             | 请求指纹、批次身份与汇总抑制            |
 | `team_discussion_executions`       | 成员精确原生执行、结算和清理证据        |
 | `team_discussion_summaries`        | 来源汇总的 outbox 与执行回执            |
@@ -30,12 +31,16 @@ OpenClaw 拥有消息、公开群发言、Thinking、工具结果与待发正文
 | `team_discussion_queue_control`    | 每群待发控制 generation                 |
 | `team_discussion_pending_inputs`   | holding 引用、请求指纹与 FIFO 状态      |
 
+群聊的 `team_discussion_runtime_selections` 属于 Agent Team，以 room_id/agent_id 为复合主键，session_key 唯一且 room_id 外键指向房间。每行保存 selection_json、selection_revision、origin、可空 expected_model_ref、state、native SID/revision/actual runtime/model 和时间。owned 成员先统一冻结，再由 owning resolver 固定模型；任何批次原生创建前统一写 unknown。确认须匹配固定 key、模型和原生 incarnation；丢失回复只读原身份，不重新创建。来源借用与 holding 不进入此表。schema 同时验证列、PK、FK 和唯一约束，不兼容形状不修复或迁移。
+
+异构群聊另在 SDK 管理并保留的 `plugin-data/agent-team/discussion-subjects/` 中按 key 的 SHA-256 保存原生成员的不可变策略锚点：room、key、SID/revision、root、runtime/model、Required 预留引用及可选来源身份。记录不含正文、账号、策略 owner token 或运行授权；临时文件 fsync 后仅首次原子发布，相同值可核对，身份或来源不能改写。损坏、写入不明或已观测记录消失保持拒绝；借用来源不建立该记录。
+
 ## 群组讨论元数据
 
 Agent Team schema 定义 team_discussion_rooms（固定成员映射、cwd、只读/权限、revision、generation、状态及来源任务）、team_discussion_runs（requestId / fingerprint / active slot / 状态）、team_discussion_executions（discussionId、成员、精确 sessionKey / sessionId / lifecycleRevision / runId / outcome）、team_discussion_task_links 和 team_discussion_deleted_rooms。
 
 只有房间元数据，不存正文。部分删除记录在成员元数据，compare-and-delete 成功后逐一标记；删除墓碑阻止复用旧 roomId。SDK 准备的 `state/plugin-data/agent-team/discussion-receipts/` 保存无正文 admission / close receipt；消息与公开 channel-final mirror 均属于 OpenClaw native transcript。
-讨论与汇总的回执子目录在首次写入回执或关闭标记时创建。服务启动时注册原生入口，查询可直接读取已有回执。
+讨论与汇总的回执子目录在首次写入回执、关闭标记或异构群标记时创建。服务启动时注册原生入口，查询可直接读取已有回执。
 
 详见 [Agent Team 现行契约](guide.md)。
 
@@ -114,6 +119,12 @@ Renderer 按需读取当前面板投影，不建立 Redux 或 Main 正文缓存�
 
 ## 数据路径与保留策略
 
-Team 使用 SDK 准备的 `state/plugin-data/agent-team/` 保存 `discussion-receipts/` 与 `summary-receipts/`，已有的 `launch-receipts/` 目录保留原样。此受管根采用 `retain` 策略，关闭、更新及卸载均保留这些元数据。重新安装后继续核对未知结果。
+Team 使用 SDK 准备的 `state/plugin-data/agent-team/` 保存 `discussion-receipts/`、`summary-receipts/` 与 `discussion-subjects/`，已有的 `launch-receipts/` 目录保留原样。此受管根采用 `retain` 策略，关闭、更新及卸载均保留这些元数据。重新安装后继续核对未知结果，不自动重放未知任务。
+
+宿主的[离线数据目录迁移](../../../features/app/data-directory.md#路径与插件)复制已退休写入者的文件，不加载 Team 业务或解释这些账本。恢复仍核对原生身份、固定运行时/模型及工程；数据根切换不能证明成员已准备，也不能重新准入未知派发或替代精确清理回执。
 
 原生 transcript、通用 Required 服务账本、宿主产品数据库与项目 `.agent-tasks/team-discussions/` 附件有各自的所有权。取消 ACK、插件退休或本地对象释放都不能证明原生已停止引用文件，也不能授权删除 borrowed source。完整业务删除顺序见[禁用、卸载与删除](guide.md#禁用卸载与删除的区别)。
+
+## 异构协作来源锚点
+
+异构任务成员的 `stateDir/agent-team/collaboration-subjects/` 保存 key、原生 SID/revision、固定 runtime/model/root 和不可变来源身份，仅用于分类与附加安全上限，不保存消息或配置副本。每个真实 run 分别固定来源策略摘要；来源正常结束后补写等价的内置历史运行时字段不改变安全策略，真正策略变化则退休旧 run。该上限也适用于直接向这些成员发送的普通用户轮次，不凭来源字段缺失授予 Team 消息权限。

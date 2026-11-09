@@ -28,6 +28,10 @@ export interface PreparedDiscussionMember {
   lifecycleRevision: string;
   sessionRoot: string;
   permissionMode: string;
+  runtimeId?: string;
+  modelRef?: string;
+  policyFingerprint?: string;
+  frozenBuiltinModelRef?: string;
 }
 export interface DiscussionExecutionOptions {
   cfg: OpenClawConfig;
@@ -42,12 +46,18 @@ export interface DiscussionExecutionOptions {
   signal: AbortSignal;
   assertSourceCurrent?: () => void;
   sourceSessionPolicy?: string;
+  beforeParticipant?: (agentId: string) => Promise<void>;
+  afterParticipant?: (agentId: string) => void;
+  /** No public no-admission proof exists after invoking the native dispatcher. */
+  requireNativeRunIdentity?: boolean;
+  onUnobservedExecution?: () => void;
+  assertMemberCurrent?: (agentId: string) => void;
   registerOutbound?: (
     send: (payload: ReplyPayload) => Promise<{ messageId: string }>,
   ) => () => void;
   /** Must synchronously record in the owning runtime before reporting a run. */
   onExecution: (execution: TeamDiscussionExecution) => void;
-  onOutcome?: (agentId: string, outcome: TeamDiscussionExecution['outcome']) => void;
+  onOutcome?: (agentId: string, outcome: TeamDiscussionExecution['outcome'], runId: string) => void;
   onReference: (reference: {
     agentId: string;
     sessionKey: string;
@@ -85,21 +95,25 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
   const assertMember = (agentId: string) => {
     signal.throwIfAborted();
     options.assertSourceCurrent?.();
+    options.assertMemberCurrent?.(agentId);
     if (!room.members.some(member => member.agentId === agentId))
       throw new Error('teamDiscussionInvalidMembers');
     const member = members.find(candidate => candidate.agentId === agentId);
     const sessionKey = discussionMemberSessionKey(room, agentId);
     const entry = getSessionEntry({ agentId, sessionKey });
-    if (room.summarySource) assertDiscussionRuntime(options.cfg, agentId, entry);
+    if (room.summarySource && !member?.runtimeId) assertDiscussionRuntime(options.cfg, agentId, entry);
     if (
       !member ||
       !entry ||
       entry.sessionId !== member.sessionId ||
       entry.lifecycleRevision !== member.lifecycleRevision ||
       entry.sessionRoot !== member.sessionRoot ||
+      (member.frozenBuiltinModelRef && (entry.agentRuntimeOverride !== 'openclaw' ||
+        `${entry.providerOverride}/${entry.modelOverride}` !== member.frozenBuiltinModelRef)) ||
       (room.members.find(item => item.agentId === agentId)?.ownership !== 'source' &&
         (entry.permissionMode !== member.permissionMode ||
           (options.sourceSessionPolicy !== undefined &&
+            !member.runtimeId &&
             discussionExecutionPolicyFingerprint(entry) !== options.sourceSessionPolicy)))
     ) {
       throw new Error('teamDiscussionSessionChanged');
@@ -190,6 +204,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
         : event.data.phase === 'error'
           ? 'failed'
           : 'completed',
+      execution.runId,
     );
     finishLifecycle();
   });
@@ -210,6 +225,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
     ): NonNullable<Parameters<typeof dispatchChannelInboundTurn>[0]['dispatchReplyFromConfig']> =>
     async params => {
       let started = false;
+      let dispatchIssued = false;
       let nativeRunId: string | undefined;
       try {
         permits.assertOpen();
@@ -219,6 +235,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
         const { member, sessionKey: memberKey } = assertMember(agentId);
         // Core deliberately strips root-session pinning when it fans out. Restore
         // each participant's own exact identity at the public dispatcher boundary.
+        dispatchIssued = true;
         return await channelRuntime.reply.dispatchReplyFromConfig({
           ...params,
           ctx: {
@@ -266,7 +283,12 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
         executionFailed = true;
         throw error;
       } finally {
-        if (started && (!nativeRunId || !settledRuns.has(nativeRunId))) {
+        if (options.requireNativeRunIdentity && dispatchIssued && (!started || !nativeRunId)) {
+          // Joining setup/cleanup does not prove that Native never admitted a
+          // run. Keep this boundary unknown without manufacturing a start ID.
+          markExecutionUnknown(participant);
+          options.onUnobservedExecution?.();
+        } else if (started && (!nativeRunId || !settledRuns.has(nativeRunId))) {
           // An accepted execution without terminal evidence may still be running.
           // A late terminal cannot reopen admission for this discussion.
           markExecutionUnknown(participant);
@@ -429,7 +451,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
   };
   const unregister = options.registerOutbound?.(async payload => {
     const result = await turn.delivery.deliver(payload, { kind: 'final' });
-    const messageId = result?.messageIds?.[0];
+    const messageId = result && result.messageIds?.[0];
     if (!messageId) throw new Error('teamDiscussionHistoryUnavailable');
     return { messageId };
   });
@@ -494,6 +516,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
           // final delivery; queued participants must not contend for its workers.
           release = await permits.acquire();
           permits.assertOpen();
+          await options.beforeParticipant?.(participant.agentId);
           const { sessionKey: key } = assertMember(participant.agentId);
           // The locked 2026.10.6 SDK exposes sibling input as a digest, not a
           // structured list. Match only its exact empty form; unknown formats
@@ -527,7 +550,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
               RuntimePolicySessionKey: key,
               Provider: 'webchat',
               Surface: 'webchat',
-              ChatType: 'direct',
+              ChatType: 'group',
               OriginatingChannel: 'webchat',
               From: room.id,
               MessageSid: sourceId,
@@ -551,6 +574,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
             },
           });
         } finally {
+          options.afterParticipant?.(participant.agentId);
           if ([...execution.startedRunIds].some(id => !settledRuns.has(id)))
             markExecutionUnknown(execution);
           // Dispatch completion includes channel custody and buffered delivery.

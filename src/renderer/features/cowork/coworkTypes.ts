@@ -66,6 +66,7 @@ export interface CoworkSession {
   activeSkillIds: string[];
   agentId: string;
   modelRef?: string;
+  executionSelection?: import('@shared/agents/agentExecutionSelection').AgentExecutionSelection;
   branchCreationPending?: boolean;
   handoffSource?: import('../../../shared/agents/agents').AgentHandoffSource;
   forkSource?: {

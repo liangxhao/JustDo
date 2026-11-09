@@ -13,9 +13,10 @@ import {
   type TeamDiscussionRoom,
   teamDiscussionSessionKey,
 } from '../../app/contracts/teamDiscussion';
+import type { DiscussionMemberExecution } from '../../contracts/discussionExecution';
 import { discussionOperationId } from '../../runtime/discussion/receipt';
 import { initializeTeamDiscussionTables } from '../data/teamDiscussionStore';
-import type { TeamHostStore as CoworkStore } from '../ports';
+import type { TeamHostAgent, TeamHostRuntimeAgent, TeamHostStore as CoworkStore } from '../ports';
 import { TeamDiscussionCoordinator } from './teamDiscussionCoordinator';
 
 let db: DatabaseSync;
@@ -29,6 +30,10 @@ const createSession = vi.fn(() => ({ id: 'linked-task' }));
 const isSourceDeleting = vi.fn<(sessionId: string) => boolean>();
 const isExtensionEnabled = vi.fn<() => boolean>();
 const disabledAgents = new Set<string>();
+const executionPreferences = new Map<string, Partial<TeamHostAgent>>();
+const runtimeAgents = new Map<string, TeamHostRuntimeAgent>();
+let sourcePermissionMode: 'ask' | 'auto' | 'full';
+let gatewayTimeoutCap: number | undefined;
 const send = {
   roomId: 'room',
   requestId: 'request',
@@ -38,6 +43,8 @@ const send = {
   rounds: 2,
 };
 function preparedMembers(params: Record<string, unknown>, permissionMode = 'guarded') {
+  if (params.executionSelections) permissionMode = ({ ask: 'guarded', auto: 'workspace', full: 'full' } as const)[
+    params.permissionMode as 'ask' | 'auto' | 'full'];
   return {
     members: (params.agentIds as string[]).map(agentId => ({
       agentId,
@@ -45,25 +52,35 @@ function preparedMembers(params: Record<string, unknown>, permissionMode = 'guar
       lifecycleRevision: 'revision',
       sessionRoot: root,
       permissionMode,
+      ...((params.executionSelections as DiscussionMemberExecution[] | undefined)?.find(member => member.agentId === agentId)
+        ? (() => {
+            const member = (params.executionSelections as DiscussionMemberExecution[]).find(item => item.agentId === agentId)!;
+            return { executionBinding: { sessionKey: teamDiscussionSessionKey(String(params.roomId), agentId),
+              sessionId: `session-${agentId}`, lifecycleRevision: 'revision',
+              runtimeId: member.selection.runtimeId, modelRef: member.modelRef } };
+          })() : {}),
     })),
   };
 }
 beforeEach(() => {
   root = mkdtempSync(path.join(os.tmpdir(), 'team-coordinator-'));
   db = new DatabaseSync(':memory:');
+  let transactionId = 0;
   const adapter = {
     exec: (sql: string) => db.exec(sql),
     prepare: (sql: string) => db.prepare(sql),
     transaction:
       <T>(operation: () => T) =>
       () => {
-        db.exec('BEGIN IMMEDIATE');
+        const savepoint = `team_transaction_${transactionId++}`;
+        db.exec(`SAVEPOINT ${savepoint}`);
         try {
           const value = operation();
-          db.exec('COMMIT');
+          db.exec(`RELEASE ${savepoint}`);
           return value;
         } catch (error) {
-          db.exec('ROLLBACK');
+          db.exec(`ROLLBACK TO ${savepoint}`);
+          db.exec(`RELEASE ${savepoint}`);
           throw error;
         }
       },
@@ -72,6 +89,17 @@ beforeEach(() => {
   request
     .mockReset()
     .mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method === Gateway.ResolveExecution) {
+        const selection = params.selection as DiscussionMemberExecution['selection'];
+        return { runtimeId: selection.runtimeId, modelRef: selection.model.kind === 'provider'
+          ? selection.model.ref : selection.model.kind === 'native'
+            ? `${selection.runtimeId}/${selection.model.id}` : 'internal/default' };
+      }
+      if (method === 'acpx.agentRuntimes.list') return { runtimes: [{ runtimeId: 'acp-claude', registered: true,
+        verifiedUseCases: ['conversation', 'discussion'], permissionModes: ['full'] }] };
+      if (method === 'acpx.agentRuntimes.resolve') return { runtimeId: params.runtimeId, registered: true,
+        modelRef: `${params.runtimeId}/${(params.model as { id: string }).id}`,
+        verifiedUseCases: ['conversation', 'discussion'], permissionModes: ['full'] };
       if (method === Gateway.Prepare) return preparedMembers(params);
       if (method === Gateway.Validate) return { valid: true };
       if (method === Gateway.Start)
@@ -93,20 +121,30 @@ beforeEach(() => {
   isSourceDeleting.mockReset().mockReturnValue(false);
   isExtensionEnabled.mockReset().mockReturnValue(true);
   disabledAgents.clear();
+  executionPreferences.clear();
+  runtimeAgents.clear();
+  sourcePermissionMode = 'ask';
+  gatewayTimeoutCap = 300_000;
   coordinator = new TeamDiscussionCoordinator({
     isExtensionEnabled,
     isSourceDeleting,
     getDatabase: () => adapter,
     getStore: () =>
       ({
-        getAgent: (id: string) => ({ id, name: id, enabled: !disabledAgents.has(id) }),
+        getAgent: (id: string) => runtimeAgents.get(id) ??
+          { id, name: id, enabled: !disabledAgents.has(id), ...executionPreferences.get(id) },
+        listAgents: () => ['alice', 'bob', 'carol', 'dave', 'erin', 'frank'].map(id => ({
+          id, name: id, enabled: !disabledAgents.has(id), ...executionPreferences.get(id),
+        })),
+        listRuntimeAgents: () => Array.from(runtimeAgents.values()),
         getSession: (id: string) =>
           ['source', 'other', 'linked-task'].includes(id)
-            ? { id, agentId: 'main', cwd: root, permissionMode: 'ask' }
+            ? { id, agentId: 'main', cwd: root, permissionMode: sourcePermissionMode, executionMode: 'local' }
             : undefined,
         createSession,
       }) as unknown as CoworkStore,
     ensureReady,
+    get gatewayRequestTimeoutMaxMs() { return gatewayTimeoutCap; },
     requestGateway: request,
     requestConnectedGateway: connectedRequest,
     onChanged: changed,
@@ -1070,13 +1108,13 @@ it('paginates discussion runs without losing older history', async () => {
   expect(new Set([...earlier.discussionIds!, ...latest.discussionIds!]).size).toBe(23);
 });
 
-it('lets the organizing agent create a room in the source project and attributes its public message correctly', async () => {
+it('accepts exact member names in a room organized from the source project and attributes its message', async () => {
   const result = (await coordinator.fromAgent(
     'source',
     {
       action: 'create',
       title: 'Design discussion',
-      agentIds: ['alice', 'bob'],
+      agentIds: [' Alice ', 'bob'],
       message: 'Discuss architecture',
       cwd: '/untrusted',
       permissionMode: 'full',
@@ -1090,6 +1128,7 @@ it('lets the organizing agent create a room in the source project and attributes
     cwd: root,
     readOnly: false,
     permissionMode: 'ask',
+    members: [{ agentId: 'alice' }, { agentId: 'bob' }],
   });
   const discussionId = coordinator.metadata.runIds(result.roomId)[0];
   expect(coordinator.metadata.initiator(discussionId)).toBe('main');
@@ -1125,6 +1164,129 @@ it('lets the organizing agent create a room in the source project and attributes
       vi.fn(),
     ),
   ).rejects.toThrow('teamDiscussionNotFound');
+});
+
+it('rejects a native group request that refers to the same participant by ID and name', async () => {
+  await expect(coordinator.fromAgent(
+    'source',
+    { action: 'create', title: 'Discussion', agentIds: ['alice', ' Alice '], message: 'Discuss' },
+    'duplicate-members',
+    vi.fn(),
+  )).rejects.toThrow('teamDiscussionInvalidMembers');
+  expect(request.mock.calls.some(([method]) => method === Gateway.Prepare)).toBe(false);
+});
+
+it('rejects a named roster if an enabled runtime member cannot join discussion', async () => {
+  sourcePermissionMode = 'full';
+  runtimeAgents.set('runtime-agent-opencode', {
+    id: 'runtime-agent-opencode', runtimeTargetId: 'opencode', name: 'OpenCode', description: '',
+    model: '', enabled: true, executionRevision: 1,
+    executionSelection: { runtimeId: 'acp-opencode', model: { kind: 'runtime-default' } },
+  });
+  connectedRequest.mockResolvedValue({ runtimes: [] });
+
+  await expect(coordinator.fromAgent(
+    'source',
+    { action: 'create', title: 'Group', agentIds: ['alice', 'bob', 'OpenCode'], message: 'Discuss' },
+    'unavailable-roster',
+    vi.fn(),
+  )).rejects.toMatchObject({
+    message: 'teamDiscussionInvalidMembers',
+    unavailable: [{ target: 'opencode', name: 'OpenCode', reasons: { discussion: 'team-runtime-unregistered' } }],
+  });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('pins the discussion recommendation for automatic runtime identities while preserving explicit profiles', async () => {
+  sourcePermissionMode = 'full';
+  runtimeAgents.set('runtime-agent-claude', {
+    id: 'runtime-agent-claude', runtimeTargetId: 'claude', name: 'Claude Code', description: '',
+    model: '', enabled: true, executionRevision: 1,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
+  });
+  executionPreferences.set('alice', {
+    executionRevision: 4,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' } },
+  });
+  connectedRequest.mockResolvedValue({ runtimes: [{
+    runtimeId: 'acp-claude', target: 'claude', registered: true, reason: 'runtime-policy-check-required',
+    potentialUseCases: ['conversation', 'discussion'], potentialPermissionModes: ['full'],
+    discussionDefaultModelId: 'sonnet',
+  }] });
+
+  const result = (await coordinator.fromAgent(
+    'source',
+    { action: 'create', title: 'Runtime group', agentIds: [' CLAUDE ', 'alice'], message: 'Discuss' },
+    'automatic-runtime-members',
+    vi.fn(),
+  )) as { roomId: string };
+
+  expect(connectedRequest).toHaveBeenCalledExactlyOnceWith('acpx.agentRuntimes.list', {});
+  expect(coordinator.metadata.runtimeSelections.get(result.roomId, 'runtime-agent-claude')).toMatchObject({
+    selection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'sonnet' } },
+    expectedModelRef: 'acp-claude/sonnet',
+  });
+  expect(coordinator.metadata.runtimeSelections.get(result.roomId, 'alice')).toMatchObject({
+    selection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' } },
+    expectedModelRef: 'acp-claude/original-model',
+  });
+  expect(request).toHaveBeenCalledWith(Gateway.ResolveExecution, expect.objectContaining({
+    selection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'sonnet' } },
+  }), { timeoutMs: 120_000 });
+  expect(request.mock.calls.some(([method]) => method === 'acpx.agentRuntimes.resolve')).toBe(false);
+});
+
+it('qualifies every external member once on the first submission of a group from the source conversation', async () => {
+  sourcePermissionMode = 'full';
+  const runtimeTargets = ['claude', 'codex', 'opencode', 'deepseek-harness', 'hermes'];
+  for (const target of runtimeTargets) {
+    const id = `runtime-agent-${target}`;
+    runtimeAgents.set(id, { id, runtimeTargetId: target, name: target, description: '', model: '', enabled: true,
+      executionRevision: 1, executionSelection: { runtimeId: `acp-${target}`, model: { kind: 'native', id: 'exact-model' } } });
+  }
+  connectedRequest.mockResolvedValue({ runtimes: runtimeTargets.map(target => ({
+    target, runtimeId: `acp-${target}`, registered: true, reason: 'runtime-policy-check-required',
+    potentialUseCases: ['conversation', 'discussion'], potentialPermissionModes: ['full'],
+  })) });
+  const expiresAt = Date.now() + 120_000;
+
+  await expect(coordinator.fromAgent(
+    'source',
+    { action: 'create', title: 'Group', agentIds: runtimeTargets, message: 'Discuss' },
+    'five-external-members',
+    () => {},
+    expiresAt,
+  )).resolves.toMatchObject({ accepted: true, members: runtimeTargets.map(target => expect.objectContaining({ name: target })) });
+
+  expect(request.mock.calls.filter(([method]) => method === Gateway.ResolveExecution)
+    .map(([, params]) => params.selection.runtimeId)).toEqual(runtimeTargets.map(target => `acp-${target}`));
+  expect(request.mock.calls.some(([method]) => method === 'acpx.agentRuntimes.resolve')).toBe(false);
+  const admissions = request.mock.calls.filter(([method]) => [Gateway.Prepare, Gateway.Start].includes(method));
+  expect(admissions.map(([method, params]) => [method, params.organizerExpiresAt])).toEqual([
+    [Gateway.Prepare, expiresAt], [Gateway.Prepare, expiresAt], [Gateway.Start, expiresAt],
+  ]);
+});
+
+it('does not prepare native members after model resolution outlives the organizing request', async () => {
+  sourcePermissionMode = 'full';
+  executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-claude',
+    model: { kind: 'native', id: 'original-model' } }, executionRevision: 1 });
+  connectedRequest.mockResolvedValue({ runtimes: [{ runtimeId: 'acp-claude', registered: true,
+    reason: 'runtime-policy-check-required', potentialUseCases: ['conversation', 'discussion'], potentialPermissionModes: ['full'] }] });
+  const resolution = deferGatewayRequest(Gateway.ResolveExecution);
+  let active = true;
+  const create = coordinator.fromAgent('source',
+    { action: 'create', title: 'Late group', agentIds: ['alice', 'bob'], message: 'Discuss' },
+    'expired-group',
+    () => { if (!active) throw new Error('organizer expired'); });
+
+  await resolution.reached;
+  active = false;
+  resolution.resume();
+
+  await expect(create).rejects.toThrow('organizer expired');
+  expect(request.mock.calls.some(([method]) => [Gateway.Prepare, Gateway.Start].includes(method))).toBe(false);
+  expect(coordinator.metadata.list().find(room => room.title === 'Late group')?.state).toBe('prepare_failed');
 });
 
 it('does not start members when the organizing native run stops during preparation', async () => {
@@ -1843,6 +2005,99 @@ it('derives UI-created linked group configuration from the source session', asyn
     Gateway.Prepare,
     expect.objectContaining({ cwd: root, permissionMode: 'ask', summarySource }),
   );
+});
+
+it('freezes all owned member choices while an unknown heterogeneous group preparation only reconciles original subjects', async () => {
+  sourcePermissionMode = 'full';
+  executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-claude',
+    model: { kind: 'native', id: 'original-model' } }, executionRevision: 4 });
+  const input = { id: 'heterogeneous', title: 'Heterogeneous', cwd: root, permissionMode: 'full',
+    sourceSessionId: 'source', agentIds: ['alice', 'bob'], rounds: 1 };
+  const original = request.getMockImplementation()!;
+  let first = true;
+  request.mockImplementation(async (method, params) => {
+    if (method === Gateway.Prepare && first) { first = false; throw new Error('Native response unknown'); }
+    return original(method, params);
+  });
+  await expect(coordinator.create(input, summarySource, true)).rejects.toThrow('Native response unknown');
+  expect(request.mock.calls.some(([method]) => method === 'acpx.agentRuntimes.resolve')).toBe(false);
+  executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-codex',
+    model: { kind: 'native', id: 'new-default' } }, executionRevision: 99 });
+  const room = await coordinator.create(input, summarySource, true);
+  expect(room.state).toBe('ready');
+  const calls = request.mock.calls.filter(([method]) => method === Gateway.Prepare).map(([, params]) => params);
+  expect(calls[0].executionSelections.map((choice: DiscussionMemberExecution) => choice.create)).toEqual([true, true]);
+  expect(calls[1].executionSelections.map((choice: DiscussionMemberExecution) => choice.create)).toEqual([false, false]);
+  expect(calls[1].executionSelections[0]).toMatchObject({ agentId: 'alice', modelRef: 'acp-claude/original-model',
+    selection: { runtimeId: 'acp-claude' }, selectionRevision: 4 });
+  expect(coordinator.metadata.runtimeSelections.get(room.id, 'bob')).toMatchObject({ origin: 'legacy', selectionRevision: 0 });
+  expect(coordinator.metadata.runtimeSelections.get(room.id, 'main')).toBeUndefined();
+  expect(request.mock.calls.filter(([method]) => method === Gateway.ResolveExecution)).toHaveLength(2);
+  expect(request.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toEqual([
+    ['acpx.agentRuntimes.resolve', { runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' } }, { timeoutMs: 90_000 }],
+  ]);
+});
+
+it('allows slow model resolution for heterogeneous create and send without extending reads or Stop', async () => {
+  executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-claude',
+    model: { kind: 'native', id: 'original-model' } }, executionRevision: 1 });
+  const modelResolution = [Gateway.ResolveExecution, 'acpx.agentRuntimes.resolve'];
+  const implementation = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params, options) => {
+    if (modelResolution.includes(method) && (options?.timeoutMs ?? 30_000) <= 43_336)
+      throw new Error('Model resolution timed out');
+    return implementation(method, params, options);
+  });
+
+  const room = await coordinator.create({ id: 'heterogeneous', title: 'Heterogeneous', cwd: root,
+    permissionMode: 'full', agentIds: ['alice', 'bob'], rounds: 1 });
+  expect(room.state).toBe('ready');
+  await expect(coordinator.send({ ...send, roomId: room.id, rounds: 1 })).resolves.toMatchObject({ state: 'running' });
+  await coordinator.read(room.id);
+  await coordinator.stop(room.id);
+
+  const longRequests = request.mock.calls.filter(([, , options]) => options);
+  expect(longRequests.map(([method]) => method)).toEqual([
+    Gateway.ResolveExecution, Gateway.ResolveExecution, Gateway.Prepare,
+    'acpx.agentRuntimes.resolve', Gateway.Prepare, Gateway.Start,
+  ]);
+  expect(longRequests.every(([, , options]) => options.timeoutMs === 90_000)).toBe(true);
+});
+
+it.each([undefined, 30_000])('rejects an older host preparation deadline cap %s before metadata or native effects', async cap => {
+  gatewayTimeoutCap = cap;
+  executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-claude',
+    model: { kind: 'native', id: 'original-model' } }, executionRevision: 1 });
+  request.mockClear();
+  await expect(coordinator.create({ id: 'unsupported', title: 'Unsupported', cwd: root,
+    permissionMode: 'full', agentIds: ['alice', 'bob'], rounds: 1 })).rejects.toThrow('teamExecutionRuntimeNotVerified');
+  expect(coordinator.metadata.get('unsupported')).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('keeps the legacy builtin transport unchanged on a host without an extended-deadline capability', async () => {
+  gatewayTimeoutCap = undefined;
+  await coordinator.send(send);
+  expect(request.mock.calls.every(call => call[2] === undefined)).toBe(true);
+});
+
+it('preserves a longer preparation deadline through the connected FIFO path', async () => {
+  executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-claude',
+    model: { kind: 'native', id: 'original-model' } }, executionRevision: 1 });
+  const room = await coordinator.create({ id: 'heterogeneous', title: 'Heterogeneous', cwd: root,
+    permissionMode: 'full', agentIds: ['alice', 'bob'], rounds: 1 });
+  mockHolding();
+  const active = await coordinator.send({ ...send, roomId: room.id, requestId: 'active', rounds: 1 });
+  await coordinator.enqueue({ ...send, roomId: room.id, requestId: 'queued', rounds: 1 });
+  const implementation = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params, options) => method === Gateway.Status
+    ? { roomId: room.id, discussionId: active.activeDiscussionId, state: 'completed', executions: [] }
+    : implementation(method, params, options));
+  connectedRequest.mockClear();
+  await coordinator.reconcile();
+  expect(connectedRequest.mock.calls.find(([method]) => method === Gateway.Prepare)?.[2]).toEqual({ timeoutMs: 90_000 });
+  expect(connectedRequest.mock.calls.find(([method]) => method === Gateway.Start)?.[2]).toEqual({ timeoutMs: 90_000 });
+  expect(coordinator.metadata.queue.get(room.id, 'queued')?.state).toBe('dispatched');
 });
 
 it('allows source participation in linked rooms without a read-only flag', async () => {

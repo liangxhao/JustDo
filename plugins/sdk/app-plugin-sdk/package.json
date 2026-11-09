@@ -5,6 +5,7 @@
   "type": "module",
   "license": "MIT",
   "exports": {
+    "./agent-execution": "./agent-execution.ts",
     "./application": "./application.ts",
     "./browser-runtime": "./browser-runtime.ts",
     "./browser": "./browser.ts",

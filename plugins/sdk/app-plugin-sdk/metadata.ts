@@ -1,3 +1,5 @@
+import type { AgentExecutionSelection } from './agent-execution';
+
 /** Public projections and draft locators, independent of application implementation types. */
 export interface AgentProfile {
   id: string;
@@ -9,6 +11,8 @@ export interface AgentProfile {
   enabled: boolean;
   deletedAt?: number;
   isDefault: boolean;
+  executionSelection?: AgentExecutionSelection;
+  executionRevision?: number;
 }
 export interface CoworkSessionSummary {
   id: string;

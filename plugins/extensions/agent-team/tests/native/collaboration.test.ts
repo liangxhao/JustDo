@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,16 +33,26 @@ const code = buildSync({
   supported: { 'dynamic-import': false },
   tsconfigRaw: { compilerOptions: { jsx: 'react-jsx' } },
   write: false,
-  external: ['openclaw/plugin-sdk/*', 'typebox'],
+  alias: { '@app-plugin/sdk/agent-execution': path.resolve(pluginRoot, '../../sdk/app-plugin-sdk/agent-execution.ts') },
+  external: ['openclaw/plugin-sdk/*', 'typebox', '@runtime-services/sdk/admission-client', '@runtime-services/sdk/session-policy-owner-client'],
 }).outputFiles[0].text;
-async function fixture(teamEnabled = true, separateHooks = false) {
-  const stateDir = mkdtempSync(path.join(os.tmpdir(), 'agent-team-collaboration-test-'));
+async function fixture(teamEnabled = true, separateHooks = false, existingStateDir?: string,
+  subjectOwners = new Map<string, any>(), autoStart = true) {
+  const stateDir = existingStateDir ?? mkdtempSync(path.join(os.tmpdir(), 'agent-team-collaboration-test-'));
   prepareTeamPluginData(stateDir);
   temporaryRoots.add(stateDir);
   const warn = vi.fn();
   let plan = false;
   let nativeSessionId = 'native-target';
   let nativePolicy: Record<string, unknown> = {};
+  let nativeConfig: Record<string, unknown> = {};
+  const nativeEntries = new Map<string, Record<string, unknown>>();
+  const gatewayResponses = new Map<string, (params: any) => unknown>();
+  const trustedPolicies = new Map<string, { evaluate(event: any, ctx: any): Promise<unknown> }>();
+  let proofPublished = true;
+  const policyOwnerBind = vi.fn(async () => proofPublished);
+  const policyOwnerInspect = vi.fn(async (_subject: any) => undefined);
+  const policyOwnerEnroll = vi.fn(async (_subject: any) => undefined);
   let transcriptEntries: any[] = [];
   const providers: Array<(request: any) => unknown> = [];
   const hooks = new Map<string, (...args: any[]) => any>();
@@ -76,10 +87,31 @@ async function fixture(teamEnabled = true, separateHooks = false) {
     module: moduleBox,
     setTimeout,
     clearTimeout,
+    structuredClone,
     Date,
     process,
     require: (name: string) =>
-      name === 'openclaw/plugin-sdk/gateway-method-runtime'
+      name === '@runtime-services/sdk/session-policy-owner-client' ? {
+        createSessionPolicyOwnerClient: () => ({ bind: policyOwnerBind, isCurrent: () => proofPublished,
+          inspect: async (subject: any) => {
+            await policyOwnerInspect(subject);
+            const row = subjectOwners.get(subject.sessionKey);
+            return row ? row.receipt.sessionId === subject.sessionId && row.receipt.lifecycleRevision === subject.lifecycleRevision
+              ? row : { state: 'unknown' } : { state: 'unmanaged', generation: 0 };
+          },
+          enroll: async (subject: any) => {
+            await policyOwnerEnroll(subject);
+            const row = subjectOwners.get(subject.sessionKey);
+            if ((row?.generation ?? 0) !== subject.expectedGeneration) throw new Error('Stale policy generation');
+            const receipt = { version: 1, id: `fixture-owner-${subject.sessionKey}`, generation: (row?.generation ?? 0) + 1,
+              sessionKey: subject.sessionKey, sessionId: subject.sessionId, lifecycleRevision: subject.lifecycleRevision,
+              owner: { pluginId: 'agent-team', registrationId: 'fixture-registration', providerScope: 'fixture-provider' } };
+            subjectOwners.set(subject.sessionKey, { state: 'active', generation: receipt.generation, receipt });
+            return receipt;
+          },
+        }),
+      } : name === '@runtime-services/sdk/admission-client' ? { createExecutionAdmissionClient: () => ({ bind: async () => true, inspect: async () => ({ state: 'clear', generation: 0 }), reserve: async () => ({ id: 'admission-fixture', generation: 1 }), update: async () => ({}), dispose() {} }) }
+        : name === 'openclaw/plugin-sdk/gateway-method-runtime'
         ? {
             dispatchGatewayMethod: async (method: string, params: unknown) => ({
               ok: true,
@@ -96,7 +128,7 @@ async function fixture(teamEnabled = true, separateHooks = false) {
               }
             : name === 'openclaw/plugin-sdk/session-store-runtime'
               ? {
-                  getSessionEntry: () => ({
+                  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => nativeEntries.get(sessionKey) ?? ({
                     ...nativePolicy,
                     sessionId: nativeSessionId,
                     pluginExtensions: { 'plan-mode': { state: { enabled: plan } } },
@@ -150,11 +182,12 @@ async function fixture(teamEnabled = true, separateHooks = false) {
     state: { resolveStateDir: () => stateDir },
     events: { onAgentEvent: () => () => undefined },
     config: {
-      current: () => ({ plugins: { entries: { 'agent-team': { enabled: teamEnabled } } } }),
+      current: () => ({ ...nativeConfig, plugins: { entries: { 'agent-team': { enabled: teamEnabled } } } }),
     },
     gateway: {
       request: (name: string, params: unknown, _options?: unknown) =>
         new Promise((resolve, reject) => {
+          if (gatewayResponses.has(name)) { resolve(gatewayResponses.get(name)!(params)); return; }
           if (name === 'chat.message.get') {
             const index = Number(
               String((params as { messageId: string }).messageId).replace('entry-', ''),
@@ -172,7 +205,8 @@ async function fixture(teamEnabled = true, separateHooks = false) {
             context: {
               isConfigReloadSettled: () => true,
               getGatewayMethodRegistry: () => ({
-                descriptors: () => Object.freeze([...methodDescriptors.values()]),
+                descriptors: () => Object.freeze([...methodDescriptors.values()].filter(descriptor => proofPublished ||
+                  !String(descriptor.name).startsWith('runtimeServices.ownerProof.'))),
               }),
             },
             hasCurrentClientAuthority: () => true,
@@ -204,6 +238,7 @@ async function fixture(teamEnabled = true, separateHooks = false) {
       runtime,
       registerChannel: () => undefined,
       registerAgentHarness: () => undefined,
+      registerTrustedToolPolicy: (policy: any) => { trustedPolicies.set(policy.id, policy); },
       registerService: (value: any) => {
         service = value;
       },
@@ -221,6 +256,7 @@ async function fixture(teamEnabled = true, separateHooks = false) {
       runtime,
       registerChannel: () => undefined,
       registerAgentHarness: () => undefined,
+      registerTrustedToolPolicy: (policy: any) => { trustedPolicies.set(policy.id, policy); },
       registerService: () => undefined,
       registerGatewayMethod: () => undefined,
       on: (name: string, callback: (...args: any[]) => any) => {
@@ -247,7 +283,7 @@ async function fixture(teamEnabled = true, separateHooks = false) {
       respond: vi.fn(),
     });
   });
-  await service?.start({ gatewayEvents: { emit } });
+  if (autoStart) await service?.start({ gatewayEvents: { emit } });
   return {
     runtime,
     warn,
@@ -257,6 +293,16 @@ async function fixture(teamEnabled = true, separateHooks = false) {
     emit,
     methods,
     providers,
+    stateDir,
+    subjectOwners,
+    policyOwnerBind,
+    policyOwnerInspect,
+    policyOwnerEnroll,
+    setProofPublished: (value: boolean) => { proofPublished = value; },
+    trustedPolicies,
+    setNativeConfig: (value: Record<string, unknown>) => { nativeConfig = value; },
+    setNativeEntry: (key: string, entry: Record<string, unknown>) => { nativeEntries.set(key, entry); },
+    setGatewayResponse: (name: string, response: (params: any) => unknown) => { gatewayResponses.set(name, response); },
     start: () => service?.start({ gatewayEvents: { emit } }),
     setTeamEnabled: (enabled: boolean) => {
       teamEnabled = enabled;
@@ -276,6 +322,198 @@ async function fixture(teamEnabled = true, separateHooks = false) {
     stop: () => service?.stop(),
   };
 }
+
+const ownedSourceKey = 'agent:main:justdo:source';
+const ownedPeerKey = 'agent:peer:justdo:member';
+const ownedSourceEntry = { sessionId: 'source-native', lifecycleRevision: 'source-revision',
+  permissionMode: 'full', sessionRoot: '/workspace', agentRuntimeOverride: 'openclaw' };
+const ownedPeerEntry = { sessionId: 'peer-native', lifecycleRevision: 'peer-revision', permissionMode: 'full',
+  sessionRoot: '/workspace', agentRuntimeOverride: 'acp-claude', providerOverride: 'acp-claude', modelOverride: 'sonnet' };
+function configureOwned(h: Awaited<ReturnType<typeof fixture>>) {
+  h.setNativeConfig({ agents: { entries: { main: {}, peer: {} } } });
+  h.setNativeEntry(ownedSourceKey, ownedSourceEntry); h.setNativeEntry(ownedPeerKey, ownedPeerEntry);
+  h.setGatewayResponse('acpx.agentRuntimes.list', () => ({ runtimes: [{ runtimeId: 'acp-claude', registered: true,
+    verifiedUseCases: ['conversation'], permissionModes: ['full'] }] }));
+  h.setGatewayResponse('acpx.agentRuntimes.describeRun', params => ({ ...params, lifecycleRevision: 'peer-revision',
+    active: true, proven: true, ownerGeneration: 'adapter-generation', modelRef: 'acp-claude/sonnet',
+    verifiedUseCases: ['conversation'] }));
+}
+async function ownedFixture() {
+  const h = await fixture(true, true);
+  configureOwned(h);
+  const sourceSafety = await h.runtime.gateway.request('collaboration.sourceSafety', { sessionKey: ownedSourceKey });
+  await h.runtime.gateway.request('collaboration.reserveSubject', { sessionKey: ownedPeerKey,
+    sessionId: ownedPeerEntry.sessionId, lifecycleRevision: ownedPeerEntry.lifecycleRevision,
+    runtimeId: 'acp-claude', modelRef: 'acp-claude/sonnet', sessionRoot: '/workspace', sourceSafety, allowCreate: true });
+  return h;
+}
+
+it('starts a hot candidate without attempting its unpublished policy proof RPC', async () => {
+  const h = await fixture(true, true, undefined, undefined, false);
+  h.setProofPublished(false);
+  await h.start();
+  expect(h.policyOwnerBind).not.toHaveBeenCalled();
+  h.setProofPublished(true);
+  await h.hooks.get('gateway_start')!({}, {});
+  expect(h.policyOwnerBind).toHaveBeenCalledOnce();
+});
+
+it('restores a cold native subject from its original anchor before a new human run captures ownership', async () => {
+  const first = await ownedFixture();
+  const old = first.subjectOwners.get(ownedPeerKey);
+  first.stop(); old.state = 'retired';
+  const cold = await fixture(true, true, first.stateDir, first.subjectOwners, false);
+  configureOwned(cold);
+  await cold.start();
+  expect(cold.subjectOwners.get(ownedPeerKey).state).toBe('retired');
+  await cold.hooks.get('gateway_start')!({}, {});
+  expect(cold.subjectOwners.get(ownedPeerKey)).toMatchObject({ state: 'active', generation: old.generation + 1 });
+  const policy = cold.trustedPolicies.get('collaboration-source-ceiling')!;
+  const ctx = { sessionKey: ownedPeerKey, sessionId: ownedPeerEntry.sessionId, runId: 'cold-human-run' };
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toBeUndefined();
+  cold.setNativeEntry(ownedSourceKey, { ...ownedSourceEntry, toolOverrides: { webSearch: false } });
+  expect(await policy.evaluate({ toolName: 'web_search' }, ctx)).toMatchObject({ allow: false });
+  cold.setNativeEntry(ownedSourceKey, ownedSourceEntry);
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toMatchObject({ allow: false });
+});
+
+it.each(['active', 'retired'])('does not reclassify missing Team anchor metadata as legacy with a %s Required owner receipt', async state => {
+  const first = await ownedFixture();
+  first.stop(); first.subjectOwners.get(ownedPeerKey).state = state;
+  const file = path.join(first.stateDir, 'agent-team', 'collaboration-subjects',
+    `${createHash('sha256').update(ownedPeerKey).digest('hex')}.json`);
+  unlinkSync(file);
+  const cold = await fixture(true, true, first.stateDir, first.subjectOwners, false);
+  configureOwned(cold); await cold.start();
+  await cold.hooks.get('gateway_start')!({}, {});
+  expect(await cold.trustedPolicies.get('collaboration-source-ceiling')!.evaluate({ toolName: 'read' }, {
+    sessionKey: ownedPeerKey, sessionId: ownedPeerEntry.sessionId, runId: 'missing-anchor-human',
+  })).toMatchObject({ allow: false });
+  const sourceSafety = await cold.runtime.gateway.request('collaboration.sourceSafety', { sessionKey: ownedSourceKey });
+  await expect(cold.runtime.gateway.request('collaboration.reserveSubject', { sessionKey: ownedPeerKey,
+    sessionId: ownedPeerEntry.sessionId, lifecycleRevision: ownedPeerEntry.lifecycleRevision,
+    runtimeId: 'acp-claude', modelRef: 'acp-claude/sonnet', sessionRoot: '/workspace', sourceSafety, allowCreate: true }))
+    .rejects.toThrow('teamCollaborationSourcePolicyUnsupported');
+  expect(existsSync(file)).toBe(false);
+});
+
+it('does not assume a foreign policy owner is a Team subject without a Team marker', async () => {
+  const h = await fixture(true, true); configureOwned(h);
+  h.subjectOwners.set(ownedPeerKey, { state: 'active', generation: 1, receipt: {
+    version: 1, id: 'foreign-receipt', generation: 1, sessionKey: ownedPeerKey,
+    sessionId: ownedPeerEntry.sessionId, lifecycleRevision: ownedPeerEntry.lifecycleRevision,
+    owner: { pluginId: 'other-plugin', registrationId: 'other-registration', providerScope: 'provider' },
+  } });
+  expect(await h.trustedPolicies.get('collaboration-source-ceiling')!.evaluate({ toolName: 'read' }, {
+    sessionKey: ownedPeerKey, sessionId: ownedPeerEntry.sessionId, runId: 'foreign-human',
+  })).toBeUndefined();
+});
+
+it('keeps a replaced native incarnation and stopped old runs fenced across service reenable', async () => {
+  const h = await ownedFixture();
+  const policy = h.trustedPolicies.get('collaboration-source-ceiling')!;
+  const ctx = { sessionKey: ownedPeerKey, sessionId: ownedPeerEntry.sessionId, runId: 'old-human' };
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toBeUndefined();
+  h.stop(); h.subjectOwners.get(ownedPeerKey).state = 'retired';
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toMatchObject({ allow: false });
+  await h.start(); await h.hooks.get('gateway_start')!({}, {});
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toMatchObject({ allow: false });
+  const fresh = { ...ctx, runId: 'new-human' };
+  expect(await policy.evaluate({ toolName: 'read' }, fresh)).toBeUndefined();
+  h.setNativeEntry(ownedPeerKey, { ...ownedPeerEntry, sessionId: 'replacement' });
+  expect(await policy.evaluate({ toolName: 'read' }, { ...fresh, sessionId: 'replacement', runId: 'replacement-run' }))
+    .toMatchObject({ allow: false });
+});
+
+it('merges concurrent published owner restoration for the same immutable subject', async () => {
+  const h = await ownedFixture();
+  h.stop(); h.subjectOwners.get(ownedPeerKey).state = 'retired'; await h.start();
+  h.policyOwnerInspect.mockClear(); h.policyOwnerEnroll.mockClear();
+  const input = { sessionKey: ownedPeerKey, sessionId: ownedPeerEntry.sessionId };
+  await Promise.all([h.runtime.gateway.request('collaboration.reconcileSubject', input),
+    h.runtime.gateway.request('collaboration.reconcileSubject', input)]);
+  expect(h.policyOwnerInspect).toHaveBeenCalledOnce();
+  expect(h.policyOwnerEnroll).toHaveBeenCalledOnce();
+  expect(h.subjectOwners.get(ownedPeerKey)).toMatchObject({ state: 'active', generation: 2 });
+});
+
+it('does not complete a late owner restoration across service stop', async () => {
+  const h = await ownedFixture();
+  h.stop(); h.subjectOwners.get(ownedPeerKey).state = 'retired'; await h.start();
+  h.policyOwnerInspect.mockClear(); h.policyOwnerEnroll.mockClear();
+  let resume!: () => void;
+  h.policyOwnerInspect.mockImplementationOnce(() => new Promise<undefined>(resolve => { resume = () => resolve(undefined); }));
+  const request = h.runtime.gateway.request('collaboration.reconcileSubject', {
+    sessionKey: ownedPeerKey, sessionId: ownedPeerEntry.sessionId,
+  });
+  const rejected = expect(request).rejects.toThrow('teamCollaborationSourcePolicyUnsupported');
+  await vi.waitFor(() => expect(h.policyOwnerInspect).toHaveBeenCalledOnce());
+  h.stop(); resume(); await rejected;
+  expect(h.policyOwnerEnroll).not.toHaveBeenCalled();
+  expect(h.subjectOwners.get(ownedPeerKey)).toMatchObject({ state: 'retired', generation: 1 });
+});
+
+it('does not repair an existing anchor whose Required receipt is missing', async () => {
+  const h = await ownedFixture();
+  h.subjectOwners.delete(ownedPeerKey); h.policyOwnerEnroll.mockClear();
+  await h.hooks.get('gateway_start')!({}, {});
+  const sourceSafety = await h.runtime.gateway.request('collaboration.sourceSafety', { sessionKey: ownedSourceKey });
+  await expect(h.runtime.gateway.request('collaboration.reserveSubject', { sessionKey: ownedPeerKey,
+    sessionId: ownedPeerEntry.sessionId, lifecycleRevision: ownedPeerEntry.lifecycleRevision,
+    runtimeId: 'acp-claude', modelRef: 'acp-claude/sonnet', sessionRoot: '/workspace', sourceSafety, allowCreate: true }))
+    .rejects.toThrow('teamCollaborationSourcePolicyUnsupported');
+  expect(h.policyOwnerEnroll).not.toHaveBeenCalled();
+  expect(h.subjectOwners.has(ownedPeerKey)).toBe(false);
+});
+
+it.each(['before-ack', 'release-window', 'after-ack'])('fences a delegated run on source revocation: %s', async phase => {
+  const h = await fixture(true, true);
+  const sourceKey = 'agent:main:justdo:a';
+  const peerKey = 'agent:peer:justdo:b';
+  const source = { sessionId: 'source-native', lifecycleRevision: 'source-revision', permissionMode: 'full',
+    sessionRoot: '/workspace', agentRuntimeOverride: 'openclaw' };
+  const peer = { sessionId: 'peer-native', lifecycleRevision: 'peer-revision', permissionMode: 'full',
+    sessionRoot: '/workspace', agentRuntimeOverride: 'acp-claude', providerOverride: 'acp-claude', modelOverride: 'sonnet' };
+  h.setNativeConfig({ agents: { entries: { main: {}, peer: {} } } });
+  h.setNativeEntry(sourceKey, source); h.setNativeEntry(peerKey, peer);
+  h.setGatewayResponse('acpx.agentRuntimes.list', () => ({ runtimes: [{ runtimeId: 'acp-claude', registered: true,
+    verifiedUseCases: ['conversation', 'collaboration'], permissionModes: ['full'] }] }));
+  h.setGatewayResponse('acpx.agentRuntimes.describeRun', params => ({ ...params, lifecycleRevision: 'peer-revision',
+    active: true, proven: true, ownerGeneration: 'real-adapter-generation', modelRef: 'acp-claude/sonnet',
+    verifiedUseCases: ['conversation', 'collaboration'] }));
+  const safety = await h.runtime.gateway.request('collaboration.sourceSafety', { sessionKey: sourceKey });
+  await h.runtime.gateway.request('collaboration.reserveSubject', { sessionKey: peerKey, sessionId: peer.sessionId,
+    lifecycleRevision: peer.lifecycleRevision, runtimeId: 'acp-claude', modelRef: 'acp-claude/sonnet',
+    sessionRoot: '/workspace', sourceSafety: safety, allowCreate: true });
+  h.emit.mockImplementation((_event, payload) => h.methods.get('collaboration.resolve')!({
+    params: { requestId: payload.requestId, result: { deliveryId: 'source-receipt', sessionKey: peerKey,
+      sourceSafety: safety, routing: { organizerSessionKey: sourceKey, senderSessionKey: sourceKey, recipientSessionKey: peerKey } } },
+    respond: vi.fn(),
+  }));
+  const admitted = await h.hooks.get('before_tool_call')!({ toolName: 'sessions_send',
+    params: { sessionKey: peerKey, message: 'Read the fixture' } },
+  { sessionKey: sourceKey, sessionId: source.sessionId, runId: 'source-run', toolCallId: 'actual-source-tool' });
+  expect(admitted).toMatchObject({ params: { sessionKey: peerKey } });
+  const policy = h.trustedPolicies.get('collaboration-source-ceiling')!;
+  const ctx = { sessionKey: peerKey, sessionId: peer.sessionId, runId: 'peer-run' };
+  if (phase === 'after-ack') await h.hooks.get('after_tool_call')!({ toolName: 'sessions_send',
+    result: { details: { status: 'accepted', runId: ctx.runId } } },
+  { sessionKey: sourceKey, sessionId: source.sessionId, runId: 'source-run', toolCallId: 'actual-source-tool' });
+  else {
+    // A native-admitted unrelated run gets the subject ceiling, not Team origin.
+    expect(await policy.evaluate({ toolName: 'read' }, { ...ctx, runId: 'unbound-before-prompt' })).toBeUndefined();
+    if (phase === 'release-window') await h.runtime.gateway.request('collaboration.release', {
+      sessionKey: sourceKey, runId: 'source-run', toolCallId: 'actual-source-tool',
+    });
+  }
+  await h.hooks.get('before_prompt_build')!({}, { ...ctx, inputProvenance: { kind: 'inter_session',
+    sourceSessionKey: sourceKey, sourceTool: 'sessions_send' } });
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toBeUndefined();
+  h.setNativeEntry(sourceKey, { ...source, inheritedToolDeny: ['read'] });
+  expect(await policy.evaluate({ toolName: 'read' }, ctx)).toMatchObject({ allow: false });
+  h.setNativeEntry(sourceKey, source);
+  expect(await policy.evaluate({ toolName: 'web_search' }, ctx)).toMatchObject({ allow: false });
+});
 
 describe('native peer tool authority', () => {
   it('publishes the regular Team schemas and leaves sessions_send to the native tool', async () => {
@@ -509,7 +747,15 @@ describe('native peer tool authority', () => {
   it('does not inject team context into ordinary turns', async () => {
     const h = await fixture();
     expect(h.hooks.has('agent_turn_prepare')).toBe(false);
-    expect(h.hooks.has('before_prompt_build')).toBe(false);
+    const context = {
+      sessionKey: 'agent:main:justdo:source',
+      sessionId: 'native-target',
+      runId: 'ordinary-run',
+    };
+    await expect(h.hooks.get('before_prompt_build')!({}, context)).resolves.toBeUndefined();
+    await expect(h.trustedPolicies.get('collaboration-source-ceiling')!
+      .evaluate({ toolName: 'read' }, context)).resolves.toBeUndefined();
+    expect(h.emit).not.toHaveBeenCalled();
     h.stop();
   });
   it('omits optional Team history, tools and hooks when not registered', async () => {
@@ -779,7 +1025,7 @@ describe('native peer tool authority', () => {
     expect([...h.factories.keys()].sort()).toEqual([...manifest.contracts.tools].sort());
     h.stop();
   });
-  it('pins a scoped send to the target incarnation before asynchronous host admission', async () => {
+  it('refuses a scoped send when the target incarnation changes during host admission', async () => {
     const h = await fixture();
     const ctx = { sessionKey: 'agent:main:justdo:a', runId: 'run', toolCallId: 'send' };
     const target = 'agent:review:justdo:b';
@@ -788,20 +1034,21 @@ describe('native peer tool authority', () => {
       h.setNativeSessionId('replacement-target');
       return resolveHost(event, payload);
     });
-    await h.hooks.get('before_tool_call')!(
+    const result = await h.hooks.get('before_tool_call')!(
       {
         toolName: 'sessions_send',
         params: { sessionKey: target, message: 'Review' },
       },
       ctx,
     );
+    expect(result.block).toBe(true);
     expect(
       h.providers[0]({
         action: 'send',
         requesterSessionKey: ctx.sessionKey,
         targetSessionKey: target,
       }),
-    ).toEqual({ expectedSessionId: 'native-target' });
+    ).toBeUndefined();
     h.stop();
   });
   it('keeps collaboration tools callable through the compact tool catalog', async () => {
@@ -851,6 +1098,29 @@ describe('native peer tool authority', () => {
     expect(payload.expiresAt).toBeLessThanOrEqual(Date.now() + 60000);
     h.stop();
   });
+  it.each(['create', 'send', 'read', 'stop'])(
+    'extends only discussion preparation transport for action %s', async action => {
+      const h = await fixture();
+      const sessionKey = 'agent:main:justdo:source';
+      const request = vi.spyOn(h.runtime.gateway, 'request');
+      const params = { action, roomId: 'room', message: 'Discuss this task', agentIds: ['alice', 'bob'] };
+      await h.hooks.get('before_tool_call')!(
+        { toolName: 'team_discussion', params },
+        { sessionKey, runId: 'source-run', toolCallId: 'discussion-deadline' },
+      );
+      const before = Date.now();
+      await h.factories.get('team_discussion')!({ sessionKey }).execute('discussion-deadline', params);
+      const slowPreparation = ['create', 'send'].includes(action);
+      const timeoutMs = slowPreparation ? 240_000 : 60_000;
+      const payload = h.emit.mock.calls[0][1];
+      expect(payload.expiresAt).toBeGreaterThanOrEqual(before + timeoutMs);
+      expect(payload.expiresAt).toBeLessThanOrEqual(Date.now() + timeoutMs);
+      expect(request).toHaveBeenCalledWith('collaboration.dispatch',
+        expect.objectContaining({ operation: 'discussion' }),
+        expect.objectContaining({ timeoutMs: slowPreparation ? 255_000 : 75_000 }));
+      h.stop();
+    },
+  );
   it('rejects timed-out host requests and ignores their late receipts', async () => {
     vi.useFakeTimers();
     const h = await fixture();
@@ -1147,7 +1417,7 @@ it.each(['deliveryId', 'targetSessionKey', 'runId'])(
         ctx,
       );
       const bind = vi.fn();
-      h.methods.get('collaboration.bind')!({
+      await h.methods.get('collaboration.bind')!({
         params: { ...ctx, ...(field === 'runId' ? { runId: 'foreign' } : {}) },
         respond: bind,
       });

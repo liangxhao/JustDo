@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -7,6 +7,21 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { DiscussionLedger } from '../../../runtime/discussion/ledger';
 
 const roots: string[] = [];
+
+it('keeps missing or malformed managed-room classification closed', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'team-ledger-'));
+  roots.push(root);
+  const directory = path.join(root, 'receipts');
+  const ledger = new DiscussionLedger(directory);
+  expect(ledger.isManagedRoom('managed')).toBe(false);
+  expect(existsSync(directory)).toBe(false);
+  ledger.markManagedRoom('managed');
+  expect(ledger.isManagedRoom('managed')).toBe(true);
+  unlinkSync(path.join(directory, 'managed.json.managed'));
+  expect(() => ledger.isManagedRoom('managed')).toThrow('teamDiscussionExecutionConflict');
+  writeFileSync(path.join(directory, 'corrupt.json.managed'), 'unexpected');
+  expect(() => ledger.isManagedRoom('corrupt')).toThrow('teamDiscussionExecutionConflict');
+});
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -125,6 +140,17 @@ it('keeps room deletion closed across native service restarts', () => {
   expect(existsSync(receiptDirectory)).toBe(false);
   ledger.closeRoom('deleted-room');
   expect(new DiscussionLedger(receiptDirectory).isRoomClosed('deleted-room')).toBe(true);
+});
+
+it('retains managed subject classification across restart without granting a run or storing choices', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'team-ledger-'));
+  roots.push(root);
+  new DiscussionLedger(root).markManagedRoom('managed-room');
+  const restarted = new DiscussionLedger(root);
+  expect(restarted.isManagedRoom('managed-room')).toBe(true);
+  expect(restarted.isManagedRoom('legacy-room')).toBe(false);
+  expect(restarted.read('managed-room')).toBeUndefined();
+  expect(readFileSync(path.join(root, 'managed-room.json.managed'), 'utf8')).toBe('');
 });
 
 it('does not invent a terminal for an explicitly uncertain execution after restarting', () => {

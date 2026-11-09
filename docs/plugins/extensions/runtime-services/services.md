@@ -1,5 +1,11 @@
 # Runtime Services 通用运行能力
 
+## 会话策略所有者
+
+Gateway 登记策略所有者后，同一原生运行时中的执行钩子可按状态目录和 provider scope 查询登记实例。登记实例重新核对持久回执中的会话身份、代次和所有者，再返回当时有效的租约引用。执行钩子在首次持久观察精确 run 时绑定该引用，执行预检和工具调用继续核对原会话及原租约。
+
+所有者或观察实例退役时，已观察的 run 写入退休标记。其他实例读取到同一 run 的首次观察时沿用原有记录，无法用新租约重新取得执行权限。
+
 ## 会话展示名称
 
 `runtimeServices.sessionDisplayName` 仅处理当前获准的 `operator.admin` backend 请求，
@@ -67,3 +73,50 @@ Runtime Services 提供嵌套 MCP App 历史的受限恢复 RPC：只读原生�
 Runtime Services 还通过公开 prompt/agent-end hooks 记录有限的轮次准入诊断元数据，
 只观察本次 hook 的原生身份及 trace，不缓存或推断失败阶段，不改变 prompt 或原生准入。
 日志使用原生 JSON 诊断接口；集成方须自行提供受限采集与脱敏界面，不得将局部诊断当作整轮结算证据。
+
+## Session policy ownership
+
+The session-policy-owner fence protects an existing native subject whose tools
+require an optional extension's live policy. Enrollment fixes the native session
+key, SID and lifecycle revision. Only the proven native owner can enroll or CAS
+rebind that same subject. Required policy remains after the optional owner is
+disabled and rejects model input and tools without a live matching
+owner. The owner must revalidate its own persisted source metadata before
+reconciliation; a new SID or missing source metadata is not permission to adopt a
+different subject.
+
+Native-only creators can first reserve an absent session key with their proven
+owner lease. New reservations require an exact canonical agent session key from
+native routing; aliases are rejected without changing the creation target.
+Provider-owned Signal and Matrix opaque identifiers retain native case semantics.
+The durable reservation denies tools before the SID exists, closing
+the create-to-enroll interruption gap. The first exact enrollment requires its
+random reservation ID and original live registration. Reservations are never
+released or adopted after a restart; an interrupted, still-pending key remains
+unknown. Existing exact enrollments continue to recover through generation CAS.
+The service does not create native sessions or authorize a creation retry.
+
+An active policy owner is an additional safety requirement, not a tool grant.
+Native permissions, the native run and the optional owner's source policy still
+apply. Each exact run durably captures one owner generation in a content-free,
+create-once record. Retirement adds a separate permanent marker. Later owner
+rebindings or Gateway restarts cannot recapture an old logical run with new
+authority. Required prompt capture runs after higher-priority consumer
+reconciliation hooks. A separate `before_agent_run` negative gate checks that
+same durable observation, current exact native subject and owner before model
+submission; missing or retired observations block input without creating a run
+or storing prompt content. Passing this gate does not replace the tool fence or
+the consumer's admission rules. Unmanaged subjects remain unaffected.
+At 4,096 observed runs per registration, new managed turns
+fail closed until the Gateway restarts and owners reconcile again. Persistent
+run records are looked up by the exact run hash without scanning old files and
+are not removed to make room. Corrupt, unreadable or disappearing enrollment or
+run metadata remains fenced.
+
+Authenticated backend callers can request a bounded, read-only readiness barrier
+for a persisted exact subject. It waits for the owner's actual enrollment event
+and then checks the current native identity and owner again. It neither restores
+the owner nor sends input. Ordinary inspection remains immediate; missing,
+unknown or replaced subjects fail immediately. Waiting ends on disconnect,
+service retirement or a ten-second deadline, with at most 256 concurrent waits.
+Consumer owner clients never wait for their own reconciliation.

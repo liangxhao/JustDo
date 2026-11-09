@@ -18,6 +18,11 @@ import {
 export { appendMediaDirectiveLines } from './draft/composerMedia';
 import { ArrowPathIcon, ChevronDownIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { FolderIcon } from '@heroicons/react/24/solid';
+import {
+  AgentExecutionRuntimeId,
+  getAgentExecutionRuntimeDefinition,
+  RuntimeModelKind,
+} from '@shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
 import { recordingImagesInStepOrder } from '@shared/browser/browserRecording';
@@ -459,7 +464,22 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const selectedAgentId = useSelector((state: RootState) => state.agent.currentAgentId);
     const effectiveAgentId =
       modelAgentId ?? (allowMainAgentSwitch ? selectedAgentId : MAIN_USER_AGENT_ID);
-    const shouldLoadOpenClawModelCatalog = !remoteManaged &&
+    const currentAgent = agents.find(agent => agent.id === effectiveAgentId);
+    const currentSessionExecution = useSelector((state: RootState) =>
+      state.cowork.currentSession?.id === sessionId
+        ? state.cowork.currentSession?.executionSelection
+        : undefined,
+    );
+    // A profile default applies only to a new subject. Existing subjects use
+    // the fixed selection projected by Main, including when the profile changes.
+    const executionSelection = sessionId
+      ? currentSessionExecution
+      : currentAgent?.executionSelection;
+    const externalExecution =
+      executionSelection && executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+    const shouldLoadOpenClawModelCatalog =
+      !remoteManaged &&
+      !externalExecution &&
       (showModelSelector || (isSideChat && availableModels.length === 0));
     const loadOpenClawModelCatalog = useCallback(async (onLoaded?: () => void) => {
       if (!shouldLoadOpenClawModelCatalog || !effectiveAgentId) return;
@@ -503,7 +523,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const nativeDefaultModel = nativeDefault
       ? resolveOpenClawModelRef(`${nativeDefault.provider}/${nativeDefault.id}`, selectableModels)
       : null;
-    const currentAgent = agents.find(agent => agent.id === effectiveAgentId);
     const { selectedModel: agentSelectedModel, hasInvalidExplicitModel: hasUnresolvedAgentModel } =
       resolveAgentModelSelection({
         agentId: effectiveAgentId ?? 'main',
@@ -551,7 +570,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     renderedSessionIdRef.current = sessionId;
     const recordingWorkspaceRef = useRef(workingDirectory);
     recordingWorkspaceRef.current = workingDirectory;
-    const selectedModel = hasManualModelSelection ? manualModelSelection : baseSelectedModel;
+    const selectedModel = externalExecution
+      ? null
+      : hasManualModelSelection
+        ? manualModelSelection
+        : baseSelectedModel;
     const availableSelectedModel = selectedModel && selectableModels.find(model =>
       (!selectedModel.isExternal || model.isExternal) && isSameModelIdentity(model, selectedModel),
     );
@@ -560,7 +583,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const effectiveSelectedModel = hasUnavailableExternalHomeModel
       ? null
       : (availableSelectedModel ?? selectedModel ?? null);
-    const hasNoAvailableModels = !remoteManaged && selectableModels.length === 0;
+    const hasNoAvailableModels = !remoteManaged && !externalExecution && selectableModels.length === 0;
     const externalHomeModelRef = !sessionId && effectiveSelectedModel?.isExternal
       ? toOpenClawModelRef(effectiveSelectedModel)
       : undefined;
@@ -3024,7 +3047,20 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {supportsAgentControls && !hasNoAvailableModels && contextUsageBadge}
                     {showModelSelector && !remoteManaged && (
                       <div className="flex min-w-0 max-w-56 items-center">
-                        {isSideChat ? (
+                        {externalExecution ? (
+                          <div
+                            className="truncate px-2.5 text-sm text-muted"
+                            title={i18nService.t('agentExecutionNewSessionsOnly')}
+                          >
+                            {getAgentExecutionRuntimeDefinition(executionSelection.runtimeId)?.name ??
+                              executionSelection.runtimeId}
+                            {' · '}
+                            {sessionModelRef ||
+                              (executionSelection.model.kind === RuntimeModelKind.Native
+                                ? executionSelection.model.id
+                                : i18nService.t('agentExecutionRuntimeDefaultLabel'))}
+                          </div>
+                        ) : isSideChat ? (
                           <div
                             className="flex h-8 min-w-0 max-w-full cursor-default items-center rounded-full px-2.5 text-muted opacity-60"
                             title={`${i18nService.t('sideChatModelReadOnly')}: ${effectiveSelectedModel?.name || i18nService.t('modelSelectorChooseModel')}`}

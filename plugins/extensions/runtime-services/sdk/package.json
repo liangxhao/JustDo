@@ -14,6 +14,8 @@
     "./session-namespace": "./session-namespace.ts",
     "./admission": "./admission.ts",
     "./admission-client": "./admission-client.ts",
+    "./session-policy-owner": "./session-policy-owner.ts",
+    "./session-policy-owner-client": "./session-policy-owner-client.ts",
     "./owner-contract": "./owner-contract.ts",
     "./owner-client": "./owner-client.ts",
     "./owner-provider": "./owner-provider.ts",

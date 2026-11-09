@@ -1,4 +1,5 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import type { AgentExecutionSelection } from '@shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 
 import { setConfig, updateConfig } from '@/features/cowork/coworkSlice';
@@ -13,6 +14,8 @@ interface AgentSummary {
   deletedAt?: number;
   isDefault: boolean;
   skillIds: string[];
+  executionSelection?: AgentExecutionSelection;
+  executionRevision?: number;
 }
 
 interface AgentState {

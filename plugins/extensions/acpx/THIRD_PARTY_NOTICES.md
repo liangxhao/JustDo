@@ -12,6 +12,7 @@ Direct runtime dependencies include:
 - `@anthropic-ai/sdk` — MIT
 - `@modelcontextprotocol/sdk` — MIT
 - `acpx` — MIT
+- `jsonc-parser` — MIT
 - `smol-toml` — BSD-3-Clause
 - `zod` — MIT
 

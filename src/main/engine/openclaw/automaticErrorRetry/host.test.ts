@@ -210,6 +210,37 @@ describe('automatic error retry host transport', () => {
     expect(f.agentCalls()).toHaveLength(0);
   });
 
+  it.each(['fixed selection', 'native runtime'] as const)('does not arm a session with an external %s', async identity => {
+    const f = fixture();
+    if (identity === 'fixed selection') {
+      Object.assign(f.session, { executionSelection: { runtimeId: 'acp-codex', model: { kind: 'native', id: 'gpt-5.4' } } });
+    } else {
+      Object.assign(f.native, { agentRuntime: { id: 'acp-codex', source: 'session-key' } });
+    }
+
+    await f.arm();
+
+    expect(f.host.coordinator.getPresentation(sessionId)).toBeNull();
+    expect(f.host.coordinator.observeSettled(terminal())).toBe(false);
+    expect(f.agentCalls()).toHaveLength(0);
+    expect(f.rows.get(rootRunId)?.automaticErrorRetry).toBeUndefined();
+  });
+
+  it('keeps the original failed run when the native runtime changes before continuation', async () => {
+    const f = fixture();
+    await f.arm();
+    f.prepare.mockImplementationOnce(async () => {
+      Object.assign(f.native, { agentRuntimeOverride: 'acp-claude' });
+    });
+
+    f.host.coordinator.observeSettled(terminal());
+    await vi.waitFor(() => expect(f.unclaimed).toHaveBeenCalledExactlyOnceWith(terminal()));
+
+    expect(f.agentCalls()).toHaveLength(0);
+    expect(f.beginSessionRun).not.toHaveBeenCalled();
+    expect(f.beforeSuccessor).not.toHaveBeenCalled();
+  });
+
   it('sends only fixed internal feedback with the same native identity and one idempotency key', async () => {
     const f = fixture();
     await f.arm();
@@ -511,7 +542,7 @@ describe('automatic error retry host transport', () => {
     expect(f.host.coordinator.getPresentation(sessionId)?.attempt).toBe(1);
   });
 
-  it.each(['stop', 'workspace', 'client', 'generation'] as const)(
+  it.each(['stop', 'workspace', 'client', 'generation', 'execution selection'] as const)(
     'does not send when %s changes during asynchronous permission preparation', async boundary => {
       const f = fixture();
       await f.arm();
@@ -522,7 +553,8 @@ describe('automatic error retry host transport', () => {
       if (boundary === 'stop') f.host.cancel(sessionId);
       else if (boundary === 'workspace') f.session.cwd = 'E:/workspace/new-task';
       else if (boundary === 'client') f.replaceClient();
-      else f.nextGeneration();
+      else if (boundary === 'generation') f.nextGeneration();
+      else Object.assign(f.session, { executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'sonnet' } } });
       preparation.resolve();
       await vi.waitFor(() => expect(f.rejected).toHaveBeenCalledOnce());
 

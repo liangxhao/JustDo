@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
 
+import type {
+  AgentExecutionSelection,
+  SessionExecutionBindingMetadata,
+} from '@app-plugin/sdk/agent-execution';
 import { SESSION_NAMESPACE_METHOD } from '@runtime-services/sdk/session-namespace';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,6 +39,8 @@ const deletionDescription = (params: { key: string }) => ({ session: {
   key: params.key, sessionId: `native-${params.key.split(':')[1]}`,
   lifecycleRevision: `revision-${params.key.split(':')[1]}`,
 } });
+const creationGateway = async (method: string, params: { key: string }) => method === 'sessions.describe'
+  ? deletionDescription(params) : { version: 2 };
 const preparedIdentity = (id: string) => {
   const row = hostStore.getSession(id)!;
   return { sessionKey: `agent:${row.agentId}:justdo:${id}`, gatewaySessionId: `native-${row.agentId}` };
@@ -152,6 +158,480 @@ const ensure = (from = 'a', agentId = 'b', runId = 'user-run', call = 'call') =>
     input: { agentId },
   });
 
+function executionSelectionFixture(useCases = ['conversation', 'collaboration']) {
+  db.prepare('DELETE FROM collaboration_rooms').run();
+  const readSession = hostStore.getSession.bind(hostStore);
+  const readAgent = hostStore.getAgent.bind(hostStore);
+  vi.spyOn(hostStore, 'getSession').mockImplementation(id => {
+    const session = readSession(id);
+    return session && { ...session, title: 'Source', cwd: '/fixture', permissionMode: 'full', executionMode: 'local' };
+  });
+  let selection: AgentExecutionSelection = {
+    runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' },
+  };
+  let selectionRevision = 4;
+  const changeDefault = (next: AgentExecutionSelection) => {
+    selection = next;
+    selectionRevision += 1;
+  };
+  vi.spyOn(hostStore, 'getAgent').mockImplementation(id => {
+    const agent = readAgent(id);
+    return agent && id === 'b' ? { ...agent, executionSelection: selection, executionRevision: selectionRevision } : agent;
+  });
+  const bindings = new Map<string, SessionExecutionBindingMetadata>();
+  hostStore.getSessionExecutionBinding = id => bindings.get(id) ?? null;
+  const create = vi.fn((input: Parameters<NonNullable<CoworkStore['createSessionWithExecution']>>[0]) => {
+    const created = hostStore.createSession(input.title, input.cwd, input.executionMode, [], input.agentId,
+      input.permissionMode, input.modelRef);
+    bindings.set(created.id, { ...input.execution, sessionId: created.id, agentId: input.agentId,
+      ...(input.requirePolicyOwner ? { requiredPolicyOwnerId: 'agent-team' } : {}),
+      expectedSessionKey: `agent:${input.agentId}:justdo:${created.id}`, state: 'preparing',
+      preparedModelRef: input.execution.preparedModelRef ?? null, nativeBinding: null,
+      revision: 1, createdAt: 1, updatedAt: 1 });
+    return hostStore.getSession(created.id)!;
+  });
+  hostStore.createSessionWithExecution = create;
+  prepare.mockImplementation(async id => {
+    const prepared = preparedIdentity(id);
+    const binding = bindings.get(id)!;
+    bindings.set(id, { ...binding, state: 'confirmed', preparedModelRef: 'acp-claude/original-model',
+      nativeBinding: { sessionKey: prepared.sessionKey, sessionId: prepared.gatewaySessionId,
+        lifecycleRevision: 'revision-b', runtimeId: 'acp-claude', modelRef: 'acp-claude/original-model' },
+      revision: binding.revision + 1 });
+    return prepared;
+  });
+  request.mockImplementation(async (method, params) => method === 'collaboration.sourceSafety'
+    ? { sessionKey: key('a'), sessionId: 'native-a', lifecycleRevision: 'revision-a', policyFingerprint: 'a'.repeat(64) }
+    : method === 'collaboration.reserveSubject' ? { sessionKey: params.sessionKey, sessionId: params.sessionId,
+      lifecycleRevision: params.lifecycleRevision }
+    : method === 'acpx.agentRuntimes.list'
+    ? { runtimes: [{ runtimeId: 'acp-claude', registered: true, verifiedUseCases: useCases, permissionModes: ['full'] }] }
+    : method === 'acpx.agentRuntimes.resolve'
+    ? { runtimeId: 'acp-claude', registered: true, modelRef: 'acp-claude/original-model',
+        verifiedUseCases: useCases, permissionModes: ['full'] }
+    : method === 'sessions.describe' ? { session: { ...deletionDescription(params).session,
+        ...(params.key.includes(':b:') ? { agentRuntimeOverride: 'acp-claude',
+          providerOverride: 'acp-claude', modelOverride: 'original-model', permissionMode: 'full',
+          sessionRoot: '/fixture' } : {}),
+      } } : { ok: true });
+  const submit = (id = 'runtime-prepare', selector = 'b') => coordinator.handle({ requestId: id, operation: 'ensure',
+    sessionKey: key('a'), sourceRunId: 'user-run', toolCallId: id, expiresAt: Date.now() + 8000,
+    input: { agentId: selector } });
+  return { create, submit, changeDefault, bindings, useCases };
+}
+
+it('freezes the selected assistant default before native member readiness checks', async () => {
+  const f = executionSelectionFixture();
+  const native = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (method === 'acpx.agentRuntimes.list')
+      f.changeDefault({ runtimeId: 'acp-codex', model: { kind: 'native', id: 'new-default' } });
+    return native(method, params);
+  });
+  await f.submit();
+  expect(f.create).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'b',
+    requirePolicyOwner: true,
+    modelRef: 'acp-claude/original-model', execution: {
+      selection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' } },
+      sourceRevision: 4, origin: 'assistant-default', preparedModelRef: 'acp-claude/original-model',
+    } }));
+  expect(prepare).toHaveBeenCalledWith('peer-b', { requiredUseCase: 'collaboration' });
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: expect.objectContaining({ member: expect.objectContaining({ sessionId: 'peer-b' }) }),
+  }));
+});
+
+it('atomically pins a live qualified runtime default before product session preparation', async () => {
+  const fixture = executionSelectionFixture();
+  const selection = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } };
+  fixture.changeDefault(selection);
+  const original = request.getMockImplementation()!;
+  let qualified = false;
+  request.mockImplementation(async (method, params) => {
+    if (method === 'acpx.agentRuntimes.list' && !qualified) {
+      return { runtimes: [{ runtimeId: 'acp-claude', registered: true, reason: 'runtime-policy-check-required',
+        verifiedUseCases: [], permissionModes: [] }] };
+    }
+    if (method === 'acpx.agentRuntimes.resolve') {
+      qualified = true;
+      return { runtimeId: 'acp-claude', registered: true, modelRef: 'acp-claude/original-model',
+        verifiedUseCases: ['conversation', 'collaboration'], permissionModes: ['full'] };
+    }
+    return original(method, params);
+  });
+  const prepareNative = prepare.getMockImplementation()!;
+  prepare.mockImplementation(async id => {
+    expect(fixture.bindings.get(id)).toMatchObject({ state: 'preparing', selection,
+      preparedModelRef: 'acp-claude/original-model', nativeBinding: null });
+    return prepareNative(id);
+  });
+
+  await fixture.submit();
+
+  expect(fixture.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    agentId: 'b', requirePolicyOwner: true, execution: {
+      selection, sourceRevision: 5, origin: 'assistant-default', preparedModelRef: 'acp-claude/original-model',
+    },
+  }));
+  expect(request.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toEqual([
+    ['acpx.agentRuntimes.resolve', { runtimeId: selection.runtimeId, model: selection.model }],
+  ]);
+  expect(prepare).toHaveBeenCalledExactlyOnceWith('peer-b', { requiredUseCase: 'collaboration' });
+});
+
+it('keeps a failed model probe with warm inventory out of the room so the same peer can be invited again', async () => {
+  const fixture = executionSelectionFixture();
+  const native = request.getMockImplementation()!;
+  let accessible = false;
+  request.mockImplementation(async (method, params) => {
+    if (method === 'acpx.agentRuntimes.resolve' && !accessible) throw new Error('Model unavailable');
+    return native(method, params);
+  });
+
+  await fixture.submit('unavailable-model');
+
+  expect(fixture.create).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(coordinator.read('a').room).toBeUndefined();
+
+  accessible = true;
+  await fixture.submit('model-restored');
+
+  expect(fixture.create).toHaveBeenCalledOnce();
+  expect(prepare).toHaveBeenCalledExactlyOnceWith('peer-b', { requiredUseCase: 'collaboration' });
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: expect.objectContaining({ member: expect.objectContaining({ sessionId: 'peer-b' }) }),
+  }));
+});
+
+it('discovers a configured runtime peer and prepares it by target alias without a user profile', async () => {
+  const fixture = executionSelectionFixture();
+  const existingAgents = hostStore.listAgents();
+  vi.spyOn(hostStore, 'listAgents').mockReturnValue(existingAgents.filter(agent => agent.id !== 'b'));
+  hostStore.listRuntimeAgents = () => [{
+    ...hostStore.getAgent('b')!,
+    name: 'Claude Code',
+    runtimeTargetId: 'claude',
+  }];
+  const native = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (method !== 'acpx.agentRuntimes.list') return native(method, params);
+    return { runtimes: [{
+      runtimeId: 'acp-claude', target: 'claude', registered: true,
+      verifiedUseCases: ['conversation', 'collaboration'], permissionModes: ['full'],
+    }] };
+  });
+
+  try {
+    await coordinator.handle({ requestId: 'lookup-runtime', operation: 'members', sessionKey: key('a') });
+    expect(request).toHaveBeenLastCalledWith('collaboration.resolve', {
+      requestId: 'lookup-runtime',
+      result: expect.objectContaining({ available: expect.arrayContaining([
+        expect.objectContaining({ agentId: 'b', name: 'Claude Code', useCases: ['collaboration'] }),
+      ]) }),
+    });
+    expect(fixture.create).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+
+    await fixture.submit('ensure-runtime', ' CLAUDE ');
+    expect(fixture.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'b' }));
+    expect(request).toHaveBeenLastCalledWith('collaboration.resolve', {
+      requestId: 'ensure-runtime',
+      result: expect.objectContaining({ member: expect.objectContaining({ agentId: 'b' }) }),
+    });
+  } finally {
+    delete hostStore.listRuntimeAgents;
+  }
+});
+
+it('reports an unavailable configured peer by name without attempting native creation', async () => {
+  const fixture = executionSelectionFixture();
+  hostStore.listRuntimeAgents = () => [{
+    id: 'runtime-agent-opencode', name: 'OpenCode', description: '', model: '', enabled: true,
+    runtimeTargetId: 'opencode',
+    executionSelection: { runtimeId: 'acp-opencode', model: { kind: 'runtime-default' } },
+  }];
+
+  try {
+    await coordinator.handle({ requestId: 'lookup-disabled-runtime', operation: 'members', sessionKey: key('a') });
+    const diagnostic = { name: 'OpenCode', target: 'opencode' };
+    expect(request).toHaveBeenLastCalledWith('collaboration.resolve', {
+      requestId: 'lookup-disabled-runtime',
+      result: expect.objectContaining({
+        unavailable: [{ ...diagnostic, reasons: {
+          collaboration: 'team-runtime-unregistered', discussion: 'team-runtime-unregistered',
+        } }],
+      }),
+    });
+    await fixture.submit('ensure-disabled-runtime', ' OpenCode ');
+    expect(request).toHaveBeenLastCalledWith('collaboration.resolve', {
+      requestId: 'ensure-disabled-runtime',
+      result: {
+        error: 'collaborationInvalidMembers',
+        unavailable: [{ ...diagnostic, reasons: { collaboration: 'team-runtime-unregistered' } }],
+      },
+    });
+    expect(fixture.create).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    delete hostStore.listRuntimeAgents;
+  }
+});
+
+it('pins a new OpenClaw member to its provider model and never repins the existing member', async () => {
+  const f = executionSelectionFixture();
+  f.changeDefault({ runtimeId: 'openclaw', model: { kind: 'provider', ref: 'internal/original' } });
+  hostStore.createSessionWithExecution = vi.fn(input => {
+    const created = hostStore.createSession(input.title, input.cwd,
+      input.executionMode, [], input.agentId, input.permissionMode, input.modelRef);
+    return hostStore.getSession(created.id)!;
+  });
+  prepare.mockImplementation(async id => preparedIdentity(id));
+  const native = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => method === 'sessions.describe' && params.key.includes(':b:')
+    ? { session: { ...deletionDescription(params).session, agentRuntimeOverride: 'openclaw',
+        providerOverride: 'internal', modelOverride: 'original' } } : native(method, params));
+  await f.submit();
+  expect(prepare).toHaveBeenCalledExactlyOnceWith('peer-b', { modelRef: 'internal/original' });
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: expect.objectContaining({ member: expect.objectContaining({ sessionId: 'peer-b' }) }),
+  }));
+  f.changeDefault({ runtimeId: 'acp-codex', model: { kind: 'native', id: 'new-default' } });
+  await f.submit('read-original-builtin');
+  expect(prepare).toHaveBeenCalledOnce();
+});
+
+it('does not admit a conversation-only runtime as a Team member', async () => {
+  const f = executionSelectionFixture(['conversation']);
+  await f.submit();
+  expect(f.create).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamExecutionRuntimeNotVerified' },
+  }));
+});
+
+it('does not route external defaults through the legacy manual room creation API', async () => {
+  const f = executionSelectionFixture();
+  await expect(coordinator.create('a', ['a', 'b'])).rejects.toThrow('teamExecutionRuntimeNotVerified');
+  expect(f.create).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT id FROM cowork_sessions WHERE id = ?').get('peer-b')).toBeUndefined();
+});
+
+it('freezes builtin manual-create intent across profile changes and preserves an existing source runtime', async () => {
+  db.prepare('DELETE FROM collaboration_rooms').run();
+  const readAgent = hostStore.getAgent.bind(hostStore);
+  let changed = false;
+  vi.spyOn(hostStore, 'getAgent').mockImplementation(id => ({ ...readAgent(id)!, executionRevision: changed ? 2 : 1,
+    executionSelection: id === 'a' || changed ? { runtimeId: 'acp-claude', model: { kind: 'native', id: 'sonnet' } }
+      : { runtimeId: 'openclaw', model: { kind: 'provider', ref: 'internal/original' } } }));
+  const create = vi.fn((input: Parameters<NonNullable<CoworkStore['createSessionWithExecution']>>[0]) =>
+    hostStore.createSession(input.title, input.cwd, input.executionMode, [], input.agentId, input.permissionMode, input.modelRef));
+  hostStore.createSessionWithExecution = create;
+  request.mockImplementation(async (method, params) => {
+    if (method === 'collaboration.health') { changed = true; return { version: 2 }; }
+    return method === 'sessions.describe' ? { session: { ...deletionDescription(params).session,
+      agentRuntime: { id: 'openclaw', source: 'session-key' }, modelProvider: 'internal', model: 'source-original' } } : { ok: true };
+  });
+  await coordinator.create('a', ['a', 'b']);
+  expect(hostStore.getAgent('b')!.executionSelection!.runtimeId).toBe('acp-claude');
+  expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'b', modelRef: 'internal/original',
+    execution: { selection: { runtimeId: 'openclaw', model: { kind: 'provider', ref: 'internal/original' } },
+      sourceRevision: 1, origin: 'assistant-default' } }));
+  expect(prepare).toHaveBeenCalledWith('a');
+  expect(prepare).toHaveBeenCalledWith('peer-b', { modelRef: 'internal/original' });
+});
+
+it('rejects an actually external manual-create source even when its current profile is builtin', async () => {
+  db.prepare('DELETE FROM collaboration_rooms').run();
+  request.mockImplementation(async (method, params) => method === 'sessions.describe'
+    ? { session: { ...deletionDescription(params).session,
+      agentRuntime: { id: 'acp-claude', source: 'session-key' }, modelProvider: 'acp-claude', model: 'sonnet' } }
+    : { version: 2 });
+  await expect(coordinator.create('a', ['a', 'b'])).rejects.toThrow('teamExecutionRuntimeNotVerified');
+  expect(prepare).not.toHaveBeenCalled();
+  expect(coordinator.read('a').room).toBeUndefined();
+});
+
+it('rejects an unsupported source ceiling before creating an external collaboration member', async () => {
+  const f = executionSelectionFixture();
+  const native = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (method === 'collaboration.sourceSafety') throw new Error('teamCollaborationSourcePolicyUnsupported');
+    return native(method, params);
+  });
+  await f.submit();
+  expect(f.create).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamCollaborationSourcePolicyUnsupported' },
+  }));
+});
+
+it.each(['acpx.agentRuntimes.list', 'acpx.agentRuntimes.resolve'])('rechecks source policy after %s before allocating a member', async changedDuring => {
+  const f = executionSelectionFixture();
+  const native = request.getMockImplementation()!;
+  let changed = false;
+  request.mockImplementation(async (method, params) => {
+    const result = await native(method, params);
+    if (method === changedDuring) changed = true;
+    return method === 'collaboration.sourceSafety' && changed
+      ? { ...result, policyFingerprint: 'b'.repeat(64) } : result;
+  });
+  await f.submit();
+  expect(f.create).not.toHaveBeenCalled();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamCollaborationSourcePolicyUnsupported' },
+  }));
+});
+
+it('rechecks revoked source restrictions for existing members and direct native sends', async () => {
+  const f = executionSelectionFixture();
+  await f.submit();
+  const native = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (method === 'collaboration.sourceSafety') throw new Error('teamCollaborationSourcePolicyUnsupported');
+    return native(method, params);
+  });
+  await f.submit('existing-source-revoked');
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamCollaborationSourcePolicyUnsupported' },
+  }));
+  await coordinator.handle({ requestId: 'send-source-revoked', operation: 'native-send', sessionKey: key('a'),
+    sourceRunId: 'user-run', toolCallId: 'send-call', expiresAt: Date.now() + 8000,
+    input: { sessionKey: 'agent:b:justdo:peer-b', message: 'Read the task' } });
+  expect(coordinator.read('a').deliveries).toEqual([]);
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamCollaborationSourcePolicyUnsupported' },
+  }));
+});
+
+it('does not turn subject ceiling ownership into an incoming Team delivery for an unrelated native run', async () => {
+  const f = executionSelectionFixture();
+  await f.submit();
+  await coordinator.handle({ requestId: 'unrelated-member-send', operation: 'native-send',
+    sessionKey: 'agent:b:justdo:peer-b', sourceRunId: 'independent-native-run', toolCallId: 'member-call',
+    expiresAt: Date.now() + 8000, runtimeEvidence: { runtimeId: 'acp-claude', verifiedUseCases: ['conversation', 'collaboration'] },
+    input: { sessionKey: key('a'), message: 'Return to the organizer' } });
+  expect(coordinator.read('a').deliveries).toEqual([]);
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'collaborationOrganizerRequired' },
+  }));
+});
+
+it('uses the explicit public session runtime projection without treating historical producers as selection', async () => {
+  const f = executionSelectionFixture();
+  const native = request.getMockImplementation()!;
+  let source = 'session-key';
+  request.mockImplementation(async (method, params) => {
+    const result = await native(method, params);
+    if (method !== 'sessions.describe' || !params.key.includes(':b:')) return result;
+    const { agentRuntimeOverride: _runtime, providerOverride: _provider, modelOverride: _model, ...row } = result.session;
+    return { session: { ...row, agentRuntime: { id: 'acp-claude', source },
+      modelProvider: 'acp-claude', model: 'original-model' } };
+  });
+  await f.submit();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: expect.objectContaining({ member: expect.objectContaining({ sessionId: 'peer-b' }) }),
+  }));
+  source = 'session';
+  await f.submit('historical-runtime');
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamExecutionRuntimeNotVerified' },
+  }));
+});
+
+it('reconciles an uncertain runtime member without replacing its frozen selection or repeating native preparation', async () => {
+  const f = executionSelectionFixture();
+  prepare.mockRejectedValueOnce(new Error('Native preparation outcome unknown'));
+  await f.submit();
+  f.bindings.set('peer-b', { ...f.bindings.get('peer-b')!, state: 'unknown' });
+  await f.submit('read-original-intent');
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(f.create.mock.calls[0][0].execution.selection.runtimeId).toBe('acp-claude');
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamFeatureStatusUnknown' },
+  }));
+});
+
+it('rechecks fixed runtime readiness without acquiring a changed assistant default', async () => {
+  const f = executionSelectionFixture();
+  await f.submit();
+  await f.submit('read-confirmed-intent');
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: expect.objectContaining({ member: expect.objectContaining({ sessionId: 'peer-b' }) }),
+  }));
+  f.useCases.splice(1, 1);
+  await f.submit('revoked-collaboration');
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamExecutionRuntimeNotVerified' },
+  }));
+});
+
+it.each(['sessionId', 'lifecycleRevision', 'modelRef'] as const)(
+  'rejects a confirmed member whose fixed %s no longer matches native facts', async field => {
+    const f = executionSelectionFixture();
+    await f.submit();
+    const binding = f.bindings.get('peer-b')!;
+    f.bindings.set('peer-b', { ...binding, nativeBinding: { ...binding.nativeBinding!, [field]: 'changed' } });
+    await f.submit(`mismatch-${field}`);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+      result: { error: 'teamFeatureStatusUnknown' },
+    }));
+  },
+);
+
+it('does not authorize an alternative native runtime without a fixed product binding', async () => {
+  const f = executionSelectionFixture();
+  await f.submit();
+  f.bindings.delete('peer-b');
+  await f.submit('missing-fixed-binding');
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamExecutionRuntimeNotVerified' },
+  }));
+});
+
+it('rejects an external member whose native workspace or permission changed', async () => {
+  const f = executionSelectionFixture();
+  await f.submit();
+  const describe = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    const response = await describe(method, params);
+    return method === 'sessions.describe' && params.key.includes(':b:')
+      ? { session: { ...response.session, sessionRoot: '/different', permissionMode: 'guarded' } } : response;
+  });
+  await f.submit('changed-native-boundary');
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: 'teamExecutionRuntimeNotVerified' },
+  }));
+});
+
+it.each(['unknown', 'revoked'] as const)('does not bypass %s member readiness by sending directly', async cause => {
+  const f = executionSelectionFixture();
+  if (cause === 'unknown') prepare.mockRejectedValueOnce(new Error('Native preparation outcome unknown'));
+  await f.submit();
+  if (cause === 'unknown') f.bindings.set('peer-b', { ...f.bindings.get('peer-b')!, state: 'unknown' });
+  else f.useCases.splice(1, 1);
+  await coordinator.handle({ requestId: 'direct-send', operation: 'native-send', sessionKey: key('a'),
+    sourceRunId: 'user-run', toolCallId: 'send-call', expiresAt: Date.now() + 8000,
+    input: { sessionKey: 'agent:b:justdo:peer-b', message: 'Work on the task' } });
+  expect(coordinator.read('a').deliveries).toEqual([]);
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
+    result: { error: cause === 'unknown' ? 'teamFeatureStatusUnknown' : 'teamExecutionRuntimeNotVerified' },
+  }));
+});
+
 it('publishes the accepted Native delivery after recording its exact run', async () => {
   metadata.beginRound('room', 'user-turn', 'a');
   const delivery = metadata.enqueue('room', 'user-turn', key('a'), 'pending-send', 'user-run', {
@@ -224,7 +704,7 @@ describe('point-scoped collaboration creation and cleanup', () => {
 
   it('creates a room after only a current-source point read, without a roster RPC', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     await coordinator.create('a', ['a', 'b']);
     expect(runtimeStatus).toHaveBeenCalledExactlyOnceWith('a', {
       forceRefresh: true, includeSubagents: true, targeted: true,
@@ -233,14 +713,14 @@ describe('point-scoped collaboration creation and cleanup', () => {
   });
   it('does not prepare any members when source status is unknown', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     runtimeStatus.mockResolvedValue({ known: false, running: false });
     await expect(coordinator.create('a', ['a', 'b'])).rejects.toThrow('teamFeatureStatusUnknown');
     expect(prepare).not.toHaveBeenCalled();
   });
   it('does not copy an old source policy after the point read changes its owner', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     runtimeStatus.mockImplementation(async () => {
       db.prepare("UPDATE cowork_sessions SET agent_id='c' WHERE id='a'").run();
       return { known: true, running: false, mainRunning: false, subagentRunning: false };
@@ -251,7 +731,7 @@ describe('point-scoped collaboration creation and cleanup', () => {
   });
   it('does not prepare through a replacement router after an old point read', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     const replacement = { ...getRouter() };
     runtimeStatus.mockImplementation(async () => {
       getRouter.mockReturnValue(replacement);
@@ -263,7 +743,7 @@ describe('point-scoped collaboration creation and cleanup', () => {
   });
   it('keeps late native preparation unconfirmed instead of deleting through a new router', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     const replacement = { ...getRouter() };
     prepare.mockImplementationOnce(async () => { getRouter.mockReturnValue(replacement); });
     await expect(coordinator.create('a', ['a', 'b'])).rejects.toThrow('teamFeatureStatusUnknown');
@@ -273,7 +753,7 @@ describe('point-scoped collaboration creation and cleanup', () => {
   });
   it('does not prepare after the native connection retires on the same router', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     runtimeStatus.mockImplementation(async () => {
       creationContextCurrent.mockReturnValue(false);
       return { known: true, running: false, mainRunning: false, subagentRunning: false };
@@ -284,7 +764,7 @@ describe('point-scoped collaboration creation and cleanup', () => {
   });
   it('keeps an old-client preparation unknown when the same router reconnects', async () => {
     db.prepare('DELETE FROM collaboration_rooms').run();
-    request.mockResolvedValue({ version: 2 });
+    request.mockImplementation(creationGateway);
     const router = getRouter();
     prepare.mockImplementationOnce(async () => { creationContextCurrent.mockReturnValue(false); });
     await expect(coordinator.create('a', ['a', 'b'])).rejects.toThrow('teamFeatureStatusUnknown');
@@ -296,7 +776,7 @@ describe('point-scoped collaboration creation and cleanup', () => {
   it.each(['reject', 'retire'] as const)(
     'preserves both peer intents when the final native prepare becomes %s', async outcome => {
       db.prepare('DELETE FROM collaboration_rooms').run();
-      request.mockResolvedValue({ version: 2 });
+      request.mockImplementation(creationGateway);
       prepare.mockImplementation(async id => {
         if (id !== 'peer-c') return;
         if (outcome === 'reject') throw new Error('Native preparation outcome unknown');

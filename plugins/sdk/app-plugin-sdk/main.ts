@@ -1,10 +1,17 @@
 import type Database from 'better-sqlite3';
 
+import type { AgentExecutionIntent, AgentExecutionSelection, AgentExecutionUseCase, SessionExecutionBindingMetadata } from './agent-execution';
 import type { AppPluginManifest, AppSubmission } from './contracts';
 import type { AppExecutionSessionQuery } from './execution-source';
 import type { AppResourceScope } from './resources';
 import type { AppPythonRuntime } from './runtimes';
 export type { AppExecutionSessionQuery } from './execution-source';
+
+/** Transport wait only; it never extends an owner lease or permits replay. */
+export interface AppGatewayRequestOptions {
+  timeoutMs: number;
+}
+export const APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS = 300_000;
 
 export interface AppSession {
   id: string;
@@ -25,6 +32,12 @@ export interface AppAgent {
   model: string;
   enabled: boolean;
   deletedAt?: number | null;
+  executionSelection?: AgentExecutionSelection;
+  executionRevision?: number;
+}
+/** Managed execution identity; not a persisted or editable assistant profile. */
+export interface AppRuntimeAgent extends AppAgent {
+  runtimeTargetId: string;
 }
 export interface AppRun {
   sessionId: string;
@@ -35,9 +48,12 @@ export interface AppRun {
 }
 export interface AppSessionStore {
   getSession(id: string): AppSession | null;
+  getSessionExecutionBinding?(id: string): SessionExecutionBindingMetadata | null;
   getSessionByNativeKey(key: string): AppSession | null;
   getAgent(id: string): AppAgent | null;
   listAgents(): AppAgent[];
+  /** Enabled runtime candidates only; native resolution and use-case checks remain mandatory. */
+  listRuntimeAgents?(): AppRuntimeAgent[];
   getSessionRuns(sessionId: string): AppRun[];
   getSessionRunByClientTurnId(clientTurnId: string): AppRun | null;
   getGoalExecutionSnapshot(sessionId: string): unknown;
@@ -51,10 +67,22 @@ export interface AppSessionStore {
     permissionMode?: AppSession['permissionMode'],
     modelRef?: string,
   ): AppSession;
+  createSessionWithExecution?(input: {
+    title: string;
+    cwd: string;
+    agentId: string;
+    executionMode?: AppSession['executionMode'];
+    skillIds?: string[];
+    permissionMode?: AppSession['permissionMode'];
+    modelRef?: string;
+    execution: AgentExecutionIntent;
+    /** Require this plugin's live native session policy before any product send. */
+    requirePolicyOwner?: boolean;
+  }): AppSession;
   deleteSession(sessionId: string): void;
 }
 export interface AppSessionExecution {
-  prepareSession(sessionId: string): Promise<{ sessionKey: string; gatewaySessionId: string }>;
+  prepareSession(sessionId: string, options?: { requiredUseCase?: AgentExecutionUseCase; modelRef?: string }): Promise<{ sessionKey: string; gatewaySessionId: string }>;
   getSessionRuntimeStatus(
     sessionId: string,
     options?: {
@@ -104,8 +132,10 @@ export interface AppMainHost {
   getExecution(): AppSessionExecution;
   getRuntime(): AppNativeRuntime | null;
   ensureReady(): Promise<unknown>;
-  requestGateway<T = unknown>(method: string, params?: unknown): Promise<T>;
-  requestConnectedGateway<T = unknown>(method: string, params?: unknown): Promise<T>;
+  /** Absent on older hosts; consumers must check before relying on a longer wait. */
+  readonly gatewayRequestTimeoutMaxMs?: number;
+  requestGateway<T = unknown>(method: string, params?: unknown, options?: AppGatewayRequestOptions): Promise<T>;
+  requestConnectedGateway<T = unknown>(method: string, params?: unknown, options?: AppGatewayRequestOptions): Promise<T>;
   onNativeEvent(listener: (event: { event: string; payload: unknown }) => void): () => void;
   publishEvent(name: string, payload: unknown): void;
   onExecutionReceipt(

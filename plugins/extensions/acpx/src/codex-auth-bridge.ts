@@ -9,11 +9,8 @@ import path from 'node:path';
 
 import { isRecord as isConfigRecord } from 'openclaw/plugin-sdk/string-coerce-runtime';
 
-import {
-  CODEX_ACP_BIN,
-  CODEX_ACP_PACKAGE,
-  OPENCLAW_CODEX_CONFIG_ARG,
-} from './codex-adapter.js';
+import { claudeSettingsAuthWrapper } from './claude-settings-auth.js';
+import { CODEX_ACP_BIN, CODEX_ACP_PACKAGE, OPENCLAW_CODEX_CONFIG_ARG } from './codex-adapter.js';
 import { copySourceCodexAuth } from './codex-auth-file.js';
 import {
   extractTrustedCodexProjectPaths,
@@ -334,6 +331,10 @@ function buildAdapterWrapperScript(params: {
   localAgent: { command: string; envKey: string };
   envSetup: string;
   envConfigSetup?: string;
+  beforeSpawn?: string;
+  childStdin?: string;
+  afterSpawn?: string;
+  suppressChildStderr?: string;
   openClawWrapperArgs?: string[];
   stderrLogFileNamePrefix?: string;
 }): string {
@@ -597,19 +598,22 @@ if (configuredArgs[0] !== "${RUN_CONFIGURED_COMMAND_SENTINEL}") {
   env[envKey] = executable;
 }
 
+${params.beforeSpawn ?? ''}
 const child = spawn(command, args, {
   detached: process.platform !== "win32",
   env,
-  stdio: ["inherit", "inherit", "pipe"],
+  stdio: [${params.childStdin ?? '"inherit"'}, "inherit", "pipe"],
   windowsHide: true,
 });
 
 child.stderr?.on("data", (chunk) => {
+  if (${params.suppressChildStderr ?? 'false'}) return;
   appendStderrLog(chunk);
   process.stderr.write(chunk);
 });
 
 let forceKillTimer;
+let inputFailureCleanup;
 let orphanCleanupStarted = false;
 let childExitCode = 1;
 
@@ -689,7 +693,9 @@ child.on("exit", (code, signal) => {
   childExitCode = signal ? 1 : 0;
 });
 
-child.on("close", () => {
+${params.afterSpawn ?? ''}
+child.on("close", async () => {
+  if (inputFailureCleanup) await inputFailureCleanup;
   finishStderrLog();
   process.exit(childExitCode);
 });
@@ -703,9 +709,13 @@ function buildCodexAcpWrapperScript(installedBinPath?: string): string {
     installedBinPath,
     stderrLogFileNamePrefix: 'codex-acp-wrapper.stderr',
     openClawWrapperArgs: [OPENCLAW_CODEX_CONFIG_ARG],
-    envSetup: `const codexHome = fileURLToPath(new URL("./codex-home/", import.meta.url));
-const codexAuthPath = fileURLToPath(new URL("./codex-home/auth.json", import.meta.url));
-const codexApiKey = (process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || "").trim();
+    envSetup: `const harnessPolicy = process.env.AGENT_RUNTIME_CODEX_POLICY_VERSION;
+if (harnessPolicy !== undefined && (harnessPolicy !== "1" || !process.env.AGENT_RUNTIME_CODEX_HOME || !path.isAbsolute(process.env.AGENT_RUNTIME_CODEX_HOME))) {
+  throw new Error("Codex harness requires its private current policy home.");
+}
+const codexHome = harnessPolicy === "1" ? process.env.AGENT_RUNTIME_CODEX_HOME : fileURLToPath(new URL("./codex-home/", import.meta.url));
+const codexAuthPath = path.join(codexHome, "auth.json");
+const codexApiKey = harnessPolicy === "1" ? "" : (process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || "").trim();
 let shouldWriteCodexApiKeyAuth = false;
 if (codexApiKey) {
   if (!existsSync(codexAuthPath)) {
@@ -789,6 +799,14 @@ if (openClawCodexConfigs.length > 0) {
   }
   env.CODEX_CONFIG = JSON.stringify(existingCodexConfig);
 }`,
+    beforeSpawn: `// agent-runtime-codex-policy-v1: only the private app-server proxy.
+if (harnessPolicy !== undefined) {
+  if (configuredArgs[0] === "${RUN_CONFIGURED_COMMAND_SENTINEL}" || env.AGENT_RUNTIME_CODEX_MODEL_ID !== "gpt-5.4") {
+    throw new Error("Codex harness requires its current verified native model policy.");
+  }
+  const config = JSON.parse(env.CODEX_CONFIG || "{}");
+  env.CODEX_CONFIG = JSON.stringify({ ...config, model: env.AGENT_RUNTIME_CODEX_MODEL_ID });
+}`,
   });
 }
 
@@ -797,10 +815,51 @@ function buildClaudeAcpWrapperScript(installedBinPath?: string, claudeExecutable
     displayName: 'Claude',
     localAgent: { command: 'claude', envKey: 'CLAUDE_CODE_EXECUTABLE' },
     installedBinPath,
-    envSetup: `const env = {
+    envSetup: `import { homedir } from "node:os";
+import { pipeline, Transform } from "node:stream";
+const env = {
   ...process.env,
   ${claudeExecutable ? `CLAUDE_CODE_EXECUTABLE: ${quoteCommandPart(claudeExecutable)},` : ''}
 };`,
+    beforeSpawn: `${claudeSettingsAuthWrapper}
+// agent-runtime-claude-policy-v1: execution-time native CLI attestation.
+if (env.AGENT_RUNTIME_CLAUDE_POLICY_VERSION !== undefined) {
+  if (env.AGENT_RUNTIME_CLAUDE_POLICY_VERSION !== "1" || configuredArgs[0] === "${RUN_CONFIGURED_COMMAND_SENTINEL}") {
+    throw new Error("Claude harness requires the current managed native policy.");
+  }
+  let endpoint;
+  try { endpoint = new URL(env.ANTHROPIC_BASE_URL || ""); } catch {
+    throw new Error("Claude harness requires an explicitly configured model endpoint.");
+  }
+  if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+    throw new Error("Claude harness requires an explicitly configured HTTP model endpoint.");
+  }
+  let version;
+  try {
+    version = claudeSettingsAuth ? "2.1.259 (Claude Code)" : await readClaudeCliVersion();
+  } catch {
+    throw new Error("The Claude harness native policy could not be verified.");
+  }
+  if (version !== "2.1.259 (Claude Code)") {
+    throw new Error("The Claude harness requires the verified native CLI 2.1.259.");
+  }
+}`,
+    childStdin: 'claudeSettingsAuth ? "pipe" : "inherit"',
+    afterSpawn: `if (claudeSettingsAuth) {
+  pipeClaudeSettingsInput(child.stdin, () => {
+    if (child.exitCode !== null || child.signalCode !== null || inputFailureCleanup) return;
+    killChildTree("SIGTERM");
+    // The adapter may exit while a descendant still occupies its process group.
+    // Keep this wrapper's close pending until its forced tree cleanup runs.
+    inputFailureCleanup = new Promise(resolve => {
+      setTimeout(() => {
+        killChildTree("SIGKILL", { force: true });
+        resolve();
+      }, 1500);
+    });
+  });
+}`,
+    suppressChildStderr: 'claudeSettingsAuth !== undefined',
   });
 }
 

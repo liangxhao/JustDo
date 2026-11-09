@@ -46,6 +46,18 @@ describe('native input admission boundary', () => {
       .toThrow('Final native admission must be synchronous.');
   });
 
+  it('validates the freshest native row synchronously before publishing a send binding', async () => {
+    const session = { key: identity.sessionKey, sessionId: identity.nativeSessionId,
+      lifecycleRevision: identity.lifecycleRevision, permissionMode: 'guarded' };
+    const context = { ...identity, client: { request: vi.fn().mockResolvedValue({ session }) } as unknown as GatewayClientLike,
+      isCurrent: () => true };
+    const assertSession = vi.fn(() => { throw Object.assign(new Error('Session policy changed'), { requestSent: false }); });
+    await expect(prepareNativeSendBinding({ ...context, assertSession })).rejects.toMatchObject({ requestSent: false });
+    expect(assertSession).toHaveBeenCalledExactlyOnceWith(session);
+    await expect(prepareNativeSendBinding({ ...context, assertSession: async () => {} }))
+      .rejects.toMatchObject({ requestSent: false });
+  });
+
   it('never manufactures an ACK binding from the locally assigned input identity', () => {
     const onAccepted = vi.fn();
     expect(notifyNativeAccepted({ binding: identity, clientTurnId: 'local-input',

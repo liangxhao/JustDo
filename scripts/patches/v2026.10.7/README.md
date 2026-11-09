@@ -4,7 +4,7 @@ This inventory was audited against the unmodified `openclaw@2026.10.7` npm archi
 
 ## Disposition
 
-The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 47 patches, including context and finalization recovery (043–048) and immediate skill discovery after manual import (049). [pristine-targets.json](pristine-targets.json) records 93 exact pristine patch target hashes bound to the locked npm archive.
+The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 48 patches, including context and finalization recovery (043–048), immediate skill discovery after manual import (049) and exact workspace file access for host harnesses (050). [pristine-targets.json](pristine-targets.json) records 94 exact pristine patch target hashes bound to the locked npm archive.
 
 The latest dev rebase refines existing capability 026 to preserve its live delivery policy through the native subscription parameter clone. The fresh C artifact was rebuilt from the locked pristine package and passed the historical C strict target matrix recorded below. Earlier B source/import/SQLite records are explicitly historical and do not establish C artifact acceptance.
 
@@ -80,6 +80,7 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [047-settled-finalization-prepared-history.cjs](047-settled-finalization-prepared-history.cjs) | — | retain the source attempt's smaller prepared history in the tool-free finalizer. | upstream #186288 or equivalent prepared finalization history is installed. |
 | [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | summarize settled tools after a bare transport opener and retain the original output-limit failure. | upstream #174376 and #182231 or equivalent behavior is installed. |
 | [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
+| [050-harness-workspace-file-access.cjs](050-harness-workspace-file-access.cjs) | — | admit a host-only harness with exact enforcement of configured workspace file access. | native preparation and invocation recognize an equivalent typed file policy capability. |
 
 ## Locked target source owners
 
@@ -134,6 +135,7 @@ The following paths were returned by a clean application on the pristine target.
 | 047 | `dist/builtin-openclaw-Ci5YBsOb.mjs` |
 | 048 | `dist/assistant-visible-text-BmBadD-q.mjs`, `dist/chat-display-projection.core-B4GjbqxA.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
 | 049 | `dist/agents-models-skills-Bqpau12X.mjs`, `dist/skills-Y9xSqBdN.mjs` |
+| 050 | `dist/execution-environment-vhGltHa_.mjs`, `dist/config-contracts-Db6WHFol.d.ts` |
 
 ## Test ownership
 
@@ -190,6 +192,7 @@ Native restart recovery is covered by `tests/openclaw/runtime/main-session-resta
 | 047 | `settled-finalization-prepared-history.test.ts` |
 | 048 | `settled-finalization-output-cutoff.test.ts` |
 | 049 | `manual-skill-status-refresh.test.ts`, `src/main/ipc/plugins/skills.test.ts` |
+| 050 | `harness-workspace-file-access.test.ts`, ACPX host tool bridge contracts and isolated Windows Gateway tests |
 
 ### 033: plugin directory publication and retained installed files
 
@@ -758,6 +761,12 @@ With the packaged Windows runtime's native polling enabled, an atomic import int
 The backport adds a single explicit agent-level refresh branch to the native status handler. A current administrator can invoke it to reconcile the requested workspace using the native manual snapshot bump, which advances the shared root-cache epoch for subsequent reads. Ordinary status requests use the watcher-managed cache and the native read scope. Main requests this branch once after each successful local file commit and retains the successful file receipt if the refresh fails. Remove the backport when the locked runtime supports explicit native status refresh through upstream #170341 or an equivalent API.
 
 The freshly bundled Windows Gateway passed an authenticated loopback probe with a warmed polling cache. The explicit request found the newly committed managed skill in 32 ms and returned the changed description after a same-path replacement. The next ordinary read also returned the changed description. A separate probe of 48 sequential folder imports used the product's file transaction and confirmed each skill in the returned inventory. That run took 10.8 seconds, with a median refresh of 179 ms and a maximum of 384 ms.
+
+### 050 Configured workspace file access for host harnesses
+
+The locked `src/agents/harness/execution-environment.ts` uses one guard for session preparation and attempt dispatch. A local full session with `tools.fs.workspaceOnly: true` rejects every unconsented `host-only` harness before its tool factory or CLI can run. The released harness SDK requires `host-only` for local CLIs and has no workspace file policy capability. Removing that declaration would skip the native placement and permission checks. Native consent and configuration changes would release the policy the session is meant to enforce.
+
+The guard now accepts `workspaceOnlyFileAccessSupport: "exact"` alongside `conversationToolPolicySupport: "exact"` for the configured file policy. The same guard still checks the required workspace boundary, sandbox, remote placement, session permission and native tool restrictions. The harness must enforce the configured workspace scope through the Gateway tool factory. The patch adds the property to the published SDK, checks both source owners before writing and verifies the same branch in the new bundle. Remove it when the locked release provides equivalent admission in both native paths with a typed capability.
 
 ## Validation boundary
 

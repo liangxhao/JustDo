@@ -26,6 +26,7 @@ import {
   toAcpMcpServers,
 } from './config.js';
 import { DEFAULT_ACPX_TIMEOUT_SECONDS } from './config-schema.js';
+import { prepareOpenCodeReadinessConfig } from './opencode-readiness.js';
 import {
   ACPX_PROBE_LEASE_SESSION_KEY,
   type AcpxProcessLeaseStore,
@@ -328,7 +329,7 @@ export function createAcpxRuntimeService(
           stateDir: ctx.stateDir,
         }),
       );
-      const pluginConfig = await measureAcpxStartup(ctx, 'config.prepare-codex-auth', () =>
+      const configuredAgents = await measureAcpxStartup(ctx, 'config.prepare-codex-auth', () =>
         prepareAcpxCodexAuthConfig({
           pluginConfig: basePluginConfig,
           stateDir: ctx.stateDir,
@@ -345,9 +346,15 @@ export function createAcpxRuntimeService(
       );
       const wrapperRoot = path.join(ctx.stateDir, 'acpx');
       await measureAcpxStartup(ctx, 'filesystem.prepare', async () => {
-        await fs.mkdir(pluginConfig.stateDir, { recursive: true });
+        await fs.mkdir(configuredAgents.stateDir, { recursive: true });
         await fs.mkdir(wrapperRoot, { recursive: true });
       });
+      const pluginConfig = await measureAcpxStartup(ctx, 'config.prepare-opencode', () =>
+        prepareOpenCodeReadinessConfig(configuredAgents, wrapperRoot).catch(() => {
+          ctx.logger.warn('OpenCode readiness wrapper unavailable. Keeping the configured command.');
+          return configuredAgents;
+        }),
+      );
       const gatewayInstanceId = await measureAcpxStartup(ctx, 'gateway-instance-id', () =>
         resolveGatewayInstanceId(openKeyedStore),
       );

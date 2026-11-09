@@ -1,16 +1,24 @@
 import { randomUUID } from 'node:crypto';
 
+import { AgentExecutionUseCase } from '@app-plugin/sdk/agent-execution';
+import { nativePlanningConstraint, PlanningConstraint } from '@app-plugin/sdk/planning';
+import { createSessionPolicyOwnerClient } from '@runtime-services/sdk/session-policy-owner-client';
 import type { OpenClawPluginApi, OpenClawPluginGatewayEvents } from 'openclaw/plugin-sdk/core';
 import { isAcpSessionKey, isSubagentSessionKey } from 'openclaw/plugin-sdk/routing';
 import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 import { createSessionVisibilityChecker } from 'openclaw/plugin-sdk/session-visibility';
 import { Type } from 'typebox';
 
-import { nativePlanningConstraint, PlanningConstraint } from '@app-plugin/sdk/planning';
-import { hasUnsupportedDiscussionSourcePolicy } from '../discussion/discussion-source-policy';
-import { CollaborationCallError, collaborationCallFailure } from './call-failure';
 import type { CollaborationHandoffRouting } from '../contracts/collaboration';
+import { type CollaborationSourceSafety,parseCollaborationSourceSafety } from '../contracts/collaborationSourceSafety';
+import { DISCUSSION_HOST_PREPARATION_TIMEOUT_MS } from '../contracts/teamDiscussion';
+import { hasUnsupportedDiscussionSourcePolicy } from '../discussion/discussion-source-policy';
 import { appendCollaborationHandoff, isCollaborationHandoffRouting } from '../prompt/collaborationHandoffPrompt';
+import { CollaborationCallError, collaborationCallFailure } from './call-failure';
+import { CollaborationRunSources } from './run-source-safety';
+import { assertNativeTeamRuntime } from './runtime-admission';
+import { assertSimpleCollaborationSourceSafety } from './source-safety';
+import { type CollaborationSourceSubject,CollaborationSourceSubjects } from './source-subjects';
 
 const managed = (key?: string) => Boolean(key && /^agent:[^:]+:justdo:[^:]+$/.test(key));
 const DISCUSSION = 'team_discussion';
@@ -20,7 +28,11 @@ const DISCUSSION_ACTIONS = ['create', 'send', 'read', 'stop', 'configure'];
 const HOST_REQUEST_TIMEOUT_MS = 8000;
 const HOST_PREPARATION_TIMEOUT_MS = 60000;
 const GATEWAY_PREPARATION_TIMEOUT_MS = 75000;
+const DISCUSSION_GATEWAY_PREPARATION_TIMEOUT_MS = 255000;
 const PREPARATION_OPERATIONS = new Set(['create', 'discussion', 'ensure']);
+const isDiscussionPreparation = (payload: Record<string, unknown>) => payload.operation === 'discussion' &&
+  !!payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input) &&
+  ['create', 'send'].includes(String((payload.input as Record<string, unknown>).action));
 // Native outcomes can arrive after recovery. This identity grants no access
 // and outlives the 60-second send grant.
 const NATIVE_RECEIPT_TTL_MS = 10 * 60 * 1000;
@@ -34,8 +46,63 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       expectedSessionId: string;
       runId: string;
       expiresAt: number;
+      sourceSafety?: CollaborationSourceSafety;
     }
   >();
+  const delegatedSources = new CollaborationRunSources();
+  const sourceSubjects = new CollaborationSourceSubjects(api.runtime.state.resolveStateDir());
+  const policyOwner = createSessionPolicyOwnerClient(api);
+  const ownerReceipts = new Map<string, { id: string; generation: number }>();
+  const ownerPreparations = new Map<string, Promise<void>>();
+  const assertSubjectCurrent = (subject: CollaborationSourceSubject) => {
+    const row = getSessionEntry({ sessionKey: subject.sessionKey, readConsistency: 'latest' });
+    if (!row || row.sessionId !== subject.sessionId || row.lifecycleRevision !== subject.lifecycleRevision ||
+        row.agentRuntimeOverride !== subject.runtimeId || `${row.providerOverride}/${row.modelOverride}` !== subject.modelRef ||
+        row.sessionRoot !== subject.sessionRoot || row.permissionMode !== 'full' || row.archivedAt !== undefined)
+      throw new Error('teamCollaborationSourcePolicyUnsupported');
+  };
+  const assertSubjectSource = (subject: CollaborationSourceSubject) => {
+    assertSubjectCurrent(subject);
+    const ceiling = assertSimpleCollaborationSourceSafety(api, subject.source.sessionKey);
+    if (ceiling.sessionId !== subject.source.sessionId || ceiling.lifecycleRevision !== subject.source.lifecycleRevision)
+      throw new Error('teamCollaborationSourcePolicyUnsupported');
+    return ceiling;
+  };
+  const enrollSubjectOwner = async (subject: CollaborationSourceSubject, allowInitialEnrollment = false) => {
+    const key = JSON.stringify(subject);
+    const existing = ownerPreparations.get(key);
+    if (existing) return existing;
+    const generation = serviceGeneration;
+    const assertCurrent = () => {
+      if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+        throw new Error('teamCollaborationSourcePolicyUnsupported');
+      assertSubjectSource(subject);
+    };
+    const operation = (async () => {
+      assertCurrent();
+      if (!policyOwner.isCurrent() && !await policyOwner.bind()) throw new Error('teamCollaborationSourcePolicyUnsupported');
+      assertCurrent();
+      const snapshot = await policyOwner.inspect({ sessionKey: subject.sessionKey, sessionId: subject.sessionId,
+        lifecycleRevision: subject.lifecycleRevision });
+      assertCurrent();
+      if (snapshot.state === 'unknown' || (snapshot.state === 'unmanaged' && !allowInitialEnrollment) ||
+          (snapshot.state !== 'unmanaged' && snapshot.receipt.owner.pluginId !== api.id))
+        throw new Error('teamCollaborationSourcePolicyUnsupported');
+      const cached = ownerReceipts.get(subject.sessionKey);
+      if (snapshot.state === 'active' && cached?.id === snapshot.receipt.id && cached.generation === snapshot.generation) return;
+      const receipt = await policyOwner.enroll({ sessionKey: subject.sessionKey, sessionId: subject.sessionId,
+        lifecycleRevision: subject.lifecycleRevision, expectedGeneration: snapshot.generation });
+      assertCurrent();
+      if (receipt.owner.pluginId !== api.id || receipt.sessionKey !== subject.sessionKey ||
+          receipt.sessionId !== subject.sessionId || receipt.lifecycleRevision !== subject.lifecycleRevision)
+        throw new Error('teamCollaborationSourcePolicyUnsupported');
+      ownerReceipts.set(subject.sessionKey, { id: receipt.id, generation: receipt.generation });
+    })();
+    ownerPreparations.set(key, operation);
+    try { await operation; }
+    finally { if (ownerPreparations.get(key) === operation) ownerPreparations.delete(key); }
+  };
+  let removeRunEvents: (() => void) | undefined;
   const hookCalls: typeof nativeCalls = new Map();
   // Keep the admitted receipt identity after revoking send access so a native
   // outcome cannot name an unrelated delivery or regain a send grant.
@@ -46,6 +113,8 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       runId: string;
       target: string;
       expiresAt: number;
+      expectedSessionId: string;
+      sourceSafety?: CollaborationSourceSafety;
     }
   >();
   let serviceGeneration = 0;
@@ -75,7 +144,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
     new Promise((resolve, reject) => {
       if (!emit) return reject(new Error('Collaboration service unavailable.'));
       const requestId = randomUUID();
-      const timeoutMs = PREPARATION_OPERATIONS.has(String(payload.operation))
+      const timeoutMs = isDiscussionPreparation(payload) ? DISCUSSION_HOST_PREPARATION_TIMEOUT_MS : PREPARATION_OPERATIONS.has(String(payload.operation))
         ? HOST_PREPARATION_TIMEOUT_MS
         : HOST_REQUEST_TIMEOUT_MS;
       const expiresAt = Date.now() + timeoutMs;
@@ -99,7 +168,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       return await api.runtime.gateway.request(method, params, {
         scopes: ['operator.admin', 'operator.read', 'operator.write'],
         ...(PREPARATION_OPERATIONS.has(String(params.operation))
-          ? { timeoutMs: GATEWAY_PREPARATION_TIMEOUT_MS }
+          ? { timeoutMs: isDiscussionPreparation(params) ? DISCUSSION_GATEWAY_PREPARATION_TIMEOUT_MS : GATEWAY_PREPARATION_TIMEOUT_MS }
           : {}),
       });
     } catch (error) {
@@ -116,6 +185,10 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       if (!api.lifecycle.signal || api.lifecycle.signal.aborted)
         throw new Error('Agent Team registration is no longer current.');
       removeAccess ??= registerAccess();
+      removeRunEvents ??= api.runtime.events.onAgentEvent(event => {
+        if (event.stream === 'lifecycle' && event.data.executionSettled === true &&
+            ['end', 'error'].includes(String(event.data.phase))) delegatedSources.retire(event);
+      });
       emit = ctx.gatewayEvents?.emit;
     },
     stop() {
@@ -123,6 +196,11 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       removeAccess?.();
       removeAccess = undefined;
       nativeCalls.clear();
+      delegatedSources.stop();
+      ownerReceipts.clear();
+      ownerPreparations.clear();
+      removeRunEvents?.();
+      removeRunEvents = undefined;
       hookCalls.clear();
       admittedCalls.clear();
       emit = undefined;
@@ -152,6 +230,195 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
   api.registerGatewayMethod(
     'collaboration.health',
     ({ respond }) => respond(true, { version: 2 }),
+    { scope: 'operator.read' },
+  );
+  api.registerGatewayMethod(
+    'collaboration.reserveSubject',
+    async ({ params, respond }) => {
+      try {
+        const generation = serviceGeneration;
+        if (!emit || !managed(params.sessionKey as string) || typeof params.sessionId !== 'string' ||
+            !(params.lifecycleRevision === null || typeof params.lifecycleRevision === 'string') ||
+            typeof params.runtimeId !== 'string' || ['openclaw', 'auto', 'default'].includes(params.runtimeId) ||
+            typeof params.modelRef !== 'string' || typeof params.sessionRoot !== 'string' ||
+            typeof params.allowCreate !== 'boolean' ||
+            Object.keys(params).some(key => !['sessionKey', 'sessionId', 'lifecycleRevision', 'runtimeId',
+              'modelRef', 'sessionRoot', 'sourceSafety', 'allowCreate'].includes(key)))
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        const safety = parseCollaborationSourceSafety(params.sourceSafety);
+        assertSimpleCollaborationSourceSafety(api, safety.sessionKey, safety);
+        const subject: CollaborationSourceSubject = { version: 1, sessionKey: params.sessionKey as string,
+          sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision, runtimeId: params.runtimeId,
+          modelRef: params.modelRef, sessionRoot: params.sessionRoot,
+          source: { sessionKey: safety.sessionKey, sessionId: safety.sessionId, lifecycleRevision: safety.lifecycleRevision } };
+        assertSubjectCurrent(subject);
+        const previous = sourceSubjects.read(subject.sessionKey);
+        if ((!previous && !params.allowCreate) || (previous && JSON.stringify(previous) !== JSON.stringify(subject)))
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        if (!previous) {
+          if (!policyOwner.isCurrent() && !await policyOwner.bind()) throw new Error('teamCollaborationSourcePolicyUnsupported');
+          const priorOwner = await policyOwner.inspect({ sessionKey: subject.sessionKey, sessionId: subject.sessionId,
+            lifecycleRevision: subject.lifecycleRevision });
+          if (priorOwner.state !== 'unmanaged') throw new Error('teamCollaborationSourcePolicyUnsupported');
+        }
+        if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        assertSimpleCollaborationSourceSafety(api, safety.sessionKey, safety);
+        const created = sourceSubjects.reserve(subject);
+        await enrollSubjectOwner(subject, created);
+        if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        assertSimpleCollaborationSourceSafety(api, safety.sessionKey, safety);
+        assertSubjectCurrent(subject);
+        delegatedSources.reserveSubject(subject.sessionKey, subject.sessionId);
+        respond(true, { sessionKey: subject.sessionKey, sessionId: subject.sessionId, lifecycleRevision: subject.lifecycleRevision });
+      } catch { respond(false, undefined, { code: 'invalid_request', message: 'teamCollaborationSourcePolicyUnsupported' }); }
+    },
+    { scope: 'operator.admin' },
+  );
+  api.registerGatewayMethod(
+    'collaboration.reconcileSubject',
+    async ({ params, respond }) => {
+      try {
+        const generation = serviceGeneration;
+        if (!emit || !managed(params.sessionKey as string) || typeof params.sessionId !== 'string')
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        if (!policyOwner.isCurrent() && !await policyOwner.bind())
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        const native = getSessionEntry({ sessionKey: params.sessionKey as string, readConsistency: 'latest' });
+        if (!native || native.sessionId !== params.sessionId) throw new Error('teamCollaborationSourcePolicyUnsupported');
+        const subject = sourceSubjects.read(params.sessionKey as string);
+        if (subject) await enrollSubjectOwner(subject);
+        else {
+          const snapshot = await policyOwner.inspect({ sessionKey: params.sessionKey as string, sessionId: params.sessionId,
+            lifecycleRevision: native.lifecycleRevision ?? null });
+          if (snapshot.state === 'unknown' || (snapshot.state !== 'unmanaged' && snapshot.receipt.owner.pluginId === api.id))
+            throw new Error('teamCollaborationSourcePolicyUnsupported');
+        }
+        if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        respond(true, { ok: true });
+      } catch { respond(false, undefined, { code: 'invalid_request', message: 'teamCollaborationSourcePolicyUnsupported' }); }
+    },
+    { scope: 'operator.admin' },
+  );
+  api.registerGatewayMethod('collaboration.reconcileSubjects', async ({ respond }) => {
+    const generation = serviceGeneration;
+    try {
+      if (!emit || api.lifecycle.signal?.aborted !== false || !await policyOwner.bind())
+        throw new Error('teamCollaborationSourcePolicyUnsupported');
+      for (const subject of sourceSubjects.list()) {
+        if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        try { await enrollSubjectOwner(subject); }
+        catch { api.logger.warn('[AgentTeam] Existing subject remains fenced after source reconciliation.'); }
+      }
+      if (!emit || generation !== serviceGeneration || api.lifecycle.signal?.aborted !== false)
+        throw new Error('teamCollaborationSourcePolicyUnsupported');
+      respond(true, { ok: true });
+    } catch { respond(false, undefined, { code: 'invalid_request', message: 'teamCollaborationSourcePolicyUnsupported' }); }
+  }, { scope: 'operator.admin', profileAccess: 'independent' });
+  api.on('gateway_start', async () => {
+    try {
+      if (api.lifecycle.signal?.aborted !== false || !api.lifecycle.runInBackgroundContext) return;
+      await api.lifecycle.runInBackgroundContext(() => rpc('collaboration.reconcileSubjects', {}));
+    } catch { api.logger.warn('[AgentTeam] Subject classification is unavailable; prior subjects remain fenced.'); }
+  });
+  api.registerGatewayMethod(
+    'collaboration.sourceSafety',
+    ({ params, respond }) => {
+      try {
+        if (!emit || typeof params.sessionKey !== 'string' ||
+            Object.keys(params).some(key => !['sessionKey', 'expected'].includes(key)))
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        const expected = params.expected === undefined ? undefined : parseCollaborationSourceSafety(params.expected);
+        respond(true, assertSimpleCollaborationSourceSafety(api, params.sessionKey, expected));
+      } catch {
+        respond(false, undefined, { code: 'invalid_request', message: 'teamCollaborationSourcePolicyUnsupported' });
+      }
+    },
+    { scope: 'operator.read' },
+  );
+  api.registerGatewayMethod(
+    'collaboration.bindRunSource',
+    ({ params, respond }) => {
+      if (!emit || !managed(params.sessionKey as string) || !managed(params.sourceSessionKey as string) ||
+          typeof params.sessionId !== 'string' || !params.sessionId || params.sessionId.length > 256 ||
+          typeof params.runId !== 'string' || !params.runId || params.runId.length > 256) {
+        respond(false, undefined, { code: 'invalid_request', message: 'teamCollaborationSourcePolicyUnsupported' });
+        return;
+      }
+      const external = (key: string) => {
+        const entry = getSessionEntry({ sessionKey: key, readConsistency: 'latest' });
+        return !!entry?.agentRuntimeOverride && !['openclaw', 'auto', 'default'].includes(entry.agentRuntimeOverride);
+      };
+      delegatedSources.bind({ sessionKey: params.sessionKey as string, sessionId: params.sessionId,
+        runId: params.runId, sourceSessionKey: params.sourceSessionKey as string }, admittedCalls,
+      external(params.sessionKey as string) || external(params.sourceSessionKey as string));
+      respond(true, { ok: true });
+    },
+    { scope: 'operator.admin' },
+  );
+  api.registerGatewayMethod(
+    'collaboration.checkRunSource',
+    async ({ params, respond }) => {
+      let stage = 'identity';
+      try {
+        if (!emit || !managed(params.sessionKey as string) || typeof params.sessionId !== 'string' ||
+            typeof params.runId !== 'string') throw new Error('teamCollaborationSourcePolicyUnsupported');
+        const identity = { sessionKey: params.sessionKey as string, sessionId: params.sessionId, runId: params.runId };
+        const subject = sourceSubjects.read(identity.sessionKey);
+        const native = getSessionEntry({ sessionKey: identity.sessionKey, readConsistency: 'latest' });
+        if (!native || native.sessionId !== identity.sessionId ||
+            (!policyOwner.isCurrent() && !await policyOwner.bind()))
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        const ownership = await policyOwner.inspect({ sessionKey: identity.sessionKey, sessionId: identity.sessionId,
+          lifecycleRevision: native.lifecycleRevision ?? null });
+        if (!emit || ownership.state === 'unknown' ||
+            JSON.stringify(sourceSubjects.read(identity.sessionKey)) !== JSON.stringify(subject) ||
+            (!subject && ownership.state !== 'unmanaged' && ownership.receipt.owner.pluginId === api.id) ||
+            (subject && (ownership.state !== 'active' || ownership.receipt.owner.pluginId !== api.id)))
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        if (subject) {
+          assertSubjectCurrent(subject);
+          if (subject.sessionId !== identity.sessionId) throw new Error('teamCollaborationSourcePolicyUnsupported');
+          delegatedSources.reserveSubject(subject.sessionKey, subject.sessionId);
+          if (delegatedSources.isRetired(identity)) throw new Error('teamCollaborationSourcePolicyUnsupported');
+          if (!delegatedSources.read(identity).managed || !('sourceSafety' in delegatedSources.read(identity))) {
+            const ceiling = assertSubjectSource(subject);
+            delegatedSources.bindCeiling(identity, ceiling);
+          }
+        } else if (!delegatedSources.has(identity)) { respond(true, { managed: false }); return; }
+        const record = delegatedSources.read(identity);
+        if (!record.managed) { respond(true, { managed: false }); return; }
+        stage = 'incoming-claim';
+        if (!record.sourceSafety) throw new Error('teamCollaborationSourcePolicyUnsupported');
+        stage = 'source-policy-before';
+        assertSimpleCollaborationSourceSafety(api, record.sourceSafety.sessionKey, record.sourceSafety);
+        stage = 'current-producer';
+        await assertNativeTeamRuntime(api, identity, delegatedSources.isDelegated(identity)
+          ? AgentExecutionUseCase.Collaboration : AgentExecutionUseCase.Conversation);
+        if (subject) {
+          assertSubjectCurrent(subject);
+          if (JSON.stringify(sourceSubjects.read(identity.sessionKey)) !== JSON.stringify(subject))
+            throw new Error('teamCollaborationSourcePolicyUnsupported');
+        }
+        stage = 'run-retired';
+        if (!delegatedSources.read(identity).managed ||
+            !('sourceSafety' in delegatedSources.read(identity))) throw new Error('teamCollaborationSourcePolicyUnsupported');
+        stage = 'source-policy-after';
+        assertSimpleCollaborationSourceSafety(api, record.sourceSafety.sessionKey, record.sourceSafety);
+        respond(true, { managed: true, active: true });
+      } catch {
+        api.logger.warn(`[AgentTeam] delegated source safety rejected stage=${stage}`);
+        delegatedSources.retire({ sessionKey: typeof params.sessionKey === 'string' ? params.sessionKey : undefined,
+          sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
+          runId: typeof params.runId === 'string' ? params.runId : undefined });
+        respond(false, undefined, { code: 'invalid_request', message: 'teamCollaborationSourcePolicyUnsupported' });
+      }
+    },
     { scope: 'operator.read' },
   );
   api.registerGatewayMethod(
@@ -245,6 +512,14 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
           throw new Error('Collaboration sending is unavailable in Plan mode.');
         const callKey = `${params.sessionKey}|${params.toolCallId}`;
         const input = params.input as Record<string, unknown> | undefined;
+        const isCleanup = params.operation === 'native-result' ||
+          (params.operation === 'discussion' && ['read', 'stop'].includes(String(input?.action)));
+        const runtimeEvidence = isCleanup ? undefined : await assertNativeTeamRuntime(api, {
+          sessionKey: params.sessionKey,
+          sessionId: entry?.sessionId,
+          runId: identity.runId,
+        }, ['ensure', 'create', 'discussion'].includes(String(params.operation))
+          ? AgentExecutionUseCase.Organizer : AgentExecutionUseCase.Collaboration);
         if (
           params.operation === 'discussion' &&
           ['create', 'send', 'configure'].includes(String(input?.action)) &&
@@ -263,6 +538,11 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
             throw new Error('The native collaboration receipt is no longer active.');
           nativeCalls.delete(callKey);
           admittedCalls.delete(callKey);
+          if (admitted.sourceSafety && typeof input?.runId === 'string' && input.runId &&
+              ['accepted', 'ok', 'timeout', 'no_reply'].includes(String(input.status)) &&
+              getSessionEntry({ sessionKey: admitted.target, readConsistency: 'latest' })?.sessionId === admitted.expectedSessionId)
+            delegatedSources.bindAccepted({ sessionKey: admitted.target, sessionId: admitted.expectedSessionId,
+              runId: input.runId, sourceSessionKey: params.sessionKey }, admitted.sourceSafety);
         }
         // Admission and the scoped provider must share the Gateway-owned map:
         // execution hooks can be materialized in another plugin registration.
@@ -270,12 +550,18 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
           params.operation === 'native-send' && typeof input?.sessionKey === 'string'
             ? input.sessionKey
             : undefined;
-        const expectedSessionId = target
+        const targetEntry = target
           ? getSessionEntry({
               sessionKey: target,
               readConsistency: 'latest',
-            })?.sessionId
+            })
           : undefined;
+        const targetPolicy = (entry: typeof targetEntry) => entry && JSON.stringify([
+          entry.sessionId, entry.lifecycleRevision, entry.agentRuntimeOverride, entry.modelOverride,
+          entry.providerOverride, entry.authProfileOverride, entry.permissionMode, entry.sessionRoot, entry.acp,
+        ]);
+        const expectedTargetPolicy = targetPolicy(targetEntry);
+        const expectedSessionId = targetEntry?.sessionId;
         if (params.operation === 'native-send' && !expectedSessionId)
           throw new Error('Collaboration target is unavailable.');
         const generation = serviceGeneration;
@@ -285,13 +571,42 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
           sourceRunId: identity.runId,
           toolCallId: params.toolCallId,
           input,
-        })) as { error?: string; deliveryId?: string; sessionKey?: string; routing?: unknown };
+          ...(runtimeEvidence ? { runtimeEvidence } : {}),
+        })) as { error?: string; deliveryId?: string; sessionKey?: string; routing?: unknown;
+          sourceSafety?: CollaborationSourceSafety };
         if (generation !== serviceGeneration || !emit) throw new Error('Collaboration stopped.');
         if (params.operation === 'native-send' && !result.error) {
           if (!target || !result.deliveryId || result.sessionKey !== target || !expectedSessionId)
             throw new Error('Invalid collaboration admission.');
+          if (targetPolicy(getSessionEntry({ sessionKey: target, readConsistency: 'latest' })) !== expectedTargetPolicy)
+            throw new Error('The collaboration recipient execution binding changed.');
           if (!isCollaborationHandoffRouting(result.routing, params.sessionKey, target))
             throw new Error('Invalid collaboration routing context.');
+          if (result.sourceSafety) {
+            const safety = parseCollaborationSourceSafety(result.sourceSafety);
+            if (safety.sessionKey !== result.routing.organizerSessionKey)
+              throw new Error('teamCollaborationSourcePolicyUnsupported');
+            assertSimpleCollaborationSourceSafety(api, safety.sessionKey, safety);
+          } else if (runtimeEvidence?.runtimeId !== 'openclaw' ||
+              (targetEntry?.agentRuntimeOverride && !['openclaw', 'auto', 'default'].includes(targetEntry.agentRuntimeOverride)))
+            throw new Error('teamCollaborationSourcePolicyUnsupported');
+          if (targetEntry?.agentRuntimeOverride && !['openclaw', 'auto', 'default'].includes(targetEntry.agentRuntimeOverride)) {
+            const safety = parseCollaborationSourceSafety(result.sourceSafety);
+            if (!(targetEntry.lifecycleRevision === null || typeof targetEntry.lifecycleRevision === 'string') || !targetEntry.sessionRoot)
+              throw new Error('teamCollaborationSourcePolicyUnsupported');
+            const subject: CollaborationSourceSubject = { version: 1, sessionKey: target, sessionId: expectedSessionId,
+              lifecycleRevision: targetEntry.lifecycleRevision, runtimeId: targetEntry.agentRuntimeOverride,
+              modelRef: `${targetEntry.providerOverride}/${targetEntry.modelOverride}`, sessionRoot: targetEntry.sessionRoot,
+              source: { sessionKey: safety.sessionKey, sessionId: safety.sessionId, lifecycleRevision: safety.lifecycleRevision } };
+            if (JSON.stringify(sourceSubjects.read(subject.sessionKey)) !== JSON.stringify(subject))
+              throw new Error('teamCollaborationSourcePolicyUnsupported');
+            await enrollSubjectOwner(subject);
+            if (generation !== serviceGeneration || !emit) throw new Error('Collaboration stopped.');
+            assertSimpleCollaborationSourceSafety(api, safety.sessionKey, safety);
+            if (targetPolicy(getSessionEntry({ sessionKey: target, readConsistency: 'latest' })) !== expectedTargetPolicy)
+              throw new Error('The collaboration recipient execution binding changed.');
+            delegatedSources.reserveSubject(target, expectedSessionId);
+          }
           for (const [key, call] of nativeCalls)
             if (call.expiresAt <= Date.now()) nativeCalls.delete(key);
           for (const [key, call] of admittedCalls)
@@ -302,6 +617,8 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
             runId: identity.runId,
             target,
             expiresAt: Date.now() + NATIVE_RECEIPT_TTL_MS,
+            expectedSessionId,
+            ...(result.sourceSafety ? { sourceSafety: result.sourceSafety } : {}),
           });
           nativeCalls.set(callKey, {
             deliveryId: result.deliveryId,
@@ -309,6 +626,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
             expectedSessionId,
             runId: identity.runId,
             expiresAt: Date.now() + 60000,
+            ...(result.sourceSafety ? { sourceSafety: result.sourceSafety } : {}),
           });
         }
         respond(
@@ -326,6 +644,34 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
     },
     { scope: 'operator.write' },
   );
+  api.on('before_prompt_build', async (_event, ctx) => {
+    if (!managed(ctx.sessionKey) || !ctx.sessionId || !ctx.runId) return;
+    await rpc('collaboration.reconcileSubject', { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId });
+    if (ctx.inputProvenance?.kind !== 'inter_session' ||
+        ctx.inputProvenance.sourceTool !== 'sessions_send' || !managed(ctx.inputProvenance.sourceSessionKey)) return;
+    await rpc('collaboration.bindRunSource', { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId,
+      runId: ctx.runId, sourceSessionKey: ctx.inputProvenance.sourceSessionKey });
+  }, { priority: 1000 });
+  api.registerTrustedToolPolicy({
+    id: 'collaboration-source-ceiling',
+    description: 'Recheck the original source ceiling for each exact delegated Team run.',
+    async evaluate(_event, ctx) {
+      if (!managed(ctx.sessionKey)) return;
+      if (!ctx.sessionId || !ctx.runId) {
+        api.logger.warn(`[AgentTeam] delegated source safety rejected stage=tool-identity session=${!!ctx.sessionId} run=${!!ctx.runId}`);
+        return { allow: false, reason: 'teamCollaborationSourcePolicyUnsupported' };
+      }
+      try {
+        await rpc('collaboration.checkRunSource', { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId });
+        return;
+      } catch (error) {
+        const value = error as { name?: unknown; code?: unknown; reason?: unknown } | undefined;
+        const token = (input: unknown) => typeof input === 'string' && /^[a-zA-Z0-9_-]{1,64}$/u.test(input) ? input : 'unavailable';
+        api.logger.warn(`[AgentTeam] delegated source safety rejected stage=policy-rpc name=${token(value?.name)} code=${token(value?.code)} reason=${token(value?.reason)}`);
+        return { allow: false, reason: 'teamCollaborationSourcePolicyUnsupported' };
+      }
+    },
+  });
   api.on('before_tool_call', async (event, ctx) => {
     if (
       ![CREATE, ASSISTANTS, DISCUSSION, 'sessions_send'].includes(event.toolName) ||
@@ -496,7 +842,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       return {
         name: DISCUSSION,
         label: 'Team discussion',
-        description: 'Organize a group discussion from the main task. Discover real assistant IDs with task_assistants first. create selects 2–6 participants (exclude this source assistant from agentIds; organizerParticipates:true counts the same source conversation as one participant, allowing 1–5 other assistants). When omitted, organizerParticipates uses the user’s Agent Team settings (factory default false); task_assistants returns current limits. configure changes organizerParticipates only while idle. Completed or partially failed discussions automatically hand their results back to this source conversation, which can use its normal tools to continue the user’s outstanding task. read accepts exact discussionIds for delayed summaries. create sends the initial topic, inheriting the source project, permissions and tool/execution configuration. Discussion and handoff turns add no tool restrictions; native permissions and approvals still apply. The user can participate directly in the team panel. send explicitly forwards context to an existing room; do not automatically broadcast every user message. read returns public replies; stop ends discussion. Omitted rounds use the user’s configured default. Respect task_assistants limits: rounds have a product ceiling of 4, but the user may set a lower maximum. Member, response and concurrency limits are enforced by the host. Accepted means started, not completed. Do not poll in a loop; return control after starting so the result handoff can resume the task. Existing collaboration uses task_assistants plus sessions_send, not this tool. teamDiscussionSourcePolicyUnsupported means the source has creation-owned isolation or a runtime that independent group sessions cannot safely inherit. Explain the limitation and remain in the current conversation; do not weaken those restrictions.',
+        description: 'Organize a group discussion from the main task. Use task_assistants to discover configured assistants and available external runtime members. Use their exact agentId values. An external member must list discussion in useCases. If a required named member is missing or rejected for eligibility, report the blocker and end setup. Do not start a partial group without user authorization, retry unchanged calls or use shell or legacy ACP as a workaround. create selects 2–6 participants (exclude this source assistant from agentIds; organizerParticipates:true counts the same source conversation as one participant, allowing 1–5 other assistants). When omitted, organizerParticipates uses the user’s Agent Team settings (factory default false); task_assistants returns current limits. configure changes organizerParticipates only while idle. Completed or partially failed discussions automatically hand their results back to this source conversation, which can use its normal tools to continue the user’s outstanding task. read accepts exact discussionIds for delayed summaries. create sends the initial topic, inheriting the source project, permissions and tool/execution configuration. Discussion and handoff turns add no tool restrictions; native permissions and approvals still apply. The user can participate directly in the team panel. send explicitly forwards context to an existing room; do not automatically broadcast every user message. read returns public replies; stop ends discussion. Omitted rounds use the user’s configured default. Respect task_assistants limits: rounds have a product ceiling of 4, but the user may set a lower maximum. Member, response and concurrency limits are enforced by the host. Accepted means started, not completed. Do not poll in a loop; return control after starting so the result handoff can resume the task. Existing collaboration uses task_assistants plus sessions_send, not this tool. teamDiscussionSourcePolicyUnsupported means the source has creation-owned isolation or a runtime that independent group sessions cannot safely inherit. Explain the limitation and remain in the current conversation; do not weaken those restrictions.',
         parameters: Type.Object(
           {
             action: Type.Union(DISCUSSION_ACTIONS.map(value => Type.Literal(value))),
@@ -510,7 +856,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
             title: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
             organizerParticipates: Type.Optional(Type.Boolean()),
             agentIds: Type.Optional(
-              Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 6 }),
+              Type.Array(Type.String({ minLength: 1, maxLength: 80 }), { minItems: 1, maxItems: 6 }),
             ),
             message: Type.Optional(Type.String({ minLength: 1, maxLength: 16000 })),
             rounds: Type.Optional(Type.Integer({ minimum: 1, maximum: 4 })),
@@ -548,7 +894,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
           description:
             operation === 'create'
               ? 'Create a persistent assistant when the user requests one. Native OpenClaw manages its workspace. Supply a name, description and AGENTS.md instructions; optionally choose an available provider/model. Omit model to use the configured default. This does not start a task or add the assistant to collaboration. Reusing a name returns the existing assistant without changing it. On incomplete creation, retry the same fields to resume; never claim success from an error.'
-              : 'List task peers, the exact organizer identity, recent exact delivery/execution receipts, review reports and available assistants. With agentId, prepare a peer without starting it, then use native sessions_send. Handoffs must include bounded stages, next recipients and the final return to organizer.sessionKey; the immediate sender is not necessarily the organizer. Only the original source organizer can start a new graph or phase. Members need the exact incoming delivery grant to send peers; direct member-panel user turns cannot create or borrow a batch. The host enforces this regardless of prompt text. Sends are asynchronous: end the turn after dispatch, without polling. Honor explicit next or return recipients, including intermediate members. Only when the full team relay ends or no route can be resolved, send results or blockers to the organizer; a member final alone does not reach the user. Do not invent another stage or retry an unknown send. An independent reviewer invited by the organizer may report its final review with review:{deliveryIds:[exact worker receipt IDs],verdict:"passed"|"changes_requested"|"unverified"}; keep findings and evidence in native replies. Only completed worker runs in the same batch can be reviewed; never review your own work or the organizer. Report once per reviewer run, then send findings to the organizer and finish. A report is pending until the whole reviewer run settles. The organizer seals the batch with seal:true only after required results and reviews arrive; sealing is not proof of quality and does not stop accepted work. Do not combine agentId, seal and review.',
+              : 'List task peers, the exact organizer identity, recent exact delivery/execution receipts, review reports and available assistant profiles and external runtime members. Use exact agentId values. An external peer must list collaboration in useCases. The unavailable entries explain why an enabled target cannot join. If a required named peer is missing or rejected for eligibility, report the blocker and end setup unless the user authorized a different roster. Do not retry unchanged calls or launch via shell or legacy ACP. With agentId, prepare a peer without starting it, then use native sessions_send. Handoffs must include bounded stages, next recipients and the final return to organizer.sessionKey; the immediate sender is not necessarily the organizer. Only the original source organizer can start a new graph or phase. Members need the exact incoming delivery grant to send peers; direct member-panel user turns cannot create or borrow a batch. The host enforces this regardless of prompt text. Sends are asynchronous: end the turn after dispatch, without polling. Honor explicit next or return recipients, including intermediate members. Only when the full team relay ends or no route can be resolved, send results or blockers to the organizer; a member final alone does not reach the user. Do not invent another stage or retry an unknown send. An independent reviewer invited by the organizer may report its final review with review:{deliveryIds:[exact worker receipt IDs],verdict:"passed"|"changes_requested"|"unverified"}; keep findings and evidence in native replies. Only completed worker runs in the same batch can be reviewed; never review your own work or the organizer. Report once per reviewer run, then send findings to the organizer and finish. A report is pending until the whole reviewer run settles. The organizer seals the batch with seal:true only after required results and reviews arrive; sealing is not proof of quality and does not stop accepted work. Do not combine agentId, seal and review.',
           parameters:
             operation === 'create'
               ? Type.Object(

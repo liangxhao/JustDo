@@ -1,3 +1,4 @@
+import { agentExecutionTranslations } from '../../shared/agents/agentExecutionTranslations';
 import { appPluginTranslations } from '../../shared/plugins/app/appPluginTranslations';
 /**
  * Lightweight i18n module for the Electron main process.
@@ -18,6 +19,7 @@ export type LanguageType = 'zh' | 'en';
 
 const translations: Record<LanguageType, Record<string, string>> = {
   zh: {
+    ...agentExecutionTranslations.zh,
     coworkReservedSession: '此会话仅用于内部存储，无法作为聊天打开。',
     ...startupWindowTranslations.zh,
     runtimeNodeUnavailable: '运行时尚未准备就绪，请重新准备或修复应用。',
@@ -252,6 +254,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     ...browserTranslations.zh,
   },
   en: {
+    ...agentExecutionTranslations.en,
     coworkReservedSession: 'This session is reserved for internal storage and cannot be opened as a chat.',
     enginePreparationPending: 'The AI engine is starting. Please send again when it is ready; your draft is preserved.',
     enginePreparationFailed: 'The AI engine could not finish preparing. View the reason or retry.',

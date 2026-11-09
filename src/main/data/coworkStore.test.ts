@@ -15,6 +15,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import path from 'path';
 
 import { createDefaultAgentRuntimeSettings } from '../../shared/agents/agentRuntimeSettings';
+import { runtimeAgentId, runtimeAgentRowIdentity } from '../../shared/agents/runtimeAgents';
 import { SESSION_SUMMARY_BATCH_LIMIT } from '../../shared/cowork/sessionDirectory';
 import { createDefaultExternalAgentSettings } from '../../shared/integrations/externalAgents';
 import { CoworkStore } from './coworkStore';
@@ -647,6 +648,34 @@ test('renames current provider refs across agents, sessions, and runtime setting
   expect(store.getAgentRuntimeSettings().subagents.model).toBe('newproxy/model-c');
 });
 
+test('renames an OpenClaw preference atomically without changing external model IDs or fixed bindings', () => {
+  const profile = { id: 'review', name: 'Review', description: '', icon: '', model: 'acmeproxy/stale',
+    enabled: true, isDefault: false };
+  store.saveAgentProfile({ ...profile, executionRevision: 0, executionSelection: {
+    runtimeId: 'openclaw', model: { kind: 'provider', ref: 'acmeproxy/selected' } } });
+  store.saveAgentProfile({ ...profile, id: 'external', executionRevision: 0, executionSelection: {
+    runtimeId: 'acp-codex', model: { kind: 'native', id: 'acmeproxy/native/model' } } });
+  const nativeSession = store.createSession('External', '/tmp', 'local', [], 'external', 'full');
+  const binding = store.executionSelections.getSessionBinding(nativeSession.id);
+  const external = store.executionSelections.getPreference('external');
+
+  expect(store.renameCurrentModelProviderRefs({ acmeproxy: 'newproxy' }).agents).toBe(2);
+  expect(store.getAgent('review')).toMatchObject({ model: 'newproxy/selected', executionRevision: 2,
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'provider', ref: 'newproxy/selected' } } });
+  expect(store.executionSelections.getPreference('external')).toEqual(external);
+  expect(store.executionSelections.getSessionBinding(nativeSession.id)).toEqual(binding);
+  expect(store.renameCurrentModelProviderRefs({ acmeproxy: 'newproxy' }).agents).toBe(0);
+  expect(store.getAgent('review')?.executionRevision).toBe(2);
+
+  vi.spyOn(store.executionSelections, 'savePreference').mockImplementationOnce(() => {
+    throw new Error('agentExecutionRevisionConflict');
+  });
+  expect(() => store.renameCurrentModelProviderRefs({ newproxy: 'later' }))
+    .toThrow('agentExecutionRevisionConflict');
+  expect(store.getAgent('review')?.model).toBe('newproxy/selected');
+  expect(store.getAgent('external')?.model).toBe('newproxy/stale');
+});
+
 test('agent profiles keep exactly one default and preserve inherited models and role files', () => {
   const base = {
     name: 'Research',
@@ -726,6 +755,133 @@ test('assistant switching is opt-in and persists without changing existing sessi
   store.setConfig({ allowMainAgentSwitch: false });
   expect(store.getConfig().allowMainAgentSwitch).toBe(false);
   expect(store.getSession(chat.id)?.agentId).toBe('research');
+});
+
+test('saves typed execution preferences with the profile and preserves them for older clients', () => {
+  const profile = { id: 'review', name: 'Review', description: '', icon: '', model: '',
+    enabled: true, isDefault: false };
+  const selection = { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'Vendor/Model' } };
+  const saved = store.saveAgentProfile({ ...profile, executionSelection: selection, executionRevision: 0 });
+
+  expect(saved).toMatchObject({ executionSelection: selection, executionRevision: 1 });
+  expect(store.listAgents()).toContainEqual(saved);
+  expect(store.saveAgentProfile({ ...profile, name: 'Renamed' }))
+    .toMatchObject({ name: 'Renamed', executionSelection: selection, executionRevision: 1 });
+  expect(() => store.saveAgentProfile({ ...profile, name: 'Stale', executionSelection: selection,
+    executionRevision: 0 })).toThrow('agentExecutionRevisionConflict');
+  expect(store.getAgent('review')?.name).toBe('Renamed');
+});
+
+test('rolls back a new profile when its execution selection cannot be saved', () => {
+  expect(() => store.saveAgentProfile({ id: 'review', name: 'Review', description: '', icon: '',
+    model: '', enabled: true, isDefault: false, executionRevision: 1,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } } }))
+    .toThrow('agentExecutionRevisionConflict');
+  expect(store.getAgent('review')).toBeNull();
+  expect(store.executionSelections.getPreference('review')).toBeNull();
+});
+
+test('keeps explicit OpenClaw models consistent and rejects an older client conflict atomically', () => {
+  const profile = { id: 'review', name: 'Review', description: '', icon: '', model: 'provider/stale',
+    enabled: true, isDefault: false };
+  const selection = { runtimeId: 'openclaw', model: { kind: 'provider' as const, ref: 'provider/selected' } };
+  const saved = store.saveAgentProfile({ ...profile, executionSelection: selection, executionRevision: 0 });
+  expect(saved).toMatchObject({ model: 'provider/selected', executionSelection: selection, executionRevision: 1 });
+  expect(db.prepare('SELECT model FROM agents WHERE id = ?').get('review')).toEqual({ model: 'provider/selected' });
+  expect(() => store.saveAgentProfile({ ...profile, name: 'Conflicting rename', isDefault: true }))
+    .toThrow('agentExecutionRevisionRequired');
+  expect(store.getAgent('review')).toEqual(saved);
+  expect(store.saveAgentProfile({ ...profile, model: saved.model, name: 'Renamed' }))
+    .toMatchObject({ name: 'Renamed', executionRevision: 1, executionSelection: selection });
+  const inherited = store.saveAgentProfile({ ...profile, executionRevision: 1,
+    executionSelection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } } });
+  expect(inherited).toMatchObject({ model: '', executionRevision: 2 });
+  expect(() => store.saveAgentProfile({ ...profile, executionRevision: 1, executionSelection: selection }))
+    .toThrow('agentExecutionRevisionConflict');
+  expect(store.getAgent('review')).toEqual(inherited);
+});
+
+test('preserves legacy and external model fields while main inherits the global OpenClaw model', () => {
+  const profile = { id: 'review', name: 'Review', description: '', icon: '', model: 'provider/legacy',
+    enabled: true, isDefault: false };
+  store.saveAgentProfile(profile);
+  expect(store.saveAgentProfile({ ...profile, model: 'provider/changed' })).toMatchObject({ model: 'provider/changed' });
+  expect(store.executionSelections.getPreference('review')).toBeNull();
+  const external = { runtimeId: 'acp-codex', model: { kind: 'native' as const, id: 'native/model' } };
+  store.saveAgentProfile({ ...profile, executionSelection: external, executionRevision: 0 });
+  expect(store.saveAgentProfile({ ...profile, model: 'provider/later' }))
+    .toMatchObject({ model: 'provider/later', executionSelection: external, executionRevision: 1 });
+  const main = store.saveAgentProfile({ ...profile, id: 'main' });
+  expect(() => store.saveAgentProfile({ ...main, executionRevision: 0, executionSelection: {
+    runtimeId: 'openclaw', model: { kind: 'provider', ref: 'provider/forbidden' } } }))
+    .toThrow('agentExecutionModelInvalid');
+  expect(store.getAgent('main')).toEqual(main);
+  expect(store.saveAgentProfile({ ...main, executionRevision: 0, executionSelection: {
+    runtimeId: 'openclaw', model: { kind: 'runtime-default' } } }))
+    .toMatchObject({ model: '', executionRevision: 1 });
+});
+
+test('projected execution preferences do not invalidate disable and rollback profile writes', () => {
+  const original = store.saveAgentProfile({ id: 'review', name: 'Review', description: '', icon: '',
+    model: '', enabled: true, isDefault: false, executionRevision: 0,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } } });
+
+  const disabled = store.saveAgentProfile({ ...original, enabled: false });
+  const restored = store.saveAgentProfile(original);
+
+  expect(disabled.executionRevision).toBe(original.executionRevision);
+  expect(restored).toMatchObject({ enabled: true, executionSelection: original.executionSelection,
+    executionRevision: original.executionRevision });
+});
+
+test('freezes external defaults only for genuinely new product conversations', () => {
+  const profile = { id: 'review', name: 'Review', description: '', icon: '', model: '',
+    enabled: true, isDefault: false };
+  store.saveAgentProfile(profile);
+  const old = store.createSession('Existing', '/tmp', 'local', [], 'review');
+  store.saveAgentProfile({ ...profile, executionRevision: 0,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'Vendor/Model' } } });
+
+  const created = store.createSession('New', '/tmp', 'local', [], 'review');
+  const bound = store.executionSelections.getSessionBinding(created.id);
+  store.saveAgentProfile({ ...profile, executionRevision: 1,
+    executionSelection: { runtimeId: 'acp-codex', model: { kind: 'runtime-default' } } });
+
+  expect(store.executionSelections.getSessionBinding(old.id)).toBeNull();
+  expect(bound).toMatchObject({ sessionId: created.id, agentId: 'review',
+    expectedSessionKey: `agent:review:justdo:${created.id}`, sourceRevision: 1,
+    origin: 'assistant-default', state: 'preparing',
+    selection: { runtimeId: 'acp-claude', model: { kind: 'native', id: 'Vendor/Model' } } });
+  expect(store.executionSelections.getSessionBinding(created.id)).toEqual(bound);
+});
+
+test('native adoption, forks and external-owner creation do not capture current role defaults', () => {
+  store.saveAgentProfile({ id: 'review', name: 'Review', description: '', icon: '', model: '',
+    enabled: true, isDefault: false });
+  const source = store.createSession('Existing', '/tmp', 'local', [], 'review');
+  store.saveAgentProfile({ id: 'review', name: 'Review', description: '', icon: '', model: '',
+    enabled: true, isDefault: false, executionRevision: 0,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } } });
+
+  const adopted = store.adoptNativeSession('agent:review:subagent:native-child', source, 'Child', '/child');
+  const forked = store.createSession('Fork', '/tmp', 'local', [], 'review', 'full', undefined,
+    { sessionId: source.id, title: source.title, entryId: 'entry-1' });
+  const external = store.createSession('External', '/tmp', 'local', [], 'review', 'full',
+    undefined, undefined, undefined, undefined, { captureExecutionDefault: false });
+
+  expect(store.executionSelections.getSessionBinding(adopted.id)).toBeNull();
+  expect(store.executionSelections.getSessionBinding(forked.id)).toBeNull();
+  expect(store.executionSelections.getSessionBinding(external.id)).toBeNull();
+});
+
+test('rolls back new conversation creation when its saved default preference is corrupt', () => {
+  store.saveAgentProfile({ id: 'review', name: 'Review', description: '', icon: '', model: '',
+    enabled: true, isDefault: false, executionRevision: 0,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } } });
+  db.exec("UPDATE agent_execution_preferences SET selection_json='{}'");
+
+  expect(() => store.createSession('Rejected', '/tmp', 'local', [], 'review')).toThrow();
+  expect(db.prepare('SELECT COUNT(*) AS count FROM cowork_sessions').get()).toEqual({ count: 0 });
 });
 
 test('retains native worktree identity and its own permissions across metadata reloads', () => {
@@ -857,4 +1013,155 @@ test('creates a product conversation with the Main-reserved preview identity ato
       '../other',
     ),
   ).toThrow('Invalid reserved session identity');
+});
+
+test('creates a fresh member from a fixed selection instead of the latest assistant default', () => {
+  store.saveAgentProfile({ id: 'main', name: 'Main', description: '', model: '', icon: '',
+    enabled: true, isDefault: true });
+  const choice = { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'Vendor/Original' } };
+  const member = store.createSessionWithExecution({ title: 'Member', cwd: '/tmp', agentId: 'main',
+    execution: { selection: choice, sourceRevision: 7, origin: 'assistant-default' } });
+  expect(store.executionSelections.getSessionBinding(member.id)).toMatchObject({
+    selection: choice, sourceRevision: 7, agentId: 'main',
+  });
+  expect(member.modelRef).toBe('acp-claude/Vendor/Original');
+  const before = store.listSessions().length;
+  expect(() => store.createSessionWithExecution({ title: 'Invalid', cwd: '/tmp', agentId: 'main',
+    execution: { selection: { runtimeId: 'openclaw', model: { kind: 'native', id: 'invalid' } },
+      sourceRevision: 7, origin: 'assistant-default' } })).toThrow();
+  expect(store.listSessions()).toHaveLength(before);
+});
+
+test('atomically retains a plugin policy requirement and its resolved default model', () => {
+  store.saveAgentProfile({ id: 'main', name: 'Main', description: '', model: '', icon: '',
+    enabled: true, isDefault: true });
+  const input = { title: 'Owned member', cwd: '/tmp', agentId: 'main', requirePolicyOwner: true,
+    execution: { selection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } },
+      sourceRevision: null, origin: 'assistant-default' as const, preparedModelRef: 'acp-claude/Vendor/Model' } };
+  const before = store.listSessions().length;
+  expect(() => store.createSessionWithExecution(input)).toThrow('agentExecutionSelectionInvalid');
+  expect(() => store.createSessionWithExecution({ ...input, requirePolicyOwner: false }))
+    .toThrow('agentExecutionSelectionInvalid');
+  expect(() => store.createSessionWithExecution({
+    ...input, execution: { ...input.execution, preparedModelRef: 'acp-codex/Vendor/Model' },
+  }, 'fixture-policy')).toThrow('agentExecutionBindingConflict');
+  expect(store.listSessions()).toHaveLength(before);
+  const member = store.createSessionWithExecution(input, 'fixture-policy');
+  expect(new CoworkStore(db).getSessionExecutionBinding(member.id)).toMatchObject({
+    requiredPolicyOwnerId: 'fixture-policy', state: 'preparing', nativeBinding: null, revision: 1,
+    selection: input.execution.selection, preparedModelRef: input.execution.preparedModelRef,
+  });
+});
+
+test('backs runtime members with protected rows while keeping profile and runtime discovery separate and read-only', () => {
+  db.pragma('foreign_keys = ON');
+  const settings = createDefaultExternalAgentSettings();
+  settings.agents.codex.enabled = true;
+  settings.agents.opencode.enabled = true;
+  store.setExternalAgentSettings(settings);
+  const id = runtimeAgentId('codex');
+  expect(store.listAgents()).toEqual([]);
+  expect(store.listRuntimeAgents().map(agent => agent.runtimeTargetId)).toEqual(['codex', 'opencode']);
+  expect(db.prepare('SELECT identity FROM agents WHERE id = ?').get(id)).toEqual({ identity: runtimeAgentRowIdentity('codex') });
+  expect(store.getAgent(id)).toMatchObject({ id, enabled: true, executionRevision: 1,
+    executionSelection: { runtimeId: 'acp-codex', model: { kind: 'runtime-default' } } });
+  const before = db.prepare('SELECT total_changes() AS count').get();
+  store.listRuntimeAgents(); store.getAgent(id); store.listAgents();
+  expect(db.prepare('SELECT total_changes() AS count').get()).toEqual(before);
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'agent_execution_preferences'").get()).toBeUndefined();
+  const session = store.createSessionWithExecution({ title: 'Runtime member', cwd: '/tmp', agentId: id,
+    execution: { selection: { runtimeId: 'acp-codex', model: { kind: 'native', id: 'gpt-5.4' } },
+      sourceRevision: 1, origin: 'assistant-default' } });
+  expect(store.getSessionExecutionBinding(session.id)).toMatchObject({ agentId: id, preparedModelRef: null,
+    selection: { runtimeId: 'acp-codex', model: { kind: 'native', id: 'gpt-5.4' } } });
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+  settings.agents.codex.enabled = false;
+  store.setExternalAgentSettings(settings);
+  expect(store.listRuntimeAgents().map(agent => agent.runtimeTargetId)).toEqual(['opencode']);
+  expect(store.getAgent(id)).toMatchObject({ id, enabled: false, name: 'Codex' });
+  expect(store.getSession(session.id)?.agentId).toBe(id);
+  expect(db.prepare('SELECT enabled FROM agents WHERE id = ?').get(id)).toEqual({ enabled: 0 });
+  expect(() => store.createSession('Disabled', '/tmp', 'local', [], id)).toThrow('agentUnavailable');
+  const adopted = store.adoptNativeSession(`agent:${id}:subagent:historic`, session, 'History', '/tmp');
+  expect(store.getSessionExecutionBinding(adopted.id)).toBeNull();
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+});
+
+test('prevents runtime backing identities from profile mutation or execution fallback', () => {
+  const settings = createDefaultExternalAgentSettings(); settings.agents.codex.enabled = true;
+  store.setExternalAgentSettings(settings);
+  const id = runtimeAgentId('codex');
+  const runtime = store.getAgent(id)!;
+  expect(() => store.saveAgentProfile(runtime)).toThrow('agentExecutionTargetConflict');
+  expect(() => store.updateAgent(id, { enabled: false })).toThrow('agentExecutionTargetConflict');
+  expect(() => store.deleteAgent(id)).toThrow('agentExecutionTargetConflict');
+  expect(() => store.removeUnstartedAgent(id)).toThrow('agentExecutionTargetConflict');
+  expect(() => store.executionSelections.savePreference({ agentId: id,
+    selection: runtime.executionSelection, expectedRevision: 0 })).toThrow('agentUnavailable');
+  for (const selection of [
+    { runtimeId: 'openclaw', model: { kind: 'runtime-default' as const } },
+    { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } },
+    { ...runtime.executionSelection!, authProfileRef: 'other-account' },
+  ]) expect(() => store.createSessionWithExecution({ title: 'Invalid', cwd: '/tmp', agentId: id,
+    execution: { selection, sourceRevision: 1, origin: 'member-override' } })).toThrow('agentExecutionSelectionInvalid');
+  expect(store.listSessions()).toEqual([]);
+  const direct = store.createSession('Exact default', '/tmp', 'local', [], id);
+  expect(store.getSessionExecutionBinding(direct.id)?.selection.runtimeId).toBe('acp-codex');
+});
+
+test('reconciles existing enabled settings while preserving colliding profiles and independent legacy ACP settings', () => {
+  const settings = createDefaultExternalAgentSettings(); settings.agents.codex.enabled = true;
+  store.setExternalAgentSettings(settings);
+  const id = runtimeAgentId('codex');
+  db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+  const restarted = new CoworkStore(db);
+  expect(restarted.getAgent(id)?.enabled).toBe(true);
+  const row = db.prepare('SELECT created_at FROM agents WHERE id = ?').get(id);
+  settings.agents.codex.enabled = false; restarted.setExternalAgentSettings(settings);
+  settings.agents.codex.enabled = true; restarted.setExternalAgentSettings(settings);
+  expect(db.prepare('SELECT created_at FROM agents WHERE id = ?').get(id)).toEqual(row);
+  db.prepare('UPDATE agents SET identity = ?, name = ? WHERE id = ?').run('user role', 'User role', id);
+  settings.agents.codex.enabled = false;
+  restarted.setExternalAgentSettings(settings);
+  expect(new CoworkStore(db).getAgent(id)?.name).toBe('User role');
+  expect(restarted.listAgents().map(agent => agent.id)).toContain(id);
+  expect(restarted.listRuntimeAgents()).toEqual([]);
+  expect(restarted.updateAgent(id, { description: 'Existing user profile' })?.description).toBe('Existing user profile');
+  settings.agents.codex.enabled = true;
+  restarted.setExternalAgentSettings(settings);
+  expect(restarted.getExternalAgentSettings().agents.codex.enabled).toBe(true);
+  expect(restarted.listRuntimeAgents()).toEqual([]);
+  expect(db.prepare('SELECT name FROM agents WHERE id = ?').get(id)).toEqual({ name: 'User role' });
+  expect(() => restarted.saveAgentProfile({ ...restarted.getAgent(id)!, id: 'runtime-agent-new-user' })).toThrow('agentExecutionTargetConflict');
+});
+
+test('keeps runtime metadata visible but rejects candidates and new sessions when its actual native role guard is false or unknown', () => {
+  const settings = createDefaultExternalAgentSettings(); settings.agents.codex.enabled = true;
+  store.setExternalAgentSettings(settings);
+  let admitted = true;
+  const guarded = new CoworkStore(db, () => admitted);
+  const id = runtimeAgentId('codex');
+  expect(guarded.listRuntimeAgents().map(agent => agent.id)).toEqual([id]);
+  admitted = false;
+  expect(guarded.listRuntimeAgents()).toEqual([]);
+  expect(guarded.getAgent(id)).toMatchObject({ id, name: 'Codex', enabled: false });
+  const input = { title: 'Foreign role', cwd: '/tmp', agentId: id,
+    execution: { selection: { runtimeId: 'acp-codex', model: { kind: 'runtime-default' as const } },
+      sourceRevision: 1, origin: 'assistant-default' as const } };
+  expect(() => guarded.createSessionWithExecution(input)).toThrow('agentUnavailable');
+  expect(new CoworkStore(db, () => { throw new Error('Unknown native configuration.'); }).listRuntimeAgents()).toEqual([]);
+  expect(guarded.listSessions()).toEqual([]);
+});
+
+test('preserves a legacy profile whose ID normalizes to a runtime identity and does not provision a competing owner', () => {
+  const id = runtimeAgentId('codex');
+  db.prepare(`INSERT INTO agents (id,name,identity,created_at,updated_at) VALUES (?, 'Legacy', '', 1, 1)`)
+    .run(id.toUpperCase());
+  const settings = createDefaultExternalAgentSettings(); settings.agents.codex.enabled = true;
+  store.setExternalAgentSettings(settings);
+  expect(store.listRuntimeAgents()).toEqual([]);
+  expect(store.getAgent(id)).toBeNull();
+  expect(store.getAgent(id.toUpperCase())?.name).toBe('Legacy');
+  expect(store.listAgents().map(agent => agent.id)).toEqual([id.toUpperCase()]);
+  expect(new CoworkStore(db).listRuntimeAgents()).toEqual([]);
 });

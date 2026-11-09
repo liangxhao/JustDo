@@ -110,8 +110,7 @@ describe('SessionRpc model coordination', () => {
       error: failure.message,
     });
     expect(updateSession).not.toHaveBeenCalled();
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request).not.toHaveBeenCalledWith('sessions.describe', expect.anything());
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'sessions.patch']);
   });
 
   test('recovers a disconnected response when the selected identity confirms the request', async () => {
@@ -205,7 +204,7 @@ describe('SessionRpc model coordination', () => {
     await expect(update).resolves.toMatchObject({ ok: true, modelRef: 'openai/gpt-5' });
     await expect(barrier).resolves.toBeUndefined();
     expect(session.modelRef).toBe('openai/gpt-5');
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   test('returns the native selected identity when local persistence fails after acknowledgement', async () => {
@@ -221,7 +220,7 @@ describe('SessionRpc model coordination', () => {
       source: 'gateway',
     });
     expect(session.modelRef).toBe('openai/gpt-4o');
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   test('uses the mutation result instead of stale entry execution metadata', async () => {
@@ -235,7 +234,7 @@ describe('SessionRpc model coordination', () => {
       modelRef: 'custom-provider/vendor/new-model',
     });
     expect(session.modelRef).toBe('custom-provider/vendor/new-model');
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   test('patches and persists the selected model without rejecting stale runtime reads', async () => {
@@ -250,11 +249,11 @@ describe('SessionRpc model coordination', () => {
       source: 'gateway',
     });
 
-    expect(request).toHaveBeenNthCalledWith(1, 'sessions.patch', {
+    expect(request).toHaveBeenNthCalledWith(2, 'sessions.patch', {
       key: 'agent:main:justdo:session-1',
       model: 'anthropic/claude-sonnet-4',
     });
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
     expect(session.modelRef).toBe('anthropic/claude-sonnet-4');
   });
 
@@ -539,8 +538,18 @@ describe('SessionRpc model coordination', () => {
       ok: false,
       error: 'patch failed',
     });
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
     expect(updateSession).not.toHaveBeenCalled();
     expect(session.modelRef).toBe('openai/gpt-4o');
+  });
+
+  test('refuses to rewrite an unbound external native route before the model mutation', async () => {
+    const { rpc, request, updateSession } = createHarness();
+    request.mockResolvedValue({ session: { agentRuntimeOverride: 'acp-claude', providerOverride: 'acp-claude' } });
+    await expect(rpc.patchModel('session-1', 'openai/gpt-5')).resolves.toMatchObject({
+      ok: false, error: 'agentExecutionBindingConflict',
+    });
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe']);
+    expect(updateSession).not.toHaveBeenCalled();
   });
 });

@@ -67,6 +67,156 @@ const agentPolicyKeys = [
   'contextLimits',
 ] as const;
 
+const memberPreferenceKeys = [
+  'providerOverride',
+  'modelOverride',
+  'modelOverrideSource',
+  'modelOverrideRouteResolution',
+  'modelOverrideFallbackOriginProvider',
+  'modelOverrideFallbackOriginModel',
+  'agentRuntimeOverride',
+  'contextWindow',
+  'thinkingLevel',
+  'fastMode',
+  'verboseLevel',
+  'traceLevel',
+  'reasoningLevel',
+  'authProfileOverride',
+  'authProfileOverrideSource',
+  'authProfileOverrideCompactionCount',
+  'nativeRuntimeConsent',
+] as const satisfies readonly (keyof SessionEntry)[];
+
+const inheritedSecurityKeys = [
+  'permissionMode',
+  'toolOverrides',
+  'inheritedToolPolicyVersion',
+  'inheritedToolPolicySource',
+  'inheritedToolAllow',
+  'inheritedToolDeny',
+  'execHost',
+  'execNode',
+  'execCwd',
+  'elevatedLevel',
+  'sandboxMode',
+  'sandbox',
+] as const satisfies readonly (keyof SessionEntry)[];
+
+export interface DiscussionMemberPolicyLayers {
+  sourceUpperBound: Partial<SessionEntry>;
+  memberRestrictions: Partial<SessionEntry>;
+  memberSessionPreferences: Partial<SessionEntry>;
+  sourceAgentUpperBound: { tools: unknown; sandbox: unknown };
+  memberAgentConfig: unknown;
+  securityFingerprint: string;
+}
+
+/**
+ * Inputs to a trusted runtime policy resolver, not an effective policy or grant.
+ * Keep allow/deny layers separate: group names and wildcard policies cannot be
+ * safely intersected by comparing strings. Legacy unbound rooms retain their
+ * existing source inheritance until the resolver proves the member's boundary.
+ */
+export function discussionMemberPolicyLayers(
+  cfg: OpenClawConfig,
+  sourceAgentId: string,
+  source: SessionEntry,
+  memberAgentId: string,
+  member: SessionEntry,
+): DiscussionMemberPolicyLayers {
+  if (sourceAgentId === memberAgentId || !cfg.agents?.entries?.[sourceAgentId] ||
+      !cfg.agents?.entries?.[memberAgentId] || hasUnsupportedDiscussionSourcePolicy(source) ||
+      hasUnsupportedDiscussionSourcePolicy(member))
+    throw new Error('teamDiscussionSourcePolicyUnsupported');
+  const select = (entry: SessionEntry, keys: readonly (keyof SessionEntry)[]) =>
+    Object.fromEntries(keys.map(key => [key, structuredClone(entry[key])])) as Partial<SessionEntry>;
+  const sourceUpperBound = select(source, inheritedSecurityKeys);
+  const memberRestrictions = select(member, inheritedSecurityKeys);
+  const sourceAgent = cfg.agents.entries[sourceAgentId];
+  const sourceAgentUpperBound = {
+    tools: structuredClone(sourceAgent.tools),
+    sandbox: structuredClone(sourceAgent.sandbox),
+  };
+  return {
+    sourceUpperBound,
+    memberRestrictions,
+    memberSessionPreferences: select(member, memberPreferenceKeys),
+    sourceAgentUpperBound,
+    memberAgentConfig: structuredClone(cfg.agents.entries[memberAgentId]),
+    securityFingerprint: JSON.stringify([sourceUpperBound, memberRestrictions, sourceAgentUpperBound]),
+  };
+}
+
+/** Supported source ceiling algebra; unfamiliar routing/profile policy stays closed. */
+export function resolveDiscussionMemberSecurity(
+  cfg: OpenClawConfig, sourceAgentId: string, source: SessionEntry,
+  memberAgentId: string, member: SessionEntry,
+  createMatcher: (policy: { allow?: string[]; deny?: string[] }) => (name: string) => boolean,
+): { patch: Partial<SessionEntry>; allowsTool(name: string): boolean } {
+  discussionMemberPolicyLayers(cfg, sourceAgentId, source, memberAgentId, member);
+  const unsupported = (): never => { throw new Error('teamDiscussionSourcePolicyUnsupported'); };
+  const sourceTools = cfg.agents?.entries?.[sourceAgentId]?.tools;
+  const sourceModelPolicy = cfg.agents?.entries?.[sourceAgentId]?.modelPolicy;
+  if (sourceModelPolicy !== undefined && JSON.stringify(sourceModelPolicy) !== '{}') return unsupported();
+  if ((cfg.tools?.profile && cfg.tools.profile !== 'full') ||
+      Object.keys(cfg.tools?.byProvider ?? {}).length ||
+      (sourceTools && Object.keys(sourceTools).some(key => !['allow', 'deny', 'alsoAllow', 'profile'].includes(key))) ||
+      (sourceTools?.profile && sourceTools.profile !== 'full') ||
+      (cfg.agents?.entries?.[sourceAgentId]?.sandbox?.mode && cfg.agents.entries[sourceAgentId].sandbox!.mode !== 'off'))
+    return unsupported();
+  const list = (value: unknown): string[] | undefined => {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length > 256 || value.some(item => typeof item !== 'string' || !item || item.length > 256))
+      return unsupported();
+    return value as string[];
+  };
+  const allow = list(sourceTools?.allow);
+  const sourceMatcher = createMatcher({
+    ...(allow ? { allow: [...allow, ...(list(sourceTools?.alsoAllow) ?? [])] } : {}),
+    deny: list(sourceTools?.deny),
+  });
+  const inheritedMatcher = createMatcher({
+    allow: list(source.inheritedToolAllow), deny: list(source.inheritedToolDeny),
+  });
+  const permissionRank: Record<string, number> = { guarded: 0, workspace: 1, full: 2 };
+  if (permissionRank[source.permissionMode ?? ''] === undefined || permissionRank[member.permissionMode ?? ''] === undefined)
+    return unsupported();
+  const permissionMode = permissionRank[source.permissionMode!] < permissionRank[member.permissionMode!]
+    ? source.permissionMode : member.permissionMode;
+  const patch: Partial<SessionEntry> = { permissionMode, elevatedLevel: 'off' };
+  for (const name of ['execHost', 'execNode', 'execCwd'] as const) {
+    if (source[name] !== member[name]) return unsupported();
+  }
+  if ((source.sandboxMode !== undefined && source.sandboxMode !== 'off') ||
+      (member.sandboxMode !== undefined && member.sandboxMode !== 'off')) return unsupported();
+  const left = source.toolOverrides;
+  const right = member.toolOverrides;
+  for (const overrides of [left, right]) {
+    if (!overrides) continue;
+    if (typeof overrides !== 'object' || Array.isArray(overrides) ||
+        Object.keys(overrides).some(key => !['mcpServers', 'skills', 'mcpToolsDeny', 'webSearch'].includes(key)) ||
+        (overrides.webSearch !== undefined && typeof overrides.webSearch !== 'boolean')) return unsupported();
+    for (const map of [overrides.mcpServers, overrides.skills])
+      if (map !== undefined && (typeof map !== 'object' || !map || Array.isArray(map) ||
+          Object.values(map).some(value => typeof value !== 'boolean'))) return unsupported();
+    if (overrides.mcpToolsDeny !== undefined &&
+        (typeof overrides.mcpToolsDeny !== 'object' || !overrides.mcpToolsDeny || Array.isArray(overrides.mcpToolsDeny))) return unsupported();
+    for (const names of Object.values(overrides.mcpToolsDeny ?? {})) list(names);
+  }
+  const booleanMeet = (a: Record<string, boolean> = {}, b: Record<string, boolean> = {}) =>
+    Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap(key =>
+      a[key] === false || b[key] === false ? [[key, false]] : a[key] === true && b[key] === true ? [[key, true]] : []));
+  if (left || right) patch.toolOverrides = {
+    mcpServers: booleanMeet(left?.mcpServers, right?.mcpServers),
+    skills: booleanMeet(left?.skills, right?.skills),
+    mcpToolsDeny: Object.fromEntries([...new Set([
+      ...Object.keys(left?.mcpToolsDeny ?? {}), ...Object.keys(right?.mcpToolsDeny ?? {}),
+    ])].map(key => [key, [...new Set([...(left?.mcpToolsDeny?.[key] ?? []), ...(right?.mcpToolsDeny?.[key] ?? [])])]])),
+    ...(left?.webSearch === false || right?.webSearch === false ? { webSearch: false } : {}),
+  };
+  return { patch, allowsTool: name => sourceMatcher(name) && inheritedMatcher(name) };
+}
+
 /** Explicit undefined values clear a member's stale settings when the source clears them. */
 export function discussionSessionPolicy(entry: SessionEntry): Partial<SessionEntry> {
   return Object.fromEntries(
@@ -92,13 +242,28 @@ function sourceConfigPolicy(cfg: OpenClawConfig, agentId: string) {
 export function inheritDiscussionConfig(
   cfg: OpenClawConfig,
   room: TeamDiscussionRoom,
+  memberSelections?: readonly { agentId: string; runtimeId?: string; modelRef?: string; frozenBuiltinModelRef?: string }[],
 ): OpenClawConfig {
-  if (!room.summarySource) return cfg;
-  const policy = sourceConfigPolicy(cfg, room.summarySource.agentId);
+  if (memberSelections?.some(member => member.runtimeId)) {
+    const entries = { ...cfg.agents?.entries };
+    for (const member of memberSelections.filter(item => item.runtimeId)) {
+      if (!member.modelRef || !entries[member.agentId]) throw new Error('teamExecutionSelectionInvalid');
+      entries[member.agentId] = { ...entries[member.agentId], model: { primary: member.modelRef, fallbacks: [] } };
+    }
+    return { ...cfg, agents: { ...cfg.agents, entries } };
+  }
+  if (!room.summarySource && !memberSelections?.some(member => member.frozenBuiltinModelRef)) return cfg;
   const entries = { ...cfg.agents?.entries };
-  for (const member of room.members) {
-    if (member.ownership === 'source') continue;
-    entries[member.agentId] = { ...entries[member.agentId], ...structuredClone(policy) };
+  if (room.summarySource) {
+    const policy = sourceConfigPolicy(cfg, room.summarySource.agentId);
+    for (const member of room.members) {
+      if (member.ownership === 'source') continue;
+      entries[member.agentId] = { ...entries[member.agentId], ...structuredClone(policy) };
+    }
+  }
+  for (const member of memberSelections ?? []) {
+    if (member.frozenBuiltinModelRef) entries[member.agentId] = { ...entries[member.agentId],
+      model: { primary: member.frozenBuiltinModelRef, fallbacks: [] } };
   }
   return { ...cfg, agents: { ...cfg.agents, entries } };
 }
@@ -187,9 +352,9 @@ export function assertDiscussionRuntime(config: unknown, agentId: string, value?
     entry.acp ||
     alternative(entry.agentRuntimeOverride) ||
     alternative(entry.agentHarnessId) ||
-    Object.values({ ...cfg.agents?.defaults?.models, ...agent?.models }).some(model =>
+    (entry.agentRuntimeOverride !== 'openclaw' && Object.values({ ...cfg.agents?.defaults?.models, ...agent?.models }).some(model =>
       alternative(model.agentRuntime?.id),
-    )
+    ))
   )
     throw new Error('teamDiscussionSourcePolicyUnsupported');
 }

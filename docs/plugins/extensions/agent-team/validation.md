@@ -80,11 +80,172 @@ Windows 沿用生产 polling 模式及 Native 的 30 秒技能树扫描周期，
 
 2026-11-07 的 Windows 定向复验中，`--cold-start-only` 与 `--history-toggle-only` 均以退出码 0 完成，并确认自有 Gateway 正常关闭。冷启动完成两名成员的真实工具执行和公开历史投递，耗时 6,734 ms；历史开关后的三次文件变更分别在 15,250、366 和 29,845 ms 被实际观察，保持生产扫描周期及严格内容断言。该记录仅覆盖本节所述隔离合成模型与定向场景，不代表完整组织者、产品禁用事务或安装包验收。
 
+## 异构成员运行时验收
+
+2026-11-06 的成员运行时验收使用 ACPX 的 `probe-ordinary-harness.mjs --team --restore-owner`
+及 `probe-codex-gateway-runtime.mjs --team --restore-owner`，覆盖真实 CLI 的普通会话、
+成员准备、native 派发、MCP 工具与回传、精确 whole-run 终态，以及原 SID/revision 的
+重启恢复。恢复使用一次公开只读就绪屏障，核对 owner generation 前进且没有模型输入
+重放；Claude 另验恢复后全新的普通用户消息及本轮工具/原生历史。探针使用临时数据库和
+loopback 合成模型，仅替代产品/档案数据与原子绑定准备端口；Main Team 协调器、原生
+hooks、CLI、工具、历史与终态均实际运行。锁定版本与静态检查限制见
+[ACPX 验收说明](../../../../plugins/extensions/acpx/UPSTREAM.md#validation-boundary)。
+
+该次异构群聊的隔离入口为 ACPX 的 `probe-ordinary-harness.mjs --team --group --group-only
+--group-lifecycle --codex-peer <本机 Codex executable>`。它使用实际 CLI、原生群聊分发、
+Main 讨论协调器、Required 收据及本地合成模型，核对同房间的 OpenClaw、Claude Code、
+Codex 和借用来源。目录资格保持生产实现，不在探针中强行添加 `discussion`。
+具体版本、模型和最新通过范围随 ACPX 验收说明维护；合成响应不能证明模型自主讨论质量。
+
+2026-11-06 的隔离实机验收通过同群两轮、每轮四名 participant 的八个独立 whole-run、
+公开消息和固定来源汇总。实际读取、角色与群上下文、canonical MEMORY 排除的断言
+仅覆盖 owned 成员；当时借用来源的 fixture 直接返回文本，没有执行这些检查，不能把
+八个终态推断为来源也通过了这些断言。汇总另核对成功终态与
+Required 的 completed/cleanup 回执。两个外部 CLI 均真实执行后再 Stop，逐 run 验证
+取消、清理及 producer 退休。启用和禁用状态下的裸成员输入均在模型前被拒绝。
+冷重启只恢复原 SID/revision、运行时选择及新 owner generation，不提交模型输入；
+之后同房间全新两轮再次通过，并确认被拒原文没有进入后续模型上下文。来源 deny(read)
+负控实际到达原生内层工具政策，读取未执行，各运行终态及群清理仍有精确证据。
+可见开始前 Stop 的窗口仅有保留 unknown 的针对性测试，不从已开始执行的实机 Stop
+外推为该窗口已完成清理。
+
+该次应用构建、Main 类型检查、受影响 Core、Team、ACPX 和 Swarm 测试分别执行。
+仓库完整 `npm test` 仍有未通过项，包含 dev 既有消息准入／界面文案断言及当时 worktree
+未重建冻结原生产物的校验；不将该结果记为全量通过。此处运行源码插件的独立产物，
+不更新用户安装、不改写共享冻结 Gateway，也不构成安装包冷启动验收。
+
+### 2026-11-10 三成员定向复验
+
+本次使用本机实际 `codex-cli 0.167.0-alpha.3.2`、Codex ACP 2.1.1、`gpt-5.4`、
+Node 24.22.1 和 OpenClaw v2026.10.7。冻结 Gateway bundle SHA-256 为
+`42733290610681d270148c1998d6709bcab81246e136fd851524093957cb7766`，探针核对运行前后未变。
+每种模式使用独立临时状态、助手角色目录、项目和 loopback 模型服务，不读取用户配置、
+凭据或会话。实际 CLI、Gateway、Main 协调器、MCP、公开原生历史和终态均运行；
+模型响应和产品／档案元数据、原子绑定准备端口为受控 fixture。
+
+协作入口为 ACPX 的 `probe-ordinary-harness.mjs <runtime> <codex-executable>
+--codex --team --three-member-team`。A 为 OpenClaw 来源组织者，B 为独立 OpenClaw 成员，
+第三名为 Codex，共三名。实测通过 A→B、A→Codex、B→Codex、B→A 以及 Codex 两次回传
+的六次投递。B 执行一次、Codex 执行两次，三人均实际读取共享约束并使用各自 canonical role；
+来源收齐三个报告后 seal，之后逐投递核对精确 whole-run、completed outcome、原生身份和
+历史。seal 仅登记收束意图，不能代替完成；来源及成员的历史写入、待发输入、producer 退休
+和 Required 发起回执 released／cleanup 均另行确认。历史可能在 whole 到达后短暂仍显示
+active，探针仅有界只读等待同一身份的清理，不重发输入或用空闲补造终态。
+
+群聊入口在同一命令追加 `--group --group-only`，与协作使用不同临时进程和状态。
+三名 participant 各执行两轮，共六个独立 whole-run；A 复用原来源 key/SID/revision，
+B 与 Codex 为 owned 成员。三人每轮均通过实际读取、canonical role、真实 group context
+和 canonical MEMORY canary 排除检查，公开原生历史中每人恰有两条回复。固定来源汇总
+另有一次精确成功 whole 和 Required completed／cleanup 收据，整组正常关闭后才输出成功。
+
+修复前的实测捕获 A 首次模型请求 `groupChatTypePresent=false` 且私有 canonical MEMORY
+canary 存在，定位到借用来源的 `ChatType: direct`。生产修复仅将该 participant 的上下文
+设为 group，保留原身份、webchat 传输和工具权限，汇总仍走独立 direct 路径。
+修前失败场景的正常关闭超时、随后执行 fallback，不计作 Stop／cleanup 验收通过；
+修后上述完整正例的执行、回执和进程清理均已通过。
+
+同一 CLI 的前置专项另通过原生 shell／patch 负控、prepared MCP 实际调用、同一物理会话
+恢复及新 grant、普通 Gateway 历史／角色刷新，以及 held Stop 的精确 aborted whole 和
+producer 退休。上述结果不证明真实企业模型自主组队、讨论质量、完整 Renderer 交互或
+最终安装包验收，也不把旧 CLI 的群聊 Stop／冷重启证据沿用为本次新 CLI 已实测。
+本次另通过 ACPX 39 个文件／215 项测试、Agent Team 83 个文件／1,288 项测试，以及
+Team SDK strict check 和独立构建；不据此宣称仓库完整 Core suite 或最终安装包通过。
+
+## dev 同步检查
+
+2026-11-30 同步至本地 dev 后，Agent Team 80 个文件／1,124 项通过，覆盖延迟初始化、
+团队目录约束及异构成员的固定运行时。以下真实 CLI 验收记录仍归属各自的隔离运行。
+
+2026-11-09 的 dev 同步只执行应用构建、Main 类型检查、lint 和受影响域的自动化测试，
+没有重新运行真实 CLI 或安装包验收。2026-11-06 和 2026-11-10 的实机记录只证明各自
+锁定产物和隔离场景，不把这些结果作为后续同步产物的实机通过证据。
+
+2026-11-12 同步至 dev 后，Team 83 个文件／1,294 项、ACPX 39 个文件／215 项、
+Renderer／Shared／preload 12 个文件／195 项、Main 定向 17 个文件／386 项测试分批通过；
+Main 类型检查、独立 App Plugin SDK 严格检查、应用构建与 lint 均通过。
+Main 新增的错误续跑回归用例核对固定运行时的产品会话及原生外部执行不会被自动续跑接管，
+普通已授权输入仍走原准入；见[错误自动重试](../../../features/execution/automatic-error-retry.md#范围与验证边界)。
+Required 相关 5 个文件中 96 项通过，一个未修改的 4,096 次持久化容量用例达到 35 秒测试
+时限，单独复验仍超时；没有调整生产或测试阈值，不记为该组全通过。只读核对 prepared 原生
+运行时的补丁集标识与 dev 锁定值一致，未改写该产物。本次没有重跑真实 CLI、完整 UI 或安装包验收。
+
+2026-11-18 同步至 dev 后，应用构建、Main 类型检查及 lint 通过，Agent Team 80 个文件／1,119 项、
+ACPX 39 个文件／215 项通过。隔离探针使用 Claude Code 2.1.259 和本地合成模型，验证经普通
+来源提示发起的协作往返、两轮异构群聊及来源汇总，并核对整轮终态和进程清理。现装
+Codex CLI 不在既有版本范围内，四成员联测未完成。
+
+### 2026-11-12 四成员实机验证
+
+Windows 隔离验收使用两个 OpenClaw 助手、Claude Code 2.1.259／Claude ACP 0.85.1／
+`sonnet` 和 Codex CLI 0.167.0-alpha.4.1／Codex ACP 2.1.1／`gpt-5.4`。
+OpenClaw v2026.10.7 使用 Node 24.22.1，Gateway bundle SHA-256 为
+`b665f9c7462cb8cb0058fcfe43a7dae1e5f77fbc1bdf9b4bc0682c9f12ab18de`，两次运行前后均一致。
+
+从 ACPX 的 `scripts/probe-ordinary-harness.mjs` 传入原生运行时和 Claude executable，追加
+`--team --four-member-team --codex-peer <Codex executable>`。协作验证通过 A→B→Claude→Codex
+的接力和三次回传，共六次实际投递。四人均实际读取共享文件并保留各自角色，A 收齐三份结果后
+收束。探针逐项核对原生投递、精确 whole-run、公开会话历史及 Required 回执和进程清理。
+
+独立进程追加 `--group --group-only` 验证同一四人组合。两轮各有四次实际读取和公开发言，
+共八个精确成员 whole-run。探针核对每次执行的身份、固定运行时和模型、角色和私有
+canonical MEMORY 隔离、外部 producer 退休，以及 A 的独立汇总和 Required 清理。
+联测使用真实 CLI、Gateway、Main 协调器和原生工具。模型回复由本地测试服务控制，产品档案
+与绑定准备使用临时测试端口。同日单独使用本机配置发起的 Claude Sonnet 请求成功。
+
+两种模式都可追加 `--automatic-members`，以外部 Agent 的稳定执行身份组成同一支队伍。协作由组织者按名称准备外部成员。群聊在 Claude 用户设置没有模型覆盖时核对已登记的群聊默认模型。该探针使用私有用户设置和模拟模型服务。宿主的执行身份、SQLite 外键、启用状态及与旧助手重名的情形由独立 Main 测试覆盖。
+
+验证预编译部署产物时追加 `--assembled-acpx`。该选项使用生产资源装配和预编译流程生成 ACPX 入口、分块和策略文件。模型解析之后继续验证真实 CLI 的 MCP 文件读取、终态和清理，以覆盖只编译源码目录时无法发现的资源路径错误。
+
+### 2026-12-01 五种外部 Agent 的 Windows 验证
+
+在生产模式 Gateway 中验证全部五种外部 Agent 的原生准备。每个助手的 `models.list`
+先返回确切模型，再创建并回读同一原生会话的 runtime、model 和 SID。该阶段没有提交模型输入。
+本次使用 OpenClaw `v2026.10.7`，Gateway bundle SHA-256 为
+`897306636bf7c8e2764a8dd714cba44c3f0e060f86bbb0d3795f2bf7b8d7a27f`。
+Claude Code 2.1.259 使用 `haiku` 验证协作会话准备。Codex 0.167.0-alpha.4.1 使用 `gpt-5.4`。
+
+三种新增运行时分别使用真实 CLI、打包装配的 ACPX、Team 原生插件、协调器和本地合成模型，
+完成协作往返及两轮群聊。协作确认冷启动只解析一次成员模型、工具实际回传、精确 producer
+和整轮终态。群聊确认公开原生镜像、成员角色、私有 MEMORY 排除、固定来源汇总和完整清理。
+各次使用私有产品档案及绑定测试端口。
+
+| 新增成员 | 验证版本和模型 | 协作 | 群聊 |
+| --- | --- | --- | --- |
+| OpenCode | 2.2.7，`team-probe/open-code-probe` | 往返通过 | 两轮通过 |
+| DeepSeek Harness | 0.2.3-alpha.3，Node 24.22.3，`deepseek-flash` | 往返通过 | 两轮通过 |
+| Hermes | 0.21.6，固定源码版本，`custom:gpt-4.1-mini` | 往返通过 | 两轮通过 |
+
+复现入口为 ACPX 的 `scripts/probe-ordinary-harness.mjs <runtime> <cli-or-interpreter>`。
+新增目标使用 `--native-acp opencode`、`--native-acp deepseek-harness` 或 `--native-acp hermes`。
+使用 `--production-catalog` 验证生产会话准备，或使用 `--assembled-acpx --team --group`
+验证两种 Team 成员流程。环境要求和固定模型见 [ACPX 运行合同](../acpx/adapters.md#ordinary-session-tool-policy)。
+
+#### 五种外部运行时同队
+
+同队场景使用一位内置组织者和五位外部成员。探针接收真实 CLI 的绝对路径，模型请求发往本机测试服务。DeepSeek Harness 需要能在测试进程的路径中找到符合要求的 Node，Hermes 使用其已安装环境的 Python。
+
+```text
+node plugins/extensions/acpx/scripts/probe-ordinary-harness.mjs <runtime> <claude> --assembled-acpx --team --all-runtime-team --codex-peer <codex> --opencode-peer <opencode> --deepseek-harness-peer <dsh> --hermes-peer <python>
+```
+
+在单独的进程中追加 `--group --group-only`。群聊探针按名称调用真实宿主组织入口，核对初次解析次数、两轮公开发言、精确原生终态、来源汇总和进程清理。OpenCode 使用含注释的 JSONC，Hermes 使用迁移后的 Provider 配置和同一配置目录下的密钥引用，测试服务检验收到的凭据。
+
+Windows 复验中，协作由内置组织者逐个派发任务。五位外部成员都调用了 Gateway 文件读取工具，并把结果发回组织者。五次派发和五次回传均有精确原生终态，组织者收到全部结果，批次与进程清理均已结算。
+
+六人群聊在首发准备时执行五次模型解析。两轮共收集 12 个精确原生终态、各成员的公开发言和一份来源汇总，成员队列与 ACP 进程均已清理。两种模式的产品档案与原子绑定端口使用隔离 fixture。
+
+2026-12-01 从锁定原包重建 Windows Gateway，bundle SHA-256 为
+`9265b654f9288da97727074a6054c51fc12dae134a85b348bd28000f535534c0`。联测从 Gateway 核对生效的
+`tools.fs.workspaceOnly` 与桌面默认值一致，六人群聊通过两轮执行和清理断言。
+一次五种外部成员同队的协作复验中，五位成员均通过工作区预检并发起模型请求。
+Gateway 的 `agent` 派发回执超时，协作批次未结算。
+ACPX 的 [Gateway 工具探针](../../../../plugins/extensions/acpx/scripts/probe-host-tool-surface.mjs) 使用真实宿主能力核对全局、成员及分类助手的文件策略。工作区内文件可读写，工作区外的兄弟路径和 Windows 目录联接均拒绝读写。
+
 ## 未完成的生产验收
 
 完整生产群 FIFO、首条消息 viewer 委托、真实 UI/语音、多窗口和权限竞争尚未完成端到端验收。
 历史开关探针通过不代表完整组织者流程通过：组织者探针仍在 sender/relay/authorization
-联合断言处失败。模型自主组织、讨论内容质量、企业模型工具选择和完整 Main room 流程
+联合断言处失败。模型自主组织、讨论内容质量、企业模型工具选择，以及真实产品／档案端口配合的完整 Main 房间流程
 也没有被固定响应模型证明。
 
 长期记忆只有 custom-role/隐藏上下文及 FTS 的局部证据；REM/NREM dreaming 和其他原生

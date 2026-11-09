@@ -1,4 +1,4 @@
-import { teamApi } from '../ports';
+import type { GatewayMessage } from '@app-plugin/sdk/rendering';
 import {
   ArrowUpRightIcon,
   ArrowUturnLeftIcon,
@@ -11,22 +11,18 @@ import {
   PaperAirplaneIcon,
   XCircleIcon,
 } from '@heroicons/react/24/outline';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+
+import { teamApi } from '../ports';
+import { COLLABORATION_PALETTE as PALETTE } from '../shared/collaborationPalette';
 import {
   buildCollaborationEdges,
   COLLABORATION_MESSAGE_BUDGET,
   type CollaborationDelivery,
   type CollaborationRoom,
 } from '../teamContracts';
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-
-import { toSanitizedMarkdownHtml } from '../ui';
-import { normalizeMessage } from '../ui';
-import type { GatewayMessage } from '@app-plugin/sdk/rendering';
-import { i18nService } from '../ui';
-import { useOwnerWindow } from '../ui';
-
-import { COLLABORATION_PALETTE as PALETTE } from '../shared/collaborationPalette';
+import { i18nService, normalizeMessage, toSanitizedMarkdownHtml, useOwnerWindow } from '../ui';
 
 const STATE_LABELS = {
   queued: 'collaborationQueued',
@@ -394,7 +390,8 @@ function CollaborationGraphContent({
   const deliveryRows = virtualized
     ? virtualizer.getVirtualItems().map(item => ({ delivery: visible[item.index], item }))
     : visible.map(delivery => ({ delivery, item: undefined }));
-  const name = (id: string) => names[id] || id;
+  const name = (id: string) =>
+    names[id] || room.members.find(member => member.agentId === id)?.name || id;
   const palette = (id: string) =>
     PALETTE[
       Math.max(

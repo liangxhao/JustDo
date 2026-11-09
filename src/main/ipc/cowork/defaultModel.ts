@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron';
 
+import { AgentExecutionRuntimeId, createDefaultAgentExecutionSelection } from '../../../shared/agents/agentExecutionSelection';
 import {
   getEffectiveCustomProviderDisplayName,
   isJustDoCustomProviderKey,
@@ -99,6 +100,9 @@ export const registerDefaultModelHandlers = ({
           }
           const agentId = options.agentId || 'main';
           const selectedAgent = getCoworkStore().getAgent(agentId);
+          if (agentId !== 'main' && selectedAgent?.executionSelection &&
+            selectedAgent.executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw)
+            return { success: false, error: t('agentExecutionBindingConflict') };
           const updatedConfig = {
             ...currentConfig,
             model: {
@@ -112,9 +116,18 @@ export const registerDefaultModelHandlers = ({
           // Main follows the application default; only specialists have profile overrides.
           const modelRef = agentId === 'main' ? '' : selectedModelRef;
           const shouldUpdateAgent = !!selectedAgent && selectedAgent.model !== modelRef;
+          const useExecutionPreference = agentId !== 'main' && !!selectedAgent?.executionSelection;
+          let savedExecutionRevision: number | undefined;
           let applyError: string | null = null;
           try {
-            if (shouldUpdateAgent) getCoworkStore().updateAgent(agentId, { model: modelRef });
+            if (shouldUpdateAgent && selectedAgent) {
+              if (useExecutionPreference) {
+                const saved = getCoworkStore().saveAgentProfile({ ...selectedAgent, model: modelRef,
+                  executionSelection: createDefaultAgentExecutionSelection(modelRef),
+                  executionRevision: selectedAgent.executionRevision ?? 0 });
+                savedExecutionRevision = saved.executionRevision;
+              } else getCoworkStore().updateAgent(agentId, { model: modelRef });
+            }
 
             // syncOpenClawConfig will pick up the updated agent model.
             const syncResult = await syncOpenClawConfig({
@@ -146,7 +159,12 @@ export const registerDefaultModelHandlers = ({
             }
             if (shouldUpdateAgent && selectedAgent) {
               try {
-                getCoworkStore().updateAgent(agentId, { model: selectedAgent.model });
+                if (useExecutionPreference && savedExecutionRevision !== undefined) {
+                  const currentAgent = getCoworkStore().getAgent(agentId);
+                  if (!currentAgent) throw new Error('agentUnavailable');
+                  getCoworkStore().saveAgentProfile({ ...currentAgent, model: selectedAgent.model,
+                    executionSelection: selectedAgent.executionSelection, executionRevision: savedExecutionRevision });
+                } else if (!useExecutionPreference) getCoworkStore().updateAgent(agentId, { model: selectedAgent.model });
               } catch (error) {
                 rollbackErrors.push(error instanceof Error ? error.message : String(error));
               }

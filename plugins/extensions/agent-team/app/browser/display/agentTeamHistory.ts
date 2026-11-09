@@ -1,14 +1,12 @@
-import type { CollaborationRoomEntry } from '../teamContracts';
 import type { TeamDiscussionRoom } from '../../../contracts/teamDiscussion';
-
-import { coworkService } from '../state';
-import { store } from '../state';
-
 import { OPEN_TEAM_PANEL, openTeamPanel } from '../discussions/teamDiscussionNavigation';
 import {
   type FilePreviewNavigationOptions,
   runGuardedFilePreviewNavigation,
 } from '../preview/filePreviewNavigation';
+import { coworkService } from '../state';
+import { store } from '../state';
+import type { CollaborationRoomEntry } from '../teamContracts';
 import {
   type AgentTeamEntry,
   AgentTeamKind,
@@ -38,7 +36,9 @@ export function buildAgentTeamHistory(
       buildAgentTeamEntries(room.anchorSessionId, [room], [], t).map(entry => ({
         ...entry,
         title: sessionTitles.get(room.anchorSessionId) || entry.label,
-        memberNames: room.members.map(member => agentNames.get(member.agentId) || member.agentId),
+        memberNames: room.members.map(
+          member => agentNames.get(member.agentId) || member.name || member.agentId,
+        ),
         sourceSessionId: room.anchorSessionId,
       })),
     ),

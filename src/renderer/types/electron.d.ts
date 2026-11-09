@@ -14,6 +14,7 @@ type DiagnosticListResult =
 type DiagnosticExportResult =
   import('../../shared/cowork/diagnostics/sessionDiagnostics').DiagnosticExportResult;
 
+import type { AgentExecutionAvailability } from '../../shared/agents/agentExecutionAvailability';
 import type {
   Agent,
   AgentFileName,
@@ -789,6 +790,7 @@ interface IElectronAPI {
   };
   appPlugins: import('../../../plugins/sdk/app-plugin-sdk/contracts').AppPluginBridge;
   agents: {
+    runtimes: () => Promise<AgentResult<AgentExecutionAvailability[]>>;
     delete: (agentId: string) => Promise<AgentResult<void>>;
     save: (input: AgentProfileInput) => Promise<AgentResult<Agent>>;
     readFile: (agentId: string, name: AgentFileName) => Promise<AgentResult<AgentFileSnapshot>>;

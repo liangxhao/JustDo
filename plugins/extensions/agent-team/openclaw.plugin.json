@@ -11,6 +11,7 @@
   },
   "contracts": {
     "gatewayMethodDispatch": ["authenticated-request"],
+    "trustedToolPolicies": ["discussion-member-ceiling", "collaboration-source-ceiling"],
     "tools": ["task_assistants", "assistants_create", "team_discussion"]
   },
   "configSchema": {

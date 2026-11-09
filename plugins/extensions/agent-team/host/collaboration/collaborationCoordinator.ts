@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  AgentExecutionRuntimeId,
+  AgentExecutionUseCase,
+  readSessionExecutionEvidence,
+  RuntimeModelKind,
+} from '@app-plugin/sdk/agent-execution';
+import {
   describePlanningConstraint,
   hasUnrestrictedPlanningSnapshot,
   PlanningConstraint,
@@ -21,14 +27,24 @@ import {
   type CollaborationStopMemberInput,
   parseCollaborationSend,
 } from '../../contracts/collaboration';
+import type { CollaborationSourceSafety } from '../../contracts/collaborationSourceSafety';
 import { hasBlockingGoalExecution } from '../../contracts/goalExecutionAdmission';
+import { captureTeamMemberExecutionSelections } from '../../contracts/memberExecutionSelections';
+import { type TeamRuntimeEvidence,verifyTeamRuntimeUseCase } from '../../contracts/runtimeAdmission';
 import { AgentTeamSettingsService } from '../data/agentTeamSettingsService';
 import { CollaborationStore } from '../data/collaborationStore';
+import {
+  discoverTeamMembers,
+  resolveTeamMemberId,
+  TeamMembersUnavailableError,
+  teamMemberUnavailableDetails,
+} from '../memberCandidates';
 import type { TeamHostStore as CoworkStore } from '../ports';
 import type {
   TeamHostRouter as CoworkEngineRouter,
   TeamHostRuntime as OpenClawRuntimeAdapter,
 } from '../ports';
+import { readCollaborationMemberReadiness, readCollaborationSourceSafety } from './memberExecutionReadiness';
 
 export interface CollaborationDependencies {
   stopDiscussions?: (sessionId: string, requireSettled?: boolean) => Promise<void>;
@@ -37,6 +53,7 @@ export interface CollaborationDependencies {
     input: unknown,
     identity: string,
     assertActive: () => void,
+    expiresAt?: number,
   ) => Promise<unknown>;
   createAssistant?: (
     input: unknown,
@@ -48,11 +65,14 @@ export interface CollaborationDependencies {
   getStore: () => Pick<
     CoworkStore,
     | 'getSession'
+    | 'getSessionExecutionBinding'
     | 'getAgent'
     | 'listAgents'
+    | 'listRuntimeAgents'
     | 'getSessionRuns'
     | 'listPlanHandoffs'
     | 'createSession'
+    | 'createSessionWithExecution'
     | 'deleteSession'
   >;
   getRouter: () => Pick<
@@ -61,6 +81,7 @@ export interface CollaborationDependencies {
   >;
   getRuntime: () => OpenClawRuntimeAdapter | null;
   requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
+  requestConnectedGateway?: CollaborationDependencies['requestGateway'];
 }
 export class CollaborationCoordinator {
   private readonly metadata: CollaborationStore;
@@ -313,6 +334,12 @@ export class CollaborationCoordinator {
       )
         throw new Error('collaborationContinuationUnavailable');
     };
+    const externalTarget = store.getSessionExecutionBinding?.(target.sessionId);
+    const sourceMember = { agentId: source.agentId, sessionId: source.id,
+      sessionKey: buildManagedSessionKey(source.id, source.agentId) };
+    const sourceSafety = externalTarget && externalTarget.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw
+      ? await readCollaborationSourceSafety({ source: sourceMember, request: this.deps.requestGateway,
+        assertCurrent: assertReadCurrent }) : undefined;
     await assertEligible(source.id, buildManagedSessionKey(source.id, source.agentId));
     await assertEligible(target.sessionId, target.sessionKey);
     for (const member of room.members) {
@@ -374,6 +401,8 @@ export class CollaborationCoordinator {
       )
     )
       throw new Error('collaborationInvalidRecipient');
+    if (sourceSafety) await readCollaborationSourceSafety({ source: sourceMember, request: this.deps.requestGateway,
+      assertCurrent: assertReadCurrent, expected: sourceSafety });
     return {
       sourceSessionId,
       sourceAgentId: source.agentId,
@@ -597,6 +626,25 @@ export class CollaborationCoordinator {
       !agentIds.includes(source.agentId)
     )
       throw new Error('collaborationInvalidMembers');
+    const selections = captureTeamMemberExecutionSelections(agentIds.map(id => {
+      const agent = this.deps.getStore().getAgent(id);
+      if (!agent?.enabled) throw new Error('collaborationInvalidMembers');
+      return agent;
+    }), source.agentId);
+    if (selections.some(member => member.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw))
+      throw new Error('teamExecutionRuntimeNotVerified');
+    const assertLegacyCreateRuntime = () => {
+      const store = this.deps.getStore();
+      const binding = store.getSessionExecutionBinding?.(sessionId);
+      if ((binding && binding.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw) ||
+          (!store.createSessionWithExecution && agentIds.some(id => {
+            if (id === source.agentId) return false;
+            const selected = store.getAgent(id)?.executionSelection;
+            return selected && selected.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+          }))) throw new Error('teamExecutionRuntimeNotVerified');
+    };
+    // This older room-construction API has no exact launch intent contract.
+    assertLegacyCreateRuntime();
     const router = this.deps.getRouter();
     const sourcePolicy = (row: ReturnType<CoworkStore['getSession']>) => row &&
       JSON.stringify([row.agentId, row.cwd, row.permissionMode, row.executionMode,
@@ -624,6 +672,27 @@ export class CollaborationCoordinator {
     assertSourceCurrent();
     if (!status.known) throw new Error('teamFeatureStatusUnknown');
     if (status.running || status.mainRunning || status.subagentRunning) throw new Error('agentBusy');
+    const sourceKey = buildManagedSessionKey(source.id, source.agentId);
+    let sourceNativeIdentity: string | undefined;
+    const assertNativeSource = async () => {
+      const described = await this.deps.requestGateway<{ session?: Record<string, unknown> }>(
+        'sessions.describe', { key: sourceKey, agentId: source.agentId });
+      assertSourceCurrent();
+      const native = described.session;
+      const evidence = readSessionExecutionEvidence(native);
+      if (!native || native.key !== sourceKey || typeof native.sessionId !== 'string' || !native.sessionId ||
+          !(native.lifecycleRevision === null || (typeof native.lifecycleRevision === 'string' && native.lifecycleRevision)))
+        throw new Error('teamFeatureStatusUnknown');
+      if (native.acp || (native.agentRuntimeOverride !== undefined &&
+          !['', 'openclaw', 'auto', 'default'].includes(String(native.agentRuntimeOverride))) ||
+          (native.agentRuntime !== undefined && (!evidence || evidence.runtimeId !== AgentExecutionRuntimeId.OpenClaw)))
+        throw new Error('teamExecutionRuntimeNotVerified');
+      const identity = JSON.stringify([native.key, native.sessionId, native.lifecycleRevision, evidence]);
+      if (sourceNativeIdentity !== undefined && sourceNativeIdentity !== identity)
+        throw new Error('teamFeatureStatusUnknown');
+      sourceNativeIdentity = identity;
+    };
+    await assertNativeSource();
     const store = this.deps.getStore();
     for (const id of agentIds) {
       const agent = store.getAgent(id);
@@ -632,20 +701,28 @@ export class CollaborationCoordinator {
     // Product creation is atomic; native preparation is idempotent and precedes first execution.
     if (this.isSourceDeleting(sessionId) || !store.getSession(sessionId))
       throw new Error('collaborationDeletePending');
+    await assertNativeSource();
     this.deps.getDatabase().transaction(() => {
+      assertLegacyCreateRuntime();
       const members = agentIds.map(agentId => {
-        const agent = store.getAgent(agentId)!;
+        const selected = selections.find(member => member.agentId === agentId);
+        const modelRef = selected?.selection.model.kind === RuntimeModelKind.Provider ? selected.selection.model.ref : undefined;
         const session =
           agentId === source.agentId
             ? source
-            : store.createSession(
+            : selected && store.createSessionWithExecution
+              ? store.createSessionWithExecution({ title: source.title, cwd: source.cwd,
+                executionMode: source.executionMode, skillIds: [], agentId, permissionMode: source.permissionMode,
+                modelRef, execution: { selection: selected.selection, sourceRevision: selected.selectionRevision || null,
+                  origin: selected.origin } })
+              : store.createSession(
                 source.title,
                 source.cwd,
                 source.executionMode,
                 [],
                 agentId,
                 source.permissionMode,
-                agent.model || undefined,
+                modelRef,
               );
         return {
           agentId,
@@ -660,7 +737,10 @@ export class CollaborationCoordinator {
     // Preserve all room/product intent; explicit deletion uses current native CAS.
     for (const member of configured.room!.members) {
       assertRouterCurrent();
-      await router.prepareSession(member.sessionId);
+      const selected = selections.find(item => item.agentId === member.agentId);
+      await (selected?.selection.model.kind === RuntimeModelKind.Provider
+        ? router.prepareSession(member.sessionId, { modelRef: selected.selection.model.ref })
+        : router.prepareSession(member.sessionId));
       assertRouterCurrent();
     }
     this.notifySessionsChanged();
@@ -833,28 +913,13 @@ export class CollaborationCoordinator {
       // that user round and may prepare the next configured peer in the workflow.
       if (previous?.state === 'dispatching')
         this.metadata.transition(previous.id, 'dispatching', 'accepted', previous.runId);
-      const readReadyMember = async (member: CollaborationRoom['members'][number], expectedSid?: string) => {
-        assertCurrent();
-        const product = store.getSession(member.sessionId);
-        if (!product || product.external || product.agentId !== member.agentId ||
-          (product.nativeSessionKey !== undefined && product.nativeSessionKey !== member.sessionKey) ||
-          (product.historyBinding && product.historyBinding.sessionKey !== member.sessionKey))
-          throw new Error('collaborationInvalidMembers');
-        const identity = sourcePolicy(product);
-        const described = await this.deps.requestGateway<{ session?: Record<string, unknown> | null }>(
-          'sessions.describe', { key: member.sessionKey, agentId: member.agentId },
-        );
-        assertCurrent();
-        const native = described.session;
-        if (sourcePolicy(store.getSession(member.sessionId)) !== identity ||
-          !native || native.key !== member.sessionKey || typeof native.sessionId !== 'string' || !native.sessionId ||
-          (native.agentId !== undefined && native.agentId !== member.agentId) ||
-          !(native.lifecycleRevision === null ||
-            (typeof native.lifecycleRevision === 'string' && native.lifecycleRevision.length > 0)) ||
-          (expectedSid !== undefined && native.sessionId !== expectedSid) ||
-          (product.historyBinding && native.sessionId !== product.historyBinding.nativeSessionId))
-          throw new Error('teamFeatureStatusUnknown');
+      const sourceMember = () => room ? room.members.find(member => member.sessionId === room!.anchorSessionId)! : {
+        agentId: source.agentId, sessionId: source.id, sessionKey: buildManagedSessionKey(source.id, source.agentId),
       };
+      const readReadyMember = (member: CollaborationRoom['members'][number], expectedSessionId?: string,
+        sourceSafety?: CollaborationSourceSafety, initializeSourceSubject = false) =>
+        readCollaborationMemberReadiness({ member, store, request: this.deps.requestGateway,
+          assertCurrent, expectedSessionId, source: sourceMember(), sourceSafety, initializeSourceSubject });
       if (recipient) {
         // Existing intent is not a readiness receipt. Reconcile read-only; do not
         // repeat an uncertain creation or allocate another product/native key.
@@ -871,10 +936,49 @@ export class CollaborationCoordinator {
               .maxMembers)
       )
         throw new Error('collaborationInvalidMembers');
+      const selected = target.executionSelection
+        ? captureTeamMemberExecutionSelections([target], source.agentId)[0]
+        : undefined;
+      const externalChoice = selected?.selection.runtimeId !== undefined &&
+        selected.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+      if (target.executionSelection && !selected)
+        throw new Error('teamExecutionSelectionInvalid');
+      let sourceSafety: CollaborationSourceSafety | undefined;
+      let preparedModelRef: string | undefined;
+      if (externalChoice) {
+        if (!store.createSessionWithExecution || source.executionMode !== 'local')
+          throw new Error('teamExecutionRuntimeNotVerified');
+        sourceSafety = await readCollaborationSourceSafety({ source: sourceMember(),
+          request: this.deps.requestGateway, assertCurrent });
+        const inventory = await this.deps.requestGateway('acpx.agentRuntimes.list', {});
+        assertCurrent();
+        await readCollaborationSourceSafety({ source: sourceMember(), request: this.deps.requestGateway,
+          assertCurrent, expected: sourceSafety });
+        const evidence = await verifyTeamRuntimeUseCase({ inventory, selection: selected!.selection,
+          useCase: AgentExecutionUseCase.Collaboration, permissionMode: source.permissionMode,
+          requireModelResolution: true,
+          resolve: params => this.deps.requestGateway('acpx.agentRuntimes.resolve', params) });
+        await readCollaborationSourceSafety({ source: sourceMember(), request: this.deps.requestGateway,
+          assertCurrent, expected: sourceSafety });
+        preparedModelRef = evidence.modelRef;
+      }
+      const selectedModel = selected?.selection.model;
+      const modelRef = selectedModel?.kind === RuntimeModelKind.Provider ? selectedModel.ref
+        : selectedModel?.kind === RuntimeModelKind.Native ? `${selected!.selection.runtimeId}/${selectedModel.id}`
+          : selected ? undefined : target.model || undefined;
       const member = this.deps.getDatabase().transaction(() => {
         assertCurrent();
-        const session = store.createSession(source.title, source.cwd, source.executionMode, [],
-          agentId, source.permissionMode, target.model || undefined);
+        const session = selected && store.createSessionWithExecution
+          ? store.createSessionWithExecution({ title: source.title, cwd: source.cwd,
+              executionMode: source.executionMode, skillIds: [], agentId,
+              permissionMode: source.permissionMode, modelRef,
+              ...(externalChoice ? { requirePolicyOwner: true } : {}),
+              execution: { selection: selected.selection,
+                sourceRevision: selected.selectionRevision || null, origin: selected.origin,
+                ...(preparedModelRef ? { preparedModelRef } : {}) },
+            })
+          : store.createSession(source.title, source.cwd, source.executionMode, [], agentId,
+              source.permissionMode, modelRef);
         assertCurrent();
         const intended = { agentId, sessionId: session.id, sessionKey: buildManagedSessionKey(session.id, agentId) };
         const expected: CollaborationRoom = room
@@ -894,14 +998,17 @@ export class CollaborationCoordinator {
         this.metadata.beginRound(expected.id, roundId, source.id);
         return intended;
       })();
-      this.notifySessionsChanged();
       assertCurrent();
-      const prepared = await router.prepareSession(member.sessionId);
+      const prepared = externalChoice
+        ? await router.prepareSession(member.sessionId, { requiredUseCase: AgentExecutionUseCase.Collaboration })
+        : selectedModel?.kind === RuntimeModelKind.Provider
+          ? await router.prepareSession(member.sessionId, { modelRef: selectedModel.ref })
+          : await router.prepareSession(member.sessionId);
       assertCurrent();
       if (!prepared || prepared.sessionKey !== member.sessionKey ||
         typeof prepared.gatewaySessionId !== 'string' || !prepared.gatewaySessionId)
         throw new Error('teamFeatureStatusUnknown');
-      await readReadyMember(member, prepared.gatewaySessionId);
+      await readReadyMember(member, prepared.gatewaySessionId, sourceSafety, externalChoice);
       this.notifySessionsChanged();
     };
     const previous = this.membershipWrites.get(sessionId) ?? Promise.resolve();
@@ -919,6 +1026,8 @@ export class CollaborationCoordinator {
     const request = payload as Record<string, unknown>;
     if (typeof request.requestId !== 'string' || typeof request.sessionKey !== 'string') return;
     let result: unknown;
+    let sourceSafety: CollaborationSourceSafety | undefined;
+    let recheckSourceSafety: (() => Promise<void>) | undefined;
     try {
       this.assertRequestActive(request.expiresAt);
       const parsed = parseCoworkSessionKey(request.sessionKey);
@@ -932,31 +1041,61 @@ export class CollaborationCoordinator {
       if (room?.deleting && !['members', 'native-result'].includes(String(request.operation)))
         throw new Error('collaborationDeletePending');
       if (request.operation === 'ensure') {
+        const store = this.deps.getStore();
+        const source = parsed && store.getSession(parsed.sessionId);
         if (
           !parsed ||
-          this.deps.getStore().getSession(parsed.sessionId)?.agentId !== parsed.agentId ||
+          !source ||
+          source.external ||
+          source.agentId !== parsed.agentId ||
+          (room && room.anchorSessionId !== source.id) ||
           typeof request.sourceRunId !== 'string'
         )
           throw new Error('collaborationInvalidMembers');
         const input = request.input as { agentId?: unknown } | undefined;
-        const roster = this.deps
-          .getStore()
-          .listAgents()
-          .filter(agent => agent.enabled);
-        const candidates = roster.filter(agent => agent.id === input?.agentId);
-        const matches = candidates.length
-          ? candidates
-          : roster.filter(agent => agent.name === input?.agentId);
-        if (matches.length !== 1) throw new Error('collaborationInvalidMembers');
+        // Exact existing members reconcile their frozen selection without a fresh inventory lookup.
+        const existing = room?.members.find(member => member.agentId === input?.agentId);
+        let agentId = existing?.agentId;
+        if (!agentId) {
+          const discovery = await discoverTeamMembers(
+            store,
+            this.deps.requestConnectedGateway ?? this.deps.requestGateway,
+            source.permissionMode,
+            AgentExecutionUseCase.Collaboration,
+          );
+          this.assertRequestActive(request.expiresAt);
+          const current = this.metadata.getRoomForSession(parsed.sessionId);
+          const currentIds = new Set(current?.members.map(member => member.agentId));
+          const peers = current?.members.flatMap(member => {
+            const agent = store.getAgent(member.agentId);
+            return agent?.enabled && agent.deletedAt == null ? [agent] : [];
+          }) ?? [];
+          const eligible = [...peers, ...discovery.available.filter(candidate => !currentIds.has(candidate.id))];
+          const unavailable = discovery.unavailable.filter(candidate => !currentIds.has(candidate.id));
+          agentId = resolveTeamMemberId(
+            [...eligible, ...unavailable].filter(candidate => candidate.id !== source.agentId),
+            input?.agentId,
+          );
+          const blocked = unavailable.find(candidate => candidate.id === agentId);
+          if (blocked) {
+            if ((!current || current.anchorSessionId === source.id) &&
+                store.getSession(parsed.sessionId)?.agentId === parsed.agentId)
+              throw new TeamMembersUnavailableError('collaborationInvalidMembers', [blocked]);
+            throw new Error('collaborationInvalidMembers');
+          }
+        }
+        if (!agentId || agentId === source.agentId ||
+            store.getSession(parsed.sessionId)?.agentId !== parsed.agentId)
+          throw new Error('collaborationInvalidMembers');
         await this.ensureRecipient(
           parsed.sessionId,
-          matches[0].id,
+          agentId,
           request.sourceRunId,
           request.expiresAt,
         );
         room = this.metadata.getRoomForSession(parsed.sessionId);
         result = {
-          member: room?.members.find(member => member.agentId === matches[0].id),
+          member: room?.members.find(member => member.agentId === agentId),
           ...(room ? { organizer: this.organizer(room) } : {}),
         };
         await this.deps.requestGateway(CollaborationGateway.Resolve, {
@@ -1128,6 +1267,39 @@ export class CollaborationCoordinator {
         const input = request.input as { sessionKey?: unknown; message?: unknown };
         const target = room?.members.find(member => member.sessionKey === input?.sessionKey);
         if (!target) throw new Error('collaborationInvalidRecipient');
+        const currentRuntime = this.deps.getRuntime();
+        const context = currentRuntime?.captureGatewayResponseContext();
+        const roomIdentity = JSON.stringify(room);
+        const organizer = room!.members.find(member => member.sessionId === room!.anchorSessionId)!;
+        const sourceProduct = () => {
+          const row = this.deps.getStore().getSession(organizer.sessionId);
+          return row && JSON.stringify([row.agentId, row.cwd, row.permissionMode, row.executionMode,
+            row.nativeSessionKey, row.historyBinding, row.external]);
+        };
+        const sourceProductIdentity = sourceProduct();
+        const assertSendCurrent = () => {
+          this.assertRequestActive(request.expiresAt);
+          if (!parsed || !currentRuntime || this.deps.getRuntime() !== currentRuntime ||
+              !context?.isCurrent() || JSON.stringify(this.metadata.getRoomForSession(parsed.sessionId)) !== roomIdentity ||
+              !this.deps.getStore().getAgent(target.agentId)?.enabled || sourceProduct() !== sourceProductIdentity)
+            throw new Error('teamFeatureStatusUnknown');
+          this.assertSourceAdmission(parsed.sessionId);
+          this.assertSourceAdmission(organizer.sessionId);
+        };
+        if (room!.members.some(member => {
+          const binding = this.deps.getStore().getSessionExecutionBinding?.(member.sessionId);
+          return binding && binding.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+        })) {
+          sourceSafety = await readCollaborationSourceSafety({ source: organizer,
+            request: this.deps.requestGateway, assertCurrent: assertSendCurrent });
+          recheckSourceSafety = async () => {
+            sourceSafety = await readCollaborationSourceSafety({ source: organizer,
+              request: this.deps.requestGateway, assertCurrent: assertSendCurrent, expected: sourceSafety });
+          };
+        }
+        await readCollaborationMemberReadiness({ member: target, store: this.deps.getStore(),
+          request: this.deps.requestGateway, assertCurrent: assertSendCurrent, source: organizer, sourceSafety });
+        await recheckSourceSafety?.();
         request.input = { to: target.agentId, message: input.message };
       }
       if (request.operation === 'create' || request.operation === 'discussion') {
@@ -1167,7 +1339,9 @@ export class CollaborationCoordinator {
           request.operation === 'discussion'
             ? (input: unknown, identity: string, guard: () => void) => {
                 if (!this.deps.discussion) throw new Error('agentUnavailable');
-                return this.deps.discussion(parsed!.sessionId, input, identity, guard);
+                return typeof request.expiresAt === 'number'
+                  ? this.deps.discussion(parsed!.sessionId, input, identity, guard, request.expiresAt)
+                  : this.deps.discussion(parsed!.sessionId, input, identity, guard);
               }
             : this.deps.createAssistant;
         if (!operation) throw new Error('agentUnavailable');
@@ -1183,7 +1357,8 @@ export class CollaborationCoordinator {
         return;
       }
       if (request.operation === 'members' && parsed) {
-        const source = this.deps.getStore().getSession(parsed.sessionId);
+        const store = this.deps.getStore();
+        const source = store.getSession(parsed.sessionId);
         if (
           !source ||
           source.external ||
@@ -1191,11 +1366,19 @@ export class CollaborationCoordinator {
           (room && !room.members.some(member => member.sessionKey === request.sessionKey))
         )
           throw new Error('collaborationInvalidMembers');
-        const canInvite =
-          source &&
-          !source.external &&
-          source.agentId === parsed.agentId &&
-          (!room || room.anchorSessionId === source.id);
+        const canInvite = !room || room.anchorSessionId === source.id;
+        const discovery = canInvite ? await discoverTeamMembers(
+          store, this.deps.requestConnectedGateway ?? this.deps.requestGateway, source.permissionMode,
+        ) : undefined;
+        const available = discovery?.available.filter(candidate => candidate.id !== parsed.agentId).map(candidate => ({
+          agentId: candidate.id,
+          name: candidate.name,
+          description: candidate.description,
+          ...(candidate.useCases ? { useCases: candidate.useCases } : {}),
+        }));
+        const unavailable = teamMemberUnavailableDetails(
+          discovery?.unavailable.filter(candidate => candidate.id !== parsed.agentId) ?? [],
+        );
         result = {
           ...(room
             ? {
@@ -1207,22 +1390,11 @@ export class CollaborationCoordinator {
           limits: this.limits(room),
           members: (room?.members ?? []).map(member => ({
             agentId: member.agentId,
-            name: this.deps.getStore().getAgent(member.agentId)?.name || member.agentId,
+            name: store.getAgent(member.agentId)?.name || member.agentId,
             sessionKey: member.sessionKey,
           })),
-          ...(canInvite
-            ? {
-                available: this.deps
-                  .getStore()
-                  .listAgents()
-                  .filter(agent => agent.enabled && agent.id !== parsed.agentId)
-                  .map(agent => ({
-                    agentId: agent.id,
-                    name: agent.name,
-                    description: agent.description,
-                  })),
-              }
-            : {}),
+          ...(available ? { available } : {}),
+          ...(unavailable.length ? { unavailable } : {}),
         };
       } else if (!room || !room.members.some(member => member.sessionKey === request.sessionKey)) {
         result =
@@ -1258,6 +1430,7 @@ export class CollaborationCoordinator {
         // standalone user run is not a collaboration grant, even if it names an
         // old batch or claims to be the organizer in its message.
         const canStartRound = source.sessionId === room.anchorSessionId;
+        const runtimeEvidence = request.runtimeEvidence as TeamRuntimeEvidence | undefined;
         let userRun = previous || !canStartRound
           ? undefined
           : this.deps
@@ -1301,6 +1474,10 @@ export class CollaborationCoordinator {
         }
         if (!previous && !canStartRound)
           throw new Error('collaborationOrganizerRequired');
+        if (runtimeEvidence && runtimeEvidence.runtimeId !== AgentExecutionRuntimeId.OpenClaw &&
+            (!Array.isArray(runtimeEvidence.verifiedUseCases) || !runtimeEvidence.verifiedUseCases.includes(
+              canStartRound && !previous ? AgentExecutionUseCase.Organizer : AgentExecutionUseCase.Collaboration)))
+          throw new Error('teamExecutionRuntimeNotVerified');
         if (
           (!previous && userRun?.state !== 'running') ||
           this.stoppedDuringSetup.has(request.sourceRunId)
@@ -1314,6 +1491,7 @@ export class CollaborationCoordinator {
         if (previous?.state === 'dispatching')
           this.metadata.transition(previous.id, 'dispatching', 'accepted', previous.runId);
         if (previous?.from === input.to) input.inReplyTo = previous.id;
+        await recheckSourceSafety?.();
         this.assertRequestActive(request.expiresAt);
         this.assertSourceAdmission(source.sessionId);
         const delivery = this.metadata.enqueue(
@@ -1334,6 +1512,7 @@ export class CollaborationCoordinator {
             senderSessionKey: request.sessionKey,
             recipientSessionKey: room.members.find(member => member.agentId === input.to)!.sessionKey,
           },
+          ...(sourceSafety ? { sourceSafety } : {}),
         };
         this.notifySessionsChanged();
         await this.deps.requestGateway(CollaborationGateway.Resolve, {
@@ -1343,7 +1522,10 @@ export class CollaborationCoordinator {
         return;
       }
     } catch (error) {
-      result = { error: error instanceof Error ? error.message : 'collaborationInvalidMessage' };
+      result = {
+        error: error instanceof Error ? error.message : 'collaborationInvalidMessage',
+        ...(error instanceof TeamMembersUnavailableError ? { unavailable: error.unavailable } : {}),
+      };
     }
     await this.deps.requestGateway(CollaborationGateway.Resolve, {
       requestId: request.requestId,

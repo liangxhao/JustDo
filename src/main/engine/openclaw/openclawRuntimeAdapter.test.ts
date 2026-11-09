@@ -69,6 +69,7 @@ function createEmptyStore() {
     store: {
       getAgentRuntimeSettings: () => createDefaultAgentRuntimeSettings(),
       getSession: (sessionId: string) => (sessionId === session.id ? session : null),
+      getSessionExecutionBinding: () => null,
       getAgent: () => null,
       updateSession: () => {},
       getSessionRunByClientTurnId: () => undefined,
@@ -605,6 +606,107 @@ test('reports preparation failures before an active turn is created', async () =
   expect(updateSession).toHaveBeenCalledWith(session.id, { status: 'error' });
   expect(error).toHaveBeenCalledWith(session.id, 'model update failed');
   expect(adapter.isSessionActive(session.id)).toBe(false);
+});
+
+test.each(['same', 'runtime', 'executionMode', 'assistant', 'owner', 'owner-runtime'])('pins the external native SID and rejects a changed policy before dispatch (%s)', async changed => {
+  const { store, session } = createEmptyStore();
+  const key = 'agent:main:justdo:session-1';
+  const selection = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } };
+  const binding = { revision: 3, state: 'confirmed', selection, expectedSessionKey: key,
+    requiredPolicyOwnerId: changed.startsWith('owner') ? 'fixture-policy' : undefined,
+    preparedModelRef: 'acp-claude/Vendor/Model', nativeBinding: {
+      sessionId: 'gateway-session-1', lifecycleRevision: 'incarnation-1',
+    } };
+  Object.assign(session, { executionSelection: selection });
+  const assistant = { enabled: true };
+  Object.assign(store, { getSessionExecutionBinding: () => binding, getAgent: () => assistant });
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  adapter.on('error', vi.fn());
+  const entry = { key, sessionId: 'gateway-session-1', lifecycleRevision: 'incarnation-1',
+    agentRuntime: { id: 'acp-claude', source: 'session-key' }, modelProvider: 'acp-claude', model: 'Vendor/Model',
+    permissionMode: 'full', sessionRoot: session.cwd };
+  let ownerAvailable = changed === 'owner-runtime';
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.describe') return { session: entry };
+    if (method === 'runtimeServices.sessionPolicyOwner') {
+      if (changed === 'owner-runtime') entry.agentRuntime.id = 'openclaw';
+      return ownerAvailable ? { state: 'active', generation: 2, receipt: { version: 1, id: 'policy-receipt', generation: 2,
+        sessionKey: key, sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision,
+        owner: { pluginId: 'fixture-policy', registrationId: 'fresh-owner', providerScope: 'fresh-scope' } } }
+      : { state: 'unmanaged', generation: 0 };
+    }
+    if (method === 'chat.send') throw new Error('send boundary reached');
+    return {};
+  });
+  const internals = adapter as unknown as {
+    gatewayClient: GatewayClientLike;
+    prepareSession: () => Promise<{ sessionKey: string; gatewaySessionId: string }>;
+    runTurn: (id: string, prompt: string, options: { beforeNativeSend: () => Promise<void> }) => Promise<void>;
+  };
+  internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request } as unknown as GatewayClientLike;
+  internals.prepareSession = vi.fn().mockResolvedValue({ sessionKey: key, gatewaySessionId: entry.sessionId });
+  await expect(internals.runTurn(session.id, 'continue', { beforeNativeSend: async () => {
+    if (changed === 'runtime') entry.agentRuntime.id = 'openclaw';
+    if (changed === 'executionMode') Object.assign(session, { executionMode: 'sandbox' });
+    if (changed === 'assistant') assistant.enabled = false;
+  } })).rejects.toThrow(changed === 'same' ? 'send boundary reached' : changed === 'owner'
+    ? /权限保护|agentExecutionPolicyOwnerUnavailable/ : /运行时身份|agentExecutionBindingConflict/);
+  const sent = request.mock.calls.filter(([method]) => method === 'chat.send');
+  expect(sent).toHaveLength(changed === 'same' ? 1 : 0);
+  if (changed === 'same') expect(request).toHaveBeenCalledWith('chat.send', expect.objectContaining({
+    sessionKey: key, sessionId: 'gateway-session-1',
+  }));
+  if (changed === 'owner') {
+    // Reconciliation alone does not replay rejected input. A new explicit send
+    // observes the fresh owner and reaches the original native send boundary.
+    ownerAvailable = true;
+    expect(request.mock.calls.filter(([method]) => method === 'chat.send')).toHaveLength(0);
+    await expect(internals.runTurn(session.id, 'new explicit input', { beforeNativeSend: async () => {} }))
+      .rejects.toThrow('send boundary reached');
+    expect(request.mock.calls.filter(([method]) => method === 'chat.send')).toHaveLength(1);
+  }
+});
+
+test.each(['same', 'runtime', 'permission', 'binding'])('rechecks fixed execution after the final native admission read (%s)', async changed => {
+  const { store, session } = createEmptyStore();
+  const key = 'agent:main:justdo:session-1';
+  const selection = { runtimeId: 'acp-claude', model: { kind: 'native', id: 'sonnet' } };
+  const binding = { revision: 3, state: 'confirmed', selection, expectedSessionKey: key,
+    preparedModelRef: 'acp-claude/sonnet', nativeBinding: {
+      sessionId: 'gateway-session-1', lifecycleRevision: 'incarnation-1',
+    } };
+  Object.assign(session, { executionSelection: selection });
+  let revision = binding.revision;
+  Object.assign(store, { getSessionExecutionBinding: () => ({ ...binding, revision }), getAgent: () => ({ enabled: true }) });
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  adapter.on('error', vi.fn());
+  let reads = 0;
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.describe') {
+      reads++;
+      if (reads === 2 && changed === 'binding') revision++;
+      return { session: { key, sessionId: 'gateway-session-1', lifecycleRevision: 'incarnation-1',
+        agentRuntime: { id: reads === 2 && changed === 'runtime' ? 'openclaw' : 'acp-claude', source: 'session-key' },
+        modelProvider: 'acp-claude', model: 'sonnet', sessionRoot: session.cwd,
+        permissionMode: reads === 2 && changed === 'permission' ? 'guarded' : 'full' } };
+    }
+    if (method === 'chat.send') throw new Error('Native send boundary reached');
+    return {};
+  });
+  const internals = adapter as unknown as {
+    gatewayClient: GatewayClientLike;
+    prepareSession: () => Promise<{ sessionKey: string; gatewaySessionId: string }>;
+    runTurn: (id: string, prompt: string, options: { finalSyncAdmission: () => void }) => Promise<void>;
+  };
+  internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request } as unknown as GatewayClientLike;
+  internals.prepareSession = vi.fn().mockResolvedValue({ sessionKey: key, gatewaySessionId: 'gateway-session-1' });
+  const admission = vi.fn();
+  const result = internals.runTurn(session.id, 'continue', { finalSyncAdmission: admission });
+  if (changed === 'same') await expect(result).rejects.toThrow('Native send boundary reached');
+  else await expect(result).rejects.toMatchObject({ requestSent: false });
+  expect(reads).toBe(2);
+  expect(admission).toHaveBeenCalledTimes(changed === 'same' ? 1 : 0);
+  expect(request.mock.calls.filter(([method]) => method === 'chat.send')).toHaveLength(changed === 'same' ? 1 : 0);
 });
 
 test('recovers a managed session ID when the in-memory session-key mapping is missing', () => {
@@ -1485,6 +1587,7 @@ test('chat delta without run id is ignored while a turn is active', () => {
   const store = {
     getAgentRuntimeSettings: () => createDefaultAgentRuntimeSettings(),
     getSession: (sessionId: string) => (sessionId === session.id ? session : null),
+    getSessionExecutionBinding: () => null,
     getAgent: () => null,
     updateSession: (_sessionId: string, updates: Record<string, unknown>) => {
       Object.assign(session, updates);
@@ -1521,6 +1624,7 @@ test('patchSessionModel applies immediately to subsequent calls while session is
     agentId: 'main',
   };
   const store = {
+    getSessionExecutionBinding: () => null,
     getAgentRuntimeSettings: () => createDefaultAgentRuntimeSettings(),
     getSession: (sessionId: string) => (sessionId === session.id ? session : null),
     getAgent: () => null,

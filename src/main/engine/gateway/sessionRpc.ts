@@ -1,5 +1,6 @@
 import { normalizeModelRef, readModelRef } from '../../../shared/providers/modelRef';
 import { matchesModelSelectionIdentity } from '../../../shared/providers/modelSelectionIdentity';
+import { assertUnboundSessionExecution } from '../../agents/sessionExecutionPreparation';
 import type { CoworkStore } from '../../data/coworkStore';
 import { enqueueSessionModelOperation } from './sessionModelOperations';
 import type { GatewayClientLike } from './types';
@@ -169,6 +170,11 @@ export class SessionRpc {
 
         let patchAcknowledged = false;
         try {
+          if (session.executionSelection) throw new Error('agentExecutionBindingConflict');
+          const described = await client.request<{ session?: Record<string, unknown> | null }>('sessions.describe', {
+            key: sessionKey, agentId: session.agentId,
+          });
+          assertUnboundSessionExecution(described?.session);
           const result = await client.request<{ resolved?: unknown }>('sessions.patch', {
             key: sessionKey,
             model: normalizedModel,

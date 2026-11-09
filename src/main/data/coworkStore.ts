@@ -3,12 +3,34 @@ import os from 'os';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 
+import type { AgentExecutionIntent } from '../../../plugins/sdk/app-plugin-sdk/agent-execution';
+import {
+  AgentExecutionRuntimeId,
+  type AgentExecutionSelection,
+  AgentExecutionSelectionOrigin,
+  parseAgentExecutionSelection,
+  RuntimeModelKind,
+} from '../../shared/agents/agentExecutionSelection';
+import { normalizeOpenClawAgentId } from '../../shared/agents/agentId';
 import {
   type AgentRuntimeSettings,
   parseAgentRuntimeSettings,
   validateAgentRuntimeSettings,
 } from '../../shared/agents/agentRuntimeSettings';
-import type { Agent, AgentProfileInput } from '../../shared/agents/agents';
+import {
+  type Agent,
+  type AgentProfileInput,
+  MAIN_USER_AGENT_ID,
+  normalizeAgentProfileExecutionSelection,
+} from '../../shared/agents/agents';
+import {
+  getRuntimeAgentTarget,
+  hasRuntimeAgentRowIdentity,
+  isReservedRuntimeAgentId,
+  projectRuntimeAgents,
+  type RuntimeAgent,
+  runtimeAgentRowIdentity,
+} from '../../shared/agents/runtimeAgents';
 import type { HistorySessionBinding } from '../../shared/app/startup/history';
 import type { AutomaticErrorRetryRunMetadata } from '../../shared/cowork/automaticErrorRetry';
 import {
@@ -30,6 +52,7 @@ import {
   type GoalExecutionSnapshot,
   normalizeMaxGoalContinuationTurns,
 } from '../../shared/cowork/sessionGoal';
+import { buildCoworkSessionKey } from '../../shared/cowork/sessionKey';
 import type {
   BeginSessionRunInput,
   RunExecutionTiming,
@@ -56,6 +79,7 @@ import {
   type PermissionMode,
   resolvePermissionMode,
 } from '../../shared/security/approvals';
+import { AgentExecutionStore } from '../agents/agentExecutionStore';
 import { isCustodySessionKey } from '../openclaw/sessions/openclawSessionKeys';
 import {
   readSessionDirectory,
@@ -136,6 +160,7 @@ export interface CoworkSession {
   activeSkillIds: string[];
   agentId: string;
   modelRef?: string;
+  executionSelection?: AgentExecutionSelection;
   branchCreationPending?: boolean;
   handoffSource?: import('../../shared/agents/agents').AgentHandoffSource;
   forkSource?: CoworkSessionForkSource;
@@ -303,9 +328,17 @@ export class ActiveSessionRunError extends Error {
 
 export class CoworkStore {
   private db: Database.Database;
+  private executionSelectionStore?: AgentExecutionStore;
 
-  constructor(db: Database.Database) {
+  constructor(db: Database.Database, private readonly runtimeAgentAdmission?: (agentId: string) => boolean) {
     this.db = db;
+    if (this.getOne('SELECT name FROM sqlite_master WHERE type = ? AND name = ?', ['table', 'agents']) &&
+        this.getOne('SELECT name FROM sqlite_master WHERE type = ? AND name = ?', ['table', 'cowork_config']))
+      this.reconcileRuntimeAgentRows(this.getExternalAgentSettings());
+  }
+
+  get executionSelections(): AgentExecutionStore {
+    return this.executionSelectionStore ??= new AgentExecutionStore(this.db);
   }
 
   beginSessionRun(input: BeginSessionRunInput): SessionRunTiming {
@@ -716,6 +749,7 @@ export class CoworkStore {
     forkSource?: { sessionId: string; title: string; entryId: string },
     source?: CoworkSessionSource,
     reservedSessionId?: string,
+    options: { captureExecutionDefault?: boolean; executionDefault?: AgentExecutionIntent; requiredPolicyOwnerId?: string; nativeAdoption?: boolean } = {},
   ): CoworkSession {
     if (
       reservedSessionId !== undefined &&
@@ -724,51 +758,127 @@ export class CoworkStore {
       throw new Error('Invalid reserved session identity');
     const id = reservedSessionId ?? uuidv4();
     const now = Date.now();
+    let executionDefault = options.executionDefault;
+    const reservedRow = isReservedRuntimeAgentId(agentId)
+      ? this.getOne<Record<string, unknown>>('SELECT * FROM agents WHERE id = ?', [agentId]) : undefined;
+    if (isReservedRuntimeAgentId(agentId) && !reservedRow) throw new Error('agentUnavailable');
+    if (reservedRow && hasRuntimeAgentRowIdentity(reservedRow) && !options.nativeAdoption) {
+      const agent = this.getAgent(agentId);
+      if (!agent?.enabled || forkSource || (options.captureExecutionDefault === false && !executionDefault))
+        throw new Error('agentUnavailable');
+      executionDefault ??= { selection: agent.executionSelection!, sourceRevision: agent.executionRevision!,
+        origin: AgentExecutionSelectionOrigin.AssistantDefault };
+      this.assertRuntimeAgentSelection(agentId, executionDefault.selection);
+    }
+    // A missing optional preference table proves there is no saved external
+    // default. Existing tables are validated before entering the transaction.
+    const captureDefault = !forkSource && options.captureExecutionDefault !== false;
+    const preferences = executionDefault ? this.executionSelections : captureDefault && (this.executionSelectionStore || this.getOne(
+      'SELECT type FROM sqlite_master WHERE name = ?', ['agent_execution_preferences'],
+    )) ? this.executionSelections : undefined;
+    const create = (): CoworkSession => {
+      const preference = executionDefault
+        ? { selection: executionDefault.selection, revision: executionDefault.sourceRevision }
+        : preferences?.getPreference(agentId);
 
-    this.db
-      .prepare(
-        `
-      INSERT INTO cowork_sessions (
-        id, title, status, cwd, execution_mode, permission_mode, active_skill_ids, agent_id,
-        model_ref, forked_from_session_id, forked_from_session_title, forked_from_entry_id,
-        source, pinned, created_at, updated_at
-      )
-      VALUES (?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-    `,
-      )
-      .run(
+      this.db
+        .prepare(
+          `
+        INSERT INTO cowork_sessions (
+          id, title, status, cwd, execution_mode, permission_mode, active_skill_ids, agent_id,
+          model_ref, forked_from_session_id, forked_from_session_title, forked_from_entry_id,
+          source, pinned, created_at, updated_at
+        )
+        VALUES (?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      `,
+        )
+        .run(
+          id,
+          title,
+          cwd,
+          executionMode,
+          permissionMode,
+          JSON.stringify(activeSkillIds),
+          agentId,
+          modelRef?.trim() || null,
+          forkSource?.sessionId ?? null,
+          forkSource?.title ?? null,
+          forkSource?.entryId ?? null,
+          source ?? null,
+          now,
+          now,
+        );
+
+      if (preference && preference.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw) {
+        preferences!.createSessionBinding({
+          sessionId: id,
+          agentId,
+          expectedSessionKey: buildCoworkSessionKey(id, agentId),
+          selection: preference.selection,
+          origin: executionDefault?.origin ?? AgentExecutionSelectionOrigin.AssistantDefault,
+          sourceRevision: preference.revision,
+          preparedModelRef: executionDefault?.preparedModelRef,
+          ...(options.requiredPolicyOwnerId ? { requiredPolicyOwnerId: options.requiredPolicyOwnerId } : {}),
+        });
+      }
+
+      return {
         id,
         title,
+        status: 'idle',
+        pinned: false,
         cwd,
         executionMode,
         permissionMode,
-        JSON.stringify(activeSkillIds),
+        activeSkillIds,
         agentId,
-        modelRef?.trim() || null,
-        forkSource?.sessionId ?? null,
-        forkSource?.title ?? null,
-        forkSource?.entryId ?? null,
-        source ?? null,
-        now,
-        now,
-      );
-
-    return {
-      id,
-      title,
-      status: 'idle',
-      pinned: false,
-      cwd,
-      executionMode,
-      permissionMode,
-      activeSkillIds,
-      agentId,
-      ...(modelRef?.trim() ? { modelRef: modelRef.trim() } : {}),
-      ...(forkSource ? { forkSource: { ...forkSource } } : {}),
-      ...(source ? { source } : {}),
-      createdAt: now,
-      updatedAt: now,
+        ...(modelRef?.trim() ? { modelRef: modelRef.trim() } : {}),
+        ...(preference && preference.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw
+          ? { executionSelection: preference.selection } : {}),
+        ...(forkSource ? { forkSource: { ...forkSource } } : {}),
+        ...(source ? { source } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
     };
+    return preferences ? preferences.transaction(create) : create();
+  }
+
+  /** Creates a fresh product subject from a caller's already-authorized fixed intent. */
+  createSessionWithExecution(input: {
+    title: string; cwd: string; agentId: string; executionMode?: CoworkExecutionMode;
+    skillIds?: string[]; permissionMode?: PermissionMode; modelRef?: string; execution: AgentExecutionIntent;
+    requirePolicyOwner?: boolean;
+  }, requiredPolicyOwnerId?: string): CoworkSession {
+    const agent = this.getAgent(input.agentId);
+    if (!agent?.enabled || agent.deletedAt) throw new Error('agentUnavailable');
+    const selection = parseAgentExecutionSelection(input.execution?.selection);
+    this.assertRuntimeAgentSelection(input.agentId, selection);
+    const preparedModelRef = input.execution.preparedModelRef;
+    if ((input.requirePolicyOwner !== undefined && typeof input.requirePolicyOwner !== 'boolean') ||
+        (input.requirePolicyOwner === true && (!requiredPolicyOwnerId || selection.runtimeId === AgentExecutionRuntimeId.OpenClaw)) ||
+        (input.requirePolicyOwner !== true && (requiredPolicyOwnerId !== undefined || preparedModelRef !== undefined)))
+      throw new Error('agentExecutionSelectionInvalid');
+    const origin = input.execution.origin;
+    const revision = input.execution.sourceRevision;
+    if (!Object.values(AgentExecutionSelectionOrigin).includes(origin) ||
+      (revision !== null && (!Number.isSafeInteger(revision) || revision < 0)))
+      throw new Error('agentExecutionSelectionInvalid');
+    const modelRef = selection.model.kind === RuntimeModelKind.Provider ? selection.model.ref :
+      selection.model.kind === RuntimeModelKind.Native ? `${selection.runtimeId}/${selection.model.id}` :
+        selection.runtimeId === AgentExecutionRuntimeId.OpenClaw ? input.modelRef : undefined;
+    return this.createSession(input.title, input.cwd, input.executionMode, input.skillIds,
+      input.agentId, input.permissionMode, modelRef, undefined, undefined, undefined,
+      { captureExecutionDefault: false, executionDefault: { selection, origin, sourceRevision: revision, preparedModelRef },
+        ...(requiredPolicyOwnerId ? { requiredPolicyOwnerId } : {}) });
+  }
+
+  getSessionExecutionBinding(id: string) {
+    if (!this.executionSelectionStore && !this.getOne(
+      'SELECT type FROM sqlite_master WHERE name IN (?, ?) LIMIT 1',
+      ['agent_execution_preferences', 'session_execution_bindings'],
+    )) return null;
+    return this.executionSelections.getSessionBinding(id);
   }
 
   getSession(id: string): CoworkSession | null {
@@ -834,6 +944,7 @@ export class CoworkStore {
       row.live_fork_source_title?.trim() || row.forked_from_session_title?.trim();
 
     const external = this.getExternalSessionMetadata(row.id);
+    const executionBinding = this.getSessionExecutionBinding(row.id);
     return {
       id: row.id,
       title: row.title,
@@ -846,6 +957,7 @@ export class CoworkStore {
       activeSkillIds,
       agentId: row.agent_id || 'main',
       ...(row.model_ref?.trim() ? { modelRef: row.model_ref.trim() } : {}),
+      ...(executionBinding ? { executionSelection: executionBinding.selection } : {}),
       ...(this.isSessionBranchPending(id) ? { branchCreationPending: true } : {}),
       ...this.getHistorySessionBinding(row.id),
       ...(row.native_session_key ? { nativeSessionKey: row.native_session_key } : {}),
@@ -940,6 +1052,11 @@ export class CoworkStore {
         [],
         parent.agentId,
         permissionMode,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { captureExecutionDefault: false, nativeAdoption: true },
       );
       this.bindNativeSession(created.id, sessionKey, parent.id);
       return { ...created, nativeSessionKey: sessionKey, nativeParentSessionId: parent.id };
@@ -1522,7 +1639,8 @@ export class CoworkStore {
   setExternalAgentSettings(settings: ExternalAgentSettings): void {
     const validation = validateExternalAgentSettings(settings);
     if (validation.ok === false) throw new Error(validation.error);
-    this.db
+    this.db.transaction(() => {
+      this.db
       .prepare(
         `
         INSERT INTO cowork_config (key, value, updated_at)
@@ -1533,6 +1651,8 @@ export class CoworkStore {
       `,
       )
       .run(EXTERNAL_AGENT_SETTINGS_CONFIG_KEY, JSON.stringify(validation.settings), Date.now());
+      this.reconcileRuntimeAgentRows(validation.settings);
+    })();
   }
 
   renameCurrentModelProviderRefs(
@@ -1541,6 +1661,9 @@ export class CoworkStore {
     if (Object.keys(aliases).length === 0) {
       return { agents: 0, sessions: 0, runtimeSettings: 0 };
     }
+    const executionSelections = this.executionSelectionStore || this.getOne(
+      'SELECT type FROM sqlite_master WHERE name = ?', ['agent_execution_preferences'],
+    ) ? this.executionSelections : undefined;
 
     return this.db.transaction(() => {
       let agentChanges = 0;
@@ -1548,8 +1671,8 @@ export class CoworkStore {
       let runtimeSettingsChanges = 0;
       const now = Date.now();
 
-      const agents = this.getAll<{ id: string; model: string }>(
-        "SELECT id, model FROM agents WHERE TRIM(COALESCE(model, '')) <> ''",
+      const agents = this.getAll<{ id: string; model: string; deleted_at: number | null }>(
+        "SELECT id, model, deleted_at FROM agents WHERE TRIM(COALESCE(model, '')) <> ''",
       );
       const updateAgentModel = this.db.prepare(
         'UPDATE agents SET model = ?, updated_at = ? WHERE id = ?',
@@ -1557,6 +1680,14 @@ export class CoworkStore {
       for (const agent of agents) {
         const nextModel = rewriteOpenClawModelProviderId(agent.model, aliases);
         if (nextModel === agent.model) continue;
+        const preference = executionSelections?.getPreference(agent.id);
+        if (!agent.deleted_at && preference?.selection.runtimeId === AgentExecutionRuntimeId.OpenClaw &&
+            preference.selection.model.kind === RuntimeModelKind.Provider) {
+          if (preference.selection.model.ref !== agent.model)
+            throw new Error('agentExecutionBindingConflict');
+          executionSelections!.savePreference({ agentId: agent.id, expectedRevision: preference.revision,
+            selection: { ...preference.selection, model: { kind: RuntimeModelKind.Provider, ref: nextModel } } });
+        }
         agentChanges += updateAgentModel.run(nextModel, now, agent.id).changes;
       }
 
@@ -1616,10 +1747,21 @@ export class CoworkStore {
 
   // ========== Agent state ==========
 
-  saveAgentProfile(input: AgentProfileInput & { id: string }): Agent {
+  saveAgentProfile(rawInput: AgentProfileInput & { id: string }): Agent {
+    this.assertAgentProfileWritable(rawInput.id);
+    const input = { ...normalizeAgentProfileExecutionSelection(rawInput), id: rawInput.id };
+    // Initialize optional schema before the profile transaction, whose rollback
+    // must not leave a cached preference store referring to rolled-back tables.
+    const executionSelections = this.executionSelections;
     return this.db.transaction(() => {
       const existing = this.getAgent(input.id);
       if (existing?.deletedAt) throw new Error('agentUnavailable');
+      const retained = existing?.executionSelection;
+      if (input.executionSelection === undefined && retained?.runtimeId === AgentExecutionRuntimeId.OpenClaw) {
+        const model = retained.model.kind === RuntimeModelKind.Provider ? retained.model.ref : '';
+        if ((input.id === MAIN_USER_AGENT_ID ? '' : input.model.trim()) !== model)
+          throw new Error('agentExecutionRevisionRequired');
+      }
       if (input.isDefault) this.db.prepare('UPDATE agents SET is_default = 0').run();
       if (!existing) {
         this.db
@@ -1645,12 +1787,20 @@ export class CoworkStore {
           .prepare('UPDATE agents SET is_default = ? WHERE id = ?')
           .run(Number(input.isDefault), input.id);
       }
+      if (input.executionSelection !== undefined) {
+        executionSelections.savePreference({
+          agentId: input.id,
+          selection: input.executionSelection,
+          expectedRevision: input.executionRevision ?? 0,
+        });
+      }
       return this.getAgent(input.id)!;
     })();
   }
 
   /** Remove from product availability while retaining native history ownership. */
   deleteAgent(id: string): void {
+    this.assertAgentProfileWritable(id);
     this.db.transaction(() => {
       const agent = this.getAgent(id);
       if (!agent) throw new Error('agentUnavailable');
@@ -1668,6 +1818,7 @@ export class CoworkStore {
   }
 
   removeUnstartedAgent(id: string): void {
+    this.assertAgentProfileWritable(id);
     this.db
       .prepare(
         `DELETE FROM agents WHERE id = ? AND NOT EXISTS
@@ -1696,7 +1847,84 @@ export class CoworkStore {
       SELECT * FROM agents ORDER BY is_default DESC, created_at ASC
     `);
 
-    return rows.map(row => this.mapAgentRow(row));
+    return rows.filter(row => !hasRuntimeAgentRowIdentity(row)).map(row => this.mapAgentRow(row));
+  }
+
+  /** Settings-owned runtime identities are candidates, not native qualification receipts. */
+  listRuntimeAgents(): RuntimeAgent[] {
+    return projectRuntimeAgents(this.getExternalAgentSettings()).flatMap(agent => {
+      const row = this.getOne<Record<string, unknown>>('SELECT * FROM agents WHERE id = ?', [agent.id]);
+      if (!row || !hasRuntimeAgentRowIdentity(row)) return [];
+      try { this.assertRuntimeAgentRow(row); } catch { return []; }
+      return agent.enabled && row.enabled === 1 && this.runtimeAgentAdmitted(agent.id)
+        ? [{ ...agent, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) }] : [];
+    });
+  }
+
+  private runtimeAgentAdmitted(agentId: string): boolean {
+    try {
+      if (this.getAll<{ id: string }>('SELECT id FROM agents').some(row =>
+        row.id !== agentId && normalizeOpenClawAgentId(row.id) === agentId)) return false;
+      return this.runtimeAgentAdmission?.(agentId) ?? true;
+    } catch { return false; }
+  }
+
+  private assertAgentProfileWritable(id: string): void {
+    if (!isReservedRuntimeAgentId(id)) return;
+    const row = this.getOne<Record<string, unknown>>('SELECT * FROM agents WHERE id = ?', [id]);
+    if (!row || hasRuntimeAgentRowIdentity(row)) throw new Error('agentExecutionTargetConflict');
+  }
+
+  private assertRuntimeAgentRow(row: { id: string } | Record<string, unknown>): void {
+    const value = row as Record<string, unknown>;
+    const target = typeof value.id === 'string' ? getRuntimeAgentTarget(value.id) : undefined;
+    if (!target || value.identity !== runtimeAgentRowIdentity(target.id) || value.description !== '' ||
+        value.system_prompt !== '' || value.model !== '' || value.icon !== '' || value.skill_ids !== '[]' ||
+        value.is_default !== 0 || (value.deleted_at !== null && value.deleted_at !== undefined) ||
+        ![0, 1].includes(Number(value.enabled)))
+      throw new Error('agentExecutionTargetConflict');
+  }
+
+  /** Backing rows satisfy existing session/Team foreign keys; they are not user profiles. */
+  private reconcileRuntimeAgentRows(settings: ExternalAgentSettings): void {
+    this.db.transaction(() => {
+      const existing = this.getAll<Record<string, unknown>>('SELECT * FROM agents')
+        .filter(row => typeof row.id === 'string' && isReservedRuntimeAgentId(row.id));
+      for (const agent of projectRuntimeAgents(settings)) {
+        const row = existing.find(value => value.id === agent.id);
+        const foreign = existing.some(value => normalizeOpenClawAgentId(String(value.id)) === agent.id &&
+          !hasRuntimeAgentRowIdentity(value));
+        if (foreign) {
+          if (row && hasRuntimeAgentRowIdentity(row) && row.enabled !== 0)
+            this.db.prepare('UPDATE agents SET enabled = 0, updated_at = ? WHERE id = ?').run(Date.now(), agent.id);
+          continue;
+        }
+        if (row) {
+          try { this.assertRuntimeAgentRow(row); } catch { continue; }
+        }
+        if (!row && !agent.enabled) continue;
+        const now = Date.now();
+        if (!row) {
+          this.db.prepare(`INSERT INTO agents
+            (id, name, description, system_prompt, identity, model, icon, skill_ids, enabled, is_default, created_at, updated_at)
+            VALUES (?, ?, '', '', ?, '', '', '[]', ?, 0, ?, ?)`)
+            .run(agent.id, agent.name, runtimeAgentRowIdentity(agent.runtimeTargetId), Number(agent.enabled), now, now);
+        } else if (row.enabled !== Number(agent.enabled) || row.name !== agent.name) {
+          this.db.prepare('UPDATE agents SET name = ?, enabled = ?, updated_at = ? WHERE id = ?')
+            .run(agent.name, Number(agent.enabled), now, agent.id);
+        }
+      }
+    })();
+  }
+
+  private assertRuntimeAgentSelection(agentId: string, selection: AgentExecutionSelection): void {
+    if (!isReservedRuntimeAgentId(agentId) || !hasRuntimeAgentRowIdentity(
+      this.getOne<Record<string, unknown>>('SELECT * FROM agents WHERE id = ?', [agentId]) ?? {})) return;
+    const target = getRuntimeAgentTarget(agentId);
+    const agent = this.getAgent(agentId);
+    if (!target || !agent?.enabled || selection.runtimeId !== `acp-${target.id}` ||
+        selection.model.kind === RuntimeModelKind.Provider || selection.authProfileRef !== undefined)
+      throw new Error('agentExecutionSelectionInvalid');
   }
 
   getAgent(id: string): Agent | null {
@@ -1716,11 +1944,18 @@ export class CoworkStore {
     }
 
     const row = this.getOne<AgentRow>(`SELECT * FROM agents WHERE id = ?`, [id]);
+    if (row && hasRuntimeAgentRowIdentity(row)) {
+      this.assertRuntimeAgentRow(row);
+      const projected = projectRuntimeAgents(this.getExternalAgentSettings()).find(agent => agent.id === id)!;
+      return { ...projected, enabled: projected.enabled && row.enabled === 1 && this.runtimeAgentAdmitted(id),
+        createdAt: row.created_at, updatedAt: row.updated_at };
+    }
     if (!row) return null;
     return this.mapAgentRow(row);
   }
 
   updateAgent(id: string, updates: UpdateAgentRequest): Agent | null {
+    this.assertAgentProfileWritable(id);
     const existing = this.getAgent(id);
     if (!existing) return null;
     if (existing.deletedAt) throw new Error('agentUnavailable');
@@ -1782,6 +2017,9 @@ export class CoworkStore {
     created_at: number;
     updated_at: number;
   }): Agent {
+    const executionPreference = this.executionSelectionStore || this.getOne(
+      'SELECT type FROM sqlite_master WHERE name = ?', ['agent_execution_preferences'],
+    ) ? this.executionSelections.getPreference(row.id) : null;
     let skillIds: string[] = [];
     try {
       skillIds = JSON.parse(row.skill_ids);
@@ -1796,6 +2034,10 @@ export class CoworkStore {
       systemPrompt: row.system_prompt,
       identity: row.identity,
       model: row.model,
+      ...(executionPreference ? {
+        executionSelection: executionPreference.selection,
+        executionRevision: executionPreference.revision,
+      } : {}),
       icon: row.icon,
       skillIds,
       enabled: Boolean(row.enabled),

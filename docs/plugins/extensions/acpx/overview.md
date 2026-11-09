@@ -19,6 +19,10 @@ adapter processes, isolated adapter state, and permission mediation.
   The packaged entry imports separate runtime modules only when an ACP operation,
   explicit diagnostic, or Pi catalog operation needs them. Diagnostic errors use
   the native redactor before the RPC replies.
+- Runtime chunks locate bundled adapters and the stdio tool bridge from the ACPX
+  plugin root. Assembly compiles the Claude and Codex policy workers separately
+  and preserves dependency package layout for native resources such as the
+  Windows filesystem security bridge.
 - The product catalog selects which protocol adapters are shipped. Agent executables
   are supplied by the user and are never bundled. Adapter commands are
   build-time definitions and are never accepted from desktop settings.
@@ -65,14 +69,29 @@ in settings prevents execution while preserving its packaged files.
 The desktop adapter retains its product-specific source fork. It uses acpx
 0.19.5, Claude ACP 0.85.1 and Codex ACP 2.1.1. OpenClaw 10.7 itself selects
 acpx 0.19.4; 0.19.5 is an independently evaluated, exact product dependency pin.
-The upstream native-agent model picker/harness registration is not enabled by
-this product: the managed external-agent catalog still owns admission and diagnostics.
+The managed external-agent catalog still owns installation, admission and
+diagnostics. Ordinary-session harnesses use explicit runtime/provider identities;
+they do not replace an assistant ID with an ACP target or spawn a subagent.
+The read-only `acpx.agentRuntimes.list` inventory reports registration separately
+from verified use cases and permission modes. `resolve` checks the versioned native
+policy and model catalog before a session can be prepared. After discovery and
+transport cleanup complete, Gateway catalog and harness registrations can read
+the verified models for the active ACPX backend and matching configuration.
+The observation is in memory and expires with its owner. `describeRun` requires
+an exact runtime, session key, native session ID and run ID. Run ownership stays
+with the registration that started the run.
 
-The 2026.10.7 refresh changes only package and SDK baseline metadata; upstream
-implementation sources are unchanged from 10.6. The integration keeps the managed state directory and external-agent
+OpenCode, DeepSeek Harness and Hermes use the installed native ACP implementation
+through a shared isolated launch path. Each target supplies its versioned tool
+policy and projected provider route. The common launcher owns the native home,
+working directory, constrained child environment and process lease. The desktop
+does not install the native CLIs or their language runtimes.
+
+The retained generation/reset integration keeps the managed state directory and external-agent
 catalog while adopting the upstream generation, reset, native permission,
-process lifecycle, cleanup and Windows bridge contracts. Native harness
-registration and workspace-state-directory adoption remain excluded. Generated wrappers
+process lifecycle, cleanup and Windows bridge contracts. The managed ordinary
+harness adds an independent per-run transport and prepared Gateway MCP tools;
+workspace-state-directory adoption remains excluded. Generated wrappers
 recheck captured bundled adapter paths before launch and fail with the managed
 rebuild diagnostic when missing; they never download a replacement at runtime.
 Host discovery uses the prepared launcher, and connection probes use its wrapper

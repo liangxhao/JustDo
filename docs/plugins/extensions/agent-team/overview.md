@@ -15,11 +15,14 @@ sessions, native history, team metadata and unresolved safety receipts remain fo
 reinstallation. Unknown sends and launches are never replayed automatically.
 
 The host prepares the SDK-managed `plugin-data/agent-team/` directory. Native
-discussion and summary receipts use `discussion-receipts/` and
-`summary-receipts/`. Uninstall preserves these receipts and any existing
+discussion and summary receipts and member identities use `discussion-receipts/`,
+`summary-receipts/` and `discussion-subjects/`. Uninstall preserves these records and any existing
 `launch-receipts/` files. Maintenance reconciles previously enrolled launches
-through the matching Main and Runtime Services receipts. Product metadata and
-workspace attachments keep their own storage ownership.
+through the matching Main and Runtime Services receipts. The plugin requires App SDK 1.5
+for retained data and bounded preparation waits. Product metadata and workspace
+attachments keep their own storage ownership.
+
+Members can independently select OpenClaw, Codex or Claude Code through their assistant defaults. New conversations and rooms retain their original runtime/model choice; profile edits do not retarget an existing session. Conversation, collaboration, discussion and organizer qualifications are separate. The current heterogeneous subset requires local full permissions; organizer and summary source remain OpenClaw. See [member runtime integration](integration.md#成员运行时的固定与恢复) and [validation limits](validation.md#异构成员运行时验收).
 
 ## Development
 

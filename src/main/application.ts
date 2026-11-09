@@ -279,6 +279,7 @@ import { registerStorageDirectoryHandlers } from './ipc/storage/storageDirectory
 import { registerStorageRelocationHandlers } from './ipc/storage/storageRelocation';
 import { removeLegacyWorkspaceSetupFile } from './openclaw/config/agents/legacyWorkspaceSetupCleanup';
 import { NativeAssistantCreation } from './openclaw/config/agents/nativeAssistantCreation';
+import { isProjectedRuntimeAgent } from './openclaw/config/agents/runtimeAgentProjection';
 import { getLanguageModelCatalogAdditions, getOpenClawAppConfigSignature } from './openclaw/config/appConfigSignature';
 import {
   publishBuiltinCredentialFile,
@@ -689,11 +690,12 @@ const getAppPlugins = (): AppPluginManager =>
       getPythonRuntime: async () => getOpenClawEngineManager().getGatewayPythonRuntime(),
       getRuntime: getOpenClawRuntimeAdapter,
       ensureReady: () => ensureAppPluginRuntimeReady(ensureOpenClawRunningForCowork),
-      requestGateway: (method, params) => getCoworkEngineService().requestGateway(method, params),
-      requestConnectedGateway: (method, params) => {
+      requestGateway: (method, params, options) =>
+        getCoworkEngineService().requestGateway(method, params, options),
+      requestConnectedGateway: (method, params, options) => {
         const client = getOpenClawRuntimeAdapter()?.getGatewayClient();
         if (!client) return Promise.reject(new Error('appPluginUnavailable'));
-        return client.request(method, params);
+        return options ? client.request(method, params, options) : client.request(method, params);
       },
       onNativeEvent: listener => {
         const runtime = getOpenClawRuntimeAdapter();
@@ -932,7 +934,10 @@ const getStartupEngineNotReadyResponse = () =>
 const getCoworkStore = () => {
   if (!coworkStore) {
     const sqliteStore = getStore();
-    coworkStore = new CoworkStore(sqliteStore.getDatabase());
+    coworkStore = new CoworkStore(sqliteStore.getDatabase(), agentId => {
+      const engine = getOpenClawEngineManager();
+      return isProjectedRuntimeAgent(engine.getConfigPath(), engine.getStateDir(), agentId);
+    });
   }
   return coworkStore;
 };

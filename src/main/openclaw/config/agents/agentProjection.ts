@@ -123,6 +123,7 @@ export const mergeAgentEntriesWithManagedMainSettings = (
   for (const [agentId, entry] of Object.entries(managedEntries)) {
     if (!externalAgentIds.has(agentId)) continue;
     if (!isRecord(entry) || !isRecord(entry.runtime) || entry.runtime.type !== 'acp') continue;
+    if (Object.hasOwn(unmanagedExistingEntries, agentId)) throw new Error('agentExecutionTargetConflict');
     entries[agentId] = entry;
   }
   // Authentication sync preserves native settings, but managed role homes and

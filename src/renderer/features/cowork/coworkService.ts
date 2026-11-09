@@ -18,6 +18,7 @@ import type { OpenClawModelsListResult } from '@shared/openclaw/models';
 import type { PermissionMode } from '@shared/security/approvals';
 import { flushSync } from 'react-dom';
 
+import { agentService } from '@/features/agents/agentService';
 import {
   addGroup,
   addSession,
@@ -1800,6 +1801,9 @@ export class CoworkService {
     if (result.success && (!options.agentId || options.agentId === 'main')) {
       configService.acceptDefaultModelSelection(options.modelId, options.providerKey);
     }
+    // A preference write or rollback can change its CAS revision. Re-read Main
+    // rather than deriving a revision from the requested model or its outcome.
+    if (typeof window.electron?.agents?.list === 'function') await agentService.loadAgents();
     return result;
   }
 

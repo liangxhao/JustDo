@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron';
 
+import { AgentExecutionRuntimeId, AgentExecutionSelectionOrigin, RuntimeModelKind } from '../../../shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '../../../shared/agents/agents';
 import {
   parseBrowserAnnotationPrompt,
@@ -322,20 +323,30 @@ export const registerCoworkSessionExecutionHandlers = ({
       const agent = store.getAgent(agentId);
       if (!agent || !agent.enabled || agent.deletedAt)
         return { success: false, error: 'agentUnavailable' };
+      const executionSelection = agent.executionSelection;
+      const externalRuntime = executionSelection && executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+      if (externalRuntime && (options.worktree || options.appWorkspaceRequestId))
+        return { success: false, error: t('agentExecutionBranchUnavailable') };
       const resolveInitialModelRef = (requested: string) => {
         if (options.requireExternalModel) return hasNativeLanguageModel?.(requested) ? requested : undefined;
         return resolveConfiguredInitialModelRef(requested);
       };
       let selectedModelRef: string | undefined;
-      if (options.modelRef !== undefined) {
+      if (externalRuntime) {
+        selectedModelRef = executionSelection.model.kind === RuntimeModelKind.Native
+          ? `${executionSelection.runtimeId}/${executionSelection.model.id}` : undefined;
+        if (options.requireExternalModel ||
+            (options.modelRef !== undefined && options.modelRef !== selectedModelRef))
+          return { success: false, error: 'agentExecutionBindingConflict' };
+      } else if (options.modelRef !== undefined) {
         selectedModelRef = resolveInitialModelRef(options.modelRef.trim());
         if (!selectedModelRef) return { success: false, error: t('selectedModelUnavailable') };
       }
       const assertInitialModelAvailable = () => {
-        if (selectedModelRef && resolveInitialModelRef(selectedModelRef) !== selectedModelRef)
+        if (!externalRuntime && selectedModelRef && resolveInitialModelRef(selectedModelRef) !== selectedModelRef)
           throw Object.assign(new Error(t('selectedModelUnavailable')), { requestSent: false });
       };
-      const initialModelRef = selectedModelRef ??
+      const initialModelRef = externalRuntime ? selectedModelRef : selectedModelRef ??
         (agentId === 'main' ? undefined : agent.model.trim() || undefined);
       let resolvedWorkspaceRoot = resolveTaskWorkingDirectory(selectedWorkspaceRoot);
       // An explicit local commit avoids remote discovery. An unborn repository
@@ -356,6 +367,9 @@ export const registerCoworkSessionExecutionHandlers = ({
           undefined,
           undefined,
           reservedSessionId,
+          externalRuntime ? { executionDefault: { selection: executionSelection,
+            sourceRevision: agent.executionRevision ?? 0, origin: AgentExecutionSelectionOrigin.AssistantDefault } }
+            : { captureExecutionDefault: false },
         );
       const adopted = options.appWorkspaceRequestId
         ? await workspaceAppSessions!.adopt(

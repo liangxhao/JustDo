@@ -1,4 +1,3 @@
-import { teamApi, application, browserHost } from '../ports';
 import {
   ArrowPathIcon,
   ArrowUturnLeftIcon,
@@ -7,12 +6,16 @@ import {
   UserGroupIcon,
 } from '@heroicons/react/24/outline';
 import { StopIcon } from '@heroicons/react/24/solid';
+import { buildCoworkSessionKey } from '@runtime-services/sdk/session-key';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
 import {
   type AgentTeamOverrides,
   defaultAgentTeamSettings,
   effectiveDiscussionDefaults,
 } from '../../../contracts/agentTeamSettings';
 import {
+  discussionMemberSessionKey,
   type TeamDiscussionExecution,
   type TeamDiscussionMessage,
   type TeamDiscussionReadResult,
@@ -21,32 +24,36 @@ import {
   TeamDiscussionState,
   type TeamDiscussionSummary,
 } from '../../../contracts/teamDiscussion';
-import { discussionMemberSessionKey } from '../../../contracts/teamDiscussion';
-import { buildCoworkSessionKey } from '@runtime-services/sdk/session-key';
-import { OpenClawExtensionId } from '../state';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSelector } from '../state';
-
-import { coworkService } from '../state';
-import { addDraftMessageQuote } from '../state';
+import type { TeamMemberCandidate } from '../api';
+import CollaborationMemberHistory from '../collaboration/CollaborationMemberHistory';
+import { type AgentTeamEntry, OPEN_AGENT_TEAM } from '../navigation';
+import { application, browserHost, teamApi } from '../ports';
+import type { DiscussionQuote } from '../quote';
 import AgentTeamSettingsDialog, {
   AGENT_TEAM_SETTINGS_CHANGED,
 } from '../settings/AgentTeamSettingsDialog';
-import { useExtensionAvailability } from '../state';
-import { i18nService } from '../ui';
-import { useOwnerDocument, useOwnerWindow } from '../ui';
-import type { RootState } from '../state';
-import { store } from '../state';
-import { LoadingDots } from '../ui';
-
-import CollaborationMemberHistory from '../collaboration/CollaborationMemberHistory';
-import { type AgentTeamEntry, OPEN_AGENT_TEAM } from '../navigation';
-import { COMPOSER_FRAME_CLASS, COMPOSER_SURFACE_CLASS, COMPOSER_TEXTAREA_CLASS } from '../ui';
-import { LocalSpeechInputButton } from '../ui';
-import type { DiscussionQuote } from '../quote';
-import { RunControlButton } from '../ui';
 import { COLLABORATION_PALETTE } from '../shared/collaborationPalette';
 import { stopButtonClassName } from '../shared/stopButtonStyles';
+import {
+  addDraftMessageQuote,
+  coworkService,
+  OpenClawExtensionId,
+  type RootState,
+  store,
+  useExtensionAvailability,
+  useSelector,
+} from '../state';
+import {
+  COMPOSER_FRAME_CLASS,
+  COMPOSER_SURFACE_CLASS,
+  COMPOSER_TEXTAREA_CLASS,
+  i18nService,
+  LoadingDots,
+  LocalSpeechInputButton,
+  RunControlButton,
+  useOwnerDocument,
+  useOwnerWindow,
+} from '../ui';
 import DiscussionActionsMenu from './DiscussionActionsMenu';
 import { discussionQuestionAgents, discussionRunningAgents } from './discussionActivity';
 import { formatDiscussionExportMessage } from './discussionExport';
@@ -56,15 +63,15 @@ import {
   deleteDiscussionDraft,
   discussionPreparationRecoveryId,
   getDiscussionDraft,
+  reconcileDiscussionPreparation,
   settleDiscussionDraft,
   settleDiscussionDraftFromRun,
-  reconcileDiscussionPreparation,
   updateDiscussionDraft,
   useDiscussionDraft,
 } from './teamDiscussionDraft';
+import { acquireTeamDiscussionFocus } from './teamDiscussionFocus';
 import TeamDiscussionMembersPanel from './TeamDiscussionMembersPanel';
 import TeamDiscussionMessageRow from './TeamDiscussionMessage';
-import { acquireTeamDiscussionFocus } from './teamDiscussionFocus';
 import { TEAM_ROOMS_CHANGED } from './teamDiscussionNavigation';
 import {
   DISCUSSION_PENDING_LIMIT,
@@ -141,9 +148,8 @@ export default function TeamDiscussionView({
 }) {
   const ownerDocument = useOwnerDocument();
   const ownerWindow = useOwnerWindow();
-  const agents = useSelector((state: RootState) => state.agent.agents).filter(
-    agent => agent.enabled && !agent.deletedAt,
-  );
+  const profiles = useSelector((state: RootState) => state.agent.agents);
+  const agents = profiles.filter(agent => agent.enabled && !agent.deletedAt);
   const draftId = useRef(entry.roomId ?? entry.draftId ?? crypto.randomUUID());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState(defaultAgentTeamSettings);
@@ -164,7 +170,7 @@ export default function TeamDiscussionView({
   const [messages, setMessages] = useState<TeamDiscussionMessage[]>([]);
   const [title, setTitle] = useState('');
   const [cwd, setCwd] = useState(entry.cwd ?? '');
-  const [members, setMembers] = useState<string[]>([]);
+  const [chosenMembers, setMembers] = useState<string[]>([]);
   const draft = useDiscussionDraft(draftId.current, entry.draft);
   const { text, quotes, attachments, selected } = draft;
   const rounds = draft.pending?.rounds ?? draft.rounds ?? limits.defaultRounds;
@@ -232,6 +238,65 @@ export default function TeamDiscussionView({
     enabled,
     disabledRevision,
   } = useExtensionAvailability(OpenClawExtensionId.AGENT_TEAM);
+  const sourcePermission = useSelector((state: RootState) => {
+    const source = state.cowork?.currentSession;
+    return source?.id === entry.sourceSessionId ? source?.permissionMode : undefined;
+  });
+  const pickerOpen = enabled && viewActive && mode === 'group' && !room && !entry.roomId;
+  const pickerPermission = entry.sourceSessionId ? sourcePermission : permission;
+  const pickerContext = useMemo(
+    () =>
+      pickerOpen
+        ? { sourceSessionId: entry.sourceSessionId, permissionMode: pickerPermission }
+        : null,
+    [entry.sourceSessionId, pickerOpen, pickerPermission],
+  );
+  const [candidateList, setCandidateList] = useState<{
+    context: typeof pickerContext;
+    candidates: TeamMemberCandidate[];
+  }>();
+  useEffect(() => {
+    if (!pickerContext) return;
+    const host = browserHost();
+    const resources = host.resources.child();
+    let version = 0;
+    const refresh = async () => {
+      const requestVersion = ++version;
+      const isCurrent = () => !resources.signal.aborted && requestVersion === version;
+      let candidates: TeamMemberCandidate[] | undefined;
+      try {
+        let { permissionMode } = pickerContext;
+        const { sourceSessionId } = pickerContext;
+        if (!permissionMode && sourceSessionId) {
+          const details = await host.application.sessions.getDetails(sourceSessionId);
+          if (details.session?.id === sourceSessionId) permissionMode = details.session.permissionMode;
+        }
+        if (!isCurrent()) return;
+        if (permissionMode) {
+          const result = await teamApi.memberCandidates({ useCase: 'discussion', permissionMode });
+          if (result.success && Array.isArray(result.value)) candidates = result.value;
+        }
+      } catch {
+        // Older hosts and unavailable runtime inventory fall back to the saved roster.
+      }
+      if (isCurrent()) {
+        setCandidateList(candidates ? { context: pickerContext, candidates } : undefined);
+      }
+    };
+    void refresh();
+    resources.listen(ownerWindow, 'focus', refresh);
+    resources.listen(window, 'config-updated', refresh);
+    return resources.dispose;
+  }, [ownerWindow, pickerContext, profiles]);
+  const memberCandidates =
+    candidateList?.context === pickerContext
+      ? candidateList.candidates.filter(candidate =>
+          !profiles.some(profile =>
+            profile.id === candidate.id && (!profile.enabled || profile.deletedAt),
+          ),
+        )
+      : agents;
+  const members = chosenMembers.filter(id => memberCandidates.some(candidate => candidate.id === id));
   useEffect(() => {
     setSettingsOpen(false);
   }, [disabledRevision]);
@@ -404,7 +469,7 @@ export default function TeamDiscussionView({
       !!draft.submissionAttemptId ||
       !enabled ||
       !text.trim() ||
-      (!room && (!cwd || members.length < 2)) ||
+      (!room && (!cwd || members.length < 2 || selected.some(id => !members.includes(id)))) ||
       (!draft.pending &&
         (queueContext ? !queueAvailable : summaryUnsettled || (!!room && room.state !== 'ready')))
     );
@@ -906,7 +971,7 @@ export default function TeamDiscussionView({
               <fieldset>
                 <legend>{t('teamMembers')}</legend>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {agents.map(agent => (
+                  {memberCandidates.map(agent => (
                     <label key={agent.id} className={button}>
                       <input
                         type="checkbox"
@@ -1243,7 +1308,7 @@ export default function TeamDiscussionView({
                   }}
                   members={
                     room?.members ??
-                    agents
+                    memberCandidates
                       .filter(agent => members.includes(agent.id))
                       .map(agent => ({ agentId: agent.id, name: agent.name }))
                   }

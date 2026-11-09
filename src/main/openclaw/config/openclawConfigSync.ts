@@ -11,6 +11,7 @@ import {
   type AgentRuntimeSettings,
   createDefaultAgentRuntimeSettings,
 } from '../../../shared/agents/agentRuntimeSettings';
+import { isReservedRuntimeAgentId } from '../../../shared/agents/runtimeAgents';
 import {
   BrowserMode,
   type BrowserMode as BrowserModeValue,
@@ -56,6 +57,7 @@ import {
 } from './agents/agentProjection';
 import { resolveManagedAgentWorkspace, resolveManagedAgentWorkspaceRoot } from './agents/agentWorkspace';
 import { seedMainRoleFiles } from './agents/mainRoleFiles';
+import { projectRuntimeAgentEntries } from './agents/runtimeAgentProjection';
 import type { LanguageModelCatalogAddition } from './appConfigSignature';
 import {
   buildManagedOpenClawSurfaces,
@@ -443,6 +445,15 @@ export class OpenClawConfigSync {
       }
       if (!isRecord(existing)) throw new Error('The existing native configuration is unavailable.');
       const next = projectLoggedOutOpenClawConfig(existing, () => this.resolveNonBuiltinDefault(existing));
+      const nativeAgents = configRecord(next.agents);
+      const nativeEntries = configRecord(nativeAgents.entries);
+      const settings = this.getExternalAgentSettings();
+      if (Object.values(settings.agents).some(target => target.enabled) ||
+          Object.keys(nativeEntries).some(isReservedRuntimeAgentId)) {
+        next.agents = { ...nativeAgents, defaults: { ...configRecord(nativeAgents.defaults), skipBootstrap: true },
+          entries: projectRuntimeAgentEntries({ stateDir: this.engineManager.getStateDir(), settings, entries: nativeEntries,
+            protectedAgentIds: new Set((this.getAgents?.() ?? []).map(agent => normalizeOpenClawAgentId(agent.id))) }) };
+      }
       if (containsBuiltinCredentialRef(next)) {
         throw new Error('The native configuration still references the built-in model credential.');
       }
@@ -723,8 +734,13 @@ export class OpenClawConfigSync {
       ...agents,
       defaults: {
         ...defaults,
+        skipBootstrap: true,
         embeddedAgent: buildManagedOpenClawEmbeddedAgentConfig(defaults.embeddedAgent),
       },
+      entries: projectRuntimeAgentEntries({ stateDir: this.engineManager.getStateDir(),
+        settings: this.getExternalAgentSettings(), entries: configRecord(agents.entries),
+        previousEntries: configRecord(configRecord(previousConfig?.agents).entries),
+        protectedAgentIds: new Set((this.getAgents?.() ?? []).map(agent => normalizeOpenClawAgentId(agent.id))) }),
     };
     if (this.getSpeechModelSettings) {
       const speechSecretsChanged = applyManagedSpeechModelConfiguration(config, this.getSpeechModelSettings(), this.engineManager.getStateDir());
@@ -1237,10 +1253,13 @@ export class OpenClawConfigSync {
     defaultPrimaryModel: string,
     availableModelRefs: ReadonlySet<string>,
     mainWorkspaceDir: string,
-    externalAgentSettings: ExternalAgentSettings,
+    externalAgentSettings: ExternalAgentSettings = createDefaultExternalAgentSettings(),
   ): { ownership: 'explicit'; entries: Record<string, Record<string, unknown>> } {
     const agents = this.getAgents?.() ?? [];
     const mainAgent = agents.find(agent => agent.id === 'main');
+    const externalEntries = buildManagedExternalAgentEntries(mainWorkspaceDir, externalAgentSettings);
+    if (agents.some(agent => Object.hasOwn(externalEntries, normalizeOpenClawAgentId(agent.id))))
+      throw new Error('agentExecutionTargetConflict');
 
     const list = [
       mainAgent
@@ -1259,7 +1278,7 @@ export class OpenClawConfigSync {
         fallbackPrimaryModel: defaultPrimaryModel,
       }),
       ...Object.entries(
-        buildManagedExternalAgentEntries(mainWorkspaceDir, externalAgentSettings),
+        externalEntries,
       ).map(([id, entry]) => ({ id, ...entry })),
     ];
 
@@ -1286,7 +1305,10 @@ export class OpenClawConfigSync {
       }),
     );
 
-    return { ownership: 'explicit', entries };
+    return { ownership: 'explicit', entries: projectRuntimeAgentEntries({
+      stateDir: this.engineManager.getStateDir(), settings: externalAgentSettings, entries,
+      protectedAgentIds: new Set(agents.map(agent => normalizeOpenClawAgentId(agent.id))),
+    }) as Record<string, Record<string, unknown>> };
   }
 
   /** Stage private bytes next to the live file so the Gateway sees one atomic rename. */

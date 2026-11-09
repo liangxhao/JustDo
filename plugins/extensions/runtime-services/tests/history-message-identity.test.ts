@@ -16,6 +16,7 @@ vi.mock('openclaw/plugin-sdk/ssrf-runtime', () => ({
   ssrfPolicyFromHttpBaseUrlAllowedHostname: vi.fn(),
 }));
 vi.mock('../admission', () => ({ registerExecutionAdmission: () => ({ read: vi.fn() }) }));
+vi.mock('../session-policy-owner', () => ({ registerSessionPolicyOwner: vi.fn() }));
 vi.mock('../custody/service', () => ({ registerCustody: vi.fn() }));
 vi.mock('../sdk/owner-provider', () => ({ registerOwnerProvider: vi.fn() }));
 vi.mock('../sdk/provider', () => ({ registerRuntimeServicesProvider: vi.fn() }));

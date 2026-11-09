@@ -1634,7 +1634,12 @@ const Settings: React.FC<SettingsProps> = ({
   const renderTabContent = () => {
     switch (activeTab) {
       case 'agents':
-        return <AgentManager leaveGuard={agentLeaveGuard} />;
+        return (
+          <AgentManager
+            leaveGuard={agentLeaveGuard}
+            savedExternalAgents={initialExternalAgentSettings?.agents}
+          />
+        );
       case 'general':
         return (
           <GeneralSettingsPage

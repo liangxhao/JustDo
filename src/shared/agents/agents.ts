@@ -1,8 +1,16 @@
-/** Direct user conversations always belong to main; peers are task-internal sessions. */
+import {
+  AgentExecutionRuntimeId,
+  type AgentExecutionSelection,
+  parseAgentExecutionSelection,
+  RuntimeModelKind,
+} from './agentExecutionSelection';
+
+/** Direct user conversations default to main; peers are task-internal sessions. */
 export const MAIN_USER_AGENT_ID = 'main';
 
 export const AgentIpc = {
   List: 'agents:list',
+  Runtimes: 'agents:runtimes',
   Save: 'agents:save',
   Delete: 'agents:delete',
   ReadFile: 'agents:readFile',
@@ -34,6 +42,8 @@ export interface Agent {
   isDefault: boolean;
   createdAt: number;
   updatedAt: number;
+  executionSelection?: AgentExecutionSelection;
+  executionRevision?: number;
 }
 
 export interface AgentProfileInput {
@@ -44,13 +54,30 @@ export interface AgentProfileInput {
   model: string;
   enabled: boolean;
   isDefault: boolean;
+  executionSelection?: AgentExecutionSelection;
+  executionRevision?: number;
 }
 
-export type AgentResult<T> = { success: true; value: T } | { success: false; error: string };
+export type AgentResult<T> = { success: true; value: T } |
+  { success: false; error: string; executionRevision?: number };
 export interface AgentFileSnapshot {
   content: string;
   missing: boolean;
   workspace: string;
+}
+
+/** OpenClaw's typed choice and its legacy configuration projection share one model. */
+export function normalizeAgentProfileExecutionSelection(input: AgentProfileInput): AgentProfileInput {
+  if (input.executionSelection === undefined) return input;
+  const executionSelection = parseAgentExecutionSelection(input.executionSelection);
+  if (executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw)
+    return { ...input, executionSelection };
+  if (input.id === MAIN_USER_AGENT_ID && executionSelection.model.kind !== RuntimeModelKind.RuntimeDefault)
+    throw new Error('agentExecutionModelInvalid');
+  const model = executionSelection.model.kind === RuntimeModelKind.Provider
+    ? executionSelection.model.ref : '';
+  if (model.length > 256) throw new Error('agentInvalidModel');
+  return { ...input, model, executionSelection };
 }
 
 export function parseAgentProfile(value: unknown): AgentProfileInput {
@@ -74,7 +101,12 @@ export function parseAgentProfile(value: unknown): AgentProfileInput {
   }
   if (input.model && !/^[^\s/]+\/\S+$/.test(input.model as string))
     throw new Error('agentInvalidModel');
-  return {
+  if (input.executionRevision !== undefined &&
+    (!Number.isSafeInteger(input.executionRevision) || (input.executionRevision as number) < 0))
+    throw new Error('agentExecutionSelectionInvalid');
+  if (input.executionSelection !== undefined && input.executionRevision === undefined)
+    throw new Error('agentExecutionRevisionRequired');
+  return normalizeAgentProfileExecutionSelection({
     ...(input.id ? { id: input.id as string } : {}),
     name: (input.name as string).trim(),
     description: (input.description as string).trim(),
@@ -82,7 +114,11 @@ export function parseAgentProfile(value: unknown): AgentProfileInput {
     model: (input.model as string).trim(),
     enabled: input.enabled,
     isDefault: input.isDefault,
-  };
+    ...(input.executionSelection !== undefined
+      ? { executionSelection: parseAgentExecutionSelection(input.executionSelection),
+          executionRevision: input.executionRevision as number }
+      : {}),
+  });
 }
 
 export interface AgentHandoffSource {
