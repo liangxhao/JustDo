@@ -2153,6 +2153,8 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.agents.defaults.compaction).toMatchObject({
       mode: 'safeguard',
       timeoutSeconds: 30 * 60,
+      keepRecentTokens: 8_000,
+      recentTurnsPreserve: 1,
       memoryFlush: {
         enabled: false,
       },
@@ -2160,7 +2162,6 @@ describe('OpenClaw auth logout config sync', () => {
         enabled: true,
       },
     });
-    expect(config.agents.defaults.compaction).not.toHaveProperty('keepRecentTokens');
     expect(config.agents.defaults.modelSelectionScope).toBe('session');
   });
 
@@ -2418,6 +2419,30 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.tools.deny).toContain('ask_user');
     expect(JSON.stringify(config.plugins.entries['ask-user-question'])).not.toContain('callback');
     expect(JSON.stringify(config.plugins.entries['ask-user-question'])).not.toContain('secret');
+  });
+
+  test('publishes the configured retry count and preserves other Runtime Services settings', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-retry-projection-'));
+    temporaryDirectories.push(directory);
+    const configPath = path.join(directory, 'openclaw.json');
+    expect(writeMinimalConfig(configPath, 'startup').ok).toBe(true);
+    const existing = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const runtimeServices = existing.plugins.entries['runtime-services'];
+    expect(runtimeServices.config.settledFinalizationMaxRetries).toBe(20);
+    const replySpeech = { baseUrl: 'http://127.0.0.1:8800/v1', model: 'test-voice', speakerVoice: 'fixture' };
+    runtimeServices.config.replySpeech = replySpeech;
+    fs.writeFileSync(configPath, JSON.stringify(existing));
+
+    const settings = createDefaultAgentRuntimeSettings();
+    settings.automaticErrorRetry.maxContinuations = 50;
+    expect(writeMinimalConfig(configPath, 'agent-runtime-settings-change', 'ask', BrowserMode.Isolated, [], settings).ok)
+      .toBe(true);
+
+    const updated = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    expect(updated.plugins.entries['runtime-services']).toEqual({
+      ...runtimeServices,
+      config: { settledFinalizationMaxRetries: 50, replySpeech },
+    });
   });
 
   test('a second no-model sync restores AskUserQuestion and removes unavailable plugins', () => {
@@ -2964,7 +2989,7 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.secrets.providers).not.toHaveProperty('justdo_login');
     expect(config.customFeature).toEqual(existing.customFeature);
     expect(config.models.catalogRefresh).toEqual({ enabled: false });
-    expect(config.agents.defaults.compaction).not.toHaveProperty('keepRecentTokens');
+    expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000, recentTurnsPreserve: 1 });
     expect(config.agents.defaults.modelSelectionScope).toBe('session');
     expect(config.agents.defaults.subagents).toMatchObject({
       allowAgents: ['worker'],
@@ -3360,7 +3385,7 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.agents.defaults.model.primary).toBe('custom-provider/custom-model');
     expect(config.agents.defaults).not.toHaveProperty('thinkingDefault');
     expect(config.agents.defaults.compaction.memoryFlush).toEqual({ enabled: false });
-    expect(config.agents.defaults.compaction).not.toHaveProperty('keepRecentTokens');
+    expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000, recentTurnsPreserve: 1 });
     expect(config.gateway).toEqual({ mode: 'local', bind: 'loopback', customSetting: 'keep-me', controlUi: { enabled: false, allowExternalEmbedUrls: true } });
     expect(config.customFeature).toEqual({ enabled: true });
 

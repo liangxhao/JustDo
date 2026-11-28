@@ -816,7 +816,8 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
           if (attempt.disposition !== RetryDisposition.Final && isRetryFailureStreamCopy(value)) return;
           if (attempt.disposition !== RetryDisposition.Final && value.kind === 'agent' &&
               value.event.stream === 'lifecycle' && value.event.data.phase === 'finishing' &&
-              value.event.data.livenessState === 'blocked' && isKnownAutomaticRetryFailureCopy(value.event.data.error)) {
+              value.event.data.livenessState === 'blocked' &&
+              isKnownAutomaticRetryFailureCopy(value.event.data.error, expectedSessionId)) {
             const { error: _error, ...data } = value.event.data;
             value = { ...value, event: { ...value.event, data } };
           }

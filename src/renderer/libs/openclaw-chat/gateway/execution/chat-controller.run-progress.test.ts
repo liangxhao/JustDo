@@ -976,25 +976,28 @@ describe('native run progress through the chat controller', () => {
     });
   });
 
-  test('shows the native retry count and countdown, then clears them when work resumes', () => {
+  test.each(['overloaded', 'settled_finalization'])('tracks %s retries until model progress resumes', reason => {
     emit('run_status', {
       phase: 'retrying',
-      reason: 'overloaded',
+      reason,
       retryAttempt: 2,
       maxRetries: 3,
       delayMs: 8_000,
     });
     expect(controller.state.runActivity).toMatchObject({
       stage: 'retrying',
+      retryReason: reason,
       retryAttempt: 2,
       maxRetries: 3,
       retryAt: 9_000,
     });
     expect(runProgressDetail(controller.state.runActivity!, 5_000)).toContain('4');
-    emit('item', progressItem({ kind: 'model', receivedChars: 150 }));
-    expect(controller.state.runActivity).toMatchObject({ stage: 'receiving-model' });
+    emit('run_status', { phase: 'starting_model' });
+    expect(controller.state.runActivity).toMatchObject({ stage: 'starting-model' });
     expect(controller.state.runActivity).not.toHaveProperty('retryAt');
     expect(controller.state.runActivity).not.toHaveProperty('retryAttempt');
+    emit('item', progressItem({ kind: 'model', receivedChars: 150 }));
+    expect(controller.state.runActivity).toMatchObject({ stage: 'receiving-model', progress: { receivedChars: 150 } });
   });
 
   test('updates model counters without alternating a visible thinking/reply label', () => {

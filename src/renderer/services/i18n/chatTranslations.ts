@@ -3,7 +3,7 @@ import { PRODUCT_NAME } from '@shared/productMetadata';
 export const chatTranslations = {
   zh: {
     coworkErrorRetryChecking: '正在检查执行状态…',
-    coworkErrorRetryProgress: '正在调整方法（{attempt}/{max}）',
+    coworkErrorRetryPreparing: '正在准备重试…',
     coworkReservedSession: '此会话仅用于内部存储，无法作为聊天打开。',
     exportSession: '导出对话',
     coworkSummaryTitle: '摘要',
@@ -367,6 +367,7 @@ export const chatTranslations = {
     coworkProgressUpdatedAgo: '{seconds} 秒前更新',
     coworkErrorDetails: '错误详情',
     coworkErrorCollapse: '收起详情',
+    coworkOutputCutoff: '模型输出达到长度上限，部分工作可能尚未完成。',
     coworkCopyError: '复制错误信息',
     coworkWaitingSlowActive: '仍在处理中，暂未收到新内容…',
     coworkWaitingLong: '等待时间较长，任务仍在运行…',
@@ -781,7 +782,7 @@ export const chatTranslations = {
   },
   en: {
     coworkErrorRetryChecking: 'Checking execution status…',
-    coworkErrorRetryProgress: 'Adjusting the approach ({attempt}/{max})',
+    coworkErrorRetryPreparing: 'Preparing to retry…',
     coworkReservedSession: 'This session is reserved for internal storage and cannot be opened as a chat.',
     exportSession: 'Export conversation',
     coworkSummaryTitle: 'Summary',
@@ -1163,6 +1164,7 @@ export const chatTranslations = {
     coworkProgressUpdatedAgo: 'Updated {seconds}s ago',
     coworkErrorDetails: 'Error details',
     coworkErrorCollapse: 'Show less',
+    coworkOutputCutoff: 'The model was cut off at its output token limit. Some work may be unfinished.',
     coworkCopyError: 'Copy error',
     coworkWaitingSlowActive: 'Still working. No new content yet…',
     coworkWaitingLong: 'This is taking longer than usual. The task is still running…',

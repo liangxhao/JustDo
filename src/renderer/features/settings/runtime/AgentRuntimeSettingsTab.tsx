@@ -336,7 +336,8 @@ const AgentRuntimeSettingsTab: React.FC<Props> = ({
       >
         <SettingRow
           label={i18nService.t('automaticErrorRetryMaxContinuationsTitle')}
-          description={i18nService.t('automaticErrorRetryMaxContinuationsDescription')}
+          description={i18nService.t('automaticErrorRetryMaxContinuationsDescription')
+            .replace('{max}', String(AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS))}
         >
           <NumberControl
             label={i18nService.t('automaticErrorRetryMaxContinuationsTitle')}

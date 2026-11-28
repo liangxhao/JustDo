@@ -324,6 +324,10 @@ export class AutomaticErrorRetryCoordinator {
         attempt: chain.presentation.attempt,
         signal: chain.controller.signal,
         retryDelayMs: this.dependencies.retryDelayMs,
+        onBackoff: retryAt => {
+          chain.presentation.retryAt = retryAt;
+          this.publish(chain);
+        },
         rules: this.rules,
       });
       if (!this.activeOperation(chain, operation)) return;
@@ -344,6 +348,7 @@ export class AutomaticErrorRetryCoordinator {
       });
       chain.currentRunId = runId;
       this.runs.set(runId, chain);
+      delete chain.presentation.retryAt;
       chain.presentation.phase = AutomaticErrorRetryPhase.Preparing;
       this.publish(chain);
       let result: AutomaticErrorRetryLaunchResult;
@@ -397,6 +402,7 @@ export class AutomaticErrorRetryCoordinator {
   private finish(chain: Chain, phase: AutomaticErrorRetryPhase, retainUncertain = false): void {
     chain.closed = true;
     chain.operation = undefined;
+    delete chain.presentation.retryAt;
     chain.presentation.phase = phase;
     if (!retainUncertain) chain.launches.clear();
     if (chain.launches.size === 0) {

@@ -697,6 +697,7 @@ export class OpenClawConfigSync {
     configPath: string,
     workspaceInventory: WorkspaceExtensionInventory | undefined,
     extensionSources: OpenClawExtensionSources,
+    maxContinuations: number,
     previousConfig?: Record<string, unknown> | null,
   ): void {
     this.nativeMcpDataReceipt = projectNativeMcpData(config, this.getNativeMcpDataBindings?.() ?? [],
@@ -732,6 +733,24 @@ export class OpenClawConfigSync {
       const tts = mergeLocalSpeechExtensionTtsConfig(config.tts, this.getLocalSpeechExtensionTtsConfig());
       if (tts) config.tts = tts;
       else delete config.tts;
+    }
+    const plugins = configRecord(config.plugins);
+    const entries = configRecord(plugins.entries);
+    const runtimeServices = entries[OpenClawExtensionId.RUNTIME_SERVICES];
+    if (isRecord(runtimeServices)) {
+      config.plugins = {
+        ...plugins,
+        entries: {
+          ...entries,
+          [OpenClawExtensionId.RUNTIME_SERVICES]: {
+            ...runtimeServices,
+            config: {
+              ...configRecord(runtimeServices.config),
+              settledFinalizationMaxRetries: maxContinuations,
+            },
+          },
+        },
+      };
     }
     // Reply preparation consumes admitted runtime configuration, not a
     // channel dispatcher's temporary projection. Set the surface policy here.
@@ -1185,7 +1204,8 @@ export class OpenClawConfigSync {
         },
       };
     }
-    this.applyManagedRuntimeConfiguration(configToPersist, configPath, workspaceInventory, extensionSources, existingConfig);
+    this.applyManagedRuntimeConfiguration(configToPersist, configPath, workspaceInventory, extensionSources,
+      agentRuntimeSettings.automaticErrorRetry.maxContinuations, existingConfig);
     const verified = this.publishProjectedConfig(configPath, currentContent, existingConfig, configToPersist,
       undefined, builtinCredentialSessionId !== undefined);
     if (!verified.ok) return verified;
@@ -1537,7 +1557,8 @@ export class OpenClawConfigSync {
         previousConfig.meta,
       );
     }
-    this.applyManagedRuntimeConfiguration(minimalConfig, configPath, workspaceInventory, extensionSources);
+    this.applyManagedRuntimeConfiguration(minimalConfig, configPath, workspaceInventory, extensionSources,
+      agentRuntimeSettings.automaticErrorRetry.maxContinuations);
     minimalConfig = projectManagedOpenClawExecNotifications(
       projectManagedOpenClawBrowserConfig(withComputerControlPolicy(minimalConfig)),
     );
@@ -1556,7 +1577,8 @@ export class OpenClawConfigSync {
         const sanitizedConfig = withComputerControlPolicy(
           buildLoginScopedOpenClawConfig(previousConfig, minimalConfig),
         );
-        this.applyManagedRuntimeConfiguration(sanitizedConfig, configPath, workspaceInventory, extensionSources);
+        this.applyManagedRuntimeConfiguration(sanitizedConfig, configPath, workspaceInventory, extensionSources,
+          agentRuntimeSettings.automaticErrorRetry.maxContinuations);
         return publish(sanitizedConfig);
       } catch (error) {
         return {
@@ -1740,7 +1762,8 @@ export class OpenClawConfigSync {
             ),
           );
           const mergedConfig = projectManagedOpenClawExecNotifications(mergedBrowserConfig);
-          this.applyManagedRuntimeConfiguration(mergedConfig, configPath, workspaceInventory, extensionSources);
+          this.applyManagedRuntimeConfiguration(mergedConfig, configPath, workspaceInventory, extensionSources,
+            agentRuntimeSettings.automaticErrorRetry.maxContinuations);
           const configToWrite = withComputerControlPolicy(mergedConfig);
           return publish(configToWrite);
         }

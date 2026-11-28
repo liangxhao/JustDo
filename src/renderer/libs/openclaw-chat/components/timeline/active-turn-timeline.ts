@@ -76,7 +76,7 @@ import { type ToolResultScope, withToolResultScope } from '../tools/tool-result-
 import { renderCompactionMessage } from './compaction-divider';
 import { disclosureContent } from './disclosure-content';
 import { REVIEW_OPEN_EVENT } from './review-navigation';
-import { runProgressDetail, runProgressLabelKeys } from './run-progress-label';
+import { retryProgressDetail, runProgressDetail, runProgressLabelKeys } from './run-progress-label';
 
 function summaryLabel(item: ProcessSummaryTimelineItem): string {
   if (item.thinkingCount > 0 && item.toolCount > 0) {
@@ -923,13 +923,15 @@ export function renderTimelineItem(
   }
   if (item.kind === 'waiting') {
     if (item.notice?.kind === 'outcome-unconfirmed') return renderWaitingStatus(item.notice);
+    const retryAt = item.retry?.retryAt ??
+      (item.activity?.retryReason === 'settled_finalization' ? item.activity.retryAt : undefined);
+    const labelKey = item.labelKey ?? (retryAt !== undefined && now >= retryAt
+      ? 'coworkErrorRetryPreparing' : runProgressLabelKeys[item.stage ?? 'starting']);
     return renderReadingIndicatorGroup({
       showAvatar,
       assistantAvatar,
-      label: item.notice
-        ? waitingStatusLabel(item.notice)
-        : i18nService.t(runProgressLabelKeys[item.stage ?? 'starting']),
-      detail: runProgressDetail(item.activity, now),
+      label: item.notice ? waitingStatusLabel(item.notice) : i18nService.t(labelKey),
+      detail: item.retry ? retryProgressDetail(item.retry, now) : runProgressDetail(item.activity, now),
       warning: item.notice?.tone === 'warning',
       elapsed:
         item.startedAt === undefined

@@ -28,7 +28,7 @@ import type {
   ThinkingItem,
   ToolItem,
 } from '../chat-transcript-state';
-import type { RunActivity, RunProgressStage, WaitingStatusProjection } from '../turn/run-activity';
+import type { RunActivity, RunProgressStage, RunRetryProgress, WaitingStatusProjection } from '../turn/run-activity';
 import { projectProcessVisibility } from './process-visibility';
 
 export interface ProcessSummaryTimelineItem {
@@ -95,6 +95,8 @@ export interface WaitingTimelineItem {
   key: string;
   startedAt?: number;
   stage?: RunProgressStage;
+  labelKey?: 'coworkErrorRetryChecking' | 'coworkErrorRetryPreparing';
+  retry?: RunRetryProgress;
   notice?: WaitingStatusProjection;
   activity?: Readonly<RunActivity>;
 }

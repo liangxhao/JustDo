@@ -1,0 +1,6 @@
+{
+  "defaultMaxContinuations": 20,
+  "maxContinuations": 50,
+  "delayStepMs": 5000,
+  "maxDelayMs": 15000
+}

@@ -1,8 +1,16 @@
+import {
+  AutomaticErrorRetryDisposition as Disposition,
+  AutomaticErrorRetryPhase as Phase,
+  type AutomaticErrorRetryPresentation,
+} from '@shared/cowork/automaticErrorRetry';
+import { isKnownAutomaticRetryFailureCopy } from '@shared/openclaw/automaticErrorRetryDisplay';
 import { FAILED_RUN_MESSAGE_FLAG } from '@shared/openclaw/runFailureDisplay';
 import { describe, expect, it } from 'vitest';
 
 import type { AssistantTurn } from '../model/chat-transcript-state';
-import { projectRetryFailureMessages, projectRetryFailureTurn } from './automatic-error-retry-display';
+import type { WaitingTimelineItem } from '../model/timeline/project-turn-items';
+import { createRunActivity } from '../model/turn/run-activity';
+import { projectRetryFailureMessages, projectRetryFailureTurn, projectRetryWaitingItem } from './automatic-error-retry-display';
 
 const failure = {
   role: 'assistant', content: [{ type: 'text', text: 'terminal failure' }],
@@ -10,6 +18,34 @@ const failure = {
 };
 
 describe('automatic error retry display projection', () => {
+  it('hands the waiting row to the exact retry successor when its native progress starts', () => {
+    const run = {
+      chainId: 'chain', attempt: 0, maxContinuations: 2, runId: 'original', clientTurnId: 'original',
+      sessionKey: 'session-key', nativeSessionId: 'native-session', lifecycleRevision: 'revision',
+      disposition: Disposition.Superseded,
+    };
+    const presentation: AutomaticErrorRetryPresentation = {
+      sessionId: 'product-session', chainId: 'chain', revision: 3, phase: Phase.Running,
+      attempt: 1, maxContinuations: 2, runs: [run, {
+        ...run, attempt: 1, runId: 'successor', clientTurnId: 'successor', disposition: Disposition.Pending,
+      }],
+    };
+    const turn: AssistantTurn = {
+      runId: 'successor', sessionId: 'native-session', sessionKey: 'session-key', lifecycleGeneration: null,
+      id: 'turn', status: 'running', lastAgentSeq: 1, startedAt: 1, toolById: new Map(), items: [],
+    };
+    const waiting = (runId: string): WaitingTimelineItem => ({
+      kind: 'waiting', key: `waiting:${runId}`, activity: { ...createRunActivity(runId, 1), stage: 'starting-model' },
+    });
+
+    expect(projectRetryWaitingItem(presentation, turn, [waiting('original')], false))
+      .toMatchObject({ labelKey: 'coworkErrorRetryPreparing', retry: { retryAttempt: 1, maxRetries: 2 } });
+    expect(projectRetryWaitingItem(presentation, turn, [waiting('successor')], false)).toBeUndefined();
+    const uncertain = { ...presentation, phase: Phase.Unknown };
+    expect(projectRetryWaitingItem(uncertain, turn, [waiting('successor')], false)).toBeUndefined();
+    expect(projectRetryWaitingItem(uncertain, null, [waiting('different')], false)).toBeUndefined();
+  });
+
   it('hides only selected intermediate failure copies and retains tools, media and original messages', () => {
     const tool = { role: 'toolResult', content: 'tool failure details', toolCallId: 'tool' };
     const file = { type: 'file', path: 'output.txt' };
@@ -28,8 +64,8 @@ describe('automatic error retry display projection', () => {
 
   it('filters active terminal copy without changing native status, valid content or tools', () => {
     const terminal = { type: 'terminal', status: 'error', message: 'terminal failure' };
-    const useful = { type: 'content', text: 'Useful partial reply' };
-    const echoed = { type: 'content', text: 'terminal failure' };
+    const useful = { type: 'content', runId: 'run', text: 'Useful partial reply' };
+    const echoed = { type: 'content', runId: 'run', text: 'terminal failure' };
     const tool = { type: 'tool', id: 'tool' };
     const turn = { runId: 'run', status: 'error', items: [useful, echoed, tool, terminal], toolById: new Map() } as unknown as AssistantTurn;
     const projected = projectRetryFailureTurn(turn, new Set(['run']))!;
@@ -59,6 +95,9 @@ describe('automatic error retry display projection', () => {
   it.each([
     'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
     'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',
+    '⚠️ Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
+    'Your request couldn\'t be completed: Auto-compaction could not recover this turn. I kept this conversation mapped to the current session. Please try again, use /compact, or use /new to start a fresh session.' +
+      '\n\nTry starting a fresh session or using a model with a larger context window.',
     "⚠️ Agent couldn't generate a response. Please try again.",
     "Your request couldn't be completed: Agent couldn't generate a response. Please try again.",
   ])('hides native failure copy in public history while retaining partial text and media (%s)', failureCopy => {
@@ -81,5 +120,35 @@ describe('automatic error retry display projection', () => {
     expect(projected[2].content).toEqual([partial, copy, file]);
     expect(projected[3]).toBe(final);
     expect(projected[4]).toBe(conflicting);
+  });
+
+  it.each([
+    'Context overflow: prompt too large for the model',
+    'Context overflow: prompt too large for the model.',
+    'Session reader operation is no longer current',
+    'SessionWorkStartChangedError: Session reader operation is no longer current',
+  ])('removes a standalone short diagnostic and retains authored paragraphs (%s)', failureCopy => {
+    const diagnostic = { type: 'text', text: failureCopy };
+    const partial = { type: 'text', text: `${failureCopy}\n\nUseful partial answer` };
+    const message = {
+      role: 'assistant', stopReason: 'error', content: [diagnostic, partial],
+      __openclaw: { runId: 'run', idempotencyKey: 'run:terminal-error' },
+    };
+
+    const projected = projectRetryFailureMessages([message], new Set(['run']));
+
+    expect(projected[0].content).toEqual([partial]);
+  });
+
+  it('leaves timeout diagnostics and longer authored text outside fixed retry copy', () => {
+    expect(isKnownAutomaticRetryFailureCopy('Auto-compaction timed out before the next model request. Try again or run /compact.')).toBe(false);
+    expect(isKnownAutomaticRetryFailureCopy("Agent couldn't generate a response. Please try again. This is an example.")).toBe(false);
+  });
+
+  it('recognizes the projection diagnostic only for its expected native session', () => {
+    const copy = 'Session transcript projection is rebuilding: native-id';
+    expect(isKnownAutomaticRetryFailureCopy(copy, 'native-id')).toBe(true);
+    expect(isKnownAutomaticRetryFailureCopy(copy, 'other-id')).toBe(false);
+    expect(isKnownAutomaticRetryFailureCopy(copy)).toBe(false);
   });
 });

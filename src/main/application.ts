@@ -1385,6 +1385,7 @@ const getExternalClientBackend = (): ExternalAgentBackendFactory => {
       getRouter: getCoworkEngineRouter,
       getRuntime: getOpenClawRuntimeAdapter,
       ensureReady: ensureOpenClawRunningForCowork,
+      waitForConfigUpdates: waitForCoworkConfigUpdates,
     }),
   });
   return externalClientBackend;

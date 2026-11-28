@@ -1,3 +1,5 @@
+import retryPolicy from './automaticErrorRetryPolicy.json';
+
 /** Application-owned retry presentation; native history and terminals remain authoritative. */
 export const AutomaticErrorRetryPhase = {
   Eligible: 'eligible',
@@ -54,6 +56,8 @@ export interface AutomaticErrorRetryPresentation {
   phase: AutomaticErrorRetryPhase;
   attempt: number;
   maxContinuations: number;
+  /** Live backoff deadline in epoch milliseconds. Run receipts do not store it. */
+  retryAt?: number;
   runs: AutomaticErrorRetryPresentedRun[];
 }
 
@@ -68,5 +72,5 @@ export const AutomaticErrorRetryIpc = {
   Changed: 'execution:error-retry:changed',
 } as const;
 
-export const AUTOMATIC_ERROR_RETRY_DEFAULT_MAX_CONTINUATIONS = 3;
-export const AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS = 3;
+export const AUTOMATIC_ERROR_RETRY_DEFAULT_MAX_CONTINUATIONS = retryPolicy.defaultMaxContinuations;
+export const AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS = retryPolicy.maxContinuations;

@@ -50,6 +50,7 @@ function fixture(progressTimeoutMs?: number) {
         }) as unknown as CoworkEngineRouter,
       getRuntime: () => runtime as OpenClawRuntimeAdapter,
       ensureReady: async () => ({ phase: 'running' }),
+      waitForConfigUpdates: async () => {},
     },
     { progressTimeoutMs },
   );

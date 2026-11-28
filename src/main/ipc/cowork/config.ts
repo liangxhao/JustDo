@@ -17,6 +17,7 @@ import { isPermissionMode, type PermissionMode } from '../../../shared/security/
 import { type CoworkStore, getDefaultWorkingDirectory } from '../../data/coworkStore';
 import type { CoworkAgentEngine, CoworkEngineRouter } from '../../engine';
 import { removeLegacyWorkspaceSetupFile } from '../../openclaw/config/agents/legacyWorkspaceSetupCleanup';
+import { holdPublishedRetryBudget } from '../../openclaw/config/retryBudgetPublication';
 import type {
   OpenClawEngineManager,
   OpenClawEngineStatus,
@@ -137,44 +138,37 @@ export const registerCoworkConfigHandlers = ({
         }
       };
 
+      const releaseRetryBudget = holdPublishedRetryBudget(store, previous.automaticErrorRetry.maxContinuations);
       try {
-        store.setAgentRuntimeSettings(next);
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Failed to set runtime configuration',
-        };
-      }
+        try {
+          store.setAgentRuntimeSettings(next);
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to set runtime configuration',
+          };
+        }
 
-      // Automatic error retry belongs to Main and has no native configuration projection.
-      if (
-        JSON.stringify({ ...previous, automaticErrorRetry: next.automaticErrorRetry }) ===
-        JSON.stringify(next)
-      ) {
-        return { success: true, changed: true, settings: next };
-      }
-
-      let syncResult: SyncResult;
-      try {
-        syncResult = await syncOpenClawConfig({
-          reason: 'agent-runtime-settings-change',
-        });
-      } catch (error) {
-        return rollback(
-          error instanceof Error ? error.message : 'Runtime configuration synchronization failed.',
-        );
-      }
-
-      if (syncResult.success) {
+        let syncResult: SyncResult;
+        try {
+          syncResult = await syncOpenClawConfig({ reason: 'agent-runtime-settings-change' });
+        } catch (error) {
+          return await rollback(
+            error instanceof Error ? error.message : 'Runtime configuration synchronization failed.',
+          );
+        }
+        if (!syncResult.success) {
+          return await rollback(syncResult.error || 'Runtime configuration synchronization failed.');
+        }
         return {
           success: true,
           changed: true,
           settings: next,
           engineStatus: syncResult.status,
         };
+      } finally {
+        releaseRetryBudget();
       }
-
-      return rollback(syncResult.error || 'Runtime configuration synchronization failed.');
     }),
   );
 

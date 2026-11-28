@@ -1,6 +1,6 @@
 import { i18nService } from '@/services/i18n';
 
-import type { RunActivity, RunProgressStage } from '../../model/turn/run-activity';
+import type { RunActivity, RunProgressStage, RunRetryProgress } from '../../model/turn/run-activity';
 import { resolveToolDisplay } from '../tools/tool-display';
 
 export const runProgressLabelKeys = {
@@ -25,6 +25,18 @@ export const runProgressLabelKeys = {
 const format = (key: string, value: number, field = 'count') =>
   i18nService.t(key).replace(`{${field}}`, value.toLocaleString(i18nService.getLanguage()));
 
+export function retryProgressDetail(retry: RunRetryProgress, now: number): string | undefined {
+  const parts: string[] = [];
+  if (retry.retryAttempt !== undefined && retry.maxRetries !== undefined) {
+    parts.push(i18nService.t('coworkProgressRetryCount')
+      .replace('{attempt}', String(retry.retryAttempt))
+      .replace('{max}', String(retry.maxRetries)));
+  }
+  if (retry.retryAt !== undefined && now < retry.retryAt)
+    parts.push(format('coworkProgressRetryIn', Math.ceil((retry.retryAt - now) / 1_000), 'seconds'));
+  return parts.length ? parts.join(' · ') : undefined;
+}
+
 /** Counters use the existing UI clock and stay outside the live region announcing stages. */
 export function runProgressDetail(
   activity: Readonly<RunActivity> | undefined,
@@ -46,18 +58,8 @@ export function runProgressDetail(
     parts.push(format('coworkProgressReceivedChars', progress.receivedChars));
   }
   if (activity.stage === 'retrying' && activity.retryReason !== 'tool_call_format') {
-    if (activity.retryAttempt !== undefined && activity.maxRetries !== undefined) {
-      parts.push(
-        i18nService
-          .t('coworkProgressRetryCount')
-          .replace('{attempt}', String(activity.retryAttempt))
-          .replace('{max}', String(activity.maxRetries)),
-      );
-    }
-    if (activity.retryAt !== undefined && now < activity.retryAt)
-      parts.push(
-        format('coworkProgressRetryIn', Math.ceil((activity.retryAt - now) / 1_000), 'seconds'),
-      );
+    const retry = retryProgressDetail(activity, now);
+    if (retry) parts.push(retry);
   } else if (activity.lastModelActivityAt !== null && progress) {
     const seconds = Math.max(0, Math.floor((now - activity.lastModelActivityAt) / 1_000));
     parts.push(

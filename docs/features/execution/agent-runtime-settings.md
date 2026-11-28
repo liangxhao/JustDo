@@ -11,7 +11,7 @@
 | 主 Agent 并发                        | null    | 不强制产品覆盖                            |
 | ask_user_question                    | 10 分钟 | 默认启用超时；必须回答时显式关闭          |
 | automation approval                  | 2 分钟  | 允许 2/5/10 三档                          |
-| automaticErrorRetry.maxContinuations | 1 次    | 应用自动恢复额外次数，范围 0–3，0 关闭    |
+| automaticErrorRetry.maxContinuations | 20 次   | 额外重试次数，范围 0–50，0 关闭           |
 | MCP request timeout                  | 60 秒   | 用户 server 的默认请求等待                |
 | MCP Apps                             | true    | 交互界面宿主开关，投影到 mcp.apps.enabled |
 | session visibility                   | tree    | 原生跨会话可见范围                        |
@@ -39,9 +39,8 @@ Goal 次数按当前目标在原生持久接纳的自动回合累计，准备、
 [Goal 模式](goal-mode.md)。
 
 错误自动重试另有独立分组和额度。`automaticErrorRetry.maxContinuations` 保存在
-AgentRuntimeSettings 中，由应用消费，不投影到 OpenClaw，也不复用 Goal 续跑参数。
-它限制一次任务中针对已接入错误的额外执行次数，默认 3 次，可设为 0–3。各次续跑默认
-依次等待 10、15、20 秒。工具授权和原生单轮失败守卫沿用现有流程。
+AgentRuntimeSettings 中，同时用于应用续跑和原生内置隔离总结。可设为 0–50 次，缺省为 20 次。
+前两次额外重试等待 5、10 秒，从第三次起每次等待 15 秒。目标模式使用自己的续跑额度。
 
 ## 2. 验证与旧值
 
@@ -64,13 +63,15 @@ flowchart LR
   Sync --> Agent[agents.defaults]
   Sync --> Child[agents.defaults.subagents]
   Sync --> Visibility[tools.sessions.visibility]
-  Sync --> Extensions[问答 / 自动任务 / MCP]
+  Sync --> Extensions[问答 / 自动任务 / MCP / 原生补答配置]
 ```
 
 配置 mutation 串行执行。需应用原生设置的失败不能仅显示本地保存成功；回滚或待恢复遵循对应配置服务契约。参数改变不代表已运行任务被追溯修改。
 
-仅修改错误重试次数时，持久化成功即可生效，不同步原生配置或重启 Gateway。
-同次保存还修改原生参数时，仍执行完整同步与失败回滚。
+错误重试次数随运行设置同步到 Runtime Services 的 `settledFinalizationMaxRetries` 字段。
+该字段只刷新原生配置快照。新接纳的原生运行会读取该值，保存和失败回滚沿用运行设置流程。
+外部客户端等本次配置事务结束后再读取重试次数。应用续跑的继续派发判断使用已生效的次数，
+暂存值随保存成功生效，保存失败时由配置事务回滚。
 
 ## 4. 容量、排队和超时
 

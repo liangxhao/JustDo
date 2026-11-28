@@ -4,22 +4,51 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
 
+const shortContextOverflowCopy = 'Context overflow: prompt too large for the model';
 const contextOverflowCopy =
-  'Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.';
+  `${shortContextOverflowCopy}. Try /reset (or /new) to start a fresh session, or use a larger-context model.`;
+const readerErrorCopy = 'Session reader operation is no longer current';
 const missingReplyCopy = "Agent couldn't generate a response. Please try again.";
-const nativeRetryFailureCopies = new Set([
+const preflightCompactionCopy = 'Auto-compaction failed before the next model request. Try again or run /compact.';
+const sideEffectCaution = ' Completed tool actions were not replayed; verify their effects before retrying.';
+const nativeRetryFailureEnvelopes = [
   'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
   contextOverflowCopy,
-  `${contextOverflowCopy} Completed tool actions were not replayed; verify their effects before retrying.`,
+  contextOverflowCopy + sideEffectCaution,
+  preflightCompactionCopy,
+  preflightCompactionCopy + sideEffectCaution,
+  'Auto-compaction could not recover this turn. I kept this conversation mapped to the current session. Please try again, use /compact, or use /new to start a fresh session.' +
+    '\n\nTry starting a fresh session or using a model with a larger context window.',
   'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',
   missingReplyCopy,
-  `⚠️ ${missingReplyCopy}`,
-  `Your request couldn't be completed: ${missingReplyCopy}`,
-  `Your request couldn't be completed: ⚠️ ${missingReplyCopy}`,
+];
+const nativeRetryFailureCopies = new Set([
+  ...nativeRetryFailureEnvelopes,
+  shortContextOverflowCopy,
+  `${shortContextOverflowCopy}.`,
+  readerErrorCopy,
+  `SessionWorkStartChangedError: ${readerErrorCopy}`,
 ]);
 
-export function isKnownAutomaticRetryFailureCopy(value: unknown): boolean {
-  return typeof value === 'string' && nativeRetryFailureCopies.has(value.trim().replace(/^Error: /, ''));
+const nativeFailurePrefixes = /^(?:Error: |Your request couldn't be completed: |⚠[\uFE0E\uFE0F]?\s*){1,3}/u;
+const stripFailurePrefixes = (text: string): string => text.trimStart().replace(nativeFailurePrefixes, '');
+
+export function isKnownAutomaticRetryFailureCopy(value: unknown, nativeSessionId?: string): boolean {
+  if (typeof value !== 'string' || value.length > 4_096) return false;
+  const copy = stripFailurePrefixes(value).trimEnd().replace(/\r\n/g, '\n');
+  return nativeRetryFailureCopies.has(copy) || Boolean(nativeSessionId &&
+    copy === `Session transcript projection is rebuilding: ${nativeSessionId}`);
+}
+
+function stripNativeFailureFromTerminalText(text: string): string {
+  const copy = stripFailurePrefixes(text);
+  for (const known of nativeRetryFailureEnvelopes) {
+    for (const separator of ['\n\n', '\r\n\r\n']) {
+      const wireCopy = separator === '\n\n' ? known : known.replace(/\n/g, '\r\n');
+      if (copy.startsWith(wireCopy + separator)) return copy.slice(wireCopy.length + separator.length);
+    }
+  }
+  return text;
 }
 
 export function retryMessageRunId(value: unknown): string | undefined {
@@ -64,11 +93,8 @@ export function projectRetryFailureMessages<T>(messages: T[], hiddenRunIds: Read
         return undefined;
       }
       if (nativeTerminalError) {
-        const separator = text.indexOf('\n\n');
-        if (separator !== -1 && isKnownAutomaticRetryFailureCopy(text.slice(0, separator))) {
-          return text.slice(separator + 2);
-        }
         if (isKnownAutomaticRetryFailureCopy(text)) return undefined;
+        return stripNativeFailureFromTerminalText(text);
       }
       return text;
     };

@@ -277,17 +277,18 @@ describe('AgentRuntimeSettingsTab runtime settings', () => {
     const input = screen.getByRole('spinbutton', {
       name: 'automaticErrorRetryMaxContinuationsTitle',
     }) as HTMLInputElement;
-    expect(input.value).toBe('3');
+    expect(input.value).toBe('20');
+    expect(input.max).toBe('50');
 
     fireEvent.change(input, { target: { value: '0' } });
     expect(onChange).toHaveBeenLastCalledWith({
       ...settings,
       automaticErrorRetry: { maxContinuations: 0 },
     });
-    fireEvent.change(input, { target: { value: '9' } });
+    fireEvent.change(input, { target: { value: '50' } });
     expect(onChange).toHaveBeenLastCalledWith({
       ...settings,
-      automaticErrorRetry: { maxContinuations: 3 },
+      automaticErrorRetry: { maxContinuations: 50 },
     });
     expect(onMaxGoalContinuationTurnsChange).not.toHaveBeenCalled();
   });

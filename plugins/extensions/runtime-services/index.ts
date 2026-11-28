@@ -252,6 +252,10 @@ const plugin = {
   id: PLUGIN_ID,
   name: 'Runtime Services',
   description: 'Provides runtime progress, history detail, and embedding capabilities.',
+  reload: {
+    // The finalizer reads the admitted config snapshot, so this value only needs config publication.
+    noopPrefixes: [`plugins.entries.${PLUGIN_ID}.config.settledFinalizationMaxRetries`],
+  },
   register(api: OpenClawPluginApi) {
     api.registerProvider(buildBuiltinModelAuthProvider());
     registerModelCallObservations(api);

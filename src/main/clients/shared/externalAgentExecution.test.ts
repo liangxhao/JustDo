@@ -6,7 +6,7 @@ import type { CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine/cowork/coworkEngineRouter';
 import type { GatewayClientLike } from '../../engine/gateway/types';
 import { AUTOMATIC_ERROR_RETRY_FAILURE_METHOD } from '../../engine/openclaw/automaticErrorRetry/failureCode';
-import { REPEATED_TOOL_ERROR_CODE } from '../../engine/openclaw/automaticErrorRetry/rules';
+import { CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE } from '../../engine/openclaw/automaticErrorRetry/rules';
 import type { OpenClawRuntimeAdapter } from '../../engine/openclaw/openclawRuntimeAdapter';
 import { AcpProgress } from '../cli/acpProgress';
 import { createExternalAgentExecution } from './externalAgentExecution';
@@ -36,7 +36,7 @@ function fixture(
     beginSessionRun: vi.fn(() => ({ id: 'timing' })),
     finishSessionRun: vi.fn(),
     updateSession: vi.fn(),
-    getAgentRuntimeSettings: () => ({ automaticErrorRetry: { maxContinuations } }),
+    getAgentRuntimeSettings: vi.fn(() => ({ automaticErrorRetry: { maxContinuations } })),
   };
   const identity: { sessionId: string; lifecycleRevision: string; activeRunIds?: string[]; lastRunId?: string; goal?: unknown } = {
     sessionId: 'native-id',
@@ -94,12 +94,14 @@ function fixture(
       gatewaySessionId: 'native-id',
     })),
   };
+  const waitForConfigUpdates = vi.fn(async (): Promise<void> => {});
   const execute = createExternalAgentExecution(
     {
       getStore: () => store as unknown as CoworkStore,
       getRouter: () => router as unknown as CoworkEngineRouter,
       getRuntime: () => runtime as OpenClawRuntimeAdapter,
       ensureReady: async () => ({ phase: 'running' }),
+      waitForConfigUpdates,
     },
     timing,
   );
@@ -128,6 +130,7 @@ function fixture(
     request,
     patchSessionModel,
     execute,
+    waitForConfigUpdates,
     input,
     controller,
     onEvent,
@@ -279,12 +282,74 @@ describe('external execution ownership', () => {
     expect(f.store.beginSessionRun).not.toHaveBeenCalled();
     expect(f.cleanup).toHaveBeenCalledOnce();
   });
+  it('reads the retry budget after a staged configuration change is rolled back', async () => {
+    const f = fixture({ retryDelayMs: 0 }, 0);
+    const configuration = Promise.withResolvers<void>();
+    f.waitForConfigUpdates.mockReturnValueOnce(configuration.promise);
+    const outcome = f.execute({ ...f.input, isRetryCurrent: () => true });
+    void outcome.catch(() => undefined);
+    try {
+      expect(f.waitForConfigUpdates).toHaveBeenCalledOnce();
+      expect(f.store.getAgentRuntimeSettings).not.toHaveBeenCalled();
+      expect(f.router.prepareSession).not.toHaveBeenCalled();
+
+      f.store.getAgentRuntimeSettings.mockReturnValue({ automaticErrorRetry: { maxContinuations: 1 } });
+      configuration.resolve();
+      await vi.waitFor(() => expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1));
+      expect(f.publishAutomaticErrorRetry).toHaveBeenCalledWith(expect.objectContaining({ maxContinuations: 1 }));
+      emitTerminal(f);
+      f.finishAgent(fullResponse());
+      await expect(outcome).resolves.toBe(fullReply);
+    } finally {
+      configuration.resolve();
+      f.controller.abort();
+    }
+  });
+
+  it('cancels before native preparation while a configuration update is pending', async () => {
+    const f = fixture(undefined, 1);
+    const configuration = Promise.withResolvers<void>();
+    f.waitForConfigUpdates.mockReturnValueOnce(configuration.promise);
+    const outcome = f.execute({ ...f.input, isRetryCurrent: () => true });
+    const rejected = expect(outcome).rejects.toBeInstanceOf(ExternalAgentCancelledError);
+    f.controller.abort();
+    try {
+      await rejected;
+      expect(f.waitForConfigUpdates).toHaveBeenCalledOnce();
+      expect(f.router.prepareSession).not.toHaveBeenCalled();
+      expect(f.store.beginSessionRun).not.toHaveBeenCalled();
+      expect(f.request).not.toHaveBeenCalled();
+    } finally {
+      configuration.resolve();
+    }
+  });
+
   it.each([
     { ruleId: 'repeated-tool-error', copy: repeatedToolFailureCopy, transcriptErrorCode: REPEATED_TOOL_ERROR_CODE, evidence: {} },
+    { ruleId: 'context-overflow', copy: 'Context overflow: prompt too large for the model', transcriptErrorCode: null,
+      evidence: { stopReason: 'error', livenessState: 'blocked', errorObservation: { failoverReason: CONTEXT_OVERFLOW_ERROR_CODE } } },
+    { ruleId: 'session-reader-not-current', copy: 'Session reader operation is no longer current', transcriptErrorCode: null, evidence: {} },
+    { ruleId: 'transcript-projection-rebuilding', copy: 'Session transcript projection is rebuilding: native-id',
+      transcriptErrorCode: null, evidence: {} },
     { ruleId: 'reply-generation-exhausted', copy: missingReplyCopy, transcriptErrorCode: null,
       evidence: { stopReason: 'error', replyGenerationExhausted: true } },
   ])('continues an external request after $ruleId and holds errors until final failure', async ({ ruleId, copy, transcriptErrorCode, evidence }) => {
     const f = fixture({ retryDelayMs: 0 }, 2, transcriptErrorCode);
+    const staleReader = ruleId === 'session-reader-not-current';
+    const beforeModel = staleReader || ruleId === 'transcript-projection-rebuilding';
+    if (staleReader) {
+      const nativeRequest = f.request.getMockImplementation()!;
+      f.request.mockImplementation((method, params, options) => method === 'chat.history'
+        ? Promise.resolve({
+          sessionKey: 'native-key', sessionId: 'native-id', sessionInfo: { sessionId: 'native-id' },
+          messages: [
+            { role: 'user', idempotencyKey: `${f.input.runId}:user` },
+            { role: 'custom', customType: 'run-failed-before-reply', __openclaw: { runId: f.identity.lastRunId },
+              content: `Your request couldn't be completed: ${copy}` },
+          ],
+        })
+        : nativeRequest(method, params, options));
+    }
     f.identity.activeRunIds = [];
     const onRetryPrepared = vi.fn();
     const onRetry = vi.fn();
@@ -293,7 +358,7 @@ describe('external execution ownership', () => {
       hooks: { ...f.input.hooks, interactiveApprovals: true, onRetry },
       attachments: [{ name: 'photo.png', mimeType: 'image/png', base64Data: 'aW1hZ2U=' }],
     });
-    const rejected = expect(outcome).rejects.toThrow('final failure');
+    const rejected = expect(outcome).rejects.toThrow(copy);
     const agentCalls = () => f.request.mock.calls.filter(([method]) => method === 'agent');
     let runId = f.input.runId;
     for (const attempt of [0, 1, 2]) {
@@ -321,24 +386,26 @@ describe('external execution ownership', () => {
           seq, stream, data,
         },
       });
-      if (!attempt) emit(1, 'assistant', {
-        itemId: 'scoped', assistantTextScope: { id: 'model-output' },
-        text: copy, delta: copy,
-      });
-      emit(2, 'assistant', {
-        itemId: 'native-failure', text: copy,
-        ...(attempt ? { delta: '', replace: true } : { delta: copy }),
-      });
+      if (!beforeModel) {
+        if (!attempt) emit(1, 'assistant', {
+          itemId: 'scoped', assistantTextScope: { id: 'model-output' },
+          text: copy, delta: copy,
+        });
+        emit(2, 'assistant', {
+          itemId: 'native-failure', text: copy,
+          ...(attempt ? { delta: '', replace: true } : { delta: copy }),
+        });
+      }
       emit(3, 'lifecycle', { phase: 'finishing', livenessState: 'blocked', error: copy });
       emit(4, 'lifecycle', {
-        ...evidence, phase: 'error', executionSettled: true, error: attempt === 2 ? 'final failure' : copy,
+        ...evidence, phase: 'error', executionSettled: true, error: copy,
       });
     }
     await rejected;
     expect(onRetry).toHaveBeenCalledTimes(2);
     expect(f.onSettled).toHaveBeenCalledExactlyOnceWith('failed');
     const output = f.onEvent.mock.calls.map(([event]) => ({ runId: event.runId, data: event.data }));
-    expect(output.filter(event => event.data.text)).toEqual([{
+    expect(output.filter(event => event.data.text)).toEqual(beforeModel ? [] : [{
       runId: f.input.runId,
       data: expect.objectContaining({ itemId: 'scoped', text: copy }),
     }]);
@@ -346,7 +413,7 @@ describe('external execution ownership', () => {
       Array.from({ length: 3 }, () => expect.objectContaining({ data: { phase: 'finishing', livenessState: 'blocked' } })),
     );
     expect(output.filter(event => event.data.error)).toEqual([{
-      runId, data: expect.objectContaining({ error: 'final failure' }),
+      runId, data: expect.objectContaining({ error: copy }),
     }]);
     expect(f.publishAutomaticErrorRetry).toHaveBeenLastCalledWith(expect.objectContaining({
       phase: 'failed', attempt: 2, runs: [
@@ -425,10 +492,14 @@ describe('external execution ownership', () => {
     await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith(
       AUTOMATIC_ERROR_RETRY_FAILURE_METHOD, expect.anything(), expect.anything(),
     ));
+    await vi.waitFor(() => expect(f.publishAutomaticErrorRetry).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'checking', attempt: 0, maxContinuations: 1, retryAt: expect.any(Number),
+    })));
     f.controller.abort();
     await rejected;
     expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
     expect(f.publishAutomaticErrorRetry).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'cancelled' }));
+    expect(f.publishAutomaticErrorRetry.mock.lastCall?.[0]).not.toHaveProperty('retryAt');
   });
 
   it('keeps the exact successor pending after losing its send outcome and does not use the remaining allowance', async () => {
@@ -915,6 +986,102 @@ describe('external execution ownership', () => {
       expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
     },
   );
+
+  it.each([false, true])('uses a wait reply only with compatible live success (conflict=%s)', async conflict => {
+    const f = fixture();
+    const run = f.execute(f.input);
+    const assertion = expect(run).resolves.toBe(conflict ? final.result.payloads[0].text : receipt.terminalReply.text);
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith('agent', expect.anything(), expect.anything()));
+    f.finishAgent(conflict ? final : { runId: f.input.runId, status: 'error' });
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith('agent.wait', expect.anything()));
+
+    let finishDescribe!: () => void;
+    f.request.mockImplementationOnce(method => {
+      expect(method).toBe('sessions.describe');
+      return new Promise(resolve => {
+        finishDescribe = () => resolve({ session: { key: 'native-key', ...f.identity } });
+      });
+    });
+    f.finishReceipt(conflict ? { ...receipt, status: 'error', stopReason: 'error', error: 'Conflicting failure' } : receipt);
+    await vi.waitFor(() => expect(finishDescribe).toBeDefined());
+    f.runtime.emit('gatewayEvent', {
+      event: 'agent', payload: {
+        runId: f.input.runId, sessionKey: 'native-key', sessionId: 'native-id', seq: 1,
+        stream: 'lifecycle', data: { phase: 'end', executionSettled: true },
+      },
+    });
+    finishDescribe();
+
+    await assertion;
+    expect(f.onSettled).toHaveBeenCalledExactlyOnceWith('completed');
+  });
+
+  it('recovers exhausted replies when the live terminal arrives during wait receipt verification', async () => {
+    const f = fixture({ retryDelayMs: 0 }, 1, null);
+    f.identity.lastRunId = f.input.runId;
+    f.identity.activeRunIds = [];
+    let holdDescribe = false;
+    let finishDescribe: (() => void) | undefined;
+    const request = f.request.getMockImplementation()!;
+    f.request.mockImplementation((method, params, options) => {
+      if (method === 'sessions.describe' && holdDescribe) {
+        holdDescribe = false;
+        return new Promise(resolve => {
+          finishDescribe = () => resolve({ session: { key: 'native-key', ...f.identity } });
+        });
+      }
+      return request(method, params, options);
+    });
+    const run = f.execute({ ...f.input, isRetryCurrent: () => true });
+    const outcome = run.then(value => ({ value }), error => ({ error }));
+    const sends = () => f.request.mock.calls.filter(([method]) => method === 'agent');
+    await vi.waitFor(() => expect(sends()).toHaveLength(1));
+    f.finishAgent({ runId: f.input.runId, status: 'error' });
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith('agent.wait', expect.anything()));
+
+    holdDescribe = true;
+    f.finishReceipt({ runId: f.input.runId, status: 'error', endedAt: 100, error: missingReplyCopy });
+    await vi.waitFor(() => expect(finishDescribe).toBeDefined());
+    f.runtime.emit('gatewayEvent', {
+      event: 'agent', payload: {
+        runId: f.input.runId, sessionKey: 'native-key', sessionId: 'native-id', seq: 1,
+        stream: 'lifecycle', data: { phase: 'error', executionSettled: true, stopReason: 'error',
+          error: missingReplyCopy, replyGenerationExhausted: true },
+      },
+    });
+    finishDescribe!();
+    await vi.waitFor(() => expect(sends()).toHaveLength(2));
+    const successor = sends()[1][1] as { idempotencyKey: string };
+    f.runtime.emit('gatewayEvent', {
+      event: 'agent', payload: {
+        runId: successor.idempotencyKey, sessionKey: 'native-key', sessionId: 'native-id', seq: 1,
+        stream: 'lifecycle', data: { phase: 'end', executionSettled: true,
+          terminalReply: { disposition: 'visible', text: 'Recovered answer' } },
+      },
+    });
+
+    expect(await outcome).toEqual({ value: 'Recovered answer' });
+    expect(successor.idempotencyKey).not.toBe(f.input.runId);
+    expect(f.publishAutomaticErrorRetry).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'completed', attempt: 1 }));
+  });
+
+  it('does not turn an exact provider timeout into a tool-error continuation', async () => {
+    const f = fixture({ retryDelayMs: 0 }, 1);
+    f.identity.lastRunId = f.input.runId;
+    f.identity.activeRunIds = [];
+    const run = f.execute({ ...f.input, isRetryCurrent: () => true });
+    const rejection = expect(run).rejects.toThrow(repeatedToolFailureCopy);
+    await vi.waitFor(() => expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1));
+    f.finishAgent({ runId: f.input.runId, status: 'error' });
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith('agent.wait', expect.anything()));
+
+    f.finishReceipt({ runId: f.input.runId, status: 'error', endedAt: 100, stopReason: 'error',
+      error: repeatedToolFailureCopy, timeoutPhase: 'model_response' });
+
+    await rejection;
+    expect(f.request.mock.calls.map(([method]) => method)).not.toContain(AUTOMATIC_ERROR_RETRY_FAILURE_METHOD);
+    expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
+  });
 
   it.each(['agent', 'agent.wait'])(
     'rechecks native incarnation after a live terminal wakes %s',

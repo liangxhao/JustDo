@@ -31,6 +31,7 @@ export type RunRetryReason =
   | 'server_error'
   | 'output_limit'
   | 'auth'
+  | 'settled_finalization'
   | 'tool_call_format'
   | 'unknown';
 
@@ -79,6 +80,8 @@ export interface RunActivity {
   probeState: 'idle' | 'checking' | 'active' | 'inactive' | 'failed';
 }
 
+export type RunRetryProgress = Pick<RunActivity, 'retryAttempt' | 'maxRetries' | 'retryAt'>;
+
 export function createRunActivity(runId: string, startedAt: number): RunActivity {
   return {
     runId,
@@ -125,6 +128,7 @@ export function normalizeRunRetryReason(value: unknown): RunRetryReason {
     value === 'server_error' ||
     value === 'output_limit' ||
     value === 'auth' ||
+    value === 'settled_finalization' ||
     value === 'tool_call_format'
   ) {
     return value;
@@ -273,6 +277,7 @@ export function projectWaitingStatus(params: {
     activity.activeRunConfirmedAt !== null &&
     now - activity.activeRunConfirmedAt <= RUN_CONFIRMATION_FRESH_MS;
   if (activity.stage === 'retrying') {
+    if (activity.retryReason === 'settled_finalization') return null;
     const retryKinds = {
       rate_limit: 'rate-limited',
       timeout: 'retry-timeout',

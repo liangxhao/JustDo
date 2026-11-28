@@ -47,6 +47,11 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "settledFinalizationMaxRetries": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 50
+      },
       "replySpeech": {
         "anyOf": [
           {

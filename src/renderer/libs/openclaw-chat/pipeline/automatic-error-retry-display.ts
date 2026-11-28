@@ -1,14 +1,64 @@
-import type { AssistantTurn } from '../model/chat-transcript-state';
+import { AutomaticErrorRetryPhase as Phase, type AutomaticErrorRetryPresentation } from '@shared/cowork/automaticErrorRetry';
+import { isKnownAutomaticRetryFailureCopy } from '@shared/openclaw/automaticErrorRetryDisplay';
+
+import type { AssistantTurn, TurnItem } from '../model/chat-transcript-state';
+import type { ActiveTurnTimelineItem, WaitingTimelineItem } from '../model/timeline/project-turn-items';
+import { normalizeRunRetryProgress } from '../model/turn/run-activity';
 
 export { isRetryFailureMessage, projectRetryFailureMessages, retryMessageRunId } from '@shared/openclaw/automaticErrorRetryDisplay';
 
+export function isRetryFailurePreview(item: TurnItem): boolean {
+  return item.type === 'content' && item.preambleItemId === undefined && item.assistantTextScopeId === undefined &&
+    isKnownAutomaticRetryFailureCopy(item.text);
+}
+
 export function projectRetryFailureTurn(turn: AssistantTurn | null, hiddenRunIds: ReadonlySet<string>): AssistantTurn | null {
-  if (!turn || !hiddenRunIds.has(turn.runId) || turn.status !== 'error') return turn;
+  if (!turn || !hiddenRunIds.has(turn.runId)) return turn;
+  if (turn.status === 'running') {
+    const items = turn.items.filter(item => item.runId !== turn.runId || !isRetryFailurePreview(item));
+    return items.length === turn.items.length ? turn : { ...turn, items };
+  }
+  if (turn.status !== 'error') return turn;
   const errors = new Set(turn.items.flatMap(item =>
     item.type === 'terminal' && item.status === 'error' ? [item.message.trim()] : [],
   ));
   return { ...turn, items: turn.items.filter(item =>
     !(item.type === 'terminal' && item.status === 'error') &&
-    !(item.type === 'content' && errors.has(item.text.trim())),
+    !(item.type === 'content' && item.runId === turn.runId &&
+      (isRetryFailurePreview(item) || errors.has(item.text.trim()))),
   ) };
+}
+
+export function projectRetryWaitingItem(
+  presentation: AutomaticErrorRetryPresentation | undefined,
+  turn: AssistantTurn | null,
+  timeline: readonly ActiveTurnTimelineItem[],
+  holdCutoffNotice: boolean,
+): WaitingTimelineItem | undefined {
+  const key = `waiting:${turn?.runId ?? 'pending-turn'}`;
+  const checking: WaitingTimelineItem = { kind: 'waiting', key, labelKey: 'coworkErrorRetryChecking' };
+  const cutoff = holdCutoffNotice ? checking : undefined;
+  if (!presentation) return cutoff;
+  const activity = timeline.find(item => item.kind === 'waiting')?.activity;
+  const liveRunId = turn?.status === 'running' ? turn.runId : activity?.runId;
+  if (liveRunId && !presentation.runs.some(run => run.runId === liveRunId)) return cutoff;
+
+  const launching = presentation.phase === Phase.Preparing || presentation.phase === Phase.Running;
+  if (launching || presentation.phase === Phase.Unknown) {
+    const successorId = presentation.runs[presentation.runs.length - 1]?.runId;
+    const terminal = launching && turn && turn.runId === successorId && turn.status !== 'running';
+    const hasNativeProgress = activity && activity.runId === successorId && activity.stage !== 'starting';
+    if (terminal || hasNativeProgress) return cutoff;
+  }
+
+  const retryAt = presentation.phase === Phase.Checking && Number.isSafeInteger(presentation.retryAt)
+    ? presentation.retryAt : undefined;
+  if (!launching && retryAt === undefined) return checking;
+  const retry = normalizeRunRetryProgress('unknown',
+    presentation.attempt + (retryAt === undefined ? 0 : 1), presentation.maxContinuations);
+  return retry ? {
+    kind: 'waiting', key, stage: 'retrying',
+    ...(retryAt === undefined ? { labelKey: 'coworkErrorRetryPreparing' } : {}),
+    retry: { ...retry, retryAt },
+  } : checking;
 }

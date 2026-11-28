@@ -2,7 +2,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { AutomaticErrorRetryDisposition, AutomaticErrorRetryPhase } from '../../../../shared/cowork/automaticErrorRetry';
+import {
+  AutomaticErrorRetryDisposition,
+  AutomaticErrorRetryPhase,
+} from '../../../../shared/cowork/automaticErrorRetry';
 import type { NativeRunTerminalReceipt } from '../../gateway/types';
 import {
   type AutomaticErrorRetryArm,
@@ -92,10 +95,15 @@ describe('automatic error retry coordinator', () => {
     }
   });
 
-  it('waits 10, 15 and 20 seconds across three confirmed failures before exhausting the budget', async () => {
-    const f = fixture(3, null);
-    const expectedDelays = [10_000, 15_000, 20_000];
+  it('shares a budget of fifty continuations across registered failures and caps the delay at 15 seconds', async () => {
+    const f = fixture(50, null);
+    f.read.mockResolvedValueOnce(CONTEXT_OVERFLOW_ERROR_CODE)
+      .mockResolvedValueOnce(SESSION_READER_FAILURE_CODE)
+      .mockResolvedValueOnce(TRANSCRIPT_PROJECTION_REBUILDING_CODE)
+      .mockResolvedValueOnce(REPLY_GENERATION_EXHAUSTED_CODE);
+    const expectedDelays = [5_000, 10_000, ...Array<number>(48).fill(15_000)];
     const waits = expectedDelays.map(() => deferred<void>());
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const scheduledDelay = vi.mocked(delay);
     scheduledDelay.mockClear();
     for (const wait of waits) scheduledDelay.mockReturnValueOnce(wait.promise);
@@ -106,22 +114,24 @@ describe('automatic error retry coordinator', () => {
         expect(f.coordinator.observeSettled(receipt(predecessor))).toBe(true);
         await vi.waitFor(() => expect(delay).toHaveBeenNthCalledWith(
           attempt + 1, waitMs, undefined, { signal: expect.any(AbortSignal) },
-        ));
+        ), { interval: 1 });
         expect(f.launch).toHaveBeenCalledTimes(attempt);
         expect(f.coordinator.getPresentation(arm.sessionId)).toMatchObject({
-          attempt, phase: AutomaticErrorRetryPhase.Checking,
+          attempt, phase: AutomaticErrorRetryPhase.Checking, retryAt: 100_000 + waitMs,
         });
         waits[attempt].resolve(undefined);
-        await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(attempt + 1));
+        await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(attempt + 1), { interval: 1 });
+        expect(f.coordinator.getPresentation(arm.sessionId)).not.toHaveProperty('retryAt');
       }
-      expect(f.coordinator.observeSettled(receipt('technical-3'))).toBe(false);
-      expect(delay).toHaveBeenCalledTimes(3);
+      expect(f.coordinator.observeSettled(receipt('technical-50'))).toBe(false);
+      expect(delay).toHaveBeenCalledTimes(50);
       expect(f.coordinator.getPresentation(arm.sessionId)).toMatchObject({
-        phase: AutomaticErrorRetryPhase.Failed, attempt: 3,
+        phase: AutomaticErrorRetryPhase.Failed, attempt: 50,
       });
     } finally {
       f.coordinator.clear();
       scheduledDelay.mockReset();
+      clock.mockRestore();
     }
   });
 
@@ -138,11 +148,27 @@ describe('automatic error retry coordinator', () => {
       f.coordinator.observeSettled(receipt('technical-1'));
       await Promise.resolve();
       expect(f.launch).toHaveBeenCalledOnce();
+      expect(f.coordinator.getPresentation(arm.sessionId)?.retryAt).toEqual(expect.any(Number));
       f.coordinator.cancel(arm.sessionId);
       await new Promise<void>(resolve => setTimeout(resolve, delayMs));
       expect(f.launch).toHaveBeenCalledOnce();
       expect(f.coordinator.getPresentation(arm.sessionId)).toMatchObject({ attempt: 1 });
+      expect(f.coordinator.getPresentation(arm.sessionId)).not.toHaveProperty('retryAt');
       expect(f.release).toHaveBeenCalledTimes(2);
+    } finally {
+      f.coordinator.clear();
+    }
+  });
+
+  it('dispatches an eligible continuation even if its backoff display cannot be published', async () => {
+    const f = fixture(2, 1);
+    f.changed.mockImplementation(value => {
+      if (value.retryAt !== undefined) throw new Error('Progress consumer closed');
+    });
+    try {
+      expect(f.coordinator.observeSettled(receipt())).toBe(true);
+      await vi.waitFor(() => expect(f.launch).toHaveBeenCalledOnce());
+      expect(f.coordinator.getPresentation(arm.sessionId)).toMatchObject({ phase: AutomaticErrorRetryPhase.Running });
     } finally {
       f.coordinator.clear();
     }

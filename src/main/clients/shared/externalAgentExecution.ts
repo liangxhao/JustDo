@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 
 import { toGatewayAttachment } from '../../../shared/cowork/attachments';
 import {
@@ -18,6 +19,7 @@ import type { AutomaticErrorRetryBinding, AutomaticErrorRetrySettledReceipt } fr
 import { readAutomaticErrorRetryFailureCode, readNativeRetryFailureCode } from '../../engine/openclaw/automaticErrorRetry/failureCode';
 import { waitForAutomaticErrorRetry } from '../../engine/openclaw/automaticErrorRetry/retryDecision';
 import type { OpenClawRuntimeAdapter } from '../../engine/openclaw/openclawRuntimeAdapter';
+import { readPublishedRetryBudget } from '../../openclaw/config/retryBudgetPublication';
 import type { OpenClawEngineStatus } from '../../openclaw/runtime/openclawEngineManager';
 import { assertStorageExecutionAdmission } from '../../storage/relocationAdmission';
 import { appServerNativeMessageRunIds, projectCodexHistory } from '../appServer/protocol/appServerHistory';
@@ -39,6 +41,7 @@ interface Dependencies {
   getRouter: () => CoworkEngineRouter;
   getRuntime: () => OpenClawRuntimeAdapter | null;
   ensureReady: () => Promise<Pick<OpenClawEngineStatus, 'phase' | 'message'>>;
+  waitForConfigUpdates: () => Promise<void>;
 }
 
 interface ReconciliationTiming {
@@ -84,6 +87,7 @@ interface NativeReceipt {
   pendingError?: boolean;
   error?: string;
   stopReason?: string;
+  timeoutPhase?: string;
   terminalReply?: { disposition?: string; text?: string };
 }
 
@@ -102,6 +106,10 @@ type AttemptSettlement = {
 };
 
 type RetryPresentation = Omit<AutomaticErrorRetryPresentation, 'revision'>;
+
+const cancelledBeforeSubmission = (signal: AbortSignal): ExternalAgentCancelledError | ExternalAgentStreamError =>
+  signal.reason instanceof ExternalAgentStreamError
+    ? signal.reason : new ExternalAgentCancelledError('Task cancelled before native submission.');
 
 const retrySourceIdentity = (store: CoworkStore, sessionId: string): string => {
   const session = store.getSession(sessionId);
@@ -499,7 +507,7 @@ export function createExternalAgentExecution(
             return;
           }
           if (event.data.phase === 'finishing' && event.data.livenessState === 'blocked' &&
-              isKnownAutomaticRetryFailureCopy(event.data.error)) {
+              isKnownAutomaticRetryFailureCopy(event.data.error, identity.sessionId)) {
             blockedFailureCopy = true;
             const data = { ...event.data };
             delete data.error;
@@ -514,12 +522,12 @@ export function createExternalAgentExecution(
         typeof event.data.itemId === 'string' && event.data.assistantTextScope === undefined &&
         event.data.phase === undefined && event.data.mediaUrls === undefined &&
         event.data.managedMediaUrls === undefined && !readTerminalGuardObservation(event.data) &&
-        isKnownAutomaticRetryFailureCopy(event.data.text) &&
+        isKnownAutomaticRetryFailureCopy(event.data.text, identity.sessionId) &&
         (event.data.delta === event.data.text || (event.data.replace === true && event.data.delta === '')));
       if (holdTerminalError && !blockedFailureCopy && (
         (event.stream === 'tool' && event.data.phase === 'start') ||
         (event.stream === 'assistant' && typeof event.data.text === 'string' && event.data.text.trim() &&
-          !isKnownAutomaticRetryFailureCopy(event.data.text) && !readTerminalGuardObservation(event.data))
+          !isKnownAutomaticRetryFailureCopy(event.data.text, identity.sessionId) && !readTerminalGuardObservation(event.data))
       )) progress.settleDeferred(true);
       progress.enqueue(event, client, deferFailureCopy);
     };
@@ -532,6 +540,7 @@ export function createExternalAgentExecution(
             : 'error',
       summary: receipt.error,
       retryReceipt: onAttemptSettled && receipt.status === 'error' && !receipt.yielded && !receipt.pendingError &&
+        !receipt.timeoutPhase &&
         (receipt.stopReason === undefined || receipt.stopReason === 'error') &&
         client === initialClient && runtime.getGatewayClientGeneration?.() === initialGeneration
         ? {
@@ -559,6 +568,22 @@ export function createExternalAgentExecution(
       },
     });
     const awaitSettlement = async (initial?: NativeResult): Promise<SettledResult> => {
+      const settleLive = (confirmed: NonNullable<typeof terminal>): SettledResult => {
+        settled = true;
+        onAttemptAdmitted?.();
+        return {
+          status: confirmed.status,
+          summary: confirmed.summary,
+          retryReceipt: confirmed.retryReceipt,
+          ...(confirmed.text !== undefined ? { terminalReplyText: confirmed.text } : {}),
+          outputRecovered: confirmed.replyKnown || Array.isArray(initial?.result?.payloads),
+          result: {
+            payloads: confirmed.text || confirmed.silent
+              ? [{ text: confirmed.text }]
+              : initial?.result?.payloads,
+          },
+        };
+      };
       // agent.wait is the native whole-run receipt API. A chat final, idle state,
       // cancellation ACK, or new owner cannot replace its exact terminal evidence.
       let deadline = Date.now() + reconciliationTimeoutMs;
@@ -586,21 +611,7 @@ export function createExternalAgentExecution(
           deadline = Date.now() + reconciliationTimeoutMs;
           const confirmed = terminal;
           await withinWindow(assertIdentity(client));
-          settled = true;
-          onAttemptAdmitted?.();
-          return {
-            status: confirmed.status,
-            summary: confirmed.summary,
-            retryReceipt: confirmed.retryReceipt,
-            ...(confirmed.text !== undefined ? { terminalReplyText: confirmed.text } : {}),
-            outputRecovered: confirmed.replyKnown || Array.isArray(initial?.result?.payloads),
-            result: {
-              payloads:
-                confirmed.text || confirmed.silent
-                  ? [{ text: confirmed.text }]
-                  : initial?.result?.payloads,
-            },
-          };
+          return settleLive(confirmed);
         }
         if (Date.now() >= deadline) throw unavailable();
         try {
@@ -645,6 +656,18 @@ export function createExternalAgentExecution(
             if (receipt === terminalWake) continue;
             if (runtime.getGatewayClient() !== current) continue;
             const observation = await withinWindow(assertIdentity(current));
+            const waitFinished = !receipt.pendingError && typeof receipt.endedAt === 'number' &&
+              Number.isFinite(receipt.endedAt) &&
+              (receipt.status === 'ok' || receipt.status === 'error' || receipt.status === 'timeout');
+            if (terminal && !terminal.yielded) {
+              // Only a compatible success can supply a snapshot for a live success without one.
+              const canRecoverReply = terminal.status === 'ok' && !terminal.replyKnown &&
+                receipt.runId === runId && waitFinished && receipt.status === 'ok' &&
+                !receipt.yielded && !yielded && !receipt.timeoutPhase && !receipt.error &&
+                (receipt.stopReason === undefined || receipt.stopReason === 'stop' || receipt.stopReason === 'end_turn') &&
+                receiptResult(receipt).outputRecovered;
+              if (!canRecoverReply) return settleLive(terminal);
+            }
             if (receipt.runId !== runId) {
               onUnconfirmed?.();
             } else if (receipt.yielded || yielded || terminal?.yielded) {
@@ -654,14 +677,7 @@ export function createExternalAgentExecution(
               throw new ExternalAgentOutcomeUnknownError(
                 'Native execution yielded. Its continuation cannot be attributed through the current public API; the conversation remains reserved.',
               );
-            } else if (
-              !receipt.pendingError &&
-              typeof receipt.endedAt === 'number' &&
-              Number.isFinite(receipt.endedAt) &&
-              (receipt.status === 'ok' ||
-                receipt.status === 'error' ||
-                receipt.status === 'timeout')
-            ) {
+            } else if (waitFinished) {
               settled = true;
               // The live terminal may have been lost. Use the exact native receipt
               // and the current Goal/run head before suppressing a successor.
@@ -937,7 +953,7 @@ export function createExternalAgentExecution(
       // Native settlement never waits for progress admission. Preserve its
       // outcome, then finish the bounded, ordered protocol output separately.
       progress.settleDeferred(nativeOutcome === ExternalAgentExecutionOutcome.Completed ||
-        (!blockedFailureCopy && !isKnownAutomaticRetryFailureCopy(outcome.summary)));
+        (!blockedFailureCopy && !isKnownAutomaticRetryFailureCopy(outcome.summary, identity.sessionId)));
       await progress.flush();
       if (outputError) throw outputError;
       if (signal.reason instanceof ExternalAgentStreamError) throw signal.reason;
@@ -1007,10 +1023,22 @@ export function createExternalAgentExecution(
   };
 
   return async input => {
-    const store = deps.getStore();
-    const maximum = store.getAgentRuntimeSettings?.().automaticErrorRetry.maxContinuations ?? 0;
     const isRetryCurrent = input.isRetryCurrent;
-    if (!maximum || !isRetryCurrent || input.hooks?.expectedGoal) return executeAttempt(input);
+    if (!isRetryCurrent || input.hooks?.expectedGoal) return executeAttempt(input);
+    if (input.signal.aborted) throw cancelledBeforeSubmission(input.signal);
+    // The retry setting is staged in the store before the Gateway applies it.
+    const configurationCancelled = Promise.withResolvers<never>();
+    const listener = addAbortListener(input.signal, () =>
+      configurationCancelled.reject(cancelledBeforeSubmission(input.signal)));
+    try {
+      await Promise.race([deps.waitForConfigUpdates(), configurationCancelled.promise]);
+    } finally {
+      listener[Symbol.dispose]();
+    }
+    if (input.signal.aborted) throw cancelledBeforeSubmission(input.signal);
+    const store = deps.getStore();
+    const maximum = readPublishedRetryBudget(store);
+    if (!maximum) return executeAttempt(input);
 
     const controller = new AbortController();
     const signal = AbortSignal.any([input.signal, controller.signal]);
@@ -1047,8 +1075,7 @@ export function createExternalAgentExecution(
         ...(predecessorRunId ? { predecessorRunId, ruleId } : {}),
       });
     };
-    const cancelled = () => signal.reason instanceof ExternalAgentStreamError
-      ? signal.reason : new ExternalAgentCancelledError('Task cancelled before native submission.');
+    const cancelled = () => cancelledBeforeSubmission(signal);
 
     let next: AttemptInput = { ...input, signal };
     let predecessorError: unknown;
@@ -1142,7 +1169,7 @@ export function createExternalAgentExecution(
             runtime?.getGatewayClient() === attempt.client &&
             runtime.getGatewayClientGeneration() === attempt.binding.clientGeneration &&
             sourceIdentity === retrySourceIdentity(store, input.sessionId) &&
-            (store.getAgentRuntimeSettings?.().automaticErrorRetry.maxContinuations ?? 0) > 0;
+            readPublishedRetryBudget(store) > 0;
         };
         const failed = presentation.runs.at(-1);
         if (failed) failed.disposition = Disposition.Pending;
@@ -1154,10 +1181,15 @@ export function createExternalAgentExecution(
               attempt.client, attempt.binding, retryReceipt, signal, { userInputRunId: input.runId },
             ),
             isCurrent: current, attempt: presentation.attempt, signal, retryDelayMs: timing.retryDelayMs,
+            onBackoff: retryAt => {
+              presentation.retryAt = retryAt;
+              publish(Phase.Checking);
+            },
           });
         } catch {
           // Classifier failure and withdrawn authority leave the original result in place.
         }
+        delete presentation.retryAt;
         if (signal.aborted) {
           finish(Phase.Cancelled, ExternalAgentExecutionOutcome.Cancelled, true);
           throw cancelled();

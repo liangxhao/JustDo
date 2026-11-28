@@ -26,7 +26,7 @@ describe('Agent runtime settings', () => {
         approvalTimeoutMinutes: 2,
       },
       automaticErrorRetry: {
-        maxContinuations: 3,
+        maxContinuations: 20,
       },
       mcp: {
         requestTimeoutSeconds: 60,
@@ -83,14 +83,15 @@ describe('Agent runtime settings', () => {
     expect(validateAgentRuntimeSettings(existing)).toEqual({ ok: true, settings: input });
   });
 
-  test.each([0, 1, 3])('accepts an additional error retry budget of %s', maxContinuations => {
+  test.each([0, 1, 3, 10, 50])('preserves an additional error retry budget of %s', maxContinuations => {
     const input = createDefaultAgentRuntimeSettings();
     input.automaticErrorRetry.maxContinuations = maxContinuations;
 
     expect(validateAgentRuntimeSettings(input)).toEqual({ ok: true, settings: input });
+    expect(parseAgentRuntimeSettings(input)).toEqual(input);
   });
 
-  test.each([-1, 4, 1.5, '1', null, undefined])(
+  test.each([-1, 51, 1.5, '1', null, undefined])(
     'rejects an invalid error retry budget (%s)',
     maxContinuations => {
       const input = createDefaultAgentRuntimeSettings();

@@ -50,7 +50,8 @@ import {
   ExternalAgentIpc,
   type ExternalAgentSettings,
 } from '../../../shared/integrations/externalAgents';
-import type { CoworkConfig } from '../../data/coworkStore';
+import type { CoworkConfig, CoworkStore } from '../../data/coworkStore';
+import { readPublishedRetryBudget } from '../../openclaw/config/retryBudgetPublication';
 import { registerCoworkConfigHandlers, waitForCoworkConfigUpdates } from './config';
 
 const baseConfig: CoworkConfig = {
@@ -76,6 +77,7 @@ describe('cowork config IPC', () => {
   let currentConfig: CoworkConfig;
   let currentAgentRuntimeSettings: AgentRuntimeSettings;
   let currentExternalAgentSettings: ExternalAgentSettings;
+  let store: CoworkStore;
 
   beforeEach(() => {
     handlers.clear();
@@ -107,16 +109,16 @@ describe('cowork config IPC', () => {
     setExternalAgentSettings.mockImplementation((settings: ExternalAgentSettings) => {
       currentExternalAgentSettings = settings;
     });
+    store = {
+      getConfig: () => currentConfig,
+      setConfig,
+      getAgentRuntimeSettings: () => currentAgentRuntimeSettings,
+      setAgentRuntimeSettings,
+      getExternalAgentSettings: () => currentExternalAgentSettings,
+      setExternalAgentSettings,
+    } as unknown as CoworkStore;
     registerCoworkConfigHandlers({
-      getCoworkStore: () =>
-        ({
-          getConfig: () => currentConfig,
-          setConfig,
-          getAgentRuntimeSettings: () => currentAgentRuntimeSettings,
-          setAgentRuntimeSettings,
-          getExternalAgentSettings: () => currentExternalAgentSettings,
-          setExternalAgentSettings,
-        }) as never,
+      getCoworkStore: () => store,
       getCoworkEngineRouter: () => ({ handleEngineConfigChanged }) as never,
       getEngineManager: () => ({ getStatus: getEngineStatus }) as never,
       syncOpenClawConfig,
@@ -395,16 +397,17 @@ describe('cowork config IPC', () => {
     });
   });
 
-  it('persists an error retry budget without synchronizing native configuration', async () => {
+  it('publishes a retry count change for both the host and the native finalizer', async () => {
     const next = createDefaultAgentRuntimeSettings();
     next.automaticErrorRetry.maxContinuations = 0;
 
     const result = await handlers.get(AgentRuntimeSettingsIpc.Set)?.({}, next);
 
-    expect(result).toEqual({ success: true, changed: true, settings: next });
+    expect(result).toMatchObject({ success: true, changed: true, settings: next });
     expect(currentAgentRuntimeSettings.automaticErrorRetry.maxContinuations).toBe(0);
+    expect(readPublishedRetryBudget(store)).toBe(0);
     expect(setAgentRuntimeSettings).toHaveBeenCalledOnce();
-    expect(syncOpenClawConfig).not.toHaveBeenCalled();
+    expect(syncOpenClawConfig).toHaveBeenCalledExactlyOnceWith({ reason: 'agent-runtime-settings-change' });
     expect(ensureEngineRunning).not.toHaveBeenCalled();
   });
 
@@ -419,7 +422,7 @@ describe('cowork config IPC', () => {
     expect(syncOpenClawConfig).toHaveBeenCalledOnce();
   });
 
-  it('does not claim an app-only retry preference was saved when persistence fails', async () => {
+  it('returns the storage failure and keeps the previous retry preference', async () => {
     const previous = currentAgentRuntimeSettings;
     const next = createDefaultAgentRuntimeSettings();
     next.automaticErrorRetry.maxContinuations = 2;
@@ -436,7 +439,7 @@ describe('cowork config IPC', () => {
 
   it('rejects an invalid retry budget before persistence or native synchronization', async () => {
     const next = createDefaultAgentRuntimeSettings();
-    next.automaticErrorRetry.maxContinuations = 4;
+    next.automaticErrorRetry.maxContinuations = 51;
 
     const result = await handlers.get(AgentRuntimeSettingsIpc.Set)?.({}, next);
 
@@ -467,15 +470,26 @@ describe('cowork config IPC', () => {
     expect(syncOpenClawConfig).not.toHaveBeenCalled();
   });
 
-  it('rolls Agent runtime settings back when generated config cannot be applied', async () => {
+  it('restores the saved retry count when native configuration cannot be applied', async () => {
     const previous = currentAgentRuntimeSettings;
     const next = createDefaultAgentRuntimeSettings();
-    next.subagents.runTimeoutSeconds = 1800;
-    syncOpenClawConfig
-      .mockResolvedValueOnce({ success: false, changed: true, error: 'reload failed' })
-      .mockResolvedValueOnce({ success: true, changed: true });
+    next.automaticErrorRetry.maxContinuations = 0;
+    const publishStarted = Promise.withResolvers<void>();
+    const publication = Promise.withResolvers<{ success: boolean; changed: boolean; error: string }>();
+    syncOpenClawConfig.mockImplementationOnce(() => {
+      publishStarted.resolve();
+      return publication.promise;
+    }).mockResolvedValueOnce({ success: true, changed: true });
 
-    const result = await handlers.get(AgentRuntimeSettingsIpc.Set)?.({}, next);
+    const saving = handlers.get(AgentRuntimeSettingsIpc.Set)?.({}, next);
+    await publishStarted.promise;
+    try {
+      expect(currentAgentRuntimeSettings.automaticErrorRetry.maxContinuations).toBe(0);
+      expect(readPublishedRetryBudget(store)).toBe(previous.automaticErrorRetry.maxContinuations);
+    } finally {
+      publication.resolve({ success: false, changed: true, error: 'reload failed' });
+    }
+    const result = await saving;
 
     expect(result).toMatchObject({
       success: false,
@@ -484,6 +498,7 @@ describe('cowork config IPC', () => {
     expect(setAgentRuntimeSettings).toHaveBeenNthCalledWith(1, next);
     expect(setAgentRuntimeSettings).toHaveBeenNthCalledWith(2, previous);
     expect(currentAgentRuntimeSettings).toEqual(previous);
+    expect(readPublishedRetryBudget(store)).toBe(previous.automaticErrorRetry.maxContinuations);
     expect(syncOpenClawConfig).toHaveBeenNthCalledWith(2, {
       reason: 'agent-runtime-settings-change-rollback',
     });
