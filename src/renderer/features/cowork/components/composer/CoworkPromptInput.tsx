@@ -182,6 +182,7 @@ const getSendShortcutLabel = (value: string): string => {
 
 export interface CoworkPromptInputRef {
   supportsImages: () => boolean;
+  canQueueFollowup: () => boolean;
   /** 设置输入框值 */
   setValue: (value: string) => void;
   /** 在当前可见草稿后追加文字，不依赖延迟持久化状态 */
@@ -927,9 +928,15 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       [commitValue, resetSlashMenuState, ownerWindow],
     );
 
+    const canQueueFollowup = useCallback(() =>
+      !isStopPending() && !goalActionPendingRef.current && !sessionGoalRef.current &&
+      !submissionAvailabilityRef.current.disabled && submissionAvailabilityRef.current.canQueue,
+    [isStopPending]);
+
     // 暴露方法给父组件
     React.useImperativeHandle(ref, () => ({
       supportsImages: () => modelSupportsImage,
+      canQueueFollowup,
       setValue: (newValue: string) => {
         latestValueRef.current = newValue;
         setValue(newValue);
@@ -1491,15 +1498,12 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               !appComposer.selected && !trimmedValue.startsWith('/')
                 ? {
                     ...submission,
+                    editableQueueText: trimmedValue,
                     canQueueFollowup: () =>
                       submissionIsCurrent() &&
                       submission.isDraftCurrent?.() !== false &&
                       appComposer.isCurrentSelection() &&
-                      !isStopPending() &&
-                      !goalActionPendingRef.current &&
-                      !sessionGoalRef.current &&
-                      !submissionAvailabilityRef.current.disabled &&
-                      submissionAvailabilityRef.current.canQueue,
+                      canQueueFollowup(),
                   }
                 : submission,
             );
@@ -1552,6 +1556,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         canQueue,
         goalSubmissionBlocked,
         isStopPending,
+        canQueueFollowup,
         disabled,
         onSubmit,
         appComposer,

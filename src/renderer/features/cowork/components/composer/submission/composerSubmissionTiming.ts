@@ -6,6 +6,7 @@ export interface ComposerSubmissionMetadata {
   /** Recheck ordinary composer followup eligibility after asynchronous admission. */
   canQueueFollowup?: () => boolean;
   isDraftCurrent?: () => boolean;
+  editableQueueText?: string;
 }
 
 // The same draft can outlive a composer mount while its acknowledgement is pending.

@@ -99,7 +99,11 @@ export function readMessageFollowingActiveTurn(messages: readonly unknown[], run
     if (typeof marker?.id !== 'string' || typeof sequence !== 'number' ||
         !Number.isSafeInteger(sequence) || sequence <= 0 || isLocallyOptimisticHistoryTail(message)) continue;
     const role = messageRole(message);
-    const owner = readActiveTurnMessageRunId(message);
+    // A committed steer has its own input identity but belongs to the run the
+    // Gateway stamped after injection, not a successor turn.
+    const steerTarget = role === 'user' && typeof marker.steerTargetRunId === 'string' &&
+      !marker.importedFrom && !marker.cliSessionId && !marker.externalId ? marker.steerTargetRunId : null;
+    const owner = steerTarget ?? readActiveTurnMessageRunId(message);
     if ((role === 'user' || role === 'assistant') && owner === runId) {
       lastOwnedSequence = sequence;
       followingId = null;

@@ -169,8 +169,15 @@ import {
 import { i18nService } from '@/services/i18n';
 
 import { markNativeBoardRealtime } from '../pipeline/native-board';
-import { hasNativePendingFollowup, nativeQueuedInputRunId } from './input/chat-pending-inputs';
+import type { GatewayMessage } from '../types';
+import {
+  hasNativePendingFollowup, nativeQueuedInputRunId, queuedInputSnapshot, readLiveQueuedInput, retireNativeQueuedInput,
+} from './input/chat-pending-inputs';
 import { hasUnconfirmedQueuedInput, matchInputForRecovery, sendQueuedInput } from './input/chat-queued-input';
+import {
+  beginQueuedInputEdit, closeQueuedInputEditLocally, dismissQueuedSteeringRecovery, finishQueuedInputEdit,
+  type QueuedInputEditAction, readQueuedInputEditor, restoreQueuedSteering, steerQueuedInput,
+} from './input/chat-queued-input-steering';
 
 function matchesActiveHistoryRun(
   info: ChatHistorySnapshot['sessionInfo'], sessionKey: string, sessionId: string, runId: string,
@@ -2623,13 +2630,14 @@ export class ChatController {
     expectedSessionId?: string,
     assertCurrent?: () => void,
     isDraftCurrent?: () => boolean,
+    editableText?: string,
   ): Promise<void> {
     // Native custody owns ordering and persistence.
     if (expectedSessionId && this.state.currentSessionId !== expectedSessionId) {
       throw new Error(i18nService.t('coworkQueueUnavailable'));
     }
     try {
-      await sendQueuedInput(this.state, gatewayMessage, attachments, expectedSessionKey, permissionMode, assertCurrent, isDraftCurrent);
+      await sendQueuedInput(this.state, gatewayMessage, attachments, expectedSessionKey, permissionMode, assertCurrent, isDraftCurrent, editableText);
     } finally {
       if (this.state.sessionKey === expectedSessionKey) void this.loadHistory(true);
     }
@@ -2671,7 +2679,99 @@ export class ChatController {
     );
   }
 
+  async steerQueuedInput(
+    inputId: string,
+    expectedSessionKey: string,
+    expectedRunId: string | null,
+    restore: boolean,
+    assertCurrent: (expectedPermissionMode: string | undefined) => void,
+  ): Promise<void> {
+    const assertReady = (expectedPermissionMode: string | undefined) => {
+      if (!this.state.initialHistoryReady || this.state.sessionKey !== expectedSessionKey ||
+          (!restore && (!expectedRunId || this.getActiveNativeChatRunId() !== expectedRunId))) {
+        throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+      }
+      assertCurrent(expectedPermissionMode);
+    };
+    try {
+      if (restore) {
+        await restoreQueuedSteering(this.state, inputId, assertReady);
+      } else {
+        const input = readLiveQueuedInput(this.state, inputId);
+        const position = this.readQueuedInputPosition(inputId);
+        if (!input || !position) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+        await steerQueuedInput(this.state, input, position, assertReady, runId => retireNativeQueuedInput(this.state, runId));
+      }
+    } finally {
+      if (this.state.sessionKey === expectedSessionKey) {
+        this.notify();
+        void this.loadHistory(true);
+      }
+    }
+  }
+
+  private readQueuedInputPosition(inputId: string) {
+    const ids = queuedInputSnapshot(this.state, this.getLoadedMessages() as GatewayMessage[]).items
+      .filter(row => !row.steeringStatus).map(row => row.id);
+    const index = ids.indexOf(inputId);
+    return index < 0 ? null : { index, previous: ids.slice(0, index).reverse(), next: ids.slice(index + 1) };
+  }
+
+  getQueuedInputEditText(inputId: string): string | undefined {
+    return readQueuedInputEditor(this.state, inputId)?.draft;
+  }
+
+  updateQueuedInputEditText(inputId: string, text: string): void {
+    const editor = readQueuedInputEditor(this.state, inputId);
+    if (editor) editor.draft = text;
+  }
+
+  closeQueuedInputEdit(inputId: string, expectedSessionKey: string): boolean {
+    if (this.state.sessionKey !== expectedSessionKey || !closeQueuedInputEditLocally(this.state, inputId)) return false;
+    this.notify();
+    return true;
+  }
+
+  async editQueuedInput(
+    inputId: string,
+    expectedSessionKey: string,
+    action: QueuedInputEditAction,
+    assertCurrent: (expectedPermissionMode: string | undefined) => void,
+  ): Promise<void> {
+    if (action.kind === 'cancel' && this.closeQueuedInputEdit(inputId, expectedSessionKey)) return;
+    let refresh = false;
+    const assertReady = (expectedPermissionMode: string | undefined) => {
+      if (!this.state.initialHistoryReady || this.state.sessionKey !== expectedSessionKey) {
+        throw new Error(i18nService.t('coworkQueueEditUnavailable'));
+      }
+      assertCurrent(expectedPermissionMode);
+    };
+    try {
+      if (action.kind === 'begin') {
+        const input = readLiveQueuedInput(this.state, inputId);
+        const position = this.readQueuedInputPosition(inputId);
+        if (!input || !position) throw new Error(i18nService.t('coworkQueueEditUnavailable'));
+        beginQueuedInputEdit(this.state, input, position, assertReady);
+      } else {
+        await finishQueuedInputEdit(
+          this.state, inputId, action, assertReady, readLiveQueuedInput(this.state, inputId),
+          () => { refresh = true; },
+          runId => retireNativeQueuedInput(this.state, runId),
+        );
+      }
+    } finally {
+      if (this.state.sessionKey === expectedSessionKey) {
+        this.notify();
+        if (refresh) void this.loadHistory(true);
+      }
+    }
+  }
+
   async withdrawQueuedInput(inputId: string): Promise<void> {
+    if (dismissQueuedSteeringRecovery(this.state, inputId)) {
+      this.notify();
+      return;
+    }
     const sessionKey = this.state.sessionKey;
     const runId = nativeQueuedInputRunId(this.state, inputId);
     const client = this.state.client;

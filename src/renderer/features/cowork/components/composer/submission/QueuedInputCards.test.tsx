@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
@@ -26,11 +26,13 @@ test('renders ordered compact rows, attachment fallback and withdrawal without s
     />,
   );
   expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.getByRole('status').classList.contains('sr-only')).toBe(true);
   expect(screen.getByText('First queued message').className).toContain('truncate');
   expect(screen.getByText(i18nService.t('coworkQueuedAttachment'))).toBeTruthy();
   const button = screen.getByRole('button', {
     name: i18nService.t('coworkQueueWithdraw'),
   }) as HTMLButtonElement;
+  expect(button.textContent).toBe('');
   fireEvent.click(button);
   expect(withdraw).toHaveBeenCalledWith('one');
   expect(button.disabled).toBe(true);
@@ -38,6 +40,94 @@ test('renders ordered compact rows, attachment fallback and withdrawal without s
   await waitFor(() => expect(button.disabled).toBe(false));
   rerender(<QueuedInputCards items={[]} onWithdraw={withdraw} />);
   expect(screen.queryByRole('region')).toBeNull();
+});
+
+test('shows steering before native confirmation and guides only the confirmed selected row', async () => {
+  let finish!: () => void;
+  const steer = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const withdraw = vi.fn();
+  const cards = (confirmed: boolean) => <QueuedInputCards
+    items={[
+      { id: 'selected', text: 'Guide this', canWithdraw: true,
+        ...(confirmed ? { canSteer: true } : { awaitingSteer: true }) },
+      { id: 'other', text: 'Keep queued', canWithdraw: true },
+    ]}
+    onWithdraw={withdraw}
+    onSteer={steer}
+    hasActiveRun
+  />;
+  const { rerender } = render(cards(false));
+
+  const guide = screen.getByRole('button', { name: i18nService.t('coworkQueueSteer') }) as HTMLButtonElement;
+  expect(guide.disabled).toBe(true);
+  fireEvent.click(guide);
+  expect(steer).not.toHaveBeenCalled();
+  rerender(cards(true));
+  expect(guide.disabled).toBe(false);
+
+  const [selectedWithdraw, otherWithdraw] = screen.getAllByRole('button', {
+    name: i18nService.t('coworkQueueWithdraw'),
+  }) as HTMLButtonElement[];
+  fireEvent.click(guide);
+  fireEvent.click(selectedWithdraw);
+
+  expect(steer).toHaveBeenCalledExactlyOnceWith('selected', false);
+  expect(withdraw).not.toHaveBeenCalled();
+  expect(selectedWithdraw.disabled).toBe(true);
+  expect(otherWithdraw.disabled).toBe(false);
+  finish();
+  await waitFor(() => expect(guide.disabled).toBe(false));
+});
+
+test('edits the selected row in place and submits the draft or cancellation', async () => {
+  const onEdit = vi.fn(async () => {});
+  const onEditTextChange = vi.fn();
+  const common = { onEdit, onEditTextChange, onWithdraw: vi.fn(), getEditText: () => 'Original text' };
+  const first = { id: 'first', text: 'First queued message', canWithdraw: true, canEdit: true };
+  const selected = { id: 'selected', text: 'Original text', canWithdraw: true, canEdit: true };
+  const last = { id: 'last', text: 'Last queued message', canWithdraw: true, canEdit: true };
+  const items = [first, selected, last];
+  const { rerender } = render(<QueuedInputCards {...common} items={items} />);
+  const originalRows = screen.getAllByRole('listitem');
+  const editName = i18nService.t('coworkQueueEdit');
+  const edit = within(originalRows[1]).getByRole('button', { name: editName });
+  expect(edit.textContent).toBe('');
+  fireEvent.click(edit);
+  expect(onEdit).toHaveBeenCalledWith('selected', { kind: 'begin' });
+
+  rerender(<QueuedInputCards {...common} items={[first, {
+    ...selected, canWithdraw: false,
+    editing: { status: 'queued', movesBehindQueuedInputs: true },
+  }, last]} />);
+  const rows = screen.getAllByRole('listitem');
+  expect(rows).toHaveLength(3);
+  expect(rows.every((row, index) => row === originalRows[index])).toBe(true);
+  expect(within(rows[0]).getByRole('button', { name: first.text })).toBeTruthy();
+  expect(within(rows[2]).getByRole('button', { name: last.text })).toBeTruthy();
+  const editor = within(rows[1]).getByRole('textbox', { name: editName }) as HTMLTextAreaElement;
+  expect(editor.rows).toBe(3);
+  expect(editor.value).toBe('Original text');
+  expect(document.activeElement).toBe(editor);
+  fireEvent.change(editor, { target: { value: 'Updated text' } });
+  expect(onEditTextChange).toHaveBeenCalledWith('selected', 'Updated text');
+  const save = within(rows[1]).getByRole('button', {
+    name: i18nService.t('coworkQueueEditSave'),
+  }) as HTMLButtonElement;
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+  expect(onEdit).toHaveBeenCalledWith('selected', { kind: 'save', text: 'Updated text' });
+  const cancel = within(rows[1]).getByRole('button', {
+    name: i18nService.t('coworkQueueEditCancel'),
+  }) as HTMLButtonElement;
+  await waitFor(() => expect(cancel.disabled).toBe(false));
+  fireEvent.click(cancel);
+  expect(onEdit).toHaveBeenCalledWith('selected', { kind: 'cancel' });
+  await waitFor(() => expect(cancel.disabled).toBe(false));
+
+  rerender(<QueuedInputCards {...common} items={items} />);
+  expect(screen.queryByRole('textbox', { name: editName })).toBeNull();
+  expect(within(rows[1]).getByRole('button', { name: selected.text })).toBeTruthy();
+  expect(common.onWithdraw).not.toHaveBeenCalled();
 });
 
 test('keeps the row and reports a failed withdrawal', async () => {
@@ -68,7 +158,9 @@ test('opens full multiline text and attachment information without sending or wi
     onWithdraw={withdraw} getDetail={getDetail}
   />);
   expect(getDetail).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkQueueView') }));
+  const summary = screen.getByRole('button', { name: 'Summary' });
+  fireEvent.click(summary);
+  expect(summary.getAttribute('aria-expanded')).toBe('true');
   const region = screen.getByRole('region', { name: i18nService.t('coworkQueueView') });
   const shadow = region.querySelector('[data-queued-message] [data-user-message]')!.shadowRoot!;
   expect(shadow.querySelector('.chat-group')?.textContent).toContain('Long message '.repeat(40).trim());
@@ -77,7 +169,8 @@ test('opens full multiline text and attachment information without sending or wi
   expect(withdraw).not.toHaveBeenCalled();
   fireEvent.keyDown(region, { key: 'Escape' });
   expect(screen.queryByRole('region', { name: i18nService.t('coworkQueueView') })).toBeNull();
-  fireEvent.click(screen.getByText('Summary'));
+  expect(document.activeElement).toBe(summary);
+  fireEvent.click(summary);
   rerender(<QueuedInputCards items={[]} onWithdraw={withdraw} getDetail={getDetail} />);
   expect(screen.queryByText('requirements.pdf')).toBeNull();
 });

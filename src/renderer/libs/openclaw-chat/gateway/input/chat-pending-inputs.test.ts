@@ -68,6 +68,20 @@ function fixture() {
 }
 
 describe('native accepted input recovery', () => {
+  test('keeps the current queue visible until the refreshed receipts settle', async () => {
+    const f = fixture();
+    await f.refresh(page([input(1), input(2)]));
+    let resolveReceipts!: (result: unknown) => void;
+    f.request.mockImplementationOnce(() => new Promise(resolve => { resolveReceipts = resolve; }));
+    const refresh = f.refresh(page([input(2)]));
+    expect(queuedInputSnapshot(f.state, []).items.map(row => row.id)).toEqual(['1', '2']);
+
+    resolveReceipts({ inputReceipts: [{ runId: 'run-2', state: 'pending' }] });
+    await refresh;
+
+    expect(queuedInputSnapshot(f.state, []).items.map(row => row.id)).toEqual(['2']);
+  });
+
   test('invalidates pending content and late read failures after the same client reconnects', async () => {
     const f = fixture();
     const client = f.state.client!;

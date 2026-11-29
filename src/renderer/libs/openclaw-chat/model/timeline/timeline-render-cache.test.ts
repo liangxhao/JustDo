@@ -60,6 +60,29 @@ describe('PersistedTimelineRenderCache', () => {
     ]);
   });
 
+  test('shows a committed steer before the live reply and leaves a normal followup after it', () => {
+    const original = { role: 'user', content: 'Original request', __openclaw: { id: 'original', seq: 1 } };
+    const active = { role: 'assistant', content: 'Earlier output', __openclaw: { id: 'active', seq: 2, runId: 'run-live' } };
+    const steer = { role: 'user', content: 'Guide the active task', __openclaw: {
+      id: 'steer', seq: 3, idempotencyKey: 'justdo-queue-steer:user', steerTargetRunId: 'run-live',
+    } };
+    const following = { role: 'user', content: 'Queued followup',
+      __openclaw: { id: 'following', seq: 4, idempotencyKey: 'justdo-queue-next:user' } };
+    const persisted = new PersistedTimelineRenderCache().get(
+      projectPersistedTimeline([original, steer, following]), {},
+      readMessageFollowingActiveTurn([original, active, steer, following], 'run-live'),
+    );
+    const timeline = projectIncrementalTimelineView({
+      persisted, activeTimeline: [activeContent('Guided result', 5)], suppressTrailingAssistantFooter: true,
+    });
+
+    const rows = [...timeline.persistedRows, ...timeline.activeRows, ...(timeline.followingRows ?? [])];
+    expect(rows.map(({ item }) => item.kind === 'history-message' ? item.message.content :
+      item.kind === 'content' ? item.item.text : null)).toEqual([
+      'Original request', 'Guide the active task', 'Guided result', 'Queued followup',
+    ]);
+  });
+
   test.each([false, true])('replaces an unknown historical result with its real native receipt (failure: %s)', failed => {
     const cache = new PersistedTimelineRenderCache();
     const call = {

@@ -59,6 +59,7 @@ import {
   rememberDirectInput,
   type RetainedDirectInput,
 } from '@/libs/openclaw-chat/gateway/input/chat-queued-input';
+import type { QueuedInputEditAction } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
 import { dispatchInitialTurn } from '@/libs/openclaw-chat/gateway/input/initial-turn-dispatch';
 import {
   resolveSummaryArtifactResource,
@@ -140,6 +141,15 @@ export interface JustDoChatWrapperRef {
   isInitialDispatchReady: (sessionKey: string) => boolean;
   getQueuedInputDetail: (inputId: string, expectedSessionKey: string) => QueuedInputDetail | null;
   withdrawQueuedInput: (inputId: string, expectedSessionKey: string) => Promise<void>;
+  getQueuedInputEditText: (inputId: string, expectedSessionKey: string) => string | undefined;
+  closeQueuedInputEdit: (inputId: string, expectedSessionKey: string) => boolean;
+  updateQueuedInputEditText: (inputId: string, expectedSessionKey: string, text: string) => void;
+  editQueuedInput: (inputId: string, expectedSessionKey: string, action: QueuedInputEditAction,
+    assertCurrent: (expectedPermissionMode: string | undefined) => void) => Promise<void>;
+  steerQueuedInput: (
+    inputId: string, expectedSessionKey: string, expectedRunId: string | null, restore: boolean,
+    assertCurrent: (expectedPermissionMode: string | undefined) => void,
+  ) => Promise<void>;
   hasUnconfirmedQueuedInput: () => boolean;
   rememberDirectInput: (input: RetainedDirectInput) => boolean;
   matchInputForRecovery: (
@@ -158,6 +168,7 @@ export interface JustDoChatWrapperRef {
     expectedSessionId?: string,
     assertCurrent?: () => void,
     isDraftCurrent?: () => boolean,
+    editableText?: string,
   ) => Promise<void>;
   sendMessage: (
     text: string,
@@ -697,6 +708,39 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             ? queuedInputDetail(controller.state, inputId)
             : null;
         },
+        steerQueuedInput: async (inputId, expectedSessionKey, expectedRunId, restore, assertCurrent) => {
+          const controller = controllerRef.current;
+          if (!controller) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+          await controller.steerQueuedInput(inputId, expectedSessionKey, expectedRunId, restore, expectedPermissionMode => {
+            assertSessionMutationAllowed();
+            if (controllerRef.current !== controller)
+              throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+            assertCurrent(expectedPermissionMode);
+          });
+        },
+        getQueuedInputEditText: (inputId, expectedSessionKey) => {
+          const controller = controllerRef.current;
+          return controller?.state.sessionKey === expectedSessionKey
+            ? controller.getQueuedInputEditText(inputId) : undefined;
+        },
+        closeQueuedInputEdit: (inputId, expectedSessionKey) =>
+          controllerRef.current?.closeQueuedInputEdit(inputId, expectedSessionKey) ?? false,
+        updateQueuedInputEditText: (inputId, expectedSessionKey, text) => {
+          const controller = controllerRef.current;
+          if (controller?.state.sessionKey === expectedSessionKey) {
+            controller.updateQueuedInputEditText(inputId, text);
+          }
+        },
+        editQueuedInput: async (inputId, expectedSessionKey, action, assertCurrent) => {
+          const controller = controllerRef.current;
+          if (!controller) throw new Error(i18nService.t('coworkQueueEditUnavailable'));
+          await controller.editQueuedInput(inputId, expectedSessionKey, action, expectedPermissionMode => {
+            assertSessionMutationAllowed();
+            if (controllerRef.current !== controller)
+              throw new Error(i18nService.t('coworkQueueEditUnavailable'));
+            assertCurrent(expectedPermissionMode);
+          });
+        },
         withdrawQueuedInput: async (inputId, expectedSessionKey) => {
           assertSessionMutationAllowed();
           const controller = controllerRef.current;
@@ -704,12 +748,12 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             throw new Error(i18nService.t('coworkQueueUnavailable'));
           await controller.withdrawQueuedInput(inputId);
         },
-        queueMessage: async (text, attachments, gatewayMessage, expectedSessionKey, permissionMode, expectedSessionId, assertCurrent, isDraftCurrent) => {
+        queueMessage: async (text, attachments, gatewayMessage, expectedSessionKey, permissionMode, expectedSessionId, assertCurrent, isDraftCurrent, editableText) => {
           assertSessionMutationAllowed();
           const controller = controllerRef.current;
           if (!controller?.state.initialHistoryReady || controller.state.historyReadFailed)
             throw new Error(i18nService.t('storageHistoryFailed'));
-          await controller.queueMessage(text, attachments, gatewayMessage, expectedSessionKey, permissionMode, expectedSessionId, assertCurrent, isDraftCurrent);
+          await controller.queueMessage(text, attachments, gatewayMessage, expectedSessionKey, permissionMode, expectedSessionId, assertCurrent, isDraftCurrent, editableText);
         },
         sendMessage: async (text: string, attachments = [], gatewayMessage, options) => {
           assertSessionMutationAllowed();

@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 function fixture() {
-  const request = vi.fn(async (method: string, params: Record<string, unknown> = {}) =>
+  const request = vi.fn(async (method: string, params: Record<string, unknown> = {}): Promise<unknown> =>
     method === 'chat.send' ? { runId: params.idempotencyKey, status: 'started' } : {},
   );
   const controller = new ChatController();
@@ -40,6 +40,381 @@ function fixture() {
     ).handleEvent({ event, payload });
   return { controller, request, refresh, event };
 }
+
+async function queuedSteeringFixture(
+  editableText?: string, prepared = editableText ?? 'Original prepared prompt and context', withAttachment = true,
+) {
+  const { controller, request, refresh, event } = fixture();
+  const assertCurrent = vi.fn();
+  vi.spyOn(controller, 'getActiveNativeChatRunId').mockReturnValue('justdo-active');
+  const attachments = withAttachment ? [{ name: 'input.png', mimeType: 'image/png', base64Data: 'YWJj' }] : [];
+  await controller.queueMessage('Visible text', attachments, prepared, sessionKey, 'ask', undefined, undefined, undefined, editableText);
+  const original = request.mock.calls[0][1]!;
+  const runId = original.idempotencyKey as string;
+  const refreshQueue = async (items: unknown[]) => {
+    request.mockResolvedValueOnce({
+      sessionId: 'native-one', inputReceipts: [{ runId, state: 'pending', queued: true }],
+    });
+    await refreshNativePendingInputs(controller.state, {
+      sessionId: 'native-one', pendingInputs: { total: items.length, items },
+    }, vi.fn(), vi.fn());
+  };
+  // The page may predate the send, while the newer receipt confirms custody.
+  await refreshQueue([]);
+  await refreshQueue([{
+    id: 'input', runId, state: 'queued', acceptedAt: 1,
+    message: { role: 'user', content: 'Display-only projection' },
+  }]);
+  request.mockClear();
+  refresh.mockClear();
+  return {
+    controller, request, refresh, event, original, runId, assertCurrent,
+    steer: (restore = false) => controller.steerQueuedInput('input', sessionKey, 'justdo-active', restore, assertCurrent),
+    edit: (action: Parameters<typeof controller.editQueuedInput>[2]) =>
+      controller.editQueuedInput('input', sessionKey, action, assertCurrent),
+  };
+}
+
+describe('guiding a queued input', () => {
+  test('enables steering when the exact pending input gains native queue membership after the send ACK', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await queuedSteeringFixture();
+      const pending = {
+        id: 'input', runId: f.runId, state: 'queued', acceptedAt: 1,
+        message: { role: 'user', content: 'Waiting for custody' },
+      };
+      f.request
+        .mockResolvedValueOnce({ sessionId: 'native-one', inputReceipts: [{ runId: f.runId, state: 'pending' }] })
+        .mockResolvedValueOnce({
+          sessionId: 'native-one', inputReceipts: [{ runId: f.runId, state: 'pending', queued: true }],
+        });
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: 1, items: [pending] },
+      }, vi.fn(), vi.fn());
+      expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([
+        { id: 'input', text: 'Waiting for custody', canWithdraw: true, awaitingSteer: true },
+      ]);
+
+      await vi.runAllTimersAsync();
+
+      expect(f.request.mock.calls.map(([, params]) => params?.inputRunIds)).toEqual([[f.runId], [f.runId]]);
+      expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([
+        { id: 'input', text: 'Waiting for custody', canWithdraw: true, canSteer: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('withdraws the exact row and steers once with the original prepared envelope', async () => {
+    const f = await queuedSteeringFixture();
+    expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([
+      { id: 'input', text: 'Display-only projection', canWithdraw: true, canSteer: true },
+    ]);
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+    await f.steer();
+    expect(f.request.mock.calls).toEqual([
+      ['chat.abort', { sessionKey, runId: f.runId, discardPendingInput: true }],
+      ['chat.send', { ...f.original, queueMode: 'steer', idempotencyKey: expect.any(String) }],
+    ]);
+    expect(f.request.mock.calls[1][1]?.idempotencyKey).not.toBe(f.runId);
+    expect(f.controller.state.chatRunId).toBe('justdo-active');
+    expect(f.controller.state.chatSending).toBe(true);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', steeringAcknowledged: true },
+    ]);
+
+    const replacementId = f.request.mock.calls[1][1]?.idempotencyKey;
+    const append = {
+      sessionKey, sessionId: 'native-one', messageId: 'guide', messageSeq: 1, hasActiveRun: true,
+      message: { role: 'user', content: 'Guidance', idempotencyKey: replacementId + ':user' },
+    };
+    f.event('session.message', append);
+    f.event('session.message', {
+      ...append,
+      message: { ...append.message, __openclaw: { steerTargetRunId: 'justdo-active' } },
+    });
+
+    expect(f.controller.state.chatMessages).toMatchObject([
+      { role: 'user', content: 'Guidance', __openclaw: { steerTargetRunId: 'justdo-active' } },
+    ]);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
+  });
+
+  test('keeps the steer in place and retains fallback actions when its notice is dismissed', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await queuedSteeringFixture('Original');
+      const entry = (id: string, runId: string, acceptedAt: number, content = id) => ({
+        id, runId, acceptedAt, state: 'queued', queued: true,
+        message: { role: 'user', content },
+      });
+      const first = entry('first', 'run-first', 1);
+      const selected = entry('input', f.runId, 2);
+      const last = entry('last', 'run-last', 3);
+      const receipt = (runId: unknown) => ({ runId, state: 'pending', queued: true });
+      const neighbors = [receipt(first.runId), receipt(last.runId)];
+      f.request.mockResolvedValueOnce({
+        sessionId: 'native-one', inputReceipts: [...neighbors, receipt(f.runId)],
+      });
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: 3, items: [first, selected, last] },
+      }, vi.fn(), vi.fn());
+      f.request.mockClear();
+      f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+      await f.steer();
+      const runId = f.request.mock.calls[1][1]?.idempotencyKey as string;
+      const receipts = { sessionId: 'native-one', inputReceipts: [...neighbors, receipt(runId)] };
+      const fallback = entry('fallback', runId, 4, 'Original');
+      f.request.mockResolvedValueOnce(receipts).mockResolvedValueOnce({
+        sessionId: 'native-one', inputReceipts: [receipt(runId)], pendingInputs: { total: 1, items: [fallback] },
+      });
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: 2, items: [first, last] },
+      }, vi.fn(), vi.fn());
+      expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+        { id: 'first' }, { id: 'input', steeringAcknowledged: true }, { id: 'last' },
+      ]);
+
+      await f.controller.withdrawQueuedInput('input');
+      expect(queuedInputSnapshot(f.controller.state, []).items.map(row => row.id)).toEqual(['first', 'last']);
+
+      await vi.runAllTimersAsync();
+
+      expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+        { id: 'first' }, { id: 'last' },
+        { id: 'fallback', text: 'Original', canSteer: true, canEdit: true, canWithdraw: true },
+      ]);
+      expect(f.request.mock.calls.filter(([method]) => method !== 'chat.history')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(['committed message', 'consumed receipt'])('clears the steer notice and refreshes history from a %s', async evidence => {
+    vi.useFakeTimers();
+    try {
+      const f = await queuedSteeringFixture();
+      f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+      await f.steer();
+      const runId = f.request.mock.calls[1][1]?.idempotencyKey;
+      const pending = { runId, state: 'pending' };
+      f.request.mockResolvedValueOnce({ sessionId: 'native-one', inputReceipts: [pending] });
+      f.request.mockResolvedValueOnce({
+        sessionId: 'native-one',
+        ...(evidence === 'committed message' ? {
+          inputReceipts: [pending],
+          messages: [{
+            role: 'user', content: 'Guidance', idempotencyKey: runId + ':user',
+            __openclaw: { id: 'guide', seq: 1, steerTargetRunId: 'justdo-active' },
+          }],
+        } : { inputReceipts: [{ runId, state: 'consumed', consumedByEventId: 'guide' }] }),
+      });
+      const changed = vi.fn();
+      const refreshHistory = vi.fn();
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: 0, items: [] },
+      }, changed, refreshHistory);
+      changed.mockClear();
+      expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([{ steeringAcknowledged: true }]);
+
+      await vi.runAllTimersAsync();
+
+      expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
+      expect(changed).toHaveBeenCalledOnce();
+      expect(refreshHistory).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([
+    ['already started', { ok: true, aborted: false, runIds: [] }],
+    ['unrelated run', { ok: true, aborted: true, runIds: ['another-run'] }],
+  ])('skips resending when withdrawal reports %s', async (_name, reply) => {
+    const f = await queuedSteeringFixture();
+    f.request.mockResolvedValueOnce(reply);
+    await expect(f.steer()).rejects.toThrow();
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort']);
+  });
+
+  test('preserves a recoverable row when Stop invalidates the request after withdrawal', async () => {
+    const f = await queuedSteeringFixture();
+    f.request.mockImplementationOnce(async () => {
+      f.assertCurrent.mockImplementation(() => { throw new Error('Stopped'); });
+      return { ok: true, aborted: true, runIds: [f.runId] };
+    });
+    await expect(f.steer()).rejects.toThrow('Stopped');
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort']);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', steeringStatus: 'withdrawn' },
+    ]);
+    f.assertCurrent.mockReset();
+    await f.steer(true);
+    expect(f.request.mock.calls[1]).toEqual(['chat.send', {
+      ...f.original, queueMode: 'followup', idempotencyKey: expect.any(String),
+    }]);
+  });
+
+  test('waits for the exact committed user message after a lost steer acknowledgment', async () => {
+    const f = await queuedSteeringFixture();
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+    f.request.mockRejectedValueOnce(new Error('Lost acknowledgment'));
+    await expect(f.steer()).rejects.toThrow();
+    const replacementId = f.request.mock.calls[1][1]?.idempotencyKey;
+    await expect(f.steer(true)).rejects.toThrow();
+    expect(f.request).toHaveBeenCalledTimes(2);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', steeringStatus: 'send-unknown' },
+    ]);
+    await refreshNativePendingInputs(f.controller.state, {
+      sessionId: 'native-one',
+      messages: [{ role: 'user', __openclaw: {
+        id: 'durable', seq: 1, idempotencyKey: replacementId + ':user',
+      } }],
+      pendingInputs: { total: 0, items: [] },
+    }, vi.fn(), vi.fn());
+    expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
+  });
+});
+
+describe('editing a queued input', () => {
+  test('keeps original native custody through edit and cancel or an unchanged save', async () => {
+    const f = await queuedSteeringFixture('Original');
+    const originalSnapshot = queuedInputSnapshot(f.controller.state, []);
+    await f.edit({ kind: 'begin' });
+    expect(f.controller.getQueuedInputEditText('input')).toBe('Original');
+    f.controller.updateQueuedInputEditText('input', 'Unsaved edit');
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', editing: { status: 'queued' } },
+    ]);
+    await f.edit({ kind: 'cancel' });
+    expect(queuedInputSnapshot(f.controller.state, [])).toEqual(originalSnapshot);
+    await f.edit({ kind: 'begin' });
+    await f.edit({ kind: 'save', text: 'Original' });
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.refresh).not.toHaveBeenCalled();
+  });
+
+  test('keeps the editor in native queue order as earlier inputs leave and new inputs arrive', async () => {
+    const f = await queuedSteeringFixture('Original');
+    const row = (id: string, runId: string, acceptedAt: number) => ({
+      id, runId, acceptedAt, state: 'queued', queued: true,
+      message: { role: 'user', content: id },
+    });
+    const a = row('a', 'run-a', 1);
+    const b = row('input', f.runId, 2);
+    const c = row('c', 'run-c', 3);
+    const publish = async (items: ReturnType<typeof row>[]) => {
+      f.request.mockResolvedValueOnce({
+        sessionId: 'native-one',
+        inputReceipts: items.map(({ runId }) => ({ runId, state: 'pending', queued: true })),
+      });
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: items.length, items },
+      }, vi.fn(), vi.fn());
+    };
+    await publish([a, b]);
+    await f.edit({ kind: 'begin' });
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'a' }, { id: 'input', editing: { movesBehindQueuedInputs: false } },
+    ]);
+
+    await publish([a, b, c]);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'a' }, { id: 'input', editing: { movesBehindQueuedInputs: true } }, { id: 'c' },
+    ]);
+    await publish([b, c]);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', editing: { movesBehindQueuedInputs: true } }, { id: 'c' },
+    ]);
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+    await f.edit({ kind: 'save', text: 'Edited' });
+    const replacementId = f.request.mock.calls.at(-1)?.[1]?.idempotencyKey as string;
+    await publish([c, row('edited', replacementId, 4)]);
+
+    expect(queuedInputSnapshot(f.controller.state, []).items.map(item => item.id)).toEqual(['c', 'edited']);
+  });
+
+  test('saves changed text with the original attachments, context, and permissions', async () => {
+    const f = await queuedSteeringFixture('Original', 'Original\n\nMEDIA:/workspace/audio.wav');
+    await f.edit({ kind: 'begin' });
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+
+    await f.edit({ kind: 'save', text: 'Edited body' });
+
+    expect(f.request.mock.calls).toEqual([
+      ['chat.abort', { sessionKey, runId: f.runId, discardPendingInput: true }],
+      ['chat.send', {
+        ...f.original,
+        message: 'Edited body\n\nMEDIA:/workspace/audio.wav',
+        idempotencyKey: expect.any(String),
+      }],
+    ]);
+    expect(f.request.mock.calls[1][1]?.idempotencyKey).not.toBe(f.runId);
+  });
+
+  test('keeps an edit draft without resending when the original leaves the queue', async () => {
+    const f = await queuedSteeringFixture('Original');
+    await f.edit({ kind: 'begin' });
+    f.controller.updateQueuedInputEditText('input', 'Keep these edits');
+    f.request.mockResolvedValueOnce({ ok: true, aborted: false, runIds: [] });
+
+    await expect(f.edit({ kind: 'save', text: 'Keep these edits' })).rejects.toThrow();
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort']);
+    expect(f.controller.getQueuedInputEditText('input')).toBe('Keep these edits');
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', editing: { status: 'edit-stale' } },
+    ]);
+    await f.edit({ kind: 'cancel' });
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Invalid\u0000body', ' /stop ', '\u0001 \u007f'])(
+    'validates a changed message before withdrawing the original (%j)',
+    async text => {
+      const f = await queuedSteeringFixture('Original', 'Original', false);
+      await f.edit({ kind: 'begin' });
+
+      await expect(f.edit({ kind: 'save', text })).rejects.toThrow();
+
+      expect(f.request).not.toHaveBeenCalled();
+      expect(f.controller.getQueuedInputEditText('input')).toBe('Original');
+    },
+  );
+
+  test('closes an editor locally after an uncertain withdrawal without resending', async () => {
+    const f = await queuedSteeringFixture('Original');
+    await f.edit({ kind: 'begin' });
+    f.request.mockRejectedValueOnce(new Error('Acknowledgment lost'));
+    await expect(f.edit({ kind: 'save', text: 'Edited' })).rejects.toThrow();
+
+    await f.edit({ kind: 'cancel' });
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort']);
+    expect(f.controller.getQueuedInputEditText('input')).toBeUndefined();
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+      { id: 'input', steeringStatus: 'withdrawal-unknown' },
+    ]);
+  });
+
+  test('can explicitly restore the original after withdrawal when an edited send never starts', async () => {
+    const f = await queuedSteeringFixture('Original');
+    await f.edit({ kind: 'begin' });
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+    f.request.mockRejectedValueOnce(Object.assign(new Error('Disconnected'), { requestSent: false }));
+    await expect(f.edit({ kind: 'save', text: 'Edited' })).rejects.toThrow();
+
+    await f.edit({ kind: 'cancel' });
+
+    expect(f.request.mock.calls[2]).toEqual([
+      'chat.send', { ...f.original, idempotencyKey: expect.any(String) },
+    ]);
+    expect(f.request.mock.calls[2][1]?.idempotencyKey).not.toBe(f.runId);
+  });
+});
 
 describe('native queued input', () => {
   test.each(['before-start', 'during-response'])(

@@ -28,6 +28,7 @@ import { ExternalSessionSource } from '@shared/integrations/externalSession';
 import { type ProgressCard, type ProgressCardViewState } from '@shared/openclaw/progressCard';
 import { OpenClawToolName } from '@shared/plugins/nativeIds';
 import { HOME_WORKSPACE_SESSION_ID } from '@shared/preview/filePreview';
+import { resolvePermissionMode, toOpenClawSessionPermissionMode } from '@shared/security/approvals';
 import {
   forwardRef,
   useCallback,
@@ -798,6 +799,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   const activeSideChatTab = sideChatTabs.find(tab => tab.id === activeDisplayTabId);
   const pendingPlanRequestId = planInteraction?.requestId ?? null;
   const pendingPlanSessionId = planInteraction?.sessionId ?? null;
+  const pendingPlanSessionIdRef = useRef(pendingPlanSessionId);
+  pendingPlanSessionIdRef.current = pendingPlanSessionId;
 
   useEffect(
     () => () => {
@@ -2585,16 +2588,17 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       }>,
       assertCurrent?: () => void,
       isDraftCurrent?: () => boolean,
+      editableText?: string,
     ) => submitCoworkMessage(
       async () => {
         if (authorize) {
           const { nativeSessionId, permissionMode } = await authorize();
-          return chat.queueMessage(prompt, attachments, gatewayPrompt, sessionKey, permissionMode, nativeSessionId, assertCurrent, isDraftCurrent);
+          return chat.queueMessage(prompt, attachments, gatewayPrompt, sessionKey, permissionMode, nativeSessionId, assertCurrent, isDraftCurrent, editableText);
         }
         const selected = store.getState().cowork.currentSession;
         const permissionMode = selected?.id === currentSession.id
           ? selected.permissionMode : currentSession.permissionMode;
-        return chat.queueMessage(prompt, attachments, gatewayPrompt, sessionKey, permissionMode, undefined, assertCurrent, isDraftCurrent);
+        return chat.queueMessage(prompt, attachments, gatewayPrompt, sessionKey, permissionMode, undefined, assertCurrent, isDraftCurrent, editableText);
       },
       error => {
         window.dispatchEvent(
@@ -2667,7 +2671,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         }
         return { nativeSessionId: unresolved.nativeSessionId, permissionMode: receipt.permissionMode };
       } : undefined;
-      return submitFollowup(chat, sessionKey, prompt, attachments, gatewayPrompt, authorize, assertCurrent, composerSubmission?.isDraftCurrent).finally(() => {
+      return submitFollowup(chat, sessionKey, prompt, attachments, gatewayPrompt, authorize, assertCurrent, composerSubmission?.isDraftCurrent, composerSubmission?.editableQueueText).finally(() => {
         operation.finish();
         if (
           !operation.stopping &&
@@ -2675,6 +2679,42 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         )
           submissions.delete(sessionId);
       });
+    };
+
+    const runQueuedInputAction = async (
+      action: (chat: JustDoChatWrapperRef, sessionKey: string,
+        assertCurrent: (expectedPermissionMode: string | undefined) => void) => Promise<void>,
+    ) => {
+      const sessionId = currentSession.id;
+      const sessionKey = currentGatewaySessionKey;
+      const chat = chatWrapperRef.current;
+      const submissions = pendingFollowupSubmissionsRef.current;
+      if (!sessionKey || !chat || hasPendingMessageSubmission(sessionId)) {
+        throw new Error(i18nService.t('coworkQueueUnavailable'));
+      }
+      const operation = createSessionSubmission();
+      operation.sessionKey = sessionKey;
+      const assertCurrent = (expectedPermissionMode: string | undefined) => {
+        const selected = store.getState().cowork.currentSession;
+        if (expectedPermissionMode &&
+            toOpenClawSessionPermissionMode(resolvePermissionMode(selected?.permissionMode)) !== expectedPermissionMode) {
+          throw new Error(i18nService.t('coworkQueueSteerPermissionChanged'));
+        }
+        if (operation.cancelled || operation.stopping || selected?.id !== sessionId ||
+            currentSessionIdRef.current !== sessionId ||
+            currentGatewaySessionKeyRef.current !== sessionKey || chatWrapperRef.current !== chat ||
+            sessionTranscriptMutationRef.current || pendingPlanSessionIdRef.current === sessionId ||
+            !promptInputRef.current?.canQueueFollowup()) {
+          throw new Error(i18nService.t('coworkQueueUnavailable'));
+        }
+      };
+      submissions.set(sessionId, operation);
+      try {
+        await action(chat, sessionKey, assertCurrent);
+      } finally {
+        operation.finish();
+        if (!operation.stopping && submissions.get(sessionId) === operation) submissions.delete(sessionId);
+      }
     };
 
     const handleSendMessage = async (
@@ -2771,7 +2811,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               if (!composerSubmission.canQueueFollowup?.() || chat.hasCanvasPreparations()) {
                 throw new Error(i18nService.t('coworkQueueUnavailable'));
               }
-            }, composerSubmission.isDraftCurrent);
+            }, composerSubmission.isDraftCurrent, composerSubmission.editableQueueText);
           }
           runTimingId = timing.id;
           operation.receiptId = timing.id;
@@ -3775,6 +3815,23 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                             queuedInputs.sessionKey,
                           ) ?? null
                         }
+                        onSteer={(inputId, restore) => runQueuedInputAction((chat, sessionKey, assertCurrent) =>
+                          chat.steerQueuedInput(inputId, sessionKey, nativeForegroundRunId, restore, assertCurrent)
+                        )}
+                        onEdit={async (inputId, action) => {
+                          if (action.kind === 'cancel' &&
+                              chatWrapperRef.current?.closeQueuedInputEdit(inputId, queuedInputs.sessionKey)) return;
+                          await runQueuedInputAction((chat, sessionKey, assertCurrent) =>
+                            chat.editQueuedInput(inputId, sessionKey, action, assertCurrent)
+                          );
+                        }}
+                        getEditText={inputId =>
+                          chatWrapperRef.current?.getQueuedInputEditText(inputId, queuedInputs.sessionKey)
+                        }
+                        onEditTextChange={(inputId, text) =>
+                          chatWrapperRef.current?.updateQueuedInputEditText(inputId, queuedInputs.sessionKey, text)
+                        }
+                        hasActiveRun={nativeForegroundRunId !== null && pendingPlanSessionId !== currentSession.id}
                         onWithdraw={async inputId => {
                           const chat = chatWrapperRef.current;
                           if (!chat) throw new Error(i18nService.t('coworkQueueUnavailable'));

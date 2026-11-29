@@ -12,6 +12,12 @@ import { readCommittedUserInputKey } from '@/libs/openclaw-chat/model/history/se
 import { i18nService } from '@/services/i18n';
 
 import { asRecord, type ChatState } from '../chat-controller-support';
+import {
+  bindQueuedSteeringOwner,
+  observeCommittedQueuedSteering,
+  type QueuedInputRequest,
+  retainQueuedInputForSteering,
+} from './chat-queued-input-steering';
 
 const FOLLOWUP_QUEUE_MODE = 'followup';
 type Admission = {
@@ -40,6 +46,7 @@ const restagedAudioDirectives = new Map<string, string>();
 /** Keep pending draft identities when the same composer remounts its chat controller. */
 export function bindChatInputAdmissionOwner(state: ChatState, owner: object): void {
   admissionOwners.set(state, owner);
+  bindQueuedSteeringOwner(state, owner);
 }
 
 /** A replacement copy keeps the initial draft identity for the same audio version. */
@@ -189,6 +196,7 @@ export function recoverQueuedInputsFromMessages(
   messages: readonly unknown[],
 ): void {
   if (!state.currentSessionId || state.currentSessionId !== sessionId) return;
+  observeCommittedQueuedSteering(state, messages);
   const drafts = selectedDraftAdmissions(state);
   if (!drafts?.size) return;
   const acceptedKeys = new Set(messages.map(readCommittedUserInputKey));
@@ -205,6 +213,7 @@ export async function sendQueuedInput(
   permissionMode?: PermissionMode,
   assertCurrent?: () => void,
   isDraftCurrent?: () => boolean,
+  editableText?: string,
 ): Promise<void> {
   const { client, sessionKey, currentSessionId: sessionId, transcript } = state;
   if (!client || !state.connected || !sessionId || sessionKey !== expectedSessionKey)
@@ -253,20 +262,21 @@ export async function sendQueuedInput(
   };
   if (!previous?.recovered) {
     admission.sending = true;
+    const request: QueuedInputRequest = {
+      sessionKey,
+      sessionId,
+      message: boundary && admission.browserBoundaryId ? boundary.replace(admission.browserBoundaryId) : message,
+      queueMode: FOLLOWUP_QUEUE_MODE,
+      // Queued text must not execute /stop, /new, or inline directives immediately.
+      suppressCommandInterpretation: true,
+      deliver: false,
+      justdoUserInitiated: true,
+      idempotencyKey: admission.runId,
+      ...(permissionMode ? { expectedPermissionMode: toOpenClawSessionPermissionMode(permissionMode) } : {}),
+      ...(gatewayAttachments.length ? { attachments: gatewayAttachments } : {}),
+    };
     try {
-      const result = asRecord(await client.request('chat.send', {
-        sessionKey,
-        sessionId,
-        message: boundary && admission.browserBoundaryId ? boundary.replace(admission.browserBoundaryId) : message,
-        queueMode: FOLLOWUP_QUEUE_MODE,
-        // Queued text must not execute /stop, /new, or inline directives immediately.
-        suppressCommandInterpretation: true,
-        deliver: false,
-        justdoUserInitiated: true,
-        idempotencyKey: admission.runId,
-        ...(permissionMode ? { expectedPermissionMode: toOpenClawSessionPermissionMode(permissionMode) } : {}),
-        ...(gatewayAttachments.length ? { attachments: gatewayAttachments } : {}),
-      }));
+      const result = asRecord(await client.request('chat.send', request));
       if (result?.runId === admission.runId) {
         if ((result.status === 'started' || result.status === 'ok') && !admission.recovered)
           admission.recovered = 'accepted';
@@ -283,6 +293,7 @@ export async function sendQueuedInput(
     } finally {
       admission.sending = false;
     }
+    if (admission.recovered !== 'cancelled') retainQueuedInputForSteering(state, request, editableText);
   }
   if (!admission.recovered) {
     // An in-flight response or transport failure leaves the exact identity available for unchanged retries.
