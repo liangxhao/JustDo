@@ -103,6 +103,8 @@ const createHarness = () => {
     getConfig: () => ({ maxGoalContinuationTurns: 25 }),
     getAgentRuntimeSettings: () => createDefaultAgentRuntimeSettings(),
     getAgent: () => ({ id: 'main', name: 'Main assistant' }),
+    beginSessionRun: vi.fn(),
+    getSessionRunByClientTurnId: vi.fn(),
     updateSession: vi.fn(),
   };
   const adapter = new OpenClawRuntimeAdapter(store as never, {} as never);

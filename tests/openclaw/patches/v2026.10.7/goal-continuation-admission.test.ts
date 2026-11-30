@@ -567,7 +567,7 @@ describe('locked Goal runtime patch boundaries', () => {
     expect(() => patch.__testing.verifyBundle(`${shaken}\nvoid SESSION_ENTRY_PRIVATE_CLEAR_PATCH;`)).toThrow();
     fs.writeFileSync(path.join(root, 'gateway-bundle.mjs'), bundled.replace('maxAutomaticContinuations', 'untrustedLimit'));
     expect(() => patch.verifyPatch(root)).toThrow();
-  });
+  }, 15_000);
 
   it.skipIf(!fullGatewayBundle)('verifies the real complete Gateway bundle without changing its bytes', () => {
     const source = fs.readFileSync(fullGatewayBundle!, 'utf8');

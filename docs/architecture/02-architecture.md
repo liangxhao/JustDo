@@ -144,7 +144,7 @@ display 管理标签组合与选择：tabs 组织标签状态、菜单和浏览�
 Renderer 国际化入口保留在 `services/i18n.ts`，`services/i18n/translations.ts` 只组合领域字典。`appTranslations` 管理外壳与通用操作；助手、协作、记忆、浏览器和 Workboard 分别使用独立字典。
 
 Main 的 `core/i18n.ts` 保留同一个语言状态与翻译、跨语言匹配入口，并组合领域文案。
-网页授权、外部协议、浏览器资料导入与页面菜单的文案归 `main/browser/browserTranslations.ts`，
+网页授权、外部协议、浏览器资料导入与页面菜单的文案归 `main/core/translations/browserTranslations.ts`，
 浏览器消费者仍通过原翻译服务读取，不另建语言状态。
 
 主题生命周期服务位于 `renderer/theme/themeService.ts`，与主题定义、解析和 CSS 引擎同域。入口直接导入该模块，不经主题聚合入口反向导出；`rendererPreferences` 完成水合后再加载 App 和主题消费者，保持每个 Renderer 的单例与原有初始化时序。

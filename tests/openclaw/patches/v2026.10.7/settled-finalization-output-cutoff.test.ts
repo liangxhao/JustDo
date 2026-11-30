@@ -6,13 +6,14 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 
+import { replyRecoveryRuntime as runtime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
+
 const { TARGETS, OWNERS, NOTICE, transform, verifyCurrent } = require('../../../../scripts/patches/v2026.10.7/048-settled-finalization-output-cutoff.cjs').__testing;
+const { transform: transformProviderRetry } = require('../../../../scripts/patches/v2026.10.7/046-settled-finalization-provider-retry.cjs').__testing;
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
-const runtime = process.env.OPENCLAW_PRISTINE_DIR ?? 'vendor/openclaw-runtime/current';
 const textOwner = path.join(runtime, TARGETS.text);
 const displayOwner = path.join(runtime, TARGETS.display);
 const runnerOwner = path.join(runtime, TARGETS.runner);
-const required = process.env.OPENCLAW_RUNTIME_CONTRACT_REQUIRED === '1';
 
 async function loadToolCallSanitizer() {
   const source = transform(fs.readFileSync(textOwner, 'utf8'), 'text');
@@ -23,7 +24,7 @@ async function loadToolCallSanitizer() {
 }
 
 function finalizerCase(outcome: 'answered' | 'empty', cancelBeforeDelivery = false) {
-  const scoped = transform(fs.readFileSync(runnerOwner, 'utf8'), 'runner');
+  const scoped = transform(transformProviderRetry(fs.readFileSync(runnerOwner, 'utf8'), 'loop'), 'runner');
   const original = { currentAttemptCompletedAssistant: { stopReason: 'length' }, assistantTexts: [] };
   const finalAssistant = { stopReason: 'stop', text: 'Verified the saved receipt only.' };
   // Exercise the native current assistant fallback when an adapted result omits the completed slot.
@@ -37,6 +38,7 @@ function finalizerCase(outcome: 'answered' | 'empty', cancelBeforeDelivery = fal
   const fallback = vi.fn();
   const owner = runInNewContext(`async ${functionRange(scoped, OWNERS.finalizer).text}; ${OWNERS.finalizer}`, {
     MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS: 2,
+    formatErrorMessage: String,
     log$3: { warn: vi.fn() },
     observeReplyDelivery: observe,
     prepareEmbeddedRunTerminal: ({ attempt }: { attempt: { assistantTexts: string[] } }) => ({
@@ -46,8 +48,12 @@ function finalizerCase(outcome: 'answered' | 'empty', cancelBeforeDelivery = fal
     resolveAdmittedRunActiveAssertion: () => vi.fn(),
     resolveSessionWriterDeliveryAuthority: () => undefined,
     isEmbeddedRunTerminalTimeout: () => false,
+    isBuiltInOpenClawAgentHarness: () => true,
     classifyAgentRunTerminalOutcome: () => 'success',
     runPreparedSettledTurnFinalization: run,
+    emitAgentEvent: vi.fn(),
+    sleepWithAbort: async () => undefined,
+    resolveSourceReplyDelivery: (_attempt: unknown, delivery: string) => delivery,
     mergeUsageIntoAccumulator: vi.fn(),
     mergeAttemptRunStatsIntoAccumulator: vi.fn(),
     buildSettledToolFallbackAttemptResult: fallback,
@@ -59,7 +65,13 @@ function finalizerCase(outcome: 'answered' | 'empty', cancelBeforeDelivery = fal
   });
   const completion = owner({
     initial: { attempt: original, terminalState: { outcome: { status: 'ok', stopReason: 'length' } } },
-    finalization: { preparedAttempt: {}, abortSignal: signal.signal, harness: { finalizeSettledTurn: vi.fn() } },
+    finalization: {
+      preparedAttempt: { config: { plugins: { entries: {
+        'runtime-services': { config: { settledFinalizationMaxRetries: 1 } },
+      } } } },
+      abortSignal: signal.signal,
+      harness: { finalizeSettledTurn: vi.fn() },
+    },
     terminalBase: { runParams: {}, activeErrorContext: {}, usageAccumulator: {} },
   });
   return { completion, run, fallback, finalAssistant };

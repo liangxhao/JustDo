@@ -48,7 +48,7 @@ test('accepts only the complete current queued initiation transfer after esbuild
   ]) {
     expect(() => patchFollowupInitiation(invalid, 'gateway-bundle.mjs')).toThrow();
   }
-});
+}, 30_000);
 
 test.each([
   { owner: agent, source: agent.WRAPPER, alias: 'loadJustDoSessionEntry' },

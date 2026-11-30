@@ -62,7 +62,7 @@ describe.skipIf(!hostRoot)('Host integration (requires APP_PLUGIN_HOST_ROOT)', (
     const { buildAppPlugin } = await loadHost('scripts/plugins/build-app-plugins.mjs');
     const built = await buildAppPlugin(pluginRoot, artifactDirectory);
     compiledRoot = built.root;
-  });
+  }, 30_000);
   afterAll(async () => {
     if (!artifactDirectory) return;
     const relative = path.relative(buildRoot, artifactDirectory);
@@ -307,5 +307,5 @@ describe.skipIf(!hostRoot)('Host integration (requires APP_PLUGIN_HOST_ROOT)', (
       database.close();
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

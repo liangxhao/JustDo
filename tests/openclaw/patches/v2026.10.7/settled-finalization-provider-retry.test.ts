@@ -5,12 +5,12 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 
+import { replyRecoveryRuntime as runtime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
+
 const { TARGETS, OWNER, transform, verifyCurrent } = require('../../../../scripts/patches/v2026.10.7/046-settled-finalization-provider-retry.cjs').__testing;
 const { transform: transformCutoff } = require('../../../../scripts/patches/v2026.10.7/048-settled-finalization-output-cutoff.cjs').__testing;
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
-const runtime = process.env.OPENCLAW_PRISTINE_DIR ?? 'vendor/openclaw-runtime/current';
 const projection = path.join(runtime, TARGETS.projection);
-const required = process.env.OPENCLAW_RUNTIME_CONTRACT_REQUIRED === '1';
 const fallbackText = 'The tool run finished, but no final summary was produced. I did not repeat any completed actions.';
 
 const baseResult = {

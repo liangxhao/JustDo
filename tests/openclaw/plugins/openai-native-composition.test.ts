@@ -49,8 +49,7 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
     } else {
       const metadata = JSON.parse(fs.readFileSync(path.join(compiled, 'package.json'), 'utf8'));
       expect(metadata.openclaw.extensions).toEqual(['./index.js']);
-      for (const worker of metadata.openclaw.build.workerEntries)
-        expect(fs.existsSync(path.join(compiled, worker))).toBe(true);
+      expect(metadata.openclaw.build.workerEntries ?? []).toEqual([]);
       expect(fs.existsSync(path.join(compiled, 'native-index.mjs'))).toBe(false);
       expect(fs.existsSync(path.join(runtime, 'dist/extensions/video-openai'))).toBe(false);
     }
@@ -78,7 +77,8 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
         ensureAuthProfileStore(){},listProfilesForProvider(){return [];},isProviderApiKeyConfigured(){return false;}
       }}};
       for (const key of ['registerProvider','registerEmbeddingProvider','registerImageGenerationProvider',
-        'registerRealtimeTranscriptionProvider','registerVideoGenerationProvider','registerSpeechProvider','registerMediaUnderstandingProvider'])
+        'registerRealtimeTranscriptionProvider','registerRealtimeVoiceProvider','registerVideoGenerationProvider',
+        'registerSpeechProvider','registerMediaUnderstandingProvider'])
         api[key] = entry => {const entries=registrations.get(key)??[]; entries.push(entry);registrations.set(key,entries);};
       plugin.register(api);
       for (const entries of registrations.values()) assert.equal(entries.length,1);
@@ -105,8 +105,12 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
         createRealtimeTranscriptionWebSocketSession(request){options.push(request);return {};},
         resolveProviderRequestHeaders(request){headerRequests.push(request);return request.defaultHeaders;},
       };
+      const registeredVoice=registrations.get('registerRealtimeVoiceProvider')[0](context);
+      const catalogEntries=catalog(context);
+      assert.equal(registeredVoice.id,'openai');
+      assert.deepEqual(catalogEntries.realtimeVoiceProviders.map(provider=>provider.id),['openai']);
       const registered=registrations.get('registerRealtimeTranscriptionProvider')[0](context);
-      const discovered=catalog(context).realtimeTranscriptionProviders.find(provider=>provider.id==='openai');
+      const discovered=catalogEntries.realtimeTranscriptionProviders.find(provider=>provider.id==='openai');
       const config=registered.resolveConfig({cfg:{},rawConfig:{providers:{openai:{baseUrl:'https://first.example/v1/',apiKey:'synthetic',model:'native-model'}}}});
       assert.equal(config.model,'native-model');
       assert.equal(config.baseUrl,'https://first.example/v1/');
@@ -114,7 +118,7 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
       assert.equal(registered.isConfigured({providerConfig:{apiKey:'synthetic'}}),false);
       const transcripts=[];
       registered.createSession({providerConfig:config,onTranscript:text=>transcripts.push(text)});
-      discovered.createSession({providerConfig:{baseUrl:'ws://second.example/v1',apiKey:'synthetic'}});
+      discovered.createSession({providerConfig:{baseUrl:'ws://second.example/v1',apiKey:'synthetic',model:'catalog-model'}});
       assert.throws(()=>registered.createSession({providerConfig:{apiKey:'synthetic'}}),/service URL is required/);
       await Promise.all(options.map(request=>request.headers()));
       assert.deepEqual(options.map(request=>request.url),[
@@ -131,7 +135,7 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
       options[0].onMessage({type:'conversation.item.input_audio_transcription.completed',item_id:'first',transcript:'one'},transport);
       assert.deepEqual(transcripts,['one','two']);
       const speech=registrations.get('registerSpeechProvider')[0];
-      const emptySpeech=speech.resolveConfig({rawConfig:{}});
+      const emptySpeech=speech.resolveConfig({rawConfig:{model:'internal-tts',voice:'internal-voice'}});
       assert.equal(speech.isConfigured({providerConfig:emptySpeech}),false);
       assert.equal(emptySpeech.baseUrl,'');
       await assert.rejects(speech.synthesize({providerConfig:emptySpeech,text:'synthetic',target:'audio-file',cfg:{},timeoutMs:1000}),/service URL is required/);

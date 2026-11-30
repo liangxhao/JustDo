@@ -104,7 +104,7 @@ it('retains a same-ID custom replacement and never follows a companion directory
   const findRunningGateways = vi.fn(() => []);
   expect(retireAppPlugins(root, runtime, { findRunningGateways })).toEqual([]);
   fs.unlinkSync(path.join(target(), 'custom.txt'));
-  fs.rmSync(path.join(target(), 'app'), { recursive: true });
+  fs.renameSync(path.join(target(), 'app'), path.join(root, 'former-companion'));
   const companion = path.join(root, `build/app-plugins/${id}/${hash}`);
   fs.symlinkSync(companion, path.join(target(), 'app'), process.platform === 'win32' ? 'junction' : 'dir');
   expect(retireAppPlugins(root, runtime, { findRunningGateways })).toEqual([]);

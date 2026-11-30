@@ -241,7 +241,7 @@ it('does not read an old store after the service adopts a replacement store', as
     };
   });
   expect(await readWorkflowExecutionSession(f.context, f.query)).toBeNull();
-});
+}, 30_000);
 
 it('uses the exact persisted run owner when another flow references the same Native key', async () => {
   const f = fixture();

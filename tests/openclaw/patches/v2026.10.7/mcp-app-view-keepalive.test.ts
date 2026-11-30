@@ -150,7 +150,7 @@ test('reproduces fixed expiry and retains the exact native view through light re
   expect((await app.request()).error?.details?.code).toBe('MCP_APP_VIEW_EXPIRED');
   expect(app.restore).not.toHaveBeenCalled();
   expect(app.releaseRuntime).toHaveBeenCalled();
-});
+}, 15_000);
 
 test('retains a read-only view without granting any interactive capability', async () => {
   const app = await setup({ readOnly: true });

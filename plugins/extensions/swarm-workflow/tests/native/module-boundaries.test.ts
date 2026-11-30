@@ -3,13 +3,17 @@ import path from 'node:path';
 import { build } from 'esbuild';
 import { expect, it } from 'vitest';
 
+import packageJson from '../../package.json';
+
 const pluginRoot = path.resolve(import.meta.dirname, '../..');
+const nativeEntries = packageJson.openclaw.extensions.map(entry => path.posix.normalize(entry));
 
 async function bundle(entry: string, platform: 'node' | 'browser' = 'node') {
   return build({
     absWorkingDir: pluginRoot,
     tsconfigRaw: {},
     entryPoints: [path.resolve(pluginRoot, entry)],
+    outdir: 'out',
     bundle: true,
     write: false,
     format: 'esm',
@@ -70,23 +74,24 @@ it.each(['coordinator', 'config'])(
 );
 
 it.each([
-  'composer',
-  'discovery',
-  'panel',
-  'batch',
-  'detail',
-  'intervention',
-  'handoff',
-  'translations',
-  'graph/layout',
-  'graph/viewport',
+  packageJson.app.browser,
+  'browser/discovery.ts',
+  'browser/panel.ts',
+  'browser/batch.ts',
+  'browser/detail.ts',
+  'browser/intervention.ts',
+  'browser/handoff.ts',
+  'browser/translations.ts',
+  'browser/graph/layout.ts',
+  'browser/graph/viewport.ts',
 ])(
   'browser %s bundles independently of application, host and native registration',
-  async module => {
-    const result = await bundle('browser/' + module + '.ts', 'browser');
+  async entry => {
+    const result = await bundle(entry, 'browser');
     const inputs = Object.keys(result.metafile!.inputs).map(file => file.replaceAll('\\', '/'));
-    expect(inputs.some(file => file.startsWith('../'))).toBe(false);
+    expect(inputs.some(file => path.isAbsolute(file) || file.startsWith('../'))).toBe(false);
     expect(inputs.some(file => /^(host|service|execution|data|batch)\//.test(file))).toBe(false);
+    expect(inputs.filter(file => nativeEntries.includes(file))).toEqual([]);
     const imports = Object.values(result.metafile!.inputs).flatMap(input => input.imports);
     expect(
       imports.some(item => item.path === 'electron' || item.path.startsWith('openclaw/plugin-sdk')),

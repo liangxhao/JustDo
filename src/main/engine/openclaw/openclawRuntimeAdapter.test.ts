@@ -1634,7 +1634,7 @@ test.each([false, true])('holds a prepared desktop error until native classifica
       lifecycleRevision, runId, identityMatched: true,
       errorCode: supported ? 'openclaw_repeated_tool_error' : 'unregistered_error' });
     if (supported) {
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(4_999);
       expect(adapter.getAutomaticErrorRetry(session.id)?.phase).toBe(AutomaticErrorRetryPhase.Checking);
       expect(errors).not.toHaveBeenCalled();
       expect(request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(0);

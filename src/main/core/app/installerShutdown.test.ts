@@ -28,17 +28,23 @@ test('a compatibility quit invocation hands off to an incumbent or exits without
   const main = readFileSync(path.resolve(__dirname, '../../application.ts'), 'utf8');
   const dispatch = main.slice(main.indexOf('const gotTheLock = agentBridgeArgv'),
     main.indexOf('  const releaseRuntimeDevLease =')) + 'normalStart(); }';
-  for (const lock of [false, true]) {
-    const app = { requestSingleInstanceLock: () => lock, quit: vi.fn(), exit: vi.fn() };
+  for (const [held, available] of [[false, false], [false, true], [true, false]]) {
+    const app = {
+      hasSingleInstanceLock: () => held,
+      requestSingleInstanceLock: vi.fn(() => available),
+      quit: vi.fn(),
+      exit: vi.fn(),
+    };
     const normalStart = vi.fn();
     runInNewContext(dispatch, { app, normalStart, agentBridgeArgv: null, isDev: false,
       process: { argv: ['app.exe', INSTALLER_QUIT_SWITCH] }, INSTALLER_QUIT_SWITCH });
     expect(normalStart).not.toHaveBeenCalled();
-    if (lock) expect(app.exit).toHaveBeenCalledExactlyOnceWith(0);
+    expect(app.requestSingleInstanceLock).toHaveBeenCalledTimes(held ? 0 : 1);
+    if (held || available) expect(app.exit).toHaveBeenCalledExactlyOnceWith(0);
     else expect(app.quit).toHaveBeenCalledOnce();
   }
   const normalStart = vi.fn();
-  runInNewContext(dispatch, { app: { requestSingleInstanceLock: () => true }, normalStart,
+  runInNewContext(dispatch, { app: { hasSingleInstanceLock: () => false, requestSingleInstanceLock: () => true }, normalStart,
     agentBridgeArgv: null, process: { argv: ['app.exe'] }, INSTALLER_QUIT_SWITCH });
   expect(normalStart).toHaveBeenCalledOnce();
 });

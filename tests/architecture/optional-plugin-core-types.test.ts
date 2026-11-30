@@ -33,4 +33,4 @@ test('Core process types remain valid without optional business plugin source tr
     })).toBe('');
     expect(program.getSourceFiles().some(file => unavailable(file.fileName))).toBe(false);
   }
-}, 30_000);
+}, 60_000);

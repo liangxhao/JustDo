@@ -444,7 +444,7 @@ describe('peer native history lifecycle', () => {
   });
 
   it.each(['final', 'aborted', 'error'] as const)(
-    'hides member Stop for a retained %s execution without discarding its messages',
+    'disables member Stop for a retained %s execution without discarding its messages',
     async status => {
       render(
         <CollaborationMemberHistory
@@ -469,6 +469,7 @@ describe('peer native history lifecycle', () => {
       const button = screen.getByRole('button', {
         name: i18nService.t('collaborationStopMember'),
       });
+      expect(button.hasAttribute('disabled')).toBe(false);
       // A terminal may precede the next render; click-time validation must reject it too.
       controller.state.transcript.activeTurn!.status = status;
       fireEvent.click(button);
@@ -477,8 +478,8 @@ describe('peer native history lifecycle', () => {
       act(() => controller.notifyStream());
       expect(screen.queryByText(i18nService.t('collaborationWorking'))).toBeNull();
       expect(
-        screen.queryByRole('button', { name: i18nService.t('collaborationStopMember') }),
-      ).toBeNull();
+        screen.getByRole('button', { name: i18nService.t('collaborationStopMember') }),
+      ).toHaveProperty('disabled', true);
       expect(controller.state.transcript.activeTurn).not.toBeNull();
       expect(screen.getByText('Native messages')).toBeTruthy();
     },
@@ -496,9 +497,10 @@ describe('peer native history lifecycle', () => {
     );
     await act(async () => {});
     const controller = mocks.instances[0];
-    expect(
-      screen.queryByRole('button', { name: i18nService.t('collaborationStopMember') }),
-    ).toBeNull();
+    const getStopButton = () => screen.getByRole('button', {
+      name: i18nService.t('collaborationStopMember'),
+    });
+    expect(getStopButton()).toHaveProperty('disabled', true);
     act(() => {
       controller.state.transcript.activeTurn = {
         status: 'running',
@@ -515,7 +517,9 @@ describe('peer native history lifecycle', () => {
       sessionId: 'native-peer',
       sessionKey: member.sessionKey,
     };
-    fireEvent.click(screen.getByRole('button', { name: i18nService.t('collaborationStopMember') }));
+    const button = getStopButton();
+    expect(button).toHaveProperty('disabled', false);
+    fireEvent.click(button);
     await act(async () => {});
     expect(mocks.stopMember).toHaveBeenCalledWith({
       sourceSessionId: 'main',
@@ -525,13 +529,12 @@ describe('peer native history lifecycle', () => {
       runId: 'current-run',
     });
     expect(screen.getByText(i18nService.t('collaborationWorking'))).toBeTruthy();
+    expect(getStopButton()).toHaveProperty('disabled', false);
     act(() => {
       controller.state.transcript.activeTurn = null;
       controller.notify();
     });
-    expect(
-      screen.queryByRole('button', { name: i18nService.t('collaborationStopMember') }),
-    ).toBeNull();
+    expect(getStopButton()).toHaveProperty('disabled', true);
   });
 
   it('does not expose member Stop in group history or historical receipts', async () => {

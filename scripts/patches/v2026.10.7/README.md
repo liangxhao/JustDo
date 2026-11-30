@@ -137,7 +137,7 @@ The following paths were returned by a clean application on the pristine target.
 
 ## Test ownership
 
-Focused target tests live in `tests/openclaw/patches/v2026.10.7/`. Historical patch/test directories remain historical regression evidence; they do not count as target acceptance. Historical native suites admit only their exact package version: an unavailable or different implicit default skips only artifact-dependent scenarios, while an explicitly supplied missing or wrong-version runtime fails. Hermetic historical controls remain active.
+Focused patch tests live in `tests/openclaw/patches/v2026.10.7/` and target the locked runtime. Use the corresponding Git revision to reproduce an older release's patch tests and validation evidence.
 
 Native restart recovery is covered by `tests/openclaw/runtime/main-session-restart-recovery.test.ts` and the `native-main-session-restart-recovery` pristine contract. The behavior suite executes locked native lifecycle, recovery-state transitions and recovery/dispatch declarations with controlled storage, transport, configuration, history and already-admitted recovery inputs. It covers accepted recovery, a live owner, a replaced physical session and explicit dispatch rejection; it does not establish complete permissions, scheduling, retry-budget or end-to-end transport behavior. It does not start Gateway, read user state or make model requests. Set `JUSTDO_EXECUTION_PRISTINE_DIR` to the locked unmodified package for this suite. The current patch metadata suite no longer applies 005.
 

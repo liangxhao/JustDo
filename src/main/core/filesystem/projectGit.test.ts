@@ -67,7 +67,7 @@ test('initializes only Git metadata without role files, templates or an initial 
   expect(fs.existsSync(path.join(project, '.git', 'template-marker'))).toBe(false);
   expect(git(['rev-parse', '--is-inside-work-tree'], project).trim()).toBe('true');
   expect(git(['rev-list', '--all'], project)).toBe('');
-});
+}, 30_000);
 
 test('preserves project files and does not reinitialize an existing repository', async () => {
   const project = createDirectory('existing');

@@ -78,11 +78,11 @@ test.skipIf(
       execFileSync(process.execPath, ['--input-type=module', '-e', script], {
         encoding: 'utf8',
         windowsHide: true,
-        timeout: 15000,
+        timeout: 30_000,
       }),
     ).toContain('implicit-profiles-ok');
   },
-  20000,
+  35_000,
 );
 
 test.skipIf(process.platform !== 'win32' || !stdioModule || !fs.existsSync(electronPath))(

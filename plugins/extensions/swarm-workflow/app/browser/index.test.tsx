@@ -48,33 +48,57 @@ afterEach(() => {
   fixture.confirmed = false;
 });
 
+function registerWorkflowMode(invoke: ReturnType<typeof vi.fn>): AppComposerMode {
+  let mode!: AppComposerMode;
+  register({
+    signal: new AbortController().signal,
+    resources: createResourceScope(),
+    registerView: vi.fn(), registerSessionPresentation: vi.fn(), registerMessagePresentation: vi.fn(),
+    registerTranslations: vi.fn(), registerMode: (value: AppComposerMode) => { mode = value; }, invoke,
+  } as unknown as AppBrowserHost);
+  return mode;
+}
+
+test('appends the prepared instruction to the exact source session draft', async () => {
+  const invoke = vi.fn().mockResolvedValue({
+    success: true,
+    instruction: '<swarm-workflow mode="auto"/>',
+  });
+  const mode = registerWorkflowMode(invoke);
+
+  expect(mode.ordinaryTurnOnly).toBe(true);
+  await expect(mode.prepare({ prompt: 'Review the project', sessionId: 'source' })).resolves.toEqual({
+    prompt: 'Review the project\n\n<swarm-workflow mode="auto"/>',
+  });
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('workflow.prepare', { mode: 'auto', verify: true }, 'source');
+});
+
+test.each([
+  ['a planning turn', { prompt: 'Review the project', planModeEnabled: true }, 'swarmWorkflowPlan'],
+  ['a slash command', { prompt: ' /help' }, 'swarmWorkflowInvalid'],
+] as const)('rejects %s before requesting workflow preparation', async (_case, input, messageKey) => {
+  const invoke = vi.fn();
+  const mode = registerWorkflowMode(invoke);
+
+  await expect(mode.prepare({ ...input, sessionId: 'source' })).rejects.toThrow(messageKey);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 test.each([
   ['disabled', 'swarmWorkflowDisabled'],
   ['plan', 'swarmWorkflowPlan'],
   ['invalid', 'swarmWorkflowInvalid'],
   ['unavailable', 'swarmWorkflowPrepareUnavailable'],
 ])('preserves the %s preparation rejection from the owning workflow service', async (reason, messageKey) => {
-  let mode!: AppComposerMode;
   const invoke = vi.fn().mockResolvedValue({ success: false, reason });
-  register({
-    signal: new AbortController().signal,
-    resources: createResourceScope(),
-    registerView: vi.fn(), registerSessionPresentation: vi.fn(), registerMessagePresentation: vi.fn(),
-    registerTranslations: vi.fn(), registerMode: (value: AppComposerMode) => { mode = value; }, invoke,
-  } as unknown as AppBrowserHost);
+  const mode = registerWorkflowMode(invoke);
   await expect(mode.prepare({ prompt: 'Review the project', sessionId: 'source' })).rejects.toThrow(messageKey);
   expect(invoke).toHaveBeenCalledExactlyOnceWith('workflow.prepare', { mode: 'auto', verify: true }, 'source');
 });
 
 test('presents preparation transport failures as unavailable without accepting the draft', async () => {
-  let mode!: AppComposerMode;
   const invoke = vi.fn().mockRejectedValue(new Error('Native connection unavailable'));
-  register({
-    signal: new AbortController().signal,
-    resources: createResourceScope(),
-    registerView: vi.fn(), registerSessionPresentation: vi.fn(), registerMessagePresentation: vi.fn(),
-    registerTranslations: vi.fn(), registerMode: (value: AppComposerMode) => { mode = value; }, invoke,
-  } as unknown as AppBrowserHost);
+  const mode = registerWorkflowMode(invoke);
   await expect(mode.prepare({ prompt: 'Review the project', sessionId: 'source' }))
     .rejects.toThrow('swarmWorkflowPrepareUnavailable');
   expect(invoke).toHaveBeenCalledOnce();

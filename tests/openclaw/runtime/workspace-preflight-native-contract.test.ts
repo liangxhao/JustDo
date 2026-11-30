@@ -131,7 +131,12 @@ test('actual Main workspace DI waits for its connected owner and fences service/
   let router = {};
   let adapter = { captureGatewayResponseContext: vi.fn(() => native) };
   const service = { connectGatewayClient: () => connection, getCurrentRouter: () => router, getRuntimeAdapter: () => adapter };
-  const manager = {};
+  let processGeneration = 3;
+  let lifecycleGeneration = 7;
+  const manager = {
+    getGatewayProcessGeneration: () => processGeneration,
+    getGatewayLifecycleGeneration: () => lifecycleGeneration,
+  };
   const fixture = new Function('service', 'manager', `let coworkEngineService=service,openClawEngineManager=manager,quitting=false;
     const getCoworkEngineService=()=>coworkEngineService,appShutdown={isQuitting:()=>quitting};
     ${arrow}
@@ -147,5 +152,11 @@ test('actual Main workspace DI waits for its connected owner and fences service/
   expect(captured.isCurrent()).toBe(false); adapter = originalAdapter;
   fixture.service({}); expect(captured.isCurrent()).toBe(false); fixture.service(service);
   fixture.manager({}); expect(captured.isCurrent()).toBe(false); fixture.manager(manager);
+  processGeneration += 1;
+  expect(captured.isCurrent()).toBe(false);
+  processGeneration -= 1;
+  lifecycleGeneration += 1;
+  expect(captured.isCurrent()).toBe(false);
+  lifecycleGeneration -= 1;
   fixture.quit(); expect(captured.isCurrent()).toBe(false);
 });

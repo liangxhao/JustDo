@@ -5,6 +5,11 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  captureComposerDraftLifetime,
+  clearComposerDraftLifetime,
+} from '../composer/submission/composerSubmissionTiming';
+
 // Exercise the production callbacks without mounting the full application shell.
 // This keeps the composer and widget integration together rather than copying
 // their append behavior into a test-only implementation.
@@ -172,16 +177,20 @@ describe('native widget draft integration', () => {
 
   it('does not restore cleared input when a widget suggestion follows the focus-and-clear event', () => {
     const state = fixture();
+    const draftKey = 'session-1';
+    const isDraftCurrent = captureComposerDraftLifetime(draftKey);
     runInNewContext(focusInputExpression, {
       appComposer: { clear: vi.fn() },
       setValue: state.setValue,
       dispatch: state.dispatch,
       clearDraftAttachments: vi.fn(),
+      clearComposerDraftLifetime,
       setDraftAgentTeamMode: vi.fn(value => value),
-      draftKey: 'session-1',
+      draftKey,
       ownerWindow: { requestAnimationFrame: vi.fn() },
     })({ detail: { clear: true } });
     expect(state.visible.current).toBe('');
+    expect(isDraftCurrent()).toBe(false);
 
     state.callback!('native-key-1', 'Widget suggestion');
 

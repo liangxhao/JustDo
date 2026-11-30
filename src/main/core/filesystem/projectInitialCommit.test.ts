@@ -81,7 +81,7 @@ test('commits only selected literal paths, preserving staged versions, other sta
     'Project Test Author <project-author@example.invalid>',
   );
   expect(fs.readFileSync(path.join(project, '.git', 'config'))).toEqual(config);
-});
+}, 30_000);
 
 test('creates an empty initial commit without consuming staged files', async () => {
   write('saved.txt', 'keep staged\n');

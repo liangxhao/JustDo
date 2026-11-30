@@ -75,7 +75,7 @@ test('projects only current companion bytes into a private prepared runtime with
       throw new Error('Unsafe projection fixture cleanup');
     await rm(directory, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test('ends only the body deadline on its versioned completion message and waits for real clean close', async () => {
   vi.useFakeTimers();

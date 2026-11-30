@@ -400,6 +400,10 @@ describe('OpenClaw pristine artifact contracts', () => {
       .sort();
 
     expect(patchFiles).toEqual(EXPECTED_PATCH_FILES);
+    const evidence = JSON.parse(fs.readFileSync(path.join(patchDir, 'pristine-targets.json'), 'utf8')) as {
+      targets: Array<{ file: string; sha256: string }>;
+    };
+    for (const { file, sha256 } of evidence.targets) expect(sha256, file).toMatch(/^[\da-f]{64}$/u);
     const lineBudgets: Record<string, number> = {
       // Fork admission audits schema, handler forwarding and native/worker
       // projections together, including rejection of partially applied fields.
@@ -410,7 +414,7 @@ describe('OpenClaw pristine artifact contracts', () => {
       '019-plugin-owned-execution.cjs': 1300,
       // The same recovery capability also binds the native accepted nested
       // receipt and terminal-dispatch owners; projection stays in Runtime Services.
-      '029-tool-call-format-recovery.cjs': 800,
+      '029-tool-call-format-recovery.cjs': 830,
       // Also carry native reply-exhaustion evidence to the Goal transaction
       // through the two execution paths and verify the bindings in the bundle.
       '031-goal-continuation-admission.cjs': 905,

@@ -1,12 +1,11 @@
 import { beforeEach } from 'vitest';
 
-import { registerMessagePresentation } from '../../../src/renderer/features/plugins/app/messagePresentation';
-
 // Synthetic contributions exercise Core projections; exact transport validators
 // and prompt rules are tested inside the owning optional plugin.
 beforeEach(async context => {
   const file = context.task.file.filepath.replace(/\\/g, '/');
   if (!/\/src\/renderer\/libs\/openclaw-chat\/(?:pipeline\/(?:build-chat-items|message-normalizer)|components\/(?:justdo-chat\.peer-avatar|timeline\/process-history))/.test(file)) return;
+  const { registerMessagePresentation } = await import('../../../src/renderer/features/plugins/app/messagePresentation');
   const { i18nService } = await import('../../../src/renderer/services/i18n');
   context.onTestFinished(registerMessagePresentation('history-contract-fixture', {
     replyMirror: value => {

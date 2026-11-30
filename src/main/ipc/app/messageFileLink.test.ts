@@ -101,6 +101,35 @@ test('rejects a replaced file before reusing an internal prepared identity', asy
   expect(isCurrent?.()).toBe(false);
 });
 
+test('rejects a new file identity even when both native file numbers round to the same number', async () => {
+  const { file } = fixture();
+  const filePath = file('report.pdf');
+  const originalInode = 2n ** 54n;
+  const replacementInode = originalInode + 1n;
+  let currentInode = originalInode;
+  const lstat = fs.promises.lstat.bind(fs.promises);
+  const lstatSync = fs.lstatSync;
+  vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+    const stats = await lstat(...args);
+    return Object.assign(stats, { ino: typeof stats.ino === 'bigint' ? currentInode : Number(currentInode) });
+  });
+  vi.spyOn(fs, 'lstatSync').mockImplementation((...args) => {
+    const stats = lstatSync(...args);
+    if (!stats) return stats;
+    return Object.assign(stats, { ino: typeof stats.ino === 'bigint' ? currentInode : Number(currentInode) });
+  });
+  let isCurrent: (() => boolean) | undefined;
+  await expect(prepareMessageFileLink(
+    { sourceKind: MessageFileLinkSourceKind.NativePath, target: filePath },
+    { captureFileIdentity: identity => { isCurrent = identity.isCurrent; } },
+  )).resolves.toEqual({ success: true, filePath });
+  expect(isCurrent?.()).toBe(true);
+
+  currentInode = replacementInode;
+
+  expect(isCurrent?.()).toBe(false);
+});
+
 test('relative paths require the source binding and match the expected directory', async () => {
   const { workspace, file } = fixture();
   const filePath = file('report.pdf');

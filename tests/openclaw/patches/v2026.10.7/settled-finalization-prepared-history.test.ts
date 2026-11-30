@@ -5,10 +5,11 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 
+import { replyRecoveryRuntime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
+
 const { TARGET, HARNESS, HISTORY, transform, verifyCurrent } = require('../../../../scripts/patches/v2026.10.7/047-settled-finalization-prepared-history.cjs').__testing;
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
-const target = path.join(process.env.OPENCLAW_PRISTINE_DIR ?? 'vendor/openclaw-runtime/current', TARGET);
-const required = process.env.OPENCLAW_RUNTIME_CONTRACT_REQUIRED === '1';
+const target = path.join(replyRecoveryRuntime, TARGET);
 
 const request = { role: 'user', content: 'Write the report and explain what it found.' };
 const summary = { role: 'compactionSummary', summary: 'Relevant facts already selected for the source turn.' };

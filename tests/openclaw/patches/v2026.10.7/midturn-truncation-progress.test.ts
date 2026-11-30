@@ -4,10 +4,11 @@ import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { replyRecoveryRuntime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
+
 const { TARGET, OWNER, transform } = require('../../../../scripts/patches/v2026.10.7/045-midturn-truncation-progress.cjs').__testing;
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
-const target = path.join(process.env.OPENCLAW_PRISTINE_DIR ?? 'vendor/openclaw-runtime/current', TARGET);
-const required = process.env.OPENCLAW_RUNTIME_CONTRACT_REQUIRED === '1';
+const target = path.join(replyRecoveryRuntime, TARGET);
 
 describe.skipIf(!required && !fs.existsSync(target))('native mid-turn truncation progress', () => {
   it('hands a zero-change truncation to native compaction and retains actual truncation recovery', async () => {

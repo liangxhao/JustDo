@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import plugin from '../../../../plugins/extensions/stt-local-cli/index';
 import {
   parseTranscript,
-  readConfig,
   type RunCommand,
   transcribeFile,
 } from '../../../../plugins/extensions/stt-local-cli/transcribe';
@@ -105,7 +104,9 @@ describe('local STT tool', () => {
     plugin.register({ pluginConfig: config, registerTool, config: {} } as never);
     expect(registerTool.mock.calls[0][0]({ sandboxed: true })).toBeNull();
     expect(registerTool.mock.calls[0][0]({ sandboxed: false }).name).toBe('transcribe_audio');
-    expect(readConfig({ command: 'relative.exe', args: [] })).toBeNull();
+    registerTool.mockClear();
+    plugin.register({ pluginConfig: { ...config, command: 'relative.exe' }, registerTool } as never);
+    expect(registerTool.mock.calls[0][0]({ sandboxed: false })).toBeNull();
   });
   it('fails overlong audio before ASR and cleans failed decode output', async () => {
     const { input } = await fixture();

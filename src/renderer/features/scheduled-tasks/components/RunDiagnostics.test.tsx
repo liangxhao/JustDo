@@ -88,7 +88,7 @@ test('explains a recovered Gateway interruption once and preserves the unknown d
     />,
   );
 
-  expect(screen.getAllByText('Gateway 重启，任务运行中断。')).toHaveLength(1);
+  expect(screen.getAllByText('AI 引擎重启，任务运行中断。')).toHaveLength(1);
   expect(screen.getByText('外部通知: 发送结果未知')).toBeTruthy();
   expect(screen.queryByText(/外部通知失败/)).toBeNull();
 });
@@ -108,7 +108,7 @@ test('localizes the task-level interruption and displays a distinct delivery err
   };
   const view = render(<TaskStateNotice state={state} enabled />);
 
-  expect(screen.getByTitle('The Gateway restarted and interrupted this run.')).toBeTruthy();
+  expect(screen.getByTitle('The AI engine restarted and interrupted this run.')).toBeTruthy();
   expect(screen.queryByText(/External notification failed/i)).toBeNull();
 
   view.rerender(<TaskStateNotice state={{ ...state, lastDeliveryError: 'Notification endpoint unavailable' }} enabled />);

@@ -150,7 +150,7 @@ describe('EngineStartupStatusBar', () => {
     };
     render(<EngineStartupStatusBar />);
     await act(async () => {});
-    expect(screen.getByText('AI engine startup · Load Gateway runtime plugins')).toBeTruthy();
+    expect(screen.getByText('AI engine startup · Load engine plugins')).toBeTruthy();
     expect(screen.getByRole('status').textContent).not.toMatch(/\d+(?:\.\d+)? s\b/);
     expect(screen.queryByRole('button', { name: 'Startup details' })).toBeNull();
 

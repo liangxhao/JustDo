@@ -11,7 +11,7 @@ import { appPluginTranslations } from '../../shared/plugins/app/appPluginTransla
  *   const label = t('trayStartConversation'); // "Start Conversation"
  */
 import { PRODUCT_NAME } from '../../shared/productMetadata';
-import { browserTranslations } from '../browser/browserTranslations';
+import { browserTranslations } from './translations/browserTranslations';
 import { startupWindowTranslations } from './window/startupWindowTranslations';
 
 export type LanguageType = 'zh' | 'en';

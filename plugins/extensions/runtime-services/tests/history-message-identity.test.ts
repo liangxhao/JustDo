@@ -44,6 +44,7 @@ function fixture() {
     registerEmbeddingProvider: vi.fn(),
     registerAgentToolResultMiddleware: middleware,
     registerTool: tools,
+    runtime: { events: { onAgentEvent: () => () => {} } },
     lifecycle: { signal: new AbortController().signal, runInBackgroundContext: <T>(run: () => T) => run() },
     on: vi.fn(),
     registerGatewayMethod: (name: string, handler: never) => handlers.set(name, handler),

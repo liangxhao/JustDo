@@ -186,10 +186,15 @@ jobs:
           AFTER=$(node -e "const c=require('crypto'),f=require('fs');process.stdout.write(c.createHash('sha256').update(f.readFileSync('vendor/openclaw-runtime/current/gateway-bundle.mjs')).digest('hex'))")
           test "$BEFORE" = "$AFTER" || { echo "❌ Second patch pass changed bundle bytes"; exit 1; }
 
-      - name: Run OpenClaw capability contracts
+      - name: Run locked OpenClaw patch tests
+        run: |
+          VERSION=$(node -p "require('./package.json').openclaw.version")
+          npx vitest run "tests/openclaw/patches/$VERSION"
+
+      - name: Run OpenClaw runtime contracts
         env:
           OPENCLAW_RUNTIME_CONTRACT_REQUIRED: '1'
-        run: npx vitest run tests/openclaw/patches/v2026.9.2 tests/openclaw/runtime/pristine-contracts.test.ts tests/openclaw/runtime/runtime-patch-manifest.test.ts tests/openclaw/runtime/skill-resolution-contract.test.ts
+        run: npx vitest run tests/openclaw/runtime/pristine-contracts.test.ts tests/openclaw/runtime/runtime-patch-manifest.test.ts tests/openclaw/runtime/skill-resolution-contract.test.ts
 
       - name: Smoke-test the gateway bundle under Electron Node
         if: ${{ matrix.electron_smoke }}

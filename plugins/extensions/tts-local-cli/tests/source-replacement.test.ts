@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -9,11 +10,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 const repoRoot = process.cwd();
 const source = path.join(repoRoot, 'plugins/extensions/tts-local-cli');
-const upstream = path.resolve(
-  process.env.SPEECH_TEST_UPSTREAM_ROOT ?? path.join(repoRoot, '../openclaw'),
-  'extensions/tts-local-cli/speech-provider.ts',
-);
-if (process.env.SPEECH_TEST_UPSTREAM_ROOT && !existsSync(upstream))
+const explicitUpstreamRoot = process.env.SPEECH_TEST_UPSTREAM_ROOT;
+const upstreamRoot = path.resolve(explicitUpstreamRoot ?? '../openclaw');
+const upstreamFile = 'extensions/tts-local-cli/speech-provider.ts';
+const upstream = path.join(upstreamRoot, upstreamFile);
+const useLockedCheckout = !explicitUpstreamRoot && existsSync(path.join(upstreamRoot, '.git'));
+if (explicitUpstreamRoot && !existsSync(upstream))
   throw new Error('Invalid supplied upstream speech source.');
 const require = createRequire(import.meta.url);
 const {
@@ -69,17 +71,27 @@ describe('version-locked native speech replacement', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
-  it.skipIf(!existsSync(upstream))(
+  it.skipIf(!useLockedCheckout && !existsSync(upstream))(
     'retains the full locked upstream CLI implementation except task-text logging',
-    async () => {
+    async ({ skip }) => {
       const metadata = JSON.parse(
         await fs.readFile(path.join(source, 'upstream-source.json'), 'utf8'),
       );
-      const original = await fs.readFile(upstream, 'utf8');
+      const lockedSource = useLockedCheckout
+        ? spawnSync(
+            'git',
+            ['-C', upstreamRoot, 'cat-file', 'blob', `${metadata.commit}:${upstreamFile}`],
+            { windowsHide: true },
+          )
+        : undefined;
+      if (lockedSource?.error) throw lockedSource.error;
+      if (lockedSource && lockedSource.status !== 0)
+        skip(`Adjacent OpenClaw checkout has no source blob for ${metadata.commit}.`);
+      const original = lockedSource?.stdout ?? await fs.readFile(upstream);
       expect(createHash('sha256').update(original).digest('hex')).toBe(
         metadata.files['speech-provider.ts'],
       );
-      const normalized = original
+      const normalized = original.toString('utf8')
         .replace(/\r\n/g, '\n')
         .replace('import { truncateUtf16Safe } from "openclaw/plugin-sdk/speech-provider";\n', '')
         .replace(

@@ -30,7 +30,8 @@ export const browserTranslations = {
     browserContextOpenLinkNewTab: '在新标签页中打开链接',
     browserContextCopyLink: '复制链接地址',
     browserContextSaveImage: '图片另存为…',
-    recordingNetworkOnlySubmission: '这段演示没有操作步骤。网络记录可用并随演示附带时才能发送。',
+    recordingNetworkOnlySubmission:
+      '这段演示没有操作步骤。网络记录可用并随演示附带时才能发送。',
   },
   en: {
     browserAgentImportTitle: 'Import browser profile',

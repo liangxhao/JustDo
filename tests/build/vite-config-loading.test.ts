@@ -19,6 +19,10 @@ test('loads the same Vite config and startup HTML with bundled and native loader
       );
       assert.ok(loaded);
       const { config } = loaded;
+      if (loader === 'bundle') {
+        const dependencies = loaded.dependencies.map(file => path.resolve(file));
+        assert.ok(dependencies.includes(path.join(process.cwd(), 'src/config/browserAuthentication.ts')));
+      }
       const startup = config.plugins.flat().find(plugin => plugin.name === 'startup-presentation-html');
       const html = startup.transformIndexHtml.handler(
         fs.readFileSync(path.join(config.root, 'startup-bootstrap.html'), 'utf8'),

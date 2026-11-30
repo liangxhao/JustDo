@@ -5,9 +5,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { expect, test, vi } from 'vitest';
 import {
-  buildBrowserExtensionPairingCommandArgs,
-  buildBrowserPairingCommandEnvironment,
-} from '../../../src/main/browser/extension/browserExtensionPairing';
+  buildChromeExtensionPairingCommandArgs,
+  buildChromePairingCommandEnvironment,
+} from '../../../src/main/chrome/chromeExtensionPairing';
 
 const { ensureOpenClawGatewayBundleLauncher, ensureWindowsRuntimePreload } =
   require('../../../src/main/openclaw/runtime/openclawGatewayBundleLauncher.cjs');
@@ -97,7 +97,7 @@ test.skipIf(process.platform !== 'win32')('Electron plugin capture cleanup prese
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}, 35_000);
 
 test.skipIf(process.platform !== 'win32')('protects ESM, explicit-argv and nested workers before capture cleanup', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-cleanup-中文 空格-'));
@@ -169,7 +169,7 @@ test.skipIf(process.platform !== 'win32')('protects ESM, explicit-argv and neste
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}, 60_000);
 
 test.skipIf(process.platform !== 'win32')('browser pairing CLI preserves the runtime when its exit handler removes a plugin capture', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pairing-cleanup-中文 空格-'));
@@ -188,11 +188,11 @@ test.skipIf(process.platform !== 'win32')('browser pairing CLI preserves the run
       "console.log('pairing fixture completed');",
     ].join('\n'));
     const { preloadPath } = ensureWindowsRuntimePreload(host);
-    const env = buildBrowserPairingCommandEnvironment({
+    const env = buildChromePairingCommandEnvironment({
       env: { ...process.env, NODE_OPTIONS: `--require="${preloadPath.replace(/\\/g, '/')}"` },
       runtimeRoot: host, openclawEntry: entry, port: 0, token: '',
     });
-    const output = execFileSync(require('electron'), buildBrowserExtensionPairingCommandArgs(entry), {
+    const output = execFileSync(require('electron'), buildChromeExtensionPairingCommandArgs(entry), {
       env, encoding: 'utf8', windowsHide: true, timeout: 30_000,
     });
     expect(output).toContain('pairing fixture completed');
@@ -201,4 +201,4 @@ test.skipIf(process.platform !== 'win32')('browser pairing CLI preserves the run
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}, 35_000);

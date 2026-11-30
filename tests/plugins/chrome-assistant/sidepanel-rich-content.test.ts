@@ -48,10 +48,10 @@ const annotation = {
   },
 };
 
-function mount(rawMessage: unknown) {
+function mount(rawMessage: { role: string; [key: string]: unknown }) {
   const host = document.createElement('div');
   const load = vi.fn(async () => 'data:image/png;base64,YWJj');
-  renderRichContent(host, { role: 'user', text: '', rawMessage }, load);
+  renderRichContent(host, { role: rawMessage.role, text: '', rawMessage }, load);
   return { host, load };
 }
 

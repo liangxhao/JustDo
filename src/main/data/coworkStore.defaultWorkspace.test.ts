@@ -43,8 +43,8 @@ if (!ts.isVariableStatement(statement) || !ts.isBlock(statement.parent))
   throw new Error('The workspace initializer must remain in the startup sequence.');
 const statements = statement.parent.statements;
 const index = statements.indexOf(statement);
-const startupBlock = statements
-  .slice(index, index + 4)
+const workspacePreparation = statements.slice(index, index + 4);
+const startupBlock = workspacePreparation
   .map(node => node.getText(main))
   .join('\n');
 const javascript = ts.transpileModule(`async function prepare() { ${startupBlock} }`, {
@@ -188,10 +188,15 @@ describe('default workspace startup ownership', () => {
     await task;
     expect(fs.statSync(defaultPath()).isDirectory()).toBe(true);
     expect(finished).toBe(true);
-    const source = statement.parent.getText(main);
-    expect(source.indexOf(statement.getText(main))).toBeLessThan(
-      source.indexOf('const status = await ensureOpenClawRunningForCowork()'),
-    );
+    const gatewayStarts = statements.filter(node => {
+      if (!ts.isIfStatement(node) || !ts.isExpressionStatement(node.thenStatement)) return false;
+      const { expression } = node.thenStatement;
+      return ts.isAwaitExpression(expression) && ts.isCallExpression(expression.expression) &&
+        expression.expression.expression.getText(main) === 'startStartupEngine';
+    });
+    expect(gatewayStarts).toHaveLength(2);
+    for (const start of gatewayStarts)
+      expect(start.getStart(main)).toBeGreaterThan(workspacePreparation.at(-1)!.getEnd());
     const resolverImports = main.statements.filter(
       node =>
         ts.isImportDeclaration(node) &&

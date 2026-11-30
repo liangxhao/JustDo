@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Statement } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
+import { replyRecoveryRuntime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
+
 const { OWNER, TARGET, transform, readCatch } = require('../../../../scripts/patches/v2026.10.7/043-empty-split-summary-recovery.cjs').__testing as {
   OWNER: string;
   TARGET: string;
@@ -14,9 +16,7 @@ const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepar
   functionRange: (source: string, name: string) => { text: string };
 };
 
-const runtime = process.env.OPENCLAW_PRISTINE_DIR ?? 'vendor/openclaw-runtime/current';
-const target = path.join(runtime, TARGET);
-const required = process.env.OPENCLAW_RUNTIME_CONTRACT_REQUIRED === '1';
+const target = path.join(replyRecoveryRuntime, TARGET);
 
 class CompactionError extends Error {}
 class InvalidSummaryOutputError extends CompactionError {}

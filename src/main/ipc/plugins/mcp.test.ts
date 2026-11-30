@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { beforeEach, expect, test, vi } from 'vitest';
 
+import { EnginePhase } from '../../../shared/openclaw/engineStatus';
 import { MarketplaceInstallOperation, PluginKind } from '../../../shared/plugins/marketplace';
 import { MCP_TRANSFER_MAX_BYTES, McpTransferIpc } from '../../../shared/plugins/mcpTransfer';
 import { PluginOperationIpc, PluginOperationStage } from '../../../shared/plugins/pluginOperation';
@@ -790,22 +791,25 @@ test.each(['delete', 'update'])(
         return true;
       }),
     };
+    const engineManager = {
+      getStatus: () => ({ phase: EnginePhase.Ready }),
+      getConfigPath: () => configPath,
+      getStateDir: () => directory,
+      getGatewayProcessGeneration: () => 0,
+      getGatewayLifecycleGeneration: () => 0,
+      getGatewayConfigReloadGeneration: () => 0,
+      getGatewayLaunchEnvVars: () => ({}),
+      setGatewayLaunchEnvVars: vi.fn(),
+    };
     globalSync = new OpenClawConfigSyncService({
       getCoworkStore: () => ({ getConfig: () => ({ executionMode: 'local' }) }),
       getMcpStore: () => discoveryStore,
       getExtensionMcpServerNames: async () => new Set(['Docs']),
-      getOpenClawEngineManager: () => ({
-        getStatus: () => ({ phase: 'ready' }),
-        getConfigPath: () => configPath,
-        getGatewayProcessGeneration: () => 0,
-        getGatewayLifecycleGeneration: () => 0,
-        getGatewayConfigReloadGeneration: () => 0,
-        getGatewayLaunchEnvVars: () => ({}),
-        setGatewayLaunchEnvVars: vi.fn(),
-      }),
+      getOpenClawEngineManager: () => engineManager,
     } as never);
     Object.assign(globalSync, {
       configSync: {
+        prepareWorkspaceExtensionInventory: async () => ({ workspace: new Map(), configured: new Map() }),
         collectGatewayLaunchEnvVars: () => ({}),
         sync: (
           _reason: string,
@@ -853,7 +857,8 @@ test.each(['delete', 'update'])(
       await earlierMutation;
       await expect(settingsSync).resolves.toMatchObject({ success: true });
       await expect(mutation).resolves.toMatchObject({ success: true });
-      await globalSync.syncConfig({ reason: 'subsequent-settings-change' });
+      await expect(globalSync.syncConfig({ reason: 'subsequent-settings-change' }))
+        .resolves.toMatchObject({ success: true });
       expect(discoveryStore.createDiscoveredServer).not.toHaveBeenCalled();
       expect(harness.store.listServers().map(server => server.name)).toEqual(
         operation === 'delete' ? [] : ['Renamed'],

@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { expect, test } from 'vitest';
 
 const pluginRoot = path.resolve(import.meta.dirname, '..');
+const speechProtocolsEntry = path.resolve(pluginRoot, '../../sdk/speech-protocols/index.ts');
 const businessToken = /agent[-_]?team|teamdiscussion|teamlaunch|swarm[-_]?workflow|plan[-_]?mode/iu;
 
 async function productionFiles(directory = pluginRoot): Promise<string[]> {
@@ -20,7 +21,7 @@ async function productionFiles(directory = pluginRoot): Promise<string[]> {
   }))).flat();
 }
 
-test('required native services and public SDK bundle within their own generic implementation', async () => {
+test('required native services and public SDK bundle only generic implementation and shared speech contracts', async () => {
   const files = await productionFiles();
   const result = await build({
     absWorkingDir: pluginRoot,
@@ -29,7 +30,13 @@ test('required native services and public SDK bundle within their own generic im
     bundle: true, write: false, platform: 'node', format: 'esm', packages: 'external', metafile: true,
   });
   const inputs = Object.keys(result.metafile!.inputs);
-  expect(inputs.filter(file => path.isAbsolute(file) || path.relative(pluginRoot, path.resolve(pluginRoot, file)).startsWith('..'))).toEqual([]);
+  const outsidePlugin = inputs.filter(file => {
+    const absolutePath = path.resolve(pluginRoot, file);
+    const relativePath = path.relative(pluginRoot, absolutePath);
+    return absolutePath !== speechProtocolsEntry &&
+      (path.isAbsolute(file) || relativePath.startsWith('..'));
+  });
+  expect(outsidePlugin).toEqual([]);
   const imports = Object.values(result.metafile!.inputs).flatMap(input => input.imports);
   expect(imports.filter(item => /(?:agent-team|swarm-workflow|@app-plugin\/sdk\/planning)/u.test(item.path))).toEqual([]);
 });

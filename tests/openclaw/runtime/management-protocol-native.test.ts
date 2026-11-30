@@ -9,18 +9,24 @@ import { beforeAll, expect, test } from 'vitest';
 import { SkillWorkshopService } from '../../../src/main/plugins/skills/skillWorkshopService';
 import { projectDiagnosticEvent } from '../../../src/main/engine/openclaw/runtimeDiagnostics';
 
-const candidates = [process.env.OPENCLAW_TEST_UPSTREAM_ROOT, process.env.OPENCLAW_SOURCE, path.resolve('../openclaw'), path.resolve('../../../openclaw')].filter(Boolean) as string[];
-const upstream = candidates.find(root => fs.existsSync(path.join(root, 'packages/gateway-protocol/src/schema/agents-models-skills.ts')));
+const target = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).openclaw.version.replace(/^v/u, '');
+const explicitUpstream = process.env.OPENCLAW_TEST_UPSTREAM_ROOT || process.env.OPENCLAW_SOURCE;
+const candidates = explicitUpstream ? [explicitUpstream] : ['../openclaw', '../../../openclaw'];
+const upstream = candidates.map(root => path.resolve(root)).find(root => {
+  const metadataPath = path.join(root, 'package.json');
+  return fs.existsSync(path.join(root, 'packages/gateway-protocol/src/schema/agents-models-skills.ts')) &&
+    fs.existsSync(metadataPath) &&
+    JSON.parse(fs.readFileSync(metadataPath, 'utf8')).version === target;
+});
 const required = process.env.OPENCLAW_REQUIRE_MANAGEMENT_CONTRACTS === '1';
-if (required && !upstream) throw new Error('Required real OpenClaw management contract source is unavailable.');
+if ((explicitUpstream || required) && !upstream)
+  throw new Error(`OpenClaw ${target} management contract source is unavailable${explicitUpstream ? ` at ${explicitUpstream}` : ''}.`);
 type Native = { check: (schema: string, value: unknown) => boolean;
   retired: Record<string, (invocation: unknown) => unknown>; specs: unknown[][];
   resolveAgentRunLifecycleTerminalFacts: (input: unknown) => Record<string, unknown> };
 let native: Native;
 beforeAll(() => {
   if (!upstream) return;
-  const target = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).openclaw.version.replace(/^v/u, '');
-  expect(JSON.parse(fs.readFileSync(path.join(upstream, 'package.json'), 'utf8')).version).toBe(target);
   const source = (relative: string) => JSON.stringify(path.join(upstream, relative).replaceAll('\\', '/'));
   const code = [
     'import { Compile } from "typebox/schema";',

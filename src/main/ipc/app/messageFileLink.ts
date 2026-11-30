@@ -20,7 +20,7 @@ interface MessageFileLinkPreparationOptions {
 interface SourceDirectory {
   requestedRoot: string;
   canonicalRoot: string;
-  stats: fs.Stats;
+  stats: fs.BigIntStats;
 }
 
 const isHtmlPath = (filePath: string): boolean => /\.(?:html?|xhtml)$/iu.test(filePath);
@@ -137,20 +137,20 @@ export async function prepareMessageFileLink(
       )
         return failure(MessageFileLinkPreparationError.SourceChanged);
       const canonicalRoot = await fs.promises.realpath(root);
-      const stats = await fs.promises.stat(canonicalRoot);
+      const stats = await fs.promises.stat(canonicalRoot, { bigint: true });
       if (!stats.isDirectory()) return failure(MessageFileLinkPreparationError.MissingSource);
       source = { requestedRoot: root, canonicalRoot, stats };
     }
     const requestedPath = source
       ? path.resolve(source.requestedRoot, target)
       : path.normalize(target);
-    const requestedStats = await fs.promises.lstat(requestedPath);
+    const requestedStats = await fs.promises.lstat(requestedPath, { bigint: true });
     if (requestedStats.isSymbolicLink() || !requestedStats.isFile())
       return failure(MessageFileLinkPreparationError.NotRegularFile);
     const filePath = await fs.promises.realpath(requestedPath);
     if (!isSafeNativePath(filePath) || !isNativeAbsolutePath(filePath))
       return failure(MessageFileLinkPreparationError.InvalidTarget);
-    const canonicalStats = await fs.promises.lstat(filePath);
+    const canonicalStats = await fs.promises.lstat(filePath, { bigint: true });
     if (
       canonicalStats.isSymbolicLink() ||
       !canonicalStats.isFile() ||
@@ -164,7 +164,7 @@ export async function prepareMessageFileLink(
         return failure(MessageFileLinkPreparationError.SourceChanged);
       const [root, stats] = await Promise.all([
         fs.promises.realpath(source.requestedRoot),
-        fs.promises.stat(source.canonicalRoot),
+        fs.promises.stat(source.canonicalRoot, { bigint: true }),
       ]);
       if (
         root !== source.canonicalRoot ||
@@ -177,19 +177,19 @@ export async function prepareMessageFileLink(
     }
     if (!isCurrent()) return failure(MessageFileLinkPreparationError.Unavailable);
     captureFileIdentity?.({
-      mode: canonicalStats.mode,
+      mode: Number(canonicalStats.mode),
       isCurrent: () => {
         if (!isCurrent()) return false;
         if (source) {
           const root = fs.realpathSync.native(source.requestedRoot);
-          const stats = fs.statSync(source.canonicalRoot);
+          const stats = fs.statSync(source.canonicalRoot, { bigint: true });
           if (normalizeRoot(root) !== normalizeRoot(source.canonicalRoot) || !stats.isDirectory() ||
               stats.dev !== source.stats.dev || stats.ino !== source.stats.ino ||
               !sourceMatches(input, source, resolveWorkspaceRoot)) return false;
         }
         const currentPath = fs.realpathSync.native(requestedPath);
         if (normalizeRoot(currentPath) !== normalizeRoot(filePath)) return false;
-        const stats = fs.lstatSync(currentPath);
+        const stats = fs.lstatSync(currentPath, { bigint: true });
         return stats.isFile() && !stats.isSymbolicLink() && stats.dev === canonicalStats.dev &&
           stats.ino === canonicalStats.ino && stats.mode === canonicalStats.mode && isCurrent();
       },

@@ -1,7 +1,6 @@
 'use strict';
 
 const path = require('node:path');
-const { extractFile, listPackage } = require('@electron/asar');
 const { BROWSER_AUTHENTICATION_CONFIG } = require('../../src/config/browserAuthentication.ts');
 const {
   BROWSER_AUTHENTICATION_BUILD_FILE,
@@ -13,6 +12,7 @@ const BROWSER_AUTHENTICATION_EXECUTABLE = resolveBrowserAuthenticationConfig(
 ).executableName;
 
 function verifyPackagedBrowserAuthentication(appOutDir) {
+  const { extractFile, listPackage } = require('@electron/asar');
   const appArchive = path.join(appOutDir, 'resources', 'app.asar');
   const configPath = path.join('dist-electron', BROWSER_AUTHENTICATION_BUILD_FILE);
   if (!listPackage(appArchive).includes(path.sep + configPath) ||

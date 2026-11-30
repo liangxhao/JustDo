@@ -5,8 +5,10 @@ import { expect, test, vi } from 'vitest';
 
 import { AppInitializationActivity, AppInitializationPhase, AppInitializationStep, AppInitializationTask, AppInitializationTaskStatus } from '../../../shared/app/initialization';
 import { StartupRoute } from '../../../shared/app/startup/routing';
+import { EngineStartupOutcome, EngineStartupStage } from '../../../shared/openclaw/engineStartupProgress';
 import { EngineFailureReason, EnginePhase, type OpenClawEngineStatus } from '../../../shared/openclaw/engineStatus';
 import { isAppServerPortInUseError } from '../../clients/appServer/appServerIntegrationService';
+import { EngineStartupProgressTracker } from '../../openclaw/runtime/engineStartupProgress';
 
 // Execute Main's real launch/ingress composition without starting Electron or a Gateway.
 const source = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../../application.ts', import.meta.url), 'utf8'),
@@ -125,8 +127,13 @@ function fixture(route: StartupRoute, configReady = true, delayServices = false)
   const pending = vi.fn();
   let finishServices!: (ready: boolean) => void;
   const ingress = new Promise<boolean>(resolve => { finishServices = resolve; });
+  const engineProgress = new EngineStartupProgressTracker();
+  const configurationAttempt = engineProgress.startStage(EngineStartupStage.SyncingConfiguration);
+  if (configReady) engineProgress.completeStep(configurationAttempt, EngineStartupStage.SyncingConfiguration);
+  else engineProgress.finish(configurationAttempt, EngineStartupOutcome.Failed);
   const context = {
     AppInitializationActivity, AppInitializationPhase, AppInitializationStep, AppInitializationTask, AppInitializationTaskStatus, StartupRoute, EngineFailureReason, EnginePhase,
+    engineProgress, configurationAttempt, EngineStartupOutcome,
     initialization: {
       advance: vi.fn(), reportActivity: vi.fn(), setEnginePreparationPending: pending, setTaskStatus: vi.fn(),
       failEnginePreparation: vi.fn(),

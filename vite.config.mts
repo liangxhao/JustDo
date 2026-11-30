@@ -9,9 +9,8 @@ import packageJson from './package.json' with { type: 'json' };
 import { reactHooksRefreshPlugin } from './scripts/build/vite-react-hooks-refresh.mjs';
 import { startupPresentationPlugin } from './scripts/build/startupPresentationPlugin.mjs';
 import applicationLicenses from './scripts/packaging/application-license-assets.cjs';
+import browserAuthenticationConfig from './scripts/packaging/browser-authentication-config.cjs';
 import { appPluginAssetsPlugin } from './scripts/plugins/vite-app-plugin-assets.mjs';
-import { BROWSER_AUTHENTICATION_CONFIG } from './src/config/browserAuthentication';
-import { BROWSER_AUTHENTICATION_BUILD_FILE, resolveBrowserAuthenticationConfig } from './src/shared/browser/browserAuthentication';
 
 // https://vitejs.dev/config/
 const devPort = Number(process.env.JUSTDO_DEV_SERVER_PORT || packageJson.devServer.port);
@@ -20,6 +19,7 @@ const projectRoot = import.meta.dirname;
 const rendererRoot = path.join(projectRoot, 'src/renderer');
 const dependencyRoot = path.dirname(fs.realpathSync(path.join(projectRoot, 'node_modules/react')));
 const { createApplicationLicensePlugin } = applicationLicenses;
+const { BROWSER_AUTHENTICATION_BUILD_FILE, BROWSER_AUTHENTICATION_EXECUTABLE } = browserAuthenticationConfig;
 const escapedProductName = packageJson.productName.replace(
   /[&<>"']/g,
   character =>
@@ -63,7 +63,7 @@ export default defineConfig({
                 this.emitFile({
                   type: 'asset',
                   fileName: BROWSER_AUTHENTICATION_BUILD_FILE,
-                  source: JSON.stringify(resolveBrowserAuthenticationConfig(BROWSER_AUTHENTICATION_CONFIG).executableName),
+                  source: JSON.stringify(BROWSER_AUTHENTICATION_EXECUTABLE),
                 });
               },
             },
