@@ -22,7 +22,7 @@ export interface OpenClawEngineStatus {
   restarting?: boolean;
   /** Confirmed failure of this attempt or the previous attempt during automatic recovery. */
   failureReason?: EngineFailureReason;
-  /** Identifies the Main-owned failure snapshot for on-demand diagnostics. */
+  /** Identifies the Main-owned failure snapshot, including the failure being recovered. */
   diagnosticId?: string;
 }
 

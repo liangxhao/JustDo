@@ -29,26 +29,31 @@ type Props = { engine: ReturnType<typeof useStartupEngine> };
 export function StartupEngineNotice({ engine }: Props) {
   if (!engine.status) return null;
   const failed = engine.status.phase === EnginePhase.Error || Boolean(engine.commandError);
+  const recovering = engine.status.phase === EnginePhase.Starting && engine.status.restarting;
+  const canViewReason = failed || Boolean(recovering && engine.status.diagnosticId);
   const memoryFailure = engine.status.failureReason === EngineFailureReason.MemoryAllocation;
-  if (!failed && !memoryFailure) return null;
+  if (!canViewReason && !memoryFailure) return null;
   const heading = i18nService.t(memoryFailure
     ? engine.status.phase === EnginePhase.Starting
       ? 'engineMemoryAllocationRestarting'
       : 'engineMemoryAllocationFailed'
-    : 'startupEngineFailure');
+    : recovering ? 'engineRestarting' : 'startupEngineFailure');
   return (
     <aside className="startup-engine-error" aria-label={heading}>
       <p role="status">{heading}</p>
-      <p>
-        {memoryFailure
-          ? engineMemoryAdvice()
-          : engine.commandError || engine.status.message || i18nService.t('engineReasonUnavailable')}
-      </p>
-      {failed && (
+      {(memoryFailure || failed) && (
+        <p>
+          {memoryFailure
+            ? engineMemoryAdvice()
+            : engine.commandError || engine.status.message || i18nService.t('engineReasonUnavailable')}
+        </p>
+      )}
+      {canViewReason && (
         <>
           <button
             className="startup-action"
             type="button"
+            aria-haspopup="dialog"
             onClick={() => engine.setDiagnosticsOpen(true)}
           >
             {i18nService.t('startupDiagnosticsView')}
@@ -88,12 +93,11 @@ export default function StartupDiagnostics({ engine }: Props) {
       }
     >
       <EngineDiagnostics
-        key={engine.diagnosticStatus.diagnosticId ?? 'engine-command'}
         status={{
           ...engine.diagnosticStatus,
           canRetry: engine.status.canRetry && !engine.starting,
         }}
-        commandError={engine.commandError}
+        commandError={engine.diagnosticCommandError}
         onClose={() => engine.setDiagnosticsOpen(false)}
         onStart={() => void engine.start()}
       />

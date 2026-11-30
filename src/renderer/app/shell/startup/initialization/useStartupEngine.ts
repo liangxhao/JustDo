@@ -22,7 +22,10 @@ export function useStartupEngine(enabled = true) {
   const [status, setStatus] = useState<OpenClawEngineStatus>();
   const [failureStatus, setFailureStatus] = useState<OpenClawEngineStatus>();
   const [commandError, setCommandError] = useState<string | null>(null);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosis, setDiagnosis] = useState<{
+    status: OpenClawEngineStatus;
+    commandError: string | null;
+  } | null>(null);
   const [starting, setStarting] = useState(false);
   const active = useRef(false);
   const revision = useRef(0);
@@ -65,7 +68,7 @@ export function useStartupEngine(enabled = true) {
     command.current = true;
     setStarting(true);
     // Unmount the existing collector before a new engine generation starts.
-    setDiagnosticsOpen(false);
+    setDiagnosis(null);
     setCommandError(null);
     const before = revision.current;
     try {
@@ -88,10 +91,17 @@ export function useStartupEngine(enabled = true) {
   }, []);
   return {
     status,
-    diagnosticStatus: failureStatus ?? status,
+    diagnosticStatus: diagnosis?.status,
+    diagnosticCommandError: diagnosis?.commandError ?? null,
     commandError,
-    diagnosticsOpen,
-    setDiagnosticsOpen,
+    diagnosticsOpen: diagnosis !== null,
+    setDiagnosticsOpen: (open: boolean) => {
+      const target = status?.phase === EnginePhase.Starting && status.diagnosticId &&
+        status.diagnosticId !== failureStatus?.diagnosticId
+        ? { ...status, phase: EnginePhase.Error, message: undefined }
+        : failureStatus ?? status;
+      setDiagnosis(open && target ? { status: target, commandError } : null);
+    },
     starting,
     start,
   };

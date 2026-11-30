@@ -14,6 +14,7 @@ import { i18nService, LanguageType } from '@/services/i18n';
 import ThemedSelect from '@/shared/components/ui/ThemedSelect';
 
 import { ControlUiSetting } from './ControlUiSetting';
+import { EngineStartupDetailsButton } from './EngineStartupDetailsButton';
 import { OutboundHeaderPolicySetting } from './OutboundHeaderPolicySetting';
 import { ProxySettingsSection } from './ProxySettingsSection';
 
@@ -254,6 +255,7 @@ export function GeneralSettingsPage({
               embedded
             />
             <OutboundHeaderPolicySetting />
+            <EngineStartupDetailsButton />
 
             {/* Gateway Port Configuration */}
             <div className="space-y-3 py-5">

@@ -575,6 +575,12 @@ export function scheduleGatewayReconnect(this: RuntimeGatewayConnectionContext):
 export async function attemptGatewayReconnect(
   this: RuntimeGatewayConnectionContext,
 ): Promise<void> {
+  const { phase } = this.engineManager.getStatus();
+  if (phase === 'starting') {
+    this.scheduleGatewayReconnect();
+    return;
+  }
+  if (phase !== 'running') return;
   try {
     await this.connectGatewayIfNeeded();
     this.gatewayReconnectAttempt = 0;

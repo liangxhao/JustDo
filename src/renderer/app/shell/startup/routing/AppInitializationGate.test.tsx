@@ -793,6 +793,11 @@ test('keeps Main and engine failures independent and retries only the engine, di
     diagnosticId: 'acbe67d5-92e2-4845-bbb6-c460cc359d01',
     message: 'New engine failure',
   });
+  expect(screen.getByRole('dialog').textContent).not.toContain('New engine failure');
+  expect(engine.collectDiagnostics).toHaveBeenCalledOnce();
+  expect(engine.cancelDiagnostics).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'windowClose' }));
+  fireEvent.click(screen.getByRole('button', { name: 'startupDiagnosticsView' }));
   await waitFor(() => expect(engine.collectDiagnostics).toHaveBeenCalledTimes(2));
   expect(engine.cancelDiagnostics).toHaveBeenCalledWith(
     expect.objectContaining({ diagnosticId: status.diagnosticId }),

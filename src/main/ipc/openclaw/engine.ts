@@ -33,7 +33,7 @@ import { WorktreeCleanupCoordinator } from './worktreeCleanup';
 
 interface OpenClawEngineHandlerDependencies {
   getManager: () => OpenClawEngineManager;
-  ensureEngineRunning: () => Promise<OpenClawEngineStatus>;
+  ensureEngineRunning: (options?: { userInitiated?: boolean }) => Promise<OpenClawEngineStatus>;
   getCoworkStore: () => CoworkStore;
   requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
   reconnectGatewayClient: () => Promise<void>;
@@ -244,7 +244,7 @@ export const restartOpenClawGatewayForUser = async ({
   const manager = getManager();
   const status = manager.getStatus();
   if (status.phase === 'starting') {
-    const started = await manager.startGateway();
+    const started = await manager.startGateway({ userInitiated: true });
     if (started.phase === 'running') reconnectGatewayClientAfterRestart(reconnectGatewayClient);
     return started;
   }
@@ -310,7 +310,7 @@ export const restartOpenClawGatewayForUser = async ({
     );
   }
 
-  const restarted = await manager.restartGateway();
+  const restarted = await manager.restartGateway({ userInitiated: true });
   if (restarted.phase === 'running') {
     reconnectGatewayClientAfterRestart(reconnectGatewayClient);
   }
@@ -626,7 +626,7 @@ export const registerOpenClawEngineHandlers = ({
   // ready notice must never turn into a restart of an already running engine.
   ipcMain.handle(EngineIpc.StartGateway, async (): Promise<EngineCommandResult> => {
     try {
-      const status = await ensureEngineRunning();
+      const status = await ensureEngineRunning({ userInitiated: true });
       return { success: status.phase === 'running', status };
     } catch (error) {
       console.error('[OpenClawEngine] Start request failed:', error);

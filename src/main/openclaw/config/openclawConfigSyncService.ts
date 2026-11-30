@@ -139,6 +139,7 @@ type ConfigApplicationOwnership = {
 };
 
 type ExecutionAdmissionOptions = {
+  userInitiated?: boolean;
   prepareComputerForSend?: boolean;
 };
 
@@ -1717,7 +1718,11 @@ export class OpenClawConfigSyncService {
           this.builtinConfigPublication = null;
         }
       }
-      const status = needsStartupPolicy ? await engineManager.startGateway() : current;
+      const status = needsStartupPolicy
+        ? await (options.userInitiated
+          ? engineManager.startGateway({ userInitiated: true })
+          : engineManager.startGateway())
+        : current;
       if (status.phase !== 'running') return status;
 
       // A stopped config projection cannot use Gateway approval RPCs. Complete

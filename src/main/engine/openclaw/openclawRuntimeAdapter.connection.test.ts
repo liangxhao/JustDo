@@ -25,7 +25,7 @@ import { createDefaultAgentRuntimeSettings } from '../../../shared/agents/agentR
 import { captureHostedCanvasBinding } from '../../chat/embed/hostedCanvasSurface';
 import type { GatewayClientCtor, GatewayClientLike, SessionTurn } from '../gateway/types';
 import { OpenClawRuntimeAdapter } from './openclawRuntimeAdapter';
-import { _ensureGatewayClientReadyImpl, captureGatewayResponseContext, type RuntimeGatewayConnectionContext } from './runtimeGatewayConnection';
+import { _ensureGatewayClientReadyImpl, attemptGatewayReconnect, captureGatewayResponseContext, type RuntimeGatewayConnectionContext } from './runtimeGatewayConnection';
 
 const createPreparedSessionReceipt = (key = 'agent:main:justdo:session-1') => ({
   key,
@@ -751,6 +751,25 @@ test('keeps scheduling Gateway reconnects after the former attempt limit', async
 
   expect(attemptGatewayReconnect).toHaveBeenCalledOnce();
   vi.useRealTimers();
+});
+
+test('background reconnect waits for process recovery and stops at a terminal startup error', async () => {
+  const getStatus = vi.fn()
+    .mockReturnValueOnce({ phase: 'starting' })
+    .mockReturnValueOnce({ phase: 'error' })
+    .mockReturnValueOnce({ phase: 'running' });
+  const connectGatewayIfNeeded = vi.fn().mockResolvedValue(undefined);
+  const scheduleGatewayReconnect = vi.fn();
+  const context = {
+    engineManager: { getStatus }, connectGatewayIfNeeded, scheduleGatewayReconnect,
+  } as unknown as RuntimeGatewayConnectionContext;
+
+  await attemptGatewayReconnect.call(context);
+  await attemptGatewayReconnect.call(context);
+  expect(scheduleGatewayReconnect).toHaveBeenCalledOnce();
+  expect(connectGatewayIfNeeded).not.toHaveBeenCalled();
+  await attemptGatewayReconnect.call(context);
+  expect(connectGatewayIfNeeded).toHaveBeenCalledOnce();
 });
 
 test.each([

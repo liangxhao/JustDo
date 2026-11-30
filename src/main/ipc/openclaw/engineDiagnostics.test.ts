@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type EngineDiagnosticReport,
   EngineDiagnosticsIpc,
+  type EngineFailureContext,
 } from '../../../shared/openclaw/engineDiagnostics';
 import { registerEngineDiagnosticsHandlers } from './engineDiagnostics';
 
@@ -46,7 +47,12 @@ describe('engine diagnostics IPC', () => {
     diagnosticId = query.diagnosticId;
     registerEngineDiagnosticsHandlers({
       getMainWindow: () => window,
-      getDiagnosticId: () => diagnosticId,
+      getDiagnosticContext: id => !id || id === diagnosticId
+        ? {
+          id: diagnosticId, startedAt: 1, failedAt: 2, processGeneration: 3,
+          status: { phase: 'error', version: 'fixture', canRetry: true },
+        } satisfies EngineFailureContext
+        : undefined,
       collect,
     });
   });
@@ -78,6 +84,9 @@ describe('engine diagnostics IPC', () => {
       report: { context: { id: query.diagnosticId } },
     });
     expect(collect).toHaveBeenCalledOnce();
+    expect(collect).toHaveBeenCalledWith(expect.any(AbortSignal), expect.objectContaining({
+      id: query.diagnosticId, processGeneration: 3,
+    }));
   });
   it('limits concurrent work, cancels only the matching request and discards canceled results', async () => {
     const pending = Promise.withResolvers<EngineDiagnosticReport>();

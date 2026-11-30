@@ -3,10 +3,12 @@
 import { AppInitializationActivity, AppInitializationPhase, type AppInitializationState, AppInitializationStep } from '@shared/app/initialization';
 import { StartupRoute } from '@shared/app/startup/routing';
 import { captureStartupFailure, StartupFailureSource } from '@shared/app/startupFailure';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { EngineStartupOutcome, EngineStartupStage } from '@shared/openclaw/engineStartupProgress';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { OpenClawEngineStatus } from '@/features/cowork/coworkTypes';
+import { appTranslations } from '@/services/i18n/appTranslations.mts';
 
 import EngineStartupStatusBar from './EngineStartupStatusBar';
 import WindowHeader from './window/WindowHeader';
@@ -31,7 +33,9 @@ vi.mock('@/features/cowork/coworkService', () => ({
 
 vi.mock('@/services/i18n', () => ({
   i18nService: {
-    t: (key: string) => key,
+    t: (key: string) => key.startsWith('engineStartup')
+      ? appTranslations.en[key as keyof typeof appTranslations.en] ?? key
+      : key,
   },
 }));
 
@@ -129,6 +133,48 @@ describe('EngineStartupStatusBar', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('shows the stage in the title bar without exposing developer startup details', async () => {
+    const startedAt = Date.now() - 5500;
+    const pluginStartedAt = startedAt + 2000;
+    initializationState = {
+      ...initializationState,
+      enginePreparationPending: true,
+      engineStartupProgress: {
+        attemptId: 1,
+        startedAt,
+        steps: [
+          { stage: EngineStartupStage.PreparingRuntime, startedAt, finishedAt: pluginStartedAt },
+          { stage: EngineStartupStage.LoadingPlugins, startedAt: pluginStartedAt },
+        ],
+      },
+    };
+    render(<EngineStartupStatusBar />);
+    await act(async () => {});
+    expect(screen.getByText('AI engine startup · Load Gateway runtime plugins')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).not.toMatch(/\d+(?:\.\d+)? s\b/);
+    expect(screen.queryByRole('button', { name: 'Startup details' })).toBeNull();
+
+    act(() => {
+      statusListener?.({ ...startingStatus, phase: 'running' });
+      initializationListener?.({
+        ...initializationState,
+        enginePreparationPending: false,
+        engineStartupProgress: {
+          attemptId: 1,
+          startedAt,
+          finishedAt: Date.now(),
+          outcome: EngineStartupOutcome.Ready,
+          steps: [
+            { stage: EngineStartupStage.PreparingRuntime, startedAt, finishedAt: pluginStartedAt },
+            { stage: EngineStartupStage.LoadingPlugins, startedAt: pluginStartedAt, finishedAt: Date.now() },
+          ],
+        },
+      });
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Startup details' })).toBeNull();
+  });
+
   it('shows only a start action while stopped and starts without a restart', async () => {
     render(<EngineStartupStatusBar />);
     await act(async () => {});
@@ -167,6 +213,35 @@ describe('EngineStartupStatusBar', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'engineStart' }));
     await waitFor(() => expect(serviceMocks.startGateway).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('retains the opened failure and its collection through automatic retry and recovery', async () => {
+    const collectDiagnostics = vi.fn().mockResolvedValue({ success: false, reason: 'unavailable' });
+    const cancelDiagnostics = vi.fn().mockResolvedValue({ success: false, reason: 'canceled' });
+    Object.assign(window.electron.openclaw.engine, { collectDiagnostics, cancelDiagnostics });
+    render(<EngineStartupStatusBar />);
+    await act(async () => {});
+    const diagnosticId = 'e05834ef-8035-45cc-a3f8-545ee4a75e30';
+    const retrying = { ...startingStatus, restarting: true, diagnosticId };
+    act(() => statusListener?.(retrying));
+    fireEvent.click(screen.getByRole('button', { name: 'engineViewReason' }));
+    const dialog = screen.getByRole('dialog');
+    await waitFor(() => expect(collectDiagnostics).toHaveBeenCalledWith(
+      expect.objectContaining({ diagnosticId }),
+    ));
+    expect(within(dialog).queryByRole('button', { name: 'engineStart' })).toBeNull();
+    act(() => statusListener?.({
+      ...startingStatus, phase: 'error', canRetry: true,
+      diagnosticId: 'acbe67d5-92e2-4845-bbb6-c460cc359d01', message: 'Newer failure',
+    }));
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(dialog.textContent).not.toContain('Newer failure');
+    act(() => statusListener?.({ ...startingStatus, phase: 'running' }));
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(cancelDiagnostics).not.toHaveBeenCalled();
+    expect(collectDiagnostics).toHaveBeenCalledOnce();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'windowClose' }));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 

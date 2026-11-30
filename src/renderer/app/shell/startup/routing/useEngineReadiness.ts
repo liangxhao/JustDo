@@ -10,6 +10,7 @@ import {
   type StartupFailure,
   StartupFailureSource,
 } from '@shared/app/startupFailure';
+import type { EngineStartupProgress } from '@shared/openclaw/engineStartupProgress';
 import { EnginePhase, type OpenClawEngineStatus } from '@shared/openclaw/engineStatus';
 import { useSyncExternalStore } from 'react';
 
@@ -20,6 +21,7 @@ export type EngineReadinessSnapshot = {
   status: OpenClawEngineStatus | null;
   failure: StartupFailure | null;
   integrationsStatus?: AppInitializationTaskStatus;
+  startupProgress?: EngineStartupProgress;
 };
 
 const UNKNOWN: EngineReadinessSnapshot = {
@@ -71,6 +73,7 @@ function publish(): void {
     status,
     failure,
     integrationsStatus: initialization?.tasks?.[AppInitializationTask.Integrations],
+    startupProgress: initialization?.engineStartupProgress,
   };
   listeners.forEach(listener => listener());
 }

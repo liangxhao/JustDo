@@ -5,14 +5,15 @@ import {
   type EngineDiagnosticResult,
   EngineDiagnosticsIpc,
   type EngineDiagnosticsQuery,
+  type EngineFailureContext,
 } from '../../../shared/openclaw/engineDiagnostics';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function registerEngineDiagnosticsHandlers(deps: {
   getMainWindow: () => BrowserWindow | null;
-  getDiagnosticId: () => string;
-  collect: (signal: AbortSignal) => Promise<EngineDiagnosticReport>;
+  getDiagnosticContext: (id?: string) => EngineFailureContext | undefined;
+  collect: (signal: AbortSignal, context: EngineFailureContext) => Promise<EngineDiagnosticReport>;
 }) {
   const jobs = new Map<number, {
     requestId: string;
@@ -50,7 +51,7 @@ export function registerEngineDiagnosticsHandlers(deps: {
     EngineDiagnosticsIpc.Collect,
     async (event, query: unknown): Promise<EngineDiagnosticResult> => {
       if (!valid(event, query)) return { success: false, reason: 'invalid' };
-      if (query.diagnosticId && query.diagnosticId !== deps.getDiagnosticId())
+      if (query.diagnosticId && !deps.getDiagnosticContext(query.diagnosticId))
         return { success: false, reason: 'stale' };
       const previous = jobs.get(event.sender.id);
       if (previous && !previous.controller.signal.aborted)
@@ -72,9 +73,9 @@ export function registerEngineDiagnosticsHandlers(deps: {
         if (previous) await previous.settled;
         if (job.controller.signal.aborted) return { success: false, reason: 'canceled' };
         if (!valid(event, query)) return { success: false, reason: 'invalid' };
-        if (query.diagnosticId && query.diagnosticId !== deps.getDiagnosticId())
-          return { success: false, reason: 'stale' };
-        const report = await deps.collect(job.controller.signal);
+        const context = deps.getDiagnosticContext(query.diagnosticId);
+        if (!context) return { success: false, reason: 'stale' };
+        const report = await deps.collect(job.controller.signal, context);
         if (job.controller.signal.aborted) return { success: false, reason: 'canceled' };
         if (!valid(event, query)) return { success: false, reason: 'invalid' };
         return { success: true, report };

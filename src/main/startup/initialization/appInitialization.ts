@@ -219,6 +219,12 @@ export class AppInitialization {
     }
   }
 
+  setEngineStartupProgress(progress: NonNullable<AppInitializationState['engineStartupProgress']>): void {
+    if (this.state.phase === AppInitializationPhase.Failed) return;
+    this.state = { ...this.state, engineStartupProgress: progress };
+    this.onChanged(this.getState());
+  }
+
   setEnginePreparationPending(pending: boolean): void {
     if (this.state.route !== StartupRoute.Normal || this.state.phase === AppInitializationPhase.Failed ||
         (this.state.enginePreparationPending === pending && (!pending || !this.state.enginePreparationFailure))) return;

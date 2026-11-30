@@ -233,6 +233,20 @@ describe('engine failure diagnostics', () => {
     expect((await collect()).engineChanged).toBe(true);
   });
 
+  it('collects a selected older failure without querying the successor Gateway', async () => {
+    await fs.writeFile(deps.getGatewayLogFile(), line(now - 1500, '[gateway] ENOSPC disk full'));
+    deps.getContext = () => ({ ...context, id: 'successor', processGeneration: context.processGeneration + 1 });
+    const getGatewayClient = vi.fn(() => null);
+    deps.getGatewayClient = getGatewayClient;
+    const report = await collectEngineDiagnostics(deps, new AbortController().signal, context);
+
+    expect(report.context.id).toBe(context.id);
+    expect(report.engineChanged).toBe(true);
+    expect(report.findings.map(id => report.evidence.find(item => item.id === id)?.category)).toContain('storage');
+    expect(report.coverage.find(item => item.source === 'native')?.issues).toEqual(['changed']);
+    expect(getGatewayClient).not.toHaveBeenCalled();
+  });
+
   it('does not publish a partially collected result after cancellation', async () => {
     const controller = new AbortController();
     controller.abort();

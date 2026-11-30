@@ -1,13 +1,15 @@
 import { AppInitializationPhase } from '../../../shared/app/initialization';
 import { StartupRoute } from '../../../shared/app/startup/routing';
+import { EngineStartupOutcome, EngineStartupStage } from '../../../shared/openclaw/engineStartupProgress';
 import { EnginePhase, type OpenClawEngineStatus } from '../../../shared/openclaw/engineStatus';
 import { t } from '../../core/i18n';
 import { EnginePreparationPendingCode, EnginePreparationPendingError } from '../../engine/enginePreparationError';
+import type { EngineStartupProgressTracker } from '../../openclaw/runtime/engineStartupProgress';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import type { AppInitialization } from './appInitialization';
 
 type Generation = { process: number; lifecycle: number };
-type Preparation = { identity?: Generation };
+type Preparation = { identity?: Generation; progressId?: number };
 type PreparationAttempt = object;
 
 /** Owns ordinary startup admission; process Running alone cannot discharge it. */
@@ -22,9 +24,12 @@ export class StartupEnginePreparation {
     initialization: AppInitialization;
     manager: Pick<OpenClawEngineManager,
       'getStatus' | 'getGatewayProcessGeneration' | 'getGatewayLifecycleGeneration'>;
+    progress?: EngineStartupProgressTracker;
     isQuitting: () => boolean;
     prepare: () => Promise<OpenClawEngineStatus>;
-  }) {}
+  }) {
+    deps.progress?.requireAdmission();
+  }
 
   private identity(): Generation {
     return { process: this.deps.manager.getGatewayProcessGeneration(),
@@ -82,6 +87,10 @@ export class StartupEnginePreparation {
     if (!this.usable()) return;
     if (status.phase !== EnginePhase.Running) {
       this.admitted = undefined;
+      // A restart revokes the already-running lifecycle even before the native
+      // ready marker increments its generation.
+      if (status.phase === EnginePhase.Starting && status.restarting && this.active?.identity)
+        this.active = undefined;
       if (status.phase === EnginePhase.Error) {
         this.deps.initialization.failEnginePreparation(new Error(status.message || t('enginePreparationFailed')));
       } else {
@@ -92,6 +101,7 @@ export class StartupEnginePreparation {
     }
     if (this.active) {
       this.active.identity ??= this.identity();
+      if (this.matches(this.active.identity)) this.active.progressId = this.deps.progress?.activeId;
       return;
     }
     if (!this.matches(this.admitted)) this.refresh();
@@ -138,13 +148,21 @@ export class StartupEnginePreparation {
         throw error;
       }
     }
-    const preparation: Preparation = this.deps.manager.getStatus().phase === EnginePhase.Running
+    const progress = this.deps.progress;
+    const alreadyRunning = this.deps.manager.getStatus().phase === EnginePhase.Running;
+    const preparation: Preparation = alreadyRunning
       ? { identity: this.identity() } : {};
+    preparation.progressId = progress?.activeStage
+      ? progress.activeId
+      : progress?.startStage(alreadyRunning
+        ? EngineStartupStage.VerifyingPermissions
+        : EngineStartupStage.WaitingForConfiguration);
     const publishFailure = (error: unknown): void => {
       // A replacement lifecycle's observed Error owns its diagnosis. A retired
       // call can explain its own result without replacing that current failure.
       if (preparation.identity && !this.matches(preparation.identity) &&
           this.deps.manager.getStatus().phase === EnginePhase.Error) return;
+      progress?.finish(preparation.progressId, EngineStartupOutcome.Failed);
       this.deps.initialization.failEnginePreparation(error);
     };
     this.active = preparation;
@@ -154,10 +172,14 @@ export class StartupEnginePreparation {
       const status = await operation();
       if (this.active !== preparation || !this.usable())
         throw this.preparationFailure(attempt, preparation.identity, status);
-      const currentRunning = this.deps.manager.getStatus().phase === EnginePhase.Running;
+      const current = this.deps.manager.getStatus();
+      const currentRunning = current.phase === EnginePhase.Running;
+      if (status.phase === EnginePhase.Starting && current.phase === EnginePhase.Starting && current.restarting)
+        return status;
       const running = status.phase === EnginePhase.Running && currentRunning;
       if (running && this.matches(preparation.identity)) {
         this.admitted = preparation.identity;
+        progress?.finish(preparation.progressId, EngineStartupOutcome.Ready);
         this.deps.initialization.setEnginePreparationPending(false);
       } else if (currentRunning && preparation.identity && !this.matches(preparation.identity)) {
         // The old permission check belongs to a retired lifecycle, not its successor.

@@ -1,3 +1,4 @@
+import type { EngineStartupProgress } from '../openclaw/engineStartupProgress';
 import type { HistoryLockDiagnostic, HistoryRecoveryKind } from './startup/history';
 import {
   STARTUP_CLOCK_ARGUMENT,
@@ -137,4 +138,6 @@ export type AppInitializationState = {
   enginePreparationPending?: boolean;
   /** A recoverable engine failure does not invalidate the usable application shell. */
   enginePreparationFailure?: StartupFailure;
+  /** Display-only timing for the latest engine startup attempt. */
+  engineStartupProgress?: EngineStartupProgress;
 };

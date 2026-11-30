@@ -143,15 +143,17 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
           className="min-h-0 space-y-4 overflow-auto px-5 py-4 text-sm select-text"
           aria-busy={loading}
         >
-          {status.failureReason === EngineFailureReason.MemoryAllocation && (
+          {(status.failureReason ?? report?.context.status.failureReason) === EngineFailureReason.MemoryAllocation && (
             <div className="rounded-lg border border-border p-3">
               <h3 className="font-medium">{t('engineMemoryAllocationFailed')}</h3>
               <p className="mt-1 text-secondary">{engineMemoryAdvice()}</p>
             </div>
           )}
-          <p className="whitespace-pre-wrap break-words text-secondary">
-            {commandError || status.message || t('engineReasonUnavailable')}
-          </p>
+          {(commandError || status.message || report || !loading) && (
+            <p className="whitespace-pre-wrap break-words text-secondary">
+              {commandError || status.message || report?.context.status.message || t('engineReasonUnavailable')}
+            </p>
+          )}
           {loading && (
             <p role="status" className="text-secondary">
               {t('engineDiagnosticsCollecting')}

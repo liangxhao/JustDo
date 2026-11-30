@@ -15,6 +15,7 @@ import {
 import OPENCLAW_CLI_ROOT_FILES from '../../../shared/openclaw/cliRuntimeFiles.json';
 import { DEFAULT_OPENCLAW_GATEWAY_PORT } from '../../../shared/openclaw/constants';
 import type { EngineFailureContext } from '../../../shared/openclaw/engineDiagnostics';
+import { EngineStartupOutcome, EngineStartupStage } from '../../../shared/openclaw/engineStartupProgress';
 import { EngineFailureReason, EnginePhase, type OpenClawEngineStatus } from '../../../shared/openclaw/engineStatus';
 import {
   GatewayPortSetErrorCode,
@@ -30,6 +31,7 @@ import { appendPluginPythonRuntimeToEnv } from '../../core/runtime/pluginPythonR
 import { applyPortableGitRuntimeEnv } from '../../core/runtime/portableGitRuntime';
 import { appendPythonRuntimeToEnv } from '../../core/runtime/pythonRuntime';
 import { syncLocalOpenClawExtensionsIntoRuntime } from '../../plugins/extensions';
+import { EngineStartupProgressTracker } from './engineStartupProgress';
 import { GATEWAY_RESTART_COMPLETION_TIMEOUT_MS, GatewayConfigReloadMonitor } from './gatewayConfigReloadMonitor';
 import {
   appendNodeRequireOption,
@@ -47,6 +49,7 @@ import {
 } from './launch/gatewayMemoryDiagnostics';
 import { ensureGatewayStartupPriority } from './launch/gatewayProcessPriority';
 import { GatewayProcessShutdown } from './launch/gatewayProcessShutdown';
+import { getGatewayStartupStage } from './launch/gatewayStartupStages';
 import { findAvailableLoopbackPort, isLoopbackPortAvailable } from './launch/loopbackPort';
 import {
   ensureGatewayShutdownPreload,
@@ -71,12 +74,15 @@ import {
 
 type GatewayProcess = UtilityProcess | ChildProcess;
 type GatewayExitListener = (code: number | null, signal: NodeJS.Signals | null) => void;
+type GatewayStartObservation = { attemptId?: number };
 
 const GATEWAY_PORT_SCAN_LIMIT = 80;
 const GATEWAY_BOOT_TIMEOUT_MS = 300 * 1000;
 const GATEWAY_HEALTH_POLL_INTERVAL_MS = 1_000;
 const GATEWAY_MAX_RESTART_ATTEMPTS = 5;
 const GATEWAY_RESTART_DELAYS = [3_000, 5_000, 10_000, 20_000, 30_000];
+const GATEWAY_STABLE_RUNNING_MS = 60_000;
+const GATEWAY_RETAINED_FAILURES = 16;
 const APP_PROCESS_STARTED_AT_MS = Date.now();
 
 export type { OpenClawEnginePhase, OpenClawEngineStatus } from '../../../shared/openclaw/engineStatus';
@@ -132,6 +138,7 @@ export type OpenClawEngineManagerOptions = {
 
 export type OpenClawGatewayRestartOptions = {
   afterCurrent?: boolean;
+  userInitiated?: boolean;
 };
 
 type RuntimeMetadata = {
@@ -319,11 +326,16 @@ export class OpenClawEngineManager extends EventEmitter {
   private status: OpenClawEngineStatus;
   private gatewayProcess: GatewayProcess | null = null;
   private coldStartingGateway?: { child: GatewayProcess; processGeneration: number };
+  private startupProgressTracker?: EngineStartupProgressTracker;
   private readonly gatewayNetworkEnvironments = new WeakMap<object, Readonly<NodeJS.ProcessEnv>>();
   private readonly expectedGatewayExits = new WeakSet<object>();
   private gatewayShutdown: GatewayProcessShutdown | undefined;
   private gatewayRestartTimer: NodeJS.Timeout | null = null;
+  private gatewayRestartBackoff?: Promise<OpenClawEngineStatus>;
+  private cancelGatewayRestartBackoff?: () => void;
   private gatewayRestartAttempt = 0;
+  private gatewayRecoveryExhausted = false;
+  private gatewayRunningSince?: number;
   private shutdownRequested = false;
   private applicationShuttingDown = false;
   private readonly appStartedAtMs = APP_PROCESS_STARTED_AT_MS;
@@ -334,7 +346,7 @@ export class OpenClawEngineManager extends EventEmitter {
   private gatewayRestartInProgress = false;
   private diagnosticStartedAt = Date.now();
   private diagnosticId = crypto.randomUUID();
-  private diagnosticFailure: EngineFailureContext | null = null;
+  private diagnosticFailures?: Map<string, EngineFailureContext>;
   private gatewayMutationLease = false;
   private gatewayMutationUnresolved = false;
   private gatewayProcessGeneration = 0;
@@ -530,12 +542,20 @@ export class OpenClawEngineManager extends EventEmitter {
     return super.emit(event, ...args);
   }
 
+  get startupProgress(): EngineStartupProgressTracker {
+    return this.startupProgressTracker ??= new EngineStartupProgressTracker();
+  }
+
   getStatus(): OpenClawEngineStatus {
     return { ...this.status };
   }
 
-  getDiagnosticContext(): EngineFailureContext {
-    const failure = this.diagnosticFailure;
+  getDiagnosticContext(): EngineFailureContext;
+  getDiagnosticContext(id: string): EngineFailureContext | undefined;
+  getDiagnosticContext(id?: string): EngineFailureContext | undefined {
+    if (id) return this.diagnosticFailures?.get(id);
+    const failure = this.status.phase === EnginePhase.Error
+      ? this.diagnosticFailures?.get(this.diagnosticId) : undefined;
     const now = Date.now();
     return {
       id: this.diagnosticId,
@@ -580,7 +600,7 @@ export class OpenClawEngineManager extends EventEmitter {
   }
 
   async waitForGatewayStartInProgress(): Promise<void> {
-    const starting = this.restartGatewayPromise ?? this.startGatewayPromise;
+    const starting = this.restartGatewayPromise ?? this.startGatewayPromise ?? this.gatewayRestartBackoff;
     if (starting) await starting;
     else if (this.gatewayConfigReloadMonitor.isGatewayRestartPending()) {
       await this.waitForGatewayReadyAfter(this.getGatewayLifecycleGeneration());
@@ -673,7 +693,7 @@ export class OpenClawEngineManager extends EventEmitter {
 
     // Runtime files can be inspected while Gateway startup is still in flight.
     // That check must not reset the process lifecycle or its startup notice.
-    if (this.status.phase === 'starting' || this.status.phase === 'running') {
+    if (this.status.phase === 'starting' || this.status.phase === 'running' || this.gatewayRecoveryExhausted) {
       return this.getStatus();
     }
 
@@ -686,11 +706,16 @@ export class OpenClawEngineManager extends EventEmitter {
     return this.getStatus();
   }
 
-  async startGateway(): Promise<OpenClawEngineStatus> {
+  async startGateway({ userInitiated = false } = {}): Promise<OpenClawEngineStatus> {
     if (this.gatewayShutdown?.failure) throw this.gatewayShutdownFailure();
     if (!this.applicationShuttingDown && this.canStartGateway && !this.canStartGateway())
       throw new Error('Startup history preparation has not completed.');
     if (this.gatewayMutationLease || this.gatewayMutationUnresolved) return this.getStatus();
+    if (this.gatewayRestartTimer)
+      return userInitiated ? this.gatewayRestartBackoff ?? this.getStatus() : this.getStatus();
+    if (this.gatewayRecoveryExhausted && !userInitiated) return this.getStatus();
+    if (userInitiated && !this.startGatewayPromise && !this.restartGatewayPromise)
+      this.resetGatewayRecovery();
     // Consumers need the final lifecycle result, including configuration restarts
     // queued while a cold start is preparing its environment.
     let status: OpenClawEngineStatus;
@@ -721,7 +746,15 @@ export class OpenClawEngineManager extends EventEmitter {
     // restart can already be queued by the time native ready waiting begins.
     const restartWait = new AbortController();
     this.gatewayRestartWait = restartWait;
-    this.startGatewayPromise = this.doStartGateway().finally(() => {
+    const progress: GatewayStartObservation = {
+      attemptId: isGatewayProcessAlive(this.gatewayProcess)
+        ? this.startupProgress.activeId
+        : this.startupProgress.startStage(EngineStartupStage.PreparingRuntime),
+    };
+    this.startGatewayPromise = this.doStartGateway(progress).catch(error => {
+      this.startupProgress.finish(progress.attemptId, EngineStartupOutcome.Failed);
+      throw error;
+    }).finally(() => {
       if (this.gatewayRestartWait === restartWait) this.gatewayRestartWait = null;
       this.startGatewayPromise = null;
     });
@@ -875,7 +908,7 @@ export class OpenClawEngineManager extends EventEmitter {
     };
   }
 
-  private async doStartGateway(): Promise<OpenClawEngineStatus> {
+  private async doStartGateway(progress: GatewayStartObservation = {}): Promise<OpenClawEngineStatus> {
     const startSignal = this.gatewayRestartWait?.signal;
     if (this.gatewayShutdown?.failure) throw this.gatewayShutdownFailure();
     await this.gatewayShutdown?.waitForStops();
@@ -1016,6 +1049,8 @@ export class OpenClawEngineManager extends EventEmitter {
       return this.getStatus();
     }
 
+    const progressId = this.startupProgress.startStage(EngineStartupStage.PreparingRuntime);
+    progress.attemptId = progressId;
     this.setStatus({
       phase: EnginePhase.Starting,
       version: runtime.version,
@@ -1155,6 +1190,10 @@ export class OpenClawEngineManager extends EventEmitter {
 
     // Wait for the spawn event to confirm the process started (pid becomes available).
     child.once('spawn', () => {
+      if (this.gatewayProcess === child && !this.shutdownRequested &&
+          this.status.phase === EnginePhase.Starting && !startSignal?.aborted) {
+        this.startupProgress.advance(progressId, EngineStartupStage.BootstrappingGateway);
+      }
       logMemory?.(GatewayMemoryEvent.Spawn);
       const usesStartupPriority = ensureGatewayStartupPriority(child.pid);
       console.log(
@@ -1226,7 +1265,6 @@ export class OpenClawEngineManager extends EventEmitter {
           // Cache persistence is best-effort.
         });
       }
-      this.gatewayRestartAttempt = 0;
       this.setStatus({
         phase: EnginePhase.Running, version,
         message: `OpenClaw gateway is running on loopback:${port}.`, canRetry: false,
@@ -1243,6 +1281,8 @@ export class OpenClawEngineManager extends EventEmitter {
   beginApplicationShutdown(): void {
     this.applicationShuttingDown = true;
     this.shutdownRequested = true;
+    this.startupProgress.finish(this.startupProgress.activeId, EngineStartupOutcome.Cancelled);
+    this.cancelGatewayRestartBackoff?.();
     this.gatewayRestartWait?.abort();
   }
 
@@ -1254,12 +1294,11 @@ export class OpenClawEngineManager extends EventEmitter {
 
   async stopGateway(): Promise<void> {
     this.shutdownRequested = true;
+    if (!this.gatewayRestartInProgress)
+      this.startupProgress.finish(this.startupProgress.activeId, EngineStartupOutcome.Cancelled);
     this.gatewayRestartWait?.abort();
 
-    if (this.gatewayRestartTimer) {
-      clearTimeout(this.gatewayRestartTimer);
-      this.gatewayRestartTimer = null;
-    }
+    this.cancelGatewayRestartBackoff?.();
 
     if (this.gatewayProcess) {
       const child = this.gatewayProcess;
@@ -1311,6 +1350,9 @@ export class OpenClawEngineManager extends EventEmitter {
   ): Promise<OpenClawEngineStatus> {
     if (this.gatewayShutdown?.failure) throw this.gatewayShutdownFailure();
     if (this.applicationShuttingDown || this.gatewayMutationLease || this.gatewayMutationUnresolved) return this.getStatus();
+    if ((this.gatewayRestartTimer || this.gatewayRecoveryExhausted) && !options.userInitiated)
+      return this.getStatus();
+    if (options.userInitiated && !this.restartGatewayPromise) this.resetGatewayRecovery();
     if (this.restartGatewayPromise) {
       if (!options.afterCurrent) {
         console.log(
@@ -1359,8 +1401,9 @@ export class OpenClawEngineManager extends EventEmitter {
 
   private async performGatewayRestart(): Promise<OpenClawEngineStatus> {
     if (this.gatewayShutdown?.failure) throw this.gatewayShutdownFailure();
-    if (this.applicationShuttingDown) return this.getStatus();
+    if (this.applicationShuttingDown || this.gatewayRecoveryExhausted) return this.getStatus();
     this.gatewayRestartInProgress = true;
+    this.startupProgress.startAttempt(EngineStartupStage.StoppingGateway);
     this.setStatus({
       phase: EnginePhase.Starting,
       version: this.getStatus().version,
@@ -1371,8 +1414,6 @@ export class OpenClawEngineManager extends EventEmitter {
     try {
       console.log('[OpenClaw] restartGateway: stopping existing gateway...');
       await this.stopGateway();
-      // Reset restart counter on manual restart so user can always retry.
-      this.gatewayRestartAttempt = 0;
       console.log('[OpenClaw] restartGateway: starting gateway with new env...');
       // Do not wait on the restart Promise owned by this very operation.
       result = await this.startGatewayOnce();
@@ -2123,7 +2164,11 @@ export class OpenClawEngineManager extends EventEmitter {
   }
 
   private attachGatewayProcessLogs(child: GatewayProcess, observeStderr?: (line: string) => void): void {
-    ensureDir(path.dirname(this.gatewayLogPath));
+    try {
+      ensureDir(path.dirname(this.gatewayLogPath));
+    } catch (error) {
+      console.warn(`[OpenClaw] Gateway log directory unavailable: ${JSON.stringify(redactLogText(String(error)))}`);
+    }
     const stdoutLogFilter = new GatewayStdoutLogFilter();
     let stderrPartialLine = '';
     const appendLog = (chunk: Buffer | string, stream: 'stdout' | 'stderr') => {
@@ -2262,20 +2307,28 @@ export class OpenClawEngineManager extends EventEmitter {
       if (!publishedExitStatus || this.status !== publishedExitStatus) return;
       failureReason = EngineFailureReason.MemoryAllocation;
       this.status = { ...this.status, failureReason };
+      const diagnosticId = this.status.diagnosticId;
+      const failure = diagnosticId ? this.diagnosticFailures?.get(diagnosticId) : undefined;
+      if (failure)
+        this.diagnosticFailures?.set(failure.id, { ...failure, status: { ...failure.status, failureReason } });
       this.emit('status', this.getStatus());
     };
   }
 
   private observeGatewayProcessLine(child: GatewayProcess, line: string): void {
     if (this.gatewayProcess !== child) return;
-    const wasRestarting = this.gatewayConfigReloadMonitor.isGatewayRestartPending();
-    this.gatewayConfigReloadMonitor.observeLine(line);
-    if (this.shutdownRequested || this.applicationShuttingDown) return;
     const coldStarting = this.coldStartingGateway?.child === child &&
       this.coldStartingGateway.processGeneration === this.gatewayProcessGeneration;
+    const wasRestarting = this.gatewayConfigReloadMonitor.isGatewayRestartPending();
+    const lifecycleBeforeLine = coldStarting
+      ? this.gatewayConfigReloadMonitor.getGatewayLifecycleGeneration() : undefined;
+    this.gatewayConfigReloadMonitor.observeLine(line);
+    if (this.shutdownRequested || this.applicationShuttingDown) return;
     if (coldStarting && this.status.phase === EnginePhase.Error) return;
     const isRestarting = this.gatewayConfigReloadMonitor.isGatewayRestartPending();
+    const observesStartup = !this.gatewayRestartWait?.signal.aborted && !this.expectedGatewayExits?.has(child);
     if (isRestarting && !wasRestarting) {
+      if (observesStartup) this.startupProgress.startAttempt(EngineStartupStage.RestartingGateway);
       this.setStatus({
         phase: EnginePhase.Starting,
         version: this.status.version,
@@ -2291,6 +2344,15 @@ export class OpenClawEngineManager extends EventEmitter {
         canRetry: false,
       });
     }
+    if (observesStartup && (coldStarting || isRestarting) && this.status.phase === EnginePhase.Starting) {
+      const nativeReady = lifecycleBeforeLine !== undefined &&
+        lifecycleBeforeLine !== this.gatewayConfigReloadMonitor.getGatewayLifecycleGeneration();
+      const observation = nativeReady
+        ? { stage: EngineStartupStage.ConfirmingGatewayReadiness, observedAt: undefined }
+        : getGatewayStartupStage(line, this.startupProgress.activeStage);
+      if (observation)
+        this.startupProgress.advance(this.startupProgress.activeId, observation.stage, observation.observedAt);
+    }
   }
 
   private scheduleGatewayRestart(): void {
@@ -2300,16 +2362,10 @@ export class OpenClawEngineManager extends EventEmitter {
     const { failureReason } = this.status;
 
     if (this.gatewayRestartAttempt >= GATEWAY_MAX_RESTART_ATTEMPTS) {
+      this.gatewayRecoveryExhausted = true;
       console.error(
         `[OpenClaw] gateway auto-restart limit reached (${GATEWAY_MAX_RESTART_ATTEMPTS} attempts), giving up`,
       );
-      this.setStatus({
-        phase: 'error',
-        version: this.status.version,
-        message: `OpenClaw gateway failed to start after ${GATEWAY_MAX_RESTART_ATTEMPTS} attempts. Restart manually to try again.`,
-        canRetry: true,
-        ...(failureReason ? { failureReason } : {}),
-      });
       return;
     }
 
@@ -2318,6 +2374,54 @@ export class OpenClawEngineManager extends EventEmitter {
         Math.min(this.gatewayRestartAttempt, GATEWAY_RESTART_DELAYS.length - 1)
       ];
     this.gatewayRestartAttempt++;
+    const backoff = Promise.withResolvers<OpenClawEngineStatus>();
+    this.gatewayRestartBackoff = backoff.promise;
+    const settle = () => {
+      if (this.gatewayRestartBackoff === backoff.promise) {
+        this.gatewayRestartBackoff = undefined;
+        this.cancelGatewayRestartBackoff = undefined;
+      }
+      backoff.resolve(this.getStatus());
+    };
+    console.log(
+      `[OpenClaw] scheduling gateway restart attempt ${this.gatewayRestartAttempt}/${GATEWAY_MAX_RESTART_ATTEMPTS} in ${delay}ms`,
+    );
+
+    const timer = setTimeout(() => {
+      this.gatewayRestartTimer = null;
+      if (this.shutdownRequested) {
+        settle();
+        return;
+      }
+      const processGeneration = this.gatewayProcessGeneration;
+      void this.startGateway().then(status => {
+        if (status.phase === EnginePhase.Error && this.status.phase === EnginePhase.Error &&
+            status.diagnosticId === this.status.diagnosticId &&
+            !this.gatewayRestartTimer && this.gatewayRestartAttempt >= GATEWAY_MAX_RESTART_ATTEMPTS)
+          this.gatewayRecoveryExhausted = true;
+      }).catch(error => {
+        console.error('[OpenClaw] Gateway automatic restart failed:', error);
+        if (this.shutdownRequested || this.applicationShuttingDown || this.gatewayRestartTimer ||
+            this.startGatewayPromise !== null || this.restartGatewayPromise ||
+            this.gatewayProcessGeneration !== processGeneration ||
+            this.status.phase !== EnginePhase.Starting) return;
+        if (this.gatewayRestartAttempt >= GATEWAY_MAX_RESTART_ATTEMPTS)
+          this.gatewayRecoveryExhausted = true;
+        this.setStatus({
+          phase: EnginePhase.Error,
+          version: this.status.version,
+          message: redactLogText(error instanceof Error ? error.message : String(error)),
+          canRetry: !this.gatewayShutdown?.failure,
+        });
+      }).finally(settle);
+    }, delay);
+    this.gatewayRestartTimer = timer;
+    this.cancelGatewayRestartBackoff = () => {
+      clearTimeout(timer);
+      this.gatewayRestartTimer = null;
+      settle();
+    };
+    this.startupProgress.startStage(EngineStartupStage.WaitingToRestart);
     this.setStatus({
       phase: EnginePhase.Starting,
       version: this.status.version,
@@ -2326,26 +2430,11 @@ export class OpenClawEngineManager extends EventEmitter {
       restarting: true,
       ...(failureReason ? { failureReason } : {}),
     });
-    console.log(
-      `[OpenClaw] scheduling gateway restart attempt ${this.gatewayRestartAttempt}/${GATEWAY_MAX_RESTART_ATTEMPTS} in ${delay}ms`,
-    );
+  }
 
-    this.gatewayRestartTimer = setTimeout(() => {
-      this.gatewayRestartTimer = null;
-      if (this.shutdownRequested) return;
-      const processGeneration = this.gatewayProcessGeneration;
-      void this.startGateway().catch(error => {
-        console.error('[OpenClaw] Gateway automatic restart failed:', error);
-        if (this.shutdownRequested || this.gatewayProcessGeneration !== processGeneration ||
-            this.status.phase !== EnginePhase.Starting || !this.status.failureReason) return;
-        this.setStatus({
-          phase: EnginePhase.Error,
-          version: this.status.version,
-          message: error instanceof Error ? error.message : String(error),
-          canRetry: !this.gatewayShutdown?.failure,
-        });
-      });
-    }, delay);
+  private resetGatewayRecovery(): void {
+    this.gatewayRestartAttempt = 0;
+    this.gatewayRecoveryExhausted = false;
   }
 
   private setStatus(next: OpenClawEngineStatus): void {
@@ -2359,6 +2448,14 @@ export class OpenClawEngineManager extends EventEmitter {
     const phase = this.gatewayRestartInProgress && next.phase === EnginePhase.Ready
       ? EnginePhase.Starting
       : next.phase;
+    if (previousPhase === EnginePhase.Running && phase !== EnginePhase.Running) {
+      if (this.gatewayRunningSince !== undefined &&
+          performance.now() - this.gatewayRunningSince >= GATEWAY_STABLE_RUNNING_MS)
+        this.resetGatewayRecovery();
+      this.gatewayRunningSince = undefined;
+    } else if (phase === EnginePhase.Running && previousPhase !== EnginePhase.Running) {
+      this.gatewayRunningSince = performance.now();
+    }
     const failureReason = phase === EnginePhase.Error
       ? nextFailureReason
       : next.phase === EnginePhase.Starting
@@ -2368,7 +2465,6 @@ export class OpenClawEngineManager extends EventEmitter {
     if (phase === EnginePhase.Starting && this.status?.phase !== EnginePhase.Starting) {
       this.diagnosticStartedAt = Date.now();
       this.diagnosticId = crypto.randomUUID();
-      this.diagnosticFailure = null;
     }
     if (phase === EnginePhase.Error) this.diagnosticId = crypto.randomUUID();
     this.status = {
@@ -2379,11 +2475,15 @@ export class OpenClawEngineManager extends EventEmitter {
         ? { restarting: true }
         : {}),
       message: next.message ? redactLogText(next.message).slice(0, 500) : undefined,
-      diagnosticId: phase === EnginePhase.Error ? this.diagnosticId : undefined,
+      diagnosticId: phase === EnginePhase.Error ? this.diagnosticId
+        : phase === EnginePhase.Starting && (restarting || next.restarting)
+          ? this.status.diagnosticId : undefined,
     };
     if (phase === EnginePhase.Error) {
+      this.startupProgress.finish(this.startupProgress.activeId, EngineStartupOutcome.Failed);
       const failedAt = Date.now();
-      this.diagnosticFailure = {
+      const failures = this.diagnosticFailures ??= new Map();
+      failures.set(this.diagnosticId, {
         id: this.diagnosticId,
         startedAt: previousPhase === EnginePhase.Starting
           ? this.diagnosticStartedAt ?? failedAt - 120_000
@@ -2391,7 +2491,14 @@ export class OpenClawEngineManager extends EventEmitter {
         failedAt,
         processGeneration: this.gatewayProcessGeneration,
         status: this.getStatus(),
-      };
+      });
+      if (failures.size > GATEWAY_RETAINED_FAILURES) {
+        const oldest = failures.keys().next().value;
+        if (oldest !== undefined) failures.delete(oldest);
+      }
+    }
+    if (phase === EnginePhase.Running && previousPhase !== EnginePhase.Running) {
+      this.startupProgress.gatewayRunning();
     }
     this.emit('status', this.getStatus());
   }

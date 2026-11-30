@@ -170,8 +170,8 @@ export interface EngineDiagnosticsDependencies {
 export async function collectEngineDiagnostics(
   deps: EngineDiagnosticsDependencies,
   signal: AbortSignal,
+  current = deps.getContext(),
 ): Promise<EngineDiagnosticReport> {
-  const current = deps.getContext();
   const context = {
     ...current,
     status: { ...current.status, message: redactLogText(current.status.message ?? '') },
@@ -282,6 +282,8 @@ export async function collectEngineDiagnostics(
     evidence.push(...retained);
   };
   const native = async () => {
+    if (deps.getContext().processGeneration !== context.processGeneration)
+      return scan('native', [], 'changed');
     const client = deps.getGatewayClient();
     if (!client) return scan('native', [], 'offline');
     try {
@@ -290,7 +292,8 @@ export async function collectEngineDiagnostics(
         { limit: 1, maxBytes: 1024 },
         { timeoutMs: 3000, signal },
       );
-      if (client !== deps.getGatewayClient()) return scan('native', [], 'changed');
+      if (client !== deps.getGatewayClient() || deps.getContext().processGeneration !== context.processGeneration)
+        return scan('native', [], 'changed');
       const files = await discoverNativeDiagnosticLogs(result.file, signal);
       return scan('native', files);
     } catch (error) {
@@ -364,7 +367,7 @@ export function createEngineDiagnosticsCollector(deps: {
   >;
   getGatewayClient: () => GatewayClientLike | null;
 }) {
-  return (signal: AbortSignal) =>
+  return (signal: AbortSignal, context: EngineFailureContext) =>
     collectEngineDiagnostics(
       {
         getContext: () => deps.getManager().getDiagnosticContext(),
@@ -378,5 +381,6 @@ export function createEngineDiagnosticsCollector(deps: {
         getGatewayClient: deps.getGatewayClient,
       },
       signal,
+      context,
     );
 }

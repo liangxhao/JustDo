@@ -1,6 +1,6 @@
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { AppInitializationTaskStatus } from '@shared/app/initialization';
-import { EngineFailureReason, EnginePhase } from '@shared/openclaw/engineStatus';
+import { EngineFailureReason, EnginePhase, type OpenClawEngineStatus } from '@shared/openclaw/engineStatus';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector } from 'react-redux';
@@ -10,6 +10,7 @@ import { coworkService } from '@/features/cowork/coworkService';
 import { i18nService } from '@/services/i18n';
 
 import EngineDiagnosticsModal from './EngineDiagnosticsModal';
+import { engineStartupStageLabel } from './engineStartupPresentation';
 import { refreshEngineReadiness, useEngineReadiness } from './startup/routing/useEngineReadiness';
 
 const EngineStartupStatusBar: React.FC = () => {
@@ -18,24 +19,33 @@ const EngineStartupStatusBar: React.FC = () => {
   const status = readiness.status;
   const [isStarting, setIsStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
-  const [showReason, setShowReason] = useState(false);
+  const [diagnosis, setDiagnosis] = useState<{
+    status: OpenClawEngineStatus;
+    commandError: string | null;
+  } | null>(null);
+  const engineReady = readiness.ready && !startError;
+  const isError = !isStarting && (readiness.failed || startError !== null);
+  const isBusy = !engineReady && !isError && (isStarting || readiness.pending);
+  const recovering = status?.phase === EnginePhase.Starting && status.restarting;
+  const recoveringFailure = recovering && status.diagnosticId ? status : null;
+  const canRetry = !engineReady && !isStarting && !recovering &&
+    (status?.canRetry || Boolean(readiness.failure || startError) || status?.phase === EnginePhase.Ready);
+  const steps = readiness.startupProgress?.steps;
+  const lastStep = steps?.[steps.length - 1];
+  const currentStage = lastStep?.finishedAt === undefined ? lastStep?.stage : undefined;
 
   useEffect(() => {
     setStartError(null);
-    if (readiness.ready) setShowReason(false);
   }, [status, readiness.ready]);
 
+  const servicesFailed = readiness.integrationsStatus === AppInitializationTaskStatus.Failed;
+  const servicesPending = readiness.integrationsStatus === AppInitializationTaskStatus.Running ||
+    readiness.integrationsStatus === AppInitializationTaskStatus.Waiting;
+  const servicesStatus = engineReady && (servicesFailed || servicesPending)
+    ? i18nService.t(servicesFailed ? 'localServicesFailed' : 'localServicesStarting')
+    : null;
   if (!isOpenClawEngine) return null;
-  if (readiness.ready && !startError) {
-    const servicesFailed = readiness.integrationsStatus === AppInitializationTaskStatus.Failed;
-    const servicesPending = readiness.integrationsStatus === AppInitializationTaskStatus.Running ||
-      readiness.integrationsStatus === AppInitializationTaskStatus.Waiting;
-    return servicesFailed || servicesPending ? (
-      <div role="status" aria-live="polite" className="non-draggable truncate text-xs text-secondary">
-        {i18nService.t(servicesFailed ? 'localServicesFailed' : 'localServicesStarting')}
-      </div>
-    ) : null;
-  }
+  if (engineReady && !servicesStatus && !diagnosis) return null;
 
   const handleStart = async () => {
     if (isStarting) return;
@@ -51,8 +61,21 @@ const EngineStartupStatusBar: React.FC = () => {
     }
   };
 
-  const isError = !isStarting && (readiness.failed || startError !== null);
-  const isBusy = !isError && (isStarting || readiness.pending);
+  const openReason = () => {
+    const failureStatus = recoveringFailure ?? status;
+    setDiagnosis({
+      status: {
+        phase: EnginePhase.Error,
+        version: failureStatus?.version ?? null,
+        canRetry: false,
+        diagnosticId: failureStatus?.diagnosticId,
+        message: recoveringFailure ? undefined : failureStatus?.message,
+        failureReason: failureStatus?.failureReason,
+      },
+      commandError: recoveringFailure ? null : startError ?? readiness.failure?.error.message ?? null,
+    });
+  };
+
   const memoryFailure = status?.failureReason === EngineFailureReason.MemoryAllocation;
   const statusText = memoryFailure
     ? i18nService.t(status?.phase === EnginePhase.Starting
@@ -60,13 +83,14 @@ const EngineStartupStatusBar: React.FC = () => {
       : 'engineMemoryAllocationFailed')
     : isError
     ? i18nService.t('engineStartFailed')
-    : i18nService.t(status?.restarting ? 'engineRestarting' : 'engineStarting');
+    : currentStage
+      ? i18nService.t('engineStartupCurrentStage').replace('{stage}', engineStartupStageLabel(currentStage))
+      : i18nService.t(status?.restarting ? 'engineRestarting' : 'engineStarting');
 
   return (
     <div className="non-draggable min-w-0 max-w-full text-xs">
       <div
         role="status"
-        aria-live="polite"
         className={`flex h-6 min-w-0 items-center gap-1.5 ${isError ? 'text-red-600 dark:text-red-300' : 'text-secondary'}`}
       >
         {isBusy ? (
@@ -77,16 +101,21 @@ const EngineStartupStatusBar: React.FC = () => {
         ) : isError ? (
           <ExclamationTriangleIcon className="h-4 w-4 shrink-0" />
         ) : null}
-        {(isBusy || isError) && <span className="min-w-0 truncate">{statusText}</span>}
-        {isError ? (
+        {(isBusy || isError || servicesStatus) && (
+          <span className="min-w-0 truncate" title={servicesStatus || statusText}>
+            {servicesStatus || statusText}
+          </span>
+        )}
+        {isError || recoveringFailure ? (
           <button
             type="button"
-            onClick={() => setShowReason(true)}
+            aria-haspopup="dialog"
+            onClick={openReason}
             className="shrink-0 rounded px-1 py-0.5 font-medium underline underline-offset-2 hover:bg-surface-raised"
           >
             {i18nService.t('engineViewReason')}
           </button>
-        ) : !isBusy ? (
+        ) : !isBusy && !engineReady ? (
           <button
             type="button"
             onClick={() => void handleStart()}
@@ -96,18 +125,13 @@ const EngineStartupStatusBar: React.FC = () => {
           </button>
         ) : null}
       </div>
-      {showReason &&
-        isError &&
-        createPortal(
+      {diagnosis && createPortal(
           <EngineDiagnosticsModal
-            key={status?.diagnosticId ?? readiness.failure?.occurredAt ?? 'engine-command'}
-            status={status ? { ...status,
-              canRetry: status.canRetry || Boolean(readiness.failure || startError),
-            } : { phase: EnginePhase.Error, version: null, canRetry: true }}
-            commandError={startError ?? readiness.failure?.error.message ?? null}
-            onClose={() => setShowReason(false)}
+            status={{ ...diagnosis.status, canRetry }}
+            commandError={diagnosis.commandError}
+            onClose={() => setDiagnosis(null)}
             onStart={() => {
-              setShowReason(false);
+              setDiagnosis(null);
               void handleStart();
             }}
           />,

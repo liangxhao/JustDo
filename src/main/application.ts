@@ -45,6 +45,7 @@ import {
 } from '../shared/cowork/workspaceWindow';
 import { OutboundCookieRefreshStatus } from '../shared/network/network';
 import type { ProxySettings } from '../shared/network/proxy';
+import { EngineStartupOutcome, EngineStartupStage } from '../shared/openclaw/engineStartupProgress';
 import { EngineFailureReason, EnginePhase } from '../shared/openclaw/engineStatus';
 import { OpenClawModelsIpc } from '../shared/openclaw/models';
 import { WorkboardIpc } from '../shared/openclaw/workboard';
@@ -898,7 +899,9 @@ const getEngineNotReadyResponse = (status: OpenClawEngineStatus) => {
   };
 };
 
-const prepareOpenClawExecution = async (options: { prepareComputerForSend?: boolean } = {}) => {
+const prepareOpenClawExecution = async (
+  options: { prepareComputerForSend?: boolean; userInitiated?: boolean } = {},
+) => {
   bindOpenClawGatewayPortProxyBypass();
   return ensureExecutionReady({
     manager: getOpenClawEngineManager(),
@@ -910,7 +913,7 @@ const prepareOpenClawExecution = async (options: { prepareComputerForSend?: bool
 };
 
 const ensureOpenClawRunningForCowork = (
-  options: { prepareComputerForSend?: boolean } = {},
+  options: { prepareComputerForSend?: boolean; userInitiated?: boolean } = {},
 ): Promise<OpenClawEngineStatus> => {
   assertStorageExecutionAdmission();
   return startupEnginePreparationController
@@ -1980,7 +1983,9 @@ if (agentBridgeArgv) {
 
   registerEngineDiagnosticsHandlers({
     getMainWindow: () => mainWindow,
-    getDiagnosticId: () => getOpenClawEngineManager().getDiagnosticContext().id,
+    getDiagnosticContext: id => id
+      ? getOpenClawEngineManager().getDiagnosticContext(id)
+      : getOpenClawEngineManager().getDiagnosticContext(),
     collect: createEngineDiagnosticsCollector({
       getManager: getOpenClawEngineManager,
       getGatewayClient: () => getOpenClawRuntimeAdapter()?.getGatewayClient() ?? null,
@@ -2874,9 +2879,11 @@ if (agentBridgeArgv) {
     // Engine construction requires the admitted Store. Keep startup state IPC
     // available before this point so preparation failures remain readable.
     if (startupCoordinator.route === StartupRoute.Normal) {
+      const manager = getOpenClawEngineManager();
       startupEnginePreparationController = new StartupEnginePreparation({
         initialization,
-        manager: getOpenClawEngineManager(),
+        manager,
+        progress: manager.startupProgress,
         isQuitting: () => appShutdown.isQuitting(),
         prepare: prepareOpenClawExecution,
       });
@@ -3106,8 +3113,11 @@ if (agentBridgeArgv) {
     });
     bindOpenClawStatusForwarder();
 
+    const engineProgress = getOpenClawEngineManager().startupProgress;
+    engineProgress.bind(progress => initialization.setEngineStartupProgress(progress));
     let startupSync: Awaited<ReturnType<typeof syncOpenClawConfig>> | undefined;
     initialization.reportActivity(AppInitializationActivity.DefaultFiles);
+    const configurationAttempt = engineProgress.startStage(EngineStartupStage.SyncingConfiguration);
     await initialization.runOptionalTask('synchronize assistant configuration', async () => {
       try {
         await removeLegacyWorkspaceSetupFile(getCoworkStore().getConfig().workingDirectory);
@@ -3127,6 +3137,11 @@ if (agentBridgeArgv) {
         builtinModels.coordinator.recordStartupProjection(startupSync.builtinCredentialSessionId ?? null);
       }
     });
+    if (startupSync?.success) {
+      engineProgress.completeStep(configurationAttempt, EngineStartupStage.SyncingConfiguration);
+    } else {
+      engineProgress.finish(configurationAttempt, EngineStartupOutcome.Failed);
+    }
     if (startupSync && !startupSync.success) {
       console.error('[OpenClaw] Startup config sync failed:', startupSync.error);
     }
@@ -3159,6 +3174,7 @@ if (agentBridgeArgv) {
     const startStartupEngine = async (): Promise<void> => {
       if (appShutdown.isQuitting()) return;
       if (!startupSync?.success || !startupHistoryAdmissionReady) {
+        engineProgress.finish(configurationAttempt, EngineStartupOutcome.Failed);
         if (normalStartup)
           initialization.failEnginePreparation(
             new Error(startupSync?.error || t('enginePreparationFailed')),
@@ -3167,7 +3183,9 @@ if (agentBridgeArgv) {
       }
       initialization.reportActivity(AppInitializationActivity.EngineStart);
       const startEngine = initialization.runOptionalTask('start assistant engine', async () => {
-        const status = await ensureOpenClawRunningForCowork();
+        const status = await (normalStartup
+          ? ensureOpenClawRunningForCowork()
+          : engineProgress.trackInitialAdmission(configurationAttempt, ensureOpenClawRunningForCowork));
         if (status.phase !== 'running') {
           startupEngineFailureReason = status.failureReason;
           console.error(

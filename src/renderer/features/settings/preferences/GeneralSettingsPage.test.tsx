@@ -1,14 +1,26 @@
 // @vitest-environment jsdom
 import { OutboundCookieRefreshStatus, type OutboundHeaderPolicyView } from '@shared/network/network';
 import { defaultCustomProxyConfig, ProxyMode } from '@shared/network/proxy';
+import { EngineStartupOutcome, type EngineStartupProgress, EngineStartupStage } from '@shared/openclaw/engineStartupProgress';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { type ComponentProps, createRef, useState } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { appTranslations } from '@/services/i18n/appTranslations.mts';
+
 import { GeneralSettingsPage } from './GeneralSettingsPage';
 
+const readiness = vi.hoisted(() => ({ startupProgress: undefined as EngineStartupProgress | undefined }));
+vi.mock('@/app/shell/startup/routing/useEngineReadiness', () => ({
+  useEngineReadiness: () => readiness,
+}));
 vi.mock('@/services/i18n', () => ({
-  i18nService: { t: (key: string) => key, setLanguage: vi.fn() },
+  i18nService: {
+    t: (key: string) => key.startsWith('engineStartup')
+      ? appTranslations.en[key as keyof typeof appTranslations.en] ?? key
+      : key,
+    setLanguage: vi.fn(),
+  },
 }));
 vi.mock('@/services/config', () => ({
   configService: { getConfig: () => ({ developerMode: false, controlUiEnabled: false }) },
@@ -18,7 +30,9 @@ vi.mock('./ProxySettingsSection', () => ({ ProxySettingsSection: () => null }));
 
 afterEach(() => {
   cleanup();
+  readiness.startupProgress = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 type Props = ComponentProps<typeof GeneralSettingsPage>;
@@ -59,6 +73,53 @@ test('groups developer controls without a developer mode switch', () => {
   expect(developerSettings.getByRole('switch', { name: 'controlUiTitle' })).toBeTruthy();
   expect(developerSettings.getByText('openclawGatewayPortTitle')).toBeTruthy();
   expect(developerSettings.queryByRole('switch', { name: 'developerMode' })).toBeNull();
+});
+
+test('shows startup details only in the revealed developer section and preserves measured timings', () => {
+  vi.useFakeTimers();
+  const startedAt = Date.now() - 5500;
+  const pluginStartedAt = startedAt + 2000;
+  const startup: EngineStartupProgress = {
+    attemptId: 1,
+    startedAt,
+    steps: [
+      { stage: EngineStartupStage.PreparingRuntime, startedAt, finishedAt: pluginStartedAt },
+      { stage: EngineStartupStage.LoadingPlugins, startedAt: pluginStartedAt },
+    ],
+  };
+  readiness.startupProgress = startup;
+  const view = render(<Draft developerModeAvailable={false} />);
+  expect(screen.queryByRole('button', { name: 'Startup details' })).toBeNull();
+
+  view.rerender(<Draft />);
+  const developerSettings = within(screen.getByRole('region', { name: 'developerMode' }));
+  fireEvent.click(developerSettings.getByRole('button', { name: 'Startup details' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Startup details' }));
+  const [finished, active] = dialog.getAllByRole('listitem');
+  expect(dialog.getByText('Total time 5.5 s')).toBeTruthy();
+  expect(finished.textContent).toContain('2 s');
+  expect(active.getAttribute('aria-current')).toBe('step');
+  expect(active.textContent).toContain('3.5 s');
+  act(() => vi.advanceTimersByTime(1000));
+  expect(dialog.getByText('Total time 6.5 s')).toBeTruthy();
+  expect(active.textContent).toContain('4.5 s');
+
+  const finishedAt = Date.now();
+  readiness.startupProgress = {
+    ...startup, finishedAt, outcome: EngineStartupOutcome.Ready,
+    steps: startup.steps.map(step => ({ ...step, finishedAt: step.finishedAt ?? finishedAt })),
+  };
+  view.rerender(<Draft />);
+  act(() => vi.advanceTimersByTime(4000));
+  expect(dialog.getByText('Total time 6.5 s')).toBeTruthy();
+  expect(active.textContent).toContain('4.5 s');
+  expect(active.hasAttribute('aria-current')).toBe(false);
+  fireEvent.click(dialog.getByRole('button', { name: 'windowClose' }));
+  fireEvent.click(developerSettings.getByRole('button', { name: 'Startup details' }));
+  expect(screen.getByText('Total time 6.5 s')).toBeTruthy();
+  view.rerender(<Draft developerModeAvailable={false} />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Startup details' })).toBeNull();
 });
 
 test('reads the current outbound header policy each time its developer dialog opens', async () => {

@@ -112,6 +112,8 @@ describe('Gateway lifecycle during runtime environment reads', () => {
     internal.setStatus({ phase: 'starting', version: 'test', canRetry: false });
     expect(manager.getDiagnosticContext().id).not.toBe(failure.id);
     expect(manager.getStatus().diagnosticId).toBeUndefined();
+    expect(manager.getDiagnosticContext(failure.id)).toEqual(failure);
+    expect(manager.getDiagnosticContext('unknown')).toBeUndefined();
   });
 
   it('publishes native in-process restart and completion only for the current process', () => {
