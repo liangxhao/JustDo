@@ -118,6 +118,19 @@ public static class InstallerPayloadFiles
         }
     }
 
+    public static void DeletePayloadEntries(string root, string[] directories, string[] files)
+    {
+        using (var rootHandle = OpenEntry(root, ShareReadWrite))
+        {
+            if ((GetInformation(rootHandle).Attributes & (DirectoryAttribute | ReparseAttribute)) != DirectoryAttribute)
+                throw new IOException("The installation is no longer an ordinary directory: " + root);
+            foreach (var name in directories)
+                DeleteTree(Path.Combine(root, name));
+            foreach (var name in files)
+                DeleteReadOnlyFile(Path.Combine(root, name), true);
+        }
+    }
+
     private static void DeleteTree(string path)
     {
         // Keep each directory open without delete sharing while visiting its
@@ -147,10 +160,12 @@ public static class InstallerPayloadFiles
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove " + path);
     }
 
-    private static void DeleteReadOnlyFile(string path)
+    private static void DeleteReadOnlyFile(string path, bool requireOrdinaryFile = false)
     {
         using (var handle = OpenEntry(path, ShareReadWrite | ShareDelete, DeleteAccess))
         {
+            if (requireOrdinaryFile && (GetInformation(handle).Attributes & (DirectoryAttribute | ReparseAttribute)) != 0)
+                throw new IOException("Expected an ordinary program file: " + path);
             uint flags = DeleteIgnoringReadOnly;
             if (!SetFileInformationByHandle(handle, FileDispositionInfoEx, ref flags, sizeof(uint)))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove read-only backup file " + path);

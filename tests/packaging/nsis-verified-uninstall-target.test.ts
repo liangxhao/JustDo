@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -73,13 +73,16 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
       const fixture = mkdtempSync(path.join(buildRoot, 'installer-uninstall-target-'));
       const registryKey = `Software\\InstallerUninstallFixture-${randomUUID()}`;
       const customDirectory = path.join(fixture, 'stale-C');
-      const actualDirectory = path.join(fixture, 'actual-D 安装 & %value% $literal');
+      const overlappingDestination = path.join(fixture, 'new-target');
+      const actualDirectory = path.join(overlappingDestination, 'resources', 'cfmind', 'actual-D 安装 & %value% $literal');
+      const unrelatedResourceDirectory = path.join(overlappingDestination, 'resources', 'personal', 'old-install');
       const missingDirectory = path.join(fixture, 'missing-extra-entry');
       const observedFile = path.join(fixture, 'child-observed.txt');
+      const nestedTarget = path.join(actualDirectory, 'resources', 'secondary');
       const resultFile = path.join(fixture, 'result.txt');
       const exitNonzero = path.join(fixture, 'return-nonzero');
       const slowChild = path.join(fixture, 'slow-child');
-      for (const directory of [customDirectory, actualDirectory]) mkdirSync(directory);
+      for (const directory of [customDirectory, actualDirectory]) mkdirSync(directory, { recursive: true });
       const compile = (name: string, source: string): string => {
         const script = path.join(fixture, `${name}.nsi`);
         writeFileSync(script, source);
@@ -101,6 +104,8 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
           .replaceAll('${UAC_IsInnerInstance}', '$FixtureInner == "1"')
           .replaceAll('!insertmacro UAC_RunElevated', 'SetErrorLevel 91\nQuit');
         const multiUser = safeUacPorts(isolateRegistry(readFileSync(path.join(templates, 'multiUser.nsh'), 'utf8')));
+        const payloadUpgrade = readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-payload-upgrade.nsh'), 'utf8');
+        const installerInclude = readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-installer.nsh'), 'utf8');
         // Released uninstallers run initMultiUser and read InstallLocation again
         // after receiving _?=. Keep those real macros and registry reads; only
         // redirect their hives and forbid an unexpected elevation request.
@@ -113,11 +118,20 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
           '!include "LogicLib.nsh"', '!include "StdUtils.nsh"', '!include "x64.nsh"', '!include "WinMessages.nsh"',
           '!define BUILD_UNINSTALLER', '!define INSTALL_MODE_PER_ALL_USERS_REQUIRED',
           '!define APP_FILENAME "Wedax"',
+          '!define PRODUCT_FILENAME "Wedax"', '!define BROWSER_AUTHENTICATION_EXECUTABLE "enterprise-auth.exe"',
+          '!define AGENT_CLI_EXECUTABLE "wedax-cli.exe"',
+          `!define PROJECT_DIR "${nsisLiteral(repositoryRoot)}"`,
+          "!define isUpdated '1 == 1'",
+          'Var InstallerPayloadSlot', 'Var InitialRemovalRoot',
+          sourceMacro(payloadUpgrade, 'InstallerRunPayloadHelper'),
+          sourceMacro(installerInclude, 'InstallerVerifySelectiveRemoval'),
+          sourceMacro(installerInclude, 'InstallerRemoveManagedPayload'),
           `!define INSTALL_REGISTRY_KEY "${registryKey}\\product"`,
           `!define UNINSTALL_REGISTRY_KEY "${registryKey}\\arp"`,
           'Var FixtureAdmin', 'Var FixtureInner', multiUser,
           safeUacPorts(sourceMacro(upstreamAssisted, 'initMultiUser')),
           'Function un.onInit', '  SetRegView 64', '  StrCpy $FixtureAdmin "1"',
+          '  StrCpy $InstallerPayloadSlot "0"', '  StrCpy $InitialRemovalRoot "$INSTDIR"',
           '  StrCpy $FixtureInner "0"', '  !insertmacro initMultiUser', 'FunctionEnd',
           'Section',
           `  WriteUninstaller "${nsisLiteral(path.join(actualDirectory, 'Uninstall Wedax.exe'))}"`,
@@ -129,6 +143,9 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
           '  FileSeek $0 0 END',
           String.raw`  FileWriteUTF16LE $0 "$INSTDIR$\r$\n$1$\r$\n"`,
           '  FileClose $0',
+          '  ${GetParameters} $0', '  ${GetOptions} $0 "--selective-upgrade" $1',
+          '  ${IfNot} ${Errors}', '    !insertmacro InstallerVerifySelectiveRemoval "$InitialRemovalRoot"',
+          '    !insertmacro InstallerRemoveManagedPayload', '  ${EndIf}',
           '  IfFileExists "@SLOW@" 0 finished',
           '  Sleep 2200',
           '  StrCpy $2 0',
@@ -144,9 +161,10 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
         const created = spawnSync(creator, [], { windowsHide: true, encoding: 'utf8', timeout: 10_000 });
         expect(created.status, `${created.stdout}\n${created.stderr}`).toBe(0);
         expect(existsSync(path.join(actualDirectory, 'Uninstall Wedax.exe'))).toBe(true);
+        const embeddedUninstaller = path.join(fixture, 'embedded-uninstaller.exe');
+        writeFileSync(embeddedUninstaller, readFileSync(path.join(actualDirectory, 'Uninstall Wedax.exe')));
 
         const composed = createWindowsInstallerScript(templates);
-        const payloadUpgrade = readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-payload-upgrade.nsh'), 'utf8');
         const lookup = isolateRegistry(readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-existing-installation.nsh'), 'utf8'));
         const previousUninstaller = readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-previous-uninstaller.nsh'), 'utf8')
           .replace('${IfNot} ${Silent}', '${If} $ProbeCase != "uninstaller-nonzero"')
@@ -209,8 +227,10 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
           `!addplugindir "${nsisLiteral(plugins!)}"`,
           '!include "LogicLib.nsh"', '!include "FileFunc.nsh"', '!include "StdUtils.nsh"',
           '!define APP_EXECUTABLE_FILENAME "Wedax.exe"', '!define UNINSTALL_FILENAME "Uninstall Wedax.exe"',
-          '!define PRODUCT_FILENAME "Wedax"', '!define BROWSER_AUTHENTICATION_EXECUTABLE ""',
+          '!define PRODUCT_FILENAME "Wedax"', '!define BROWSER_AUTHENTICATION_EXECUTABLE "enterprise-auth.exe"',
+          '!define INSTALLER_INCOMING_PAYLOAD "Wedax.exe|resources"',
           '!define AGENT_CLI_EXECUTABLE "wedax-cli.exe"',
+          `!define UNINSTALLER_OUT_FILE "${nsisLiteral(embeddedUninstaller)}"`,
           '!define APP_GUID "installer-uninstall-target-fixture"',
           "!define UAC_IsAdmin '0 == 1'",
           `!define PROJECT_DIR "${nsisLiteral(repositoryRoot)}"`,
@@ -222,9 +242,11 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
             .map(name => `Var ${name}`),
           '!macro JustDoLogInstallEvent TEXT', '  DetailPrint "${TEXT}"', '  ClearErrors', '!macroend',
           ...payloadUpgrade.match(/^!define INSTALLER_UPGRADE(?:_NEXT)?_FOLDER .*$/gm)!,
+          ...payloadUpgrade.match(/^!define INSTALLER_SELECTIVE_REMOVAL .*$/gm)!,
           'Var InstallerPayloadLock', 'Var InstallerPayloadSlot', 'Var InstallerPayloadFallbackRoot',
           'Var InstallerPayloadFallbackDirectoryId', 'Var InstallerPayloadFallbackUninstallerId',
-          '!include "StrFunc.nsh"', '${StrRep}',
+          'Var InstallerSelectiveLegacyRemoval',
+          '!include "StrFunc.nsh"', '!include "WordFunc.nsh"', '${StrRep}',
           ...['InstallerClearStagingBeforeWrite', 'InstallerRunPayloadHelper', 'InstallerCheckPendingPayloadUpgrade', 'InstallerCheckPayloadSlot',
             'InstallerLockPayloadUpgrade', 'InstallerUnlockPayloadUpgrade',
             'InstallerReportPayloadHelper', 'InstallerCheckLegacyPayloadRemoval'].map(name => sourceMacro(payloadUpgrade, name)),
@@ -241,10 +263,23 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
           'Function .onInit', '  InitPluginsDir', '  SetRegView 64', '  SetShellVarContext current',
           `  DeleteRegKey HKCU "${registryKey}"`,
           '  ${GetParameters} $0', '  ${GetOptions} $0 "/case=" $ProbeCase',
+          `  StrCpy $INSTDIR "${nsisLiteral(actualDirectory)}"`,
+          '  ${GetOptions} $0 "/separate-destination" $1',
+          '  ${IfNot} ${Errors}', `    StrCpy $INSTDIR "${nsisLiteral(customDirectory)}"`, '  ${EndIf}',
+          '  ${GetOptions} $0 "/overlapping-destination" $1',
+          '  ${IfNot} ${Errors}', `    StrCpy $INSTDIR "${nsisLiteral(overlappingDestination)}"`, '  ${EndIf}',
+          '  ${GetOptions} $0 "/nested-secondary" $1',
+          '  ${IfNot} ${Errors}', `    StrCpy $InstallerSecondaryRemovalRoot "${nsisLiteral(nestedTarget)}"`, '  ${EndIf}',
           '  StrCpy $InstallerPayloadFallbackDirectoryId ""',
           '  StrCpy $InstallerPayloadFallbackUninstallerId ""',
           '  StrCpy $ProbeDeleteAppData "0"', '  StrCpy $ProbeCorrections "0"', '  StrCpy $ProbeCopies "0"',
           ...initializers,
+          '  ${GetOptions} $0 "/personal-destination" $1',
+          '  ${IfNot} ${Errors}',
+          `    StrCpy $INSTDIR "${nsisLiteral(overlappingDestination)}"`,
+          `    WriteRegStr HKCU "\${INSTALL_REGISTRY_KEY}\\user" InstallLocation "${nsisLiteral(unrelatedResourceDirectory)}"`,
+          `    WriteRegStr HKCU "\${UNINSTALL_REGISTRY_KEY}\\user" UninstallString '$\\"${nsisLiteral(path.join(unrelatedResourceDirectory, 'Uninstall Wedax.exe'))}$\\" /currentuser'`,
+          '  ${EndIf}',
           '  ${If} $ProbeCase == "already-paired-does-not-write"',
           '    ${GetOptions} $0 "/fallback" $1',
           '    ${IfNot} ${Errors}',
@@ -374,14 +409,74 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
         expect(readFileSync(path.join(pending, 'ready'), 'utf8')).toBe('must not be removed');
         unlinkSync(path.join(pending, 'ready'));
         rmdirSync(pending);
-        const unrelated = path.join(actualDirectory, 'notes.txt');
-        writeFileSync(unrelated, 'user file');
-        const unsafe = spawnSync(probe, ['/case=repair-without-product-executable'], {
+        mkdirSync(nestedTarget, { recursive: true });
+        writeFileSync(path.join(nestedTarget, 'keep.txt'), 'nested scope file');
+        const nested = spawnSync(probe, ['/case=stale-custom-live-arp', '/nested-secondary'], {
           windowsHide: true, encoding: 'utf8', timeout: 15_000,
         });
-        expect(unsafe.status).toBe(2);
+        expect(nested.status).toBe(2);
         expect(existsSync(observedFile)).toBe(false);
-        expect(readFileSync(unrelated, 'utf8')).toBe('user file');
+        expect(readFileSync(path.join(nestedTarget, 'keep.txt'), 'utf8')).toBe('nested scope file');
+        const userFolders = ['projects', 'notes', '资料'];
+        for (const folder of userFolders) {
+          mkdirSync(path.join(actualDirectory, folder));
+          writeFileSync(path.join(actualDirectory, folder, 'keep.txt'), folder);
+        }
+        const protectedUpgrade = spawnSync(probe, ['/case=repair-without-product-executable'], {
+          windowsHide: true, encoding: 'utf8', timeout: 15_000,
+        });
+        expect(protectedUpgrade.status).toBe(0);
+        expect(readFileSync(resultFile, 'utf16le').split(/\r?\n/)[0]).toMatch(/^0\t0\t/);
+        expect(readFileSync(observedFile, 'utf16le')).toContain(' --selective-upgrade ');
+        expect(existsSync(path.join(actualDirectory, 'Uninstall Wedax.exe'))).toBe(false);
+        expect(existsSync(path.join(actualDirectory, 'resources'))).toBe(false);
+        for (const folder of userFolders) {
+          expect(readFileSync(path.join(actualDirectory, folder, 'keep.txt'), 'utf8')).toBe(folder);
+        }
+        expect(readdirSync(actualDirectory).some(name => name.startsWith('preserved-install-files-'))).toBe(false);
+
+        const previousUninstallerFile = path.join(actualDirectory, 'Uninstall Wedax.exe');
+        const aliasDirectory = path.join(actualDirectory, 'enterprise-auth.exe');
+        mkdirSync(aliasDirectory);
+        writeFileSync(path.join(aliasDirectory, 'keep.txt'), 'user files');
+        writeFileSync(previousUninstallerFile, readFileSync(embeddedUninstaller));
+        rmSync(observedFile);
+
+        const overlapping = spawnSync(probe, ['/case=repair-without-product-executable', '/overlapping-destination'], {
+          windowsHide: true, encoding: 'utf8', timeout: 15_000,
+        });
+        expect(overlapping.status).toBe(2);
+        expect(existsSync(observedFile)).toBe(false);
+        expect(readFileSync(path.join(aliasDirectory, 'keep.txt'), 'utf8')).toBe('user files');
+
+        const separate = spawnSync(probe, ['/case=repair-without-product-executable', '/separate-destination'], {
+          windowsHide: true, encoding: 'utf8', timeout: 15_000,
+        });
+        expect(separate.status).toBe(0);
+        expect(readFileSync(resultFile, 'utf16le').split(/\r?\n/)[0]).toMatch(/^0\t0\t/);
+        expect(readFileSync(path.join(aliasDirectory, 'keep.txt'), 'utf8')).toBe('user files');
+        expect(readdirSync(actualDirectory).some(name => name.startsWith('preserved-install-files-'))).toBe(false);
+
+        writeFileSync(previousUninstallerFile, readFileSync(embeddedUninstaller));
+        const aliasConflict = spawnSync(probe, ['/case=repair-without-product-executable'], {
+          windowsHide: true, encoding: 'utf8', timeout: 15_000,
+        });
+        expect(aliasConflict.status).toBe(0);
+        expect(readFileSync(resultFile, 'utf16le').split(/\r?\n/)[0]).toMatch(/^0\t0\t/);
+        expect(existsSync(aliasDirectory)).toBe(false);
+        const backups = readdirSync(actualDirectory).filter(name => name.startsWith('preserved-install-files-'));
+        expect(backups).toHaveLength(1);
+        expect(readFileSync(path.join(actualDirectory, backups[0], 'enterprise-auth.exe', 'keep.txt'), 'utf8')).toBe('user files');
+
+        mkdirSync(unrelatedResourceDirectory, { recursive: true });
+        writeFileSync(path.join(unrelatedResourceDirectory, 'Uninstall Wedax.exe'), readFileSync(embeddedUninstaller));
+        writeFileSync(path.join(unrelatedResourceDirectory, 'notes.txt'), 'personal notes');
+        const personal = spawnSync(probe, ['/case=repair-without-product-executable', '/personal-destination'], {
+          windowsHide: true, encoding: 'utf8', timeout: 15_000,
+        });
+        expect(personal.status).toBe(0);
+        expect(readFileSync(resultFile, 'utf16le').split(/\r?\n/)[0]).toMatch(/^0\t0\t/);
+        expect(readFileSync(path.join(unrelatedResourceDirectory, 'notes.txt'), 'utf8')).toBe('personal notes');
       } finally {
         spawnSync('reg.exe', ['delete', `HKCU\\${registryKey}`, '/f', '/reg:64'], {
           windowsHide: true, timeout: 5_000, stdio: 'ignore',
@@ -389,6 +484,6 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
         expect(path.dirname(path.resolve(fixture))).toBe(buildRoot);
         rmSync(fixture, { recursive: true, force: true });
       }
-    }, 90_000);
+    }, 120_000);
   },
 );

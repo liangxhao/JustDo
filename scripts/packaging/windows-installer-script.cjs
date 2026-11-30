@@ -24,6 +24,44 @@ function installerShutdownDefinitions() {
 // path for upgrades that cannot switch a verified payload in place.
 function createWindowsInstallerScript(templatesDir) {
   const read = name => fs.readFileSync(path.join(templatesDir, name), 'utf8');
+  const uninstaller = read('uninstaller.nsh').replaceAll('\r\n', '\n');
+  const uninstallInit = 'Function un.onInit\n  SetOutPath $INSTDIR\n';
+  const uninstallMode = '  !insertmacro initMultiUser\n';
+  const removalStart = '  # delete the installed files\n';
+  const removalEnd = '  ${ifNot} ${isKeepShortcuts}\n';
+  if ([uninstallInit, uninstallMode, removalStart, removalEnd].some(seam => uninstaller.split(seam).length !== 2)) {
+    throw new Error('The upstream NSIS uninstall file removal seam changed; review the template.');
+  }
+  const selectiveUninstaller = uninstaller.replace(uninstallInit, [
+    'Var InstallerInitialRemovalRoot',
+    'Var InstallerSelectiveUninstall',
+    'Function un.onInit',
+    '  StrCpy $InstallerInitialRemovalRoot "$INSTDIR"',
+    '  SetOutPath $INSTDIR',
+    '',
+  ].join('\n')).replace(uninstallMode, [
+    uninstallMode,
+    '  ${GetParameters} $0',
+    '  ${GetOptions} $0 "--selective-upgrade" $1',
+    '  ${ifNot} ${Errors}',
+    '    !insertmacro InstallerVerifySelectiveRemoval "$InstallerInitialRemovalRoot"',
+    '    StrCpy $InstallerSelectiveUninstall "1"',
+    '  ${endif}',
+    '',
+  ].join('\n')).replace(removalStart, [
+    '  ${if} $InstallerSelectiveUninstall != "1"',
+    '    FindFirst $0 $1 "$INSTDIR\\preserved-install-files-*"',
+    '    ${ifNot} ${Errors}',
+    '      FindClose $0',
+    '      StrCpy $InstallerSelectiveUninstall "1"',
+    '    ${endif}',
+    '    ClearErrors',
+    '  ${endif}',
+    '  ${if} $InstallerSelectiveUninstall == "1"',
+    '    !insertmacro InstallerRemoveManagedPayload',
+    '  ${else}',
+    removalStart,
+  ].join('\n')).replace(removalEnd, '  ${endif}\n\n' + removalEnd);
   const installerFiles = read('include/installer.nsh');
   const cacheCopy = '!insertmacro copyFile "$EXEPATH" "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"';
   if (installerFiles.split(cacheCopy).length !== 2) {
@@ -176,11 +214,13 @@ function createWindowsInstallerScript(templatesDir) {
     'InstallerRunConventionalUpgrade:',
     '!insertmacro InstallerClearStagingBeforeWrite "$INSTDIR"',
     '\x24{if} $installMode == "all"',
+    '  StrCpy $InstallerSecondaryRemovalRoot "none"',
     '  StrCpy $InstallerLookupMode "CurrentUser"',
     '  Call InstallerResolveRegisteredDirectory',
     '  \x24{if} $InstallerLookupUninstallDirectory != ""',
     '    !insertmacro InstallerClearStagingBeforeWrite "$InstallerLookupUninstallDirectory"',
-    '    !insertmacro InstallerCheckLegacyPayloadRemoval "$InstallerLookupUninstallDirectory"',
+    '    !insertmacro InstallerCheckLegacyPayloadRemoval "$InstallerLookupUninstallDirectory" "CheckLegacyRemoval"',
+    '    StrCpy $InstallerSecondaryRemovalRoot "$InstallerLookupUninstallDirectory"',
     '  \x24{elseif} $InstallerLookupState == "unknown"',
     '  \x24{orif} $InstallerLookupState == "conflict"',
     '    !insertmacro JustDoLogInstallEvent "phase=previous-installation-target-unconfirmed root=HKEY_CURRENT_USER result=$InstallerLookupState"',
@@ -330,6 +370,15 @@ function createWindowsInstallerScript(templatesDir) {
     '    SetErrors',
     '    Return',
     '  ${endif}',
+    '  ${if} $InstallerSecondaryRemovalRoot != ""',
+    '    ${if} $InstallerOldScope == "HKEY_LOCAL_MACHINE"',
+    '      ${if} $InstallerSecondaryRemovalRoot != "none"',
+    '        !insertmacro InstallerVerifyRemovalRootPair "$installationDir" "$InstallerSecondaryRemovalRoot"',
+    '      ${endif}',
+    '    ${elseif} $installationDir != $InstallerSecondaryRemovalRoot',
+    '      Goto InstallerPreviousUninstallTargetChanged',
+    '    ${endif}',
+    '  ${endif}',
     '  ; Never execute an unpaired path from the earlier registry read.',
     '  StrCpy $uninstallerFileName "$installationDir\\${UNINSTALL_FILENAME}"',
     '  !insertmacro InstallerClearStagingBeforeWrite "$installationDir"',
@@ -419,10 +468,26 @@ function createWindowsInstallerScript(templatesDir) {
     '  ${elseif} $InstallerOldIdentity != $InstallerOldFileIdentity',
     '    Goto InstallerPreviousUninstallTargetChanged',
     '  ${endif}',
-    '  !insertmacro InstallerCheckLegacyPayloadRemoval "$installationDir"',
+    '  !insertmacro InstallerCheckLegacyPayloadRemoval "$installationDir" "PrepareLegacyRemoval"',
     '  StrCpy $InstallerOldArguments "/S /KEEP_APP_DATA $0 _?=$installationDir"',
     '  !insertmacro InstallerShowCorePhase "正在准备并启动旧版卸载程序…" "Preparing and starting the previous uninstaller…"',
     '  StrCpy $uninstallerFileNameTemp "$PLUGINSDIR\\old-$InstallerLookupMode-$InstallerOldAttempt.exe"',
+    '  ${if} $InstallerSelectiveLegacyRemoval == "1"',
+    '    ClearErrors',
+    '    File "/oname=$uninstallerFileNameTemp" "${UNINSTALLER_OUT_FILE}"',
+    '    ${if} ${Errors}',
+    '      Goto InstallerPreviousUninstallSelectiveCopyFailed',
+    '    ${endif}',
+    '    ${if} $InstallerOldIdentityHandle != -1',
+    '      System::Call \'kernel32::CloseHandle(p $InstallerOldIdentityHandle)i\'',
+    '      StrCpy $InstallerOldIdentityHandle "-1"',
+    '    ${endif}',
+    '    StrCpy $InstallerOldArguments "/S /KEEP_APP_DATA $0 --selective-upgrade _?=$installationDir"',
+    '    StrCpy $InstallerOldExecutable "$uninstallerFileNameTemp"',
+    '    StrCpy $InstallerOldLaunchMode "selective"',
+    '    Call InstallerRunPreviousUninstaller',
+    '    Goto InstallerPreviousUninstallReturned',
+    '  ${endif}',
     '  System::Call \'kernel32::CopyFileW(w "$uninstallerFileName", w "$uninstallerFileNameTemp", i 1)i.r1 ?e\'',
     '  Pop $2',
     '  ${if} $InstallerOldIdentityHandle != -1',
@@ -448,7 +513,7 @@ function createWindowsInstallerScript(templatesDir) {
     '    Call InstallerRunPreviousUninstaller',
     '  InstallerPreviousUninstallReturned:',
     '    ${if} $InstallerOldResult == "not-started"',
-    '      !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-launch-failed root=$rootKey attempt=$InstallerOldAttempt win32=$InstallerOldError launch=in-place"',
+    '      !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-launch-failed root=$rootKey attempt=$InstallerOldAttempt win32=$InstallerOldError launch=$InstallerOldLaunchMode"',
     '    ${endif}',
     '    ${if} $InstallerOldResult == "exited"',
     '    ${andIf} $InstallerOldError == 0',
@@ -471,18 +536,23 @@ function createWindowsInstallerScript(templatesDir) {
     '  InstallerPreviousUninstallCopyFailed:',
     '    !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-copy-failed root=$rootKey attempt=$InstallerOldAttempt win32=$2 fallback=in-place"',
     '    Goto InstallerPreviousUninstallInPlace',
+    '  InstallerPreviousUninstallSelectiveCopyFailed:',
+    '    !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-launch-failed root=$rootKey attempt=$InstallerOldAttempt launch=selective reason=embedded-uninstaller-extraction"',
+    '    Goto InstallerPreviousUninstallFailed',
     '  InstallerPreviousUninstallTargetChanged:',
+    '    !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-retry-refused root=$rootKey reason=target-changed"',
+    '  InstallerPreviousUninstallFailed:',
     '    ${if} $InstallerOldIdentityHandle != -1',
     '      System::Call \'kernel32::CloseHandle(p $InstallerOldIdentityHandle)i\'',
     '      StrCpy $InstallerOldIdentityHandle "-1"',
     '    ${endif}',
-    '    !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-retry-refused root=$rootKey reason=target-changed"',
     '    SetErrors',
   ].join('\n'));
   return installer
     .replace(assistedInclude, () => assistedWithDirectoryLock)
     .replace('!include "installSection.nsh"', section)
-    .replace('!include "installUtil.nsh"', () => verifiedInstallUtil);
+    .replace('!include "installUtil.nsh"', () => verifiedInstallUtil)
+    .replace('!include "uninstaller.nsh"', () => selectiveUninstaller);
 }
 
 function configureWindowsInstallerScript(projectDir) {
@@ -507,10 +577,16 @@ function configureWindowsInstallerScript(projectDir) {
   // normal compiler passes and all upstream signing/update behavior are retained.
   NsisTarget.prototype.computeFinalScript = function (source, isInstaller, archs) {
     if (ownsTarget(this) && !this.isPortable) {
-      if (isInstaller) {
-        for (const directory of archs.values()) verifyPackagedBrowserAuthentication(directory);
-      }
       source = createWindowsInstallerScript(templatesDir);
+      if (isInstaller) {
+        const payloadNames = new Set(['7zip-license.txt', '7zip-lgpl.txt']);
+        for (const directory of archs.values()) {
+          verifyPackagedBrowserAuthentication(directory);
+          for (const name of fs.readdirSync(directory)) payloadNames.add(name);
+        }
+        const inventory = [...payloadNames].sort().join('|').replaceAll('$', () => '$$');
+        source = `!define INSTALLER_INCOMING_PAYLOAD "${inventory}"\n${source}`;
+      }
     }
     return original.call(this, source, isInstaller, archs);
   };

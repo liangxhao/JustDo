@@ -17,7 +17,65 @@ Var InstallerOldLaunchMode
 Var InstallerOldRetry
 Var InstallerOldRetryAllowed
 Var InstallerOldIoRecentlyActive
+Var InstallerSecondaryRemovalRoot
 !define /math INSTALLER_PREVIOUS_COMMAND_LIMIT ${NSIS_MAX_STRLEN} - 1
+
+Function InstallerReadPhysicalRemovalRoot
+  Exch $0
+  Push $1
+  Push $2
+  System::Call 'kernel32::CreateFileW(w r0, i 0x80, i 7, p 0, i 3, i 0x02000000, p 0)p.r1'
+  StrCpy $0 ""
+  ${If} $1 != -1
+    ; Volume GUID paths collapse DOS drive aliases and short names.
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p r1, w .r0, i ${NSIS_MAX_STRLEN}, i 1)i.r2'
+    System::Call 'kernel32::CloseHandle(p r1)i'
+    ${If} $2 == 0
+    ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
+      StrCpy $0 ""
+    ${EndIf}
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+!macro InstallerVerifyRemovalRootPair _PRIMARY _SECONDARY
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push "${_PRIMARY}"
+  Call InstallerReadPhysicalRemovalRoot
+  Pop $1
+  Push "${_SECONDARY}"
+  Call InstallerReadPhysicalRemovalRoot
+  Pop $2
+  ${If} $1 == ""
+  ${OrIf} $2 == ""
+    SetErrorLevel 2
+    Abort "The two previous installation locations could not be verified."
+  ${EndIf}
+  ${If} $1 != $2
+    StrCpy $1 "$1\"
+    StrCpy $2 "$2\"
+    StrLen $3 $1
+    StrCpy $4 $2 $3
+    StrLen $3 $2
+    StrCpy $3 $1 $3
+    ${If} $1 == $4
+    ${OrIf} $2 == $3
+      !insertmacro JustDoAddInstallActivity "旧版安装位置互相嵌套，安装器无法安全清理。" "The previous installations are nested and cannot be safely removed."
+      !insertmacro JustDoLogInstallEvent "phase=previous-installation-target-unconfirmed reason=nested primary=${_PRIMARY} secondary=${_SECONDARY}"
+      SetErrorLevel 2
+      Abort "The previous installations are nested."
+    ${EndIf}
+  ${EndIf}
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+!macroend
 
 Function InstallerReadPreviousIdentity
   Push $0

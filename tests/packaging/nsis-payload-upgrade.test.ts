@@ -68,6 +68,12 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     return result.stderr;
   }
 
+  function preservedFiles() {
+    const names = readdirSync(root).filter(name => name.startsWith('preserved-install-files-'));
+    expect(names).toHaveLength(1);
+    return path.join(root, names[0]);
+  }
+
   async function lockFile(file: string, releaseSignal?: string) {
     const holder = spawn(powershell, ['-NoProfile', '-Command', [
       '$ErrorActionPreference = "Stop"',
@@ -152,12 +158,14 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     expect(statSync(path.join(backup, 'resources'), { bigint: true }).ino).toBe(oldIdentity);
     expect(readFileSync(path.join(root, executable), 'utf8')).toBe(newVersion);
     expect(readFileSync(path.join(backup, executable), 'utf8')).toBe(oldVersion);
-    expect(readFileSync(path.join(backup, oldCollision), 'utf8')).toBe('old collision');
+    const saved = preservedFiles();
+    expect(readFileSync(path.join(saved, oldCollision), 'utf8')).toBe('old collision');
     expect(readFileSync(path.join(root, collision), 'utf8')).toBe('new collision');
     expect(statSync(path.join(root, 'extra-directory.txt')).isDirectory()).toBe(true);
     expect(existsSync(path.join(root, 'version'))).toBe(false);
     invoke('Clean', 0, newVersion);
     expect(existsSync(work)).toBe(false);
+    expect(readFileSync(path.join(saved, oldCollision), 'utf8')).toBe('old collision');
     expect(readFileSync(sentinel, 'utf8')).toBe('keep');
     expect(readFileSync(path.join(root, 'logs', 'keep.txt'), 'utf8')).toBe('keep');
     expect(readFileSync(unmanaged, 'utf8')).toBe('notes');
@@ -185,12 +193,13 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     expect(readFileSync(path.join(backup, executable), 'utf8')).toBe(oldVersion);
     invoke('Recover');
     expect(readFileSync(path.join(root, marker), 'utf8')).toBe(oldVersion);
-    expect(readFileSync(path.join(root, oldCollision), 'utf8')).toBe('previous file');
-    expect(readdirSync(root)).toContain(oldCollision);
+    expect(readFileSync(path.join(preservedFiles(), oldCollision), 'utf8')).toBe('previous file');
+    expect(existsSync(path.join(root, oldCollision))).toBe(false);
     expect(existsSync(work)).toBe(false);
 
     invoke('Prepare');
     makePayload(incoming, newVersion);
+    writeFileSync(path.join(root, oldCollision), 'previous file');
     writeFileSync(path.join(incoming, collision), 'replacement file');
     recordSwitchPlan();
     for (const item of [...entries, oldCollision]) renameSync(path.join(root, item), path.join(backup, item));
@@ -226,13 +235,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     expect(existsSync(work)).toBe(false);
   }, 25_000);
 
-  it('does not fall back to legacy removal with unknown entries and does not overwrite a conflict during recovery', () => {
-    const unknown = path.join(root, 'notes.txt');
-    writeFileSync(unknown, 'notes');
-    expect(invoke('CheckLegacyRemoval', 2)).toContain('Unrecognized application entry: notes.txt');
-    expect(readFileSync(unknown, 'utf8')).toBe('notes');
-    expect(existsSync(work)).toBe(false);
-
+  it('does not overwrite a conflict during recovery', () => {
     invoke('Prepare');
     writeFileSync(path.join(work, 'ready'), JSON.stringify({ schema: 1, root, previousVersion: oldVersion }));
     renameSync(path.join(root, executable), path.join(backup, executable));
@@ -253,19 +256,62 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     expect(readFileSync(path.join(external, 'sentinel'), 'utf8')).toBe('outside');
   });
 
-  it('preserves a directory named like a managed file on both upgrade paths', () => {
+  it('backs up a conflicting directory and leaves unrelated folders in place on conventional upgrades', () => {
     const collision = path.join(root, 'ffmpeg.dll');
+    const userFolder = path.join(root, '用户资料 [1]');
+    const unusedProgramName = path.join(root, 'version');
     mkdirSync(collision);
+    mkdirSync(userFolder);
+    mkdirSync(unusedProgramName);
     const sentinel = path.join(collision, 'keep.txt');
     writeFileSync(sentinel, 'user file');
+    writeFileSync(path.join(userFolder, 'notes.txt'), 'unrelated notes');
+    writeFileSync(path.join(unusedProgramName, 'keep.txt'), 'no incoming entry uses this name');
 
-    expect(invoke('CheckLegacyRemoval', 2)).toContain('Unexpected file type');
+    invoke('CheckLegacyRemoval');
+    expect(readFileSync(sentinel, 'utf8')).toBe('user file');
+    const prepared = spawnSync(powershell, helperArguments('PrepareLegacyRemoval'), {
+      encoding: 'utf8', timeout: 20_000, windowsHide: true,
+      env: { ...process.env, INSTALLER_INCOMING_PAYLOAD: 'ffmpeg.dll' },
+    });
+    expect(prepared.status, prepared.stderr).toBe(16);
+    invoke('RemoveManagedPayload');
+
+    expect(readFileSync(path.join(preservedFiles(), 'ffmpeg.dll', 'keep.txt'), 'utf8')).toBe('user file');
+    expect(readFileSync(path.join(userFolder, 'notes.txt'), 'utf8')).toBe('unrelated notes');
+    expect(readFileSync(path.join(unusedProgramName, 'keep.txt'), 'utf8')).toBe('no incoming entry uses this name');
+    expect(existsSync(collision)).toBe(false);
+    expect(existsSync(path.join(root, executable))).toBe(false);
+    expect(existsSync(path.join(root, 'resources'))).toBe(false);
+  }, 20_000);
+
+  it('retains the registered uninstaller for a retry when the launcher cannot be removed', async () => {
+    const release = await lockFile(path.join(root, executable));
+    try {
+      invoke('RemoveManagedPayload', 2);
+      expect(readFileSync(path.join(root, uninstaller), 'utf8')).toBe(oldVersion);
+      expect(readFileSync(path.join(root, executable), 'utf8')).toBe(oldVersion);
+    } finally {
+      await release();
+    }
+    invoke('RemoveManagedPayload');
+    expect(existsSync(path.join(root, uninstaller))).toBe(false);
+  }, 20_000);
+
+  it('publishes over a conflicting directory after preserving it in the installation root', () => {
+    const collision = path.join(root, 'ffmpeg.dll');
+    const unusedProgramName = path.join(root, 'version');
+    mkdirSync(collision);
+    mkdirSync(unusedProgramName);
+    writeFileSync(path.join(collision, 'keep.txt'), 'user file');
+    writeFileSync(path.join(unusedProgramName, 'keep.txt'), 'no incoming entry uses this name');
     invoke('Prepare');
     makePayload(incoming, newVersion);
     writeFileSync(path.join(incoming, 'ffmpeg.dll'), 'new binary');
-    expect(invoke('Publish', 2)).toContain('Expected an ordinary file:');
-    expect(readFileSync(sentinel, 'utf8')).toBe('user file');
-    expect(readFileSync(path.join(root, executable), 'utf8')).toBe(oldVersion);
+    invoke('Publish');
+    expect(readFileSync(path.join(preservedFiles(), 'ffmpeg.dll', 'keep.txt'), 'utf8')).toBe('user file');
+    expect(readFileSync(collision, 'utf8')).toBe('new binary');
+    expect(readFileSync(path.join(unusedProgramName, 'keep.txt'), 'utf8')).toBe('no incoming entry uses this name');
   }, 20_000);
 
   it('finishes interrupted cleanup without reverting the installed version', () => {
@@ -378,7 +424,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
       await release();
     }
     writeFileSync(path.join(root, 'new-runtime.dat'), 'appeared during retry prompt');
-    expect(invoke('RetryPublish', 2)).toContain('The upgrade files changed before retry');
+    expect(invoke('RetryPublish', 2)).toContain('A conflicting entry appeared after backup preparation');
     expect(readFileSync(path.join(root, 'new-runtime.dat'), 'utf8')).toBe('appeared during retry prompt');
     expect(readFileSync(path.join(root, executable), 'utf8')).toBe(oldVersion);
   }, 20_000);

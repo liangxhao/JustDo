@@ -2,6 +2,7 @@
 !define INSTALLER_UPGRADE_NEXT_FOLDER ".upgrade-next"
 !define INSTALLER_PAYLOAD_SWITCH_RETRY 14
 !define INSTALLER_PAYLOAD_SWITCH_RECOVERY_FAILED 15
+!define INSTALLER_SELECTIVE_REMOVAL 16
 Var InstallerPayloadLock
 Var InstallerPayloadSlot
 
@@ -153,6 +154,7 @@ Var InstallerPayloadSlot
 
 !ifndef BUILD_UNINSTALLER
 !include "StrFunc.nsh"
+!include "WordFunc.nsh"
 !ifndef StrRep_INCLUDED
   ${StrRep}
 !endif
@@ -161,6 +163,7 @@ Var InstallerPayloadSwitchRetried
 Var InstallerPayloadFallbackRoot
 Var InstallerPayloadFallbackDirectoryId
 Var InstallerPayloadFallbackUninstallerId
+Var InstallerSelectiveLegacyRemoval
 
 !macro InstallerClearStagingBeforeWrite _ROOT
   Push $1
@@ -170,13 +173,102 @@ Var InstallerPayloadFallbackUninstallerId
   Pop $1
 !macroend
 
-!macro InstallerCheckLegacyPayloadRemoval _ROOT
+!macro InstallerCheckLegacyPayloadRemoval _ROOT _ACTION
   Push $1
   Push $2
+  Push $3
+  Push $4
   !insertmacro InstallerShowCorePhase "正在确认常规升级不会误删其他文件…" "Checking files before conventional upgrade…"
-  !insertmacro InstallerRunPayloadHelper "CheckLegacyRemoval" "${_ROOT}" ""
+  !if "${_ACTION}" == "PrepareLegacyRemoval"
+    !ifdef INSTALLER_INCOMING_PAYLOAD
+      GetFullPathName $1 "${_ROOT}\."
+      GetFullPathName $2 "$INSTDIR\."
+      StrCpy $3 "same"
+      ${If} $1 != $2
+        System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR")i.r1 ?e'
+        Pop $2
+        ${If} $1 == -1
+          ${If} $2 == 2
+          ${OrIf} $2 == 3
+            StrCpy $3 "separate"
+          ${EndIf}
+        ${EndIf}
+        ${If} $3 == "same"
+          Push "${_ROOT}"
+          Call InstallerReadPhysicalRemovalRoot
+          Pop $1
+          Push "$INSTDIR"
+          Call InstallerReadPhysicalRemovalRoot
+          Pop $2
+          ${If} $1 != ""
+          ${AndIf} $2 != ""
+          ${AndIf} $1 != $2
+            StrCpy $3 "separate"
+            ; The runtime installer replaces managed trees inside resources.
+            StrCpy $2 "$2\resources\"
+            StrCpy $1 "$1\"
+            StrLen $4 $2
+            StrCpy $4 $1 $4
+            ${If} $4 == $2
+              StrLen $4 $2
+              StrCpy $1 $1 "" $4
+              ${WordFind} "$1" "\" "+1" $4
+              ; unpack-cfmind.cjs replaces these directories and deletes their backups.
+              ${If} $4 == "cfmind"
+              ${OrIf} $4 == "mingit"
+              ${OrIf} $4 == "python-win"
+              ${OrIf} $4 == "local-tts"
+              ${OrIf} $4 == ".cfmind-upgrade-backup"
+              ${OrIf} $4 == ".mingit-upgrade-backup"
+              ${OrIf} $4 == ".python-win-upgrade-backup"
+              ${OrIf} $4 == ".local-tts-upgrade-backup"
+                StrCpy $3 "runtime-overlap"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ; A different destination leaves this old directory untouched by extraction.
+      StrCpy $1 "|"
+      ${If} $3 == "same"
+        StrCpy $1 "${INSTALLER_INCOMING_PAYLOAD}|${UNINSTALL_FILENAME}|${BROWSER_AUTHENTICATION_EXECUTABLE}"
+        !ifdef UNINSTALLER_ICON
+          StrCpy $1 "$1|uninstallerIcon.ico"
+        !endif
+      ${EndIf}
+      System::Call 'kernel32::SetEnvironmentVariableW(w "INSTALLER_INCOMING_PAYLOAD", w r1)i.r2'
+      ${If} $2 == 0
+        SetErrorLevel 2
+        Abort "Could not provide the incoming application inventory."
+      ${EndIf}
+    !endif
+  !endif
+  !insertmacro InstallerRunPayloadHelper "${_ACTION}" "${_ROOT}" ""
   Pop $1
   Pop $2
+  !if "${_ACTION}" == "PrepareLegacyRemoval"
+    !ifdef INSTALLER_INCOMING_PAYLOAD
+      System::Call 'kernel32::SetEnvironmentVariableW(w "INSTALLER_INCOMING_PAYLOAD", p 0)'
+    !endif
+    StrCpy $InstallerSelectiveLegacyRemoval "0"
+    ${If} $1 == ${INSTALLER_SELECTIVE_REMOVAL}
+      !ifdef INSTALLER_INCOMING_PAYLOAD
+        ${If} $3 == "runtime-overlap"
+          !insertmacro JustDoAddInstallActivity "新版运行时目录包含需要保留的旧版文件，请选择其他安装位置。" "The new runtime directory contains files to preserve from the previous installation. Choose another install location."
+          !insertmacro JustDoLogInstallEvent "phase=previous-installation-target-unconfirmed reason=runtime-overlap previous=${_ROOT} destination=$INSTDIR"
+          SetErrorLevel 2
+          Abort "The new runtime directory overlaps an installation with files to preserve."
+        ${EndIf}
+      !endif
+      StrCpy $InstallerSelectiveLegacyRemoval "1"
+      ${If} $2 != ""
+        !insertmacro JustDoAddInstallActivity "冲突文件已备份到 ${_ROOT}\$2" "Conflicting files were saved in ${_ROOT}\$2"
+      ${EndIf}
+      !insertmacro JustDoLogInstallEvent "phase=payload-upgrade-selective-removal path=${_ROOT} backup-folder=$2"
+      StrCpy $1 0
+      StrCpy $2 ""
+    ${EndIf}
+  !endif
   !insertmacro InstallerReportPayloadHelper "legacy-removal-check" $1 $2
   ${If} $1 != 0
     !insertmacro JustDoAddInstallActivity "无法安全卸载旧版（代码 $1）：$2" "The previous installation could not be safely removed (code $1): $2"
@@ -184,6 +276,8 @@ Var InstallerPayloadFallbackUninstallerId
     SetErrorLevel 2
     Abort "Conventional upgrade could not safely remove the previous installation."
   ${EndIf}
+  Pop $4
+  Pop $3
   Pop $2
   Pop $1
 !macroend

@@ -195,8 +195,7 @@ version number or on an installed marker. The marker for the new payload is
 still checked at commit.
 
 After validation, setup checks that the old app is closed and moves its known
-top-level program entries and any other ordinary entries with names matching
-the staged payload into `.upgrade\old`. It then promotes the staged entries to
+top-level program entries into `.upgrade\old`. It then promotes the staged entries to
 the original installation root. Directories such as `resources` and `locales`
 move as units. The Windows move uses no copy, replace or reboot flags. The
 original root, its permissions, existing shortcuts and unrelated entries with
@@ -237,15 +236,29 @@ disable endpoint security, or terminate unrelated programs.
 During staging, setup also guards the installed legacy uninstaller image from
 being opened for execution. The released legacy uninstaller itself is unchanged.
 All-users and different-scope installations can use the registered removal
-flow. Before starting a legacy uninstaller, setup checks
-its actual target for unexpected top-level entries and links, because the
-legacy uninstaller can remove the whole installation directory. Unrelated,
-nonconflicting entries do not block the same-volume switch. The managed CLI
-name follows the same product naming rule
+flow. Before starting a legacy uninstaller, setup checks its actual target
+because the legacy uninstaller can remove the whole directory. If it finds
+additional top-level entries, setup uses the bundled current uninstaller in a
+mode that removes only recognized program files and retains the normal scope,
+shortcut, and registration cleanup. The two registered targets are compared
+by their physical paths before removing either nested installation.
+
+On both upgrade paths, extra top-level entries that do not conflict with the
+incoming payload stay in place. Setup moves only conflicting entries into a
+unique `preserved-install-files-<id>` directory inside the existing
+installation. The conventional comparison uses the incoming installer payload
+inventory, including the authentication alias written by setup. An old
+installation in a different directory keeps its extra entries in place.
+Setup stops if the new managed resource tree would replace a previous
+installation with entries that still need to be preserved. The same-volume
+switch uses the actual staged files. The recovery directory persists across
+retries, successful upgrades, and uninstall with the current uninstaller.
+A backup failure stops that attempt before removal and reports the location
+of any files already preserved. The managed CLI name follows the same product naming rule
 as the packaged launcher; the browser authentication alias is taken from the
 installer build configuration. An unsafe path (such as a junction in the installation
-path) or an unexpected type at a program entry stops the upgrade without
-removing the old installation.
+path or within a program directory) stops the affected removal without
+starting a recursive legacy uninstall.
 If Windows PowerShell policy prevents inspecting the installation, setup does
 not invoke the legacy uninstaller from this path.
 Helper results include the failed step and reason in `install-timing.log`;

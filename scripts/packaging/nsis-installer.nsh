@@ -1648,6 +1648,29 @@ FunctionEnd
   !insertmacro InstallerCheckPendingPayloadUpgrade "$INSTDIR" "locked"
 !macroend
 
+!macro InstallerVerifySelectiveRemoval _EXPECTED_ROOT
+  GetFullPathName $0 "${_EXPECTED_ROOT}\."
+  GetFullPathName $1 "$INSTDIR\."
+  ${IfNot} ${Silent}
+  ${OrIfNot} ${isUpdated}
+  ${OrIf} $0 == ""
+  ${OrIf} $0 != $1
+    SetErrorLevel 2
+    Abort "Could not verify the installation for selective removal."
+  ${EndIf}
+!macroend
+
+!macro InstallerRemoveManagedPayload
+  !insertmacro InstallerRunPayloadHelper "RemoveManagedPayload" "$INSTDIR" ""
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    DetailPrint "$1"
+    SetErrorLevel 2
+    Abort "The previous program files could not be removed."
+  ${EndIf}
+!macroend
+
 !macro InstallerCheckUninstallProcesses
   InitPluginsDir
   File /oname=$PLUGINSDIR\justdo-process-helper.ps1 "${PROJECT_DIR}\scripts\packaging\nsis-process-helper.ps1"

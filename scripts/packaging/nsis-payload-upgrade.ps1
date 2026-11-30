@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('Prepare', 'Publish', 'RetryPublish', 'Clean', 'Recover', 'DiscardStaging', 'CheckLegacyRemoval')]
+  [ValidateSet('Prepare', 'Publish', 'RetryPublish', 'Clean', 'Recover', 'DiscardStaging', 'CheckLegacyRemoval', 'PrepareLegacyRemoval', 'RemoveManagedPayload')]
   [string]$Action,
   [Parameter(Mandatory = $true)][string]$InstallRoot,
   [Parameter(Mandatory = $true)][string]$Application,
@@ -37,6 +37,8 @@ $reparse = [IO.FileAttributes]::ReparsePoint
 $planSizeLimit = 128KB
 $switchRetryExitCode = 14
 $switchRecoveryFailedExitCode = 15
+$selectiveRemovalExitCode = 16
+$preservedFolder = ''
 
 $payloadDirectories = [Collections.Generic.HashSet[string]]::new([string[]]@('resources', 'locales'), [StringComparer]::OrdinalIgnoreCase)
 $payloadFiles = [Collections.Generic.HashSet[string]]::new([string[]]@(
@@ -103,18 +105,16 @@ function Get-PreviousPayloadNames([string]$Path, [Collections.Generic.Dictionary
   Assert-Directory $Path
   foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($Path)) {
     $name = [IO.Path]::GetFileName($entry)
+    $isDirectory = ((Get-Attributes $entry) -band $directory) -ne 0
     $replacementName = ''
-    if ($payloadDirectories.Contains($name)) {
+    if ($payloadDirectories.Contains($name) -and ($isDirectory -or $Backup)) {
       Assert-Directory $entry
-    } elseif ($payloadFiles.Contains($name)) {
+    } elseif ($payloadFiles.Contains($name) -and (-not $isDirectory -or $Backup)) {
       Assert-File $entry
     } elseif ($ReplacementNames.TryGetValue($name, [ref]$replacementName) -and (
         [StringComparer]::Ordinal.Equals($name, $replacementName) -or
         (Test-SamePayloadEntry $entry ([IO.Path]::Combine($Path, $replacementName))))) {
-      Assert-OrdinaryEntry $entry
-      if (((Get-Attributes $entry) -band $directory) -ne 0) {
-        throw "An existing directory outside the program layout cannot be replaced safely: $entry"
-      }
+      throw "A conflicting entry appeared after backup preparation: $entry"
     } elseif ($Backup) {
       throw "Unexpected backup entry; its contents were preserved: $entry"
     } else {
@@ -133,18 +133,23 @@ function Test-SamePayloadEntry([string]$First, [string]$Second) {
     [InstallerPayloadFiles]::Identity($First) -eq [InstallerPayloadFiles]::Identity($Second)
 }
 
-function Assert-LegacyRemovalSafe {
+function Get-LegacyRemovalEntries([switch]$Managed) {
   $directories = [Collections.Generic.Stack[string]]::new()
   foreach ($entry in [IO.DirectoryInfo]::new($root).EnumerateFileSystemInfos()) {
-    if (-not $payloadFiles.Contains($entry.Name) -and -not $payloadDirectories.Contains($entry.Name) -and
-        -not [StringComparer]::OrdinalIgnoreCase.Equals($entry.Name, 'logs')) {
-      throw "Unrecognized application entry: $($entry.Name). Conventional upgrade could remove it; nothing was removed."
-    }
-    if (($entry.Attributes -band $reparse) -ne 0) { throw "Conventional upgrade cannot safely remove a link: $($entry.FullName)" }
     $isDirectory = ($entry.Attributes -band $directory) -ne 0
-    if ($isDirectory -ne (-not $payloadFiles.Contains($entry.Name))) {
-      throw "Unexpected file type at $($entry.FullName). Conventional upgrade could remove it; nothing was removed."
+    $isLink = ($entry.Attributes -band $reparse) -ne 0
+    $isPayloadFile = $payloadFiles.Contains($entry.Name)
+    $isPayloadDirectory = $payloadDirectories.Contains($entry.Name)
+    if (-not ($isPayloadFile -or $isPayloadDirectory)) {
+      if (-not $Managed) { $entry }
+      continue
     }
+    if ($isLink) { throw "Conventional upgrade cannot safely remove a link: $($entry.FullName)" }
+    if ($isDirectory -eq $isPayloadFile) {
+      if (-not $Managed) { $entry }
+      continue
+    }
+    if ($Managed -and ($isPayloadFile -or $isPayloadDirectory)) { $entry }
     if ($isDirectory) { $directories.Push($entry.FullName) }
   }
   while ($directories.Count -ne 0) {
@@ -152,6 +157,34 @@ function Assert-LegacyRemovalSafe {
       if (($entry.Attributes -band $reparse) -ne 0) { throw "Conventional upgrade cannot safely remove a link: $($entry.FullName)" }
       if (($entry.Attributes -band $directory) -ne 0) { $directories.Push($entry.FullName.Substring(4)) }
     }
+  }
+}
+
+function Save-PayloadConflicts([IO.FileSystemInfo[]]$Entries) {
+  if ($Entries.Length -eq 0) { return }
+  $name = 'preserved-install-files-' + [Guid]::NewGuid().ToString('N')
+  $destination = [IO.Path]::Combine($root, $name)
+  $null = New-Item -Path $destination -ItemType Directory
+  $script:preservedFolder = $name
+  foreach ($entry in $Entries) {
+    Assert-PayloadName $entry.Name
+    Assert-Directory $root
+    Assert-Directory $destination
+    if ($entry -is [IO.DirectoryInfo]) { Assert-Directory $entry.FullName }
+    else { Assert-File $entry.FullName }
+    $entry.MoveTo([IO.Path]::Combine($destination, $entry.Name))
+  }
+}
+
+function Get-SwitchConflicts([Collections.Generic.Dictionary[string, string]]$ReplacementNames) {
+  foreach ($entry in [IO.DirectoryInfo]::new($root).EnumerateFileSystemInfos()) {
+    $replacement = ''
+    if (-not $ReplacementNames.TryGetValue($entry.Name, [ref]$replacement)) { continue }
+    if (-not [StringComparer]::Ordinal.Equals($entry.Name, $replacement) -and
+        -not (Test-SamePayloadEntry $entry.FullName ([IO.Path]::Combine($root, $replacement)))) { continue }
+    if (($entry -is [IO.FileInfo] -and $payloadFiles.Contains($entry.Name)) -or
+        ($entry -is [IO.DirectoryInfo] -and $payloadDirectories.Contains($entry.Name))) { continue }
+    $entry
   }
 }
 
@@ -445,10 +478,21 @@ try {
     Assert-Directory $ancestor.FullName
   }
   if ($Action -in @('Recover', 'DiscardStaging') -and $null -eq (Get-Attributes $work)) { exit 0 }
-  if ($Action -eq 'CheckLegacyRemoval') {
+  if ($Action -in @('CheckLegacyRemoval', 'PrepareLegacyRemoval', 'RemoveManagedPayload')) {
     $step = 'check-installed-payload-for-legacy-removal'
-    Assert-LegacyRemovalSafe
-    exit 0
+    $entries = @(Get-LegacyRemovalEntries -Managed:($Action -eq 'RemoveManagedPayload'))
+    if ($Action -eq 'CheckLegacyRemoval') { exit 0 }
+    if ($Action -eq 'PrepareLegacyRemoval') {
+      if ($entries.Count -eq 0) { exit 0 }
+      $step = 'preserve-conflicting-files'
+      $incomingNames = if ($env:INSTALLER_INCOMING_PAYLOAD) { $env:INSTALLER_INCOMING_PAYLOAD.Split('|') }
+        else { @($payloadFiles) + @($payloadDirectories) }
+      $incomingSet = [Collections.Generic.HashSet[string]]::new([string[]]$incomingNames, [StringComparer]::OrdinalIgnoreCase)
+      $conflicts = @($entries | Where-Object { $incomingSet.Contains($_.Name) })
+      Save-PayloadConflicts $conflicts
+      if ($preservedFolder -ne '') { [Console]::Write($preservedFolder) }
+      exit $selectiveRemovalExitCode
+    }
   }
   if ($Action -eq 'Prepare') {
     $step = 'check-staging-state'
@@ -478,6 +522,15 @@ try {
     throw
   }
   switch ($Action) {
+    'RemoveManagedPayload' {
+      $step = 'remove-managed-payload'
+      # Retain the launcher and uninstaller until the remaining program files are removed.
+      $managedDirectories = @($entries | Where-Object { $_ -is [IO.DirectoryInfo] } | ForEach-Object Name)
+      $files = @($entries | Where-Object { $_ -is [IO.FileInfo] } | ForEach-Object Name)
+      $managedFiles = @($files | Where-Object { $_ -notin @($Application, $Uninstaller) }) +
+        @($files | Where-Object { $_ -ieq $Application }) + @($files | Where-Object { $_ -ieq $Uninstaller })
+      [InstallerPayloadFiles]::DeletePayloadEntries("\\?\$root", [string[]]$managedDirectories, [string[]]$managedFiles)
+    }
     'Prepare' {
       $step = 'create-staging-directory'
       New-Item -Path $work -ItemType Directory | Out-Null
@@ -500,6 +553,11 @@ try {
         Assert-File ([IO.Path]::Combine($incoming, 'resources', 'app.asar'))
       }
       $replacementNames = Get-UniquePayloadNames $newNames
+      if ($Action -eq 'Publish') {
+        $step = 'preserve-conflicting-files'
+        Save-PayloadConflicts @(Get-SwitchConflicts $replacementNames)
+        if ($preservedFolder -ne '') { Write-UpgradeDetail $step "backup-folder=$preservedFolder" }
+      }
       $oldNames = @(Get-PreviousPayloadNames $root $replacementNames)
       $null = Get-UniquePayloadNames $oldNames
       $oldEntries = @($oldNames | ForEach-Object { Get-PayloadIdentity $root $_ })
@@ -566,7 +624,9 @@ try {
     }
   }
 } catch {
-  Write-UpgradeDetail $step (Get-UpgradeErrorMessage $_.Exception)
+  $message = Get-UpgradeErrorMessage $_.Exception
+  if ($preservedFolder -ne '') { $message = "backup-folder=$preservedFolder $message" }
+  Write-UpgradeDetail $step $message
   exit 2
 }
 exit 0
