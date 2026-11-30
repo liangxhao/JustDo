@@ -32,7 +32,17 @@ export type QueuedInputEditAction =
   | { kind: 'cancel' };
 
 type QueuedInputTarget = { id: string; text: string; runId: string };
-type AssertQueuedInputCurrent = (expectedPermissionMode: string | undefined) => void;
+export type QueuedInputActionGuard = (
+  expectedPermissionMode: string | undefined,
+  phase: 'prepare' | 'dispatch',
+) => void;
+type QueuedInputMode = QueuedInputRequest['queueMode'];
+
+export class QueuedInputOutcomeUnknownError extends Error {
+  constructor() {
+    super('Queue operation acknowledgment unavailable');
+  }
+}
 
 type Source = {
   request: QueuedInputRequest;
@@ -107,6 +117,12 @@ export function queuedSteeringReceiptIds(state: ChatState): string[] {
   );
 }
 
+export function unconfirmedQueuedSteeringRunIds(state: ChatState): string[] {
+  return scopedSources(state).filter(source => !source.busy &&
+    (source.status === 'withdrawal-unknown' || source.status === 'send-unknown'),
+  ).map(source => source.replacement?.request.idempotencyKey ?? source.request.idempotencyKey);
+}
+
 export function reconcileQueuedSteering(
   state: ChatState,
   receipts: readonly unknown[],
@@ -130,10 +146,14 @@ export function reconcileQueuedSteering(
       if (receipt.state === 'pending' && !receipt.cancelled && replacement) {
         retainQueuedInputForSteering(state, replacement.request, replacement.editableText);
       }
-    } else if (source.status === 'withdrawal-unknown' &&
-        (receipt?.cancelled === true || receipt?.state === 'consumed')) {
-      if (source.edit) source.status = 'edit-stale';
-      else inputs?.delete(id);
+    } else if (source.status === 'withdrawal-unknown') {
+      if (receipt?.state === 'consumed') {
+        if (source.edit) source.status = 'edit-stale';
+        else inputs?.delete(id);
+      } else if (receipt?.cancelled === true) {
+        // An unacknowledged withdrawal never submitted a replacement.
+        source.status = 'withdrawn';
+      }
     } else if (source.status === 'queued' && (receipt?.state !== 'pending' || receipt.cancelled === true) &&
         !pending.some(input => input.runId === id && input.state === 'queued')) {
       if (source.edit) source.status = 'edit-stale';
@@ -193,7 +213,8 @@ export async function steerQueuedInput(
   state: ChatState,
   input: QueuedInputTarget,
   position: QueuedInputPosition,
-  assertCurrent: AssertQueuedInputCurrent,
+  assertCurrent: QueuedInputActionGuard,
+  target: { isCurrent: () => boolean; selectMode: () => QueuedInputMode | Promise<QueuedInputMode> },
   onWithdrawal: (runId: string) => void,
 ): Promise<void> {
   const source = queuedSteeringSource(state, input.runId);
@@ -201,14 +222,19 @@ export async function steerQueuedInput(
     throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
   }
 
+  // The original is already admitted. Preserve its queue position if the
+  // target changes before any withdrawal.
+  if (!target.isCurrent()) return;
   source.position = position;
-  await submitReplacement(state, source, assertCurrent, 'steer', { withdraw: input, onWithdrawal });
+  await submitReplacement(state, source, assertCurrent, target.selectMode, {
+    withdraw: input, onWithdrawal, canWithdraw: target.isCurrent,
+  });
 }
 
 export async function restoreQueuedSteering(
   state: ChatState,
   inputId: string,
-  assertCurrent: (expectedPermissionMode: string | undefined) => void,
+  assertCurrent: QueuedInputActionGuard,
 ): Promise<void> {
   const source = scopedSources(state).find(item => item.row?.id === inputId);
   if (!source || source.status !== 'withdrawn' || source.busy || source.edit) {
@@ -247,7 +273,7 @@ export function beginQueuedInputEdit(
   state: ChatState,
   input: QueuedInputTarget,
   position: QueuedInputPosition,
-  assertCurrent: AssertQueuedInputCurrent,
+  assertCurrent: QueuedInputActionGuard,
 ): void {
   const source = queuedSteeringSource(state, input.runId);
   if (!source?.editable || source.status !== 'queued' || source.busy ||
@@ -265,7 +291,7 @@ export async function finishQueuedInputEdit(
   state: ChatState,
   id: string,
   action: Exclude<QueuedInputEditAction, { kind: 'begin' }>,
-  assertCurrent: AssertQueuedInputCurrent,
+  assertCurrent: QueuedInputActionGuard,
   input: QueuedInputTarget | null,
   onRequest: () => void,
   onWithdrawal: (runId: string) => void,
@@ -310,14 +336,15 @@ export async function finishQueuedInputEdit(
 async function submitReplacement(
   state: ChatState,
   source: Source,
-  assertCurrent: AssertQueuedInputCurrent,
-  queueMode: QueuedInputRequest['queueMode'],
+  assertCurrent: QueuedInputActionGuard,
+  selectQueueMode: 'followup' | (() => QueuedInputMode | Promise<QueuedInputMode>),
   input: {
     withdraw?: QueuedInputTarget;
     message?: string;
     editableText?: string;
     onRequest?: () => void;
     onWithdrawal?: (runId: string) => void;
+    canWithdraw?: () => boolean;
   } = {},
 ): Promise<void> {
   const { client, assertScope, isScopeCurrent } = queuedInputContext(state, source, assertCurrent);
@@ -326,12 +353,21 @@ async function submitReplacement(
   source.busy = true;
   try {
     if (input.withdraw) {
+      if (input.canWithdraw?.() === false) return;
       input.onRequest?.();
       await withdrawQueuedSource(client, source, input.withdraw);
       if (isScopeCurrent()) input.onWithdrawal?.(input.withdraw.runId);
     }
-    assertScope();
+    // The Gateway has removed this exact input. Presentation readiness is checked
+    // before withdrawal; dispatch still requires current custody and authorization.
+    const dispatchPhase = input.withdraw && typeof selectQueueMode === 'function' ? 'dispatch' : 'prepare';
+    assertScope(dispatchPhase);
 
+    // Once withdrawal is confirmed, the approved input still has to reach
+    // native custody even if its original steer target is no longer confirmed.
+    const selectedMode = typeof selectQueueMode === 'function' ? selectQueueMode() : selectQueueMode;
+    const queueMode = typeof selectedMode === 'string' ? selectedMode : await selectedMode;
+    if (typeof selectedMode !== 'string') assertScope(dispatchPhase);
     const idempotencyKey = QUEUED_INPUT_RUN_ID_PREFIX + crypto.randomUUID();
     const replacement = { ...request, message: input.message ?? request.message, queueMode, idempotencyKey };
     source.replacement = { request: replacement, editableText: input.editableText ?? source.editable?.text };
@@ -351,10 +387,10 @@ async function submitReplacement(
         throw new Error(i18nService.t(settingsChanged
           ? 'coworkQueueSteerPermissionChanged' : 'coworkQueueSteerUnavailable'));
       }
-      throw new Error(i18nService.t('coworkQueueSteerOutcomeUnknown'));
+      throw new QueuedInputOutcomeUnknownError();
     }
     if (result?.runId !== idempotencyKey || !['started', 'ok', 'accepted'].includes(String(result.status))) {
-      throw new Error(i18nService.t('coworkQueueSteerOutcomeUnknown'));
+      throw new QueuedInputOutcomeUnknownError();
     }
     if (queueMode === 'steer') {
       // Transport acknowledgment is followed by a native custody receipt or durable input.
@@ -368,7 +404,7 @@ async function submitReplacement(
   }
 }
 
-function queuedInputContext(state: ChatState, source: Source, assertCurrent: AssertQueuedInputCurrent) {
+function queuedInputContext(state: ChatState, source: Source, assertCurrent: QueuedInputActionGuard) {
   const { client, transcript } = state;
   const generation = client?.generation;
   const historyGeneration = transcript.historyGeneration;
@@ -376,11 +412,12 @@ function queuedInputContext(state: ChatState, source: Source, assertCurrent: Ass
   const isScopeCurrent = () => state.connected && state.client === client && client?.generation === generation &&
     state.sessionKey === request.sessionKey && state.currentSessionId === request.sessionId &&
     state.transcript === transcript && transcript.historyGeneration === historyGeneration;
-  const assertScope = () => {
-    if (!isScopeCurrent() || state.historyReadFailed || state.historyPreparationPending || state.compactionInFlight) {
+  const assertScope = (phase: Parameters<QueuedInputActionGuard>[1] = 'prepare') => {
+    if (!isScopeCurrent() || state.compactionInFlight ||
+        (phase === 'prepare' && (state.historyReadFailed || state.historyPreparationPending))) {
       throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
     }
-    assertCurrent(request.expectedPermissionMode);
+    assertCurrent(request.expectedPermissionMode, phase);
   };
   if (!client) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
   return { client, assertScope, isScopeCurrent };
@@ -402,7 +439,7 @@ async function withdrawQueuedSource(
   } catch (error) {
     if (asRecord(error)?.requestSent === false) throw error;
     source.status = 'withdrawal-unknown';
-    throw new Error(i18nService.t('coworkQueueSteerOutcomeUnknown'));
+    throw new QueuedInputOutcomeUnknownError();
   }
   if (result?.ok === true && result.aborted === false && Array.isArray(result.runIds) && !result.runIds.length) {
     if (source.edit) {
@@ -414,7 +451,7 @@ async function withdrawQueuedSource(
   if (result?.ok !== true || result.aborted !== true || !Array.isArray(result.runIds) ||
       result.runIds.length !== 1 || result.runIds[0] !== input.runId) {
     source.status = 'withdrawal-unknown';
-    throw new Error(i18nService.t('coworkQueueSteerOutcomeUnknown'));
+    throw new QueuedInputOutcomeUnknownError();
   }
   source.status = 'withdrawn';
 }

@@ -2,7 +2,7 @@ import { ArrowTurnDownRightIcon, PencilSquareIcon, TrashIcon } from '@heroicons/
 import { useEffect, useId, useRef, useState } from 'react';
 
 import type { QueuedInputCard, QueuedInputDetail } from '@/libs/openclaw-chat/gateway/input/chat-pending-inputs';
-import type { QueuedInputEditAction } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
+import { type QueuedInputEditAction, QueuedInputOutcomeUnknownError } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
 import { i18nService } from '@/services/i18n';
 
 import { QueuedInputMessage } from './QueuedInputMessage';
@@ -45,6 +45,7 @@ export function QueuedInputCards({
     try {
       await action();
     } catch (error) {
+      if (error instanceof QueuedInputOutcomeUnknownError) return;
       window.dispatchEvent(
         new CustomEvent('app:showToast', {
           detail: error instanceof Error ? error.message : String(error),
@@ -95,10 +96,9 @@ export function QueuedInputCards({
                 {item.text || i18nService.t('coworkQueuedAttachment')}
               </button>
             )}
-            {item.steeringStatus && (
+            {(item.steeringAcknowledged || (item.steeringStatus === 'withdrawn' && busy.has(item.id))) && (
               <span role="status" className="shrink-0 text-xs text-muted">
-                {i18nService.t(item.steeringAcknowledged ? 'coworkQueueSteering' : item.steeringStatus === 'withdrawn'
-                  ? 'coworkQueueSteerUnsent' : 'coworkQueueSteerPending')}
+                {i18nService.t(item.steeringAcknowledged ? 'coworkQueueSteering' : 'coworkQueueSending')}
               </span>
             )}
             {onSteer && (((item.canSteer || item.awaitingSteer) && hasActiveRun) || item.steeringStatus === 'withdrawn') && (
@@ -208,9 +208,9 @@ function QueuedInputEditor({
         }}
       />
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {(uncertain || editor.status === 'edit-stale' || editor.movesBehindQueuedInputs) && (
+        {!uncertain && (editor.status === 'edit-stale' || editor.movesBehindQueuedInputs) && (
           <span role="status" className="mr-auto text-xs text-muted">
-            {i18nService.t(uncertain ? 'coworkQueueSteerPending' : editor.status === 'edit-stale'
+            {i18nService.t(editor.status === 'edit-stale'
               ? 'coworkQueueEditStale' : editor.status === 'withdrawn'
                 ? 'coworkQueueEditRestorePositionHint' : 'coworkQueueEditPositionHint')}
           </span>

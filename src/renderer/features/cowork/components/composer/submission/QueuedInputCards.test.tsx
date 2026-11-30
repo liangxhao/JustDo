@@ -79,6 +79,58 @@ test('shows steering before native confirmation and guides only the confirmed se
   await waitFor(() => expect(guide.disabled).toBe(false));
 });
 
+test('shows sending during transfer and only offers recovery when the replacement was not sent', async () => {
+  let finish!: () => void;
+  const onSteer = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const props = { onSteer, onWithdraw: vi.fn(), hasActiveRun: true };
+  const item = { id: 'selected', text: 'Guide this', canWithdraw: true };
+  const { rerender } = render(<QueuedInputCards {...props} items={[{ ...item, canSteer: true }]} />);
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkQueueSteer') }));
+
+  rerender(<QueuedInputCards {...props} items={[{ ...item, steeringStatus: 'withdrawn' }]} />);
+  expect(screen.getByRole('status').textContent).toBe(i18nService.t('coworkQueueSending'));
+  const restore = screen.getByRole<HTMLButtonElement>('button', { name: i18nService.t('coworkQueueSteerRestore') });
+  expect(restore.disabled).toBe(true);
+
+  finish();
+  await waitFor(() => expect(restore.disabled).toBe(false));
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
+test.each(['withdrawal-unknown', 'send-unknown'] as const)(
+  'retains the message without a status action when it is %s', steeringStatus => {
+    const item = { id: 'selected', text: 'Guide this', canWithdraw: true, steeringStatus };
+    render(<QueuedInputCards items={[item]} hasActiveRun onSteer={vi.fn()} onWithdraw={vi.fn()} />);
+
+    expect(screen.getByText(item.text)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getAllByRole('button')).toEqual([
+      screen.getByRole('button', { name: i18nService.t('coworkQueueSteerDismiss') }),
+    ]);
+  },
+);
+
+test('keeps an unresolved edit copyable and allows closing it', async () => {
+  const onEdit = vi.fn(async () => {});
+  render(<QueuedInputCards
+    items={[{ id: 'selected', text: 'Original', canWithdraw: false,
+      editing: { status: 'send-unknown', movesBehindQueuedInputs: true } }]}
+    onEdit={onEdit} getEditText={() => 'Edited draft'} onWithdraw={vi.fn()}
+  />);
+
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: i18nService.t('coworkQueueEdit') });
+  expect(editor.value).toBe('Edited draft');
+  expect(editor.readOnly).toBe(true);
+  expect(screen.queryByRole('status')).toBeNull();
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: i18nService.t('coworkQueueEditSave') });
+  const close = screen.getByRole<HTMLButtonElement>('button', { name: i18nService.t('coworkQueueEditClose') });
+  expect(save.disabled).toBe(true);
+  expect(screen.getAllByRole('button')).toEqual([close, save]);
+  fireEvent.click(close);
+  expect(onEdit).toHaveBeenCalledExactlyOnceWith('selected', { kind: 'cancel' });
+  await waitFor(() => expect(close.disabled).toBe(false));
+});
+
 test('edits the selected row in place and submits the draft or cancellation', async () => {
   const onEdit = vi.fn(async () => {});
   const onEditTextChange = vi.fn();

@@ -25,6 +25,7 @@ export interface PersistedTimelineView {
   minimapKeySignature: string;
   assistantTurnOpen: boolean;
   assistantTurnOpenBeforeLast: boolean;
+  activeRunId: string | null;
   activeInsertion: {
     precedingRows: readonly VisibleTimelineRow[];
     followingRows: readonly VisibleTimelineRow[];
@@ -87,6 +88,7 @@ export class PersistedTimelineRenderCache {
   private source: readonly PersistedTimelineItem[] | null = null;
   private protectTrailingTurn = false;
   private foldUnresolvedTools = false;
+  private activeRunId: string | null = null;
   private activeBeforeMessageId: string | null = null;
   private cached: PersistedTimelineView | null = null;
   private buildRevision = 0;
@@ -102,8 +104,9 @@ export class PersistedTimelineRenderCache {
   ): PersistedTimelineView {
     const protectTrailingTurn = options.protectTrailingTurn ?? false;
     const foldUnresolvedTools = options.foldUnresolvedTools ?? false;
+    const activeRunId = options.activeRunId ?? null;
     if (this.source === timeline && this.protectTrailingTurn === protectTrailingTurn &&
-      this.foldUnresolvedTools === foldUnresolvedTools &&
+      this.foldUnresolvedTools === foldUnresolvedTools && this.activeRunId === activeRunId &&
       this.activeBeforeMessageId === activeBeforeMessageId && this.cached)
       return this.cached;
 
@@ -124,6 +127,7 @@ export class PersistedTimelineRenderCache {
     this.source = timeline;
     this.protectTrailingTurn = protectTrailingTurn;
     this.foldUnresolvedTools = foldUnresolvedTools;
+    this.activeRunId = activeRunId;
     this.activeBeforeMessageId = activeBeforeMessageId;
     this.cached = {
       timeline: coalesced,
@@ -136,6 +140,7 @@ export class PersistedTimelineRenderCache {
       minimapKeySignature: minimapEntries.map(entry => entry.key).join('|'),
       assistantTurnOpen: endsWithOpenAssistantTurn(coalesced),
       assistantTurnOpenBeforeLast: endsWithOpenAssistantTurn(coalesced.slice(0, -1)),
+      activeRunId,
       activeInsertion: precedingRows && {
         precedingRows,
         followingRows: rows.slice(followingIndex),
@@ -150,6 +155,7 @@ export class PersistedTimelineRenderCache {
     this.source = null;
     this.protectTrailingTurn = false;
     this.foldUnresolvedTools = false;
+    this.activeRunId = null;
     this.activeBeforeMessageId = null;
     this.cached = null;
     this.buildRevision += 1;
@@ -211,7 +217,7 @@ export function projectIncrementalTimelineView(params: {
       ...prefix,
       ...(seamRow ? [seamRow] : []),
       ...activeRows,
-    ], { foldUnresolvedTools: params.foldUnresolvedTools });
+    ], { foldUnresolvedTools: params.foldUnresolvedTools, activeRunId: persisted.activeRunId });
     // Unfolded live rows must stay in their existing keyed render lane (for
     // example, an expanded compaction divider awaiting native history).
     const prefixRows = new Set(prefix);

@@ -83,6 +83,32 @@ describe('PersistedTimelineRenderCache', () => {
     ]);
   });
 
+  test('rebuilds the disclosure when native history remains stable and a queued successor becomes active', () => {
+    const guide = { role: 'user', content: 'Guide', __openclaw: {
+      id: 'guide', seq: 2, idempotencyKey: 'steer:user', steerTargetRunId: 'run-live',
+    } };
+    const answer = { role: 'assistant', content: 'Final', stopReason: 'stop',
+      __openclaw: { id: 'final', runId: 'run-live' } };
+    const next = { role: 'user', content: 'Ordinary followup',
+      __openclaw: { id: 'next', seq: 4, idempotencyKey: 'justdo-queue-next:user' } };
+    const timeline = projectPersistedTimeline([{ role: 'user', content: 'Original' }, guide, answer, next]);
+    const cache = new PersistedTimelineRenderCache();
+
+    const live = cache.get(timeline, { protectTrailingTurn: true, activeRunId: 'run-live' });
+    expect(live.rows.map(row => row.item.kind)).toEqual([
+      'history-message', 'history-message', 'history-message', 'history-message',
+    ]);
+    const handedOff = cache.get(timeline, { protectTrailingTurn: true, activeRunId: 'native-successor' });
+    expect(handedOff.rows.map(row => row.item)).toMatchObject([
+      { kind: 'history-message' },
+      { kind: 'completed-process', items: [{ kind: 'history-message', message: guide }] },
+      { kind: 'history-message', message: answer },
+      { kind: 'history-message', message: next },
+    ]);
+    expect(handedOff.minimapPrefix.map(entry => entry.userText)).toEqual(['Original']);
+    expect(handedOff.minimapTail?.userText).toBe('Ordinary followup');
+  });
+
   test.each([false, true])('replaces an unknown historical result with its real native receipt (failure: %s)', failed => {
     const cache = new PersistedTimelineRenderCache();
     const call = {

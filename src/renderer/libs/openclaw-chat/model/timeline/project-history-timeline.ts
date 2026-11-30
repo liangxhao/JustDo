@@ -28,6 +28,7 @@ import {
 } from '../../pipeline/native-mcp-app';
 import { type ThinkingItem, type ToolItem } from '../chat-transcript-state';
 import { deterministicHistoryKey } from '../history/history-reconciler';
+import { readCommittedSteerTargetRunId } from '../history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '../history/session-message-apply';
 import {
   hasToolResultPayload,
@@ -77,6 +78,7 @@ export type PersistedTimelineItem =
       modelRef?: string;
       runState?: SessionRunTiming['state'];
       runReceiptId?: string;
+      steerTargetSettled?: true;
     }
   | {
       kind: 'phase-boundary';
@@ -432,6 +434,12 @@ export function projectPersistedTimeline(
       key,
       message,
     };
+    const steerTarget = readCommittedSteerTargetRunId(message);
+    const targetTiming = steerTarget ? timingByRunId.get(steerTarget) : null;
+    if (steerTarget && targetTiming?.rootRunId === steerTarget &&
+        targetTiming.state !== 'running' && targetTiming.executionTiming) {
+      item.steerTargetSettled = true;
+    }
     if (timing && timing.state !== 'running') receiptByMessageKey.set(key, timing);
     projected.push(item);
   };
@@ -757,12 +765,11 @@ export function projectPersistedTimeline(
     const matchingTiming = runIds.length === 1 ? timingByRunId.get(runId) : null;
     const matchingToolTiming = toolTimingByRootRunId.get(runId);
     if (role === 'user') {
+      const steerTarget = readCommittedSteerTargetRunId(outerMessage);
       toolEpoch += 1;
       const inputKey = readCommittedUserInputKey(message);
       const inputTiming = inputKey ? timingByInputKey.get(inputKey) : undefined;
       // Steering has its own input key and preserves the target run's identity.
-      const steerTarget = inputKey && typeof marker?.steerTargetRunId === 'string'
-        ? marker.steerTargetRunId : undefined;
       if (steerTarget) {
         turnTiming = runIds.length === 0 || (runIds.length === 1 && runId === steerTarget)
           ? timingByRunId.get(steerTarget) ?? null : null;

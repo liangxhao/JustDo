@@ -62,6 +62,64 @@ function question(key: string): QuestionPresentationTimelineItem {
 }
 
 describe('foldCompletedProcessRows', () => {
+  test('keeps a guide visible during its run and folds it in native order once history takes over', () => {
+    const runId = 'run-1';
+    const tool = (id: string) => [
+      { role: 'assistant', stopReason: 'toolUse', __openclaw: { runId, id: `call-${id}` },
+        content: [{ type: 'toolCall', id, name: 'read' }] },
+      { role: 'toolResult', toolCallId: id, toolName: 'read', __openclaw: { runId, id: `result-${id}` },
+        content: 'Read result.' },
+    ];
+    const prompt = { role: 'user', content: 'Original request' };
+    const guide = { role: 'user', content: 'Read the newer file', __openclaw: {
+      id: 'guide', seq: 4, idempotencyKey: 'steer-input:user', steerTargetRunId: runId,
+    } };
+    const final = { role: 'assistant', content: 'Final answer', stopReason: 'stop', __openclaw: { runId, id: 'final' } };
+    const next = { role: 'user', content: 'Queued followup', __openclaw: {
+      id: 'next', seq: 8, idempotencyKey: 'justdo-queue-next:user',
+    } };
+    const rows = prepareVisibleTimelineRows(projectPersistedTimeline([
+      prompt, ...tool('before'), guide, ...tool('after'), final, next,
+    ]));
+
+    const live = foldCompletedProcessRows(rows, { protectTrailingTurn: true, activeRunId: runId });
+    expect(live.some(row => row.item.kind === 'history-message' && row.item.message === guide)).toBe(true);
+    const guideRow = rows.find(row => row.item.kind === 'history-message' && row.item.message === guide)!;
+    const keptVisible = foldCompletedProcessRows(rows, { keepVisibleKeys: new Set([guideRow.item.key]) });
+    expect(keptVisible).toContain(guideRow);
+    const settled = foldCompletedProcessRows(rows);
+    expect(settled.map(row => row.item)).toMatchObject([
+      { kind: 'history-message', message: prompt },
+      { kind: 'completed-process', items: [
+        { kind: 'process-summary', items: [{ toolCallId: 'before' }] },
+        { kind: 'history-message', message: guide },
+        { kind: 'process-summary', items: [{ toolCallId: 'after' }] },
+      ] },
+      { kind: 'history-message', message: final },
+      { kind: 'history-message', message: next },
+    ]);
+  });
+
+  test('requires exact settlement to fold a guide without its own delivered reply', () => {
+    const guide = { role: 'user', content: 'Try the second source', __openclaw: {
+      id: 'guide', seq: 2, idempotencyKey: 'steer-input:user', steerTargetRunId: 'run-1',
+    } };
+    const foreignReply = { role: 'assistant', content: 'Another answer', stopReason: 'stop',
+      __openclaw: { runId: 'run-2', id: 'foreign-reply' } };
+    const history = [guide, foreignReply];
+    const before = foldCompletedProcessRows(prepareVisibleTimelineRows(projectPersistedTimeline(history)));
+    expect(before.map(row => row.item.kind)).toEqual(['history-message', 'history-message']);
+
+    const settled = projectPersistedTimeline(history, [{
+      id: 'receipt', sessionId: 'session-1', rootRunId: 'run-1', clientTurnId: 'original',
+      startedAt: 1000, endedAt: 2000, executionTiming: { startedAt: 1000, endedAt: 2000 }, state: 'aborted',
+    }]);
+    expect(foldCompletedProcessRows(prepareVisibleTimelineRows(settled)).map(row => row.item)).toMatchObject([
+      { kind: 'completed-process', items: [{ kind: 'history-message', message: guide }] },
+      { kind: 'history-message', message: foreignReply },
+    ]);
+  });
+
   test('folds a restored nested family together before a final reply when its child result is missing', () => {
     const history = [
       {

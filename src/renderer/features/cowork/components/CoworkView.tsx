@@ -212,6 +212,7 @@ import type {
 } from '@/libs/openclaw-chat/gateway/chat-controller';
 import type { QueuedInputSnapshot } from '@/libs/openclaw-chat/gateway/input/chat-pending-inputs';
 import { fingerprintChatInput } from '@/libs/openclaw-chat/gateway/input/chat-queued-input';
+import type { QueuedInputActionGuard } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
 import type {
   SessionSummaryResources,
   SummaryResource,
@@ -1107,6 +1108,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   const currentSessionAgent = currentSession
     ? (agentState.agents.find(agent => agent.id === currentSession.agentId) ?? null)
     : null;
+  const queuedInputBlockedRef = useRef(false);
+  queuedInputBlockedRef.current = isQuestionInputBlocked || currentSessionAgent?.enabled === false;
   const { selectedModel: sessionSelectedModel } = resolveAgentModelSelection({
     agentId: currentSession?.agentId ?? 'main',
     agentModel: currentSessionAgent?.model || '',
@@ -2685,7 +2688,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
 
     const runQueuedInputAction = async (
       action: (chat: JustDoChatWrapperRef, sessionKey: string,
-        assertCurrent: (expectedPermissionMode: string | undefined) => void) => Promise<void>,
+        assertCurrent: QueuedInputActionGuard) => Promise<void>,
     ) => {
       const sessionId = currentSession.id;
       const sessionKey = currentGatewaySessionKey;
@@ -2696,7 +2699,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       }
       const operation = createSessionSubmission();
       operation.sessionKey = sessionKey;
-      const assertCurrent = (expectedPermissionMode: string | undefined) => {
+      const assertCurrent: QueuedInputActionGuard = (expectedPermissionMode, phase) => {
         const selected = store.getState().cowork.currentSession;
         if (expectedPermissionMode &&
             toOpenClawSessionPermissionMode(resolvePermissionMode(selected?.permissionMode)) !== expectedPermissionMode) {
@@ -2706,7 +2709,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             currentSessionIdRef.current !== sessionId ||
             currentGatewaySessionKeyRef.current !== sessionKey || chatWrapperRef.current !== chat ||
             sessionTranscriptMutationRef.current || pendingPlanSessionIdRef.current === sessionId ||
-            !promptInputRef.current?.canQueueFollowup()) {
+            selected.external?.readOnly || queuedInputBlockedRef.current ||
+            !promptInputRef.current?.canQueueFollowup(phase === 'dispatch')) {
           throw new Error(i18nService.t('coworkQueueUnavailable'));
         }
       };
@@ -3824,7 +3828,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                           if (action.kind === 'cancel' &&
                               chatWrapperRef.current?.closeQueuedInputEdit(inputId, queuedInputs.sessionKey)) return;
                           await runQueuedInputAction((chat, sessionKey, assertCurrent) =>
-                            chat.editQueuedInput(inputId, sessionKey, action, assertCurrent)
+                            chat.editQueuedInput(inputId, sessionKey, action, permission => assertCurrent(permission, 'prepare'))
                           );
                         }}
                         getEditText={inputId =>

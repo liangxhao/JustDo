@@ -96,6 +96,21 @@ describe('optimistic history tail ownership', () => {
     ).toBeNull();
   });
 
+  test('restores committed guides for the active run without adopting its output or a queued successor', () => {
+    const state = createChatTranscriptState('session-1', 'sid-1');
+    const turn = beginAssistantTurn(state, { runId: 'run-current', startedAt: 1000 }, dependencies);
+    const original = { role: 'user', content: 'Original', __openclaw: { runId: turn.runId } };
+    const guide = { role: 'user', content: 'Change direction', __openclaw: {
+      id: 'guide', seq: 3, idempotencyKey: 'steer-input:user', steerTargetRunId: turn.runId,
+    } };
+    const later = { role: 'user', content: 'Queued next', __openclaw: {
+      id: 'queued', seq: 4, idempotencyKey: 'justdo-queue-next:user',
+    } };
+    const history = [original, { role: 'assistant', content: 'Live output', runId: turn.runId }, guide, later];
+
+    expect(projectInitialHistoryForActiveTurn(history, turn)).toEqual([original, guide]);
+  });
+
   test('retains a failure until native history has the same run error', () => {
     const state = createChatTranscriptState('session-1', 'sid-1');
     const turn = beginAssistantTurn(state, { runId: 'run-current' }, dependencies);

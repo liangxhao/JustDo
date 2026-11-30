@@ -88,6 +88,20 @@ export function readActiveTurnMessageRunId(message: unknown): string | null {
   return null;
 }
 
+/** An input becomes a steer only after OpenClaw stamps its durable user entry. */
+export function readCommittedSteerTargetRunId(message: unknown): string | null {
+  const outer = asRecord(message);
+  const record = asRecord(outer?.message) ?? outer;
+  const marker = asRecord(record?.__openclaw) ?? asRecord(outer?.__openclaw);
+  const key = marker?.idempotencyKey ?? record?.idempotencyKey ?? outer?.idempotencyKey;
+  if (messageRole(message) !== 'user' || isLocallyOptimisticHistoryTail(message) ||
+      marker?.importedFrom || marker?.cliSessionId || marker?.externalId ||
+      typeof marker?.id !== 'string' || !marker.id.trim() ||
+      typeof marker.seq !== 'number' || !Number.isSafeInteger(marker.seq) || marker.seq <= 0 ||
+      typeof key !== 'string' || !key.trim() || typeof marker.steerTargetRunId !== 'string') return null;
+  return marker.steerTargetRunId.trim() || null;
+}
+
 /** Anchor live output above a later committed input or successor response. */
 export function readMessageFollowingActiveTurn(messages: readonly unknown[], runId: string): string | null {
   let lastOwnedSequence = 0;
@@ -101,8 +115,7 @@ export function readMessageFollowingActiveTurn(messages: readonly unknown[], run
     const role = messageRole(message);
     // A committed steer has its own input identity but belongs to the run the
     // Gateway stamped after injection, not a successor turn.
-    const steerTarget = role === 'user' && typeof marker.steerTargetRunId === 'string' &&
-      !marker.importedFrom && !marker.cliSessionId && !marker.externalId ? marker.steerTargetRunId : null;
+    const steerTarget = readCommittedSteerTargetRunId(message);
     const owner = steerTarget ?? readActiveTurnMessageRunId(message);
     if ((role === 'user' || role === 'assistant') && owner === runId) {
       lastOwnedSequence = sequence;
@@ -124,11 +137,15 @@ export function projectInitialHistoryForActiveTurn(
   turn: AssistantTurn,
   startedAt = turn.startedAt,
 ): unknown[] | null {
+  const withCommittedSteers = (end: number) => [
+    ...messages.slice(0, end),
+    ...messages.slice(end).filter(message => readCommittedSteerTargetRunId(message) === turn.runId),
+  ];
   const runIndex = messages.findIndex(
     message => readActiveTurnMessageRunId(message) === turn.runId,
   );
   if (runIndex >= 0) {
-    return messages.slice(0, runIndex + (messageRole(messages[runIndex]) === 'user' ? 1 : 0));
+    return withCommittedSteers(runIndex + (messageRole(messages[runIndex]) === 'user' ? 1 : 0));
   }
   const timestamp = (message: unknown): number | null => {
     const outer = asRecord(message);
@@ -139,7 +156,7 @@ export function projectInitialHistoryForActiveTurn(
   };
   const activeIndex = messages.findIndex(message => (timestamp(message) ?? -1) >= startedAt);
   if (activeIndex >= 0) {
-    return messages.slice(0, activeIndex + (messageRole(messages[activeIndex]) === 'user' ? 1 : 0));
+    return withCommittedSteers(activeIndex + (messageRole(messages[activeIndex]) === 'user' ? 1 : 0));
   }
   // An unscoped, undated row cannot be proven older than the executing turn.
   return messages.every(message => timestamp(message) !== null) ? messages : null;

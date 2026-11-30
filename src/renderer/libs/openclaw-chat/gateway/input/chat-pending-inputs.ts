@@ -19,6 +19,7 @@ import {
 } from './chat-queued-input';
 import {
   canEditQueuedInput, canSteerQueuedInput, queuedSteeringReceiptIds, queuedSteeringRecoveryRows, reconcileQueuedSteering,
+  unconfirmedQueuedSteeringRunIds,
 } from './chat-queued-input-steering';
 
 type PendingView = {
@@ -38,6 +39,7 @@ type PendingView = {
 // A new history snapshot replaces this view; nothing survives a renderer reload.
 const views = new WeakMap<ChatState, PendingView>();
 const QUEUE_CONFIRMATION_DELAYS_MS = [120, 240, 480, 960];
+const QUEUE_CONFIRMATION_TIMEOUT_MS = 1_500;
 // Native custody also stages ordinary sends before transcript persistence.
 // Only native queue membership or our stable followup admission identity
 // establishes that an input belongs in the composer queue cards.
@@ -254,8 +256,9 @@ export async function refreshNativePendingInputs(
     if (!isScopeCurrent(state, view)) return;
     view.items = recovered.filter(input => !input.runId || !view.withdrawnRunIds.has(input.runId));
     view.withdrawnRunIds.clear();
+    for (const id of unconfirmedQueuedSteeringRunIds(state)) awaitingQueue.add(id);
     onChange();
-    void confirmNativeQueueMembership(state, view, awaitingQueue, onChange, onConsumed);
+    if (awaitingQueue.size) void confirmNativeQueueMembership(state, view, awaitingQueue, onChange, onConsumed);
   } catch {
     if (isScopeCurrent(state, view)) {
       view.items = [];
@@ -288,7 +291,7 @@ async function confirmNativeQueueMembership(
       try {
         const response = asRecord(await client.request('chat.history', {
           sessionKey: view.sessionKey, limit: 1, maxChars: 500_000, inputRunIds: batch,
-        }));
+        }, { timeoutMs: QUEUE_CONFIRMATION_TIMEOUT_MS }));
         if (!isScopeCurrent(state, view) || response?.sessionId !== sessionId) return;
         const receipts = response.inputReceipts;
         if (!Array.isArray(receipts)) continue;
@@ -329,15 +332,21 @@ async function confirmNativeQueueMembership(
         const changed = items.length !== view.items.length || items.some((item, index) => item !== view.items[index]);
         const retired = view.items.some(item => item.runId && batch.includes(item.runId) &&
           !items.some(current => current.runId === item.runId));
+        const unconfirmedBefore = unconfirmedQueuedSteeringRunIds(state).filter(id => batch.includes(id));
         view.items = items;
         reconcileQueuedSteering(state, receipts, batch, items);
         if (committed.length) recoverQueuedInputsFromMessages(state, sessionId, committed);
+        // Missing evidence may mean admission or withdrawal is still in flight.
+        const unconfirmed = new Set(unconfirmedQueuedSteeringRunIds(state));
+        for (const id of unconfirmedBefore) {
+          if (unconfirmed.has(id)) awaiting.add(id);
+        }
         const unseenCommitted = [...committedKeys].some(key =>
           !state.chatMessages.some(message => readCommittedUserInputKey(message) === key));
         if (retired || unseenCommitted || records.some(receipt => hasUnseenConsumedInput(state, receipt))) {
           onConsumed();
         }
-        if (changed || custodyChanged || committed.length) {
+        if (changed || custodyChanged || committed.length || unconfirmedBefore.some(id => !unconfirmed.has(id))) {
           view.revision += 1;
           onChange();
         }

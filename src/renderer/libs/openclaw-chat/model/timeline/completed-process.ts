@@ -3,7 +3,7 @@ import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 import { getTranscriptMedia } from '../../attachments';
 import { extractTextCached } from '../../pipeline/message-extract';
 import { normalizeMessage } from '../../pipeline/message-normalizer';
-import { readActiveTurnMessageRunId } from '../history/optimistic-history-tail';
+import { readActiveTurnMessageRunId, readCommittedSteerTargetRunId } from '../history/optimistic-history-tail';
 import { readTranscriptIdentity } from '../history/transcript-identity';
 import { asToolRecord, unwrapToolMessage } from '../tools/tool-message-adapter';
 import { projectProcessNesting, toolOutcome } from '../tools/tool-presentation';
@@ -162,6 +162,105 @@ export interface ProcessFoldOptions {
   keepVisibleKeys?: ReadonlySet<string>;
   /** A host may fold unresolved persisted tools without settling a Tool or run. */
   foldUnresolvedTools?: boolean;
+  /** Retain live steering messages until the display turn hands off to native history. */
+  activeRunId?: string | null;
+}
+
+function steerTarget(item: VisibleTimelineItem): string | null {
+  return item.kind === 'history-message' ? readCommittedSteerTargetRunId(item.message) : null;
+}
+
+function processRunId(item: SourceTimelineItem, alreadyFolded = false): string | null {
+  if (item.kind === 'live-process')
+    return item.origin === 'persisted' && item.item.status !== 'running' ? item.item.runId : null;
+  if (item.kind === 'history-message') {
+    const target = steerTarget(item);
+    if (target) return alreadyFolded ? target : null;
+    if (!canFold(item) || item.runReceiptId || (!alreadyFolded && nativeAnswerSource(item))) return null;
+    return readActiveTurnMessageRunId(item.message);
+  }
+  if (item.kind === 'process-summary' && canFold(item, alreadyFolded)) {
+    const id = item.items[0]?.runId;
+    return id && item.items.every(process => process.runId === id) ? id : null;
+  }
+  if ((item.kind === 'progress-receipt' || item.kind === 'question-presentation') &&
+      item.item.status !== 'running') return item.item.runId;
+  return null;
+}
+
+function adjacentProcessRunId(item: VisibleTimelineItem): string | null {
+  if (item.kind !== 'completed-process') return processRunId(item);
+  const id = item.items[0] && processRunId(item.items[0], true);
+  return id && item.items.every(child => processRunId(child, true) === id) ? id : null;
+}
+
+/** Fold only within the persisted order. A foreign run or a delivered answer stays a boundary. */
+function foldSettledSteering(rows: VisibleTimelineRow[], options: ProcessFoldOptions): VisibleTimelineRow[] {
+  if (!rows.some(row => steerTarget(row.item))) return rows;
+  const result: VisibleTimelineRow[] = [];
+  let segment: VisibleTimelineRow[] = [];
+  const flushSegment = (protectedTurn = false) => {
+    if (!segment.some(row => steerTarget(row.item))) {
+      result.push(...segment);
+      segment = [];
+      return;
+    }
+    const deliveredAt = new Map<string, number>();
+    segment.forEach(({ item }, index) => {
+      if (item.kind !== 'history-message') return;
+      const answer = nativeAnswerSource(item);
+      const message = assistantMessage(item);
+      if (answer && (answer.explicitFinal || item.runState === 'completed' ||
+          (message?.stopReason ?? message?.stop_reason) === 'stop')) {
+        deliveredAt.set(answer.runId, index);
+      }
+    });
+    const owners = segment.map(({ item }, index) => {
+      if (options.keepVisibleKeys?.has(item.key)) return { runId: null, steer: false };
+      const target = steerTarget(item);
+      if (!target) return { runId: adjacentProcessRunId(item), steer: false };
+      if (item.kind !== 'history-message' || target === options.activeRunId ||
+          (protectedTurn && !options.activeRunId) ||
+          (!item.steerTargetSettled && (deliveredAt.get(target) ?? -1) <= index)) {
+        return { runId: null, steer: false };
+      }
+      return { runId: target, steer: true };
+    });
+    for (let start = 0; start < segment.length;) {
+      const { runId, steer } = owners[start];
+      let end = start + 1;
+      let includesSteer = steer;
+      while (runId && end < segment.length && owners[end].runId === runId) {
+        includesSteer ||= owners[end].steer;
+        end += 1;
+      }
+      const runRows = segment.slice(start, end);
+      if (includesSteer) {
+        const items = unfoldProcessItems(runRows.map(row => row.item));
+        result.push({
+          item: { kind: 'completed-process', key: `completed-process:${items[items.length - 1].key}`, items },
+          showAvatar: runRows.some(row => row.showAvatar),
+          showFooter: false,
+        });
+      } else {
+        result.push(...runRows);
+      }
+      start = end;
+    }
+    segment = [];
+  };
+  for (const row of rows) {
+    const { item } = row;
+    if (item.kind === 'phase-boundary' || (item.kind === 'history-message' &&
+        unwrapToolMessage(item.message)?.role === 'user' && !steerTarget(item))) {
+      flushSegment();
+      result.push(row);
+    } else {
+      segment.push(row);
+    }
+  }
+  flushSegment(options.protectTrailingTurn);
+  return result;
 }
 
 /** Presentation only: user/phase boundaries group rows without claiming a run outcome. */
@@ -337,7 +436,7 @@ export function foldCompletedProcessRows(
     }
   }
   flushQuestions();
-  return folded;
+  return foldSettledSteering(folded, options);
 }
 
 export function unfoldProcessItems(items: readonly VisibleTimelineItem[]): SourceTimelineItem[] {

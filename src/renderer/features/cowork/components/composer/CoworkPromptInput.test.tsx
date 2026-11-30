@@ -2,6 +2,7 @@
 import type { OpenClawModelsListResult } from '@shared/openclaw/models';
 import { ProviderName } from '@shared/providers/constants';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createRef } from 'react';
 import { flushSync } from 'react-dom';
 import { Provider, useSelector } from 'react-redux';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -15,7 +16,7 @@ import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
 import { readAppInput } from '../../../../../../plugins/extensions/runtime-services/contracts/app-input';
-import CoworkPromptInput from './CoworkPromptInput';
+import CoworkPromptInput, { type CoworkPromptInputRef } from './CoworkPromptInput';
 import * as composerModelSelection from './selection/selectComposerModel';
 const desktop = vi.hoisted(() => ({
   modes: [] as AppMode[],
@@ -93,6 +94,45 @@ afterEach(() => {
   store.dispatch(setSelectedModel(originalSelectedModel));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+test('lets an approved queue transfer continue while the composer is disabled for a history read', async () => {
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal: null }),
+      getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  const ref = createRef<CoworkPromptInputRef>();
+  const queue = vi.fn();
+  const submit = vi.fn();
+  const composer = (disabled: boolean, awaitingRetry = false) => (
+    <Provider store={store}>
+      <CoworkPromptInput
+        ref={ref}
+        sessionId="queue-transfer"
+        onSubmit={submit}
+        onQueue={queue}
+        disabled={disabled}
+        isStreaming={!awaitingRetry}
+        automaticRetryActive={awaitingRetry}
+      />
+    </Provider>
+  );
+  const { rerender } = render(composer(false));
+  await waitFor(() => expect(ref.current?.canQueueFollowup()).toBe(true));
+
+  rerender(composer(true));
+  expect(ref.current?.canQueueFollowup()).toBe(false);
+  expect(ref.current?.canQueueFollowup(true)).toBe(true);
+
+  rerender(composer(true, true));
+  expect(ref.current?.canQueueFollowup(true)).toBe(false);
 });
 
 test('offers Stop during automatic retry before a native run starts, even with a draft', async () => {

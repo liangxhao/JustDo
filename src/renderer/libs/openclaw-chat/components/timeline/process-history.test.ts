@@ -1056,6 +1056,71 @@ describe('completed chat process history', () => {
     expect(chat.messages).toBe(messages);
   });
 
+  test('reveals a completed steer in native tool order and keeps the queued followup outside', async () => {
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    const runId = 'steered-run';
+    const tool = (id: string, seq: number): GatewayMessage[] => [
+      {
+        role: 'assistant', stopReason: 'toolUse', __openclaw: { id: `${id}-call`, seq, runId },
+        content: [{ type: 'toolCall', id, name: 'read', arguments: { path: `${id}.md` } }],
+      },
+      {
+        role: 'toolResult', toolCallId: id, toolName: 'read', content: 'Read complete.',
+        __openclaw: { id: `${id}-result`, seq: seq + 1, runId },
+      },
+    ];
+    chat.messages = [
+      { role: 'user', content: 'Read the files.', __openclaw: { id: 'original', seq: 1, runId } },
+      ...tool('before-guide', 2),
+      {
+        role: 'user', content: 'Use **the new scope**.',
+        __openclaw: { id: 'guide', seq: 4, idempotencyKey: 'justdo-queue-guide:user', steerTargetRunId: runId },
+      },
+      ...tool('after-guide', 5),
+      { role: 'assistant', stopReason: 'stop', content: 'Result delivered.', __openclaw: { id: 'final', seq: 7, runId } },
+      {
+        role: 'user', content: 'Next queued task.',
+        __openclaw: { id: 'queued', seq: 8, idempotencyKey: 'justdo-queue-next:user' },
+      },
+    ];
+    document.body.append(chat);
+    await chat.updateComplete;
+
+    const root = chat.shadowRoot!;
+    const disclosure = root.querySelector<HTMLDetailsElement>('.completed-process')!;
+    expect(root.querySelectorAll('.completed-process')).toHaveLength(1);
+    expect(disclosure.open).toBe(false);
+    expect(root.querySelector('[data-entry-id="guide"]')).toBeNull();
+
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
+    try {
+      expect(chat.revealMessage('guide')).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalledOnce();
+    } finally {
+      if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+
+    expect(disclosure.open).toBe(true);
+    const guidance = disclosure.querySelector('[data-entry-id="guide"]')!;
+    expect(guidance.textContent).toContain('Use the new scope.');
+    expect(guidance.querySelector('strong')?.textContent).toBe('the new scope');
+    expect(root.querySelectorAll('[data-entry-id="guide"]')).toHaveLength(1);
+    const children = [...disclosure.querySelectorAll('.completed-process__items > .history-viewport-row')];
+    expect(children).toHaveLength(3);
+    expect(children[0].querySelector('.process-summary-group')?.textContent).toContain('before-guide.md');
+    expect(children[1].contains(guidance)).toBe(true);
+    expect(children[2].querySelector('.process-summary-group')?.textContent).toContain('after-guide.md');
+    const final = root.querySelector('[data-entry-id="final"]')!;
+    const queued = root.querySelector('[data-entry-id="queued"]')!;
+    expect(final.closest('.completed-process')).toBeNull();
+    expect(queued.closest('.completed-process')).toBeNull();
+    expect(queued.textContent).toContain('Next queued task.');
+    expect(final.compareDocumentPosition(queued) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   test('message navigation opens the process disclosure before scrolling', async () => {
     const chat = createChat();
     await inspectProcessHistory(chat);

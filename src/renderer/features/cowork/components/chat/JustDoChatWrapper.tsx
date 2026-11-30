@@ -59,7 +59,9 @@ import {
   rememberDirectInput,
   type RetainedDirectInput,
 } from '@/libs/openclaw-chat/gateway/input/chat-queued-input';
-import type { QueuedInputEditAction } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
+import type {
+  QueuedInputActionGuard, QueuedInputEditAction,
+} from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
 import { dispatchInitialTurn } from '@/libs/openclaw-chat/gateway/input/initial-turn-dispatch';
 import {
   resolveSummaryArtifactResource,
@@ -148,7 +150,7 @@ export interface JustDoChatWrapperRef {
     assertCurrent: (expectedPermissionMode: string | undefined) => void) => Promise<void>;
   steerQueuedInput: (
     inputId: string, expectedSessionKey: string, expectedRunId: string | null, restore: boolean,
-    assertCurrent: (expectedPermissionMode: string | undefined) => void,
+    assertCurrent: QueuedInputActionGuard,
   ) => Promise<void>;
   hasUnconfirmedQueuedInput: () => boolean;
   rememberDirectInput: (input: RetainedDirectInput) => boolean;
@@ -711,11 +713,11 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         steerQueuedInput: async (inputId, expectedSessionKey, expectedRunId, restore, assertCurrent) => {
           const controller = controllerRef.current;
           if (!controller) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
-          await controller.steerQueuedInput(inputId, expectedSessionKey, expectedRunId, restore, expectedPermissionMode => {
+          await controller.steerQueuedInput(inputId, expectedSessionKey, expectedRunId, restore, (expectedPermissionMode, phase) => {
             assertSessionMutationAllowed();
             if (controllerRef.current !== controller)
               throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
-            assertCurrent(expectedPermissionMode);
+            assertCurrent(expectedPermissionMode, phase);
           });
         },
         getQueuedInputEditText: (inputId, expectedSessionKey) => {

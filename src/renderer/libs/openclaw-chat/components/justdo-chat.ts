@@ -939,6 +939,8 @@ export class JustDoChatElement extends LitElement {
       : latestRunTiming;
     const processFoldOptions = {
       foldUnresolvedTools: true,
+      activeRunId: sourceActiveTurn?.runId ??
+        (currentRunTiming?.state === 'running' ? currentRunTiming.rootRunId : undefined),
       protectTrailingTurn: Boolean(
         activeTurn || isStreaming || currentRunTiming?.state === 'running',
       ),

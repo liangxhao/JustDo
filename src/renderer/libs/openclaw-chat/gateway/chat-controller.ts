@@ -176,7 +176,7 @@ import {
 import { hasUnconfirmedQueuedInput, matchInputForRecovery, sendQueuedInput } from './input/chat-queued-input';
 import {
   beginQueuedInputEdit, closeQueuedInputEditLocally, dismissQueuedSteeringRecovery, finishQueuedInputEdit,
-  type QueuedInputEditAction, readQueuedInputEditor, restoreQueuedSteering, steerQueuedInput,
+  type QueuedInputActionGuard, type QueuedInputEditAction, readQueuedInputEditor, restoreQueuedSteering, steerQueuedInput,
 } from './input/chat-queued-input-steering';
 
 function matchesActiveHistoryRun(
@@ -2684,14 +2684,13 @@ export class ChatController {
     expectedSessionKey: string,
     expectedRunId: string | null,
     restore: boolean,
-    assertCurrent: (expectedPermissionMode: string | undefined) => void,
+    assertCurrent: QueuedInputActionGuard,
   ): Promise<void> {
-    const assertReady = (expectedPermissionMode: string | undefined) => {
-      if (!this.state.initialHistoryReady || this.state.sessionKey !== expectedSessionKey ||
-          (!restore && (!expectedRunId || this.getActiveNativeChatRunId() !== expectedRunId))) {
+    const assertReady: QueuedInputActionGuard = (expectedPermissionMode, phase) => {
+      if (this.state.sessionKey !== expectedSessionKey || (phase === 'prepare' && !this.state.initialHistoryReady)) {
         throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
       }
-      assertCurrent(expectedPermissionMode);
+      assertCurrent(expectedPermissionMode, phase);
     };
     try {
       if (restore) {
@@ -2700,7 +2699,19 @@ export class ChatController {
         const input = readLiveQueuedInput(this.state, inputId);
         const position = this.readQueuedInputPosition(inputId);
         if (!input || !position) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
-        await steerQueuedInput(this.state, input, position, assertReady, runId => retireNativeQueuedInput(this.state, runId));
+        if (!expectedRunId) return;
+        await steerQueuedInput(
+          this.state, input, position, assertReady,
+          {
+            isCurrent: () => this.getActiveNativeChatRunId() === expectedRunId,
+            selectMode: () => {
+              const activeRunId = this.getActiveNativeChatRunId();
+              if (activeRunId !== null) return activeRunId === expectedRunId ? 'steer' : 'followup';
+              return this.confirmQueuedSteerTarget(expectedSessionKey, expectedRunId);
+            },
+          },
+          runId => retireNativeQueuedInput(this.state, runId),
+        );
       }
     } finally {
       if (this.state.sessionKey === expectedSessionKey) {
@@ -2708,6 +2719,33 @@ export class ChatController {
         void this.loadHistory(true);
       }
     }
+  }
+
+  private async confirmQueuedSteerTarget(sessionKey: string, runId: string): Promise<'steer' | 'followup'> {
+    const { client, currentSessionId } = this.state;
+    if (!client || !currentSessionId) return 'followup';
+    let session: Record<string, unknown> | undefined;
+    try {
+      const described = await client.request<{ session?: Record<string, unknown> }>(
+        'sessions.describe', { key: sessionKey }, { timeoutMs: 1000 },
+      );
+      session = described?.session;
+    } catch {
+      return 'followup';
+    }
+    const matchesKey = typeof session?.key === 'string' &&
+      normalizeTranscriptSessionKey(session.key) === normalizeTranscriptSessionKey(sessionKey);
+    if ((typeof session?.key === 'string' && !matchesKey) ||
+        (typeof session?.sessionId === 'string' && session.sessionId !== currentSessionId)) {
+      throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+    }
+    const activeRunId = this.getActiveNativeChatRunId();
+    const activeRunIds = session?.activeRunIds;
+    if ((activeRunId === null || activeRunId === runId) &&
+        matchesKey && session?.sessionId === currentSessionId &&
+        session.hasActiveRun === true && Array.isArray(activeRunIds) &&
+        activeRunIds.length === 1 && activeRunIds[0] === runId) return 'steer';
+    return 'followup';
   }
 
   private readQueuedInputPosition(inputId: string) {

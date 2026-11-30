@@ -183,7 +183,7 @@ const getSendShortcutLabel = (value: string): string => {
 
 export interface CoworkPromptInputRef {
   supportsImages: () => boolean;
-  canQueueFollowup: () => boolean;
+  canQueueFollowup: (afterWithdrawal?: boolean) => boolean;
   /** 设置输入框值 */
   setValue: (value: string) => void;
   /** 在当前可见草稿后追加文字，不依赖延迟持久化状态 */
@@ -944,9 +944,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       [commitValue, resetSlashMenuState, ownerWindow],
     );
 
-    const canQueueFollowup = useCallback(() =>
+    const canQueueFollowup = useCallback((afterWithdrawal = false) =>
       !isStopPending() && !goalActionPendingRef.current && !sessionGoalRef.current &&
-      !submissionAvailabilityRef.current.disabled && submissionAvailabilityRef.current.canQueue,
+      submissionAvailabilityRef.current.canQueue && (afterWithdrawal || !submissionAvailabilityRef.current.disabled),
     [isStopPending]);
 
     // 暴露方法给父组件

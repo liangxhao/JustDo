@@ -1,5 +1,6 @@
 import { extractTextCached } from '@/libs/openclaw-chat/pipeline/message-extract';
 
+import { readCommittedSteerTargetRunId } from '../history/optimistic-history-tail';
 import type { VisibleTimelineItem } from './timeline-avatar-state';
 
 export interface ChatMinimapEntry {
@@ -67,6 +68,7 @@ export function projectChatMinimapEntries(
       const role = historyMessageRole(item);
       const message = historyMessagePayload(item);
       if (role === 'user') {
+        if (readCommittedSteerTargetRunId(item.message)) continue;
         activeEntry = {
           key: `minimap:${item.key}`,
           anchorKey: item.key,

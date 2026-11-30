@@ -11,6 +11,7 @@ import {
   refreshNativePendingInputs,
 } from './chat-pending-inputs';
 import { fingerprintChatInput, recordRestagedAudioDirective } from './chat-queued-input';
+import type { QueuedInputActionGuard } from './chat-queued-input-steering';
 
 const sessionKey = 'agent:main:justdo:one';
 const controllers: ChatController[] = [];
@@ -45,7 +46,7 @@ async function queuedSteeringFixture(
   editableText?: string, prepared = editableText ?? 'Original prepared prompt and context', withAttachment = true,
 ) {
   const { controller, request, refresh, event } = fixture();
-  const assertCurrent = vi.fn();
+  const assertCurrent = vi.fn<QueuedInputActionGuard>();
   vi.spyOn(controller, 'getActiveNativeChatRunId').mockReturnValue('justdo-active');
   const attachments = withAttachment ? [{ name: 'input.png', mimeType: 'image/png', base64Data: 'YWJj' }] : [];
   await controller.queueMessage('Visible text', attachments, prepared, sessionKey, 'ask', undefined, undefined, undefined, editableText);
@@ -142,6 +143,89 @@ describe('guiding a queued input', () => {
     expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
   });
 
+  test('leaves the original input in queue when its steer target changed before withdrawal', async () => {
+    const f = await queuedSteeringFixture();
+    vi.mocked(f.controller.getActiveNativeChatRunId).mockReturnValue('justdo-successor');
+
+    await f.steer();
+
+    expect(f.request).not.toHaveBeenCalled();
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([{ id: 'input', canWithdraw: true }]);
+  });
+
+  test('checks history readiness before withdrawal and lets Gateway admit the approved steer afterward', async () => {
+    const f = await queuedSteeringFixture();
+    f.controller.state.initialHistoryReady = false;
+    await expect(f.steer()).rejects.toThrow();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([{ id: 'input' }]);
+
+    f.controller.state.initialHistoryReady = true;
+    f.request.mockImplementationOnce(async () => {
+      f.controller.state.initialHistoryReady = false;
+      f.controller.state.historyReadFailed = true;
+      f.controller.state.historyPreparationPending = true;
+      return { ok: true, aborted: true, runIds: [f.runId] };
+    });
+
+    await f.steer();
+
+    expect(f.assertCurrent.mock.calls).toEqual([['guarded', 'prepare'], ['guarded', 'dispatch']]);
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort', 'chat.send']);
+    expect(f.request.mock.calls[1][1]).toEqual({
+      ...f.original, queueMode: 'steer', idempotencyKey: expect.any(String),
+    });
+  });
+
+  test.each([
+    ['justdo-active', 'steer'],
+    ['justdo-successor', 'followup'],
+    [null, 'followup'],
+  ])('uses exact native run confirmation (%s) to send as %s after withdrawal', async (nativeRun, queueMode) => {
+    const f = await queuedSteeringFixture();
+    f.request.mockImplementationOnce(async () => {
+      vi.mocked(f.controller.getActiveNativeChatRunId).mockReturnValue(null);
+      return { ok: true, aborted: true, runIds: [f.runId] };
+    });
+    f.request.mockResolvedValueOnce({
+      session: {
+        key: sessionKey, sessionId: 'native-one',
+        hasActiveRun: nativeRun !== null, activeRunIds: nativeRun ? [nativeRun] : [],
+      },
+    });
+
+    await f.steer();
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort', 'sessions.describe', 'chat.send']);
+    expect(f.request.mock.calls[2][1]).toEqual({
+      ...f.original, queueMode, idempotencyKey: expect.any(String),
+    });
+    expect(f.request.mock.calls[2][1]?.idempotencyKey).not.toBe(f.runId);
+    expect(queuedInputSnapshot(f.controller.state, []).items.every(row => row.steeringStatus !== 'withdrawn')).toBe(true);
+  });
+
+  test.each(['stop', 'session reset'])('retains the withdrawn input if %s invalidates the native check', async reason => {
+    const f = await queuedSteeringFixture();
+    f.request.mockImplementationOnce(async () => {
+      vi.mocked(f.controller.getActiveNativeChatRunId).mockReturnValue(null);
+      return { ok: true, aborted: true, runIds: [f.runId] };
+    });
+    f.request.mockImplementationOnce(async () => {
+      if (reason === 'stop') f.assertCurrent.mockImplementation(() => { throw new Error('Stopped'); });
+      return {
+        session: {
+          key: sessionKey, sessionId: reason === 'session reset' ? 'new-native-session' : 'native-one',
+          hasActiveRun: true, activeRunIds: ['justdo-active'],
+        },
+      };
+    });
+
+    await expect(f.steer()).rejects.toThrow();
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort', 'sessions.describe']);
+    expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([{ id: 'input', steeringStatus: 'withdrawn' }]);
+  });
+
   test('keeps the steer in place and retains fallback actions when its notice is dismissed', async () => {
     vi.useFakeTimers();
     try {
@@ -192,7 +276,7 @@ describe('guiding a queued input', () => {
     }
   });
 
-  test.each(['committed message', 'consumed receipt'])('clears the steer notice and refreshes history from a %s', async evidence => {
+  test.each(['committed message', 'consumed receipt'])('clears the steer notice after missing reads once a %s arrives', async evidence => {
     vi.useFakeTimers();
     try {
       const f = await queuedSteeringFixture();
@@ -200,7 +284,8 @@ describe('guiding a queued input', () => {
       await f.steer();
       const runId = f.request.mock.calls[1][1]?.idempotencyKey;
       const pending = { runId, state: 'pending' };
-      f.request.mockResolvedValueOnce({ sessionId: 'native-one', inputReceipts: [pending] });
+      const noReceipt = { sessionId: 'native-one', inputReceipts: [] };
+      f.request.mockResolvedValueOnce(noReceipt).mockResolvedValueOnce(noReceipt);
       f.request.mockResolvedValueOnce({
         sessionId: 'native-one',
         ...(evidence === 'committed message' ? {
@@ -224,6 +309,9 @@ describe('guiding a queued input', () => {
       expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
       expect(changed).toHaveBeenCalledOnce();
       expect(refreshHistory).toHaveBeenCalledOnce();
+      expect(f.request.mock.calls.slice(2).map(([method, params]) => [method, params?.inputRunIds])).toEqual([
+        ['chat.history', [runId]], ['chat.history', [runId]], ['chat.history', [runId]],
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -276,6 +364,66 @@ describe('guiding a queued input', () => {
       pendingInputs: { total: 0, items: [] },
     }, vi.fn(), vi.fn());
     expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
+  });
+
+  test.each(['withdrawal', 'send'])('reconciles the exact retained input after a lost %s acknowledgment', async operation => {
+    vi.useFakeTimers();
+    try {
+      const f = await queuedSteeringFixture();
+      if (operation === 'send') {
+        f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+      }
+      f.request.mockRejectedValueOnce(new Error('Lost acknowledgment'));
+      await expect(f.steer()).rejects.toThrow();
+      const runId = operation === 'send' ? f.request.mock.calls[1][1]?.idempotencyKey : f.runId;
+      f.request.mockClear();
+      f.request.mockResolvedValueOnce({ sessionId: 'native-one', inputReceipts: [] });
+      f.request.mockResolvedValueOnce({
+        sessionId: 'native-one', inputReceipts: [{ runId, state: 'consumed', consumedByEventId: 'user-input' }],
+      });
+
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: 0, items: [] },
+      }, vi.fn(), vi.fn());
+      expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+        { id: 'input', steeringStatus: `${operation}-unknown` },
+      ]);
+      await expect(f.steer(true)).rejects.toThrow();
+      await vi.runAllTimersAsync();
+
+      expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
+      expect(f.request.mock.calls.map(([method, params]) => [method, params?.inputRunIds])).toEqual([
+        ['chat.history', [runId]], ['chat.history', [runId]],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('offers restore only after an exact receipt confirms cancellation of a lost withdrawal', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await queuedSteeringFixture();
+      f.request.mockRejectedValueOnce(new Error('Lost withdrawal acknowledgment'));
+      await expect(f.steer()).rejects.toThrow();
+      f.request.mockResolvedValueOnce({ sessionId: 'native-one', inputReceipts: [] });
+      f.request.mockResolvedValueOnce({
+        sessionId: 'native-one', inputReceipts: [{ runId: f.runId, state: 'pending', cancelled: true }],
+      });
+
+      await refreshNativePendingInputs(f.controller.state, {
+        sessionId: 'native-one', pendingInputs: { total: 0, items: [] },
+      }, vi.fn(), vi.fn());
+      expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
+        { id: 'input', steeringStatus: 'withdrawal-unknown' },
+      ]);
+      await vi.runAllTimersAsync();
+
+      expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([{ id: 'input', steeringStatus: 'withdrawn' }]);
+      expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort', 'chat.history', 'chat.history']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
