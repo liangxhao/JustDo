@@ -1,4 +1,4 @@
-import type { BrowserRecordingSession } from '@shared/browser/browserRecording';
+import type { BrowserRecordingDraft } from './browserRecording';
 import {
   type RecordingNetworkCapture,
   type RecordingNetworkCapturedEntry,
@@ -7,7 +7,7 @@ import {
   RecordingNetworkOutcome,
   type RecordingNetworkSnapshot,
   RecordingNetworkType,
-} from '@shared/browser/browserRecordingNetwork';
+} from './browserRecordingNetwork';
 
 const ACTION_WINDOW_MS = 1_500;
 const NAVIGATION_MATCH_MS = 750;
@@ -29,11 +29,12 @@ export type RecordingNetworkNavigation = {
 };
 
 export function associateRecordingNetwork(
-  recording: BrowserRecordingSession,
+  recording: Pick<BrowserRecordingDraft, 'steps'>,
   snapshot: RecordingNetworkSnapshot | undefined,
   recordedActions: readonly RecordingNetworkAction[],
   navigations: readonly RecordingNetworkNavigation[],
   additionalCoverage: ReadonlySet<RecordingNetworkCoverageIssue>,
+  preserveRequests = false,
 ): RecordingNetworkCapture {
   const steps = new Map(recording.steps.map(step => [step.id, step]));
   const coverage = new Set([...(snapshot?.coverage ?? []), ...additionalCoverage]);
@@ -125,7 +126,7 @@ export function associateRecordingNetwork(
       stepId = stepsByLoad.get(loadSequence);
     }
     if (
-      documentId !== undefined && !observation.frame && !observation.urlRedacted && !observation.urlLimited &&
+      !preserveRequests && documentId !== undefined && !observation.frame && !observation.urlRedacted && !observation.urlLimited &&
       observation.type !== RecordingNetworkType.Document && observation.outcome === RecordingNetworkOutcome.Complete &&
       (observation.method === 'GET' || observation.method === 'HEAD') &&
       observation.status !== undefined &&

@@ -1,4 +1,5 @@
 import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
+import type { RecordingFileArtifact } from '@shared/browser/browserRecordingFiles';
 import {
   type RecordingNetworkCapture,
   RecordingNetworkGroup,
@@ -6,6 +7,12 @@ import {
 } from '@shared/browser/browserRecordingNetwork';
 
 import { i18nService } from '@/services/i18n';
+
+export function recordingFileStepCount(artifact: RecordingFileArtifact, stepId: string): number {
+  return Object.prototype.hasOwnProperty.call(artifact.stepCounts, stepId)
+    ? artifact.stepCounts[stepId]
+    : 0;
+}
 
 export function recordingNetworkCaptureForReview(
   draft: BrowserRecordingDraft,
@@ -29,6 +36,18 @@ export function detachRecordingNetworkStep(
   draft: BrowserRecordingDraft,
   stepId: string,
 ): BrowserRecordingDraft {
+  const artifact = draft.recordingArtifact;
+  if (artifact) {
+    if (!recordingFileStepCount(artifact, stepId) || artifact.detachedStepIds?.includes(stepId))
+      return draft;
+    return {
+      ...draft,
+      recordingArtifact: {
+        ...artifact,
+        detachedStepIds: [...(artifact.detachedStepIds ?? []), stepId],
+      },
+    };
+  }
   const capture = recordingNetworkCaptureForReview(draft);
   const related = capture?.entries.filter(entry => entry.stepId === stepId);
   if (!capture || !related?.length) return draft;

@@ -26,7 +26,7 @@ export function BrowserRecordingControls({
   recorder: ReturnType<typeof useBrowserRecording>;
   disabled: boolean;
 }) {
-  const [reviewOpen, setReviewOpen] = useState(true);
+  const [closedReviewId, setClosedReviewId] = useState<string>();
   const t = (key: string) => i18nService.t(key);
   const s = recorder.session;
   if (!s)
@@ -38,7 +38,7 @@ export function BrowserRecordingControls({
           title={t(disabled ? 'recordingUnavailable' : 'recordingStart')}
           disabled={disabled || recorder.busy}
           onClick={() => {
-            setReviewOpen(true);
+            setClosedReviewId(undefined);
             void recorder.start();
           }}
           className={browserToolbarButtonClassName(false)}
@@ -90,7 +90,7 @@ export function BrowserRecordingControls({
             aria-label={t('recordingStop')}
             title={t('recordingStop')}
             onClick={() => {
-              setReviewOpen(true);
+              setClosedReviewId(undefined);
               void recorder.stop();
             }}
           >
@@ -102,17 +102,17 @@ export function BrowserRecordingControls({
           type="button"
           className={`${browserToolbarButtonClassName(false)} w-auto px-2`}
           onClick={() => {
-            setReviewOpen(true);
+            setClosedReviewId(undefined);
             focusRecordingReviewTab(s.id, s.sessionId);
           }}
         >
           {t('recordingReview')}
         </button>
       )}
-      {s.status === RecordingStatus.Review && reviewOpen && (
+      {s.status === RecordingStatus.Review && closedReviewId !== s.id && (
         <BrowserRecordingReviewTab
           draft={s}
-          onClose={() => setReviewOpen(false)}
+          onClose={() => setClosedReviewId(s.id)}
           onDiscard={recorder.clear}
           saveLabel="recordingAdd"
           onSave={draft => {

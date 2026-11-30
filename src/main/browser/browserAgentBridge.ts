@@ -21,10 +21,16 @@ import {
   type BrowserInterventionResult,
 } from '../../shared/browser/browserIntervention';
 import { BrowserRecordingChannel } from '../../shared/browser/browserRecording';
+import {
+  BROWSER_RECORDING_FILES_CHANNEL,
+  type RecordingFileReference,
+  type RecordingFilesReply,
+} from '../../shared/browser/browserRecordingFiles';
 import type {
   RecordingNetworkPageRef,
   RecordingNetworkReply,
 } from '../../shared/browser/browserRecordingNetwork';
+import { associateRecordingNetwork } from '../../shared/browser/browserRecordingNetworkAssociation';
 import {
   DEFAULT_BROWSER_TAB_LIMIT,
   normalizeBrowserTabLimit,
@@ -83,6 +89,12 @@ import {
 } from './data/browserDataImportService';
 import { sanitizeBrowserUrl as sanitizeUrlForModel } from './data/browserDataSanitizers';
 import { cancelBrowserAgentDownloadsForWebContents } from './downloads/browserAgentDownloadCoordinator';
+import { RECORDING_NETWORK_BUFFER_OPTIONS } from './recording/browserRecordingBody';
+import {
+  BrowserRecordingFiles,
+  parseRecordingFilesCommand,
+  type RecordingWorkspaceBinding,
+} from './recording/browserRecordingFiles';
 import {
   BrowserRecordingNetworkObserver,
   parseRecordingNetworkCommand,
@@ -142,8 +154,18 @@ export class BrowserAgentBridge {
   private readonly activeEvaluations = new Map<number, Electron.Debugger>();
   private readonly navigationGenerations = new Map<number, number>();
   private readonly userInteractionLocks = new Set<number>();
-  private readonly recordingNetwork = new BrowserRecordingNetworkObserver();
+  private readonly recordingFiles: BrowserRecordingFiles;
+  private readonly recordingNetwork = new BrowserRecordingNetworkObserver({
+    isReserved: (ownerId, recordingId) => this.recordingFiles.isReserved(ownerId, recordingId),
+    writeBody: (ownerId, recordingId, requestId, direction, body) =>
+      this.recordingFiles.putBody(ownerId, recordingId, requestId, direction, body),
+    writeObservation: (ownerId, recordingId, observation) =>
+      this.recordingFiles.journalRequest(ownerId, recordingId, observation),
+    writeCutoff: (ownerId, recordingId, cutoff) =>
+      this.recordingFiles.journalCutoff(ownerId, recordingId, cutoff),
+  });
   private readonly recordingNetworkReady = new Map<number, Promise<unknown>>();
+  private readonly recordingNetworkBuffers = new Map<number, Promise<boolean>>();
   private readonly recordingLocks = new Map<
     string,
     {
@@ -179,7 +201,28 @@ export class BrowserAgentBridge {
     ) => ownerId === hostId,
     private readonly getBrowserTabLimit: () => unknown = () => DEFAULT_BROWSER_TAB_LIMIT,
     private readonly backgroundHost = new BackgroundBrowserHost(),
+    recordingStorage: {
+      homeWorkspace?: () => string | null;
+      getBinding?: (recordingId: string) => RecordingWorkspaceBinding | undefined;
+      setBinding?: (recordingId: string, binding: RecordingWorkspaceBinding) => void;
+      getLegacyRecordingId?: (identity: string) => string | undefined;
+      setLegacyRecordingId?: (identity: string, recordingId: string) => void;
+      getInterruptedRecordingId?: (sessionId: string) => string | undefined;
+      setInterruptedRecordingId?: (sessionId: string, recordingId: string | undefined) => void;
+    } = {},
   ) {
+    this.recordingFiles = new BrowserRecordingFiles({
+      workspaceForSession: sessionId => this.getSessionWorkspace(sessionId) ??
+        (sessionId === '__home__' || /^temp-\d+$/u.test(sessionId)
+          ? recordingStorage.homeWorkspace?.() ?? null : null),
+      canTransfer: (from, to) => this.canTransferRecordingNetworkScope(from, to),
+      getBinding: recordingStorage.getBinding,
+      setBinding: recordingStorage.setBinding,
+      getLegacyRecordingId: recordingStorage.getLegacyRecordingId,
+      setLegacyRecordingId: recordingStorage.setLegacyRecordingId,
+      getInterruptedRecordingId: recordingStorage.getInterruptedRecordingId,
+      setInterruptedRecordingId: recordingStorage.setInterruptedRecordingId,
+    });
     try {
       for (const profile of listImportedBrowserProfiles()) {
         if (isBrowserAgentProfile(profile)) this.profiles.add(profile);
@@ -200,6 +243,17 @@ export class BrowserAgentBridge {
       ownerSessionId && ownerSessionId !== resourceId ? { ...event, ownerSessionId } : payload,
     );
   };
+
+  bindFirstTurnReference(
+    sourceSessionId: string,
+    destinationSessionId: string,
+    workspaceRoot: string,
+    reference: RecordingFileReference,
+  ): Promise<boolean> {
+    return this.recordingFiles.bindFirstTurnReference(
+      sourceSessionId, destinationSessionId, workspaceRoot, reference,
+    );
+  }
 
   isAutomatingGuest(webContentsId: number): boolean {
     return this.agentInteractionLeases.has(webContentsId);
@@ -375,6 +429,7 @@ export class BrowserAgentBridge {
         if (this.recordingLocks.get(key)?.recordingId === v.recordingId) {
           this.recordingLocks.delete(key);
           this.recordingNetwork.release(event.sender.id, v.recordingId as string);
+          this.recordingFiles.release(event.sender.id, v.recordingId as string);
         }
         event.sender.removeListener('destroyed', release);
         event.sender.removeListener('render-process-gone', release);
@@ -411,9 +466,40 @@ export class BrowserAgentBridge {
         return { status: 'denied' };
       }
       const result = await this.recordingNetwork.apply(ownerId, command, target);
+      if (command.action === 'transferTarget' && result.status === 'transferReady' &&
+          this.recordingLocks.get(`${ownerId}:${lease.profile}`) === lock) {
+        await this.recordingFiles.transfer(ownerId, lease.recordingId, command.toSessionId).catch(() => {});
+      }
       return this.recordingLocks.get(`${ownerId}:${lease.profile}`) === lock
         ? result
         : { recordingId: lease.recordingId, sequence: command.sequence, status: 'stale' };
+    });
+    ipcMain.handle(BROWSER_RECORDING_FILES_CHANNEL, async (event, value: unknown): Promise<RecordingFilesReply> => {
+      if (!this.isTrustedIpcSender(event)) return { status: 'unavailable' };
+      const command = parseRecordingFilesCommand(value);
+      if (!command) return { status: 'unavailable' };
+      const ownerId = event.sender.id;
+      if (command.action === 'reserve' || command.action === 'checkpoint' || command.action === 'archive') {
+        const lock = [...this.recordingLocks.values()].find(item => item.ownerId === ownerId &&
+          item.recordingId === command.captureId && item.sessionId === command.sessionId);
+        if (!lock) return { status: 'unavailable' };
+        if (command.action === 'reserve') return this.recordingFiles.request(ownerId, command, lock.profile);
+        if (command.action === 'archive') {
+          if (command.draft.profile !== lock.profile) return { status: 'unavailable' };
+          const snapshot = await this.recordingNetwork.finishedSnapshot(ownerId, command.captureId);
+          if (this.recordingLocks.get(`${ownerId}:${lock.profile}`) !== lock ||
+              (snapshot && !command.association)) return { status: 'unavailable' };
+          const association = command.association;
+          const capturedNetwork = snapshot && association
+            ? associateRecordingNetwork(command.draft, snapshot, association.actions, association.navigations,
+                new Set(association.coverage), true)
+            : undefined;
+          return this.recordingFiles.request(ownerId, {
+            ...command, draft: { ...command.draft, network: undefined, capturedNetwork },
+          });
+        }
+      }
+      return this.recordingFiles.request(ownerId, command);
     });
     ipcMain.on(BrowserIpc.UserInteractionState, (event, value: unknown) => {
       if (!this.isTrustedIpcSender(event)) return;
@@ -519,8 +605,10 @@ export class BrowserAgentBridge {
     for (const lock of this.recordingLocks.values()) lock.release();
     this.recordingLocks.clear();
     this.recordingNetworkReady.clear();
+    this.recordingNetworkBuffers.clear();
     ipcMain.removeHandler(BrowserRecordingChannel.Lease);
     ipcMain.removeHandler(BrowserRecordingChannel.Network);
+    ipcMain.removeHandler(BROWSER_RECORDING_FILES_CHANNEL);
     for (const lease of this.agentInteractionLeases.values()) {
       lease.readyController.abort(stoppedError);
     }
@@ -2229,7 +2317,7 @@ export class BrowserAgentBridge {
         let ready = this.recordingNetworkReady.get(tab.webContentsId);
         if (!ready) {
           ready = Promise.all([
-            guestDebugger.sendCommand('Network.enable'),
+            this.enableObservedNetwork(tab.webContentsId, guestDebugger),
             guestDebugger.sendCommand('Page.enable'),
           ]).then(() => guestDebugger.sendCommand('Page.setLifecycleEventsEnabled', { enabled: true }).catch((): undefined => undefined));
           this.recordingNetworkReady.set(tab.webContentsId, ready);
@@ -2241,6 +2329,13 @@ export class BrowserAgentBridge {
         if (!isCurrent() || !this.ownedDebuggerGuests.has(tab.webContentsId) ||
             this.recordingNetworkReady.get(tab.webContentsId) !== ready) return;
         return guestDebugger.sendCommand('Page.getFrameTree');
+      },
+      readResponseBody: async requestId => {
+        const buffers = this.recordingNetworkBuffers.get(tab.webContentsId);
+        if (!buffers || !(await buffers) || !isCurrent() ||
+            this.recordingNetworkBuffers.get(tab.webContentsId) !== buffers ||
+            !this.ownedDebuggerGuests.has(tab.webContentsId)) return undefined;
+        return guest.debugger.sendCommand('Network.getResponseBody', { requestId });
       },
     };
   }
@@ -2255,9 +2350,29 @@ export class BrowserAgentBridge {
       }
       return guestDebugger;
     }
+    this.recordingNetworkBuffers.delete(tab.webContentsId);
     guestDebugger.attach('1.3');
     this.ownedDebuggerGuests.add(tab.webContentsId);
     return guestDebugger;
+  }
+
+  private enableObservedNetwork(webContentsId: number, guestDebugger: Electron.Debugger): Promise<boolean> {
+    const existing = this.recordingNetworkBuffers.get(webContentsId);
+    if (existing) return existing;
+    const ready = guestDebugger.sendCommand('Network.enable', RECORDING_NETWORK_BUFFER_OPTIONS).then(
+      () => true,
+      async () => {
+        if (this.recordingNetworkBuffers.get(webContentsId) !== ready) return false;
+        await guestDebugger.sendCommand('Network.enable');
+        return false;
+      },
+    );
+    this.recordingNetworkBuffers.set(webContentsId, ready);
+    void ready.catch(() => {
+      if (this.recordingNetworkBuffers.get(webContentsId) === ready)
+        this.recordingNetworkBuffers.delete(webContentsId);
+    });
+    return ready;
   }
 
   private async enableDebuggerDomains(
@@ -2266,7 +2381,8 @@ export class BrowserAgentBridge {
   ): Promise<Electron.Debugger> {
     const guestDebugger = this.ensureOwnedDebugger(tab, guest);
     await Promise.all([
-      guestDebugger.sendCommand('Network.enable'),
+      tab.headless ? guestDebugger.sendCommand('Network.enable') :
+        this.enableObservedNetwork(tab.webContentsId, guestDebugger),
       guestDebugger.sendCommand('Runtime.enable'),
       guestDebugger.sendCommand('Page.enable'),
       guestDebugger.sendCommand('DOM.enable'),
@@ -2596,6 +2712,7 @@ export class BrowserAgentBridge {
 
     const handleDebuggerDetach = () => {
       this.recordingNetworkReady.delete(tab.webContentsId);
+      this.recordingNetworkBuffers.delete(tab.webContentsId);
       this.recordingNetwork.detach(guest, true);
       this.fileChoosers.retire(tab.webContentsId);
       this.ownedDebuggerGuests.delete(tab.webContentsId);
@@ -2604,10 +2721,12 @@ export class BrowserAgentBridge {
     };
     const handleRecordingGuestGone = () => {
       this.recordingNetworkReady.delete(tab.webContentsId);
+      this.recordingNetworkBuffers.delete(tab.webContentsId);
       this.recordingNetwork.detach(guest);
     };
     const handleRecordingGuestProcessGone = () => {
       this.recordingNetworkReady.delete(tab.webContentsId);
+      this.recordingNetworkBuffers.delete(tab.webContentsId);
       this.recordingNetwork.detach(guest, true);
     };
     const handleRecordingDebuggerAvailable = () => this.recordingNetwork.recover(guest);
@@ -2645,6 +2764,7 @@ export class BrowserAgentBridge {
 
     this.runtimeCleanup.set(tab.webContentsId, () => {
       this.recordingNetworkReady.delete(tab.webContentsId);
+      this.recordingNetworkBuffers.delete(tab.webContentsId);
       this.recordingNetwork.detach(guest);
       this.fileChoosers.retire(tab.webContentsId);
       if (canObserveConsole) guest.off('console-message', handleConsole);

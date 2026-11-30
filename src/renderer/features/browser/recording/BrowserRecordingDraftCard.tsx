@@ -1,10 +1,8 @@
 import './browserRecording.css';
 
 import { PencilSquareIcon, TrashIcon, VideoCameraIcon } from '@heroicons/react/24/outline';
-import {
-  type BrowserRecordingDraft,
-  recordingNetworkProjection,
-} from '@shared/browser/browserRecording';
+import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
+import { isRecordingNetworkEntrySelected } from '@shared/browser/browserRecordingNetwork';
 import { useDispatch } from 'react-redux';
 
 import {
@@ -15,7 +13,10 @@ import { recordingSummary } from '@/libs/openclaw-chat/components/message/browse
 import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
-import { recordingNetworkReviewSummary } from './browserRecordingNetworkReviewState';
+import {
+  recordingNetworkCaptureForReview,
+  recordingNetworkReviewSummary,
+} from './browserRecordingNetworkReviewState';
 import { openDraftRecordingReviewTab } from './BrowserRecordingReviewTab';
 
 export function BrowserRecordingDraftCard({
@@ -30,10 +31,11 @@ export function BrowserRecordingDraftCard({
   onTextOnly: (value: boolean) => void;
 }) {
   const dispatch = useDispatch();
-  const networkEntries = draft.capturedNetwork?.entries ?? draft.network?.entries;
-  const networkAttachedCount =
-    recordingNetworkProjection(textOnly ? { ...draft, images: [] } : draft).summary?.entries
-      .length ?? 0;
+  const capture = recordingNetworkCaptureForReview(draft);
+  const networkAttachedCount = capture?.include
+    ? capture.entries.filter(entry => isRecordingNetworkEntrySelected(capture, entry)).length
+    : 0;
+  const fileCount = draft.recordingArtifact?.requestCount ?? draft.recordingRef?.requestCount;
   return (
     <div className="recording-draft">
       <div className="recording-draft-row">
@@ -58,10 +60,16 @@ export function BrowserRecordingDraftCard({
           <span>
             <strong>{draft.title || i18nService.t('recordingReview')}</strong>
             <small>{recordingSummary(draft)}</small>
-            {networkEntries && (
+            {fileCount ? (
               <small>
-                {recordingNetworkReviewSummary(networkEntries.length, networkAttachedCount)}
+                {i18nService.t('recordingNetworkRecorded').replace('{count}', String(fileCount))}
               </small>
+            ) : (
+              capture && (
+                <small>
+                  {recordingNetworkReviewSummary(capture.entries.length, networkAttachedCount)}
+                </small>
+              )
             )}
           </span>
           <PencilSquareIcon aria-hidden="true" />

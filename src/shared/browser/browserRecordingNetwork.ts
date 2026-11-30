@@ -49,7 +49,7 @@ export type RecordingNetworkCoverageIssue =
   (typeof RecordingNetworkCoverage)[keyof typeof RecordingNetworkCoverage];
 
 export const RECORDING_NETWORK_LIMITS = {
-  entries: 500,
+  entries: 2_000,
   inFlight: 256,
   reservedInFlight: 64,
   segments: 256,
@@ -94,7 +94,7 @@ export type RecordingNetworkReply =
   | ({ recordingId: string; sequence: number } & (
       | { status: 'ready'; segmentId: number }
       | { status: 'waiting' | 'paused' | 'transferReady' | 'unavailable' | 'stale' }
-      | { status: 'finished'; snapshot: RecordingNetworkSnapshot }
+      | { status: 'finished'; snapshot?: RecordingNetworkSnapshot }
     ));
 
 export type RecordingNetworkAddress = {
@@ -265,7 +265,11 @@ function fieldName(value: string): string {
     .toLowerCase();
 }
 
-function isCredentialValue(value: string): boolean {
+export function isRecordingCredentialName(value: string): boolean {
+  return CREDENTIAL_FIELDS.has(fieldName(value));
+}
+
+export function isRecordingCredentialValue(value: string): boolean {
   return (
     /^(?:Bearer|Basic) [^\s]+$/i.test(value) ||
     /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/.test(value)
@@ -377,7 +381,7 @@ function projectUrlQuery(
       decoded &&
       (credentialField(key, auth, signed) ||
         extraCredential?.(decodedKey) ||
-        isCredentialValue(decoded))
+        isRecordingCredentialValue(decoded))
     ) {
       redacted = true;
       output = `${encodedKey}=${REDACTED}`;
@@ -429,7 +433,7 @@ function projectUrlFragment(
   extraCredential?: CredentialMatcher,
 ): UrlProjection {
   const fragment = url.hash.slice(1);
-  if (isCredentialValue(decodePart(fragment) ?? ''))
+  if (isRecordingCredentialValue(decodePart(fragment) ?? ''))
     return { value: `#${REDACTED}`, redacted: true, limited: false };
   const questionMark = fragment.indexOf('?');
   const route = questionMark > 0 ? fragment.slice(0, questionMark) : '';
@@ -476,7 +480,7 @@ function sanitizeRecordingAddress(
           const decoded = decodedPath[index] ?? '';
           const previous = decodedPath[index - 1]?.toLowerCase() ?? '';
           if (
-            isCredentialValue(decoded) ||
+            isRecordingCredentialValue(decoded) ||
             (CREDENTIAL_PATHS.has(previous) &&
               decoded &&
               !CREDENTIAL_PATH_ACTIONS.has(decoded.toLowerCase()))
@@ -678,91 +682,5 @@ export function readRecordingNetworkSummary(
       ...(omittedCount ? { omittedCount } : {}),
     },
     comparable,
-  };
-}
-
-function entryPriority(entry: RecordingNetworkEntry): number {
-  if (entry.outcome === RecordingNetworkOutcome.Failed || (entry.status ?? 0) >= 400) return 0;
-  if (entry.group === RecordingNetworkGroup.Action) return 1;
-  if (entry.group === RecordingNetworkGroup.Load) return 2;
-  return 3;
-}
-
-export function projectRecordingNetwork(
-  capture: RecordingNetworkCapture | undefined,
-  history: RecordingNetworkSummary | undefined,
-  steps: readonly RecordingNetworkStep[],
-  available: number,
-  stringify: (value: unknown) => string,
-): { summary?: RecordingNetworkSummary; omittedCount: number } {
-  if (capture && !capture.include) return { omittedCount: 0 };
-  const refs = new Map(steps.map(step => [step.id, step]));
-  const entries = capture
-    ? capture.entries
-        .filter(entry => isRecordingNetworkEntrySelected(capture, entry))
-        .map(entry => {
-          const mode = capture.addressModes?.[entry.id];
-          return mode
-            ? { ...entry, path: mode === 'origin' ? '' : entry.path, search: undefined }
-            : entry;
-        })
-    : (history?.entries ?? []);
-  if (!entries.length) return { omittedCount: 0 };
-
-  const partial =
-    history?.partial ||
-    (capture &&
-      (capture.omittedCount > 0 ||
-        capture.coverage.some(
-          issue =>
-            issue === RecordingNetworkCoverage.Unavailable ||
-            issue === RecordingNetworkCoverage.Detached ||
-            issue === RecordingNetworkCoverage.Limit ||
-            issue === RecordingNetworkCoverage.LateStart ||
-            issue === RecordingNetworkCoverage.Unattributed ||
-            issue === RecordingNetworkCoverage.Transfer,
-        )));
-  const previousOmitted = capture?.omittedCount ?? history?.omittedCount ?? 0;
-  const candidates = entries.flatMap((entry, index) => {
-    const validated = readEntry(entry, refs);
-    return validated ? [{ entry: validated, index }] : [];
-  });
-  if (!candidates.length) return { omittedCount: 0 };
-  const summaryWith = (
-    validEntries: RecordingNetworkEntry[],
-    omittedCount: number,
-  ): RecordingNetworkSummary => {
-    const totalOmitted = Math.min(MAX_COUNT, previousOmitted + omittedCount);
-    return {
-      entries: validEntries,
-      ...(partial || omittedCount ? { partial: true } : {}),
-      ...(totalOmitted ? { omittedCount: totalOmitted } : {}),
-    };
-  };
-  const complete = summaryWith(
-    candidates.map(candidate => candidate.entry),
-    0,
-  );
-  if (stringify(complete).length <= available) return { summary: complete, omittedCount: 0 };
-  candidates.sort((a, b) => entryPriority(a.entry) - entryPriority(b.entry) || a.index - b.index);
-
-  const selected: typeof candidates = [];
-  let entriesLength = 0;
-  for (const candidate of candidates) {
-    const addition = stringify(candidate.entry).length + (selected.length ? 1 : 0);
-    const overhead = stringify(summaryWith([], candidates.length - selected.length - 1)).length;
-    if (overhead + entriesLength + addition > available) continue;
-    selected.push(candidate);
-    entriesLength += addition;
-  }
-  const omittedCount = candidates.length - selected.length;
-  if (!selected.length) return { omittedCount };
-  selected.sort((a, b) => a.index - b.index);
-  return {
-    summary: summaryWith(
-      selected.map(candidate => candidate.entry),
-      omittedCount,
-    ),
-    omittedCount,
   };
 }

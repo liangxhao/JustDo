@@ -21,12 +21,16 @@ if (!process.versions.electron) {
     outfile: path.join(fixtureDir, 'guest.cjs'),
   });
   require('esbuild').buildSync({
-    entryPoints: [
-      path.resolve(
-        __dirname,
-        '../../../src/main/browser/recording/browserRecordingNetworkObserver.ts',
-      ),
-    ],
+    stdin: {
+      contents: `export { BrowserRecordingNetworkObserver } from './src/main/browser/recording/browserRecordingNetworkObserver';
+        export { RECORDING_NETWORK_BUFFER_OPTIONS } from './src/main/browser/recording/browserRecordingBody';
+        export { BrowserRecordingFiles } from './src/main/browser/recording/browserRecordingFiles';
+        export { associateRecordingNetwork } from './src/shared/browser/browserRecordingNetworkAssociation';
+        export { recordingFileEntryPath } from './src/shared/browser/browserRecordingFiles';
+        export { composeBrowserGatewayPrompt } from './src/shared/browser/browserMessageContext';`,
+      resolveDir: path.resolve(__dirname, '../../..'),
+      loader: 'ts',
+    },
     bundle: true,
     platform: 'node',
     outfile: path.join(fixtureDir, 'network.cjs'),
@@ -46,7 +50,10 @@ if (!process.versions.electron) {
   const { pathToFileURL } = require('node:url');
   const http = require('node:http');
   const fixtureDir = process.argv[2];
-  const { BrowserRecordingNetworkObserver } = require(path.join(fixtureDir, 'network.cjs'));
+  const {
+    BrowserRecordingNetworkObserver, RECORDING_NETWORK_BUFFER_OPTIONS, BrowserRecordingFiles,
+    associateRecordingNetwork, recordingFileEntryPath, composeBrowserGatewayPrompt,
+  } = require(path.join(fixtureDir, 'network.cjs'));
   app.setPath('userData', path.join(fixtureDir, 'profile'));
   const messages = [];
   ipcMain.on('smoke-message', (_event, channel, value) => messages.push({ channel, value }));
@@ -68,11 +75,20 @@ if (!process.versions.electron) {
       const seen = [];
       apiServer = http.createServer((request, response) => {
         seen.push(request.url);
-        response.writeHead(409, {
+        const cors = {
           'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST',
+          'Access-Control-Allow-Headers': 'content-type',
+        };
+        if (request.method === 'OPTIONS') {
+          response.writeHead(204, cors).end();
+          return;
+        }
+        response.writeHead(409, {
+          ...cors,
           'Content-Type': 'application/json',
         });
-        response.end('{}');
+        response.end('{"orderId":90071992547409931,"code":"duplicate","accessToken":"fixture-response-token"}');
       });
       await new Promise(resolve => apiServer.listen(0, '127.0.0.1', resolve));
       const apiOrigin = `http://127.0.0.1:${apiServer.address().port}`;
@@ -124,7 +140,25 @@ if (!process.versions.electron) {
     })()`);
         return attached;
       };
-      const observer = new BrowserRecordingNetworkObserver();
+      const bodies = new Map();
+      const workspace = path.join(fixtureDir, '工作 空间');
+      fs.mkdirSync(workspace);
+      const bindings = new Map();
+      const files = new BrowserRecordingFiles({
+        workspaceForSession: sessionId => sessionId === 'fixture' ? workspace : null,
+        canTransfer: () => false,
+        getBinding: key => bindings.get(key),
+        setBinding: (key, value) => bindings.set(key, value),
+      });
+      const observer = new BrowserRecordingNetworkObserver({
+        isReserved: (owner, recording) => files.isReserved(owner, recording),
+        writeBody: (owner, recording, row, direction, body) => {
+          bodies.set(`${row}:${direction}`, body);
+          return files.putBody(owner, recording, row, direction, body);
+        },
+        writeObservation: (owner, recording, observation) => files.journalRequest(owner, recording, observation),
+        writeCutoff: (owner, recording, cutoff) => files.journalCutoff(owner, recording, cutoff),
+      });
       const lease = { recordingId: 'smoke', sessionId: 'fixture', profile: 'embedded' };
       const observe = (guest, targetId) => {
         const page = {
@@ -143,17 +177,21 @@ if (!process.versions.electron) {
           prepare: async () => {
             guest.debugger.attach('1.3');
             await Promise.all([
-              guest.debugger.sendCommand('Network.enable'),
+              guest.debugger.sendCommand('Network.enable', RECORDING_NETWORK_BUFFER_OPTIONS),
               guest.debugger.sendCommand('Page.enable'),
               guest.debugger.sendCommand('Page.setLifecycleEventsEnabled', { enabled: true }),
             ]);
             return guest.debugger.sendCommand('Page.getFrameTree');
           },
+          readResponseBody: requestId => guest.debugger.sendCommand('Network.getResponseBody', { requestId }),
         };
       };
       const guest = await addGuest();
       const first = observe(guest, 'first');
       const owner = host.webContents.id;
+      assert.equal((await files.request(owner, {
+        action: 'reserve', sessionId: lease.sessionId, captureId: lease.recordingId,
+      })).status, 'reserved');
       const ready = await observer.apply(
         owner,
         { lease, sequence: 1, action: 'start', page: first.page },
@@ -188,7 +226,10 @@ if (!process.versions.electron) {
       await guest.executeJavaScript(`document.querySelector('button').addEventListener('click', () => {
         const notice = document.createElement('div'); notice.setAttribute('role', 'status');
         notice.textContent = 'Saved successfully'; document.body.append(notice);
-        window.saved = fetch(${JSON.stringify(`${apiOrigin}/api/orders/123?page=2&access_token=fixture-token`)}, { method:'POST' }).then(response => response.json());
+        window.saved = fetch(${JSON.stringify(`${apiOrigin}/api/orders/123?page=2&access_token=fixture-token`)}, {
+          method:'POST', headers: {'Content-Type':'application/json'},
+          body: '{"customer":"青松","password":"fixture-request-password"}',
+        }).then(response => response.json());
       });`);
       guest.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
       guest.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
@@ -282,11 +323,57 @@ if (!process.versions.electron) {
       assert.equal(save?.status, 409);
       assert.equal(save.path, '/api/orders/123');
       assert.equal(save.search, '?page=2&access_token=%5Bredacted%5D');
+      const requestBody = bodies.get(`${save.id}:request`);
+      assert.equal(requestBody?.state, 'saved');
+      assert.deepEqual(JSON.parse(requestBody.text), { customer: '青松', password: '[redacted]' });
+      const responseBody = bodies.get(`${save.id}:response`);
+      assert.equal(responseBody?.state, 'saved');
+      assert.match(responseBody.text, /90071992547409931/);
+      assert.equal(JSON.parse(responseBody.text).code, 'duplicate');
+      assert.equal(JSON.parse(responseBody.text).accessToken, '[redacted]');
       assert.ok(entries.some(entry => entry.path === '/slow' && entry.outcome === 'complete'));
       assert.ok(entries.every(entry => !['/outside-capture', '/after-stop'].includes(entry.path)));
+
+      const draft = {
+        id: lease.recordingId, sessionId: lease.sessionId, profile: lease.profile,
+        title: '订单下单', note: '', startedAt: click.occurredAt, images: [],
+        steps: [{ id: 'save-step', pageId: 'first', action: 'click', at: 0, url: click.url,
+          title: '保存订单', target: click.target }],
+      };
+      const associated = associateRecordingNetwork(draft, finished.snapshot, [{
+        stepId: 'save-step', webContentsId: guest.id, at: click.occurredAt, childFrame: false,
+      }], [], new Set(), true);
+      assert.equal(associated.entries.find(entry => entry.id === save.id)?.stepId, 'save-step');
+      const archive = await files.request(owner, { action: 'archive', sessionId: lease.sessionId,
+        captureId: lease.recordingId, draft: { ...draft, capturedNetwork: associated } });
+      assert.equal(archive.status, 'archived');
+      const prepared = await files.request(owner, { action: 'prepare', sessionId: lease.sessionId,
+        draft: { ...draft, recordingArtifact: archive.artifact } });
+      assert.equal(prepared.status, 'prepared');
+      const versionPath = path.join(workspace, recordingFileEntryPath(prepared.reference));
+      const version = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+      const index = JSON.parse(fs.readFileSync(path.join(workspace, version.network.index), 'utf8'));
+      const lines = fs.readFileSync(path.join(workspace, version.network.requests), 'utf8').split('\n');
+      const startupLine = lines.filter(Boolean).map(line => JSON.parse(line))
+        .find(row => row.method === 'GET' && row.url.includes('/bootstrap?'));
+      assert.equal(startupLine?.requestBody.state, 'empty');
+      const stepRange = index.byStep['save-step'];
+      const orderLine = lines.slice(stepRange.firstLine - 1, stepRange.firstLine - 1 + stepRange.count)
+        .map(line => JSON.parse(line)).find(row => row.method === 'POST');
+      assert.equal(orderLine.status, 409);
+      assert.equal(orderLine.url, `${apiOrigin}/api/orders/123?page=2&access_token=%5Bredacted%5D`);
+      assert.equal(fs.readFileSync(path.join(workspace, orderLine.responseBody.file), 'utf8'), responseBody.text);
+      const savedResponse = await files.request(owner, { action: 'body', sessionId: lease.sessionId,
+        ...prepared.reference, requestId: orderLine.id, direction: 'response' });
+      assert.deepEqual(savedResponse, { status: 'body', body: responseBody });
+      const outbound = composeBrowserGatewayPrompt('复现保存步骤', [], { ...draft, recordingRef: prepared.reference });
+      assert.ok(outbound.includes(recordingFileEntryPath(prepared.reference)));
+      assert.ok(outbound.includes('复现保存步骤'));
+      assert.doesNotMatch(outbound, /\/api\/orders\/123|"network"\s*:|"networkInstruction"\s*:/);
+      files.release(owner, lease.recordingId);
       observer.release(owner, lease.recordingId);
       console.log(
-        '[BrowserRecordingSmoke] PASS: screenshots, trusted input, isolated guests, first navigation, cross-origin API, URL projection and in-flight stop',
+        '[BrowserRecordingSmoke] PASS: screenshots, trusted input, isolated guests, first navigation, cross-origin API, bodies, workspace revision and outbound reference',
       );
       host.destroy();
       server.close();

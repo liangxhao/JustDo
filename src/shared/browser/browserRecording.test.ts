@@ -1,19 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
 import { type BrowserAnnotationDraft } from './browserAnnotation';
-import { composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt } from './browserMessageContext';
+import {
+  composeBrowserGatewayPrompt,
+  parseBrowserAnnotationPrompt,
+  readBrowserPromptBoundary,
+  replaceBrowserGatewayRecording,
+} from './browserMessageContext';
 import {
   type BrowserRecordingDraft,
   hasRecordingValue,
   isSensitiveRecordingField,
   parseRecordingContext,
   parseRecordingEvent,
-  recordingNetworkProjection,
   recordingPageTitle,
   recordingUrl,
   serializeRecording,
 } from './browserRecording';
 import type { RecordingNetworkCapture,RecordingNetworkCapturedEntry } from './browserRecordingNetwork';
+import { legacyBrowserRecordingPrompt } from './browserRecordingTestFixtures';
 
 describe('sensitive recording field names', () => {
   it.each(['password', 'passwd', 'current-password', 'new_password', 'pwd', '密码'])(
@@ -70,85 +75,79 @@ const capturedNetwork: RecordingNetworkCapture = {
   entries: [networkEntry], coverage: [], omittedCount: 0,
 };
 
+const recordingRef = { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-000001', requestCount: 1 };
+
 describe('browser operation demonstrations', () => {
-  it('attaches only the opted-in URL summary and round trips it through the real prompt', () => {
-    const initial = composeBrowserGatewayPrompt('Explain', [], { ...draft, capturedNetwork });
-    expect(parseBrowserAnnotationPrompt(initial)?.recording?.network).toBeUndefined();
-    expect(initial).not.toContain('api.example.com');
+  it('sends a single file hint and never includes generated request records in the Gateway prompt', () => {
+    const recording: BrowserRecordingDraft = {
+      ...draft, recordingRef, network: { entries: [networkEntry] },
+      capturedNetwork: { ...capturedNetwork, include: true },
+    };
+    const text = 'Keep my link https://user-authored.example on the message';
+    const prompt = composeBrowserGatewayPrompt(text, [], recording);
+    const restored = parseBrowserAnnotationPrompt(prompt);
 
-    const recording = { ...draft, capturedNetwork: { ...capturedNetwork, include: true } };
-    const prompt = composeBrowserGatewayPrompt('Explain', [], recording);
-    const restored = parseBrowserAnnotationPrompt(prompt)?.recording;
-    expect(restored?.network?.entries[0]).toMatchObject({
-      path: '/orders/123', search: '?page=2&access_token=%5Bredacted%5D', stepId: 'step', status: 201,
+    expect(restored?.userText).toBe(text);
+    expect(restored?.recording?.steps[0].url).toBe('https://example.com/');
+    expect(restored?.recording?.recordingRef).toEqual(recordingRef);
+    expect(restored?.recording?.network).toBeUndefined();
+    expect(prompt).toContain('.agent-tasks/browser-recordings/rec-7m4k9q2x8d/revisions/rev-000001.json');
+    expect(prompt).not.toMatch(/api\.example\.com|\/orders\/123|access_token|secret-value|local-request|"method"|"status"|networkInstruction/);
+  });
+
+  it('keeps the wire size bounded independently of captured requests', () => {
+    const entries = Array.from({ length: 1_000 }, (_, index): RecordingNetworkCapturedEntry => ({
+      ...networkEntry, id: String(index), search: `?q=${'x'.repeat(1150)}&example-canary=${index}`,
+    }));
+    const reference = { ...recordingRef, requestCount: entries.length };
+    const result = serializeRecording({
+      ...draft, recordingRef: reference, capturedNetwork: { ...capturedNetwork, entries, include: true },
     });
-    expect(prompt).not.toMatch(/secret-value|local-request|transferredBytes/);
-    expect(parseRecordingContext(serializeRecording(restored!))?.network).toEqual(restored?.network);
-  });
-
-  it('includes all selected requests from the same step while the complete demonstration fits', () => {
-    const entries = Array.from({ length: 55 }, (_, index): RecordingNetworkCapturedEntry => ({
-      ...networkEntry, id: String(index), search: `?q=${'x'.repeat(120)}&page=${index}`,
-    }));
-    const recording = { ...draft, capturedNetwork: { ...capturedNetwork, entries, include: true } };
-
-    const preview = recordingNetworkProjection(recording);
-    const text = serializeRecording(recording);
-
-    expect(preview.omittedCount).toBe(0);
-    expect(preview.summary?.entries).toHaveLength(55);
-    expect(JSON.stringify(preview.summary).length).toBeGreaterThan(8_000);
-    expect(parseRecordingContext(text)?.network).toEqual(preview.summary);
-  });
-
-  it('trims selected requests only when the complete demonstration exceeds its budget', () => {
-    const entries = Array.from({ length: 60 }, (_, index): RecordingNetworkCapturedEntry => ({
-      ...networkEntry, id: String(index), search: `?q=${'x'.repeat(1150)}&page=${index}`,
-    }));
-    const recording = { ...draft, capturedNetwork: { ...capturedNetwork, entries, include: true } };
-
-    const preview = recordingNetworkProjection(recording);
-    const sent = parseRecordingContext(serializeRecording(recording));
-
-    expect(preview.omittedCount).toBeGreaterThan(0);
-    expect(preview.summary?.entries.length).toBeGreaterThan(8);
-    expect(sent?.network).toEqual(preview.summary);
-    expect(sent?.steps[0]).toMatchObject({ id: 'step', value: '123' });
-    expect(recording.capturedNetwork.entries).toHaveLength(60);
+    expect(result).toBe(serializeRecording({ ...draft, recordingRef: reference }));
+    expect(result).not.toContain('example-canary');
+    expect(parseRecordingContext(result)?.steps[0]).toMatchObject({ id: 'step', value: '123' });
   });
 
   it('reads legacy request addresses and evidence without retaining diagnostic fields', () => {
-    const recording = { ...draft, capturedNetwork: { ...capturedNetwork, include: true } };
-    const payload = JSON.parse(serializeRecording(recording));
-    Object.assign(payload.network.entries[0], {
-      at: 2000, durationMs: 25, responseMs: 12, protocol: 'http/1.1', count: 2,
-      lastAt: 3000, redirect: { sequence: 1, hop: 2 }, transferredBytes: 123, initiator: 'script',
+    const row = { ...networkEntry, at: 2000, durationMs: 25, protocol: 'http/1.1', transferredBytes: 123 };
+    const text = legacyBrowserRecordingPrompt('Explain', {
+      ...draft,
+      network: { entries: [row], partial: true },
     });
+    const restored = parseBrowserAnnotationPrompt(text)?.recording;
 
-    const restored = parseRecordingContext(JSON.stringify(payload));
-
-    expect(restored?.network).toEqual(recordingNetworkProjection(recording).summary);
+    expect(restored?.network?.entries[0]).toMatchObject({
+      path: '/orders/123', search: '?page=2&access_token=%5Bredacted%5D', stepId: 'step', status: 201,
+    });
+    expect(restored?.network?.entries[0]).not.toHaveProperty('transferredBytes');
+    expect(restored?.network?.partial).toBe(true);
     expect(restored?.steps[0].value).toBe('123');
   });
 
-  it('keeps timing hints out of the sent summary but reports missing capture', () => {
-    const recording: BrowserRecordingDraft = {
-      ...draft,
-      capturedNetwork: { ...capturedNetwork, include: true, coverage: ['clock'] },
-    };
-    const withMissingCapture: BrowserRecordingDraft = {
-      ...recording,
-      capturedNetwork: { ...capturedNetwork, include: true, coverage: ['unattributed'] },
-    };
+  it('replaces only the recording in a queued legacy prompt for a new native input', () => {
+    const original = legacyBrowserRecordingPrompt('Explain\n\nMEDIA: screenshot.jpg', {
+      ...draft, network: { entries: [networkEntry] },
+    }, [{
+      id: 'annotation', title: 'Marked button', displayUrl: 'example.com',
+      markedRegionCount: 0, inspectedElement: false, addedAt: 1,
+      dataUrl: '', fileName: '', modelContext: 'Annotated button\nwith a newline',
+    }]);
+    const previous = parseBrowserAnnotationPrompt(original)!;
+    const next = replaceBrowserGatewayRecording(original, { ...previous.recording!, recordingRef })!;
+    const parsed = parseBrowserAnnotationPrompt(next);
 
-    expect(recordingNetworkProjection(recording).summary?.partial).toBeUndefined();
-    expect(recordingNetworkProjection(withMissingCapture).summary?.partial).toBe(true);
+    expect(readBrowserPromptBoundary(next)?.id).toBe(readBrowserPromptBoundary(original)?.id);
+    expect(parsed?.userText).toBe(previous.userText);
+    expect(parsed?.annotations).toEqual(previous.annotations);
+    expect(parsed?.modelContext).toBe(previous.modelContext);
+    expect(parsed?.recording?.recordingRef).toEqual(recordingRef);
+    expect(next).not.toMatch(/api\.example\.com|networkInstruction/);
   });
 
   it('keeps old steps if a historical network block has an invalid reference', () => {
-    const text = serializeRecording({ ...draft, capturedNetwork: { ...capturedNetwork, include: true } });
+    const text = serializeRecording(draft);
     const payload = JSON.parse(text);
-    payload.network.entries[0].stepId = 'different-step';
+    payload.network = { entries: [{ ...networkEntry, stepId: 'different-step' }] };
 
     const restored = parseRecordingContext(JSON.stringify(payload));
 

@@ -1,7 +1,15 @@
-import { readBrowserPromptBoundary } from '@shared/browser/browserMessageContext';
+import {
+  parseBrowserAnnotationPrompt,
+  readBrowserPromptBoundary,
+  replaceBrowserGatewayRecording,
+} from '@shared/browser/browserMessageContext';
 import type { GatewayAttachmentPayload } from '@shared/cowork/attachments';
 import { type NativePendingInput, QUEUED_INPUT_RUN_ID_PREFIX } from '@shared/openclaw/pendingInputs';
 
+import {
+  prepareBrowserRecordingForSend,
+  withoutRecordingFilesForSend,
+} from '@/features/browser/recording/prepareBrowserRecordingForSend';
 import { readCommittedUserInputKey } from '@/libs/openclaw-chat/model/history/session-message-apply';
 import { i18nService } from '@/services/i18n';
 
@@ -216,6 +224,7 @@ export async function steerQueuedInput(
   assertCurrent: QueuedInputActionGuard,
   target: { isCurrent: () => boolean; selectMode: () => QueuedInputMode | Promise<QueuedInputMode> },
   onWithdrawal: (runId: string) => void,
+  workspaceSessionId?: string,
 ): Promise<void> {
   const source = queuedSteeringSource(state, input.runId);
   if (!source || source.status !== 'queued' || source.busy || source.edit) {
@@ -227,7 +236,7 @@ export async function steerQueuedInput(
   if (!target.isCurrent()) return;
   source.position = position;
   await submitReplacement(state, source, assertCurrent, target.selectMode, {
-    withdraw: input, onWithdrawal, canWithdraw: target.isCurrent,
+    withdraw: input, onWithdrawal, canWithdraw: target.isCurrent, workspaceSessionId,
   });
 }
 
@@ -235,13 +244,14 @@ export async function restoreQueuedSteering(
   state: ChatState,
   inputId: string,
   assertCurrent: QueuedInputActionGuard,
+  workspaceSessionId?: string,
 ): Promise<void> {
   const source = scopedSources(state).find(item => item.row?.id === inputId);
   if (!source || source.status !== 'withdrawn' || source.busy || source.edit) {
     throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
   }
 
-  await submitReplacement(state, source, assertCurrent, 'followup');
+  await submitReplacement(state, source, assertCurrent, 'followup', { workspaceSessionId });
 }
 
 export function canEditQueuedInput(state: ChatState, runId: string): boolean {
@@ -295,6 +305,7 @@ export async function finishQueuedInputEdit(
   input: QueuedInputTarget | null,
   onRequest: () => void,
   onWithdrawal: (runId: string) => void,
+  workspaceSessionId?: string,
 ): Promise<void> {
   const source = scopedSources(state).find(item => item.row?.id === id);
   const editable = source?.editable;
@@ -305,7 +316,7 @@ export async function finishQueuedInputEdit(
   const text = action.kind === 'cancel' ? editable.text : action.text.trim();
   if (action.kind === 'cancel' || text === editable.text) {
     if (!closeQueuedInputEditLocally(state, id)) {
-      await submitReplacement(state, source, assertCurrent, 'followup', { onRequest });
+      await submitReplacement(state, source, assertCurrent, 'followup', { onRequest, workspaceSessionId });
     }
     return;
   }
@@ -330,6 +341,7 @@ export async function finishQueuedInputEdit(
     editableText: text,
     onRequest,
     onWithdrawal,
+    workspaceSessionId,
   });
 }
 
@@ -345,6 +357,7 @@ async function submitReplacement(
     onRequest?: () => void;
     onWithdrawal?: (runId: string) => void;
     canWithdraw?: () => boolean;
+    workspaceSessionId?: string;
   } = {},
 ): Promise<void> {
   const { client, assertScope, isScopeCurrent } = queuedInputContext(state, source, assertCurrent);
@@ -352,6 +365,25 @@ async function submitReplacement(
   assertScope();
   source.busy = true;
   try {
+    let message = input.message ?? request.message;
+    const browser = parseBrowserAnnotationPrompt(message);
+    const recording = browser?.recording;
+    if (browser && recording && (recording.network || recording.networkInvalid ||
+        (recording.recordingRef && input.workspaceSessionId))) {
+      const prepared = input.workspaceSessionId
+        ? await prepareBrowserRecordingForSend(
+            { ...recording, id: request.idempotencyKey }, input.workspaceSessionId,
+          )
+        : withoutRecordingFilesForSend(recording);
+      assertScope();
+      const usable = prepared.steps.length > 0 || prepared.recordingRef !== undefined;
+      if (!usable && !browser.userText.trim() && !request.attachments?.length) {
+        throw new Error(i18nService.t('recordingNetworkOnlySubmission'));
+      }
+      const migrated = replaceBrowserGatewayRecording(message, usable ? prepared : undefined);
+      if (!migrated) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+      message = migrated;
+    }
     if (input.withdraw) {
       if (input.canWithdraw?.() === false) return;
       input.onRequest?.();
@@ -369,7 +401,7 @@ async function submitReplacement(
     const queueMode = typeof selectedMode === 'string' ? selectedMode : await selectedMode;
     if (typeof selectedMode !== 'string') assertScope(dispatchPhase);
     const idempotencyKey = QUEUED_INPUT_RUN_ID_PREFIX + crypto.randomUUID();
-    const replacement = { ...request, message: input.message ?? request.message, queueMode, idempotencyKey };
+    const replacement = { ...request, message, queueMode, idempotencyKey };
     source.replacement = { request: replacement, editableText: input.editableText ?? source.editable?.text };
     source.status = 'send-unknown';
     let result;

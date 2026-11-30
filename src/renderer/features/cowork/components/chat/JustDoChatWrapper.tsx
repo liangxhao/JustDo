@@ -221,7 +221,10 @@ export interface JustDoChatWrapperRef {
   /** Clear the current card only if its completed revision is still current. */
   dismissProgressCard: () => Promise<boolean>;
   refreshProgressCard: () => Promise<boolean>;
-  rewindToUserMessage: (entryId: string) => Promise<RewindEditorDraft>;
+  rewindToUserMessage: (
+    entryId: string,
+    recordingEdit?: Parameters<ChatController['rewindToUserMessage']>[1],
+  ) => Promise<RewindEditorDraft>;
   revealMessage: (
     entryId: string,
     options?: {
@@ -713,12 +716,14 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         steerQueuedInput: async (inputId, expectedSessionKey, expectedRunId, restore, assertCurrent) => {
           const controller = controllerRef.current;
           if (!controller) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
+          const workspaceSessionId = activeProductSessionId.current ?? undefined;
           await controller.steerQueuedInput(inputId, expectedSessionKey, expectedRunId, restore, (expectedPermissionMode, phase) => {
             assertSessionMutationAllowed();
-            if (controllerRef.current !== controller)
+            if (controllerRef.current !== controller ||
+                (activeProductSessionId.current ?? undefined) !== workspaceSessionId)
               throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
             assertCurrent(expectedPermissionMode, phase);
-          });
+          }, workspaceSessionId);
         },
         getQueuedInputEditText: (inputId, expectedSessionKey) => {
           const controller = controllerRef.current;
@@ -736,12 +741,14 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         editQueuedInput: async (inputId, expectedSessionKey, action, assertCurrent) => {
           const controller = controllerRef.current;
           if (!controller) throw new Error(i18nService.t('coworkQueueEditUnavailable'));
+          const workspaceSessionId = activeProductSessionId.current ?? undefined;
           await controller.editQueuedInput(inputId, expectedSessionKey, action, expectedPermissionMode => {
             assertSessionMutationAllowed();
-            if (controllerRef.current !== controller)
+            if (controllerRef.current !== controller ||
+                (activeProductSessionId.current ?? undefined) !== workspaceSessionId)
               throw new Error(i18nService.t('coworkQueueEditUnavailable'));
             assertCurrent(expectedPermissionMode);
-          });
+          }, workspaceSessionId);
         },
         withdrawQueuedInput: async (inputId, expectedSessionKey) => {
           assertSessionMutationAllowed();
@@ -814,11 +821,11 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           assertSessionMutationAllowed();
           return controllerRef.current?.dismissProgressCard() ?? false;
         },
-        rewindToUserMessage: async entryId => {
+        rewindToUserMessage: async (entryId, recordingEdit) => {
           assertSessionMutationAllowed();
           const controller = controllerRef.current;
           if (!controller) throw new Error('Controller not initialized');
-          return controller.rewindToUserMessage(entryId);
+          return controller.rewindToUserMessage(entryId, recordingEdit);
         },
         revealMessage: async (entryId, options = {}) => {
           const normalizedEntryId = entryId.trim();

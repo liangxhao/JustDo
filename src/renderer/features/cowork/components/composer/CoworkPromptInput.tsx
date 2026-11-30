@@ -45,6 +45,10 @@ import { useEngineReadiness } from '@/app/shell/startup/routing/useEngineReadine
 import BrowserAnnotationCard from '@/features/browser/annotation/BrowserAnnotationCard';
 import { BrowserRecordingDraftCard } from '@/features/browser/recording/BrowserRecordingDraftCard';
 import { recordingSubmissionIssue } from '@/features/browser/recording/browserRecordingSubmission';
+import {
+  prepareBrowserRecordingForSend,
+  withoutRecordingFilesForSend,
+} from '@/features/browser/recording/prepareBrowserRecordingForSend';
 import AttachmentCard from '@/features/cowork/components/composer/attachments/AttachmentCard';
 import { rejectBlockedSlashCommand } from '@/features/cowork/components/composer/blockedSlashCommand';
 import { resolveAgentModelSelection } from '@/features/cowork/components/composer/selection/agentModelSelection';
@@ -545,6 +549,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const modelSelectionContextRef = useRef(0);
     const renderedSessionIdRef = useRef(sessionId);
     renderedSessionIdRef.current = sessionId;
+    const recordingWorkspaceRef = useRef(workingDirectory);
+    recordingWorkspaceRef.current = workingDirectory;
     const selectedModel = hasManualModelSelection ? manualModelSelection : baseSelectedModel;
     const availableSelectedModel = selectedModel && selectableModels.find(model =>
       (!selectedModel.isExternal || model.isExternal) && isSameModelIdentity(model, selectedModel),
@@ -1298,9 +1304,19 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             }
           }
 
+          let preparedRecording = submittedRecording
+            ? await prepareBrowserRecordingForSend(
+                submittedRecording, draftKey, workingDirectory, canSelectWorktree && useWorktree,
+              )
+            : undefined;
+          if (preparedRecording?.recordingRef && recordingWorkspaceRef.current !== workingDirectory) {
+            preparedRecording = withoutRecordingFilesForSend(preparedRecording);
+          }
           if (
             !submissionIsCurrent() ||
             submission?.isDraftCurrent?.() === false ||
+            (browserRecording &&
+              store.getState().cowork.draftBrowserRecordings[draftKey] !== browserRecording) ||
             isStopPending() ||
             goalActionPendingRef.current ||
             submissionAvailabilityRef.current.disabled
@@ -1313,11 +1329,18 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           )
             return;
           const recordingIssue = recordingSubmissionIssue(
-            submittedRecording,
+            preparedRecording,
             attachmentPayloads,
             modelSupportsImage,
           );
-          if (recordingIssue) {
+          const hasIndependentInput = trimmedValue || mediaDirectivePaths.length ||
+            attachments.length || submittedBrowserAnnotations.length;
+          if (recordingIssue === 'recordingNetworkOnlySubmission' && hasIndependentInput) {
+            preparedRecording = undefined;
+            window.dispatchEvent(
+              new CustomEvent('app:showToast', { detail: i18nService.t(recordingIssue) }),
+            );
+          } else if (recordingIssue) {
             window.dispatchEvent(
               new CustomEvent('app:showToast', { detail: i18nService.t(recordingIssue) }),
             );
@@ -1361,14 +1384,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           const browserGatewayPrompt = composeBrowserGatewayPrompt(
             finalPrompt,
             submittedBrowserAnnotations,
-            submittedRecording,
+            preparedRecording,
           );
           const clearSubmittedBrowserAnnotations = () => {
-            if (submittedRecording)
+            if (preparedRecording)
               dispatch(
                 removeDraftBrowserRecording({
                   draftKey,
-                  id: submittedRecording.id,
+                  id: preparedRecording.id,
                   expectedRecording: browserRecording,
                 }),
               );
@@ -1507,7 +1530,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             result = await onSubmit(
               finalPrompt,
               attachmentPayloads.length > 0 ? attachmentPayloads : undefined,
-              submittedBrowserAnnotations.length > 0 || submittedRecording
+              submittedBrowserAnnotations.length > 0 || preparedRecording
                 ? browserGatewayPrompt
                 : undefined,
               isRunActive,

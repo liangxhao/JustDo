@@ -24,10 +24,10 @@ import type { BrowserRecordingDraft, BrowserRecordingStep } from '@shared/browse
 import {
   hasRecordingValue,
   RecordingAction,
-  recordingNetworkProjection,
   serializeRecording,
 } from '@shared/browser/browserRecording';
-import { useId, useState } from 'react';
+import type { RecordingFileArtifact } from '@shared/browser/browserRecordingFiles';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import { IMAGE_PREVIEW_EVENT } from '@/features/cowork/components/preview/imageFilePreview';
 import {
@@ -41,7 +41,10 @@ import {
 } from '@/libs/openclaw-chat/components/message/browser-recording-presentation';
 import { i18nService } from '@/services/i18n';
 
-import { BrowserRecordingNetworkReview } from './BrowserRecordingNetworkReview';
+import {
+  BrowserRecordingNetworkControls,
+  BrowserRecordingNetworkReview,
+} from './BrowserRecordingNetworkReview';
 import {
   detachRecordingNetworkStep,
   recordingNetworkCaptureForReview,
@@ -170,6 +173,7 @@ export function BrowserRecordingReview({
   onDiscard,
   saveLabel = 'recordingSave',
   onDraftChange,
+  readOnly = false,
 }: {
   draft: BrowserRecordingDraft;
   onSave: (draft: BrowserRecordingDraft) => void;
@@ -177,9 +181,35 @@ export function BrowserRecordingReview({
   onDiscard?: () => void;
   saveLabel?: string;
   onDraftChange?: (draft: BrowserRecordingDraft) => void;
+  readOnly?: boolean;
 }) {
   const [edited, setEditedState] = useState(draft);
   const [showPrivacy, setShowPrivacy] = useState(false);
+  const [activeBodyId, setActiveBodyId] = useState<string>();
+  const [inspected, setInspected] = useState<RecordingFileArtifact | null>();
+  const { sessionId, recordingRef, recordingArtifact } = draft;
+  const recordingId = recordingRef?.recordingId;
+  const revision = recordingRef?.revision;
+  const needsInspection = Boolean(recordingRef && !recordingArtifact);
+  useEffect(() => {
+    if (!needsInspection || !recordingId || !revision) return;
+    let current = true;
+    const read = async () => {
+      const reply = await window.electron?.browser
+        ?.recordingFiles?.({
+          action: 'inspect',
+          sessionId,
+          recordingId,
+          revision,
+        })
+        .catch(() => undefined);
+      if (current) setInspected(reply?.status === 'inspected' ? reply.artifact : null);
+    };
+    void read();
+    return () => {
+      current = false;
+    };
+  }, [needsInspection, sessionId, recordingId, revision]);
   const privacyId = useId();
   const setEdited = (next: BrowserRecordingDraft) => {
     setEditedState(next);
@@ -190,23 +220,32 @@ export function BrowserRecordingReview({
       ...edited,
       steps: edited.steps.map(step => (step.id === id ? { ...step, ...changes } : step)),
     });
-  let exceedsLimit = false;
-  let detailLimited = false;
-  let attachedRequests = 0;
-  let omittedRequests = 0;
-  try {
-    detailLimited = JSON.parse(serializeRecording(edited)).detailLimited === true;
-    const { summary, omittedCount } = recordingNetworkProjection(edited);
-    attachedRequests = summary?.entries.length ?? 0;
-    omittedRequests = omittedCount;
-  } catch {
-    exceedsLimit = true;
-  }
+  const { exceedsLimit, detailLimited } = useMemo(() => {
+    if (readOnly) return { exceedsLimit: false, detailLimited: false };
+    try {
+      return {
+        exceedsLimit: false,
+        detailLimited: JSON.parse(serializeRecording(edited)).detailLimited === true,
+      };
+    } catch {
+      return { exceedsLimit: true, detailLimited: false };
+    }
+  }, [edited, readOnly]);
+  const artifact = edited.recordingArtifact ?? inspected ?? undefined;
   const capture = recordingNetworkCaptureForReview(edited);
   const hasSteps = edited.steps.length > 0;
-  const hasNetworkEntries = Boolean(capture?.entries.length);
-  const stepNumbers = new Map(edited.steps.map((step, index) => [step.id, index + 1]));
+  const hasNetworkEntries = Boolean(
+    artifact?.requestCount || capture?.entries.length || recordingRef?.requestCount,
+  );
   const pageLabels = new Map(edited.steps.map(step => [step.pageId, recordingPageLabel(step)]));
+  const networkSource = {
+    draft: edited,
+    artifact,
+    onChange: readOnly ? undefined : setEdited,
+    activeBodyId,
+    toggleBody: (requestId: string) =>
+      setActiveBodyId(current => current === requestId ? undefined : requestId),
+  };
   const t = (key: string) => i18nService.t(key);
   const previewImage = (src: string, index: number) => {
     window.dispatchEvent(
@@ -222,15 +261,19 @@ export function BrowserRecordingReview({
     edited.screenshotWarning && 'recordingImagesSkipped',
   ].filter(Boolean) as string[];
   return (
-    <section role="tabpanel" aria-label={t('recordingReview')} className="recording-editor">
+    <section
+      role="tabpanel"
+      aria-label={t(readOnly ? 'recordingFileReview' : 'recordingReview')}
+      className="recording-editor"
+    >
       <header className="recording-editor-header">
         <div className="recording-heading-row">
           <span className="recording-brand-icon">
             <VideoCameraIcon aria-hidden="true" />
           </span>
           <div className="recording-heading">
-            <h2>{t('recordingReview')}</h2>
-            <p>{t('recordingReviewSubtitle')}</p>
+            <h2>{t(readOnly ? 'recordingFileReview' : 'recordingReview')}</h2>
+            <p>{t(readOnly ? 'recordingFileReadOnly' : 'recordingReviewSubtitle')}</p>
           </div>
           <button
             type="button"
@@ -247,17 +290,19 @@ export function BrowserRecordingReview({
             <DocumentTextIcon aria-hidden="true" />
             {recordingSummary(edited)}
           </span>
-          <button
-            type="button"
-            className="recording-help"
-            aria-expanded={showPrivacy}
-            aria-controls={privacyId}
-            onClick={() => setShowPrivacy(open => !open)}
-          >
-            <ShieldCheckIcon aria-hidden="true" />
-            {t('recordingPrivacyTitle')}
-            <ChevronDownIcon aria-hidden="true" />
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              className="recording-help"
+              aria-expanded={showPrivacy}
+              aria-controls={privacyId}
+              onClick={() => setShowPrivacy(open => !open)}
+            >
+              <ShieldCheckIcon aria-hidden="true" />
+              {t('recordingPrivacyTitle')}
+              <ChevronDownIcon aria-hidden="true" />
+            </button>
+          )}
         </div>
         <p id={privacyId} className="recording-help-content" hidden={!showPrivacy}>
           {t('recordingPrivacy')}
@@ -291,6 +336,7 @@ export function BrowserRecordingReview({
               aria-label={t('recordingTitle')}
               maxLength={160}
               value={edited.title}
+              readOnly={readOnly}
               onChange={event => setEdited({ ...edited, title: event.target.value })}
               placeholder={t('recordingTitlePlaceholder')}
             />
@@ -300,25 +346,25 @@ export function BrowserRecordingReview({
             rows={2}
             maxLength={2000}
             value={edited.note}
+            readOnly={readOnly}
             onChange={event => setEdited({ ...edited, note: event.target.value })}
             placeholder={t('recordingNotePlaceholder')}
           />
         </div>
-        {capture && (
-          <BrowserRecordingNetworkReview
-            capture={capture}
-            attachedCount={attachedRequests}
-            omittedToSend={omittedRequests}
-            partial={edited.network?.partial === true}
-            stepNumbers={stepNumbers}
-            pageLabels={pageLabels}
-            onChange={capturedNetwork => setEdited({ ...edited, capturedNetwork })}
-          />
+        {needsInspection && !artifact && (
+          <p role="status" className="recording-notice">
+            {t(inspected === null ? 'recordingFileUnavailable' : 'recordingFileLoading')}
+          </p>
+        )}
+        {edited.recordingDetailsUnavailable && (
+          <p role="status" className="recording-notice">
+            {t('recordingFileUnavailable')}
+          </p>
         )}
         {hasSteps && (
           <div className="recording-section-label">
             <span>{t('recordingSteps')}</span>
-            <span>{t('recordingEditable')}</span>
+            {!readOnly && <span>{t('recordingEditable')}</span>}
           </div>
         )}
         <ol className="recording-steps">
@@ -333,27 +379,30 @@ export function BrowserRecordingReview({
                   </span>
                   <h3 title={recordingTargetLabel(step)}>{recordingTargetLabel(step)}</h3>
                 </div>
-                <button
-                  type="button"
-                  className="recording-button recording-button--danger recording-delete-step"
-                  title={t('recordingRemove')}
-                  aria-label={`${t('recordingRemove')} ${index + 1}`}
-                  onClick={() =>
-                    setEdited(
-                      detachRecordingNetworkStep(
-                        {
-                          ...edited,
-                          steps: edited.steps.filter(item => item.id !== step.id),
-                          images: edited.images.filter(image => image.stepId !== step.id),
-                        },
-                        step.id,
-                      ),
-                    )
-                  }
-                >
-                  <TrashIcon aria-hidden="true" />
-                  <span>{t('recordingRemove')}</span>
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="recording-button recording-button--danger recording-delete-step"
+                    title={t('recordingRemove')}
+                    aria-label={`${t('recordingRemove')} ${index + 1}`}
+                    onClick={() =>
+                      setEdited(
+                        detachRecordingNetworkStep(
+                          {
+                            ...edited,
+                            recordingArtifact: artifact,
+                            steps: edited.steps.filter(item => item.id !== step.id),
+                            images: edited.images.filter(image => image.stepId !== step.id),
+                          },
+                          step.id,
+                        ),
+                      )
+                    }
+                  >
+                    <TrashIcon aria-hidden="true" />
+                    <span>{t('recordingRemove')}</span>
+                  </button>
+                )}
               </div>
               <div className="recording-step-body">
                 <div className="recording-step-content">
@@ -376,11 +425,13 @@ export function BrowserRecordingReview({
                             aria-label={`${t('recordingValue')} ${index + 1}`}
                             maxLength={2000}
                             value={step.value}
+                            readOnly={readOnly}
                             onChange={event =>
                               setEdited(
                                 detachRecordingNetworkStep(
                                   {
                                     ...edited,
+                                    recordingArtifact: artifact,
                                     steps: edited.steps.map(item =>
                                       item.id === step.id
                                         ? {
@@ -433,6 +484,7 @@ export function BrowserRecordingReview({
                       maxLength={2000}
                       placeholder={t('recordingStepNotePlaceholder')}
                       value={step.note ?? ''}
+                      readOnly={readOnly}
                       onChange={event => updateStep(step.id, { note: event.target.value })}
                     />
                   </label>
@@ -456,30 +508,42 @@ export function BrowserRecordingReview({
                               }
                             }}
                           />
-                          <button
-                            type="button"
-                            className="recording-screenshot-delete"
-                            aria-label={t('recordingRemoveImage')}
-                            title={t('recordingRemoveImage')}
-                            onClick={() =>
-                              setEdited({
-                                ...edited,
-                                images: edited.images.filter(
-                                  item => item.fileName !== image.fileName,
-                                ),
-                              })
-                            }
-                          >
-                            <XMarkIcon aria-hidden="true" />
-                          </button>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              className="recording-screenshot-delete"
+                              aria-label={t('recordingRemoveImage')}
+                              title={t('recordingRemoveImage')}
+                              onClick={() =>
+                                setEdited({
+                                  ...edited,
+                                  images: edited.images.filter(
+                                    item => item.fileName !== image.fileName,
+                                  ),
+                                })
+                              }
+                            >
+                              <XMarkIcon aria-hidden="true" />
+                            </button>
+                          )}
                         </figure>
                       ))}
                   </div>
                 )}
               </div>
+              <BrowserRecordingNetworkReview
+                {...networkSource}
+                stepId={step.id}
+                pageLoad={
+                  step.action === RecordingAction.Navigate ||
+                  step.action === RecordingAction.OpenTab
+                }
+                pageLabels={pageLabels}
+              />
             </li>
           ))}
         </ol>
+        <BrowserRecordingNetworkReview {...networkSource} pageLabels={pageLabels} />
         {!hasSteps && !hasNetworkEntries && (
           <div className="recording-empty">
             <DocumentTextIcon aria-hidden="true" />
@@ -488,34 +552,48 @@ export function BrowserRecordingReview({
         )}
       </div>
       <footer className="recording-editor-footer">
-        <span className="recording-footer-hint">
-          <CheckIcon aria-hidden="true" />
-          {t('recordingSendHint')}
-        </span>
+        {hasNetworkEntries || capture || artifact?.partial ? (
+          <BrowserRecordingNetworkControls {...networkSource} />
+        ) : (
+          !readOnly && (
+            <span className="recording-footer-hint">
+              <CheckIcon aria-hidden="true" />
+              {t('recordingSendHint')}
+            </span>
+          )
+        )}
         <div>
-          {onDiscard && (
-            <button
-              type="button"
-              className="recording-button recording-button--danger"
-              onClick={onDiscard}
-            >
-              <TrashIcon aria-hidden="true" />
-              {t('recordingDiscard')}
+          {readOnly ? (
+            <button type="button" className="recording-button" onClick={onClose}>
+              {t('recordingClose')}
             </button>
+          ) : (
+            <>
+              {onDiscard && (
+                <button
+                  type="button"
+                  className="recording-button recording-button--danger"
+                  onClick={onDiscard}
+                >
+                  <TrashIcon aria-hidden="true" />
+                  {t('recordingDiscard')}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={exceedsLimit || (!hasSteps && !hasNetworkEntries)}
+                className="recording-button recording-button--primary"
+                onClick={() => onSave({ ...edited, sessionId: draft.sessionId })}
+              >
+                {saveLabel === 'recordingSave' ? (
+                  <ArrowDownTrayIcon aria-hidden="true" />
+                ) : (
+                  <ArrowRightIcon aria-hidden="true" />
+                )}
+                {t(saveLabel)}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            disabled={exceedsLimit || (!hasSteps && !hasNetworkEntries)}
-            className="recording-button recording-button--primary"
-            onClick={() => onSave({ ...edited, sessionId: draft.sessionId })}
-          >
-            {saveLabel === 'recordingSave' ? (
-              <ArrowDownTrayIcon aria-hidden="true" />
-            ) : (
-              <ArrowRightIcon aria-hidden="true" />
-            )}
-            {t(saveLabel)}
-          </button>
         </div>
       </footer>
     </section>

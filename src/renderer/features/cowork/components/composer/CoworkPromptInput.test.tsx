@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
 import type { OpenClawModelsListResult } from '@shared/openclaw/models';
 import { ProviderName } from '@shared/providers/constants';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -7,7 +8,11 @@ import { flushSync } from 'react-dom';
 import { Provider, useSelector } from 'react-redux';
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { addDraftAttachment } from '@/features/cowork/coworkSlice';
+import {
+  addDraftAttachment,
+  removeDraftBrowserRecording,
+  setDraftBrowserRecording,
+} from '@/features/cowork/coworkSlice';
 import { setAvailableModels, setSelectedModel } from '@/features/models/modelSlice';
 import type { AppMode } from '@/features/plugins/app/browserRegistry';
 import type { RealtimeVoiceViewState } from '@/features/speech/realtime/realtimeVoiceController';
@@ -675,6 +680,64 @@ test('keeps a new draft when audio staging finishes for a discarded one', async 
   expect(input.value).toBe('New message');
   fireEvent.click(send);
   await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+});
+
+test('prepares a recording file before ordinary send and leaves request values out of the Gateway input', async () => {
+  const sessionId = 'recording-file-submit';
+  const reference = { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-000001', requestCount: 1 };
+  const recordingFiles = vi.fn().mockResolvedValue({ status: 'prepared', reference });
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    browser: { recordingFiles },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal: null }),
+      getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  store.dispatch(setAvailableModels([{ id: 'recording-submit-model', name: 'Model' }]));
+  store.dispatch(setDraftBrowserRecording({
+    draftKey: sessionId,
+    recording: {
+      id: 'recording-local-id', sessionId, profile: 'embedded', title: 'Saved action', note: '', startedAt: 0,
+      steps: [{ id: 'step', action: 'click', pageId: 'tab', at: 0, url: 'https://demo.test/', title: '' }],
+      images: [],
+      capturedNetwork: { include: true, omittedCount: 0, coverage: [], entries: [{
+        id: 'queued-row', type: 'fetch', group: 'action', pageId: 'tab', stepId: 'step',
+        method: 'POST', origin: 'https://api-canary.test', path: '/orders', search: '?example=network',
+        outcome: 'complete', status: 201,
+      }] },
+    },
+  }));
+  const onSubmit = vi.fn().mockResolvedValue(true);
+  try {
+    render(<Provider store={store}>
+      <CoworkPromptInput sessionId={sessionId} workingDirectory="E:/项目" onSubmit={onSubmit} />
+    </Provider>);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use this recording' } });
+    const send = screen.getByRole('button', { name: i18nService.t('coworkSendMessage') });
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    fireEvent.click(send);
+    await waitFor(() => expect(recordingFiles).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+
+    expect(recordingFiles).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'prepare', sessionId, workspaceRoot: 'E:/项目',
+      draft: expect.objectContaining({ capturedNetwork: expect.objectContaining({
+        entries: [expect.objectContaining({ status: 201, path: '/orders' })],
+      }) }),
+    }));
+    const gatewayPrompt = String(onSubmit.mock.calls[0][2]);
+    expect(gatewayPrompt).not.toMatch(/api-canary|example=network|networkInstruction|"method"|"status"/);
+    expect(parseBrowserAnnotationPrompt(gatewayPrompt)).toMatchObject({
+      userText: 'Use this recording', recording: { recordingRef: reference, steps: [{ url: 'https://demo.test/' }] },
+    });
+  } finally {
+    store.dispatch(removeDraftBrowserRecording({ draftKey: sessionId, id: 'recording-local-id' }));
+  }
 });
 
 test('waits for engine readiness and retires previous state failures while restarting', async () => {

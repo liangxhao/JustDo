@@ -15,13 +15,17 @@ import {
   removeDraftBrowserRecording,
   setDraftBrowserRecording,
 } from '@/features/cowork/coworkSlice';
+import { OPEN_BROWSER_RECORDING_DETAILS_EVENT } from '@/libs/openclaw-chat/components/message/browser-recording-presentation';
 import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
 import CoworkDisplayPanel from '../CoworkDisplayPanel';
 import { useRecordingReviewTabs } from './useRecordingReviewTabs';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 const draft: BrowserRecordingDraft = {
   id: 'r',
   sessionId: 's',
@@ -107,6 +111,33 @@ it('hides the source session editor in other sessions and restores it on return'
   expect(screen.getAllByRole('tab')).toHaveLength(1);
   view.rerender(<Harness />);
   expect(screen.getByDisplayValue('Retained')).toBeTruthy();
+});
+
+it('opens the exact sent revision in the current session as a read-only recording', async () => {
+  i18nService.setLanguage('en');
+  const recordingFiles = vi.fn().mockResolvedValue({ status: 'unavailable' });
+  vi.stubGlobal('electron', { browser: { recordingFiles } });
+  render(<Harness sessionId="history-session" />);
+  const recordingRef = { recordingId: 'rec-abcdefgh12', revision: 'rev-000001', requestCount: 1 };
+  act(() =>
+    window.dispatchEvent(
+      new CustomEvent(OPEN_BROWSER_RECORDING_DETAILS_EVENT, {
+        detail: { ...draft, recordingRef },
+      }),
+    ),
+  );
+  expect(screen.getByRole('tab', { name: 'Recording details' })).toBeTruthy();
+  expect((screen.getByDisplayValue(draft.title) as HTMLInputElement).readOnly).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+  expect(
+    await screen.findByText('The recording file is unavailable. Available steps are shown.'),
+  ).toBeTruthy();
+  expect(recordingFiles).toHaveBeenCalledExactlyOnceWith({
+    action: 'inspect',
+    sessionId: 'history-session',
+    recordingId: recordingRef.recordingId,
+    revision: recordingRef.revision,
+  });
 });
 
 it('reactivates an existing editor from its source without discarding edits', () => {

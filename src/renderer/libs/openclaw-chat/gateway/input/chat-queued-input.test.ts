@@ -1,4 +1,5 @@
-import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
+import { composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
+import { legacyBrowserRecordingPrompt } from '@shared/browser/browserRecordingTestFixtures';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { projectPersistedMessagesForActiveTurn } from '../../model/history/optimistic-history-tail';
@@ -17,6 +18,7 @@ const sessionKey = 'agent:main:justdo:one';
 const controllers: ChatController[] = [];
 afterEach(() => {
   for (const controller of controllers.splice(0)) controller.disconnect();
+  vi.unstubAllGlobals();
 });
 
 function fixture() {
@@ -151,6 +153,45 @@ describe('guiding a queued input', () => {
 
     expect(f.request).not.toHaveBeenCalled();
     expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([{ id: 'input', canWithdraw: true }]);
+  });
+
+  test('prepares a workspace reference before withdrawing and replacing a legacy recording input', async () => {
+    const legacyPrompt = legacyBrowserRecordingPrompt('Read this recording', {
+      id: 'legacy', sessionId: '', profile: 'embedded', title: 'Actions', note: '', startedAt: 0,
+      steps: [{ id: 'click', action: 'click', pageId: 'tab', at: 0, url: 'https://demo.test/', title: '' }],
+      images: [],
+      network: { entries: [{
+        type: 'fetch', group: 'action', pageId: 'tab', stepId: 'click',
+        method: 'POST', origin: 'https://api-canary.test', path: '/internal', search: '?secret=canary',
+        outcome: 'complete', status: 201,
+      }] },
+    });
+    const f = await queuedSteeringFixture('Read this recording', legacyPrompt, false);
+    const reference = { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-000001', requestCount: 1 };
+    let release: () => void = () => {};
+    const writing = new Promise(resolve => { release = () => resolve({ status: 'prepared', reference }); });
+    const recordingFiles = vi.fn(() => writing);
+    vi.stubGlobal('window', { electron: { browser: { recordingFiles } } });
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+
+    const operation = f.controller.steerQueuedInput(
+      'input', sessionKey, 'justdo-active', false, f.assertCurrent, 'product-session',
+    );
+    expect(recordingFiles).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'prepare', sessionId: 'product-session', draft: expect.objectContaining({
+        network: expect.objectContaining({ entries: [expect.objectContaining({ status: 201 })] }),
+      }),
+    }));
+    expect(f.request).not.toHaveBeenCalled();
+    release();
+    await operation;
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['chat.abort', 'chat.send']);
+    const replacement = String(f.request.mock.calls[1][1]?.message);
+    expect(replacement).not.toMatch(/api-canary|secret=canary|networkInstruction|"method"|"status"/);
+    expect(parseBrowserAnnotationPrompt(replacement)).toMatchObject({
+      userText: 'Read this recording', recording: { recordingRef: reference },
+    });
   });
 
   test('checks history readiness before withdrawal and lets Gateway admit the approved steer afterward', async () => {

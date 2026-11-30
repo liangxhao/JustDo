@@ -881,3 +881,19 @@
   display: block;
   margin-top: 0.15rem;
 }
+.recording-message-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--rec-muted);
+  font-size: 11px;
+}
+.recording-message-file-button {
+  border: 1px solid var(--rec-border);
+  border-radius: 7px;
+  color: var(--rec-accent);
+  background: var(--rec-bg);
+  padding: 3px 7px;
+}

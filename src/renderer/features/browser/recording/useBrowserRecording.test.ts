@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { BrowserPanelTab } from '@shared/browser/browser';
 import { BrowserRecordingChannel } from '@shared/browser/browserRecording';
+import type { RecordingFilesCommand, RecordingFilesReply } from '@shared/browser/browserRecordingFiles';
 import type { RecordingNetworkCommand, RecordingNetworkReply } from '@shared/browser/browserRecordingNetwork';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useBrowserRecording } from './useBrowserRecording';
 
 afterEach(() => vi.restoreAllMocks());
-function setup() {
+function setup(recordingFiles?: (command: RecordingFilesCommand) => Promise<RecordingFilesReply>) {
   const lease = vi.fn().mockResolvedValue(true);
   const network = vi.fn(async (command: RecordingNetworkCommand): Promise<RecordingNetworkReply> => {
     const identity = { recordingId: command.lease.recordingId, sequence: command.sequence };
@@ -18,7 +19,7 @@ function setup() {
   });
   Object.defineProperty(window, 'electron', {
     configurable: true,
-    value: { browser: { setRecordingLease: lease, recordingNetwork: network } },
+    value: { browser: { setRecordingLease: lease, recordingNetwork: network, recordingFiles } },
   });
   const tab = {
     targetId: 'tab-1',
@@ -52,6 +53,99 @@ function setup() {
   return { ...hook, lease, network, tab, guest, options };
 }
 describe('browser recording lifecycle', () => {
+  it('publishes with the original file session before releasing a promoted capture lease', async () => {
+    const artifact = {
+      recordingId: 'rec-abcdefgh12',
+      requestCount: 2,
+      stepCounts: {},
+      otherCount: 2,
+    };
+    let publish: (reply: RecordingFilesReply) => void = () => {};
+    const pendingArchive = new Promise<RecordingFilesReply>(resolve => { publish = resolve; });
+    const files = vi.fn(async (command: RecordingFilesCommand): Promise<RecordingFilesReply> =>
+      command.action === 'reserve' ? { status: 'reserved' } : command.action === 'archive'
+        ? pendingArchive : { status: 'unavailable' },
+    );
+    const view = setup(files);
+    view.network.mockImplementation(async command => command.action === 'finish'
+      ? { status: 'finished', recordingId: command.lease.recordingId, sequence: command.sequence }
+      : { status: 'ready', recordingId: command.lease.recordingId, sequence: command.sequence, segmentId: 1 },
+    );
+    await act(() => view.result.current.start());
+    const captureId = view.result.current.session!.id;
+    expect(files).toHaveBeenCalledWith({ action: 'reserve', sessionId: 'session', captureId });
+    const reserveIndex = files.mock.calls.findIndex(([command]) => command.action === 'reserve');
+    expect(files.mock.invocationCallOrder[reserveIndex]).toBeLessThan(view.network.mock.invocationCallOrder[0]);
+    let stopped: Promise<void> | undefined;
+    act(() => { stopped = view.result.current.stop(); });
+    await waitFor(() => expect(files).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'archive', sessionId: 'session', captureId,
+      draft: expect.objectContaining({
+        capturedNetwork: undefined,
+        steps: [expect.objectContaining({ action: 'openTab' })],
+      }),
+      association: expect.objectContaining({ actions: [], navigations: [] }),
+    })));
+    act(() => view.result.current.promoteSession('session', 'canonical-session'));
+    await act(async () => {
+      publish({ status: 'archived', artifact });
+      await stopped;
+    });
+    expect(files.mock.invocationCallOrder.at(-1)!).toBeLessThan(view.lease.mock.invocationCallOrder.at(-1)!);
+    expect(view.result.current.session).toMatchObject({
+      sessionId: 'canonical-session',
+      recordingArtifact: { ...artifact, fileSessionId: 'session' },
+      capturedNetwork: undefined,
+    });
+    view.unmount();
+  });
+  it('reopens an interrupted file in review and acknowledges explicit consumption without acquiring a lease', async () => {
+    const recordingId = 'rec-abcdefgh12';
+    const files = vi.fn(async (command: RecordingFilesCommand): Promise<RecordingFilesReply> =>
+      command.action === 'recover' ? {
+        status: 'recovered',
+        draft: {
+          id: 'recovered-capture', sessionId: 'session', profile: 'embedded', startedAt: 10,
+          title: 'Recovered capture', note: '', steps: [], images: [],
+          recordingArtifact: { recordingId, requestCount: 1, stepCounts: {}, otherCount: 1, partial: true },
+        },
+      } : { status: 'resolved' },
+    );
+    const view = setup(files);
+    await waitFor(() => expect(view.result.current.session?.status).toBe('review'));
+    expect(view.result.current.session?.recordingArtifact?.recordingId).toBe(recordingId);
+    expect(view.lease).not.toHaveBeenCalled();
+    act(() => view.result.current.clear());
+    expect(files).toHaveBeenLastCalledWith({
+      action: 'resolveRecovery', sessionId: 'session', recordingId,
+    });
+    expect(view.result.current.session).toBeNull();
+    expect(view.lease).not.toHaveBeenCalled();
+    view.unmount();
+  });
+  it('keeps a late recovered file with its source session', async () => {
+    let finish: (reply: RecordingFilesReply) => void = () => {};
+    const pending = new Promise<RecordingFilesReply>(resolve => { finish = resolve; });
+    const files = vi.fn(async (command: RecordingFilesCommand): Promise<RecordingFilesReply> =>
+      command.action === 'recover' && command.sessionId === 'session'
+        ? pending : { status: 'unavailable' },
+    );
+    const view = setup(files);
+    view.rerender({ ...view.options, draftKey: 'other-session' });
+    await act(async () => finish({
+      status: 'recovered',
+      draft: {
+        id: 'recovered-capture', sessionId: 'session', profile: 'embedded', startedAt: 10,
+        title: 'Recovered capture', note: '', steps: [], images: [],
+        recordingArtifact: {
+          recordingId: 'rec-abcdefgh12', requestCount: 1, stepCounts: {}, otherCount: 1,
+        },
+      },
+    }));
+    expect(view.result.current.session).toBeNull();
+    expect(files).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'resolveRecovery' }));
+    view.unmount();
+  });
   it('removes screenshot evidence belonging to a click replaced by a double click', async () => {
     const view = setup();
     await act(() => view.result.current.start());

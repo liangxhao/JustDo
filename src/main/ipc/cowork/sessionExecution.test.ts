@@ -7,6 +7,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { appendBehaviorPluginPrompt, behaviorSessionParticipants, type BehaviorSubmissionParticipant } from '../../../../tests/plugins/host/mainBehaviorParticipants';
+import { composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt } from '../../../shared/browser/browserMessageContext';
 import { SessionStartIpc } from '../../../shared/cowork/sessionStart';
 import {
   WorktreeInitialCommitIpc,
@@ -154,6 +155,72 @@ test('keeps plugin launch hooks when the first message is delegated to its curre
   expect(owner.listenerCount('did-start-navigation')).toBe(0);
 });
 
+test.each([
+  { bound: true, onlyRecording: false },
+  { bound: false, onlyRecording: false },
+  { bound: false, onlyRecording: true },
+])('validates the initial recording before dispatch ($bound, recording only $onlyRecording)', async ({ bound, onlyRecording }) => {
+  const created = session('ask');
+  const frame = { url: 'http://127.0.0.1:43127/' };
+  const owner = Object.assign(new EventEmitter(), {
+    mainFrame: frame,
+    getURL: () => frame.url,
+    isDestroyed: () => false,
+  });
+  const reference = { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-a13f70b21c4d', requestCount: 1 };
+  const prompt = onlyRecording ? '' : '复现保存操作';
+  const gatewayPrompt = composeBrowserGatewayPrompt(prompt, [], {
+    id: 'draft', sessionId: '__home__', profile: 'embedded', title: '订单', note: '',
+    images: [], startedAt: 0,
+    steps: onlyRecording ? [] : [{ id: 'step', pageId: 'page', action: 'click', at: 0, title: '保存', url: 'https://example.test/' }],
+    recordingRef: reference,
+  });
+  const bindInitialRecordingReference = vi.fn().mockResolvedValue(bound);
+  const deleteSession = vi.fn();
+  const startSession = vi.fn(async (_id: string, outbound: string, options: { onAccepted: () => void }) => {
+    expect(bindInitialRecordingReference).toHaveBeenCalledExactlyOnceWith(created.id, workspaceRoot, reference);
+    const parsed = parseBrowserAnnotationPrompt(outbound);
+    expect(parsed?.userText).toBe(prompt);
+    expect(parsed?.recording?.steps[0].id).toBe('step');
+    if (bound) expect(outbound).toBe(gatewayPrompt);
+    else {
+      expect(parsed?.recording?.recordingRef).toBeUndefined();
+      expect(parsed?.recording?.recordingDetailsUnavailable).toBe(true);
+      expect(outbound).not.toContain(reference.recordingId);
+    }
+    options.onAccepted();
+  });
+  registerCoworkSessionExecutionHandlers({
+    getMainWindow: () => ({ webContents: owner, isDestroyed: () => false }) as never,
+    bindInitialRecordingReference,
+    ensureEngineRunning: vi.fn().mockResolvedValue({ phase: 'running' }),
+    getCoworkStore: () => ({
+      getConfig: () => ({ workingDirectory: workspaceRoot, permissionMode: 'ask' }),
+      getAgent: () => ({ enabled: true, model: '' }),
+      getSessionRunByClientTurnId: () => undefined,
+      createSession: () => created,
+      getSession: () => created,
+      updateSession: vi.fn(),
+      deleteSession,
+    }) as unknown as CoworkStore,
+    getCoworkEngineRouter: () => ({ startSession }) as unknown as CoworkEngineRouter,
+    waitForConfigUpdates: async () => {},
+    getEngineNotReadyResponse: vi.fn(),
+  });
+
+  const operation = handlers.get('cowork:session:start')!({ sender: owner, senderFrame: frame }, {
+    prompt, gatewayPrompt, rendererDispatch: true, clientTurnId: 'recording-first-turn',
+  });
+  if (onlyRecording) {
+    await expect(operation).resolves.toEqual({ success: false, error: t('recordingNetworkOnlySubmission') });
+    expect(deleteSession).toHaveBeenCalledWith(created.id);
+    expect(startSession).not.toHaveBeenCalled();
+  } else {
+    await expect(operation).resolves.toMatchObject({ success: true });
+    expect(startSession).toHaveBeenCalledOnce();
+  }
+});
+
 const session = (permissionMode: 'ask' | 'auto' | 'full'): CoworkSession => ({
   id: 'session-1',
   title: 'Session',
@@ -291,7 +358,10 @@ describe('explicit first-message model selection', () => {
 });
 
 describe('worktree first-message admission', () => {
-  const setup = (rendererDispatch = false) => {
+  const setup = (
+    rendererDispatch = false,
+    bindInitialRecordingReference?: (sessionId: string, workspaceRoot: string) => Promise<boolean>,
+  ) => {
     const created = session('ask');
     const root = path.join(temporaryDirectory, 'native-worktrees', 'task-1');
     const frame = { url: 'http://127.0.0.1:43127/' };
@@ -331,6 +401,7 @@ describe('worktree first-message admission', () => {
     const stopSession = vi.fn().mockResolvedValue(undefined);
     registerCoworkSessionExecutionHandlers({
       getMainWindow: () => window as never,
+      bindInitialRecordingReference,
       ensureEngineRunning: vi.fn().mockResolvedValue({ phase: 'running' }),
       getCoworkStore: () => store as unknown as CoworkStore,
       getCoworkEngineRouter: () => ({ startSession, stopSession }) as unknown as CoworkEngineRouter,
@@ -345,7 +416,7 @@ describe('worktree first-message admission', () => {
         entry: { sessionRoot: root, permissionMode: 'guarded', worktree: { id: 'tree-1' } },
         worktree: { id: 'tree-1', path: root },
       });
-    const start = () =>
+    const start = (gatewayPrompt?: string) =>
       handlers.get('cowork:session:start')!(
         event,
         {
@@ -353,6 +424,7 @@ describe('worktree first-message admission', () => {
           worktree: true,
           rendererDispatch,
           clientTurnId: 'worktree-client-1',
+          gatewayPrompt,
         },
       ) as Promise<{ worktreeInitialCommit?: WorktreeInitialCommitOffer }>;
     return { start, resolve, requestGateway, store, startSession, root, event };
@@ -471,6 +543,28 @@ describe('worktree first-message admission', () => {
     expect(fixture.requestGateway).toHaveBeenCalledWith('sessions.delete', {
       key: 'agent:main:justdo:session-1',
       deleteTranscript: true,
+    });
+    expect(fixture.store.deleteSession).toHaveBeenCalledWith('session-1');
+    expect(fixture.startSession).not.toHaveBeenCalled();
+  });
+
+  test('discards a confirmed checkout when cancelled during recording reference validation', async () => {
+    let finishBinding!: (bound: boolean) => void;
+    const bind = vi.fn(() => new Promise<boolean>(resolve => { finishBinding = resolve; }));
+    const fixture = setup(true, bind);
+    const pending = fixture.start(composeBrowserGatewayPrompt('work independently', [], {
+      id: 'recording', sessionId: '__home__', profile: 'embedded', title: 'Recording', note: '',
+      startedAt: 0, steps: [], images: [],
+      recordingRef: { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-a13f70b21c4d', requestCount: 1 },
+    }));
+    fixture.resolve();
+    await vi.waitFor(() => expect(bind).toHaveBeenCalledOnce());
+    await handlers.get(SessionStartIpc.Cancel)!(fixture.event, { clientTurnId: 'worktree-client-1' });
+    finishBinding(false);
+
+    await expect(pending).resolves.toEqual({ success: false, cancelled: true });
+    expect(fixture.requestGateway).toHaveBeenCalledWith('sessions.delete', {
+      key: 'agent:main:justdo:session-1', deleteTranscript: true,
     });
     expect(fixture.store.deleteSession).toHaveBeenCalledWith('session-1');
     expect(fixture.startSession).not.toHaveBeenCalled();

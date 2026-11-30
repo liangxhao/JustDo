@@ -1517,6 +1517,22 @@ const browserAgentBridge = new BrowserAgentBridge(
   true,
   isWorkspaceBrowserHost,
   () => getStore().get<AppConfigSettings>('app_config')?.browserTabLimit,
+  undefined,
+  {
+    homeWorkspace: () => getCoworkStore().getConfig().workingDirectory || null,
+    getBinding: recordingId => getStore().get(`browser_recording_workspace:${recordingId}`),
+    setBinding: (recordingId, binding) => {
+      getStore().set(`browser_recording_workspace:${recordingId}`, binding);
+    },
+    getLegacyRecordingId: identity => getStore().get<string>(`browser_recording_import:${identity}`),
+    setLegacyRecordingId: (identity, recordingId) => {
+      getStore().set(`browser_recording_import:${identity}`, recordingId);
+    },
+    getInterruptedRecordingId: sessionId => getStore().get<string>(`browser_recording_interrupted:${sessionId}`),
+    setInterruptedRecordingId: (sessionId, recordingId) => {
+      getStore().set(`browser_recording_interrupted:${sessionId}`, recordingId ?? '');
+    },
+  },
 );
 let embeddedBrowserGatewayBridge: EmbeddedBrowserGatewayBridge | null = null;
 
@@ -2163,6 +2179,8 @@ if (agentBridgeArgv) {
     waitForConfigUpdates: waitForCoworkConfigUpdates,
     hasNativeLanguageModel: modelRef =>
       resolveNativeLanguageModelReference(modelRef, getNativeLanguageProviders()) === modelRef,
+    bindInitialRecordingReference: (sessionId, workspaceRoot, reference) =>
+      browserAgentBridge.bindFirstTurnReference('__home__', sessionId, workspaceRoot, reference),
     getEngineNotReadyResponse,
     requestGateway: <T>(method: string, params?: unknown) =>
       getCoworkEngineService().requestGateway<T>(method, params),

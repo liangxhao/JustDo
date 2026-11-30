@@ -34,6 +34,8 @@ type SessionRunUnknownInput = import('../../shared/cowork/sessionRun').SessionRu
 type UnknownSessionFollowupInput = import('../../shared/cowork/sessionRun').UnknownSessionFollowupInput;
 type UnknownSessionFollowupResult = import('../../shared/cowork/sessionRun').UnknownSessionFollowupResult;
 type BrowserRecordingLease = import('../../shared/browser/browserRecording').BrowserRecordingLease;
+type RecordingFilesCommand = import('../../shared/browser/browserRecordingFiles').RecordingFilesCommand;
+type RecordingFilesReply = import('../../shared/browser/browserRecordingFiles').RecordingFilesReply;
 type RecordingNetworkCommand = import('../../shared/browser/browserRecordingNetwork').RecordingNetworkCommand;
 type RecordingNetworkReply = import('../../shared/browser/browserRecordingNetwork').RecordingNetworkReply;
 type CoworkAttachmentPayload = import('../../shared/cowork/attachments').CoworkAttachmentPayload;
@@ -525,6 +527,7 @@ interface IElectronAPI {
     setUserInteractionState: (state: BrowserAgentInteractionState) => void;
     setRecordingLease: (state: BrowserRecordingLease) => Promise<boolean>;
     recordingNetwork: (command: RecordingNetworkCommand) => Promise<RecordingNetworkReply>;
+    recordingFiles: (command: RecordingFilesCommand) => Promise<RecordingFilesReply>;
     acknowledgeAgentInteraction: (state: BrowserAgentInteractionReady) => void;
     intervention: (
       input: import('../../shared/browser/browserIntervention').BrowserInterventionRequest,

@@ -1276,7 +1276,9 @@ test('reattaches and re-enables debugger domains after DevTools releases the tab
     debugger: guestDebugger,
   });
   registerGuest(7);
-  await vi.waitFor(() => expect(sendCommand).toHaveBeenCalledWith('Network.enable'));
+  await vi.waitFor(() => expect(sendCommand).toHaveBeenCalledWith(
+    'Network.enable', expect.objectContaining({ maxResourceBufferSize: expect.any(Number) }),
+  ));
 
   attached = false;
   listeners.get('detach')?.();
@@ -1284,7 +1286,9 @@ test('reattaches and re-enables debugger domains after DevTools releases the tab
   await bridge.executeCommand('justdo:session-1', { action: 'requests' });
 
   expect(attach).toHaveBeenCalledTimes(2);
-  expect(sendCommand).toHaveBeenCalledWith('Network.enable');
+  expect(sendCommand).toHaveBeenCalledWith(
+    'Network.enable', expect.objectContaining({ maxResourceBufferSize: expect.any(Number) }),
+  );
   expect(sendCommand).toHaveBeenCalledWith('Runtime.enable');
   expect(sendCommand).toHaveBeenCalledWith('Page.enable');
 });

@@ -843,7 +843,8 @@ function renderOrderedBubble(
             `;
           }
           if (item.type === 'browser_recording') {
-            return renderBrowserRecording(item.recording);
+            return renderBrowserRecording(item.recording,
+              typeof window !== 'undefined' && Boolean(window.electron?.browser?.recordingFiles));
           }
           if (item.type === 'browser_annotation') {
             return renderBrowserAnnotation(item);

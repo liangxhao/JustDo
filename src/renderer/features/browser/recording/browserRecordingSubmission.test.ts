@@ -10,7 +10,7 @@ const recording: BrowserRecordingDraft = {
   title: '',
   note: '',
   startedAt: 0,
-  steps: [],
+  steps: [{ id: 's', action: 'click', pageId: 'tab', at: 0, url: 'https://example.test/', title: '' }],
   images: [{ stepId: 's', fileName: 's.jpg', dataUrl: 'data:image/jpeg;base64,QQ==' }],
 };
 
@@ -25,4 +25,13 @@ it('counts all attachments when validating a recording submission', () => {
   ];
   expect(recordingSubmissionIssue(recording, attachments, true)).toBe('recordingPayloadLimit');
   expect(recordingSubmissionIssue(recording, [], true)).toBeNull();
+});
+
+it('allows a recording without operation steps only once its network file is ready', () => {
+  const networkOnly = { ...recording, steps: [], images: [] };
+  expect(recordingSubmissionIssue(networkOnly, [], false)).toBe('recordingNetworkOnlySubmission');
+  expect(recordingSubmissionIssue({
+    ...networkOnly,
+    recordingRef: { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-000001', requestCount: 1 },
+  }, [], false)).toBeNull();
 });

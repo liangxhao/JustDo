@@ -99,6 +99,11 @@ import {
   BrowserRecordingChannel,
   type BrowserRecordingLease,
 } from '../../shared/browser/browserRecording';
+import {
+  BROWSER_RECORDING_FILES_CHANNEL,
+  type RecordingFilesCommand,
+  type RecordingFilesReply,
+} from '../../shared/browser/browserRecordingFiles';
 import type { RecordingNetworkCommand, RecordingNetworkReply } from '../../shared/browser/browserRecordingNetwork';
 import { ChromeIpc } from '../../shared/chrome/chrome';
 import type { CoworkAttachmentPayload } from '../../shared/cowork/attachments';
@@ -553,6 +558,8 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(BrowserRecordingChannel.Lease, state),
     recordingNetwork: (command: RecordingNetworkCommand): Promise<RecordingNetworkReply> =>
       ipcRenderer.invoke(BrowserRecordingChannel.Network, command),
+    recordingFiles: (command: RecordingFilesCommand): Promise<RecordingFilesReply> =>
+      ipcRenderer.invoke(BROWSER_RECORDING_FILES_CHANNEL, command),
     acknowledgeAgentInteraction: (state: BrowserAgentInteractionReady) =>
       ipcRenderer.send(BrowserIpc.AgentInteractionReady, state),
     intervention: (input: BrowserInterventionRequest) =>

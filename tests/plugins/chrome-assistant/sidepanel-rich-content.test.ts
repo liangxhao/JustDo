@@ -7,6 +7,7 @@ import {
   retryRichImages,
 } from '../../../plugins/chrome-extensions/chrome-assistant/conversation-overlay/modules/sidepanel-rich-content.js';
 import { composeBrowserGatewayPrompt } from '../../../src/shared/browser/browserMessageContext';
+import { legacyBrowserRecordingPrompt } from '../../../src/shared/browser/browserRecordingTestFixtures';
 
 const recording = {
   id: 'r',
@@ -79,15 +80,15 @@ describe('side panel desktop rich content', () => {
     expect(load.mock.calls.map(args => args[0])).toEqual(paths);
   });
 
-  it('renders a sent recording network summary in the bundled side panel', () => {
+  it('renders a legacy sent recording network summary in the bundled side panel', () => {
     const { host, load } = mount({
       role: 'user',
-      content: composeBrowserGatewayPrompt('Learn this workflow', [], {
+      content: legacyBrowserRecordingPrompt('Learn this workflow', {
         ...recording,
         network: {
           entries: [{
             pageId: 'tab', stepId: 'step', group: 'action', type: 'fetch',
-            method: 'GET', at: 20, outcome: 'complete', status: 200,
+            method: 'GET', outcome: 'complete', status: 200,
             origin: 'https://api.example.com', path: '/orders/123', search: '?page=2&tag=a&tag=b',
           }],
         },

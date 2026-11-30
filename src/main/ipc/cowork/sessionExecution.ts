@@ -1,6 +1,11 @@
 import { BrowserWindow, ipcMain } from 'electron';
 
 import { MAIN_USER_AGENT_ID } from '../../../shared/agents/agents';
+import {
+  parseBrowserAnnotationPrompt,
+  replaceBrowserGatewayRecording,
+} from '../../../shared/browser/browserMessageContext';
+import type { RecordingFileReference } from '../../../shared/browser/browserRecordingFiles';
 import type { CoworkAttachmentPayload } from '../../../shared/cowork/attachments';
 import { hasMessageInput } from '../../../shared/cowork/messageInput';
 import { NativeSessionDispatchIpc } from '../../../shared/cowork/nativeSessionDispatch';
@@ -46,6 +51,9 @@ interface SessionExecutionHandlerDependencies {
   getCoworkEngineRouter: () => CoworkEngineRouter;
   waitForConfigUpdates: () => Promise<void>;
   hasNativeLanguageModel?: (modelRef: string) => boolean;
+  bindInitialRecordingReference?: (
+    sessionId: string, workspaceRoot: string, reference: RecordingFileReference,
+  ) => Promise<boolean>;
   requestGateway?: <T>(method: string, params?: unknown) => Promise<T>;
   getEngineNotReadyResponse: (status: OpenClawEngineStatus) => {
     success: boolean;
@@ -102,6 +110,7 @@ export const registerCoworkSessionExecutionHandlers = ({
   getCoworkEngineRouter,
   waitForConfigUpdates,
   hasNativeLanguageModel,
+  bindInitialRecordingReference,
   getEngineNotReadyResponse,
   requestGateway,
   getMainWindow,
@@ -408,7 +417,38 @@ export const registerCoworkSessionExecutionHandlers = ({
           return { success: false, cancelled: true };
         }
       }
-      const outbound = options.gatewayPrompt ?? options.prompt;
+      let outbound = options.gatewayPrompt ?? options.prompt;
+      if (bindInitialRecordingReference && options.rendererDispatch && options.gatewayPrompt) {
+        const browser = parseBrowserAnnotationPrompt(outbound);
+        const recording = browser?.recording;
+        if (recording?.recordingRef) {
+          const bound = await bindInitialRecordingReference(
+            session.id, resolvedWorkspaceRoot, recording.recordingRef,
+          ).catch(() => false);
+          let recordingUnavailable = false;
+          if (!bound) {
+            const fallback = browser.annotations.length || browser.modelContext.trim()
+              ? replaceBrowserGatewayRecording(outbound, undefined) ?? options.prompt
+              : browser.userText || options.prompt;
+            outbound = recording.steps.length
+              ? replaceBrowserGatewayRecording(outbound, {
+                  ...recording, recordingRef: undefined, recordingDetailsUnavailable: true,
+                }) ?? fallback
+              : fallback;
+            recordingUnavailable = !hasMessageInput({ prompt: outbound, attachments: options.attachments });
+          }
+          if (operation?.cancelled || recordingUnavailable) {
+            if (options.worktree) await discardPreparedWorktreeSession(store, session.id, requestGateway!);
+            else if (!appBinding) store.deleteSession(session.id);
+            return {
+              success: false,
+              ...(operation?.cancelled ? { cancelled: true } : { error: t('recordingNetworkOnlySubmission') }),
+              ...(appBinding ? { session: store.getSession(session.id) ?? session } : {}),
+              ...appWorkspaceAdopted,
+            };
+          }
+        }
+      }
       const pluginSubmission = getSessionPlugins?.().matches(outbound) === true;
       if (pluginSubmission) {
         if (!getSessionPlugins || !options.clientTurnId || options.planMode)
@@ -455,7 +495,7 @@ export const registerCoworkSessionExecutionHandlers = ({
         options.worktree && options.rendererDispatch && operation?.cancelled && !worktreeDispatchStarted;
       const run = getCoworkEngineRouter().startSession(
         session.id,
-        options.gatewayPrompt ?? options.prompt,
+        outbound,
         {
           skillIds: options.activeSkillIds,
           workspaceRoot: resolvedWorkspaceRoot,

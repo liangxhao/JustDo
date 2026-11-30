@@ -1,3 +1,5 @@
+import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
+import { readRecordingFileReference } from '@shared/browser/browserRecordingFiles';
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
 
 import { getTranscriptMedia, isTranscriptImage } from '@/libs/openclaw-chat/attachments';
@@ -58,7 +60,7 @@ import {
   projectGatewayHistoryForDisplay,
   shouldHideMessage,
 } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
-import { assistantMediaUrls } from '@/libs/openclaw-chat/pipeline/message-normalizer';
+import { assistantMediaUrls, normalizeMessage } from '@/libs/openclaw-chat/pipeline/message-normalizer';
 import type { GatewayMessage } from '@/libs/openclaw-chat/types';
 
 import {
@@ -649,9 +651,19 @@ export function getLoadedMessages(this: ChatControllerHistoryContext): unknown[]
   return this.currentMessageHistory.toArray();
 }
 
+export class RecordingRewindUnavailableError extends Error {
+  constructor() {
+    super('Recording details are unavailable for this network-only message');
+  }
+}
+
 export async function rewindToUserMessage(
   this: ChatControllerHistoryContext,
   entryId: string,
+  recordingEdit?: {
+    editedText?: string;
+    prepare: (recording: BrowserRecordingDraft) => Promise<BrowserRecordingDraft>;
+  },
 ): Promise<RewindEditorDraft> {
   const normalizedEntryId = entryId.trim();
   const client = this.state.client;
@@ -668,7 +680,7 @@ export async function rewindToUserMessage(
   }
 
   const persistedMessages = this.currentMessageHistory.toArray() as GatewayMessage[];
-  const latestUserEntryId = (() => {
+  const latestUser = (() => {
     const messages = persistedMessages;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
@@ -676,11 +688,11 @@ export async function rewindToUserMessage(
       const marker = message.__openclaw;
       if (marker?.kind === 'pending-send') return null;
       const id = typeof marker?.id === 'string' ? marker.id.trim() : '';
-      return id || null;
+      return id ? { id, message } : null;
     }
     return null;
   })();
-  if (latestUserEntryId !== normalizedEntryId) {
+  if (latestUser?.id !== normalizedEntryId) {
     throw new Error('Only the latest persisted user message can be updated');
   }
   if (!isEntryAfterLatestPlanImplementationReset(persistedMessages, normalizedEntryId)) {
@@ -696,9 +708,30 @@ export async function rewindToUserMessage(
     throw new Error('Messages cannot be updated while the session has a Goal');
   }
   const sessionId = this.state.currentSessionId;
+  const historyGeneration = this.state.transcript.historyGeneration;
+  const clientGeneration = client.generation;
   this.state.chatLoading = true;
   this.notify();
   try {
+    const content = recordingEdit ? normalizeMessage(latestUser.message).content : [];
+    const recording = content.find(item => item.type === 'browser_recording');
+    if (recordingEdit && recording?.type === 'browser_recording') {
+      const prepared = await recordingEdit.prepare({ ...recording.recording, id: normalizedEntryId });
+      if (
+        this.state.client !== client || client.generation !== clientGeneration ||
+        this.state.sessionKey !== sessionKey || this.state.currentSessionId !== sessionId ||
+        this.state.transcript.historyGeneration !== historyGeneration || this.state.chatSending
+      ) throw new Error('The message submission context changed');
+      const hasText = recordingEdit.editedText === undefined
+        ? content.some(item => item.type === 'text' && !!item.text?.trim())
+        : !!recordingEdit.editedText.trim();
+      const hasAttachment = content.some(item => item.type === 'attachment');
+      if (!prepared.steps.length && !readRecordingFileReference(prepared.recordingRef) &&
+          !hasText && !hasAttachment) {
+        // No replacement can be sent. Keep the original native message intact.
+        throw new RecordingRewindUnavailableError();
+      }
+    }
     const result = await client.request<{
       editorText?: unknown;
       editorAttachments?: Array<{ mimeType?: unknown; data?: unknown }>;

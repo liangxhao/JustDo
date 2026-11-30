@@ -305,6 +305,53 @@
   align-items: center;
   gap: 3px 8px;
 }
+.recording-editor-footer > .recording-network-controls {
+  display: grid;
+  gap: 4px;
+  margin-left: 0;
+  color: var(--rec-muted);
+  font-size: 11px;
+}
+.recording-network-controls input[type='checkbox'] {
+  width: auto;
+  flex: 0 0 auto;
+  accent-color: var(--rec-accent);
+}
+.recording-network-detail-button {
+  border: 0;
+  background: transparent;
+  color: var(--rec-accent);
+  padding: 2px 0;
+  font-size: 11px !important;
+}
+.recording-network-body-preview {
+  border-top: 1px solid var(--rec-border);
+  padding-top: 6px;
+}
+.recording-network-body-tabs,
+.recording-network-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.recording-network-body-tabs button[aria-pressed='true'] {
+  color: var(--rec-accent);
+  border-color: var(--rec-accent);
+}
+.recording-network-body-preview pre {
+  overflow: auto;
+  max-height: 240px;
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--rec-soft);
+  border: 1px solid var(--rec-border);
+  border-radius: 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.recording-network-pagination {
+  margin-top: 8px;
+}
 .recording-network-address-mode {
   max-width: 100%;
   border: 1px solid var(--rec-border);

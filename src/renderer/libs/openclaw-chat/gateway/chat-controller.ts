@@ -1378,10 +1378,14 @@ export class ChatController {
   }
 
   /** Repoint the current transcript to the state before one persisted user message. */
-  rewindToUserMessage(entryId: string): Promise<RewindEditorDraft> {
+  rewindToUserMessage(
+    entryId: string,
+    recordingEdit?: Parameters<typeof chatControllerHistory.rewindToUserMessage>[1],
+  ): Promise<RewindEditorDraft> {
     return chatControllerHistory.rewindToUserMessage.call(
       this.chatControllerHistoryContext,
       entryId,
+      recordingEdit,
     );
   }
 
@@ -2685,6 +2689,7 @@ export class ChatController {
     expectedRunId: string | null,
     restore: boolean,
     assertCurrent: QueuedInputActionGuard,
+    workspaceSessionId?: string,
   ): Promise<void> {
     const assertReady: QueuedInputActionGuard = (expectedPermissionMode, phase) => {
       if (this.state.sessionKey !== expectedSessionKey || (phase === 'prepare' && !this.state.initialHistoryReady)) {
@@ -2694,7 +2699,7 @@ export class ChatController {
     };
     try {
       if (restore) {
-        await restoreQueuedSteering(this.state, inputId, assertReady);
+        await restoreQueuedSteering(this.state, inputId, assertReady, workspaceSessionId);
       } else {
         const input = readLiveQueuedInput(this.state, inputId);
         const position = this.readQueuedInputPosition(inputId);
@@ -2711,6 +2716,7 @@ export class ChatController {
             },
           },
           runId => retireNativeQueuedInput(this.state, runId),
+          workspaceSessionId,
         );
       }
     } finally {
@@ -2775,6 +2781,7 @@ export class ChatController {
     expectedSessionKey: string,
     action: QueuedInputEditAction,
     assertCurrent: (expectedPermissionMode: string | undefined) => void,
+    workspaceSessionId?: string,
   ): Promise<void> {
     if (action.kind === 'cancel' && this.closeQueuedInputEdit(inputId, expectedSessionKey)) return;
     let refresh = false;
@@ -2795,6 +2802,7 @@ export class ChatController {
           this.state, inputId, action, assertReady, readLiveQueuedInput(this.state, inputId),
           () => { refresh = true; },
           runId => retireNativeQueuedInput(this.state, runId),
+          workspaceSessionId,
         );
       }
     } finally {

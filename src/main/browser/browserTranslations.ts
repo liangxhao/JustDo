@@ -30,6 +30,7 @@ export const browserTranslations = {
     browserContextOpenLinkNewTab: '在新标签页中打开链接',
     browserContextCopyLink: '复制链接地址',
     browserContextSaveImage: '图片另存为…',
+    recordingNetworkOnlySubmission: '这段演示没有操作步骤。网络记录可用并随演示附带时才能发送。',
   },
   en: {
     browserAgentImportTitle: 'Import browser profile',
@@ -64,5 +65,6 @@ export const browserTranslations = {
     browserContextOpenLinkNewTab: 'Open Link in New Tab',
     browserContextCopyLink: 'Copy Link Address',
     browserContextSaveImage: 'Save Image As…',
+    recordingNetworkOnlySubmission: 'This demonstration has no steps. It can be sent with an available network recording.',
   },
 };

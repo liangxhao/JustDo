@@ -5,8 +5,10 @@ import { type BrowserAnnotationDisplay } from '@shared/browser/browserAnnotation
 import { isWebBrowserLink } from '@shared/browser/browserLinkOpening';
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
 import {
-type BrowserRecordingDraft,
-  parseRecordingContext, serializeRecording, } from '@shared/browser/browserRecording';
+  type BrowserRecordingDraft,
+  parseRecordingContext,
+  serializeRecording,
+} from '@shared/browser/browserRecording';
 import { readRecordingNetworkSummary } from '@shared/browser/browserRecordingNetwork';
 import { parseCoworkSessionKey } from '@shared/cowork/sessionKey';
 import {
@@ -884,18 +886,20 @@ export function normalizeMessage(
       if (item.type === 'browser_recording') {
         try {
           const source = item.recording as BrowserRecordingDraft;
-          const network = readRecordingNetworkSummary(source.network, source.steps);
           const recording = parseRecordingContext(
-            serializeRecording(
-              { ...source, capturedNetwork: undefined, network: network.summary },
-              { preserveHistoryScreenshotReferences: true },
-            ),
+            serializeRecording(source, { preserveHistoryScreenshotReferences: true }),
           );
           if (!recording) return [];
-          const networkInvalid = source.networkInvalid || !network.comparable;
+          const network = readRecordingNetworkSummary(source.network, recording.steps);
+          const networkInvalid = source.networkInvalid || !network.comparable ||
+            (source.recordingRef !== undefined && !recording.recordingRef);
           return [{
             type: 'browser_recording' as const,
-            recording: networkInvalid ? { ...recording, networkInvalid: true as const } : recording,
+            recording: {
+              ...recording,
+              ...(network.summary ? { network: network.summary } : {}),
+              ...(networkInvalid ? { networkInvalid: true as const } : {}),
+            },
           }];
         } catch {
           return [];

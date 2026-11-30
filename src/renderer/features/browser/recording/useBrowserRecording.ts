@@ -20,13 +20,12 @@ import {
   type RecordingNetworkPageRef,
   type RecordingNetworkReply,
 } from '@shared/browser/browserRecordingNetwork';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-
 import {
   associateRecordingNetwork,
   type RecordingNetworkAction,
   type RecordingNetworkNavigation,
-} from './browserRecordingNetworkAssociation';
+} from '@shared/browser/browserRecordingNetworkAssociation';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 type Guest = HTMLElement & {
   send: (channel: string, ...args: unknown[]) => void;
@@ -97,6 +96,9 @@ export function useBrowserRecording(options: Options) {
   const starting = useRef<RecordingStart>();
   const startGeneration = useRef(0);
   const leaseOwner = useRef<{ recordingId: string; sessionId: string } | null>(null);
+  const fileReservation = useRef<string>();
+  const recovered = useRef<{ draftId: string; sessionId: string }>();
+  const checkpointTimer = useRef<ReturnType<typeof setTimeout>>();
   const networkSequence = useRef(0);
   const networkTarget = useRef<NetworkTarget>();
   const networkCoverage = useRef(new Set<RecordingNetworkCoverageIssue>());
@@ -115,6 +117,25 @@ export function useBrowserRecording(options: Options) {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const mounted = useRef(true);
   const update = (next: BrowserRecordingSession | null) => {
+    if (
+      next && next.status !== RecordingStatus.Review && next.id === fileReservation.current &&
+      next.steps !== ref.current?.steps && !checkpointTimer.current
+    ) {
+      const captureId = next.id;
+      checkpointTimer.current = setTimeout(() => {
+        checkpointTimer.current = undefined;
+        const s = ref.current;
+        const owner = leaseOwner.current;
+        if (s?.id !== captureId || s.status === RecordingStatus.Review ||
+          owner?.recordingId !== captureId || stopping.current) return;
+        void window.electron.browser.recordingFiles?.({
+          action: 'checkpoint',
+          sessionId: owner.sessionId,
+          captureId,
+          steps: s.steps,
+        }).catch(() => {});
+      }, 300);
+    }
     ref.current = next;
     if (mounted.current) setSession(next);
   };
@@ -134,7 +155,7 @@ export function useBrowserRecording(options: Options) {
     }
   };
   const release = (s: BrowserRecordingSession) =>
-    window.electron.browser
+    recovered.current?.draftId === s.id ? Promise.resolve(false) : window.electron.browser
       .setRecordingLease({
         recordingId: s.id,
         sessionId:
@@ -618,7 +639,7 @@ export function useBrowserRecording(options: Options) {
     if (ref.current || starting.current) return;
     const tab = current.current.activeTab;
     if (!tab || !isRecordableBrowserTab(tab)) return;
-    const generation = startGeneration.current;
+    const generation = ++startGeneration.current;
     setBusy(true);
     setFailed(false);
     const s: BrowserRecordingSession = {
@@ -651,6 +672,16 @@ export function useBrowserRecording(options: Options) {
         return;
       }
       leaseOwner.current = { recordingId: s.id, sessionId: s.sessionId };
+      fileReservation.current = undefined;
+      const reservation = window.electron.browser.recordingFiles?.({
+        action: 'reserve', sessionId: s.sessionId, captureId: s.id,
+      }).then(reply => {
+        if (
+          reply.status === 'reserved' && leaseOwner.current?.recordingId === s.id &&
+          mounted.current && generation === startGeneration.current
+        ) fileReservation.current = s.id;
+      }).catch(() => {});
+      if (reservation) await withRecordingTimeout(reservation, RECORDING_NETWORK_LIMITS.prepareMs);
       const activeTab = current.current.activeTab;
       if (
         !mounted.current ||
@@ -759,6 +790,8 @@ export function useBrowserRecording(options: Options) {
     if (stopping.current) return stopping.current;
     const recording = ref.current;
     if (!recording || recording.status === RecordingStatus.Review) return Promise.resolve();
+    clearTimeout(checkpointTimer.current);
+    checkpointTimer.current = undefined;
     clearNetworkTarget();
     const network = withRecordingTimeout(sendNetwork(recording, {
       action: 'finish', requestedAtMs: Date.now(),
@@ -768,13 +801,48 @@ export function useBrowserRecording(options: Options) {
       if (!s || s.id !== recording.id) return;
       if (reply?.status !== 'finished')
         networkCoverage.current.add(RecordingNetworkCoverage.Unavailable);
-      const capturedNetwork = associateRecordingNetwork(
-        s, reply?.status === 'finished' ? reply.snapshot : undefined,
-        networkActions.current, networkNavigations.current, networkCoverage.current,
-      );
+      const snapshot = reply?.status === 'finished' ? reply.snapshot : undefined;
+      const files = window.electron.browser.recordingFiles;
+      const hasFiles = typeof files === 'function';
+      const reservation = fileReservation.current === s.id ||
+        (hasFiles && reply?.status === 'finished' && !snapshot);
+      const capturedNetwork = snapshot || !reservation
+        ? associateRecordingNetwork(
+          s, snapshot, networkActions.current, networkNavigations.current, networkCoverage.current,
+        )
+        : undefined;
       control(false);
-      update({ ...s, status: RecordingStatus.Review, capturedNetwork });
-      await release(s);
+      let next: BrowserRecordingSession = { ...s, status: RecordingStatus.Review, capturedNetwork };
+      const owner = leaseOwner.current;
+      if (hasFiles && reservation && owner?.recordingId === s.id) {
+        const archived = await files({
+          action: 'archive',
+          sessionId: owner.sessionId,
+          captureId: s.id,
+          draft: next,
+          association: {
+            actions: networkActions.current,
+            navigations: networkNavigations.current,
+            coverage: [...networkCoverage.current],
+          },
+        }).catch(() => undefined);
+        if (archived?.status === 'archived') {
+          next = {
+            ...next,
+            capturedNetwork: undefined,
+            recordingArtifact: { ...archived.artifact, fileSessionId: owner.sessionId },
+          };
+        } else {
+          next = { ...next, recordingDetailsUnavailable: true };
+        }
+      } else if (hasFiles) {
+        next = { ...next, recordingDetailsUnavailable: true };
+      }
+      const latest = ref.current;
+      if (latest?.id === s.id) {
+        update({ ...next, sessionId: latest.sessionId });
+        await release(s);
+      }
     }).finally(() => {
       if (stopping.current === finish) stopping.current = undefined;
     });
@@ -782,9 +850,22 @@ export function useBrowserRecording(options: Options) {
     return finish;
   };
   const clear = () => {
+    clearTimeout(checkpointTimer.current);
+    checkpointTimer.current = undefined;
     control(false);
     for (const drain of drains.current.values()) drain.resolve();
-    if (ref.current) void release(ref.current);
+    const recording = ref.current;
+    const recovery = recovered.current;
+    if (recording?.id === recovery?.draftId && recording?.recordingArtifact && recovery) {
+      void window.electron.browser.recordingFiles?.({
+        action: 'resolveRecovery',
+        sessionId: recovery.sessionId,
+        recordingId: recording.recordingArtifact.recordingId,
+      }).catch(() => {});
+      recovered.current = undefined;
+    } else if (recording) {
+      void release(recording);
+    }
     for (const timer of timers.current.values()) clearTimeout(timer);
     clearNetworkTarget();
     pauseReason.current = undefined;
@@ -851,6 +932,27 @@ export function useBrowserRecording(options: Options) {
     update,
   });
   actions.current = { hostStep, scheduleCapture, stop, pause, resume, prepareNetwork, drain, control, release, update };
+  useEffect(() => {
+    const sessionId = options.draftKey;
+    const generation = startGeneration.current;
+    if (!options.isOpen || ref.current || starting.current || stopping.current) return;
+    let currentRequest = true;
+    const recover = async () => {
+      const reply = await window.electron?.browser?.recordingFiles?.({
+        action: 'recover', sessionId,
+      }).catch(() => undefined);
+      if (
+        reply?.status !== 'recovered' || !currentRequest || !mounted.current ||
+        startGeneration.current !== generation || !current.current.isOpen ||
+        current.current.draftKey !== sessionId || reply.draft.sessionId !== sessionId ||
+        !reply.draft.recordingArtifact || ref.current || starting.current || stopping.current
+      ) return;
+      recovered.current = { draftId: reply.draft.id, sessionId };
+      actions.current.update({ ...reply.draft, status: RecordingStatus.Review });
+    };
+    void recover();
+    return () => { currentRequest = false; };
+  }, [options.draftKey, options.isOpen]);
   useEffect(() => {
     const { hostStep, stop } = actions.current;
     for (const pageId of documents.current.keys()) {
@@ -947,6 +1049,7 @@ export function useBrowserRecording(options: Options) {
     mounted.current = true;
     return () => {
       clearInterval(timer);
+      clearTimeout(checkpointTimer.current);
       mounted.current = false;
       actions.current.control(false);
       if (ref.current) void actions.current.release(ref.current);

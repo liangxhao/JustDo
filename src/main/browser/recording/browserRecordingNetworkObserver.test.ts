@@ -80,6 +80,141 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
+test('flushes bounded response evidence in the existing stop window and discards a stale reply on switch', async () => {
+  const first = target(1, 'https://front.example.test/');
+  const second = target(2, 'https://front.example.test/');
+  const writeBody = vi.fn();
+  const writeObservation = vi.fn();
+  let staleResult!: (value: unknown) => void;
+  let acceptedResult!: (value: unknown) => void;
+  first.readResponseBody = () => new Promise(resolve => { staleResult = resolve; });
+  second.readResponseBody = () => new Promise(resolve => { acceptedResult = resolve; });
+  const observer = new BrowserRecordingNetworkObserver({ writeBody, writeObservation });
+  await observer.apply(owner, { lease, sequence: 1, action: 'start', page: first.page }, first);
+  position(6);
+  sendRequest(observer, first, 'same-cdp-id', 1);
+  endRequest(observer, first, 'same-cdp-id', 2);
+  await observer.apply(owner, { lease, sequence: 2, action: 'setTarget', page: second.page, requestedAtMs: clock(6) }, second);
+  staleResult({ body: '{"from":"old-page"}' });
+  position(16);
+  sendRequest(observer, second, 'same-cdp-id', 12, {
+    request: {
+      url: 'https://api.example.test/orders', method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      postData: '{"order":"A2","password":"fixture-password"}',
+    },
+  });
+  endRequest(observer, second, 'same-cdp-id', 14, 503);
+  const stopped = observer.apply(owner, { lease, sequence: 3, action: 'finish', requestedAtMs: clock(16) });
+  acceptedResult({ body: '{"error":"out-of-stock"}' });
+  const snapshot = await stopped;
+
+  expect(snapshot).toMatchObject({ status: 'finished', snapshot: { entries: [
+    { id: '1', status: 200 }, { id: '2', status: 503 },
+  ] } });
+  expect(writeObservation).toHaveBeenCalledWith(owner, lease.recordingId,
+    expect.objectContaining({ id: '2', outcome: 'complete', status: 503 }));
+  expect(writeBody.mock.calls).toEqual([
+    [owner, lease.recordingId, '1', 'request', { state: 'empty' }],
+    [owner, lease.recordingId, '2', 'request', { state: 'saved', format: 'json', text: expect.stringContaining('[redacted]') }],
+    [owner, lease.recordingId, '2', 'response', { state: 'saved', format: 'json', text: expect.stringContaining('out-of-stock') }],
+  ]);
+  expect(JSON.stringify(writeBody.mock.calls)).not.toMatch(/fixture-password|old-page/);
+});
+
+test('journals an in-flight request once its response establishes eligibility and closes the exact pause window', async () => {
+  const page = target(1, 'https://front.example.test/');
+  const writeBody = vi.fn();
+  const writeObservation = vi.fn();
+  const writeCutoff = vi.fn();
+  const observer = new BrowserRecordingNetworkObserver({ writeBody, writeObservation, writeCutoff });
+  await observer.apply(owner, { lease, sequence: 1, action: 'start', page: page.page }, page);
+  position(11);
+  sendRequest(observer, page, 'late-classified', 1, { type: 'Other' });
+  observer.observe(page.guest, 'Network.responseReceived', {
+    requestId: 'late-classified',
+    timestamp: cdptime(7),
+    type: 'Fetch',
+    response: { status: 404, mimeType: 'application/json' },
+  });
+  await observer.apply(owner, { lease, sequence: 2, action: 'pause', requestedAtMs: clock(5) });
+  const finished = await observer.apply(owner, { lease, sequence: 3, action: 'finish', requestedAtMs: clock(11) });
+
+  expect(writeObservation).toHaveBeenCalledWith(owner, lease.recordingId, expect.objectContaining({
+    id: '1', type: 'fetch', outcome: 'unfinished', responseAtMs: clock(7),
+  }));
+  expect(writeBody).toHaveBeenCalledWith(owner, lease.recordingId, '1', 'request', { state: 'empty' });
+  expect(writeCutoff).toHaveBeenCalledWith(owner, lease.recordingId, {
+    kind: 'cutoff', segmentId: 1, endedAtMs: clock(5), grace: false,
+  });
+  expect(finished).toMatchObject({ status: 'finished', snapshot: {
+    entries: [{ id: '1', type: 'fetch', outcome: 'unfinished' }],
+  } });
+  if (finished.status === 'finished') expect(finished.snapshot?.entries[0]).not.toHaveProperty('status');
+});
+
+test('waits for durable cutoff acknowledgement without postponing the target switch', async () => {
+  const first = target(1, 'https://front.example.test/');
+  const second = target(2, 'https://front.example.test/');
+  const prepare = vi.spyOn(second, 'prepare');
+  const writes: (() => void)[] = [];
+  const observer = new BrowserRecordingNetworkObserver({
+    writeBody: vi.fn(),
+    writeObservation: vi.fn(),
+    writeCutoff: () => new Promise<void>(resolve => writes.push(resolve)),
+  });
+  await observer.apply(owner, { lease, sequence: 1, action: 'start', page: first.page }, first);
+
+  position(5);
+  const switchAck = vi.fn();
+  const switched = observer.apply(owner, {
+    lease, sequence: 2, action: 'setTarget', page: second.page, requestedAtMs: clock(5),
+  }, second).then(switchAck);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(switchAck).not.toHaveBeenCalled();
+  writes.shift()?.();
+  await switched;
+  expect(switchAck).toHaveBeenCalledWith(expect.objectContaining({ status: 'ready', segmentId: 2 }));
+
+  position(10);
+  const pauseAck = vi.fn();
+  const paused = observer.apply(owner, {
+    lease, sequence: 3, action: 'pause', requestedAtMs: clock(10),
+  }).then(pauseAck);
+  const finishAck = vi.fn();
+  const finished = observer.apply(owner, {
+    lease, sequence: 4, action: 'finish', requestedAtMs: clock(10),
+  }).then(finishAck);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(pauseAck).not.toHaveBeenCalled();
+  expect(finishAck).not.toHaveBeenCalled();
+  writes.shift()?.();
+  await Promise.all([paused, finished]);
+  expect(pauseAck).toHaveBeenCalledWith(expect.objectContaining({ status: 'paused' }));
+  expect(finishAck).toHaveBeenCalledWith(expect.objectContaining({ status: 'finished' }));
+});
+
+test('preserves the final browsing steps and reports partial coverage after a cutoff write error', async () => {
+  const page = target(1, 'https://front.example.test/');
+  const observer = new BrowserRecordingNetworkObserver({
+    writeBody: vi.fn(),
+    writeObservation: vi.fn(),
+    writeCutoff: vi.fn().mockRejectedValue(new Error('workspace unavailable')),
+  });
+  await observer.apply(owner, { lease, sequence: 1, action: 'start', page: page.page }, page);
+
+  position(10);
+  await expect(observer.apply(owner, {
+    lease, sequence: 2, action: 'pause', requestedAtMs: clock(5),
+  })).resolves.toMatchObject({ status: 'unavailable' });
+  await expect(observer.apply(owner, {
+    lease, sequence: 3, action: 'finish', requestedAtMs: clock(10),
+  })).resolves.toMatchObject({ status: 'finished', snapshot: {
+    coverage: ['unavailable'], segments: [{ endedAtMs: clock(5) }],
+  } });
+});
+
 test('gives a cached document restoration a new visible interval even when Chromium reuses its loader', async () => {
   const observer = new BrowserRecordingNetworkObserver();
   const page = target(1, 'https://front.example.test/');
@@ -575,7 +710,7 @@ test('retains distinct query values at the same API up to the overall capture li
   });
   expect(result).toMatchObject({ status: 'finished', snapshot: { coverage: [], omittedCount: 0 } });
   if (result.status === 'finished')
-    expect(result.snapshot.entries.map(entry => entry.search)).toEqual(searches);
+    expect(result.snapshot?.entries.map(entry => entry.search)).toEqual(searches);
 });
 
 test('keeps later API evidence through static resource and polling volume', async () => {
@@ -615,8 +750,8 @@ test('keeps later API evidence through static resource and polling volume', asyn
   });
   if (result.status === 'finished') {
     expect(result.snapshot).not.toHaveProperty('resources');
-    expect(result.snapshot.entries).toHaveLength(RECORDING_NETWORK_LIMITS.entries);
-    expect(result.snapshot.omittedCount).toBeGreaterThan(0);
+    expect(result.snapshot?.entries).toHaveLength(RECORDING_NETWORK_LIMITS.entries);
+    expect(result.snapshot?.omittedCount).toBeGreaterThan(0);
   }
 });
 

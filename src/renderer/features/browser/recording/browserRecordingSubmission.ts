@@ -1,7 +1,5 @@
-import {
-  type BrowserRecordingDraft,
-  recordingNetworkProjection,
-} from '@shared/browser/browserRecording';
+import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
+import { readRecordingFileReference } from '@shared/browser/browserRecordingFiles';
 import type { CoworkAttachmentPayload } from '@shared/cowork/attachments';
 
 export function recordingSubmissionIssue(
@@ -16,11 +14,7 @@ export function recordingSubmissionIssue(
     20 * 1024 * 1024
   )
     return 'recordingPayloadLimit';
-  if (
-    !recording.steps.length &&
-    (recording.capturedNetwork || recording.network) &&
-    !recordingNetworkProjection(recording).summary?.entries.length
-  )
+  if (!recording.steps.length && !readRecordingFileReference(recording.recordingRef))
     return 'recordingNetworkOnlySubmission';
   return null;
 }

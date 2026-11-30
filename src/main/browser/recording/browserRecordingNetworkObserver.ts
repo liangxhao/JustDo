@@ -1,5 +1,10 @@
 import { isBrowserAgentProfile } from '../../../shared/browser/browser';
 import { isTemporaryBrowserPreviewUrl } from '../../../shared/browser/browserHistory';
+import type {
+  RecordingFileBody,
+  RecordingFileBodyDirection,
+  RecordingFileBodyFormat,
+} from '../../../shared/browser/browserRecordingFiles';
 import {
   RECORDING_NETWORK_LIMITS,
   type RecordingNetworkCommand,
@@ -13,6 +18,15 @@ import {
   type RecordingNetworkSnapshot,
   sanitizeRecordingNetworkAddress,
 } from '../../../shared/browser/browserRecordingNetwork';
+import {
+  RECORDING_BODY_MAX_BYTES,
+  RECORDING_BODY_READS,
+  RECORDING_BODY_TOTAL_BYTES,
+  recordingBodyContentType,
+  recordingBodyFormat,
+  recordingRequestBody,
+  recordingResponseBody,
+} from './browserRecordingBody';
 
 const {
   prepareMs: READINESS_MS,
@@ -38,6 +52,33 @@ export type RecordingNetworkTarget = {
   guest: object;
   isCurrent: () => boolean;
   prepare: () => Promise<unknown>;
+  readResponseBody?: (requestId: string) => Promise<unknown>;
+};
+
+export type RecordingNetworkJournalObservation = RecordingNetworkObservation & {
+  responseAtMs?: number;
+  terminalAtMs?: number;
+};
+
+export type RecordingNetworkJournalCutoff = {
+  kind: 'cutoff';
+  segmentId: number;
+  endedAtMs: number;
+  grace: boolean;
+};
+
+export type RecordingNetworkFileSink = {
+  isReserved?: (ownerId: number, recordingId: string) => boolean;
+  writeBody: (
+    ownerId: number, recordingId: string, rowId: string,
+    direction: RecordingFileBodyDirection, body: RecordingFileBody,
+  ) => void | Promise<void>;
+  writeObservation: (
+    ownerId: number, recordingId: string, observation: RecordingNetworkJournalObservation,
+  ) => void | Promise<void>;
+  writeCutoff?: (
+    ownerId: number, recordingId: string, cutoff: RecordingNetworkJournalCutoff,
+  ) => void | Promise<void>;
 };
 
 type Frame = {
@@ -58,6 +99,7 @@ type Segment = {
   target: RecordingNetworkTarget;
   frames: Map<string, Frame>;
   pending: Map<string, RequestRow>;
+  bodyReads: Map<string, RequestRow>;
   documents: Map<string, NetworkDocument>;
   documentHistory: NetworkDocument[];
   rootId?: string;
@@ -75,6 +117,10 @@ type RequestRow = {
   hops: number;
   responseAtMs?: number;
   terminalAtMs?: number;
+  pendingRequestBody?: RecordingFileBody;
+  responseFormat?: RecordingFileBodyFormat;
+  decodedResponseBytes?: number;
+  journaled?: true;
 };
 
 type Transfer = {
@@ -87,6 +133,7 @@ type Transfer = {
 };
 
 type Capture = {
+  ownerId: number;
   recordingId: string;
   profile: RecordingNetworkCommand['lease']['profile'];
   resourceSessionId: string;
@@ -98,6 +145,7 @@ type Capture = {
   recovery?: RecordingNetworkTarget;
   transfer?: Transfer;
   stopped?: Promise<RecordingNetworkSnapshot>;
+  cutoffWrite?: Promise<boolean>;
   segments: Segment[];
   entries: Map<string, RequestRow>;
   coverage: Set<CoverageIssue>;
@@ -105,6 +153,8 @@ type Capture = {
   loadCount: number;
   rowCount: number;
   omittedCount: number;
+  bodyBytes: number;
+  inFlightBodies: number;
 };
 
 function object(value: unknown): JsonObject | undefined {
@@ -239,21 +289,27 @@ function startsInWindow(params: JsonObject, segment: Segment): boolean {
   return startedAtMs >= segment.value.startedAtMs && startedAtMs <= Date.now() + MAX_CLOCK_SKEW_MS;
 }
 
-function noteworthy(row: RequestRow): boolean {
+type EvidenceResult = Pick<RecordingNetworkObservation, 'method' | 'outcome' | 'status'>;
+
+function noteworthy(value: EvidenceResult): boolean {
   return (
-    !isRead(row.value.method) || row.value.outcome === 'failed' || (row.value.status ?? 0) >= 400
+    !isRead(value.method) || value.outcome === 'failed' || (value.status ?? 0) >= 400
   );
+}
+
+export function keepRecordingNetworkEvidence(
+  value: EvidenceResult & { type: RecordingNetworkObservation['type'] | 'pending' },
+): boolean {
+  return value.type !== 'pending' &&
+    (noteworthy(value) || (value.type !== 'document' && value.outcome !== 'redirected'));
 }
 
 function keepRow(row: RequestRow): boolean {
-  return (
-    row.value.type !== 'pending' &&
-    (noteworthy(row) || (row.value.type !== 'document' && row.value.outcome !== 'redirected'))
-  );
+  return keepRecordingNetworkEvidence(row.value);
 }
 
 function priority(row: RequestRow): number {
-  return noteworthy(row) ? 2 : 1;
+  return noteworthy(row.value) ? 2 : 1;
 }
 
 function completedReadKey(row: RequestRow): string | undefined {
@@ -287,9 +343,16 @@ function boundedResult<T>(work: Promise<T>, limitMs: number): Promise<T | undefi
 export class BrowserRecordingNetworkObserver {
   private readonly captures = new Map<number, Capture>();
 
+  constructor(private readonly files?: RecordingNetworkFileSink) {}
+
   resourceSession(ownerId: number, recordingId: string): string | undefined {
     const capture = this.captures.get(ownerId);
     return capture?.recordingId === recordingId ? capture.resourceSessionId : undefined;
+  }
+
+  finishedSnapshot(ownerId: number, recordingId: string): Promise<RecordingNetworkSnapshot> | undefined {
+    const capture = this.captures.get(ownerId);
+    return capture?.recordingId === recordingId ? capture.stopped : undefined;
   }
 
   apply(
@@ -306,6 +369,7 @@ export class BrowserRecordingNetworkObserver {
     if (!capture) {
       if (command.action !== 'start') return Promise.resolve(stale);
       capture = {
+        ownerId,
         recordingId,
         sequence: 0,
         paused: false,
@@ -318,6 +382,8 @@ export class BrowserRecordingNetworkObserver {
         loadCount: 0,
         rowCount: 0,
         omittedCount: 0,
+        bodyBytes: 0,
+        inFlightBodies: 0,
       };
       this.captures.set(ownerId, capture);
     }
@@ -456,6 +522,9 @@ export class BrowserRecordingNetworkObserver {
         case 'Network.responseReceived':
           this.response(capture, segment, params);
           break;
+        case 'Network.dataReceived':
+          this.responseData(segment, params);
+          break;
         case 'Network.loadingFinished':
           this.terminal(capture, segment, params, false);
           break;
@@ -485,7 +554,7 @@ export class BrowserRecordingNetworkObserver {
       case 'pause':
         capture.paused = true;
         this.close(capture, command.requestedAtMs);
-        return Promise.resolve({ ...reply, status: 'paused' });
+        return this.afterCutoff(capture, Promise.resolve({ ...reply, status: 'paused' }));
       case 'transferTarget':
         this.close(capture, command.requestedAtMs);
         if (!target?.isCurrent()) {
@@ -501,7 +570,7 @@ export class BrowserRecordingNetworkObserver {
           resume: !capture.paused,
         };
         capture.coverage.add('transfer');
-        return Promise.resolve({ ...reply, status: 'transferReady' });
+        return this.afterCutoff(capture, Promise.resolve({ ...reply, status: 'transferReady' }));
       case 'setTarget':
         capture.paused = false;
         if (
@@ -511,16 +580,29 @@ export class BrowserRecordingNetworkObserver {
           capture.active.target.page.targetId === target.page.targetId &&
           capture.active.target.isCurrent()
         ) {
-          return Promise.resolve({ ...reply, status: 'ready', segmentId: capture.active.value.id });
+          return this.afterCutoff(capture, Promise.resolve({
+            ...reply, status: 'ready', segmentId: capture.active.value.id,
+          }));
         }
         this.close(capture, command.requestedAtMs);
         break;
       case 'start':
         break;
     }
-    return target
+    const next = target
       ? this.open(capture, target, sequence)
-      : Promise.resolve({ ...reply, status: 'waiting' });
+      : Promise.resolve({ ...reply, status: 'waiting' } as const);
+    return command.action === 'setTarget' ? this.afterCutoff(capture, next) : next;
+  }
+
+  private afterCutoff(capture: Capture, reply: Promise<RecordingNetworkReply>): Promise<RecordingNetworkReply> {
+    if (!capture.cutoffWrite) return reply;
+    return Promise.all([capture.cutoffWrite, reply]).then(([saved, result]) => {
+      if (saved || (result.status !== 'paused' && result.status !== 'ready' && result.status !== 'waiting'))
+        return result;
+      const { recordingId, sequence } = result;
+      return { recordingId, sequence, status: 'unavailable' };
+    });
   }
 
   private async open(
@@ -546,6 +628,7 @@ export class BrowserRecordingNetworkObserver {
       target,
       frames: new Map(),
       pending: new Map(),
+      bodyReads: new Map(),
       documents: new Map(),
       documentHistory: [],
       rootVersion: 0,
@@ -689,12 +772,14 @@ export class BrowserRecordingNetworkObserver {
     const previous = segment.pending.get(requestId);
     const redirect = object(params.redirectResponse);
     if (previous && !redirect) return;
+    segment.bodyReads.delete(requestId);
     if (redirect && previous) {
       if (!this.updateResponse(previous, redirect, params.timestamp)) return;
       previous.value.outcome = 'redirected';
       previous.terminalAtMs = previous.responseAtMs;
       segment.pending.delete(requestId);
       this.updateRetention(capture, previous);
+      this.journal(capture, previous);
       segment.changed?.();
     }
     if (segment.finishing) return;
@@ -777,7 +862,15 @@ export class BrowserRecordingNetworkObserver {
       },
     };
     segment.pending.set(requestId, row);
-    if (keepRow(row)) this.retain(capture, row);
+    if (this.fileReserved(capture) && (type === 'pending' || keepRow(row))) {
+      const body = recordingRequestBody(request, request.url);
+      if (type === 'pending') row.pendingRequestBody = body;
+      else this.persistBody(capture, row, 'request', body);
+    }
+    if (keepRow(row)) {
+      this.retain(capture, row);
+      this.journal(capture, row);
+    }
   }
 
   private elapsed(row: RequestRow, timestamp: number): number | undefined {
@@ -806,7 +899,20 @@ export class BrowserRecordingNetworkObserver {
     const response = object(params.response);
     if (!row || !response || !this.updateResponse(row, response, params.timestamp)) return;
     this.completeRequestType(row, params);
-    if (keepRow(row)) this.retain(capture, row);
+    if (keepRow(row)) {
+      this.retain(capture, row);
+      this.journal(capture, row);
+      this.persistPendingRequest(capture, row);
+      row.responseFormat = recordingBodyFormat(response.mimeType) ??
+        recordingBodyFormat(recordingBodyContentType(response.headers));
+    }
+  }
+
+  private responseData(segment: Segment, params: JsonObject): void {
+    if (typeof params.requestId !== 'string' || !finite(params.dataLength) || params.dataLength < 0)
+      return;
+    const row = segment.pending.get(params.requestId);
+    if (row?.responseFormat) row.decodedResponseBytes = (row.decodedResponseBytes ?? 0) + params.dataLength;
   }
 
   private terminal(capture: Capture, segment: Segment, params: JsonObject, failed: boolean): void {
@@ -821,7 +927,80 @@ export class BrowserRecordingNetworkObserver {
     row.value.outcome = failed ? (params.canceled === true ? 'canceled' : 'failed') : 'complete';
     if (failed && row.value.outcome === 'failed') row.value.failure = errorCategory(params);
     this.updateRetention(capture, row);
+    if (keepRow(row)) {
+      this.journal(capture, row);
+      this.persistPendingRequest(capture, row);
+      this.readBody(capture, segment, params.requestId, row, failed);
+    }
     segment.changed?.();
+  }
+
+  private fileReserved(capture: Capture): boolean {
+    return Boolean(this.files && (this.files.isReserved?.(capture.ownerId, capture.recordingId) ?? true));
+  }
+
+  private journal(capture: Capture, row: RequestRow): void {
+    const { type, ...value } = row.value;
+    if (!this.files || type === 'pending' || (!row.journaled && !keepRow(row)) || !this.fileReserved(capture)) return;
+    row.journaled = true;
+    void Promise.resolve(this.files.writeObservation(capture.ownerId, capture.recordingId, {
+      ...value, type, responseAtMs: row.responseAtMs, terminalAtMs: row.terminalAtMs,
+    }))
+      .catch((): void => undefined);
+  }
+
+  private persistPendingRequest(capture: Capture, row: RequestRow): void {
+    const body = row.pendingRequestBody;
+    delete row.pendingRequestBody;
+    if (body) this.persistBody(capture, row, 'request', body);
+  }
+
+  private persistBody(
+    capture: Capture, row: RequestRow, direction: RecordingFileBodyDirection, body: RecordingFileBody,
+  ): void {
+    if (!this.files || !this.fileReserved(capture)) return;
+    const bytes = body.state === 'saved' ? Buffer.byteLength(body.text) : 0;
+    // Keep a quarter of the budget available for writes and HTTP or transport errors.
+    const budget = noteworthy(row.value) ? RECORDING_BODY_TOTAL_BYTES : Math.floor(RECORDING_BODY_TOTAL_BYTES * 0.75);
+    const payload: RecordingFileBody = capture.bodyBytes + bytes > budget && bytes > 0
+      ? { state: 'budget' }
+      : body;
+    if (payload.state === 'saved') capture.bodyBytes += bytes;
+    void Promise.resolve(this.files.writeBody(capture.ownerId, capture.recordingId, row.value.id, direction, payload))
+      .catch((): void => undefined);
+  }
+
+  private readBody(
+    capture: Capture, segment: Segment, requestId: string, row: RequestRow, failed: boolean,
+  ): void {
+    if (!this.fileReserved(capture)) return;
+    const { status, method, origin, path, search } = row.value;
+    const format = row.responseFormat;
+    const read = segment.target.readResponseBody;
+    if (failed) return this.persistBody(capture, row, 'response', { state: 'unavailable' });
+    if (method === 'HEAD' || status === 204 || status === 205 || status === 304)
+      return this.persistBody(capture, row, 'response', { state: 'empty' });
+    if (!read) return this.persistBody(capture, row, 'response', { state: 'unavailable' });
+    if (!format) return this.persistBody(capture, row, 'response', { state: 'unsupported' });
+    if ((row.decodedResponseBytes ?? 0) > RECORDING_BODY_MAX_BYTES)
+      return this.persistBody(capture, row, 'response', { state: 'too-large' });
+    if (capture.inFlightBodies >= RECORDING_BODY_READS)
+      return this.persistBody(capture, row, 'response', { state: 'budget' });
+
+    const version = segment.rootVersion;
+    segment.bodyReads.set(requestId, row);
+    capture.inFlightBodies++;
+    const accept = () => capture.active === segment && segment.target.isCurrent() &&
+      segment.bodyReads.get(requestId) === row && version === segment.rootVersion;
+    void read(requestId).then(result => {
+      if (accept()) this.persistBody(capture, row, 'response', recordingResponseBody(result, format, `${origin}${path}${search ?? ''}`));
+    }, () => {
+      if (accept()) this.persistBody(capture, row, 'response', { state: 'unavailable' });
+    }).finally(() => {
+      capture.inFlightBodies--;
+      if (segment.bodyReads.get(requestId) === row) segment.bodyReads.delete(requestId);
+      segment.changed?.();
+    });
   }
 
   private omit(capture: Capture): void {
@@ -869,6 +1048,7 @@ export class BrowserRecordingNetworkObserver {
 
   private trim(capture: Capture, segment: Segment, cutoffMs: number, grace: boolean): void {
     segment.value.endedAtMs = cutoffMs;
+    this.persistCutoff(capture, { kind: 'cutoff', segmentId: segment.value.id, endedAtMs: cutoffMs, grace });
     for (const [id, row] of capture.entries) {
       if (row.value.segmentId !== segment.value.id) continue;
       if (row.value.startedAtMs > cutoffMs) {
@@ -899,6 +1079,27 @@ export class BrowserRecordingNetworkObserver {
     segment.value.documents = segment.documentHistory.map(document => document.value);
   }
 
+  private persistCutoff(capture: Capture, cutoff: RecordingNetworkJournalCutoff): void {
+    const files = this.files;
+    if (!files?.writeCutoff || !this.fileReserved(capture)) return;
+    const write = (async () => {
+      try {
+        await files.writeCutoff?.(capture.ownerId, capture.recordingId, cutoff);
+        return true;
+      } catch {
+        capture.coverage.add('unavailable');
+        return false;
+      }
+    })();
+    const pending = capture.cutoffWrite
+      ? Promise.all([capture.cutoffWrite, write]).then(results => results.every(Boolean))
+      : write;
+    capture.cutoffWrite = pending;
+    void pending.then(() => {
+      if (capture.cutoffWrite === pending) capture.cutoffWrite = undefined;
+    });
+  }
+
   private close(capture: Capture, requestedAtMs: number): void {
     const segment = capture.active;
     if (!segment) return;
@@ -906,6 +1107,7 @@ export class BrowserRecordingNetworkObserver {
       this.trim(capture, segment, this.cutoff(capture, segment, requestedAtMs), false);
     capture.active = undefined;
     segment.pending.clear();
+    segment.bodyReads.clear();
     segment.frames.clear();
     segment.documents.clear();
     segment.changed?.();
@@ -916,11 +1118,11 @@ export class BrowserRecordingNetworkObserver {
     if (segment) {
       this.trim(capture, segment, this.cutoff(capture, segment, requestedAtMs), true);
       segment.finishing = true;
-      if (segment.pending.size) {
+      if (segment.pending.size || segment.bodyReads.size) {
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, FINISH_MS);
           segment.changed = () => {
-            if (segment.pending.size) return;
+            if (segment.pending.size || segment.bodyReads.size) return;
             clearTimeout(timer);
             resolve();
           };
@@ -928,6 +1130,7 @@ export class BrowserRecordingNetworkObserver {
       }
       this.close(capture, requestedAtMs);
     }
+    if (capture.cutoffWrite) await capture.cutoffWrite;
     if (!capture.segments.some(item => item.ready)) capture.coverage.add('unavailable');
     const documents = new Map(
       capture.segments.flatMap(item =>

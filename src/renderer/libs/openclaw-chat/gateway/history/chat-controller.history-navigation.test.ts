@@ -1,4 +1,5 @@
 import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
+import { legacyBrowserRecordingPrompt } from '@shared/browser/browserRecordingTestFixtures';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
@@ -19,6 +20,98 @@ function seedControllerMessages(controller: ChatController, messages: unknown[])
     }
   ).setCurrentSessionMessages(messages, { resetLoadedHistory: true });
 }
+
+test('prepares the original recording for resend before changing the native history', async () => {
+  const editorText = legacyBrowserRecordingPrompt('My original request', {
+    id: 'r', sessionId: '', profile: 'embedded', title: 'Example', note: '', startedAt: 0, images: [],
+    steps: [{ id: 'step', action: 'click', pageId: 'page', at: 0, url: 'https://page.test/', title: '' }],
+    network: { entries: [{
+      type: 'fetch', group: 'action', pageId: 'page', stepId: 'step',
+      origin: 'https://legacy-api.test', path: '/recorded', method: 'POST', outcome: 'complete',
+    }] },
+  });
+  const controller = new ChatController();
+  const calls: string[] = [];
+  const request = vi.fn(async (method: string) => {
+    calls.push(method);
+    if (method === 'sessions.describe') return { session: { goal: null } };
+    if (method === 'sessions.rewind') return { editorText, editorAttachments: [] };
+    return {};
+  });
+  controller.state.client = { request } as never;
+  controller.state.connected = true;
+  controller.state.sessionKey = 'agent:main:justdo:recording';
+  controller.state.currentSessionId = 'native-recording';
+  vi.spyOn(controller, 'loadHistory').mockResolvedValue(true);
+  seedControllerMessages(controller, [
+    { role: 'user', content: editorText, __openclaw: { id: 'source-recording' } },
+  ]);
+
+  const result = await controller.rewindToUserMessage('source-recording', {
+    prepare: async recording => {
+      calls.push('prepare');
+      expect(recording).toMatchObject({
+        id: 'source-recording', network: { entries: [{ path: '/recorded' }] },
+      });
+      return recording;
+    },
+  });
+
+  expect(calls.slice(0, 3)).toEqual(['sessions.describe', 'prepare', 'sessions.rewind']);
+  expect(result.browserRecording?.network?.entries[0].path).toBe('/recorded');
+});
+
+test.each([
+  { editedText: '', hasAttachment: false, canResend: false },
+  { editedText: 'Send the remaining text', hasAttachment: false, canResend: true },
+  { editedText: '', hasAttachment: true, canResend: true },
+])('rewinds a missing network-only attachment only when other input can be sent ($canResend)', async ({
+  editedText, hasAttachment, canResend,
+}) => {
+  const editorText = legacyBrowserRecordingPrompt('', {
+    id: 'recording', sessionId: '', profile: 'embedded', title: '', note: '', startedAt: 0, steps: [], images: [],
+    network: { entries: [{
+      type: 'fetch', group: 'unassigned', pageId: 'page', origin: 'https://legacy-api.test',
+      path: '/request', method: 'POST', outcome: 'complete',
+    }] },
+  });
+  const attachment = { mimeType: 'image/png', data: 'aGVsbG8=' };
+  const content = [
+    { type: 'text', text: editorText },
+    ...(hasAttachment ? [{
+      type: 'image', source: { type: 'base64', media_type: attachment.mimeType, data: attachment.data },
+    }] : []),
+  ];
+  const controller = new ChatController();
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.describe') return { session: { goal: null } };
+    if (method === 'sessions.rewind') return { editorText, editorAttachments: hasAttachment ? [attachment] : [] };
+    return {};
+  });
+  controller.state.client = { request } as never;
+  controller.state.connected = true;
+  controller.state.sessionKey = 'agent:main:justdo:network-only-recording';
+  controller.state.currentSessionId = 'native-recording';
+  vi.spyOn(controller, 'loadHistory').mockResolvedValue(true);
+  const original = { role: 'user', content, __openclaw: { id: 'network-only' } };
+  seedControllerMessages(controller, [original]);
+
+  const rewound = controller.rewindToUserMessage('network-only', {
+    editedText,
+    prepare: async recording => ({ ...recording, recordingRef: undefined, recordingDetailsUnavailable: true }),
+  });
+
+  if (canResend) {
+    await expect(rewound).resolves.toMatchObject({
+      attachments: hasAttachment ? [{ mimeType: attachment.mimeType, base64Data: attachment.data }] : [],
+    });
+    expect(request).toHaveBeenCalledWith('sessions.rewind', expect.anything());
+  } else {
+    await expect(rewound).rejects.toThrow('Recording details are unavailable');
+    expect(request).not.toHaveBeenCalledWith('sessions.rewind', expect.anything());
+    expect(controller.getLoadedMessages()).toEqual([original]);
+  }
+});
 
 test.each(['a', 'b'])(
   'accepts a rewind to %s after durable appends advance beyond the last loaded leaf',

@@ -1,4 +1,5 @@
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
+import { readRecordingFileReference } from '@shared/browser/browserRecordingFiles';
 import { readRecordingNetworkSummary } from '@shared/browser/browserRecordingNetwork';
 import { parseGoalStartObjective } from '@shared/cowork/slashCommands';
 
@@ -97,8 +98,14 @@ function messageContentIdentity(message: GatewayMessage): {
       step && typeof step.id === 'string' && typeof step.action === 'string' && typeof step.pageId === 'string',
     );
     const network = readRecordingNetworkSummary(recording.network, refs);
-    recordingsComparable &&= network.comparable && recording.networkInvalid !== true;
-    recordings.push([steps.map(step => [step?.id, step?.action, step?.pageId]), network.summary]);
+    const recordingRef = readRecordingFileReference(recording.recordingRef);
+    recordingsComparable &&= network.comparable && recording.networkInvalid !== true &&
+      (recording.recordingRef === undefined || recordingRef !== undefined);
+    recordings.push([
+      steps.map(step => [step?.id, step?.action, step?.pageId]),
+      network.summary,
+      recordingRef ? [recordingRef.recordingId, recordingRef.revision] : undefined,
+    ]);
   };
   const textPart = (source: string) => {
     const text = pluginMessageText(stripAppInput(source));

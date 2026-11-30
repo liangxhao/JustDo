@@ -1,25 +1,31 @@
 import { ChevronDownIcon, GlobeAltIcon, TrashIcon } from '@heroicons/react/24/outline';
+import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
+import {
+  BROWSER_RECORDING_FILE_PAGE_SIZE,
+  type RecordingFileArtifact,
+  type RecordingFileBodyDirection,
+  type RecordingFileRequest,
+  type RecordingFilesReply,
+} from '@shared/browser/browserRecordingFiles';
 import {
   isRecordingNetworkEntrySelected,
   recordingNetworkAddressText,
   type RecordingNetworkCapture,
-  type RecordingNetworkCapturedEntry,
   RecordingNetworkCoverage,
   type RecordingNetworkCoverageIssue,
   RecordingNetworkGroup,
   RecordingNetworkOutcome,
 } from '@shared/browser/browserRecordingNetwork';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { i18nService } from '@/services/i18n';
 
-import { recordingNetworkReviewSummary } from './browserRecordingNetworkReviewState';
+import {
+  recordingFileStepCount,
+  recordingNetworkCaptureForReview,
+  recordingNetworkReviewSummary,
+} from './browserRecordingNetworkReviewState';
 
-const networkGroups = {
-  [RecordingNetworkGroup.Load]: 'recordingNetworkLoad',
-  [RecordingNetworkGroup.Action]: 'recordingNetworkAction',
-  [RecordingNetworkGroup.Unassigned]: 'recordingNetworkUnassigned',
-} as const;
 const networkOutcomes = {
   [RecordingNetworkOutcome.Failed]: 'recordingNetworkFailed',
   [RecordingNetworkOutcome.Canceled]: 'recordingNetworkCanceled',
@@ -39,42 +45,154 @@ const networkFailures: Partial<Record<string, string>> = {
   blocked: 'recordingNetworkBlockedFailure',
   cors: 'recordingNetworkCorsFailure',
 };
+const bodyLabels = {
+  empty: 'recordingNetworkBodyEmpty',
+  unavailable: 'recordingNetworkBodyUnavailable',
+  'too-large': 'recordingNetworkBodyTooLarge',
+  unsupported: 'recordingNetworkBodyUnsupported',
+  budget: 'recordingNetworkBodyBudget',
+} as const;
 const t = (key: string) => i18nService.t(key);
-const PAGE_SIZE = 30;
 
 function numberLabel(value: number): string {
-  return value.toLocaleString(i18nService.getLanguage(), { maximumFractionDigits: 2 });
+  return value.toLocaleString(i18nService.getLanguage());
+}
+
+function NetworkBody({
+  sessionId,
+  recordingId,
+  revision,
+  requestId,
+}: {
+  sessionId: string;
+  recordingId: string;
+  revision?: string;
+  requestId: string;
+}) {
+  const [direction, setDirection] = useState<RecordingFileBodyDirection>('response');
+  const [result, setResult] = useState<RecordingFilesReply>();
+  useEffect(() => {
+    let current = true;
+    const read = async () => {
+      const reply = await window.electron?.browser
+        ?.recordingFiles?.({
+          action: 'body',
+          sessionId,
+          recordingId,
+          revision,
+          requestId,
+          direction,
+        })
+        .catch(() => undefined);
+      if (current) setResult(reply ?? { status: 'unavailable' });
+    };
+    void read();
+    return () => {
+      current = false;
+    };
+  }, [sessionId, recordingId, revision, requestId, direction]);
+  const body = result?.status === 'body' ? result.body : undefined;
+  return (
+    <div className="recording-network-body-preview">
+      <div
+        className="recording-network-body-tabs"
+        role="group"
+        aria-label={t('recordingNetworkBody')}
+      >
+        {(['request', 'response'] as const).map(side => (
+          <button
+            key={side}
+            type="button"
+            className="recording-button"
+            aria-pressed={direction === side}
+            onClick={() => {
+              if (direction === side) return;
+              setResult(undefined);
+              setDirection(side);
+            }}
+          >
+            {t(side === 'request' ? 'recordingNetworkRequestBody' : 'recordingNetworkResponseBody')}
+          </button>
+        ))}
+      </div>
+      {body?.state === 'saved' ? (
+        <pre>
+          <code>{body.text}</code>
+        </pre>
+      ) : (
+        <p className="recording-muted" role="status">
+          {t(
+            body
+              ? bodyLabels[body.state]
+              : result
+                ? 'recordingNetworkBodyUnavailable'
+                : 'recordingFileLoading',
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
+type ReviewData = RecordingNetworkCapture | RecordingFileArtifact;
+const DEFAULT_SELECTION: RecordingNetworkCapture = { entries: [], coverage: [], omittedCount: 0 };
+type ReviewSource = {
+  draft: BrowserRecordingDraft;
+  artifact?: RecordingFileArtifact;
+  onChange?: (draft: BrowserRecordingDraft) => void;
+  activeBodyId?: string;
+  toggleBody?: (requestId: string) => void;
+};
+
+function changeSource({ draft, onChange }: ReviewSource, data: ReviewData) {
+  onChange?.(
+    'entries' in data ? { ...draft, capturedNetwork: data } : { ...draft, recordingArtifact: data },
+  );
+}
+
+function selected(source: ReviewData, entry: RecordingFileRequest) {
+  if ('entries' in source) return isRecordingNetworkEntrySelected(source, entry);
+  return (
+    source.selections?.[entry.id] ??
+    entry.selectedByDefault ??
+    isRecordingNetworkEntrySelected(DEFAULT_SELECTION, entry)
+  );
+}
+
+function isIncluded(source: ReviewData) {
+  return 'entries' in source ? source.include === true : source.include !== false;
 }
 
 function NetworkRequest({
   entry,
-  stepNumber,
+  source,
+  data,
   pageLabel,
-  include,
-  enabled,
-  addressMode,
-  onInclude,
-  onMode,
-  onDelete,
+  other,
 }: {
-  entry: RecordingNetworkCapturedEntry;
-  stepNumber?: number;
+  entry: RecordingFileRequest;
+  source: ReviewSource;
+  data: ReviewData;
   pageLabel?: string;
-  include: boolean;
-  enabled: boolean;
-  addressMode?: 'without-query' | 'origin';
-  onInclude: (include: boolean) => void;
-  onMode: (mode: 'without-query' | 'origin' | undefined) => void;
-  onDelete: () => void;
+  other?: boolean;
 }) {
+  const { draft, artifact, onChange } = source;
+  const showBody = source.activeBodyId === entry.id;
   const address = recordingNetworkAddressText(entry, t('recordingNetworkCredentialHidden'));
+  const enabled = Boolean(onChange) && isIncluded(data);
+  const include = selected(data, entry);
   const canChangeAddress = enabled && include && Boolean(entry.path || entry.search);
   const context = [
-    stepNumber !== undefined
-      ? t('recordingNetworkStep').replace('{number}', String(stepNumber))
-      : entry.loadSequence !== undefined
-        ? t('recordingNetworkLoadNumber').replace('{number}', String(entry.loadSequence))
-        : undefined,
+    other
+      ? t(
+          entry.group === RecordingNetworkGroup.Load
+            ? 'recordingNetworkLoad'
+            : 'recordingNetworkUnassigned',
+        )
+      : undefined,
+    entry.loadSequence !== undefined
+      ? t('recordingNetworkLoadNumber').replace('{number}', String(entry.loadSequence))
+      : undefined,
     pageLabel,
     ...(entry.urlLimited ? [t('recordingNetworkAddressLimited')] : []),
   ]
@@ -84,7 +202,9 @@ function NetworkRequest({
   const complete = outcomeKind === RecordingNetworkOutcome.Complete;
   const failed = outcomeKind === RecordingNetworkOutcome.Failed || (entry.status ?? 0) >= 400;
   const status =
-    entry.status !== undefined && (!complete || failed) ? `HTTP ${entry.status}` : undefined;
+    entry.status !== undefined && (!complete || failed || showBody)
+      ? `HTTP ${entry.status}`
+      : undefined;
   const outcome =
     outcomeKind === RecordingNetworkOutcome.Complete ||
     (outcomeKind === RecordingNetworkOutcome.Redirected && status)
@@ -100,7 +220,12 @@ function NetworkRequest({
             .replace('{method}', entry.method)
             .replace('{address}', address)}
           checked={include}
-          onChange={event => onInclude(event.target.checked)}
+          onChange={event =>
+            changeSource(source, {
+              ...data,
+              selections: { ...data.selections, [entry.id]: event.target.checked },
+            })
+          }
         />
       )}
       <div className="recording-network-request-content">
@@ -110,7 +235,7 @@ function NetworkRequest({
             {address}
           </code>
         </div>
-        {(context || result || canChangeAddress) && (
+        {(context || result || canChangeAddress || artifact) && (
           <div className="recording-network-request-meta">
             {(context || result) && (
               <small className="recording-network-context">
@@ -123,10 +248,14 @@ function NetworkRequest({
               <select
                 className="recording-network-address-mode"
                 aria-label={t('recordingNetworkAddressMode')}
-                value={addressMode ?? ''}
+                value={data.addressModes?.[entry.id] ?? ''}
                 onChange={event => {
                   const value = event.currentTarget.value;
-                  onMode(value === 'without-query' || value === 'origin' ? value : undefined);
+                  const addressModes = { ...data.addressModes };
+                  if (value === 'without-query' || value === 'origin')
+                    addressModes[entry.id] = value;
+                  else delete addressModes[entry.id];
+                  changeSource(source, { ...data, addressModes });
                 }}
               >
                 <option value="">{t('recordingNetworkFullAddress')}</option>
@@ -136,179 +265,327 @@ function NetworkRequest({
                 <option value="origin">{t('recordingNetworkOnlyOrigin')}</option>
               </select>
             )}
+            {artifact && (
+              <button
+                type="button"
+                className="recording-network-detail-button"
+                aria-label={
+                  t(showBody ? 'recordingNetworkHideBody' : 'recordingNetworkViewBody') +
+                  ' ' +
+                  address
+                }
+                aria-expanded={showBody}
+                onClick={() => source.toggleBody?.(entry.id)}
+              >
+                {t(showBody ? 'recordingNetworkHideBody' : 'recordingNetworkViewBody')}
+              </button>
+            )}
           </div>
         )}
+        {showBody && artifact && (
+          <NetworkBody
+            sessionId={draft.recordingRef ? draft.sessionId : artifact.fileSessionId ?? draft.sessionId}
+            recordingId={artifact.recordingId}
+            revision={draft.recordingRef?.revision}
+            requestId={entry.id}
+          />
+        )}
       </div>
-      <button
-        type="button"
-        className="recording-icon-button recording-network-delete"
-        aria-label={t('recordingNetworkDelete')}
-        title={t('recordingNetworkDelete')}
-        onClick={onDelete}
-      >
-        <TrashIcon aria-hidden="true" />
-      </button>
+      {'entries' in data && onChange && (
+        <button
+          type="button"
+          className="recording-icon-button recording-network-delete"
+          aria-label={t('recordingNetworkDelete')}
+          title={t('recordingNetworkDelete')}
+          onClick={() => {
+            const selections = { ...data.selections };
+            const addressModes = { ...data.addressModes };
+            delete selections[entry.id];
+            delete addressModes[entry.id];
+            changeSource(source, {
+              ...data,
+              entries: data.entries.filter(item => item.id !== entry.id),
+              selections,
+              addressModes,
+            });
+          }}
+        >
+          <TrashIcon aria-hidden="true" />
+        </button>
+      )}
     </li>
   );
 }
 
-export function BrowserRecordingNetworkReview({
-  capture,
-  attachedCount,
-  omittedToSend,
-  partial,
-  stepNumbers,
-  pageLabels,
-  onChange,
-}: {
-  capture: RecordingNetworkCapture;
-  attachedCount: number;
-  omittedToSend: number;
-  partial: boolean;
-  stepNumbers: ReadonlyMap<string, number>;
-  pageLabels: ReadonlyMap<string, string>;
-  onChange: (capture: RecordingNetworkCapture) => void;
-}) {
-  const [visibleRows, setVisibleRows] = useState<Record<keyof typeof networkGroups, number>>({
-    load: PAGE_SIZE,
-    action: PAGE_SIZE,
-    unassigned: PAGE_SIZE,
-  });
-  const enabled = capture.include === true;
-  const coverageLabels = [...new Set(capture.coverage)]
-    .filter(issue => issue !== RecordingNetworkCoverage.Limit || !capture.omittedCount)
+export function BrowserRecordingNetworkControls({ draft, artifact, onChange }: ReviewSource) {
+  const capture = recordingNetworkCaptureForReview(draft);
+  const data = artifact ?? capture;
+  if (!data) return null;
+  const count = artifact?.requestCount ?? capture?.entries.length ?? 0;
+  const included = isIncluded(data);
+  const coverageLabels = [...new Set(capture?.coverage)]
+    .filter(issue => issue !== RecordingNetworkCoverage.Limit || !capture?.omittedCount)
     .map(issue => importantCoverageLabels[issue])
     .filter(label => label !== undefined);
-  const hasSpecificNotice = coverageLabels.length > 0 || capture.omittedCount > 0;
-  const showPartial = !hasSpecificNotice && (
-    partial || capture.coverage.includes(RecordingNetworkCoverage.LateStart) ||
-    capture.coverage.includes(RecordingNetworkCoverage.Unattributed)
-  );
-  const hasNotices = showPartial || hasSpecificNotice;
-  const setIncluded = (entries: RecordingNetworkCapturedEntry[], include: boolean) =>
-    onChange({
-      ...capture,
-      selections: {
-        ...capture.selections,
-        ...Object.fromEntries(entries.map(entry => [entry.id, include])),
-      },
-    });
+  const hasSpecificNotice = coverageLabels.length > 0 || Boolean(capture?.omittedCount);
+  const showPartial =
+    !hasSpecificNotice &&
+    (artifact?.partial ||
+      draft.network?.partial ||
+      capture?.coverage.includes(RecordingNetworkCoverage.LateStart) ||
+      capture?.coverage.includes(RecordingNetworkCoverage.Unattributed));
   return (
-    <details className="recording-network recording-network-disclosure">
-      <summary>
-        <GlobeAltIcon aria-hidden="true" />
-        <strong>{t('recordingNetwork')}</strong>
-        <span>{recordingNetworkReviewSummary(capture.entries.length, attachedCount)}</span>
-        <ChevronDownIcon className="recording-network-chevron" aria-hidden="true" />
-      </summary>
-      <div className="recording-network-body">
+    <div className="recording-network-controls">
+      {onChange && count > 0 && (
         <label className="recording-network-toggle">
           <input
             type="checkbox"
-            checked={enabled}
-            disabled={capture.entries.length === 0 && !enabled}
-            onChange={event => onChange({ ...capture, include: event.target.checked })}
+            checked={included}
+            onChange={event =>
+              changeSource(
+                { draft, artifact, onChange },
+                { ...data, include: event.target.checked },
+              )
+            }
           />
           {t('recordingNetworkInclude')}
         </label>
-        {!enabled && capture.entries.length > 0 && (
-          <p className="recording-network-note">{t('recordingNetworkLocalOnly')}</p>
-        )}
-        {omittedToSend > 0 && (
-          <p className="recording-network-note" role="status">
-            {t('recordingNetworkSendOmitted').replace('{count}', numberLabel(omittedToSend))}
-          </p>
-        )}
-        {hasNotices && (
-          <ul className="recording-network-notices">
-            {showPartial && <li>{t('recordingNetworkPartial')}</li>}
-            {coverageLabels.map(label => (
-              <li key={label}>{t(label)}</li>
-            ))}
-            {capture.omittedCount > 0 && (
-              <li>
-                {t('recordingNetworkCaptureOmitted').replace(
-                  '{count}',
-                  numberLabel(capture.omittedCount),
-                )}
-              </li>
-            )}
-          </ul>
-        )}
-        {!capture.entries.length && !hasNotices && (
-          <p className="recording-network-note">{t('recordingNetworkEmpty')}</p>
-        )}
-        {(Object.keys(networkGroups) as (keyof typeof networkGroups)[]).map(group => {
-          const entries = capture.entries.filter(entry => entry.group === group);
-          if (!entries.length) return null;
-          const allSelected = entries.every(entry =>
-            isRecordingNetworkEntrySelected(capture, entry),
-          );
-          const remaining = entries.length - visibleRows[group];
-          return (
-            <details className="recording-network-group recording-network-disclosure" key={group}>
-              <summary>
-                <strong>{t(networkGroups[group])}</strong>
-                <span>
-                  {t('recordingNetworkCount').replace('{count}', numberLabel(entries.length))}
-                </span>
-                <ChevronDownIcon className="recording-network-chevron" aria-hidden="true" />
-              </summary>
-              {enabled && (
-                <button
-                  type="button"
-                  className="recording-button"
-                  onClick={() => setIncluded(entries, !allSelected)}
-                >
-                  {t(allSelected ? 'recordingNetworkExcludeGroup' : 'recordingNetworkIncludeGroup')}
-                </button>
+      )}
+      {!artifact && count > 0 && (
+        <p className="recording-network-note">
+          {recordingNetworkReviewSummary(
+            count,
+            included && capture
+              ? capture.entries.filter(entry => selected(capture, entry)).length
+              : 0,
+          )}
+        </p>
+      )}
+      {(showPartial || hasSpecificNotice) && (
+        <ul className="recording-network-notices">
+          {showPartial && <li>{t('recordingNetworkPartial')}</li>}
+          {coverageLabels.map(label => (
+            <li key={label}>{t(label)}</li>
+          ))}
+          {Boolean(capture?.omittedCount) && (
+            <li>
+              {t('recordingNetworkCaptureOmitted').replace(
+                '{count}',
+                numberLabel(capture!.omittedCount),
               )}
-              <ul className="recording-network-list">
-                {entries.slice(0, visibleRows[group]).map(entry => (
-                  <NetworkRequest
-                    key={entry.id}
-                    entry={entry}
-                    stepNumber={entry.stepId ? stepNumbers.get(entry.stepId) : undefined}
-                    pageLabel={pageLabels.get(entry.pageId)}
-                    enabled={enabled}
-                    include={isRecordingNetworkEntrySelected(capture, entry)}
-                    addressMode={capture.addressModes?.[entry.id]}
-                    onInclude={include => setIncluded([entry], include)}
-                    onMode={mode => {
-                      const addressModes = { ...capture.addressModes };
-                      if (mode) addressModes[entry.id] = mode;
-                      else delete addressModes[entry.id];
-                      onChange({ ...capture, addressModes });
-                    }}
-                    onDelete={() => {
-                      const selections = { ...capture.selections };
-                      const addressModes = { ...capture.addressModes };
-                      delete selections[entry.id];
-                      delete addressModes[entry.id];
-                      onChange({
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function FileNetworkRows({
+  source,
+  artifact,
+  stepId,
+  pageLabels,
+}: {
+  source: ReviewSource;
+  artifact: RecordingFileArtifact;
+  stepId?: string;
+  pageLabels: ReadonlyMap<string, string>;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [result, setResult] = useState<RecordingFilesReply>();
+  const { recordingRef } = source.draft;
+  const sessionId = recordingRef ? source.draft.sessionId : artifact.fileSessionId ?? source.draft.sessionId;
+  const { recordingId, detachedStepIds } = artifact;
+  useEffect(() => {
+    let current = true;
+    const read = async () => {
+      const reply = await window.electron?.browser
+        ?.recordingFiles?.({
+          action: 'list',
+          sessionId,
+          recordingId,
+          revision: recordingRef?.revision,
+          stepId,
+          detachedStepIds,
+          offset,
+        })
+        .catch(() => undefined);
+      if (current) setResult(reply ?? { status: 'unavailable' });
+    };
+    void read();
+    return () => {
+      current = false;
+    };
+  }, [sessionId, recordingId, recordingRef?.revision, stepId, detachedStepIds, offset]);
+  function showOffset(next: number) {
+    setResult(undefined);
+    setOffset(next);
+  }
+  if (result?.status !== 'listed')
+    return (
+      <p role="status" className="recording-muted">
+        {t(result ? 'recordingFileUnavailable' : 'recordingFileLoading')}
+      </p>
+    );
+  const nextOffset = result.nextOffset;
+  return (
+    <>
+      {result.rows.length > 0 ? (
+        <ul className="recording-network-list">
+          {result.rows.map(entry => (
+            <NetworkRequest
+              key={entry.id}
+              entry={entry}
+              source={source}
+              data={artifact}
+              pageLabel={stepId ? undefined : pageLabels.get(entry.pageId)}
+              other={!stepId}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="recording-muted">{t('recordingNetworkEmpty')}</p>
+      )}
+      {(offset > 0 || nextOffset !== undefined) && (
+        <div className="recording-network-pagination">
+          {offset > 0 && (
+            <button
+              type="button"
+              className="recording-button"
+              onClick={() => showOffset(Math.max(0, offset - BROWSER_RECORDING_FILE_PAGE_SIZE))}
+            >
+              {t('recordingNetworkPreviousPage')}
+            </button>
+          )}
+          {nextOffset !== undefined && (
+            <button
+              type="button"
+              className="recording-button"
+              onClick={() => showOffset(nextOffset)}
+            >
+              {t('recordingNetworkNextPage')}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function BrowserRecordingNetworkReview({
+  draft,
+  artifact,
+  stepId,
+  pageLoad,
+  pageLabels,
+  onChange,
+  activeBodyId,
+  toggleBody,
+}: ReviewSource & {
+  stepId?: string;
+  pageLoad?: boolean;
+  pageLabels: ReadonlyMap<string, string>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [localPage, setLocalPage] = useState(BROWSER_RECORDING_FILE_PAGE_SIZE);
+  const capture = useMemo(() => recordingNetworkCaptureForReview(draft), [draft]);
+  const entries =
+    capture?.entries.filter(entry =>
+      stepId
+        ? entry.stepId === stepId
+        : !entry.stepId || !draft.steps.some(step => step.id === entry.stepId),
+    ) ?? [];
+  const count = artifact
+    ? stepId
+      ? artifact.detachedStepIds?.includes(stepId)
+        ? 0
+        : recordingFileStepCount(artifact, stepId)
+      : artifact.otherCount +
+        (artifact.detachedStepIds ?? []).reduce(
+          (total, id) => total + recordingFileStepCount(artifact, id),
+          0,
+        )
+    : entries.length;
+  if (!count) return null;
+  const source = { draft, artifact, onChange, activeBodyId, toggleBody };
+  const allSelected = Boolean(capture && entries.every(entry => selected(capture, entry)));
+  return (
+    <details
+      className="recording-network recording-network-disclosure"
+      onToggle={event => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <GlobeAltIcon aria-hidden="true" />
+        <strong>{t(stepId ? 'recordingNetwork' : 'recordingNetworkOther')}</strong>
+        <span>
+          {t('recordingNetworkCount').replace('{count}', numberLabel(count))}
+          {stepId && ' · ' + t(pageLoad ? 'recordingNetworkLoad' : 'recordingNetworkAction')}
+        </span>
+        <ChevronDownIcon className="recording-network-chevron" aria-hidden="true" />
+      </summary>
+      <div className="recording-network-body">
+        {artifact
+          ? open && (
+              <FileNetworkRows
+                key={JSON.stringify([
+                  artifact.recordingId,
+                  draft.recordingRef?.revision,
+                  artifact.detachedStepIds,
+                ])}
+                source={source}
+                artifact={artifact}
+                stepId={stepId}
+                pageLabels={pageLabels}
+              />
+            )
+          : capture && (
+              <>
+                {onChange && isIncluded(capture) && (
+                  <button
+                    type="button"
+                    className="recording-button"
+                    onClick={() =>
+                      changeSource(source, {
                         ...capture,
-                        entries: capture.entries.filter(item => item.id !== entry.id),
-                        selections,
-                        addressModes,
-                      });
-                    }}
-                  />
-                ))}
-              </ul>
-              {remaining > 0 && (
-                <button
-                  type="button"
-                  className="recording-button"
-                  onClick={() =>
-                    setVisibleRows(rows => ({ ...rows, [group]: rows[group] + PAGE_SIZE }))
-                  }
-                >
-                  {t('recordingNetworkMore').replace('{count}', numberLabel(remaining))}
-                </button>
-              )}
-            </details>
-          );
-        })}
+                        selections: {
+                          ...capture.selections,
+                          ...Object.fromEntries(entries.map(entry => [entry.id, !allSelected])),
+                        },
+                      })
+                    }
+                  >
+                    {t(
+                      allSelected ? 'recordingNetworkExcludeGroup' : 'recordingNetworkIncludeGroup',
+                    )}
+                  </button>
+                )}
+                <ul className="recording-network-list">
+                  {entries.slice(0, localPage).map(entry => (
+                    <NetworkRequest
+                      key={entry.id}
+                      entry={entry}
+                      source={source}
+                      data={capture}
+                      pageLabel={stepId ? undefined : pageLabels.get(entry.pageId)}
+                      other={!stepId}
+                    />
+                  ))}
+                </ul>
+                {entries.length > localPage && (
+                  <button
+                    type="button"
+                    className="recording-button"
+                    onClick={() => setLocalPage(page => page + BROWSER_RECORDING_FILE_PAGE_SIZE)}
+                  >
+                    {t('recordingNetworkMore').replace(
+                      '{count}',
+                      numberLabel(entries.length - localPage),
+                    )}
+                  </button>
+                )}
+              </>
+            )}
       </div>
     </details>
   );

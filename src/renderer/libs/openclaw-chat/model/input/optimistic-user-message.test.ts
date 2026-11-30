@@ -172,6 +172,21 @@ describe('mergePendingUserMessageForDisplay', () => {
     expect(mergePendingUserMessageForDisplay([first], second)).toHaveLength(2);
   });
 
+  test('uses the published revision when reconciling otherwise identical recording-only inputs', () => {
+    const message = (revision: string) => ({
+      role: 'user', timestamp: 100,
+      content: [{ type: 'browser_recording', recording: {
+        steps: [{ id: 'click', action: 'click', pageId: 'tab' }],
+        recordingRef: { recordingId: 'rec-7m4k9q2x8d', revision, requestCount: 1 },
+      } }],
+    }) as GatewayMessage;
+    const first = { ...message('rev-000001'), timestamp: 90 };
+    const next = message('rev-000002');
+
+    expect(mergePendingUserMessageForDisplay([first], message('rev-000001'))).toEqual([first]);
+    expect(mergePendingUserMessageForDisplay([first], next)).toEqual([first, next]);
+  });
+
   test('falls back to placing a first-turn prompt before an undated assistant response', () => {
     const assistant = { role: 'assistant', content: 'hi' } as GatewayMessage;
 

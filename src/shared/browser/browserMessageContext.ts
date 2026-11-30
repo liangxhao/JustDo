@@ -125,10 +125,49 @@ export function composeBrowserGatewayPrompt(
   }
   if (recording) {
     const serialized = serializeRecording(recording);
-    context = `recording-data-length:${serialized.length}\n${serialized}\n${context}`;
+    context = `${RECORDING_DATA_LENGTH_PREFIX}${serialized.length}\n${serialized}\n${context}`;
   }
   const boundaryId = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   return `<<<${EXTERNAL_BROWSER_CONTEXT_START} id="${boundaryId}">>>\n${EXTERNAL_BROWSER_CONTEXT_SOURCE}\n---\n${BROWSER_CONTEXT_LENGTH_PREFIX}${context.length}\n${context}\n<<<${EXTERNAL_BROWSER_CONTEXT_END} id="${boundaryId}">>>\n\n${userText}`;
+}
+
+const RECORDING_DATA_LENGTH_PREFIX = 'recording-data-length:';
+
+function readRecordingData(context: string) {
+  const lineEnd = context.indexOf('\n');
+  const length = Number(context.slice(RECORDING_DATA_LENGTH_PREFIX.length, lineEnd));
+  const end = lineEnd + 1 + length;
+  if (
+    lineEnd < 0 ||
+    !Number.isSafeInteger(length) ||
+    length < 0 ||
+    length > RECORDING_LIMITS.textLength ||
+    context[end] !== '\n'
+  ) return null;
+  const recording = parseRecordingContext(context.slice(lineEnd + 1, end));
+  return recording ? { recording, next: end + 1 } : null;
+}
+
+/** Replace a legacy recording for a new native input, preserving annotations and user text. */
+export function replaceBrowserGatewayRecording(
+  message: string,
+  draft: BrowserRecordingDraft | undefined,
+): string | null {
+  const start = EXTERNAL_BROWSER_CONTEXT_PATTERN.exec(message);
+  if (!start?.[1]) return null;
+  const lengthOffset = start[0].length;
+  const envelope = readLengthDelimitedBrowserContext(message, lengthOffset, start[1]);
+  if (!envelope) return null;
+  const context = message.slice(envelope.contextStart, envelope.contextEnd);
+  if (!context.startsWith(RECORDING_DATA_LENGTH_PREFIX)) return null;
+  const previous = readRecordingData(context);
+  if (!previous) return null;
+  const rest = context.slice(previous.next);
+  const serialized = draft && serializeRecording(draft, { preserveHistoryScreenshotReferences: true });
+  const next = serialized
+    ? `${RECORDING_DATA_LENGTH_PREFIX}${serialized.length}\n${serialized}\n${rest}`
+    : rest;
+  return `${message.slice(0, lengthOffset)}${BROWSER_CONTEXT_LENGTH_PREFIX}${next.length}\n${next}${message.slice(envelope.contextEnd)}`;
 }
 
 function readLengthDelimitedBrowserContext(value: string, lengthOffset: number, boundaryId: string) {
@@ -178,20 +217,11 @@ function parseLengthDelimitedBrowserContext(
   if (envelope) {
     let context = value.slice(envelope.contextStart, envelope.contextEnd);
     let recording: BrowserRecordingDraft | undefined;
-    if (context.startsWith('recording-data-length:')) {
-      const lineEnd = context.indexOf('\n');
-      const length = Number(context.slice('recording-data-length:'.length, lineEnd));
-      if (
-        lineEnd < 0 ||
-        !Number.isSafeInteger(length) ||
-        length < 0 ||
-        length > RECORDING_LIMITS.textLength
-      )
-        return null;
-      recording =
-        parseRecordingContext(context.slice(lineEnd + 1, lineEnd + 1 + length)) ?? undefined;
-      if (!recording || context[lineEnd + 1 + length] !== '\n') return null;
-      context = context.slice(lineEnd + 2 + length);
+    if (context.startsWith(RECORDING_DATA_LENGTH_PREFIX)) {
+      const data = readRecordingData(context);
+      if (!data) return null;
+      recording = data.recording;
+      context = context.slice(data.next);
     }
     let annotations: BrowserAnnotationDisplay[] = [];
     let modelContext = context;

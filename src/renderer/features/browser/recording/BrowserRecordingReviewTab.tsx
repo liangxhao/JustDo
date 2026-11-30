@@ -1,3 +1,5 @@
+import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
+import { readRecordingFileReference } from '@shared/browser/browserRecordingFiles';
 import { type ComponentProps, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -21,6 +23,33 @@ export interface RecordingReviewTabEntry {
   close: () => void;
 }
 export type RecordingReviewTabEvent = { entry: RecordingReviewTabEntry; open: boolean };
+
+export function openHistoryRecordingReviewTab(sessionId: string, recording: BrowserRecordingDraft) {
+  const reference = readRecordingFileReference(recording.recordingRef);
+  if (!reference) return;
+  const id = `recording-history:${sessionId}:${reference.recordingId}:${reference.revision}`;
+  const entry: RecordingReviewTabEntry = {
+    id,
+    sessionId,
+    close: () =>
+      window.dispatchEvent(
+        new CustomEvent<RecordingReviewTabEvent>(RECORDING_REVIEW_TAB_EVENT, {
+          detail: { entry, open: false },
+        }),
+      ),
+  };
+  entry.editor = {
+    draft: { ...recording, sessionId, recordingRef: reference, recordingArtifact: undefined },
+    readOnly: true,
+    onClose: entry.close,
+    onSave: () => {},
+  };
+  window.dispatchEvent(
+    new CustomEvent<RecordingReviewTabEvent>(RECORDING_REVIEW_TAB_EVENT, {
+      detail: { entry, open: true },
+    }),
+  );
+}
 
 /** Confirmed drafts are hosted independently from the currently visible composer. */
 export function openDraftRecordingReviewTab(

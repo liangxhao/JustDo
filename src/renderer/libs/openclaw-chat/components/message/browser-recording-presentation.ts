@@ -3,6 +3,8 @@ import { RecordingAction } from '@shared/browser/browserRecording';
 
 import { i18nService } from '@/services/i18n';
 
+export const OPEN_BROWSER_RECORDING_DETAILS_EVENT = 'cowork:open-browser-recording-details';
+
 /** Shared human-readable evidence for React editor and Lit message cards. */
 export function recordingEvidenceRows(
   step: BrowserRecordingStep,

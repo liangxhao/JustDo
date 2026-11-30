@@ -11,6 +11,7 @@ import { i18nService } from '@/services/i18n';
 
 import {
   hasRecordingElement,
+  OPEN_BROWSER_RECORDING_DETAILS_EVENT,
   recordingActionValue,
   recordingElementKind,
   recordingEvidenceRows,
@@ -96,8 +97,9 @@ function renderRecordingNetwork(recording: BrowserRecordingDraft) {
 }
 
 /** External page HTML is always escaped text, never executable markup. */
-export function renderBrowserRecording(recording: BrowserRecordingDraft) {
+export function renderBrowserRecording(recording: BrowserRecordingDraft, openFileDetails = false) {
   const t = (key: string) => i18nService.t(key);
+  const reference = recording.recordingRef;
   return html`<details
     class="recording-message"
     aria-label=${recording.title || t('recordingReview')}
@@ -213,7 +215,18 @@ export function renderBrowserRecording(recording: BrowserRecordingDraft) {
             </li>`,
         )}
       </ol>
-      ${renderRecordingNetwork(recording)}
+      ${reference ? html`
+        <div class="recording-message-file">
+          <span>${t('recordingNetworkRecorded').replace('{count}', String(reference.requestCount))}</span>
+          ${openFileDetails ? html`
+            <button type="button" class="recording-message-file-button" @click=${() =>
+              window.dispatchEvent(new CustomEvent(OPEN_BROWSER_RECORDING_DETAILS_EVENT, { detail: recording }))
+            }>${t('recordingFileOpen')}</button>
+          ` : nothing}
+        </div>
+      ` : recording.recordingDetailsUnavailable
+        ? html`<p class="recording-muted">${t('recordingFileUnavailable')}</p>`
+        : renderRecordingNetwork(recording)}
     </div>
   </details>`;
 }

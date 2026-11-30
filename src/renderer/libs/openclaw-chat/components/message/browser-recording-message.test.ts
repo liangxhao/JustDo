@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
 import { render } from 'lit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
 
 import { renderBrowserRecording } from './browser-recording-message';
+import { OPEN_BROWSER_RECORDING_DETAILS_EVENT } from './browser-recording-presentation';
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -46,14 +47,32 @@ const draft: BrowserRecordingDraft = {
     },
   ],
 };
-function mount(value = draft) {
+function mount(value = draft, openFileDetails = false) {
   i18nService.setLanguage('en', { persist: false });
   const host = document.createElement('div');
   document.body.append(host);
-  render(renderBrowserRecording(value), host);
+  render(renderBrowserRecording(value, openFileDetails), host);
   return host;
 }
 describe('recording message cards', () => {
+  it('offers the local recording viewer when desktop file details are available', () => {
+    const recording = {
+      ...draft,
+      recordingRef: { recordingId: 'rec-abcdefgh12', revision: 'rev-abcdef', requestCount: 2 },
+    };
+    const desktop = mount(recording, true);
+    const browser = mount(recording);
+    expect(desktop.textContent).toContain('2 recorded requests');
+    expect(browser.querySelector('.recording-message-file-button')).toBeNull();
+    const opened = vi.fn();
+    window.addEventListener(OPEN_BROWSER_RECORDING_DETAILS_EVENT, opened, { once: true });
+    try {
+      desktop.querySelector<HTMLButtonElement>('.recording-message-file-button')!.click();
+      expect(opened).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: recording }));
+    } finally {
+      window.removeEventListener(OPEN_BROWSER_RECORDING_DETAILS_EVENT, opened);
+    }
+  });
   it('displays attached network evidence as collapsed, inert text', () => {
     const host = mount({
       ...draft,

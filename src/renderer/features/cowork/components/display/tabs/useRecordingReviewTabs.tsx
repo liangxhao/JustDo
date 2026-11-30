@@ -1,13 +1,16 @@
 import { QueueListIcon } from '@heroicons/react/24/outline';
+import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { BrowserRecordingReview } from '@/features/browser/recording/BrowserRecordingReview';
 import {
+  openHistoryRecordingReviewTab,
   RECORDING_REVIEW_TAB_EVENT,
   RECORDING_REVIEW_TAB_FOCUS_EVENT,
   type RecordingReviewTabEntry,
   type RecordingReviewTabEvent,
 } from '@/features/browser/recording/BrowserRecordingReviewTab';
+import { OPEN_BROWSER_RECORDING_DETAILS_EVENT } from '@/libs/openclaw-chat/components/message/browser-recording-presentation';
 import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
@@ -72,6 +75,12 @@ export function useRecordingReviewTabs(
       }
     };
     window.addEventListener(RECORDING_REVIEW_TAB_FOCUS_EVENT, focus);
+    const viewHistory = (event: Event) => {
+      const recording = (event as CustomEvent<BrowserRecordingDraft>).detail;
+      if (recording?.recordingRef && latest.current.sessionId)
+        openHistoryRecordingReviewTab(latest.current.sessionId, recording);
+    };
+    window.addEventListener(OPEN_BROWSER_RECORDING_DETAILS_EVENT, viewHistory);
     const unsubscribe = store.subscribe(() => {
       setEntries(current => {
         const retained = current.filter(
@@ -87,12 +96,13 @@ export function useRecordingReviewTabs(
       unsubscribe();
       window.removeEventListener(RECORDING_REVIEW_TAB_EVENT, listener);
       window.removeEventListener(RECORDING_REVIEW_TAB_FOCUS_EVENT, focus);
+      window.removeEventListener(OPEN_BROWSER_RECORDING_DETAILS_EVENT, viewHistory);
     };
   }, []);
   const visible = entries.filter(entry => entry.sessionId === sessionId);
   const tabs: CoworkDisplayTab[] = visible.map(entry => ({
     id: entry.id,
-    label: i18nService.t('recordingReview'),
+    label: i18nService.t(entry.editor?.readOnly ? 'recordingFileReview' : 'recordingReview'),
     icon: <QueueListIcon className="h-4 w-4" />,
     onSelect: () => select(entry.id),
     onClose: entry.close,

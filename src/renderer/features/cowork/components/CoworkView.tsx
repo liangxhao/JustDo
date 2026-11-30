@@ -17,7 +17,7 @@ import { type BrowserAgentInteractionState } from '@shared/browser/browser';
 import { type BrowserAnnotationDraft } from '@shared/browser/browserAnnotation';
 import { BrowserLinkTarget, isWebBrowserLink } from '@shared/browser/browserLinkOpening';
 import { BROWSER_ANNOTATION_CONTEXT_MAX_LENGTH, composeBrowserGatewayPrompt, serializeBrowserAnnotationContext } from '@shared/browser/browserMessageContext';
-import { recordingImagesInStepOrder } from '@shared/browser/browserRecording';
+import { type BrowserRecordingDraft, recordingImagesInStepOrder } from '@shared/browser/browserRecording';
 import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRetention';
 import { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
 import { getMessageTitleInput } from '@shared/cowork/messageInput';
@@ -71,6 +71,11 @@ import BrowserTabIcon from '@/features/browser/BrowserTabIcon';
 import { browserTaskStopped } from '@/features/browser/intervention/browserTaskStopped';
 import { MessageBrowserEvent } from '@/features/browser/messageBrowserLinks';
 import { recordingSubmissionIssue } from '@/features/browser/recording/browserRecordingSubmission';
+import {
+  prepareBrowserRecordingForSend,
+  sameRecordingPreparationSource,
+  withoutRecordingFilesForSend,
+} from '@/features/browser/recording/prepareBrowserRecordingForSend';
 import { getBrowserTabLimit, useBrowserTabLimit } from '@/features/browser/useBrowserTabLimit';
 import PlanApprovalDrawer from '@/features/cowork/components/approvals/PlanApprovalDrawer';
 import {
@@ -210,6 +215,7 @@ import type {
   ChatContextUsageSnapshot,
   RewindEditorDraft,
 } from '@/libs/openclaw-chat/gateway/chat-controller';
+import { RecordingRewindUnavailableError } from '@/libs/openclaw-chat/gateway/history/chat-controller-history';
 import type { QueuedInputSnapshot } from '@/libs/openclaw-chat/gateway/input/chat-pending-inputs';
 import { fingerprintChatInput } from '@/libs/openclaw-chat/gateway/input/chat-queued-input';
 import type { QueuedInputActionGuard } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
@@ -1419,7 +1425,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                           const [runs, session, fingerprint] = await Promise.all([
                             window.electron.cowork.listSessionRuns(request.sessionId),
                             window.electron.cowork.getSession(request.sessionId),
-                            fingerprintChatInput(gatewayPrompt ?? prompt, attachments ?? []),
+                            fingerprintChatInput(
+                              typeof request.params.message === 'string' ? request.params.message : gatewayPrompt ?? prompt,
+                              attachments ?? [],
+                            ),
                           ]);
                           const timing = runs.timings?.find(run => run.clientTurnId === attemptId);
                           if (!timing || !session.session || pendingMessageSubmissionsRef.current.get(request.sessionId) !== operation) return;
@@ -3072,7 +3081,24 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           );
           return false;
         }
-        const draft = await chatWrapperRef.current?.rewindToUserMessage(entryId);
+        const preparedBeforeRewind: {
+          source?: BrowserRecordingDraft;
+          recording?: BrowserRecordingDraft;
+        } = {};
+        const draft = await chatWrapperRef.current?.rewindToUserMessage(
+          entryId,
+          action === 'edit' ? {
+            editedText,
+            prepare: async recording => {
+              preparedBeforeRewind.source = recording;
+              const prepared = await prepareBrowserRecordingForSend(
+                recording, sourceSessionId, currentSessionFolderPath,
+              );
+              preparedBeforeRewind.recording = prepared;
+              return prepared;
+            },
+          } : undefined,
+        );
         if (!draft) throw new Error('Chat controller is not ready');
         if (action === 'edit') {
           const nextText = editedText ?? draft.text;
@@ -3088,8 +3114,31 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 : [];
             }),
           ];
+          const sourceRecording = draft.browserRecording;
+          let preparedRecording: BrowserRecordingDraft | undefined;
+          if (sourceRecording) {
+            const before = preparedBeforeRewind.recording;
+            if (before && preparedBeforeRewind.source &&
+                sameRecordingPreparationSource(sourceRecording, preparedBeforeRewind.source)) {
+              preparedRecording = {
+                ...sourceRecording,
+                recordingRef: before.recordingRef,
+                recordingDetailsUnavailable: before.recordingDetailsUnavailable,
+              };
+            } else {
+              preparedRecording = await prepareBrowserRecordingForSend(
+                sourceRecording, sourceSessionId, currentSessionFolderPath,
+              );
+            }
+          }
+          const selectedSession = store.getState().cowork.currentSession;
+          if (
+            preparedRecording?.recordingRef &&
+            selectedSession?.id === sourceSessionId &&
+            (selectedSession.cwd ?? '').trim() !== currentSessionFolderPath
+          ) preparedRecording = withoutRecordingFilesForSend(preparedRecording);
           const recordingIssue = recordingSubmissionIssue(
-            draft.browserRecording,
+            preparedRecording,
             attachments,
             !!promptInputRef.current?.supportsImages(),
           );
@@ -3097,7 +3146,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             window.dispatchEvent(
               new CustomEvent('app:showToast', { detail: i18nService.t(recordingIssue) }),
             );
-          const sent = recordingIssue
+          const sendWithoutRecording = recordingIssue === 'recordingNetworkOnlySubmission' &&
+            (!!nextText.trim() || attachments.length > 0 || draft.filePaths.length > 0);
+          const sent = recordingIssue && !sendWithoutRecording
             ? false
             : await handleSendMessage(
                 nextText,
@@ -3105,7 +3156,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 composeBrowserGatewayPrompt(
                   appendMediaDirectiveLines(nextText, draft.filePaths),
                   [],
-                  draft.browserRecording,
+                  sendWithoutRecording ? undefined : preparedRecording,
                 ),
               );
           if (sent === false) {
@@ -3117,25 +3168,28 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               }),
             );
             dispatch(clearDraftBrowserAnnotations({ draftKey: sourceSessionId }));
-            if (draft.browserRecording)
-              dispatch(
-                setDraftBrowserRecording({
-                  draftKey: sourceSessionId,
-                  recording: { ...draft.browserRecording, sessionId: sourceSessionId },
-                }),
-              );
             if (currentSessionIdRef.current === sourceSessionId) {
               promptInputRef.current?.setValue(nextText);
               requestAnimationFrame(() => promptInputRef.current?.focus());
             }
           }
+          if ((sent === false || sendWithoutRecording) && preparedRecording)
+            dispatch(
+              setDraftBrowserRecording({
+                draftKey: sourceSessionId,
+                recording: { ...preparedRecording, sessionId: sourceSessionId },
+              }),
+            );
         }
         return true;
       } catch (error) {
-        console.error('[CoworkView] Failed to update the last user message:', error);
+        const unavailableRecording = error instanceof RecordingRewindUnavailableError;
+        if (!unavailableRecording) console.error('[CoworkView] Failed to update the last user message:', error);
         window.dispatchEvent(
           new CustomEvent('app:showToast', {
-            detail: i18nService.t('coworkMessageHistoryMutationFailed'),
+            detail: i18nService.t(
+              unavailableRecording ? 'recordingNetworkOnlySubmission' : 'coworkMessageHistoryMutationFailed',
+            ),
           }),
         );
         return false;

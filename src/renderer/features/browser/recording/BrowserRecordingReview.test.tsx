@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { type BrowserRecordingDraft, serializeRecording } from '@shared/browser/browserRecording';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type {
+  RecordingFilesCommand,
+  RecordingFilesReply,
+} from '@shared/browser/browserRecordingFiles';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
@@ -8,7 +12,10 @@ import { i18nService } from '@/services/i18n';
 import { BrowserRecordingReview } from './BrowserRecordingReview';
 import { recordingSubmissionIssue } from './browserRecordingSubmission';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 it('explains a recorded scroll without exposing unlabeled coordinate values', () => {
   i18nService.setLanguage('zh', { persist: false });
   render(
@@ -307,16 +314,13 @@ it('shows compact replay evidence and leaves routine capture diagnostics out of 
   };
   render(<BrowserRecordingReview draft={draft} onSave={() => {}} onClose={() => {}} />);
 
-  fireEvent.click(screen.getByText('Network details'));
-  fireEvent.click(screen.getByText('Page loads'));
-  fireEvent.click(screen.getByText('Observed after an action'));
-  const loadGroup = within(screen.getByText('Page loads').closest('details')!);
+  const [navigation, interaction] = document.querySelectorAll('.recording-step');
+  const loadGroup = within(navigation.querySelector('.recording-network') as HTMLElement);
   expect(loadGroup.getAllByText('https://app.example/')).toHaveLength(1);
   expect(loadGroup.getByText('GET')).toBeTruthy();
   expect(loadGroup.getByText('HTTP 302')).toBeTruthy();
-  expect(loadGroup.getByText(/Step 1 · app\.example/)).toBeTruthy();
   expect(loadGroup.queryByText(/Total time|Request type|Redirect chain/)).toBeNull();
-  const actionGroup = within(screen.getByText('Observed after an action').closest('details')!);
+  const actionGroup = within(interaction.querySelector('.recording-network') as HTMLElement);
   expect(actionGroup.getAllByText('https://api.example/orders/123?page=2')).toHaveLength(1);
   expect(actionGroup.queryByText('HTTP 201')).toBeNull();
   expect(actionGroup.getByText('DNS resolution failed')).toBeTruthy();
@@ -359,18 +363,15 @@ it('saves a failed first navigation without steps and requires network entries t
   expect(local.capturedNetwork?.entries).toEqual([entry]);
   expect(recordingSubmissionIssue(local, [], true)).toBe('recordingNetworkOnlySubmission');
 
-  fireEvent.click(screen.getByText('Network details'));
   fireEvent.click(
     screen.getByRole('checkbox', {
-      name: 'Include a network summary with the demonstration',
+      name: 'Include network records with the demonstration',
     }),
   );
   fireEvent.click(add);
   const attached = save.mock.calls[1][0] as BrowserRecordingDraft;
-  expect(recordingSubmissionIssue(attached, [], true)).toBeNull();
-  expect(JSON.parse(serializeRecording(attached)).network.entries).toMatchObject([
-    { outcome: 'failed', failure: 'dns', type: 'document' },
-  ]);
+  expect(recordingSubmissionIssue(attached, [], true)).toBe('recordingNetworkOnlySubmission');
+  expect(attached.capturedNetwork).toMatchObject({ include: true, entries: [entry] });
 });
 
 it('uses selected address modes for sending and preserves the original local request', () => {
@@ -378,34 +379,33 @@ it('uses selected address modes for sending and preserves the original local req
   const save = vi.fn();
   render(<BrowserRecordingReview draft={networkDraft} onSave={save} onClose={() => {}} />);
 
-  fireEvent.click(screen.getByText('Network details'));
   const include = screen.getByRole('checkbox', {
-    name: 'Include a network summary with the demonstration',
+    name: 'Include network records with the demonstration',
   });
   fireEvent.click(include);
   expect(screen.getByText('3 request entries · 2 to send')).toBeTruthy();
-  fireEvent.click(screen.getByText('Observed after an action'));
   const address = screen.getByText('https://api.example/orders/123?page=2');
   const request = within(address.closest('li')!);
-  fireEvent.change(request.getByLabelText('Address to send'), {
+  fireEvent.change(request.getByLabelText('Address in the shared recording'), {
     target: { value: 'without-query' },
   });
   fireEvent.click(include);
   fireEvent.click(include);
-  expect((request.getByLabelText('Address to send') as HTMLSelectElement).value).toBe(
+  expect((request.getByLabelText('Address in the shared recording') as HTMLSelectElement).value).toBe(
     'without-query',
   );
-  fireEvent.click(screen.getByText('Page loads'));
-  const loadGroup = screen.getByText('Page loads').closest('details')!;
+  const loadGroup = document.querySelector(
+    '.recording-step .recording-network',
+  ) as HTMLDetailsElement;
+  loadGroup.open = true;
   fireEvent.click(within(loadGroup).getByRole('button', { name: 'Deselect this group' }));
   expect(screen.getByText('3 request entries · 1 to send')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
   const saved = save.mock.calls[0][0] as BrowserRecordingDraft;
   expect(saved.capturedNetwork?.entries[1].search).toBe('?page=2');
-  const { entries } = JSON.parse(serializeRecording(saved)).network;
-  expect(entries).toMatchObject([{ path: '/orders/123' }]);
-  expect(entries[0]).not.toHaveProperty('search');
+  expect(saved.capturedNetwork?.addressModes).toEqual({ request: 'without-query' });
+  expect(saved.capturedNetwork?.selections).toEqual({ 'page-load': false });
 });
 
 it('can omit a query from the message when the captured path was not retained', () => {
@@ -422,18 +422,14 @@ it('can omit a query from the message when the captured path was not retained', 
   };
   render(<BrowserRecordingReview draft={draft} onSave={save} onClose={() => {}} />);
 
-  fireEvent.click(screen.getByText('Network details'));
-  fireEvent.click(screen.getByText('Observed after an action'));
   const address = screen.getByText('https://api.example?page=2');
   const request = within(address.closest('li')!);
-  fireEvent.change(request.getByLabelText('Address to send'), { target: { value: 'origin' } });
+  fireEvent.change(request.getByLabelText('Address in the shared recording'), { target: { value: 'origin' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
   const saved = save.mock.calls[0][0] as BrowserRecordingDraft;
   expect(saved.capturedNetwork?.entries[0].search).toBe('?page=2');
-  const { entries } = JSON.parse(serializeRecording(saved)).network;
-  expect(entries).toMatchObject([{ origin: 'https://api.example', path: '' }]);
-  expect(entries[0]).not.toHaveProperty('search');
+  expect(saved.capturedNetwork?.addressModes).toEqual({ request: 'origin' });
 });
 
 it('retains a request for review after editing its step and excludes it from the outgoing summary', () => {
@@ -455,7 +451,7 @@ it('retains a request for review after editing its step and excludes it from the
     path: '/orders/123',
     search: '?page=2',
   });
-  expect(JSON.parse(serializeRecording(saved)).network.entries).toMatchObject([{ path: '/' }]);
+  expect(saved.capturedNetwork?.selections?.request).toBe(false);
 });
 
 it('keeps a loading request available to attach after its navigation step is deleted', () => {
@@ -469,13 +465,118 @@ it('keeps a loading request available to attach after its navigation step is del
 
   fireEvent.click(screen.getByRole('button', { name: 'Delete step 1' }));
   expect(screen.getByText('3 request entries · 1 to send')).toBeTruthy();
-  fireEvent.click(screen.getByText('Network details'));
-  fireEvent.click(screen.getByText('Page loads'));
+  const other = screen.getByText('Other network requests').closest('details')!;
+  other.open = true;
   fireEvent.click(screen.getByRole('checkbox', { name: 'Include GET https://app.example/' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
   const saved = save.mock.calls[0][0] as BrowserRecordingDraft;
-  const { entries } = JSON.parse(serializeRecording(saved)).network;
-  expect(entries[0]).toMatchObject({ group: 'load', path: '/', loadSequence: 1 });
-  expect(entries[0]).not.toHaveProperty('stepId');
+  expect(saved.capturedNetwork?.entries[0]).toMatchObject({
+    group: 'load',
+    path: '/',
+    loadSequence: 1,
+    stepId: undefined,
+  });
+  expect(saved.capturedNetwork?.selections?.['page-load']).toBe(true);
+});
+
+it('loads requests in their step only when expanded and fetches the selected body on demand', async () => {
+  i18nService.setLanguage('en', { persist: false });
+  const [load, action, other] = networkDraft.capturedNetwork!.entries;
+  const recordingId = 'rec-abcdefgh12';
+  const recordingFiles = vi.fn(
+    async (command: RecordingFilesCommand): Promise<RecordingFilesReply> => {
+      if (command.action === 'list')
+        return {
+          status: 'listed',
+          rows:
+            command.stepId === 'search'
+              ? [action]
+              : command.stepId === 'navigation'
+                ? [load]
+                : command.detachedStepIds?.includes('search')
+                  ? [other, { ...action, group: 'unassigned', stepId: undefined, selectedByDefault: false }]
+                  : [other],
+        };
+      if (command.action === 'body')
+        return {
+          status: 'body',
+          body:
+            command.direction === 'response'
+              ? { state: 'saved', format: 'json', text: '{"id":"order-123"}' }
+              : { state: 'empty' },
+        };
+      return { status: 'unavailable' };
+    },
+  );
+  vi.stubGlobal('electron', { browser: { recordingFiles } });
+  const save = vi.fn();
+  render(
+    <BrowserRecordingReview
+      draft={{
+        ...networkDraft,
+        capturedNetwork: undefined,
+        recordingArtifact: {
+          recordingId,
+          fileSessionId: 'source-session',
+          requestCount: 3,
+          stepCounts: { navigation: 1, search: 1 },
+          otherCount: 1,
+        },
+      }}
+      onSave={save}
+      onClose={() => {}}
+    />,
+  );
+  expect(recordingFiles).not.toHaveBeenCalled();
+  const [navigation, interaction] = document.querySelectorAll('.recording-step');
+  const disclosure = interaction.querySelector('details.recording-network') as HTMLDetailsElement;
+  disclosure.open = true;
+  fireEvent(disclosure, new Event('toggle'));
+  expect(
+    await within(interaction as HTMLElement).findByText('https://api.example/orders/123?page=2'),
+  ).toBeTruthy();
+  expect(recordingFiles).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      action: 'list',
+      sessionId: 'source-session',
+      recordingId,
+      stepId: 'search',
+      offset: 0,
+    }),
+  );
+  expect(
+    within(navigation as HTMLElement).queryByText('https://api.example/orders/123?page=2'),
+  ).toBeNull();
+  const unrelated = screen.getByText('Other network requests').closest('details')!;
+  expect(within(unrelated).queryByText('https://api.example/orders/123?page=2')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /View body .*orders/ }));
+  expect(await screen.findByText('{"id":"order-123"}')).toBeTruthy();
+  expect(recordingFiles).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'body',
+      sessionId: 'source-session',
+      recordingId,
+      requestId: action.id,
+      direction: 'response',
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Request body' }));
+  expect(await screen.findByText('No body.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Input value 2'), { target: { value: 'updated' } });
+  await waitFor(() => expect(interaction.querySelector('details.recording-network')).toBeNull());
+  unrelated.open = true;
+  fireEvent(unrelated, new Event('toggle'));
+  const moved = await within(unrelated).findByRole('checkbox', { name: /Include POST .*orders/ });
+  expect((moved as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(moved);
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      recordingArtifact: expect.objectContaining({
+        detachedStepIds: ['search'],
+        selections: { request: true },
+      }),
+    }),
+  );
 });
