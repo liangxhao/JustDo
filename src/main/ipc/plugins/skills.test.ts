@@ -370,10 +370,11 @@ test('refreshes native discovery after a successful archive import', async () =>
   ).resolves.toMatchObject({ success: true, skillId: skill.name });
 
   expect(importPath).toHaveBeenCalledExactlyOnceWith('C:/imports/skill.zip');
+  expect(importPath).toHaveBeenCalledBefore(requestGateway);
   expect(requestGateway).toHaveBeenCalledExactlyOnceWith(
     'skills.status',
-    { agentId: 'main' },
-    expect.any(Object),
+    { agentId: 'main', refresh: true },
+    expect.objectContaining({ timeoutMs: 5_000 }),
   );
 });
 
@@ -395,7 +396,7 @@ test('keeps successful imports successful if native discovery is disconnected', 
 
   await expect(
     handlers.get('skills:import')?.(undefined, 'C:/imports/skill.zip'),
-  ).resolves.toMatchObject({ success: true, skillId: 'example' });
+  ).resolves.toMatchObject({ success: true, skillId: 'example', refreshWarning: true });
   expect(importPath).toHaveBeenCalledOnce();
 });
 

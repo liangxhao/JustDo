@@ -74,6 +74,7 @@ export interface OpenClawConnectedSkillGateway {
 
 type SkillStatusReadOptions = {
   connectedOnly?: boolean;
+  refresh?: true;
   timeoutMs?: number;
   signal?: AbortSignal;
 };
@@ -89,12 +90,12 @@ export class OpenClawSkillService {
     agentId: string = MAIN_USER_AGENT_ID,
     options: SkillStatusReadOptions = {},
   ): Promise<GatewaySkillStatus> {
-    const params = { agentId };
+    const params = { agentId, ...(options.refresh ? { refresh: true } : {}) };
     if (options.connectedOnly) {
       const gateway = this.resolveConnectedGateway();
       if (!gateway) throw new Error('Gateway not connected');
       return gateway.request<GatewaySkillStatus>('skills.status', params, {
-        timeoutMs: options.timeoutMs,
+        timeoutMs: options.timeoutMs ?? (options.refresh ? SKILL_STATE_READ_TIMEOUT_MS : undefined),
         signal: options.signal,
       });
     }

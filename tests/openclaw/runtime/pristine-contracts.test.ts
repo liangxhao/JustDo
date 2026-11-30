@@ -106,6 +106,7 @@ const EXPECTED_PATCH_FILES = [
   '046-settled-finalization-provider-retry.cjs',
   '047-settled-finalization-prepared-history.cjs',
   '048-settled-finalization-output-cutoff.cjs',
+  '049-manual-skill-status-refresh.cjs',
 ] as const;
 
 const UPSTREAM_CONTRACTS = [

@@ -352,9 +352,10 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
         marketplace.checkUpdates();
       }
       const refreshSucceeded = await refreshSkillList({ force: true });
-      // The custom installer may report that its own read failed. The fresh
-      // authoritative list above supersedes that warning once it succeeds.
-      const refreshFailed = !refreshSucceeded;
+      // An ordinary list can still see the old discovery cache when the
+      // latest native refresh failed. A later native refresh covers earlier imports.
+      const latestImport = succeeded[succeeded.length - 1];
+      const refreshFailed = !refreshSucceeded || latestImport?.refreshWarning === true;
 
       if (succeeded.length > 0 && failed.length === 0 && !refreshFailed && mounted.current) {
         const skillIds = succeeded

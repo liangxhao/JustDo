@@ -4,7 +4,7 @@ This inventory was audited against the unmodified `openclaw@2026.10.7` npm archi
 
 ## Disposition
 
-The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 46 patches, including context and finalization recovery (043–048). [pristine-targets.json](pristine-targets.json) records 91 exact pristine patch target hashes bound to the locked npm archive.
+The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 47 patches, including context and finalization recovery (043–048) and immediate skill discovery after manual import (049). [pristine-targets.json](pristine-targets.json) records 93 exact pristine patch target hashes bound to the locked npm archive.
 
 The latest dev rebase refines existing capability 026 to preserve its live delivery policy through the native subscription parameter clone. The fresh C artifact was rebuilt from the locked pristine package and passed the historical C strict target matrix recorded below. Earlier B source/import/SQLite records are explicitly historical and do not establish C artifact acceptance.
 
@@ -79,6 +79,7 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [046-settled-finalization-provider-retry.cjs](046-settled-finalization-provider-retry.cjs) | — | recover empty output and temporary provider failures inside built-in tool-free finalization using the configured retry budget. | native finalization supplies equivalent bounded recovery. |
 | [047-settled-finalization-prepared-history.cjs](047-settled-finalization-prepared-history.cjs) | — | retain the source attempt's smaller prepared history in the tool-free finalizer. | upstream #186288 or equivalent prepared finalization history is installed. |
 | [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | summarize settled tools after a bare transport opener and retain the original output-limit failure. | upstream #174376 and #182231 or equivalent behavior is installed. |
+| [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
 
 ## Locked target source owners
 
@@ -132,6 +133,7 @@ The following paths were returned by a clean application on the pristine target.
 | 046 | `dist/settled-turn-finalization-result-36KdhcIS.mjs`, `dist/builtin-openclaw-Ci5YBsOb.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
 | 047 | `dist/builtin-openclaw-Ci5YBsOb.mjs` |
 | 048 | `dist/assistant-visible-text-BmBadD-q.mjs`, `dist/chat-display-projection.core-B4GjbqxA.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
+| 049 | `dist/agents-models-skills-Bqpau12X.mjs`, `dist/skills-Y9xSqBdN.mjs` |
 
 ## Test ownership
 
@@ -187,6 +189,7 @@ Native restart recovery is covered by `tests/openclaw/runtime/main-session-resta
 | 046 | `settled-finalization-provider-retry.test.ts` |
 | 047 | `settled-finalization-prepared-history.test.ts` |
 | 048 | `settled-finalization-output-cutoff.test.ts` |
+| 049 | `manual-skill-status-refresh.test.ts`, `src/main/ipc/plugins/skills.test.ts` |
 
 ### 033: plugin directory publication and retained installed files
 
@@ -747,6 +750,14 @@ includes a cutoff notice. Two empty summaries retain the same failure without a
 synthetic success. Cancellation and the existing receiver's delivery authority
 still govern publication. Public hooks and the host retry cannot change the
 source reply classification or the existing tool-free terminal owner.
+
+### 049 Immediate discovery after manual skill import
+
+With the packaged Windows runtime's native polling enabled, an atomic import into the managed skill root followed by ordinary `skills.status` returned the previous inventory for about 29 seconds. A scoped native manual invalidation followed by the same status read found the new skill immediately and read updated metadata after a same-path replacement. The locked status schema has no explicit refresh argument, and the public plugin SDK does not expose native discovery invalidation. The native archive upload API writes to the selected agent workspace and also relies on discovery in this release. Manual imports use the shared managed skill root. Changing poll frequency, writing skill settings, and restarting Gateway would affect unrelated operations.
+
+The backport adds a single explicit agent-level refresh branch to the native status handler. A current administrator can invoke it to reconcile the requested workspace using the native manual snapshot bump, which advances the shared root-cache epoch for subsequent reads. Ordinary status requests use the watcher-managed cache and the native read scope. Main requests this branch once after each successful local file commit and retains the successful file receipt if the refresh fails. Remove the backport when the locked runtime supports explicit native status refresh through upstream #170341 or an equivalent API.
+
+The freshly bundled Windows Gateway passed an authenticated loopback probe with a warmed polling cache. The explicit request found the newly committed managed skill in 32 ms and returned the changed description after a same-path replacement. The next ordinary read also returned the changed description. A separate probe of 48 sequential folder imports used the product's file transaction and confirmed each skill in the returned inventory. That run took 10.8 seconds, with a median refresh of 179 ms and a maximum of 384 ms.
 
 ## Validation boundary
 

@@ -689,7 +689,7 @@ test.each(['folders', 'archives'] as const)(
   },
 );
 
-test('shows import success when the authoritative list supersedes an earlier refresh warning', async () => {
+test('keeps the import refresh warning when the follow-up list still shows the old inventory', async () => {
   vi.mocked(skillService.importSkill).mockResolvedValue({
     success: true,
     skillId: importedSkill.id,
@@ -697,16 +697,33 @@ test('shows import success when the authoritative list supersedes an earlier ref
   });
   vi.mocked(skillService.loadSkills)
     .mockResolvedValueOnce([skill])
-    .mockResolvedValue([skill, importedSkill]);
+    .mockResolvedValue([skill]);
 
   const store = await startImport(['C:/imports/imported-skill']);
 
-  await screen.findByText('Skill imported-skill imported successfully');
+  await screen.findByText('pluginOperationRefreshFailed');
+  expect(screen.queryByText('Skill imported-skill imported successfully')).toBeNull();
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  await screen.findByRole('button', { name: 'subtaskShowInfo: imported-skill' });
-  expect(store.getState().skill.skills).toEqual([skill, importedSkill]);
+  expect(store.getState().skill.skills).toEqual([skill]);
   expect(skillService.loadSkills).toHaveBeenCalledTimes(2);
   expect(skillService.loadSkills).toHaveBeenLastCalledWith({ force: true });
+});
+
+test('uses the latest native refresh for a batch of committed imports', async () => {
+  const anotherSkill = { ...importedSkill, id: 'another-skill', name: 'another-skill' };
+  const refreshed = [skill, importedSkill, anotherSkill];
+  vi.mocked(skillService.importSkill)
+    .mockResolvedValueOnce({ success: true, skillId: importedSkill.id, refreshWarning: true })
+    .mockResolvedValueOnce({ success: true, skillId: anotherSkill.id });
+  vi.mocked(skillService.loadSkills)
+    .mockResolvedValueOnce([skill])
+    .mockResolvedValue(refreshed);
+
+  const store = await startImport(['C:/imports/imported-skill', 'C:/imports/another-skill']);
+
+  await screen.findByText('Skill imported-skill, another-skill imported successfully');
+  expect(screen.queryByText('pluginOperationRefreshFailed')).toBeNull();
+  expect(store.getState().skill.skills).toEqual(refreshed);
 });
 
 test('shows every failure and keeps the list when all imports and the follow-up read fail', async () => {

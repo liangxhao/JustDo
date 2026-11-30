@@ -130,7 +130,7 @@ export const registerSkillHandlers = ({
               throw new Error('Installed skill directory is unavailable.');
             const status = marketplace
               ? await skillService.waitForInstalledStatus(installPath!)
-              : await skillService.getStatus(undefined, { connectedOnly: true });
+              : await skillService.getStatus(undefined, { connectedOnly: true, refresh: true });
             const installed = installPath
               ? status.skills.find(
                   entry =>

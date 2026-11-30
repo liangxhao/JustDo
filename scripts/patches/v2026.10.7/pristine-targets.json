@@ -448,6 +448,15 @@
         "dist/chat-display-projection.core-B4GjbqxA.mjs",
         "dist/embedded-agent-DAqZgJpR.mjs"
       ]
+    },
+    {
+      "file": "049-manual-skill-status-refresh.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/agents-models-skills-Bqpau12X.mjs",
+        "dist/skills-Y9xSqBdN.mjs"
+      ]
     }
   ],
   "targets": [
@@ -482,6 +491,10 @@
     {
       "file": "dist/ai-transport-runtime-host-BMqXXSo0.mjs",
       "sha256": "45b5b8bcdd7aa1811be8c5b3e3630fde18f6a2a5b72d0b2aad7bbf7790162735"
+    },
+    {
+      "file": "dist/agents-models-skills-Bqpau12X.mjs",
+      "sha256": "e984003e8a84caf478d39f93e085168706adeeed6d161e2eff2d89c0dcc3f605"
     },
     {
       "file": "dist/assistant-visible-text-BmBadD-q.mjs",
@@ -754,6 +767,10 @@
     {
       "file": "dist/simple-completion-execution-DJB-X6CQ.mjs",
       "sha256": "4b3d9ecd221652ffda62793767983cc29fd1ea15021f3f63fd021ecdf4d593c5"
+    },
+    {
+      "file": "dist/skills-Y9xSqBdN.mjs",
+      "sha256": "fdcd54e3e62abd6fc2da7def51fd21b03f330cee88400efa715dca139e5970bd"
     },
     {
       "file": "dist/spawn-thread-binding-CKE2AseF.mjs",
