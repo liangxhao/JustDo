@@ -9,6 +9,7 @@ export interface OpenClawModelChoice {
   id: string;
   name: string;
   provider: string;
+  isExternal?: true;
   alias?: string;
   tags?: string[];
   available?: boolean;

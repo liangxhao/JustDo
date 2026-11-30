@@ -765,12 +765,12 @@ const coworkSlice = createSlice({
 
     completeManualModelSelection(
       state,
-      action: PayloadAction<{ contextKey: string; taskId: number }>,
+      action: PayloadAction<{ contextKey: string; taskId: number; retainSelection?: boolean }>,
     ) {
-      const { contextKey, taskId } = action.payload;
+      const { contextKey, taskId, retainSelection } = action.payload;
       if (state.pendingModelSelectionTaskIds[contextKey] === taskId) {
         delete state.pendingModelSelectionTaskIds[contextKey];
-        delete state.manualModelSelections[contextKey];
+        if (!retainSelection) delete state.manualModelSelections[contextKey];
         delete state.confirmedModelSelections[contextKey];
       }
     },

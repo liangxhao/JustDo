@@ -6,10 +6,12 @@ import { resolveRendererApiConfig } from '../../providers/providerApiConfig';
 
 interface CoworkUtilitiesHandlerOptions {
   listRecentCwds: (limit: number) => unknown;
+  hasNativeLanguageProviders: () => boolean;
 }
 
 export const registerCoworkUtilityHandlers = ({
   listRecentCwds,
+  hasNativeLanguageProviders,
 }: CoworkUtilitiesHandlerOptions): void => {
   ipcMain.handle('get-recent-cwds', async (_event, limit?: number) => {
     const boundedLimit = limit ? Math.min(Math.max(limit, 1), 20) : 8;
@@ -22,6 +24,9 @@ export const registerCoworkUtilityHandlers = ({
 
   ipcMain.handle('check-api-config', async (_event, options?: { probeModel?: boolean }) => {
     const { config, error } = resolveRendererApiConfig();
+    if (!config && !options?.probeModel && hasNativeLanguageProviders()) {
+      return { hasConfig: true, config: null };
+    }
     if (config && options?.probeModel) {
       const probe = await probeCoworkModelReadiness();
       if (probe.ok === false) {

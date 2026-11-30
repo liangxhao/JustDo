@@ -80,7 +80,86 @@ STT、TTS 扩展齿轮与语音页共用在线模型目录；各用途分别保�
 
 图像设置发布独立配置域时显式声明 `models: []`，满足原生自定义供应商校验；图像模型及其 fallback 引用仍由 `agents.defaults.mediaModels.image` 持有，不加入语言模型目录。保存使用原生配置合并，不清除独立域中已有的模型声明。
 
-应用管理的语言模型供应商（包括内置和自定义）统一投影 `models.providers.<id>.request.allowPrivateNetwork: true`，允许其模型 HTTP 请求使用应用或用户配置的内网服务或代理 Fake-IP 地址。现有及以后新增的已启用供应商在启动、保存和认证同步时自动获得该策略，无需逐域名维护；手工修改原生配置不是持久设置入口。该授权覆盖对应供应商的模型传输及原生重定向，不是仅限初始域名的豁免；登录换证、模型发现、记忆检索、网页、网络工具及语音／图像／视频独立请求沿用各自策略。内置模型的 JWT、SecretRef、轮换和退出清理不变；供应商改名的唯一端点匹配忽略这一统一的允许值，仍保留其他请求选项和显式拒绝的差异。
+应用管理的语言模型供应商（包括内置和自定义）统一投影 `models.providers.<id>.request.allowPrivateNetwork: true`，允许其模型 HTTP 请求使用应用或用户配置的内网服务或代理 Fake-IP 地址。现有及以后新增的已启用供应商在启动、保存和认证同步时自动获得该策略，无需逐域名维护。该授权覆盖对应供应商的模型传输及原生重定向。登录换证、模型发现、记忆检索、网页、网络工具及语音／图像／视频独立请求沿用各自策略。内置模型的 JWT、SecretRef、轮换和退出清理不变。供应商改名的唯一端点匹配忽略这一统一的允许值，仍保留其他请求选项和显式拒绝的差异。
+
+### 通过 OpenClaw 配置文件添加模型
+
+第三方工具可以把 OpenAI Chat Completions + API Key 供应商合并到 JustDo 当前使用的 `openclaw.json`。应用把实际配置文件的绝对路径作为 `OPENCLAW_CONFIG_PATH` 传给自己启动的 Gateway。独立运行的第三方程序应按下述规则定位，或接受用户指定的完整文件路径。
+
+#### 定位配置文件（Windows 安装版）
+
+由使用 JustDo 的同一 Windows 用户运行定位逻辑。固定配置目录为 `%APPDATA%\<productName>`，本产品为 `%APPDATA%\JustDo`。活动配置文件始终为 `<活动数据目录>\openclaw\state\openclaw.json`。
+
+1. 每次准备写入时，从固定配置目录读取 `storage-location.json`。使用其中的 `activeRoot` 作为活动数据目录。定位文件是 `version: 1` 的 JSON，包含 `profileId`、正整数 `revision`、绝对路径 `activeRoot` 和 `activeRootId`。读 `<activeRoot>\storage-root.json` 核对身份。根记录的 `version` 应为 `1`，`profileId` 应与定位记录一致，`rootId` 应等于 `activeRootId`。例如迁移目标为 `D:\AI 数据\JustDo` 时，写入 `D:\AI 数据\JustDo\openclaw\state\openclaw.json`。
+2. 只有确认固定配置目录中没有 `storage-location.json`、`storage-location.initializing.json`、`storage-root.json` 和 `storage-relocation`，才使用默认的 `%APPDATA%\JustDo\openclaw\state\openclaw.json`。使用此路径前，确认文件已由 JustDo 初始化。
+3. 存在 `storage-location.initializing.json` 时，等待 JustDo 完成启动。存在 `storage-relocation\active.json` 时，只有有效记录的 `stage` 为 `activated` 或 `cancelled` 才能继续。定位记录损坏、版本未知、根身份不符、目标盘不可用或配置文件缺失时，停止自动写入，请用户在 JustDo 中确认或恢复数据位置。此时默认目录中的旧文件也可能仍然存在。
+
+手动确认时，在 **设置 → 会话存储** 复制 **数据路径**，其下的 `openclaw\state\openclaw.json` 即为目标。「配置路径」指固定引导目录。使用独立开发资料目录时，也按界面显示的数据路径确认目标。详细的定位和迁移状态见[数据目录位置与离线迁移](../app/data-directory.md#启动与唯一活动根)。
+
+#### 供应商格式
+
+一个第三方工具可以在 `models.providers` 下添加多个供应商，每个供应商使用自己的 ID、服务地址、API Key 和模型列表。以下示例合并了同一个工具管理的两个供应商。`baseUrl` 填 HTTP(S) 服务基地址，由适配器追加 `/chat/completions`。基地址不带账号密码、查询参数或片段。`apiKey` 填 API Key 字符串。`models` 至少包含一个条目，`id` 是服务接收的准确模型 ID，`name` 用于菜单显示。
+
+```json
+{
+  "models": {
+    "providers": {
+      "acme-tool-team": {
+        "api": "openai-completions",
+        "baseUrl": "https://llm.example.test/v1",
+        "apiKey": "TEAM_API_KEY",
+        "models": [{ "id": "chat-model", "name": "Team Chat" }]
+      },
+      "acme-tool-lab": {
+        "api": "openai-completions",
+        "baseUrl": "https://lab.example.test/v1",
+        "apiKey": "LAB_API_KEY",
+        "models": [{ "id": "chat-model", "name": "Lab Chat" }]
+      }
+    }
+  }
+}
+```
+
+为每个供应商分配独立且稳定的 ID，建议用小写字母、数字和连字符。供应商 ID 按大小写不敏感规则比较。同一供应商下的模型 ID 必须唯一，保留大小写和其中的斜杠。两个供应商可以声明相同的模型 ID，示例中的完整引用分别为 `acme-tool-team/chat-model` 和 `acme-tool-lab/chat-model`。认证沿用 API Key 的默认请求方式，额外的认证头、SecretRef 和环境变量引用超出此接口范围。请求遵循原生网络策略和供应商的 `request.allowPrivateNetwork` 配置。
+
+#### 排除 JustDo 管理的供应商
+
+第三方工具读取 `openclaw.json` 的 `models.providers` 时，按以下规则识别 JustDo 管理的语言模型供应商。
+
+- **内置语言模型供应商**。其固定 ID 为 `builtin_models`，按大小写不敏感规则比较。
+- **应用内添加的自定义供应商**。其 ID 由用户填写的供应商名称去掉首尾空格并转为小写后生成，例如 `Team Chat` 对应 `team chat`。用户在设置中填写 API Key 字符串。保存时 JustDo 将实际密钥写入 Gateway 的凭据文件 `model-provider-secrets.json`，在 `openclaw.json` 的供应商条目中写入凭据引用。Gateway 读取凭据后使用 API Key 认证。
+
+从 JustDo 设置保存的 `team chat` 供应商在 `openclaw.json` 中会包含以下字段。第三方工具只需检查 `apiKey.source` 和 `apiKey.provider` 来识别并跳过该供应商。
+
+```json
+{
+  "auth": "api-key",
+  "apiKey": {
+    "source": "file",
+    "provider": "justdo-model-providers",
+    "id": "/team chat"
+  }
+}
+```
+
+第三方分配新 ID 或筛选可导入的语言模型时，还应避开保留的 `justdo`、`image-openai`、`video-openai` 以及匹配 `^custom_[0-9]+$` 的 ID。保留名称用于避免冲突，供应商的实际归属按以上规则判断。
+
+#### 识别工具添加的模型
+
+工具在自己的设置里为每个目标资料保存一份供应商记录，将工具内的每个连接对应到具体的 `models.providers` 键。首次添加某个供应商时先检查 ID 是否已占用，遇到来源不明的同名条目时另选 ID，写入成功后再登记。后续列出、更新或移除供应商时，按已登记的精确 ID 查找。示例中的 `acme-tool-` 前缀方便命名，归属以工具的登记记录为准。
+
+如果写入的外部供应商与 JustDo 设置正在保存的供应商同名，JustDo 会拒绝冲突的保存并保留已写入的外部条目。
+
+如果同一供应商允许用户或多个程序添加模型，工具应在自己的设置中按目标资料记录每次成功新增的完整 `供应商 ID/模型 ID`，供后续识别、更新和删除。原生配置没有逐模型的第三方写入来源字段。
+
+#### 写入与确认
+
+1. 用支持 JSON5 的解析器读取最新的 UTF-8 配置。只合并本工具拥有的 `models.providers.<供应商 ID>`，保留同级供应商和其他设置。添加模型只需要更新供应商条目，选模由聊天界面完成。
+2. 在同一目录写入临时文件，保持与原文件相当的访问权限。替换前重新核对活动目录、迁移状态和原文件内容。期间有变更时，重新读取最新配置并合并。写完并关闭临时文件后原子替换目标文件。凭据以明文存放在该文件内，日志只记录路径、供应商 ID 和结果。
+3. 写入完成表示文件已更新。Gateway 接受配置并热加载后，模型会出现在聊天的选模菜单中，可立即选择并发消息。第三方如果已有该 Gateway 的认证连接，可用 `models.list` 的 `provider-config` 视图确认供应商和模型 ID 已出现。应用重启、认证同步和保存其他设置都会保留符合本约定的外部供应商。首次验收可在保存一项其他设置或重启 JustDo 后，再检查该条目并实际发一条消息。
+
+在聊天首页选中外部模型后，首页会保留该选择。若所选外部模型在首条消息发送前被移除，需重新选模后再发送。
 
 ### 内网请求与公共兜底
 

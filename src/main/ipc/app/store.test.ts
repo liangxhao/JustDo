@@ -25,6 +25,7 @@ describe('store IPC', () => {
   const remove = vi.fn();
   const onAppConfigChanged = vi.fn();
   const refreshBuiltinModels = vi.fn();
+  const getExternalProviderIds = vi.fn(() => [] as string[]);
 
   beforeEach(() => {
     handlers.clear();
@@ -33,11 +34,25 @@ describe('store IPC', () => {
     remove.mockReset();
     onAppConfigChanged.mockReset();
     refreshBuiltinModels.mockReset();
+    getExternalProviderIds.mockReset().mockReturnValue([]);
     registerStoreHandlers({
       getStore: () => ({ set, get, delete: remove }) as never,
       onAppConfigChanged,
       refreshBuiltinModels,
+      getExternalProviderIds,
     });
+  });
+
+  it('does not save a product provider over an external provider with the same native ID', async () => {
+    get.mockReturnValue({ providers: {} });
+    getExternalProviderIds.mockReturnValue(['team-chat']);
+
+    await expect(handlers.get(AppConfigIpc.Patch)!({}, { providers: {
+      custom_1: { enabled: true, displayName: 'Team-Chat', baseUrl: 'https://model.example.test/v1',
+        apiKey: 'test-key', models: [{ id: 'example' }] },
+    } })).rejects.toThrow('team-chat');
+    expect(set).not.toHaveBeenCalled();
+    expect(onAppConfigChanged).not.toHaveBeenCalled();
   });
 
   it('does not report credential cleanup as a successful manual refresh or an error', async () => {

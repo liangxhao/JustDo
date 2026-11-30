@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
+import JSON5 from 'json5';
+
 import { isRecord, sortJsonValue } from './configShape';
 
 type OpenClawConfigVerification =
@@ -12,7 +14,7 @@ export const hasOpenClawConfigChanged = (
   nextConfig: Record<string, unknown>,
 ): boolean => {
   try {
-    const currentConfig = JSON.parse(currentContent) as unknown;
+    const currentConfig: unknown = JSON5.parse(currentContent);
     if (!isRecord(currentConfig)) {
       return true;
     }

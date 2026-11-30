@@ -12,7 +12,7 @@ function normalizeProviderForGateway(provider: string): string {
 }
 
 export function toOpenClawModelRef(
-  model: Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel'>,
+  model: Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel' | 'isExternal'>,
 ): string {
   if (model.isServerModel) {
     // Use JustDo as the provider ID for server models (lowercase)
@@ -20,6 +20,7 @@ export function toOpenClawModelRef(
   }
 
   const providerKey = model.providerKey ?? '';
+  if (model.isExternal) return `${providerKey}/${model.id}`;
 
   // Custom display names are validated against OpenClaw's reserved provider
   // inventory before saving, so the user-visible identity can also be the
@@ -36,8 +37,9 @@ export function toOpenClawModelRef(
 
 export function matchesOpenClawModelRef(
   modelRef: string,
-  model: Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel'>,
+  model: Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel' | 'isExternal'>,
 ): boolean {
+  if (model.isExternal) return toOpenClawModelRef(model) === modelRef.trim();
   const normalizedRef = modelRef.trim().toLowerCase();
   if (!normalizedRef) return false;
 
@@ -51,7 +53,7 @@ export function matchesOpenClawModelRef(
 
 /** Resolve current application and native discovery model references. */
 function buildAllPossibleModelRefs(
-  model: Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel'>,
+  model: Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel' | 'isExternal'>,
 ): string[] {
   const refs: string[] = [];
 
@@ -75,23 +77,19 @@ function buildAllPossibleModelRefs(
 }
 
 export function resolveOpenClawModelRef<
-  T extends Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel'>,
+  T extends Pick<Model, 'id' | 'providerKey' | 'provider' | 'isServerModel' | 'isExternal'>,
 >(modelRef: string, availableModels: T[]): T | null {
   const normalizedRef = modelRef.trim().toLowerCase();
   if (!normalizedRef) return null;
 
   if (normalizedRef.includes('/')) {
-    // Try to match using all possible refs for each model
-    for (const model of availableModels) {
-      const allPossibleRefs = buildAllPossibleModelRefs(model);
-      if (allPossibleRefs.some(ref => ref.toLowerCase() === normalizedRef)) {
-        return model;
-      }
-    }
-    return null;
+    return availableModels.find(model => model.isExternal && matchesOpenClawModelRef(modelRef, model)) ??
+      availableModels.find(model => matchesOpenClawModelRef(modelRef, model)) ?? null;
   }
 
   // For bare model IDs, match against model.id (case-insensitive)
-  const matchingModels = availableModels.filter(model => model.id.toLowerCase() === normalizedRef);
+  const matchingModels = availableModels.filter(model =>
+    !model.isExternal && model.id.toLowerCase() === normalizedRef,
+  );
   return matchingModels.length === 1 ? matchingModels[0] : null;
 }

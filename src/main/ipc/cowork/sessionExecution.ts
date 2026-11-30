@@ -45,6 +45,7 @@ interface SessionExecutionHandlerDependencies {
   getCoworkStore: () => CoworkStore;
   getCoworkEngineRouter: () => CoworkEngineRouter;
   waitForConfigUpdates: () => Promise<void>;
+  hasNativeLanguageModel?: (modelRef: string) => boolean;
   requestGateway?: <T>(method: string, params?: unknown) => Promise<T>;
   getEngineNotReadyResponse: (status: OpenClawEngineStatus) => {
     success: boolean;
@@ -66,6 +67,7 @@ interface StartSessionOptions {
   attachments?: CoworkAttachmentPayload[];
   agentId?: string;
   modelRef?: string;
+  requireExternalModel?: true;
   clientTurnId?: string;
   startedAt?: number;
   planMode?: boolean;
@@ -99,6 +101,7 @@ export const registerCoworkSessionExecutionHandlers = ({
   getCoworkStore,
   getCoworkEngineRouter,
   waitForConfigUpdates,
+  hasNativeLanguageModel,
   getEngineNotReadyResponse,
   requestGateway,
   getMainWindow,
@@ -200,6 +203,10 @@ export const registerCoworkSessionExecutionHandlers = ({
         typeof options.modelRef !== 'string' || !options.modelRef.trim() ||
         !options.modelRef.trim().includes('/')
       )) return { success: false, error: t('selectedModelUnavailable') };
+      if (options.requireExternalModel !== undefined &&
+          (options.requireExternalModel !== true || options.modelRef === undefined)) {
+        return { success: false, error: t('selectedModelUnavailable') };
+      }
       if (options.rendererDispatch !== undefined && typeof options.rendererDispatch !== 'boolean') {
         return { success: false, error: t('coworkInitialDispatchInvalid') };
       }
@@ -306,13 +313,17 @@ export const registerCoworkSessionExecutionHandlers = ({
       const agent = store.getAgent(agentId);
       if (!agent || !agent.enabled || agent.deletedAt)
         return { success: false, error: 'agentUnavailable' };
+      const resolveInitialModelRef = (requested: string) => {
+        if (options.requireExternalModel) return hasNativeLanguageModel?.(requested) ? requested : undefined;
+        return resolveConfiguredInitialModelRef(requested);
+      };
       let selectedModelRef: string | undefined;
       if (options.modelRef !== undefined) {
-        selectedModelRef = resolveConfiguredInitialModelRef(options.modelRef.trim());
+        selectedModelRef = resolveInitialModelRef(options.modelRef.trim());
         if (!selectedModelRef) return { success: false, error: t('selectedModelUnavailable') };
       }
       const assertInitialModelAvailable = () => {
-        if (selectedModelRef && resolveConfiguredInitialModelRef(selectedModelRef) !== selectedModelRef)
+        if (selectedModelRef && resolveInitialModelRef(selectedModelRef) !== selectedModelRef)
           throw Object.assign(new Error(t('selectedModelUnavailable')), { requestSent: false });
       };
       const initialModelRef = selectedModelRef ??

@@ -4,10 +4,13 @@ import {
   OpenClawModelsIpc,
   type OpenClawModelsListResult,
 } from '../../../shared/openclaw/models';
+import { normalizeOpenClawProviderId } from '../../../shared/providers';
 import type { OpenClawRuntimeAdapter } from '../../engine';
+import type { readNativeLanguageProviders } from '../../openclaw/config/models/nativeLanguageProviders';
 
 interface Dependencies {
   getRuntime: () => OpenClawRuntimeAdapter | null;
+  getNativeLanguageProviders: () => ReturnType<typeof readNativeLanguageProviders>;
 }
 
 const nonEmptyString = (value: unknown): string | undefined =>
@@ -64,7 +67,10 @@ export const normalizeOpenClawModelChoices = (value: unknown) => {
   return models;
 };
 
-export const registerOpenClawModelHandlers = ({ getRuntime }: Dependencies): void => {
+export const registerOpenClawModelHandlers = ({
+  getRuntime,
+  getNativeLanguageProviders,
+}: Dependencies): void => {
   ipcMain.handle(
     OpenClawModelsIpc.List,
     async (_event, options?: { agentId?: string }): Promise<OpenClawModelsListResult> => {
@@ -88,14 +94,20 @@ export const registerOpenClawModelHandlers = ({ getRuntime }: Dependencies): voi
           'models.list',
           {
             ...(agentId ? { agentId } : {}),
-            // This view reflects only models authored in JustDo's provider config while
-            // retaining the v2026.9.2 runtime availability and input-capability projection.
+            // Use the applied provider catalog instead of discovered public models.
             view: 'provider-config',
           },
           { assertBeforeSend: assertCurrent },
         );
         assertCurrent();
-        return { success: true, models: normalizeOpenClawModelChoices(result?.models) };
+        const externalProviders = getNativeLanguageProviders();
+        const models = normalizeOpenClawModelChoices(result?.models).map(model => {
+          const provider = normalizeOpenClawProviderId(model.provider);
+          return externalProviders.get(provider)?.models.some(entry => entry.id === model.id)
+            ? { ...model, provider, isExternal: true as const }
+            : model;
+        });
+        return { success: true, models };
       } catch (error) {
         return {
           success: false,

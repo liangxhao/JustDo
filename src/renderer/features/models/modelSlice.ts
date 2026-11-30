@@ -16,6 +16,7 @@ export interface Model {
   unavailableReason?: 'missing-auth' | 'auth-failed';
   reasoning?: boolean;
   supportsTools?: boolean;
+  isExternal?: true;
   isServerModel?: boolean; // 是否为服务端套餐模型
   serverApiFormat?: string; // 服务端模型的 API 格式
 }

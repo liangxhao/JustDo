@@ -88,7 +88,7 @@ import CoworkPromptInput, {
 } from '@/features/cowork/components/composer/CoworkPromptInput';
 import { COMPOSER_FRAME_CLASS } from '@/features/cowork/components/composer/draft/composerStyles';
 import { resolveAgentModelSelection } from '@/features/cowork/components/composer/selection/agentModelSelection';
-import { captureHomeComposerModelRef } from '@/features/cowork/components/composer/selection/homeModelSelection';
+import { captureHomeComposerModelSelection } from '@/features/cowork/components/composer/selection/homeModelSelection';
 import {
   captureComposerDraftLifetime,
   type ComposerSubmissionMetadata,
@@ -1177,7 +1177,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     pluginSubmission?: AppSubmission,
     submission?: ComposerSubmissionMetadata,
   ): Promise<boolean | void> => {
-    const modelRef = captureHomeComposerModelRef(store.getState(), currentAgentId);
+    const modelSelection = captureHomeComposerModelSelection(
+      store.getState(), currentAgentId, submission?.externalModelRef,
+    );
     if (!ensureOpenClawReadyForSubmit()) return false;
     // Prevent duplicate submissions
     if (isStartingRef.current) return false;
@@ -1350,7 +1352,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               cwd: workingDirectory || undefined,
               activeSkillIds: sessionSkillIds,
               agentId: currentAgentId,
-              modelRef,
+              ...modelSelection,
               attachments,
               clientTurnId: attemptId,
               startedAt: now,

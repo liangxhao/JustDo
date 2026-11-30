@@ -10,6 +10,7 @@ import {
   AgentRuntimeCodeMode,
   createDefaultAgentRuntimeSettings,
 } from '../../../shared/agents/agentRuntimeSettings';
+import type { Agent } from '../../../shared/agents/agents';
 import { BrowserMode, type BrowserMode as BrowserModeValue } from '../../../shared/browser/browser';
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
 import { type NativeMcpDataBinding,nativeMcpDataDirectory, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
@@ -100,6 +101,7 @@ const createConfigurationFixture = (
   executionMode: 'local' | 'auto' | 'sandbox' = 'local',
   existing?: Record<string, unknown>,
   bindings: NativeMcpDataBinding[] = [],
+  agents: Agent[] = [],
 ) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-config-contract-'));
   temporaryDirectories.push(stateDir);
@@ -134,7 +136,7 @@ const createConfigurationFixture = (
       workingDirectory: path.join(stateDir, 'workspace'), executionMode, agentEngine: 'openclaw',
     }),
     getBrowserMode: () => BrowserMode.User,
-    getAgents: () => [],
+    getAgents: () => agents,
     getNativeMcpDataBindings: () => bindings,
   } as never);
   return { appConfig, configPath, stateDir, sync, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
@@ -473,6 +475,29 @@ describe('language model catalog publication', () => {
       },
     });
     expect(fs.readFileSync(secretsPath, 'utf8')).toBe(credentials);
+  });
+
+  test('uses the model append path for JSON5 with an external default', () => {
+    const fixture = prepareAddition();
+    const config = fixture.read();
+    const external = {
+      api: 'openai-completions', baseUrl: 'https://example.test/v1', apiKey: 'external-fixture-key',
+      models: [{ id: 'family/chat', name: 'External model' }],
+    };
+    const modified = {
+      ...config,
+      agents: { ...config.agents, defaults: { ...config.agents.defaults, model: 'team/family/chat' } },
+      models: { ...config.models, providers: { ...config.models.providers, team: external } },
+    };
+    const source = `// Third-party provider configuration\n${JSON.stringify(modified)}`;
+    fs.writeFileSync(fixture.configPath, source);
+
+    const result = fixture.sync.syncModelCatalogAdditions(additions, source);
+
+    expect(result).toMatchObject({ ok: true, configChanged: true });
+    expect(fixture.read().agents.defaults.model).toBe('team/family/chat');
+    expect(fixture.read().models.providers.team).toEqual(external);
+    expect(fixture.read().models.providers.internal.models).toContainEqual(expect.objectContaining({ id: addedModel.id }));
   });
 
   test.each(['route drift', 'missing secret'] as const)('leaves the native file unchanged on %s', problem => {
@@ -1325,6 +1350,101 @@ test.each([true, false])('reports an actual built-in provider withdrawal during 
   expect(sync.sync('startup')).toMatchObject({ ok: true, builtinProviderWithdrawn: true });
   expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).models?.providers ?? {}).not.toHaveProperty('builtin_models');
   expect(sync.sync('startup')).not.toHaveProperty('builtinProviderWithdrawn');
+});
+
+test.each([true, false])('preserves disjoint literal native chat routes and their default (configured=%s)', configured => {
+  const provider = {
+    api: 'openai-completions',
+    baseUrl: 'http://native.example.test/v1',
+    apiKey: 'test-native-key',
+    request: { allowPrivateNetwork: false },
+    models: [{ id: 'team/selected', name: 'Native Model', input: ['text', 'image'] }],
+  };
+  const defaultModel = { primary: 'native/team/selected', fallbacks: ['second/team/selected'] };
+  const native = { native: provider, second: { ...provider, baseUrl: 'http://second.example.test/v1' } };
+  const fixture = createConfigurationFixture(configured, 'local', {
+    models: { providers: native },
+    agents: {
+      defaults: { model: defaultModel },
+      entries: { main: { model: { primary: 'internal/internal-model' } } },
+    },
+  });
+  const original = fs.readFileSync(fixture.configPath, 'utf8');
+  fs.writeFileSync(fixture.configPath, `// Edited by a native configuration client.\n${original}`);
+
+  for (const reason of ['startup', 'app-config-change', BuiltinModelSyncReason.AuthLogin, BuiltinModelSyncReason.AuthLogout]) {
+    expect(fixture.sync.sync(reason)).toMatchObject({ ok: true });
+    const config = fixture.read();
+    expect(config.models.providers.native).toEqual(native.native);
+    expect(config.models.providers.second).toEqual(native.second);
+    expect(config.agents.defaults.model).toEqual(defaultModel);
+    expect(config.agents.entries.main.model).toEqual(defaultModel);
+    const secretsPath = path.join(fixture.stateDir, 'model-provider-secrets.json');
+    if (configured) {
+      expect(config.models.providers.internal.apiKey).toEqual(providerSecretFile.managedProviderSecretRef('internal'));
+      expect(JSON.parse(fs.readFileSync(secretsPath, 'utf8'))).toEqual({ internal: 'fixture-key' });
+    } else {
+      expect(fs.existsSync(secretsPath)).toBe(false);
+    }
+  }
+});
+
+test('projects an explicit assistant model from the external catalog without an application provider', () => {
+  const baseAgent: Agent = {
+    id: 'research', name: 'Research', description: '', systemPrompt: '', identity: '', model: 'native/team/research',
+    icon: '', skillIds: [], enabled: true, isDefault: false, createdAt: 1, updatedAt: 1,
+  };
+  const fixture = createConfigurationFixture(false, 'local', {
+    models: { providers: { native: {
+      api: 'openai-completions', baseUrl: 'http://native.example.test/v1', apiKey: 'test-native-key',
+      models: [{ id: 'chat', name: 'Chat' }, { id: 'team/research', name: 'Research' }],
+    } } },
+    agents: { defaults: { model: 'native/chat' } },
+  }, [], [baseAgent, { ...baseAgent, id: 'stale', model: 'retired/missing' }]);
+
+  expect(fixture.sync.sync('startup')).toMatchObject({ ok: true });
+  const { agents } = fixture.read();
+  expect(agents.entries.research.model).toEqual({ primary: 'native/team/research' });
+  expect(agents.entries.stale).not.toHaveProperty('model');
+  expect(agents.entries.main.model).toBe('native/chat');
+});
+
+test('does not overwrite an external edit during full native configuration publication', () => {
+  const externalProvider = {
+    api: 'openai-completions', baseUrl: 'http://native.example.test/v1', apiKey: 'test-native-key',
+    models: [{ id: 'team/model', name: 'Native Model' }],
+  };
+  const fixture = createConfigurationFixture(true, 'local', { models: { providers: { native: externalProvider } } });
+  const nextSource = JSON.stringify({
+    models: { providers: { native: { ...externalProvider, baseUrl: 'http://updated.example.test/v1' } } },
+  });
+  const restrict = providerSecretFile.restrictCredentialFile;
+  vi.spyOn(providerSecretFile, 'restrictCredentialFile').mockImplementation(file => {
+    restrict(file);
+    if (file.startsWith(`${fixture.configPath}.tmp-`)) fs.writeFileSync(fixture.configPath, nextSource);
+  });
+
+  expect(fixture.sync.sync('startup')).toMatchObject({
+    ok: false, error: 'The native configuration changed before publication.',
+  });
+  expect(fs.readFileSync(fixture.configPath, 'utf8')).toBe(nextSource);
+});
+
+test('preserves an external same-name provider that appears before settings publication', () => {
+  const external = {
+    api: 'openai-completions', baseUrl: 'http://native.example.test/v1', apiKey: 'test-native-key',
+    models: [{ id: 'chat', name: 'Native Model' }],
+  };
+  const fixture = createConfigurationFixture(true, 'local', { models: { providers: { Internal: external } } });
+  const previous = fs.readFileSync(fixture.configPath, 'utf8');
+
+  expect(fixture.sync.sync('app-config-change')).toMatchObject({
+    ok: false,
+    changed: false,
+    error: expect.stringContaining('internal'),
+  });
+  expect(fs.readFileSync(fixture.configPath, 'utf8')).toBe(previous);
+  expect(fs.existsSync(path.join(fixture.stateDir, 'model-provider-secrets.json'))).toBe(false);
 });
 
 test.each([true, false])(

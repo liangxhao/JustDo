@@ -899,6 +899,7 @@ contextBridge.exposeInMainWorld('electron', {
     // Session management
     startSession: (options: {
       modelRef?: string;
+      requireExternalModel?: true;
       rendererDispatch?: boolean;
       prompt: string;
       gatewayPrompt?: string;

@@ -1,7 +1,11 @@
 import { ipcMain } from 'electron';
 
 import { AppConfigIpc, type AppConfigPatch } from '../../../shared/app/appConfig';
-import { buildCustomProviderRenameAliases, ProviderName } from '../../../shared/providers';
+import {
+  buildCustomProviderRenameAliases,
+  listConfiguredOpenClawProviderIds,
+  ProviderName,
+} from '../../../shared/providers';
 import {
   BuiltinModelIpc,
   type BuiltinModelRefreshResult,
@@ -11,6 +15,7 @@ import {
   reconcileLocalSpeechExtensionCatalog,
 } from '../../../shared/speech/localSpeechExtensionSettings';
 import { reconcileLocalSpeechCatalog } from '../../../shared/speech/localSpeechSettings';
+import { t } from '../../core/i18n';
 import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
 import type { SqliteStore } from '../../data/sqliteStore';
 import { getBuiltinModelAuthErrorCode } from '../../providers/builtinModelAuthDiagnostics';
@@ -24,6 +29,7 @@ interface StoreHandlerDependencies {
     context?: { rollback?: boolean },
   ) => Promise<void>;
   refreshBuiltinModels: () => Promise<boolean>;
+  getExternalProviderIds: () => Iterable<string>;
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -67,8 +73,20 @@ export const registerStoreHandlers = ({
   getStore,
   onAppConfigChanged,
   refreshBuiltinModels,
+  getExternalProviderIds,
 }: StoreHandlerDependencies): void => {
   const persistAppConfig = async (value: unknown, previous: unknown): Promise<void> => {
+    const nextProviders = asRecord(value)?.providers;
+    const previousProviders = asRecord(previous)?.providers;
+    if (nextProviders !== previousProviders) {
+      const previousIds = new Set(listConfiguredOpenClawProviderIds(previousProviders));
+      const addedIds = listConfiguredOpenClawProviderIds(nextProviders).filter(id => !previousIds.has(id));
+      if (addedIds.length > 0) {
+        const externalIds = new Set(getExternalProviderIds());
+        const conflictingId = addedIds.find(id => externalIds.has(id));
+        if (conflictingId) throw new Error(t('externalModelProviderIdInUse', { provider: conflictingId }));
+      }
+    }
     const store = getStore();
     try {
       store.set('app_config', value);

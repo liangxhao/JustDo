@@ -176,11 +176,18 @@ it('does not touch configuration or Gateway for a catalog without managed data',
   f.expectNoRuntimeMutation();
 });
 
-it('publishes for a later startup while the engine is proven offline', async () => {
+it('publishes a JSON5 configuration while the engine is proven offline', async () => {
   const f = fixture({ offline: true });
+  const externalProvider = {
+    api: 'openai-completions', baseUrl: 'https://external.example.test/v1', apiKey: 'fixture-api-key',
+    models: [{ id: 'chat', name: 'External Chat' }],
+  };
+  const config = { ...f.original, models: { providers: { external: externalProvider } } };
+  fs.writeFileSync(f.configPath, `// External provider settings\n${JSON.stringify(config)}`);
 
   await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(true);
   expect(f.read().mcp.servers.documents.env.PLUGIN_DATA).toBe(nativeMcpDataDirectory(f.state, binding.pluginId));
+  expect(f.read().models.providers.external).toEqual(externalProvider);
   expect(f.request).not.toHaveBeenCalled();
   expect(f.waitForReload).not.toHaveBeenCalled();
   f.expectNoRuntimeMutation();

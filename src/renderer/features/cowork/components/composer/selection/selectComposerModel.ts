@@ -143,7 +143,12 @@ export async function selectComposerModel(
   );
   const confirmed = completion.then(
     () => {
-      dispatch(completeManualModelSelection({ contextKey: selectionContextKey, taskId }));
+      dispatch(completeManualModelSelection({
+        contextKey: selectionContextKey,
+        taskId,
+        // The home composer owns this choice until another model is selected.
+        retainSelection: !sessionId && nextModel.isExternal === true,
+      }));
       if (pendingSelections.get(selectionContextKey)?.taskId === taskId)
         pendingSelections.delete(selectionContextKey);
       return { success: true as const };

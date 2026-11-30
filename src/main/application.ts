@@ -53,6 +53,7 @@ import { HOME_WORKSPACE_SESSION_ID } from '../shared/preview/filePreview';
 import { USER_DATA_DIRECTORY_NAME } from '../shared/productMetadata';
 import {
   buildCustomProviderRenameAliases,
+  listConfiguredOpenClawProviderIds,
   listRetiredOpenClawProviderIds,
   ProviderName,
 } from '../shared/providers';
@@ -283,6 +284,10 @@ import {
   revokeBuiltinCredentialFile,
 } from './openclaw/config/models/builtinCredentialFile';
 import { isDecisionModelManaged } from './openclaw/config/models/decisionModelConfig';
+import {
+  readNativeLanguageProviders,
+  resolveNativeLanguageModelReference,
+} from './openclaw/config/models/nativeLanguageProviders';
 import { resolveNativeVideoSelection } from './openclaw/config/models/nativeVideoModelConfig';
 import { buildProviderSelection } from './openclaw/config/models/providerProjection';
 import { OpenClawConfigSyncService, type SyncOpenClawConfigOptions } from './openclaw/config/openclawConfigSyncService';
@@ -1189,7 +1194,12 @@ const getCoworkEngineService = (): CoworkEngineService => {
           });
         });
         const diagnostics = getSessionDiagnosticsService();
-        runtime.on('gatewayEvent', event => diagnostics.observe(event));
+        runtime.on('gatewayEvent', event => {
+          diagnostics.observe(event);
+          if (event.event === 'config.changed' && runtime.getGatewayClient()) {
+            notifyRuntimeModelsChanged();
+          }
+        });
         runtime.on('diagnosticCancellation', event => diagnostics.recordCancellation(event));
         runtime.on('diagnosticConnection', event => diagnostics.recordConnection(event));
         runtime.on('gatewayReady', () => {
@@ -1209,6 +1219,11 @@ const getCoworkEngineRouter = () => {
 const getOpenClawRuntimeAdapter = () => {
   return coworkEngineService?.getRuntimeAdapter() ?? null;
 };
+
+const getNativeLanguageProviders = () => readNativeLanguageProviders(
+  getOpenClawEngineManager().getConfigPath(),
+  new Set(listConfiguredOpenClawProviderIds(getStore().get<AppConfigSettings>('app_config')?.providers)),
+);
 
 let sessionDiagnosticsService: SessionDiagnosticsService | undefined;
 const getSessionDiagnosticsService = (): SessionDiagnosticsService => {
@@ -1690,6 +1705,7 @@ if (agentBridgeArgv) {
 
   registerStoreHandlers({
     getStore,
+    getExternalProviderIds: () => getNativeLanguageProviders().keys(),
     onAppConfigChanged: async (nextConfig, previousConfig, context) => {
       advanceSpeechConfigurationRevision(nextConfig, previousConfig);
       if (
@@ -1847,7 +1863,10 @@ if (agentBridgeArgv) {
     requestGateway: <T>(method: string, params?: unknown) =>
       getCoworkEngineService().requestGateway<T>(method, params),
   });
-  registerOpenClawModelHandlers({ getRuntime: getOpenClawRuntimeAdapter });
+  registerOpenClawModelHandlers({
+    getRuntime: getOpenClawRuntimeAdapter,
+    getNativeLanguageProviders,
+  });
   registerOnlineAsrHandlers({
     getRuntime: getOpenClawRuntimeAdapter,
     getSettings: () =>
@@ -2137,6 +2156,8 @@ if (agentBridgeArgv) {
     getCoworkStore,
     getCoworkEngineRouter,
     waitForConfigUpdates: waitForCoworkConfigUpdates,
+    hasNativeLanguageModel: modelRef =>
+      resolveNativeLanguageModelReference(modelRef, getNativeLanguageProviders()) === modelRef,
     getEngineNotReadyResponse,
     requestGateway: <T>(method: string, params?: unknown) =>
       getCoworkEngineService().requestGateway<T>(method, params),
@@ -2284,6 +2305,7 @@ if (agentBridgeArgv) {
 
   registerCoworkUtilityHandlers({
     listRecentCwds: limit => getCoworkStore().listRecentCwds(limit),
+    hasNativeLanguageProviders: () => getNativeLanguageProviders().size > 0,
   });
 
   registerDialogHandlers();

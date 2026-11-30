@@ -2,6 +2,7 @@ import type { SendMotionOrigin } from '@/libs/openclaw-chat/components/message/s
 
 export interface ComposerSubmissionMetadata {
   startedAt: number;
+  externalModelRef?: string;
   sendMotionOrigin?: SendMotionOrigin;
   /** Recheck ordinary composer followup eligibility after asynchronous admission. */
   canQueueFollowup?: () => boolean;

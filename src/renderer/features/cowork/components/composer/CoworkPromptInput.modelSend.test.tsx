@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { OpenClawModelChoice } from '@shared/openclaw/models';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
 import CoworkPromptInput from './CoworkPromptInput';
-import { captureHomeComposerModelRef } from './selection/homeModelSelection';
+import { captureHomeComposerModelSelection } from './selection/homeModelSelection';
 import type { ComposerSubmissionMetadata } from './submission/composerSubmissionTiming';
 
 vi.mock('@/app/shell/startup/routing/useEngineReadiness', () => ({
@@ -42,6 +43,8 @@ function modelSendFixture() {
   const defaults = new Promise<{ success: boolean; error?: string }>(resolve => { finishDefaults = resolve; });
   const patchSessionModel = vi.fn(() => patch);
   const setDefaultModel = vi.fn(() => defaults);
+  let onModelsChanged: (() => void) | undefined;
+  const listModels = vi.fn().mockResolvedValue({ success: true, models: [] as OpenClawModelChoice[] });
   vi.stubGlobal('electron', {
     extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
     cowork: {
@@ -53,9 +56,128 @@ function modelSendFixture() {
     },
     localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
     localSpeechModels: { onChanged: () => () => {} },
+    openclaw: { models: {
+      list: listModels,
+      onChanged: (callback: () => void) => {
+        onModelsChanged = callback;
+        return () => { if (onModelsChanged === callback) onModelsChanged = undefined; };
+      },
+    } },
   });
-  return { finishPatch, finishDefaults, patchSessionModel, setDefaultModel };
+  return { finishPatch, finishDefaults, patchSessionModel, setDefaultModel, listModels,
+    notifyModelsChanged: () => onModelsChanged?.() };
 }
+
+test('shows a hot-added external model and uses the native session selection without saving a product default', async () => {
+  const fixture = modelSendFixture();
+  const onSubmit = vi.fn(() => false);
+  render(<Provider store={store}>
+    <CoworkPromptInput size="large" sessionId="hot-added-model" sessionModelRef="acme/current"
+      modelAgentId="main" showModelSelector onSubmit={onSubmit} />
+  </Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+  expect(screen.queryByText('External chat')).toBeNull();
+  fixture.listModels.mockResolvedValue({ success: true, models: [
+    { id: 'family/Chat', name: 'External chat', provider: 'team', isExternal: true },
+  ] });
+  act(() => fixture.notifyModelsChanged());
+  fireEvent.click(await screen.findByText('External chat'));
+  await waitFor(() => expect(fixture.patchSessionModel).toHaveBeenCalledExactlyOnceWith({
+    sessionId: 'hot-added-model', agentId: 'main', model: 'team/family/Chat',
+  }));
+  await act(async () => { fixture.finishPatch({ success: true, modelRef: 'team/family/Chat' }); });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use the loaded model' } });
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(fixture.setDefaultModel).not.toHaveBeenCalled();
+});
+
+test('uses the applied external default on the home composer when product settings have no models', async () => {
+  const fixture = modelSendFixture();
+  store.dispatch(setAvailableModels([]));
+  const onSubmit = vi.fn((_prompt: string, ..._rest: unknown[]) => false);
+  fixture.listModels.mockResolvedValue({ success: true, models: [
+    { id: 'another', name: 'Another chat', provider: 'team', isExternal: true },
+    { id: 'family/Default', name: 'Native default', provider: 'team', isExternal: true, tags: ['default'] },
+  ] });
+
+  render(<Provider store={store}>
+    <CoworkPromptInput size="large" modelAgentId="external-only-test" showModelSelector onSubmit={onSubmit} />
+  </Provider>);
+  await screen.findByRole('button', { name: 'Native default' });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use the native default' } });
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit.mock.calls[0][5]).toMatchObject({ externalModelRef: 'team/family/Default' });
+  expect(fixture.setDefaultModel).not.toHaveBeenCalled();
+});
+
+test('keeps a chosen external home model and blocks sending if it is removed', async () => {
+  const fixture = modelSendFixture();
+  const onSubmit = vi.fn((_prompt: string, ..._rest: unknown[]) => false);
+  const agentId = 'external-home-selection';
+  const contextKey = `__home__\0${agentId}`;
+  const externalModel: OpenClawModelChoice = {
+    id: 'family/Chat', name: 'External choice', provider: 'team', isExternal: true,
+  };
+  fixture.listModels.mockResolvedValue({ success: true, models: [externalModel] });
+
+  render(<Provider store={store}>
+    <CoworkPromptInput size="large" modelAgentId={agentId} showModelSelector onSubmit={onSubmit} />
+  </Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+  fireEvent.click(await screen.findByText('External choice'));
+  await waitFor(() => expect(store.getState().cowork.pendingModelSelectionTaskIds[contextKey]).toBeUndefined());
+  expect(screen.getByRole('button', { name: 'External choice' })).toBeTruthy();
+  expect(captureHomeComposerModelSelection(store.getState(), agentId)).toEqual({
+    modelRef: 'team/family/Chat', requireExternalModel: true,
+  });
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use my chosen model' } });
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: i18nService.t('coworkSendMessage') });
+  fireEvent.click(send);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit.mock.calls[0][5]).toMatchObject({ externalModelRef: 'team/family/Chat' });
+  expect(fixture.setDefaultModel).not.toHaveBeenCalled();
+
+  fixture.listModels.mockResolvedValue({ success: true, models: [] });
+  act(() => fixture.notifyModelsChanged());
+  const unavailable = await screen.findByRole('button', {
+    name: i18nService.t('modelSelectorUnavailableSelection'),
+  });
+  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  expect(onSubmit).toHaveBeenCalledOnce();
+
+  fireEvent.click(unavailable);
+  fireEvent.click(screen.getByText('Current'));
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => { fixture.finishDefaults({ success: true }); });
+});
+
+test('allows an external-only side chat to send with the model picker hidden', async () => {
+  const fixture = modelSendFixture();
+  store.dispatch(setAvailableModels([]));
+  fixture.listModels.mockResolvedValue({ success: true, models: [
+    { id: 'family/Chat', name: 'External model', provider: 'team', isExternal: true },
+  ] });
+  const onSubmit = vi.fn((_prompt: string) => false);
+
+  render(<Provider store={store}>
+    <CoworkPromptInput mode="side-chat" sessionId="external-only-peer"
+      modelAgentId="peer" onSubmit={onSubmit} />
+  </Provider>);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Follow up on the subtask' } });
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: i18nService.t('coworkSendMessage') });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit.mock.calls[0][0]).toBe('Follow up on the subtask');
+  expect(fixture.patchSessionModel).not.toHaveBeenCalled();
+});
 
 test.each(['send', 'queue', 'rejected', 'unconfirmed', 'navigate', 'return', 'disabled'] as const)(
   'accepts an immediate %s click once and waits for the exact model receipt',
@@ -235,7 +357,7 @@ test('home sends the mounted manual choice immediately while its default save re
   const fixture = modelSendFixture();
   const captured: (string | undefined)[] = [];
   const onSubmit = vi.fn(() => {
-    captured.push(captureHomeComposerModelRef(store.getState(), 'main'));
+    captured.push(captureHomeComposerModelSelection(store.getState(), 'main').modelRef);
     return false;
   });
   render(<Provider store={store}>

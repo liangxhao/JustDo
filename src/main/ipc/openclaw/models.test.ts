@@ -11,7 +11,10 @@ vi.mock('electron', () => ({
 }));
 
 import { OpenClawModelsIpc } from '../../../shared/openclaw/models';
+import { collectNativeLanguageProviders } from '../../openclaw/config/models/nativeLanguageProviders';
 import { normalizeOpenClawModelChoices, registerOpenClawModelHandlers } from './models';
+
+const emptyNativeProviders = () => new Map();
 
 describe('normalizeOpenClawModelChoices', () => {
   test('retains model choices without forwarding runtime retry state', () => {
@@ -85,7 +88,10 @@ describe('registerOpenClawModelHandlers', () => {
     });
     const client = {};
     const runtime = { getGatewayClient: () => client, requestGateway };
-    registerOpenClawModelHandlers({ getRuntime: () => runtime as never });
+    registerOpenClawModelHandlers({
+      getRuntime: () => runtime as never,
+      getNativeLanguageProviders: emptyNativeProviders,
+    });
 
     const result = await handlers.get(OpenClawModelsIpc.List)?.({}, { agentId: 'writer' });
 
@@ -102,8 +108,34 @@ describe('registerOpenClawModelHandlers', () => {
     });
   });
 
+  test('marks only applied external chat routes and exposes no credentials', async () => {
+    const getNativeLanguageProviders = () => collectNativeLanguageProviders({
+      models: { providers: { team: {
+        api: 'openai-completions', baseUrl: 'https://model.example.test/v1', apiKey: 'fixture-secret',
+        models: [{ id: 'family/Chat', name: 'Chat' }, { id: 'unapplied', name: 'Unapplied' }],
+      } } },
+    });
+    const client = {};
+    const runtime = {
+      getGatewayClient: () => client,
+      requestGateway: vi.fn().mockResolvedValue({ models: [
+        { provider: 'team', id: 'family/Chat', name: 'Chat', apiKey: 'fixture-secret' },
+        { provider: 'elsewhere', id: 'family/Chat', name: 'Other', isExternal: true },
+      ] }),
+    };
+    registerOpenClawModelHandlers({ getRuntime: () => runtime as never, getNativeLanguageProviders });
+
+    await expect(handlers.get(OpenClawModelsIpc.List)?.({})).resolves.toEqual({
+      success: true,
+      models: [
+        { provider: 'team', id: 'family/Chat', name: 'Chat', isExternal: true },
+        { provider: 'elsewhere', id: 'family/Chat', name: 'Other' },
+      ],
+    });
+  });
+
   test('falls back without models when the runtime is unavailable', async () => {
-    registerOpenClawModelHandlers({ getRuntime: () => null });
+    registerOpenClawModelHandlers({ getRuntime: () => null, getNativeLanguageProviders: emptyNativeProviders });
 
     await expect(handlers.get(OpenClawModelsIpc.List)?.({})).resolves.toEqual({
       success: false,
@@ -118,7 +150,7 @@ describe('registerOpenClawModelHandlers', () => {
       getGatewayClient: () => client,
       requestGateway: vi.fn().mockRejectedValue(new Error('gateway disconnected')),
     };
-    registerOpenClawModelHandlers({ getRuntime: () => runtime as never });
+    registerOpenClawModelHandlers({ getRuntime: () => runtime as never, getNativeLanguageProviders: emptyNativeProviders });
 
     await expect(handlers.get(OpenClawModelsIpc.List)?.({}, { agentId: ' ' })).resolves.toEqual({
       success: false,
@@ -130,7 +162,7 @@ describe('registerOpenClawModelHandlers', () => {
   test('does not start Gateway to read model metadata while disconnected', async () => {
     const requestGateway = vi.fn();
     const runtime = { getGatewayClient: () => null, requestGateway };
-    registerOpenClawModelHandlers({ getRuntime: () => runtime as never });
+    registerOpenClawModelHandlers({ getRuntime: () => runtime as never, getNativeLanguageProviders: emptyNativeProviders });
 
     await expect(handlers.get(OpenClawModelsIpc.List)?.({})).resolves.toMatchObject({
       success: false,
@@ -143,7 +175,7 @@ describe('registerOpenClawModelHandlers', () => {
     let client = {};
     const response = Promise.withResolvers<{ models: unknown[] }>();
     const runtime = { getGatewayClient: () => client, requestGateway: () => response.promise };
-    registerOpenClawModelHandlers({ getRuntime: () => runtime as never });
+    registerOpenClawModelHandlers({ getRuntime: () => runtime as never, getNativeLanguageProviders: emptyNativeProviders });
 
     const result = handlers.get(OpenClawModelsIpc.List)?.({});
     client = {};

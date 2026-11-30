@@ -1039,6 +1039,7 @@ interface IElectronAPI {
     };
     startSession: (options: {
       modelRef?: string;
+      requireExternalModel?: true;
       appWorkspaceRequestId?: string;
       rendererDispatch?: boolean;
       prompt: string;

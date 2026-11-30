@@ -169,7 +169,7 @@ const session = (permissionMode: 'ask' | 'auto' | 'full'): CoworkSession => ({
 });
 
 describe('explicit first-message model selection', () => {
-  const setup = (duringPreparation?: () => void) => {
+  const setup = (duringPreparation?: () => void, hasNativeLanguageModel?: (ref: string) => boolean) => {
     const created = session('ask');
     const createSession = vi.fn().mockReturnValue(created);
     const nativeSend = vi.fn();
@@ -193,10 +193,11 @@ describe('explicit first-message model selection', () => {
       }) as unknown as CoworkStore,
       getCoworkEngineRouter: () => ({ startSession }) as unknown as CoworkEngineRouter,
       waitForConfigUpdates: async () => {},
+      hasNativeLanguageModel,
       getEngineNotReadyResponse: vi.fn(),
     });
-    const start = (modelRef: unknown) => handlers.get('cowork:session:start')!({}, {
-      prompt: 'hello', modelRef,
+    const start = (modelRef: unknown, requireExternalModel?: true) => handlers.get('cowork:session:start')!({}, {
+      prompt: 'hello', modelRef, requireExternalModel,
     });
     return { start, createSession, startSession, ensureEngineRunning, nativeSend };
   };
@@ -222,6 +223,30 @@ describe('explicit first-message model selection', () => {
     expect(h.startSession).toHaveBeenCalledWith('session-1', 'hello', expect.objectContaining({
       initialModelRef: 'builtin_models/vendor/chosen',
     }));
+  });
+
+  test('pins an external chat model on the first send without a model in app settings', async () => {
+    const modelRef = 'team/family/Chat';
+    const h = setup(undefined, ref => ref === modelRef);
+
+    await expect(h.start(modelRef, true)).resolves.toMatchObject({ success: true });
+    expect(h.startSession).toHaveBeenCalledWith('session-1', 'hello', expect.objectContaining({
+      initialModelRef: modelRef,
+    }));
+    expect(h.nativeSend).toHaveBeenCalledOnce();
+  });
+
+  test.each([false, true])('rejects an unavailable external route despite a built-in alias (removed during preparation: %s)', async (removedDuringPreparation) => {
+    const modelRef = 'team/family/Chat';
+    providerCatalog.mockReturnValue([
+      { providerName: 'builtin_models', models: [{ id: modelRef }] },
+    ]);
+    let externalAvailable = removedDuringPreparation;
+    const h = setup(() => { externalAvailable = false; }, ref => externalAvailable && ref === modelRef);
+
+    await expect(h.start(modelRef, true)).resolves.toMatchObject({ success: false });
+    expect(h.startSession).toHaveBeenCalledTimes(removedDuringPreparation ? 1 : 0);
+    expect(h.nativeSend).not.toHaveBeenCalled();
   });
 
   test('preserves an exact provider route when a built-in native alias has the same spelling', async () => {

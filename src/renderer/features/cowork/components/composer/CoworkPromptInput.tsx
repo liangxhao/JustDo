@@ -113,6 +113,7 @@ import { enrichModelsFromOpenClawCatalog } from '@/features/models/openclawModel
 import {
   matchesOpenClawModelRef,
   resolveOpenClawModelRef,
+  toOpenClawModelRef,
 } from '@/features/models/openclawModelRef';
 import { blocksAppComposerSubmission } from '@/features/plugins/app/composerAdmission';
 import { useAppComposer } from '@/features/plugins/app/useAppComposer';
@@ -446,6 +447,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const availableModels = useSelector((state: RootState) => state.model.availableModels);
     const [openClawModelCatalog, setOpenClawModelCatalog] = useState<OpenClawModelChoice[]>([]);
     const modelCatalogRequestRef = useRef(0);
+    const modelCatalogReadFailedRef = useRef(false);
     const globalSelectedModel = useSelector((state: RootState) => state.model.selectedModel);
     const allowMainAgentSwitch = useSelector(
       (state: RootState) => state.cowork.config.allowMainAgentSwitch === true,
@@ -453,29 +455,29 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const selectedAgentId = useSelector((state: RootState) => state.agent.currentAgentId);
     const effectiveAgentId =
       modelAgentId ?? (allowMainAgentSwitch ? selectedAgentId : MAIN_USER_AGENT_ID);
+    const shouldLoadOpenClawModelCatalog = !remoteManaged &&
+      (showModelSelector || (isSideChat && availableModels.length === 0));
+    const loadOpenClawModelCatalog = useCallback(async (onLoaded?: () => void) => {
+      if (!shouldLoadOpenClawModelCatalog || !effectiveAgentId) return;
+      const requestId = ++modelCatalogRequestRef.current;
+      modelCatalogReadFailedRef.current = false;
+      try {
+        const result = await coworkService.listModels({ agentId: effectiveAgentId });
+        if (requestId !== modelCatalogRequestRef.current) return;
+        modelCatalogReadFailedRef.current = !result.success;
+        setOpenClawModelCatalog(result.success ? result.models : []);
+        if (result.success) onLoaded?.();
+      } catch {
+        if (requestId !== modelCatalogRequestRef.current) return;
+        modelCatalogReadFailedRef.current = true;
+        setOpenClawModelCatalog([]);
+      }
+    }, [effectiveAgentId, shouldLoadOpenClawModelCatalog]);
     useEffect(() => {
       setOpenClawModelCatalog([]);
-      if (
-        !showModelSelector ||
-        remoteManaged ||
-        !effectiveAgentId ||
-        availableModels.length === 0
-      ) {
-        return;
-      }
-      const loadOpenClawModelCatalog = async (onLoaded?: () => void) => {
-        const requestId = ++modelCatalogRequestRef.current;
-        try {
-          const result = await coworkService.listModels({ agentId: effectiveAgentId });
-          if (requestId !== modelCatalogRequestRef.current) return;
-          setOpenClawModelCatalog(result.success ? result.models : []);
-          if (result.success) onLoaded?.();
-        } catch {
-          if (requestId === modelCatalogRequestRef.current) setOpenClawModelCatalog([]);
-        }
-      };
+      if (!shouldLoadOpenClawModelCatalog || !effectiveAgentId) return;
       const refreshSessionModel = () => {
-        if (sessionId) void coworkService.refreshSessionModel(sessionId, effectiveAgentId);
+        if (showModelSelector && sessionId) void coworkService.refreshSessionModel(sessionId, effectiveAgentId);
       };
       const unsubscribe = window.electron?.openclaw?.models?.onChanged?.(() => {
         void loadOpenClawModelCatalog(refreshSessionModel);
@@ -486,21 +488,27 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         unsubscribe?.();
         modelCatalogRequestRef.current += 1;
       };
-    }, [availableModels, effectiveAgentId, remoteManaged, sessionId, showModelSelector]);
+    }, [availableModels, effectiveAgentId, loadOpenClawModelCatalog, sessionId, shouldLoadOpenClawModelCatalog, showModelSelector]);
     const selectableModels = useMemo(
       () => enrichModelsFromOpenClawCatalog(availableModels, openClawModelCatalog),
       [availableModels, openClawModelCatalog],
     );
+    const nativeDefault = openClawModelCatalog.find(model =>
+      model.isExternal && model.tags?.includes('default'),
+    );
+    const nativeDefaultModel = nativeDefault
+      ? resolveOpenClawModelRef(`${nativeDefault.provider}/${nativeDefault.id}`, selectableModels)
+      : null;
     const currentAgent = agents.find(agent => agent.id === effectiveAgentId);
     const { selectedModel: agentSelectedModel, hasInvalidExplicitModel: hasUnresolvedAgentModel } =
       resolveAgentModelSelection({
         agentId: effectiveAgentId ?? 'main',
         agentModel: currentAgent?.model ?? '',
-        availableModels,
-        fallbackModel: globalSelectedModel,
+        availableModels: selectableModels,
+        fallbackModel: nativeDefaultModel ?? globalSelectedModel,
       });
     const confirmedPropModel = sessionModelRef
-      ? resolveOpenClawModelRef(sessionModelRef, availableModels)
+      ? resolveOpenClawModelRef(sessionModelRef, selectableModels)
       : null;
     const hasUnresolvedSessionModel = !!sessionModelRef && !confirmedPropModel;
     const baseSelectedModel = hasUnresolvedSessionModel
@@ -538,10 +546,18 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const renderedSessionIdRef = useRef(sessionId);
     renderedSessionIdRef.current = sessionId;
     const selectedModel = hasManualModelSelection ? manualModelSelection : baseSelectedModel;
-    const effectiveSelectedModel = selectedModel
-      ? (selectableModels.find(model => isSameModelIdentity(model, selectedModel)) ?? selectedModel)
-      : null;
-    const hasNoAvailableModels = !remoteManaged && availableModels.length === 0;
+    const availableSelectedModel = selectedModel && selectableModels.find(model =>
+      (!selectedModel.isExternal || model.isExternal) && isSameModelIdentity(model, selectedModel),
+    );
+    const hasUnavailableExternalHomeModel = !sessionId && !isSideChat &&
+      selectedModel?.isExternal === true && !availableSelectedModel;
+    const effectiveSelectedModel = hasUnavailableExternalHomeModel
+      ? null
+      : (availableSelectedModel ?? selectedModel ?? null);
+    const hasNoAvailableModels = !remoteManaged && selectableModels.length === 0;
+    const externalHomeModelRef = !sessionId && effectiveSelectedModel?.isExternal
+      ? toOpenClawModelRef(effectiveSelectedModel)
+      : undefined;
     const modelSupportsImage = !!effectiveSelectedModel?.supportsImage;
     const [value, setRenderedValue] = useState(draftPrompt);
     const latestValueRef = useRef(value);
@@ -1144,7 +1160,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           isStopPending() ||
           goalActionPendingRef.current ||
           disabled ||
-          hasNoAvailableModels
+          hasNoAvailableModels ||
+          hasUnavailableExternalHomeModel
         )
           return;
         if (submittedDraftsRef.current.has(draftKey)) return;
@@ -1494,7 +1511,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                 ? browserGatewayPrompt
                 : undefined,
               isRunActive,
-              submission && submissionAvailabilityRef.current.canQueue &&
+              externalHomeModelRef && submission
+                ? { ...submission, externalModelRef: externalHomeModelRef }
+                : submission && submissionAvailabilityRef.current.canQueue &&
               !appComposer.selected && !trimmedValue.startsWith('/')
                 ? {
                     ...submission,
@@ -1574,6 +1593,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         draftKey,
         modelSupportsImage,
         hasNoAvailableModels,
+        hasUnavailableExternalHomeModel,
+        externalHomeModelRef,
         sessionId,
         goalExecution?.goalId,
         goalExecution?.phase,
@@ -2232,6 +2253,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       (isSideChat || !goalActionPending) &&
       !preparingSend &&
       !hasNoAvailableModels &&
+      !hasUnavailableExternalHomeModel &&
       (isSideChat
         ? !!value.trim()
         : hasComposerContent(
@@ -2998,12 +3020,15 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                             dropdownAlign="right"
                             value={effectiveSelectedModel}
                             emptyLabel={
-                              hasUnresolvedSessionModel || hasUnresolvedAgentModel
+                              hasUnresolvedSessionModel || hasUnresolvedAgentModel || hasUnavailableExternalHomeModel
                                 ? i18nService.t('modelSelectorUnavailableSelection')
                                 : undefined
                             }
                             models={selectableModels}
                             disabled={disabled || preparingSend}
+                            onOpen={() => {
+                              if (modelCatalogReadFailedRef.current) void loadOpenClawModelCatalog();
+                            }}
                             onChange={nextModel => {
                               if (
                                 sendPreparationRef.current?.contextKey === modelSelectionContextKey
@@ -3016,7 +3041,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                                 effectiveAgentId,
                                 agentSelectedModel,
                                 effectiveSelectedModel,
-                                availableModels,
+                                availableModels: selectableModels,
                               });
                             }}
                           />

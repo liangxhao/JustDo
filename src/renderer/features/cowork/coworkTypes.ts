@@ -187,6 +187,7 @@ export interface CoworkStartOptions {
   agentId?: string;
   /** Qualified model choice captured before first-turn preparation. */
   modelRef?: string;
+  requireExternalModel?: true;
   attachments?: CoworkAttachmentPayload[];
   clientTurnId?: string;
   startedAt?: number;

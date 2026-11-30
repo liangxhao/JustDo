@@ -99,6 +99,8 @@ export const applyModelSelectionUpdate = async (
     }
   }
 
+  if (options.model.isExternal) return { sessionModelRef };
+
   if (options.shouldSaveDefault?.() === false) {
     return sessionModelRef ? { sessionModelRef } : { defaultSaveSkipped: true };
   }

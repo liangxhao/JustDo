@@ -181,6 +181,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     selectedModelUnavailable: '所选模型已停用或移除，请重新选择可用模型。',
     selectedModelProviderNotReady: '所选模型的提供商尚未就绪，请检查配置和认证状态。',
     selectedModelRouteChanged: '所选模型的路由已变更，请重新选择模型。',
+    externalModelProviderIdInUse: 'OpenClaw 配置文件已使用供应商名称 {provider}，请使用其他名称。',
     sessionModelPreparationChanged: '模型准备期间连接或配置发生变化，请重试。',
     sessionModelConfigurationUnavailable: '无法读取模型配置，请稍后重试。',
     sessionModelIdentityChanged: '模型准备期间会话身份发生变化，操作已停止。',
@@ -441,6 +442,8 @@ const translations: Record<LanguageType, Record<string, string>> = {
       'The selected provider is not ready. Please check its configuration and authentication.',
     selectedModelRouteChanged:
       'The selected model route has changed. Please select the model again.',
+    externalModelProviderIdInUse:
+      'The OpenClaw configuration already uses the provider name {provider}. Choose a different name.',
     sessionModelPreparationChanged:
       'The connection or configuration changed while preparing the model. Try again.',
     sessionModelConfigurationUnavailable:

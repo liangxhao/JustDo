@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import fs from 'fs';
+import JSON5 from 'json5';
 import path from 'path';
 
 import { MODEL_AUTH_SESSION_ENV } from '../../../../plugins/extensions/runtime-services/contracts/model-auth';
@@ -80,6 +81,11 @@ import {
   resolveDecisionModelSelection,
 } from './models/decisionModelConfig';
 import { matchesProjectedModelDefaults, projectModelDefaults } from './models/modelDefaultConfigChange';
+import {
+  collectNativeLanguageProviders,
+  type NativeLanguageProvider,
+  resolveNativeLanguageModelReference,
+} from './models/nativeLanguageProviders';
 import {
   applyNativeVideoConfiguration,
   captureNativeVideoConfiguration,
@@ -186,6 +192,34 @@ export type NativeMcpDataConfigChange =
   | { suspendOwners: ReadonlySet<string> };
 
 const configRecord = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
+const readConfigContent = (configPath: string): string | undefined => {
+  try {
+    return fs.readFileSync(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+};
+
+const withNativeLanguageDefault = (
+  config: Record<string, unknown>,
+  source: unknown,
+  providers: ReadonlyMap<string, NativeLanguageProvider>,
+): Record<string, unknown> => {
+  const model = configRecord(configRecord(configRecord(source).agents).defaults).model;
+  if (!resolveNativeLanguageModelReference(model, providers)) return config;
+  const agents = configRecord(config.agents);
+  const entries = configRecord(agents.entries);
+  const main = isRecord(entries.main) ? { ...entries.main, model } : undefined;
+  return {
+    ...config,
+    agents: {
+      ...agents,
+      defaults: { ...configRecord(agents.defaults), model },
+      ...(main && { entries: { ...entries, main } }),
+    },
+  };
+};
+
 const ownsConfigInclude = (value: unknown): boolean =>
   isRecord(value) && Object.hasOwn(value, '$include');
 const mcpDataServers = (config: unknown) => configRecord(configRecord(configRecord(config).mcp).servers);
@@ -261,7 +295,7 @@ export class OpenClawConfigSync {
     const stateDir = this.engineManager.getStateDir();
     let existingConfig: Record<string, unknown> = {};
     try {
-      existingConfig = configRecord(JSON.parse(fs.readFileSync(this.engineManager.getConfigPath(), 'utf8')));
+      existingConfig = configRecord(JSON5.parse(fs.readFileSync(this.engineManager.getConfigPath(), 'utf8')));
     } catch {
       // The projection handles configuration reads and their errors independently.
     }
@@ -299,7 +333,7 @@ export class OpenClawConfigSync {
       if (videoSelection !== undefined && this.nativeVideoSelection === undefined) {
         let existing: Record<string, unknown> = {};
         try {
-          const parsed: unknown = JSON.parse(
+          const parsed: unknown = JSON5.parse(
             fs.readFileSync(this.engineManager.getConfigPath(), 'utf8'),
           );
           if (isRecord(parsed)) existing = parsed;
@@ -314,7 +348,7 @@ export class OpenClawConfigSync {
       if (selection && !this.decisionSelection) {
         let existing: Record<string, unknown> = {};
         try {
-          const parsed: unknown = JSON.parse(
+          const parsed: unknown = JSON5.parse(
             fs.readFileSync(this.engineManager.getConfigPath(), 'utf8'),
           );
           if (isRecord(parsed)) existing = parsed;
@@ -360,7 +394,7 @@ export class OpenClawConfigSync {
     let current: unknown;
     try {
       content = fs.readFileSync(this.engineManager.getConfigPath(), 'utf8');
-      current = JSON.parse(content);
+      current = JSON5.parse(content);
     } catch {
       return; // Gateway owns its normal startup diagnostics for a missing or invalid config.
     }
@@ -403,7 +437,7 @@ export class OpenClawConfigSync {
       }
       let existing: unknown;
       try {
-        existing = JSON.parse(content);
+        existing = JSON5.parse(content);
       } catch {
         throw new Error('The existing native configuration is invalid.');
       }
@@ -468,7 +502,7 @@ export class OpenClawConfigSync {
     });
     try {
       const content = fs.readFileSync(configPath, 'utf8');
-      const current: unknown = JSON.parse(content);
+      const current: unknown = JSON5.parse(content);
       if (!isRecord(current)) return failed('The existing native configuration is unavailable.');
       const resolution = resolveRawApiConfig();
       if (!resolution.config || !validateConfiguredOpenClawProviderNames().ok)
@@ -518,7 +552,7 @@ export class OpenClawConfigSync {
   ): OpenClawConfigSyncResult | undefined {
     const configPath = this.engineManager.getConfigPath();
     try {
-      const current: unknown = JSON.parse(content);
+      const current: unknown = JSON5.parse(content);
       if (!isRecord(current) || !validateConfiguredOpenClawProviderNames().ok) return;
       const models = configRecord(current.models);
       if (models.mode !== 'replace' || configRecord(models.catalogRefresh).enabled !== false) return;
@@ -531,13 +565,25 @@ export class OpenClawConfigSync {
       const resolution = resolveRawApiConfig();
       if (!resolution.config) return;
       const { apiKey, baseURL, model, apiType } = resolution.config;
-      const { primaryModel } = buildProviderSelection({ apiKey, baseURL, modelId: model, apiType,
+      const selected = buildProviderSelection({ apiKey, baseURL, modelId: model, apiType,
         providerName: resolution.providerMetadata?.providerName ?? '',
         displayName: resolution.providerMetadata?.displayName });
-      const defaults = configRecord(configRecord(current.agents).defaults);
-      if (configRecord(defaults.model).primary !== primaryModel) return;
-
       const configured = resolveAllEnabledProviderConfigs();
+      const defaults = configRecord(configRecord(current.agents).defaults);
+      let primaryModel = selected.primaryModel;
+      if (configRecord(defaults.model).primary !== primaryModel) {
+        const managedProviderIds = new Set([selected.providerId]);
+        for (const provider of configured) {
+          const model = provider.models[0] ?? provider.embeddingModels[0];
+          if (model) managedProviderIds.add(buildConfiguredProviderModel(provider, model).providerId);
+        }
+        const nativePrimary = resolveNativeLanguageModelReference(
+          defaults.model, collectNativeLanguageProviders(current, managedProviderIds),
+        );
+        if (!nativePrimary) return;
+        primaryModel = nativePrimary;
+      }
+
       const nextProviders = { ...providers };
       const addedRefs = new Set<string>();
       for (const addition of additions) {
@@ -584,7 +630,7 @@ export class OpenClawConfigSync {
     change: NativeMcpDataConfigChange,
   ): NativeMcpDataConfigPublication | undefined {
     let config: unknown;
-    try { config = JSON.parse(original); }
+    try { config = JSON5.parse(original); }
     catch { throw new Error('The existing native configuration is unavailable.'); }
     if (!isRecord(config)) throw new Error('The existing native configuration is unavailable.');
     const next = structuredClone(config);
@@ -737,13 +783,12 @@ export class OpenClawConfigSync {
   ): OpenClawConfigSyncResult {
     const configPath = this.engineManager.getConfigPath();
     const isAuthLogin = reason === BuiltinModelSyncReason.AuthLogin;
-    let currentContent = '';
+    const currentContent = readConfigContent(configPath);
     let existingConfig: Record<string, unknown> | null = null;
     let existingPlugins: Record<string, unknown> = {};
     let existingSkills: Record<string, unknown> = {};
     try {
-      currentContent = fs.readFileSync(configPath, 'utf8');
-      const parsedConfig = JSON.parse(currentContent) as unknown;
+      const parsedConfig: unknown = currentContent ? JSON5.parse(currentContent) : undefined;
       if (isRecord(parsedConfig)) {
         existingConfig = parsedConfig;
         if (isRecord(parsedConfig.plugins)) {
@@ -754,7 +799,7 @@ export class OpenClawConfigSync {
         }
       }
     } catch {
-      currentContent = '';
+      // Malformed source is handled by the existing projection recovery.
     }
     const coworkConfig = this.getCoworkConfig();
     const providerNameValidation = validateConfiguredOpenClawProviderNames();
@@ -776,9 +821,6 @@ export class OpenClawConfigSync {
     const apiResolution = resolveRawApiConfig();
 
     if (!apiResolution.config) {
-      // No API/model configured yet (fresh install). Write a minimal config so
-      // the gateway can start; it just won't have a model provider until the
-      // user configures one.
       return this.writeMinimalConfig(configPath, reason, extensionMcpNames, retiredMcpNames, workspaceInventory);
     }
 
@@ -810,8 +852,6 @@ export class OpenClawConfigSync {
       maxTokens: apiResolution.providerMetadata?.maxTokens,
       headers: apiResolution.config.headers,
     });
-    const primaryModel = providerSelection.primaryModel;
-
     const enabledProviders = resolveAllEnabledProviderConfigs();
     const memorySearchConfig = buildBuiltinMemorySearchConfig(enabledProviders);
     for (const p of enabledProviders) {
@@ -839,6 +879,23 @@ export class OpenClawConfigSync {
         existing.models.push(...providerSelection.providerConfig.models);
       }
     }
+
+    const nativeProviders = collectNativeLanguageProviders(existingConfig);
+    // The external file can change between the Settings preflight and this snapshot.
+    for (const providerId of nativeProviders.keys()) {
+      if (Object.hasOwn(allProvidersMap, providerId)) {
+        return {
+          ok: false,
+          changed: false,
+          configChanged: false,
+          configPath,
+          error: t('externalModelProviderIdInUse', { provider: providerId }),
+        };
+      }
+    }
+    const existingAgentDefaults = configRecord(configRecord(existingConfig?.agents).defaults);
+    const primaryModel = resolveNativeLanguageModelReference(existingAgentDefaults.model, nativeProviders) ??
+      providerSelection.primaryModel;
 
     const appEntries = this.getAppPluginEntries?.() ?? {};
     const extensionSources = inspectOpenClawExtensionSources(this.engineManager.getStateDir());
@@ -922,10 +979,9 @@ export class OpenClawConfigSync {
         provider.models.map(model => `${providerId}/${model.id}`),
       ),
     );
-    const existingAgentDefaults =
-      isRecord(existingConfig?.agents) && isRecord(existingConfig.agents.defaults)
-        ? existingConfig.agents.defaults
-        : {};
+    for (const provider of nativeProviders.values()) {
+      for (const model of provider.models) availableModelRefs.add(`${provider.providerId}/${model.id}`);
+    }
 
     const managedConfig: Record<string, unknown> = {
       ...Object.fromEntries(
@@ -944,7 +1000,13 @@ export class OpenClawConfigSync {
             ? existingConfig.gateway.controlUi : {}),
         },
       },
-      models: managedModels,
+      models: {
+        ...managedModels,
+        providers: {
+          ...allProvidersMap,
+          ...Object.fromEntries([...nativeProviders.values()].map(provider => [provider.configKey, provider.config])),
+        },
+      },
       ...(Object.keys(managedSecrets).length > 0 ? { secrets: managedSecrets } : {}),
       diagnostics: {
         otel: {
@@ -1070,10 +1132,15 @@ export class OpenClawConfigSync {
       meta: buildOpenClawConfigMeta(this.engineManager.getDesiredVersion(), existingConfig?.meta),
     };
 
-    const scopedConfig =
+    // Login already preserves native rows. Keep its credential-based alias reconciliation
+    // restricted to the app's own providers, since native rows may share a literal key.
+    const scopedConfig = withNativeLanguageDefault(
       isAuthLogin && existingConfig
-        ? buildLoginScopedOpenClawConfig(existingConfig, managedConfig)
-        : managedConfig;
+        ? buildLoginScopedOpenClawConfig(existingConfig, { ...managedConfig, models: managedModels })
+        : managedConfig,
+      existingConfig,
+      nativeProviders,
+    );
     let preparedSecrets: ReturnType<typeof syncProviderSecretFile>;
     let builtinCredentialSessionId: string | undefined;
     try {
@@ -1229,25 +1296,27 @@ export class OpenClawConfigSync {
     }
   }
 
-  private publishConfigFile(configPath: string, content: string): void {
-    ensureDir(path.dirname(configPath));
-    this.withStagedConfig(configPath, content, commit =>
-      publishNativeMcpDataReceipt(configPath, this.nativeMcpDataReceipt, commit));
-  }
-
   private publishProjectedConfig(
     configPath: string,
-    currentContent: string,
+    currentContent: string | undefined,
     previousConfig: unknown,
     expectedConfig: Record<string, unknown>,
-    changed = hasOpenClawConfigChanged(currentContent, expectedConfig),
+    changed = hasOpenClawConfigChanged(currentContent ?? '', expectedConfig),
     trackPublication = false,
   ): OpenClawConfigSyncResult {
     try {
+      const publish = (commit: () => void) =>
+        publishNativeMcpDataReceipt(configPath, this.nativeMcpDataReceipt, () => {
+          if (readConfigContent(configPath) !== currentContent) {
+            throw new Error('The native configuration changed before publication.');
+          }
+          commit();
+        });
       if (changed) {
-        this.publishConfigFile(configPath, `${JSON.stringify(expectedConfig, null, 2)}\n`);
+        ensureDir(path.dirname(configPath));
+        this.withStagedConfig(configPath, `${JSON.stringify(expectedConfig, null, 2)}\n`, publish);
       } else {
-        publishNativeMcpDataReceipt(configPath, this.nativeMcpDataReceipt, () => {});
+        publish(() => {});
       }
     } catch (error) {
       return {
@@ -1272,9 +1341,7 @@ export class OpenClawConfigSync {
   }
 
   /**
-   * Write a minimal openclaw.json that lets the gateway start without any
-   * model/provider configured.  The full config will be synced once the
-   * user sets up a model in the UI.
+   * Write a minimal openclaw.json when the application has no usable model provider.
    */
   private writeMinimalConfig(
     configPath: string,
@@ -1284,6 +1351,17 @@ export class OpenClawConfigSync {
     workspaceInventory: WorkspaceExtensionInventory | undefined,
   ): OpenClawConfigSyncResult {
     const coworkConfig = this.getCoworkConfig();
+    const currentContent = readConfigContent(configPath);
+    let previousConfig: unknown;
+    try {
+      previousConfig = currentContent ? JSON5.parse(currentContent) : undefined;
+    } catch {
+      // Only malformed JSON follows the minimal-config recovery path.
+    }
+    const nativeProviders = collectNativeLanguageProviders(previousConfig);
+    const availableModelRefs = new Set([...nativeProviders.values()].flatMap(provider =>
+      provider.models.map(model => `${provider.providerId}/${model.id}`),
+    ));
     const extensionSources = inspectOpenClawExtensionSources(this.engineManager.getStateDir());
     const { isBundledAvailable, installed } = extensionSources;
     const configuredWorkspaceDir = (coworkConfig.workingDirectory || '').trim();
@@ -1370,9 +1448,10 @@ export class OpenClawConfigSync {
           },
           entries: Object.fromEntries(
             Object.entries(
-              this.buildAgentsEntries('', new Set(), resolvedWorkspaceDir, externalAgentSettings)
+              this.buildAgentsEntries('', availableModelRefs, resolvedWorkspaceDir, externalAgentSettings)
                 .entries,
             ).map(([id, entry]) => {
+              if (resolveNativeLanguageModelReference(entry.model, nativeProviders)) return [id, entry];
               const withoutModel = { ...entry };
               delete withoutModel.model;
               return [id, withoutModel];
@@ -1409,18 +1488,6 @@ export class OpenClawConfigSync {
       { enabled: false },
     );
 
-    let currentContent = '';
-    try {
-      currentContent = fs.readFileSync(configPath, 'utf8');
-    } catch {
-      currentContent = '';
-    }
-    let previousConfig: unknown;
-    try {
-      previousConfig = currentContent ? JSON.parse(currentContent) : undefined;
-    } catch {
-      // Only malformed JSON follows the minimal-config recovery path.
-    }
     if (isRecord(previousConfig)) {
       minimalConfig.browser = mergeManagedOpenClawBrowserConfig(
         previousConfig.browser,
@@ -1475,11 +1542,11 @@ export class OpenClawConfigSync {
       projectManagedOpenClawBrowserConfig(withComputerControlPolicy(minimalConfig)),
     );
     const publish = (config: Record<string, unknown>, changed?: boolean): OpenClawConfigSyncResult => {
-      const withdrawal = this.withdrawUnusableBuiltinCredential(config);
+      const withdrawal = this.withdrawUnusableBuiltinCredential(withNativeLanguageDefault(config, previousConfig, nativeProviders));
       const result = this.publishProjectedConfig(configPath, currentContent, previousConfig, withdrawal.config, changed);
       return result.ok && withdrawal.secretsChanged ? { ...result, changed: true, secretsChanged: true } : result;
     };
-    if (!hasOpenClawConfigChanged(currentContent, minimalConfig)) {
+    if (!hasOpenClawConfigChanged(currentContent ?? '', minimalConfig)) {
       return publish(minimalConfig, false);
     }
 
