@@ -18,6 +18,7 @@ export const useDialogFocusTrap = (
   resetKey: string,
   trapFocus = true,
   active = true,
+  returnFocusRef?: React.RefObject<HTMLElement | null>,
 ): void => {
   const contextDocument = useContext(OwnerDocumentContext);
   useEffect(() => {
@@ -25,9 +26,9 @@ export const useDialogFocusTrap = (
     const ownerDocument = contextDocument ?? document;
     const ownerWindow = ownerDocument.defaultView ?? window;
     const dialogElement = dialogRef.current;
-    const previouslyFocused = isDomHTMLElement(ownerDocument.activeElement)
+    const previouslyFocused = returnFocusRef?.current ?? (isDomHTMLElement(ownerDocument.activeElement)
       ? ownerDocument.activeElement
-      : null;
+      : null);
     const focusFrame = ownerWindow.requestAnimationFrame(() => {
       const fallback = dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
       (initialFocusRef.current ?? fallback ?? dialogRef.current)?.focus();
@@ -68,6 +69,8 @@ export const useDialogFocusTrap = (
       }
       ownerWindow.requestAnimationFrame(() => {
         const activeElement = ownerDocument.activeElement;
+        const activeModal = isDomHTMLElement(activeElement) ? activeElement.closest('[aria-modal="true"]') : null;
+        if (activeModal && activeModal !== dialogElement && !activeModal.contains(previouslyFocused)) return;
         const shouldRestoreFocus =
           trapFocus ||
           activeElement === ownerDocument.body ||
@@ -75,5 +78,5 @@ export const useDialogFocusTrap = (
         if (shouldRestoreFocus && previouslyFocused?.isConnected) previouslyFocused.focus();
       });
     };
-  }, [active, dialogRef, initialFocusRef, resetKey, trapFocus, contextDocument]);
+  }, [active, dialogRef, initialFocusRef, resetKey, trapFocus, returnFocusRef, contextDocument]);
 };

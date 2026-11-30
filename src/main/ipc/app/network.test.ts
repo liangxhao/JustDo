@@ -9,6 +9,7 @@ import {
   type ApiFetchOptions,
   type BuiltinModelProbeRequest,
   type BuiltinModelProbeResult,
+  ModelConnectionTestFormat,
   NetworkFetchPurpose,
   NetworkIpc,
   OutboundCookieRefreshStatus,
@@ -212,7 +213,10 @@ test('reports refresh evidence for mapped Cookie values and notifies only the ma
   expect(row().cookieRefreshStatus).toBe(OutboundCookieRefreshStatus.Unconfirmed);
 });
 
-const probeBody = JSON.stringify({ model: 'team-model', messages: [{ role: 'user', content: 'Hi' }], max_tokens: 1 });
+const probeBody = JSON.stringify({
+  model: 'team-model', messages: [{ role: 'user', content: 'Hi' }], max_tokens: 1, stream: false,
+});
+const streamingProbeBody = JSON.stringify({ ...JSON.parse(probeBody), stream: true });
 const installJwt = () => {
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -235,7 +239,7 @@ const createBuiltinProbe = (renew?: Parameters<typeof registerHandlers>[0]['rene
   const sender = Object.assign(new EventEmitter(), { id: 44, mainFrame, isDestroyed: () => false });
   const window = { webContents: sender, isDestroyed: () => false } as unknown as BrowserWindow;
   const event = { sender, senderFrame: mainFrame };
-  const request = { modelId: 'team-model', requestId: 'builtin-probe' };
+  const request = { modelId: 'team-model', requestId: 'builtin-probe', stream: false };
   registerNetworkHandlers(() => window, undefined, renew);
   const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.TestBuiltinModel)![1] as (
     event: unknown, request: BuiltinModelProbeRequest,
@@ -243,7 +247,7 @@ const createBuiltinProbe = (renew?: Parameters<typeof registerHandlers>[0]['rene
   return { handler, event, request };
 };
 
-test('completes an authenticated model probe against a real loopback fake model', async () => {
+test.each([false, true])('sends an authenticated model probe with stream=%s to a loopback model', async stream => {
   const local = await startLocalModelServer();
   try {
     testProviderConfig.baseUrl = local.baseUrl;
@@ -252,17 +256,21 @@ test('completes an authenticated model probe against a real loopback fake model'
     mocks.fetch.mockImplementation((url, init) => fetch(url, init));
     const { handler, event, request } = createBuiltinProbe();
 
-    const result = await handler(event, request);
+    const result = await handler(event, { ...request, stream });
 
     expect(result).toMatchObject({
       outcome: 'completed',
-      response: { ok: true, data: { choices: [{ message: { content: 'local fixture reply' } }] } },
+      response: {
+        ok: true, modelConnectionTestFormat: ModelConnectionTestFormat.Json,
+        data: { choices: [{ message: { content: 'local fixture reply' } }] },
+      },
     });
     expect(local.requests).toHaveLength(1);
     expect(local.requests[0].headers['x-access-jwt']).toBe(token);
     expect(local.requests[0].headers.authorization).toBe(`Bearer ${token}`);
+    expect(local.requests[0].headers.accept).toBe(stream ? 'text/event-stream, application/json' : 'application/json');
     expect(JSON.parse(local.requests[0].body)).toEqual({
-      ...JSON.parse(probeBody), max_tokens: 64, metadata: { request_purpose: 'connection_test' },
+      ...JSON.parse(probeBody), max_tokens: 64, stream, metadata: { request_purpose: 'connection_test' },
     });
     expect(JSON.stringify(result)).not.toContain(token);
   } finally {
@@ -359,15 +367,16 @@ test('rejects an unconfigured built-in probe without sending credentials or maki
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
-test('authenticates a built-in probe in Main without exposing its JWT to Renderer', async () => {
+test.each(['application/json', 'text/event-stream'])('redacts the built-in probe JWT from a %s error', async contentType => {
   const token = installJwt();
   mocks.applyMainProcessOutboundHeaderPolicy.mockReturnValue({
     'x-access-jwt': 'untrusted', 'x-user-account': 'wrong-account',
   });
   const escapedToken = `\\u${token.charCodeAt(0).toString(16).padStart(4, '0')}${token.slice(1)}`;
   const body = JSON.stringify({ error: { [token]: 'echoed key', message: `echo ${token}` } }).replaceAll(token, escapedToken);
-  mocks.fetch.mockResolvedValue(new Response(body, {
-    status: 403, headers: { 'content-type': 'application/json', 'x-echo-token': token },
+  const responseBody = contentType === 'text/event-stream' ? `data: ${body}\n\n` : body;
+  mocks.fetch.mockResolvedValue(new Response(responseBody, {
+    status: 403, headers: { 'content-type': contentType, 'x-echo-token': token },
   }));
   const { handler, event, request } = createBuiltinProbe();
 
@@ -394,6 +403,69 @@ test('keeps a custom probe\'s own authentication at the same endpoint as the bui
     headers: { Authorization: 'Bearer custom-api-key' }, body: probeBody, purpose: NetworkFetchPurpose.ModelConnectionTest });
   expect(mocks.fetch.mock.calls[0][1]).toMatchObject({ headers: { Authorization: 'Bearer custom-api-key' } });
   expect(JSON.stringify(mocks.fetch.mock.calls)).not.toContain(token);
+});
+
+test('reads the first meaningful SSE reply without waiting for the provider to close the stream', async () => {
+  const cancel = vi.fn();
+  const encoder = new TextEncoder();
+  const output = encoder.encode('data: {"choices":[{"delta":{"content":"你好"}}]}\r\n\r\n');
+  const split = output.indexOf(encoder.encode('你')[0]) + 1;
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => headers);
+  mocks.fetch.mockResolvedValue(new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(
+        ': keepalive\r\n\r\ndata: {"choices":[{"delta":{"role":"assistant","tool_calls":[]}}]}\r\n\r\n',
+      ));
+      controller.enqueue(output.slice(0, split));
+      controller.enqueue(output.slice(split));
+    },
+    cancel,
+  }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } }));
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler({}, {
+    url: 'https://model.test/v1/chat/completions', method: 'POST', headers: {},
+    body: streamingProbeBody, purpose: NetworkFetchPurpose.ModelConnectionTest,
+  })).resolves.toMatchObject({
+    ok: true, status: 200, modelConnectionTestFormat: ModelConnectionTestFormat.EventStream,
+    data: { choices: [{ delta: { content: '你好' } }] },
+  });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+test('cancels an unexpected SSE body for a non-streaming request before waiting for events', async () => {
+  const cancel = vi.fn();
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => headers);
+  mocks.fetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+    headers: { 'content-type': 'text/event-stream' },
+  }));
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler({}, {
+    url: 'https://model.test/v1/chat/completions', method: 'POST', headers: {},
+    body: probeBody, purpose: NetworkFetchPurpose.ModelConnectionTest,
+  })).resolves.toMatchObject({
+    ok: true, status: 200, modelConnectionTestFormat: ModelConnectionTestFormat.EventStream, data: null,
+  });
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+test.each([
+  ['data: {"choices":[{"delta":{"role":"assistant"}}]}\n\ndata: [DONE]\n\n', null],
+  ['event: error\rdata: {"message":"Model unavailable"}\r\r', { error: { message: 'Model unavailable' } }],
+])('preserves the result of an SSE probe that terminates without model output (%#)', async (body, data) => {
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => headers);
+  mocks.fetch.mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler({}, {
+    url: 'https://model.test/v1/chat/completions', method: 'POST', headers: {},
+    body: streamingProbeBody, purpose: NetworkFetchPurpose.ModelConnectionTest,
+  })).resolves.toMatchObject({ ok: true, status: 200, data });
 });
 
 test('continues the same probe once the current login renews its expired credential', async () => {
@@ -594,17 +666,16 @@ test('applies the outbound-header policy to API fetch requests', async () => {
   expect(registration).toBeDefined();
   const handler = registration?.[1] as ApiFetchHandler;
 
+  const body = JSON.stringify({
+    model: 'deepseek-chat', messages: [{ role: 'user', content: 'Hi' }], max_tokens: 64, stream: true,
+  });
   await handler(
     {},
     {
       url: 'https://api.deepseek.com/chat/completions',
       method: 'POST',
       headers: requestHeaders,
-      body: JSON.stringify({
-        model: 'deepseek-chat',
-        messages: [{ role: 'user', content: 'Hi' }],
-        max_tokens: 64,
-      }),
+      body,
       purpose: NetworkFetchPurpose.ModelConnectionTest,
     },
   );
@@ -616,8 +687,24 @@ test('applies the outbound-header policy to API fetch requests', async () => {
   );
   expect(mocks.fetch).toHaveBeenCalledWith(
     'https://api.deepseek.com/chat/completions',
-    expect.objectContaining({ headers: resolvedHeaders, redirect: 'error' }),
+    expect.objectContaining({ headers: resolvedHeaders, redirect: 'error', body }),
   );
+});
+
+test('rejects a non-boolean probe mode before sending either type of request', async () => {
+  installJwt();
+  const { handler, event, request } = createBuiltinProbe();
+  const fetchHandler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler(event, { ...request, stream: 'true' } as unknown as BuiltinModelProbeRequest))
+    .rejects.toThrow('Invalid model connection test request');
+  await expect(fetchHandler(event, {
+    url: 'https://model.test/v1/chat/completions', method: 'POST', headers: {},
+    body: JSON.stringify({ ...JSON.parse(probeBody), stream: 'true' }),
+    purpose: NetworkFetchPurpose.ModelConnectionTest,
+  })).resolves.toMatchObject({ ok: false, statusText: 'Invalid model connection test request.' });
+  expect(mocks.applyMainProcessOutboundHeaderPolicy).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
 test('does not expose outbound-header injection through generic Renderer fetches', async () => {

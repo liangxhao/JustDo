@@ -2,6 +2,7 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { createDefaultAgentRuntimeSettings } from '@shared/agents/agentRuntimeSettings';
 import { createDefaultExternalAgentSettings } from '@shared/integrations/externalAgents';
+import { ModelConnectionTestFormat } from '@shared/network/network';
 import { BuiltinModelRefreshErrorCode } from '@shared/providers/builtinModels';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'react-redux';
@@ -83,13 +84,19 @@ vi.mock('./models/ModelSettingsTab', () => ({
       <button type="button" onClick={() => languageSettings.handleProviderChange('builtin_models')}>
         switch-provider
       </button>
-      <button type="button" onClick={() => languageSettings.handleTestConnection('team-model')}>
+      <button type="button" onClick={() => languageSettings.handleTestModelConnection('team-model')}>
         test built-in model
+      </button>
+      <button type="button" onClick={() => languageSettings.handleTestModelConnection('manual-model')}>
+        test custom model
       </button>
       <button type="button" onClick={() => languageSettings.handleTestConnection()}>
         test all models
       </button>
       <output>{languageSettings.providers.office?.models?.map(model => model.id).join(',')}</output>
+      <output aria-label="Custom model enabled">
+        {languageSettings.providers.office?.models?.[0]?.enabled ? 'enabled' : 'disabled'}
+      </output>
       <output>{String(languageSettings.providers.builtin_models?.models?.[0]?.enabled)}</output>
       <output aria-label="Team Model status">{languageSettings.modelConnectionTestStatuses['team-model']}</output>
     </>
@@ -265,29 +272,49 @@ test('ignores a failed discovery response after switching providers', async () =
 const successfulBuiltinProbe = {
   outcome: 'completed',
   response: {
-    ok: true, status: 200, statusText: 'OK', data: { choices: [{ message: { content: 'Hi' } }] },
+    ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.Json,
+    data: { choices: [{ message: { content: 'Hi' } }] },
   },
 };
 
-test('waits for the same built-in probe and presents its completed result', async () => {
+const successfulStreamingProbe = {
+  outcome: 'completed',
+  response: {
+    ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream,
+    data: { choices: [{ delta: { content: 'Hi' } }] },
+  },
+};
+
+test('runs a single built-in model in non-streaming mode and can retest it in streaming mode', async () => {
   const pending = Promise.withResolvers<typeof successfulBuiltinProbe>();
-  testBuiltinModel.mockReturnValue(pending.promise);
+  testBuiltinModel.mockReturnValueOnce(pending.promise).mockResolvedValue(successfulStreamingProbe);
   renderSettings();
   fireEvent.click(screen.getByRole('button', { name: 'switch-provider' }));
 
   fireEvent.click(screen.getByRole('button', { name: 'test built-in model' }));
 
   await vi.waitFor(() => expect(testBuiltinModel).toHaveBeenCalledWith({
-    modelId: 'team-model', requestId: expect.any(String),
+    modelId: 'team-model', requestId: expect.any(String), stream: false,
   }));
   expect(screen.getByText('connectionTestRunning')).toBeTruthy();
-  await act(async () => { pending.resolve(successfulBuiltinProbe); });
+  const dialog = within(screen.getByRole('dialog', { name: 'connectionTestResult' }));
+  const retest = dialog.getByRole('button', { name: 'connectionTestRetest' });
+  expect(retest).toHaveProperty('disabled', true);
+  const mode = dialog.getByRole('combobox', { name: 'connectionTestMode' });
+  expect(mode).toHaveProperty('value', 'false');
+  fireEvent.change(mode, { target: { value: 'true' } });
+  expect(dialog.getByText('stream=false · timeout=60s')).toBeTruthy();
+  fireEvent.click(retest);
 
-  expect(screen.getAllByText('connectionSuccess').length).toBeGreaterThan(0);
-  expect(testBuiltinModel).toHaveBeenCalledOnce();
+  expect(window.electron.api.cancelFetch).toHaveBeenCalledWith(testBuiltinModel.mock.calls[0][0].requestId);
+  await dialog.findAllByText('connectionSuccess');
+  expect(testBuiltinModel).toHaveBeenNthCalledWith(2, {
+    modelId: 'team-model', requestId: expect.any(String), stream: true,
+  });
+  await act(async () => { pending.resolve(successfulBuiltinProbe); });
+  expect(dialog.getByText('stream=true · timeout=60s')).toBeTruthy();
+  expect(testBuiltinModel).toHaveBeenCalledTimes(2);
   expect(fetchModels).not.toHaveBeenCalled();
-  expect(screen.queryByText('connectionFailed')).toBeNull();
-  expect(screen.getByText('true', { selector: 'output' })).toBeTruthy();
 });
 
 test('closes an interrupted probe silently and preserves the previous model status', async () => {
@@ -323,6 +350,89 @@ test('stops an interrupted provider-wide probe and shows only the completed rows
   expect(dialog.getAllByText('connectionSuccess')).toHaveLength(1);
   expect(dialog.queryByText('connectionFailed')).toBeNull();
   expect(testBuiltinModel).toHaveBeenCalledTimes(2);
+
+  testBuiltinModel.mockResolvedValue(successfulStreamingProbe);
+  fireEvent.change(dialog.getByRole('combobox', { name: 'connectionTestMode' }), { target: { value: 'true' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'connectionTestRetest' }));
+
+  await dialog.findByText(/^Tested 3\/3 models/);
+  expect(testBuiltinModel.mock.calls.slice(2).map(([{ modelId, stream }]) => [modelId, stream])).toEqual([
+    ['team-model', true], ['second-model', true], ['third-model', true],
+  ]);
+});
+
+test('keeps a failure compact, copies its full diagnosis and retests in the selected mode', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const serverError = { error: 'Model requires streaming', trace: 'diagnostic-id-123' };
+  fetchModels.mockResolvedValueOnce({
+    ok: false, status: 400, statusText: 'Bad Request', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream,
+    data: serverError,
+  }).mockResolvedValueOnce(successfulStreamingProbe.response);
+  renderSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'test custom model' }));
+
+  const dialog = within(await screen.findByRole('dialog', { name: 'connectionTestResult' }));
+  await dialog.findByText('Model requires streaming');
+  expect(dialog.getByText('HTTP 400')).toBeTruthy();
+  expect(screen.queryByText(/diagnostic-id-123/)).toBeNull();
+  expect(screen.getByLabelText('Custom model enabled').textContent).toBe('disabled');
+  expect(JSON.parse(fetchModels.mock.calls[0][0].body)).toMatchObject({ model: 'manual-model', stream: false });
+
+  const launchDetails = dialog.getByRole('button', { name: 'connectionTestModelErrorDetails' });
+  fireEvent.click(launchDetails);
+  const errorDialog = within(screen.getByRole('dialog', { name: 'connectionTestErrorDetails' }));
+  expect(screen.queryByRole('dialog', { name: 'connectionTestResult' })).toBeNull();
+  expect(errorDialog.getByText('400')).toBeTruthy();
+  expect(errorDialog.queryByText(/diagnostic-id-123/)).toBeNull();
+
+  fireEvent.click(errorDialog.getByRole('button', { name: 'connectionTestCopyLog' }));
+  const fullLog = [
+    'testRequestUrl: https://models.example.test/v1/chat/completions',
+    'testModel: Manual (manual-model)',
+    'testStatus: 400',
+    `testResponse: ${JSON.stringify(serverError, null, 2)}`,
+  ].join('\n');
+  expect(writeText).toHaveBeenCalledWith(fullLog);
+  await errorDialog.findByText('copied');
+
+  fireEvent.click(errorDialog.getByRole('button', { name: 'connectionTestShowLog' }));
+  expect(errorDialog.getByText(/diagnostic-id-123/).textContent).toBe(fullLog);
+  fireEvent.keyDown(errorDialog.getByRole('button', { name: 'close' }), { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'connectionTestErrorDetails' })).toBeNull();
+  expect(document.activeElement).toBe(launchDetails);
+
+  fireEvent.change(dialog.getByRole('combobox', { name: 'connectionTestMode' }), { target: { value: 'true' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'connectionTestRetest' }));
+
+  await dialog.findAllByText('connectionSuccess');
+  expect(fetchModels).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(fetchModels.mock.calls[1][0].body)).toMatchObject({ model: 'manual-model', stream: true });
+  expect(fetchModels.mock.calls[1][0].headers.Accept).toBe('text/event-stream, application/json');
+  expect(screen.getByLabelText('Custom model enabled').textContent).toBe('enabled');
+});
+
+test('reports a mismatch for either mode without changing model enablement', async () => {
+  fetchModels.mockResolvedValueOnce({
+    ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream, data: null,
+  }).mockResolvedValueOnce({
+    ...successfulBuiltinProbe.response,
+    data: { ...successfulBuiltinProbe.response.data, message: 'OK' },
+  });
+  renderSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'test custom model' }));
+
+  const dialog = within(await screen.findByRole('dialog', { name: 'connectionTestResult' }));
+  await dialog.findByText('connectionTestReceivedEventStream');
+  expect(dialog.queryByText('connectionSuccess')).toBeNull();
+  expect(screen.getByLabelText('Custom model enabled').textContent).toBe('enabled');
+
+  fireEvent.change(dialog.getByRole('combobox', { name: 'connectionTestMode' }), { target: { value: 'true' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'connectionTestRetest' }));
+
+  await dialog.findByText('connectionTestReceivedJson');
+  expect(dialog.queryByText('connectionSuccess')).toBeNull();
+  expect(screen.getByLabelText('Custom model enabled').textContent).toBe('enabled');
 });
 
 test('reports an actionable probe authentication rejection in English without failing the model', async () => {
@@ -333,13 +443,42 @@ test('reports an actionable probe authentication rejection in English without fa
   renderSettings();
   fireEvent.click(screen.getByRole('button', { name: 'switch-provider' }));
 
-  fireEvent.click(screen.getByRole('button', { name: 'test built-in model' }));
+  const testButton = screen.getByRole('button', { name: 'test built-in model' });
+  testButton.focus();
+  fireEvent.click(testButton);
 
   const dialog = await screen.findByRole('alertdialog', { name: 'settingsOperationFailed' });
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  const confirm = within(dialog).getByRole('button', { name: 'confirm' });
+  expect(document.activeElement).toBe(confirm);
   expect(dialog.textContent).toContain('The model authentication service returned HTTP 403.');
   expect(screen.queryByRole('dialog', { name: 'connectionTestResult' })).toBeNull();
   expect(screen.getByLabelText('Team Model status').textContent).toBe('');
   expect(screen.getByText('true', { selector: 'output' })).toBeTruthy();
+
+  fireEvent.click(confirm);
+  expect(document.activeElement).toBe(testButton);
+});
+
+test('returns focus through a provider-wide probe with partial results and an authentication alert', async () => {
+  testBuiltinModel.mockResolvedValueOnce(successfulBuiltinProbe).mockResolvedValueOnce({
+    outcome: 'authentication-rejected',
+    issue: { errorCode: BuiltinModelRefreshErrorCode.ExchangeHttpError, httpStatus: 403 },
+  });
+  renderSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'switch-provider' }));
+  const testButton = screen.getByRole('button', { name: 'test all models' });
+  testButton.focus();
+  fireEvent.click(testButton);
+
+  const alert = await screen.findByRole('alertdialog', { name: 'settingsOperationFailed' });
+  fireEvent.click(within(alert).getByRole('button', { name: 'confirm' }));
+  const result = screen.getByRole('dialog', { name: 'connectionTestResult' });
+  const close = within(result).getByRole('button', { name: 'close' });
+  await vi.waitFor(() => expect(document.activeElement).toBe(close));
+
+  fireEvent.click(close);
+  await vi.waitFor(() => expect(document.activeElement).toBe(testButton));
 });
 
 test('shows the built-in server response without disabling the model', async () => {

@@ -1,3 +1,4 @@
+import { isValidModelConnectionTestResponse } from '@shared/network/modelConnectionTestResponse';
 import {
   buildModelConnectionTestRequestBody,
   MODEL_CONNECTION_TEST_REQUEST_PURPOSE,
@@ -15,7 +16,10 @@ afterEach(() => {
 });
 
 test('builds a built-in model connection test request with purpose metadata', () => {
-  const requestBody = JSON.parse(buildModelConnectionTestRequestBody('test-model', 64, true));
+  const requestBody = JSON.parse(buildModelConnectionTestRequestBody('test-model', 64, {
+    stream: true,
+    includeMetadata: true,
+  }));
 
   expect(MODEL_CONNECTION_TEST_REQUEST_PURPOSE).toBe('connection_test');
   expect(requestBody).toEqual({
@@ -25,16 +29,18 @@ test('builds a built-in model connection test request with purpose metadata', ()
     },
     messages: [{ role: 'user', content: 'Hi' }],
     max_tokens: 64,
+    stream: true,
   });
 });
 
-test('omits metadata from non-built-in model connection test requests', () => {
+test('explicitly requests non-streaming by default and omits built-in metadata', () => {
   const requestBody = JSON.parse(buildModelConnectionTestRequestBody('test-model', 64));
 
   expect(requestBody).toEqual({
     model: 'test-model',
     messages: [{ role: 'user', content: 'Hi' }],
     max_tokens: 64,
+    stream: false,
   });
 });
 
@@ -43,6 +49,17 @@ test('selects one model when a model-specific connection test is requested', () 
 
   expect(selectModelsForConnectionTest(models, 'model-b')).toEqual([{ id: 'model-b' }]);
   expect(selectModelsForConnectionTest(models)).toEqual(models);
+});
+
+test('requires the model output shape to match the selected mode', () => {
+  const completion = { choices: [{ message: { content: 'Hi' } }] };
+  const chunk = { choices: [{ delta: { content: 'Hi' } }] };
+
+  expect(isValidModelConnectionTestResponse(completion, false)).toBe(true);
+  expect(isValidModelConnectionTestResponse(chunk, true)).toBe(true);
+  expect(isValidModelConnectionTestResponse(chunk, false)).toBe(false);
+  expect(isValidModelConnectionTestResponse(completion, true)).toBe(false);
+  expect(isValidModelConnectionTestResponse({ choices: [{ delta: {}, finish_reason: 'length' }] }, false)).toBe(false);
 });
 
 test('cancels and rejects a model connection test after 60 seconds', async () => {

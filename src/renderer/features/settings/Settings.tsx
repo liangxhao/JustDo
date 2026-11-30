@@ -2,7 +2,6 @@ import {
   ArrowPathIcon,
   CheckCircleIcon,
   ExclamationTriangleIcon,
-  XCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import {
@@ -88,7 +87,6 @@ import IntegrationSettingsTab, {
   type IntegrationSettingsViewId,
 } from '@/features/settings/integrations/IntegrationSettingsTab';
 import { hasConfirmedModelCapabilities } from '@/features/settings/models/modelCapabilityState';
-import { MODEL_CONNECTION_TEST_TIMEOUT_MS } from '@/features/settings/models/modelConnectionTest';
 import { validateModelForm } from '@/features/settings/models/modelFormValidation';
 import { mergeRefreshedBuiltinProvider } from '@/features/settings/models/modelSettingsRefresh';
 import ModelSettingsTab, { type ModelKind } from '@/features/settings/models/ModelSettingsTab';
@@ -126,6 +124,7 @@ import { themeService } from '@/theme/themeService';
 
 import appLogoUrl from '../../../../resources/icons/logo.png';
 import { createModelConnectionTestActions } from './models/modelConnectionTestActions';
+import ModelConnectionTestDialog from './models/ModelConnectionTestDialog';
 import { formatModelDiscoveryError } from './models/modelDiscoveryError';
 import {
   getCustomProviderKeysInOrder,
@@ -288,8 +287,10 @@ const Settings: React.FC<SettingsProps> = ({
 
   const [noticeMessage, setNoticeMessage] = useState<string | null>(() => buildNoticeMessage());
   const [testResult, setTestResult] = useState<ProviderConnectionTestResult | null>(null);
-  const [isTestResultModalOpen, setIsTestResultModalOpen] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [retestStream, setRetestStream] = useState(false);
+  const [authFeedbackFocusTarget, setAuthFeedbackFocusTarget] = useState<HTMLElement | null>(null);
+  const connectionTestLauncherRef = useRef<HTMLElement | null>(null);
   const [modelConnectionTestStatuses, setModelConnectionTestStatuses] = useState<
     Record<ProviderType, Record<string, ModelConnectionTestStatus>>
   >({});
@@ -328,7 +329,7 @@ const Settings: React.FC<SettingsProps> = ({
 
   const handleCloseTestResultModal = useCallback(() => {
     cancelConnectionTest();
-    setIsTestResultModalOpen(false);
+    setTestResult(null);
   }, [cancelConnectionTest]);
 
   const handleCloseSettings = useCallback(() => {
@@ -1001,7 +1002,6 @@ const Settings: React.FC<SettingsProps> = ({
     setDisplayNameError(null);
     setActiveProvider(provider);
     // 切换 provider 时清除测试结果
-    setIsTestResultModalOpen(false);
     setTestResult(null);
   };
 
@@ -1594,7 +1594,6 @@ const Settings: React.FC<SettingsProps> = ({
   const { handleTestConnection } = createModelConnectionTestActions({
     providers,
     setTestResult,
-    setIsTestResultModalOpen,
     setModelConnectionTestStatuses,
     setProviders,
     cancelConnectionTest,
@@ -1603,8 +1602,17 @@ const Settings: React.FC<SettingsProps> = ({
     setIsTesting,
     isDetectingModels,
     enableProvider,
-    onAuthenticationRejected: issue => setError(formatBuiltinModelAuthIssue(issue)),
+    onAuthenticationRejected: issue => {
+      setAuthFeedbackFocusTarget(connectionTestLauncherRef.current);
+      setError(formatBuiltinModelAuthIssue(issue));
+    },
   });
+  const startConnectionTest = (modelId?: string) => {
+    const focusedElement = document.activeElement;
+    connectionTestLauncherRef.current = focusedElement instanceof HTMLElement ? focusedElement : null;
+    setRetestStream(false);
+    void handleTestConnection({ modelId, stream: false });
+  };
 
   const handleProxyModeChange = (mode: ProxyMode) => {
     setProxyMode(mode);
@@ -1707,8 +1715,8 @@ const Settings: React.FC<SettingsProps> = ({
               handleDeleteModel,
               handleModelEnabledChange,
               handleSetAllModelsEnabled,
-              handleTestConnection: () => handleTestConnection(),
-              handleTestModelConnection: modelId => handleTestConnection(modelId),
+              handleTestConnection: () => startConnectionTest(),
+              handleTestModelConnection: startConnectionTest,
               handleRefreshBuiltinModels,
               isRefreshingBuiltinModels,
               isDetectingModels,
@@ -2048,186 +2056,27 @@ const Settings: React.FC<SettingsProps> = ({
             key={error ? 'error' : 'notice'}
             message={error || noticeMessage!}
             isError={Boolean(error)}
+            restoreFocusTo={error && !testResult ? authFeedbackFocusTarget : null}
             onClose={() => {
-              if (error) setError(null);
-              else setNoticeMessage(null);
+              if (error) {
+                setAuthFeedbackFocusTarget(null);
+                setError(null);
+              } else setNoticeMessage(null);
             }}
           />
         )}
 
-        {isTestResultModalOpen && testResult && (
-          <div
-            className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 px-4 rounded-2xl"
-            onClick={e => {
-              if (e.target === e.currentTarget) {
-                handleCloseTestResultModal();
-              }
-            }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={i18nService.t('connectionTestResult')}
-              onClick={e => e.stopPropagation()}
-              onMouseDown={e => e.stopPropagation()}
-              className="w-full max-w-md rounded-2xl bg-background border-border border shadow-modal p-4"
-            >
-              <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-semibold text-foreground">
-                  {i18nService.t('connectionTestResult')}
-                </h4>
-                <button
-                  type="button"
-                  onClick={handleCloseTestResultModal}
-                  className="p-1 text-secondary hover:text-foreground rounded-md hover:bg-surface-raised"
-                >
-                  <XMarkIcon className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                {testResult.status && (
-                  <div
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium ${
-                      testResult.status === 'testing'
-                        ? 'bg-surface-raised text-secondary'
-                        : testResult.status === 'success'
-                          ? 'bg-green-50 text-green-700 dark:bg-green-500/10 dark:text-green-300'
-                          : 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300'
-                    }`}
-                  >
-                    {testResult.status === 'testing' ? (
-                      <ArrowPathIcon className="h-4 w-4 flex-none animate-spin" />
-                    ) : testResult.status === 'success' ? (
-                      <CheckCircleIcon className="h-4 w-4 flex-none" />
-                    ) : (
-                      <XCircleIcon className="h-4 w-4 flex-none" />
-                    )}
-                    <span className="whitespace-nowrap">
-                      {testResult.status === 'testing'
-                        ? i18nService.t('testing')
-                        : testResult.status === 'success'
-                          ? i18nService.t('connectionSuccess')
-                          : i18nService.t('connectionFailed')}
-                    </span>
-                  </div>
-                )}
-                <span className="rounded-full border border-border bg-surface px-2 py-1 text-xs font-medium text-secondary">
-                  stream=false · timeout={MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000}s
-                </span>
-              </div>
-
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary">
-                <span className="font-medium text-foreground">{testResult.providerName}</span>
-                {testResult.baseUrl && (
-                  <span className="min-w-0 max-w-full truncate" title={testResult.baseUrl}>
-                    {testResult.baseUrl}
-                  </span>
-                )}
-                {testResult.modelLabel && (
-                  <span
-                    className="min-w-0 max-w-full truncate"
-                    title={
-                      testResult.modelId && testResult.modelId !== testResult.modelLabel
-                        ? `${testResult.modelLabel} (${testResult.modelId})`
-                        : testResult.modelLabel
-                    }
-                  >
-                    {testResult.modelLabel}
-                  </span>
-                )}
-              </div>
-
-              <p className="mt-3 text-xs leading-5 text-foreground whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
-                {testResult.message}
-              </p>
-
-              {testResult.modelResults && testResult.modelResults.length > 0 && (
-                <div className="mt-3 max-h-64 overflow-y-auto rounded-lg border border-border bg-surface">
-                  {testResult.modelResults.map(modelResult => {
-                    const status =
-                      modelResult.status ?? (modelResult.success ? 'success' : 'failed');
-                    const isPending = status === 'pending';
-                    const isRunningModel = status === 'testing';
-                    const isPassed = status === 'success';
-                    return (
-                      <div
-                        key={modelResult.modelId}
-                        className="border-b border-border px-3 py-2 last:border-b-0"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {isRunningModel ? (
-                            <ArrowPathIcon className="h-4 w-4 flex-none animate-spin text-secondary" />
-                          ) : isPassed ? (
-                            <CheckCircleIcon className="h-4 w-4 flex-none text-green-500" />
-                          ) : isPending ? (
-                            <span className="h-4 w-4 flex-none rounded-full border border-border" />
-                          ) : (
-                            <XCircleIcon className="h-4 w-4 flex-none text-red-500" />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-medium text-foreground">
-                              {modelResult.modelLabel}
-                            </div>
-                            <div className="truncate text-[11px] text-secondary">
-                              {modelResult.modelId}
-                            </div>
-                          </div>
-                          <span
-                            className={`flex-none text-[11px] ${
-                              isRunningModel || isPending
-                                ? 'text-secondary'
-                                : isPassed
-                                  ? 'text-green-600 dark:text-green-300'
-                                  : 'text-red-600 dark:text-red-300'
-                            }`}
-                          >
-                            {isPending
-                              ? i18nService.t('connectionTestPending')
-                              : isRunningModel
-                                ? i18nService.t('connectionTestRunning')
-                                : isPassed
-                                  ? i18nService.t('connectionSuccess')
-                                  : i18nService.t('connectionFailed')}
-                          </span>
-                        </div>
-                        {status === 'failed' && (
-                          <div className="mt-2 space-y-2 pl-6">
-                            {modelResult.detail && (
-                              <p className="whitespace-pre-wrap break-words text-[11px] leading-5 text-red-600 dark:text-red-300">
-                                {modelResult.detail}
-                              </p>
-                            )}
-                            {modelResult.log && (
-                              <pre className="max-h-32 overflow-y-auto rounded-lg border border-border bg-background px-2 py-1.5 text-[11px] leading-5 text-secondary whitespace-pre-wrap break-words">
-                                {modelResult.log}
-                              </pre>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {testResult.log && !testResult.modelResults?.length && (
-                <pre className="mt-3 max-h-48 overflow-y-auto rounded-lg border border-border bg-surface px-3 py-2 text-[11px] leading-5 text-secondary whitespace-pre-wrap break-words">
-                  {testResult.log}
-                </pre>
-              )}
-
-              <div className="mt-4 flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleCloseTestResultModal}
-                  className="px-3 py-1.5 text-xs font-medium rounded-xl border border-border text-foreground hover:bg-surface-raised transition-colors active:scale-[0.98]"
-                >
-                  {i18nService.t('close')}
-                </button>
-              </div>
-            </div>
-          </div>
+        {testResult && (
+          <ModelConnectionTestDialog
+            result={testResult}
+            active={!error && !noticeMessage}
+            launcherRef={connectionTestLauncherRef}
+            retestStream={retestStream}
+            canRetest={testResult.provider === activeProvider && (!isTesting || retestStream !== testResult.stream)}
+            onModeChange={setRetestStream}
+            onRetest={() => void handleTestConnection({ ...testResult.scope, stream: retestStream })}
+            onClose={handleCloseTestResultModal}
+          />
         )}
 
         {pendingDeleteProvider && (

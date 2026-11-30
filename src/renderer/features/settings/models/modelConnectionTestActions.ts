@@ -1,14 +1,17 @@
+import { isValidModelConnectionTestResponse } from '@shared/network/modelConnectionTestResponse';
 import {
   buildModelConnectionTestRequestBody,
   BuiltinModelProbeOutcome,
   type BuiltinModelProbeResult,
+  getModelConnectionTestAcceptHeader,
   MODEL_CONNECTION_TEST_MAX_TOKENS,
+  ModelConnectionTestFormat,
   NetworkFetchPurpose,
 } from '@shared/network/network';
 import type { BuiltinModelAuthIssue } from '@shared/providers/builtinModels';
 import { mergeModelProviderHeaders } from '@shared/providers/modelProviderHeaders';
 import { buildOpenAIJsonRequestHeaders } from '@shared/providers/modelRequestHeaders';
-import React from 'react';
+import type React from 'react';
 
 import { getProviderDisplayName, isBuiltinModelsProvider } from '@/app/config';
 import {
@@ -27,7 +30,6 @@ import {
   ProvidersConfig,
   ProviderType,
   resolveBaseUrl,
-  toConnectivityRecord,
 } from './providerSettingsConfig';
 
 const waitForNextPaint = () =>
@@ -48,41 +50,11 @@ const stringifyConnectivityLogValue = (value: unknown): string => {
   }
 };
 
-const isValidConnectivityResponse = (data: unknown): boolean => {
-  const record = toConnectivityRecord(data);
-  if (!record || record.error) {
-    return false;
-  }
-
-  const choices = Array.isArray(record.choices) ? record.choices : [];
-  return choices.some(choice => {
-    const choiceRecord = toConnectivityRecord(choice);
-    if (!choiceRecord) {
-      return false;
-    }
-
-    const message = toConnectivityRecord(choiceRecord.message);
-    const delta = toConnectivityRecord(choiceRecord.delta);
-    const hasContent =
-      (typeof message?.content === 'string' && message.content.length > 0) ||
-      (typeof message?.reasoning_content === 'string' && message.reasoning_content.length > 0) ||
-      (typeof delta?.content === 'string' && delta.content.length > 0) ||
-      (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) ||
-      (typeof choiceRecord.text === 'string' && choiceRecord.text.length > 0);
-    const hasToolCalls =
-      Array.isArray(message?.tool_calls) ||
-      Array.isArray(delta?.tool_calls) ||
-      typeof message?.function_call === 'object';
-    const reachedTokenLimit = choiceRecord.finish_reason === 'length';
-
-    return hasContent || hasToolCalls || reachedTokenLimit;
-  });
-};
+type CompletedModelConnectionTestResult = Extract<ModelConnectionTestResult, { status: ModelConnectionTestStatus }>;
 
 interface ModelConnectionTestActionsOptions {
   providers: ProvidersConfig;
   setTestResult: React.Dispatch<React.SetStateAction<ProviderConnectionTestResult | null>>;
-  setIsTestResultModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setModelConnectionTestStatuses: React.Dispatch<
     React.SetStateAction<Record<string, Record<string, ModelConnectionTestStatus>>>
   >;
@@ -99,7 +71,6 @@ interface ModelConnectionTestActionsOptions {
 export function createModelConnectionTestActions({
   providers,
   setTestResult,
-  setIsTestResultModalOpen,
   setModelConnectionTestStatuses,
   setProviders,
   cancelConnectionTest,
@@ -110,23 +81,7 @@ export function createModelConnectionTestActions({
   enableProvider,
   onAuthenticationRejected,
 }: ModelConnectionTestActionsOptions) {
-  const showTestResultModal = (
-    result: Omit<ProviderConnectionTestResult, 'provider' | 'providerName'>,
-    provider: ProviderType,
-  ) => {
-    const providerConfig = providers[provider];
-    setTestResult({
-      ...result,
-      provider,
-      providerName: getProviderDisplayName(provider, providerConfig),
-    });
-    setIsTestResultModalOpen(true);
-  };
-
-  const updateConnectionTestModelResult = (
-    modelId: string,
-    nextResult: ModelConnectionTestResult,
-  ) => {
+  const updateConnectionTestModelResult = (nextResult: ModelConnectionTestResult) => {
     setTestResult(current => {
       if (!current) {
         return current;
@@ -135,7 +90,7 @@ export function createModelConnectionTestActions({
       return {
         ...current,
         modelResults: current.modelResults?.map(result =>
-          result.modelId === modelId ? nextResult : result,
+          result.modelId === nextResult.modelId ? nextResult : result,
         ),
       };
     });
@@ -143,23 +98,28 @@ export function createModelConnectionTestActions({
 
   const applyModelConnectionTestOutcome = (
     provider: ProviderType,
-    result: ModelConnectionTestResult,
+    result: CompletedModelConnectionTestResult,
+    restoreEnabledModelIds?: ReadonlySet<string>,
+    disableOnFailure = true,
   ) => {
-    const status: ModelConnectionTestStatus = result.success ? 'success' : 'failed';
     setModelConnectionTestStatuses(current => ({
       ...current,
       [provider]: {
         ...current[provider],
-        [result.modelId]: status,
+        [result.modelId]: result.status,
       },
     }));
-    if (!result.success && !isBuiltinModelsProvider(provider)) {
+    const enabled = result.status === 'success';
+    const updateModelEnabled = enabled ? restoreEnabledModelIds?.has(result.modelId) : disableOnFailure;
+    if (!isBuiltinModelsProvider(provider) && updateModelEnabled) {
       setProviders(current => ({
         ...current,
         [provider]: {
           ...current[provider],
           models: (current[provider].models ?? []).map(model =>
-            model.id === result.modelId ? { ...model, enabled: false } : model,
+            model.id === result.modelId && (model.enabled ?? true) !== enabled
+              ? { ...model, enabled }
+              : model,
           ),
         },
       }));
@@ -167,7 +127,11 @@ export function createModelConnectionTestActions({
   };
 
   // 测试 API 连接
-  const handleTestConnection = async (modelId?: string) => {
+  const handleTestConnection = async ({ modelId, stream, initiallyEnabledModelIds }: {
+    modelId?: string;
+    stream: boolean;
+    initiallyEnabledModelIds?: ReadonlySet<string>;
+  }) => {
     cancelConnectionTest();
     const testingProvider = activeProvider;
     const builtinProvider = isBuiltinModelsProvider(testingProvider);
@@ -201,59 +165,70 @@ export function createModelConnectionTestActions({
     }
 
     const originalModels = providerConfig.models ?? [];
+    const modelsToTest = selectModelsForConnectionTest(originalModels, modelId).map(model => ({
+      ...model,
+    }));
+    const scope = {
+      modelId,
+      initiallyEnabledModelIds: initiallyEnabledModelIds ?? new Set(
+        modelsToTest.filter(model => model.enabled !== false).map(model => model.id),
+      ),
+    };
+    const baseUrl = builtinProvider
+      ? undefined
+      : resolveBaseUrl(testingProvider, providerConfig.baseUrl).replace(/\/+$/, '');
+    const openaiUrl = baseUrl === undefined ? undefined : `${baseUrl}/chat/completions`;
+    const showTestResultModal = (
+      result: Omit<ProviderConnectionTestResult, 'provider' | 'providerName' | 'stream' | 'scope' | 'baseUrl' | 'requestUrl'>,
+    ) => {
+      setTestResult({
+        ...result,
+        provider: testingProvider,
+        providerName: getProviderDisplayName(testingProvider, providerConfig),
+        stream,
+        scope,
+        baseUrl,
+        requestUrl: openaiUrl,
+      });
+    };
+
     if (originalModels.length === 0) {
-      showTestResultModal(
-        { status: 'failed', message: i18nService.t('noModelsConfigured') },
-        testingProvider,
-      );
+      showTestResultModal({ message: i18nService.t('noModelsConfigured') });
       setIsTesting(false);
       connectionTestRef.current.requestId = null;
       return;
     }
 
-    const modelsToTest = selectModelsForConnectionTest(originalModels, modelId).map(model => ({
-      ...model,
-    }));
     if (modelsToTest.length === 0) {
       setIsTesting(false);
       connectionTestRef.current.requestId = null;
       return;
     }
 
-    const baseUrl = builtinProvider
-      ? undefined
-      : resolveBaseUrl(testingProvider, providerConfig.baseUrl).replace(/\/+$/, '');
-    const openaiUrl = baseUrl === undefined ? undefined : `${baseUrl}/chat/completions`;
     const requestLog = openaiUrl === undefined ? [] : [`${i18nService.t('testRequestUrl')}: ${openaiUrl}`];
+    const expectedFormat = stream ? ModelConnectionTestFormat.EventStream : ModelConnectionTestFormat.Json;
     try {
       showTestResultModal(
         {
-          status: 'testing',
           message: i18nService.t('testing'),
-          baseUrl,
           modelResults: modelsToTest.map(model => ({
-            success: false,
             status: 'pending',
             modelLabel: model.name?.trim() || model.id,
             modelId: model.id,
-            detail: i18nService.t('connectionTestPending'),
           })),
         },
-        testingProvider,
       );
 
-      const results: ModelConnectionTestResult[] = [];
+      const results: CompletedModelConnectionTestResult[] = [];
       for (const model of modelsToTest) {
         if (!isCurrentTest()) {
           return;
         }
         const modelLabel = model.name?.trim() || model.id;
-        updateConnectionTestModelResult(model.id, {
-          success: false,
+        updateConnectionTestModelResult({
           status: 'testing',
           modelLabel,
           modelId: model.id,
-          detail: i18nService.t('connectionTestRunning'),
         });
         await waitForNextPaint();
         if (!isCurrentTest()) {
@@ -266,12 +241,15 @@ export function createModelConnectionTestActions({
         try {
           let request: Promise<BuiltinModelProbeResult>;
           if (openaiUrl === undefined) {
-            request = window.electron.api.testBuiltinModel({ modelId: model.id, requestId })
+            request = window.electron.api.testBuiltinModel({ modelId: model.id, requestId, stream })
               .catch(() => ({ outcome: BuiltinModelProbeOutcome.Interrupted }));
           } else {
-            const body = buildModelConnectionTestRequestBody(model.id, MODEL_CONNECTION_TEST_MAX_TOKENS);
+            const body = buildModelConnectionTestRequestBody(model.id, MODEL_CONNECTION_TEST_MAX_TOKENS, { stream });
             const headers = mergeModelProviderHeaders(
-              buildOpenAIJsonRequestHeaders(body, providerConfig.apiKey, { includeContentLength: false }),
+              buildOpenAIJsonRequestHeaders(body, providerConfig.apiKey, {
+                accept: getModelConnectionTestAcceptHeader(stream),
+                includeContentLength: false,
+              }),
               providerConfig.headers,
             );
             request = window.electron.api.fetch({
@@ -300,38 +278,33 @@ export function createModelConnectionTestActions({
           }
           const { response } = outcome;
           const data = response.data || {};
-          if (response.ok && isValidConnectivityResponse(data)) {
-            const nextResult: ModelConnectionTestResult = {
-              success: true,
+          const actualFormat = response.modelConnectionTestFormat;
+          if (response.ok && actualFormat === expectedFormat && isValidModelConnectionTestResponse(data, stream)) {
+            const nextResult: CompletedModelConnectionTestResult = {
               status: 'success',
               modelLabel,
               modelId: model.id,
-              detail: i18nService.t('connectionSuccess'),
             };
             results.push(nextResult);
-            updateConnectionTestModelResult(model.id, nextResult);
-            applyModelConnectionTestOutcome(testingProvider, nextResult);
+            updateConnectionTestModelResult(nextResult);
+            applyModelConnectionTestOutcome(testingProvider, nextResult, initiallyEnabledModelIds);
             continue;
           }
 
-          const errorMessage =
-            getConnectivityErrorMessage(data) ||
-            (response.ok
-              ? i18nService.t('connectionInvalidResponse')
-              : response.status > 0
-                ? `${i18nService.t('connectionFailed')}: ${response.status}`
-                : response.error || i18nService.t('connectionFailed'));
-          const recovered =
-            !response.ok &&
-            typeof errorMessage === 'string' &&
-            errorMessage.toLowerCase().includes('model output limit was reached');
+          const unexpectedFormat = response.ok && actualFormat !== undefined && actualFormat !== expectedFormat;
+          const hasOutputInOtherFormat = unexpectedFormat && isValidModelConnectionTestResponse(data, !stream);
+          const responseError = response.error || (hasOutputInOtherFormat ? null : getConnectivityErrorMessage(data));
+          const modeMismatch = unexpectedFormat && !responseError;
+          const detail = responseError || (modeMismatch
+            ? i18nService.t(stream ? 'connectionTestReceivedJson' : 'connectionTestReceivedEventStream')
+            : i18nService.t(response.ok ? 'connectionInvalidResponse' : 'connectionFailed'));
 
-          const nextResult: ModelConnectionTestResult = {
-            success: recovered,
-            status: recovered ? 'success' : 'failed',
+          const nextResult: CompletedModelConnectionTestResult = {
+            status: 'failed',
             modelLabel,
             modelId: model.id,
-            detail: recovered ? i18nService.t('connectionSuccess') : errorMessage,
+            detail,
+            httpStatus: response.status > 0 ? response.status : undefined,
             log: [
               ...requestLog,
               `${i18nService.t('testModel')}: ${modelLabel} (${model.id})`,
@@ -340,8 +313,8 @@ export function createModelConnectionTestActions({
             ].join('\n'),
           };
           results.push(nextResult);
-          updateConnectionTestModelResult(model.id, nextResult);
-          applyModelConnectionTestOutcome(testingProvider, nextResult);
+          updateConnectionTestModelResult(nextResult);
+          applyModelConnectionTestOutcome(testingProvider, nextResult, initiallyEnabledModelIds, !modeMismatch);
         } catch (err) {
           if (!isCurrentTest()) {
             return;
@@ -349,8 +322,7 @@ export function createModelConnectionTestActions({
           if (connectionTestRef.current.requestId === requestId) {
             connectionTestRef.current.requestId = null;
           }
-          const nextResult: ModelConnectionTestResult = {
-            success: false,
+          const nextResult: CompletedModelConnectionTestResult = {
             status: 'failed',
             modelLabel,
             modelId: model.id,
@@ -364,8 +336,8 @@ export function createModelConnectionTestActions({
             ].join('\n'),
           };
           results.push(nextResult);
-          updateConnectionTestModelResult(model.id, nextResult);
-          applyModelConnectionTestOutcome(testingProvider, nextResult);
+          updateConnectionTestModelResult(nextResult);
+          applyModelConnectionTestOutcome(testingProvider, nextResult, initiallyEnabledModelIds);
         }
       }
 
@@ -373,43 +345,24 @@ export function createModelConnectionTestActions({
         return;
       }
       if (results.length === 0) {
-        setIsTestResultModalOpen(false);
         setTestResult(null);
         return;
       }
 
-      const passedCount = results.filter(result => result.success).length;
+      const passedCount = results.filter(result => result.status === 'success').length;
       const allPassed = passedCount === modelsToTest.length;
-      const hasFailure = passedCount !== results.length;
       if (allPassed) {
         enableProvider(testingProvider);
       }
 
       showTestResultModal(
         {
-          status: allPassed ? 'success' : hasFailure ? 'failed' : undefined,
-          message: `${i18nService
+          message: i18nService
             .t('connectionTestSummary')
             .replace('{tested}', String(results.length))
-            .replace(
-              '{total}',
-              String(modelsToTest.length),
-            )}${allPassed ? `\n${i18nService.t('connectionSuccess')}` : ''}`,
-          baseUrl,
+            .replace('{total}', String(modelsToTest.length)),
           modelResults: results,
-          log: results
-            .map(result =>
-              [
-                `${result.success ? 'PASS' : 'FAIL'} ${result.modelLabel} (${result.modelId})`,
-                result.detail,
-                result.log ? result.log : null,
-              ]
-                .filter(Boolean)
-                .join('\n'),
-            )
-            .join('\n\n'),
         },
-        testingProvider,
       );
     } catch (err) {
       if (!isCurrentTest()) {
@@ -417,9 +370,7 @@ export function createModelConnectionTestActions({
       }
       showTestResultModal(
         {
-          status: 'failed',
           message: err instanceof Error ? err.message : i18nService.t('connectionFailed'),
-          baseUrl,
           modelLabel: modelsToTest[0]?.name?.trim() || modelsToTest[0]?.id,
           modelId: modelsToTest[0]?.id,
           log: [
@@ -430,7 +381,6 @@ export function createModelConnectionTestActions({
             }`,
           ].join('\n'),
         },
-        testingProvider,
       );
     } finally {
       if (isCurrentTest()) {

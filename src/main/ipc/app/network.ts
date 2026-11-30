@@ -8,8 +8,10 @@ import {
   buildModelConnectionTestRequestBody,
   BuiltinModelProbeOutcome,
   type BuiltinModelProbeResult,
+  getModelConnectionTestAcceptHeader,
   MODEL_CONNECTION_TEST_MAX_TOKENS,
   MODEL_CONNECTION_TEST_REQUEST_PURPOSE,
+  ModelConnectionTestFormat,
   NetworkFetchPurpose,
   NetworkIpc,
   type OutboundHeaderPolicyView,
@@ -32,6 +34,7 @@ import {
   getBuiltinModelCredentialSessionOwnerId,
 } from '../../providers/builtinModelCredential';
 import { describeBuiltinModelAuthIssue } from '../../providers/builtinModelTokenExchange';
+import { readModelConnectionTestStream } from '../../providers/modelConnectionTestStream';
 
 interface PendingFetch {
   controller: AbortController;
@@ -106,7 +109,7 @@ const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): b
 const isModelProbeId = (id: unknown): id is string =>
   typeof id === 'string' && id.trim() !== '' && id.length <= MODEL_PROBE_MAX_ID_LENGTH;
 
-const validateModelProbe = (options: ApiFetchOptions): { body?: string } => {
+const validateModelProbe = (options: ApiFetchOptions): { body?: string; stream?: boolean } => {
   if (!options.purpose) throw new Error('Invalid model probe request.');
   let pathname: string;
   try {
@@ -147,8 +150,9 @@ const validateModelProbe = (options: ApiFetchOptions): { body?: string } => {
       }
       if (
         !isRecord(parsed) ||
-        !hasOnlyKeys(parsed, ['model', 'messages', 'max_tokens', 'metadata']) ||
+        !hasOnlyKeys(parsed, ['model', 'messages', 'max_tokens', 'metadata', 'stream']) ||
         !isModelProbeId(parsed.model) ||
+        (Object.hasOwn(parsed, 'stream') && typeof parsed.stream !== 'boolean') ||
         !Number.isInteger(parsed.max_tokens) ||
         (parsed.max_tokens as number) < 1 ||
         (parsed.max_tokens as number) > MODEL_CONNECTION_TEST_MAX_TOKENS ||
@@ -169,8 +173,13 @@ const validateModelProbe = (options: ApiFetchOptions): { body?: string } => {
       ) {
         throw new Error('Invalid model connection test request.');
       }
+      const stream = parsed.stream === true;
       return {
-        body: buildModelConnectionTestRequestBody(parsed.model, parsed.max_tokens as number, Boolean(parsed.metadata)),
+        stream,
+        body: buildModelConnectionTestRequestBody(parsed.model, parsed.max_tokens as number, {
+          stream,
+          includeMetadata: Boolean(parsed.metadata),
+        }),
       };
     }
     case NetworkFetchPurpose.NonLanguageModelDiscovery: {
@@ -200,7 +209,7 @@ const redactJsonStrings = (value: unknown, redact: (text: string) => string): un
 };
 
 const fetchApiResponse = async (
-  options: Pick<ApiFetchOptions, 'url' | 'method' | 'headers' | 'body'>,
+  options: Pick<ApiFetchOptions, 'url' | 'method' | 'headers' | 'body'> & { modelConnectionTestStream?: boolean },
   signal?: AbortSignal,
   redact?: (value: string) => string,
 ): Promise<ApiResponse> => {
@@ -212,6 +221,7 @@ const fetchApiResponse = async (
     signal,
   });
   const contentType = response.headers.get('content-type') || '';
+  const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
   const metadata = {
     status: response.status,
     statusText: redact?.(response.statusText) ?? response.statusText,
@@ -219,6 +229,15 @@ const fetchApiResponse = async (
   };
   let text: string;
   try {
+    if (options.modelConnectionTestStream !== undefined && mediaType === 'text/event-stream') {
+      const modelConnectionTestFormat = ModelConnectionTestFormat.EventStream;
+      if (!options.modelConnectionTestStream && response.ok) {
+        void response.body?.cancel().catch((): void => undefined);
+        return { ...metadata, ok: true, data: null, modelConnectionTestFormat };
+      }
+      const payload = await readModelConnectionTestStream(response.body);
+      return { ...metadata, ok: response.ok, data: redact ? redactJsonStrings(payload, redact) : payload, modelConnectionTestFormat };
+    }
     text = await response.text();
   } catch (error) {
     return {
@@ -234,6 +253,9 @@ const fetchApiResponse = async (
       const parsed: unknown = JSON.parse(text);
       data = redact ? null : parsed;
       if (redact) data = redactJsonStrings(parsed, redact);
+      if (options.modelConnectionTestStream !== undefined && /^application\/(?:[\w.-]+\+)?json$/.test(mediaType)) {
+        return { ...metadata, ok: response.ok, data, modelConnectionTestFormat: ModelConnectionTestFormat.Json };
+      }
     } catch {
       // Keep malformed response text. Omit a parsed body if redaction failed.
     }
@@ -278,7 +300,8 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
 
   ipcMain.handle(NetworkIpc.TestBuiltinModel, async (event, request: unknown): Promise<BuiltinModelProbeResult> => {
     if (!isMainFrame(event)) throw new Error('Model connection test requires the main application frame.');
-    if (!isRecord(request) || !hasOnlyKeys(request, ['modelId', 'requestId']) ||
+    if (!isRecord(request) || !hasOnlyKeys(request, ['modelId', 'requestId', 'stream']) ||
+      (Object.hasOwn(request, 'stream') && typeof request.stream !== 'boolean') ||
       !isModelProbeId(request.modelId) || typeof request.requestId !== 'string' ||
       !request.requestId.trim() || request.requestId.length > MAX_REQUEST_ID_LENGTH) {
       throw new Error('Invalid model connection test request.');
@@ -292,8 +315,14 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
       // A persisted catalog by itself does not authorize a replacement login.
       if (!authSessionId) return interrupted;
       const url = `${route.replace(/\/+$/, '')}/chat/completions`;
-      const body = buildModelConnectionTestRequestBody(modelId, MODEL_CONNECTION_TEST_MAX_TOKENS, true);
-      const generatedHeaders = buildOpenAIJsonRequestHeaders(body, undefined, { includeContentLength: false });
+      const stream = request.stream === true;
+      const body = buildModelConnectionTestRequestBody(modelId, MODEL_CONNECTION_TEST_MAX_TOKENS, {
+        stream, includeMetadata: true,
+      });
+      const generatedHeaders = buildOpenAIJsonRequestHeaders(body, undefined, {
+        accept: getModelConnectionTestAcceptHeader(stream),
+        includeContentLength: false,
+      });
       return await withPendingFetch(event, requestId, async signal => {
         const isCurrent = () => !signal?.aborted && isMainFrame(event);
         if (!getActiveBuiltinModelCredentialBinding()) {
@@ -322,9 +351,15 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
         const headers = Object.fromEntries(Object.entries(policyHeaders).filter(([name]) => !authNames.has(name.toLowerCase())));
         let response: Omit<ApiResponse, 'headers'>;
         try {
-          const fetched = await fetchApiResponse({ url, method: 'POST', headers: { ...headers, ...auth }, body }, signal, redact);
-          const { ok, status, statusText, data, error } = fetched;
-          response = { ok, status, statusText, data, ...(error && { error }) };
+          const fetched = await fetchApiResponse({
+            url, method: 'POST', headers: { ...headers, ...auth }, body,
+            modelConnectionTestStream: stream,
+          }, signal, redact);
+          const { ok, status, statusText, data, error, modelConnectionTestFormat } = fetched;
+          response = {
+            ok, status, statusText, data, ...(error && { error }),
+            ...(modelConnectionTestFormat && { modelConnectionTestFormat }),
+          };
         } catch (error) {
           const message = error instanceof Error ? redact(error.message) : 'Network error';
           response = { ok: false, status: 0, statusText: message, data: null, error: message };
@@ -350,7 +385,10 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
               MainProcessOutboundHeaderSource.ModelProbe,
             )
           : options.headers;
-        return await fetchApiResponse({ ...options, headers, body: validatedProbe?.body ?? options.body }, signal);
+        return await fetchApiResponse({
+          ...options, headers, body: validatedProbe?.body ?? options.body,
+          modelConnectionTestStream: validatedProbe?.stream,
+        }, signal);
       } catch (error) {
         if (!signal?.aborted) {
           let origin = 'invalid-url';

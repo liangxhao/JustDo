@@ -47,6 +47,14 @@ export interface ApiFetchOptions {
   purpose?: NetworkFetchPurpose;
 }
 
+export const ModelConnectionTestFormat = {
+  Json: 'json',
+  EventStream: 'event-stream',
+} as const;
+
+export type ModelConnectionTestFormat =
+  (typeof ModelConnectionTestFormat)[keyof typeof ModelConnectionTestFormat];
+
 export interface ApiResponse<T = unknown> {
   ok: boolean;
   status: number;
@@ -54,11 +62,13 @@ export interface ApiResponse<T = unknown> {
   headers: Record<string, string>;
   data: T;
   error?: string;
+  modelConnectionTestFormat?: ModelConnectionTestFormat;
 }
 
 export interface BuiltinModelProbeRequest {
   modelId: string;
   requestId: string;
+  stream: boolean;
 }
 
 export const BuiltinModelProbeOutcome = {
@@ -78,10 +88,14 @@ export const MODEL_CONNECTION_TEST_MAX_TOKENS = 64;
 export const buildModelConnectionTestRequestBody = (
   modelId: string,
   maxTokens: number,
-  includeMetadata = false,
+  { stream = false, includeMetadata = false }: { stream?: boolean; includeMetadata?: boolean } = {},
 ): string => JSON.stringify({
   model: modelId,
   ...(includeMetadata ? { metadata: { request_purpose: MODEL_CONNECTION_TEST_REQUEST_PURPOSE } } : {}),
   messages: [{ role: 'user', content: 'Hi' }],
   max_tokens: maxTokens,
+  stream,
 });
+
+export const getModelConnectionTestAcceptHeader = (stream: boolean): string =>
+  stream ? 'text/event-stream, application/json' : 'application/json';

@@ -8,12 +8,14 @@ interface SettingsFeedbackDialogProps {
   message: string;
   onClose: () => void;
   isError?: boolean;
+  restoreFocusTo?: HTMLElement | null;
 }
 
 export const SettingsFeedbackDialog = ({
   message,
   onClose,
   isError = true,
+  restoreFocusTo,
 }: SettingsFeedbackDialogProps) => {
   const titleId = useId();
   const messageId = useId();
@@ -21,12 +23,12 @@ export const SettingsFeedbackDialog = ({
   const confirmRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const returnFocus = document.activeElement;
+    const returnFocus = restoreFocusTo ?? document.activeElement;
     confirmRef.current?.focus();
     return () => {
       if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
     };
-  }, []);
+  }, [restoreFocusTo]);
 
   return (
     <Modal

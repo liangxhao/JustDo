@@ -3,10 +3,10 @@ export const OPENAI_REQUEST_USER_AGENT = 'OpenAI/JS 6.39.1';
 export const buildOpenAIJsonRequestHeaders = (
   body: string,
   apiKey?: string,
-  options: { includeContentLength?: boolean } = {},
+  options: { includeContentLength?: boolean; accept?: string } = {},
 ): Record<string, string> => {
   const headers: Record<string, string> = {
-    Accept: 'application/json',
+    Accept: options.accept ?? 'application/json',
     'Content-Type': 'application/json',
     'User-Agent': OPENAI_REQUEST_USER_AGENT,
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),

@@ -16,11 +16,16 @@ export type ProvidersConfig = NonNullable<AppConfig['providers']>;
 export type ProviderConfig = ProvidersConfig[string];
 
 export type ProviderConnectionTestResult = {
-  status?: 'testing' | ModelConnectionTestStatus;
   message: string;
   provider: ProviderType;
   providerName: string;
+  stream: boolean;
+  scope: {
+    modelId?: string;
+    initiallyEnabledModelIds: ReadonlySet<string>;
+  };
   baseUrl?: string;
+  requestUrl?: string;
   modelLabel?: string;
   modelId?: string;
   log?: string;
@@ -28,13 +33,13 @@ export type ProviderConnectionTestResult = {
 };
 
 export type ModelConnectionTestResult = {
-  success: boolean;
   modelLabel: string;
   modelId: string;
-  detail: string;
-  log?: string;
-  status?: 'pending' | 'testing' | ModelConnectionTestStatus;
-};
+} & (
+  | { status: 'pending' | 'testing' }
+  | { status: 'success' }
+  | { status: 'failed'; detail: string; httpStatus?: number; log: string }
+);
 
 export type ModelConnectionTestStatus = 'success' | 'failed';
 
