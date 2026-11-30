@@ -51,17 +51,16 @@ describe('appearance config persistence', () => {
   test('preserves legacy hidden pets and persists a later explicit enable without retired flags', async () => {
     storeMocks.getItem.mockResolvedValue({
       ...defaultConfig,
-      appearance: { ...defaultAppearanceConfig, petShowHome: false, petShowChat: false },
+      appearance: { ...defaultAppearanceConfig, petEnabled: true, petShowHome: false, petShowChat: false },
     });
     const service = new ConfigService();
     await service.init();
     expect(service.getConfig().appearance.petEnabled).toBe(false);
 
-    await service.updateConfig({
-      appearance: { ...service.getConfig().appearance, petEnabled: true },
-    });
-    expect(storeMocks.patchAppConfig).toHaveBeenCalledWith({ appearance: defaultAppearanceConfig });
-    expect(service.getConfig().appearance).toEqual(defaultAppearanceConfig);
+    const appearance = { ...service.getConfig().appearance, petEnabled: true };
+    await service.updateConfig({ appearance });
+    expect(storeMocks.patchAppConfig).toHaveBeenCalledWith({ appearance });
+    expect(service.getConfig().appearance).toEqual({ ...defaultAppearanceConfig, petEnabled: true });
   });
 
   test('loads a legacy stored config without voice settings', async () => {

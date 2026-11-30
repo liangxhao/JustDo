@@ -29,7 +29,7 @@ export const defaultAppearanceConfig: AppearanceConfig = {
   messageLayout: 'document',
   messageDensity: 'comfortable',
   wrapCodeBlocks: false,
-  petEnabled: true,
+  petEnabled: false,
   petAnimationEnabled: true,
   petVariety: 'playful',
   petSpeed: 'normal',

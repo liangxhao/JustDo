@@ -11,7 +11,7 @@ describe('appearance configuration', () => {
     expect(normalizeAppearanceConfig(undefined)).toEqual(defaultAppearanceConfig);
     expect(defaultAppearanceConfig.chatContentWidth).toBe(60);
     expect(defaultAppearanceConfig.messageLayout).toBe('document');
-    expect(defaultAppearanceConfig.petEnabled).toBe(true);
+    expect(defaultAppearanceConfig.petEnabled).toBe(false);
     expect(defaultAppearanceConfig.petAnimationEnabled).toBe(true);
   });
 
@@ -43,7 +43,7 @@ describe('appearance configuration', () => {
       petAnimationEnabled: false,
     });
     expect(normalizeAppearanceConfig({ petEnabled: 'no' as never })).toMatchObject({
-      petEnabled: true,
+      petEnabled: false,
       petAnimationEnabled: true,
     });
   });
@@ -79,7 +79,11 @@ describe('appearance configuration', () => {
     expect(root.dataset.coworkPet).toBe('off');
     expect(root.dataset.coworkPetMotion).toBe('off');
 
-    applyAppearanceConfig(defaultAppearanceConfig, root);
+    applyAppearanceConfig(undefined, root);
+    expect(root.dataset.coworkPet).toBe('off');
+    expect(root.dataset.coworkPetMotion).toBe('on');
+
+    applyAppearanceConfig({ petEnabled: true }, root);
     expect(root.dataset.coworkPet).toBe('on');
     expect(root.dataset.coworkPetMotion).toBe('on');
     expect(root.dataset.coworkPetVariety).toBe('playful');
@@ -169,6 +173,7 @@ describe('appearance configuration', () => {
   test('keeps pets hidden when both retired page switches were disabled', () => {
     const stored = {
       ...defaultAppearanceConfig,
+      petEnabled: true,
       petShowHome: false,
       petShowChat: false,
     };
@@ -188,7 +193,7 @@ describe('appearance configuration', () => {
     [undefined, undefined],
     [false, undefined],
   ])('keeps global visibility when retired page switches are %s and %s', (petShowHome, petShowChat) => {
-    const stored = { ...defaultAppearanceConfig, petShowHome, petShowChat };
+    const stored = { ...defaultAppearanceConfig, petEnabled: true, petShowHome, petShowChat };
     expect(normalizeAppearanceConfig(stored).petEnabled).toBe(true);
     expect(normalizeAppearanceConfig({ ...stored, petEnabled: false }).petEnabled).toBe(false);
   });

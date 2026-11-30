@@ -8,6 +8,8 @@ import { PET_FLOATING_POSITION_KEY, PET_FLOATING_RESET_EVENT } from '@/app/petFl
 
 import { PetSettingsPage } from './PetSettingsPage';
 
+const enabledAppearance = { ...defaultAppearanceConfig, petEnabled: true };
+
 vi.mock('@/services/i18n', () => ({
   i18nService: { t: (key: string) => key },
 }));
@@ -25,34 +27,34 @@ describe('PetSettingsPage', () => {
       width: 156, height: 40, toJSON: () => ({}),
     });
     const onChange = vi.fn();
-    const { rerender } = render(<PetSettingsPage value={defaultAppearanceConfig} onChange={onChange} />);
+    const { rerender } = render(<PetSettingsPage value={enabledAppearance} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox', { name: 'coworkPetSpeed' }));
     expect(screen.getByRole('listbox')).not.toBeNull();
 
-    rerender(<PetSettingsPage value={{ ...defaultAppearanceConfig, petEnabled: false }} onChange={onChange} />);
+    rerender(<PetSettingsPage value={defaultAppearanceConfig} onChange={onChange} />);
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(screen.queryByRole('option')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
 
-    rerender(<PetSettingsPage value={defaultAppearanceConfig} onChange={onChange} />);
+    rerender(<PetSettingsPage value={enabledAppearance} onChange={onChange} />);
     expect(screen.queryByRole('listbox')).toBeNull();
     fireEvent.click(screen.getByRole('combobox', { name: 'coworkPetSpeed' }));
     fireEvent.click(screen.getByRole('option', { name: 'coworkPetSpeedCalm' }));
-    expect(onChange).toHaveBeenCalledWith({ ...defaultAppearanceConfig, petSpeed: 'calm' });
+    expect(onChange).toHaveBeenCalledWith({ ...enabledAppearance, petSpeed: 'calm' });
   });
 
   test('disables all other settings when hidden and restores them without resetting preferences', () => {
     const onChange = vi.fn();
     const { rerender } = render(
-      <PetSettingsPage value={defaultAppearanceConfig} onChange={onChange} />,
+      <PetSettingsPage value={enabledAppearance} onChange={onChange} />,
     );
     expect(screen.getByRole('switch', { name: 'coworkPetShow' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('switch', { name: 'coworkPetAnimation' }).getAttribute('aria-checked')).toBe('true');
 
     fireEvent.click(screen.getByRole('switch', { name: 'coworkPetShow' }));
-    expect(onChange).toHaveBeenCalledWith({ ...defaultAppearanceConfig, petEnabled: false });
+    expect(onChange).toHaveBeenCalledWith(defaultAppearanceConfig);
 
-    const hidden = { ...defaultAppearanceConfig, petEnabled: false, petCatSelection: 'black' as const, petSpeed: 'calm' as const };
+    const hidden = { ...defaultAppearanceConfig, petCatSelection: 'black' as const, petSpeed: 'calm' as const };
     rerender(<PetSettingsPage value={hidden} onChange={onChange} />);
     onChange.mockClear();
     const showPet = screen.getByRole('switch', { name: 'coworkPetShow' });
@@ -95,12 +97,12 @@ describe('PetSettingsPage', () => {
       width: 156, height: 40, toJSON: () => ({}),
     });
     const onChange = vi.fn();
-    const { rerender } = render(<PetSettingsPage value={defaultAppearanceConfig} onChange={onChange} />);
+    const { rerender } = render(<PetSettingsPage value={enabledAppearance} onChange={onChange} />);
 
     fireEvent.click(screen.getByRole('switch', { name: 'coworkPetFloating' }));
-    expect(onChange).toHaveBeenCalledWith({ ...defaultAppearanceConfig, petFloatingEnabled: true });
+    expect(onChange).toHaveBeenCalledWith({ ...enabledAppearance, petFloatingEnabled: true });
 
-    const updated = { ...defaultAppearanceConfig, petFloatingEnabled: true };
+    const updated = { ...enabledAppearance, petFloatingEnabled: true };
     rerender(<PetSettingsPage value={updated} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox', { name: 'coworkPetVariety' }));
     fireEvent.click(screen.getByRole('option', { name: 'coworkPetVarietyClassic' }));
@@ -114,9 +116,11 @@ describe('PetSettingsPage', () => {
     expect(onChange).toHaveBeenCalledWith({ ...updated, petCatSelection: 'white' });
   });
 
-  test('shows a single visibility switch first and marks the selected cat', () => {
+  test('shows a single visibility switch that defaults to off and marks the selected cat', () => {
     const { container } = render(<PetSettingsPage value={defaultAppearanceConfig} onChange={vi.fn()} />);
-    expect(container.querySelector('section')?.querySelector('[role="switch"]')).toBe(screen.getByRole('switch', { name: 'coworkPetShow' }));
+    const showPet = screen.getByRole('switch', { name: 'coworkPetShow' });
+    expect(container.querySelector('section')?.querySelector('[role="switch"]')).toBe(showPet);
+    expect(showPet.getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByRole('switch', { name: 'coworkPetShowHome' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'coworkPetShowChat' })).toBeNull();
     expect(screen.getByRole('radio', { name: 'coworkPetBothCats' }).getAttribute('checked')).not.toBeNull();
