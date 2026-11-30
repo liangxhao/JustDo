@@ -120,6 +120,7 @@ type BrowserImportResult = import('../../shared/browser/browser').BrowserImportR
 type BrowserImportSourcesResult = import('../../shared/browser/browser').BrowserImportSourcesResult;
 type BrowserLocalHtmlPreviewResult =
   import('../../shared/browser/browser').BrowserLocalHtmlPreviewResult;
+type BrowserHistoryListMode = import('../../shared/browser/browser').BrowserHistoryListMode;
 type BrowserHistoryListResult = import('../../shared/browser/browser').BrowserHistoryListResult;
 type BrowserDownloadListResult = import('../../shared/browser/browser').BrowserDownloadListResult;
 type BrowserConnectionTestResult =
@@ -540,7 +541,7 @@ interface IElectronAPI {
     ) => () => void;
     listImportSources: () => Promise<BrowserImportSourcesResult>;
     importData: (request: BrowserImportRequest) => Promise<BrowserImportResult>;
-    listHistory: (query?: string) => Promise<BrowserHistoryListResult>;
+    listHistory: (query?: string, mode?: BrowserHistoryListMode) => Promise<BrowserHistoryListResult>;
     loadHistoryFavicon: (
       url: string,
       retry?: boolean,

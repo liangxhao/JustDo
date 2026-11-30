@@ -576,6 +576,9 @@ export type BrowserHistoryEntry = {
   faviconUrl?: string;
 };
 
+export const BROWSER_HISTORY_ADDRESS_SUGGESTIONS = 'address-suggestions';
+export type BrowserHistoryListMode = typeof BROWSER_HISTORY_ADDRESS_SUGGESTIONS;
+
 export type BrowserHistoryListResult = BrowserActionResult & {
   entries?: BrowserHistoryEntry[];
 };

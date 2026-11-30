@@ -4,7 +4,19 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 
-import { BROWSER_AGENT_PANEL_TARGET_ID, BROWSER_GUEST_COMMAND_CHANNEL, BROWSER_GUEST_ZOOM_CHANNEL, type BrowserAgentInteractionState, type BrowserLocalHtmlPreviewResult, type BrowserPanelFaviconUpdatedEvent, type BrowserPanelOpenTabEvent, type BrowserPanelTab,BrowserTabPresentation } from '@shared/browser/browser';
+import {
+  BROWSER_AGENT_PANEL_TARGET_ID,
+  BROWSER_GUEST_COMMAND_CHANNEL,
+  BROWSER_GUEST_ZOOM_CHANNEL,
+  BROWSER_HISTORY_ADDRESS_SUGGESTIONS,
+  type BrowserAgentInteractionState,
+  type BrowserHistoryListResult,
+  type BrowserLocalHtmlPreviewResult,
+  type BrowserPanelFaviconUpdatedEvent,
+  type BrowserPanelOpenTabEvent,
+  type BrowserPanelTab,
+  BrowserTabPresentation,
+} from '@shared/browser/browser';
 import { type BrowserAnnotationDraft } from '@shared/browser/browserAnnotation';
 import { BrowserRecordingChannel } from '@shared/browser/browserRecording';
 import type { RecordingNetworkCommand, RecordingNetworkReply } from '@shared/browser/browserRecordingNetwork';
@@ -103,6 +115,7 @@ const getClearDataSummary = vi.fn().mockResolvedValue({
   },
 });
 const clearBrowsingData = vi.fn().mockResolvedValue({ success: true });
+const listHistory = vi.fn<Window['electron']['browser']['listHistory']>();
 const createLocalHtmlPreview = vi.fn();
 const openExternal = vi.fn().mockResolvedValue({ success: true });
 const openLocalHtmlExternal = vi.fn().mockResolvedValue({ success: true });
@@ -357,7 +370,7 @@ describe('BrowserPanel embedded webview', () => {
     fireEvent(guests[1], new Event('did-stop-loading'));
     expect(screen.getByRole('tab', { name: 'Recent article' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('tab', { name: 'First page' }).getAttribute('aria-selected')).toBe('false');
-    expect(screen.getByRole('textbox', { name: 'Browser address' }).getAttribute('title'))
+    expect(screen.getByRole('combobox', { name: 'Browser address' }).getAttribute('title'))
       .toBe('https://recent.example/article');
   });
 
@@ -455,7 +468,7 @@ describe('BrowserPanel embedded webview', () => {
     expect(screen.getByText('Workspace tools')).toBeTruthy();
     expect(screen.queryByRole('menu')).toBeNull();
     await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Browser address' })),
+      expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Browser address' })),
     );
     fireEvent.click(tabs[0]);
     expect(screen.getAllByRole('tab')[0].getAttribute('aria-selected')).toBe('true');
@@ -477,7 +490,7 @@ describe('BrowserPanel embedded webview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Project docs' }));
     await waitFor(() => expect(loadUrl).toHaveBeenCalledWith('https://example.com/docs'));
     expect(document.querySelectorAll('webview')).toHaveLength(1);
-    const address = screen.getByRole('textbox', { name: 'Browser address' }) as HTMLInputElement;
+    const address = screen.getByRole('combobox', { name: 'Browser address' }) as HTMLInputElement;
     expect(address.value).toBe('example.com');
     expect(address.title).toBe('https://example.com/docs');
     fireEvent.mouseDown(address, { button: 0 });
@@ -585,6 +598,7 @@ describe('BrowserPanel embedded webview', () => {
     importData.mockClear();
     getClearDataSummary.mockClear();
     clearBrowsingData.mockClear();
+    listHistory.mockReset().mockResolvedValue({ success: true, entries: [] });
     createLocalHtmlPreview.mockReset();
     openExternal.mockClear();
     openLocalHtmlExternal.mockClear();
@@ -638,6 +652,7 @@ describe('BrowserPanel embedded webview', () => {
       configurable: true,
       value: {
         browser: {
+          listHistory,
           setRecordingLease: vi.fn().mockResolvedValue(true),
           recordingNetwork,
           createLocalHtmlPreview,
@@ -1814,7 +1829,7 @@ describe('BrowserPanel embedded webview', () => {
   it('copies the full address and edits only the selected text from the address menu', async () => {
     const url = 'https://example.com/docs';
     render(<BrowserPanelHarness draftKey="address-menu-edit" initialTabs={[{ ...pageTab, url }]} />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' }) as HTMLInputElement;
+    const address = screen.getByRole('combobox', { name: 'Browser address' }) as HTMLInputElement;
     expect(address.value).toBe('example.com');
 
     fireEvent.contextMenu(address);
@@ -1849,9 +1864,69 @@ describe('BrowserPanel embedded webview', () => {
     expect(address.selectionEnd).toBe(address.value.length);
   });
 
+  it('opens the selected address history match through the active guest', async () => {
+    const url = 'https://example.com/guide';
+    listHistory.mockResolvedValue({
+      success: true,
+      entries: [{ url, title: '文档', lastVisitAt: 1, visitCount: 1 }],
+    });
+    const { container } = render(<BrowserPanelHarness draftKey="address-history-open" />);
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
+    let addressLeft = 120;
+    vi.spyOn(address, 'getBoundingClientRect').mockImplementation(() => new DOMRect(addressLeft, 0));
+
+    fireEvent.mouseDown(address, { button: 0 });
+    fireEvent.compositionStart(address);
+    fireEvent.change(address, { target: { value: 'we' } });
+    fireEvent.change(address, { target: { value: '文档' } });
+    fireEvent.compositionEnd(address);
+    const match = await screen.findByRole('option', { name: /文档/ });
+    expect(listHistory.mock.calls).toEqual([['文档', BROWSER_HISTORY_ADDRESS_SUGGESTIONS]]);
+    expect(address.getAttribute('aria-activedescendant')).toBeNull();
+    const suggestions = screen.getByRole('listbox');
+    expect(suggestions.style.left).toBe('120px');
+    addressLeft = 90;
+    fireEvent.scroll(address.closest('form')!);
+    expect(suggestions.style.left).toBe('90px');
+
+    fireEvent.keyDown(address, { key: 'ArrowDown' });
+    expect(address.getAttribute('aria-activedescendant')).toBe(match.id);
+    expect(address).toHaveProperty('value', '文档');
+    fireEvent.keyDown(address, { key: 'Enter' });
+
+    expect(loadUrl).toHaveBeenCalledExactlyOnceWith(url);
+    expect(loadUrl.mock.instances[0]).toBe(container.querySelector('webview'));
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('ignores a late history lookup so only matches for the latest input are clickable', async () => {
+    const older = Promise.withResolvers<BrowserHistoryListResult>();
+    const url = 'https://docs.example.com/new';
+    listHistory.mockReturnValueOnce(older.promise).mockResolvedValueOnce({
+      success: true,
+      entries: [{ url, title: 'New guide', lastVisitAt: 2, visitCount: 1 }],
+    });
+    render(<BrowserPanelHarness draftKey="address-history-stale" />);
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
+    fireEvent.mouseDown(address, { button: 0 });
+    fireEvent.change(address, { target: { value: 'old' } });
+    await waitFor(() => expect(listHistory).toHaveBeenCalledWith('old', BROWSER_HISTORY_ADDRESS_SUGGESTIONS));
+    fireEvent.change(address, { target: { value: 'new' } });
+    const match = await screen.findByRole('option', { name: /New guide/ });
+
+    await act(async () => older.resolve({
+      success: true,
+      entries: [{ url: 'https://docs.example.com/old', title: 'Old guide', lastVisitAt: 1, visitCount: 1 }],
+    }));
+    expect(screen.queryByRole('option', { name: /Old guide/ })).toBeNull();
+    fireEvent.mouseDown(match, { button: 0 });
+    fireEvent.click(match);
+    expect(loadUrl).toHaveBeenCalledExactlyOnceWith(url);
+  });
+
   it('submits pasted search text through the current browser tab', async () => {
     const { container } = render(<BrowserPanelHarness draftKey="address-menu-go" />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     vi.mocked(navigator.clipboard.readText).mockResolvedValue('11');
 
     fireEvent.contextMenu(address);
@@ -1866,7 +1941,7 @@ describe('BrowserPanel embedded webview', () => {
     const { promise, resolve } = Promise.withResolvers<string>();
     vi.mocked(navigator.clipboard.readText).mockReturnValue(promise);
     render(<BrowserPanelHarness draftKey="address-menu-stale" initialTabs={[pageTab, otherTab]} />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
 
     fireEvent.contextMenu(address);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Paste and go' }));
@@ -2033,7 +2108,7 @@ describe('BrowserPanel embedded webview', () => {
       rejectFirstLoad = reject;
     }));
     render(<BrowserPanelHarness draftKey="superseded-address-load" initialTabs={[pageTab]} />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     for (const url of ['https://first.example/path', 'https://second.example/path']) {
       fireEvent.change(address, { target: { value: url } });
       fireEvent.submit(address.closest('form')!);
@@ -2138,7 +2213,7 @@ describe('BrowserPanel embedded webview', () => {
     expect(recordingNetwork).toHaveBeenCalledWith(expect.objectContaining({
       action: 'start', page: expect.objectContaining({ expectedWebContentsId: 7 }),
     }));
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     fireEvent.change(address, { target: { value: 'https://example.com/initial' } });
     fireEvent.submit(address.closest('form')!);
     await waitFor(() => expect(loadUrl).toHaveBeenCalledWith('https://example.com/initial'));
@@ -2158,7 +2233,7 @@ describe('BrowserPanel embedded webview', () => {
     act(() => { panel!.openTab('https://other.example/orders'); });
     const second = view.container.querySelectorAll('webview')[1]!;
     expect(second.getAttribute('src')).toBe('about:blank');
-    const replacement = screen.getByRole('textbox', { name: 'Browser address' });
+    const replacement = screen.getByRole('combobox', { name: 'Browser address' });
     fireEvent.change(replacement, { target: { value: 'https://other.example/updated' } });
     fireEvent.submit(replacement.closest('form')!);
     await act(async () => { fireEvent(second, new Event('dom-ready')); });
@@ -2215,7 +2290,7 @@ describe('BrowserPanel embedded webview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Record actions' }));
     await screen.findByRole('button', { name: 'Pause recording' });
 
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     fireEvent.change(address, { target: { value: 'https://example.com/accepted' } });
     fireEvent.submit(address.closest('form')!);
     expect(loadUrl).not.toHaveBeenCalled();
@@ -2224,7 +2299,7 @@ describe('BrowserPanel embedded webview', () => {
     await waitFor(() => expect(loadUrl).toHaveBeenCalledOnce());
     expect(loadUrl).toHaveBeenCalledWith('https://example.com/accepted');
     expect(loadUrl.mock.contexts[0]).toBe(first);
-    expect((screen.getByRole('textbox', { name: 'Browser address' }) as HTMLInputElement).title).toBe('https://example.com');
+    expect((screen.getByRole('combobox', { name: 'Browser address' }) as HTMLInputElement).title).toBe('https://example.com');
   });
 
   it('leaves network collection untouched when a stale resource-scoped tab close is rejected', async () => {
@@ -2423,7 +2498,7 @@ describe('BrowserPanel embedded webview', () => {
   ])('explains address load failures passed across Electron boundaries (%#)', async rejection => {
     loadUrl.mockRejectedValueOnce(rejection);
     render(<BrowserPanelHarness initialTabs={[pageTab]} />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     fireEvent.change(address, { target: { value: 'huawei.coms' } });
     fireEvent.submit(address.closest('form')!);
 
@@ -2439,7 +2514,7 @@ describe('BrowserPanel embedded webview', () => {
     }));
     const url = 'file:///C:/reports/missing.pdf';
     const { container } = render(<BrowserPanelHarness initialTabs={[{ ...pageTab, url }]} />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     fireEvent.submit(address.closest('form')!);
     fireEvent(container.querySelector('webview')!, Object.assign(new Event('did-fail-load'), {
       errorCode: -6, errorDescription: 'ERR_FILE_NOT_FOUND', validatedURL: url, isMainFrame: true,
@@ -2504,7 +2579,7 @@ describe('BrowserPanel embedded webview', () => {
       message: "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: ERR_ABORTED (-3)",
     });
     render(<BrowserPanelHarness initialTabs={[pageTab]} />);
-    const address = screen.getByRole('textbox', { name: 'Browser address' });
+    const address = screen.getByRole('combobox', { name: 'Browser address' });
     fireEvent.change(address, { target: { value: 'https://stopped.example/' } });
     await act(async () => fireEvent.submit(address.closest('form')!));
 
@@ -4025,7 +4100,7 @@ describe('BrowserPanel embedded webview', () => {
     const lastCall = onTabsChange.mock.calls[onTabsChange.mock.calls.length - 1];
     expect(lastCall?.[0].length).toBeGreaterThan(0);
     expect(screen.queryByRole('tablist', { name: 'Browser tabs' })).toBeNull();
-    expect(screen.getByRole('textbox', { name: 'Browser address' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Browser address' })).toBeTruthy();
   });
 
   it('shows and copies the source path for a local HTML preview', async () => {
@@ -4046,7 +4121,7 @@ describe('BrowserPanel embedded webview', () => {
     act(() => panelHandle?.openTab(previewUrl, { sourceFilePath }));
 
     expect(
-      (screen.getByRole('textbox', { name: 'Browser address' }) as HTMLInputElement).value,
+      (screen.getByRole('combobox', { name: 'Browser address' }) as HTMLInputElement).value,
     ).toBe(sourceFilePath);
     await waitFor(() => expect(onTabsChange).toHaveBeenCalled());
     const latestCall = onTabsChange.mock.calls[onTabsChange.mock.calls.length - 1];

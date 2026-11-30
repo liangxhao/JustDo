@@ -72,6 +72,7 @@ import {
   type BrowserConnectionTestResult,
   type BrowserDownloadListResult,
   type BrowserHistoryFaviconResult,
+  type BrowserHistoryListMode,
   type BrowserHistoryListResult,
   type BrowserImportRequest,
   type BrowserImportResult,
@@ -590,8 +591,8 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(BrowserIpc.ListImportSources),
     importData: (request: BrowserImportRequest): Promise<BrowserImportResult> =>
       ipcRenderer.invoke(BrowserIpc.ImportData, request),
-    listHistory: (query = ''): Promise<BrowserHistoryListResult> =>
-      ipcRenderer.invoke(BrowserIpc.ListHistory, query),
+    listHistory: (query = '', mode?: BrowserHistoryListMode): Promise<BrowserHistoryListResult> =>
+      ipcRenderer.invoke(BrowserIpc.ListHistory, query, mode),
     loadHistoryFavicon: (url: string, retry = false): Promise<BrowserHistoryFaviconResult> =>
       ipcRenderer.invoke(BrowserIpc.LoadHistoryFavicon, url, retry),
     deleteHistory: (urls: string[]): Promise<BrowserActionResult> =>

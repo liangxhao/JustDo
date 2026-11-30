@@ -4,6 +4,8 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { BROWSER_HISTORY_ADDRESS_SUGGESTIONS } from '../../../shared/browser/browser';
+
 const electronMock = vi.hoisted(() => ({ getPath: vi.fn() }));
 vi.mock('electron', () => ({
   app: { getPath: electronMock.getPath },
@@ -74,6 +76,35 @@ describe('browser history favicon storage', () => {
     ]);
     expect(deleteBrowserHistory([url])).toBe(1);
     expect(listBrowserHistory('')).toEqual([]);
+  });
+
+  test('suggests up to six recent websites matching a literal substring in the URL or title', () => {
+    const now = vi.spyOn(Date, 'now');
+    const urls = Array.from({ length: 6 }, (_, index) => `https://example.com/REPORT_2026/${index}`);
+    now.mockReturnValue(1);
+    recordBrowserHistory('https://example.com/report_2026/older', 'Older web result');
+    urls.forEach((url, index) => {
+      now.mockReturnValue(index + 2);
+      recordBrowserHistory(url, 'Report');
+    });
+    now.mockReturnValue(10);
+    const titleMatchUrl = 'https://example.com/library';
+    recordBrowserHistory(titleMatchUrl, 'Library report_2026');
+    recordBrowserHistory('https://example.com/report12026', 'Wildcard lookalike');
+    recordBrowserHistory('file:///C:/reports/report_2026.html', 'Local report');
+    const oldPreview = `http://127.0.0.1:43210/${'a'.repeat(32)}/report_2026.html`;
+    const db = new Database(path.join(directory, 'browser-import.sqlite'));
+    db.prepare(
+      'INSERT INTO imported_history(url,title,last_visit_at,visit_count) VALUES (?,?,?,?)',
+    ).run(oldPreview, 'Old preview', 11, 1);
+    db.close();
+
+    const result = listBrowserHistory('report_2026', BROWSER_HISTORY_ADDRESS_SUGGESTIONS);
+
+    expect(result.map(({ url }) => url)).toEqual([titleMatchUrl, ...urls.slice(1).reverse()]);
+    expect(listBrowserHistory('report_2026').map(({ url }) => url)).toContain(
+      'file:///C:/reports/report_2026.html',
+    );
   });
 
   test('omits stored retired preview addresses without deleting or inventing source paths', () => {

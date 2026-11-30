@@ -488,6 +488,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
   } | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
+  const addressSuggestionsRef = useRef<HTMLDivElement>(null);
   const addressDirtyRef = useRef(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -2824,6 +2825,10 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
           </Tooltip>
           <BrowserAddressBar
             inputRef={addressInputRef}
+            suggestionsRootRef={addressSuggestionsRef}
+            suggestionsEnabled={
+              isOpen && !!activeTab && !agentInteractionLocked && !interventionBlocked
+            }
             address={urlDraft}
             compactAddress={addressDirtyRef.current ? null : getBrowserAddressDisplay(urlDraft)}
             view={browserViewRef.current}
@@ -2964,6 +2969,9 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
             </button>
           </Tooltip>
         </form>
+      )}
+      {navigationBarVisible && (
+        <div ref={addressSuggestionsRef} className="relative z-[95] h-0 shrink-0" />
       )}
 
       {!loadError && credentialOffer && canPresentPage(credentialOffer.targetId) && (

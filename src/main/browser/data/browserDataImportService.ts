@@ -8,9 +8,11 @@ import path from 'path';
 import { promisify } from 'util';
 
 import {
+  BROWSER_HISTORY_ADDRESS_SUGGESTIONS,
   type BrowserDownloadEntry,
   type BrowserDownloadState,
   type BrowserHistoryEntry,
+  type BrowserHistoryListMode,
   type BrowserImportedCredential,
   type BrowserImportRequest,
   type BrowserImportResult,
@@ -719,43 +721,54 @@ export const readBrowserHistoryFavicon = (
   }
 };
 
-export const listBrowserHistory = (query: string): BrowserHistoryEntry[] => {
+export const listBrowserHistory = (
+  query: string,
+  mode?: BrowserHistoryListMode,
+): BrowserHistoryEntry[] => {
+  const addressSuggestions = mode === BROWSER_HISTORY_ADDRESS_SUGGESTIONS;
+  if (addressSuggestions && (!query.trim() || query.length > 200)) return [];
   const dbPath = path.join(app.getPath('userData'), 'browser-import.sqlite');
   if (!fs.existsSync(dbPath)) return [];
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
     const faviconColumn = hasHistoryFaviconColumn(db) ? 'favicon_url' : "'' AS favicon_url";
-    const normalized = query.replace(/[%_\\]/g, character => `\\${character}`).slice(0, 200);
+    const normalized = query.slice(0, 200).replace(/[%_\\]/g, character => `\\${character}`);
+    const websiteFilter = addressSuggestions ? "AND (url LIKE 'http://%' OR url LIKE 'https://%')" : '';
     const rows = (
       normalized
         ? db
             .prepare(
               `SELECT url, title, last_visit_at, visit_count, ${faviconColumn} FROM imported_history
-             WHERE title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\'
+             WHERE (title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') ${websiteFilter}
              ORDER BY last_visit_at DESC LIMIT 2000`,
             )
-            .all(`%${normalized}%`, `%${normalized}%`)
+            .iterate(`%${normalized}%`, `%${normalized}%`)
         : db
             .prepare(
               `SELECT url, title, last_visit_at, visit_count, ${faviconColumn} FROM imported_history ORDER BY last_visit_at DESC LIMIT 2000`,
             )
-            .all()
-    ) as Array<{
+            .iterate()
+    ) as Iterable<{
       url: string;
       title: string;
       last_visit_at: number;
       visit_count: number;
       favicon_url: string;
     }>;
-    return rows
-      .filter(row => sanitizeBrowserVisitUrl(row.url) !== null)
-      .map(row => ({
-        url: row.url,
+    const entries: BrowserHistoryEntry[] = [];
+    for (const row of rows) {
+      const safeUrl = sanitizeBrowserVisitUrl(row.url);
+      if (!safeUrl || (addressSuggestions && entries.some(entry => entry.url === safeUrl))) continue;
+      entries.push({
+        url: addressSuggestions ? safeUrl : row.url,
         title: row.title,
         lastVisitAt: row.last_visit_at,
         visitCount: row.visit_count,
         ...(row.favicon_url ? { faviconUrl: row.favicon_url } : {}),
-      }));
+      });
+      if (addressSuggestions && entries.length === 6) break;
+    }
+    return entries;
   } finally {
     db.close();
   }

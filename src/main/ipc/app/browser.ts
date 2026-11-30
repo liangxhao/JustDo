@@ -6,6 +6,7 @@ import path from 'path';
 import { promisify } from 'util';
 
 import {
+  BROWSER_HISTORY_ADDRESS_SUGGESTIONS,
   type BrowserActionResult,
   type BrowserClearDataResult,
   type BrowserClearDataSummaryResult,
@@ -428,10 +429,16 @@ export const registerBrowserHandlers = ({
     },
   );
 
-  ipcMain.handle(BrowserIpc.ListHistory, (event, query: unknown): BrowserHistoryListResult => {
+  ipcMain.handle(BrowserIpc.ListHistory, (event, query: unknown, mode: unknown): BrowserHistoryListResult => {
     if (event.sender.getType() !== 'window') return { success: false, error: 'Access denied.' };
     try {
-      return { success: true, entries: listBrowserHistory(typeof query === 'string' ? query : '') };
+      return {
+        success: true,
+        entries: listBrowserHistory(
+          typeof query === 'string' ? query : '',
+          mode === BROWSER_HISTORY_ADDRESS_SUGGESTIONS ? mode : undefined,
+        ),
+      };
     } catch {
       return { success: false };
     }
