@@ -55,7 +55,10 @@ beforeEach(() => {
   });
 });
 
-function LauncherFixture(props: ComponentProps<typeof McpAppsControls>) {
+function LauncherFixture({
+  chatInputBlocked,
+  ...props
+}: ComponentProps<typeof McpAppsControls> & { chatInputBlocked?: boolean }) {
   const [menu, setMenu] = useState<McpAppComposerMenu | null>(null);
   return (
     <>
@@ -65,6 +68,7 @@ function LauncherFixture(props: ComponentProps<typeof McpAppsControls>) {
       <aside id="cowork-display-panel">
         <DisplayPanelLauncher
           appItems={menu?.sessionId === props.sessionId ? menu.items : []}
+          chatInputBlocked={chatInputBlocked}
           onCreateBrowser={vi.fn()}
           onCreateTerminal={vi.fn()}
         />
@@ -102,6 +106,7 @@ test('discovers once authenticated history becomes ready without preparing a ses
       apps={apps}
       prepare={prepare}
       sessionId="session"
+      canOpenApp
       canDraft={() => true}
       addDraft={vi.fn()}
       onOnboard={vi.fn()}
@@ -146,6 +151,7 @@ function setup(
       apps={apps}
       prepare={async () => context}
       sessionId="session"
+      canOpenApp
       canDraft={() => true}
       addDraft={addDraft}
       onOnboard={vi.fn()}
@@ -219,6 +225,7 @@ test('Escape restores the selected tab in the detached document after the launch
         prepare={async () => context}
         sessionId="session"
         canDraft={() => true}
+        canOpenApp
         addDraft={vi.fn()}
         onOnboard={vi.fn()}
         onMenuChange={onMenuChange}
@@ -300,34 +307,59 @@ const manualCatalog: McpAppDiscovery = {
   })),
 };
 
-test('lists apps on the sidebar homepage and launches the chosen editor once', async () => {
+test('opens a sidebar editor while editing a message or waiting for a chat response', async () => {
+  i18nService.setLanguage('en', { persist: false });
+  let canDraft = false;
   const launch = vi.fn().mockResolvedValue('launched');
+  const discover = vi.fn().mockResolvedValue({
+    servers: manualCatalog.servers.map(server =>
+      server.serverName === 'planner' ? { ...server, mentionTool: 'search' } : server,
+    ),
+  });
   const apps = {
     getContexts: () => [],
     subscribe: () => () => {},
-    discover: async () => manualCatalog,
+    discover,
     launch,
   } as unknown as McpAppSession;
   const context = { apps, isCurrent: () => true } as McpAppViewContext;
   const prepare = vi.fn().mockResolvedValue(context);
-  render(
-    <LauncherFixture
-      apps={apps}
-      prepare={prepare}
-      sessionId="session"
-      canDraft={() => true}
-      addDraft={vi.fn()}
-      onOnboard={vi.fn()}
-    />,
-  );
+  const props = {
+    apps,
+    prepare,
+    sessionId: 'session',
+    canOpenApp: true,
+    canDraft: () => canDraft,
+    addDraft: vi.fn(),
+    onOnboard: vi.fn(),
+  };
+  const { rerender } = render(<LauncherFixture {...props} />);
   await openApps();
   const launcher = within(screen.getByRole('region', { name: 'Apps' }));
   expect(launcher.getAllByRole('button').map(item => item.getAttribute('aria-label'))).toEqual([
     'drawio',
     'planner',
   ]);
+  const editor = launcher.getByRole<HTMLButtonElement>('button', { name: 'drawio' });
+  const planner = launcher.getByRole<HTMLButtonElement>('button', { name: 'planner' });
+  expect(editor.disabled).toBe(false);
+  expect(planner.disabled).toBe(true);
+
+  rerender(<LauncherFixture {...props} canOpenApp={false} />);
+  expect(editor.disabled).toBe(true);
+
+  canDraft = true;
+  rerender(<LauncherFixture {...props} chatInputBlocked />);
+  expect(editor.disabled).toBe(false);
+  expect(planner.disabled).toBe(true);
+  rerender(<LauncherFixture {...props} />);
+  expect(planner.disabled).toBe(false);
+
+  canDraft = false;
+  rerender(<LauncherFixture {...props} chatInputBlocked />);
+  expect(discover).toHaveBeenCalledOnce();
   expect(prepare).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'drawio' }));
+  fireEvent.click(editor);
   await waitFor(() => expect(openWorkspaceAppLaunch).toHaveBeenCalledOnce());
   expect(prepare).not.toHaveBeenCalled();
   expect(launch).not.toHaveBeenCalled();
@@ -385,6 +417,7 @@ test.each(['univer', 'future-editor'])(
         prepare={async () => context}
         sessionId="session"
         canDraft={() => true}
+        canOpenApp
         addDraft={vi.fn()}
         onOnboard={vi.fn()}
       />,
@@ -422,6 +455,7 @@ test('withdraws menu actions after native binding changes or controls unmount', 
       prepare={prepare}
       sessionId="session"
       canDraft={() => true}
+      canOpenApp
       addDraft={vi.fn()}
       onOnboard={vi.fn()}
       onMenuChange={onMenuChange}
@@ -495,6 +529,7 @@ test('withdraws file icons while rediscovering plugins and ignores an older cata
       prepare={vi.fn()}
       sessionId="session"
       canDraft={() => true}
+      canOpenApp
       addDraft={vi.fn()}
       onOnboard={vi.fn()}
       onMenuChange={onMenuChange}
@@ -574,6 +609,7 @@ test.each(['resolved', 'rejected'])(
           prepare={async () => context}
           sessionId="session"
           canDraft={() => true}
+          canOpenApp
           addDraft={vi.fn()}
           onOnboard={vi.fn()}
           onMenuChange={onMenuChange}
@@ -642,6 +678,7 @@ test.each([false, true])(
         prepare={prepare}
         sessionId="session"
         canDraft={() => canInteract}
+        canOpenApp
         addDraft={vi.fn()}
         onOnboard={vi.fn()}
         onMenuChange={onMenuChange}

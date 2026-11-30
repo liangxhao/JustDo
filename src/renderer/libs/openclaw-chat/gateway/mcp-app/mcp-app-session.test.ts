@@ -205,7 +205,7 @@ describe('MCP App native session authority', () => {
       McpAppMethod.Discover,
       McpAppMethod.Discover,
     ]);
-    expect(notify).toHaveBeenCalledTimes(3);
+    expect(notify).toHaveBeenCalledOnce();
     apps.invalidate(true);
     expect(apps.iconCatalog).toBeUndefined();
   });

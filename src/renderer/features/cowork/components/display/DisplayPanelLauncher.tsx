@@ -24,6 +24,7 @@ import { rendererPreferences } from '@/services/rendererPreferences';
 import FileTypeIcon from '@/shared/components/icons/fileTypes/FileTypeIcon';
 
 import type { ComposerFeatureItem } from '../composer/ComposerFeatureMenu';
+import type { McpAppLauncherItem } from '../mcpApps/McpAppsControls';
 import { type RecentBrowserVisit, selectRecentBrowserVisits } from './displayPanelRecentVisits';
 
 const readPins = (): string[] => {
@@ -36,9 +37,10 @@ const readPins = (): string[] => {
 };
 
 interface DisplayPanelLauncherProps {
-  appItems?: readonly ComposerFeatureItem[];
+  appItems?: readonly McpAppLauncherItem[];
   appsDisabled?: boolean;
   browserDisabled?: boolean;
+  chatInputBlocked?: boolean;
   filesDisabled?: boolean;
   onCreateBrowser: (url?: string) => void;
   onCreateSideChat?: () => void;
@@ -210,6 +212,7 @@ const DisplayPanelLauncher = ({
   appItems = [],
   appsDisabled = false,
   browserDisabled = false,
+  chatInputBlocked = false,
   filesDisabled = false,
   onCreateBrowser,
   onCreateSideChat,
@@ -398,12 +401,12 @@ const DisplayPanelLauncher = ({
               {appItems.map(item => item.loading ? (
                 <AppListLoading key={item.id} label={item.label} />
               ) : item.error ? (
-                <AppListError key={item.id} item={item} disabled={appsDisabled} />
+                <AppListError key={item.id} item={item} disabled={appsDisabled || chatInputBlocked} />
               ) : (
                 <button
                   key={item.id}
                   type="button"
-                  disabled={appsDisabled || item.disabled}
+                  disabled={appsDisabled || item.disabled || (chatInputBlocked && !item.opensGlobalApp)}
                   onClick={item.onSelect}
                   aria-label={item.label}
                   title={item.description ? `${item.label}\n${item.description}` : item.label}

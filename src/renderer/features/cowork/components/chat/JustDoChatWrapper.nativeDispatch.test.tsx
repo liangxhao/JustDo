@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { McpAppMethod } from '@shared/plugins/mcpApps';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { type ComponentProps, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
 import { McpAppSession } from '@/libs/openclaw-chat/gateway/mcp-app/mcp-app-session';
 
+import type { McpAppComposerMenu } from '../mcpApps/McpAppsControls';
+import {
+  MCP_APP_WORKSPACE_EVENT,
+  type McpAppWorkspaceLoadEntry,
+} from '../mcpApps/workspaceApps';
 import JustDoChatWrapper, { type JustDoChatWrapperRef } from './JustDoChatWrapper';
 
 const nativeKey = 'agent:main:native-worktree-fixture';
@@ -47,7 +53,7 @@ afterEach(() => {
 
 async function setup(
   request = vi.fn().mockResolvedValue({ ok: true, aborted: false, runIds: [] }),
-  onActivityChange?: ComponentProps<typeof JustDoChatWrapper>['onActivityChange'],
+  props?: Pick<ComponentProps<typeof JustDoChatWrapper>, 'onActivityChange' | 'onMcpAppMenuChange'>,
 ) {
   const reload = vi.spyOn(ChatController.prototype, 'loadHistory').mockResolvedValue(true);
   const connect = vi.spyOn(ChatController.prototype, 'connect').mockImplementation(async function (
@@ -61,7 +67,7 @@ async function setup(
     >;
   });
   const ref = createRef<JustDoChatWrapperRef>();
-  render(<JustDoChatWrapper ref={ref} onActivityChange={onActivityChange} />);
+  render(<JustDoChatWrapper ref={ref} {...props} />);
   await waitFor(() => expect(connect).toHaveBeenCalledOnce());
   const controller = connect.mock.instances[0] as ChatController;
   act(() => controller.setPendingUserMessage('please stop'));
@@ -69,11 +75,66 @@ async function setup(
   return { ref, controller, request, reload, params };
 }
 
+it('opens a global App on the authenticated session while chat draft input is unavailable', async () => {
+  const entry = {
+    serverName: 'drawio',
+    toolName: 'open_editor',
+    uiResourceUri: 'ui://drawio/editor',
+  };
+  vi.mocked(McpAppSession.prototype.discover).mockResolvedValue({
+    servers: [
+      {
+        serverName: entry.serverName,
+        label: 'draw.io',
+        entrypoints: [
+          {
+            toolName: entry.toolName,
+            resourceUri: entry.uiResourceUri,
+            title: 'draw.io',
+            entrypoint: { type: 'global' },
+          },
+        ],
+      },
+    ],
+  });
+  const viewId = 'mcp-app-editor';
+  const request = vi.fn().mockResolvedValue({
+    viewId,
+    preview: {
+      kind: 'canvas',
+      mcpApp: { ...entry, viewId, originSessionKey: nativeKey },
+      view: { id: viewId, title: 'draw.io' },
+      presentation: { target: 'assistant_message', sandbox: 'scripts' },
+    },
+  });
+  const onMcpAppMenuChange = vi.fn<(menu: McpAppComposerMenu) => void>();
+  await setup(request, { onMcpAppMenuChange });
+  await waitFor(() => expect(onMcpAppMenuChange.mock.lastCall?.[0].items).toHaveLength(1));
+
+  const onOpen = vi.fn<(event: CustomEvent<McpAppWorkspaceLoadEntry>) => void>();
+  window.addEventListener(MCP_APP_WORKSPACE_EVENT, onOpen as EventListener, { once: true });
+  const [editor] = onMcpAppMenuChange.mock.lastCall![0].items;
+  editor.onSelect();
+  const result = await onOpen.mock.lastCall![0].detail.load(new AbortController().signal);
+
+  expect(result.preview.viewId).toBe(viewId);
+  expect(result.context.canDraft()).toBe(false);
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    McpAppMethod.Launch,
+    expect.objectContaining({
+      serverName: entry.serverName,
+      toolName: entry.toolName,
+      sessionKey: nativeKey,
+    }),
+    expect.anything(),
+  );
+});
+
 describe('actual wrapper initial native dispatch lifecycle', () => {
   it('reports a native foreground run to the composer only while it owns execution', async () => {
     const reports = vi.fn();
     const { ref, controller, params } = await setup(
-      vi.fn().mockRejectedValue(new Error('Transport lost')), reports,
+      vi.fn().mockRejectedValue(new Error('Transport lost')), { onActivityChange: reports },
     );
     await act(async () => {
       await expect(ref.current!.dispatchInitialTurn(params)).rejects.toMatchObject({ requestSent: true });

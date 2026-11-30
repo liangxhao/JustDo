@@ -416,15 +416,20 @@ export class McpAppSession {
 
   async discover(signal?: AbortSignal): Promise<McpAppDiscovery> {
     const revision = ++this.iconRevision;
-    this.discoveredIcons = undefined;
-    for (const listener of this.listeners) listener();
-    const binding = this.bind();
-    const value = await binding.request<McpAppDiscovery>(McpAppMethod.Discover, {}, signal);
-    if (revision === this.iconRevision && binding.isCurrent() && !signal?.aborted) {
-      this.discoveredIcons = { value, isCurrent: () => binding.isCurrent() };
-      for (const listener of this.listeners) listener();
+    let next: typeof this.discoveredIcons;
+    try {
+      const binding = this.bind();
+      const value = await binding.request<McpAppDiscovery>(McpAppMethod.Discover, {}, signal);
+      if (binding.isCurrent() && !signal?.aborted)
+        next = { value, isCurrent: () => binding.isCurrent() };
+      return value;
+    } finally {
+      // Keep icons from the current binding visible until the latest read settles.
+      if (revision === this.iconRevision && (this.discoveredIcons || next)) {
+        this.discoveredIcons = next;
+        for (const listener of this.listeners) listener();
+      }
     }
-    return value;
   }
 
   launch(input: McpAppLaunchInput, signal?: AbortSignal): Promise<unknown> {

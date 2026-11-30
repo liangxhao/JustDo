@@ -54,9 +54,13 @@ const menuEntries = (server: McpAppDiscoveredServer, filePath?: string) =>
           filePath.toLowerCase().endsWith(extension.toLowerCase()),
         )),
   );
+export interface McpAppLauncherItem extends ComposerFeatureItem {
+  opensGlobalApp?: boolean;
+}
+
 export interface McpAppComposerMenu {
   sessionId: string;
-  items: readonly ComposerFeatureItem[];
+  items: readonly McpAppLauncherItem[];
   fileCatalog?: McpAppDiscovery;
   openFile?: OpenMcpAppFile;
 }
@@ -65,6 +69,7 @@ export function McpAppsControls({
   apps,
   prepare,
   sessionId,
+  canOpenApp,
   canDraft,
   addDraft,
   filePath,
@@ -74,6 +79,7 @@ export function McpAppsControls({
   apps: McpAppSession;
   prepare: () => Promise<McpAppViewContext>;
   sessionId: string;
+  canOpenApp: boolean;
   canDraft: () => boolean;
   addDraft: (text: string) => Promise<boolean>;
   filePath?: string;
@@ -103,6 +109,7 @@ export function McpAppsControls({
   const root = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLDivElement>(null);
   const regionId = useId();
+  const draftAvailable = canDraft();
   useEffect(() => {
     if (expanded)
       region.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
@@ -200,7 +207,11 @@ export function McpAppsControls({
     }
   };
   const launch = (input: McpAppLaunchInput) => {
-    if (!canDraft() || lifecycle.operations.size) return;
+    const allowed = () =>
+      input.entrypointType === 'global' && !input.quickAction
+        ? appActions.current.canOpenApp
+        : appActions.current.canDraft();
+    if (!allowed() || lifecycle.operations.size) return;
     const epoch = lifecycle.fileEpoch;
     openWorkspaceAppLaunch({
       id: `mcp-app-entry:${sessionId}:${input.serverName}:${input.toolName}:${input.entrypointType}:${input.quickAction === true}`,
@@ -215,10 +226,10 @@ export function McpAppsControls({
         const current = () =>
           epoch === lifecycle.fileEpoch &&
           revision === apps.discoveryRevision &&
-          fileActions.current.canDraft() &&
+          allowed() &&
           !signal.aborted;
         if (!current()) throw new Error('App entry is no longer available');
-        const context = await fileActions.current.prepare();
+        const context = await appActions.current.prepare();
         if (!current() || !context.isCurrent()) throw new Error('App session changed');
         const preview = decodeMcpAppLaunch(await apps.launch(input, signal));
         if (!preview || !current() || !context.isCurrent())
@@ -229,8 +240,8 @@ export function McpAppsControls({
     if (ownedControls.current) closeWorkspaceAppControls(ownedControls.current);
   };
   const menuActions = useRef({ launch, open: (_server?: string) => setExpanded(true) });
-  const fileActions = useRef({ catalog, prepare, canDraft });
-  fileActions.current = { catalog, prepare, canDraft };
+  const appActions = useRef({ catalog, prepare, canOpenApp, canDraft });
+  appActions.current = { catalog, prepare, canOpenApp, canDraft };
   menuActions.current = {
     launch,
     open: server => {
@@ -276,19 +287,20 @@ export function McpAppsControls({
     if (!onMenuChange) return;
     let active = true;
     const revision = apps.discoveryRevision;
-    const available = () => active && revision === apps.discoveryRevision && canDraft();
+    const isCurrent = () => active && revision === apps.discoveryRevision;
+    const available = () => isCurrent() && canDraft();
     onMenuChange({
       sessionId,
-      fileCatalog: canDraft() ? catalog : undefined,
+      fileCatalog: draftAvailable ? catalog : undefined,
       openFile: async request => {
         if (!available() || !request.isCurrent()) return false;
-        const handler = findFileApp(fileActions.current.catalog, request.filePath, request.handlerId);
+        const handler = findFileApp(appActions.current.catalog, request.filePath, request.handlerId);
         if (!handler) return false;
         const { id: handlerId, input, icons } = handler;
         if (request.focusExisting?.(handlerId)) return true;
         const epoch = lifecycle.fileEpoch;
         const sameHandler = () => {
-          const selected = findFileApp(fileActions.current.catalog, request.filePath, handlerId);
+          const selected = findFileApp(appActions.current.catalog, request.filePath, handlerId);
           return selected !== undefined && selected.pluginId === handler.pluginId;
         };
         if (request.managed)
@@ -296,7 +308,7 @@ export function McpAppsControls({
             { ...request, managed: request.managed },
             handler,
             sessionId,
-            await fileActions.current.prepare(),
+            await appActions.current.prepare(),
             () => available() && epoch === lifecycle.fileEpoch && sameHandler(),
           );
         const fileName = request.filePath.split(/[\\/]/).pop() || request.filePath;
@@ -307,10 +319,10 @@ export function McpAppsControls({
           const current = () =>
             epoch === lifecycle.fileEpoch &&
             bindingRevision === apps.discoveryRevision &&
-            fileActions.current.canDraft();
+            appActions.current.canDraft();
           if (!current() || !sameHandler() || signal?.aborted)
             throw new Error('File App is no longer available');
-          const context = await fileActions.current.prepare();
+          const context = await appActions.current.prepare();
           if (!current() || !sameHandler() || signal?.aborted || !context.isCurrent())
             throw new Error('File App session changed');
           const preview = decodeFileAppLaunch(await apps.launch(input, signal), handler, context.sessionKey);
@@ -324,12 +336,12 @@ export function McpAppsControls({
             },
             reopen: async (signal?: AbortSignal) => {
               const current = () =>
-                !signal?.aborted && fileActions.current.canDraft() && sameHandler();
+                !signal?.aborted && appActions.current.canDraft() && sameHandler();
               if (!current())
                 throw new Error('File App is no longer available');
               const fresh = base.refresh
                 ? await base.refresh()
-                : await fileActions.current.prepare();
+                : await appActions.current.prepare();
               if (!current() || !fresh.isCurrent() || fresh.sessionKey !== context.sessionKey)
                 throw new Error('File App session changed');
               const next = decodeFileAppLaunch(await apps.launch(input, signal), handler, fresh.sessionKey);
@@ -364,6 +376,7 @@ export function McpAppsControls({
               !server.settings &&
               !server.mentionTool &&
               !(entry.entrypoint.type === 'global' && entry.entrypoint.quickAction);
+            const opensGlobalApp = direct && entry.entrypoint.type === 'global';
             const fileUnavailable =
               direct &&
               entry.entrypoint.type === 'file' &&
@@ -376,9 +389,10 @@ export function McpAppsControls({
               label: server.label,
               section: t('mcpAppsTitle'),
               icon: <McpAppIcon icons={entry?.icons ?? server.icons} label={server.label} />,
-              disabled: busy || !canDraft() || fileUnavailable,
+              opensGlobalApp,
+              disabled: busy || !(opensGlobalApp ? canOpenApp : draftAvailable) || fileUnavailable,
               onSelect: () => {
-                if (!available()) return;
+                if (!isCurrent()) return;
                 if (direct)
                   void menuActions.current.launch({
                     serverName: server.serverName,
@@ -386,7 +400,7 @@ export function McpAppsControls({
                     entrypointType: entry.entrypoint.type,
                     ...(entry.entrypoint.type === 'file' ? { filePath } : {}),
                   });
-                else menuActions.current.open(server.serverName);
+                else if (canDraft()) menuActions.current.open(server.serverName);
               },
             };
           }) ?? []),
@@ -395,7 +409,7 @@ export function McpAppsControls({
           label: plugin.title,
           section: t('mcpAppsTitle'),
           icon: <PlusIcon className="h-4 w-4" />,
-          disabled: busy || !canDraft(),
+          disabled: busy || !draftAvailable,
           onSelect: () => {
             if (available()) menuActions.current.open();
           },
@@ -406,7 +420,10 @@ export function McpAppsControls({
       active = false;
       onMenuChange({ sessionId, items: [] });
     };
-  }, [apps, catalog, busy, canDraft, filePath, sessionId, onMenuChange, lifecycle]);
+  }, [
+    apps, catalog, busy, canOpenApp, canDraft, draftAvailable, filePath, sessionId, onMenuChange,
+    lifecycle,
+  ]);
   const dismiss = () => {
     // The launcher may already be unmounted, and controls can live in the
     // detached workspace document. Restore focus within that same workspace
@@ -622,7 +639,11 @@ export function McpAppsControls({
                                 <button
                                   type="button"
                                   className="group flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-40"
-                                  disabled={busy || !canDraft() || unavailable}
+                                  disabled={
+                                    busy ||
+                                    !(entry.entrypoint.type === 'global' ? canOpenApp : draftAvailable) ||
+                                    unavailable
+                                  }
                                   title={unavailable ? t('mcpAppsFileRequired') : entry.title}
                                   onClick={() =>
                                     void launch({

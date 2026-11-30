@@ -2437,16 +2437,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               : []
             : homeApps.menu.items
         }
-        appsDisabled={
-          !isEngineReady ||
-          Boolean(
-            currentSession &&
-            (isQuestionInputBlocked ||
-              !historyReadiness?.ready ||
-              historyReadiness.sessionKey !== currentGatewaySessionKey ||
-              currentSessionAgent?.enabled === false),
-          )
-        }
+        chatInputBlocked={Boolean(currentSession && isQuestionInputBlocked)}
+        appsDisabled={!isEngineReady || currentSessionAgent?.enabled === false}
         visible={isWorkspaceVisible}
         showAddressInput={!onNavigateBrowser}
         onNavigateBrowser={onNavigateBrowser}

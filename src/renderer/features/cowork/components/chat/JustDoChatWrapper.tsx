@@ -285,6 +285,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     engineReadyRef.current = engineReadiness.ready;
     const currentSession = useSelector(selectCurrentSession) as CoworkSession | null;
     const currentSessionId = currentSession?.id;
+    const canOpenMcpApp = !currentSession?.external?.readOnly && !currentSession?.branchCreationPending;
     const localPlaceholder = isLocalPlaceholderSession(currentSession);
     const activeProductSessionId = useRef(currentSessionId);
     const previousProductSessionId = useRef(currentSessionId);
@@ -454,7 +455,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       assertSessionMutationAllowed();
       const controller = controllerRef.current;
       const sessionKey = canonicalSessionKeyRef.current;
-      if (!controller || !currentSessionId || !sessionKey || !canDraftWidget())
+      if (!controller || !currentSessionId || !sessionKey || !canOpenMcpApp)
         throw new Error('Session unavailable');
       if (activeProductSessionId.current !== currentSessionId)
         throw new Error('App conversation changed');
@@ -483,7 +484,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       const context = captureMcpAppContext();
       if (!context) throw new Error('Native App session changed');
       return context;
-    }, [currentSessionId, canDraftWidget, assertSessionMutationAllowed, captureMcpAppContext]);
+    }, [currentSessionId, canOpenMcpApp, assertSessionMutationAllowed, captureMcpAppContext]);
     prepareAppRef.current = prepareMcpApp;
     const onboardMcpApp = useCallback(
       async (pluginId: string, signal: AbortSignal) => {
@@ -1263,6 +1264,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             apps={controller.mcpApps}
             prepare={prepareMcpApp}
             sessionId={currentSessionId}
+            canOpenApp={canOpenMcpApp}
             canDraft={canDraftWidget}
             addDraft={addMcpAppDraft}
             filePath={mcpAppFilePath}

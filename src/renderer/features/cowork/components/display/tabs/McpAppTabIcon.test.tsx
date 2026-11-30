@@ -71,15 +71,31 @@ test('App Tab icons use the admitted plugin rather than the content title or fil
   expect(container.querySelector('svg')).not.toBeNull();
 });
 
-test('reserved Tabs use the selected entry icon and loaded Tabs follow catalog removal', async () => {
+test('App Tabs keep their declared icon during loading and refresh, then follow catalog removal', async () => {
   const { apps, context, request } = fixture();
   const { container, rerender } = render(<McpAppTabIcon label="Loading" icons={[{ src }]} />);
   expect(container.querySelector('img')?.getAttribute('src')).toBe(src);
   expect(request).not.toHaveBeenCalled();
   await apps.discover();
   rerender(<McpAppTabIcon preview={preview()} context={context} label="Editor" />);
-  request.mockResolvedValueOnce({ servers: [] });
-  await act(() => apps.discover());
+  let finish!: (value: McpAppDiscovery) => void;
+  request.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+
+  let refresh!: Promise<McpAppDiscovery>;
+  act(() => {
+    refresh = apps.discover();
+  });
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(src);
+
+  await act(async () => {
+    finish({ servers: [] });
+    await refresh;
+  });
   expect(container.querySelector('img')).toBeNull();
   expect(container.querySelector('svg')).not.toBeNull();
   expect(request).toHaveBeenCalledTimes(2);
