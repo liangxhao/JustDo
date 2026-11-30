@@ -7,6 +7,8 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 import simpleImportSort from 'eslint-plugin-simple-import-sort';
 import globals from 'globals';
 
+const nativeDialogMessage = 'The desktop renderer disables native dialogs. Use an in-app dialog.';
+
 export default [
   // Global ignores
   {
@@ -16,7 +18,6 @@ export default [
       'node_modules/',
       'release/',
       'build/',
-      ,
       'sandbox/',
       'scripts/',
     ],
@@ -103,6 +104,28 @@ export default [
       'no-constant-condition': 'off',
       '@typescript-eslint/no-require-imports': 'off',
       '@typescript-eslint/ban-ts-comment': 'off',
+    },
+  },
+
+  {
+    files: ['src/renderer/**/*.{ts,tsx,mts,js,jsx,mjs}'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        {
+          globals: ['alert', 'confirm', 'prompt'].map(name => ({ name, message: nativeDialogMessage })),
+          checkGlobalObject: true,
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'MemberExpression:matches([property.name=/^(alert|confirm|prompt)$/], [computed=true][property.value=/^(alert|confirm|prompt)$/])' +
+            ':matches([object.property.name="defaultView"], [object.left.property.name="defaultView"], [object.left.expression.property.name="defaultView"], [object.right.property.name="defaultView"], [object.right.expression.property.name="defaultView"])',
+          message: nativeDialogMessage,
+        },
+      ],
     },
   },
 

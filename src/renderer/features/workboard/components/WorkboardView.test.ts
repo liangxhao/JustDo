@@ -28,6 +28,7 @@ vi.mock('../workboardService', () => ({
     resolveSession: vi.fn(),
     stopCard: vi.fn(),
     moveCard: vi.fn(),
+    deleteCard: vi.fn(),
   },
 }));
 
@@ -60,6 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('Workboard session selection', () => {
@@ -131,6 +133,44 @@ describe('Workboard session selection', () => {
 });
 
 describe('simplified workboard', () => {
+  it.each(['details', 'editor'] as const)(
+    'deletes the selected card from %s only after in-app confirmation',
+    async surface => {
+      vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const selected = card('selected');
+      const other = card('other');
+      let visible = [selected, other];
+      vi.mocked(workboardService.getSnapshot).mockImplementation(async () => snapshot(visible));
+      vi.mocked(workboardService.deleteCard).mockImplementation(async id => {
+        visible = visible.filter(entry => entry.id !== id);
+      });
+      mount();
+      const selectedTile = (await screen.findByRole('heading', { name: selected.title })).closest(
+        'article',
+      )!;
+      fireEvent.click(within(selectedTile).getByRole('button', { name: i18nService.t('workboardViewDetails') }));
+      if (surface === 'editor') {
+        fireEvent.click(screen.getByRole('button', { name: i18nService.t('workboardEdit') }));
+      }
+
+      const openDeleteConfirmation = () => {
+        fireEvent.click(screen.getByRole('button', { name: i18nService.t('delete') }));
+        return within(screen.getByRole('alertdialog', { name: i18nService.t('workboardDeleteConfirm') }));
+      };
+      fireEvent.click(openDeleteConfirmation().getByRole('button', { name: i18nService.t('cancel') }));
+      expect(workboardService.deleteCard).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+
+      const dialog = openDeleteConfirmation();
+      expect(workboardService.deleteCard).not.toHaveBeenCalled();
+      fireEvent.click(dialog.getByRole('button', { name: i18nService.t('delete') }));
+
+      await waitFor(() => expect(screen.queryByRole('heading', { name: selected.title })).toBeNull());
+      expect(workboardService.deleteCard).toHaveBeenCalledExactlyOnceWith(selected.id);
+      expect(screen.getByRole('heading', { name: other.title })).toBeTruthy();
+    },
+  );
+
   it('submits the displayed card version when confirming a result', async () => {
     const reviewed = { ...card('reviewed'), status: 'review' as const, updatedAt: 42 };
     vi.mocked(workboardService.getSnapshot).mockResolvedValue(snapshot([reviewed]));

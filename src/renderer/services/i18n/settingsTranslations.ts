@@ -462,8 +462,9 @@ export const settingsTranslations = {
     externalAgentsConfiguredMcpServers: '已配置的本地 MCP Server',
     externalAgentsConfiguredMcpServersDescription:
       '共享已启用的 stdio MCP Server；当前不包含 HTTP 或 SSE Server。',
+    externalAgentsFullAccessConfirmTitle: '确认启用完全访问？',
     externalAgentsFullAccessConfirm:
-      '完全访问允许外部 Agent 修改文件并执行命令。仅在你信任该 Agent 及其适配器时启用。是否继续？',
+      '完全访问允许外部 Agent 修改文件并执行命令。仅在你信任该 Agent 及其适配器时启用。',
     externalAgentsCliCommandLabel: 'CLI 入口：',
     externalAgentsTest: '测试',
     externalAgentsTestAll: '测试全部',
@@ -1586,8 +1587,9 @@ export const settingsTranslations = {
     externalAgentsConfiguredMcpServers: 'Configured local MCP servers',
     externalAgentsConfiguredMcpServersDescription:
       'Share enabled stdio MCP servers; HTTP and SSE servers are not currently included.',
+    externalAgentsFullAccessConfirmTitle: 'Enable full access?',
     externalAgentsFullAccessConfirm:
-      'Full access lets external agents modify files and run commands. Enable it only when you trust the agent and its adapter. Continue?',
+      'Full access lets external agents modify files and run commands. Enable it only when you trust the agent and its adapter.',
     externalAgentsCliCommandLabel: 'CLI command:',
     externalAgentsTest: 'Test',
     externalAgentsTestAll: 'Test all',

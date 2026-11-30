@@ -193,6 +193,143 @@ test('opens advanced app controls only in the workspace and restores focus on Es
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
+const onboardingCatalog: McpAppDiscovery = {
+  servers: [],
+  onboarding: [{ pluginId: 'reports', title: 'Reports setup' }],
+};
+
+test('confirms onboarding in its detached workspace with native dialogs disabled', async () => {
+  i18nService.setLanguage('en', { persist: false });
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const workspaceDocument = frame.contentDocument!;
+  const workspaceWindow = frame.contentWindow!;
+  const panel = workspaceDocument.body.appendChild(workspaceDocument.createElement('div'));
+  const workspace = within(workspaceDocument.body);
+  const nativeConfirm = vi.spyOn(workspaceWindow, 'confirm').mockReturnValue(false);
+  vi.mocked(openWorkspaceAppControls).mockImplementationOnce(entry => entry.attach(panel));
+  const apps = {
+    subscribe: () => () => {},
+    discover: async () => onboardingCatalog,
+  } as unknown as McpAppSession;
+  const context = { apps, isCurrent: () => true } as McpAppViewContext;
+  const prepare = vi.fn().mockResolvedValue(context);
+  const onOnboard = vi.fn();
+  const onMenuChange = vi.fn();
+
+  try {
+    render(
+      <McpAppsControls
+        apps={apps}
+        prepare={prepare}
+        sessionId="session"
+        canOpenApp
+        canDraft={() => true}
+        addDraft={vi.fn()}
+        onOnboard={onOnboard}
+        onMenuChange={onMenuChange}
+      />,
+    );
+    await waitFor(() => expect(onMenuChange.mock.lastCall?.[0].items).toHaveLength(1));
+    act(() => onMenuChange.mock.lastCall![0].items[0].onSelect());
+    const setup = workspace.getByRole('button', { name: 'Reports setup' });
+
+    setup.focus();
+    fireEvent.click(setup);
+    const dialog = workspace.getByRole('alertdialog', { name: 'Run setup guide' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    expect(workspace.queryByRole('alertdialog')).toBeNull();
+    expect(workspace.getByRole('button', { name: 'Reports setup' })).toBe(setup);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(onOnboard).not.toHaveBeenCalled();
+
+    fireEvent.click(setup);
+    expect(workspace.getByRole('alertdialog')).toBeTruthy();
+    act(() => {
+      panel.hidden = true;
+      vi.mocked(openWorkspaceAppControls).mock.lastCall![0].onDeactivate?.();
+    });
+    expect(workspace.queryByRole('alertdialog')).toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+
+    panel.hidden = false;
+    fireEvent.click(setup);
+    fireEvent.click(workspace.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(onOnboard).toHaveBeenCalledExactlyOnceWith('reports', expect.any(AbortSignal)),
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    nativeConfirm.mockRestore();
+    frame.remove();
+  }
+});
+
+test.each(['the catalog changes', 'the panel is deactivated and restored'])(
+  'drops confirmed onboarding when %s while preparing its session',
+  async reason => {
+    i18nService.setLanguage('en', { persist: false });
+    let refreshCatalog!: () => void;
+    vi.stubGlobal('electron', {
+      extensions: {
+        onChanged: (refresh: () => void) => {
+          refreshCatalog = refresh;
+          return () => {};
+        },
+      },
+    });
+    const apps = {
+      subscribe: () => () => {},
+      discover: vi.fn().mockResolvedValueOnce(onboardingCatalog).mockResolvedValue({
+        servers: [],
+        onboarding: [{ pluginId: 'analytics', title: 'Analytics setup' }],
+      }),
+    } as unknown as McpAppSession;
+    let finishPrepare!: (context: McpAppViewContext) => void;
+    const prepare = vi.fn(
+      () =>
+        new Promise<McpAppViewContext>(resolve => {
+          finishPrepare = resolve;
+        }),
+    );
+    const onOnboard = vi.fn();
+    render(
+      <LauncherFixture
+        apps={apps}
+        prepare={prepare}
+        sessionId="session"
+        canOpenApp
+        canDraft={() => true}
+        addDraft={vi.fn()}
+        onOnboard={onOnboard}
+      />,
+    );
+    await openApps();
+    fireEvent.click(screen.getByRole('button', { name: 'Reports setup' }));
+    const panel = screen.getByTestId('workspace-controls');
+    const workspace = within(panel);
+    fireEvent.click(workspace.getByRole('button', { name: 'Reports setup' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(prepare).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      if (reason === 'the catalog changes') refreshCatalog();
+      else {
+        panel.hidden = true;
+        vi.mocked(openWorkspaceAppControls).mock.lastCall![0].onDeactivate?.();
+        panel.hidden = false;
+      }
+      finishPrepare({ apps, isCurrent: () => true } as McpAppViewContext);
+    });
+
+    if (reason === 'the catalog changes') {
+      expect(workspace.getByRole('button', { name: 'Analytics setup' })).toBeTruthy();
+    }
+    expect(onOnboard).not.toHaveBeenCalled();
+  },
+);
+
 test('Escape restores the selected tab in the detached document after the launcher unmounts', async () => {
   i18nService.setLanguage('en', { persist: false });
   const frame = document.createElement('iframe');

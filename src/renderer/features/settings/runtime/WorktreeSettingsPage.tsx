@@ -7,6 +7,7 @@ import { useEngineReadiness } from '@/app/shell/startup/routing/useEngineReadine
 import { coworkService } from '@/features/cowork/coworkService';
 import { i18nService } from '@/services/i18n';
 import GitBranchIcon from '@/shared/components/icons/GitBranchIcon';
+import ConfirmationDialog from '@/shared/components/ui/ConfirmationDialog';
 import type { RootState } from '@/store';
 
 import EngineSettingsGate from '../EngineSettingsGate';
@@ -121,6 +122,7 @@ function WorktreeSettings() {
   );
   const [savingPreference, setSavingPreference] = useState(false);
   const [records, setRecords] = useState<ManagedWorktree[]>([]);
+  const [removalTarget, setRemovalTarget] = useState<ManagedWorktree | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -154,6 +156,7 @@ function WorktreeSettings() {
     active.current = true;
     if (engine.ready) void load();
     else {
+      setRemovalTarget(null);
       readGeneration.current += 1;
       refreshPending.current = true;
     }
@@ -187,7 +190,6 @@ function WorktreeSettings() {
 
   const remove = async (record: ManagedWorktree) => {
     if (!engineReady.current || mutationPending.current) return;
-    if (!window.confirm(t('worktreeRemoveConfirm'))) return;
     mutationPending.current = true;
     readGeneration.current += 1;
     setBusy(record.id);
@@ -198,6 +200,8 @@ function WorktreeSettings() {
       else if (!result.value.removed)
         setError(result.value.snapshotError || t('worktreeRemoveFailed'));
       else refreshPending.current = true;
+    } catch (error) {
+      setError(error instanceof Error ? error.message : t('worktreeRemoveFailed'));
     } finally {
       finishMutation();
     }
@@ -300,13 +304,26 @@ function WorktreeSettings() {
                   record={record}
                   disabled={busy !== null}
                   onRestore={record => void restore(record)}
-                  onRemove={record => void remove(record)}
+                  onRemove={setRemovalTarget}
                 />
               ))}
             </ul>
           )}
         </div>
       </section>
+      {engine.ready && removalTarget && (
+        <ConfirmationDialog
+          title={t('worktreeRemoveConfirm')}
+          description={removalTarget.path}
+          confirmLabel={t('worktreeRemove')}
+          danger
+          onCancel={() => setRemovalTarget(null)}
+          onConfirm={() => {
+            setRemovalTarget(null);
+            void remove(removalTarget);
+          }}
+        />
+      )}
     </div>
   );
 }

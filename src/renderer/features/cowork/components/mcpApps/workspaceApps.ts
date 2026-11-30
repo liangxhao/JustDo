@@ -39,6 +39,7 @@ export interface McpAppWorkspaceControlsEntry {
   icons?: readonly McpAppIcon[];
   isCurrent: () => boolean;
   attach: (element: HTMLElement | null) => void;
+  onDeactivate?: () => void;
   onClose: () => void;
 }
 export type McpAppWorkspaceItem =

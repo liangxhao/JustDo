@@ -499,24 +499,35 @@ test('returning to an App tab resumes its view after binding notifications, only
 });
 
 test('advanced controls attach only to the workspace and close by exact owner', () => {
-  const attach = vi.fn(),
-    onClose = vi.fn();
+  const attach = vi.fn();
+  const onDeactivate = vi.fn();
+  const onClose = vi.fn();
   const entry = {
     id: 'controls:session',
     sessionId: 'session',
     label: 'Tools',
     isCurrent: () => true,
     attach,
+    onDeactivate,
     onClose,
   };
-  function Fixture() {
+  function Fixture({ active = true }: { active?: boolean }) {
     const tabs = useMcpAppTabs('session', vi.fn(), vi.fn());
-    return <aside data-testid="sidebar">{tabs.panels(entry.id)}</aside>;
+    return <aside data-testid="sidebar">{tabs.panels(active ? entry.id : null)}</aside>;
   }
   const view = render(<Fixture />);
   act(() => openWorkspaceAppControls(entry));
   const target = attach.mock.calls[0][0];
   expect(screen.getByTestId('sidebar').contains(target)).toBe(true);
+  expect(onDeactivate).not.toHaveBeenCalled();
+  view.rerender(<Fixture active={false} />);
+  expect(target.hidden).toBe(true);
+  expect(target.isConnected).toBe(true);
+  expect(onDeactivate).toHaveBeenCalledOnce();
+  view.rerender(<Fixture />);
+  expect(target.hidden).toBe(false);
+  expect(attach).toHaveBeenCalledExactlyOnceWith(target);
+
   const replacement = { ...entry, onClose: vi.fn() };
   act(() => openWorkspaceAppControls(replacement));
   expect(onClose).toHaveBeenCalledOnce();

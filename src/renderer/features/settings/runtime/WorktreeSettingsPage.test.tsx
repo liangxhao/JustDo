@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import WorktreeSettingsPage from './WorktreeSettingsPage';
@@ -25,6 +25,7 @@ vi.mock('@/services/i18n', () => ({
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   mocks.updateConfig.mockReset();
   mocks.state.cowork.config.showWorktreeCheckbox = false;
@@ -144,7 +145,7 @@ test('lists native records and removes through the non-force Gateway action', as
       },
     },
   });
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.spyOn(window, 'confirm').mockReturnValue(false);
   render(<WorktreeSettingsPage />);
   await screen.findByRole('heading', { name: 'feature' });
   expect(screen.getByText('worktreeActive')).toBeTruthy();
@@ -153,7 +154,17 @@ test('lists native records and removes through the non-force Gateway action', as
     'E:\\state\\worktrees\\feature',
   );
   expect(screen.getByText('worktreeSourceProject').nextElementSibling?.textContent).toBe('E:\\project');
-  fireEvent.click(screen.getByRole('button', { name: 'worktreeRemove' }));
+  const removeButton = screen.getByRole('button', { name: 'worktreeRemove' });
+  fireEvent.click(removeButton);
+  const dialog = screen.getByRole('alertdialog', { name: 'worktreeRemoveConfirm' });
+  expect(within(dialog).getByText('E:\\state\\worktrees\\feature')).toBeTruthy();
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(remove).not.toHaveBeenCalled();
+
+  fireEvent.click(removeButton);
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'worktreeRemove' }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith('tree-1'));
   expect(remove).toHaveBeenCalledTimes(1);
 });
@@ -187,10 +198,10 @@ test('keeps a worktree visible when snapshot removal fails', async () => {
       },
     },
   });
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
   render(<WorktreeSettingsPage />);
   await screen.findByText('unfinished');
   fireEvent.click(screen.getByRole('button', { name: 'worktreeRemove' }));
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'worktreeRemove' }));
   expect((await screen.findByRole('alert')).textContent).toBe('Snapshot could not be saved');
   expect(screen.getByText('unfinished')).toBeTruthy();
   expect(remove).toHaveBeenCalledTimes(1);

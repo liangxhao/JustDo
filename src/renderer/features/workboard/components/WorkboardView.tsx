@@ -251,7 +251,6 @@ const WorkboardView: React.FC<Props> = ({ isSidebarCollapsed, onToggleSidebar, o
   };
 
   const deleteCard = async (card: WorkboardCard) => {
-    if (!window.confirm(i18nService.t('workboardDeleteConfirm'))) return;
     await mutate(() => workboardService.deleteCard(card.id));
     setDetailCardId(null);
   };

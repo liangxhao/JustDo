@@ -26,6 +26,7 @@ import type { McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/
 import type { McpAppSession } from '@/libs/openclaw-chat/gateway/mcp-app/mcp-app-session';
 import { decodeMcpAppLaunch } from '@/libs/openclaw-chat/pipeline/native-mcp-app';
 import { i18nService } from '@/services/i18n';
+import ConfirmationDialog from '@/shared/components/ui/ConfirmationDialog';
 
 import type { ComposerFeatureItem } from '../composer/ComposerFeatureMenu';
 import { decodeFileAppLaunch, findFileApp, openManagedFileApp, type OpenMcpAppFile } from './fileApps';
@@ -65,6 +66,14 @@ export interface McpAppComposerMenu {
   openFile?: OpenMcpAppFile;
 }
 
+interface OnboardingConfirmation {
+  pluginId: string;
+  owner: McpAppWorkspaceControlsEntry;
+  panel: HTMLElement;
+  panelRevision: number;
+  catalogRevision: number;
+}
+
 export function McpAppsControls({
   apps,
   prepare,
@@ -88,9 +97,11 @@ export function McpAppsControls({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [panelTarget, setPanelTarget] = useState<HTMLElement | null>(null);
+  const attachedPanel = useRef<HTMLElement | null>(null);
   const ownedControls = useRef<McpAppWorkspaceControlsEntry>();
   const [panelServer, setPanelServer] = useState<string>();
   const [catalog, setCatalog] = useState<McpAppDiscovery>();
+  const [onboardingConfirmation, setOnboardingConfirmation] = useState<OnboardingConfirmation>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [settings, setSettings] = useState<{ server: string; label: string; value: AppSettings }>();
@@ -104,6 +115,7 @@ export function McpAppsControls({
     version: 0,
     fileEpoch: 0,
     catalogRevision: 0,
+    panelRevision: 0,
     operations: new Set<AbortController>(),
   }).current;
   const root = useRef<HTMLDivElement>(null);
@@ -126,6 +138,7 @@ export function McpAppsControls({
     const refresh = () => {
       const own = ++lifecycle.catalogRevision;
       setCatalog(undefined);
+      setOnboardingConfirmation(undefined);
       // Discover only an already-bound native conversation. The mere presence
       // of these controls must not create a session or prepare a model send.
       void apps
@@ -192,6 +205,7 @@ export function McpAppsControls({
     run(async signal => {
       // Manual and event-driven reads share freshness so neither can restore an older catalog.
       const own = ++lifecycle.catalogRevision;
+      setOnboardingConfirmation(undefined);
       try {
         const value = await apps.discover(signal);
         if (!signal.aborted && own === lifecycle.catalogRevision) setCatalog(value);
@@ -242,10 +256,15 @@ export function McpAppsControls({
   const menuActions = useRef({ launch, open: (_server?: string) => setExpanded(true) });
   const appActions = useRef({ catalog, prepare, canOpenApp, canDraft });
   appActions.current = { catalog, prepare, canOpenApp, canDraft };
+  const invalidatePanelConfirmation = () => {
+    lifecycle.panelRevision++;
+    setOnboardingConfirmation(undefined);
+  };
   menuActions.current = {
     launch,
     open: server => {
       setPanelServer(server);
+      setOnboardingConfirmation(undefined);
       setSettings(undefined);
       setSearchServer(undefined);
       setResources(undefined);
@@ -263,16 +282,24 @@ export function McpAppsControls({
         isCurrent: () =>
           ownedControls.current === entry && revision === apps.discoveryRevision && canDraft(),
         attach: target => {
-          if (ownedControls.current === entry) setPanelTarget(target);
+          if (ownedControls.current !== entry || attachedPanel.current === target) return;
+          attachedPanel.current = target;
+          setPanelTarget(target);
+          invalidatePanelConfirmation();
+        },
+        onDeactivate: () => {
+          if (ownedControls.current === entry) invalidatePanelConfirmation();
         },
         onClose: () => {
           if (ownedControls.current !== entry) return;
           ownedControls.current = undefined;
+          attachedPanel.current = null;
           lifecycle.version++;
           for (const operation of lifecycle.operations) operation.abort();
           lifecycle.operations.clear();
           if (root.current) {
             setPanelTarget(null);
+            setOnboardingConfirmation(undefined);
             setExpanded(false);
             setBusy(false);
             setError('');
@@ -443,6 +470,25 @@ export function McpAppsControls({
     server => !panelServer || server.serverName === panelServer,
   );
   const onboarding = panelServer ? [] : catalog?.onboarding;
+  const confirmOnboarding = (confirmation: OnboardingConfirmation) => {
+    setOnboardingConfirmation(undefined);
+    const isCurrent = () =>
+      confirmation.owner.sessionId === sessionId &&
+      confirmation.owner.isCurrent() &&
+      confirmation.panel === attachedPanel.current &&
+      confirmation.panelRevision === lifecycle.panelRevision &&
+      confirmation.panel.isConnected &&
+      !confirmation.panel.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      confirmation.catalogRevision === lifecycle.catalogRevision &&
+      appActions.current.canDraft() &&
+      appActions.current.catalog?.onboarding?.some(
+        plugin => plugin.pluginId === confirmation.pluginId,
+      );
+    if (!isCurrent()) return;
+    void run(async signal => {
+      if (isCurrent()) await onOnboard(confirmation.pluginId, signal);
+    }, true);
+  };
   return (
     <div
       ref={root}
@@ -798,15 +844,15 @@ export function McpAppsControls({
                           className={`${APP_BUTTON} m-1`}
                           key={plugin.pluginId}
                           onClick={() => {
-                            if (
-                              !(region.current?.ownerDocument.defaultView ?? window).confirm(
-                                t('mcpAppsSetupConfirm'),
-                              )
-                            )
-                              return;
-                            void run(async signal => {
-                              await onOnboard(plugin.pluginId, signal);
-                            }, true);
+                            const owner = ownedControls.current;
+                            if (owner?.sessionId !== sessionId || !owner.isCurrent()) return;
+                            setOnboardingConfirmation({
+                              pluginId: plugin.pluginId,
+                              owner,
+                              panel: panelTarget,
+                              panelRevision: lifecycle.panelRevision,
+                              catalogRevision: lifecycle.catalogRevision,
+                            });
                           }}
                         >
                           <PlusIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -827,6 +873,15 @@ export function McpAppsControls({
           </>,
           panelTarget,
         )}
+      {onboardingConfirmation && (
+        <ConfirmationDialog
+          title={t('mcpAppsSetup')}
+          description={t('mcpAppsSetupConfirm')}
+          onCancel={() => setOnboardingConfirmation(undefined)}
+          onConfirm={() => confirmOnboarding(onboardingConfirmation)}
+          ownerDocument={onboardingConfirmation.panel.ownerDocument}
+        />
+      )}
       <NativeAppQuestions key={sessionId} sessionId={sessionId} prepare={prepare} />
     </div>
   );

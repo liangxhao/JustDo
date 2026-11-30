@@ -20,6 +20,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { i18nService } from '@/services/i18n';
+import ConfirmationDialog from '@/shared/components/ui/ConfirmationDialog';
 
 import {
   canCompleteWorkboardCard,
@@ -147,6 +148,7 @@ const WorkboardCardDetailsDrawer: React.FC<Props> = ({
 }) => {
   const [comment, setComment] = useState('');
   const [drawerWidth, setDrawerWidth] = useState(DRAWER_DEFAULT_WIDTH);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const archived = Boolean(card.metadata?.archivedAt);
@@ -701,7 +703,7 @@ const WorkboardCardDetailsDrawer: React.FC<Props> = ({
         )}
         <button
           type="button"
-          onClick={() => void onDelete().catch(() => undefined)}
+          onClick={() => setPendingDeleteId(card.id)}
           disabled={busy}
           className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-lg text-red-500 hover:bg-red-500/10 disabled:opacity-50"
           aria-label={i18nService.t('delete')}
@@ -710,6 +712,19 @@ const WorkboardCardDetailsDrawer: React.FC<Props> = ({
           <TrashIcon className="h-4 w-4" />
         </button>
       </footer>
+      {pendingDeleteId === card.id && (
+        <ConfirmationDialog
+          title={i18nService.t('workboardDeleteConfirm')}
+          description={card.title}
+          confirmLabel={i18nService.t('delete')}
+          danger
+          onCancel={() => setPendingDeleteId(null)}
+          onConfirm={() => {
+            setPendingDeleteId(null);
+            if (!busy) void onDelete().catch(() => undefined);
+          }}
+        />
+      )}
     </aside>
   );
 };

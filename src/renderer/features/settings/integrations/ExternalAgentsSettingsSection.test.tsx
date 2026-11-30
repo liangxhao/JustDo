@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createDefaultExternalAgentSettings } from '@shared/integrations/externalAgents';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import ExternalAgentsSettingsSection from './ExternalAgentsSettingsSection';
@@ -155,8 +155,8 @@ describe('ExternalAgentsSettingsSection', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  test('requires confirmation before selecting full access', () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  test('can select full access with native dialogs disabled, after in-app confirmation', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       bottom: 132,
       height: 32,
@@ -168,14 +168,28 @@ describe('ExternalAgentsSettingsSection', () => {
       y: 100,
       toJSON: () => ({}),
     });
-    const { onChange } = renderSection();
+    const { onChange, settings } = renderSection();
 
     const permissionSelect = document.getElementById('external-agent-permission-mode')!;
-    fireEvent.click(permissionSelect);
-    fireEvent.click(screen.getByRole('option', { name: 'externalAgentsPermissionFullAccess' }));
+    const requestFullAccess = () => {
+      fireEvent.click(permissionSelect);
+      fireEvent.click(screen.getByRole('option', { name: 'externalAgentsPermissionFullAccess' }));
+      return within(screen.getByRole('alertdialog', { name: 'externalAgentsFullAccessConfirmTitle' }));
+    };
 
-    expect(confirmSpy).toHaveBeenCalledWith('externalAgentsFullAccessConfirm');
+    const cancel = requestFullAccess().getByRole('button', { name: 'cancel' });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    fireEvent.click(cancel);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(permissionSelect));
+
+    const confirm = requestFullAccess().getByRole('button', { name: 'confirm' });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...settings, permissionMode: 'full-access' });
   });
 
   test('offers all permission modes and supported runtime controls', () => {

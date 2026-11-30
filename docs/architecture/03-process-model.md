@@ -32,6 +32,8 @@ Main 可在公共类型之上保留自己的存储字段，不能借此扩大公
 
 主 Renderer、图片预览与工作区 HTML 分别由 `src/renderer/index.html`、`image-preview.html` 和 `workspace.html` 构建。开发由 Vite 提供，安装版由 Main 的本机只读静态宿主提供打包 `dist` 资源。外部 guest 始终是另一权限域，即使视觉上位于同一侧栏。
 
+主窗口禁用浏览器原生 JavaScript 弹窗。需要用户确认的操作由 Renderer 在实际承载操作的窗口内展示确认框，收到确认后才调用原有操作入口。
+
 ### Preload 源码与独立入口
 
 所有应用 preload 源码、桥接辅助模块及单元测试集中在 `src/main/preload/`。`index.ts` 是主应用入口，不是导入其余桥的聚合模块。

@@ -32,6 +32,9 @@ function ControlsPanel({
     entry.attach(mount.current);
     return () => entry.attach(null);
   }, [entry]);
+  useLayoutEffect(() => {
+    if (!active) entry.onDeactivate?.();
+  }, [entry, active]);
   return (
     <div
       ref={mount}

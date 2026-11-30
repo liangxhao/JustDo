@@ -8,6 +8,7 @@ import {
 import React, { useEffect, useState } from 'react';
 
 import { i18nService } from '@/services/i18n';
+import ConfirmationDialog from '@/shared/components/ui/ConfirmationDialog';
 import Modal from '@/shared/components/ui/Modal';
 
 type Props = {
@@ -37,6 +38,7 @@ const WorkboardCardModal: React.FC<Props> = ({
   const [sessionKey, setSessionKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     setTitle(card?.title ?? '');
@@ -82,7 +84,7 @@ const WorkboardCardModal: React.FC<Props> = ({
   };
 
   const remove = async () => {
-    if (!onDelete || !window.confirm(i18nService.t('workboardDeleteConfirm'))) return;
+    if (!onDelete || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -241,10 +243,10 @@ const WorkboardCardModal: React.FC<Props> = ({
       </div>
       <div className="flex items-center justify-between border-t border-border px-5 py-4">
         <div>
-          {onDelete && (
+          {card && onDelete && (
             <button
               type="button"
-              onClick={() => void remove()}
+              onClick={() => setPendingDeleteId(card.id)}
               disabled={saving}
               className="rounded-lg px-3 py-2 text-sm font-medium text-red-500 hover:bg-red-500/10 disabled:opacity-50"
             >
@@ -270,6 +272,19 @@ const WorkboardCardModal: React.FC<Props> = ({
           </button>
         </div>
       </div>
+      {card && pendingDeleteId === card.id && (
+        <ConfirmationDialog
+          title={i18nService.t('workboardDeleteConfirm')}
+          description={card.title}
+          confirmLabel={i18nService.t('delete')}
+          danger
+          onCancel={() => setPendingDeleteId(null)}
+          onConfirm={() => {
+            setPendingDeleteId(null);
+            void remove();
+          }}
+        />
+      )}
     </Modal>
   );
 };

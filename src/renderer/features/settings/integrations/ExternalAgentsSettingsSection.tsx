@@ -16,11 +16,13 @@ import {
 import {
   EXTERNAL_AGENT_OPERATION_TIMEOUT_OPTIONS,
   type ExternalAgentId,
+  ExternalAgentPermissionMode,
   type ExternalAgentSettings,
 } from '@shared/integrations/externalAgents';
 import React, { useEffect, useRef, useState } from 'react';
 
 import { i18nService } from '@/services/i18n';
+import ConfirmationDialog from '@/shared/components/ui/ConfirmationDialog';
 import ThemedSelect from '@/shared/components/ui/ThemedSelect';
 
 import ExternalAgentBrandIcon from './ExternalAgentBrandIcon';
@@ -99,6 +101,7 @@ const ExternalAgentsSettingsSection: React.FC<Props> = ({
   onRetry,
 }) => {
   const testBusyRef = useRef(false);
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
   const [testingAgentId, setTestingAgentId] = useState<ExternalAgentId | null>(null);
   const [testingStartedAt, setTestingStartedAt] = useState<number | null>(null);
   const [testingElapsedSeconds, setTestingElapsedSeconds] = useState(0);
@@ -262,28 +265,28 @@ const ExternalAgentsSettingsSection: React.FC<Props> = ({
                   value={settings.permissionMode}
                   onChange={value => {
                     if (
-                      value === 'full-access' &&
-                      settings.permissionMode !== 'full-access' &&
-                      !window.confirm(i18nService.t('externalAgentsFullAccessConfirm'))
+                      value === ExternalAgentPermissionMode.FullAccess &&
+                      settings.permissionMode !== ExternalAgentPermissionMode.FullAccess
                     ) {
+                      setConfirmFullAccess(true);
                       return;
                     }
                     onChange({
                       ...settings,
-                      permissionMode: value as ExternalAgentSettings['permissionMode'],
+                      permissionMode: value as ExternalAgentPermissionMode,
                     });
                   }}
                   options={[
                     {
-                      value: 'deny-all',
+                      value: ExternalAgentPermissionMode.DenyAll,
                       label: i18nService.t('externalAgentsPermissionDenyAll'),
                     },
                     {
-                      value: 'read-only',
+                      value: ExternalAgentPermissionMode.ReadOnly,
                       label: i18nService.t('externalAgentsPermissionReadOnly'),
                     },
                     {
-                      value: 'full-access',
+                      value: ExternalAgentPermissionMode.FullAccess,
                       label: i18nService.t('externalAgentsPermissionFullAccess'),
                     },
                   ]}
@@ -570,6 +573,17 @@ const ExternalAgentsSettingsSection: React.FC<Props> = ({
           })}
         </div>
       </section>
+      {confirmFullAccess && (
+        <ConfirmationDialog
+          title={i18nService.t('externalAgentsFullAccessConfirmTitle')}
+          description={i18nService.t('externalAgentsFullAccessConfirm')}
+          onCancel={() => setConfirmFullAccess(false)}
+          onConfirm={() => {
+            setConfirmFullAccess(false);
+            onChange({ ...settings, permissionMode: ExternalAgentPermissionMode.FullAccess });
+          }}
+        />
+      )}
     </div>
   );
 };
