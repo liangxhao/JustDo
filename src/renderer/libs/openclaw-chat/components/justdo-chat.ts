@@ -51,6 +51,7 @@ import {
   materializeDisclosureContents,
 } from '@/libs/openclaw-chat/components/timeline/disclosure-content';
 import { historyViewport, type HistoryViewportHandle } from '@/libs/openclaw-chat/components/timeline/history-viewport';
+import { runProgressLabelKey } from '@/libs/openclaw-chat/components/timeline/run-progress-label';
 import { AutomaticErrorRetryPresentationController } from '@/libs/openclaw-chat/controllers/automatic-error-retry-presentation';
 import { ChatScrollController } from '@/libs/openclaw-chat/controllers/chat-scroll-controller';
 import { HistoryDisclosureState } from '@/libs/openclaw-chat/controllers/history-disclosure-state';
@@ -1103,7 +1104,7 @@ export class JustDoChatElement extends LitElement {
           >
             <div class="sr-only" role="status" aria-live="polite">
               ${retryWaiting ? nothing : ctrl?.state.runActivity?.stage === 'waiting-continuation'
-                ? i18nService.t('coworkWorkingWaitingContinuation')
+                ? i18nService.t(runProgressLabelKey(ctrl.state.runActivity.stage, ctrl.state.runActivity))
                 : activeTurn && (activeTurn.status !== 'error' || !hiddenRetryRunIds.has(activeTurn.runId))
                   ? i18nService.t(this.activeTurnStatusKey(activeTurn)) : nothing}
             </div>

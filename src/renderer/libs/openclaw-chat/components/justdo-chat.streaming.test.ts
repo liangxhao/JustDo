@@ -518,6 +518,36 @@ describe('justdo-chat direct-property streaming', () => {
     expect(footer?.textContent).toContain('Worked for 2s');
   });
 
+  test('shows and announces when a native chat turn is waiting for subtasks', async () => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    const handle = gatewayEventHandler(controller);
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+
+    const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
+    for (const [index, data] of [
+      { ...tool, phase: 'start' },
+      { ...tool, phase: 'result', result: { details: {
+        status: 'already_pending',
+        pendingChildren: [{ runId: 'child-run', childSessionKey: 'agent:main:subagent:child', state: 'running', wakeArmed: true }],
+      } } },
+    ].entries()) {
+      handle({ event: 'agent', payload: {
+        sessionKey: controller.state.sessionKey, runId: 'native-wait', seq: index + 1, stream: 'tool', data,
+      } });
+    }
+    await frames.drain(chat);
+    await chat.updateComplete;
+
+    const label = i18nService.t('coworkWorkingWaitingSubtasks');
+    expect(chat.shadowRoot?.querySelector('.chat-working-indicator__label')?.textContent?.trim()).toBe(label);
+    expect(chat.shadowRoot?.querySelector('[role="status"].sr-only')?.textContent?.trim()).toBe(label);
+  });
+
   test('renders an accessible waiting row while a standalone consumer is streaming', async () => {
     const frames = createAnimationFrameHarness();
     const chat = document.createElement('justdo-chat') as JustDoChatElement;

@@ -47,9 +47,15 @@ export type RunProgressDetail =
   | { kind: 'model-activity' }
   | { kind: 'tool'; toolCallId: string; name: string; outputChars?: number; summary?: string };
 
+export interface RunContinuation {
+  toolCallId: string;
+  waitingForSubtasks: boolean;
+}
+
 export interface RunActivityOptions {
   modelActivity?: boolean;
   yielded?: true;
+  continuation?: RunContinuation;
   provider?: string;
   model?: string;
   retryReason?: unknown;
@@ -69,6 +75,7 @@ export interface RunActivity {
   lastModelActivityAt: number | null;
   hasRunningTool: boolean;
   yielded?: true;
+  continuation?: RunContinuation;
   provider?: string;
   model?: string;
   retryReason?: RunRetryReason;
@@ -201,6 +208,9 @@ export function advanceRunActivity(
   next.hasRunningTool = hasRunningTool;
   if (options.yielded) next.yielded = true;
   else if (stage !== 'waiting-continuation') delete next.yielded;
+  if (stage !== 'waiting-continuation') delete next.continuation;
+  else if (options.continuation) next.continuation = options.continuation;
+  else if (options.yielded && !activity.yielded) delete next.continuation;
   if (options.provider) next.provider = options.provider;
   if (options.model) next.model = options.model;
   delete next.retryAttempt;
@@ -229,12 +239,15 @@ export function retainYieldedActivity(
   activity: RunActivity | null,
   runId: string | null,
   yielded?: true,
+  continuation?: RunContinuation,
 ): RunActivity | null {
   if (!runId) return null;
   const current = activity?.runId === runId ? activity : null;
   if (current?.yielded) return current;
   return yielded
-    ? advanceRunActivity(current ?? createRunActivity(runId, Date.now()), 'waiting-continuation', { yielded }, false)
+    ? advanceRunActivity(
+        current ?? createRunActivity(runId, Date.now()), 'waiting-continuation', { yielded, continuation }, false,
+      )
     : null;
 }
 

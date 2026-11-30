@@ -76,7 +76,7 @@ import { type ToolResultScope, withToolResultScope } from '../tools/tool-result-
 import { renderCompactionMessage } from './compaction-divider';
 import { disclosureContent } from './disclosure-content';
 import { REVIEW_OPEN_EVENT } from './review-navigation';
-import { retryProgressDetail, runProgressDetail, runProgressLabelKeys } from './run-progress-label';
+import { retryProgressDetail, runProgressDetail, runProgressLabelKey } from './run-progress-label';
 
 function renderSummaryMetrics(item: ProcessSummaryTimelineItem): TemplateResult {
   const metrics = [
@@ -908,7 +908,7 @@ export function renderTimelineItem(
     const retryAt = item.retry?.retryAt ??
       (item.activity?.retryReason === 'settled_finalization' ? item.activity.retryAt : undefined);
     const labelKey = item.labelKey ?? (retryAt !== undefined && now >= retryAt
-      ? 'coworkErrorRetryPreparing' : runProgressLabelKeys[item.stage ?? 'starting']);
+      ? 'coworkErrorRetryPreparing' : runProgressLabelKey(item.stage, item.activity));
     return renderReadingIndicatorGroup({
       showAvatar,
       assistantAvatar,

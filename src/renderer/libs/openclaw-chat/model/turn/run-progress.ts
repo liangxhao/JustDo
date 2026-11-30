@@ -1,6 +1,6 @@
-import type { ToolItem } from '../chat-transcript-state';
-import { isWaitingSessionsYield } from '../tools/tool-lifecycle';
-import type { RunActivityOptions, RunProgressStage } from './run-activity';
+import type { AssistantTurn, ToolItem } from '../chat-transcript-state';
+import { isSessionsYieldTool, isSubtaskYield, isWaitingSessionsYield } from '../tools/tool-lifecycle';
+import type { RunActivity, RunActivityOptions, RunContinuation, RunProgressStage } from './run-activity';
 
 export const RUN_STREAM_PROGRESS_ITEM_ID = 'run-stream-progress';
 export const RUN_REQUEST_ACTIVITY_ITEM_ID = 'run-request-activity';
@@ -58,6 +58,37 @@ export function readRunningToolActivity(
         }
       : {}),
   };
+}
+
+/** Attach display evidence to the most recent admitted tool at the point the run enters a wait. */
+export function readRunContinuation(
+  turn: AssistantTurn | null,
+  runId: string | null,
+  gatewayServer: unknown,
+  activity: RunActivity | null,
+  yielded?: true,
+): RunContinuation | undefined {
+  if (!turn || turn.runId !== runId) return;
+  if (activity?.runId === runId && activity.yielded && activity.continuation)
+    return refineRunContinuation(activity, turn, gatewayServer)?.continuation;
+  const tool = [...turn.items].reverse().find(item => item.type === 'tool');
+  if (!tool || tool.agentSequenceUnconfirmed || !isSessionsYieldTool(tool.name)) return;
+  return { toolCallId: tool.toolCallId, waitingForSubtasks: isSubtaskYield(tool, gatewayServer, yielded) };
+}
+
+/** A delayed result can decorate the bound wait without changing its stage or activity time. */
+export function refineRunContinuation(
+  activity: RunActivity | null,
+  turn: AssistantTurn | null,
+  gatewayServer: unknown,
+): RunActivity | null {
+  const continuation = activity?.continuation;
+  if (!activity || activity.stage !== 'waiting-continuation' || !continuation ||
+      continuation.waitingForSubtasks || turn?.runId !== activity.runId) return activity;
+  const tool = turn.toolById.get(continuation.toolCallId);
+  return tool && isSubtaskYield(tool, gatewayServer, activity.yielded)
+    ? { ...activity, continuation: { ...continuation, waitingForSubtasks: true } }
+    : activity;
 }
 
 export function readCommandOutputActivity(

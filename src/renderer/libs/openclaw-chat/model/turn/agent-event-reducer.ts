@@ -31,6 +31,8 @@ import {
   hasToolResultPayload,
   inferSessionsYieldInput,
   isSessionsYieldTool,
+  readSessionsYieldReceipt,
+  readYieldWithoutMessageWait,
 } from '../tools/tool-lifecycle';
 import { readToolPresentation } from '../tools/tool-presentation';
 import { projectAssistantTextScope, recordAssistantTextScope } from './assistant-text-scope';
@@ -316,6 +318,12 @@ function isTerminalToolEvent(event: NormalizedAgentEvent): boolean {
   return phase === 'result' || phase === 'error' || phase === 'failed';
 }
 
+function readYieldStart(event: NormalizedAgentEvent, name: string): boolean | undefined {
+  return event.data.phase === 'start' && isSessionsYieldTool(name)
+    ? readYieldWithoutMessageWait(event.data.args)
+    : undefined;
+}
+
 function fillsMissingToolInput(turn: AssistantTurn, event: NormalizedAgentEvent): boolean {
   if (event.stream !== 'tool' || event.deliveryEvent !== 'session.tool') return false;
   const normalized = normalizeToolEvent(event.data);
@@ -323,9 +331,9 @@ function fillsMissingToolInput(turn: AssistantTurn, event: NormalizedAgentEvent)
   return (
     existing !== undefined &&
     existing.status !== 'running' &&
-    existing.input === undefined &&
-    normalized.input !== undefined &&
-    normalized.input !== null
+    ((existing.input === undefined && normalized.input !== undefined && normalized.input !== null) ||
+      (existing.yieldWithoutMessageWait === undefined &&
+        readYieldStart(event, existing.name === 'tool' ? normalized.name : existing.name) !== undefined))
   );
 }
 
@@ -1174,6 +1182,7 @@ function reduceTool(
   const existing = turn.toolById.get(toolCallId);
   if (event.data.phase === 'input_delta') return false;
   const resolved = normalizeToolEvent(event.data, existing?.name ?? 'tool');
+  const yieldWithoutMessageWait = readYieldStart(event, resolved.name);
   const resolvedInput =
     resolved.input ??
     existing?.input ??
@@ -1189,6 +1198,9 @@ function reduceTool(
     resolved.status === 'completed' &&
     !sessionsYieldHasPayload;
   const status = outputlessSessionsYieldResult ? 'running' : resolved.status;
+  const yieldReceipt = isTerminalToolEvent(event) && status === 'completed' && isSessionsYieldTool(resolved.name)
+    ? readSessionsYieldReceipt(resolved.output)
+    : undefined;
 
   if (existing) {
     if (backfill && existing.agentSequencePending !== true && existing.lastSeq >= event.agentSeq) {
@@ -1196,7 +1208,8 @@ function reduceTool(
       // Fill missing invocation details while retaining the terminal result.
       if (fillsMissingToolInput(turn, event)) {
         restoreSnapshotToolParent(turn, event);
-        existing.input = resolved.input;
+        existing.input ??= resolved.input;
+        if (yieldWithoutMessageWait !== undefined) existing.yieldWithoutMessageWait = yieldWithoutMessageWait;
         if (existing.name === 'tool') existing.name = resolved.name;
         return true;
       }
@@ -1206,6 +1219,8 @@ function reduceTool(
     const preserveExistingTerminal = backfill && existing.status !== 'running';
     confirmRecoveredToolSequence(turn, existing, event.agentSeq, event.timestamp);
     if (!preserveExistingTerminal || existing.name === 'tool') existing.name = resolved.name;
+    if (yieldWithoutMessageWait !== undefined) existing.yieldWithoutMessageWait = yieldWithoutMessageWait;
+    if (yieldReceipt !== undefined) existing.yieldReceipt = yieldReceipt;
     if (
       resolvedInput !== undefined &&
       resolvedInput !== null &&
@@ -1258,6 +1273,8 @@ function reduceTool(
     toolCallId,
     name: resolved.name,
     presentation: readToolPresentation(event.data),
+    ...(yieldWithoutMessageWait !== undefined ? { yieldWithoutMessageWait } : {}),
+    ...(yieldReceipt !== undefined ? { yieldReceipt } : {}),
     ...(resolvedInput !== undefined && resolvedInput !== null ? { input: resolvedInput } : {}),
     ...(normalized.output !== null && !outputlessSessionsYieldResult
       ? { output: normalized.output }
@@ -1366,6 +1383,8 @@ export function reduceAgentEvent(
     // terminal owner fence still protects status, output, and later payload updates.
     restoreSnapshotToolParent(previousTurn!, event);
     confirmRecoveredToolSequence(previousTurn!, lateStartTool, event.agentSeq, event.timestamp);
+    const yieldWithoutMessageWait = readYieldStart(event, lateStartTool.name);
+    if (yieldWithoutMessageWait !== undefined) lateStartTool.yieldWithoutMessageWait = yieldWithoutMessageWait;
     state.revision += 1;
     return 'applied';
   }

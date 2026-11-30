@@ -157,8 +157,10 @@ import {
 } from '@/libs/openclaw-chat/model/turn/run-activity';
 import {
   readCommandOutputActivity,
+  readRunContinuation,
   readRunningToolActivity,
   readRunProgress,
+  refineRunContinuation,
 } from '@/libs/openclaw-chat/model/turn/run-progress';
 import {
   persistFailedRun,
@@ -728,17 +730,20 @@ export class ChatController {
       activity.runId = runId;
     }
     const stageChanged = activity.stage !== stage;
+    const activeTurn = this.state.transcript.activeTurn;
+    const continuation = stage === 'waiting-continuation'
+      ? readRunContinuation(activeTurn, runId, this.state.hello?.server, activity, options.yielded)
+      : undefined;
     activity = advanceRunActivity(
       activity,
       stage,
-      { ...options, at },
-      [...(this.state.transcript.activeTurn?.toolById.values() ?? [])].some(
+      { ...options, at, continuation },
+      [...(activeTurn?.toolById.values() ?? [])].some(
         tool => tool.status === 'running',
       ),
     );
     this.state.runActivity = activity;
     const modelRef = modelRefFromIdentity(activity.model, activity.provider);
-    const activeTurn = this.state.transcript.activeTurn;
     if (
       modelRef &&
       activeTurn &&
@@ -1801,7 +1806,14 @@ export class ChatController {
     }
 
     const yieldedActivity = payload.state === 'final'
-      ? retainYieldedActivity(cached.runActivity, payload.runId, payload.yielded)
+      ? retainYieldedActivity(
+        cached.runActivity, payload.runId, payload.yielded,
+        payload.yielded
+          ? readRunContinuation(
+            cached.transcript.activeTurn, payload.runId, this.state.hello?.server, cached.runActivity, payload.yielded,
+          )
+          : undefined,
+      )
       : null;
     if (!yieldedActivity) this.finishTurnTimingForSession(sessionKey, payload.state, payload.runId);
     let terminalMessage =
@@ -1930,6 +1942,11 @@ export class ChatController {
     }
     if (progress && event.agentSeq > previousHighWater) {
       const { stage, ...options } = progress;
+      const continuation = stage === 'waiting-continuation'
+        ? readRunContinuation(
+          cached.transcript.activeTurn, event.runId, this.state.hello?.server, cached.runActivity, options.yielded,
+        )
+        : undefined;
       cached.chatSending = true;
       cached.chatRunId = event.runId;
       cached.runActivity = advanceRunActivity(
@@ -1937,7 +1954,7 @@ export class ChatController {
           ? cached.runActivity
           : createRunActivity(event.runId, event.timestamp),
         stage,
-        { ...options, at: options.at ?? event.timestamp },
+        { ...options, at: options.at ?? event.timestamp, continuation },
         [...(tools?.values() ?? [])].some(tool => tool.status === 'running'),
       );
     }
@@ -2223,6 +2240,11 @@ export class ChatController {
       if (event.agentSeq > previousHighWater) {
         this.handleAgentEvent(event);
       } else {
+        const activity = this.state.runActivity;
+        if (event.stream === 'tool' && (phase === 'start' || phase === 'result') &&
+            activity?.continuation && activity.continuation.toolCallId === event.data.toolCallId) {
+          this.state.runActivity = refineRunContinuation(activity, turn, this.state.hello?.server);
+        }
         this.notifyStream('terminal');
       }
       return;

@@ -38,14 +38,18 @@ import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/pr
 import {
   hasToolResultPayload,
   isSessionsYieldTool,
+  readSessionsYieldReceipt,
 } from '@/libs/openclaw-chat/model/tools/tool-lifecycle';
 import {
   asToolRecord,
   isNativeToolResultMessage,
   isToolCallRecord,
+  isToolResultType,
   readToolCallId,
+  readToolError,
   readToolInput,
   readToolName,
+  readToolOutput,
   unwrapToolMessage,
 } from '@/libs/openclaw-chat/model/tools/tool-message-adapter';
 import { readToolPresentation } from '@/libs/openclaw-chat/model/tools/tool-presentation';
@@ -53,8 +57,8 @@ import {
   confirmRecoveredToolSequence,
   hydrateToolPrecedingSegments,
 } from '@/libs/openclaw-chat/model/turn/agent-event-reducer';
-import { type RunProgressStage } from '@/libs/openclaw-chat/model/turn/run-activity';
-import { readRunningToolActivity } from '@/libs/openclaw-chat/model/turn/run-progress';
+import type { RunActivityOptions, RunProgressStage } from '@/libs/openclaw-chat/model/turn/run-activity';
+import { readRunningToolActivity, refineRunContinuation } from '@/libs/openclaw-chat/model/turn/run-progress';
 import {
   hydrateGatewayHistoryForDisplay,
   projectGatewayHistoryForDisplay,
@@ -104,13 +108,7 @@ export interface ChatControllerHistoryContext {
   readonly updateRunActivity: (
     runId: string,
     stage: RunProgressStage,
-    options?: {
-      modelActivity?: boolean;
-      provider?: string;
-      model?: string;
-      retryReason?: unknown;
-      at?: number;
-    },
+    options?: RunActivityOptions,
   ) => void;
   readonly notifyStream: (kind?: ChatStreamUpdateKind) => void;
   readonly notify: () => void;
@@ -329,6 +327,28 @@ function restoreActiveToolParentsFromHistory(
   return changed;
 }
 
+function readOwnedYieldReceipt(messages: readonly unknown[], toolCallId: string): ToolItem['yieldReceipt'] {
+  let source: Record<string, unknown> | undefined;
+  for (const value of messages) {
+    const message = unwrapToolMessage(value);
+    if (!message) continue;
+    const candidates = message.role !== 'custom'
+      ? [message]
+      : (Array.isArray(message.content) ? message.content : []).map(asToolRecord)
+        .filter(block => block !== null && isToolResultType(block.type));
+    for (const candidate of candidates) {
+      if (!candidate || readToolCallId(candidate) !== toolCallId) continue;
+      if (source) return; // Multiple native rows cannot prove which result belongs to the invocation.
+      source = candidate;
+    }
+  }
+  if (!source) return;
+  const toolName = readToolName(source);
+  if (toolName !== 'tool' && !isSessionsYieldTool(toolName)) return;
+  const output = readToolOutput(source);
+  if (!readToolError(source, output).failed) return readSessionsYieldReceipt(output);
+}
+
 export function hydrateActiveToolItemsFromHistory(
   this: ChatControllerHistoryContext,
   messages: unknown[],
@@ -358,10 +378,11 @@ export function hydrateActiveToolItemsFromHistory(
   );
   const authoritativeSegmentsByToolId = precedingSegmentsByToolCallId(activeRunMessages);
   const authoritativeToolResultIds = toolResultCallIds(activeRunMessages);
-  const ownedToolResults = toolResultCallIds(activeRunMessages.filter(value =>
+  const ownedResultMessages = activeRunMessages.filter(value =>
     readExplicitMessageRunId(value) === activeTurn.runId && readOpenClawMessageSeq(value) !== null &&
     isNativeToolResultMessage(value),
-  ));
+  );
+  const ownedToolResults = toolResultCallIds(ownedResultMessages);
   const childByMissingParent = childrenByMissingToolParent(activeTurn);
   let nativeCalls: ReturnType<typeof readUniqueNativeToolCalls> | undefined;
   const readNativeCalls = () => (nativeCalls ??= readUniqueNativeToolCalls(activeRunMessages, activeTurn.runId));
@@ -383,6 +404,14 @@ export function hydrateActiveToolItemsFromHistory(
       ? persistedImages
       : undefined;
     let liveTool = activeTurn.toolById.get(toolCallId);
+    if (hasOwnedResult && liveTool && !liveTool.agentSequenceUnconfirmed &&
+        liveTool.yieldReceipt === undefined && isSessionsYieldTool(liveTool.name)) {
+      const receipt = readOwnedYieldReceipt(ownedResultMessages, toolCallId);
+      if (receipt) {
+        liveTool.yieldReceipt = receipt;
+        changed = true;
+      }
+    }
     if (!liveTool) {
       const child = childByMissingParent.get(toolCallId);
       if (child && readNativeCalls().get(toolCallId) === null) continue;
@@ -544,6 +573,8 @@ export function publishActiveToolHistoryRepair(
     });
   if (currentStage !== 'waiting-continuation' || resumesTentativeYield) {
     this.updateRunActivity(activeTurn.runId, stage !== 'running-tool' && preservesLiveStage ? currentStage : stage);
+  } else {
+    this.state.runActivity = refineRunContinuation(activity, activeTurn, this.state.hello?.server);
   }
   // Tool starts and terminal history rows must bypass streaming throttling
   // so the repaired card and its waiting status change appear together.

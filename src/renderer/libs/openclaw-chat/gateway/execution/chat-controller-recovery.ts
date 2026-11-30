@@ -45,6 +45,7 @@ import {
 } from '@/libs/openclaw-chat/model/turn/run-activity';
 import {
   readCommandOutputActivity,
+  readRunContinuation,
   readRunningToolActivity,
   readRunProgress,
 } from '@/libs/openclaw-chat/model/turn/run-progress';
@@ -1766,8 +1767,14 @@ export function handleFinal(
     }
   }
   this.rememberRunModel(payload.message, payload.runId, true);
-  const yieldedActivity = payload.runId && this.state.transcript.activeTurn?.runId === payload.runId
-    ? retainYieldedActivity(this.state.runActivity, payload.runId, payload.yielded)
+  const activeTurn = this.state.transcript.activeTurn;
+  const yieldedActivity = payload.runId && activeTurn?.runId === payload.runId
+    ? retainYieldedActivity(
+      this.state.runActivity, payload.runId, payload.yielded,
+      payload.yielded
+        ? readRunContinuation(activeTurn, payload.runId, this.state.hello?.server, this.state.runActivity, payload.yielded)
+        : undefined,
+    )
     : null;
   if (!yieldedActivity) this.finishCurrentTurnTiming('final', payload.runId);
   const baselineMessageSeq = readLatestOpenClawMessageSeq(this.state.chatMessages);

@@ -3,7 +3,7 @@ import { i18nService } from '@/services/i18n';
 import type { RunActivity, RunProgressStage, RunRetryProgress } from '../../model/turn/run-activity';
 import { resolveToolDisplay } from '../tools/tool-display';
 
-export const runProgressLabelKeys = {
+const runProgressLabelKeys = {
   starting: 'coworkWorkingStarting',
   queued: 'coworkWorkingQueued',
   preparing: 'coworkWorkingPreparing',
@@ -21,6 +21,15 @@ export const runProgressLabelKeys = {
   'running-tool': 'coworkWorkingTool',
   retrying: 'coworkWorkingRetrying',
 } as const satisfies Record<RunProgressStage, string>;
+
+export function runProgressLabelKey(
+  stage: RunProgressStage = 'starting',
+  activity?: Readonly<RunActivity>,
+): string {
+  return stage === 'waiting-continuation' && activity?.continuation?.waitingForSubtasks
+    ? 'coworkWorkingWaitingSubtasks'
+    : runProgressLabelKeys[stage];
+}
 
 const format = (key: string, value: number, field = 'count') =>
   i18nService.t(key).replace(`{${field}}`, value.toLocaleString(i18nService.getLanguage()));

@@ -39,6 +39,10 @@ export interface ToolItem extends BaseTurnItem {
   historyCompletedAt?: number;
   /** The yielded display closed before this tool reported its result. */
   completionInferredAtYield?: true;
+  /** Explicit native sessions_yield invocation arguments, when delivered. */
+  yieldWithoutMessageWait?: boolean;
+  /** Wait evidence from an admitted native result, independent of merged tool display output. */
+  yieldReceipt?: 'yielded' | 'yielded-for-subtasks' | 'pending-subtasks';
   input?: unknown;
   output?: string;
   /** Sanitized native item progress; separate from the authoritative result. */

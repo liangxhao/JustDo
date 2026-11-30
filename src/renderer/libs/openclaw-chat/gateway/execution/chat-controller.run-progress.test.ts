@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import { runProgressDetail } from '../../components/timeline/run-progress-label';
+import { runProgressDetail, runProgressLabelKey } from '../../components/timeline/run-progress-label';
 import { createChatTranscriptState } from '../../model/chat-transcript-state';
 import { projectTurnItems } from '../../model/timeline/project-turn-items';
 import { projectWaitingStatus, RUN_PROBE_INTERVAL_MS, RUN_STALL_NOTICE_MS } from '../../model/turn/run-activity';
@@ -720,6 +720,194 @@ describe('quiet foreground run recovery', () => {
 });
 
 describe('native run progress through the chat controller', () => {
+  test.each([
+    { version: '2026.10.7', args: {}, status: 'yielded', subtasks: true },
+    { version: '2026.10.7', args: {}, status: 'yielded', codex: true, subtasks: true },
+    { version: '2026.10.7', args: {}, status: 'yielded', codex: true, finalOnly: true, subtasks: true },
+    { version: '2026.10.7', args: { waitFor: 'message' }, status: 'yielded', subtasks: false },
+    { version: '2026.10.7', status: 'yielded', subtasks: false },
+    { version: '2026.11.10', args: {}, status: 'yielded', subtasks: false },
+    { status: 'already_pending', child: { state: 'completing', wakeArmed: true }, subtasks: true },
+    { status: 'already_pending', child: { state: 'running', wakeArmed: true }, codex: true, subtasks: true },
+    { status: 'already_pending', child: { state: 'running', wakeArmed: false }, subtasks: false },
+    { status: 'already_pending', child: { state: 'paused', wakeArmed: true }, subtasks: false },
+  ])('labels an admitted continuation using its native wait evidence (%j)', ({
+    version, args, status, child, codex, finalOnly, subtasks,
+  }) => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version } };
+    const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
+    emit('tool', { ...tool, phase: 'start', args });
+    const details = {
+      status,
+      ...(child ? { pendingChildren: [{ childSessionKey: 'agent:main:subagent:child', runId: 'child-run', ...child }] } : {}),
+    };
+    const result = codex ? { content: [{ type: 'text', text: JSON.stringify(details) }] } : { details };
+    emit('tool', { ...tool, phase: 'result', result });
+
+    const label = () => {
+      const waiting = projectTurnItems(controller.state.transcript.activeTurn, false, null, controller.state.runActivity).at(-1);
+      return waiting?.kind === 'waiting' ? runProgressLabelKey(waiting.stage, waiting.activity) : undefined;
+    };
+    const expectedLabel = subtasks ? 'coworkWorkingWaitingSubtasks' : 'coworkWorkingWaitingContinuation';
+    expect(label()).toBe(codex ? 'coworkWorkingWaiting' : expectedLabel);
+    expect(controller.shouldSubmitFollowup(sessionKey)).toBe(!codex);
+
+    const pauseLabel = status === 'already_pending' ? 'coworkWorkingWaitingContinuation' : expectedLabel;
+    if (!finalOnly) {
+      emit('lifecycle', {
+        phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+      });
+      expect(label()).toBe(pauseLabel);
+      expect(controller.shouldSubmitFollowup(sessionKey)).toBe(true);
+    }
+    handle({ event: 'chat', payload: { sessionKey, runId: 'run-progress', state: 'final', yielded: true } });
+    expect(label()).toBe(pauseLabel);
+    expect(controller.shouldSubmitFollowup(sessionKey)).toBe(true);
+
+    emit('lifecycle', { phase: 'start' }, { runId: 'successor-run', lifecycleGeneration: 'successor-generation' });
+    expect(label()).toBe('coworkWorkingStarting');
+  });
+
+  test('clarifies a yield when complete native arguments arrive after its result', () => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+    const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
+    emit('tool', { ...tool, phase: 'result', result: { details: { status: 'yielded' } } }, { seq: 3 });
+    const activityBeforeStart = controller.state.runActivity;
+    expect(activityBeforeStart).toMatchObject({ stage: 'waiting-continuation' });
+    expect(activityBeforeStart?.continuation).toEqual({ toolCallId: 'yield-call', waitingForSubtasks: false });
+
+    vi.setSystemTime(2_000);
+    emit('tool', { ...tool, phase: 'start', args: {} }, { seq: 2 });
+
+    expect(controller.state.runActivity).toEqual({
+      ...activityBeforeStart, continuation: { toolCallId: 'yield-call', waitingForSubtasks: true },
+    });
+  });
+
+  test('uses an exact late history result to clarify a pause without moving its activity clock', () => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+    emit('tool', { phase: 'start', toolCallId: 'yield-call', name: 'sessions_yield', args: {} });
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    });
+    handle({ event: 'chat', payload: { sessionKey, runId: 'run-progress', state: 'final', yielded: true } });
+    const activityBeforeResult = controller.state.runActivity;
+    expect(activityBeforeResult).toMatchObject({ stage: 'waiting-continuation', yielded: true });
+    expect(activityBeforeResult?.continuation).toEqual({ toolCallId: 'yield-call', waitingForSubtasks: false });
+
+    vi.setSystemTime(2_000);
+    handle({ event: 'session.message', payload: {
+      sessionKey, sessionId: 'physical-session', hasActiveRun: false, runId: 'run-progress', messageSeq: 1,
+      message: {
+        role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'yield-call', timestamp: 1_100,
+        __openclaw: { id: 'yield-result', seq: 1, runId: 'run-progress' },
+        content: [{ type: 'text', text: '{"status":"yielded"}' }],
+      },
+    } });
+
+    expect(controller.state.runActivity).toEqual({
+      ...activityBeforeResult, continuation: { toolCallId: 'yield-call', waitingForSubtasks: true },
+    });
+  });
+
+  test('uses a delayed native tool frame to clarify the current pause', () => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+    const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
+    emit('tool', { ...tool, phase: 'start', args: {} });
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    }, { seq: 4 });
+    const activityBeforeResult = controller.state.runActivity;
+    expect(activityBeforeResult).toMatchObject({ stage: 'waiting-continuation', yielded: true });
+    expect(activityBeforeResult?.continuation).toEqual({ toolCallId: 'yield-call', waitingForSubtasks: false });
+
+    handle({ event: 'session.tool', payload: {
+      sessionKey, sessionId: 'physical-session', runId: 'run-progress', lifecycleGeneration: 'generation-current',
+      seq: 3, ts: Date.now(), stream: 'tool', data: { ...tool, phase: 'result', result: { details: { status: 'yielded' } } },
+    } });
+
+    expect(controller.state.runActivity).toEqual({
+      ...activityBeforeResult, continuation: { toolCallId: 'yield-call', waitingForSubtasks: true },
+    });
+  });
+
+  test('does not replace the pause owner with a different yield restored from history', () => {
+    emit('tool', { phase: 'start', toolCallId: 'message-wait', name: 'sessions_yield', args: { waitFor: 'message' } });
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    });
+    handle({ event: 'chat', payload: { sessionKey, runId: 'run-progress', state: 'final', yielded: true } });
+    const activityBeforeResult = controller.state.runActivity;
+    expect(activityBeforeResult?.continuation).toEqual({ toolCallId: 'message-wait', waitingForSubtasks: false });
+
+    handle({ event: 'session.message', payload: {
+      sessionKey, sessionId: 'physical-session', hasActiveRun: false, runId: 'run-progress', messageSeq: 1,
+      message: {
+        role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'earlier-yield', timestamp: 1_100,
+        __openclaw: { id: 'earlier-result', seq: 1, runId: 'run-progress' },
+        content: [{ type: 'text', text: JSON.stringify({
+          status: 'already_pending',
+          pendingChildren: [{ runId: 'child', childSessionKey: 'agent:main:subagent:child', state: 'running', wakeArmed: true }],
+        }) }],
+      },
+    } });
+
+    expect(controller.state.transcript.activeTurn?.toolById.get('earlier-yield')?.output).toContain('already_pending');
+    expect(controller.state.runActivity).toBe(activityBeforeResult);
+  });
+
+  test('clears the earlier pending-child label when a native pause has no identifiable yield', () => {
+    const tool = { toolCallId: 'earlier-yield', name: 'sessions_yield' };
+    emit('tool', { ...tool, phase: 'start' });
+    emit('tool', { ...tool, phase: 'result', result: { details: {
+      status: 'already_pending',
+      pendingChildren: [{ runId: 'child', childSessionKey: 'agent:main:subagent:child', state: 'running', wakeArmed: true }],
+    } } });
+    const activityBeforePause = controller.state.runActivity;
+    expect(activityBeforePause?.continuation?.waitingForSubtasks).toBe(true);
+
+    handle({ event: 'session.message', payload: {
+      sessionKey, sessionId: 'physical-session', hasActiveRun: true, runId: 'run-progress',
+      message: {
+        role: 'toolResult', toolName: 'read', toolCallId: 'restored-read', timestamp: 1_100,
+        __openclaw: { id: 'restored-result', seq: 1, runId: 'run-progress' },
+        content: [{ type: 'text', text: 'read output' }],
+      },
+    } });
+    expect(controller.state.transcript.activeTurn?.toolById.has('restored-read')).toBe(true);
+    expect(controller.state.runActivity).toBe(activityBeforePause);
+
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    });
+
+    expect(controller.state.runActivity).toMatchObject({ stage: 'waiting-continuation', yielded: true });
+    expect(controller.state.runActivity?.continuation).toBeUndefined();
+  });
+
+  test('keeps the generic pause label when only an unowned result with the same call ID has output', async () => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+    emit('tool', { phase: 'start', toolCallId: 'yield-call', name: 'sessions_yield', args: {} });
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    });
+    const activityBeforeResult = controller.state.runActivity;
+    const tool = { role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'yield-call', timestamp: 1_100 };
+    controller.state.client!.request = vi.fn().mockResolvedValue({
+      sessionId: 'physical-session',
+      sessionInfo: { key: sessionKey, sessionId: 'physical-session', hasActiveRun: true, activeRunIds: ['run-progress'] },
+      messages: [
+        { ...tool, __openclaw: { id: 'exact', seq: 1, runId: 'run-progress' }, content: [] },
+        { ...tool, __openclaw: { id: 'legacy', seq: 2 }, content: [{ type: 'text', text: '{"status":"yielded"}' }] },
+      ],
+    });
+
+    await controller.loadHistory();
+
+    expect(controller.state.transcript.activeTurn?.toolById.get('yield-call')?.output).toBe('{"status":"yielded"}');
+    expect(controller.state.runActivity).toBe(activityBeforeResult);
+  });
+
   test.each([
     ['yielded', true], ['already_pending', true], ['deferred', false], ['nothing_pending', false],
   ])('uses the native Yield result %s to decide whether the turn is waiting to continue', (status, waiting) => {
