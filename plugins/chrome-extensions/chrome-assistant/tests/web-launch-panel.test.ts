@@ -284,7 +284,6 @@ describe('website launch panel', () => {
     };
     emit({ connectionPending: { ...consent, revision: 1, status: 'awaiting-consent' } });
     expect(card.classList.contains('hidden')).toBe(false);
-    expect(card.textContent).toContain('Website requests use Full access by default.');
     emit({
       connectionPending: { ...consent, revision: 2, status: 'connected' },
     });
@@ -559,15 +558,13 @@ describe('website launch panel', () => {
     expect(calls(sendMessage, Message.Submit)[0]).not.toHaveProperty('shareInput');
   });
 
-  it('names the recipient before sharing the manually submitted text', async () => {
-    const { panel, composer, input, sendMessage } = await mount({
+  it('shares the edited draft on manual send without showing an extra notice', async () => {
+    const { panel, composer, sendMessage } = await mount({
       result: 'final',
       supportsInputSharing: true,
       contextText: undefined,
     });
-    const notice = document.querySelector<HTMLParagraphElement>('.web-launch-input-sharing')!;
-    expect(notice.hidden).toBe(false);
-    expect(notice.textContent).toContain(input.origin);
+    expect(document.getElementById('webLaunchControls')?.hidden).toBe(true);
     composer.prompt = 'Edited draft';
     panel.edit('prompt');
     await vi.waitFor(() => expect(panel.composerAction('external-thread')).toEqual({ type: 'send', disabled: false }));
@@ -575,7 +572,6 @@ describe('website launch panel', () => {
     expect(calls(sendMessage, Message.Submit)[0]).toMatchObject({
       submission: 'confirmed', shareInput: true, shareResult: true, input: { prompt: 'Edited draft' },
     });
-    expect(notice.hidden).toBe(true);
   });
 
   it('keeps an edited Ask selection while waiting for the latest revision before sending', async () => {

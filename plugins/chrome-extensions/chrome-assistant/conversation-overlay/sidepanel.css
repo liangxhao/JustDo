@@ -1559,10 +1559,6 @@ button.chrome-delivery-card[aria-busy='true'] {
 .web-launch-waiting {
   margin: 0;
 }
-.web-launch-input-sharing {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
 .web-launch-context-trigger {
   width: fit-content;
   max-width: 100%;

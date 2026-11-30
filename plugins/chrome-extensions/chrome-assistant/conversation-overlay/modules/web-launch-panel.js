@@ -103,8 +103,6 @@ export function createWebLaunchPanel({
   const waiting = make('p', 'webLaunchWaitingComposer');
   waiting.className = 'web-launch-waiting';
   waiting.setAttribute('role', 'status');
-  const inputSharing = make('p');
-  inputSharing.className = 'web-launch-input-sharing';
   const actions = make('div');
   actions.className = 'web-launch-actions';
   const button = (key, action) => {
@@ -207,14 +205,9 @@ export function createWebLaunchPanel({
     if (launch !== visibleLaunch) context.close();
     visibleLaunch = launch;
     const notice = editable ? submissionNotice : '';
-    const showInputSharing = editable && canShareInput();
     waiting.textContent = notice || t('webLaunchWaitingComposer');
     waiting.hidden = !(deferredDraft || notice);
-    inputSharing.hidden = !showInputSharing;
-    inputSharing.textContent = showInputSharing
-      ? t('webLaunchInputSharing').replace('{origin}', () => current.origin)
-      : '';
-    root.hidden = !(showContext || canRecover || canAbandon || deferredDraft || notice || showInputSharing);
+    root.hidden = !(showContext || canRecover || canAbandon || deferredDraft || notice);
     context.setAvailable(showContext);
     actions.hidden = !(canRecover || canAbandon);
     ordinaryButton.hidden = !canRecover;

@@ -77,15 +77,14 @@ describe('website connection consent', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it('discloses the exact origin, first draft, and later click scope before approval', () => {
+  it('shows the exact origin and connection scope before approval', () => {
     const { request } = mount();
     const copy = document.getElementById('webConnectionCard')?.textContent;
     expect(copy).toContain('https://business.internal:8443');
-    expect(copy).toContain('This request opens as a draft for you to send.');
-    expect(copy).toContain(
-      'On later clicks, the default is to follow this website’s choice of opening a draft or sending directly.',
+    expect(card().querySelector('.web-launch-hint')?.textContent).toBe(
+      'This site can send messages directly and receive the submitted text and result.',
     );
-    expect(copy).toContain('The website can receive the result it requests.');
+    expect(card().querySelector<HTMLElement>('[role="status"]')?.hidden).toBe(true);
     expect((document.getElementById('prompt') as HTMLTextAreaElement).value).toBe('Existing draft');
     expect(document.querySelectorAll('input')).toHaveLength(0);
     expect(request).not.toHaveBeenCalled();
@@ -94,6 +93,9 @@ describe('website connection consent', () => {
   it('requests Chrome access in the click stack before the trusted connection decision', async () => {
     const { permission, request, order, onNotice } = mount();
     button('Allow connection').click();
+    const status = card().querySelector<HTMLElement>('[role="status"]');
+    expect(status?.hidden).toBe(false);
+    expect(status?.textContent).toBe('Confirming connection…');
     expect(permission).toHaveBeenCalledWith({ origins: ['https://business.internal/*'] });
     expect(request).toHaveBeenCalledExactlyOnceWith(WebConnectionMessage.Decide, {
       pendingId: 'connection-one',

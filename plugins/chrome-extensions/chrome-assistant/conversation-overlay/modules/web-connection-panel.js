@@ -63,8 +63,9 @@ export function createWebConnectionPanel({ document, chrome, request, onNotice }
     root.classList.toggle('hidden', !visible);
     if (!visible) return;
     origin.textContent = pending.origin;
-    const state = allowing ? Status.Granting : pending.status;
-    status.textContent = t(`webConnectionStatus_${state}`);
+    const granting = allowing || pending.status === Status.Granting;
+    status.hidden = !granting;
+    status.textContent = granting ? t('webConnectionStatus_granting') : '';
     allow.disabled =
       pending.status !== Status.Awaiting || allowing || denying || pending.requiresAction === false;
     deny.disabled = denying;

@@ -141,7 +141,7 @@ Main 返回 `{receipt, internal}`，后台仅用 `receipt` 的允许字段逐项
   当前侧栏对 `result:'final'` 提交 `shareResult:true`，人工发送同时确认本轮回传。后续真实点击在站点授权范围内按 `effectiveMode` 和网页的 `result` 处理。已有 `rememberSend`、`rememberResult` 字段保留以兼容旧侧栏。用户在侧栏手动发送时，侧栏提交 `confirmNewTask:true`，授权当前这次请求独立执行。旧任务的状态仍由原回执跟踪。
 - Main 为新草稿写入 `full` 权限，旧回执缺少该字段时按 `ask` 读取。自动发送核验准备时的实际输入和权限。可信侧栏可以通过 `revise` 修改权限或模型，修改后由用户手动发送。草稿权限只传给扩展，网页无法提供或读取此字段。
 - `chrome/webLaunch/changed` 向当前连接发送空参数，只提示重读策略或观察。正文、凭据、终态及发送权限均不通过该通知交付。
-- Main 通过内部元数据 `supportsInputSharing: true` 告知侧栏支持正文回传。侧栏显示接收网站，并在手动发送且 `shareResult: true` 时随 `submit` 传入 `shareInput: true`。该字段可省略，旧版侧栏的提交仍可回传最终结果。
+- Main 通过内部元数据 `supportsInputSharing: true` 告知侧栏支持正文回传。此时，侧栏在手动发送且 `shareResult: true` 时随 `submit` 传入 `shareInput: true`。该字段可省略，旧版侧栏的提交仍可回传最终结果。
 - 只有当前原文档租约的 `read` 在最后一次权限核验后可以返回获准的正文。`input.text` 来自该发送 owner 精确原生 ACK 对应的提交，只含输入框正文，独立于整轮终态。最终回复文本与交付件仍需整轮终态核验，交付件描述只含文件名、类别和可选 MIME 类型。
 
 ### 错误数据

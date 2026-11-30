@@ -12,14 +12,11 @@ const translations = {
     webConnectionTitle: 'Allow this website to connect?',
     connectionVersions: 'Chrome extension {extensionVersion} · Bundled with desktop version {desktopVersion}',
     versionUnavailable: 'unknown',
-    webLaunchInputSharing: 'When you send this draft, {origin} can receive the message text and the result.',
     webConnectionHint:
-      'This request opens as a draft for you to send. Website requests use Full access by default. On later clicks, the default is to follow this website’s choice of opening a draft or sending directly. The website can receive the result it requests. You can change the sending mode or revoke access in settings.',
+      'This site can send messages directly and receive the submitted text and result.',
     webConnectionAllow: 'Allow connection',
     webConnectionDeny: 'Reject',
-    'webConnectionStatus_awaiting-consent':
-      'Review the website address before allowing it to connect.',
-    webConnectionStatus_granting: 'Confirming website access. This request has not been sent.',
+    webConnectionStatus_granting: 'Confirming connection…',
     webConnectionStatus_connected:
       'Website connected. The original request will be prepared as a draft for your review.',
     webConnectionStatus_rejected: 'Connection rejected. This request was not sent.',
@@ -78,8 +75,8 @@ const translations = {
     webLaunchError_GENERIC:
       'The website request could not be confirmed. Check its status before trying again.',
     webLaunchWaitingComposer: 'A website request is waiting. Send or clear the current input to continue.',
-    webLaunchAction_CONFIRMATION_REQUIRED: 'Review the draft and select Send to confirm it.',
-    webLaunchAction_RESULT_CONSENT_REQUIRED: 'Review the draft and result sharing, then select Send to confirm.',
+    webLaunchAction_CONFIRMATION_REQUIRED: 'Review the draft, then select Send.',
+    webLaunchAction_RESULT_CONSENT_REQUIRED: 'Select Send to confirm result sharing.',
     webLaunchError_TOO_LATE:
       'The message may already have been sent. Result sharing is off; use Stop to request cancellation.',
     webLaunchError_COMPOSE_CHANGED:
@@ -239,13 +236,10 @@ const translations = {
     webConnectionTitle: '允许此网站连接？',
     connectionVersions: 'Chrome 扩展版本 {extensionVersion} · 配套桌面端版本 {desktopVersion}',
     versionUnavailable: '未知',
-    webLaunchInputSharing: '发送此草稿后，{origin} 可以收到你发送的正文和本轮结果。',
-    webConnectionHint:
-      '本次请求将打开草稿，由你点击发送。网页请求默认使用完全访问权限。之后点击时，默认由网站决定先填入草稿还是直接发送。网站可以接收它请求的本轮结果。你可以在设置中更改发送方式或撤销连接。',
+    webConnectionHint: '网站可直接发起对话并接收正文和结果。',
     webConnectionAllow: '允许连接',
     webConnectionDeny: '拒绝',
-    'webConnectionStatus_awaiting-consent': '请核对网站地址，再允许此网站连接。',
-    webConnectionStatus_granting: '正在确认网站访问权限，本次请求尚未发送。',
+    webConnectionStatus_granting: '正在确认连接…',
     webConnectionStatus_connected: '网站已连接，原请求将准备为草稿，等待你核对。',
     webConnectionStatus_rejected: '已拒绝连接，本次请求未发送。',
     webConnectionStatus_cancelled: '连接请求已取消，本次请求未发送。',
@@ -290,8 +284,8 @@ const translations = {
       '解除此网页请求的关联并放弃观察？任务可能仍在执行，此操作不会停止或重复任务。',
     webLaunchError_GENERIC: '无法确认网页请求，请先核对状态再重试。',
     webLaunchWaitingComposer: '有网页请求正在等待。请发送或清空当前输入后继续。',
-    webLaunchAction_CONFIRMATION_REQUIRED: '请核对草稿，然后点击「发送」确认。',
-    webLaunchAction_RESULT_CONSENT_REQUIRED: '请核对草稿和结果回传范围，然后点击「发送」确认。',
+    webLaunchAction_CONFIRMATION_REQUIRED: '核对草稿后点击「发送」。',
+    webLaunchAction_RESULT_CONSENT_REQUIRED: '点击「发送」即确认回传结果。',
     webLaunchError_TOO_LATE: '消息可能已经发送。结果分享已关闭，可通过停止按钮请求中止。',
     webLaunchError_COMPOSE_CHANGED: '输入已改变，请核对并在确认完成后重新发送。',
     webLaunchError_SITE_NOT_ALLOWED: '此网站未获准发起对话。',
