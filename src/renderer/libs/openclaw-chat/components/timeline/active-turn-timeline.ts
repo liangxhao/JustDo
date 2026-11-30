@@ -78,31 +78,13 @@ import { disclosureContent } from './disclosure-content';
 import { REVIEW_OPEN_EVENT } from './review-navigation';
 import { retryProgressDetail, runProgressDetail, runProgressLabelKeys } from './run-progress-label';
 
-function summaryLabel(item: ProcessSummaryTimelineItem): string {
-  if (item.thinkingCount > 0 && item.toolCount > 0) {
-    return i18nService
-      .t('coworkThinkingToolsClusterSummary')
-      .replace('{thinkingCount}', String(item.thinkingCount))
-      .replace('{toolCount}', String(item.toolCount));
-  }
-  if (item.thinkingCount > 0) {
-    return i18nService
-      .t('coworkThinkingClusterSummary')
-      .replace('{count}', String(item.thinkingCount));
-  }
-  if (item.toolCount > 0) {
-    return i18nService.t('coworkToolClusterSummary').replace('{count}', String(item.toolCount));
-  }
-  return '';
-}
-
 function renderSummaryMetrics(item: ProcessSummaryTimelineItem): TemplateResult {
   const metrics = [
     { label: i18nService.t('coworkThinkingLabel'), count: item.thinkingCount },
     { label: resolveToolDisplay('tool').title, count: item.toolCount },
   ];
   return html`
-    <span class="process-summary__metrics" aria-hidden="true">
+    <span class="process-summary__metrics">
       ${metrics.filter(metric => metric.count > 0).map(metric => html`
         <span class="process-summary__metric">
           <span>${metric.label}</span>
@@ -1026,9 +1008,6 @@ export function renderTimelineItem(
             data-process-summary-key=${item.key}
             data-process-summary-tail=${tail ? JSON.stringify([tail.type, tail.id]) : nothing}
             aria-expanded=${expanded}
-            aria-label=${`${summaryLabel(item)} · ${i18nService.t(
-              expanded ? 'coworkProcessCloseDetails' : 'coworkProcessOpenDetails',
-            )}`}
           >
             ${renderSummaryMetrics(item)}
             <span class="process-summary__chevron" aria-hidden="true">›</span>

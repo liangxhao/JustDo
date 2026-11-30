@@ -46,7 +46,6 @@ export type ChromeExtensionAtomicEntry =
   | {
       role: 'process';
       key: string;
-      title: string;
       running: boolean;
       items: ChromeExtensionProcessItem[];
       thinkingCount: number;

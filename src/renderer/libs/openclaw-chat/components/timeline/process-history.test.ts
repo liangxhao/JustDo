@@ -2,6 +2,7 @@
 
 import '../justdo-chat';
 
+import { within } from '@testing-library/react';
 import { html, render } from 'lit';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
@@ -71,9 +72,9 @@ test('keeps live process rows until visible Content arrives, even if native hist
   expect(summaries()).toHaveLength(1);
   const firstSummary = summaries()[0];
   expect(firstSummary.open).toBe(false);
-  expect(root.activeElement).toBe(firstSummary.querySelector('summary'));
-  expect([...firstSummary.querySelectorAll('.process-summary__count')].map(count => count.textContent))
-    .toEqual(['1', '1']);
+  expect(root.activeElement).toBe(
+    within(firstSummary).getByRole('button', { name: 'Thinking 1 Tool 1', expanded: false }),
+  );
   expect(root.querySelector('.completed-process')).toBeNull();
 
   chat.activeTurn = { ...completedTurn, items: [

@@ -159,7 +159,7 @@ test('matches streaming Thinking by exact typed identity across summary key chan
 
 test('counts the visible summary of a closed live process disclosure', () => {
   const view = fixture();
-  view.source('<details class="process-summary-group"><summary data-process-summary-key="summary">Thinking × 1</summary><div>Hidden details</div></details>');
+  view.source('<details class="process-summary-group"><summary data-process-summary-key="summary">Thinking 1</summary><div>Hidden details</div></details>');
   view.motion.capture(view.root);
   const { details } = view.mount();
   view.motion.afterRender();
@@ -169,7 +169,7 @@ test('counts the visible summary of a closed live process disclosure', () => {
 
 test('bridges renamed closed summaries only through their exact typed native tail', () => {
   const view = fixture();
-  view.source('<details class="process-summary-group"><summary data-process-summary-key="live-shape" data-process-summary-tail=\'["thinking","native-thinking"]\'>Thinking × 1</summary></details>');
+  view.source('<details class="process-summary-group"><summary data-process-summary-key="live-shape" data-process-summary-tail=\'["thinking","native-thinking"]\'>Thinking 1</summary></details>');
   view.motion.capture(view.root);
   const { details } = view.mount(group('history-group', 'history-folded-summary'));
   view.motion.afterRender();
@@ -180,7 +180,7 @@ test('bridges renamed closed summaries only through their exact typed native tai
 test('includes the enclosing open summary when only an inner native process ID survives', () => {
   const view = fixture();
   const row = view.source(`<details class="process-summary-group" open>
-    <summary data-process-summary-key="old-summary">Thinking × 1</summary>
+    <summary data-process-summary-key="old-summary">Thinking 1</summary>
     <div class="chat-group process-summary__item--thinking">
       <span data-inline-process-id="native-thinking">Thinking details</span>
     </div>

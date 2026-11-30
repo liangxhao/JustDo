@@ -513,12 +513,6 @@ export function createMessageRenderer(
     return row;
   }
 
-  function summaryLabel(thinkingCount, toolCount) {
-    return thinkingCount && toolCount
-      ? t('thinkingToolsSummary', { thinkingCount, toolCount })
-      : t(thinkingCount ? 'thinkingSummary' : 'toolSummary', { count: thinkingCount || toolCount });
-  }
-
   function createProcessSummary(key) {
     const node = createDisclosure('message process-summary-group', key, 'summary');
     const summary = node.firstElementChild;
@@ -526,14 +520,14 @@ export function createMessageRenderer(
     summary.dataset.processSummaryKey = key;
     const metrics = document.createElement('span');
     metrics.className = 'process-summary-metrics';
-    metrics.setAttribute('aria-hidden', 'true');
     for (const kind of ['thinking', 'tool']) {
       const metric = document.createElement('span');
       metric.className = 'process-summary-metric';
       const count = document.createElement('span');
       count.className = 'process-summary-count';
-      metric.append(kind === 'thinking' ? t('thinking') : toolDisplayTitle('tool'), count);
-      metrics.append(metric);
+      const label = kind === 'thinking' ? t('thinking') : toolDisplayTitle('tool');
+      metric.append(`${label} `, count);
+      metrics.append(metric, ' ');
     }
     summary.prepend(metrics);
     const list = document.createElement('ol');
@@ -554,11 +548,6 @@ export function createMessageRenderer(
       metric.hidden = !count;
       metric.lastElementChild.textContent = count || '';
     }
-    const label = summaryLabel(thinkingCount, toolCount);
-    summary.setAttribute(
-      'aria-label',
-      `${label} · ${t(node.open ? 'closeProcessDetails' : 'openProcessDetails')}`,
-    );
     const updateItems = () => {
       reconcileChildren(
         node.lastElementChild,

@@ -831,13 +831,6 @@ describe('active turn timeline', () => {
     expect(expanded).toContain('apiKey');
   });
 
-  test('labels an expanded summary with the collapse action', () => {
-    const rendered = flatten(renderTimelineItem(summary(), 100, true));
-
-    expect(rendered).toContain(i18nService.t('coworkProcessCloseDetails'));
-    expect(rendered).not.toContain(i18nService.t('coworkProcessOpenDetails'));
-  });
-
   test('shows the assistant avatar only when requested by the turn-level renderer', () => {
     const first = flatten(renderTimelineItem(summary(), 100, false, true));
     const continuation = flatten(renderTimelineItem(summary(), 100, false, false));

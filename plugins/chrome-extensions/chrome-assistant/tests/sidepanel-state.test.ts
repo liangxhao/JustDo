@@ -129,7 +129,6 @@ describe('Chrome extension side panel state', () => {
     ).toMatchObject([
       {
         role: 'process',
-        title: `${t('thinking')} × 1 · ${t('tool')} × 1`,
         running: false,
         thinkingCount: 1,
         toolCount: 1,
@@ -175,7 +174,7 @@ describe('Chrome extension side panel state', () => {
       'live-process',
     ]);
     expect(entries[0].items).toMatchObject([
-      { role: 'process', title: `${t('thinking')} × 2`, thinkingCount: 2 },
+      { role: 'process', thinkingCount: 2 },
     ]);
     expect(entries[2].item).toMatchObject({ type: 'tool', status: 'inProgress', name: 'read' });
   });

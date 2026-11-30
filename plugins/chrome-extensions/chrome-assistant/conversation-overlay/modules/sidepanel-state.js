@@ -242,14 +242,9 @@ export function messagesFromThread(thread, options = {}) {
       if (!processes.length) return;
       const thinkingCount = processes.filter(item => item.type === 'thinking').length;
       const toolCount = processes.filter(item => item.type === 'tool').length;
-      const title = [
-        ...(thinkingCount ? [`${t('thinking')} × ${thinkingCount}`] : []),
-        ...(toolCount ? [`${t('tool')} × ${toolCount}`] : []),
-      ].join(' · ');
       entries.push({
         role: 'process',
         key: `process:${processes[0].key}`,
-        title,
         running: false,
         thinkingCount,
         toolCount,

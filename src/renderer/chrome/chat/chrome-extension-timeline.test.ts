@@ -28,7 +28,6 @@ const summary = (
 ): ChromeExtensionAtomicEntry => ({
   role: 'process',
   key,
-  title: 'Tool × 1',
   running: false,
   items: [item],
   thinkingCount: 0,

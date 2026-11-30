@@ -517,17 +517,18 @@ describe('side panel process presentation matches the desktop', () => {
       process('tool-only', [tool('two')]),
     ], 'one');
     const counts = (key: string) => [...summary(key).querySelectorAll('.process-summary-metric:not([hidden])')]
-      .map(metric => [metric.firstChild?.textContent, metric.lastElementChild?.textContent]);
-    expect(counts('both')).toEqual([[t('thinking'), '2'], [t('tool'), '1']]);
+      .map(metric => [metric.firstChild?.textContent?.trim(), metric.lastElementChild?.textContent]);
+    expect(counts('both')).toEqual([[t('thinking'), '2'], ['Tool', '1']]);
     expect(counts('thinking-only')).toEqual([[t('thinking'), '1']]);
-    expect(counts('tool-only')).toEqual([[t('tool'), '1']]);
-    expect(summary('both').textContent).not.toContain('×');
-    expect(summary('both').getAttribute('aria-label')).toBe(
-      `${t('thinkingToolsSummary', { thinkingCount: 2, toolCount: 1 })} · ${t('openProcessDetails')}`,
-    );
-    expect(summary('both').getAttribute('aria-expanded')).toBe('false');
-    summary('both').click();
-    expect(summary('both').getAttribute('aria-expanded')).toBe('true');
+    expect(counts('tool-only')).toEqual([['Tool', '1']]);
+    const combined = summary('both');
+    const metrics = combined.firstElementChild;
+    expect(metrics?.textContent?.trim()).toBe('Thinking 2 Tool 1');
+    expect(metrics?.hasAttribute('aria-hidden')).toBe(false);
+    expect(combined.hasAttribute('aria-label')).toBe(false);
+    expect(combined.getAttribute('aria-expanded')).toBe('false');
+    combined.click();
+    expect(combined.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('shows live Thinking and Tool directly and preserves focused raw readers while their output grows', () => {
