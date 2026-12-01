@@ -461,6 +461,8 @@ MCP 的传输支持状态使用原生清单的 `unsupported` 标记；`hasStdioT
 probe/readResource 在 Main 使用真实 transport。HTTP/SSE probe 保持流式响应、禁止自动重定向并使用网络策略；stdio command/env 属于执行输入，敏感值不能进入 UI 诊断或日志。
 Windows 上，自建 stdio MCP 的测试和资源读取复用 Gateway 的内置 Python 环境构造函数，将内置解释器及其脚本目录加入子进程 `PATH`，再应用连接显式配置的环境变量。
 
+扩展通过应用自带的 `npm` 或 `npx` 启动 stdio MCP 时，连接测试和会话工具发现均使用随包 `.npmrc` 作为 npm 用户配置的默认值。服务设置的 `NPM_CONFIG_USERCONFIG` 和 npm 命令行 `--userconfig` 保持优先。
+
 Extension MCP 卡片提供参数、单项测试和全部测试入口。手动测试与 MCP 自动启用开关独立，关闭的条目也纳入测试。Main 按完整扩展/server ID 重新读取原生配置并核对归属，只连接所选 server；错误归属、不受支持或无法取得当前归属的父扩展默认定义不能启动 transport。配置优先使用原生 merged MCP 定义；被禁用过滤时，完整原生连接覆盖仍优先，仅有禁用标记则读取原生加载器解析的父扩展默认定义，不拼接另一份配置。
 
 测试与资源读取将所选定义交给独立的原生 session MCP runtime，保留路径、cwd、认证和工具筛选语义，并在完成后等待连接清理；保存的 MCP 与父插件开关不变，不写配置文件、Store 或 KV。启用开关仍决定正常运行时的自动接入，手动测试结果不能代替该状态。UI 只接收原生脱敏连接摘要、统一原生脱敏错误与能力元数据，不接收 env、headers 或原始连接配置；测试不调用工具。

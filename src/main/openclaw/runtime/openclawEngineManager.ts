@@ -856,7 +856,7 @@ export class OpenClawEngineManager extends EventEmitter {
     appendPythonRuntimeToEnv(env as Record<string, string | undefined>);
     await appendPluginPythonRuntimeToEnv(env as Record<string, string | undefined>);
     applyPortableGitRuntimeEnv(env as Record<string, string | undefined>);
-    applyDependencyManagerConfigEnv(env);
+    const { npmUserConfigPath } = applyDependencyManagerConfigEnv(env);
     await applyRuntimeTrustEnvironment(env, runtime.root, app.getPath('userData'));
 
     const npmBinDir = resolveElectronNpmBinDir();
@@ -872,6 +872,7 @@ export class OpenClawEngineManager extends EventEmitter {
         'bin',
         'chrome-devtools-mcp.js',
       ),
+      npmUserConfigPath,
     );
     if (nodeShimDir) {
       const curPath = env.PATH || env.Path || '';

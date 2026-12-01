@@ -75,6 +75,10 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-package 中文 '));
 try {
   const npm = path.join(root, 'npm');
   fs.mkdirSync(npm);
+  const managedNpmrc = path.join(root, 'managed.npmrc');
+  const explicitNpmrc = path.join(root, 'explicit.npmrc');
+  fs.writeFileSync(managedNpmrc, '');
+  fs.writeFileSync(explicitNpmrc, '');
   const server = `
     require('node:readline').createInterface({input:process.stdin}).on('line', line => {
       const request = JSON.parse(line);
@@ -89,6 +93,7 @@ try {
       else result = {content:[{type:'text',text:JSON.stringify({
         nodeMode:process.env.ELECTRON_RUN_AS_NODE,
         preload:require('node:child_process').spawn.name,
+        npmrc:require('node:path').basename(process.env.NPM_CONFIG_USERCONFIG ?? ''),
       })}]};
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n');
     });`;
@@ -102,7 +107,7 @@ try {
   ).href;
   for (const runner of ['fixture', 'real']) {
     const npmBinDir = runner === 'fixture' ? npm : runtimeNpmBin;
-    const shims = buildElectronNodeShimScripts(electron, root, npmBinDir);
+    const shims = buildElectronNodeShimScripts(electron, root, npmBinDir, undefined, managedNpmrc);
     fs.writeFileSync(path.join(root, 'node.cmd'), shims.nodeCmd);
     for (const name of ['npm', 'npx'])
       fs.writeFileSync(path.join(root, `${name}.cmd`), shims.packageCmd(name));
@@ -119,7 +124,12 @@ try {
           command,
           args,
           cwd: root,
-          env: { NODE_OPTIONS: '--require untrusted-fixture.cjs' },
+          env: {
+            NODE_OPTIONS: '--require untrusted-fixture.cjs',
+            ...(mode === 'batch' && command === 'npm'
+              ? { npm_config_userconfig: explicitNpmrc }
+              : {}),
+          },
         };
         return {
           command,
@@ -163,6 +173,7 @@ try {
           ELECTRON_RUN_AS_NODE: '1',
           PATH: root + path.delimiter + process.env.PATH,
           Path: root + path.delimiter + process.env.PATH,
+          NPM_CONFIG_USERCONFIG: managedNpmrc,
           OPENCLAW_STATE_DIR: path.join(root, 'state'),
           OPENCLAW_CONFIG_PATH: path.join(root, 'config.json'),
         },

@@ -9,6 +9,7 @@ import {
   PLUGIN_DETAIL_MODAL_CLASS_NAME,
   PluginDetailHeader,
 } from '@/features/plugins/shared/PluginDetail';
+import PluginMarkdownDescription from '@/features/plugins/shared/PluginMarkdownDescription';
 import { i18nService } from '@/services/i18n';
 import ConnectorIcon from '@/shared/components/icons/ConnectorIcon';
 import Modal from '@/shared/components/ui/Modal';
@@ -76,8 +77,27 @@ const ExtensionMcpParametersModal = ({
         ],
       )
     : i18nService.t('mcpDetailEmpty');
-  const stringField = (field: string) =>
-    typeof definition?.[field] === 'string' ? (definition[field] as string) : '';
+  const stringField = (field: string) => {
+    const value = definition?.[field];
+    return typeof value === 'string' ? value : '';
+  };
+  const description = stringField('description');
+  const env = definition?.env;
+  const envText =
+    env && typeof env === 'object' && !Array.isArray(env)
+      ? Object.entries(env)
+          .flatMap(([key, value]) => {
+            if (
+              typeof value === 'string' ||
+              typeof value === 'number' ||
+              typeof value === 'boolean'
+            ) {
+              return [`${key}=${value}`];
+            }
+            return [];
+          })
+          .join('\n')
+      : '';
   const requestTimeoutMs =
     typeof definition?.requestTimeoutMs === 'number'
       ? definition.requestTimeoutMs
@@ -123,6 +143,14 @@ const ExtensionMcpParametersModal = ({
           label={i18nService.t('mcpServerName')}
           value={server.name}
         />
+        {description.trim() && (
+          <section aria-labelledby="extension-mcp-description-label" className="space-y-1.5">
+            <div id="extension-mcp-description-label" className={MCP_FORM_LABEL_CLASS_NAME}>
+              {i18nService.t('mcpServerDescription')}
+            </div>
+            <PluginMarkdownDescription content={description} />
+          </section>
+        )}
         <ParameterField
           id="extension-mcp-transport"
           label={i18nService.t('mcpTransportType')}
@@ -148,6 +176,12 @@ const ExtensionMcpParametersModal = ({
                   id="extension-mcp-cwd"
                   label={i18nService.t('mcpWorkingDirectory')}
                   value={stringField('cwd') || stringField('workingDirectory')}
+                />
+                <ParameterField
+                  id="extension-mcp-env"
+                  label={i18nService.t('mcpEnvVars')}
+                  value={envText || i18nService.t('mcpDetailEmpty')}
+                  multiline
                 />
               </>
             ) : (

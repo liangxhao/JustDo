@@ -131,6 +131,7 @@ export const buildElectronNodeShimScripts = (
   shimDir: string,
   npmBinDir?: string,
   chromeMcpServerPath?: string,
+  npmUserConfigPath?: string,
 ): {
   nodeSh: string;
   nodeCmd: string;
@@ -149,6 +150,28 @@ export const buildElectronNodeShimScripts = (
   const posixPreload = process.platform === 'win32'
     ? ` --require ${quotePosixLiteral(join(shimDir, 'hide-child-process-windows.cjs'))}`
     : '';
+  // Native MCP inherits only an allowlist of environment variables. Restore the
+  // application default at the package runner, while honoring explicit npm config.
+  const packageConfig = npmUserConfigPath
+    ? {
+        sh: [
+          'if ! (',
+          '  LC_ALL=C',
+          '  shopt -s nocasematch',
+          '  for key in $(compgen -e); do',
+          '    [[ $key == npm_config_userconfig && -n ${!key} ]] && exit 0',
+          '  done',
+          '  exit 1',
+          '); then',
+          `  export NPM_CONFIG_USERCONFIG=${quotePosixLiteral(npmUserConfigPath)}`,
+          'fi',
+        ],
+        cmd: [
+          'setlocal DisableDelayedExpansion',
+          `if not defined NPM_CONFIG_USERCONFIG set ${quoteWindowsBatchArgument(`NPM_CONFIG_USERCONFIG=${npmUserConfigPath}`)}`,
+        ],
+      }
+    : { sh: [], cmd: [] };
   const resolveCliPath = (command: 'npm' | 'npx'): string => {
     if (!npmBinDir) throw new Error('npm bin directory is required for package runner shims.');
     return join(npmBinDir, `${command}-cli.js`);
@@ -171,6 +194,7 @@ export const buildElectronNodeShimScripts = (
       [
         '#!/usr/bin/env bash',
         'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"',
+        ...packageConfig.sh,
         `exec "$SCRIPT_DIR/node" ${quotePosixLiteral(resolveCliPath(command))} "$@"`,
         '',
       ].join('\n'),
@@ -178,6 +202,7 @@ export const buildElectronNodeShimScripts = (
       [
         '@echo off',
         'chcp 65001 >nul',
+        ...packageConfig.cmd,
         `${quotedNodeCmd} ${quoteWindowsBatchArgument(resolveCliPath(command))} %*`,
         '',
       ].join('\r\n'),
@@ -232,6 +257,7 @@ export function ensureElectronNodeShim(
   electronPath: string,
   npmBinDir?: string,
   chromeMcpServerPath?: string,
+  npmUserConfigPath?: string,
 ): string | null {
   try {
     const shimDir = join(app.getPath('userData'), 'cowork', 'bin');
@@ -241,6 +267,7 @@ export function ensureElectronNodeShim(
       shimDir,
       npmBinDir,
       chromeMcpServerPath,
+      npmUserConfigPath,
     );
 
     const nodeSh = join(shimDir, 'node');

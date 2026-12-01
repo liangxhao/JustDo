@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 
 import type { ExtensionMcpSettingsSnapshot } from '@shared/plugins/mcp';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import ExtensionMcpParametersModal from './ExtensionMcpParametersModal';
 import { mcpService } from './mcpService';
 
-vi.mock('@/services/i18n', () => ({ i18nService: { t: (key: string) => key } }));
+vi.mock('@/services/i18n', () => ({
+  i18nService: { t: (key: string) => key, getLanguage: () => 'en' },
+}));
 vi.mock('./mcpService', () => ({ mcpService: { readExtensionSettings: vi.fn() } }));
 
 const fixture = (): ExtensionMcpSettingsSnapshot => ({
@@ -16,7 +18,7 @@ const fixture = (): ExtensionMcpSettingsSnapshot => ({
     name: 'server',
     providerId: 'demo',
     providerName: 'Demo',
-    providerDescription: '',
+    providerDescription: 'Description of the parent extension.',
     enabled: false,
     supported: true,
     transportType: 'stdio',
@@ -32,10 +34,11 @@ const fixture = (): ExtensionMcpSettingsSnapshot => ({
   revision: 'native-revision',
   override: { enabled: false },
   definition: {
+    description: 'Search **project files**.',
     command: 'node',
     args: ['--flag', 'C:/with spaces/server.mjs'],
     cwd: 'C:/with spaces',
-    env: { TOKEN: '__OPENCLAW_REDACTED__' },
+    env: { LOG_LEVEL: 'info', MAX_RETRIES: 0, DEBUG: false, TOKEN: '__OPENCLAW_REDACTED__' },
     toolFilter: { exclude: ['admin_*'] },
     enabled: false,
   },
@@ -62,8 +65,13 @@ test('all extension connection fields and original JSON are read-only even when 
   for (const field of screen.getAllByRole('textbox', { hidden: true })) {
     expect((field as HTMLInputElement).readOnly).toBe(true);
   }
+  const description = screen.getByRole('region', { name: 'mcpServerDescription' });
+  expect(within(description).getByText('project files').tagName).toBe('STRONG');
   expect((screen.getByLabelText('mcpArgs') as HTMLTextAreaElement).value).toBe(
     '--flag\nC:/with spaces/server.mjs',
+  );
+  expect((screen.getByRole('textbox', { name: 'mcpEnvVars' }) as HTMLTextAreaElement).value).toBe(
+    'LOG_LEVEL=info\nMAX_RETRIES=0\nDEBUG=false\nTOKEN=__OPENCLAW_REDACTED__',
   );
   const original = screen.getByLabelText('mcpRawParametersJson') as HTMLTextAreaElement;
   expect(JSON.parse(original.value)).toEqual(fixture().definition);
@@ -88,12 +96,17 @@ test('HTTP parameters retain native authentication metadata in a read-only view'
   const snapshot = fixture();
   snapshot.server.transportType = 'http';
   snapshot.definition = {
+    description: 'Query the documentation.',
     url: 'https://example.test/mcp',
     headers: { Authorization: '__OPENCLAW_REDACTED__' },
     auth: 'oauth',
   };
   await open(snapshot);
   expect((screen.getByLabelText('mcpUrl') as HTMLInputElement).readOnly).toBe(true);
+  expect(screen.getByRole('region', { name: 'mcpServerDescription' }).textContent).toContain(
+    'Query the documentation.',
+  );
+  expect(screen.queryByLabelText('mcpEnvVars')).toBeNull();
   expect(
     JSON.parse((screen.getByLabelText('mcpRawParametersJson') as HTMLTextAreaElement).value),
   ).toEqual(snapshot.definition);
@@ -119,6 +132,8 @@ test('late parameter reads cannot replace a newly selected server', async () => 
   );
   await act(async () => finish({ success: true, value: first }));
   expect((screen.getByLabelText('mcpCommand') as HTMLInputElement).value).toBe('second-command');
+  expect((screen.getByLabelText('mcpEnvVars') as HTMLTextAreaElement).value).toBe('mcpDetailEmpty');
+  expect(screen.queryByRole('region', { name: 'mcpServerDescription' })).toBeNull();
 });
 
 test('unavailable native parameters show the read failure and keep testing disabled', async () => {

@@ -44,6 +44,8 @@ describe('Electron Node runtime', () => {
       'C:\\Program Files\\JustDo 100%\\JustDo.exe',
       'C:\\Users\\测试用户 100%\\cowork\\bin',
       'C:\\Program Files\\JustDo\\resources\\app.asar\\node_modules\\npm\\bin',
+      undefined,
+      'C:\\Managed Config\\100%\\.npmrc',
     );
 
     expect(scripts.nodeCmd).toContain(
@@ -59,6 +61,12 @@ describe('Electron Node runtime', () => {
     expect(scripts.nodeSh).toContain("'C:\\Program Files\\JustDo 100%\\JustDo.exe'");
     expect(scripts.packageSh('npm')).toContain(
       "'C:\\Program Files\\JustDo\\resources\\app.asar\\node_modules\\npm\\bin\\npm-cli.js'",
+    );
+    expect(scripts.packageSh('npx')).toContain(
+      "export NPM_CONFIG_USERCONFIG='C:\\Managed Config\\100%\\.npmrc'",
+    );
+    expect(scripts.packageCmd('npx')).toContain(
+      'if not defined NPM_CONFIG_USERCONFIG set "NPM_CONFIG_USERCONFIG=C:\\Managed Config\\100%%\\.npmrc"',
     );
     for (const script of [
       scripts.nodeCmd,

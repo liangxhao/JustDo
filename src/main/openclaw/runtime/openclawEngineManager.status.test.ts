@@ -15,7 +15,7 @@ import { OpenClawEngineManager, type OpenClawEngineStatus } from './openclawEngi
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: vi.fn() } }));
 vi.mock('../../core/runtime/dependencyManagerConfig', () => ({
-  applyDependencyManagerConfigEnv: vi.fn(),
+  applyDependencyManagerConfigEnv: vi.fn(() => ({})),
 }));
 vi.mock('../../core/runtime/portableGitRuntime', () => ({ applyPortableGitRuntimeEnv: vi.fn() }));
 vi.mock('../../core/runtime/pythonRuntime', () => ({ appendPythonRuntimeToEnv: vi.fn() }));

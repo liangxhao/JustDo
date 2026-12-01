@@ -110,10 +110,14 @@ test.skipIf(process.platform !== 'win32' || !stdioModule || !fs.existsSync(elect
     for (const result of results) {
       expect(result.connected).toBe(true);
       expect(result.tools).toEqual(['ping']);
-      expect(JSON.parse(result.call[0].text)).toEqual({
+      const runtimeInfo = JSON.parse(result.call[0].text);
+      expect(runtimeInfo).toMatchObject({
         nodeMode: '1',
         preload: 'hiddenWindowsSpawn',
       });
+      if (result.mode === 'batch') {
+        expect(runtimeInfo.npmrc).toBe(result.command === 'npx' ? 'managed.npmrc' : 'explicit.npmrc');
+      }
       expect(result.errors).toEqual([]);
       expect(result.stderr).toBe('');
     }
