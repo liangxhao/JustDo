@@ -73,6 +73,9 @@ export function createRunToolGrant(options: {
   return {
     grantId,
     identity,
+    get aborted() {
+      return signal.aborted;
+    },
     isActive() {
       try {
         assertActive(grantId);

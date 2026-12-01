@@ -48,6 +48,7 @@ import {
 } from './compaction/chat-controller-compaction';
 import * as chatControllerSession from './connection/chat-controller-session';
 import { type ChatControllerSessionContext } from './connection/chat-controller-session';
+import { AcpRunProgress } from './execution/acp-run-progress';
 import {
   hasSelectedAssistantTextSource,
   recoverAssistantText,
@@ -296,6 +297,10 @@ export class ChatController {
   private manualCompactionRecoveryGeneration = 0;
   private progressCardCache = new Map<string, ProgressCard | null>();
   private progressCardLoadGeneration = 0;
+  private readonly acpRunProgress = new AcpRunProgress(
+    () => this.state,
+    () => this.getActiveNativeChatRunId(),
+  );
   private assistantSnapshotRunId: string | null = null;
   private ignoredDeltaAfterAssistantSnapshotCount = 0;
   private pendingAnnounceEvents = new Map<string, NormalizedAgentEvent[]>();
@@ -584,6 +589,14 @@ export class ChatController {
     return chatControllerProgress.dismissProgressCard.call(this.chatControllerProgressContext);
   }
 
+  observeAcpRunProgress(document: Document, changed: () => void): () => void {
+    return this.acpRunProgress.observe(document, changed);
+  }
+
+  getAcpRunProgress() {
+    return this.acpRunProgress.current;
+  }
+
   /** Subscribe to state changes */
   subscribe(listener: ChatStateListener): () => void {
     this.listeners.add(listener);
@@ -696,6 +709,7 @@ export class ChatController {
 
   private notify(): void {
     this.mcpApps.refreshBinding();
+    this.acpRunProgress.sync();
     debugLog('[ChatCtrl] ▶ notify', this._snap());
     for (const listener of this.listeners) listener(this.state);
   }
@@ -2060,9 +2074,11 @@ export class ChatController {
   }
 
   private handleEvent(event: GatewayEventFrame): void {
+    const previousDisplayRunId = this.state.transcript.activeTurn?.runId;
     traceTimelineController(event, this.state.transcript, 'before', this.state.chatRunId);
     try {
       this.handleTimelineEvent(event);
+      this.acpRunProgress.onGatewayEvent(event, previousDisplayRunId);
     } finally {
       traceTimelineController(event, this.state.transcript, 'after', this.state.chatRunId);
     }

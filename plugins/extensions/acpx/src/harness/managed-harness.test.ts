@@ -28,6 +28,7 @@ vi.mock('./host-tool-bridge.js', () => ({
           lifecycleRevision: 'rev-one',
           generation: 'generation-one',
         },
+        get aborted() { return !state.current; },
         isActive: () => state.current,
       },
     };

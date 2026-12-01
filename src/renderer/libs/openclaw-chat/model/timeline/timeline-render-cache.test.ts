@@ -345,6 +345,31 @@ describe('PersistedTimelineRenderCache', () => {
     expect(view.activeRows[0]?.showAvatar).toBe(false);
   });
 
+  test('keeps an observed tool summary separate from a different historical run', () => {
+    const persisted = new PersistedTimelineRenderCache().get([
+      summary('earlier-process'),
+    ]);
+    const active: ProcessSummaryTimelineItem = {
+      ...summary('observed-process'),
+      runId: 'run-live',
+      thinkingCount: 0,
+      toolCount: 1,
+      items: [{
+        type: 'tool', id: 'observed-tool', runId: 'run-live', toolCallId: 'observed-tool',
+        status: 'completed', name: 'read', presentation: { observedStatus: 'completed' },
+        firstSeq: 0, lastSeq: 0, startedAt: 0, updatedAt: 0,
+      }],
+    };
+
+    const view = projectIncrementalTimelineView({
+      persisted, activeTimeline: [active, activeContent('reply', 2)], suppressTrailingAssistantFooter: true,
+    });
+
+    expect(view.seamRow).toBeNull();
+    expect(view.persistedRows.map(row => row.item.key)).toEqual(['earlier-process']);
+    expect(view.activeRows[0].item).toBe(active);
+  });
+
   test('invalidates when the persisted timeline reference changes', () => {
     const cache = new PersistedTimelineRenderCache();
     const timeline = [summary('summary-1')];

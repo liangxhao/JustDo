@@ -21,6 +21,8 @@ export interface ThinkingItem extends BaseTurnItem {
   type: 'thinking';
   status: ProcessStatus;
   text: string;
+  /** External thinking projected only for the currently observed run. */
+  observed?: true;
   /** Authoritative history text awaiting a matching delayed Agent snapshot. */
   recoveredSnapshotText?: string;
 }

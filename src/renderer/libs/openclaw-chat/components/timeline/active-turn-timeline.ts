@@ -396,6 +396,23 @@ function renderToolDetail(
   sessionKey?: string,
   resultScope?: ToolResultScope,
 ): TemplateResult {
+  if (tool.presentation?.observedStatus) {
+    const { title, observedTarget } = tool.presentation;
+    const toolInfo = title ?? resolveToolDisplay(tool.name).title;
+    const targetInfo = observedTarget
+      ? `\n${i18nService.t('coworkToolTargetPath')}\n${observedTarget}`
+      : '';
+    return html`
+      <div class="process-summary__tool-detail">
+        <div class="process-summary__detail-label">${i18nService.t('coworkToolInfo')}</div>
+        <justdo-tool-output .text=${toolInfo + targetInfo}></justdo-tool-output>
+        <div class="process-summary__detail-label">${i18nService.t('subtaskInfoStatus')}</div>
+        <div class=${`process-summary__tool-result${toolOutcome(tool) === 'failed' ? ' process-summary__error' : ''}`}>
+          <justdo-tool-output .text=${toolStateLabel(tool)}></justdo-tool-output>
+        </div>
+      </div>
+    `;
+  }
   const raw = preview !== null;
   const outputCode = raw ? null : fileToolCode(tool, true);
   const patch = raw ? [] : fileToolPatch(tool);
@@ -517,6 +534,7 @@ function renderToolPreview(
 
 function toolStateLabel(tool: ToolItem): string {
   const outcome = toolOutcome(tool);
+  if (outcome === 'pending') return i18nService.t('coworkProgressCardPending');
   if (outcome === 'unknown') return i18nService.t('messageUnknownOutcome');
   if (outcome === 'skipped') return i18nService.t('messageSkippedOutcome');
   if (outcome === 'blocked') return i18nService.t('messageBlockedOutcome');
@@ -728,6 +746,10 @@ function renderToolInputPreview(
   inlinePreview: ToolInlinePreview | null,
   readImage?: ToolImageArtifactReader,
 ) {
+  if (tool.presentation?.observedStatus) {
+    const preview = tool.presentation.observedTarget ?? tool.presentation.title;
+    return preview ? html`<span class="process-summary__tool-input" title=${preview}>${preview}</span>` : nothing;
+  }
   if (inlinePreview?.kind === 'edit' && inlinePreview.diff.path) {
     const path = inlinePreview.diff.path;
     return html`<span class="process-summary__tool-input" data-tool-search-source="edit-path" title=${path}>${path}</span>`;

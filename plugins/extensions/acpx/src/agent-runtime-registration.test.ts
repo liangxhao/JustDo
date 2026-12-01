@@ -20,7 +20,7 @@ it.each([
     close: async () => {}, shutdown: async () => {},
   }));
   const registry = registerManagedAgentHarnesses({
-    registerAgentHarness, runtime: { config: { current: () => config } },
+    registerAgentHarness, lifecycle: {}, runtime: { config: { current: () => config } },
   } as never, async () => ({ createHarnessRuntime }) as never);
   const runtimeId = `acp-${target}`;
   const row = () => registry.list().find(input => input.runtimeId === runtimeId);
@@ -53,7 +53,7 @@ it.each([
 
 it('returns discussion qualification for the selected attested model without promoting sibling models or older CLIs', async () => {
   let cliVersion = 'codex-cli 0.166.0-alpha.5.1';
-  const registry = registerManagedAgentHarnesses({ registerAgentHarness: () => {},
+  const registry = registerManagedAgentHarnesses({ registerAgentHarness: () => {}, lifecycle: {},
     runtime: { config: { current: () => ({ acp: { allowedAgents: ['codex', 'claude'] },
       plugins: { entries: { acpx: { config: { permissionMode: 'approve-all' } } } } }) } } } as never,
   async () => ({ createHarnessRuntime: async ({ target }: { target: 'codex' | 'claude' }) => ({
@@ -106,6 +106,7 @@ it('publishes qualification only after actual native policy transport and model 
   });
   const registry = registerManagedAgentHarnesses(
     {
+      lifecycle: {},
       runtime: { config: { current } },
       registerAgentHarness,
     } as never,
@@ -204,6 +205,7 @@ it('joins a pending native discovery factory when its registered harness is disp
   const createHarnessRuntime = vi.fn(() => runtimeReady);
   const registry = registerManagedAgentHarnesses(
     {
+      lifecycle: {},
       runtime: {
         config: {
           current: () => ({
@@ -252,6 +254,7 @@ it('rejects a Codex model outside the verified native policy without launching o
   }));
   const registry = registerManagedAgentHarnesses(
     {
+      lifecycle: {},
       runtime: {
         config: {
           current: () => ({
@@ -318,6 +321,7 @@ it('publishes settled native model evidence across registrations only for the cu
     });
     const registry = registerManagedAgentHarnesses({
       registerAgentHarness,
+      lifecycle: {},
       runtime: { config: { current } },
     } as never, getRuntime as never, getBackend);
     const harness = registerAgentHarness.mock.calls.find(([candidate]) => candidate.id === runtimeId)![0];

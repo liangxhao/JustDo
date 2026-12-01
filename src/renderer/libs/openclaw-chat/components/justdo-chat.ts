@@ -62,6 +62,7 @@ import { MessageDisclosureState } from '@/libs/openclaw-chat/controllers/message
 import { StreamRenderScheduler } from '@/libs/openclaw-chat/controllers/stream-render-scheduler';
 import type { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
 import { isSubagentTaskHistoryMessage } from '@/libs/openclaw-chat/gateway/chat-controller-support';
+import type { AcpRunProgressSnapshot } from '@/libs/openclaw-chat/gateway/execution/acp-run-progress';
 import {
   nativePendingInputReadFailed,
   nativePendingInputState,
@@ -97,7 +98,7 @@ import {
   projectChatMinimapEntries,
 } from '@/libs/openclaw-chat/model/timeline/chat-minimap';
 import { coalesceAdjacentProcessSummaries } from '@/libs/openclaw-chat/model/timeline/coalesce-process-summaries';
-import { unfoldProcessItems } from '@/libs/openclaw-chat/model/timeline/completed-process';
+import { nativeAnswerSource, unfoldProcessItems } from '@/libs/openclaw-chat/model/timeline/completed-process';
 import { HistoryProcessIdentity } from '@/libs/openclaw-chat/model/timeline/history-process-identity';
 import { PersistedTimelineCache } from '@/libs/openclaw-chat/model/timeline/persisted-timeline-cache';
 import {
@@ -184,6 +185,7 @@ import {
 } from './native-widget/host';
 import { getNativeWidgetPresentations } from './native-widget/presentations';
 import { NativeWidgetView } from './native-widget/view';
+import { projectAcpRunProgress } from './timeline/acp-run-progress';
 import type { TerminalErrorMessage } from './timeline/terminal-error-message';
 import { EditDiffMonacoController } from './tools/edit-diff-monaco';
 import { isRawOnlyTerminalMatch, terminalSourceOmissions } from './tools/terminal-output';
@@ -261,6 +263,24 @@ function lastHistoryMessage(timeline: readonly PersistedTimelineItem[]) {
     if (item.kind === 'history-message') return item;
   }
   return undefined;
+}
+
+function attachRetiredAcpTools(
+  timeline: readonly PersistedTimelineItem[],
+  progress: AcpRunProgressSnapshot,
+): readonly PersistedTimelineItem[] {
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const item = timeline[index];
+    if (item.kind === 'phase-boundary') break;
+    if (item.kind !== 'history-message') continue;
+    const answer = nativeAnswerSource(item);
+    if (!answer || (answer.runId !== progress.runId && answer.runId !== progress.clientRunId)) break;
+    const summaries = projectAcpRunProgress([], progress, { runId: answer.runId, status: 'final' })
+      .filter((row): row is ProcessSummaryTimelineItem => row.kind === 'process-summary');
+    if (summaries.length) return [...timeline.slice(0, index), ...summaries, ...timeline.slice(index)];
+    break;
+  }
+  return timeline;
 }
 
 @customElement('justdo-chat')
@@ -451,6 +471,11 @@ export class JustDoChatElement extends LitElement {
   private peerPerspectiveHistory = new WeakMap<GatewayMessage[], GatewayMessage[]>();
   private persistedRenderRevision = 0;
   private readonly persistedTimelineRenderCache = new PersistedTimelineRenderCache();
+  private historyWithAcpTools: {
+    source: readonly PersistedTimelineItem[];
+    progress: AcpRunProgressSnapshot;
+    timeline: readonly PersistedTimelineItem[];
+  } | null = null;
   private readonly historyRenderScheduler = new HistoryRenderScheduler<VisibleTimelineRow>(() =>
     this.streamRenderScheduler.schedule(),
   );
@@ -546,6 +571,7 @@ export class JustDoChatElement extends LitElement {
   private toolImageReaderScope?: { isCurrent: () => boolean; read: ToolImageArtifactReader };
   private _controllerUnsubscribe: (() => void) | null = null;
   private _streamUnsubscribe: (() => void) | null = null;
+  private _acpProgressUnsubscribe: (() => void) | null = null;
   private pendingInputReadFailureScope: readonly unknown[] = [];
   private unsubscribeMessagePresentation: (() => void) | null = null;
   private retryHistorySource: GatewayMessage[] | null = null;
@@ -594,6 +620,7 @@ export class JustDoChatElement extends LitElement {
     this.pendingInputReadFailureScope = [];
     this.editDiffModes = new Map();
     if (ctrl) this.subscribeController(ctrl);
+    this.observeAcpRunProgress();
     void this.refreshLocalTtsStatus();
     this.requestUpdate();
   }
@@ -1037,12 +1064,22 @@ export class JustDoChatElement extends LitElement {
           ? projectActiveTurnFooter(activeFooterTiming)
           : null;
       const activeTurnFooter = historyOwnsFooter ? null : projectedFooter;
+      const acpProgress = ctrl?.getAcpRunProgress() ?? null;
+      const historyProgress = acpProgress?.retired && pendingMessage === null &&
+        (!sourceActiveTurn || (sourceActiveTurn.status === 'final' &&
+          (sourceActiveTurn.runId === acpProgress.runId || sourceActiveTurn.runId === acpProgress.clientRunId) &&
+          !activeTimeline.some(item => item.kind === 'content' && item.nativeRunId === sourceActiveTurn.runId &&
+            !item.item.preambleItemId)))
+        ? acpProgress : null;
+      const displayHistory = this.projectHistoryWithAcpTools(historyTimeline, historyProgress);
       const persistedView = this.persistedTimelineRenderCache.get(
-        historyTimeline, processFoldOptions, this.projectedFollowingMessageId,
+        displayHistory, processFoldOptions, this.projectedFollowingMessageId,
       );
       const timelineView = projectIncrementalTimelineView({
         persisted: persistedView,
-        activeTimeline,
+        activeTimeline: projectAcpRunProgress(
+          activeTimeline, displayHistory === historyTimeline ? acpProgress : null, sourceActiveTurn,
+        ),
         suppressTrailingAssistantFooter: activeTurnFooter !== null || isStreaming,
         foldSettledTurn:
           activeTurn?.status === 'final' && !isStreaming && currentRunTiming?.state !== 'running',
@@ -1252,6 +1289,7 @@ export class JustDoChatElement extends LitElement {
     this.unsubscribeMessagePresentation ??= subscribeMessagePresentation(this.handleMessagePresentationChanged);
     if (this._controller && !this._controllerUnsubscribe)
       this.subscribeController(this._controller);
+    this.observeAcpRunProgress();
     this.requestUpdate();
     this.addEventListener(NATIVE_WIDGET_CONTEXT_REQUEST, this.handleWidgetContext);
     this.addEventListener(WEBPAGE_EMBED_CONTEXT_REQUEST, this.handleWebpageEmbedContext);
@@ -2123,11 +2161,22 @@ export class JustDoChatElement extends LitElement {
     });
   }
 
+  private observeAcpRunProgress(): void {
+    if (this.isConnected && this._controller && !this._acpProgressUnsubscribe) {
+      this._acpProgressUnsubscribe = this._controller.observeAcpRunProgress(
+        this.ownerDocument,
+        () => this.requestUpdate(),
+      );
+    }
+  }
+
   private unsubscribeController(): void {
     this._controllerUnsubscribe?.();
     this._streamUnsubscribe?.();
+    this._acpProgressUnsubscribe?.();
     this._controllerUnsubscribe = null;
     this._streamUnsubscribe = null;
+    this._acpProgressUnsubscribe = null;
   }
 
   private publishStreamFrame(): void {
@@ -3283,6 +3332,21 @@ export class JustDoChatElement extends LitElement {
     const targetCenter = targetRect.top + targetRect.height / 2 - minimapRect.top;
     this.minimapPreviewTop = Math.max(28, Math.min(minimapRect.height - 28, targetCenter));
     this.hoveredMinimapKey = entry.key;
+  }
+
+  private projectHistoryWithAcpTools(
+    source: readonly PersistedTimelineItem[],
+    progress: AcpRunProgressSnapshot | null,
+  ): readonly PersistedTimelineItem[] {
+    if (!progress) {
+      this.historyWithAcpTools = null;
+      return source;
+    }
+    const cached = this.historyWithAcpTools;
+    if (cached?.source === source && cached.progress === progress) return cached.timeline;
+    const timeline = attachRetiredAcpTools(source, progress);
+    this.historyWithAcpTools = { source, progress, timeline };
+    return timeline;
   }
 
   private activeTurnForDisplay(ctrl: ChatController | null): AssistantTurn | null {

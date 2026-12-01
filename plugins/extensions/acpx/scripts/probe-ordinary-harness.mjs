@@ -2,6 +2,7 @@
 // private homes, locked adapter dependencies and a synthetic loopback model.
 // node probe-ordinary-harness.mjs ABS_RUNTIME ABS_CLAUDE_EXECUTABLE
 // Add --production-catalog to inspect an assembled runtime without test loader flags.
+// Add --progress to verify live and retired Tool progress on the ordinary chat route.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
@@ -21,6 +22,8 @@ const plugin = path.resolve(path.dirname(script), '..');
 const repo = path.resolve(plugin, '../../..');
 const [runtime, executable] = process.argv.slice(2);
 const groupProbe = process.argv.includes('--group');
+const verifyRunProgress = process.argv.includes('--progress');
+const runProgressMethod = 'acpx.runProgress.read';
 // Mixed discussions use the native 330-second Gateway stop budget plus process-exit time.
 const gatewayStopWaitMs = groupProbe ? 335_000 : 60_000;
 assert.ok(
@@ -29,7 +32,7 @@ assert.ok(
 );
 if (!process.argv.includes('--worker')) {
   const probeTimeoutMs = process.argv.includes('--group-lifecycle') ? 1_200_000
-    : process.argv.includes('--all-runtime-team') ? 900_000 : groupProbe ? 600_000 : 300_000;
+    : process.argv.includes('--all-runtime-team') ? 900_000 : groupProbe || verifyRunProgress ? 600_000 : 300_000;
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [script, runtime, executable, ...process.argv.slice(4), '--worker'],
@@ -93,6 +96,9 @@ async function probe() {
     'Automatic members require an external target scenario.');
   const scenario = allRuntimeTeam ? 'all-runtime-team' : fourMemberTeam ? 'four-member-team'
     : threeMemberTeam ? 'three-member-team' : undefined;
+  const ordinaryProof = !productionCatalog && !process.argv.includes('--group-only') &&
+    !scenario && !(nativeFixture && process.argv.includes('--team'));
+  assert.ok(!verifyRunProgress || ordinaryProof, '--progress requires the ordinary chat route.');
   const codexPeerFlag = process.argv.indexOf('--codex-peer');
   const codexPeerExecutable = codexPeerFlag >= 0 ? process.argv[codexPeerFlag + 1] : undefined;
   assert.ok(!codexPeerExecutable || (target === 'claude' &&
@@ -226,7 +232,8 @@ async function probe() {
       })
     : undefined;
   const fixture = path.join(workspace, 'fixture.txt');
-  await fs.writeFile(fixture, 'ordinary-host-tool-success');
+  const ordinaryToolResult = 'ordinary-host-tool-success';
+  await fs.writeFile(fixture, ordinaryToolResult);
   let requests = 0;
   const modelRequestCounts = new Map();
   let toolResultObserved = false;
@@ -239,6 +246,8 @@ async function probe() {
   const modelFailures = [];
   const restartOwnerChecks = [];
   let failed = false;
+  let ordinaryProgressSubject;
+  let observedOrdinaryTool;
   const stoppedModel = new Promise(resolve => {
     stoppedRequest = resolve;
   });
@@ -318,6 +327,14 @@ async function probe() {
         stoppedRequest();
         return;
       }
+      const hasOrdinaryToolResult = (!codexResponse || ordinaryProgressSubject !== undefined) &&
+        teamBody.messages.some(message => Array.isArray(message.content) && message.content.some(
+          item => item.type === 'tool_result' && JSON.stringify(item).includes(ordinaryToolResult),
+        ));
+      if (ordinaryProgressSubject && hasOrdinaryToolResult) {
+        // Keep the real ACP turn active until its Tool row can be read.
+        await (observedOrdinaryTool ??= readLiveTool(ordinaryProgressSubject));
+      }
       if (codexResponse) {
         await codex.respond({
           request,
@@ -336,12 +353,7 @@ async function probe() {
         tools.every(name => name.startsWith('mcp__runtime-tools__')),
         'No native or ambient tool may enter the model surface.',
       );
-      const results = teamBody.messages.flatMap(message =>
-        Array.isArray(message.content)
-          ? message.content.filter(item => item.type === 'tool_result')
-          : [],
-      );
-      if (JSON.stringify(results).includes('ordinary-host-tool-success')) toolResultObserved = true;
+      if (hasOrdinaryToolResult) toolResultObserved = true;
       const useTool = requests === 1;
       assert.ok(!useTool || tools.includes('mcp__runtime-tools__read'));
       const content = [
@@ -541,7 +553,7 @@ async function probe() {
           reject(
             new Error(`Private Gateway startup failed: ${logs.replaceAll(token, '[redacted]')}`),
           ),
-        productionCatalog ? 150_000 : 90_000,
+        verifyRunProgress ? 180_000 : productionCatalog ? 150_000 : 90_000,
       );
       client = new GatewayClient({
         url: `ws://127.0.0.1:${port}`,
@@ -596,7 +608,7 @@ async function probe() {
     if (clientFailure) throw clientFailure;
   }
   async function terminal(runId) {
-    const deadline = Date.now() + 65_000;
+    const deadline = Date.now() + (verifyRunProgress ? 160_000 : 65_000);
     while (Date.now() < deadline) {
       const found = events.find(
         event =>
@@ -611,6 +623,29 @@ async function probe() {
     throw new Error(
       `No exact whole-run terminal: modelRequests=${requests}, failures=${JSON.stringify(modelFailures)} ${JSON.stringify(events).slice(-12000)} ${logs.replaceAll(token, '[redacted]').slice(-10000)}`,
     );
+  }
+  function assertProgressIdentity(view, subject) {
+    assert.ok(view, 'Missing ACP Tool progress for the exact native run.');
+    const { sessionKey, sessionId, runId } = view;
+    assert.deepEqual({ sessionKey, sessionId, runId }, subject);
+  }
+  async function readLiveTool(subject) {
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline) {
+      const { snapshot } = await client.request(runProgressMethod, subject, {
+        timeoutMs: Math.max(1, deadline - Date.now()),
+      });
+      if (snapshot) {
+        assertProgressIdentity(snapshot, subject);
+        const tool = snapshot.tools.find(item => item.status === 'completed');
+        if (tool) {
+          assert.ok(Number.isSafeInteger(tool.id));
+          return tool.id;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 75));
+    }
+    throw new Error('No completed live ACP Tool while the synthetic model response was held.');
   }
   async function appliedConfig() {
     const deadline = Date.now() + 30_000;
@@ -633,6 +668,7 @@ async function probe() {
     let ownerRestoreProof;
     let humanAfterRestoreProof;
     let ordinaryTerminals;
+    let runProgressProof;
     let productionCatalogProof;
     if (productionCatalog) {
       const request = (method, params) => client.request(method, params, { timeoutMs: 75_000 });
@@ -671,19 +707,22 @@ async function probe() {
       teamProof = await team.run();
     } else {
       await progress('ordinary-runtime');
-      const selected = await client.request('acpx.agentRuntimes.resolve', {
+      const request = (method, params) => client.request(
+        method, params, verifyRunProgress ? { timeoutMs: 75_000 } : undefined,
+      );
+      const selected = await request('acpx.agentRuntimes.resolve', {
         runtimeId,
         model: { kind: 'native', id: nativeModelId },
       });
       assert.equal(selected.modelRef, modelRef);
-      const role = await client.request('agents.files.set', {
+      const role = await request('agents.files.set', {
         agentId: 'main',
         name: 'AGENTS.md',
         content: 'Synthetic canonical role: role-home-marker.',
       });
       assert.equal(path.resolve(role.workspace), path.resolve(roleHome));
-      await assertPublishedRuntimeModel(client.request.bind(client), 'main', modelRef);
-      const created = await client.request('sessions.create', {
+      await assertPublishedRuntimeModel(request, 'main', modelRef);
+      const created = await request('sessions.create', {
         agentId: 'main',
         cwd: workspace,
         model: modelRef,
@@ -695,16 +734,31 @@ async function probe() {
       assert.ok(sessionKey, 'sessions.create must return the exact native session key.');
       const native = created.session?.sessionId ?? created.sessionId;
       const runId = randomUUID();
+      const subject = { sessionKey, sessionId: native, runId };
+      if (verifyRunProgress) ordinaryProgressSubject = subject;
       await client.request('chat.send', {
         sessionKey,
         message: 'Read the synthetic fixture once and finish.',
         idempotencyKey: runId,
       });
       const settled = await terminal(runId);
+      ordinaryProgressSubject = undefined;
       assert.equal(settled.sessionKey, sessionKey);
       assert.equal(settled.sessionId, native);
       assert.equal(settled.data.phase, 'end');
       assert.notEqual(settled.data.aborted, true);
+      if (verifyRunProgress) {
+        assert.ok(observedOrdinaryTool, 'The synthetic model did not observe the ordinary tool result.');
+        const toolId = await observedOrdinaryTool;
+        assert.deepEqual(await client.request(runProgressMethod, subject), { snapshot: null });
+        const { snapshot, retired } = await client.request(runProgressMethod, { ...subject, includeRetired: true });
+        assert.equal(snapshot, null);
+        assertProgressIdentity(retired, subject);
+        assert.ok(retired.tools.some(tool => tool.id === toolId && tool.status === 'completed'),
+          'The completed live Tool must appear in the exact retired observation.');
+        runProgressProof = { liveTool: true, activeClearedAfterTerminal: true, retiredTool: true };
+        await progress('ordinary-progress-verified');
+      }
       assert.ok(
         toolResultObserved,
         `No actual Gateway tool result: ${JSON.stringify(modelFailures)}`,
@@ -1014,10 +1068,10 @@ async function probe() {
       assert.match(cliVersion, versionPattern);
       return { runtimeId, modelId, cliVersion };
     })) : undefined;
-    const ordinaryProof = !productionCatalog && !process.argv.includes('--group-only') && !scenario && !(nativeFixture && team);
     const proof = {
       runtimeId, workspaceOnlyFileAccess: true, processCleanupSettled: true,
       ...(ordinaryTerminals ? { ordinaryTerminals } : {}),
+      ...(runProgressProof ? { runProgress: runProgressProof } : {}),
       ...(scenario ? { scenario } : {}),
       ...(productionCatalogProof ? { productionCatalog: productionCatalogProof } : {}),
       ...(externalClis ? { externalClis } : {}),

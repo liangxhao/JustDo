@@ -77,7 +77,8 @@ function mergeProcessSummaries(
   active: ActiveTurnTimelineItem,
 ): VisibleTimelineItem | null {
   if (persisted.kind !== 'process-summary' || active.kind !== 'process-summary') return null;
-  return coalesceAdjacentProcessSummaries<VisibleTimelineItem>([persisted, active])[0] ?? null;
+  const summaries = coalesceAdjacentProcessSummaries<VisibleTimelineItem>([persisted, active]);
+  return summaries.length === 1 ? summaries[0] : null;
 }
 
 /**

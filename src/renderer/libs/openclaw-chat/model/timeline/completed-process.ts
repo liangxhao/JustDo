@@ -58,7 +58,7 @@ function ordinaryAssistantText(item: VisibleTimelineItem): boolean {
 }
 
 /** Exact delivery ownership only; display keys never establish a native run. */
-function nativeAnswerSource(item: VisibleTimelineItem) {
+export function nativeAnswerSource(item: VisibleTimelineItem) {
   if (!ordinaryAssistantText(item)) return null;
   if (item.kind === 'content') {
     const runId = item.nativeRunId?.trim();

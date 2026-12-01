@@ -68,6 +68,7 @@ export function toolEditInputBodyRanges(text: string, root?: string): ToolInputM
 }
 
 export function projectToolInlinePreview(tool: ToolItem): ToolInlinePreview | null {
+  if (tool.presentation?.observedStatus) return null;
   const name = tool.name.toLowerCase();
   const envelope = asToolRecord(tool.input);
   const coreName = typeof envelope?.id === 'string'

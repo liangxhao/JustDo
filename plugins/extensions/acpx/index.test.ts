@@ -29,7 +29,9 @@ describe('managed ACP plugin registration', () => {
       runtime: {
         config: { current: () => ({ acp: { allowedAgents } }) },
         state: { openKeyedStore: vi.fn() },
+        events: { onAgentEvent: vi.fn(() => vi.fn()) },
       },
+      lifecycle: { onDispose: vi.fn() },
       registerService: vi.fn(),
       registerGatewayMethod: vi.fn(),
       on,
@@ -47,6 +49,11 @@ describe('managed ACP plugin registration', () => {
       expect.any(Function),
       { scope: 'operator.read' },
     );
+    expect(api.registerGatewayMethod).toHaveBeenCalledWith(
+      'acpx.runProgress.read',
+      expect.any(Function),
+      { scope: 'operator.admin', profileAccess: 'required' },
+    );
   });
 
   it('redacts an adapter error before returning it to the caller', async () => {
@@ -57,6 +64,8 @@ describe('managed ACP plugin registration', () => {
     const registerGatewayMethod = vi.fn();
     plugin.register({
       pluginConfig: { diagnosticAgents: ['fixture'] },
+      runtime: { events: { onAgentEvent: vi.fn(() => vi.fn()) } },
+      lifecycle: { onDispose: vi.fn() },
       registerService: vi.fn(),
       registerGatewayMethod,
       on: vi.fn(),

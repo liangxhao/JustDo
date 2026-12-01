@@ -201,9 +201,8 @@ function readAgentFromSessionKey(sessionKey: string | undefined): string | undef
   return normalizeAgentName(match?.groups?.agent);
 }
 
-function readAgentFromHandle(handle: OpenClawRuntimeHandle): string | undefined {
-  const decoded = decodeAcpxRuntimeHandleState(handle.runtimeSessionName);
-  return normalizeAgentName(decoded?.agent) ?? readAgentFromSessionKey(handle.sessionKey);
+function readEncodedHandleAgent(handle: OpenClawRuntimeHandle): string | undefined {
+  return normalizeAgentName(decodeAcpxRuntimeHandleState(handle.runtimeSessionName)?.agent);
 }
 
 function failUnsupportedCodexAcpModel(rawModel: string): never {
@@ -689,7 +688,7 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
     const command =
       readRecordAgentCommand(record) ??
       resolveAgentCommand({
-        agentName: readAgentFromHandle(handle),
+        agentName: readEncodedHandleAgent(handle) ?? readAgentFromSessionKey(handle.sessionKey),
         agentRegistry: this.agentRegistry,
       });
     const identity = readAcpxProcessLeaseIdentity(command);
@@ -999,6 +998,10 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
 
   async doctor(): Promise<AcpRuntimeDoctorReport> {
     return await this.probe.doctor();
+  }
+
+  readProgressAgent(handle: OpenClawRuntimeHandle): string | undefined {
+    return readEncodedHandleAgent(handle);
   }
 
   /** Probe a catalog agent without changing task admission or the backend health policy. */

@@ -62,12 +62,15 @@ it('cannot rebind a retired transport grant to a later run', async () => {
 it('rejects a queued call when the owner changes before execution', async () => {
   let current = true;
   const invoke = vi.fn(async () => 'accepted');
+  const assertCurrent = vi.fn(() => {
+    if (!current) throw new Error('owner changed');
+  });
   const scope = create({
     invoke,
-    assertCurrent: () => {
-      if (!current) throw new Error('owner changed');
-    },
+    assertCurrent,
   });
+  expect(scope.aborted).toBe(false);
+  expect(assertCurrent).not.toHaveBeenCalled();
   const result = scope.call({
     grantId: scope.grantId,
     requestId: 'one',
@@ -77,6 +80,7 @@ it('rejects a queued call when the owner changes before execution', async () => 
   current = false;
   await expect(result).rejects.toThrow('owner changed');
   expect(invoke).not.toHaveBeenCalled();
+  expect(scope.aborted).toBe(true);
   expect(() => scope.listTools(scope.grantId)).toThrow('unavailable');
   await scope.drain();
 });

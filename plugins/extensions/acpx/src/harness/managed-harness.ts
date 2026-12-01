@@ -4,6 +4,7 @@ import {
   type AgentHarnessV2,
 } from 'openclaw/plugin-sdk/agent-harness-runtime';
 
+import { createRunToolProgress } from '../run-tool-progress.js';
 import type { CompleteAcpxRuntime } from '../runtime-proxy.js';
 import { prepareHostToolBridge } from './host-tool-bridge.js';
 import type { ManagedInputDisposition } from './input-disposition.js';
@@ -19,7 +20,9 @@ export interface ActiveHarnessRun extends RunToolIdentity {
   runtimeId: string;
   readonly modelRef: string;
   readonly verifiedUseCases: readonly ('conversation' | 'collaboration' | 'discussion')[];
+  readonly toolProgress: ReturnType<typeof createRunToolProgress>;
   isCurrent(): boolean;
+  isToolProgressCurrent(): boolean;
 }
 
 /** Normal OpenClaw session turns; this adapter never spawns a native subagent. */
@@ -128,10 +131,12 @@ export function createManagedAcpHarness(options: {
           );
           tools.assertCurrent();
           const capturedTools = tools;
+          const toolProgress = createRunToolProgress();
           retireRun = options.onRun({
             ...tools.grant.identity,
             runtimeId,
             modelRef: `${input.provider}/${input.modelId}`,
+            toolProgress,
             get verifiedUseCases(): ActiveHarnessRun['verifiedUseCases'] {
               if (!submissionStarted) return [];
               const discussionModels = verifiedDiscussionModels(options.target, runtime?.managedHarnessPolicy);
@@ -139,6 +144,8 @@ export function createManagedAcpHarness(options: {
                 ...(discussionModels.includes(input.modelId) ? ['discussion' as const] : [])];
             },
             isCurrent: () => !generation.signal.aborted && capturedTools.grant.isActive(),
+            isToolProgressCurrent: () => submissionStarted && !capturedTools.grant.aborted &&
+              options.isEnabled() && options.qualification().supported,
           });
           runtime = await options.createRuntime(tools.mcpServer, input);
           tools.assertCurrent();
@@ -152,6 +159,7 @@ export function createManagedAcpHarness(options: {
             harnessId: runtimeId,
             label,
             assertCurrent: tools.assertCurrent,
+            observeToolProgress: toolProgress.observe,
             onSubmissionStarted: () => { submissionStarted = true; },
             onNativeSubmissionSettled: clear => { clearNativeSubmission = clear; },
             inputDispositions: options.inputDispositions,

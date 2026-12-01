@@ -5,6 +5,8 @@ import './justdo-chat';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
+import type { GatewayClient } from '@/libs/openclaw-chat/gateway/client';
+import type { AcpRunProgressSnapshot } from '@/libs/openclaw-chat/gateway/execution/acp-run-progress';
 import {
   beginAssistantTurn,
   createChatTranscriptState,
@@ -13,6 +15,7 @@ import { i18nService } from '@/services/i18n';
 
 import type { JustDoChatElement } from './justdo-chat';
 import { materializeDisclosureContents } from './timeline/disclosure-content';
+import type { ToolOutput } from './tools/tool-output';
 
 type TestGatewayEvent = { event: string; payload: unknown };
 
@@ -90,6 +93,285 @@ afterEach(() => {
 });
 
 describe('justdo-chat direct-property streaming', () => {
+  test('renders ACP observations with the shared Tool row, status indicators and process summary', async () => {
+    vi.useFakeTimers();
+    const controller = prepareController();
+    const { state } = controller;
+    const makeSnapshot = (status: 'pending' | 'in_progress' | 'completed') => ({
+      snapshot: {
+        sessionKey: state.sessionKey, sessionId: 'native-session', runId: 'native-run',
+        tools: [
+          { id: 1, kind: 'execute', status },
+          { id: 2, kind: 'read', status: 'completed', title: 'Reading configuration', target: 'src/config.ts' },
+        ],
+      },
+    });
+    const request = vi.fn()
+      .mockResolvedValueOnce(makeSnapshot('pending'))
+      .mockResolvedValueOnce(makeSnapshot('in_progress'))
+      .mockResolvedValue(makeSnapshot('completed'));
+    state.connected = true;
+    state.currentSessionId = 'native-session';
+    state.client = { generation: 1, request, stop: vi.fn() } as unknown as GatewayClient;
+    state.hello = { type: 'hello-ok', protocol: 3, features: { methods: ['acpx.runProgress.read'] } };
+    const notifyStream = vi.fn();
+    const unsubscribe = controller.onStream(notifyStream);
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    document.body.append(chat);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await chat.updateComplete;
+    const shadow = chat.shadowRoot!;
+    const liveRow = shadow.querySelector('.process-live--tool .process-summary__tool')!;
+    const status = liveRow.querySelector('.process-summary__tool-status')!;
+    expect(liveRow.querySelector('.process-summary__tool-title strong')?.textContent).toBe('Exec');
+    expect(status.getAttribute('aria-label')).toBe(i18nService.t('coworkProgressCardPending'));
+    expect(state.transcript.activeTurn).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(650);
+    await chat.updateComplete;
+    expect(shadow.querySelector('.process-live--tool .process-summary__tool')).toBe(liveRow);
+    expect(shadow.querySelector('.process-live--preview')).toBeNull();
+    expect(status.classList.contains('process-summary__tool-status--running')).toBe(true);
+    expect(status.getAttribute('aria-label')).toBe(i18nService.t('coworkToolRunning'));
+
+    const turn = beginAssistantTurn(
+      state.transcript,
+      { runId: 'client-run', sessionId: 'native-session', startedAt: 1_000 },
+      { now: () => 1_000, createId: prefix => prefix + '-native' },
+    );
+    turn.items.push(
+      {
+        type: 'thinking', id: 'reasoning', runId: turn.runId,
+        status: 'completed', text: 'Checking the input.',
+        firstSeq: 1, lastSeq: 1, startedAt: 1_001, updatedAt: 1_001,
+      },
+      {
+        type: 'content', id: 'answer', runId: turn.runId,
+        status: 'streaming', sourceMode: 'delta', text: 'Here is the answer.',
+        firstSeq: 2, lastSeq: 2, startedAt: 1_002, updatedAt: 1_002,
+      },
+    );
+    notifyController(controller);
+    await chat.updateComplete;
+    expect(shadow.querySelector('.process-summary__tool')).toBeNull();
+
+    gatewayEventHandler(controller)({
+      event: 'sessions.changed',
+      payload: {
+        sessionKey: state.sessionKey, sessionId: 'native-session', phase: 'model',
+        runId: 'native-run', clientRunId: 'client-run',
+      },
+    });
+    await chat.updateComplete;
+    const runningTool = shadow.querySelector('.process-live--tool')!;
+    const [, completedTool] = shadow.querySelectorAll('.process-summary-group .process-summary');
+    const answer = shadow.querySelector('.chat-bubble__text')!;
+    expect(runningTool.compareDocumentPosition(completedTool)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(completedTool.compareDocumentPosition(answer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    await vi.advanceTimersByTimeAsync(650);
+    await chat.updateComplete;
+
+    const group = shadow.querySelector<HTMLDetailsElement>('.process-summary-group')!;
+    const summary = group.querySelector('summary')!;
+    expect(summary.textContent).toContain(i18nService.t('coworkThinkingLabel'));
+    expect(summary.textContent).toContain('Tool');
+    expect(shadow.querySelector('.process-live--tool')).toBeNull();
+    expect(assistantText(chat)).toBe('Here is the answer.');
+
+    summary.click();
+    await chat.updateComplete;
+    const tool = group.querySelector<HTMLDetailsElement>('.process-summary__tool')!;
+    expect(group.open).toBe(true);
+    expect(group.textContent).toContain('Checking the input.');
+    expect(tool.querySelector('.process-summary__tool-status--completed')?.getAttribute('aria-label'))
+      .toBe(i18nService.t('coworkStatusCompleted'));
+    tool.querySelector('summary')!.click();
+    await chat.updateComplete;
+    const [fallbackInfo, fallbackStatus] =
+      tool.querySelectorAll<ToolOutput>('.process-summary__tool-detail justdo-tool-output');
+    expect(fallbackInfo.text).toBe('Exec');
+    expect(fallbackStatus.text).toBe(i18nService.t('coworkStatusCompleted'));
+    const readTool = group.querySelectorAll<HTMLDetailsElement>('.process-summary__tool')[1];
+    readTool.querySelector('summary')!.click();
+    await chat.updateComplete;
+    const readDetail = readTool.querySelector('.process-summary__tool-detail')!;
+    const [readInfo, readStatus] = readDetail.querySelectorAll<ToolOutput>('justdo-tool-output');
+    expect(readInfo.text).toBe(`Reading configuration\n${i18nService.t('coworkToolTargetPath')}\nsrc/config.ts`);
+    expect(readStatus.text).toBe(i18nService.t('coworkStatusCompleted'));
+    expect(readDetail.textContent).not.toContain(i18nService.t('coworkToolInput'));
+    expect(readDetail.textContent).not.toContain(i18nService.t('coworkToolResult'));
+    expect(turn.items.map(item => item.type)).toEqual(['thinking', 'content']);
+    expect(turn.toolById.size).toBe(0);
+    expect(state.chatMessages).toEqual([]);
+    expect(notifyStream).not.toHaveBeenCalled();
+
+    beginAssistantTurn(
+      state.transcript,
+      { runId: 'next-run', sessionId: 'native-session', startedAt: 2_000 },
+      { now: () => 2_000, createId: prefix => prefix + '-next' },
+    );
+    notifyController(controller);
+    await chat.updateComplete;
+    expect(shadow.querySelector('.process-summary__tool')).toBeNull();
+
+    chat.remove();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).toHaveBeenCalledTimes(3);
+    unsubscribe();
+  });
+
+  test('renders ACP thinking before tools and groups it with the Tool rows before the reply', async () => {
+    vi.useFakeTimers();
+    const controller = prepareController();
+    const { state } = controller;
+    const makeSnapshot = (text: string, active: boolean, tools: unknown[] = []) => ({
+      snapshot: {
+        sessionKey: state.sessionKey, sessionId: 'native-session', runId: 'native-run',
+        thinking: [{ id: 1, text, active }], tools,
+      },
+    });
+    const request = vi.fn()
+      .mockResolvedValueOnce(makeSnapshot('Checking.', true))
+      .mockResolvedValueOnce(makeSnapshot('Checking. Found the settings.', true))
+      .mockResolvedValueOnce(makeSnapshot('Checking. Found the settings.', false, [{
+        id: 2, kind: 'read', status: 'completed', title: 'Read settings',
+      }]))
+      .mockResolvedValue(makeSnapshot('Checking. Found the settings.', false, [{
+        id: 2, kind: 'read', status: 'completed', title: 'Read settings', target: 'settings.json',
+      }]));
+    state.connected = true;
+    state.currentSessionId = 'native-session';
+    state.client = { generation: 1, request, stop: vi.fn() } as unknown as GatewayClient;
+    state.hello = { type: 'hello-ok', protocol: 3, features: { methods: ['acpx.runProgress.read'] } };
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    document.body.append(chat);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await chat.updateComplete;
+    const shadow = chat.shadowRoot!;
+    const thinking = shadow.querySelector('.chat-group--streaming-thinking')!;
+    expect(thinking.querySelector('[data-thinking-body]')?.textContent).toContain('Checking.');
+    expect(shadow.querySelector('.process-live--tool')).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(650);
+    await chat.updateComplete;
+    expect(shadow.querySelector('.chat-group--streaming-thinking')).toBe(thinking);
+    expect(thinking.querySelector('[data-thinking-body]')?.textContent).toContain('Found the settings.');
+
+    await vi.advanceTimersByTimeAsync(650);
+    await chat.updateComplete;
+    const liveTool = shadow.querySelector('.process-live--tool')!;
+    const completedThinking = shadow.querySelector('[data-thinking-body]')!;
+    expect(completedThinking.compareDocumentPosition(liveTool)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(liveTool.querySelector('.process-summary__tool-input')?.textContent).toBe('Read settings');
+    expect(state.transcript.activeTurn).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(650);
+    await chat.updateComplete;
+    expect(shadow.querySelector('.process-live--tool')).toBe(liveTool);
+    expect(liveTool.querySelector('.process-summary__tool-input')?.textContent).toBe('settings.json');
+
+    const turn = beginAssistantTurn(
+      state.transcript,
+      { runId: 'native-run', sessionId: 'native-session', startedAt: 1_000 },
+      { now: () => 1_000, createId: prefix => prefix + '-native' },
+    );
+    turn.items.push({
+      type: 'content', id: 'answer', runId: turn.runId,
+      status: 'streaming', sourceMode: 'delta', text: 'The settings are ready.',
+      firstSeq: 1, lastSeq: 1, startedAt: 1_001, updatedAt: 1_001,
+    });
+    notifyController(controller);
+    await chat.updateComplete;
+    const group = shadow.querySelector<HTMLDetailsElement>('.process-summary-group')!;
+    expect(group.compareDocumentPosition(shadow.querySelector('.chat-bubble__text')!))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    group.querySelector<HTMLElement>('summary')!.click();
+    await chat.updateComplete;
+    expect(group.textContent).toContain('Found the settings.');
+    expect(group.querySelector('.process-summary__tool-title')?.textContent).toContain('settings.json');
+    expect(turn.items.map(item => item.type)).toEqual(['content']);
+    expect(turn.toolById.size).toBe(0);
+  });
+
+  test('shows a short ACP tool beside committed Thinking before its exact native answer', async () => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    const { state } = controller;
+    const history = [
+      { role: 'user', content: 'Check the configuration.' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'I checked the existing configuration.' },
+          { type: 'text', text: 'The configuration is ready.' },
+        ],
+        __openclaw: { runId: 'client-run' },
+      },
+    ];
+    let visibleHistory = history;
+    state.connected = true;
+    state.client = {
+      request: vi.fn(async () => ({ messages: visibleHistory, sessionId: 'native-session' })),
+      stop: vi.fn(),
+    } as unknown as GatewayClient;
+    await controller.loadHistory();
+    const nativeHistory = structuredClone(state.transcript.persistedMessages);
+    let progress: AcpRunProgressSnapshot | null = null;
+    vi.spyOn(controller, 'getAcpRunProgress').mockImplementation(() => progress);
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const shadow = chat.shadowRoot!;
+    expect([...shadow.querySelectorAll('.chat-bubble__text')].map(bubble => bubble.textContent?.trim()))
+      .toContain('The configuration is ready.');
+    expect(shadow.querySelector('.process-summary__tool')).toBeNull();
+
+    progress = {
+      runId: 'native-run', clientRunId: 'client-run', retired: true,
+      tools: [{ id: 1, kind: 'read', status: 'completed', title: 'Read configuration', target: 'settings.json' }],
+    };
+    notifyController(controller);
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const completed = shadow.querySelector<HTMLDetailsElement>('.completed-process')!;
+    expect(completed).not.toBeNull();
+    const answer = [...shadow.querySelectorAll('.chat-bubble__text')].find(element =>
+      element.textContent?.includes('The configuration is ready.'),
+    )!;
+    expect(completed.compareDocumentPosition(answer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    completed.querySelector<HTMLElement>('summary')!.click();
+    await chat.updateComplete;
+    const group = shadow.querySelector<HTMLDetailsElement>('.process-summary-group')!;
+    expect(group.querySelector('summary')?.textContent).toContain(i18nService.t('coworkThinkingLabel'));
+    expect(group.querySelector('summary')?.textContent).toContain('Tool');
+    group.querySelector<HTMLElement>('summary')!.click();
+    await chat.updateComplete;
+    expect(group.textContent).toContain('I checked the existing configuration.');
+    expect(group.querySelector('.process-summary__tool-title')?.textContent).toContain('settings.json');
+    expect(state.transcript.activeTurn).toBeNull();
+    expect(state.transcript.persistedMessages).toEqual(nativeHistory);
+
+    visibleHistory = [...history, { role: 'user', content: 'Check a different file.' }];
+    await controller.loadHistory();
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const previousProcess = shadow.querySelector<HTMLDetailsElement>('.completed-process')!;
+    if (!previousProcess.open) {
+      previousProcess.querySelector<HTMLElement>('summary')!.click();
+      await chat.updateComplete;
+    }
+    expect(shadow.querySelector('.process-summary__tool')).toBeNull();
+    expect(shadow.querySelector('.process-summary-group > summary')?.textContent).toContain(i18nService.t('coworkThinkingLabel'));
+    expect(shadow.querySelector('.process-summary-group > summary')?.textContent).not.toContain('Tool');
+  });
+
   test('shows a neutral first-send indicator until a real connection interruption', async () => {
     const frames = createAnimationFrameHarness();
     const controller = prepareController();

@@ -10,6 +10,8 @@ import { getAcpRuntimeBackend } from './runtime-api.js';
 import { registerAgentRuntimeCandidates } from './src/agent-runtime-candidates.js';
 import { registerManagedAgentHarnesses } from './src/agent-runtime-registration.js';
 import { registerPiSessionCatalog } from './src/pi-session-catalog-plugin.js';
+import { registerRunToolProgress } from './src/register-run-tool-progress.js';
+import type { CaptureAcpTurnProgress } from './src/runtime-proxy.js';
 
 function resolveDoctorAgentIds(pluginConfig?: Record<string, unknown>): ReadonlySet<string> {
   const configuredAgents = Array.isArray(pluginConfig?.diagnosticAgents)
@@ -30,12 +32,15 @@ const plugin = {
   register(api: OpenClawPluginApi) {
     const doctorAgentIds = resolveDoctorAgentIds(api.pluginConfig);
     registerPiSessionCatalog(api);
+    let captureProgress: CaptureAcpTurnProgress | undefined;
     const service = createAcpxRuntimeService({
       pluginConfig: api.pluginConfig,
       getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
       openKeyedStore: options => api.runtime.state.openKeyedStore(options),
+      captureProgress: (owner, input, agent) => captureProgress?.(owner, input, agent),
     });
     api.registerService(service);
+    const backendOwner = () => getAcpRuntimeBackend('acpx')?.runtime;
     const agentRuntimes = registerManagedAgentHarnesses(
       api,
       () => service.getRuntime({
@@ -45,9 +50,12 @@ const plugin = {
         stateDir: api.runtime.state.resolveStateDir(),
         logger: api.logger,
       }),
-      () => getAcpRuntimeBackend('acpx')?.runtime,
+      backendOwner,
     );
     registerAgentRuntimeCandidates(api, agentRuntimes);
+    captureProgress = registerRunToolProgress(
+      api, backendOwner, agentRuntimes.readRunToolProgress, agentRuntimes.isProgressEnabled,
+    );
     api.registerGatewayMethod(
       'acpx.agent.doctor',
       async ({ params, respond }) => {

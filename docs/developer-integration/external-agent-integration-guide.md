@@ -80,6 +80,13 @@ OpenCode、DeepSeek Harness 和 Hermes 共用原生 ACP 启动器。Codex、Clau
 处理各自的启动、认证和工具约束。需要转换 HTTP/API 或目标专有协议时，可提供本地 adapter。
 [专用 adapter](#方式-c开发专用-adapter)
 
+普通会话、Team 成员和原生 ACP 子任务共用 [ACPX 进度合同](../plugins/extensions/acpx/adapters.md#工具进度)。
+适配器通过 ACP 的 `agent_thought_chunk`、`tool_call` 和 `tool_call_update` 发布可展示内容。
+标题使用适合展示的动作说明，命令、查询和完整 URL 放在原始调用字段中。
+工具类别或细节缺省时，聊天使用已有 Tool 行和已上报状态。文件目标优先使用 ACP 的 `locations`。
+新增或升级 CLI 后，可用[普通会话探针](../../plugins/extensions/acpx/scripts/probe-ordinary-harness.mjs)的 `--progress`，
+在隔离 Gateway 上核对实际 Tool 的实时状态和整轮完成后的精确回执。
+
 `acpx.agentRuntimes.list` 提供登记与候选用途。创建会话或成员时，`acpx.agentRuntimes.resolve`
 启动目标并解析实际的原生模型。群聊的候选、选定模型资格和实际运行共用目标的 `discussion` 规则。
 按已验证的 CLI、adapter、模型和能力发布资格。

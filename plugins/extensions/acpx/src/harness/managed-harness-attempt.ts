@@ -28,7 +28,7 @@ import { buildSessionContext, SessionManager } from 'openclaw/plugin-sdk/agent-s
 import { resolveStorePath } from 'openclaw/plugin-sdk/session-store-runtime';
 import { appendSessionTranscriptMessageByIdentityStrict } from 'openclaw/plugin-sdk/session-transcript-runtime';
 
-import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from '../../runtime-api.js';
+import type { AcpRuntimeEvent, AcpRuntimeHandle, AcpRuntimeTurnInput } from '../../runtime-api.js';
 import type { CompleteAcpxRuntime } from '../runtime-proxy.js';
 import type { ManagedInputDisposition } from './input-disposition.js';
 import { MANAGED_AGENT_DEFINITIONS, type ManagedAcpTarget } from './managed-targets.js';
@@ -40,6 +40,7 @@ export async function runManagedAcpHarnessAttempt(params: {
   harnessId: string;
   label: string;
   assertCurrent: () => void;
+  observeToolProgress?: (event: Extract<AcpRuntimeEvent, { type: 'tool_call' }>) => void;
   onSubmissionStarted?: () => void;
   onNativeSubmissionSettled?: (clear: () => void) => void;
   inputDispositions?: ManagedInputDisposition;
@@ -297,6 +298,9 @@ export async function runManagedAcpHarnessAttempt(params: {
     };
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
+    // Keep Gateway pacing within a Thinking segment when visible output intervenes.
+    let liveReasoning = '';
+    let reasoningSegment = 1;
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, 'onPermissionRequest' | 'assertActive'> = {
@@ -365,6 +369,18 @@ export async function runManagedAcpHarnessAttempt(params: {
         if (event.type === 'text_delta') {
           if (event.stream === 'thought') {
             reasoning += event.text;
+            liveReasoning += event.text;
+            emitAgentEvent({
+              runId: input.runId,
+              sessionKey,
+              sessionId: input.sessionId,
+              stream: 'thinking',
+              data: {
+                text: liveReasoning,
+                delta: event.text,
+                itemId: `${requestId}:acp:thinking:${reasoningSegment}`,
+              },
+            });
             await input.onReasoningStream?.({ text: reasoning });
           } else {
             if (!text) {
@@ -382,11 +398,20 @@ export async function runManagedAcpHarnessAttempt(params: {
               sessionId: input.sessionId,
               ...update,
             });
+            if (event.text && liveReasoning) {
+              liveReasoning = '';
+              reasoningSegment += 1;
+            }
             await input.onAgentEvent?.(update);
             assertActive();
             await input.onPartialReply?.({ text });
           }
         } else {
+          try {
+            params.observeToolProgress?.(event);
+          } catch {
+            // Presentation observations do not own delivery or execution.
+          }
           const existing = event.toolCallId
             ? toolMetas.find(tool => tool.toolCallId === event.toolCallId)
             : undefined;

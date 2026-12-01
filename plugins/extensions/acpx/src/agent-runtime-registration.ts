@@ -15,6 +15,14 @@ import {
   verifiedDiscussionModels,
 } from './harness/managed-targets.js';
 import { managedHarnessSupport, managedHarnessToolPolicy } from './harness/runtime-support.js';
+import {
+  forgetRetiredRunToolProgress,
+  matchesRunToolProgressRequest,
+  retainRunToolProgress,
+  type RunToolProgressRequest,
+  type RunToolProgressSnapshot,
+  type RunToolProgressSource,
+} from './run-tool-progress.js';
 import type { CompleteAcpxRuntime } from './runtime-proxy.js';
 
 type HarnessServer = Parameters<
@@ -59,6 +67,7 @@ type RuntimeState = {
   runtimeId: string;
   definition: (typeof MANAGED_AGENT_DEFINITIONS)[ManagedAcpTarget];
   registered: boolean;
+  toolProgressSource: RunToolProgressSource;
   disposed?: boolean;
   publication?: { catalogs: Catalogs; observation: CatalogObservation };
 };
@@ -78,12 +87,16 @@ export function registerManagedAgentHarnesses(
   const ownerGeneration = randomUUID();
   const localRuns = new Map<string, { runtimeId: string; retire(): void }>();
   const catalogOwners = new Map<ManagedAcpTarget, Set<() => Promise<void>>>();
-  const states: RuntimeState[] = MANAGED_ACP_TARGETS.map(target => ({
-    target,
-    definition: MANAGED_AGENT_DEFINITIONS[target],
-    runtimeId: `acp-${target}`,
-    registered: false,
-  }));
+  const states: RuntimeState[] = MANAGED_ACP_TARGETS.map(target => {
+    const runtimeId = `acp-${target}`;
+    return {
+      target,
+      definition: MANAGED_AGENT_DEFINITIONS[target],
+      runtimeId,
+      registered: false,
+      toolProgressSource: { active: true, runtimeId, signal: api.lifecycle.signal },
+    };
+  });
   const runKey = (value: {
     runtimeId: string;
     sessionKey: string;
@@ -161,12 +174,23 @@ export function registerManagedAgentHarnesses(
           const published = runsByOwner.get(owner) ?? new Map<string, PublishedRun>();
           if (localRuns.has(key) || published.has(key))
             throw new Error('The exact managed ACP run is already registered.');
+          forgetRetiredRunToolProgress(owner, run);
           const proof: PublishedRun = {
             run,
             isCurrent: () => backendOwner() === owner && run.isCurrent(),
           };
           const retire = () => {
-            if (published.get(key) === proof) published.delete(key);
+            if (published.get(key) === proof) {
+              published.delete(key);
+              try {
+                if (backendOwner() === owner && state.toolProgressSource.active && run.isToolProgressCurrent()) {
+                  retainRunToolProgress(owner, state.toolProgressSource, run.lifecycleRevision,
+                    run.toolProgress.retired(run));
+                }
+              } catch {
+                // Observational metadata cannot block native cleanup.
+              }
+            }
             if (localRuns.get(key)?.retire === retire) localRuns.delete(key);
           };
           localRuns.set(key, { runtimeId: run.runtimeId, retire });
@@ -205,6 +229,7 @@ export function registerManagedAgentHarnesses(
       runAttempt: async input => (await load()).runAttempt(input),
       dispose: async () => {
         state.disposed = true;
+        state.toolProgressSource.active = false;
         retractCatalog(state);
         for (const run of localRuns.values())
           if (run.runtimeId === state.runtimeId) run.retire();
@@ -251,6 +276,29 @@ export function registerManagedAgentHarnesses(
     });
   return {
     list,
+    isProgressEnabled(runtimeId: string): boolean {
+      const state = states.find(candidate => candidate.runtimeId === runtimeId);
+      return Boolean(state && enabled(state) && qualification(state).supported);
+    },
+    readRunToolProgress(
+      request: RunToolProgressRequest,
+      readCurrentRevision: () => string | null | undefined,
+    ): RunToolProgressSnapshot[] {
+      const owner = backendOwner();
+      const runs = owner && runsByOwner.get(owner);
+      const snapshots: RunToolProgressSnapshot[] = [];
+      if (!runs) return snapshots;
+      for (const proof of runs.values()) {
+        const { run } = proof;
+        if (
+          !matchesRunToolProgressRequest(run, request) || !run.isToolProgressCurrent() ||
+          run.lifecycleRevision !== readCurrentRevision()
+        ) continue;
+        snapshots.push(run.toolProgress.snapshot(run));
+        if (snapshots.length > 1) break;
+      }
+      return snapshots;
+    },
     describeRun(request: {
       runtimeId: string;
       sessionKey: string;

@@ -4,6 +4,8 @@ import { createLazyRuntimeMethodBinder } from 'openclaw/plugin-sdk/lazy-runtime'
 import type {
   AcpRuntime,
   AcpRuntimeDoctorReport,
+  AcpRuntimeEvent,
+  AcpRuntimeHandle,
   AcpRuntimeTurn,
   AcpRuntimeTurnInput,
 } from '../runtime-api.js';
@@ -45,6 +47,7 @@ export type CompleteAcpxRuntime = CompleteAcpRuntime & {
   /** Native ACP config discovery stays in a private workspace; host tools retain the project cwd. */
   readonly managedHarnessCwd?: string;
   doctorAgent(agentName: string): Promise<AcpRuntimeDoctorReport>;
+  readProgressAgent?(handle: AcpRuntimeHandle): string | undefined;
   createHarnessRuntime?(input: {
     target: import('./harness/managed-targets.js').ManagedAcpTarget;
     modelId?: string;
@@ -54,12 +57,54 @@ export type CompleteAcpxRuntime = CompleteAcpRuntime & {
   }): Promise<CompleteAcpxRuntime>;
 };
 
+interface AcpTurnProgressObservation {
+  observe(event: AcpRuntimeEvent): void;
+  close(): void;
+}
+
+export type CaptureAcpTurnProgress = (
+  owner: object,
+  input: AcpRuntimeTurnInput,
+  agent: string | undefined,
+) => AcpTurnProgressObservation | undefined;
+
+async function* observeTurnEvents(
+  events: AsyncIterable<AcpRuntimeEvent>,
+  observation: AcpTurnProgressObservation | undefined,
+): AsyncIterable<AcpRuntimeEvent> {
+  if (!observation) {
+    yield* events;
+    return;
+  }
+  try {
+    for await (const event of events) {
+      try {
+        observation.observe(event);
+      } catch {
+        // Display observations must not change ACP event delivery.
+      }
+      yield event;
+    }
+  } finally {
+    try {
+      observation.close();
+    } catch {
+      // Closing the observation must preserve the transport's own result.
+    }
+  }
+}
+
 /** Start an ACP turn through a lazy runtime resolver without awaiting resolution up front. */
 function lazyStartRuntimeTurn(
   resolveRuntime: () => Promise<CompleteAcpxRuntime>,
   input: AcpRuntimeTurnInput,
+  capture: (runtime: CompleteAcpxRuntime, input: AcpRuntimeTurnInput) => AcpTurnProgressObservation | undefined,
 ): CompleteAcpRuntimeTurn {
-  const turnPromise = resolveRuntime().then(runtime => runtime.startTurn(input));
+  let observation: AcpTurnProgressObservation | undefined;
+  const turnPromise = resolveRuntime().then(runtime => {
+    observation = capture(runtime, input);
+    return runtime.startTurn(input);
+  });
   return {
     requestId: input.requestId,
     get promptStarted() {
@@ -67,7 +112,7 @@ function lazyStartRuntimeTurn(
     },
     events: {
       async *[Symbol.asyncIterator]() {
-        yield* (await turnPromise).events;
+        yield* observeTurnEvents((await turnPromise).events, observation);
       },
     },
     result: turnPromise.then(turn => turn.result),
@@ -83,18 +128,28 @@ function lazyStartRuntimeTurn(
 /** Create an ACP runtime facade backed by an async runtime resolver. */
 export function createLazyAcpRuntimeProxy(
   resolveRuntime: () => Promise<CompleteAcpxRuntime>,
+  captureProgress?: CaptureAcpTurnProgress,
 ): CompleteAcpxRuntime {
   const bind = createLazyRuntimeMethodBinder(resolveRuntime);
-  return {
+  const capture = (runtime: CompleteAcpxRuntime, input: AcpRuntimeTurnInput) => {
+    try {
+      return captureProgress?.(proxy, input, runtime.readProgressAgent?.(input.handle));
+    } catch {
+      return undefined;
+    }
+  };
+  const proxy: CompleteAcpxRuntime = {
     ownerAwareSessions: 1,
     findSession: bind(runtime => runtime.findSession.bind(runtime)),
     shutdown: bind(runtime => runtime.shutdown.bind(runtime)),
     ensureSession: bind(runtime => runtime.ensureSession.bind(runtime)),
     startTurn(input) {
-      return lazyStartRuntimeTurn(resolveRuntime, input);
+      return lazyStartRuntimeTurn(resolveRuntime, input, capture);
     },
     async *runTurn(input) {
-      yield* (await resolveRuntime()).runTurn(input);
+      const runtime = await resolveRuntime();
+      const observation = capture(runtime, input);
+      yield* observeTurnEvents(runtime.runTurn(input), observation);
     },
     getCapabilities: bind(runtime => runtime.getCapabilities.bind(runtime)),
     getStatus: bind(runtime => runtime.getStatus.bind(runtime)),
@@ -114,4 +169,5 @@ export function createLazyAcpRuntimeProxy(
     cancel: bind(runtime => runtime.cancel.bind(runtime)),
     close: bind(runtime => runtime.close.bind(runtime)),
   };
+  return proxy;
 }

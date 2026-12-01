@@ -10,7 +10,7 @@ import {
 import type { OpenClawPluginService, OpenClawPluginServiceContext } from 'openclaw/plugin-sdk/core';
 import { createLazyRuntimeModule } from 'openclaw/plugin-sdk/lazy-runtime';
 
-import { type CompleteAcpxRuntime, createLazyAcpRuntimeProxy } from './src/runtime-proxy.js';
+import { type CaptureAcpTurnProgress, type CompleteAcpxRuntime, createLazyAcpRuntimeProxy } from './src/runtime-proxy.js';
 
 const ACPX_BACKEND_ID = 'acpx';
 
@@ -21,7 +21,7 @@ type InnerAcpxRuntimeServiceParams = NonNullable<
 type CreateAcpxRuntimeServiceParams = Omit<
   InnerAcpxRuntimeServiceParams,
   'backendLifecycle' | 'probeAtStartup' | 'startupPurpose' | 'assertCurrent'
->;
+> & { captureProgress?: CaptureAcpTurnProgress };
 
 type DeferredServiceState = {
   ctx: OpenClawPluginServiceContext | null;
@@ -149,6 +149,7 @@ function createDeferredRuntime(
 ): CompleteAcpxRuntime {
   const deferredRuntime: CompleteAcpxRuntime = createLazyAcpRuntimeProxy(
     (): Promise<CompleteAcpxRuntime> => startRealService(state, lifecycleRevision, deferredRuntime),
+    state.params.captureProgress,
   );
   return deferredRuntime;
 }

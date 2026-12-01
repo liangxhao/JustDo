@@ -1,0 +1,290 @@
+import { expect, it, vi } from 'vitest';
+
+import type { OpenClawPluginApi } from '../runtime-api.js';
+import { registerRunToolProgress } from './register-run-tool-progress.js';
+
+const session = { sessionKey: 'agent:main:acp:child', sessionId: 'physical' };
+const identity = { ...session, runId: 'run' };
+
+function setup() {
+  const nativeEntry = { sessionId: session.sessionId, lifecycleRevision: 'revision' };
+  const readEntry = vi.fn(() => nativeEntry);
+  const onAgentEvent = vi.fn<OpenClawPluginApi['runtime']['events']['onAgentEvent']>(() => () => {});
+  const onDispose = vi.fn<NonNullable<OpenClawPluginApi['lifecycle']['onDispose']>>(() => () => {});
+  const register = vi.fn<OpenClawPluginApi['registerGatewayMethod']>();
+  const backendOwner = vi.fn(() => ({}));
+  backendOwner.mockReturnValue({});
+  const config = { acp: { enabled: true, allowedAgents: ['codex'] } };
+  const capture = registerRunToolProgress({
+    lifecycle: { onDispose },
+    runtime: { agent: { session: { getSessionEntry: readEntry } }, config: { current: () => config },
+      events: { onAgentEvent } },
+    registerGatewayMethod: register,
+  } as never, backendOwner, () => [], () => false);
+
+  const [method, handler, options] = register.mock.calls[0];
+  expect(method).toBe('acpx.runProgress.read');
+  expect(options).toEqual({ scope: 'operator.admin', profileAccess: 'required' });
+  const [emit] = onAgentEvent.mock.calls[0];
+  const read = async (params: unknown = identity) => {
+    const respond = vi.fn();
+    await handler({ params, respond } as never);
+    return respond.mock.calls[0];
+  };
+  const event = (seq: number, stream: string, data: Record<string, unknown>,
+    fields: { sessionId?: string; runId?: string; lifecycleGeneration?: string;
+      controlUiVisible?: boolean; projectSessionMessages?: boolean } = {}) => {
+    const { lifecycleGeneration = 'gateway', controlUiVisible, projectSessionMessages, ...rest } = fields;
+    // The native SDK exposes this field in-process but omits it from ordinary wire frames.
+    emit(Object.defineProperties({ runId: identity.runId, sessionKey: session.sessionKey, seq, stream,
+      data, ts: 100, ...rest }, {
+      lifecycleGeneration: { value: lifecycleGeneration },
+      controlUiVisible: { value: controlUiVisible },
+      projectSessionMessages: { value: projectSessionMessages },
+    }));
+  };
+  const claimTransport = (runId = identity.runId, agent = 'codex') => capture(backendOwner(), {
+    handle: { sessionKey: session.sessionKey, agentId: 'main', backend: 'acpx', runtimeSessionName: 'native' },
+    requestId: runId,
+    mode: 'prompt',
+    text: 'Fixture',
+  }, agent)?.observe;
+  return { nativeEntry, read, readEntry, event, backendOwner, capture, claimTransport, config,
+    dispose: onDispose.mock.calls[0][0] };
+}
+
+it('reads compact in-flight ACP tools by verified run and stops exposing them after exact settlement', async () => {
+  const { read, readEntry, event, claimTransport } = setup();
+  const command = 'printf "private fixture note"';
+  const tool = { type: 'tool_call' as const, toolCallId: 'adapter-private-id',
+    tag: 'tool_call', kind: 'execute' as const, title: command, status: 'in_progress' as const,
+    text: 'private args and output', rawInput: { command } };
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  expect(await read({ sessionKey: 'agent:main:chat:ordinary', sessionId: 'ordinary' }))
+    .toEqual([true, { snapshot: null }]);
+  expect(readEntry).not.toHaveBeenCalled();
+
+  event(2, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  readEntry.mockClear();
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  expect(readEntry).not.toHaveBeenCalled();
+  const observe = claimTransport()!;
+  observe(tool);
+  expect(await read()).toEqual([true, { snapshot: { ...identity,
+    tools: [{ id: 1, kind: 'execute', status: 'in_progress' }] } }]);
+  observe({ type: 'tool_call', tag: 'tool_call_update', toolCallId: tool.toolCallId,
+    title: 'Bash', status: 'completed', text: '' });
+  observe({ ...tool, kind: undefined, rawInput: undefined });
+  observe({ ...tool, toolCallId: 'another-adapter-id', kind: undefined,
+    title: 'Search for private fixture note', rawInput: { query: 'private fixture note' } });
+  observe({ type: 'tool_call', toolCallId: 'another-adapter-id', tag: 'tool_call_update',
+    title: 'Search for private fixture note', text: '' });
+  observe({ ...tool, toolCallId: 'web', kind: 'fetch',
+    title: 'https://fixture.invalid/private-note', rawInput: undefined });
+  const tools = [{ id: 1, kind: 'execute', status: 'completed', title: 'Bash' },
+    { id: 2, kind: 'other', status: 'in_progress' },
+    { id: 3, kind: 'fetch', status: 'in_progress' }];
+  readEntry.mockClear();
+  expect(await read(session)).toEqual([true, { snapshot: { ...identity, tools } }]);
+  expect(await read({ ...identity, sessionId: 'wrong' })).toEqual([true, { snapshot: null }]);
+  expect(await read({ ...identity, runId: 'wrong' })).toEqual([true, { snapshot: null }]);
+  expect(await read({ ...identity, agentId: 'main' })).toMatchObject([false, undefined, { code: 'INVALID_REQUEST' }]);
+  expect(readEntry).toHaveBeenCalledExactlyOnceWith({ sessionKey: session.sessionKey, readConsistency: 'latest' });
+
+  event(1, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
+  event(3, 'lifecycle', { phase: 'end' }, { sessionId: session.sessionId });
+  event(4, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: 'wrong' });
+  event(5, 'lifecycle', { phase: 'end', executionSettled: true }, {
+    sessionId: session.sessionId, lifecycleGeneration: 'old-gateway',
+  });
+  expect(await read()).toEqual([true, { snapshot: { ...identity, tools } }]);
+  event(6, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  expect(await read({ ...identity, includeRetired: true })).toEqual([true, { snapshot: null,
+    retired: { ...identity, tools: [tools[0]] } }]);
+});
+
+it('captures adapter-published thought and tool details for the exact native transport', async () => {
+  const { read, event, backendOwner, capture, config } = setup();
+  const target = 'future-adapter';
+  config.acp.allowedAgents = [target];
+  const signal = new AbortController();
+  const turn = {
+    handle: { sessionKey: session.sessionKey, backend: 'acpx', runtimeSessionName: 'native' },
+    requestId: identity.runId,
+    mode: 'prompt' as const,
+    text: 'User input excluded from progress',
+    signal: signal.signal,
+  };
+  expect(capture(backendOwner(), turn, target)).toBeUndefined();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  expect(capture({}, turn, target)).toBeUndefined();
+  expect(capture(backendOwner(), { ...turn, handle: { ...turn.handle, backend: 'different-backend' } }, target))
+    .toBeUndefined();
+  expect(capture(backendOwner(), { ...turn, handle: { ...turn.handle, sessionKey: 'agent:other:acp:child' } }, target))
+    .toBeUndefined();
+
+  const oldObserver = capture(backendOwner(), turn, target)!;
+  const observer = capture(backendOwner(), turn, target)!;
+  oldObserver.observe({ type: 'text_delta', stream: 'thought', text: 'Retired transport' });
+  observer.observe({ type: 'text_delta', stream: 'output', text: 'Assistant output excluded from progress' });
+  observer.observe({ type: 'text_delta', stream: 'thought', text: 'Plan fixture\r\n' });
+  oldObserver.close();
+  observer.observe({ type: 'text_delta', stream: 'thought', text: 'then read' });
+  const tool = {
+    type: 'tool_call' as const, toolCallId: 'adapter-only', kind: 'read' as const, status: 'in_progress',
+    title: '\u001b[31mRead fixture\nfile\u001b[0m', text: 'Tool output excluded from progress',
+    locations: [{ path: 'project/fixture.md' }], rawInput: { path: 'ignored.md', encoding: 'ignored' },
+    rawOutput: { content: 'ignored' }, content: [{ type: 'content', content: { text: 'ignored' } }],
+  };
+  observer.observe(tool);
+  const completion = { ...tool, title: 'tool call', status: 'completed', locations: [], rawInput: {} };
+  observer.observe(completion);
+  event(2, 'acp', { phase: 'runtime_event', eventType: 'tool_call', toolCallId: 'diagnostic-only',
+    status: 'in_progress', title: 'Diagnostic duplicate' });
+  const firstTool = { id: 2, kind: 'read', status: 'completed', title: 'Read fixture file', target: 'project/fixture.md' };
+  expect(await read()).toEqual([true, { snapshot: { ...identity, outputThroughId: 0,
+    thinking: [{ id: 1, text: 'Plan fixture\nthen read', active: false }], tools: [firstTool] } }]);
+
+  observer.observe({ type: 'text_delta', stream: 'output', text: 'I found the file.' });
+  observer.observe({ type: 'text_delta', stream: 'thought', text: 'Check the file next.' });
+  observer.observe(completion);
+  expect(await read()).toEqual([true, { snapshot: { ...identity, outputThroughId: 2, thinking: [
+    { id: 1, text: 'Plan fixture\nthen read', active: false },
+    { id: 3, text: 'Check the file next.', active: true },
+  ], tools: [firstTool] } }]);
+
+  const secret = 'sk-synthetic-very-long-credential-only-for-redaction';
+  observer.observe({ type: 'text_delta', stream: 'thought', text: `\nAuthorization: Bearer ${secret}\n${'a'.repeat(16_001)}` });
+  const fallback = { ...tool, toolCallId: 'second-adapter-id', locations: [], rawInput: { file_path: 'project/fallback.md' },
+    title: `Authorization: Bearer ${secret}\n${'b'.repeat(241)}` };
+  observer.observe(fallback);
+  const snapshot = (await read())[1].snapshot;
+  expect(snapshot.outputThroughId).toBe(2);
+  expect(snapshot.thinking).toEqual([{ id: 3, text: expect.any(String), active: false }]);
+  expect(snapshot.thinking[0].text.length).toBeLessThanOrEqual(16_000);
+  expect(snapshot.thinking[0].text.length).toBeGreaterThan(15_000);
+  expect(snapshot.thinking[0].text).not.toContain(secret);
+  expect(snapshot.tools).toEqual([firstTool, expect.objectContaining({ id: 4, target: 'project/fallback.md' })]);
+  expect(snapshot.tools[1].title).toHaveLength(240);
+  expect(snapshot.tools[1].title).not.toContain(secret);
+  expect(snapshot.tools[1].title).not.toMatch(/\r|\n/u);
+  observer.observe({ type: 'text_delta', stream: 'output', text: 'I checked the file.' });
+  expect((await read())[1].snapshot.outputThroughId).toBe(4);
+  observer.observe({ type: 'text_delta', stream: 'thought', text: 'Checking whether anything remains.' });
+  observer.observe({ type: 'text_delta', stream: 'output', text: '\n ' });
+  const beforeClose = (await read())[1].snapshot;
+  expect(beforeClose.outputThroughId).toBe(4);
+  expect(beforeClose.thinking.at(-1)).toMatchObject({ id: 5, active: true });
+  observer.close();
+  expect((await read())[1].snapshot.thinking.at(-1)).toMatchObject({ id: 5, active: false });
+
+  signal.abort();
+  observer.observe({ ...tool, toolCallId: 'unowned-after-abort' });
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  event(3, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
+  observer.observe(tool);
+  expect(await read()).toEqual([true, { snapshot: null }]);
+});
+
+it('rejects ambiguous current runs and retires snapshots across revision, owner and plugin lifecycle changes', async () => {
+  const { read, readEntry, event, nativeEntry, backendOwner, claimTransport, config, dispose } = setup();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  expect(claimTransport()).toBeDefined();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, runId: 'concurrent' });
+  expect(await read(session)).toEqual([true, { snapshot: { ...identity, tools: [] } }]);
+  expect(claimTransport('concurrent')).toBeDefined();
+  readEntry.mockClear();
+  expect(await read(session)).toEqual([true, { snapshot: null }]);
+  expect(readEntry).toHaveBeenCalledTimes(1);
+  expect(await read()).toEqual([true, { snapshot: { ...identity, tools: [] } }]);
+
+  nativeEntry.lifecycleRevision = 'replacement';
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, runId: 'replacement' });
+  expect(claimTransport('replacement')).toBeDefined();
+  expect(await read(session)).toEqual([true, { snapshot: { ...session, runId: 'replacement', tools: [] } }]);
+  config.acp.enabled = false;
+  expect(await read(session)).toEqual([true, { snapshot: null }]);
+
+  config.acp.enabled = true;
+  backendOwner.mockReturnValue({});
+  expect(await read(session)).toEqual([true, { snapshot: null }]);
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, runId: 'new-owner' });
+  expect(claimTransport('new-owner')).toBeDefined();
+  expect(await read(session)).toEqual([true, { snapshot: { ...session, runId: 'new-owner', tools: [] } }]);
+  nativeEntry.sessionId = 'different-physical-session';
+  expect(await read(session)).toEqual([true, { snapshot: null }]);
+  dispose();
+  expect(await read(session)).toEqual([true, { snapshot: null }]);
+});
+
+it('ignores explicitly hidden lifecycle starts even if the ACP transport requests capture', async () => {
+  const { read, readEntry, event, claimTransport } = setup();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, controlUiVisible: false });
+  expect(claimTransport()).toBeUndefined();
+  event(2, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, projectSessionMessages: false });
+  expect(claimTransport()).toBeUndefined();
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  expect(readEntry).not.toHaveBeenCalled();
+});
+
+it('retains only adapter-settled tools from a short run for an explicit, current post-run read', async () => {
+  vi.useFakeTimers();
+  try {
+    const { event, read, nativeEntry, claimTransport } = setup();
+    event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+    const observe = claimTransport()!;
+    observe({ type: 'text_delta', stream: 'thought', text: 'Ephemeral fixture thought' });
+    const finished = { type: 'tool_call' as const, toolCallId: 'fast-read', kind: 'read' as const,
+      title: 'Read fixture', status: 'completed' as const };
+    observe(finished);
+    observe({ ...finished, toolCallId: 'incomplete', status: 'in_progress' });
+    const explicit = { ...identity, includeRetired: true };
+    expect(await read(explicit)).toMatchObject([true, { snapshot: { ...identity } }]);
+    event(2, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
+    expect(await read(session)).toEqual([true, { snapshot: null }]);
+    expect(await read()).toEqual([true, { snapshot: null }]);
+    expect(await read({ ...session, includeRetired: true }))
+      .toMatchObject([false, undefined, { code: 'INVALID_REQUEST' }]);
+    expect(await read({ ...explicit, runId: 'different-run' })).toEqual([true, { snapshot: null }]);
+    expect(await read(explicit)).toEqual([true, { snapshot: null, retired: { ...identity,
+      tools: [{ id: 2, kind: 'read', title: 'Read fixture', status: 'completed' }] } }]);
+    nativeEntry.lifecycleRevision = 'successor';
+    expect(await read(explicit)).toEqual([true, { snapshot: null }]);
+    nativeEntry.lifecycleRevision = 'revision';
+    vi.advanceTimersByTime(15_000);
+    expect(await read(explicit)).toMatchObject([true, { retired: { ...identity } }]);
+    vi.advanceTimersByTime(45_000);
+    expect(await read(explicit)).toEqual([true, { snapshot: null }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retires active and settled observations when their exact ACP target is removed from the hot allowlist', async () => {
+  const { event, read, readEntry, claimTransport, config } = setup();
+  const finished = { type: 'tool_call' as const, toolCallId: 'fast-read', kind: 'read' as const,
+    status: 'completed' as const };
+  config.acp.allowedAgents = ['Codex', 'Claude'];
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  const observe = claimTransport(identity.runId, 'claude')!;
+  observe(finished);
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, runId: 'settled' });
+  claimTransport('settled', 'claude')!(finished);
+  event(2, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId, runId: 'settled' });
+  const settledRequest = { ...identity, runId: 'settled', includeRetired: true };
+  expect(await read()).toMatchObject([true, { snapshot: identity }]);
+  expect(await read(settledRequest)).toMatchObject([true, { retired: { runId: 'settled' } }]);
+
+  config.acp.allowedAgents = ['codex'];
+  readEntry.mockClear();
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  expect(await read(settledRequest)).toEqual([true, { snapshot: null }]);
+  expect(readEntry).not.toHaveBeenCalled();
+
+  config.acp.allowedAgents = ['codex', 'claude'];
+  observe(finished);
+  expect(await read()).toEqual([true, { snapshot: null }]);
+  expect(await read(settledRequest)).toEqual([true, { snapshot: null }]);
+});

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { emitAgentEvent } from 'openclaw/plugin-sdk/agent-harness-runtime';
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -35,6 +36,7 @@ vi.mock('openclaw/plugin-sdk/agent-harness-runtime', async original => {
   const actual = await original<typeof import('openclaw/plugin-sdk/agent-harness-runtime')>();
   return {
     ...actual,
+    emitAgentEvent: vi.fn(actual.emitAgentEvent),
     setActiveEmbeddedRun: () => {},
     clearActiveEmbeddedRun: () => {},
     resolveBootstrapFilesForRun: async () => [],
@@ -122,9 +124,15 @@ it('publishes native execution activity after prompt admission and before the fi
       handler: () => { order.push('ingress-captured'); } }],
   } as never);
   const phase = vi.fn(() => { order.push('native-start-published'); });
+  const onToolResult = vi.fn();
+  const observeToolProgress = vi.fn(() => { throw new Error('Presentation observer failed'); });
   const runTurn = vi.fn(async function* () {
     expect(order).toEqual(['ingress-captured', 'native-start-prepared', 'native-start-published']);
-    yield { type: 'text_delta', stream: 'output', text: '' };
+    yield { type: 'text_delta', stream: 'thought', text: 'Inspect' };
+    yield { type: 'text_delta', stream: 'thought', text: ' the fixture' };
+    yield { type: 'text_delta', stream: 'output', text: 'I will read it.' };
+    yield { type: 'text_delta', stream: 'thought', text: 'Locate the file' };
+    yield { type: 'tool_call', toolCallId: 'tool-id', title: 'Read', status: 'in_progress', text: 'Reading' };
     throw new Error('Synthetic stop at first native transport execution.');
   });
   const result = await runManagedAcpHarnessAttempt({
@@ -135,6 +143,7 @@ it('publishes native execution activity after prompt admission and before the fi
       hostCapabilities: { assertActive: () => {} },
       onExecutionStarted: async () => { await Promise.resolve(); order.push('native-start-prepared'); },
       onExecutionPhase: phase,
+      onToolResult,
       userTurnTranscriptRecorder: {
         persistApproved: async () => {}, getAdmissionReceipt: () => ({ entryId: 'group-input' }),
         isBlocked: () => false, hasPersisted: () => true,
@@ -145,11 +154,26 @@ it('publishes native execution activity after prompt admission and before the fi
       getStatus: async () => ({ models: { currentModelId: 'sonnet' } }), runTurn } as never,
     agent: 'claude', harnessId: 'acp-claude', label: 'Claude',
     assertCurrent: () => {},
+    observeToolProgress,
   });
   expect(result.terminal.kind).toBe('failed');
   expect(runTurn).toHaveBeenCalledOnce();
   expect(phase).toHaveBeenCalledExactlyOnceWith({ phase: 'model_call_started',
     provider: 'acp-claude', model: 'sonnet', backend: 'acp-claude' });
+  // The ordinary native command does not supply a channel reasoning hook.
+  const frames = vi.mocked(emitAgentEvent).mock.calls.map(([frame]) => frame)
+    .filter(frame => frame.runId === 'group-run');
+  const identity = { runId: 'group-run', sessionKey: 'agent:member:agent-team:group:room', sessionId: 'native-id' };
+  expect(frames).toMatchObject([
+    { ...identity, stream: 'thinking', data: { text: 'Inspect', delta: 'Inspect', itemId: expect.any(String) } },
+    { ...identity, stream: 'thinking', data: { text: 'Inspect the fixture', delta: ' the fixture' } },
+    { ...identity, stream: 'assistant', data: { text: 'I will read it.' } },
+    { ...identity, stream: 'thinking', data: { text: 'Locate the file', delta: 'Locate the file', itemId: expect.any(String) } },
+  ]);
+  expect(frames[1].data.itemId).toBe(frames[0].data.itemId);
+  expect(frames[3].data.itemId).not.toBe(frames[0].data.itemId);
+  expect(observeToolProgress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolCallId: 'tool-id', status: 'in_progress' }));
+  expect(onToolResult).toHaveBeenCalledExactlyOnceWith({ text: 'Reading' });
 });
 
 it.each(['block', 'throw', 'invalid', 'write-failure'])('does not submit or replay a native %s gate rejection', async mode => {

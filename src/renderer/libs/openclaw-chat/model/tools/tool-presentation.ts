@@ -22,6 +22,9 @@ export interface ToolPresentation {
   parentToolCallId?: string;
   exitCode?: number;
   outcome?: string;
+  /** A tool status reported without a native invocation or result payload. */
+  observedStatus?: 'pending' | 'running' | 'completed' | 'failed';
+  observedTarget?: string;
   commandBearing?: boolean;
   hideFromChannelProgress?: boolean;
   suppressChannelProgress?: boolean;
@@ -166,6 +169,7 @@ export function toolOperation(tool: ToolItem): ToolOperation {
 }
 export function toolOutcome(tool: ToolItem): string {
   const prepared = tool.presentation;
+  if (prepared?.observedStatus) return prepared.observedStatus;
   if (tool.status === 'cancelled' || tool.status === 'interrupted') return tool.status;
   if (prepared?.outcome === 'cancelled') return 'cancelled';
   if (prepared?.exitCode !== undefined && prepared.exitCode !== 0) return 'failed';
