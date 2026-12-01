@@ -41,10 +41,15 @@ import {
 } from '../memberCandidates';
 import type { TeamHostStore as CoworkStore } from '../ports';
 import type {
+  TeamHostGatewayRequest,
   TeamHostRouter as CoworkEngineRouter,
   TeamHostRuntime as OpenClawRuntimeAdapter,
 } from '../ports';
-import { readCollaborationMemberReadiness, readCollaborationSourceSafety } from './memberExecutionReadiness';
+import {
+  readCollaborationMemberReadiness,
+  readCollaborationSourceSafety,
+  resolveCollaborationRuntimeModel,
+} from './memberExecutionReadiness';
 
 export interface CollaborationDependencies {
   stopDiscussions?: (sessionId: string, requireSettled?: boolean) => Promise<void>;
@@ -80,7 +85,7 @@ export interface CollaborationDependencies {
     'prepareSession' | 'getSessionRuntimeStatus' | 'stopSession' | 'onSessionDeleted'
   >;
   getRuntime: () => OpenClawRuntimeAdapter | null;
-  requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
+  requestGateway: TeamHostGatewayRequest;
   requestConnectedGateway?: CollaborationDependencies['requestGateway'];
 }
 export class CollaborationCoordinator {
@@ -919,7 +924,7 @@ export class CollaborationCoordinator {
       const readReadyMember = (member: CollaborationRoom['members'][number], expectedSessionId?: string,
         sourceSafety?: CollaborationSourceSafety, initializeSourceSubject = false) =>
         readCollaborationMemberReadiness({ member, store, request: this.deps.requestGateway,
-          assertCurrent, expectedSessionId, source: sourceMember(), sourceSafety, initializeSourceSubject });
+          assertCurrent, expectedSessionId, expiresAt, source: sourceMember(), sourceSafety, initializeSourceSubject });
       if (recipient) {
         // Existing intent is not a readiness receipt. Reconcile read-only; do not
         // repeat an uncertain creation or allocate another product/native key.
@@ -957,7 +962,7 @@ export class CollaborationCoordinator {
         const evidence = await verifyTeamRuntimeUseCase({ inventory, selection: selected!.selection,
           useCase: AgentExecutionUseCase.Collaboration, permissionMode: source.permissionMode,
           requireModelResolution: true,
-          resolve: params => this.deps.requestGateway('acpx.agentRuntimes.resolve', params) });
+          resolve: params => resolveCollaborationRuntimeModel(this.deps.requestGateway, params, expiresAt) });
         await readCollaborationSourceSafety({ source: sourceMember(), request: this.deps.requestGateway,
           assertCurrent, expected: sourceSafety });
         preparedModelRef = evidence.modelRef;
@@ -1298,7 +1303,8 @@ export class CollaborationCoordinator {
           };
         }
         await readCollaborationMemberReadiness({ member: target, store: this.deps.getStore(),
-          request: this.deps.requestGateway, assertCurrent: assertSendCurrent, source: organizer, sourceSafety });
+          request: this.deps.requestGateway, assertCurrent: assertSendCurrent, expiresAt: request.expiresAt,
+          source: organizer, sourceSafety });
         await recheckSourceSafety?.();
         request.input = { to: target.agentId, message: input.message };
       }

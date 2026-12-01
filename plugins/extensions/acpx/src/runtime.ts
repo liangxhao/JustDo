@@ -36,12 +36,10 @@ import {
   isClaudeAcpCommand,
   isCodexAcpCommand,
   isOpenClawBridgeCommand,
-  OPENCODE_ACP_WRAPPER_NAME,
   resolveAgentCommand,
   splitCommandParts,
 } from './command-line.js';
-import { assertClaudeHarnessAdapter, type HarnessMcpServer } from './harness/claude-policy.js';
-import { isNativeAcpTarget, type ManagedAcpTarget, type ManagedHarnessPolicy } from './harness/runtime-qualification.js';
+import { type HarnessMcpServer, MANAGED_AGENT_DEFINITIONS, type ManagedAcpTarget } from './harness/managed-targets.js';
 import {
   ensureSessionWithModelRef,
   withAcpxSessionOptions,
@@ -417,110 +415,47 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
   constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
     this.harnessRuntimeFactory = async input => {
       this.generationRegistry.assertRunning();
-      const pluginRoot = resolveAcpxPluginRoot();
-      const managed = splitCommandParts(options.agentRegistry.resolve(input.target));
-      const nativeTarget = isNativeAcpTarget(input.target);
-      const wrapperName =
-        input.target === 'claude' ? 'claude-agent-acp-wrapper.mjs' : 'codex-acp-wrapper.mjs';
-      const wrapper = managed.find(part => path.basename(part) === wrapperName);
+      const definition = MANAGED_AGENT_DEFINITIONS[input.target];
+      const command = splitCommandParts(options.agentRegistry.resolve(input.target));
+      const requiredWrapper = definition.policyWrapper;
+      const wrapper = requiredWrapper && command.find(part => path.basename(part) === requiredWrapper.fileName);
       if (
         !this.wrapperRoot ||
-        (!nativeTarget && (
+        (requiredWrapper && (
           !wrapper || path.dirname(path.resolve(wrapper)) !== path.resolve(this.wrapperRoot) ||
-          !(await fs.readFile(wrapper, 'utf8')).includes(`agent-runtime-${input.target}-policy-v1`)
+          !(await fs.readFile(wrapper, 'utf8')).includes(requiredWrapper.marker)
         ))
       )
         throw new Error('The ACP harness requires its current managed policy wrapper.');
-      let command = managed;
-      let cwd = input.cwd ?? options.cwd;
-      let agentProcessEnv: Record<string, string> = {
-        ...options.agentProcessEnv,
-        AGENT_RUNTIME_MCP_SERVER: JSON.stringify(input.mcpServer),
-      };
-      let retireCatalogHome: (() => Promise<void>) | undefined;
-      let nativePolicy: ManagedHarnessPolicy;
-      if (input.target === 'claude') {
-        const adapterRoot = path.join(
-          pluginRoot,
-          'node_modules/@agentclientprotocol/claude-agent-acp',
-        );
-        assertClaudeHarnessAdapter(
-          JSON.parse(await fs.readFile(path.join(adapterRoot, 'package.json'), 'utf8')),
-        );
-        command = [
-          process.execPath,
-          path.join(pluginRoot, 'scripts/claude-harness-shim.mjs'),
-          adapterRoot,
-          '--',
-          ...managed,
-        ];
-        agentProcessEnv.AGENT_RUNTIME_CLAUDE_POLICY_VERSION = '1';
-        agentProcessEnv.AGENT_RUNTIME_CLAUDE_CATALOG_ONLY = input.scopeKey ? '0' : '1';
-        // The managed wrapper verifies this exact CLI version before every
-        // ensureSession; catalog publication waits for that actual startup.
-        nativePolicy = { target: 'claude', cliVersion: '2.1.259 (Claude Code)',
-          adapterVersion: '0.85.1', policyVersion: 1 };
-      } else if (input.target === 'codex') {
-        const { prepareCodexHarnessLaunch } = await import('./harness/codex-launch.js');
-        const launch = await prepareCodexHarnessLaunch({
-          pluginRoot,
-          wrapperRoot: this.wrapperRoot,
-          cwd: input.cwd ?? options.cwd,
-          scopeKey: input.scopeKey ?? `catalog:${randomUUID()}`,
-          modelId: input.modelId,
-          agentProcessEnv,
-        });
-        agentProcessEnv = { ...launch.env, AGENT_RUNTIME_CODEX_MODEL_ID: launch.modelId };
-        nativePolicy = { target: 'codex', cliVersion: launch.cliVersion,
-          adapterVersion: '2.1.1', policyVersion: 1 };
-        if (!input.scopeKey || input.scopeKey.startsWith('catalog:')) {
-          const root = path.resolve(this.wrapperRoot, 'agent-runtimes/codex');
-          const home = path.resolve(launch.home);
-          if (
-            !home.startsWith(`${root}${path.sep}`) ||
-            !/^[a-f0-9]{32}$/u.test(path.basename(home))
-          )
-            throw new Error('The catalog runtime home escaped its owning scope.');
-          retireCatalogHome = async () => {
-            await fs.rm(home, { recursive: true, force: true });
-            await fs.rm(`${home}.auth-source.json`, { force: true });
-            await fs.rm(launch.env.CODEX_PATH, { force: true });
-          };
-        }
-      } else {
-        const { prepareNativeAcpHarnessLaunch } = await import('./harness/native-acp-launch.js');
-        // The legacy OpenCode readiness wrapper already resolved its installed
-        // executable. Managed sessions apply the private native launch policy instead.
-        const nativeCommand = input.target === 'opencode' && managed.length === 3 &&
-          managed[0] === process.execPath && managed[1] === path.join(this.wrapperRoot, OPENCODE_ACP_WRAPPER_NAME)
-          ? [managed[2], 'acp'] : managed;
-        const launch = await prepareNativeAcpHarnessLaunch({
-          target: input.target, command: nativeCommand, pluginRoot,
-          wrapperRoot: this.wrapperRoot, projectDir: cwd, scopeKey: input.scopeKey,
-          modelId: input.modelId, agentProcessEnv,
-        });
-        command = launch.command;
-        cwd = launch.cwd;
-        agentProcessEnv = launch.env;
-        nativePolicy = launch.policy;
-        retireCatalogHome = launch.retire;
-      }
+      const launch = await definition.prepareLaunch({
+        target: input.target,
+        command,
+        pluginRoot: resolveAcpxPluginRoot(),
+        wrapperRoot: this.wrapperRoot,
+        cwd: input.cwd ?? options.cwd,
+        modelId: input.modelId,
+        scopeKey: input.scopeKey,
+        env: {
+          ...options.agentProcessEnv,
+          AGENT_RUNTIME_MCP_SERVER: JSON.stringify(input.mcpServer),
+        },
+      });
       let isolated: AcpxRuntime;
       try {
         this.generationRegistry.assertRunning();
         isolated = new AcpxRuntime(
           {
             ...options,
-            cwd,
+            cwd: launch.privateCwd ?? input.cwd ?? options.cwd,
             agentRegistry: {
               resolve: target => {
                 if (target !== input.target)
                   throw new Error('The run transport cannot switch ACP targets.');
-                return command;
+                return launch.command;
               },
               list: () => [input.target],
             },
-            agentProcessEnv,
+            agentProcessEnv: launch.env,
             mcpServers: [structuredClone(input.mcpServer)],
             pluginToolsMcpBridgeEnabled: false,
             openclawToolsMcpBridgeEnabled: false,
@@ -528,26 +463,26 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
             nonInteractivePermissions: 'deny',
             fs: false,
             terminal: false,
-            ...(nativeTarget ? { elicitationModes: [] } : {}),
+            ...(launch.elicitationModes ? { elicitationModes: launch.elicitationModes } : {}),
           },
           testOptions,
         );
       } catch (error) {
-        await retireCatalogHome?.();
+        await launch.retire?.();
         throw error;
       }
-      if (retireCatalogHome) {
+      const retire = launch.retire;
+      if (retire) {
         const shutdown = isolated.shutdown.bind(isolated);
-        const retire = retireCatalogHome;
         let retiring: Promise<void> | undefined;
         isolated.shutdown = async () => {
           await shutdown();
           await (retiring ??= retire());
         };
       }
-      Object.defineProperty(isolated, 'managedHarnessPolicy', { value: Object.freeze(nativePolicy),
+      Object.defineProperty(isolated, 'managedHarnessPolicy', { value: Object.freeze(launch.policy),
         enumerable: true, configurable: false, writable: false });
-      if (nativeTarget) Object.defineProperty(isolated, 'managedHarnessCwd', { value: cwd });
+      if (launch.privateCwd) Object.defineProperty(isolated, 'managedHarnessCwd', { value: launch.privateCwd });
       return isolated;
     };
     this.legacyBareSessionKeys = new Set(options.openclawLegacyBareSessionKeys);

@@ -12,6 +12,7 @@ import { setAgents } from '@/features/agents/agentSlice';
 import {
   addDraftAttachment,
   removeDraftBrowserRecording,
+  setConfig,
   setDraftBrowserRecording,
 } from '@/features/cowork/coworkSlice';
 import { setAvailableModels, setSelectedModel } from '@/features/models/modelSlice';
@@ -92,6 +93,7 @@ vi.mock('@/app/shell/startup/routing/useEngineReadiness', () => ({
 const originalModels = store.getState().model.availableModels;
 const originalSelectedModel = store.getState().model.selectedModel;
 const originalAgents = store.getState().agent.agents;
+const originalCoworkConfig = store.getState().cowork.config;
 
 afterEach(() => {
   cleanup();
@@ -101,6 +103,7 @@ afterEach(() => {
   store.dispatch(setAvailableModels(originalModels));
   store.dispatch(setSelectedModel(originalSelectedModel));
   store.dispatch(setAgents(originalAgents));
+  store.dispatch(setConfig(originalCoworkConfig));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -186,23 +189,20 @@ test('offers Stop during automatic retry before a native run starts, even with a
   expect(draft).toHaveProperty('value', 'Keep this draft');
 });
 
-test('a new external-runtime conversation can send without an application model', async () => {
+test('switching the home assistant to an external runtime drops Worktree and sends without an application model', async () => {
+  const assistant = {
+    id: 'main',
+    name: 'Main',
+    description: '',
+    icon: '',
+    model: '',
+    enabled: true,
+    isDefault: true,
+    skillIds: [],
+  };
   store.dispatch(setAvailableModels([]));
-  store.dispatch(
-    setAgents([
-      {
-        id: 'main',
-        name: 'Main',
-        description: '',
-        icon: '',
-        model: '',
-        enabled: true,
-        isDefault: true,
-        skillIds: [],
-        executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
-      },
-    ]),
-  );
+  store.dispatch(setAgents([assistant]));
+  store.dispatch(setConfig({ ...originalCoworkConfig, showWorktreeCheckbox: true }));
   const listModels = vi.fn().mockResolvedValue({
     success: true,
     models: [{ id: 'default', name: 'OpenClaw model', provider: 'team', isExternal: true, tags: ['default'] }],
@@ -219,15 +219,34 @@ test('a new external-runtime conversation can send without an application model'
       <CoworkPromptInput
         draftKeyOverride="external-runtime-draft"
         size="large"
+        showFolderSelector
         showModelSelector
+        workingDirectory="E:/workspace"
         onSubmit={onSubmit}
       />
     </Provider>,
   );
-  expect(screen.getByText(/Claude/)).toBeTruthy();
+  await waitFor(() => expect(listModels).toHaveBeenCalledOnce());
+  listModels.mockClear();
+  const worktreeLabel = i18nService.t('worktreeComposerLabel');
+  const worktree = screen.getByRole('checkbox', { name: worktreeLabel });
+  fireEvent.click(worktree);
+  expect(worktree).toHaveProperty('checked', true);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use the selected runtime' } });
+
+  act(() => {
+    store.dispatch(setAgents([{
+      ...assistant,
+      executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
+    }]));
+  });
+  expect(screen.getByText(/Claude/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: worktreeLabel })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit).toHaveBeenCalledWith(
+    'Use the selected runtime', undefined, undefined, false, undefined, expect.any(Object),
+  );
   expect(listModels).not.toHaveBeenCalled();
   expect(captureHomeComposerModelSelection(store.getState(), 'main', 'team/default')).toEqual({});
 });

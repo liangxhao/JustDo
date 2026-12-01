@@ -41,16 +41,16 @@ export type CompleteAcpRuntime = Omit<
 
 /** Product diagnostics retain the managed catalog's individual agent probe. */
 export type CompleteAcpxRuntime = CompleteAcpRuntime & {
-  readonly managedHarnessPolicy?: import('./harness/runtime-qualification.js').ManagedHarnessPolicy;
+  readonly managedHarnessPolicy?: import('./harness/managed-targets.js').ManagedHarnessPolicy;
   /** Native ACP config discovery stays in a private workspace; host tools retain the project cwd. */
   readonly managedHarnessCwd?: string;
   doctorAgent(agentName: string): Promise<AcpRuntimeDoctorReport>;
   createHarnessRuntime?(input: {
-    target: import('./harness/runtime-qualification.js').ManagedAcpTarget;
+    target: import('./harness/managed-targets.js').ManagedAcpTarget;
     modelId?: string;
     cwd?: string;
     scopeKey?: string;
-    mcpServer: import('./harness/claude-policy.js').HarnessMcpServer;
+    mcpServer: import('./harness/managed-targets.js').HarnessMcpServer;
   }): Promise<CompleteAcpxRuntime>;
 };
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createDefaultExternalAgentSettings } from '@shared/integrations/externalAgents';
+import { createDefaultExternalAgentSettings, EXTERNAL_AGENT_IDS } from '@shared/integrations/externalAgents';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
@@ -143,15 +143,10 @@ describe('ExternalAgentsSettingsSection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'externalAgentsTestAll' }));
 
-    await waitFor(() => expect(testAgent).toHaveBeenCalledTimes(5));
-    expect(testAgent.mock.calls.map(([id]) => id)).toEqual([
-      'claude',
-      'codex',
-      'opencode',
-      'deepseek-harness',
-      'hermes',
-    ]);
-    expect(await screen.findAllByText('externalAgentsTestPassed')).toHaveLength(5);
+    await waitFor(() =>
+      expect(testAgent.mock.calls.map(([id]) => id)).toEqual(EXTERNAL_AGENT_IDS),
+    );
+    expect(await screen.findAllByText('externalAgentsTestPassed')).toHaveLength(EXTERNAL_AGENT_IDS.length);
     expect(onChange).not.toHaveBeenCalled();
   });
 

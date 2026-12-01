@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { NATIVE_ACP_WRAPPER_NAME } from '../command-line.js';
-import { type NativeAcpTarget } from './runtime-qualification.js';
+import type { ManagedAcpLaunch, ManagedAcpLaunchInput } from './managed-targets.js';
 
 export interface NativeAcpPolicyInput {
   command: readonly string[];
@@ -22,13 +22,7 @@ export interface NativeAcpPolicyLaunch {
   modelId: string;
 }
 
-type PreparePolicy = (input: NativeAcpPolicyInput) => Promise<NativeAcpPolicyLaunch>;
-
-const preparePolicies: Record<NativeAcpTarget, PreparePolicy> = {
-  opencode: async input => (await import('./opencode-launch.js')).prepareOpenCodeHarnessLaunch(input),
-  'deepseek-harness': async input => (await import('./deepseek-launch.js')).prepareDeepSeekHarnessLaunch(input),
-  hermes: async input => (await import('./hermes-launch.js')).prepareHermesHarnessLaunch(input),
-};
+export type PrepareNativeAcpPolicy = (input: NativeAcpPolicyInput) => Promise<NativeAcpPolicyLaunch>;
 
 const HOST_ENV = new Set([
   'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'PROGRAMDATA', 'LANG', 'LC_ALL',
@@ -60,17 +54,11 @@ async function prepareWrapper(pluginRoot: string, wrapperRoot: string): Promise<
 }
 
 /** Common transport, scope and environment for policy-qualified native ACP commands. */
-export async function prepareNativeAcpHarnessLaunch(input: {
-  target: NativeAcpTarget;
-  command: readonly string[];
-  pluginRoot: string;
-  wrapperRoot: string;
-  projectDir: string;
-  scopeKey?: string;
-  modelId?: string;
-  agentProcessEnv?: Record<string, string>;
-}) {
-  const sourceEnv = { ...process.env, ...input.agentProcessEnv };
+export async function prepareNativeAcpHarnessLaunch(
+  input: ManagedAcpLaunchInput,
+  preparePolicy: PrepareNativeAcpPolicy,
+): Promise<ManagedAcpLaunch> {
+  const sourceEnv = { ...process.env, ...input.env };
   const catalogOnly = input.scopeKey === undefined;
   const wrapperRoot = await fs.realpath(input.wrapperRoot);
   const runtimes = await privateDirectory(path.join(wrapperRoot, 'agent-runtimes'));
@@ -78,7 +66,7 @@ export async function prepareNativeAcpHarnessLaunch(input: {
   const scope = catalogOnly
     ? await fs.mkdtemp(path.join(root, 'catalog-'))
     : await privateDirectory(path.join(root, createHash('sha256')
-        .update(JSON.stringify([input.scopeKey, await fs.realpath(input.projectDir)])).digest('hex')));
+        .update(JSON.stringify([input.scopeKey, await fs.realpath(input.cwd)])).digest('hex')));
   const retire = async () => {
     if (catalogOnly) await fs.rm(scope, { recursive: true, force: true });
   };
@@ -88,7 +76,7 @@ export async function prepareNativeAcpHarnessLaunch(input: {
       privateDirectory(path.join(scope, 'workspace')),
       privateDirectory(path.join(scope, 'tmp')),
     ]);
-    const launch = await preparePolicies[input.target]({
+    const launch = await preparePolicy({
       command: input.command, home, cwd, pluginRoot: input.pluginRoot,
       env: sourceEnv, modelId: input.modelId, catalogOnly,
     });
@@ -114,7 +102,8 @@ export async function prepareNativeAcpHarnessLaunch(input: {
     return {
       command: [process.execPath, wrapper, ...launch.command],
       env: { ACP_MANAGED_CHILD_ENV: JSON.stringify(childEnv) },
-      cwd,
+      privateCwd: cwd,
+      elicitationModes: [],
       policy: {
         target: input.target, cliVersion: launch.cliVersion, adapterVersion: 'native-acp',
         policyVersion: 1, modelId: launch.modelId,

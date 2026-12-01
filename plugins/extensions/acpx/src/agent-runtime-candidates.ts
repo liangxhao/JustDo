@@ -1,17 +1,9 @@
 import type { OpenClawPluginApi } from '../runtime-api.js';
 import type { registerManagedAgentHarnesses } from './agent-runtime-registration.js';
+import { MANAGED_ACP_TARGETS } from './harness/managed-targets.js';
 
 export const AGENT_RUNTIMES_LIST_METHOD = 'acpx.agentRuntimes.list';
 export const RUNTIME_NOT_VERIFIED_REASON = 'runtime-not-verified';
-
-/** Adding a managed transport here makes it discoverable without changes in Team. */
-export const MANAGED_AGENT_DEFINITIONS = [
-  { target: 'claude', label: 'Claude Code', catalogModelIds: undefined, discussionDefaultModelId: 'sonnet' },
-  { target: 'codex', label: 'Codex', catalogModelIds: ['gpt-5.4'], discussionDefaultModelId: 'gpt-5.4' },
-  { target: 'opencode', label: 'OpenCode' },
-  { target: 'deepseek-harness', label: 'DeepSeek Harness' },
-  { target: 'hermes', label: 'Hermes' },
-] as const;
 
 type ManagedUseCase = 'conversation' | 'collaboration' | 'discussion' | 'organizer';
 type ManagedPermission = 'ask' | 'auto' | 'full';
@@ -34,7 +26,7 @@ export interface ManagedAgentRuntimeDescriptor {
 
 /** Candidates are configuration choices, never evidence that an executor is admitted. */
 export function listManagedAgentRuntimeCandidates(): ManagedAgentRuntimeDescriptor[] {
-  return MANAGED_AGENT_DEFINITIONS.map(({ target }) => ({
+  return MANAGED_ACP_TARGETS.map(target => ({
     runtimeId: `acp-${target}`,
     target,
     registered: false,

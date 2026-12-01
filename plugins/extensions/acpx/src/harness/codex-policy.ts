@@ -1,3 +1,5 @@
+import type { HarnessMcpServer } from './managed-targets.js';
+
 /** Versioned app-server policy for a dedicated, prepared-MCP-only Codex home. */
 export const CODEX_HARNESS_POLICY_VERSION = 1;
 export const CODEX_HARNESS_ADAPTER_VERSION = '2.1.1';
@@ -11,13 +13,6 @@ export const CODEX_HARNESS_CLI_VERSIONS: readonly string[] = [
 // Only this direct-tool model has passed the real CLI policy probe. Models
 // requiring Code Mode need their own policy and evidence before being added.
 export const CODEX_HARNESS_SUPPORTED_MODELS = ['gpt-5.4'] as const;
-
-export interface CodexHarnessMcpServer {
-  name: string;
-  command: string;
-  args: string[];
-  env: Array<{ name: string; value: string }>;
-}
 
 export const CODEX_HARNESS_FEATURES = {
   shell_tool: false,
@@ -223,7 +218,7 @@ export function assertCodexHarnessVersions(manifest: unknown, cliVersion: string
   }
 }
 
-export function codexHarnessMcpConfig(server: CodexHarnessMcpServer) {
+export function codexHarnessMcpConfig(server: HarnessMcpServer) {
   onlyKeys(record(server), ['name', 'command', 'args', 'env']);
   if (
     server.name !== 'runtime-tools' ||
@@ -250,7 +245,7 @@ export function codexHarnessMcpConfig(server: CodexHarnessMcpServer) {
 
 export function codexHarnessConfig(
   value: unknown,
-  server: CodexHarnessMcpServer,
+  server: HarnessMcpServer,
   cwd: string,
 ): Record<string, unknown> {
   const input = record(value);
@@ -333,7 +328,7 @@ export function codexHarnessConfig(
 export function enforceCodexHarnessRequest(
   method: string,
   value: unknown,
-  server: CodexHarnessMcpServer,
+  server: HarnessMcpServer,
   cwd: string,
 ): Record<string, unknown> {
   const keys = methodKeys[method];

@@ -1,10 +1,19 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentExecutionSelectionOrigin, SessionExecutionPreparationState as State } from '../../shared/agents/agentExecutionSelection';
 import type { CoworkSession,CoworkStore } from '../data/coworkStore';
 import { AgentExecutionStore } from './agentExecutionStore';
-import { assertFixedSessionPolicyOwner, assertUnboundSessionExecution, prepareSessionExecution } from './sessionExecutionPreparation';
+import {
+  assertFixedSessionExecutionEntry,
+  assertFixedSessionPolicyOwner,
+  assertUnboundSessionExecution,
+  prepareSessionExecution,
+} from './sessionExecutionPreparation';
 
 const key = 'agent:reviewer:justdo:conversation-1';
 const choice = { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'Vendor/Model' } };
@@ -37,10 +46,10 @@ function fixture() {
     throw new Error('Unexpected native mutation');
   });
   const assertCurrent = vi.fn();
-  const prepare = () => prepareSessionExecution({ store: { executionSelections: selections,
+  const prepare = (permissionMode = session.permissionMode) => prepareSessionExecution({ store: { executionSelections: selections,
     getAgent: () => ({ enabled: true }),
   } as CoworkStore,
-    session, sessionKey: key, permissionMode: 'full', request: request as never,
+    session, sessionKey: key, permissionMode, request: request as never,
     assertCurrent, beforeInspect: async () => {},
   });
   const reserve = (runtimeDefault = false) => selections.createSessionBinding({ sessionId: session.id, agentId: session.agentId,
@@ -106,6 +115,42 @@ describe('session execution preparation', () => {
     expect(h.selections.getSessionBinding('conversation-1')?.state).toBe(State.Blocked);
     expect(h.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'acpx.agentRuntimes.list']);
   });
+  it('preserves a confirmed native binding when a prospective permission mode is unsupported', async () => {
+    const h = fixture();
+    h.reserve();
+    (await h.prepare())!.confirm({ key, entry: h.entry });
+    h.setNative(h.publicEntry);
+    const binding = h.selections.getSessionBinding(h.session.id);
+    h.setPolicyPending();
+
+    await expect(h.prepare('ask')).rejects.toThrow('agentExecutionRuntimeNotVerified');
+
+    expect(h.selections.getSessionBinding(h.session.id)).toEqual(binding);
+    await expect(h.prepare()).resolves.toMatchObject({ existingEntry: h.publicEntry, modelRef: binding?.preparedModelRef });
+  });
+  it('admits a selected workspace alias when it points at the confirmed native directory', async () => {
+    const h = fixture();
+    h.reserve();
+    (await h.prepare())!.confirm({ key, entry: h.entry });
+    const binding = h.selections.getSessionBinding(h.session.id)!;
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'session-workspace-'));
+    const workspace = path.join(parent, 'workspace');
+    const selected = path.join(parent, 'selected');
+    fs.mkdirSync(workspace);
+    try {
+      fs.symlinkSync(workspace, selected, process.platform === 'win32' ? 'junction' : 'dir');
+      const entry = { ...h.publicEntry, permissionMode: 'full', sessionRoot: await fs.promises.realpath(selected) };
+
+      expect(() => assertFixedSessionExecutionEntry(binding, entry, entry.sessionId, 'full', selected))
+        .not.toThrow();
+      expect(() => assertFixedSessionExecutionEntry(binding, entry, entry.sessionId, 'full', parent))
+        .toThrow('agentExecutionBindingConflict');
+    } finally {
+      fs.rmSync(selected, { force: true });
+      fs.rmdirSync(workspace);
+      fs.rmdirSync(parent);
+    }
+  });
   it('rejects a sandbox product subject before preparing a host-only runtime', async () => {
     const h = fixture(); h.reserve(); h.session.executionMode = 'sandbox';
     await expect(h.prepare()).rejects.toThrow('agentExecutionRuntimeNotVerified');
@@ -117,6 +162,7 @@ describe('session execution preparation', () => {
     expect(h.request.mock.calls.map(([method]) => method)).toEqual([
       'sessions.describe', 'acpx.agentRuntimes.list', 'acpx.agentRuntimes.resolve', 'models.list',
     ]);
+    expect(h.request).toHaveBeenCalledWith('acpx.agentRuntimes.resolve', choice, { timeoutMs: 60_000 });
     expect(h.request).toHaveBeenCalledWith('models.list', { agentId: 'reviewer', provider: 'acp-claude', refresh: true });
   });
   it('uses the owner’s fixed model with current qualification and native publication without resolving twice', async () => {
@@ -139,6 +185,35 @@ describe('session execution preparation', () => {
     expect(h.selections.getSessionBinding('conversation-1')).toMatchObject({
       state: State.Preparing, preparedModelRef: 'acp-claude/Vendor/Model', nativeBinding: null,
     });
+  });
+  it.each([
+    { publication: 'after resolving', policyPending: true, pendingProviders: undefined },
+    { publication: 'with the runtime pending', policyPending: false, pendingProviders: [choice.runtimeId] },
+  ])('opens the same historical conversation when the model catalog is published $publication', async ({
+    policyPending, pendingProviders,
+  }) => {
+    const h = fixture();
+    h.reserve();
+    (await h.prepare())!.confirm({ key, entry: h.entry });
+    h.setNative(h.publicEntry);
+    if (policyPending) h.setPolicyPending();
+    const read = h.request.getMockImplementation()!;
+    let firstCatalogRead = true;
+    h.request.mockClear().mockImplementation(async method => {
+      if (method === 'models.list' && firstCatalogRead) {
+        firstCatalogRead = false;
+        return { models: [], pendingProviders };
+      }
+      return read(method);
+    });
+
+    await expect(h.prepare()).resolves.toMatchObject({ existingEntry: h.publicEntry });
+
+    expect(h.request.mock.calls.map(([method]) => method)).toEqual([
+      'sessions.describe', 'acpx.agentRuntimes.list',
+      ...(policyPending ? ['acpx.agentRuntimes.resolve'] : []), 'models.list', 'models.list',
+    ]);
+    expect(h.selections.getSessionBinding(h.session.id)?.nativeBinding?.sessionId).toBe(h.entry.sessionId);
   });
   it('reserves uncertainty before native creation and confirms the exact response', async () => {
     const h = fixture(); h.reserve();

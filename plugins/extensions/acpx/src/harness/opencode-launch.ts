@@ -7,8 +7,14 @@ import { promisify } from 'node:util';
 
 import { parse,type ParseError } from 'jsonc-parser';
 
+import { OPENCODE_ACP_WRAPPER_NAME } from '../command-line.js';
 import { findOpenCodeExecutable } from '../opencode-readiness.js';
-import type { NativeAcpPolicyInput, NativeAcpPolicyLaunch } from './native-acp-launch.js';
+import type { ManagedAcpLaunch, ManagedAcpLaunchInput } from './managed-targets.js';
+import {
+  type NativeAcpPolicyInput,
+  type NativeAcpPolicyLaunch,
+  prepareNativeAcpHarnessLaunch,
+} from './native-acp-launch.js';
 
 export const OPENCODE_HARNESS_CLI_VERSION = '2.2.7';
 const OPENAI_COMPATIBLE = '@opencode/ai/providers/openai-compatible';
@@ -327,4 +333,14 @@ export async function prepareOpenCodeHarnessLaunch(input: NativeAcpPolicyInput):
   if (version.stdout.trim() !== `opencode v${OPENCODE_HARNESS_CLI_VERSION}`)
     throw new Error(`The managed OpenCode runtime requires OpenCode ${OPENCODE_HARNESS_CLI_VERSION}.`);
   return { command: [executable, 'acp'], env, cliVersion: OPENCODE_HARNESS_CLI_VERSION, modelId };
+}
+
+export function prepareManagedOpenCodeLaunch(input: ManagedAcpLaunchInput): Promise<ManagedAcpLaunch> {
+  // Legacy ACP readiness may already have resolved the installed executable.
+  const [node, wrapper, executable] = input.command;
+  const command = input.command.length === 3 && node === process.execPath &&
+    wrapper === path.join(input.wrapperRoot, OPENCODE_ACP_WRAPPER_NAME)
+    ? [executable, 'acp']
+    : input.command;
+  return prepareNativeAcpHarnessLaunch({ ...input, command }, prepareOpenCodeHarnessLaunch);
 }

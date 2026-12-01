@@ -1,5 +1,7 @@
+import { AgentExecutionRuntimeId } from '../../../shared/agents/agentExecutionSelection';
 import type { PermissionMode } from '../../../shared/security/approvals';
-import type { CoworkStore } from '../../data/coworkStore';
+import { t } from '../../core/i18n';
+import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 
 interface CoordinatorDependencies {
   getCoworkStore: () => CoworkStore;
@@ -36,15 +38,25 @@ export class SessionPermissionModeCoordinator {
         session = store.getSession(sessionId);
       if (!session) return { success: false, error: 'Session not found.' };
 
+      const modeChanged = session.permissionMode !== permissionMode;
+      const prepareBeforeSaving =
+        modeChanged &&
+        session.executionSelection &&
+        session.executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+      // The external session's native permission is fixed at preparation.
+      if (prepareBeforeSaving && this.deps.isSessionActive(sessionId)) {
+        return { success: false, error: t('coworkSessionPermissionRunActive') };
+      }
       try {
-        if (session.permissionMode !== permissionMode) {
-          store.updateSession(sessionId, { permissionMode });
-        }
+        if (prepareBeforeSaving) await this.prepareSessionMode(session, permissionMode);
+        if (modeChanged) store.updateSession(sessionId, { permissionMode });
       } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Failed to save the permission mode.',
-        };
+        const message = error instanceof Error ? error.message : 'Failed to save the permission mode.';
+        return { success: false, error: prepareBeforeSaving ? t(message) : message };
+      }
+      if (prepareBeforeSaving) {
+        this.clearPendingSessionMode(sessionId);
+        return { success: true };
       }
 
       if (this.deps.isSessionActive(sessionId)) {
@@ -87,20 +99,13 @@ export class SessionPermissionModeCoordinator {
     if (session?.historyBinding && store.applyHistorySessionDefaults?.(sessionId))
       session = store.getSession(sessionId);
     if (!session) {
-      this.pendingSessionIds.delete(sessionId);
-      this.clearRetry(sessionId);
+      this.clearPendingSessionMode(sessionId);
       return { success: false, error: 'Session not found.' };
     }
 
     try {
-      await this.deps.prepareSession({
-        sessionId,
-        permissionMode: session.permissionMode,
-        workspaceRoot: session.cwd,
-        agentId: session.agentId,
-      });
-      this.pendingSessionIds.delete(sessionId);
-      this.clearRetry(sessionId);
+      await this.prepareSessionMode(session, session.permissionMode);
+      this.clearPendingSessionMode(sessionId);
       return { success: true };
     } catch (error) {
       const message =
@@ -113,6 +118,15 @@ export class SessionPermissionModeCoordinator {
     }
   }
 
+  private prepareSessionMode(session: CoworkSession, permissionMode: PermissionMode): Promise<void> {
+    return this.deps.prepareSession({
+      sessionId: session.id,
+      permissionMode,
+      workspaceRoot: session.cwd,
+      agentId: session.agentId,
+    });
+  }
+
   private scheduleRetry(sessionId: string): void {
     if (this.retryTimers.has(sessionId)) return;
     const timer = setTimeout(() => {
@@ -123,7 +137,8 @@ export class SessionPermissionModeCoordinator {
     this.retryTimers.set(sessionId, timer);
   }
 
-  private clearRetry(sessionId: string): void {
+  private clearPendingSessionMode(sessionId: string): void {
+    this.pendingSessionIds.delete(sessionId);
     const timer = this.retryTimers.get(sessionId);
     if (timer) clearTimeout(timer);
     this.retryTimers.delete(sessionId);

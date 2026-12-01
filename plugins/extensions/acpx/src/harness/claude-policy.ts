@@ -1,13 +1,8 @@
+import type { HarnessMcpServer } from './managed-targets.js';
+
 export const CLAUDE_HARNESS_POLICY_VERSION = 1;
 export const CLAUDE_HARNESS_ADAPTER_VERSION = '0.85.1';
 export const CLAUDE_HARNESS_SESSION_TITLE = 'Managed conversation';
-
-export interface HarnessMcpServer {
-  name: string;
-  command: string;
-  args: string[];
-  env: Array<{ name: string; value: string }>;
-}
 
 const optionsKeys = new Set([
   'model',

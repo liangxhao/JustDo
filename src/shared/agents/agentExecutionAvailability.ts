@@ -8,6 +8,7 @@ export { AgentExecutionUseCase } from '../../../plugins/sdk/app-plugin-sdk/agent
 export const AgentExecutionAvailabilityReason = {
   NotVerified: 'runtime-not-verified',
   Unavailable: 'runtime-unavailable',
+  PolicyCheckRequired: 'runtime-policy-check-required',
   TargetPermissionRestriction: 'target-permission-restriction',
 } as const;
 export interface AgentExecutionAvailability {

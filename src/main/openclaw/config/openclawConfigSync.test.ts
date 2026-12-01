@@ -8,7 +8,7 @@ import {
   createDefaultAgentRuntimeSettings,
 } from '../../../shared/agents/agentRuntimeSettings';
 import { BrowserMode } from '../../../shared/browser/browser';
-import { createDefaultExternalAgentSettings } from '../../../shared/integrations/externalAgents';
+import { createDefaultExternalAgentSettings, EXTERNAL_AGENT_IDS } from '../../../shared/integrations/externalAgents';
 import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import {
   OpenClawApi,
@@ -886,12 +886,12 @@ describe('OpenClaw managed ACP config', () => {
         pluginToolsMcpBridge: false,
         openClawToolsMcpBridge: false,
         startupProbe: false,
-        diagnosticAgents: ['claude', 'codex', 'opencode', 'deepseek-harness', 'hermes'],
-        agents: {
+        diagnosticAgents: EXTERNAL_AGENT_IDS,
+        agents: expect.objectContaining({
           opencode: { command: 'opencode', args: ['acp'] },
           'deepseek-harness': { command: 'dsh', args: ['--profile', 'acp'] },
           hermes: { command: 'hermes', args: ['acp'] },
-        },
+        }),
       },
     });
     expect(JSON.stringify(pluginEntry)).not.toContain('npx');

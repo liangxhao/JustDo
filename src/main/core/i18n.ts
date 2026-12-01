@@ -21,6 +21,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
   zh: {
     ...agentExecutionTranslations.zh,
     coworkReservedSession: '此会话仅用于内部存储，无法作为聊天打开。',
+    coworkSessionPermissionRunActive: '会话仍在运行，请稍后更改权限。',
     ...startupWindowTranslations.zh,
     runtimeNodeUnavailable: '运行时尚未准备就绪，请重新准备或修复应用。',
     startupEngineMemoryAllocationFailed: 'AI 引擎启动时无法分配内存。请关闭占用内存较多的应用，然后重新打开本应用。',
@@ -261,6 +262,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
   },
   en: {
     ...agentExecutionTranslations.en,
+    coworkSessionPermissionRunActive: 'This conversation is still running. Try changing permissions again shortly.',
     coworkReservedSession: 'This session is reserved for internal storage and cannot be opened as a chat.',
     enginePreparationPending: 'The AI engine is starting. Please send again when it is ready; your draft is preserved.',
     enginePreparationFailed: 'The AI engine could not finish preparing. View the reason or retry.',

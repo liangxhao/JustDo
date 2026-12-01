@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { describe, expect, test } from 'vitest';
 
-import { MANAGED_AGENT_DEFINITIONS } from '../../../plugins/extensions/acpx/src/agent-runtime-candidates';
+import { MANAGED_ACP_TARGETS } from '../../../plugins/extensions/acpx/src/harness/managed-targets';
 import { EXTERNAL_AGENT_IDS } from '../../../src/shared/integrations/externalAgentCatalog';
 
 const repositoryRoot = path.resolve(__dirname, '..', '..', '..');
@@ -48,7 +48,7 @@ describe('vendored ACPX plugin contract', () => {
 
   test('publishes both Gateway ownership records for all managed external agents', () => {
     const manifest = readJson(path.join(extensionRoot, 'openclaw.plugin.json'));
-    const runtimeIds = MANAGED_AGENT_DEFINITIONS.map(({ target }) => `acp-${target}`);
+    const runtimeIds = MANAGED_ACP_TARGETS.map(target => `acp-${target}`);
     expect(runtimeIds).toEqual(EXTERNAL_AGENT_IDS.map(target => `acp-${target}`));
     expect(manifest).toMatchObject({ providers: runtimeIds, activation: { onAgentHarnesses: runtimeIds } });
   });

@@ -4,24 +4,29 @@ import path from 'node:path';
 import type { AgentHarnessV2 } from 'openclaw/plugin-sdk/agent-harness-runtime';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
-import { MANAGED_AGENT_DEFINITIONS, type ManagedAgentRuntimeDescriptor } from './agent-runtime-candidates.js';
+import type { ManagedAgentRuntimeDescriptor } from './agent-runtime-candidates.js';
 import { createManagedInputDisposition } from './harness/input-disposition.js';
 import type { ActiveHarnessRun } from './harness/managed-harness.js';
-import { isNativeAcpTarget, type ManagedHarnessPolicy, verifiedDiscussionModels } from './harness/runtime-qualification.js';
+import {
+  MANAGED_ACP_TARGETS,
+  MANAGED_AGENT_DEFINITIONS,
+  type ManagedAcpTarget,
+  type ManagedHarnessPolicy,
+  verifiedDiscussionModels,
+} from './harness/managed-targets.js';
 import { managedHarnessSupport, managedHarnessToolPolicy } from './harness/runtime-support.js';
 import type { CompleteAcpxRuntime } from './runtime-proxy.js';
 
 type HarnessServer = Parameters<
   NonNullable<CompleteAcpxRuntime['createHarnessRuntime']>
 >[0]['mcpServer'];
-type Target = (typeof MANAGED_AGENT_DEFINITIONS)[number]['target'];
 type RuntimeConfig = ReturnType<OpenClawPluginApi['runtime']['config']['current']>;
 type CatalogObservation = {
   settings: string;
   models: ReadonlyMap<string, { id: string; name: string }>;
   policy?: ManagedHarnessPolicy;
 };
-type Catalogs = Map<Target, CatalogObservation>;
+type Catalogs = Map<ManagedAcpTarget, CatalogObservation>;
 type PublishedRun = {
   readonly run: ActiveHarnessRun;
   isCurrent(): boolean;
@@ -33,12 +38,12 @@ const processState = process as typeof process & {
   [RUNS_KEY]?: WeakMap<object, Map<string, PublishedRun>>;
 };
 
-function isTargetEnabled(config: RuntimeConfig, target: Target): boolean {
+function isTargetEnabled(config: RuntimeConfig, target: ManagedAcpTarget): boolean {
   return config.plugins?.enabled !== false && config.plugins?.entries?.acpx?.enabled !== false &&
     config.acp?.allowedAgents?.includes(target) === true;
 }
 
-function catalogSettings(config: RuntimeConfig, target: Target): string | undefined {
+function catalogSettings(config: RuntimeConfig, target: ManagedAcpTarget): string | undefined {
   const settings = config.plugins?.entries?.acpx?.config;
   if (!isTargetEnabled(config, target) || settings?.permissionMode !== 'approve-all') return undefined;
   const serialized = JSON.stringify(settings, (_key, value) =>
@@ -50,11 +55,9 @@ function catalogSettings(config: RuntimeConfig, target: Target): string | undefi
 }
 
 type RuntimeState = {
-  target: Target;
+  target: ManagedAcpTarget;
   runtimeId: string;
-  label: string;
-  catalogModelIds?: readonly string[];
-  discussionDefaultModelId?: string;
+  definition: (typeof MANAGED_AGENT_DEFINITIONS)[ManagedAcpTarget];
   registered: boolean;
   disposed?: boolean;
   publication?: { catalogs: Catalogs; observation: CatalogObservation };
@@ -74,10 +77,11 @@ export function registerManagedAgentHarnesses(
   const backendOwner = getBackendOwner ?? (() => localOwner);
   const ownerGeneration = randomUUID();
   const localRuns = new Map<string, { runtimeId: string; retire(): void }>();
-  const catalogOwners = new Map<Target, Set<() => Promise<void>>>();
-  const states: RuntimeState[] = MANAGED_AGENT_DEFINITIONS.map(definition => ({
-    ...definition,
-    runtimeId: `acp-${definition.target}`,
+  const catalogOwners = new Map<ManagedAcpTarget, Set<() => Promise<void>>>();
+  const states: RuntimeState[] = MANAGED_ACP_TARGETS.map(target => ({
+    target,
+    definition: MANAGED_AGENT_DEFINITIONS[target],
+    runtimeId: `acp-${target}`,
     registered: false,
   }));
   const runKey = (value: {
@@ -140,7 +144,8 @@ export function registerManagedAgentHarnesses(
         isModelSupported: id => readCatalog(state)?.models.has(id) === true,
         isDiscussionModelSupported: id => {
           const catalog = readCatalog(state);
-          return catalog?.models.has(id) === true && verifiedDiscussionModels(catalog.policy).includes(id);
+          return catalog?.models.has(id) === true &&
+            verifiedDiscussionModels(state.target, catalog.policy).includes(id);
         },
         createRuntime: (server, input) =>
           createRuntime(
@@ -172,7 +177,7 @@ export function registerManagedAgentHarnesses(
       }));
     const harness: AgentHarnessV2 = {
       id: state.runtimeId,
-      label: `Managed ${state.label}`,
+      label: `Managed ${state.definition.label}`,
       authBootstrap: 'harness',
       autoSelection: { providerIds: [] },
       ...managedHarnessToolPolicy,
@@ -221,10 +226,10 @@ export function registerManagedAgentHarnesses(
       const ready = state.registered && enabled(state) && policy.supported;
       const needsVerification = state.registered && enabled(state) &&
         policy.reason === 'runtime-policy-check-required';
-      const availableDiscussionModels = ready && catalog ? verifiedDiscussionModels(catalog.policy)
+      const availableDiscussionModels = ready && catalog ? verifiedDiscussionModels(state.target, catalog.policy)
         .filter(id => catalog.models.has(id)) : [];
-      const discussionDefault = state.discussionDefaultModelId;
-      const canVerifyDiscussion = !!discussionDefault || isNativeAcpTarget(state.target);
+      const discussion = state.definition.discussion;
+      const discussionDefault = discussion?.defaultModelId;
       return {
         runtimeId: state.runtimeId,
         target: state.target,
@@ -234,7 +239,7 @@ export function registerManagedAgentHarnesses(
         permissionModes: ready ? ['full'] : [],
         ...(availableDiscussionModels.length ? { verifiedDiscussionModelIds: availableDiscussionModels } : {}),
         ...(needsVerification ? {
-          potentialUseCases: ['conversation', 'collaboration', ...(canVerifyDiscussion ? ['discussion' as const] : [])],
+          potentialUseCases: ['conversation', 'collaboration', ...(discussion ? ['discussion' as const] : [])],
           potentialPermissionModes: ['full'],
         } : {}),
         ...(discussionDefault && (needsVerification || availableDiscussionModels.includes(discussionDefault))
@@ -289,11 +294,11 @@ export function registerManagedAgentHarnesses(
               request.model.id === previous.policy.modelId))
           retractCatalog(state, { catalogs: currentCatalogs, observation: previous });
       };
-      // The versioned Codex policy admits only this explicit model. Reject a
-      // different choice before launch, without revoking other verified runs.
+      // Apply the target's catalog restrictions before launch without revoking other verified runs.
+      const { catalogModelIds, fixedModel: requiresFixedModel } = state.definition;
       if (
         request.model.kind === 'native' &&
-        state.catalogModelIds && !state.catalogModelIds.includes(request.model.id)
+        catalogModelIds && !catalogModelIds.includes(request.model.id)
       )
         throw new Error('The native model cannot be resolved to a verified explicit selection.');
       const { startRunToolBridge } = await import('./harness/run-tool-bridge.js');
@@ -358,7 +363,7 @@ export function registerManagedAgentHarnesses(
         if (!isCurrent()) throw new Error('The native runtime discovery owner was retired.');
         const nativePolicy = runtime.managedHarnessPolicy;
         const fixedModel = nativePolicy?.modelId;
-        if (isNativeAcpTarget(state.target) &&
+        if (requiresFixedModel &&
             (nativePolicy?.target !== state.target || !fixedModel || status.models?.currentModelId !== fixedModel))
           throw new Error('The native ACP catalog did not confirm its fixed model.');
         const models = status.models?.availableModels ?? [];
@@ -367,7 +372,7 @@ export function registerManagedAgentHarnesses(
           if (
             model.modelId !== 'default' &&
             (!fixedModel || model.modelId === fixedModel) &&
-            (!state.catalogModelIds || state.catalogModelIds.includes(model.modelId))
+            (!catalogModelIds || catalogModelIds.includes(model.modelId))
           )
             discovered.set(model.modelId, { id: model.modelId, name: model.name });
         if (!discovered.size) throw new Error('The verified native model catalog is empty.');
@@ -417,14 +422,14 @@ export function registerManagedAgentHarnesses(
         throw new Error('The native runtime discovery owner was retired.');
       if (!resolved) throw new Error('Native model discovery returned no resolution.');
       const { observation, id } = resolved;
-      const catalogs = catalogsByOwner.get(owner) ?? new Map<Target, CatalogObservation>();
+      const catalogs = catalogsByOwner.get(owner) ?? new Map<ManagedAcpTarget, CatalogObservation>();
       catalogs.set(state.target, observation);
       catalogsByOwner.set(owner, catalogs);
       state.publication = { catalogs, observation };
       return {
         ...list().find(value => value.runtimeId === request.runtimeId)!,
         verifiedUseCases: ['conversation', 'collaboration',
-          ...(verifiedDiscussionModels(observation.policy).includes(id) ? ['discussion' as const] : [])],
+          ...(verifiedDiscussionModels(state.target, observation.policy).includes(id) ? ['discussion' as const] : [])],
         modelRef: `${request.runtimeId}/${id}`,
       };
     },

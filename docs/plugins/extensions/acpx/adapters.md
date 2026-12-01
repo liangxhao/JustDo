@@ -102,6 +102,17 @@ Windows 命令包装器、隔离认证、平台依赖裁剪和来源记录见 [R
 
 ## Ordinary-session tool policy
 
+Managed targets declare a launch strategy, optional discussion qualification
+and any retained-input behavior in one ACPX registry entry. Native ACP
+targets share the isolated launcher. The common harness owns session
+execution, the Gateway tool bridge and cleanup.
+[Managed target registry](../../../../plugins/extensions/acpx/src/harness/managed-targets.ts)
+
+Gateway discovery uses the static provider and harness ownership entries in
+the ACPX manifest. The product integration guide covers registration for
+both delegation and managed sessions.
+[External agent integration guide](../../../developer-integration/external-agent-integration-guide.md)
+
 The initial supported policy is local full-permission execution through the
 Gateway tool surface. Other permission modes, sandbox execution and organizer
 roles require their own qualification. Native CLI tools, ambient MCP,

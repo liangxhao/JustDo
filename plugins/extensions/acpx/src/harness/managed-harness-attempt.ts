@@ -31,11 +31,12 @@ import { appendSessionTranscriptMessageByIdentityStrict } from 'openclaw/plugin-
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from '../../runtime-api.js';
 import type { CompleteAcpxRuntime } from '../runtime-proxy.js';
 import type { ManagedInputDisposition } from './input-disposition.js';
+import { MANAGED_AGENT_DEFINITIONS, type ManagedAcpTarget } from './managed-targets.js';
 
 export async function runManagedAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpxRuntime;
-  agent: string;
+  agent: ManagedAcpTarget;
   harnessId: string;
   label: string;
   assertCurrent: () => void;
@@ -335,10 +336,9 @@ export async function runManagedAcpHarnessAttempt(params: {
         // watermark. Prepare it before submission without publishing activity.
         await input.onExecutionStarted?.();
         assertActive();
-        // DSH can durably queue a prompt before its result is known. Keep a
-        // negative fence across transport failures and Gateway restarts so a
-        // future resume cannot wake the uncertain input.
-        if (params.agent === 'deepseek-harness') {
+        // A native queue can retain the prompt after a transport failure.
+        // Keep a negative fence across restarts before submitting to such a target.
+        if (MANAGED_AGENT_DEFINITIONS[params.agent].persistUnsettledInput) {
           if (!params.inputDispositions || !params.onNativeSubmissionSettled)
             throw new Error('Native input disposition custody is unavailable.');
           clearNativeSubmission = params.inputDispositions.prepare(inputIdentity);

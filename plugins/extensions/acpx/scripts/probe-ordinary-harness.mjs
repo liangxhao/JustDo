@@ -20,18 +20,22 @@ const script = fileURLToPath(import.meta.url);
 const plugin = path.resolve(path.dirname(script), '..');
 const repo = path.resolve(plugin, '../../..');
 const [runtime, executable] = process.argv.slice(2);
+const groupProbe = process.argv.includes('--group');
+// Mixed discussions use the native 330-second Gateway stop budget plus process-exit time.
+const gatewayStopWaitMs = groupProbe ? 335_000 : 60_000;
 assert.ok(
   runtime && executable && path.isAbsolute(runtime) && path.isAbsolute(executable),
   'Pass locked runtime and native CLI paths.',
 );
 if (!process.argv.includes('--worker')) {
+  const probeTimeoutMs = process.argv.includes('--group-lifecycle') ? 1_200_000
+    : process.argv.includes('--all-runtime-team') ? 900_000 : groupProbe ? 600_000 : 300_000;
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [script, runtime, executable, ...process.argv.slice(4), '--worker'],
     {
       windowsHide: true,
-      timeout: process.argv.includes('--group-lifecycle') ? 1_200_000
-        : process.argv.includes('--all-runtime-team') ? 900_000 : process.argv.includes('--group') ? 600_000 : 300_000,
+      timeout: probeTimeoutMs + gatewayStopWaitMs - 60_000,
       maxBuffer: 128 * 1024,
       env: Object.fromEntries(
         ['SystemRoot', 'WINDIR', 'PATH', 'Path', 'TEMP', 'TMP']
@@ -580,8 +584,7 @@ async function probe() {
       catch (error) { clientFailure ??= error; }
     }
     let stopTimer;
-    // Give the Gateway time to finish its 20-second admission drain and close its resources.
-    await Promise.race([stopped, new Promise(resolve => { stopTimer = setTimeout(resolve, 60_000); })]);
+    await Promise.race([stopped, new Promise(resolve => { stopTimer = setTimeout(resolve, gatewayStopWaitMs); })]);
     clearTimeout(stopTimer);
     if (gateway.exitCode === null && gateway.signalCode === null) {
       // This is the exact ChildProcess created with this private shutdown

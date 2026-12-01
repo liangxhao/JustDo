@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -9,10 +9,12 @@ import { parse as parseToml } from 'smol-toml';
 import {
   assertCodexHarnessCredentialEnvKey,
   assertCodexHarnessVersions,
+  CODEX_HARNESS_ADAPTER_VERSION,
   CODEX_HARNESS_CLI_VERSION,
   CODEX_HARNESS_POLICY_VERSION,
   CODEX_HARNESS_SUPPORTED_MODELS,
 } from './codex-policy.js';
+import type { ManagedAcpLaunch, ManagedAcpLaunchInput } from './managed-targets.js';
 
 function projectRouting(value: unknown, modelId: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -290,6 +292,42 @@ export async function prepareCodexHarnessLaunch(input: {
       AGENT_RUNTIME_CODEX_REQUIRED_CLI_VERSION: stdout.trim(),
       AGENT_RUNTIME_NODE_EXECUTABLE: process.execPath,
       AGENT_RUNTIME_CODEX_POLICY_SCRIPT: policyScript,
+    },
+  };
+}
+
+export async function prepareManagedCodexLaunch(input: ManagedAcpLaunchInput): Promise<ManagedAcpLaunch> {
+  const launch = await prepareCodexHarnessLaunch({
+    pluginRoot: input.pluginRoot,
+    wrapperRoot: input.wrapperRoot,
+    cwd: input.cwd,
+    scopeKey: input.scopeKey ?? `catalog:${randomUUID()}`,
+    modelId: input.modelId,
+    agentProcessEnv: input.env,
+  });
+  const prepared: ManagedAcpLaunch = {
+    command: input.command,
+    env: { ...launch.env, AGENT_RUNTIME_CODEX_MODEL_ID: launch.modelId },
+    policy: {
+      target: 'codex',
+      cliVersion: launch.cliVersion,
+      adapterVersion: CODEX_HARNESS_ADAPTER_VERSION,
+      policyVersion: CODEX_HARNESS_POLICY_VERSION,
+    },
+  };
+  if (input.scopeKey && !input.scopeKey.startsWith('catalog:')) return prepared;
+
+  const root = path.resolve(input.wrapperRoot, 'agent-runtimes/codex');
+  const home = path.resolve(launch.home);
+  if (!home.startsWith(`${root}${path.sep}`) || !/^[a-f0-9]{32}$/u.test(path.basename(home))) {
+    throw new Error('The catalog runtime home escaped its owning scope.');
+  }
+  return {
+    ...prepared,
+    retire: async () => {
+      await fs.rm(home, { recursive: true, force: true });
+      await fs.rm(`${home}.auth-source.json`, { force: true });
+      await fs.rm(launch.env.CODEX_PATH, { force: true });
     },
   };
 }

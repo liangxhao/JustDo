@@ -48,12 +48,30 @@ childProcess.spawn = function (entry, args, ...rest) {
 try {
   app.setAppPath(appRoot);
   app.setPath('userData', profile);
+  if (context.mainAgentRuntime) {
+    app.setPath('appData', context.mainAgentRuntime.appData);
+    app.setPath('home', context.mainAgentRuntime.home);
+  }
   assert.equal(path.resolve(profileStore), path.join(root, 'profile-store.cjs'));
-  const { SqliteStore, classifyInstallation } = require(profileStore);
-  const seededStore = SqliteStore.create(profile);
-  // A chosen language avoids unrelated first-language config writes during boot.
-  seededStore.set('app_config', { language: 'zh', language_initialized: true });
-  seededStore.close();
+  const { SqliteStore, CoworkStore, classifyInstallation, newStartupJournal, STARTUP_STATE_FILE,
+    writeStartupJson, StartupRoute, StartupStage } = require(profileStore);
+  if (context.mainAgentRuntime?.phase !== 'resume') {
+    const seededStore = SqliteStore.create(profile);
+    try {
+      // Seed connection details and the project only. The test edits Agent settings through the UI.
+      seededStore.set('app_config', { language: 'zh', language_initialized: true,
+        ...context.mainAgentRuntime?.configuredModel });
+      if (context.mainAgentRuntime) {
+        new CoworkStore(seededStore.getDatabase()).setConfig({ workingDirectory: context.projectBaseline.project });
+        // This scenario starts with a current installation of the selected delivery.
+        writeStartupJson(path.join(profile, STARTUP_STATE_FILE), {
+          ...newStartupJournal(StartupRoute.Normal),
+          stage: StartupStage.Complete,
+          completedIdentity: context.mainAgentRuntime.completedIdentity,
+        });
+      }
+    } finally { seededStore.close(); }
+  }
   assert.equal(classifyInstallation(profile).route, 'normal');
   app.disableHardwareAcceleration();
   app.on('browser-window-created', (_event, window) => {
@@ -88,7 +106,7 @@ const assertGatewayOwner = async pid => {
   try {
     let window;
     let readiness;
-    let deadline = Date.now() + 150_000;
+    const deadline = Date.now() + (context.mainAgentRuntime ? 420_000 : 150_000);
     while (Date.now() < deadline) {
       const candidates = BrowserWindow.getAllWindows().filter(value =>
         value.webContents.getURL().startsWith(origin),
@@ -104,8 +122,11 @@ const assertGatewayOwner = async pid => {
             if(initialization.phase!=='ready'||document.querySelector('.initialization-overlay')
               ||!document.querySelector('button[aria-label]'))return {ready:false,initialization};
             const snapshots=await bridge.appPlugins.snapshot();
-            return {initialization,snapshots,ready:
-              ${JSON.stringify(expectedIds)}.every(id=>snapshots.some(item=>item.id===id))};
+            const engine=${Boolean(context.mainAgentRuntime)} ? (await bridge.openclaw.engine.getStatus()).status : null;
+            return {initialization,snapshots,engine,ready:
+              ${JSON.stringify(expectedIds)}.every(id=>snapshots.some(item=>item.id===id)) &&
+              (!${Boolean(context.mainAgentRuntime)} ||
+                (engine?.phase==='running' && !initialization.enginePreparationPending))};
           })()`);
         } catch {
           /* Navigation still in progress. */
@@ -113,6 +134,8 @@ const assertGatewayOwner = async pid => {
         }
         if (readiness.initialization?.phase === 'failed')
           throw new Error(`Application initialization failed: ${JSON.stringify(readiness.initialization)}`);
+        if (context.mainAgentRuntime && readiness.initialization?.enginePreparationFailure)
+          throw new Error(`Initial Gateway preparation failed: ${JSON.stringify(readiness.initialization.enginePreparationFailure)}`);
         if (readiness.ready) { window = candidate; break; }
       }
       if (window) break;
@@ -120,6 +143,19 @@ const assertGatewayOwner = async pid => {
     }
     assert.ok(window, `Real ready application window: ${JSON.stringify(readiness)}`);
     const evaluate = code => window.webContents.executeJavaScript(code);
+    if (context.mainAgentRuntime) {
+      assert.equal(readiness.engine.version, runtimeProjection.runtimeVersion);
+      assert.equal(readiness.initialization.tasks.configuration, 'complete');
+      const runningGateways = children.filter(child => child.exitCode === null && child.signalCode === null);
+      assert.equal(runningGateways.length, 1, 'The application owns one running Gateway');
+      const gatewayPid = runningGateways[0].pid;
+      await assertGatewayOwner(gatewayPid);
+      check('private-gateway-owner', { gatewayPort, gatewayPid });
+      const { runMainAgentRuntimeUi } = require('../../openclaw/fixtures/main-agent-runtime-ui.cjs');
+      const evidence = await runMainAgentRuntimeUi({ window, context, check });
+      fs.writeFileSync(resultFile, JSON.stringify({ success: true, checks, gatewayPid, phase: context.mainAgentRuntime.phase, evidence }));
+      return;
+    }
     const discovered = await evaluate('window.electron.appPlugins.snapshot()');
     assert.deepEqual(
       discovered.map(({ id }) => id).sort(),
@@ -379,7 +415,7 @@ const assertGatewayOwner = async pid => {
       value.webContents.getURL().startsWith(origin),
     );
     if (window) {
-      await Promise.allSettled([
+      await Promise.race([Promise.allSettled([
         window.webContents.capturePage().then(image =>
           fs.writeFileSync(path.join(root, 'failure.png'), image.toPNG())),
         window.webContents.executeJavaScript(`({text:document.body.innerText,
@@ -391,7 +427,7 @@ const assertGatewayOwner = async pid => {
               display:style.display,visibility:style.visibility,opacity:style.opacity,
               hitTest:!!hit&&button.contains(hit)};
           })})`).then(dom => fs.writeFileSync(path.join(root, 'failure-dom.json'), JSON.stringify(dom))),
-      ]);
+      ]), delay(5_000)]);
     }
   } finally {
     if (fs.existsSync(resultFile)) completeBody();

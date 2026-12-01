@@ -1,15 +1,26 @@
+import { realpath } from 'node:fs/promises';
+
 import { AgentExecutionRuntimeId, AgentExecutionUseCase, SessionExecutionPreparationState,
   readSessionExecutionEvidence } from '@app-plugin/sdk/agent-execution';
+import { APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS } from '@app-plugin/sdk/main';
 
 import { CollaborationGateway, type CollaborationRoom } from '../../contracts/collaboration';
 import { parseCollaborationSourceSafety, type CollaborationSourceSafety } from '../../contracts/collaborationSourceSafety';
 import { verifyTeamRuntimeUseCase } from '../../contracts/runtimeAdmission';
-import type { TeamHostSession, TeamHostStore } from '../ports';
+import type { TeamHostGatewayRequest, TeamHostSession, TeamHostStore } from '../ports';
 
 const policy = (row: TeamHostSession | null) => row && JSON.stringify([
   row.agentId, row.cwd, row.permissionMode, row.executionMode, row.external,
   row.nativeSessionKey, row.historyBinding,
 ]);
+
+export function resolveCollaborationRuntimeModel(request: TeamHostGatewayRequest, params: unknown,
+  expiresAt: unknown): Promise<unknown> {
+  const method = 'acpx.agentRuntimes.resolve';
+  if (typeof expiresAt !== 'number') return request(method, params);
+  const timeoutMs = Math.max(1, Math.min(APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS, Math.floor(expiresAt - Date.now())));
+  return request(method, params, { timeoutMs });
+}
 
 /** Native owns source configuration and returns a digest rather than exposing it to Main. */
 export async function readCollaborationSourceSafety(input: {
@@ -33,9 +44,10 @@ export async function readCollaborationSourceSafety(input: {
 export async function readCollaborationMemberReadiness(input: {
   member: CollaborationRoom['members'][number];
   store: Pick<TeamHostStore, 'getSession' | 'getSessionExecutionBinding'>;
-  request: <T>(method: string, params: unknown) => Promise<T>;
+  request: TeamHostGatewayRequest;
   assertCurrent(): void;
   expectedSessionId?: string;
+  expiresAt?: unknown;
   source?: CollaborationRoom['members'][number];
   sourceSafety?: CollaborationSourceSafety;
   initializeSourceSubject?: boolean;
@@ -87,9 +99,11 @@ export async function readCollaborationMemberReadiness(input: {
       fixed.runtimeId !== binding.selection.runtimeId || fixed.modelRef !== binding.preparedModelRef)
     throw new Error('teamFeatureStatusUnknown');
   const expectedPermission = { ask: 'guarded', auto: 'workspace', full: 'full' }[product.permissionMode];
+  const sessionRoot = native.sessionRoot;
   if (native.acp || !evidence?.explicitRuntime || evidence.runtimeId !== fixed.runtimeId || evidence.modelRef !== fixed.modelRef ||
       product.executionMode !== 'local' || native.permissionMode !== expectedPermission ||
-      native.sessionRoot !== product.cwd)
+      typeof sessionRoot !== 'string' ||
+      (sessionRoot !== product.cwd && (await realpath(product.cwd).catch(() => undefined)) !== sessionRoot))
     throw new Error('teamExecutionRuntimeNotVerified');
   if (!input.source) throw new Error('teamCollaborationSourcePolicyUnsupported');
   const sourceSafety = await readCollaborationSourceSafety({ source: input.source,
@@ -98,12 +112,12 @@ export async function readCollaborationMemberReadiness(input: {
   assertCurrent();
   await verifyTeamRuntimeUseCase({ inventory, selection: binding.selection, expectedModelRef: fixed.modelRef,
     useCase: AgentExecutionUseCase.Collaboration, permissionMode: product.permissionMode,
-    resolve: params => input.request('acpx.agentRuntimes.resolve', params) });
+    resolve: params => resolveCollaborationRuntimeModel(input.request, params, input.expiresAt) });
   assertCurrent();
   const reserved = await input.request<{ sessionKey?: unknown; sessionId?: unknown; lifecycleRevision?: unknown }>(
     CollaborationGateway.ReserveSubject, { sessionKey: member.sessionKey, sessionId: fixed.sessionId,
       lifecycleRevision: fixed.lifecycleRevision, runtimeId: fixed.runtimeId, modelRef: fixed.modelRef,
-      sessionRoot: product.cwd, sourceSafety, allowCreate: input.initializeSourceSubject === true });
+      sessionRoot, sourceSafety, allowCreate: input.initializeSourceSubject === true });
   assertCurrent();
   if (reserved.sessionKey !== member.sessionKey || reserved.sessionId !== fixed.sessionId ||
       reserved.lifecycleRevision !== fixed.lifecycleRevision) throw new Error('teamCollaborationSourcePolicyUnsupported');

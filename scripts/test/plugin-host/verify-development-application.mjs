@@ -1,15 +1,18 @@
 // Real Electron Main, preload, Vite transformation, UI, SQLite and Gateway.
-// No model request, user configuration, test bridge or replacement app registry.
+// The optional main-runtime scenario adds a local model and a real external CLI.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
 
+import { nativeFixtureEnvironment } from '../../../plugins/extensions/acpx/scripts/probe-native-acp-fixture.mjs';
 import { prepareDevelopmentAppPlugins } from '../../plugins/prepare-development-app-plugins.mjs';
 import { appPluginAssetsPlugin } from '../../plugins/vite-app-plugin-assets.mjs';
 import { discoverAppPluginSources } from './source-discovery.mjs';
@@ -25,9 +28,17 @@ assert.equal(
 );
 const require = createRequire(import.meta.url);
 const electronShutdown = require('../../electron/electron-shutdown.cjs');
+const { mainRuntimeReply, mainRuntimeTurns } = require('../openclaw/fixtures/main-agent-runtime-ui.cjs');
 const args = process.argv.slice(2);
+const mainOpenCode = args.length === 4 && args[2] === '--main-runtime-opencode' ? args[3] : undefined;
 assert.ok(args.length === 0 ||
-  (args.length === 2 && args[0] === '--runtime' && args[1]), 'Use --runtime <prepared-runtime>');
+  ((args.length === 2 || mainOpenCode) && args[0] === '--runtime' && args[1]),
+  'Use --runtime <prepared-runtime> [--main-runtime-opencode <absolute path to opencode.exe>]');
+if (mainOpenCode) assert.ok(
+  path.isAbsolute(mainOpenCode) && path.basename(mainOpenCode).toLowerCase() === 'opencode.exe' &&
+    fs.statSync(mainOpenCode).isFile(),
+  'Pass the full path to the opencode.exe discovered first on the fixture PATH',
+);
 await mkdir(path.join(repo, '.work'), { recursive: true });
 const root = await mkdtemp(path.join(repo, '.work', 'app-plugin-hot-'));
 const profile = path.join(root, 'profile');
@@ -45,6 +56,17 @@ const runtimeProjection = args.length
   ? await projectDevelopmentRuntime({ repo, root, runtime: args[1] }) : undefined;
 const appRoot = runtimeProjection?.appRoot ?? repo;
 if (!runtimeProjection) prepareDevelopmentAppPlugins();
+if (mainOpenCode) {
+  const { bundleProductExtension } = require('../../openclaw/sync-openclaw-runtime-resources.cjs');
+  const { precompileOpenClawExtensions } = require('../../openclaw/precompile-openclaw-extensions.cjs');
+  const source = path.join(repo, 'plugins/extensions/acpx');
+  const destination = path.join(runtimeProjection.runtimeRoot, 'dist/extensions/acpx');
+  assert.equal(fs.realpathSync(destination), destination, 'ACPX extension is projected privately');
+  await cp(path.join(source, 'openclaw.plugin.json'), path.join(destination, 'openclaw.plugin.json'));
+  await cp(path.join(source, 'scripts'), path.join(destination, 'scripts'), { recursive: true });
+  bundleProductExtension(source, destination, runtimeProjection.runtimeRoot);
+  assert.equal((await precompileOpenClawExtensions(runtimeProjection.runtimeRoot, { required: true })).errors, 0);
+}
 await mkdir(path.join(profile, 'openclaw/state'), { recursive: true });
 await mkdir(path.join(profile, 'project'), { recursive: true });
 const projectBaseline = await prepareDevelopmentProjectBaseline({ repo, root });
@@ -53,7 +75,10 @@ const projectBaseline = await prepareDevelopmentProjectBaseline({ repo, root });
 await build({
   stdin: {
     contents: `export { SqliteStore } from './src/main/data/sqliteStore';
-      export { classifyInstallation } from './src/main/startup/routing/classifyInstallation';`,
+      export { CoworkStore } from './src/main/data/coworkStore';
+      export { classifyInstallation } from './src/main/startup/routing/classifyInstallation';
+      export { newStartupJournal, STARTUP_STATE_FILE, writeStartupJson } from './src/main/startup/routing/startupState';
+      export { StartupRoute, StartupStage } from './src/shared/app/startup/routing';`,
     resolveDir: repo,
     loader: 'ts',
   },
@@ -76,13 +101,89 @@ await writeFile(
 // This is the existing Main setting used by the normal Gateway port controls.
 await writeFile(path.join(profile, 'openclaw/state/gateway-port.json'),
   JSON.stringify({ port: gatewayPort, updatedAt: Date.now() }));
-const origin = `http://localhost:${port}`;
+let model;
+let mainAgentRuntime;
+const modelCalls = { application: 0, external: 0 };
+const expectedPrompts = {
+  application: [mainRuntimeTurns.openClawFirst, mainRuntimeTurns.openClawFollowUp],
+  external: [mainRuntimeTurns.openCodeFirst, mainRuntimeTurns.openCodeFollowUp, mainRuntimeTurns.openCodeAfterRestart],
+};
+if (mainOpenCode) {
+  const home = path.join(profile, 'home');
+  const appData = path.join(profile, 'appdata');
+  const localAppData = path.join(profile, 'localappdata');
+  await Promise.all([home, appData, localAppData].map(directory => mkdir(directory)));
+  const modelId = 'main-runtime-fixture';
+  const providerId = 'fixture-local';
+  const manifest = await readFile(path.join(runtimeProjection.runtimeRoot, 'runtime-patch-manifest.json'));
+  const runtimeVersion = JSON.parse(manifest).openclawVersion;
+  assert.equal(runtimeVersion, `v${runtimeProjection.runtimeVersion}`);
+  const { version: appVersion } = JSON.parse(await readFile(path.join(appRoot, 'package.json'), 'utf8'));
+  model = createHttpServer((request, response) => {
+    const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+    const route = pathname.startsWith('/external/') ? 'external' : 'application';
+    if (request.method !== 'POST' || !pathname.endsWith('/chat/completions')) {
+      response.writeHead(404).end();
+      return;
+    }
+    let body = '';
+    request.setEncoding('utf8').on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      let payload;
+      try { payload = JSON.parse(body); } catch { response.writeHead(400).end(); return; }
+      modelCalls[route]++;
+      const userText = (payload.messages ?? []).filter(message => message.role === 'user')
+        .map(({ content }) => Array.isArray(content)
+          ? content.filter(part => part.type === 'text').map(part => part.text).join('\n')
+          : typeof content === 'string' ? content : '').join('\n');
+      // The CLI can append user-role context after the current prompt.
+      const prompt = userText.match(/\bfixture-main-[a-z-]+\b/gu)?.at(-1);
+      const content = expectedPrompts[route].includes(prompt) ? mainRuntimeReply(prompt) : 'fixture-unexpected-prompt';
+      const fields = { id: `fixture-${route}-${modelCalls[route]}`, created: 1, model: payload.model };
+      if (!payload.stream) {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ ...fields, object: 'chat.completion', choices: [
+          { index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' },
+        ] }));
+        return;
+      }
+      response.setHeader('Content-Type', 'text/event-stream');
+      const write = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({
+        ...fields, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }],
+      })}\n\n`);
+      write({ role: 'assistant' });
+      write({ content });
+      write({}, 'stop');
+      response.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
+  const endpoint = `http://127.0.0.1:${model.address().port}`;
+  mainAgentRuntime = {
+    phase: 'initial', runtimeId: 'acp-opencode', home, appData, localAppData,
+    completedIdentity: { appVersion, runtimeVersion, runtimeBuildId: createHash('sha256').update(manifest).digest('hex') },
+    configuredModel: {
+      model: { defaultModel: modelId, defaultModelProvider: providerId, availableModels: [] },
+      providers: { [providerId]: { enabled: true, identity: randomUUID(), displayName: 'Fixture OpenClaw',
+        apiKey: 'desktop-main-runtime-fixture',
+        baseUrl: endpoint + '/application/v1', apiFormat: 'openai',
+        models: [{ id: modelId, name: 'Fixture OpenClaw', enabled: true, contextLength: 131072, maxTokens: 4096 }] } },
+    },
+    env: {
+      ...await nativeFixtureEnvironment('opencode', home, endpoint + '/external'),
+      PATH: path.dirname(mainOpenCode) + path.delimiter + process.env.PATH,
+      APPDATA: appData, LOCALAPPDATA: localAppData, USERPROFILE: home,
+    },
+  };
+}
+const origin = `http://127.0.0.1:${port}`;
 const context = path.join(root, 'context.json');
-await writeFile(context, JSON.stringify({ repo, root, appRoot, profile, origin, gatewayPort, resultFile, profileStore,
-  pluginManifests,
-  projectBaseline,
-  bodyCompleteSignal: DEVELOPMENT_APPLICATION_BODY_COMPLETE,
-  ...(runtimeProjection ? { runtimeProjection } : {}) }));
+const writeContext = () => writeFile(context, JSON.stringify({
+  repo, root, appRoot, profile, origin, gatewayPort, resultFile, profileStore,
+  pluginManifests, projectBaseline, bodyCompleteSignal: DEVELOPMENT_APPLICATION_BODY_COMPLETE,
+  runtimeProjection, mainAgentRuntime,
+}));
+await writeContext();
 const guard = path.join(import.meta.dirname, 'block-public-network.cjs');
 Object.assign(process.env, {
   NODE_ENV: 'development',
@@ -113,37 +214,60 @@ try {
     // the unchanged repository Vite plugin sees the request.
     plugins: runtimeProjection ? [{ ...appPluginAssetsPlugin(appRoot),
       name: 'probe-private-app-assets', enforce: 'pre' }] : [],
-    server: { port, strictPort: true },
+    server: { host: '127.0.0.1', port, strictPort: true },
   });
   await server.listen();
   const deadline = Date.now() + 120_000;
   while (!fs.existsSync(marker) && Date.now() < deadline) await delay(100);
   assert.ok(fs.existsSync(marker), 'Fresh development Main bundle is ready before launch');
-  const env = { ...process.env };
+  const env = mainAgentRuntime
+    ? { ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(\(X86\))?|PROGRAMW6432|OS|TEMP|TMP|NODE_ENV|NODE_OPTIONS|NODE_COMPILE_CACHE|JUSTDO_DEV_SERVER_PORT|JUSTDO_DEV_USER_DATA_DIR|ELECTRON_START_URL|OPENCLAW_SKIP_CHANNELS|OPENCLAW_SKIP_CRON|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH|OPENCLAW_PROFILE|APP_PLUGIN_OFFLINE_ATTEMPT_LOG|APP_PLUGIN_TEST_CONTEXT)$/iu.test(key))),
+      ...mainAgentRuntime.env }
+    : { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   await new Promise(resolve => gatewayReservation.close(resolve));
-  child = spawn(
-    require('electron'),
-    [
-      path.join(import.meta.dirname, 'fixtures/development-application.cjs'),
-      `--justdo-dev-server-url=${origin}`,
-    ],
-    { cwd: repo, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
-  );
-  electronShutdown.observeElectron(child);
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => output.write(data));
-  child.on('message', message => {
-    if (message?.type === 'app-plugin-test-check') console.log(JSON.stringify(message));
-  });
-  const code = await waitForDevelopmentApplication(child, {
-    bodyTimeoutMs: 5 * 60_000,
-    finishShutdown: owned => electronShutdown.stopElectron(owned),
-  });
-  assert.ok(fs.existsSync(resultFile), `Application exited without a result; see ${root}`);
-  const result = JSON.parse(await readFile(resultFile, 'utf8'));
-  assert.equal(code, 0, JSON.stringify(result));
-  assert.equal(result.success, true, JSON.stringify(result));
-  console.log(JSON.stringify({ ...result, evidence: root }));
+  const runs = [];
+  for (const phase of mainAgentRuntime ? ['initial', 'resume'] : [undefined]) {
+    if (mainAgentRuntime) {
+      mainAgentRuntime.phase = phase;
+      if (phase === 'resume') {
+        mainAgentRuntime.externalSessionId = runs[0].evidence.externalSessionId;
+        assert.ok(mainAgentRuntime.externalSessionId, 'Initial UI run recorded its native conversation');
+      }
+      await writeContext();
+      await rm(resultFile, { force: true });
+    }
+    child = spawn(
+      require('electron'),
+      [
+        path.join(import.meta.dirname, 'fixtures/development-application.cjs'),
+        `--justdo-dev-server-url=${origin}`,
+      ],
+      { cwd: repo, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+    );
+    electronShutdown.observeElectron(child);
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => output.write(data));
+    child.on('message', message => {
+      if (message?.type === 'app-plugin-test-check') console.log(JSON.stringify(message));
+    });
+    const code = await waitForDevelopmentApplication(child, {
+      bodyTimeoutMs: (mainAgentRuntime ? 16 : 5) * 60_000,
+      finishShutdown: owned => electronShutdown.stopElectron(owned),
+    });
+    assert.ok(fs.existsSync(resultFile), `Application exited without a result; see ${root}`);
+    const result = JSON.parse(await readFile(resultFile, 'utf8'));
+    assert.equal(code, 0, JSON.stringify(result));
+    assert.equal(result.success, true, JSON.stringify(result));
+    runs.push(result);
+  }
+  if (mainAgentRuntime) {
+    assert.notEqual(runs[1].gatewayPid, runs[0].gatewayPid, 'Resume launched a new Gateway process');
+    assert.equal(runs[1].evidence.externalSessionId, runs[0].evidence.externalSessionId);
+    console.log(JSON.stringify({ success: true, runs, modelCalls, evidence: root }));
+  } else {
+    console.log(JSON.stringify({ ...runs[0], evidence: root }));
+  }
 } finally {
   try {
     if (child?.exitCode === null && child.signalCode === null)
@@ -152,6 +276,10 @@ try {
     if (gatewayReservation.listening)
       await new Promise(resolve => gatewayReservation.close(resolve));
     await Promise.race([server?.close(), delay(5000)]);
+    if (model) {
+      model.closeAllConnections();
+      await new Promise(resolve => model.close(resolve));
+    }
     output.end();
   }
 }

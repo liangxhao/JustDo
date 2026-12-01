@@ -148,6 +148,8 @@ export default function AgentManager({
   const executionAvailability = showSavedRuntime
     ? undefined
     : runtimeAvailability.find(runtime => runtime.runtimeId === executionSelection.runtimeId);
+  const awaitsRuntimeModelCheck = executionAvailability?.registered === true &&
+    executionAvailability.reason === AgentExecutionAvailabilityReason.PolicyCheckRequired;
   const selectRuntime = (runtimeId: string) => setProfile({ ...profile,
     ...(runtimeId === AgentExecutionRuntimeId.OpenClaw ? { model: '' } : {}),
     executionSelection: { runtimeId, model: { kind: RuntimeModelKind.RuntimeDefault } },
@@ -662,7 +664,8 @@ export default function AgentManager({
                     ))}
                   </select>
                   <span className="leading-relaxed">{t('agentExecutionNewSessionsOnly')}</span>
-                  {externalExecution && !executionAvailability?.verifiedUseCases.includes('conversation') && (
+                  {externalExecution && !executionAvailability?.verifiedUseCases.includes('conversation') &&
+                    !awaitsRuntimeModelCheck && (
                     <span role="status" className="leading-relaxed text-amber-600 dark:text-amber-400">
                       {t(
                         executionAvailability?.reason === AgentExecutionAvailabilityReason.TargetPermissionRestriction

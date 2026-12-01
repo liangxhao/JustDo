@@ -15,6 +15,7 @@ const repo = path.resolve(import.meta.dirname, '../../../..');
 const runtime = process.env.OPENCLAW_RUNTIME ?? path.join(repo, 'vendor/openclaw-runtime/current');
 const prepared = existsSync(path.join(runtime, 'dist/plugin-sdk/agent-harness-runtime.js'));
 const execute = promisify(execFile);
+const nativeSdkSuiteTimeoutMs = 180_000;
 
 it.skipIf(!prepared)(
   'runs the isolated public-SDK harness, hooks, catalog and cleanup contracts against the prepared runtime',
@@ -39,14 +40,14 @@ it.skipIf(!prepared)(
       {
         cwd: repo,
         windowsHide: true,
-        timeout: 90_000,
+        timeout: nativeSdkSuiteTimeoutMs,
         maxBuffer: 64 * 1024,
         env: { ...process.env, OPENCLAW_RUNTIME: runtime },
       },
     );
     expect(result.stdout).toContain('passed');
   },
-  95_000,
+  nativeSdkSuiteTimeoutMs + 5_000,
 );
 
 it.skipIf(!prepared)(

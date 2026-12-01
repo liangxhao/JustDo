@@ -702,8 +702,9 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           await request('agents.files.set', { agentId: actor.agentId, name: 'AGENTS.md',
             content: `Synthetic dinner collaborator: collaboration-role-marker-${actor.agentId}.` });
       }
+      // Seed the conversation that already exists when a desktop user starts Team.
       await request('sessions.create', { key: sourceKey, agentId: 'main', cwd: workspace,
-        model: 'loopback/team-organizer', agentRuntime: 'openclaw', permissionMode: 'full' });
+        model: 'loopback/team-organizer', agentRuntime: 'openclaw', permissionMode: 'full' }, { timeoutMs: 120_000 });
       sourceNative = (await request('sessions.describe', { key: sourceKey })).session;
       sourceTurnId = randomUUID();
       const prompt = classes.appendAgentTeamInstruction(scenario
@@ -910,7 +911,8 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           : [...groupMembers.map(member => member.agentId), 'main'], rounds });
       if (allRuntimeTeam) assert.deepEqual(groupModelResolutions.sort(), groupMembers.map(member => member.runtimeId).sort());
       const batchId = discussion.metadata.latestRun(room.id).discussionId;
-      const deadline = Date.now() + (allRuntimeTeam ? 420_000 : automaticMembers ? 240_000 : 90_000);
+      // The observation window includes the source summary after both member rounds settle.
+      const deadline = Date.now() + (allRuntimeTeam ? 420_000 : automaticMembers ? 300_000 : 90_000);
       let status;
       while (Date.now() < deadline) {
         if (scenarioFailure) throw new Error(`Team scenario model verification failed: ${scenarioFailure.message}`);

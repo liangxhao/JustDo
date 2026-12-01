@@ -338,12 +338,33 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const messageQuotes = useSelector(
       (state: RootState) => state.cowork.draftMessageQuotes?.[draftKey] ?? EMPTY_MESSAGE_QUOTES,
     );
+    const agents = useSelector((state: RootState) => state.agent.agents);
+    const allowMainAgentSwitch = useSelector(
+      (state: RootState) => state.cowork.config.allowMainAgentSwitch === true,
+    );
+    const selectedAgentId = useSelector((state: RootState) => state.agent.currentAgentId);
+    const effectiveAgentId =
+      modelAgentId ?? (allowMainAgentSwitch ? selectedAgentId : MAIN_USER_AGENT_ID);
+    const currentAgent = agents.find(agent => agent.id === effectiveAgentId);
+    const currentSessionExecution = useSelector((state: RootState) =>
+      state.cowork.currentSession?.id === sessionId
+        ? state.cowork.currentSession?.executionSelection
+        : undefined,
+    );
+    // A profile default applies only to a new subject. Existing subjects use
+    // the fixed selection projected by Main, including when the profile changes.
+    const executionSelection = sessionId
+      ? currentSessionExecution
+      : currentAgent?.executionSelection;
+    const externalExecution =
+      executionSelection && executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
     const showWorktreeCheckbox = useSelector(
       (state: RootState) => state.cowork.config.showWorktreeCheckbox === true,
     );
     const [useWorktree, setUseWorktree] = useState(false);
     const canSelectWorktree =
-      showWorktreeCheckbox && showFolderSelector && !sessionId && !remoteManaged && !isSideChat;
+      showWorktreeCheckbox && showFolderSelector && !sessionId && !remoteManaged && !isSideChat &&
+      !externalExecution;
     useEffect(() => {
       if (!canSelectWorktree) setUseWorktree(false);
     }, [canSelectWorktree]);
@@ -440,31 +461,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     );
     const [recordingTextOnly, setRecordingTextOnly] = useState(false);
     useEffect(() => setRecordingTextOnly(false), [browserRecording?.id]);
-    const agents = useSelector((state: RootState) => state.agent.agents);
     const availableModels = useSelector((state: RootState) => state.model.availableModels);
     const [openClawModelCatalog, setOpenClawModelCatalog] = useState<OpenClawModelChoice[]>([]);
     const modelCatalogRequestRef = useRef(0);
     const modelCatalogReadFailedRef = useRef(false);
     const globalSelectedModel = useSelector((state: RootState) => state.model.selectedModel);
-    const allowMainAgentSwitch = useSelector(
-      (state: RootState) => state.cowork.config.allowMainAgentSwitch === true,
-    );
-    const selectedAgentId = useSelector((state: RootState) => state.agent.currentAgentId);
-    const effectiveAgentId =
-      modelAgentId ?? (allowMainAgentSwitch ? selectedAgentId : MAIN_USER_AGENT_ID);
-    const currentAgent = agents.find(agent => agent.id === effectiveAgentId);
-    const currentSessionExecution = useSelector((state: RootState) =>
-      state.cowork.currentSession?.id === sessionId
-        ? state.cowork.currentSession?.executionSelection
-        : undefined,
-    );
-    // A profile default applies only to a new subject. Existing subjects use
-    // the fixed selection projected by Main, including when the profile changes.
-    const executionSelection = sessionId
-      ? currentSessionExecution
-      : currentAgent?.executionSelection;
-    const externalExecution =
-      executionSelection && executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
     const shouldLoadOpenClawModelCatalog =
       !remoteManaged &&
       !externalExecution &&

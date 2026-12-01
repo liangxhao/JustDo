@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { registerAgentRuntimeCandidates } from './agent-runtime-candidates.js';
+import { MANAGED_ACP_TARGETS } from './harness/managed-targets.js';
 
 it('reports only unverified candidates without starting or diagnosing an executor', () => {
   const registerGatewayMethod = vi.fn();
@@ -14,7 +15,7 @@ it('reports only unverified candidates without starting or diagnosing an executo
   const respond = vi.fn();
   handler({ params: {}, respond });
   expect(respond).toHaveBeenCalledExactlyOnceWith(true, {
-    runtimes: ['claude', 'codex', 'opencode', 'deepseek-harness', 'hermes'].map(target => ({
+    runtimes: MANAGED_ACP_TARGETS.map(target => ({
       runtimeId: `acp-${target}`,
       target,
       registered: false,

@@ -1,15 +1,25 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import { RuntimeModelKind } from '../../../shared/agents/agentExecutionSelection';
+import { t } from '../../core/i18n';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 import { SessionPermissionModeCoordinator } from './sessionPermissionModeCoordinator';
 
-const createHarness = () => {
+const externalExecution = {
+  runtimeId: 'acp-example',
+  model: { kind: RuntimeModelKind.RuntimeDefault },
+};
+
+const createHarness = (
+  options: Partial<Pick<CoworkSession, 'permissionMode' | 'executionSelection'>> = {},
+) => {
   let active = false;
   let session = {
     id: 'session-1',
     cwd: 'C:\\workspace',
     agentId: 'main',
     permissionMode: 'full',
+    ...options,
   } as CoworkSession;
   const updateSession = vi.fn(
     (sessionId: string, update: Partial<Pick<CoworkSession, 'permissionMode'>>) => {
@@ -67,6 +77,66 @@ describe('SessionPermissionModeCoordinator', () => {
 
     expect(prepareSession).toHaveBeenCalledOnce();
     expect(updateSession).not.toHaveBeenCalled();
+  });
+
+  test('keeps the permissions of an external conversation usable after an unsupported change', async () => {
+    vi.useFakeTimers();
+    const { coordinator, getSession, prepareSession, updateSession } = createHarness({
+      executionSelection: externalExecution,
+    });
+    prepareSession.mockRejectedValueOnce(new Error('agentExecutionRuntimeNotVerified'));
+
+    await expect(
+      coordinator.setSessionMode('session-1', 'ask', { deferIfActive: true }),
+    ).resolves.toEqual({ success: false, error: t('agentExecutionRuntimeNotVerified') });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(prepareSession).toHaveBeenCalledOnce();
+    expect(getSession().permissionMode).toBe('full');
+    expect(updateSession).not.toHaveBeenCalled();
+
+    await expect(coordinator.setSessionMode('session-1', 'full')).resolves.toEqual({ success: true });
+    expect(prepareSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ permissionMode: 'full' }),
+    );
+  });
+
+  test('can restore the native permission of an external conversation with a stale stored mode', async () => {
+    const { coordinator, getSession, prepareSession, updateSession } = createHarness({
+      executionSelection: externalExecution,
+      permissionMode: 'ask',
+    });
+
+    await expect(
+      coordinator.setSessionMode('session-1', 'full', { deferIfActive: true }),
+    ).resolves.toEqual({ success: true });
+
+    expect(prepareSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'session-1',
+      permissionMode: 'full',
+      workspaceRoot: 'C:\\workspace',
+      agentId: 'main',
+    });
+    expect(prepareSession.mock.invocationCallOrder[0]).toBeLessThan(
+      updateSession.mock.invocationCallOrder[0]!,
+    );
+    expect(getSession().permissionMode).toBe('full');
+  });
+
+  test('preserves the current mode when changing permissions during an external run', async () => {
+    const { coordinator, getSession, prepareSession, setActive, updateSession } = createHarness({
+      executionSelection: externalExecution,
+    });
+    setActive(true);
+
+    await expect(
+      coordinator.setSessionMode('session-1', 'auto', { deferIfActive: true }),
+    ).resolves.toEqual({ success: false, error: t('coworkSessionPermissionRunActive') });
+
+    expect(getSession().permissionMode).toBe('full');
+    expect(updateSession).not.toHaveBeenCalled();
+    setActive(false);
+    await coordinator.applyPendingSessionMode('session-1');
+    expect(prepareSession).not.toHaveBeenCalled();
   });
 
   test('keeps the selected mode pending when immediate native application fails', async () => {

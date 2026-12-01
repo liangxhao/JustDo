@@ -1,8 +1,11 @@
+import { isAbsolute } from 'node:path';
+
 import {
   parseSessionPolicyOwnerSnapshot,
   SESSION_POLICY_OWNER_METHOD,
 } from '../../../plugins/extensions/runtime-services/sdk/session-policy-owner';
 import {
+  AgentExecutionAvailabilityReason,
   AgentExecutionUseCase,
   projectAgentExecutionAvailability,
 } from '../../shared/agents/agentExecutionAvailability';
@@ -15,8 +18,11 @@ import {
   SessionExecutionPreparationState,
 } from '../../shared/agents/agentExecutionSelection';
 import type { CoworkSession,CoworkStore } from '../data/coworkStore';
+import { areWorkspacePathsEquivalent } from '../engine/openclaw/runtimeAdapterSupport';
 
-type Request = <T>(method: string, params: Record<string, unknown>) => Promise<T>;
+// Native model discovery may start the CLI and wait for its catalog.
+const MODEL_RESOLVE_TIMEOUT_MS = 60_000;
+type Request = <T>(method: string, params: Record<string, unknown>, options?: { timeoutMs: number }) => Promise<T>;
 export interface PreparedSessionExecution {
   runtimeId: string;
   modelRef: string;
@@ -52,7 +58,11 @@ export function assertFixedSessionExecutionEntry(
     entry.sessionId !== native.sessionId || entry.lifecycleRevision !== native.lifecycleRevision ||
     !selected?.explicitRuntime || selected.runtimeId !== binding.selection.runtimeId ||
     selected.modelRef !== binding.preparedModelRef ||
-    entry.permissionMode !== permissionMode || entry.sessionRoot !== workspaceRoot)
+    entry.permissionMode !== permissionMode ||
+    (entry.sessionRoot !== workspaceRoot && (
+      typeof entry.sessionRoot !== 'string' || !isAbsolute(entry.sessionRoot) ||
+      !areWorkspacePathsEquivalent(entry.sessionRoot, workspaceRoot)
+    )))
     throw Object.assign(new Error('agentExecutionBindingConflict'), { requestSent: false });
 }
 
@@ -141,12 +151,21 @@ export async function prepareSessionExecution(input: {
     binding = selections.updateSessionBinding({ sessionId: session.id, expectedRevision, state, nativeBinding, preparedModelRef });
     expectedRevision = binding.revision;
   };
+  const markBlocked = () => {
+    if (
+      input.permissionMode === session.permissionMode &&
+      binding.state !== SessionExecutionPreparationState.Unknown
+    ) {
+      update(SessionExecutionPreparationState.Blocked);
+    }
+  };
   let modelRef: string;
+  let freshlyResolvedModel = false;
   let availability;
   try {
     availability = projectAgentExecutionAvailability(await request('acpx.agentRuntimes.list', {}));
   } catch {
-    if (binding.state !== SessionExecutionPreparationState.Unknown) update(SessionExecutionPreparationState.Blocked);
+    markBlocked();
     throw new Error('agentExecutionRuntimeNotVerified');
   }
   assertCurrent();
@@ -154,8 +173,8 @@ export async function prepareSessionExecution(input: {
   const ready = () => runtime?.registered &&
     runtime.verifiedUseCases.includes(input.requiredUseCase ?? AgentExecutionUseCase.Conversation) &&
     runtime.permissionModes.includes(input.permissionMode);
-  if (!runtime?.registered || (!ready() && runtime.reason !== 'runtime-policy-check-required')) {
-    if (binding.state !== SessionExecutionPreparationState.Unknown) update(SessionExecutionPreparationState.Blocked);
+  if (!runtime?.registered || (!ready() && runtime.reason !== AgentExecutionAvailabilityReason.PolicyCheckRequired)) {
+    markBlocked();
     throw new Error('agentExecutionRuntimeNotVerified');
   }
   if (selection.authProfileRef) throw new Error('agentExecutionRuntimeNotVerified');
@@ -167,7 +186,7 @@ export async function prepareSessionExecution(input: {
       runtimeId: selection.runtimeId, model: binding.preparedModelRef
         ? { kind: RuntimeModelKind.Native, id: binding.preparedModelRef.slice(selection.runtimeId.length + 1) }
         : selection.model,
-    });
+    }, { timeoutMs: MODEL_RESOLVE_TIMEOUT_MS });
     assertCurrent();
     if (resolved?.runtimeId !== selection.runtimeId || typeof resolved.modelRef !== 'string' ||
       (binding.preparedModelRef && resolved.modelRef !== binding.preparedModelRef) ||
@@ -175,7 +194,7 @@ export async function prepareSessionExecution(input: {
       throw new Error('agentExecutionModelUnresolved');
     runtime = projectAgentExecutionAvailability({ runtimes: [resolved] }).find(item => item.runtimeId === selection.runtimeId);
     if (!ready()) {
-      if (binding.state !== SessionExecutionPreparationState.Unknown) update(SessionExecutionPreparationState.Blocked);
+      markBlocked();
       throw new Error('agentExecutionRuntimeNotVerified');
     }
     // Store validation also checks exact runtime prefix and bounded model syntax.
@@ -183,17 +202,29 @@ export async function prepareSessionExecution(input: {
     // retarget a retry or a later continuation.
     update(binding.state, undefined, resolved.modelRef);
     modelRef = resolved.modelRef;
+    freshlyResolvedModel = true;
   }
   if (input.modelRef && input.modelRef !== modelRef) throw new Error('agentExecutionBindingConflict');
   // Native model publication belongs to this assistant, independently of the
   // adapter's policy/catalog discovery. A private adapter cache cannot admit
   // sessions.create or stand in for the Gateway's published model owner.
-  const published = await request<{ models?: Array<{ provider?: unknown; id?: unknown }> }>('models.list', {
-    agentId: session.agentId, provider: selection.runtimeId, refresh: true,
-  });
-  assertCurrent();
-  if (!Array.isArray(published?.models) || !published.models.some(model =>
-    model?.provider === selection.runtimeId && `${model.provider}/${model.id}` === modelRef))
+  const readModelPublication = async () => {
+    const result = await request<{
+      models?: Array<{ provider?: unknown; id?: unknown }>;
+      pendingProviders?: string[];
+    }>('models.list', {
+      agentId: session.agentId, provider: selection.runtimeId, refresh: true,
+    });
+    assertCurrent();
+    const published = Array.isArray(result?.models) && result.models.some(model =>
+      model?.provider === selection.runtimeId && `${model.provider}/${model.id}` === modelRef);
+    const pending = Array.isArray(result?.pendingProviders) && result.pendingProviders.includes(selection.runtimeId);
+    return { published, pending };
+  };
+  // A cold catalog refresh may return its prior snapshot while publication is still in flight.
+  const publication = await readModelPublication();
+  if (!publication.published &&
+    (!(freshlyResolvedModel || publication.pending) || !(await readModelPublication()).published))
     throw new Error('agentExecutionModelUnresolved');
 
   const confirmation = (key: unknown, entry: Record<string, unknown> | null | undefined): ExecutionBindingConfirmation => {

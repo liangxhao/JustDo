@@ -158,6 +158,23 @@ it('explains the external target and conversation permission requirements withou
   expect(save).not.toHaveBeenCalled();
   expect(coworkService.updateConfig).not.toHaveBeenCalled();
 });
+
+it.each([
+  { registered: true, unavailableNotice: false },
+  { registered: false, unavailableNotice: true },
+])('uses registration to display availability before the model check ($registered)', async ({ registered, unavailableNotice }) => {
+  window.electron.agents.runtimes = vi.fn().mockResolvedValue({ success: true, value: [
+    { runtimeId: 'acp-opencode', name: 'OpenCode', registered, permissionModes: [], verifiedUseCases: [],
+      reason: 'runtime-policy-check-required' },
+  ] });
+  await act(async () => { mount([profile], ['opencode']); });
+
+  const selector = screen.getByRole('combobox', { name: /agentExecutionRuntime/ });
+  fireEvent.change(selector, { target: { value: 'acp-opencode' } });
+
+  expect(selector).toHaveProperty('value', 'acp-opencode');
+  expect(Boolean(screen.queryByText('agentExecutionUnavailable'))).toBe(unavailableNotice);
+});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();

@@ -12,6 +12,7 @@ import {
   QueueListIcon,
   ShareIcon,
 } from '@heroicons/react/24/outline';
+import { AgentExecutionRuntimeId } from '@shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 import type { AppShortcutAction } from '@shared/app/shortcuts';
 import { type BrowserAgentInteractionState } from '@shared/browser/browser';
@@ -1190,8 +1191,11 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     pluginSubmission?: AppSubmission,
     submission?: ComposerSubmissionMetadata,
   ): Promise<boolean | void> => {
+    const homeState = store.getState();
+    const runtimeId = homeState.agent.agents.find(agent => agent.id === currentAgentId)
+      ?.executionSelection?.runtimeId ?? AgentExecutionRuntimeId.OpenClaw;
     const modelSelection = captureHomeComposerModelSelection(
-      store.getState(), currentAgentId, submission?.externalModelRef,
+      homeState, currentAgentId, submission?.externalModelRef,
     );
     if (!ensureOpenClawReadyForSubmit()) return false;
     // Prevent duplicate submissions
@@ -1248,7 +1252,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
 
     try {
       try {
-        const apiConfig = await coworkService.checkApiConfig();
+        const apiConfig = runtimeId === AgentExecutionRuntimeId.OpenClaw
+          ? await coworkService.checkApiConfig()
+          : undefined;
         if (apiConfig && !apiConfig.hasConfig) {
           onRequestAppSettings?.({
             initialTab: 'model',

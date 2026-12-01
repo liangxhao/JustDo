@@ -734,7 +734,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     executionPreparation = await prepareSessionExecution({
       store: this.store, session, sessionKey, permissionMode, modelRef: options.modelRef,
       requiredUseCase: options.requiredUseCase,
-      request: (method, params) => initialModelClient.request(method, params),
+      request: (method, params, requestOptions) => requestOptions
+        ? initialModelClient.request(method, params, requestOptions)
+        : initialModelClient.request(method, params),
       assertCurrent: assertPreparationCurrent,
       beforeInspect: async () => {
         await waitForSessionStorageReadiness({

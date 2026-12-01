@@ -188,7 +188,8 @@ const runCommand: ExtensionMcpCommandRunner = async (executable, args, options) 
       ...options,
       encoding: 'utf8',
       maxBuffer: 4_000_000,
-      timeout: 30_000,
+      // Startup data projection can load a cold native manifest inventory.
+      timeout: options.env.JUSTDO_EXTENSION_MCP_MODE === 'data' ? 120_000 : 30_000,
       windowsHide: true,
     });
     return { stdout: result.stdout };
