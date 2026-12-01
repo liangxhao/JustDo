@@ -240,6 +240,7 @@ describe('CronView schedule form mapping', () => {
       id: 'memory-dreaming',
       name: 'Memory Dreaming Promotion',
       description: '[managed-by=memory-core.short-term-promotion] internal configuration',
+      declarationKey: 'memory-core:memory-dreaming-promotion',
       enabled: true,
       schedule: { kind: 'cron', expr: '0 3 * * *' },
       sessionTarget: 'isolated',
@@ -270,13 +271,13 @@ describe('CronView schedule form mapping', () => {
     expect(getTaskDisplayName(task)).toBe('长期记忆整理');
     expect(getTaskPromptText(task)).toBe('整理近期对话，将反复出现的重要信息沉淀为长期记忆。');
 
-    const userTask = { ...task, management: 'editable' as const };
+    const userTask = { ...task, declarationKey: null, management: 'editable' as const };
     expect(isMemoryDreamingTask(userTask)).toBe(false);
     expect(getTaskDisplayName(userTask)).toBe('Memory Dreaming Promotion');
     expect(getTaskPromptText(userTask)).toBe('__openclaw_memory_core_short_term_promotion_dream__');
   });
 
-  test('preserves native managed task text and formats its configured assistant label', () => {
+  test('preserves a declared custom task’s text and configured assistant label', () => {
     i18nService.setLanguage('zh', { persist: false });
     const task: ScheduledTask = {
       id: 'maintenance-main',
@@ -291,7 +292,7 @@ describe('CronView schedule form mapping', () => {
       delivery: { mode: 'none' },
       agentId: 'main',
       sessionKey: null,
-      management: 'managed',
+      management: 'editable',
       state: {
         nextRunAtMs: null,
         lastRunAtMs: null,

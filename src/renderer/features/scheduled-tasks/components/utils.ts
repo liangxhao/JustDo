@@ -1,3 +1,4 @@
+import { MEMORY_DREAMING_DECLARATION_KEY } from '@shared/scheduledTask/constants';
 import type {
   Schedule,
   ScheduleCron,
@@ -20,25 +21,14 @@ const WEEKDAY_KEYS = [
   'scheduledTasksFormWeekSat',
 ] as const;
 
-const MEMORY_DREAMING_TRIGGER = '__openclaw_memory_core_short_term_promotion_dream__';
-const MEMORY_DREAMING_DECLARATION_KEY = 'memory-core:memory-dreaming-promotion';
-
 export function isMemoryDreamingTask(
-  task: Pick<ScheduledTask, 'management' | 'payload' | 'declarationKey'>,
+  task: Pick<ScheduledTask, 'management' | 'declarationKey'>,
 ): boolean {
-  if (task.management !== 'managed') return false;
-  if (task.declarationKey) return task.declarationKey === MEMORY_DREAMING_DECLARATION_KEY;
-  if (task.payload.kind === 'agentTurn') {
-    return task.payload.message.trim() === MEMORY_DREAMING_TRIGGER;
-  }
-  if (task.payload.kind === 'systemEvent') {
-    return task.payload.text.trim() === MEMORY_DREAMING_TRIGGER;
-  }
-  return false;
+  return task.management === 'managed' && task.declarationKey === MEMORY_DREAMING_DECLARATION_KEY;
 }
 
 export function getKnownSystemTaskPresentation(
-  task: Pick<ScheduledTask, 'management' | 'payload' | 'declarationKey'>,
+  task: Pick<ScheduledTask, 'management' | 'declarationKey'>,
 ): { name: string; description: string; managedHint: string } | null {
   if (isMemoryDreamingTask(task)) {
     return {

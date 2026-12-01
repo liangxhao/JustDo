@@ -111,9 +111,10 @@ test('memory cards expose a feature switch while native managed tasks remain rea
       <CronJobCard
         job={{
           ...job,
-          id: 'maintenance-main',
-          declarationKey: 'maintenance:main',
-          payload: { kind: 'agentTurn', message: 'Check project status' },
+          id: 'heartbeat-main',
+          name: 'Heartbeat (main)',
+          declarationKey: null,
+          payload: { kind: 'heartbeat' },
         }}
         {...props}
       />

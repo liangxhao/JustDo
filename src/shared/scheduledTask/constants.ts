@@ -12,6 +12,8 @@ export const PayloadKind = {
 } as const;
 export type PayloadKind = (typeof PayloadKind)[keyof typeof PayloadKind];
 
+export const MEMORY_DREAMING_DECLARATION_KEY = 'memory-core:memory-dreaming-promotion';
+
 // ─── Delivery Mode ──────────────────────────────────────────────────────────
 export const DeliveryMode = {
   None: 'none',

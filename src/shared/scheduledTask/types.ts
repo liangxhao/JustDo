@@ -201,7 +201,7 @@ export interface ScheduledTask {
   sessionKey: string | null;
   /** Whether JustDo can safely round-trip edits for this native OpenClaw job. */
   management: ScheduledTaskManagement;
-  /** Native config ownership; independent of the execution payload or display name. */
+  /** Native declaration identity. Custom jobs can also have a declaration key. */
   declarationKey?: string | null;
   /** Native features intentionally preserved outside JustDo's basic editor. */
   advancedFeatures?: ScheduledTaskAdvancedFeature[];

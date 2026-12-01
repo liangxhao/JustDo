@@ -1,3 +1,4 @@
+import { MEMORY_DREAMING_DECLARATION_KEY } from '@shared/scheduledTask/constants';
 import type {
   ScheduledTask,
   SystemTaskSettings,
@@ -23,6 +24,7 @@ export function withMemoryDreamingCard(
     ...tasks,
     {
       id: MEMORY_DREAMING_CARD_ID,
+      declarationKey: MEMORY_DREAMING_DECLARATION_KEY,
       name: '',
       description: '',
       enabled,
@@ -31,7 +33,7 @@ export function withMemoryDreamingCard(
       wakeMode: 'now',
       payload: {
         kind: 'agentTurn',
-        message: '__openclaw_memory_core_short_term_promotion_dream__',
+        message: '',
       },
       management: 'managed',
       delivery: { mode: 'none' },

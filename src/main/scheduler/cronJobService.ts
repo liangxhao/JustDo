@@ -9,6 +9,7 @@ import {
   DeliveryMode,
   GatewayStatus,
   IpcChannel,
+  MEMORY_DREAMING_DECLARATION_KEY,
   PayloadKind,
   ScheduleKind,
   SessionTarget,
@@ -518,7 +519,7 @@ function mapGatewayPayload(payload: GatewayPayload): ScheduledTaskPayload {
 }
 
 function resolveGatewayJobManagement(job: GatewayJob): ScheduledTask['management'] {
-  if (job.declarationKey || job.payload.kind === 'heartbeat') {
+  if (job.declarationKey === MEMORY_DREAMING_DECLARATION_KEY || job.payload.kind === 'heartbeat') {
     return 'managed';
   }
   if (

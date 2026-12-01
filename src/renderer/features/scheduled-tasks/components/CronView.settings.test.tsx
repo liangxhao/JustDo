@@ -204,35 +204,40 @@ test('does not synthesize additional tasks from native memory settings', () => {
   expect(state.scheduledTask.tasks).toEqual([]);
 });
 
-test('keeps native system-managed tasks available by their real history identity', async () => {
+test('shows a declared custom task and memory maintenance in their own groups', async () => {
   const { withMemoryDreamingCard } =
     await vi.importActual<typeof import('./memoryDreamingControl')>('./memoryDreamingControl');
   const base = withMemoryDreamingCard([], {
     memoryDreamingEnabled: false,
     memoryAvailable: true,
   })[0];
-  const managed = {
+  const custom = {
     ...base,
     id: 'maintenance-reviewer',
     name: 'Project maintenance',
     agentId: 'reviewer',
-    declarationKey: 'maintenance:reviewer',
+    declarationKey: 'template:reviewer:maintenance',
+    management: 'advanced' as const,
     payload: { kind: 'agentTurn' as const, message: 'Check project status' },
   };
-  state.scheduledTask.tasks = [managed];
+  const memory = { ...base, id: 'native-memory-job' };
+  state.scheduledTask.tasks = [custom, memory];
   state.agent.agents = [{ id: 'reviewer', name: 'Reviewer' }];
   Object.defineProperty(window, 'electron', {
     configurable: true,
     value: { platform: 'win32', scheduledTasks: {} },
   });
   render(<CronView />);
-  const card = screen.getByTestId('cron-job-card-maintenance-reviewer');
-  expect(screen.getAllByTestId(/^cron-job-card-/)).toHaveLength(1);
-  expect(within(card).queryByRole('switch')).toBeNull();
-  expect(within(card).queryByRole('button', { name: 'cronDialogEditTitle' })).toBeNull();
-  fireEvent.click(within(card).getByRole('button', { name: 'cronCardHistory' }));
-  expect(scheduledTaskService.loadRuns).toHaveBeenCalledWith(managed.id);
-  expect(state.scheduledTask.tasks).toEqual([managed]);
+  const userGroup = within(screen.getByRole('region', { name: 'cronGroupUser' }));
+  const systemGroup = within(screen.getByRole('region', { name: 'cronGroupSystem' }));
+  expect(userGroup.getByRole('heading', { name: custom.name })).toBeTruthy();
+  expect(userGroup.getByRole('switch')).toBeTruthy();
+  expect(systemGroup.getAllByTestId(/^cron-job-card-/)).toHaveLength(1);
+  expect(
+    systemGroup.getByRole('heading', { name: 'scheduledTasksMemoryDreamingName' }),
+  ).toBeTruthy();
+  fireEvent.click(systemGroup.getByRole('button', { name: 'cronCardHistory' }));
+  expect(scheduledTaskService.loadRuns).toHaveBeenCalledWith(memory.id);
 });
 
 test('a delayed initial settings read does not overwrite the saved scheduling state', async () => {

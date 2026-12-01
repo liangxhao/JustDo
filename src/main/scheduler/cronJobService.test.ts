@@ -127,12 +127,12 @@ describe('mapGatewayRun', () => {
 });
 
 describe('mapGatewayJob', () => {
-  test('preserves native declaration ownership independently of its agentTurn payload', () => {
+  test('keeps a template-declared task editable and preserves its native identity', () => {
     const payload = { kind: 'agentTurn' as const, message: 'Audit workspace', toolsAllow: ['read'] };
     const job = mapGatewayJob({
       id: 'declared-research-check',
       name: 'Renamed monitor',
-      declarationKey: 'maintenance:research',
+      declarationKey: 'template:research:workspace-audit',
       agentId: 'research',
       enabled: false,
       schedule: { kind: 'every', everyMs: 3600000 },
@@ -146,8 +146,8 @@ describe('mapGatewayJob', () => {
     expect(job).toMatchObject({
       id: 'declared-research-check',
       agentId: 'research',
-      declarationKey: 'maintenance:research',
-      management: 'managed',
+      declarationKey: 'template:research:workspace-audit',
+      management: 'editable',
       payload,
       enabled: false,
     });
@@ -222,10 +222,9 @@ describe('mapGatewayJob', () => {
     });
   });
 
-  test('uses displayName and marks declarative system jobs as managed', () => {
+  test('uses displayName and keeps legacy heartbeat jobs system-managed', () => {
     const job = mapGatewayJob({
       id: 'heartbeat-main',
-      declarationKey: 'system:heartbeat:main',
       displayName: 'Heartbeat (main)',
       name: 'internal-heartbeat-main',
       enabled: true,
@@ -591,12 +590,13 @@ describe('scheduled task agent assignment', () => {
     expect(request.mock.calls.filter(([method]) => method === 'cron.update')).toHaveLength(0);
   });
 
-  test('keeps the original agent when enabling an externally owned task', async () => {
+  test('enables an externally owned declaration without changing its agent or declaration', async () => {
+    const declaredJob = { ...gatewayJob, declarationKey: 'template:main:daily-report' };
     const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === 'cron.get') return { ...gatewayJob, enabled: false };
+      if (method === 'cron.get') return { ...declaredJob, enabled: false };
       if (method === 'cron.update') {
         const patch = (params as { patch: Record<string, unknown> }).patch;
-        return { ...gatewayJob, enabled: false, ...patch };
+        return { ...declaredJob, ...patch };
       }
       throw new Error(`Unexpected method: ${method}`);
     });
@@ -607,7 +607,11 @@ describe('scheduled task agent assignment', () => {
 
     const task = await service.toggleJob(gatewayJob.id, true);
 
-    expect(task).toMatchObject({ enabled: true, agentId: 'main' });
+    expect(task).toMatchObject({
+      enabled: true,
+      agentId: 'main',
+      declarationKey: declaredJob.declarationKey,
+    });
     expect(request).toHaveBeenCalledWith('cron.update', {
       id: gatewayJob.id,
       patch: { enabled: true },
@@ -910,10 +914,10 @@ describe('scheduled task agent assignment', () => {
     await expect(service.removeJob(gatewayJob.id)).resolves.toBeUndefined();
   });
 
-  test('keeps declarative OpenClaw jobs read-only', async () => {
+  test('keeps the OpenClaw memory maintenance job protected from task mutations', async () => {
     const request = vi.fn(async (method: string) => {
       if (method === 'cron.get') {
-        return { ...gatewayJob, declarationKey: 'system:heartbeat:main' };
+        return { ...gatewayJob, declarationKey: 'memory-core:memory-dreaming-promotion' };
       }
       throw new Error(`Unexpected method: ${method}`);
     });

@@ -1321,7 +1321,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     ['mismatched job', mapGatewayJob({ ...gatewayJob, id: 'other-job' }), 'could not be verified'],
     [
       'system-managed job',
-      mapGatewayJob({ ...gatewayJob, declarationKey: 'maintenance' }),
+      mapGatewayJob({ ...gatewayJob, declarationKey: 'memory-core:memory-dreaming-promotion' }),
       'System-managed',
     ],
     [

@@ -195,6 +195,22 @@ describe('ScheduledTaskResultStore', () => {
     ]);
   });
 
+  test('shows reclassified custom task results in the default inbox with their existing read state', () => {
+    store.initializeBaseline([], 1000);
+    store.upsertResult(run('custom-run'), 'Daily report', {
+      systemManaged: true,
+      observedAt: 2000,
+    });
+    expect(store.listResults().results).toEqual([]);
+
+    store.updateTaskManagement([{ taskId: 'task-1', systemManaged: false }]);
+
+    expect(store.listResults().results).toMatchObject([
+      { id: 'custom-run', systemManaged: false, readAt: new Date(2000).toISOString() },
+    ]);
+    expect(store.countUnread()).toBe(0);
+  });
+
   test('preserves system management when a later global refresh cannot classify the task', () => {
     store.initializeBaseline([], 1000);
     store.upsertResult(run('historical-system'), 'System task', { systemManaged: true });
