@@ -7,7 +7,8 @@ import https from 'https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import net from 'net';
 import path from 'path';
-import type { Duplex } from 'stream';
+import { type Duplex, PassThrough } from 'stream';
+import type WebSocket from 'ws';
 
 import { OutboundCookieRefreshStatus, type OutboundHeaderPolicyView } from '../../../shared/network/network';
 import {
@@ -32,9 +33,11 @@ import {
   resolveOutboundHeaderUserInfoPath,
 } from './outboundHeaderPolicyConfig';
 import {
+  excludeLoopbackOnlyNoProxyEntries,
   getFixedProxyUrl,
   getNoProxyConflictingEntries,
   getNoProxyEntries,
+  isLoopbackProxyHostname,
   isSystemProxyEnabled,
   resolveSystemProxyUrl,
   shouldBypassProxyForUrl,
@@ -61,30 +64,12 @@ export type OutboundHeaderProxyInfo = {
   caBundlePath: string;
 };
 
-const isLoopbackHostname = (hostname: string): boolean => {
-  const normalized = hostname
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.$/, '')
-    .toLowerCase();
-  const mappedIpv4 = normalized.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  const isMappedIpv4Loopback = !!mappedIpv4 && Number.parseInt(mappedIpv4[1], 16) >> 8 === 127;
-  return (
-    normalized === 'localhost' ||
-    normalized.endsWith('.localhost') ||
-    normalized === '::1' ||
-    normalized === '0.0.0.0' ||
-    /^127(?:\.\d{1,3}){3}$/.test(normalized) ||
-    /^::ffff:127(?:\.\d{1,3}){3}$/.test(normalized) ||
-    isMappedIpv4Loopback
-  );
-};
-
 const normalizeBaseUrl = (value: string): string | null => {
   try {
     const url = new URL(value.trim());
     if (
       (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-      isLoopbackHostname(url.hostname)
+      isLoopbackProxyHostname(url.hostname)
     ) {
       return null;
     }
@@ -127,7 +112,7 @@ export const shouldInjectOutboundHeaders = (
 
   try {
     const request = new URL(requestUrl);
-    if (isLoopbackHostname(request.hostname)) {
+    if (isLoopbackProxyHostname(request.hostname)) {
       return false;
     }
     return baseUrlWhitelist.some(baseUrl => {
@@ -572,7 +557,7 @@ const doesForwardTargetMatchRequest = (
       .toLowerCase();
     const targetPort = Number(options.port || getDefaultPort(request.protocol));
     return (
-      request.hostname.toLowerCase() === targetHost &&
+      request.hostname.replace(/^\[|\]$/g, '').toLowerCase() === targetHost &&
       Number(request.port || getDefaultPort(request.protocol)) === targetPort
     );
   } catch {
@@ -625,28 +610,57 @@ const connectRawTunnel = async (
   upstreamProxyUrl: string | null,
   connectionEstablished = false,
 ): Promise<void> => {
+  if (clientSocket.destroyed) return;
+  // Read while dialing so a cancelled client can close the pending handshake.
+  // The stream applies backpressure until those bytes can be forwarded.
+  const pendingInput = new PassThrough();
+  clientSocket.pipe(pendingInput);
+  const clearPendingInput = (): void => {
+    clientSocket.unpipe(pendingInput);
+    pendingInput.destroy();
+  };
+  const watchClientDisconnect = (cancel: () => void): (() => void) => {
+    const disconnect = () => {
+      unwatch();
+      clearPendingInput();
+      cancel();
+      clientSocket.destroy();
+    };
+    const unwatch = () => {
+      clientSocket.off('close', disconnect);
+    };
+    // A write half-close can precede a valid response through the tunnel.
+    clientSocket.once('close', disconnect);
+    return unwatch;
+  };
   const attach = (upstreamSocket: Duplex): void => {
-    if ('destroyed' in clientSocket && clientSocket.destroyed) {
+    if (clientSocket.destroyed) {
+      clearPendingInput();
       upstreamSocket.destroy();
       return;
     }
     if (!connectionEstablished) writeConnectionEstablished(clientSocket);
     if (head.length > 0) upstreamSocket.write(head);
-    clientSocket.pipe(upstreamSocket);
+    pendingInput.pipe(upstreamSocket);
     upstreamSocket.pipe(clientSocket);
     clientSocket.once('error', () => upstreamSocket.destroy());
     upstreamSocket.once('error', () => clientSocket.destroy());
-    clientSocket.once('close', () => upstreamSocket.destroy());
+    clientSocket.once('close', () => {
+      clearPendingInput();
+      upstreamSocket.destroy();
+    });
     upstreamSocket.once('close', () => clientSocket.destroy());
   };
 
   if (!upstreamProxyUrl) {
     await new Promise<void>((resolve, reject) => {
-      const socket = net.connect(authority.port, authority.hostname);
+      const socket = net.connect(authority.port, authority.hostname.replace(/^\[|\]$/g, ''));
+      const unwatch = watchClientDisconnect(() => { socket.destroy(); resolve(); });
       socket.setTimeout(UPSTREAM_CONNECT_TIMEOUT_MS, () =>
         socket.destroy(new Error('Direct CONNECT target timed out.')),
       );
       socket.once('connect', () => {
+        unwatch();
         socket.setTimeout(0);
         attach(socket);
         resolve();
@@ -669,16 +683,19 @@ const connectRawTunnel = async (
       protocol: proxyUrl.protocol,
       hostname: proxyUrl.hostname,
       port: proxyUrl.port || getDefaultPort(proxyUrl.protocol),
+      agent: false,
       method: 'CONNECT',
       path: `${authority.hostname}:${authority.port}`,
       headers,
     });
+    const unwatch = watchClientDisconnect(() => { request.destroy(); resolve(); });
     request.once('connect', (response, socket, responseHead) => {
       if (response.statusCode !== 200) {
         socket.destroy();
         reject(new Error(`Upstream proxy CONNECT returned ${response.statusCode || 0}`));
         return;
       }
+      unwatch();
       attach(socket);
       if (responseHead.length > 0) clientSocket.write(responseHead);
       resolve();
@@ -698,7 +715,7 @@ export class OutboundHeaderProxy {
   private capability: string | null = null;
   private activePolicy: OutboundHeaderProxyConfig | null = null;
   private activeHeaderValues: Readonly<Record<string, string>> = Object.freeze({});
-  private upstreamProxyBypassEntries: readonly string[] = Object.freeze([]);
+  private upstreamProxyBypassEnv: NodeJS.ProcessEnv = {};
   private readonly authenticatedConnectCapabilities = new WeakMap<http.IncomingMessage, string>();
   private readonly authenticatedConnectSockets = new Set<Duplex>();
   private readonly rawConnectTargets = new Map<
@@ -717,6 +734,7 @@ export class OutboundHeaderProxy {
     ) => Promise<string | null> = resolveConfiguredUpstreamProxy,
     userInfoPath = resolveOutboundHeaderUserInfoPath(),
     caDirectory: string | null = null,
+    private readonly getLoopbackLanguageModelBaseUrls?: () => readonly string[],
   ) {
     this.configuredPolicy = config ? resolveOutboundHeaderProxyConfig(config) : null;
     this.resolveUpstreamProxy = resolveUpstreamProxy;
@@ -733,28 +751,54 @@ export class OutboundHeaderProxy {
       : resolveOutboundHeaderProxyConfig();
   }
 
+  private isOwnListener(hostname: string, port: number): boolean {
+    if (port !== this.proxy?.httpPort) return false;
+    const host = hostname.toLowerCase().replace(/\.$/, '');
+    return host === LOOPBACK_HOST || host === '0.0.0.0' || host === '[::ffff:7f00:1]' ||
+      host === 'localhost' || host.endsWith('.localhost');
+  }
+
   private async resolveGatewayUpstreamProxy(targetUrl: string): Promise<string | null> {
-    // NO_PROXY from the parent environment controls the upstream hop. A matching
-    // request still reaches this local proxy when Header injection requires it.
-    if (shouldBypassProxyForUrl(this.upstreamProxyBypassEntries, targetUrl)) {
-      return null;
+    const target = new URL(targetUrl);
+    if (this.isOwnListener(target.hostname, Number(target.port || getDefaultPort(target.protocol)))) {
+      throw new Error('Outbound proxy cannot forward to its own listener.');
     }
-    return this.resolveUpstreamProxy(targetUrl);
+    const fixedProxyUrl = getFixedProxyUrl();
+    const bypassEntries = this.getUpstreamProxyBypassEntries(this.getActiveRequestPolicy());
+    let upstreamProxyUrl: string | null = null;
+    if (fixedProxyUrl && this.getLoopbackLanguageModelBaseUrls && isLoopbackProxyHostname(target.hostname)) {
+      if (!shouldBypassProxyForUrl(this.bypassEntries, targetUrl) &&
+        !shouldBypassProxyForUrl(excludeLoopbackOnlyNoProxyEntries(bypassEntries), targetUrl) &&
+        this.getLoopbackLanguageModelBaseUrls().some(baseUrl => URL.parse(baseUrl)?.origin === target.origin)) {
+        upstreamProxyUrl = fixedProxyUrl;
+      }
+    } else if (!shouldBypassProxyForUrl(bypassEntries, targetUrl)) {
+      // A request needing Header injection can reach the first hop despite NO_PROXY.
+      upstreamProxyUrl = await this.resolveUpstreamProxy(targetUrl);
+    }
+    if (upstreamProxyUrl) {
+      const upstream = new URL(upstreamProxyUrl);
+      if (this.isOwnListener(upstream.hostname, Number(upstream.port || getDefaultPort(upstream.protocol)))) {
+        throw new Error('Outbound proxy cannot use its own listener as upstream.');
+      }
+    }
+    return upstreamProxyUrl;
   }
 
   setProxyBypassEntries(entries: readonly string[]): void {
     this.bypassEntries = Object.freeze([...entries]);
   }
 
-  async start(): Promise<OutboundHeaderProxyInfo | null> {
+  async start({ headerPolicyOnly = false } = {}): Promise<OutboundHeaderProxyInfo | null> {
+    const config = this.configuredPolicy ?? resolveOutboundHeaderProxyConfig();
+    if (!isOutboundHeaderProxyActive(config) && (headerPolicyOnly || !this.shouldRouteLocalModels())) {
+      this.stop();
+      return null;
+    }
     if (this.info) {
       return this.info;
     }
 
-    const config = this.configuredPolicy ?? resolveOutboundHeaderProxyConfig();
-    if (!isOutboundHeaderProxyActive(config)) {
-      return null;
-    }
     const userDataDirectory = this.caDirectory
       ? path.dirname(this.caDirectory)
       : app.getPath('userData');
@@ -795,8 +839,21 @@ export class OutboundHeaderProxy {
         request: http.IncomingMessage,
         response: http.ServerResponse,
       ) => void;
+      _onWebSocketServerConnect: (isSSL: boolean, socket: WebSocket, request: http.IncomingMessage) => void;
     };
     const originalRequest = proxyInternals._onHttpServerRequest.bind(proxy);
+    const originalWebSocketConnect = proxyInternals._onWebSocketServerConnect.bind(proxy);
+    proxyInternals._onWebSocketServerConnect = (isSSL, socket, request) => {
+      const { remotePort, localPort } = request.socket;
+      const connectRequest = proxyInternals.connectRequests[`${remotePort}:${localPort}`];
+      if (!this.capability || !connectRequest ||
+        this.authenticatedConnectCapabilities.get(connectRequest) !== this.capability) {
+        socket.terminate();
+        return;
+      }
+      delete request.headers['proxy-authorization'];
+      originalWebSocketConnect(isSSL, socket, request);
+    };
     proxyInternals._onHttpServerConnect = (request, socket, head) => {
       socket.once('error', () => socket.destroy());
       const capability = this.capability;
@@ -807,6 +864,10 @@ export class OutboundHeaderProxy {
       const authority = parseConnectAuthority(request.url);
       if (!authority) {
         socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      if (this.isOwnListener(authority.hostname, authority.port)) {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
         return;
       }
       this.authenticatedConnectCapabilities.set(request, capability);
@@ -990,7 +1051,7 @@ export class OutboundHeaderProxy {
     this.capability = null;
     this.activePolicy = null;
     this.activeHeaderValues = Object.freeze({});
-    this.upstreamProxyBypassEntries = Object.freeze([]);
+    this.upstreamProxyBypassEnv = {};
   }
 
   rotateGatewayCapability(): void {
@@ -1006,6 +1067,27 @@ export class OutboundHeaderProxy {
     this.rawConnectTargets.clear();
   }
 
+  private shouldRouteLocalModels(): boolean {
+    return Boolean(getFixedProxyUrl() && this.getLoopbackLanguageModelBaseUrls?.().length);
+  }
+
+  private getUpstreamProxyBypassEntries(policy: OutboundHeaderProxyConfig | null): readonly string[] {
+    const env = this.upstreamProxyBypassEnv;
+    if (policy && !isOutboundHeaderProxyActive(policy)) {
+      // Match native NO_PROXY when the transport is used without Header injection.
+      const nativeNoProxy = env.no_proxy ?? env.NO_PROXY ?? '';
+      return getNoProxyEntries({ NO_PROXY: nativeNoProxy })
+        .filter(entry => entry !== '*' || nativeNoProxy === '*');
+    }
+    return getNoProxyEntries(env);
+  }
+
+  private getGatewayBypassEntries(policy: OutboundHeaderProxyConfig): readonly string[] {
+    if (!this.shouldRouteLocalModels() || isOutboundHeaderProxyActive(policy)) return this.bypassEntries;
+    // Preserve native direct routing and DNS pinning for unrelated parent bypasses.
+    return [...excludeLoopbackOnlyNoProxyEntries(this.getUpstreamProxyBypassEntries(policy)), ...this.bypassEntries];
+  }
+
   /** The local first hop is stable; upstream preferences are resolved per request. */
   isGatewayEnvironmentReusable(env: Readonly<NodeJS.ProcessEnv>): boolean {
     const policy = this.getActiveRequestPolicy();
@@ -1018,7 +1100,7 @@ export class OutboundHeaderProxy {
     proxyUrl.password = this.capability;
     const expected = buildGatewayNetworkEnvironment({}, {
       proxyUrl: proxyUrl.toString(), caBundlePath: this.info.caBundlePath,
-    }, this.bypassEntries);
+    }, this.getGatewayBypassEntries(policy), !this.shouldRouteLocalModels());
     return Object.entries(expected).every(([key, value]) => key === 'NODE_OPTIONS'
       ? env.NODE_OPTIONS?.split(/\s+/).includes('--use-system-ca')
       : env[key] === value);
@@ -1030,11 +1112,11 @@ export class OutboundHeaderProxy {
       return { ...baseEnv };
     }
     // Preserve the original bypass policy for local-proxy -> upstream routing,
-    // then keep all remote bypasses out of Gateway -> local routing so runtime
-    // whitelist refreshes cannot make the first-hop environment stale.
-    const upstreamProxyBypassEntries = getNoProxyEntries(baseEnv);
+    // then keep remote bypasses out of Gateway -> local routing when headers
+    // require it so whitelist refreshes cannot make the first hop stale.
+    this.upstreamProxyBypassEnv = { NO_PROXY: baseEnv.NO_PROXY, no_proxy: baseEnv.no_proxy };
     const conflictingEntries = getNoProxyConflictingEntries(
-      upstreamProxyBypassEntries,
+      this.getUpstreamProxyBypassEntries(activePolicy),
       activePolicy.baseUrlWhitelist,
     );
     if (conflictingEntries.length > 0) {
@@ -1042,7 +1124,6 @@ export class OutboundHeaderProxy {
         `[OutboundHeaderProxy] Reconciled Gateway NO_PROXY overlap: conflictingEntries=${JSON.stringify(conflictingEntries)} affectedHeaderNames=${JSON.stringify(activePolicy.headerNames)} disabledHeaderNames=[] action="route remote bypasses through local proxy, then preserve direct upstream bypass"; clients that set a conflicting NO_PROXY after startup may bypass local header injection.`,
       );
     }
-    this.upstreamProxyBypassEntries = Object.freeze(upstreamProxyBypassEntries);
     const gatewayBaseEnv = { ...baseEnv };
     delete gatewayBaseEnv.NO_PROXY;
     delete gatewayBaseEnv.no_proxy;
@@ -1052,7 +1133,8 @@ export class OutboundHeaderProxy {
     return buildGatewayNetworkEnvironment(
       gatewayBaseEnv,
       { proxyUrl: proxyUrl.toString(), caBundlePath: this.info.caBundlePath },
-      this.bypassEntries,
+      this.getGatewayBypassEntries(activePolicy),
+      !this.shouldRouteLocalModels(),
     );
   }
 }

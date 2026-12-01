@@ -22,6 +22,7 @@ vi.mock('../../../config/builtinModels', () => ({ BUILTIN_MODEL_PROVIDER_CONFIG:
 const mocks = vi.hoisted(() => ({
   applyMainProcessOutboundHeaderPolicy: vi.fn(),
   fetch: vi.fn(),
+  mainProcessStreamingFetch: vi.fn(),
   getOutboundHeaderPolicyConfig: vi.fn<() => OutboundHeaderPolicyConfig>(),
   handle: vi.fn(),
   on: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('electron', () => ({
 
 vi.mock('../../core/network/mainProcessFetch', () => ({
   applyMainProcessOutboundHeaderPolicy: mocks.applyMainProcessOutboundHeaderPolicy,
+  mainProcessStreamingFetch: mocks.mainProcessStreamingFetch,
   MainProcessOutboundHeaderSource: {
     ModelProbe: 'model-probe',
     SessionTitle: 'session-title',
@@ -58,6 +60,7 @@ import { BUILTIN_MODEL_PROVIDER_CONFIG } from '../../../config/builtinModels';
 import {
   getOutboundCookieBinding, invalidateOutboundCookieRefresh, publishOutboundHeaderUserInfoCache,
 } from '../../core/network/outboundHeaderPolicyConfig';
+import { setFixedProxyUrl } from '../../core/network/systemProxy';
 import { BuiltinModelAuthDiagnosticReason } from '../../providers/builtinModelAuthDiagnostics';
 import {
   clearActiveBuiltinModelCredential,
@@ -689,6 +692,36 @@ test('applies the outbound-header policy to API fetch requests', async () => {
     'https://api.deepseek.com/chat/completions',
     expect.objectContaining({ headers: resolvedHeaders, redirect: 'error', body }),
   );
+});
+
+test('uses the fixed application proxy for loopback language model discovery', async () => {
+  const url = 'http://localhost:11434/v1/models';
+  const headers = { Authorization: 'Bearer test-model-key' };
+  const data = { data: [{ id: 'local-model' }] };
+  mocks.applyMainProcessOutboundHeaderPolicy.mockReturnValue(headers);
+  mocks.mainProcessStreamingFetch.mockResolvedValue(new Response(JSON.stringify(data), {
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  try {
+    setFixedProxyUrl('http://127.0.0.1:8080');
+    await expect(handler({}, {
+      url, method: 'GET', headers, purpose: NetworkFetchPurpose.ModelDiscovery,
+    })).resolves.toMatchObject({ ok: true, data });
+    expect(mocks.mainProcessStreamingFetch).toHaveBeenCalledWith(url, expect.objectContaining({
+      headers, redirect: 'error',
+    }), 'http://127.0.0.1:8080');
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    await expect(handler({}, {
+      url: 'http://name:secret@localhost:11434/v1/models',
+      method: 'GET', headers, purpose: NetworkFetchPurpose.ModelDiscovery,
+    })).resolves.toMatchObject({ ok: false, status: 0 });
+    expect(mocks.mainProcessStreamingFetch).toHaveBeenCalledTimes(1);
+  } finally {
+    setFixedProxyUrl(null);
+  }
 });
 
 test('rejects a non-boolean probe mode before sending either type of request', async () => {

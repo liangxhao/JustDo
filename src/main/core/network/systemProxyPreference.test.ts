@@ -94,9 +94,11 @@ describe('applySystemProxyPreference', () => {
     await expect(systemApply).resolves.toBe(false);
     await expect(customApply).resolves.toBe(true);
     expect(mocks.applySystemProxyEnv).toHaveBeenLastCalledWith('http://127.0.0.1:9000');
-    expect(mocks.setProxy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ mode: 'fixed_servers' }),
-    );
+    expect(mocks.setProxy).toHaveBeenLastCalledWith({
+      mode: 'fixed_servers',
+      proxyRules: 'http://127.0.0.1:9000',
+      proxyBypassRules: '<local>;localhost;127.0.0.1;::1;0.0.0.0',
+    });
     expect(mocks.closeAllConnections).toHaveBeenCalledTimes(2);
     expect(mocks.browserCloseAllConnections).not.toHaveBeenCalled();
   });

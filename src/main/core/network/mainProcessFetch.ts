@@ -2,7 +2,8 @@ import crypto from 'crypto';
 import http from 'http';
 import https from 'https';
 import { ProxyAgent } from 'proxy-agent';
-import { Readable } from 'stream';
+import { Duplex, pipeline, Readable } from 'stream';
+import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw, createZstdDecompress } from 'zlib';
 
 import {
   getOutboundHeaderPolicyConfig,
@@ -125,11 +126,56 @@ export const mainProcessFetch = async (
   });
 };
 
-const mainProcessStreamingFetch = async (
+async function* decodeDeflate(source: AsyncIterable<Buffer>) {
+  const iterator = source[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  if (first.done) return;
+  let initial = first.value;
+  if (initial.length === 1) {
+    const next = await iterator.next();
+    if (!next.done) initial = Buffer.concat([initial, next.value]);
+  }
+
+  // Accept both zlib-wrapped and raw deflate, as browser fetch does.
+  const [method, flags] = initial;
+  const hasZlibHeader = initial.length >= 2 && (method & 0x0f) === 8 &&
+    (method >> 4) <= 7 && ((method << 8) | flags) % 31 === 0;
+  const decoder = hasZlibHeader ? createInflate() : createInflateRaw();
+  const input = Readable.from((async function* () {
+    yield initial;
+    yield* { [Symbol.asyncIterator]: () => iterator };
+  })());
+  yield* input.compose(decoder);
+}
+
+const contentDecoders: ReadonlyMap<string, () => Duplex> = new Map<string, () => Duplex>([
+  ['gzip', createGunzip],
+  ['x-gzip', createGunzip],
+  ['deflate', () => Duplex.from(decodeDeflate)],
+  ['br', createBrotliDecompress],
+  ['zstd', createZstdDecompress],
+]);
+const MAX_CONTENT_ENCODINGS = 5;
+
+const decodeProxyResponse = (response: http.IncomingMessage, headers: Headers): Readable => {
+  const encodings = (headers.get('content-encoding') ?? '').toLowerCase().split(',')
+    .map(encoding => encoding.trim()).filter(encoding => encoding && encoding !== 'identity');
+  if (encodings.length > MAX_CONTENT_ENCODINGS) {
+    throw new Error('Proxy response has too many content encodings.');
+  }
+  const decoders = encodings.reverse().map(encoding => contentDecoders.get(encoding));
+  if (!decoders.length || !decoders.every(factory => factory !== undefined)) return response;
+  const streams = decoders.map(factory => factory());
+  pipeline([response, ...streams], () => {});
+  return streams[streams.length - 1];
+};
+
+export const mainProcessStreamingFetch = async (
   requestUrl: string,
   init?: RequestInit,
+  fixedProxyUrl?: string,
 ): Promise<Response> => {
-  const proxyUrl = await resolveConfiguredProxy(requestUrl);
+  const proxyUrl = fixedProxyUrl ?? await resolveConfiguredProxy(requestUrl);
   if (!proxyUrl) return globalThis.fetch(requestUrl, init);
 
   const url = new URL(requestUrl);
@@ -137,16 +183,19 @@ const mainProcessStreamingFetch = async (
     throw new Error(`Unsupported proxy fetch protocol: ${url.protocol}`);
   }
   const body = init?.body;
-  if (
-    body !== undefined &&
-    body !== null &&
-    typeof body !== 'string' &&
-    !ArrayBuffer.isView(body)
-  ) {
+  const bodyLength = typeof body === 'string' ? Buffer.byteLength(body)
+    : ArrayBuffer.isView(body) ? body.byteLength : undefined;
+  if (body !== undefined && body !== null && bodyLength === undefined) {
     throw new Error('Proxy fetch only supports string and typed-array request bodies.');
   }
 
-  const agent = new ProxyAgent({ getProxyForUrl: () => proxyUrl });
+  const requestHeaders = new Headers(init?.headers);
+  if (bodyLength !== undefined && !requestHeaders.has('content-length') &&
+    !requestHeaders.has('transfer-encoding')) {
+    requestHeaders.set('content-length', String(bodyLength));
+  }
+  const signal = init?.signal ?? undefined;
+  const agent = new ProxyAgent({ getProxyForUrl: () => proxyUrl, signal });
   const transport = url.protocol === 'https:' ? https : http;
   return new Promise<Response>((resolve, reject) => {
     let settled = false;
@@ -155,15 +204,22 @@ const mainProcessStreamingFetch = async (
       url,
       {
         method: init?.method || 'GET',
-        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+        headers: Object.fromEntries(requestHeaders.entries()),
         agent,
-        signal: init?.signal ?? undefined,
+        signal,
       },
       response => {
         response.once('close', destroyAgent);
         const status = response.statusCode || 500;
-        if (init?.redirect === 'error' && status >= 300 && status < 400) {
-          response.resume();
+        if (status < 200 || status > 599) {
+          settled = true;
+          response.destroy();
+          reject(new Error('Invalid proxy response status.'));
+          return;
+        }
+        if (init?.redirect === 'error' && response.headers.location !== undefined &&
+          [301, 302, 303, 307, 308].includes(status)) {
+          response.destroy();
           settled = true;
           reject(new Error('Redirect response is not allowed for this request.'));
           return;
@@ -174,10 +230,19 @@ const mainProcessStreamingFetch = async (
           if (Array.isArray(value)) value.forEach(item => headers.append(name, item));
           else if (value !== undefined) headers.set(name, value);
         }
-        const responseBody =
-          init?.method?.toUpperCase() === 'HEAD' || [204, 205, 304].includes(status)
-            ? null
-            : (Readable.toWeb(response) as ReadableStream<Uint8Array>);
+        let responseBody: ReadableStream<Uint8Array> | null = null;
+        if (init?.method?.toUpperCase() === 'HEAD' || [204, 205, 304].includes(status)) {
+          response.destroy();
+        } else {
+          try {
+            responseBody = Readable.toWeb(decodeProxyResponse(response, headers)) as ReadableStream<Uint8Array>;
+          } catch (error) {
+            settled = true;
+            response.destroy();
+            reject(error);
+            return;
+          }
+        }
         settled = true;
         resolve(
           new Response(responseBody, {
@@ -188,6 +253,11 @@ const mainProcessStreamingFetch = async (
         );
       },
     );
+    request.once('upgrade', (_response, socket) => {
+      socket.destroy();
+      destroyAgent();
+      reject(new Error('Unexpected protocol upgrade in proxy response.'));
+    });
     request.once('error', error => {
       destroyAgent();
       if (!settled) reject(error);

@@ -150,14 +150,14 @@ const removeProxyCredentials = (proxyUrl: string): string | null => {
 const applyProxyToSessions = async (
   targetSessions: Electron.Session[],
   settings: ProxySettings,
-  strictCustom = false,
+  browserSession = false,
 ): Promise<void> => {
   const proxyMode = settings.mode;
   if (proxyMode === ProxyMode.SYSTEM) {
     await Promise.all(targetSessions.map(target => target.setProxy({ mode: ProxyMode.SYSTEM })));
   } else if (proxyMode === ProxyMode.CUSTOM) {
     if (
-      strictCustom &&
+      browserSession &&
       (!/^\d+$/u.test(settings.custom.port) ||
         /[\s/@\\?#]/u.test(settings.custom.host) ||
         !settings.custom.host)
@@ -166,17 +166,18 @@ const applyProxyToSessions = async (
     const customProxyUrl = buildCustomProxyUrl(settings.custom);
     const proxyRules = customProxyUrl ? removeProxyCredentials(customProxyUrl) : null;
     if (proxyRules) {
+      const loopbackBypassRules = '<local>;localhost;127.0.0.1;::1';
       await Promise.all(
         targetSessions.map(target =>
           target.setProxy({
             mode: 'fixed_servers',
             proxyRules,
-            proxyBypassRules: '<local>;localhost;127.0.0.1;::1',
+            proxyBypassRules: browserSession ? loopbackBypassRules : `${loopbackBypassRules};0.0.0.0`,
           }),
         ),
       );
     } else {
-      if (strictCustom) throw new Error('Invalid browser proxy configuration.');
+      if (browserSession) throw new Error('Invalid browser proxy configuration.');
       await Promise.all(targetSessions.map(target => target.setProxy({ mode: ProxyMode.DIRECT })));
     }
   } else {

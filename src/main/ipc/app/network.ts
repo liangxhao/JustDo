@@ -24,9 +24,11 @@ import { buildOpenAIJsonRequestHeaders } from '../../../shared/providers/modelRe
 import {
   applyMainProcessOutboundHeaderPolicy,
   MainProcessOutboundHeaderSource,
+  mainProcessStreamingFetch,
 } from '../../core/network/mainProcessFetch';
 import { onOutboundHeaderPolicyChanged } from '../../core/network/outboundHeaderPolicyConfig';
 import { getOutboundHeaderPolicyView } from '../../core/network/outboundHeaderProxy';
+import { getFixedProxyUrl, isLoopbackBaseUrl, shouldBypassProcessProxyForUrl } from '../../core/network/systemProxy';
 import { getBuiltinModelAuthErrorCode } from '../../providers/builtinModelAuthDiagnostics';
 import {
   buildBuiltinModelRequestHeaders,
@@ -111,12 +113,11 @@ const isModelProbeId = (id: unknown): id is string =>
 
 const validateModelProbe = (options: ApiFetchOptions): { body?: string; stream?: boolean } => {
   if (!options.purpose) throw new Error('Invalid model probe request.');
-  let pathname: string;
-  try {
-    pathname = new URL(options.url).pathname.toLowerCase().replace(/\/+$/, '');
-  } catch {
+  const url = URL.parse(options.url);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
     throw new Error('Invalid model probe request.');
   }
+  const pathname = url.pathname.toLowerCase().replace(/\/+$/, '');
   const method = options.method.toUpperCase();
   try {
     normalizeModelProviderHeaders(
@@ -209,17 +210,24 @@ const redactJsonStrings = (value: unknown, redact: (text: string) => string): un
 };
 
 const fetchApiResponse = async (
-  options: Pick<ApiFetchOptions, 'url' | 'method' | 'headers' | 'body'> & { modelConnectionTestStream?: boolean },
+  options: Pick<ApiFetchOptions, 'url' | 'method' | 'headers' | 'body' | 'purpose'> & { modelConnectionTestStream?: boolean },
   signal?: AbortSignal,
   redact?: (value: string) => string,
 ): Promise<ApiResponse> => {
-  const response = await session.defaultSession.fetch(options.url, {
+  const init: RequestInit = {
     method: options.method,
     headers: options.headers,
     redirect: 'error',
     body: options.body,
     signal,
-  });
+  };
+  const isLanguageModelProbe = options.purpose === NetworkFetchPurpose.ModelConnectionTest ||
+    options.purpose === NetworkFetchPurpose.ModelDiscovery;
+  const fixedProxyUrl = isLanguageModelProbe && isLoopbackBaseUrl(options.url) &&
+    !shouldBypassProcessProxyForUrl(options.url) ? getFixedProxyUrl() : null;
+  const response = fixedProxyUrl
+    ? await mainProcessStreamingFetch(options.url, init, fixedProxyUrl)
+    : await session.defaultSession.fetch(options.url, init);
   const contentType = response.headers.get('content-type') || '';
   const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
   const metadata = {
@@ -353,7 +361,7 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
         try {
           const fetched = await fetchApiResponse({
             url, method: 'POST', headers: { ...headers, ...auth }, body,
-            modelConnectionTestStream: stream,
+            purpose: NetworkFetchPurpose.ModelConnectionTest, modelConnectionTestStream: stream,
           }, signal, redact);
           const { ok, status, statusText, data, error, modelConnectionTestFormat } = fetched;
           response = {

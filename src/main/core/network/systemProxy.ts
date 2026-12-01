@@ -72,7 +72,7 @@ export const getNoProxyEntries = (env: NodeJS.ProcessEnv): string[] =>
   Array.from(
     new Set(
       [env.NO_PROXY, env.no_proxy]
-        .flatMap(value => (value || '').split(','))
+        .flatMap(value => (value || '').split(/[,\s]+/))
         .map(entry => entry.trim())
         .filter(Boolean),
     ),
@@ -97,21 +97,22 @@ const normalizeProxyHostname = (hostname: string): string =>
     .replace(/^\[|\]$/g, '')
     .replace(/\.$/, '');
 
-export const isLoopbackBaseUrl = (baseUrl: string): boolean => {
-  try {
-    const url = new URL(baseUrl);
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-
-    const hostname = normalizeProxyHostname(url.hostname);
-    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '::1') {
-      return true;
-    }
-
-    const ipv4 = hostname.split('.');
-    return ipv4.length === 4 && ipv4.every(part => /^\d{1,3}$/.test(part)) && ipv4[0] === '127';
-  } catch {
-    return false;
+export const isLoopbackProxyHostname = (hostname: string): boolean => {
+  const normalized = normalizeProxyHostname(hostname);
+  if (normalized === 'localhost' || normalized.endsWith('.localhost') ||
+    normalized === '::1' || normalized === '0.0.0.0') {
+    return true;
   }
+
+  const mappedIpv4 = normalized.match(/^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/);
+  return /^127(?:\.\d{1,3}){3}$/.test(normalized) ||
+    (!!mappedIpv4 && Number.parseInt(mappedIpv4[1], 16) >> 8 === 127);
+};
+
+export const isLoopbackBaseUrl = (baseUrl: string): boolean => {
+  const url = URL.parse(baseUrl);
+  return !!url && (url.protocol === 'http:' || url.protocol === 'https:') &&
+    isLoopbackProxyHostname(url.hostname);
 };
 
 type ForcedProxyTarget = {
@@ -227,6 +228,24 @@ export const getNoProxyConflictingEntries = (
     forcedTargets.some(target => doesNoProxyEntryMatchTarget(entry, target)),
   );
 };
+
+export const excludeLoopbackOnlyNoProxyEntries = (entries: readonly string[]): string[] =>
+  entries.filter(entry => {
+    const hostname = normalizeProxyHostname(parseNoProxyEntry(entry)?.hostname ?? '')
+      .replace(/^\*?\./, '');
+    if (isLoopbackProxyHostname(hostname)) return false;
+    if (hostname.startsWith('127.') && hostname.includes('*')) return false;
+    const [address, prefix] = hostname.split('/');
+    if (!prefix || !/^\d{1,2}$/.test(prefix)) return true;
+    const ipv4 = parseIpv4Address(address);
+    const prefixLength = Number(prefix);
+    // A range that also covers other addresses keeps its native bypass behavior.
+    return !((ipv4 !== null && ipv4 >>> 24 === 127 && prefixLength >= 8 && prefixLength <= 32) ||
+      (ipv4 === 0 && prefixLength === 32));
+  });
+
+export const shouldBypassProcessProxyForUrl = (targetUrl: string): boolean =>
+  shouldBypassProxyForUrl(processProxyBypassEntries, targetUrl);
 
 export const configureForcedProxyRouting = (
   env: NodeJS.ProcessEnv,

@@ -284,7 +284,7 @@ scheme、hostname、port 和 path 边界，防止：
 
 本地 loopback URL 不能加入白名单，包括 `localhost`、`.localhost` 子域、任意
 `127.x.x.x`、`0.0.0.0`、`::1` 和 IPv4-mapped IPv6 loopback 地址；这些条目会被忽略，
-请求保持直连且不会注入 Header，以避免代理递归和扩大本地流量暴露面。
+请求不注入 Header。语言模型回环地址的代理转发遵循下文的应用代理规则。
 
 Header 名只需满足 HTTP field-name 语法，不强制 `X-` 前缀。Header 值在注入前检查 CR/LF 等不安全字符。已有同名 header 采用大小写不敏感替换，不能同时存在两个大小写变体。
 
@@ -295,6 +295,7 @@ Header 名只需满足 HTTP field-name 语法，不强制 `X-` 前缀。Header �
 - 验证使用 constant-time 比较；
 - 认证后从 headers 中消费 Proxy-Authorization；
 - CONNECT 与解密后的请求通过 WeakMap 绑定 capability；
+- 代理只接受当前认证隧道内的 WebSocket Upgrade，转发前移除代理凭据；
 - rotation 会销毁已认证 tunnel，生成新 capability；
 - stop 清空 capability、policy、headers 和 socket 集合。
 
@@ -309,7 +310,11 @@ Gateway 到本地代理是第一跳；本地代理到目标或企业代理是第
 - 重新加入应用定义的普通 bypass/loopback；
 - 对冲突记录脱敏告警，不泄漏认证。
 
+应用配置了自定义代理和应用管理的回环语言模型时，本地认证代理也负责转发模型请求。Gateway 第一跳保留应用控制端口的精确 bypass。没有 Header 注入策略时，第一跳保留父环境中覆盖非回环目的地的 bypass，包括同时覆盖回环地址的宽网段。第二跳对应用管理的已启用回环语言模型源站使用自定义代理，普通回环目的地及仍命中保留 bypass 的请求由本机直接连接。代理在建立新请求或 CONNECT 时检查当前配置。自定义模式启停、添加首个或移除最后一个回环模型时，若第一跳环境变化，走现有 Gateway 空闲重启流程。
+
 固定上游 HTTP/HTTPS proxy 可用于普通请求和 CONNECT。PAC 的有序多候选、显式 DIRECT fallback、SOCKS 与复杂认证不能被单个 URL 完整表达，当前不应宣称支持。固定代理失败时也不能静默直连，除非配置语义明确允许。
+
+本地代理在拨号前拒绝将自己的监听端口用作回环目标或上游地址，覆盖本机 IPv4 监听地址及其常见别名。发往已选上游的原始 CONNECT 直接拨号，避免 Node 的全局代理再套一跳。
 
 ## 6. 策略变化、失败与关闭
 
@@ -341,7 +346,7 @@ Main 请求入口同时读取同一份已激活快照。
 默认构造的代理会在新 CONNECT 和请求时读取当前策略，已有拦截连接上的新请求也会采用当前路径规则和值。
 已建立的直通 CONNECT 无法切换为拦截。当前进程缺少代理环境，或已存在新规则需要拦截的直通连接时，需受控重启 Gateway 进程。
 
-非浏览器代理偏好的 system/custom/direct 切换只改变第二跳上游选择。Manager 保留绑定到实际子进程的私有环境快照，由代理核对当前第一跳 URL/capability、证书变量及 bypass 环境；全部匹配且没有待更新启动环境时，新请求使用动态上游，不重启 Gateway，不切断已建立的流或 CONNECT。没有受控本地路由、旧 capability、代理停止或启动环境变化时仍走安全完整重启。
+非浏览器代理偏好切换后，新请求按当前设置选择第二跳上游。Manager 保留绑定到实际子进程的私有环境快照，由代理核对当前第一跳 URL/capability、证书变量及 bypass 环境；全部匹配且没有待更新启动环境时，Gateway 继续运行，已建立的流和 CONNECT 继续使用原有连接。没有受控本地路由、旧 capability、代理停止或启动环境变化时走安全完整重启。
 
 ### 失败处理
 

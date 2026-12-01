@@ -1,3 +1,4 @@
+import { once } from 'events';
 import fs from 'fs';
 import http from 'http';
 import CA from 'http-mitm-proxy/dist/lib/ca';
@@ -7,12 +8,15 @@ import os from 'os';
 import path from 'path';
 import tls from 'tls';
 import { afterEach, expect, test, vi } from 'vitest';
+import WebSocket from 'ws';
+import { constants as zlibConstants, createGzip, deflateRawSync, zstdCompressSync } from 'zlib';
 
 import {
   applyMainProcessOutboundHeaderPolicy,
   mainProcessFetch,
   mainProcessMcpProbeFetch,
   MainProcessOutboundHeaderSource,
+  mainProcessStreamingFetch,
   mainProcessTitleFetch,
 } from './mainProcessFetch';
 import {
@@ -38,6 +42,7 @@ import {
   suppressNoisyMitmDisconnectLogs,
   uninstallNoisyMitmConsoleFilter,
 } from './outboundHeaderProxy';
+import { setFixedProxyUrl, shouldBypassProxyForUrl } from './systemProxy';
 import { buildTrustedCaBundle } from './trustedCertificates';
 
 const temporaryDirectories: string[] = [];
@@ -252,16 +257,22 @@ test('injects configured headers into a whitelisted MCP probe fetch', async () =
 test('streams MCP probe responses through the configured proxy', async () => {
   let receivedUrl = '';
   let receivedBody = '';
+  let receivedContentLength: string | undefined;
   let finishResponse: (() => void) | undefined;
   const proxyServer = http.createServer((request, response) => {
     receivedUrl = request.url || '';
+    receivedContentLength = request.headers['content-length'];
     request.on('data', chunk => {
       receivedBody += chunk.toString();
     });
     request.on('end', () => {
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      response.write('data: first\n\n');
-      finishResponse = () => response.end('data: second\n\n');
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Content-Encoding': 'gzip' });
+      const encoder = createGzip({ flush: zlibConstants.Z_SYNC_FLUSH });
+      encoder.pipe(response);
+      encoder.write('data: first\n\n');
+      finishResponse = () => {
+        if (!encoder.writableEnded) encoder.end('data: second\n\n');
+      };
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -286,6 +297,7 @@ test('streams MCP probe responses through the configured proxy', async () => {
     expect(response.status).toBe(200);
     expect(receivedUrl).toBe('http://mcp.example/messages');
     expect(receivedBody).toBe('{"jsonrpc":"2.0"}');
+    expect(receivedContentLength).toBe(String(Buffer.byteLength(receivedBody)));
     expect(new TextDecoder().decode(firstChunk.value)).toBe('data: first\n\n');
 
     finishResponse?.();
@@ -295,6 +307,77 @@ test('streams MCP probe responses through the configured proxy', async () => {
     finishResponse?.();
     const { setFixedProxyUrl } = await import('./systemProxy');
     setFixedProxyUrl(null);
+    await new Promise<void>(resolve => proxyServer.close(() => resolve()));
+  }
+});
+
+test('closes an unanswered HTTPS proxy handshake when the probe is cancelled', async () => {
+  const proxyServer = http.createServer();
+  await new Promise<void>(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+  const port = (proxyServer.address() as net.AddressInfo).port;
+  const controller = new AbortController();
+  let socket: net.Socket | undefined;
+  try {
+    const connected = once(proxyServer, 'connect', { signal: AbortSignal.timeout(3000) });
+    const pendingProbe = mainProcessStreamingFetch('https://127.0.0.1:4000/v1/models', {
+      signal: controller.signal,
+    }, `http://127.0.0.1:${port}`);
+    const cancelled = expect(pendingProbe).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    [, socket] = await connected as [http.IncomingMessage, net.Socket];
+    const disconnected = once(socket, 'end', { signal: AbortSignal.timeout(3000) });
+    socket.resume();
+    controller.abort();
+    await Promise.all([cancelled, disconnected]);
+  } finally {
+    controller.abort();
+    socket?.destroy();
+    await new Promise<void>(resolve => proxyServer.close(() => resolve()));
+  }
+});
+
+test('decodes a model response with stacked raw deflate and Zstandard', async () => {
+  const modelList = { data: [{ id: 'local-model' }] };
+  // A non-final empty raw block whose first byte has the zlib compression-method bits.
+  const emptyRawBlock = Buffer.from([0x08, 0x00, 0x00, 0xff, 0xff]);
+  const encoded = zstdCompressSync(Buffer.concat([emptyRawBlock, deflateRawSync(JSON.stringify(modelList))]));
+  const proxyServer = http.createServer((request, response) => {
+    const encodings = request.url?.endsWith('?layers=6')
+      ? 'gzip, gzip, gzip, gzip, deflate, zstd' : 'deflate, zstd';
+    response.writeHead(200, { 'Content-Encoding': encodings, 'Content-Type': 'application/json' });
+    response.end(encoded);
+  });
+  await new Promise<void>(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+  const port = (proxyServer.address() as net.AddressInfo).port;
+  try {
+    const response = await mainProcessStreamingFetch('http://127.0.0.1:4000/v1/models',
+      undefined, `http://127.0.0.1:${port}`);
+    await expect(response.json()).resolves.toEqual(modelList);
+    await expect(mainProcessStreamingFetch('http://127.0.0.1:4000/v1/models?layers=6',
+      undefined, `http://127.0.0.1:${port}`)).rejects.toThrow('too many content encodings');
+  } finally {
+    proxyServer.closeAllConnections();
+    await new Promise<void>(resolve => proxyServer.close(() => resolve()));
+  }
+});
+
+test('releases the probe connection after a response with no body', async () => {
+  const proxyServer = http.createServer((_request, response) => {
+    response.writeHead(204, { Connection: 'keep-alive' });
+    response.end();
+  });
+  await new Promise<void>(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+  const port = (proxyServer.address() as net.AddressInfo).port;
+  try {
+    const disconnected = once(proxyServer, 'connection').then(([socket]) =>
+      once(socket, 'close', { signal: AbortSignal.timeout(3000) }),
+    );
+    const response = await mainProcessStreamingFetch('http://127.0.0.1:4000/v1/models',
+      undefined, `http://127.0.0.1:${port}`);
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
+    await disconnected;
+  } finally {
+    proxyServer.closeAllConnections();
     await new Promise<void>(resolve => proxyServer.close(() => resolve()));
   }
 });
@@ -407,6 +490,7 @@ const requestThroughHttpProxy = (
       {
         hostname: proxyUrl.hostname,
         port: proxyUrl.port,
+        agent: false,
         path: targetUrl,
         headers: {
           Host: hostHeader ?? target.host,
@@ -1123,6 +1207,43 @@ test('switches upstream routes for new requests without replacing the Gateway en
   }
 });
 
+test('rejects its own listener as a target or upstream without opening a second connection', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'outbound-proxy-'));
+  temporaryDirectories.push(directory);
+  const outboundProxy = new OutboundHeaderProxy({
+    enabled: true,
+    groups: [{ baseUrlWhitelist: ['https://fixture.example/'], headerNames: [HEADER_NAMES.USER_ACCOUNT] }],
+  }, undefined, path.join(directory, 'user_info.json'), path.join(directory, 'ca'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  try {
+    const info = await outboundProxy.start();
+    if (!info) throw new Error('Fixture proxy did not start.');
+    const proxyUrl = new URL(info.proxyUrl);
+    const gatewayProxy = new URL(outboundProxy.buildGatewayEnvironment({}).HTTP_PROXY!);
+    const authorization = `Basic ${Buffer.from(`${gatewayProxy.username}:${gatewayProxy.password}`).toString('base64')}`;
+    const server = (outboundProxy as unknown as { proxy: { httpServer: http.Server } }).proxy.httpServer;
+    const acceptConnection = vi.fn();
+    server.on('connection', acceptConnection);
+
+    const port = Number(proxyUrl.port);
+    expect(await requestThroughHttpProxy(proxyUrl, info.proxyUrl, authorization)).toBe(504);
+    await expect(requestHttpThroughConnectProxy(proxyUrl, '[::ffff:127.0.0.1]', port, authorization))
+      .rejects.toThrow('502 Bad Gateway');
+
+    setFixedProxyUrl(info.proxyUrl);
+    expect(await requestThroughHttpProxy(proxyUrl, 'http://fixture.example/', authorization)).toBe(504);
+    expect(await requestHttpThroughConnectProxy(proxyUrl, 'fixture.example', 80, authorization)).toBe(0);
+    expect(acceptConnection).toHaveBeenCalledTimes(4);
+  } finally {
+    setFixedProxyUrl(null);
+    outboundProxy.stop();
+    warn.mockRestore();
+    error.mockRestore();
+  }
+});
+
 test('requires coordinated recovery when a live raw CONNECT tunnel newly needs interception', async () => {
   const sockets = new Set<net.Socket>();
   const forwardedHeaders: http.IncomingHttpHeaders[] = [];
@@ -1356,6 +1477,137 @@ test('ignores loopback whitelist entries without blocking application startup', 
   expect(outboundProxy.buildGatewayEnvironment({ NO_PROXY: 'localhost' })).toEqual({
     NO_PROXY: 'localhost',
   });
+});
+
+test('routes a saved loopback language model through the fixed proxy without a header policy', async () => {
+  const receivedConnects: string[] = [];
+  let holdConnect = false;
+  const upstream = http.createServer();
+  upstream.on('connect', (request, socket) => {
+    receivedConnects.push(request.url ?? '');
+    if (holdConnect) return;
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', () => socket.end('HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n'));
+  });
+  const localService = http.createServer((_request, response) => response.end('local'));
+  const connectWebSocket = vi.fn();
+  localService.on('upgrade', (_request, socket) => {
+    connectWebSocket();
+    socket.destroy();
+  });
+  const listen = (server: http.Server) => new Promise<number>(resolve => {
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port));
+  });
+  const [upstreamPort, localPort] = await Promise.all([listen(upstream), listen(localService)]);
+  const modelPort = localPort === 4000 ? 4001 : 4000;
+  const modelUrl = `http://127.0.0.1:${modelPort}`;
+  const localUrl = `http://127.0.0.1:${localPort}`;
+  const gatewayUrl = 'http://127.0.0.1:18789';
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'outbound-proxy-'));
+  temporaryDirectories.push(directory);
+  let localModelBaseUrls: string[] = [];
+  const outboundProxy = new OutboundHeaderProxy(
+    { enabled: false, groups: [] }, undefined, path.join(directory, 'user_info.json'),
+    path.join(directory, 'ca'), () => localModelBaseUrls,
+  );
+  outboundProxy.setProxyBypassEntries(['127.0.0.1:18789']);
+
+  try {
+    setFixedProxyUrl(`http://127.0.0.1:${upstreamPort}`);
+    await expect(outboundProxy.start()).resolves.toBeNull();
+    localModelBaseUrls = [`${modelUrl}/v1`];
+    await outboundProxy.start();
+    const env = outboundProxy.buildGatewayEnvironment({
+      NO_PROXY: '*,127.0.0.1,127.0.0.0/8 internal.example 192.168.0.0/16',
+    });
+    const noProxy = env.NO_PROXY?.split(',') ?? [];
+    expect(shouldBypassProxyForUrl(noProxy, modelUrl)).toBe(false);
+    expect(shouldBypassProxyForUrl(noProxy, localUrl)).toBe(false);
+    expect(shouldBypassProxyForUrl(noProxy, gatewayUrl)).toBe(true);
+    expect(noProxy).toEqual(expect.arrayContaining(['internal.example', '192.168.0.0/16']));
+    expect(outboundProxy.isGatewayEnvironmentReusable(env)).toBe(true);
+
+    const proxyUrl = new URL(env.HTTP_PROXY!);
+    const authorization = `Basic ${Buffer.from(`${proxyUrl.username}:${proxyUrl.password}`).toString('base64')}`;
+    expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', modelPort, authorization)).toBe(204);
+    expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', localPort, authorization)).toBe(200);
+    expect(await requestHttpThroughConnectProxy(proxyUrl, 'model.example', 80, authorization)).toBe(204);
+    expect(receivedConnects).toEqual([`127.0.0.1:${modelPort}`, 'model.example:80']);
+
+    const webSocket = new WebSocket(`ws://${proxyUrl.host}/`, {
+      headers: { Host: new URL(localUrl).host },
+    });
+    try {
+      await once(webSocket, 'close', { signal: AbortSignal.timeout(3000) });
+      expect(connectWebSocket).not.toHaveBeenCalled();
+    } finally {
+      webSocket.terminate();
+    }
+
+    holdConnect = true;
+    const gatewayClient = await openAuthenticatedTunnel(proxyUrl, '127.0.0.1', modelPort, authorization);
+    let upstreamSocket: net.Socket | undefined;
+    try {
+      const connecting = once(upstream, 'connect', { signal: AbortSignal.timeout(3000) });
+      gatewayClient.write(`GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:${modelPort}\r\n\r\n`);
+      [, upstreamSocket] = await connecting as [http.IncomingMessage, net.Socket];
+      const disconnected = once(upstreamSocket, 'end', { signal: AbortSignal.timeout(3000) });
+      upstreamSocket.resume();
+      gatewayClient.resetAndDestroy();
+      await disconnected;
+    } finally {
+      gatewayClient.destroy();
+      upstreamSocket?.destroy();
+    }
+
+    const bufferedClient = await openAuthenticatedTunnel(proxyUrl, '127.0.0.1', modelPort, authorization);
+    let receivingSocket: net.Socket | undefined;
+    try {
+      const connecting = once(upstream, 'connect', { signal: AbortSignal.timeout(3000) });
+      const payload = Array.from({ length: 12 }, (_, index) => Buffer.alloc(16 * 1024, index));
+      const head = Buffer.from(`POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:${modelPort}\r\nContent-Length: ${12 * 16 * 1024}\r\n\r\n`);
+      bufferedClient.write(head);
+      [, receivingSocket] = await connecting as [http.IncomingMessage, net.Socket];
+      for (const chunk of payload) {
+        bufferedClient.write(chunk);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      const reply: Buffer[] = [];
+      bufferedClient.on('data', chunk => reply.push(chunk));
+      const replyReceived = once(bufferedClient, 'end', { signal: AbortSignal.timeout(3000) });
+      bufferedClient.end();
+      const received: Buffer[] = [];
+      const requestComplete = once(receivingSocket, 'end', { signal: AbortSignal.timeout(3000) });
+      receivingSocket.on('data', chunk => received.push(chunk));
+      receivingSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      const expected = Buffer.concat([head, ...payload]);
+      await requestComplete;
+      expect(Buffer.concat(received).equals(expected)).toBe(true);
+      receivingSocket.end('HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n');
+      await replyReceived;
+      expect(Buffer.concat(reply).toString()).toMatch(/^HTTP\/1\.1 204 No Content/);
+    } finally {
+      bufferedClient.destroy();
+      receivingSocket?.destroy();
+    }
+
+    const broadBypass = outboundProxy.buildGatewayEnvironment({ NO_PROXY: '0.0.0.0/0' });
+    expect(shouldBypassProxyForUrl(broadBypass.NO_PROXY?.split(',') ?? [], modelUrl)).toBe(true);
+    expect(outboundProxy.isGatewayEnvironmentReusable(broadBypass)).toBe(true);
+
+    setFixedProxyUrl(null);
+    expect(outboundProxy.isGatewayEnvironmentReusable(broadBypass)).toBe(false);
+    setFixedProxyUrl(`http://127.0.0.1:${upstreamPort}`);
+    localModelBaseUrls = [];
+    expect(outboundProxy.isGatewayEnvironmentReusable(broadBypass)).toBe(false);
+    await expect(outboundProxy.start()).resolves.toBeNull();
+  } finally {
+    setFixedProxyUrl(null);
+    outboundProxy.stop();
+    await Promise.all([upstream, localService].map(server =>
+      new Promise<void>(resolve => server.close(() => resolve())),
+    ));
+  }
 });
 
 test.each(['http://127.0.0.2:4000/', 'http://[::ffff:127.0.0.1]:4000/'])(

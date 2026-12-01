@@ -150,7 +150,7 @@ import {
 } from './core/network/outboundHeaderPolicyConfig';
 import { OutboundHeaderPolicyService } from './core/network/outboundHeaderPolicyService';
 import { OutboundHeaderProxy } from './core/network/outboundHeaderProxy';
-import { isLoopbackBaseUrl, setProcessProxyRouting } from './core/network/systemProxy';
+import { getFixedProxyUrl, isLoopbackBaseUrl, setProcessProxyRouting } from './core/network/systemProxy';
 import {
   applyBrowserProxyPreference,
   applySystemProxyPreference,
@@ -361,6 +361,7 @@ import { BuiltinModelLifecycle } from './providers/builtinModelLifecycle';
 import { BuiltinModelAccess } from './providers/builtinModelProvider';
 import { BuiltinModelTokenExchange, requiresBuiltinModelUserAction } from './providers/builtinModelTokenExchange';
 import {
+  resolveAllEnabledProviderConfigs,
   resolveRawApiConfig,
   setStoreGetter,
   validateConfiguredOpenClawProviderNames,
@@ -390,14 +391,22 @@ import { StorageRelocationController } from './storage/storageRelocationControll
 import { isUpgradeBackupWorkingDirectory } from './storage/upgradeBackupService';
 
 let outboundHeaderProxy: OutboundHeaderProxy | null = null;
-const getOutboundHeaderProxy = (): OutboundHeaderProxy => {
-  outboundHeaderProxy ??= new OutboundHeaderProxy();
-  return outboundHeaderProxy;
-};
 const builtinModelForcedProxyBaseUrls =
   BUILTIN_MODEL_PROVIDER_CONFIG.enabled && isLoopbackBaseUrl(BUILTIN_MODEL_PROVIDER_CONFIG.baseUrl)
     ? [BUILTIN_MODEL_PROVIDER_CONFIG.baseUrl]
     : [];
+const getLoopbackLanguageModelBaseUrls = (): string[] => [
+  ...builtinModelForcedProxyBaseUrls,
+  ...resolveAllEnabledProviderConfigs()
+    .filter(provider => provider.models.length > 0 && isLoopbackBaseUrl(provider.baseURL))
+    .map(provider => provider.baseURL),
+];
+const getOutboundHeaderProxy = (): OutboundHeaderProxy => {
+  outboundHeaderProxy ??= new OutboundHeaderProxy(
+    undefined, undefined, undefined, null, getLoopbackLanguageModelBaseUrls,
+  );
+  return outboundHeaderProxy;
+};
 
 // 设置应用程序名称
 app.setName(APP_NAME);
@@ -874,7 +883,10 @@ const bindOpenClawGatewayPortProxyBypass = (): void => {
   const manager = getOpenClawEngineManager();
   manager.setGatewayPortListener(port => {
     if (port) {
-      const bypassEntries = [`127.0.0.1:${port}`];
+      const bypassEntries = [
+        `127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`,
+        `[::ffff:7f00:1]:${port}`, `0.0.0.0:${port}`,
+      ];
       setProcessProxyRouting({
         bypassEntries,
         forcedBaseUrls: builtinModelForcedProxyBaseUrls,
@@ -1728,6 +1740,20 @@ if (agentBridgeArgv) {
   });
   process.once('exit', releaseRuntimeDevLease);
 
+  let hadLoopbackLanguageModel = false;
+  const restartGatewayForProxyChange = (): void => {
+    const manager = getOpenClawEngineManager();
+    const phase = manager.getStatus().phase;
+    if (phase !== 'running' && phase !== 'starting') return;
+    void getOpenClawConfigSyncService()
+      .restartGatewayWhenIdle('proxy-change')
+      .catch(async error => {
+        console.error('[OpenClaw] Failed to restart Gateway after proxy change:', error);
+        await manager.stopGateway().catch(stopError => {
+          console.error('[OpenClaw] Failed to stop Gateway after runtime adapter reconnect failure:', stopError);
+        });
+      });
+  };
   registerStoreHandlers({
     getStore,
     getExternalProviderIds: () => getNativeLanguageProviders().keys(),
@@ -1754,6 +1780,11 @@ if (agentBridgeArgv) {
         );
         throw new Error(syncResult.error || 'Failed to apply OpenClaw configuration.');
       }
+      const hasLoopbackLanguageModel = getLoopbackLanguageModelBaseUrls().length > 0;
+      if (hadLoopbackLanguageModel !== hasLoopbackLanguageModel && getFixedProxyUrl()) {
+        restartGatewayForProxyChange();
+      }
+      hadLoopbackLanguageModel = hasLoopbackLanguageModel;
     },
     refreshBuiltinModels: async () => {
       const appConfig = getStore().get<{
@@ -3043,7 +3074,7 @@ if (agentBridgeArgv) {
     if (appShutdown.isQuitting()) return;
     initialization.reportActivity(AppInitializationActivity.Network);
     const initialOutboundHeaderPolicy = getOutboundHeaderPolicyService().reconcile();
-    await getOutboundHeaderProxy().start();
+    await getOutboundHeaderProxy().start({ headerPolicyOnly: true });
     if (appShutdown.isQuitting()) {
       outboundHeaderProxy?.stop();
       return;
@@ -3082,6 +3113,7 @@ if (agentBridgeArgv) {
     }
     // Inject store getter into providerApiConfig
     setStoreGetter(() => store);
+    hadLoopbackLanguageModel = getLoopbackLanguageModelBaseUrls().length > 0;
 
     initialization.reportActivity(AppInitializationActivity.Network);
     await applyBrowserProxyPreference(appConfig);
@@ -3406,24 +3438,7 @@ if (agentBridgeArgv) {
       const currentProxyPreference = getProxyPreferenceSignature(newConfig);
       if (currentProxyPreference !== previousProxyPreference) {
         void applySystemProxyPreference(newConfig).then(isLatest => {
-          if (!isLatest) return;
-          const manager = getOpenClawEngineManager();
-          const phase = manager.getStatus().phase;
-          if (phase === 'running' || phase === 'starting') {
-            void getOpenClawConfigSyncService()
-              .restartGatewayWhenIdle('proxy-change')
-              .catch(async error => {
-                console.error('[OpenClaw] Failed to restart Gateway after proxy change:', error);
-                await getOpenClawEngineManager()
-                  .stopGateway()
-                  .catch(stopError => {
-                    console.error(
-                      '[OpenClaw] Failed to stop Gateway after runtime adapter reconnect failure:',
-                      stopError,
-                    );
-                  });
-              });
-          }
+          if (isLatest) restartGatewayForProxyChange();
         });
       }
       lastProxyPreference = currentProxyPreference;

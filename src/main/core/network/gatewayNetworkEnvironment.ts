@@ -7,14 +7,18 @@ export type GatewayProxyEnvironment = {
   caBundlePath: string;
 };
 
-const mergeNoProxy = (env: NodeJS.ProcessEnv, explicitBypassEntries: readonly string[]): string =>
+const mergeNoProxy = (
+  env: NodeJS.ProcessEnv,
+  explicitBypassEntries: readonly string[],
+  bypassLoopback: boolean,
+): string =>
   Array.from(
     new Set(
       [env.NO_PROXY, env.no_proxy]
         .flatMap(value => (value || '').split(','))
         .map(value => value.trim())
         .filter(Boolean)
-        .concat(LOOPBACK_BYPASSES, explicitBypassEntries),
+        .concat(bypassLoopback ? LOOPBACK_BYPASSES : [], explicitBypassEntries),
     ),
   ).join(',');
 
@@ -23,6 +27,7 @@ export const buildGatewayNetworkEnvironment = (
   baseEnv: NodeJS.ProcessEnv,
   outboundProxy: GatewayProxyEnvironment | null,
   bypassEntries: readonly string[] = [],
+  bypassLoopback = true,
 ): NodeJS.ProcessEnv => {
   const env = { ...baseEnv };
   if (!outboundProxy) {
@@ -34,7 +39,7 @@ export const buildGatewayNetworkEnvironment = (
   env.http_proxy = outboundProxy.proxyUrl;
   env.https_proxy = outboundProxy.proxyUrl;
   env.NODE_USE_ENV_PROXY = '1';
-  const noProxy = mergeNoProxy(env, bypassEntries);
+  const noProxy = mergeNoProxy(env, bypassEntries, bypassLoopback);
   env.NO_PROXY = noProxy;
   env.no_proxy = noProxy;
   applyTrustedCertificateEnv(env, outboundProxy.caBundlePath);
