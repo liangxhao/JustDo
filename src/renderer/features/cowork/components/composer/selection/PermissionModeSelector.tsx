@@ -16,6 +16,7 @@ import { useSelector } from 'react-redux';
 import { selectCurrentSession } from '@/features/cowork/coworkSelectors';
 import { coworkService } from '@/features/cowork/coworkService';
 import { i18nService } from '@/services/i18n';
+import { useViewportMenuPosition } from '@/shared/hooks/useViewportMenuPosition';
 import type { RootState } from '@/store';
 
 const MODE_ICONS: Record<
@@ -48,8 +49,11 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
   const [confirmingFullAccess, setConfirmingFullAccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
+  useViewportMenuPosition(isOpen, triggerRef, menuRef, 'up', 'left');
 
   const options: PermissionOption[] = [
     {
@@ -122,6 +126,7 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
   return (
     <div ref={containerRef} className="relative flex-shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled || isSaving}
         onClick={() => {
@@ -151,98 +156,101 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
 
       {isOpen && (
         <div
-          className="absolute bottom-full left-0 z-50 mb-1.5 w-max min-w-52 max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-border/80 bg-surface p-1 shadow-lg"
+          ref={menuRef}
+          className="fixed z-50 w-max min-w-[min(13rem,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-border/80 bg-surface p-1 shadow-lg"
           role="listbox"
           aria-label={i18nService.t('permissionModeTitle')}
         >
-          {confirmingFullAccess ? (
-            <div className="w-64 p-2">
-              <div className="flex items-start gap-2">
-                <ExclamationCircleIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-warning">
-                    {i18nService.t('permissionModeFullConfirmTitle')}
-                  </div>
-                  <div className="mt-1 text-[11px] leading-4 text-secondary">
-                    {i18nService.t('permissionModeFullConfirmDescription')}
+          <div>
+            {confirmingFullAccess ? (
+              <div className="w-64 max-w-full p-2">
+                <div className="flex items-start gap-2">
+                  <ExclamationCircleIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-warning">
+                      {i18nService.t('permissionModeFullConfirmTitle')}
+                    </div>
+                    <div className="mt-1 text-[11px] leading-4 text-secondary">
+                      {i18nService.t('permissionModeFullConfirmDescription')}
+                    </div>
                   </div>
                 </div>
+                {error && <div className="mt-2 text-[11px] leading-4 text-danger">{error}</div>}
+                <div className="mt-3 flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => setConfirmingFullAccess(false)}
+                    className="rounded-md border border-border px-2.5 py-1.5 text-[11px] font-medium text-foreground hover:bg-surface-raised disabled:opacity-60"
+                  >
+                    {i18nService.t('cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => void handleSelect(fullAccessOption)}
+                    className="rounded-md bg-warning px-2.5 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-60"
+                  >
+                    {i18nService.t('permissionModeFullConfirmAction')}
+                  </button>
+                </div>
               </div>
-              {error && <div className="mt-2 text-[11px] leading-4 text-danger">{error}</div>}
-              <div className="mt-3 flex justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => setConfirmingFullAccess(false)}
-                  className="rounded-md border border-border px-2.5 py-1.5 text-[11px] font-medium text-foreground hover:bg-surface-raised disabled:opacity-60"
-                >
-                  {i18nService.t('cancel')}
-                </button>
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => void handleSelect(fullAccessOption)}
-                  className="rounded-md bg-warning px-2.5 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-60"
-                >
-                  {i18nService.t('permissionModeFullConfirmAction')}
-                </button>
+            ) : (
+              options.map(option => {
+                const selected = option.value === permissionMode;
+                const OptionIcon = MODE_ICONS[option.value];
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={isSaving}
+                    onClick={() => void handleSelect(option)}
+                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors disabled:opacity-60 ${
+                      selected ? 'bg-primary/8' : 'hover:bg-surface-raised'
+                    }`}
+                  >
+                    <span className="flex h-4 w-4 flex-shrink-0 self-start items-center justify-center">
+                      <OptionIcon
+                        className={`h-3.5 w-3.5 ${
+                          option.value === PermissionMode.Full
+                            ? 'text-warning'
+                            : selected
+                              ? 'text-primary'
+                              : 'text-secondary'
+                        }`}
+                      />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span
+                        className={`block whitespace-nowrap text-[11px] font-medium leading-4 ${
+                          option.value === PermissionMode.Full ? 'text-warning' : 'text-foreground'
+                        }`}
+                      >
+                        {option.label}
+                      </span>
+                      <span
+                        className={`block text-[10px] leading-3.5 ${
+                          option.value === PermissionMode.Full ? 'text-warning' : 'text-secondary'
+                        }`}
+                      >
+                        {option.description}
+                      </span>
+                    </span>
+                    <span className="flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center">
+                      {selected && <CheckIcon className="h-3.5 w-3.5 text-primary" />}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+            {!confirmingFullAccess && error && (
+              <div className="border-t border-border px-2.5 pb-1 pt-2 text-[11px] leading-4 text-danger">
+                {error}
               </div>
-            </div>
-          ) : (
-            options.map(option => {
-              const selected = option.value === permissionMode;
-              const OptionIcon = MODE_ICONS[option.value];
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  disabled={isSaving}
-                  onClick={() => void handleSelect(option)}
-                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors disabled:opacity-60 ${
-                    selected ? 'bg-primary/8' : 'hover:bg-surface-raised'
-                  }`}
-                >
-                  <span className="flex h-4 w-4 flex-shrink-0 self-start items-center justify-center">
-                    <OptionIcon
-                      className={`h-3.5 w-3.5 ${
-                        option.value === PermissionMode.Full
-                          ? 'text-warning'
-                          : selected
-                            ? 'text-primary'
-                            : 'text-secondary'
-                      }`}
-                    />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span
-                      className={`block whitespace-nowrap text-[11px] font-medium leading-4 ${
-                        option.value === PermissionMode.Full ? 'text-warning' : 'text-foreground'
-                      }`}
-                    >
-                      {option.label}
-                    </span>
-                    <span
-                      className={`block whitespace-nowrap text-[10px] leading-3.5 ${
-                        option.value === PermissionMode.Full ? 'text-warning' : 'text-secondary'
-                      }`}
-                    >
-                      {option.description}
-                    </span>
-                  </span>
-                  <span className="flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center">
-                    {selected && <CheckIcon className="h-3.5 w-3.5 text-primary" />}
-                  </span>
-                </button>
-              );
-            })
-          )}
-          {!confirmingFullAccess && error && (
-            <div className="border-t border-border px-2.5 pb-1 pt-2 text-[11px] leading-4 text-danger">
-              {error}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
     </div>

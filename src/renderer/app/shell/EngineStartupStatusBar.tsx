@@ -111,7 +111,7 @@ const EngineStartupStatusBar: React.FC = () => {
             type="button"
             aria-haspopup="dialog"
             onClick={openReason}
-            className="shrink-0 rounded px-1 py-0.5 font-medium underline underline-offset-2 hover:bg-surface-raised"
+            className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-medium underline underline-offset-2 hover:bg-surface-raised"
           >
             {i18nService.t('engineViewReason')}
           </button>
@@ -119,7 +119,7 @@ const EngineStartupStatusBar: React.FC = () => {
           <button
             type="button"
             onClick={() => void handleStart()}
-            className="rounded px-1.5 py-0.5 font-medium text-primary hover:bg-surface-raised"
+            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-medium text-primary hover:bg-surface-raised"
           >
             {i18nService.t('engineStart')}
           </button>

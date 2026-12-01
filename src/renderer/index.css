@@ -117,7 +117,7 @@ blockquote {
   max-width: var(--chat-content-available-width);
   min-width: min(320px, var(--chat-content-available-width));
   box-sizing: border-box;
-  padding-inline: 44px;
+  padding-inline: clamp(12px, (100% - 240px) / 2, 44px);
 }
 
 .cowork-composer-viewport {
@@ -138,7 +138,19 @@ blockquote {
 }
 
 .cowork-workspace-header {
+  container: cowork-workspace-header / inline-size;
   height: 2.1875rem;
+}
+
+@container cowork-workspace-header (max-width: 28rem) {
+  .cowork-workspace-folder {
+    flex: none;
+    padding-inline: 0.375rem;
+  }
+
+  .cowork-workspace-folder > span {
+    display: none;
+  }
 }
 
 @container (min-width: 760px) {

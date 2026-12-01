@@ -29,7 +29,7 @@ const ActiveSkillBadge: React.FC = () => {
   };
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+    <div className="flex min-w-0 max-w-full flex-[1_1_8rem] items-center gap-1.5 overflow-x-auto">
       {activeSkills.map(skill => (
         <div
           key={skill.id}

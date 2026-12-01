@@ -91,9 +91,10 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
     const updatePosition = () => {
       const button = moreButtonRef.current?.getBoundingClientRect();
       if (!button) return;
+      const menuWidth = menuRef.current?.offsetWidth ?? 240;
       const menuHeight = menuRef.current?.offsetHeight ?? 128;
       setMenuPosition({
-        left: Math.max(8, Math.min(button.right + 10, window.innerWidth - 248)),
+        left: Math.max(8, Math.min(button.right + 10, window.innerWidth - menuWidth - 8)),
         top: Math.max(8, Math.min(button.top, window.innerHeight - menuHeight - 8)),
       });
     };
@@ -278,7 +279,7 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
             id={menuId}
             role="dialog"
             aria-label={i18nService.t('sidebarMore')}
-            className="non-draggable fixed z-[60] w-60 rounded-xl border border-border bg-surface p-1.5 shadow-xl"
+            className="non-draggable fixed z-[60] max-h-[calc(100vh-16px)] w-60 max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-xl"
             style={menuPosition}
             onBlur={event => {
               if (

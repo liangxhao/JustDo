@@ -1909,7 +1909,7 @@ const Settings: React.FC<SettingsProps> = ({
             {/* Tab content */}
             <div
               ref={contentRef}
-              className="flex-1 overflow-y-auto px-5 py-8 lg:px-12 lg:py-12"
+              className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-8 lg:px-12 lg:py-12"
               role="region"
               aria-labelledby="settings-page-title"
               style={{ scrollbarGutter: 'stable' }}
@@ -1995,14 +1995,14 @@ const Settings: React.FC<SettingsProps> = ({
               className={
                 activeTab === 'agents'
                   ? 'hidden'
-                  : 'flex shrink-0 justify-end gap-2 border-t border-border-subtle px-5 py-3'
+                  : 'flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border-subtle px-3 py-2 sm:px-5 sm:py-3'
               }
             >
               {activeTab === 'model' &&
               ['decision', 'image', 'video'].includes(activeModelKind) &&
               hasUnsavedModelDefaults ? (
                 <span
-                  className="mr-auto inline-flex items-center text-xs text-amber-600"
+                  className="mr-auto min-w-0 flex-[1_1_12rem] text-xs text-amber-600"
                   role="status"
                 >
                   {i18nService.t('catalogDefaultPendingSave')}
@@ -2011,7 +2011,7 @@ const Settings: React.FC<SettingsProps> = ({
               <button
                 type="button"
                 onClick={handleCloseSettings}
-                className="h-9 rounded-xl border border-border bg-background px-4 text-sm font-medium text-secondary shadow-sm transition-all hover:bg-surface-raised hover:text-foreground active:scale-[0.98]"
+                className="h-9 shrink-0 whitespace-nowrap rounded-xl border border-border bg-background px-4 text-sm font-medium text-secondary shadow-sm transition-all hover:bg-surface-raised hover:text-foreground active:scale-[0.98]"
               >
                 {i18nService.t(
                   ['computer', 'usage', 'storage'].includes(activeTab) ? 'close' : 'cancel',
@@ -2029,7 +2029,7 @@ const Settings: React.FC<SettingsProps> = ({
                       activeIntegrationView === IntegrationSettingsView.AgentDelegation &&
                       (externalAgentSettingsLoading || !initialExternalAgentSettings))
                   }
-                  className={`inline-flex h-9 min-w-[88px] items-center justify-center gap-1.5 rounded-xl px-5 text-sm font-medium text-white shadow-sm transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`inline-flex h-9 min-w-[88px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-5 text-sm font-medium text-white shadow-sm transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
                     saveSucceeded
                       ? 'bg-green-600 hover:bg-green-600'
                       : 'bg-primary hover:bg-primary-hover hover:shadow-card'

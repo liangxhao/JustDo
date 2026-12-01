@@ -1,3 +1,5 @@
+import './modelProviderEditor.css';
+
 import {
   ArrowPathIcon,
   CubeIcon,
@@ -888,8 +890,8 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
           {i18nService.t(defaultHintKey)}
         </p>
       ) : null}
-      <div className="flex w-full min-w-0 items-start gap-5">
-        <aside className="w-60 shrink-0 space-y-1.5">
+      <div className="model-provider-editor flex w-full min-w-0 flex-wrap items-start gap-5">
+        <aside className="model-provider-list space-y-1.5">
           <div className="mb-2 flex h-8 items-center px-1">
             <h3 className="text-sm font-medium text-foreground">
               {i18nService.t('modelProviders')}
@@ -980,7 +982,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
           </button>
         </aside>
 
-        <section className="min-h-[360px] min-w-0 flex-1">
+        <section className="model-provider-details min-h-[360px]">
           {builtinKind && showBuiltinModels ? (
             <BuiltinSpeechModelCatalog kind={builtinKind} />
           ) : !activeProvider ? (
@@ -1024,12 +1026,12 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                 </div>
               </div>
               <div className="rounded-xl border border-border bg-surface p-3">
-                <div className="mb-2 flex items-center gap-2">
+                <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
                   <h3 className="shrink-0 text-xs font-semibold text-foreground">
                     {i18nService.t('providerCredentials')}
                   </h3>
                   {!isOnlineSpeechModelKind(kind) ? (
-                    <span className="truncate text-[10px] text-muted">
+                    <span className="min-w-0 text-[10px] text-muted">
                       {i18nService.t(PROTOCOL_HINT_KEYS[kind])}
                     </span>
                   ) : null}
@@ -1087,7 +1089,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                     </p>
                   </div>
                 ) : null}
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="model-provider-credentials grid gap-2.5">
                   <div className="text-xs text-secondary">
                     <label htmlFor={`${activeProviderId}-base-url`}>
                       {i18nService.t('baseUrl')}
@@ -1171,11 +1173,11 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                 ) : null}
               </div>
               <div className="rounded-xl border border-border bg-surface p-3">
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-foreground">
                     {i18nService.t('availableModels')}
                   </h3>
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     {canEditModels ? (
                       <button
                         type="button"
@@ -1192,7 +1194,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                             ? undefined
                             : `${activeProviderId}-model-detection-help`
                         }
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-input px-2.5 text-xs text-foreground disabled:opacity-50"
+                        className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-border-input px-2.5 text-xs text-foreground disabled:opacity-50"
                       >
                         {detectingModels ? (
                           <ArrowPathIcon className="h-3.5 w-3.5 animate-spin" />
@@ -1205,7 +1207,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => openModelDialog()}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-input px-2.5 text-xs text-foreground"
+                      className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-border-input px-2.5 text-xs text-foreground"
                     >
                       <PlusIcon className="h-3.5 w-3.5" />
                       {i18nService.t('manualAddModel')}
@@ -1317,7 +1319,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
             aria-modal="true"
             aria-labelledby="custom-provider-dialog-title"
             tabIndex={-1}
-            className="w-full max-w-sm rounded-2xl border border-border bg-background p-5"
+            className="max-h-full w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-background p-5"
             onKeyDown={event => {
               if (handleDialogConfirmKey(event, addProvider)) return;
               if (event.key === 'Escape') closeProviderDialog();
@@ -1366,7 +1368,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
             aria-modal="true"
             aria-labelledby="custom-model-dialog-title"
             tabIndex={-1}
-            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-background p-5"
+            className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-background p-5"
             onKeyDown={event => {
               if (handleDialogConfirmKey(event, applyModel)) return;
               if (event.key === 'Escape') closeModelDialog();

@@ -34,8 +34,8 @@ function ConfirmationDialogContent({
   return (
     <Modal
       onClose={onCancel}
-      overlayClassName="fixed inset-0 z-[120] flex items-center justify-center bg-black/35 px-4"
-      className="w-full max-w-md rounded-2xl border border-border bg-background p-5 shadow-modal"
+      overlayClassName="fixed inset-0 z-[120] flex items-center justify-center bg-black/35 p-4"
+      className="flex max-h-full w-full min-w-0 max-w-md flex-col rounded-2xl border border-border bg-background p-5 shadow-modal"
     >
       <div
         ref={dialogRef}
@@ -43,6 +43,7 @@ function ConfirmationDialogContent({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
+        className="flex min-h-0 flex-col"
         onKeyDown={event => {
           event.stopPropagation();
           if (event.key === 'Escape') {
@@ -51,15 +52,19 @@ function ConfirmationDialogContent({
           }
         }}
       >
-        <h3 id={titleId} className="text-base font-semibold text-foreground">
+        <h3 id={titleId} className="shrink-0 text-base font-semibold text-foreground">
           {title}
         </h3>
         {description && (
-          <p id={descriptionId} className="mt-3 break-words text-sm leading-6 text-secondary">
+          <p
+            id={descriptionId}
+            tabIndex={0}
+            className="mt-3 min-h-0 overflow-y-auto break-words text-sm leading-6 text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+          >
             {description}
           </p>
         )}
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="mt-5 flex shrink-0 flex-wrap justify-end gap-2">
           <button
             ref={cancelRef}
             type="button"

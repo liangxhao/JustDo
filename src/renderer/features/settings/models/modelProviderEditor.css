@@ -1,0 +1,29 @@
+.model-provider-editor {
+  container: model-provider-editor / inline-size;
+}
+
+.model-provider-list,
+.model-provider-details {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.model-provider-list {
+  max-height: min(15rem, 40dvh);
+  overflow-y: auto;
+}
+
+@container model-provider-editor (min-width: 42rem) {
+  .model-provider-list {
+    flex: 0 0 15rem;
+    max-height: none;
+  }
+
+  .model-provider-details {
+    flex: 1 1 0%;
+  }
+}
+
+.model-provider-credentials {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}

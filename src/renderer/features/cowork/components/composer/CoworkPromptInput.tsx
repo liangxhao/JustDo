@@ -2877,8 +2877,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
         >
           {isLarge && showFolderSelector && !remoteManaged && (
-            <div className="relative flex items-center px-2 py-1.5">
-              <div className="flex items-center gap-2">
+            <div className="relative flex flex-wrap items-center gap-1.5 px-2 py-1.5">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 {allowMainAgentSwitch && !sessionId && !isSideChat && (
                   <ConversationAgentSelector
                     agentId={effectiveAgentId}
@@ -2896,14 +2896,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                   aria-busy={changingWorkingDirectory}
                   title={folderButtonTitle}
                   aria-label={i18nService.t('workspacePickerTitle')}
-                  className={`flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-full bg-surface text-sm transition-colors ${
+                  className={`flex min-w-0 max-w-full items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-full bg-surface text-sm transition-colors ${
                     showFolderRequiredWarning
                       ? 'ring-1 ring-warning text-warning animate-shake'
                       : 'text-secondary hover:bg-surface-raised hover:text-foreground'
                   }`}
                 >
                   <FolderIcon className="h-4 w-4 flex-shrink-0" />
-                  <span className="max-w-[150px] truncate text-xs">
+                  <span className="min-w-0 max-w-[150px] truncate text-xs">
                     {displayedWorkingDirectory
                       ? truncatePath(displayedWorkingDirectory)
                       : folderButtonTitle}
@@ -2940,7 +2940,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               />
               {canSelectWorktree && (
                 <label
-                  className="ml-auto flex cursor-pointer items-center gap-1.5 px-2 text-xs text-secondary"
+                  className="ml-auto flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2 text-xs text-secondary"
                   title={i18nService.t('worktreeComposerDescription')}
                 >
                   <input
@@ -2948,7 +2948,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     checked={useWorktree}
                     disabled={disabled || isStreaming}
                     onChange={event => setUseWorktree(event.target.checked)}
-                    className="h-3.5 w-3.5 accent-primary"
+                    className="h-3.5 w-3.5 shrink-0 accent-primary"
                   />
                   {i18nService.t('worktreeComposerLabel')}
                 </label>
@@ -2997,8 +2997,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                   className={textareaClass}
                   style={{ minHeight, maxHeight }}
                 />
-                <div className="flex flex-nowrap items-center justify-between gap-1 px-3 pb-2 pt-0.5">
-                  <div className="relative flex shrink-0 items-center gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-1 px-3 pb-2 pt-0.5">
+                  <div className="relative flex min-w-0 max-w-full flex-wrap items-center gap-1">
                     {appComposer.options}
                     {supportsAgentControls && (
                       <ComposerFeatureMenu
@@ -3043,7 +3043,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     )}
                   </div>
                   {supportsAgentControls && <ActiveSkillBadge />}
-                  <div className="ml-auto flex min-w-0 items-center justify-end gap-1">
+                  <div className="ml-auto flex min-w-0 max-w-full flex-[1_1_8rem] items-center justify-end gap-1">
                     {supportsAgentControls && !hasNoAvailableModels && contextUsageBadge}
                     {showModelSelector && !remoteManaged && (
                       <div className="flex min-w-0 max-w-56 items-center">

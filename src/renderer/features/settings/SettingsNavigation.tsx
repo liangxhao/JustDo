@@ -63,19 +63,21 @@ export function SettingsNavigation({ activeTab, onSelect, onClose }: SettingsNav
   const pages = SETTINGS_PAGES.filter(page => matchesSettingsPage(page, query, translate));
 
   return (
-    <aside className="flex w-[220px] shrink-0 flex-col border-r border-border-subtle bg-surface-raised/60 lg:w-[260px]">
-      <div className="flex items-center gap-2 px-4 pb-4 pt-6">
+    <aside className="flex w-[clamp(8rem,27%,220px)] shrink-0 flex-col border-r border-border-subtle bg-surface-raised/60 lg:w-[260px]">
+      <div className="flex shrink-0 items-center gap-1 px-2 pb-3 pt-3 sm:gap-2 sm:px-4 sm:pb-4 sm:pt-6">
         <button
           type="button"
           onClick={onClose}
           aria-label={translate('back')}
-          className="rounded-lg p-1.5 text-secondary transition-colors hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className="shrink-0 rounded-lg p-1.5 text-secondary transition-colors hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           <ArrowLeftIcon className="h-4 w-4" />
         </button>
-        <h2 className="text-lg font-semibold text-foreground">{translate('settings')}</h2>
+        <h2 className="min-w-0 truncate text-lg font-semibold text-foreground">
+          {translate('settings')}
+        </h2>
       </div>
-      <div className="relative mx-3 mb-3">
+      <div className="relative mx-2 mb-3 shrink-0 sm:mx-3">
         <MagnifyingGlassIcon
           aria-hidden="true"
           className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-secondary"
@@ -107,7 +109,7 @@ export function SettingsNavigation({ activeTab, onSelect, onClose }: SettingsNav
       </div>
       <nav
         aria-label={translate('settings')}
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-6"
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-6 sm:px-3"
       >
         {SETTINGS_GROUPS.map(group => {
           const entries = pages.filter(page => page.group === group);
@@ -129,11 +131,12 @@ export function SettingsNavigation({ activeTab, onSelect, onClose }: SettingsNav
                       type="button"
                       onClick={() => onSelect(page.id)}
                       aria-current={activeTab === page.id ? 'page' : undefined}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${activeTab === page.id ? 'bg-surface font-medium text-foreground' : 'text-secondary hover:bg-surface/60 hover:text-foreground'}`}
+                      title={translate(page.label)}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:gap-2.5 sm:px-3 ${activeTab === page.id ? 'bg-surface font-medium text-foreground' : 'text-secondary hover:bg-surface/60 hover:text-foreground'}`}
                     >
                       <Icon aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />
                       <span className="min-w-0">
-                        {translate(page.label)}
+                        <span className="block truncate">{translate(page.label)}</span>
                         {query.trim() && (
                           <span className="mt-1 block text-xs font-normal leading-5 text-secondary">
                             {translate(page.description)}

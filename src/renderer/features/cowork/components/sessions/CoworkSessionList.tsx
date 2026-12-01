@@ -202,13 +202,18 @@ const UngroupedDroppableZone: React.FC<UngroupedDroppableZoneProps> = ({
   return (
     <div ref={setNodeRef} className="mt-1.5">
       {pinnedGroup && renderGroup(pinnedGroup)}
-      <div className="flex items-center justify-between gap-1 px-2.5 py-1">
-        <span className="text-xs font-medium text-secondary">{i18nService.t('coworkHistory')}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 py-1">
+        <span
+          className="min-w-0 truncate text-xs font-medium text-secondary"
+          title={i18nService.t('coworkHistory')}
+        >
+          {i18nService.t('coworkHistory')}
+        </span>
         {grouping && (
           <div
             role="group"
             aria-label={i18nService.t('sessionHistoryGrouping')}
-            className="inline-flex shrink-0 items-center gap-0.5"
+            className="ml-auto inline-flex shrink-0 items-center gap-0.5"
           >
             {([
               [SessionHistoryGrouping.Time, 'sessionHistoryGroupByTime', ClockIcon],

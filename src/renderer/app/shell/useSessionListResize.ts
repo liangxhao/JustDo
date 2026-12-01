@@ -14,6 +14,7 @@ import { useOwnerWindow } from '@/shared/dom/ownerDocument';
 const DEFAULT_WIDTH = 240;
 const MIN_WIDTH = 180;
 const MAX_WIDTH = 480;
+const COMPACT_WIDTH = 152;
 const MIN_CONTENT_WIDTH = 320;
 const CONTENT_INSET = 6;
 const KEYBOARD_STEP = 24;
@@ -37,13 +38,12 @@ export function useSessionListResize(visible: boolean) {
     const panel = panelRef.current;
     const bounds = panel?.parentElement?.getBoundingClientRect();
     if (!panel || !bounds?.width) return MAX_WIDTH;
-    return Math.max(
+    const availableWidth = Math.max(
       0,
-      Math.min(
-        MAX_WIDTH,
-        bounds.right - panel.getBoundingClientRect().left - MIN_CONTENT_WIDTH - CONTENT_INSET,
-      ),
+      bounds.right - panel.getBoundingClientRect().left - CONTENT_INSET,
     );
+    const compactWidth = Math.min(COMPACT_WIDTH, availableWidth / 2);
+    return Math.min(MAX_WIDTH, Math.max(compactWidth, availableWidth - MIN_CONTENT_WIDTH));
   }, []);
 
   useLayoutEffect(() => {
@@ -65,7 +65,7 @@ export function useSessionListResize(visible: boolean) {
     rendererPreferences.setItem(SESSION_LIST_WIDTH_PREFERENCE_KEY, String(next));
 
   const beginResize = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !visible) return;
+    if (event.button !== 0 || !visible || minWidth === maxWidth) return;
     event.preventDefault();
     cleanupRef.current?.();
     const handle = event.currentTarget;
@@ -81,8 +81,9 @@ export function useSessionListResize(visible: boolean) {
     const move = (moveEvent: globalThis.PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return;
       nextWidth = clampWidth(width + moveEvent.clientX - startX, measureMaxWidth());
-      changed = true;
-      setRequestedWidth(nextWidth);
+      if (nextWidth === width && !changed) return;
+      changed = nextWidth !== width;
+      setRequestedWidth(changed ? nextWidth : requestedWidth);
     };
     const stop = (stopEvent: globalThis.PointerEvent) => {
       if (stopEvent.pointerId !== pointerId) return;
@@ -118,6 +119,7 @@ export function useSessionListResize(visible: boolean) {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!visible || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
+    if (minWidth === maxWidth) return;
     const next = clampWidth(
       event.key === 'Home'
         ? minWidth
@@ -126,6 +128,7 @@ export function useSessionListResize(visible: boolean) {
           : width + (event.key === 'ArrowRight' ? KEYBOARD_STEP : -KEYBOARD_STEP),
       maxWidth,
     );
+    if (next === width) return;
     setRequestedWidth(next);
     persistWidth(next);
   };

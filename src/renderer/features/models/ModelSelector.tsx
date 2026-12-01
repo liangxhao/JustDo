@@ -16,6 +16,7 @@ import {
   setSelectedModel,
 } from '@/features/models/modelSlice';
 import { i18nService } from '@/services/i18n';
+import { useViewportMenuPosition } from '@/shared/hooks/useViewportMenuPosition';
 import { RootState } from '@/store';
 
 interface ModelSelectorProps {
@@ -69,6 +70,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [isOpen, setIsOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
   const optionsId = React.useId();
 
   const controlled = onChange !== undefined;
@@ -76,6 +78,14 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
   const selectedModel = controlled ? (value ?? null) : globalSelectedModel;
   const globalAvailableModels = useSelector((state: RootState) => state.model.availableModels);
   const availableModels = models ?? globalAvailableModels;
+  useViewportMenuPosition(
+    isOpen && availableModels.length > 0,
+    triggerRef,
+    menuRef,
+    dropdownDirection,
+    dropdownAlign,
+    17,
+  );
 
   // 点击外部区域关闭下拉框
   React.useEffect(() => {
@@ -137,7 +147,6 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
     );
   }
 
-  const dropdownPositionClass = dropdownDirection === 'up' ? 'bottom-full mb-1' : 'top-full mt-1';
   const selectedLabel =
     selectedModel?.name || defaultLabel || emptyLabel || i18nService.t('modelSelectorChooseModel');
 
@@ -200,10 +209,11 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
 
       {isOpen && (
         <div
+          ref={menuRef}
           id={optionsId}
-          className={`absolute ${dropdownPositionClass} ${dropdownAlign === 'right' ? 'right-0' : 'left-0'} z-50 w-max min-w-[min(16rem,calc(100vw-4rem))] max-w-[calc(100vw-4rem)] overflow-hidden rounded-2xl border border-border bg-surface p-2 shadow-popover popover-enter`}
+          className="popover-enter fixed z-50 w-max min-w-[min(16rem,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-border bg-surface p-2 shadow-popover"
         >
-          <div className="max-h-64 overflow-y-auto">
+          <div>
             {defaultLabel && (
               <button
                 type="button"

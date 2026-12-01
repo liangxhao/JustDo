@@ -1,3 +1,5 @@
+import './modelProviderEditor.css';
+
 import {
   ArrowPathIcon,
   CheckIcon,
@@ -45,10 +47,10 @@ const formatContextLength = (tokens: number): string => {
 };
 
 const modelToolbarButtonClassName =
-  'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-border-input !bg-white px-2.5 text-xs font-medium text-foreground shadow-sm transition-all hover:border-foreground/25 hover:!bg-surface-raised/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 disabled:cursor-not-allowed disabled:text-muted disabled:opacity-40 dark:!bg-surface dark:hover:!bg-surface-raised/60';
+  'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border-input !bg-white px-2.5 text-xs font-medium text-foreground shadow-sm transition-all hover:border-foreground/25 hover:!bg-surface-raised/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/15 disabled:cursor-not-allowed disabled:text-muted disabled:opacity-40 dark:!bg-surface dark:hover:!bg-surface-raised/60';
 
 const modelBulkActionButtonClassName =
-  'inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium text-secondary transition-colors hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-secondary';
+  'inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[10px] font-medium text-secondary transition-colors hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-secondary';
 
 export interface LanguageModelSettingsProps {
   activeProvider: ProviderType;
@@ -155,8 +157,8 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
   const providerEntries = Object.entries(providers);
 
   return (
-    <div className="flex w-full min-w-0 items-start gap-5">
-      <div className="shrink-0 space-y-1.5 overflow-y-auto" style={{ width: 240 }}>
+    <div className="model-provider-editor flex w-full min-w-0 flex-wrap items-start gap-5">
+      <div className="model-provider-list space-y-1.5">
         <div className="mb-2 flex h-8 items-center px-1">
           <h3 className="text-sm font-medium text-foreground">{i18nService.t('modelProviders')}</h3>
         </div>
@@ -255,7 +257,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
         </button>
       </div>
 
-      <div className="min-w-0 flex-1">
+      <div className="model-provider-details">
         <div className="flex flex-col gap-3">
           {!isBuiltinModelsProvider(activeProvider) && (
             <div className="mx-auto flex w-full max-w-md items-start gap-3">
@@ -313,11 +315,11 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
 
           {!isReadOnly && (
             <div className="rounded-xl border border-border bg-surface p-3">
-              <div className="mb-2 flex items-center gap-2">
+              <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <h3 className="shrink-0 text-xs font-semibold text-foreground">
                   {i18nService.t('providerCredentials')}
                 </h3>
-                <span className="truncate text-[10px] text-muted">
+                <span className="min-w-0 text-[10px] text-muted">
                   {i18nService.t('providerCredentialsHint')}
                 </span>
                 {!isBuiltinModelsProvider(activeProvider) && (
@@ -325,7 +327,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                     type="button"
                     onClick={() => setIsHeadersModalOpen(true)}
                     disabled={isModelActionBusy}
-                    className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border-input bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+                    className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border-input bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Squares2X2Icon className="h-3.5 w-3.5" aria-hidden="true" />
                     {i18nService.t('providerHeadersButton')}
@@ -337,7 +339,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="model-provider-credentials grid gap-2.5">
                 <div>
                   <label
                     htmlFor={`${activeProvider}-baseUrl`}
@@ -432,8 +434,8 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
           />
 
           <div className="flex min-h-[220px] flex-col rounded-xl border border-border bg-surface p-3">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div className="flex shrink-0 items-center gap-2">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <h3 className="text-xs font-semibold text-foreground">
                   {i18nService.t('availableModels')}
                 </h3>
@@ -461,7 +463,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                 )}
               </div>
               {(isBuiltinModelsProvider(activeProvider) || !isReadOnly) && (
-                <div className="flex shrink-0 items-center justify-end gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {!isReadOnly && (
                     <>
                       <button
@@ -538,8 +540,8 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                     key={model.id}
                     className="rounded-lg border border-border-subtle bg-background p-2.5 transition-colors hover:border-primary/35"
                   >
-                    <div className="flex items-center justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-1.5">
                         <div className="flex w-3 shrink-0 items-center justify-center">
                           {connectionTestStatus && (
                             <div
@@ -560,7 +562,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center shrink-0 space-x-1">
+                      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1 whitespace-nowrap">
                         {!isReadOnly && !capabilitiesConfirmed && (
                           <button
                             type="button"

@@ -3461,12 +3461,12 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     </span>
                   ))}
               </div>
-              <div className="non-draggable relative flex shrink-0 items-center gap-1">
+              <div className="non-draggable relative flex min-w-0 max-w-full items-center gap-1">
                 {currentSessionFolderPath && currentSessionFolderName && (
                   <button
                     type="button"
                     onClick={handleOpenCurrentSessionFolder}
-                    className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg px-2.5 text-sm text-secondary transition-colors hover:bg-surface-raised hover:text-primary"
+                    className="cowork-workspace-folder inline-flex h-7 min-w-0 max-w-[220px] items-center gap-1.5 rounded-lg px-2.5 text-sm text-secondary transition-colors hover:bg-surface-raised hover:text-primary"
                     title={`${i18nService.t('coworkOpenFolder')}: ${currentSessionFolderPath}`}
                     aria-label={`${i18nService.t('coworkOpenFolder')}: ${currentSessionFolderName}`}
                   >
@@ -3626,25 +3626,27 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               {isSessionSearchOpen && (
                 <div
                   ref={sessionSearchPanelRef}
-                  className="non-draggable absolute right-2 top-full z-40 mt-2 flex min-h-9 max-w-[calc(100vw-5rem)] items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 shadow-popover"
+                  className="non-draggable absolute right-2 top-full z-40 mt-2 flex w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 shadow-popover"
                 >
-                  <SearchIcon className="h-4 w-4 shrink-0 text-muted" />
-                  <input
-                    ref={sessionSearchInputRef}
-                    value={sessionSearchQuery}
-                    onChange={event => {
-                      setSessionSearchQuery(event.target.value);
-                      setSessionSearchActiveIndex(-1);
-                    }}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        navigateSessionSearch(event.shiftKey ? -1 : 1);
-                      }
-                    }}
-                    className="h-7 w-48 bg-transparent text-sm text-foreground placeholder:text-muted focus:outline-none"
-                    placeholder={i18nService.t('coworkSearchInSessionPlaceholder')}
-                  />
+                  <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-1">
+                    <SearchIcon className="h-4 w-4 shrink-0 text-muted" />
+                    <input
+                      ref={sessionSearchInputRef}
+                      value={sessionSearchQuery}
+                      onChange={event => {
+                        setSessionSearchQuery(event.target.value);
+                        setSessionSearchActiveIndex(-1);
+                      }}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          navigateSessionSearch(event.shiftKey ? -1 : 1);
+                        }
+                      }}
+                      className="h-7 min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted focus:outline-none"
+                      placeholder={i18nService.t('coworkSearchInSessionPlaceholder')}
+                    />
+                  </div>
                   <label className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-secondary hover:bg-surface-raised">
                     <input
                       type="checkbox"
@@ -3661,7 +3663,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     type="button"
                     onClick={() => navigateSessionSearch(-1)}
                     disabled={sessionSearchMatchCount === 0}
-                    className="h-7 rounded-md px-2 text-xs text-secondary hover:bg-surface-raised hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-secondary"
+                    className="h-7 whitespace-nowrap rounded-md px-2 text-xs text-secondary hover:bg-surface-raised hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-secondary"
                   >
                     {i18nService.t('previous')}
                   </button>
@@ -3669,7 +3671,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     type="button"
                     onClick={() => navigateSessionSearch(1)}
                     disabled={sessionSearchMatchCount === 0}
-                    className="h-7 rounded-md px-2 text-xs text-secondary hover:bg-surface-raised hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-secondary"
+                    className="h-7 whitespace-nowrap rounded-md px-2 text-xs text-secondary hover:bg-surface-raised hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-secondary"
                   >
                     {i18nService.t('next')}
                   </button>

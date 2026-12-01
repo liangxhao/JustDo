@@ -30,12 +30,13 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: { getPath: mocks.getPath },
   BrowserWindow: class {
-    constructor() {
-      return mocks.createWindow();
+    constructor(options: unknown) {
+      return mocks.createWindow(options);
     }
   },
   dialog: { showSaveDialog: mocks.showSaveDialog },
   ipcMain: { on: vi.fn(), off: vi.fn(), handle: vi.fn(), removeHandler: vi.fn() },
+  screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1050, height: 480 } }) },
   session: { fromPartition: mocks.fromPartition },
   Menu: { buildFromTemplate: mocks.menuTemplate },
 }));
@@ -122,7 +123,6 @@ beforeEach(() => {
   window = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     setMenu: vi.fn(),
-    setMinimumSize: vi.fn(),
     webContents: Object.assign(new EventEmitter(), {
       session: makeSession(),
       setWindowOpenHandler: vi.fn(),
@@ -172,6 +172,12 @@ beforeEach(() => {
     'did-attach-webview',
     {},
     origin,
+  );
+});
+
+test('fits the desktop work area while keeping the normal width minimum when possible', () => {
+  expect(mocks.createWindow).toHaveBeenLastCalledWith(
+    expect.objectContaining({ width: 1050, height: 480, minWidth: 800, minHeight: 480 }),
   );
 });
 

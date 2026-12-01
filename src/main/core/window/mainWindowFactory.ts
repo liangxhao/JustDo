@@ -17,7 +17,6 @@ import path from 'path';
 import { initializationWindowArguments } from '../../../shared/app/initialization';
 import { MediaCaptureIpc, MediaCaptureSurface } from '../../../shared/app/mediaCapture';
 import { StartupFailureSource } from '../../../shared/app/startupFailure';
-import { DEFAULT_MAIN_WINDOW_SIZE } from '../../../shared/app/windowGeometry';
 import {
   BROWSER_GUEST_COMMAND_CHANNEL,
   BROWSER_IMPORTED_PROFILE_PARTITION,
@@ -74,6 +73,7 @@ import {
   shouldOpenMainWindowLinkExternally,
   shouldPromptBrowserPanelPermission,
 } from './browserPanelSecurity';
+import { getMainWindowGeometry } from './mainWindowGeometry';
 import {
   shouldAllowAudioMediaCheck,
   shouldAllowAudioMediaRequest,
@@ -152,7 +152,7 @@ const isSameCaptureFrame = (
 export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWindow => {
   let workspaceManager: WorkspaceWindowManager | undefined;
   const mainWindow = new BrowserWindow({
-    ...DEFAULT_MAIN_WINDOW_SIZE,
+    ...getMainWindowGeometry(),
     title: options.appName,
     icon: options.getIconPath(),
     ...getWindowChromeOptions(options.isMac, options.isWindows, options.getTitleBarOverlay()),
@@ -200,7 +200,6 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
   }
 
   mainWindow.setMenu(null);
-  mainWindow.setMinimumSize(800, 600);
   let systemAudioCaptureAuthorizedUntil = 0;
   let systemAudioCaptureFrame: Electron.WebFrameMain | undefined;
   ipcMain.removeHandler(MediaCaptureIpc.ArmSystemAudio);

@@ -105,8 +105,8 @@ const ProviderRequestHeadersModal: React.FC<ProviderRequestHeadersModalProps> = 
   return (
     <Modal
       onClose={onClose}
-      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
-      className="mx-4 w-full max-w-xl rounded-2xl border border-border bg-surface p-5 shadow-2xl"
+      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="max-h-full w-full min-w-0 max-w-xl overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-2xl"
     >
       <div
         ref={dialogRef}
@@ -116,7 +116,7 @@ const ProviderRequestHeadersModal: React.FC<ProviderRequestHeadersModalProps> = 
         tabIndex={-1}
         className="outline-none"
       >
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <h2 id={titleId} className="text-base font-semibold text-foreground">
               {i18nService.t('providerHeadersTitle')}
@@ -128,7 +128,7 @@ const ProviderRequestHeadersModal: React.FC<ProviderRequestHeadersModalProps> = 
           <button
             type="button"
             onClick={() => setShowValues(current => !current)}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border-input px-2.5 text-xs text-secondary hover:text-foreground"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border-input px-2.5 text-xs text-secondary hover:text-foreground"
             aria-pressed={showValues}
           >
             {showValues ? (

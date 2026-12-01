@@ -11,7 +11,7 @@ import { StartupFailureSource } from '../../../shared/app/startupFailure';
 
 const electronMocks = vi.hoisted(() => ({
   app: { getAppPath: () => '/packaged' }, createWindow: vi.fn(), reportFailure: vi.fn(),
-  registerDiagnostics: vi.fn(),
+  registerDiagnostics: vi.fn(), getPrimaryDisplay: vi.fn(),
 }));
 vi.mock('electron', () => ({
   app: electronMocks.app,
@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
       return electronMocks.createWindow(options);
     }
   },
+  screen: { getPrimaryDisplay: electronMocks.getPrimaryDisplay },
 }));
 vi.mock('./contentSecurityPolicy', () => ({ registerContentSecurityPolicy: vi.fn() }));
 vi.mock('./appWindowFailure', () => ({ registerAppWindowDiagnostics: electronMocks.registerDiagnostics }));
@@ -57,6 +58,7 @@ let window: ReturnType<typeof makeWindow>;
 beforeEach(() => {
   window = makeWindow();
   electronMocks.createWindow.mockReturnValue(window);
+  electronMocks.getPrimaryDisplay.mockReturnValue({ workAreaSize: { width: 1920, height: 1040 } });
   electronMocks.registerDiagnostics.mockReturnValue(electronMocks.reportFailure);
   vi.mocked(loadPackagedRenderer).mockResolvedValue(true);
 });
@@ -129,6 +131,19 @@ test('directly presents the standalone bootstrap with a restrictive policy and n
     window.webContents.emit(event, { preventDefault });
     expect(preventDefault).toHaveBeenCalledOnce();
   }
+});
+
+test('fits both startup windows in a small desktop work area', async () => {
+  electronMocks.getPrimaryDisplay.mockReturnValue({ workAreaSize: { width: 768, height: 480 } });
+  const devOptions = { ...options, isDev: true };
+
+  await createStartupBootstrapWindow(devOptions).loaded;
+  await createInitializationWindow(devOptions).loaded;
+
+  expect(electronMocks.createWindow.mock.calls.map(([geometry]) => geometry)).toEqual([
+    expect.objectContaining({ width: 768, height: 480, minWidth: 768, minHeight: 480 }),
+    expect.objectContaining({ width: 768, height: 480, minWidth: 768, minHeight: 480 }),
+  ]);
 });
 
 test('leaves a failed optional initialization page hidden without showing a dialog', async () => {

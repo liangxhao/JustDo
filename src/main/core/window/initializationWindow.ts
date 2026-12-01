@@ -3,10 +3,10 @@ import path from 'path';
 
 import { initializationWindowArguments } from '../../../shared/app/initialization';
 import { StartupFailureSource } from '../../../shared/app/startupFailure';
-import { DEFAULT_MAIN_WINDOW_SIZE } from '../../../shared/app/windowGeometry';
 import { registerAppWindowDiagnostics } from './appWindowFailure';
 import { isAllowedMainWindowNavigation } from './browserPanelSecurity';
 import { registerContentSecurityPolicy } from './contentSecurityPolicy';
+import { getMainWindowGeometry } from './mainWindowGeometry';
 import { loadPackagedRenderer } from './renderer/packagedRendererLoader';
 import { registerStartupEntryClock } from './startupEntryClock';
 import { registerStartupWindowPresentation } from './startupWindowPresentation';
@@ -31,9 +31,7 @@ export function createInitializationWindow(options: {
   getEntryStartedAt?: () => number;
 }): InitializationWindow {
   const window = new BrowserWindow({
-    ...DEFAULT_MAIN_WINDOW_SIZE,
-    minWidth: 800,
-    minHeight: 600,
+    ...getMainWindowGeometry(),
     title: options.appName,
     frame: !options.isWindows,
     titleBarStyle: options.isWindows ? 'hidden' : undefined,

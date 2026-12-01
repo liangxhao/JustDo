@@ -108,6 +108,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [showBatchDeleteConfirm, setShowBatchDeleteConfirm] = useState(false);
   const isHomePanelVisible = activeView === SidebarView.Home && !isCollapsed;
   const sessionListResize = useSessionListResize(isHomePanelVisible);
+  const canResizeSessionList = sessionListResize.minWidth < sessionListResize.maxWidth;
 
   useEffect(() => {
     const handleSearch = () => {
@@ -331,25 +332,31 @@ const Sidebar: React.FC<SidebarProps> = ({
           aria-valuemin={sessionListResize.minWidth}
           aria-valuemax={sessionListResize.maxWidth}
           aria-valuenow={sessionListResize.width}
-          tabIndex={isHomePanelVisible ? 0 : -1}
+          aria-disabled={!canResizeSessionList || undefined}
+          tabIndex={isHomePanelVisible && canResizeSessionList ? 0 : -1}
           onPointerDown={sessionListResize.beginResize}
           onKeyDown={sessionListResize.handleKeyDown}
-          className="non-draggable absolute inset-y-0 right-0 z-20 w-1.5 cursor-col-resize touch-none hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none"
+          className={`non-draggable absolute inset-y-0 right-0 z-20 w-1.5 ${
+            canResizeSessionList
+              ? 'cursor-col-resize touch-none hover:bg-primary/20 focus-visible:bg-primary/30 focus-visible:outline-none'
+              : ''
+          }`}
         />
         {sessionListStatus !== 'loading' && (
-          <div className="px-2.5 pt-2 pb-1.5">
-            <div className="flex items-center gap-1">
+          <div className="shrink-0 px-1.5 pt-2 pb-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => navigateFromRail(onNewChat)}
-                className={`relative min-w-0 flex-1 inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors ${
+                title={i18nService.t('newChat')}
+                className={`relative min-w-0 flex-auto inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-sm font-medium transition-colors ${
                   activeView === SidebarView.Home
                     ? 'text-primary hover:bg-surface'
                     : 'text-secondary hover:text-foreground hover:bg-surface'
                 }`}
               >
-                <ComposeIcon className="h-4 w-4" />
-                {i18nService.t('newChat')}
+                <ComposeIcon className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 truncate">{i18nService.t('newChat')}</span>
               </button>
               <button
                 type="button"
@@ -358,7 +365,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                   onShowCowork();
                   setIsSearchOpen(true);
                 }}
-                className="non-draggable h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-secondary hover:text-foreground hover:bg-surface-raised transition-colors"
+                className="non-draggable ml-auto h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-secondary hover:text-foreground hover:bg-surface-raised transition-colors"
                 aria-label={i18nService.t('search')}
                 title={i18nService.t('search')}
               >
@@ -393,8 +400,8 @@ const Sidebar: React.FC<SidebarProps> = ({
           />
         </div>
         {isBatchMode ? (
-          <div className="px-3 pb-3 pt-1 flex items-center justify-between">
-            <label className="flex items-center gap-2 cursor-pointer text-sm text-secondary">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-3 pt-1">
+            <label className="flex items-center gap-2 whitespace-nowrap cursor-pointer text-sm text-secondary">
               <input
                 type="checkbox"
                 checked={
@@ -405,12 +412,12 @@ const Sidebar: React.FC<SidebarProps> = ({
               />
               {i18nService.t('batchSelectAll')}
             </label>
-            <div className="flex items-center gap-2">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-1 whitespace-nowrap">
               <button
                 type="button"
                 onClick={handleBatchDeleteClick}
                 disabled={visibleSelection.size === 0}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium rounded-lg transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 text-sm font-medium rounded-lg transition-colors ${
                   visibleSelection.size > 0
                     ? 'bg-red-500 hover:bg-red-600 text-white'
                     : 'bg-gray-200 dark:bg-gray-700 text-gray-400 dark:text-gray-500 cursor-not-allowed'
@@ -422,7 +429,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={handleExitBatchMode}
-                className="px-3 py-1.5 text-sm font-medium rounded-lg text-secondary hover:bg-surface-raised transition-colors"
+                className="px-2 py-1.5 text-sm font-medium rounded-lg text-secondary hover:bg-surface-raised transition-colors"
               >
                 {i18nService.t('batchCancel')}
               </button>

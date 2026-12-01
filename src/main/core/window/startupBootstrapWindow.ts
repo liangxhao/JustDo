@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { app, BrowserWindow } from 'electron';
 
-import { DEFAULT_MAIN_WINDOW_SIZE } from '../../../shared/app/windowGeometry';
+import { getMainWindowGeometry } from './mainWindowGeometry';
 import { inlineApplicationScriptHashes } from './renderer/applicationContentSecurityPolicy';
 import { readPackagedStartupDocument } from './renderer/applicationRendererHost';
 import { registerStartupWindowPresentation } from './startupWindowPresentation';
@@ -40,9 +40,7 @@ export function createStartupBootstrapWindow(options: {
   onReady: (window: BrowserWindow) => void;
 }): { window: BrowserWindow; loaded: Promise<void> } {
   const window = new BrowserWindow({
-    ...DEFAULT_MAIN_WINDOW_SIZE,
-    minWidth: 800,
-    minHeight: 600,
+    ...getMainWindowGeometry(),
     title: options.appName,
     frame: !options.isWindows,
     titleBarStyle: options.isWindows ? 'hidden' : undefined,
