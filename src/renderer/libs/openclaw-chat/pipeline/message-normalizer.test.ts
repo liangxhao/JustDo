@@ -348,6 +348,7 @@ describe('normalizeMessage assistant media', () => {
           kind: 'document',
           label: 'report.pdf',
           mimeType: 'application/pdf',
+          inferredFromMedia: true,
         },
       },
     ]);
@@ -368,6 +369,7 @@ describe('normalizeMessage assistant media', () => {
           kind: 'document',
           label: 'report.pdf',
           mimeType: 'application/pdf',
+          inferredFromMedia: true,
         },
       },
     ]);
@@ -387,6 +389,7 @@ describe('normalizeMessage assistant media', () => {
           kind: 'document',
           label: 'container',
           mimeType: undefined,
+          inferredFromMedia: true,
         },
       },
     ]);
@@ -473,6 +476,7 @@ describe('normalizeMessage assistant media', () => {
           kind: 'document',
           label: 'result.py',
           mimeType: undefined,
+          inferredFromMedia: true,
         },
       },
       {
@@ -491,6 +495,7 @@ describe('normalizeMessage assistant media', () => {
           kind: 'document',
           label: 'remote.pdf',
           mimeType: 'application/pdf',
+          inferredFromMedia: true,
         },
       },
     ]);
@@ -512,6 +517,7 @@ describe('normalizeMessage assistant media', () => {
           kind: 'document',
           label: 'never-created.txt',
           mimeType: 'text/plain',
+          inferredFromMedia: true,
         },
       },
     ]);
@@ -540,6 +546,7 @@ describe('normalizeMessage assistant media', () => {
       } },
       { type: 'attachment', attachment: {
         url: 'C:/project/available.pdf', kind: 'document', label: 'available.pdf', mimeType: 'application/pdf',
+        inferredFromMedia: true,
       } },
     ]);
   });

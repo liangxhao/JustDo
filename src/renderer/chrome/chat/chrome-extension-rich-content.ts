@@ -1,7 +1,7 @@
 import {
   type AssistantDeliverable,
-  getChromeAssistantDeliverables,
   getChromeDeliveryMediaUrls,
+  selectChromeAssistantDeliverables,
 } from '@shared/chrome/chromeExtensionDeliverables';
 import {
   isInvalidManagedAssistantDelivery,
@@ -202,8 +202,10 @@ export function renderRichContent(
   }
   const raw = entry.rawMessage ?? { role: entry.role, content: entry.text };
   const content = normalizeMessage(raw).content.slice();
+  const selection = entry.role === 'assistant' ? selectChromeAssistantDeliverables(raw) : null;
+  const superseded = new Set(Array.from(selection?.managedByOriginal?.values() ?? [], deliveryReference));
   const deliverables = new Map<string, AssistantDeliverable>();
-  for (const delivery of entry.role === 'assistant' ? getChromeAssistantDeliverables(raw) : []) {
+  for (const delivery of selection?.deliverables ?? []) {
     const reference = deliveryReference(delivery.source);
     if (!deliverables.has(reference)) deliverables.set(reference, delivery);
   }
@@ -244,25 +246,37 @@ export function renderRichContent(
     entry.role === 'user' || entry.role === 'assistant' ? openMessageFile : undefined;
   const incomplete = entry.role === 'assistant' && isIncompleteFileLinkSource(entry);
   let images: HTMLElement | null = null;
-  type DocumentCard = { node: HTMLElement; name: string; managed: boolean };
+  type DocumentCard = { delivery: AssistantDeliverable; managed: boolean };
   const documentCards: DocumentCard[] = [];
+  const renderDocumentCard = (card: DocumentCard, iconOnly = false) => {
+    const node = document.createElement('div');
+    renderDelivery(node, card.delivery, openDelivery, iconOnly);
+    return node;
+  };
   const flushDocumentCards = () => {
     if (!documentCards.length) return;
     const groups = new Map<string, { cards: DocumentCard[]; mixedSources: boolean }>();
     for (const card of documentCards) {
-      const group = groups.get(card.name);
+      const group = groups.get(card.delivery.name);
       if (group) {
         group.mixedSources ||= card.managed !== group.cards[0].managed;
         group.cards.push(card);
-      } else groups.set(card.name, { cards: [card], mixedSources: false });
+      } else groups.set(card.delivery.name, { cards: [card], mixedSources: false });
     }
     for (const card of documentCards) {
-      const group = groups.get(card.name);
-      if (!group?.mixedSources) host.append(card.node);
+      const group = groups.get(card.delivery.name);
+      if (!group?.mixedSources) host.append(renderDocumentCard(card));
       else if (card === group.cards[0]) {
         const options = document.createElement('div');
         options.className = 'chrome-delivery-options';
-        options.append(...group.cards.map(item => item.node));
+        if (openDelivery && group.cards.length === 2) {
+          const [first, second] = group.cards;
+          const [local, managed] = first.managed ? [second, first] : [first, second];
+          options.classList.add('chrome-delivery-options--paired');
+          options.append(renderDocumentCard(local), renderDocumentCard(managed, true));
+        } else {
+          options.append(...group.cards.map(item => renderDocumentCard(item)));
+        }
         host.append(options);
       }
     }
@@ -272,6 +286,7 @@ export function renderRichContent(
     const reference = item.type === 'attachment' ? deliveryReference(item.attachment.url) : undefined;
     const delivery = reference === undefined ? undefined : deliverables.get(reference);
     if (reference !== undefined) {
+      if (superseded.has(reference)) continue;
       if (entry.role === 'assistant' && isInvalidManagedAssistantDelivery(reference)) {
         omittedInvalidDelivery = true;
         continue;
@@ -286,9 +301,7 @@ export function renderRichContent(
         delivery?.kind === 'document' && canOpenDeliverySource(delivery.source)) {
       images = null;
       if (item.attachment.listMarker) flushDocumentCards();
-      const node = document.createElement('div');
-      renderDelivery(node, delivery, openDelivery);
-      documentCards.push({ node, name: delivery.name, managed: Boolean(parseManagedOutgoingMediaSource(deliveryReference(delivery.source))) });
+      documentCards.push({ delivery, managed: Boolean(parseManagedOutgoingMediaSource(deliveryReference(delivery.source))) });
       continue;
     }
     flushDocumentCards();
@@ -308,7 +321,7 @@ export function renderRichContent(
       images.style.setProperty('--image-columns', String(images.childElementCount));
       hydrateImage(
         img,
-        delivery ? unwrapAssistantDeliverableSource(delivery.source) : item.attachment.url,
+        delivery?.previewSource ?? (delivery ? unwrapAssistantDeliverableSource(delivery.source) : item.attachment.url),
         loadImage,
         Boolean(delivery && openDelivery),
       );
@@ -392,17 +405,22 @@ function renderDelivery(
   host: HTMLElement,
   delivery: AssistantDeliverable,
   openDelivery?: (source: string) => Promise<void>,
+  iconOnly = false,
 ) {
   const document = host.ownerDocument;
   const button = openDelivery ? document.createElement('button') : null;
   const card = button ?? document.createElement('div');
   const managed = Boolean(parseManagedOutgoingMediaSource(deliveryReference(delivery.source)));
   card.className = 'chrome-delivery-card';
-  card.title = delivery.name;
+  const action = i18nService.t(managed ? 'messageDownload' : 'coworkOpenAttachment');
+  if (iconOnly) card.classList.add('chrome-delivery-card--secondary');
+  card.title = iconOnly ? `${action} ${delivery.name}` : delivery.name;
   render(
     html`
-      ${renderMessageFileIcon(delivery.name)}
-      <span class="chrome-delivery-card__name">${delivery.name}</span>
+      ${iconOnly ? '' : html`
+        ${renderMessageFileIcon(delivery.name)}
+        <span class="chrome-delivery-card__name">${delivery.name}</span>
+      `}
       ${button ? html`<span class="chrome-delivery-card__action" aria-hidden="true">
         ${renderAttachmentActionIcon(managed)}
       </span>` : ''}
@@ -413,7 +431,7 @@ function renderDelivery(
   if (!button || !openDelivery) return;
 
   button.type = 'button';
-  button.setAttribute('aria-label', `${i18nService.t(managed ? 'messageDownload' : 'coworkOpenAttachment')} ${delivery.name}`);
+  button.setAttribute('aria-label', `${action} ${delivery.name}`);
   const status = document.createElement('span');
   status.className = 'chrome-delivery-card__status';
   status.setAttribute('role', 'status');

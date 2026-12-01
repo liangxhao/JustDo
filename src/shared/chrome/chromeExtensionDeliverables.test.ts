@@ -65,6 +65,22 @@ describe('assistant deliverables', () => {
     })).toEqual(expected);
   });
 
+  it('keeps both originals when the manifest accounts for a managed success and an explicit failure', () => {
+    const report = './out/report.pdf';
+    const appendix = './out/appendix.pdf';
+    const managed = '/api/chat/media/outgoing/agent%3Amain%3Atest/fd19f214-a8c8-419f-9e5b-4ca8b53520c3/full';
+    const success = { type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url: managed } };
+    const message = { role: 'assistant', openclawDelivery: { mediaUrls: [report, appendix] } };
+
+    expect(getChromeAssistantDeliverables({
+      ...message,
+      content: [success, { type: 'attachment_error', attachment: { kind: 'document', label: 'appendix.pdf', code: 'file-not-found' } }],
+    }).map(item => item.source)).toEqual([report, appendix]);
+
+    expect(getChromeAssistantDeliverables({ ...message, content: [success] }).map(item => item.source))
+      .toEqual([managed, report, appendix]);
+  });
+
   it('keeps a local document when a same-name managed file is a different kind', () => {
     const local = './out/report.pdf';
     const managed = '/api/chat/media/outgoing/agent%3Amain%3Atest/fd19f214-a8c8-419f-9e5b-4ca8b53520c3/full';

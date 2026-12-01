@@ -1280,7 +1280,7 @@ describe('renderMessageBlock', () => {
     expect(dispatchEvent).not.toHaveBeenCalled();
   });
 
-  test('groups same-name local and managed documents while keeping both actions', async () => {
+  test('shows one filename for same-name local and managed documents while keeping both actions', async () => {
     const sessionKey = 'agent:main:fixture';
     const filePath = 'C:/workspace/report.pdf';
     const source = '/api/chat/media/outgoing/agent%3Amain%3Afixture/11111111-1111-4111-8111-111111111111/full';
@@ -1301,8 +1301,9 @@ describe('renderMessageBlock', () => {
 
     const template = renderMessageBlock(group, { sessionKey });
     const rendered = stringifyTemplate(template);
-    expect(rendered).toContain('message-attachments--alternatives');
-    expect(rendered.match(/class="message-attachment"/g)).toHaveLength(2);
+    expect(rendered).toContain('message-attachments--paired');
+    expect(rendered.match(/class="message-attachment__name"/g)).toHaveLength(1);
+    expect(rendered).toContain('message-attachment--secondary');
     expect(rendered).not.toMatch(/本地文件|托管副本|disabled/);
     const [open, , save] = collectTemplateFunctions(template);
     await open(new Event('click'));
@@ -1318,6 +1319,82 @@ describe('renderMessageBlock', () => {
     expect(linked.match(/class="message-attachment"/g)).toHaveLength(1);
   });
 
+  test.each([undefined, 'report'])('keeps the named attachment when MEDIA repeats its managed address (artifact: %s)', artifactId => {
+    const source = '/api/chat/media/outgoing/agent%3Amain%3Afixture/11111111-1111-4111-8111-111111111111/full';
+    const group = createGroup('assistant');
+    group.messages[0].message = {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: `MEDIA:${source}\nMEDIA:"${source}"` },
+        { type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url: source, artifactId } },
+      ],
+    };
+
+    const rendered = stringifyTemplate(renderMessageBlock(group));
+
+    expect(rendered.match(/class="message-attachment__name"/g)).toHaveLength(1);
+    expect(rendered).toContain('report.pdf');
+  });
+
+  test('keeps the native thumbnail when a MEDIA line repeats an SVG reference', () => {
+    const source = './chart.svg';
+    const group = createGroup('assistant');
+    group.messages[0].message = {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: `MEDIA:${source}` },
+        { type: 'image', url: source, alt: 'Quarterly chart' },
+      ],
+    };
+
+    const rendered = stringifyTemplate(renderMessageBlock(group, { workingDirectory: 'C:/workspace' }));
+
+    expect(rendered.match(/class="chat-bubble__image"/g)).toHaveLength(1);
+    expect(rendered).toContain('alt=Quarterly chart');
+    expect(rendered).not.toContain('class="message-attachment"');
+  });
+
+  test('retains the native label for a numbered MEDIA reference with an inferred MIME type', async () => {
+    const source = 'C:/workspace/output.pdf';
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('window', { dispatchEvent });
+    const group = createGroup('assistant');
+    group.messages[0].message = {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: `1. MEDIA:${source}\n2. MEDIA:${source}` },
+        { type: 'attachment', attachment: { kind: 'document', label: 'Quarterly report.pdf', url: source } },
+      ],
+    };
+
+    const template = renderMessageBlock(group);
+    const rendered = stringifyTemplate(template);
+    const markers = [...rendered.matchAll(/class="message-attachment-list-item__marker"[^>]*>\s*(\d+\.)/g)];
+
+    expect(markers.map(match => match[1])).toEqual(['1.', '2.']);
+    expect(rendered.match(/class="message-attachment__name">Quarterly report\.pdf/g)).toHaveLength(2);
+    await collectTemplateFunctions(template)[0](new Event('click'));
+    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined },
+    }));
+  });
+
+  test('opens the exact local path when quoted and unquoted MEDIA lines repeat it', async () => {
+    const filePath = 'C:/workspace/report.pdf';
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('window', { dispatchEvent });
+    const group = createGroup('assistant');
+    group.messages[0].message = { role: 'assistant', content: `MEDIA:"${filePath}"\nMEDIA:${filePath}` };
+
+    const template = renderMessageBlock(group);
+
+    expect(stringifyTemplate(template).match(/class="message-attachment__name"/g)).toHaveLength(1);
+    await collectTemplateFunctions(template)[0](new Event('click'));
+    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined },
+    }));
+  });
+
   test('keeps numbered MEDIA entries in order when a same-name managed document follows the list', () => {
     const group = createGroup('assistant');
     group.messages[0].message = {
@@ -1329,6 +1406,7 @@ describe('renderMessageBlock', () => {
             '1. MEDIA:C:/workspace/draft/report.pdf',
             '2. MEDIA:C:/workspace/appendix.pdf',
             '3. MEDIA:C:/workspace/final/report.pdf',
+            '4. MEDIA:C:/workspace/final/report.pdf',
           ].join('\n'),
         },
         {
@@ -1345,8 +1423,8 @@ describe('renderMessageBlock', () => {
     const rendered = stringifyTemplate(renderMessageBlock(group));
 
     const markers = [...rendered.matchAll(/class="message-attachment-list-item__marker"[^>]*>\s*(\d+\.)/g)];
-    expect(markers.map(match => match[1])).toEqual(['1.', '2.', '3.']);
-    expect(rendered.match(/class="message-attachment"/g)).toHaveLength(4);
+    expect(markers.map(match => match[1])).toEqual(['1.', '2.', '3.', '4.']);
+    expect(rendered.match(/class="message-attachment"/g)).toHaveLength(5);
   });
 
   test.each([

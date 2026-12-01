@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { getChromeAssistantDeliverables, getChromeDeliveryMediaUrls } from '../../shared/chrome/chromeExtensionDeliverables';
+import { getChromeAssistantDeliverables, getChromeDeliveryMediaUrls, selectChromeAssistantDeliverables } from '../../shared/chrome/chromeExtensionDeliverables';
 import type { ChromeExtensionMessageDisplay } from '../../shared/chrome/chromeExtensionDisplay';
 import type { ChromeExtensionStreamEvent } from '../../shared/chrome/chromeExtensionStream';
 import { parseCoworkAttachments } from '../../shared/cowork/attachments';
@@ -70,10 +70,14 @@ import type {
 } from './chromeAppServerTypes';
 import {
   CHROME_MANAGED_DELIVERY_MIME_TYPES,
+  ChromeDeliveryOpenError,
+  ChromeDeliveryOpenStage,
+  isChromeLocalDeliveryUnavailable,
   isChromeOpenableFileMode,
   isChromeOpenableFilePath,
   openStagedChromeDelivery,
   resolveChromeLocalDelivery,
+  runChromeDeliveryOpenStage,
 } from './chromeExtensionDelivery';
 import { readChromeExtensionHistoryDisplay, readChromeQuestionResult } from './chromeExtensionHistoryDisplay';
 import { ChromeExtensionQuestions } from './chromeExtensionQuestions';
@@ -375,12 +379,12 @@ const extractChromeExtensionHistoryEntries = (messages: unknown[]): ExtensionHis
       // and appends embedded tools. The extension process timeline instead needs
       // the original content-block order and one countable entry per block.
       const originalSources = getChromeDeliveryMediaUrls(message);
-      const deliverables = getChromeAssistantDeliverables(message);
+      const { deliverables, managedByOriginal } = selectChromeAssistantDeliverables(message);
       const hasDelivery = deliverables.length > 0;
       const deliveredSources = new Set(deliverables.map(deliverable => deliverable.source));
       // Earlier text can still mention the original MEDIA aliases. Keep both
       // forms out of those segments so only the final delivery row shows files.
-      const omittedSources = [...new Set([...originalSources, ...deliveredSources])];
+      const omittedSources = [...new Set([...originalSources, ...deliveredSources, ...(managedByOriginal?.values() ?? [])])];
       const omittedReferences = new Set(omittedSources.map(unwrapAssistantDeliverableSource));
       const omittedDelivery = hasDelivery ? { openclawDelivery: { mediaUrls: omittedSources } } : {};
       const entries = message.content.flatMap((block, index) => {
@@ -443,6 +447,7 @@ const extractChromeExtensionHistoryEntries = (messages: unknown[]): ExtensionHis
             label: deliverable.name,
             url: deliverable.source,
             ...(deliverable.mimeType ? { mimeType: deliverable.mimeType } : {}),
+            ...(deliverable.previewSource ? { previewSource: deliverable.previewSource } : {}),
           },
         }));
         entries.push(
@@ -941,7 +946,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
     if (await openPath(prepared.filePath)) throw new Error('System app did not open the message file.');
   }
 
-  async openDelivery(sessionId: string, source: string, assertPeerCurrent: () => void): Promise<void> {
+  async openDelivery(sessionId: string, source: string, assertPeerCurrent: () => void, sourceId?: string): Promise<void> {
     const session = this.requireChromeSession(sessionId);
     const identity = chromeHistoryIdentity(session);
     const runtime = this.deps.getRuntime();
@@ -962,62 +967,88 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         throw new Error('Conversation changed while opening delivery.');
       }
     };
-    const describe = async () => {
+    const describe = () => runChromeDeliveryOpenStage(ChromeDeliveryOpenStage.NativeIdentity, async () => {
       assertCurrent();
       const result = await client.request<{
         session?: { key?: string; sessionId?: string; lifecycleRevision?: string } | null;
       }>('sessions.describe', { key: sessionKey });
       assertCurrent();
       return result?.session;
-    };
+    });
     const native = await describe();
     if (native?.key !== sessionKey || !native.sessionId || !native.lifecycleRevision ||
         (session.historyBinding && (session.historyBinding.sessionKey !== sessionKey ||
           session.historyBinding.nativeSessionId !== native.sessionId))) {
-      throw new Error('Native conversation identity is unavailable.');
+      throw new ChromeDeliveryOpenError(ChromeDeliveryOpenStage.NativeIdentity, 'Native conversation identity is unavailable.');
     }
     const verifyNative = async () => {
       const current = await describe();
       if (current?.key !== native.key || current.sessionId !== native.sessionId ||
           current.lifecycleRevision !== native.lifecycleRevision) {
-        throw new Error('Native conversation changed while opening delivery.');
+        throw new ChromeDeliveryOpenError(ChromeDeliveryOpenStage.NativeIdentity, 'Native conversation changed while opening delivery.');
       }
     };
 
-    const messages = await this.getMessages(sessionId, { forceFullSnapshot: true });
+    const messages = await runChromeDeliveryOpenStage(ChromeDeliveryOpenStage.NativeHistory, () =>
+      this.readHistory(sessionId, { forceFullSnapshot: true }));
     await verifyNative();
-    const delivery = messages.flatMap(message =>
-      message.role === 'assistant'
-        ? getChromeAssistantDeliverables(message.rawMessage ?? { role: message.role, text: message.text })
-        : [],
-    ).find(candidate => candidate.source === source);
-    if (!delivery) throw new Error('Delivery is not referenced in this conversation.');
+    const matches = messages.flatMap(({ message }) => {
+      const delivery = extractChromeExtensionHistoryEntries([message]).flatMap(entry =>
+        entry.role === 'assistant'
+          ? getChromeAssistantDeliverables(entry.rawMessage ?? { role: entry.role, text: entry.text })
+          : [],
+      ).find(candidate => candidate.source === source);
+      if (!delivery) return [];
+      return [{ delivery, message }];
+    });
+    // The source can be reused across replies. Only one exact native row may
+    // provide the managed copy for a click on a persisted card.
+    const owners = sourceId ? matches.filter(({ message }) =>
+      readChromeExtensionHistoryDisplay(message).display?.sourceId === sourceId) : [];
+    const owner = owners.length === 1 ? owners[0] : undefined;
+    const delivery = (owner ?? matches[0])?.delivery;
+    if (!delivery) throw new ChromeDeliveryOpenError(ChromeDeliveryOpenStage.Reference, 'Delivery is not referenced in this conversation.');
 
     const openCurrent = async (filePath: string, assertFileCurrent: () => void) => {
       await verifyNative();
       assertCurrent();
       assertFileCurrent();
-      if (await openPath(filePath)) throw new Error('System app did not open the delivery.');
+      await runChromeDeliveryOpenStage(ChromeDeliveryOpenStage.SystemOpen, async () => {
+        if (await openPath(filePath)) throw new Error('System app did not open the delivery.');
+      });
     };
-    const reference = unwrapAssistantDeliverableSource(delivery.source);
+    let reference = unwrapAssistantDeliverableSource(delivery.source);
     if (!parseManagedOutgoingMediaSource(reference)) {
-      const local = await resolveChromeLocalDelivery(reference, session.cwd);
-      await openCurrent(local.filePath, local.assertCurrent);
-      return;
+      const local = await runChromeDeliveryOpenStage(ChromeDeliveryOpenStage.LocalFile, () =>
+        resolveChromeLocalDelivery(reference, session.cwd).catch((error: unknown) => {
+          if (!isChromeLocalDeliveryUnavailable(error) || !owner) throw error;
+          const managedSource = selectChromeAssistantDeliverables(owner.message).managedByOriginal?.get(source);
+          if (!managedSource) throw error;
+          return { managedSource };
+        }));
+      if ('filePath' in local) {
+        await runChromeDeliveryOpenStage(ChromeDeliveryOpenStage.LocalFile, () =>
+          openCurrent(local.filePath, local.assertCurrent));
+        return;
+      }
+      await verifyNative();
+      reference = local.managedSource;
     }
     const { readManagedDelivery, managedDeliveryDirectory } = this.deps;
     if (!readManagedDelivery || !managedDeliveryDirectory || !parseManagedOutgoingMediaSource(reference, sessionKey)) {
-      throw new Error('Gateway delivery is unavailable for this conversation.');
+      throw new ChromeDeliveryOpenError(ChromeDeliveryOpenStage.ManagedCopy, 'Gateway delivery is unavailable for this conversation.');
     }
-    const managed = await readManagedDelivery({
-      source: reference, sessionKey, acceptedMimeTypes: CHROME_MANAGED_DELIVERY_MIME_TYPES,
+    await runChromeDeliveryOpenStage(ChromeDeliveryOpenStage.ManagedCopy, async () => {
+      const managed = await readManagedDelivery({
+        source: reference, sessionKey, acceptedMimeTypes: CHROME_MANAGED_DELIVERY_MIME_TYPES,
+      });
+      assertCurrent();
+      await openStagedChromeDelivery(managedDeliveryDirectory, managed, delivery.name, filePath =>
+        openCurrent(filePath, managed.assertCurrent));
     });
-    assertCurrent();
-    await openStagedChromeDelivery(managedDeliveryDirectory, managed, delivery.name, filePath =>
-      openCurrent(filePath, managed.assertCurrent));
   }
 
-  async getMessages(sessionId: string, options: { forceFullSnapshot?: boolean } = {}) {
+  private async readHistory(sessionId: string, options: { forceFullSnapshot?: boolean }) {
     this.requireChromeSession(sessionId);
     const runtime = this.deps.getRuntime();
     if (!runtime) throw new Error('OpenClaw runtime is unavailable.');
@@ -1091,6 +1122,11 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
       if (next < 0) projected.push(row);
       else projected.splice(next, 0, row);
     }
+    return projected;
+  }
+
+  async getMessages(sessionId: string, options: { forceFullSnapshot?: boolean } = {}) {
+    const projected = await this.readHistory(sessionId, options);
     return projected.flatMap(({ message, pendingInput }) =>
       extractChromeExtensionHistoryEntries([message]).map(entry => {
         const metadata = entry.metadata;

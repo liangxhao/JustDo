@@ -61,8 +61,8 @@ const messageRenderer = createMessageRenderer(messages, {
   processDetailsButton: document.getElementById('processDetails'),
   readImage: async (threadId, source) =>
     (await client.request('chrome/thread/image', { threadId, source })).dataUrl,
-  openDelivery: (threadId, source) =>
-    openThreadFile('chrome/thread/openDelivery', { threadId, source }),
+  openDelivery: (threadId, source, sourceId) =>
+    openThreadFile('chrome/thread/openDelivery', { threadId, source, ...(sourceId ? { sourceId } : {}) }),
   openMessageFile: (threadId, link) =>
     openThreadFile('chrome/thread/openMessageFile', { threadId, link }),
 });

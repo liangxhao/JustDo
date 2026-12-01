@@ -29,6 +29,7 @@ import type {
   ChromeExtensionThread,
   ChromeExtensionTurnState,
 } from './chromeAppServerTypes';
+import { ChromeDeliveryOpenError } from './chromeExtensionDelivery';
 import { readThreadImage } from './chromeExtensionImage';
 import type { ChromeWebLaunchService } from './chromeWebLaunchService';
 import { type ChromeWorkspaceScope,ChromeWorkspaceSelections } from './chromeWorkspaceSelections';
@@ -571,16 +572,22 @@ export class ChromeAppServerHub {
   private async openDelivery(peer: ChromePeer, params: AppServerParams): Promise<AppServerResult> {
     const threadId = this.threadId(params);
     const source = optionalString(params, 'source');
+    const sourceId = optionalString(params, 'sourceId');
     if (!source || source.length > 4096 || /[\x00-\x1f\x7f]/u.test(source)) {
       invalidParams('Invalid delivery reference.');
+    }
+    if (sourceId !== undefined && (!sourceId.trim() || sourceId.length > 512 || /[\x00-\x1f\x7f]/u.test(sourceId))) {
+      invalidParams('Invalid delivery message identity.');
     }
     try {
       if (!this.api.openDelivery) throw new Error('Delivery opening unavailable.');
       const assertCurrent = this.subscriptionScope(peer, threadId, 'Subscribe to the conversation before opening its deliveries.');
-      await this.api.openDelivery(threadId, source, assertCurrent);
+      await this.api.openDelivery(threadId, source, assertCurrent, sourceId);
       return { opened: true };
-    } catch {
+    } catch (error) {
       // Native file and Gateway failures can include local paths or transport details.
+      const stage = error instanceof ChromeDeliveryOpenError ? error.stage : 'request';
+      console.warn(`[ChromeDelivery] Attachment open failed ${JSON.stringify({ stage })}`);
       throw new Error('Unable to open this delivery.');
     }
   }

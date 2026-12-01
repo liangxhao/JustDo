@@ -2126,6 +2126,32 @@ export const chatStyles = [
       opacity: 1;
     }
 
+    .message-attachments--paired {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 0;
+      width: fit-content;
+      max-width: 100%;
+      border: 1px solid color-mix(in srgb, var(--justdo-chat-text, #1a1a1a) 10%, transparent);
+      border-radius: 10px;
+    }
+
+    .message-attachments--paired .message-attachment {
+      border-color: transparent;
+      background: none;
+    }
+
+    .message-attachments--paired .message-attachment:hover {
+      background: color-mix(in srgb, var(--justdo-chat-text, #1a1a1a) 7%, transparent);
+    }
+
+    .message-attachment--secondary {
+      flex: 0 0 auto;
+      min-width: 36px;
+      justify-content: center;
+    }
+
     .mermaid-toggle {
       display: inline-flex;
       align-items: center;

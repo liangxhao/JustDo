@@ -1061,7 +1061,7 @@ describe('ChromeExtensionChatController', () => {
   });
 
   it.each([false, true])(
-    'keeps one native delivery with exact file metadata after content blocks (fallback text: %s)',
+    'keeps one delivery of the original files after content blocks (fallback text: %s)',
     async fallbackText => {
       const managed = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
       const managedImage = '/api/chat/media/outgoing/agent%3Amain/22222222-2222-4222-8222-222222222222/full';
@@ -1113,27 +1113,29 @@ describe('ChromeExtensionChatController', () => {
           {
             type: 'attachment',
             attachment: {
-              kind: 'image', label: 'generated.png', url: managedImage, mimeType: 'image/png',
+              kind: 'image', label: 'generated.png', url: './generated.png', mimeType: 'image/png', previewSource: managedImage,
             },
           },
           {
             type: 'attachment',
             attachment: {
-              kind: 'document', label: 'Quarterly report.pdf', url: managed, mimeType: 'application/pdf',
+              kind: 'document', label: 'Quarterly report.pdf', url: './Quarterly report.pdf', mimeType: 'application/pdf',
             },
           },
         ],
-        openclawDelivery: { mediaUrls: [managedImage, managed] },
+        openclawDelivery: delivery,
       });
     },
   );
 
-  it.each(['blocks', 'fallback', 'partial delivery'])('keeps one delivery row without an attachment failure notice (%s)', async shape => {
+  it.each(['blocks', 'fallback', 'partial delivery', 'known outcomes'])('keeps one delivery row without an attachment failure notice (%s)', async shape => {
     const local = './out/report.pdf';
-    const otherLocal = './archive/report.pdf';
+    const knownOutcomes = shape === 'known outcomes';
+    const otherLocal = knownOutcomes ? './out/appendix.pdf' : './archive/report.pdf';
+    const otherName = knownOutcomes ? 'appendix.pdf' : 'report.pdf';
     const managed = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
     const text = `Generated the report.\nMEDIA: ${local}`;
-    const partial = shape === 'partial delivery';
+    const partial = shape === 'partial delivery' || knownOutcomes;
     const controller = new ChromeExtensionChatController({
       ensureEngineRunning: vi.fn(),
       getRouter: vi.fn(),
@@ -1150,7 +1152,7 @@ describe('ChromeExtensionChatController', () => {
               { type: 'text', text: `MEDIA: ${local}` },
             ]),
             { type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url: managed } },
-            { type: 'attachment_error', attachment: { code: 'file-not-found', kind: 'document', label: 'report.pdf' } },
+            { type: 'attachment_error', attachment: { code: 'file-not-found', kind: 'document', label: otherName } },
           ],
         }] })),
       }) as never,
@@ -1175,11 +1177,11 @@ describe('ChromeExtensionChatController', () => {
     expect(messages.at(-1)).toMatchObject({
       role: 'assistant',
       rawMessage: {
-        openclawDelivery: { mediaUrls: [managed, local, ...(partial ? [otherLocal] : [])] },
+        openclawDelivery: { mediaUrls: [...(!knownOutcomes ? [managed] : []), local, ...(partial ? [otherLocal] : [])] },
         content: [
-          { type: 'attachment', attachment: { url: managed, label: 'report.pdf' } },
+          ...(!knownOutcomes ? [{ type: 'attachment', attachment: { url: managed, label: 'report.pdf' } }] : []),
           { type: 'attachment', attachment: { url: local, label: 'report.pdf' } },
-          ...(partial ? [{ type: 'attachment', attachment: { url: otherLocal, label: 'report.pdf' } }] : []),
+          ...(partial ? [{ type: 'attachment', attachment: { url: otherLocal, label: otherName } }] : []),
         ],
       },
     });

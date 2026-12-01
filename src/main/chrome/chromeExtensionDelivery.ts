@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isLocalAssistantDeliverableSource } from '../../shared/openclaw/assistantDeliverables';
 import { isWorkspaceFileName } from '../../shared/preview/workspaceFiles';
+import { normalizeWindowsDrivePath } from '../core/filesystem/windowsDrivePath';
 import type { ManagedAssistantDelivery } from '../openclaw/media/readManagedAssistantDelivery';
 
 const OPENABLE_TYPES: Readonly<Record<string, readonly string[]>> = {
@@ -50,6 +51,39 @@ export const isChromeOpenableFilePath = (filePath: string): boolean =>
 export const isChromeOpenableFileMode = (mode: number): boolean =>
   process.platform === 'win32' || (mode & 0o111) === 0;
 
+export const ChromeDeliveryOpenStage = {
+  NativeIdentity: 'native-identity',
+  NativeHistory: 'native-history',
+  Reference: 'attachment-reference',
+  LocalFile: 'local-file',
+  ManagedCopy: 'managed-copy',
+  SystemOpen: 'system-open',
+} as const;
+type ChromeDeliveryOpenStage = (typeof ChromeDeliveryOpenStage)[keyof typeof ChromeDeliveryOpenStage];
+
+export class ChromeDeliveryOpenError extends Error {
+  constructor(readonly stage: ChromeDeliveryOpenStage, message: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
+
+export async function runChromeDeliveryOpenStage<T>(stage: ChromeDeliveryOpenStage, open: () => Promise<T>): Promise<T> {
+  try {
+    return await open();
+  } catch (error) {
+    if (error instanceof ChromeDeliveryOpenError) throw error;
+    throw new ChromeDeliveryOpenError(stage, error instanceof Error ? error.message : 'Delivery opening failed.', { cause: error });
+  }
+}
+
+class LocalDeliveryUnavailable extends Error {}
+
+export function isChromeLocalDeliveryUnavailable(error: unknown): boolean {
+  return error instanceof LocalDeliveryUnavailable ||
+    (error instanceof Error && 'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES' || error.code === 'EPERM'));
+}
+
 function deliveryPathParts(value: string): string[] {
   return value.slice(path.parse(value).root.length).split(/[\\/]/u).filter(Boolean);
 }
@@ -60,12 +94,10 @@ function isLocalAbsolutePath(value: string): boolean {
     (process.platform !== 'win32' || /^[a-z]:[\\/]/iu.test(value));
 }
 
-function workspaceRelativePath(root: string, target: string): string {
+function workspaceRelativePath(root: string, target: string): string | undefined {
   const relative = path.relative(root, target);
   if (!relative || path.isAbsolute(relative) || relative === '..' ||
-      relative.startsWith('..' + path.sep)) {
-    throw new Error('Delivery is outside the conversation workspace.');
-  }
+      relative.startsWith('..' + path.sep)) return undefined;
   return relative;
 }
 
@@ -82,18 +114,27 @@ export async function resolveChromeLocalDelivery(source: string, cwd: string): P
     const url = new URL(source.replace(/^localfile:/iu, 'file:'));
     if (url.hostname || url.search || url.hash) throw new Error('Invalid local delivery URL.');
     candidate = fileURLToPath(url);
+  } else if (process.platform === 'win32') {
+    candidate = normalizeWindowsDrivePath(source);
   }
-  if (/^[\\/]{2}/u.test(candidate) || /^[\\/]/u.test(candidate) && !isLocalAbsolutePath(candidate) ||
-      process.platform !== 'win32' && candidate.includes('\\') ||
-      !deliveryPathParts(candidate).every(part => part === '.' || isWorkspaceFileName(part)) ||
-      !isChromeOpenableFilePath(candidate)) {
+  const hasRoot = /^[\\/]/u.test(candidate) || /^[a-z]:/iu.test(candidate);
+  if ((hasRoot && !isLocalAbsolutePath(candidate)) || (process.platform !== 'win32' && candidate.includes('\\'))) {
     throw new Error('Unsupported local delivery path.');
   }
 
   const workspace = path.resolve(cwd);
-  const relative = workspaceRelativePath(workspace, path.resolve(workspace, candidate));
+  const requested = path.resolve(workspace, candidate);
   const root = await realpath(workspace);
   if (!isLocalAbsolutePath(root)) throw new Error('Delivery workspace is not local.');
+  const relative = workspaceRelativePath(workspace, requested) ?? workspaceRelativePath(root, requested);
+  if (!relative) throw new LocalDeliveryUnavailable('Delivery is outside the conversation workspace.');
+  if (!deliveryPathParts(candidate).every(part => part === '.' || isWorkspaceFileName(part))) {
+    throw new Error('Unsupported local delivery path.');
+  }
+  if (!isChromeOpenableFilePath(candidate)) {
+    throw new LocalDeliveryUnavailable('Unsupported local delivery type.');
+  }
+
   // Walk the workspace-relative components without traversing a user-supplied
   // symlink or junction before proving the target is inside the workspace.
   let target = root;
@@ -106,13 +147,12 @@ export async function resolveChromeLocalDelivery(source: string, cwd: string): P
     const info = await lstat(target);
     const regularFile = info.isFile() && isChromeOpenableFileMode(info.mode);
     if (index === parts.length - 1 ? !regularFile : !info.isDirectory()) {
-      throw new Error('Delivery is not a regular workspace file.');
+      throw new LocalDeliveryUnavailable('Delivery is not a regular workspace file.');
     }
     checked.push({ path: target, info });
   }
   const canonical = await realpath(target);
-  workspaceRelativePath(root, canonical);
-  if (!isLocalAbsolutePath(canonical) || path.relative(target, canonical)) {
+  if (!isLocalAbsolutePath(canonical) || !workspaceRelativePath(root, canonical) || path.relative(target, canonical)) {
     throw new Error('Delivery path changed during validation.');
   }
   return {

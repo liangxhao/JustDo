@@ -29,6 +29,7 @@ import {
   isLocalHtmlPreviewUrl,
   resolveLocalHtmlPreviewFilePath,
 } from '../../browser/preview/localHtmlPreviewServer';
+import { normalizeWindowsDrivePath } from '../../core/filesystem/windowsDrivePath';
 import { showWindowsOpenWithDialog } from '../../core/filesystem/windowsOpenWith';
 import { t } from '../../core/i18n';
 import { getWorkspaceDialogOwner } from '../../core/window/workspaceWindowManager';
@@ -79,24 +80,7 @@ const normalizeWindowsShellPath = (inputPath: string): string => {
     normalized = safeDecodeURIComponent(normalized.replace(/^file:\/\//i, ''));
   }
 
-  if (/^\/[A-Za-z]:/.test(normalized)) {
-    normalized = normalized.slice(1);
-  }
-
-  const unixDriveMatch = normalized.match(/^[/\\]([A-Za-z])[/\\](.+)$/);
-  if (unixDriveMatch) {
-    const drive = unixDriveMatch[1].toUpperCase();
-    const rest = unixDriveMatch[2].replace(/[/\\]+/g, '\\');
-    return `${drive}:\\${rest}`;
-  }
-
-  if (/^[A-Za-z]:[/\\]/.test(normalized)) {
-    const drive = normalized[0].toUpperCase();
-    const rest = normalized.slice(1).replace(/\//g, '\\');
-    return `${drive}${rest}`;
-  }
-
-  return normalized;
+  return normalizeWindowsDrivePath(normalized);
 };
 
 export const resolveShellOpenPath = (filePath: string, workingDirectory?: string): string => {

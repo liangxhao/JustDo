@@ -6,6 +6,7 @@ export interface AssistantDeliverable {
   source: string;
   name: string;
   mimeType?: string;
+  previewSource?: string;
   kind: 'image' | 'audio' | 'video' | 'document';
 }
 
@@ -101,22 +102,38 @@ function describe(source: string, details: Record<string, unknown>, forSidePanel
   const kind = mediaKind === 'image' || mediaKind === 'audio' || mediaKind === 'video'
     ? mediaKind
     : 'document';
-  return { source, name, kind, ...(mimeType ? { mimeType } : {}) };
+  const previewSource = string(details.previewSource);
+  return {
+    source,
+    name,
+    kind,
+    ...(mimeType ? { mimeType } : {}),
+    ...(forSidePanel && kind === 'image' && parseManagedOutgoingMediaSource(previewSource) ? { previewSource } : {}),
+  };
 }
 
 /** Read explicit deliveries from one assistant message. Never treat a Markdown link as a delivery. */
 export function getWebLaunchAssistantDeliverables(message: unknown): AssistantDeliverable[] {
-  return readAssistantDeliverables(message, false);
+  return readAssistantDeliverables(message, false).deliverables;
 }
 
-/** Keep declared files in Chrome when native display media does not identify a replacement. */
 export function getChromeAssistantDeliverables(message: unknown): AssistantDeliverable[] {
+  return selectChromeAssistantDeliverables(message).deliverables;
+}
+
+interface AssistantDeliverySelection {
+  deliverables: AssistantDeliverable[];
+  managedByOriginal?: ReadonlyMap<string, string>;
+}
+
+/** Keep original paths when the native delivery outcomes account for the full batch. */
+export function selectChromeAssistantDeliverables(message: unknown): AssistantDeliverySelection {
   return readAssistantDeliverables(message, true);
 }
 
-function readAssistantDeliverables(message: unknown, forSidePanel: boolean): AssistantDeliverable[] {
+function readAssistantDeliverables(message: unknown, forSidePanel: boolean): AssistantDeliverySelection {
   const row = record(message);
-  if (row?.role !== 'assistant' || row.display === false) return [];
+  if (row?.role !== 'assistant' || row.display === false) return { deliverables: [] };
   const manifest = getChromeDeliveryMediaUrls(row);
   const delivered = forSidePanel ? manifest.filter(source => !isInvalidManagedAssistantDelivery(source)) : manifest;
   const incompleteManifest = manifest.length !== delivered.length;
@@ -177,34 +194,48 @@ function readAssistantDeliverables(message: unknown, forSidePanel: boolean): Ass
       return false;
     });
   }
-  // Native keeps the original MEDIA aliases alongside the materialized display blocks.
-  // Use the authenticated file route once present, while retaining exact manifest
-  // identity on rows whose manifest already contains those routes.
   const describeSource = (source: string) => {
     if (!source || source.length > 4096 || /[\x00-\x1f\x7f]/u.test(source)) return [];
     const result = describe(source, declarations.get(source) ?? {}, forSidePanel);
     return result ? [result] : [];
   };
-  if (!delivered.length) return [...declarations.keys()].flatMap(describeSource);
+  if (!delivered.length) return { deliverables: [...declarations.keys()].flatMap(describeSource) };
   // An invalid managed entry has no source to open. Preserve any local files
   // explicitly named in the same reply without guessing from attachment labels.
   const originalSources = incompleteManifest
     ? [...new Set([...delivered, ...[...declarations.keys()].filter(isLocalAssistantDeliverableSource)])]
     : delivered;
   if (!managedBlocks.size || delivered.some(source => parseManagedOutgoingMediaSource(source))) {
-    return originalSources.flatMap(describeSource);
+    return { deliverables: originalSources.flatMap(describeSource) };
   }
   const managed = [...managedBlocks].flatMap(describeSource);
-  if (!forSidePanel) return managed;
+  if (!forSidePanel) return { deliverables: managed };
 
-  // A complete native batch can identify the managed replacement for each
-  // original. An incomplete batch doesn't identify which originals succeeded.
+  // Success and failure blocks together can account for every original without
+  // matching references from unrelated replies or guessing from a filename.
   const originals = originalSources.flatMap(describeSource);
-  const managedKinds = new Map(managed.map(item => [item.name, item.kind] as const));
+  const failures = blocks.filter(block => block.type === 'attachment_error');
+  const outcomes = new Map<string, unknown>(managed.map(item => [item.name, item.kind]));
+  for (const block of failures) {
+    const attachment = record(block.attachment);
+    if (string(attachment?.code)) outcomes.set(string(attachment?.label), attachment?.kind);
+  }
   const originalNames = new Set(originals.map(item => item.name));
-  const complete = !incompleteManifest && originals.length === delivered.length && originals.length === managedBlocks.size &&
-    originalNames.size === originals.length && managedKinds.size === managedBlocks.size &&
-    !blocks.some(block => block.type === 'attachment_error') &&
-    originals.every(({ source, name, kind }) => isLocalAssistantDeliverableSource(source) && managedKinds.get(name) === kind);
-  return complete ? managed : [...managed, ...originals];
+  const complete = !incompleteManifest && managed.length === managedBlocks.size &&
+    originals.length === delivered.length && originals.length === managed.length + failures.length &&
+    originalNames.size === originals.length && outcomes.size === originals.length &&
+    originals.every(({ source, name, kind }) => isLocalAssistantDeliverableSource(source) && outcomes.get(name) === kind);
+  if (!complete) return { deliverables: [...managed, ...originals] };
+  const managedByName = new Map(managed.map(item => [item.name, item.source]));
+  const managedByOriginal = new Map(originals.flatMap<[string, string]>(({ name, source }) => {
+    const managedSource = managedByName.get(name);
+    return managedSource ? [[source, managedSource]] : [];
+  }));
+  return {
+    deliverables: originals.map(item => {
+      const previewSource = managedByOriginal.get(item.source);
+      return item.kind === 'image' && previewSource ? { ...item, previewSource } : item;
+    }),
+    managedByOriginal,
+  };
 }

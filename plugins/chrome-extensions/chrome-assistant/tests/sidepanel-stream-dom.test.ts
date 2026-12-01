@@ -1071,10 +1071,16 @@ describe('extension streaming DOM', () => {
     const local = './out/report.pdf';
     const managed = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
     const text = `MEDIA: ${local}`;
-    const cards = () => document.querySelectorAll('button.chrome-delivery-card');
+    const cards = () => document.querySelectorAll<HTMLButtonElement>('button.chrome-delivery-card');
+    const open = 'chrome/thread/openDelivery';
+    mock.request.mockImplementation((method: string) =>
+      method === open ? Promise.resolve({ opened: true }) : respond(method),
+    );
     mock.notify('turn/started', { threadId: 'one', turn: { id: 'run-1', nativeRunId: 'run-1' } });
     emit(1, 'assistant', { text });
     await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    cards()[0].click();
+    expect(mock.request).toHaveBeenCalledWith(open, { threadId: 'one', source: local });
 
     const history = {
       ...thread,
@@ -1089,19 +1095,21 @@ describe('extension streaming DOM', () => {
         },
         {
           type: 'agentMessage', text: '',
+          display: { sourceId: 'report-message', sourceIndex: 2 },
           rawMessage: {
             role: 'assistant',
-            content: [{ type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url: managed } }],
-            openclawDelivery: { mediaUrls: [managed] },
+            content: [{ type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url: local } }],
+            openclawDelivery: { mediaUrls: [local] },
           },
         },
       ] }],
     };
     mock.request.mockImplementation((method: string) =>
-      method === 'thread/resume' ? Promise.resolve({ thread: history }) : respond(method),
+      method === 'thread/resume' ? Promise.resolve({ thread: history }) :
+        method === open ? Promise.resolve({ opened: true }) : respond(method),
     );
     mock.notify('chrome/thread/updated', { threadId: 'one', thread: history });
-    await vi.waitFor(() => expect(cards()[0]?.getAttribute('aria-label')).toBe('Download report.pdf'));
+    await vi.waitFor(() => expect(cards()[0]?.getAttribute('aria-label')).toBe('Open attachment report.pdf'));
     expect(cards()).toHaveLength(1);
     expect(document.querySelectorAll('.message.assistant')).toHaveLength(1);
 
@@ -1113,9 +1121,11 @@ describe('extension streaming DOM', () => {
     await vi.waitFor(() => {
       expect(historyReads()).toBeGreaterThan(readsBeforeCompletion);
       expect(cards()).toHaveLength(1);
-      expect(cards()[0]?.getAttribute('aria-label')).toBe('Download report.pdf');
+      expect(cards()[0]?.getAttribute('aria-label')).toBe('Open attachment report.pdf');
       expect(document.querySelectorAll('.message.assistant')).toHaveLength(1);
     });
+    cards()[0].click();
+    expect(mock.request).toHaveBeenCalledWith(open, { threadId: 'one', source: local, sourceId: 'report-message' });
   });
 
   it('renders cumulative commentary once when native history splits it into rich segments', async () => {

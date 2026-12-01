@@ -71,6 +71,8 @@ export type MessageContentItem =
         mimeType?: string;
         isVoiceNote?: boolean;
         listMarker?: string;
+        /** Display type and label inferred from a MEDIA reference. */
+        inferredFromMedia?: true;
         /** Gateway-managed artifact identity retained with the history block. */
         artifactId?: string;
       };

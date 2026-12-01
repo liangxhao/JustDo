@@ -124,7 +124,7 @@ export interface ChromeExtensionChatApi {
     options?: { forceFullSnapshot?: boolean },
   ) => Promise<ChromeExtensionMessage[]>;
   readManagedImage?: (sessionId: string, source: string) => Promise<string>;
-  openDelivery?: (sessionId: string, source: string, assertPeerCurrent: () => void) => Promise<void>;
+  openDelivery?: (sessionId: string, source: string, assertPeerCurrent: () => void, sourceId?: string) => Promise<void>;
   openMessageFile?: (sessionId: string, link: MessageFileLinkTarget, assertPeerCurrent: () => void) => Promise<void>;
   startThread: (title?: string, options?: {
     cwd?: string;

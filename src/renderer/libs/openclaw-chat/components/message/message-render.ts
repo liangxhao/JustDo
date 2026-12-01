@@ -568,6 +568,7 @@ function renderAttachmentButton(
   source: string,
   workingDirectory?: string,
   sessionKey?: string,
+  iconOnly = false,
 ): TemplateResult {
   const reference = unwrapAssistantDeliverableSource(source);
   const managed = Boolean(parseManagedOutgoingMediaSource(reference));
@@ -603,16 +604,18 @@ function renderAttachmentButton(
   return html`
     <button
       type="button"
-      class="message-attachment"
+      class="${iconOnly ? 'message-attachment message-attachment--secondary' : 'message-attachment'}"
       title=${title}
       aria-label=${`${action}: ${label}`}
       @click=${onClick}
       @contextmenu=${canOpen ? (event: Event) => void showAttachmentContextMenu(event, source, openOptions) : nothing}
     >
-      ${renderMessageFileIcon(label)}
-      <span class="message-attachment__content">
-        <span class="message-attachment__name">${label}</span>
-      </span>
+      ${iconOnly ? nothing : html`
+        ${renderMessageFileIcon(label)}
+        <span class="message-attachment__content">
+          <span class="message-attachment__name">${label}</span>
+        </span>
+      `}
       <span class="message-attachment__open" aria-hidden="true">
         ${renderAttachmentActionIcon(Boolean(managed))}
       </span>
@@ -821,10 +824,15 @@ function renderOrderedBubble(
             return renderMessageImages(item, role === 'assistant', workingDirectory);
           }
           if (item.type === 'attachment-alternatives') {
-            return html`<div class="message-attachments message-attachments--alternatives">
-              ${item.attachments.map(attachment => renderListedAttachment(
+            const paired = item.attachments.length === 2 && item.attachments.every(attachment => !attachment.listMarker);
+            const attachments = paired && documentSource(item.attachments[0]) === 'managed'
+              ? [...item.attachments].reverse() : item.attachments;
+            return html`<div class=${paired
+              ? 'message-attachments message-attachments--alternatives message-attachments--paired'
+              : 'message-attachments message-attachments--alternatives'}>
+              ${attachments.map((attachment, position) => renderListedAttachment(
                 attachment,
-                renderAttachmentButton(attachment.label, attachment.url.trim(), workingDirectory, sessionKey),
+                renderAttachmentButton(attachment.label, attachment.url.trim(), workingDirectory, sessionKey, paired && position === 1),
               ))}
             </div>`;
           }
@@ -1092,9 +1100,33 @@ function renderAssistantMessage(
     ...msg.content,
     ...media.map(attachment => ({ type: 'attachment' as const, attachment })),
   ];
+  const byReference = new Map<string, RenderableAttachment>();
+  const listedReferences = new Set<string>();
+  const sourceKey = (url: string) => unwrapAssistantDeliverableSource(url.trim());
+  for (const item of content) {
+    if (item.type !== 'attachment') continue;
+    const attachment = item.attachment;
+    const key = sourceKey(attachment.url);
+    if (attachment.listMarker) listedReferences.add(key);
+    const previous = byReference.get(key);
+    const hasName = parseManagedOutgoingMediaSource(key) &&
+      /^full["'>]?$/u.test(previous?.label ?? '') && !/^full["'>]?$/u.test(attachment.label);
+    const preferStructured = previous?.inferredFromMedia && !attachment.inferredFromMedia;
+    const preferMoreMetadata = previous?.inferredFromMedia === attachment.inferredFromMedia &&
+      ((!previous?.mimeType && attachment.mimeType) || hasName);
+    if (!previous || (!previous.artifactId && (attachment.artifactId || preferStructured || preferMoreMetadata))) {
+      byReference.set(key, attachment);
+    }
+  }
   for (const item of content) {
     if (item.type === 'attachment') {
-      if (item.attachment.url.trim() && !isInvalidManagedAssistantDelivery(item.attachment.url)) bubbleItems.push(item);
+      const key = sourceKey(item.attachment.url);
+      const attachment = byReference.get(key);
+      const listMarker = item.attachment.listMarker;
+      if (attachment && key && !isInvalidManagedAssistantDelivery(key) && (listMarker || !listedReferences.has(key))) {
+        if (!listMarker) byReference.delete(key);
+        bubbleItems.push({ ...item, attachment: { ...attachment, url: key, listMarker } });
+      }
       continue;
     }
     if (item.type === 'text') {

@@ -14,6 +14,13 @@ const sessionKey = 'agent:main:fixture';
 const managedSource =
   '/api/chat/media/outgoing/' + encodeURIComponent(sessionKey) +
   '/e17ee19d-f929-4c85-9991-53c953fe61bd/full';
+const reportSourceId = 'report-message';
+const reportDelivery = (source: string, managed = managedSource, sourceId = reportSourceId) => ({
+  role: 'assistant',
+  __openclaw: { id: sourceId },
+  openclawDelivery: { mediaUrls: [source] },
+  content: [{ type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url: managed } }],
+});
 
 let sandbox: string;
 let workspace: string;
@@ -59,7 +66,8 @@ function setup(messages: unknown[]) {
     managedDeliveryDirectory: stage,
     openDeliveryPath: openPath,
   });
-  const open = (source: string, threadId = 'one') => controller.openDelivery(threadId, source, () => {});
+  const open = (source: string, threadId = 'one', sourceId?: string) =>
+    controller.openDelivery(threadId, source, () => {}, sourceId);
   return { controller, open, openPath, stage, runtime, manager, client };
 }
 
@@ -133,6 +141,93 @@ describe('Chrome delivery opening', () => {
     );
   });
 
+  it('opens the original workspace file from a full native delivery', async () => {
+    const source = './report.pdf';
+    const target = path.join(workspace, 'report.pdf');
+    await writeFile(target, '%PDF original');
+    const { open, openPath } = setup([reportDelivery(source)]);
+
+    await expect(open(source)).resolves.toBeUndefined();
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it.runIf(process.platform === 'win32')('opens the same Windows drive paths accepted by the desktop shell', async () => {
+    const target = path.join(workspace, '季度 报表%20#1.pdf');
+    await writeFile(target, '%PDF original');
+    const forwardSlashes = target.replaceAll('\\', '/');
+    const sources = [`"/${forwardSlashes}"`, `</${forwardSlashes[0].toLowerCase()}${forwardSlashes.slice(2)}>`];
+    const { open, openPath } = setup(sources.map(source => ({ role: 'assistant', content: `MEDIA: ${source}` })));
+
+    for (const source of sources) await expect(open(source)).resolves.toBeUndefined();
+
+    expect(openPath.mock.calls).toEqual([[target], [target]]);
+  });
+
+  it('opens a delivered absolute path under the real directory of a linked workspace', async () => {
+    const target = path.join(workspace, 'report.pdf');
+    await writeFile(target, '%PDF original');
+    const linkedWorkspace = path.join(sandbox, 'linked-workspace');
+    await symlink(workspace, linkedWorkspace, process.platform === 'win32' ? 'junction' : 'dir');
+    workspace = linkedWorkspace;
+    const { open, openPath } = setup([reportDelivery(target)]);
+
+    await expect(open(target)).resolves.toBeUndefined();
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it.each(['missing', 'outside', 'replaced with a directory'])('opens the confirmed managed copy with the system app when the original is %s', async location => {
+    const source = location === 'outside' ? path.join(sandbox, 'report.pdf') : './report.pdf';
+    if (location === 'outside') await writeFile(source, '%PDF outside');
+    if (location === 'replaced with a directory') await mkdir(path.join(workspace, 'report.pdf'));
+    const bytes = '%PDF managed copy';
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(bytes, {
+      headers: { 'content-type': 'application/pdf' },
+    }));
+    const { open, openPath, stage } = setup([reportDelivery(source)]);
+
+    await expect(open(source)).rejects.toMatchObject({ stage: 'local-file' });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(open(source, 'one', reportSourceId)).resolves.toBeUndefined();
+
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(new URL('http://127.0.0.1:5678' + managedSource), expect.anything());
+    expect(openPath).toHaveBeenCalledTimes(1);
+    const [target] = openPath.mock.calls[0];
+    expect(path.dirname(path.dirname(target))).toBe(stage);
+    expect(path.basename(target)).toBe('report.pdf');
+    await expect(readFile(target, 'utf8')).resolves.toBe(bytes);
+  });
+
+  it('uses the exact native row to select the copy of a reused local path', async () => {
+    const source = './report.pdf';
+    const another = managedSource.replace('e17ee19d-f929-4c85-9991-53c953fe61bd', '11111111-1111-4111-8111-111111111111');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('%PDF most recent copy', {
+      headers: { 'content-type': 'application/pdf' },
+    }));
+    const { open, openPath } = setup([reportDelivery(source), reportDelivery(source, another, 'second-report')]);
+
+    await expect(open(source)).rejects.toMatchObject({ stage: 'local-file', cause: { code: 'ENOENT' } });
+    await expect(open(source, 'one', 'unpersisted-report')).rejects.toMatchObject({ stage: 'local-file' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openPath).not.toHaveBeenCalled();
+
+    await expect(open(source, 'one', 'second-report')).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(new URL('http://127.0.0.1:5678' + another), expect.anything());
+    expect(openPath).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open a second copy after the system app rejects the original', async () => {
+    const source = './report.pdf';
+    const target = path.join(workspace, 'report.pdf');
+    await writeFile(target, '%PDF original');
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const { open, openPath } = setup([reportDelivery(source)]);
+    openPath.mockResolvedValueOnce('No system app');
+
+    await expect(open(source, 'one', reportSourceId)).rejects.toMatchObject({ stage: 'system-open', message: 'System app did not open the delivery.' });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('blocks explicitly delivered executables and workspace escapes including directory junctions', async () => {
     const outside = path.join(sandbox, 'outside');
     await mkdir(outside);
@@ -191,7 +286,7 @@ describe('Chrome delivery opening', () => {
     ]);
     await symlink(outside, stage, process.platform === 'win32' ? 'junction' : 'dir');
 
-    await expect(open(managedSource)).rejects.toThrow();
+    await expect(open(managedSource)).rejects.toMatchObject({ stage: 'managed-copy' });
     expect(openPath).not.toHaveBeenCalled();
     await expect(readdir(outside)).resolves.toEqual([]);
   });

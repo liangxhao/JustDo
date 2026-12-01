@@ -301,6 +301,7 @@ function mediaAttachment(url: string): Extract<MessageContentItem, { type: 'atta
       kind: inferred.kind,
       label: inferred.label,
       mimeType: inferred.mimeType,
+      inferredFromMedia: true,
     },
   };
 }

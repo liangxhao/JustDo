@@ -1400,6 +1400,29 @@ button.chrome-delivery-card[aria-busy='true'] {
   min-width: 0;
   max-width: 100%;
 }
+.chrome-delivery-options--paired {
+  flex-wrap: nowrap;
+  column-gap: 0;
+  width: fit-content;
+  max-width: 100%;
+  margin: 6px 0;
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
+  background: var(--chat-surface);
+}
+.chrome-delivery-options--paired .chrome-delivery-card {
+  margin: 0;
+  border-color: transparent;
+  background: none;
+}
+.chrome-delivery-options--paired button.chrome-delivery-card:hover:not([aria-busy='true']) {
+  background: var(--chat-hover);
+}
+.chrome-delivery-options--paired .chrome-delivery-card--secondary {
+  min-width: 36px;
+  min-height: 42px;
+  justify-content: center;
+}
 .chrome-delivery-card__action {
   display: inline-flex;
   flex: 0 0 auto;

@@ -212,7 +212,7 @@ describe('side panel process presentation matches the desktop', () => {
     await vi.waitFor(() => expect(feedback()).toBe('Unable to open this file'));
   });
 
-  it('uses one managed card for a native delivery alias and groups unresolved same-name references', () => {
+  it('shows one filename for unresolved same-name actions and opens the original on a confirmed match', () => {
     const local = './out/report.pdf';
     const managed = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
     const content = [
@@ -222,9 +222,10 @@ describe('side panel process presentation matches the desktop', () => {
     const entry = { ...answer('files', ''), rawMessage: { role: 'assistant', content } };
     renderer.render([entry], 'thread-files');
 
-    const group = messages.querySelector('.chrome-delivery-options')!;
+    const group = messages.querySelector('.chrome-delivery-options--paired')!;
     const cards = [...group.querySelectorAll<HTMLButtonElement>('button.chrome-delivery-card')];
     expect(cards).toHaveLength(2);
+    expect(group.querySelectorAll('.chrome-delivery-card__name')).toHaveLength(1);
     const icons = cards.map(card => card.querySelector('.chrome-delivery-card__action path')?.getAttribute('d'));
     expect(icons.every(Boolean)).toBe(true);
     expect(icons[0]).not.toEqual(icons[1]);
@@ -237,8 +238,31 @@ describe('side panel process presentation matches the desktop', () => {
     expect(messages.querySelector('.chrome-delivery-options')).toBeNull();
     expect(messages.querySelectorAll('button.chrome-delivery-card')).toHaveLength(1);
     expect(messages.querySelector('.assistant-content')?.textContent?.match(/report\.pdf/g)).toHaveLength(1);
-    messages.querySelector<HTMLButtonElement>('button.chrome-delivery-card')!.click();
-    expect(openDelivery).toHaveBeenLastCalledWith('thread-files', managed);
+    const originalCard = messages.querySelector<HTMLButtonElement>('button.chrome-delivery-card')!;
+    expect(originalCard.getAttribute('aria-label')).toBe('Open attachment report.pdf');
+    originalCard.click();
+    expect(openDelivery).toHaveBeenLastCalledWith('thread-files', local);
+  });
+
+  it.each(['native', 'projected'])('loads a managed preview and opens the original for a matched image (%s)', shape => {
+    const local = './out/chart.png';
+    const managed = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
+    const content = shape === 'native'
+      ? [{ type: 'image', url: managed, alt: 'chart.png', mimeType: 'image/png' }]
+      : [{ type: 'attachment', attachment: { kind: 'image', url: local, label: 'chart.png', mimeType: 'image/png', previewSource: managed } }];
+
+    renderer.render([{
+      ...answer('chart', ''),
+      rawMessage: { role: 'assistant', content, openclawDelivery: { mediaUrls: [local] } },
+    }], 'thread-files');
+
+    expect(messages.querySelectorAll('.chat-bubble__images img')).toHaveLength(1);
+    expect(readImage).toHaveBeenCalledExactlyOnceWith('thread-files', managed);
+    const cards = messages.querySelectorAll<HTMLButtonElement>('button.chrome-delivery-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].getAttribute('aria-label')).toBe('Open attachment chart.png');
+    cards[0].click();
+    expect(openDelivery).toHaveBeenCalledExactlyOnceWith('thread-files', local);
   });
 
   it('hides an invalid managed delivery and keeps the explicit local attachment', async () => {

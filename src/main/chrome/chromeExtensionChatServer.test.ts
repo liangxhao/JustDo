@@ -12,6 +12,7 @@ import {
   type ChromeExtensionChatApi,
   ChromeExtensionChatServer,
 } from './chromeExtensionChatServer';
+import { ChromeDeliveryOpenError, ChromeDeliveryOpenStage } from './chromeExtensionDelivery';
 
 const token = 'a'.repeat(64);
 const fixtureTurnId = 'd28c0cb6-9ddc-4118-885b-4420a16f7a9a';
@@ -525,28 +526,34 @@ describe('ChromeExtensionChatServer', () => {
     api.openDelivery = vi.fn(async (_threadId, source, assertCurrent) => {
       if (source === 'wait.pdf') await waitForClose;
       assertCurrent();
-      if (source === 'missing.pdf') throw new Error('private local path');
+      if (source === 'missing.pdf') {
+        throw new ChromeDeliveryOpenError(ChromeDeliveryOpenStage.LocalFile, 'private local path');
+      }
       open(source);
     });
     server = new ChromeExtensionChatServer(api, token, 'test');
     await server.start();
     const socket = await connect(server.getCapability().localAppServerUrl);
     const method = 'chrome/thread/openDelivery';
-    const params = { threadId: 'one', source: 'report.pdf' };
+    const params = { threadId: 'one', source: 'report.pdf', sourceId: 'report-message' };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       expect(await request(socket, 'early', method, params)).toHaveProperty('error');
       await request(socket, 'init', 'initialize');
       socket.send(JSON.stringify({ method: 'initialized' }));
       expect(await request(socket, 'unsubscribed', method, params)).toHaveProperty('error');
       expect(await request(socket, 'resume', 'thread/resume', { threadId: 'one' })).toHaveProperty('result');
+      expect(await request(socket, 'bad-source-id', method, { ...params, sourceId: '\n' })).toHaveProperty('error');
       socket.send(JSON.stringify({ method, params }));
       expect(await request(socket, 'delivery', method, params)).toMatchObject({
         result: { opened: true },
       });
-      expect(api.openDelivery).toHaveBeenCalledExactlyOnceWith('one', 'report.pdf', expect.any(Function));
+      expect(api.openDelivery).toHaveBeenCalledExactlyOnceWith('one', 'report.pdf', expect.any(Function), 'report-message');
       const unavailable = await request(socket, 'unavailable', method, { ...params, source: 'missing.pdf' });
       expect(unavailable.error).toMatchObject({ message: 'Unable to open this delivery.' });
       expect(JSON.stringify(unavailable)).not.toContain('private');
+      expect(warn).toHaveBeenCalledWith('[ChromeDelivery] Attachment open failed {"stage":"local-file"}');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
 
       const pending = request(socket, 'pending', method, { ...params, source: 'wait.pdf' });
       await vi.waitFor(() => expect(api.openDelivery).toHaveBeenCalledTimes(3));
@@ -556,6 +563,7 @@ describe('ChromeExtensionChatServer', () => {
       expect(await pending).toHaveProperty('error');
       expect(open).toHaveBeenCalledExactlyOnceWith('report.pdf');
     } finally {
+      warn.mockRestore();
       socket.close();
     }
   });

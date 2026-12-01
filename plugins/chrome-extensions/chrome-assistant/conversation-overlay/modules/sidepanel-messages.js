@@ -36,6 +36,13 @@ function toolStatus(process) {
       : process.status || 'completed';
 }
 
+function persistedDeliverySourceId(entry) {
+  if (entry.status !== undefined || entry.rawMessage?.__chromeExtensionOmitDeliveryMedia === true ||
+      !Array.isArray(entry.rawMessage?.openclawDelivery?.mediaUrls)) return undefined;
+  const id = entry.display?.sourceId;
+  return typeof id === 'string' && id.trim() && id.length <= 512 && !/[\x00-\x1f\x7f]/u.test(id) ? id : undefined;
+}
+
 /** A keyed DOM view with temporary, scoped disclosure and reading preferences. */
 export function createMessageRenderer(
   container,
@@ -59,12 +66,16 @@ export function createMessageRenderer(
   function renderContent(host, entry) {
     const scope = currentScope;
     const isCurrent = () => scope === currentScope && container.contains(host);
+    const sourceId = persistedDeliverySourceId(entry);
     return renderRichContent(
       host,
       entry,
       source => readImage(scope, source),
       openDelivery && (async source => {
-        if (isCurrent()) await openDelivery(scope, source);
+        if (!isCurrent()) return;
+        if (sourceId && entry.rawMessage.openclawDelivery.mediaUrls.includes(source))
+          await openDelivery(scope, source, sourceId);
+        else await openDelivery(scope, source);
       }),
       openMessageFile && (async link => {
         if (isCurrent()) await openMessageFile(scope, link);
@@ -676,6 +687,7 @@ export function createMessageRenderer(
     const signature = JSON.stringify({
       text: entry.text,
       rawMessage: entry.rawMessage,
+      deliverySourceId: openDelivery && persistedDeliverySourceId(entry),
       incompleteFileLinkSource: openMessageFile && isIncompleteFileLinkSource(entry),
     });
     if (signature !== node.renderSignature) {
