@@ -1,3 +1,4 @@
+import { ProviderName } from '@shared/providers';
 import { normalizeModelProviderHeaders } from '@shared/providers/modelProviderHeaders';
 import React, { useRef, useState } from 'react';
 
@@ -56,10 +57,15 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
     languageSettings.isTesting ||
     languageSettings.isDetectingModels ||
     languageSettings.isRefreshingBuiltinModels;
+  const builtinProvider = languageSettings.providers[ProviderName.BuiltinModels];
   const kinds: Array<{ id: ModelKind; label: string }> = [
     {
       id: 'language',
       label: i18nService.t('modelTypeLanguage'),
+    },
+    {
+      id: 'embedding',
+      label: i18nService.t('modelTypeEmbedding'),
     },
     {
       id: 'decision',
@@ -126,7 +132,14 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
               apiKey: await encryptWithPassword(config.apiKey, EXPORT_PASSWORD),
             })),
           );
-          return [kind, { defaultProviderId: category.defaultProviderId, providers }] as const;
+          return [
+            kind,
+            {
+              defaultProviderId: category.defaultProviderId,
+              defaultSelection: category.defaultSelection,
+              providers,
+            },
+          ] as const;
         }),
       );
       const onlineModelProviders = Object.fromEntries(
@@ -273,8 +286,21 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
           <NonLanguageModelSettings
             key={[activeKind, speechCatalogNavigation, initialBuiltinModels, initialProviderId].join(':')}
             kind={activeKind}
-            initialBuiltinModels={initialBuiltinModels}
-            initialProviderId={initialProviderId}
+            initialBuiltinModels={activeKind === 'embedding' ? undefined : initialBuiltinModels}
+            initialProviderId={activeKind === 'embedding' ? undefined : initialProviderId}
+            builtinEmbeddingCatalog={
+              activeKind === 'embedding'
+                ? {
+                    models: builtinProvider?.embeddingModels ?? [],
+                    onRefresh: languageSettings.handleRefreshBuiltinModels,
+                    isRefreshing: languageSettings.isRefreshingBuiltinModels,
+                    refreshDisabled:
+                      isModelActionBusy ||
+                      !builtinProvider?.enabled ||
+                      !builtinProvider.baseUrl.trim(),
+                  }
+                : undefined
+            }
             category={
               nonLanguageSettings.categories[activeKind] ?? createEmptyNonLanguageModelCategory()
             }

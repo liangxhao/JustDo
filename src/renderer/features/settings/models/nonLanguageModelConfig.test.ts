@@ -43,6 +43,36 @@ describe('non-language model configuration persistence', () => {
     });
   });
 
+  it('persists a canceled vector default while keeping the provider and normalizing its endpoint', async () => {
+    const saved: NonLanguageModelProviders = {
+      embedding: {
+        providers: {
+          private: {
+            displayName: 'Private vectors',
+            baseUrl: 'http://vectors.internal/v1/embeddings/',
+            apiKey: '',
+            models: [{ id: 'vectors', name: 'Vectors' }],
+          },
+        },
+      },
+    };
+    const draft: NonLanguageModelProviders = {
+      embedding: { ...saved.embedding!, defaultSelection: null },
+    };
+    const persist = vi.fn();
+
+    const committed = await commitNonLanguageModelConfigurations(saved, draft, persist);
+
+    expect(hasNonLanguageModelDefaultChanges(saved, draft)).toBe(true);
+    expect(persist).toHaveBeenCalledWith(committed);
+    expect(JSON.parse(JSON.stringify(committed)).embedding).toEqual({
+      providers: {
+        private: { ...saved.embedding!.providers.private, baseUrl: 'http://vectors.internal/v1' },
+      },
+      defaultSelection: null,
+    });
+  });
+
   it('persists one provider protocol for multiple models without introducing model bindings', async () => {
     const draft: NonLanguageModelProviders = {
       'speech-recognition': {

@@ -13,7 +13,12 @@ export {
 
 type Props = Pick<
   NonLanguageModelEditorProps,
-  'kind' | 'category' | 'setCategory' | 'initialBuiltinModels' | 'initialProviderId'
+  | 'kind'
+  | 'category'
+  | 'setCategory'
+  | 'initialBuiltinModels'
+  | 'initialProviderId'
+  | 'builtinEmbeddingCatalog'
 >;
 
 const NonLanguageModelSettings: React.FC<Props> = props =>

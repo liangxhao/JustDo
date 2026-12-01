@@ -8,10 +8,20 @@ import {
   MagnifyingGlassIcon,
   PencilSquareIcon,
   PlusIcon,
+  SignalIcon,
   TrashIcon,
 } from '@heroicons/react/24/outline';
-import { type ApiFetchOptions, NetworkFetchPurpose } from '@shared/network/network';
-import { normalizeOpenClawProviderId } from '@shared/providers';
+import {
+  type ApiFetchOptions,
+  BuiltinModelProbeOutcome,
+  NetworkFetchPurpose,
+} from '@shared/network/network';
+import { normalizeOpenClawProviderId, ProviderName } from '@shared/providers';
+import {
+  compareEmbeddingModelIds,
+  getDefaultEmbeddingModelSelection,
+  normalizeEmbeddingModelBaseUrl,
+} from '@shared/providers/embeddingModels';
 import { parseProviderModelsResponse } from '@shared/providers/modelDiscovery';
 import {
   findNativeVideoProvider,
@@ -27,7 +37,7 @@ import {
   parseOnlineSpeechModelParameters,
   parseOnlineSpeechProviderProtocol,
 } from '@shared/speech/onlineSpeechModels';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import type { AppConfig, OnlineModelVoiceConfig } from '@/app/config';
 import {
@@ -39,6 +49,11 @@ import { i18nService } from '@/services/i18n';
 import ThemedSelect from '@/shared/components/ui/ThemedSelect';
 
 import BuiltinSpeechModelCatalog from './BuiltinSpeechModelCatalog';
+import { buildEmbeddingModelTestRequest, discoverEmbeddingModels } from './embeddingModelActions';
+import {
+  MODEL_CONNECTION_TEST_TIMEOUT_MS,
+  withModelConnectionTestTimeout,
+} from './modelConnectionTest';
 import {
   getNonLanguageModelCategoryValidationError,
   getNonLanguageModelProviderNameError,
@@ -68,6 +83,7 @@ const PROTOCOL_HINT_KEYS = {
   'speech-recognition': 'customRecognitionProtocolHint',
   'speech-synthesis': 'customSynthesisProtocolHint',
   'realtime-voice': 'customRealtimeVoiceProtocolHint',
+  embedding: 'customEmbeddingProtocolHint',
   image: 'customImageProtocolHint',
   video: 'customVideoProtocolHint',
   decision: 'customDecisionProtocolHint',
@@ -78,6 +94,11 @@ const DISCOVERY_TIMEOUT_MS = 10_000;
 type DiscoveredVoice = OnlineModelVoiceConfig;
 type DiscoveredModel = { id: string; name: string; voices?: DiscoveredVoice[] };
 type DetectionRequestsRef = React.MutableRefObject<Set<string>>;
+type EmbeddingModelTest = {
+  modelId: string;
+  status: 'testing' | 'success' | 'failed';
+  message: string;
+};
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -263,6 +284,13 @@ export const parseOpenApiDefaultModels = (
     }));
 };
 
+type BuiltinEmbeddingCatalog = {
+  models: readonly { id: string; name: string }[];
+  onRefresh: () => void;
+  isRefreshing: boolean;
+  refreshDisabled: boolean;
+};
+
 export interface NonLanguageModelEditorProps {
   kind: NonLanguageModelKind;
   category: NonLanguageModelCategory;
@@ -270,6 +298,7 @@ export interface NonLanguageModelEditorProps {
   initialBuiltinModels?: boolean;
   initialProviderId?: string;
   videoProviders?: readonly (typeof NATIVE_VIDEO_PROVIDERS)[number][];
+  builtinEmbeddingCatalog?: BuiltinEmbeddingCatalog;
 }
 
 const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
@@ -279,7 +308,9 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   initialBuiltinModels,
   initialProviderId,
   videoProviders = [],
+  builtinEmbeddingCatalog,
 }) => {
+  const isEmbedding = kind === 'embedding';
   const supportsCatalogDefault = kind === 'image' || kind === 'video' || kind === 'decision';
   const builtinKind =
     kind === 'speech-recognition'
@@ -287,16 +318,30 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
       : kind === 'speech-synthesis'
         ? LocalSpeechModelKind.Tts
         : undefined;
+  const hasBuiltinCatalog = Boolean(builtinKind || isEmbedding);
+  const builtinEmbeddingModels = [...(builtinEmbeddingCatalog?.models ?? [])].sort(
+    compareEmbeddingModelIds,
+  );
+  const embeddingSelection = isEmbedding
+    ? getDefaultEmbeddingModelSelection(category.defaultSelection, builtinEmbeddingModels)
+    : undefined;
+  const defaultProviderId = isEmbedding
+    ? embeddingSelection?.providerId
+    : category.defaultProviderId;
   const [showBuiltinModels, setShowBuiltinModels] = useState(
-    Boolean(builtinKind && (initialBuiltinModels ?? Object.keys(category.providers).length === 0)),
+    hasBuiltinCatalog &&
+      (initialBuiltinModels ??
+        (isEmbedding
+          ? !category.providers[initialProviderId ?? defaultProviderId ?? '']
+          : Object.keys(category.providers).length === 0)),
   );
   const [activeProviderId, setActiveProviderId] = useState(
     initialProviderId && category.providers[initialProviderId]
       ? initialProviderId
-      : supportsCatalogDefault &&
-          category.defaultProviderId &&
-          category.providers[category.defaultProviderId]
-        ? category.defaultProviderId
+      : (supportsCatalogDefault || isEmbedding) &&
+          defaultProviderId &&
+          category.providers[defaultProviderId]
+        ? defaultProviderId
         : (Object.keys(category.providers)[0] ?? ''),
   );
   const [providerDialogOpen, setProviderDialogOpen] = useState(false);
@@ -310,6 +355,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   const [formError, setFormError] = useState('');
   const [detectingModels, setDetectingModels] = useState(false);
   const [detectionMessage, setDetectionMessage] = useState('');
+  const [embeddingModelTest, setEmbeddingModelTest] = useState<EmbeddingModelTest | null>(null);
   const [detectedVoices, setDetectedVoices] = useState<DiscoveredVoice[]>([]);
   const [manualVoiceId, setManualVoiceId] = useState('');
   const [detectingVoices, setDetectingVoices] = useState(false);
@@ -321,28 +367,36 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   const providerDialogReturnFocusRef = useRef<HTMLElement | null>(null);
   const modelDialogReturnFocusRef = useRef<HTMLElement | null>(null);
 
-  const fetchWithDiscoveryTimeout = async (
-    options: Omit<ApiFetchOptions, 'requestId'>,
+  const runCatalogRequest = async <T,>(
     requests: DetectionRequestsRef,
-  ) => {
-    const requestId = `custom-model-discovery-${crypto.randomUUID()}`;
+    run: (requestId: string) => Promise<T>,
+    timeoutMessage: string,
+    timeout: number,
+  ): Promise<T> => {
+    const requestId = `model-catalog-${crypto.randomUUID()}`;
     requests.current.add(requestId);
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await Promise.race([
-        window.electron.api.fetch({ ...options, requestId }),
-        new Promise<never>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            void window.electron.api.cancelFetch(requestId).catch(() => undefined);
-            reject(new Error(i18nService.t('customModelDetectionTimeout')));
-          }, DISCOVERY_TIMEOUT_MS);
-        }),
-      ]);
+      return await withModelConnectionTestTimeout(
+        run(requestId),
+        () => window.electron.api.cancelFetch(requestId),
+        timeoutMessage,
+        timeout,
+      );
     } finally {
-      if (timeoutId) clearTimeout(timeoutId);
       requests.current.delete(requestId);
     }
   };
+
+  const fetchWithDiscoveryTimeout = (
+    options: Omit<ApiFetchOptions, 'requestId'>,
+    requests: DetectionRequestsRef,
+  ) =>
+    runCatalogRequest(
+      requests,
+      requestId => window.electron.api.fetch({ ...options, requestId }),
+      i18nService.t('customModelDetectionTimeout'),
+      DISCOVERY_TIMEOUT_MS,
+    );
 
   useEffect(
     () => () => {
@@ -362,27 +416,30 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   const preferredProviderId =
     initialProviderId && visibleProviderIds.includes(initialProviderId)
       ? initialProviderId
-      : supportsCatalogDefault && visibleProviderIds.includes(category.defaultProviderId ?? '')
-        ? category.defaultProviderId
+      : (supportsCatalogDefault || isEmbedding) &&
+          visibleProviderIds.includes(defaultProviderId ?? '')
+        ? defaultProviderId
         : visibleProviderIds[0];
   const activeProviderVisible = visibleProviderIds.includes(activeProviderId);
   useEffect(() => {
     if (!activeProviderVisible) {
       setActiveProviderId(preferredProviderId ?? '');
-      if (builtinKind && !preferredProviderId && initialBuiltinModels !== false)
+      if (hasBuiltinCatalog && !preferredProviderId && initialBuiltinModels !== false)
         setShowBuiltinModels(true);
     }
-  }, [activeProviderVisible, builtinKind, initialBuiltinModels, preferredProviderId]);
+  }, [activeProviderVisible, hasBuiltinCatalog, initialBuiltinModels, preferredProviderId]);
   useEffect(() => {
-    if (builtinKind && initialBuiltinModels) setShowBuiltinModels(true);
-  }, [builtinKind, initialBuiltinModels]);
+    if (hasBuiltinCatalog && initialBuiltinModels) setShowBuiltinModels(true);
+  }, [hasBuiltinCatalog, initialBuiltinModels]);
   useEffect(() => setShowApiKey(false), [activeProviderId]);
 
-  const invalidateModelDetection = (): void => {
+  const invalidateModelDetection = useCallback((): void => {
     modelDetectionGenerationRef.current += 1;
     cancelDetectionRequests(modelDetectionRequestsRef);
     setDetectingModels(false);
-  };
+    setDetectionMessage('');
+    setEmbeddingModelTest(null);
+  }, []);
 
   const invalidateVoiceDetection = (): void => {
     voiceDetectionGenerationRef.current += 1;
@@ -408,6 +465,17 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   };
 
   const activeProvider = activeProviderVisible ? category.providers[activeProviderId] : undefined;
+  const customEmbeddingProvider = isEmbedding && !showBuiltinModels ? activeProvider : undefined;
+  const embeddingProviderId = customEmbeddingProvider ? activeProviderId : undefined;
+  const embeddingBaseUrl = customEmbeddingProvider
+    ? normalizeEmbeddingModelBaseUrl(customEmbeddingProvider.baseUrl)
+    : undefined;
+  const embeddingApiKey = customEmbeddingProvider?.apiKey;
+  // A provider import can change the visible connection directly in the draft.
+  useLayoutEffect(() => {
+    if (isEmbedding) invalidateModelDetection();
+  }, [isEmbedding, embeddingProviderId, embeddingBaseUrl, embeddingApiKey, invalidateModelDetection]);
+  const testingEmbedding = embeddingModelTest?.status === 'testing';
   let speechProviderProtocol: OnlineSpeechProviderProtocol | undefined;
   let speechProviderProtocolInvalid = false;
   if (activeProvider && isOnlineSpeechModelKind(kind)) {
@@ -429,19 +497,30 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     kind === 'video' ? findNativeVideoProvider(activeProvider?.nativeVideoProvider) : undefined;
   const canEditModels = kind !== 'video' || Boolean(nativeVideoProvider);
   const requiresApiKey = kind === 'decision';
+  const requiresBaseUrl = kind === 'decision' || kind === 'video' || isEmbedding;
   const defaultProvider =
     supportsCatalogDefault && category.defaultProviderId
       ? category.providers[category.defaultProviderId]
       : undefined;
-  const hasDefaultModel = Boolean(
-    defaultProvider?.models.some(model => model.id === defaultProvider.defaultModel),
-  );
+  const hasDefaultModel = isEmbedding
+    ? Boolean(
+        embeddingSelection &&
+        (embeddingSelection.providerId === ProviderName.BuiltinModels
+          ? builtinEmbeddingModels
+          : (category.providers[embeddingSelection.providerId]?.models ?? [])
+        ).some(model => model.id === embeddingSelection.modelId),
+      )
+    : Boolean(defaultProvider?.models.some(model => model.id === defaultProvider.defaultModel));
   const hasCatalogModels = providerEntries.some(([, provider]) => provider.models.length > 0);
   const defaultHintKey = !hasCatalogModels
     ? 'catalogDefaultAddModelsHint'
     : hasDefaultModel
       ? 'catalogDefaultConfiguredHint'
       : 'catalogDefaultSelectHint';
+  const missingEmbeddingDefault =
+    isEmbedding && Boolean(category.defaultSelection) && !hasDefaultModel;
+  const builtinEmbeddingIsDefault =
+    isEmbedding && hasDefaultModel && defaultProviderId === ProviderName.BuiltinModels;
   const endpointPreview =
     activeProvider &&
     canEditModels &&
@@ -453,15 +532,33 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   const providerNameError = (name: string, currentId?: string): string =>
     getNonLanguageModelProviderNameError(category, name, currentId);
 
-  const updateProvider = (patch: Partial<Provider>): void => {
+  const updateProvider = (
+    patch: Partial<Provider>,
+    modelChange?: { previousId: string; nextId?: string },
+  ): void => {
     if (!activeProvider) return;
-    setCategory(current => ({
-      ...current,
-      providers: {
-        ...current.providers,
-        [activeProviderId]: { ...current.providers[activeProviderId], ...patch },
-      },
-    }));
+    setCategory(current => {
+      const selection = current.defaultSelection;
+      const updatesEmbeddingDefault =
+        isEmbedding &&
+        modelChange &&
+        selection?.providerId === activeProviderId &&
+        selection.modelId === modelChange.previousId;
+      return {
+        ...current,
+        ...(updatesEmbeddingDefault
+          ? {
+              defaultSelection: modelChange.nextId
+                ? { providerId: activeProviderId, modelId: modelChange.nextId }
+                : null,
+            }
+          : {}),
+        providers: {
+          ...current.providers,
+          [activeProviderId]: { ...current.providers[activeProviderId], ...patch },
+        },
+      };
+    });
   };
 
   const nextProviderId = (name: string): string => {
@@ -488,7 +585,6 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     const id = nextProviderId(name);
     invalidateModelDetection();
     invalidateVoiceDetection();
-    setDetectionMessage('');
     setCategory(current => ({
       ...current,
       providers: {
@@ -516,7 +612,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     const remaining = Object.fromEntries(
       Object.entries(category.providers).filter(([key]) => key !== id),
     );
-    if (Object.keys(remaining).length === 0) {
+    if (Object.keys(remaining).length === 0 && !isEmbedding) {
       setCategory({ providers: {} });
       setActiveProviderId('');
       return;
@@ -525,6 +621,12 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
       providers: remaining,
       ...(supportsCatalogDefault && current.defaultProviderId !== id
         ? { defaultProviderId: current.defaultProviderId }
+        : {}),
+      ...(isEmbedding && current.defaultSelection !== undefined
+        ? {
+            defaultSelection:
+              current.defaultSelection?.providerId === id ? null : current.defaultSelection,
+          }
         : {}),
     }));
     if (activeProviderId === id) setActiveProviderId(Object.keys(remaining)[0] ?? '');
@@ -611,22 +713,31 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
         ? id
         : activeProvider.defaultModel || (models.length === 1 ? id : undefined)
       : undefined;
-    updateProvider({ models, ...(defaultModel ? { defaultModel } : {}) });
+    const previousId = modelDialog?.previousId;
+    if (isEmbedding && previousId && previousId !== id) invalidateModelDetection();
+    updateProvider(
+      { models, ...(defaultModel ? { defaultModel } : {}) },
+      previousId && previousId !== id ? { previousId, nextId: id } : undefined,
+    );
     closeModelDialog();
   };
 
   const deleteModel = (id: string): void => {
     if (!activeProvider) return;
+    if (isEmbedding) invalidateModelDetection();
     const models = activeProvider.models.filter(model => model.id !== id);
-    updateProvider({
-      models,
-      ...(supportsCatalogDefault
-        ? {
-            defaultModel:
-              activeProvider.defaultModel === id ? models[0]?.id : activeProvider.defaultModel,
-          }
-        : {}),
-    });
+    updateProvider(
+      {
+        models,
+        ...(supportsCatalogDefault
+          ? {
+              defaultModel:
+                activeProvider.defaultModel === id ? models[0]?.id : activeProvider.defaultModel,
+            }
+          : {}),
+      },
+      { previousId: id },
+    );
     if (
       supportsCatalogDefault &&
       category.defaultProviderId === activeProviderId &&
@@ -645,24 +756,92 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     setManualVoiceId('');
   };
 
-  const setDefaultModel = (id: string): void => {
-    if (!supportsCatalogDefault) return;
+  const setDefaultModel = (id: string, providerId = activeProviderId): void => {
+    if (!supportsCatalogDefault && !isEmbedding) return;
     setCategory(current => {
-      const provider = current.providers[activeProviderId];
+      const provider = current.providers[providerId];
+      if (isEmbedding) {
+        if (
+          providerId !== ProviderName.BuiltinModels &&
+          !provider?.models.some(model => model.id === id)
+        )
+          return current;
+        return { ...current, defaultSelection: { providerId, modelId: id } };
+      }
       if (!provider?.models.some(model => model.id === id)) return current;
       return {
         ...current,
-        defaultProviderId: activeProviderId,
+        defaultProviderId: providerId,
         providers: {
           ...current.providers,
-          [activeProviderId]: { ...provider, defaultModel: id },
+          [providerId]: { ...provider, defaultModel: id },
         },
       };
     });
   };
 
   const clearDefaultModel = (): void => {
-    setCategory(current => ({ ...current, defaultProviderId: undefined }));
+    setCategory(current =>
+      isEmbedding
+        ? { ...current, defaultSelection: null }
+        : { ...current, defaultProviderId: undefined },
+    );
+  };
+
+  const testEmbeddingModel = async (modelId: string, builtin: boolean): Promise<void> => {
+    if (testingEmbedding || detectingModels) return;
+    const generation = ++modelDetectionGenerationRef.current;
+    const isCurrent = () => generation === modelDetectionGenerationRef.current;
+    const timeoutMessage = i18nService
+      .t('connectionTestTimeout')
+      .replace('{seconds}', String(MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000));
+    const setResult = (status: EmbeddingModelTest['status'], message: string) => {
+      if (isCurrent()) setEmbeddingModelTest({ modelId, status, message });
+    };
+    setResult('testing', i18nService.t('connectionTestRunning'));
+    try {
+      const response = await runCatalogRequest(
+        modelDetectionRequestsRef,
+        async requestId => {
+          if (builtin) {
+            const result = await window.electron.api.testBuiltinModel({
+              kind: 'embedding',
+              modelId,
+              requestId,
+            });
+            return result.outcome === BuiltinModelProbeOutcome.Completed
+              ? result.response
+              : undefined;
+          }
+          const request = buildEmbeddingModelTestRequest(
+            embeddingBaseUrl ?? '',
+            embeddingApiKey ?? '',
+            modelId,
+          );
+          return window.electron.api.fetch({ ...request, requestId });
+        },
+        timeoutMessage,
+        MODEL_CONNECTION_TEST_TIMEOUT_MS,
+      );
+      if (response?.ok && response.data === true) {
+        setResult('success', i18nService.t('connectionSuccess'));
+      } else {
+        const failure = i18nService.t(
+          response?.ok ? 'connectionInvalidResponse' : 'connectionFailed',
+        );
+        setResult(
+          'failed',
+          !response?.ok && response?.status ? `${failure} (HTTP ${response.status})` : failure,
+        );
+      }
+    } catch (error) {
+      setResult(
+        'failed',
+        error instanceof Error && error.message === timeoutMessage
+          ? timeoutMessage
+          : i18nService.t('connectionFailed'),
+      );
+    }
   };
 
   const detectModels = async (): Promise<void> => {
@@ -671,6 +850,8 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
       !canEditModels ||
       (requiresApiKey && !activeProvider.apiKey.trim()) ||
       detectingModels ||
+      testingEmbedding ||
+      (isEmbedding && !embeddingBaseUrl) ||
       speechProviderProtocolInvalid ||
       speechConnectionInvalid
     )
@@ -682,41 +863,28 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     setDetectingModels(true);
     setDetectionMessage('');
     try {
-      const headers: Record<string, string> = apiKey.trim()
-        ? { Authorization: `Bearer ${apiKey.trim()}` }
-        : {};
       let discovered: DiscoveredModel[] = [];
-      let receivedValidResponse = false;
-      let lastError = '';
-      try {
-        const response = await fetchWithDiscoveryTimeout(
-          {
-            url: buildNonLanguageModelModelsUrl(kind, baseUrl, speechProviderProtocol),
-            method: 'GET',
-            headers,
-            purpose: NetworkFetchPurpose.NonLanguageModelDiscovery,
-          },
-          modelDetectionRequestsRef,
+      let incomplete = false;
+      if (isEmbedding) {
+        const result = await discoverEmbeddingModels(
+          baseUrl,
+          apiKey,
+          options => fetchWithDiscoveryTimeout(options, modelDetectionRequestsRef),
+          () => generation === modelDetectionGenerationRef.current,
         );
         if (generation !== modelDetectionGenerationRef.current) return;
-        if (response.ok) {
-          receivedValidResponse = true;
-          discovered = parseProviderModelsResponse(response.data).filter(
-            model =>
-              !nativeVideoProvider || isNativeVideoModelSupported(nativeVideoProvider, model.id),
-          );
-        } else {
-          lastError = `${response.status} ${response.statusText}`.trim();
-        }
-      } catch (error) {
-        if (generation !== modelDetectionGenerationRef.current) return;
-        lastError = error instanceof Error ? error.message : String(error);
-      }
-      if (discovered.length === 0) {
+        discovered = result.models;
+        incomplete = result.incomplete;
+      } else {
+        const headers: Record<string, string> = apiKey.trim()
+          ? { Authorization: `Bearer ${apiKey.trim()}` }
+          : {};
+        let receivedValidResponse = false;
+        let lastError = '';
         try {
           const response = await fetchWithDiscoveryTimeout(
             {
-              url: buildNonLanguageModelOpenApiUrl(kind, baseUrl, speechProviderProtocol),
+              url: buildNonLanguageModelModelsUrl(kind, baseUrl, speechProviderProtocol),
               method: 'GET',
               headers,
               purpose: NetworkFetchPurpose.NonLanguageModelDiscovery,
@@ -726,10 +894,9 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
           if (generation !== modelDetectionGenerationRef.current) return;
           if (response.ok) {
             receivedValidResponse = true;
-            discovered = parseOpenApiDefaultModels(
-              response.data,
-              kind,
-              buildNonLanguageModelEndpointPreview(kind, baseUrl, speechProviderProtocol),
+            discovered = parseProviderModelsResponse(response.data).filter(
+              model =>
+                !nativeVideoProvider || isNativeVideoModelSupported(nativeVideoProvider, model.id),
             );
           } else {
             lastError = `${response.status} ${response.statusText}`.trim();
@@ -738,12 +905,39 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
           if (generation !== modelDetectionGenerationRef.current) return;
           lastError = error instanceof Error ? error.message : String(error);
         }
-      }
-      if (!receivedValidResponse) throw new Error(lastError);
-      if (nativeVideoProvider) {
-        discovered = discovered.filter(model =>
-          isNativeVideoModelSupported(nativeVideoProvider, model.id),
-        );
+        if (discovered.length === 0) {
+          try {
+            const response = await fetchWithDiscoveryTimeout(
+              {
+                url: buildNonLanguageModelOpenApiUrl(kind, baseUrl, speechProviderProtocol),
+                method: 'GET',
+                headers,
+                purpose: NetworkFetchPurpose.NonLanguageModelDiscovery,
+              },
+              modelDetectionRequestsRef,
+            );
+            if (generation !== modelDetectionGenerationRef.current) return;
+            if (response.ok) {
+              receivedValidResponse = true;
+              discovered = parseOpenApiDefaultModels(
+                response.data,
+                kind,
+                buildNonLanguageModelEndpointPreview(kind, baseUrl, speechProviderProtocol),
+              );
+            } else {
+              lastError = `${response.status} ${response.statusText}`.trim();
+            }
+          } catch (error) {
+            if (generation !== modelDetectionGenerationRef.current) return;
+            lastError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        if (!receivedValidResponse) throw new Error(lastError);
+        if (nativeVideoProvider) {
+          discovered = discovered.filter(model =>
+            isNativeVideoModelSupported(nativeVideoProvider, model.id),
+          );
+        }
       }
       setCategory(current => {
         const provider = current.providers[providerId];
@@ -789,7 +983,13 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
       });
       setDetectionMessage(
         i18nService
-          .t(discovered.length ? 'modelDetectionSummarySimple' : 'noModelsDetected')
+          .t(
+            incomplete
+              ? 'embeddingModelDiscoveryIncomplete'
+              : discovered.length
+                ? 'modelDetectionSummarySimple'
+                : 'noModelsDetected',
+          )
           .replace('{count}', String(discovered.length)),
       );
     } catch (error) {
@@ -882,10 +1082,153 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     'block h-9 w-full rounded-xl border border-border-input bg-white px-3 text-xs text-foreground shadow-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 dark:bg-surface';
   const inputClass = `mt-1 ${inputControlClass}`;
 
+  const renderModelList = (models: readonly Provider['models'][number][], builtin = false) => {
+    const providerId = builtin ? ProviderName.BuiltinModels : activeProviderId;
+    const canChooseDefault = isEmbedding || supportsCatalogDefault;
+    const canTest = builtin
+      ? builtinEmbeddingCatalog?.refreshDisabled === false
+      : Boolean(embeddingBaseUrl);
+    if (models.length === 0) {
+      return (
+        <div className="flex min-h-[140px] items-center justify-center rounded-lg bg-surface-raised/40 text-xs text-muted">
+          {i18nService.t(builtin ? 'embeddingBuiltinModelsEmpty' : 'noModelsAvailable')}
+        </div>
+      );
+    }
+    return (
+      <ul className="min-h-[140px] space-y-2">
+        {models.map(model => {
+          const isDefault =
+            defaultProviderId === providerId &&
+            (isEmbedding
+              ? embeddingSelection?.modelId === model.id
+              : supportsCatalogDefault && activeProvider?.defaultModel === model.id);
+          const status =
+            isEmbedding && embeddingModelTest?.modelId === model.id
+              ? embeddingModelTest
+              : undefined;
+          return (
+            <li
+              key={model.id}
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-background p-2.5"
+            >
+              <div className="min-w-0 flex-[1_1_9rem]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    title={model.name}
+                    className="truncate text-[11px] font-medium text-foreground"
+                  >
+                    {model.name}
+                  </span>
+                  {isDefault ? (
+                    <span className="shrink-0 rounded-md bg-primary-muted px-1.5 py-0.5 text-[10px] text-primary">
+                      {i18nService.t(
+                        builtin && category.defaultSelection === undefined
+                          ? 'embeddingModelAutomaticDefault'
+                          : 'mediaModelDefaultBadge',
+                      )}
+                    </span>
+                  ) : null}
+                </div>
+                {(kind === 'speech-synthesis' || kind === 'realtime-voice') &&
+                model.voices?.length ? (
+                  <div className="truncate text-[10px] text-muted">
+                    {i18nService
+                      .t('availableVoiceCount')
+                      .replace('{count}', String(model.voices.length))}
+                  </div>
+                ) : null}
+                {isEmbedding && model.name !== model.id ? (
+                  <div title={model.id} className="truncate text-[10px] text-muted">
+                    {model.id}
+                  </div>
+                ) : null}
+                {status ? (
+                  <div
+                    role="status"
+                    className={`text-[10px] ${status.status === 'failed' ? 'text-red-500' : 'text-secondary'}`}
+                  >
+                    {status.message}
+                  </div>
+                ) : null}
+              </div>
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1 whitespace-nowrap">
+                {canChooseDefault ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isDefault ? clearDefaultModel() : setDefaultModel(model.id, providerId)
+                    }
+                    className="shrink-0 rounded px-1.5 py-1 text-[10px] text-secondary hover:text-primary"
+                  >
+                    {i18nService.t(isDefault ? 'mediaModelClearDefault' : 'mediaModelSetDefault')}
+                  </button>
+                ) : null}
+                {isEmbedding ? (
+                  <button
+                    type="button"
+                    onClick={() => void testEmbeddingModel(model.id, builtin)}
+                    disabled={!canTest || detectingModels || testingEmbedding}
+                    title={i18nService.t('testThisModel')}
+                    aria-label={`${i18nService.t('testThisModel')}: ${model.name}`}
+                    className="rounded-md p-1 text-secondary hover:bg-primary-muted hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <SignalIcon className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
+                {!builtin ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openModelDialog(model)}
+                      aria-label={`${i18nService.t('editModel')}: ${model.name}`}
+                      className="p-1 text-secondary"
+                    >
+                      <PencilSquareIcon className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteModel(model.id)}
+                      aria-label={`${i18nService.t('deleteModel')}: ${model.name}`}
+                      className="p-1 text-secondary hover:text-red-500"
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
+
   return (
     <div className="space-y-4">
-      {supportsCatalogDefault &&
-      (kind !== 'video' || videoProviders.length > 0) ? (
+      {isEmbedding ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="text-xs leading-5 text-secondary" aria-live="polite">
+            {i18nService.t(
+              missingEmbeddingDefault
+                ? 'embeddingModelDefaultUnavailable'
+                : category.defaultSelection === null
+                  ? 'embeddingModelNoDefault'
+                  : 'embeddingModelMemoryHint',
+            )}
+          </p>
+          {missingEmbeddingDefault ? (
+            <button
+              type="button"
+              onClick={clearDefaultModel}
+              className="shrink-0 rounded px-1.5 py-1 text-xs text-secondary hover:text-primary"
+            >
+              {i18nService.t('mediaModelClearDefault')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {supportsCatalogDefault && (kind !== 'video' || videoProviders.length > 0) ? (
         <p className="text-xs leading-5 text-secondary" aria-live="polite">
           {i18nService.t(defaultHintKey)}
         </p>
@@ -897,15 +1240,18 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
               {i18nService.t('modelProviders')}
             </h3>
           </div>
-          {builtinKind && (
+          {hasBuiltinCatalog && (
             <button
               type="button"
               aria-pressed={showBuiltinModels}
+              aria-label={i18nService.t('builtinModelsProvider')}
+              aria-describedby={
+                builtinEmbeddingIsDefault ? 'catalog-default-builtin-embedding' : undefined
+              }
               onClick={() => {
                 invalidateModelDetection();
                 invalidateVoiceDetection();
                 setShowBuiltinModels(true);
-                setDetectionMessage('');
               }}
               className={`flex min-h-12 w-full items-center rounded-xl border p-2 text-left transition-colors ${showBuiltinModels ? 'border-primary/35 bg-primary-muted text-primary' : 'border-transparent bg-surface hover:bg-surface-raised'}`}
             >
@@ -913,6 +1259,14 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
               <span className="min-w-0 flex-1 truncate text-sm font-medium">
                 {i18nService.t('builtinModelsProvider')}
               </span>
+              {builtinEmbeddingIsDefault ? (
+                <span
+                  id="catalog-default-builtin-embedding"
+                  className="ml-1 shrink-0 rounded-md bg-primary-muted px-1.5 py-0.5 text-[10px] text-primary"
+                >
+                  {i18nService.t('mediaModelDefaultBadge')}
+                </span>
+              ) : null}
             </button>
           )}
           {providerEntries.map(([id, provider]) => (
@@ -927,7 +1281,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                   findNativeVideoProvider(provider.nativeVideoProvider)?.name
                 }
                 aria-describedby={
-                  hasDefaultModel && category.defaultProviderId === id
+                  hasDefaultModel && defaultProviderId === id
                     ? `catalog-default-${encodeURIComponent(id)}`
                     : undefined
                 }
@@ -937,7 +1291,6 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                   invalidateVoiceDetection();
                   setActiveProviderId(id);
                   setShowBuiltinModels(false);
-                  setDetectionMessage('');
                 }}
                 className="flex min-w-0 flex-1 items-center self-stretch p-2 text-left"
               >
@@ -946,7 +1299,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                   {provider.displayName ||
                     findNativeVideoProvider(provider.nativeVideoProvider)?.name}
                 </span>
-                {hasDefaultModel && category.defaultProviderId === id ? (
+                {hasDefaultModel && defaultProviderId === id ? (
                   <span
                     id={`catalog-default-${encodeURIComponent(id)}`}
                     className="ml-1 shrink-0 rounded-md bg-primary-muted px-1.5 py-0.5 text-[10px] text-primary"
@@ -985,6 +1338,31 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
         <section className="model-provider-details min-h-[360px]">
           {builtinKind && showBuiltinModels ? (
             <BuiltinSpeechModelCatalog kind={builtinKind} />
+          ) : isEmbedding && showBuiltinModels ? (
+            <div className="rounded-xl border border-border bg-surface p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-foreground">
+                  {i18nService.t('availableModels')}
+                </h3>
+                {builtinEmbeddingCatalog ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      invalidateModelDetection();
+                      builtinEmbeddingCatalog.onRefresh();
+                    }}
+                    disabled={builtinEmbeddingCatalog.refreshDisabled}
+                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-border-input px-2.5 text-xs text-foreground disabled:opacity-50"
+                  >
+                    <ArrowPathIcon
+                      className={`h-3.5 w-3.5 ${builtinEmbeddingCatalog.isRefreshing ? 'animate-spin' : ''}`}
+                    />
+                    {i18nService.t('refresh')}
+                  </button>
+                ) : null}
+              </div>
+              {renderModelList(builtinEmbeddingModels, true)}
+            </div>
           ) : !activeProvider ? (
             <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed border-border bg-surface px-8 text-center">
               <CubeIcon className="mb-3 h-7 w-7 text-muted" />
@@ -1074,7 +1452,6 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                             } as Provider,
                           },
                         }));
-                        setDetectionMessage('');
                         setFormError('');
                       }}
                     />
@@ -1093,21 +1470,20 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                   <div className="text-xs text-secondary">
                     <label htmlFor={`${activeProviderId}-base-url`}>
                       {i18nService.t('baseUrl')}
-                      {kind === 'decision' || kind === 'video' ? ' *' : ''}
+                      {requiresBaseUrl ? ' *' : ''}
                     </label>
                     <input
                       id={`${activeProviderId}-base-url`}
-                      required={kind === 'decision' || kind === 'video'}
+                      required={requiresBaseUrl}
                       aria-describedby={`${activeProviderId}-endpoint-preview`}
                       value={activeProvider.baseUrl}
                       onChange={event => {
                         invalidateModelDetection();
                         invalidateVoiceDetection();
                         updateProvider({ baseUrl: event.target.value });
-                        setDetectionMessage('');
                       }}
                       onBlur={event => {
-                        if (nativeVideoProvider || speechProviderProtocol) {
+                        if (nativeVideoProvider || speechProviderProtocol || isEmbedding) {
                           updateProvider({
                             baseUrl: normalizeNonLanguageModelBaseUrl(
                               kind,
@@ -1186,6 +1562,8 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                           !activeProvider.baseUrl.trim() ||
                           (requiresApiKey && !activeProvider.apiKey.trim()) ||
                           detectingModels ||
+                          testingEmbedding ||
+                          (isEmbedding && !embeddingBaseUrl) ||
                           speechProviderProtocolInvalid ||
                           speechConnectionInvalid
                         }
@@ -1232,75 +1610,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                     {detectionMessage}
                   </p>
                 ) : null}
-                <div className="min-h-[140px] space-y-2">
-                  {activeProvider.models.map(model => {
-                    const isDefault =
-                      supportsCatalogDefault &&
-                      category.defaultProviderId === activeProviderId &&
-                      activeProvider.defaultModel === model.id;
-                    return (
-                      <div
-                        key={model.id}
-                        className="flex items-center rounded-lg border border-border-subtle bg-background p-2.5"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-[11px] font-medium text-foreground">
-                              {model.name}
-                            </span>
-                            {isDefault ? (
-                              <span className="shrink-0 rounded-md bg-primary-muted px-1.5 py-0.5 text-[10px] text-primary">
-                                {i18nService.t('mediaModelDefaultBadge')}
-                              </span>
-                            ) : null}
-                          </div>
-                          {(kind === 'speech-synthesis' || kind === 'realtime-voice') &&
-                          model.voices?.length ? (
-                            <div className="truncate text-[10px] text-muted">
-                              {i18nService
-                                .t('availableVoiceCount')
-                                .replace('{count}', String(model.voices.length))}
-                            </div>
-                          ) : null}
-                        </div>
-                        {supportsCatalogDefault ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              isDefault ? clearDefaultModel() : setDefaultModel(model.id)
-                            }
-                            className="mr-1 shrink-0 rounded px-1.5 py-1 text-[10px] text-secondary hover:text-primary"
-                          >
-                            {i18nService.t(
-                              isDefault ? 'mediaModelClearDefault' : 'mediaModelSetDefault',
-                            )}
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() => openModelDialog(model)}
-                          aria-label={`${i18nService.t('editModel')}: ${model.name}`}
-                          className="p-1 text-secondary"
-                        >
-                          <PencilSquareIcon className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteModel(model.id)}
-                          aria-label={`${i18nService.t('deleteModel')}: ${model.name}`}
-                          className="p-1 text-secondary hover:text-red-500"
-                        >
-                          <TrashIcon className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {activeProvider.models.length === 0 ? (
-                    <div className="flex min-h-[140px] items-center justify-center rounded-lg bg-surface-raised/40 text-xs text-muted">
-                      {i18nService.t('noModelsAvailable')}
-                    </div>
-                  ) : null}
-                </div>
+                {renderModelList(activeProvider.models)}
                 {validationError ? (
                   <div className="mt-3 border-t border-border pt-3 text-xs text-amber-600">
                     {validationError}

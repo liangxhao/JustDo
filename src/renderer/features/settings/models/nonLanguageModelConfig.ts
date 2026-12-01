@@ -1,4 +1,12 @@
-import { normalizeOpenClawProviderId, validateCustomProviderDisplayName } from '@shared/providers';
+import {
+  normalizeOpenClawProviderId,
+  ProviderName,
+  validateCustomProviderDisplayName,
+} from '@shared/providers';
+import {
+  type EmbeddingModelSelection,
+  normalizeEmbeddingModelBaseUrl,
+} from '@shared/providers/embeddingModels';
 import {
   findNativeVideoProvider,
   isNativeVideoModelSupported,
@@ -24,6 +32,7 @@ export type NonLanguageModelProviders = NonNullable<AppConfig['onlineModelProvid
 export type NonLanguageModelCategory = NonNullable<NonLanguageModelProviders[NonLanguageModelKind]>;
 
 export const NON_LANGUAGE_MODEL_KINDS: readonly NonLanguageModelKind[] = [
+  'embedding',
   'speech-recognition',
   'speech-synthesis',
   'realtime-voice',
@@ -94,6 +103,9 @@ export const normalizeNonLanguageModelCategory = (
       }),
     ),
     ...(defaultProviderId ? { defaultProviderId } : {}),
+    ...(kind === 'embedding' && category.defaultSelection !== undefined
+      ? { defaultSelection: category.defaultSelection }
+      : {}),
   };
 };
 
@@ -108,8 +120,14 @@ export const hasNonLanguageModelDefaultChanges = (
           category.providers[category.defaultProviderId]?.defaultModel ?? '',
         ])
       : '';
-  return (['decision', 'image', 'video'] as const).some(
-    kind => selectionSignature(current[kind]) !== selectionSignature(draft[kind]),
+  const embeddingSelectionSignature = (selection: EmbeddingModelSelection | null | undefined) =>
+    selection ? JSON.stringify([selection.providerId, selection.modelId]) : selection;
+  return (
+    embeddingSelectionSignature(current.embedding?.defaultSelection) !==
+      embeddingSelectionSignature(draft.embedding?.defaultSelection) ||
+    (['decision', 'image', 'video'] as const).some(
+      kind => selectionSignature(current[kind]) !== selectionSignature(draft[kind]),
+    )
   );
 };
 
@@ -155,7 +173,11 @@ const getProviderValidationError = (
     return i18nService.t('speechBindingInvalid');
   }
   try {
-    const url = new URL(normalizeNonLanguageModelBaseUrl(kind, provider.baseUrl, speechProtocol));
+    const baseUrl =
+      kind === 'embedding'
+        ? normalizeEmbeddingModelBaseUrl(provider.baseUrl)
+        : normalizeNonLanguageModelBaseUrl(kind, provider.baseUrl, speechProtocol);
+    const url = new URL(baseUrl ?? '');
     const protocols =
       kind === 'speech-recognition' || kind === 'realtime-voice'
         ? ['http:', 'https:', 'ws:', 'wss:']
@@ -279,6 +301,18 @@ export const getNonLanguageModelCategoryValidationError = (
       return i18nService.t('customModelProviderUrlInvalid');
     }
     return '';
+  }
+  if (kind === 'embedding') {
+    const selection = category.defaultSelection;
+    if (
+      selection &&
+      selection.providerId !== ProviderName.BuiltinModels &&
+      !category.providers[selection.providerId]?.models.some(
+        model => model.id === selection.modelId,
+      )
+    ) {
+      return i18nService.t('customModelDefaultRequired');
+    }
   }
   const providerIds = Object.keys(category.providers);
   const orderedProviderIds =

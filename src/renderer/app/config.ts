@@ -21,6 +21,7 @@ import {
   ProviderRegistry,
   validateCustomProviderDisplayName,
 } from '@shared/providers';
+import type { EmbeddingModelSelection } from '@shared/providers/embeddingModels';
 import type { ConfiguredProviderModel } from '@shared/providers/modelDiscovery';
 import {
   defaultLocalSpeechExtensionSettings,
@@ -88,9 +89,16 @@ export interface AppConfig {
   };
   onlineModelProviders?: Partial<
     Record<
-      'speech-recognition' | 'speech-synthesis' | 'realtime-voice' | 'image' | 'video' | 'decision',
+      | 'embedding'
+      | 'speech-recognition'
+      | 'speech-synthesis'
+      | 'realtime-voice'
+      | 'image'
+      | 'video'
+      | 'decision',
       {
         defaultProviderId?: string;
+        defaultSelection?: EmbeddingModelSelection | null;
         providers: Record<
           string,
           {

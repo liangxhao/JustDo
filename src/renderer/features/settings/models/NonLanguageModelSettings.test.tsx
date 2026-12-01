@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
+import { BuiltinModelProbeOutcome, NetworkFetchPurpose } from '@shared/network/network';
+import { ProviderName } from '@shared/providers';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { type FormEvent, useState } from 'react';
+import { type ComponentProps, type FormEvent, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { currentConfig, engineReadiness } = vi.hoisted(() => ({
@@ -46,11 +48,15 @@ afterEach(() => {
 describe('NonLanguageModelSettings', () => {
   const saveConfiguration = vi.fn();
   const fetch = vi.fn();
+  const testBuiltinModel = vi.fn();
 
   const renderSettings = (
     kind: NonLanguageModelKind,
     initialBuiltinModels?: boolean,
     initialProviderId?: string,
+    builtinEmbeddingCatalog?: ComponentProps<
+      typeof NonLanguageModelSettings
+    >['builtinEmbeddingCatalog'],
   ) => {
     const categories = currentConfig.onlineModelProviders as NonLanguageModelProviders;
     const initial = structuredClone(categories[kind] ?? createEmptyNonLanguageModelCategory());
@@ -67,12 +73,264 @@ describe('NonLanguageModelSettings', () => {
             setCategory={setCategory}
             initialBuiltinModels={initialBuiltinModels}
             initialProviderId={initialProviderId}
+            builtinEmbeddingCatalog={builtinEmbeddingCatalog}
           />
         </form>
       );
     };
     return { ...render(<Host />), onSubmit, getCategory: () => observedCategory };
   };
+
+  it('shows all built-in embeddings as read-only and can replace or clear the automatic default', () => {
+    const onRefresh = vi.fn();
+    const { getCategory } = renderSettings('embedding', undefined, undefined, {
+      models: [
+        { id: 'vectors/z', name: 'Second model' },
+        { id: 'vectors/a', name: 'First model' },
+      ],
+      onRefresh,
+      isRefreshing: false,
+      refreshDisabled: false,
+    });
+    const rows = screen.getAllByRole('listitem');
+    const first = within(rows[0]);
+    const second = within(rows[1]);
+
+    expect(first.getByText('First model')).toBeTruthy();
+    expect(first.getByText('embeddingModelAutomaticDefault')).toBeTruthy();
+    expect(second.getByText('Second model')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'manualAddModel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'editModel: First model' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(getCategory()).toEqual({ providers: {} });
+
+    fireEvent.click(second.getByRole('button', { name: 'mediaModelSetDefault' }));
+    expect(getCategory().defaultSelection).toEqual({
+      providerId: ProviderName.BuiltinModels,
+      modelId: 'vectors/z',
+    });
+    fireEvent.click(second.getByRole('button', { name: 'mediaModelClearDefault' }));
+    expect(getCategory()).toEqual({ providers: {}, defaultSelection: null });
+    expect(screen.queryByText('embeddingModelAutomaticDefault')).toBeNull();
+  });
+
+  it('keeps a selected custom embedding model through editing and clears it on deletion', () => {
+    currentConfig.onlineModelProviders = {
+      embedding: {
+        providers: {
+          office: {
+            displayName: 'Office',
+            baseUrl: 'http://embeddings.lan/v1',
+            apiKey: '',
+            models: [{ id: 'existing', name: 'Existing' }],
+          },
+        },
+      },
+    };
+    const { getCategory } = renderSettings('embedding');
+    fireEvent.click(screen.getByRole('button', { name: 'Office' }));
+
+    expect(screen.getByText('http://embeddings.lan/v1/embeddings')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'detectModels' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'manualAddModel' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('mediaModelId'), { target: { value: 'vector/old' } });
+    fireEvent.change(dialog.getByLabelText('modelName'), { target: { value: 'Vector' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'confirm' }));
+    expect(getCategory().defaultSelection).toBeUndefined();
+
+    const editButton = screen.getByRole('button', { name: 'editModel: Vector' });
+    const row = editButton.parentElement!;
+    fireEvent.click(within(row).getByRole('button', { name: 'mediaModelSetDefault' }));
+    fireEvent.click(editButton);
+    const editDialog = within(screen.getByRole('dialog'));
+    fireEvent.change(editDialog.getByLabelText('mediaModelId'), {
+      target: { value: 'vector/new' },
+    });
+    fireEvent.click(editDialog.getByRole('button', { name: 'confirm' }));
+    expect(getCategory().defaultSelection).toEqual({ providerId: 'office', modelId: 'vector/new' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'deleteModel: Vector' }));
+    expect(getCategory().defaultSelection).toBeNull();
+    expect(getCategory().providers.office.models).toEqual([{ id: 'existing', name: 'Existing' }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'mediaModelSetDefault' }));
+    fireEvent.click(screen.getByRole('button', { name: 'deleteCustomProvider: Office' }));
+    expect(getCategory()).toEqual({ providers: {}, defaultSelection: null });
+    expect(
+      screen.getByRole('button', { name: 'builtinModelsProvider', pressed: true }),
+    ).toBeTruthy();
+  });
+
+  it('adds discovered embedding models to the draft without replacing manual models or selecting a default', async () => {
+    currentConfig.onlineModelProviders = {
+      embedding: {
+        defaultSelection: null,
+        providers: {
+          office: {
+            displayName: 'Office',
+            baseUrl: 'http://vectors.lan/v1',
+            apiKey: 'test-key',
+            models: [{ id: 'manual/vector', name: 'Manual vector' }],
+          },
+        },
+      },
+    };
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        data: [
+          { id: 'discovered/vector', mode: 'embedding' },
+          { id: 'chat', mode: 'chat' },
+        ],
+      },
+    });
+    const { getCategory } = renderSettings('embedding');
+    fireEvent.click(screen.getByRole('button', { name: 'Office' }));
+    fireEvent.click(screen.getByRole('button', { name: 'detectModels' }));
+
+    expect(
+      await screen.findByRole('button', { name: 'testThisModel: discovered/vector' }),
+    ).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'http://vectors.lan/v1/models',
+        method: 'GET',
+      }),
+    );
+    expect(getCategory().defaultSelection).toBeNull();
+    expect(getCategory().providers.office.models).toEqual([
+      { id: 'manual/vector', name: 'Manual vector' },
+      { id: 'discovered/vector', name: 'discovered/vector' },
+    ]);
+    expect(screen.queryByRole('button', { name: 'testThisModel: chat' })).toBeNull();
+    expect(screen.getByText('modelDetectionSummarySimple')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('apiKey'), { target: { value: 'new-test-key' } });
+    expect(screen.queryByText('modelDetectionSummarySimple')).toBeNull();
+  });
+
+  it('tests built-in embedding rows with the Main authentication path', async () => {
+    testBuiltinModel.mockResolvedValueOnce({
+      outcome: BuiltinModelProbeOutcome.Completed,
+      response: { ok: true, status: 200, data: true },
+    });
+    const { getCategory } = renderSettings('embedding', undefined, undefined, {
+      models: [{ id: 'builtin/vector', name: 'Built-in vector' }],
+      onRefresh: vi.fn(),
+      isRefreshing: false,
+      refreshDisabled: false,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'testThisModel: Built-in vector' }));
+
+    expect(await screen.findByText('connectionSuccess')).toBeTruthy();
+    expect(testBuiltinModel).toHaveBeenCalledWith({
+      kind: 'embedding',
+      modelId: 'builtin/vector',
+      requestId: expect.any(String),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(getCategory()).toEqual({ providers: {} });
+  });
+
+  it('tests an unsaved custom embedding connection and ignores results after its address changes', async () => {
+    currentConfig.onlineModelProviders = {
+      embedding: {
+        providers: {
+          office: {
+            displayName: 'Office',
+            baseUrl: 'http://vectors.lan/v1',
+            apiKey: '',
+            models: [{ id: 'custom/vector', name: 'Custom vector' }],
+          },
+        },
+      },
+    };
+    const { getCategory } = renderSettings('embedding');
+    fireEvent.click(screen.getByRole('button', { name: 'Office' }));
+    fireEvent.change(screen.getByLabelText('apiKey'), { target: { value: 'draft-key' } });
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, data: null });
+    const testButton = screen.getByRole('button', { name: 'testThisModel: Custom vector' });
+    fireEvent.click(testButton);
+
+    expect(await screen.findByText('connectionInvalidResponse')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'http://vectors.lan/v1/embeddings',
+        method: 'POST',
+        purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
+        headers: expect.objectContaining({ Authorization: 'Bearer draft-key' }),
+        body: JSON.stringify({ model: 'custom/vector', input: ['Hi'] }),
+      }),
+    );
+
+    let resolveProbe!: (response: unknown) => void;
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveProbe = resolve;
+        }),
+    );
+    fireEvent.click(testButton);
+    const requestId = fetch.mock.calls[1][0].requestId;
+    fireEvent.change(screen.getByLabelText('baseUrl *'), {
+      target: { value: 'http://other-vectors.lan/v1' },
+    });
+    expect(window.electron.api.cancelFetch).toHaveBeenCalledWith(requestId);
+    await act(async () => {
+      resolveProbe({ ok: true, status: 200, data: true });
+    });
+    expect(screen.queryByText('connectionSuccess')).toBeNull();
+    expect(getCategory().defaultSelection).toBeUndefined();
+    expect(getCategory().providers.office.apiKey).toBe('draft-key');
+  });
+
+  it('clears embedding test results when an import replaces the active connection at the same ID', async () => {
+    const setCategory = vi.fn();
+    const editor = (baseUrl: string, apiKey: string) => (
+      <NonLanguageModelSettings
+        kind="embedding"
+        category={{
+          defaultSelection: { providerId: 'office', modelId: 'vector' },
+          providers: {
+            office: {
+              displayName: 'Office',
+              baseUrl,
+              apiKey,
+              models: [{ id: 'vector', name: 'Vector' }],
+            },
+          },
+        }}
+        setCategory={setCategory}
+      />
+    );
+    const { rerender } = render(editor('http://vectors.lan/v1', 'initial-key'));
+    const testButton = screen.getByRole('button', { name: 'testThisModel: Vector' });
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, data: true });
+    fireEvent.click(testButton);
+    expect(await screen.findByText('connectionSuccess')).toBeTruthy();
+
+    rerender(editor('http://other-vectors.lan/v1', 'initial-key'));
+    expect(screen.queryByText('connectionSuccess')).toBeNull();
+
+    let resolveProbe!: (response: unknown) => void;
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveProbe = resolve;
+        }),
+    );
+    fireEvent.click(testButton);
+    expect(screen.getByText('connectionTestRunning')).toBeTruthy();
+    rerender(editor('http://other-vectors.lan/v1', 'imported-key'));
+
+    expect(window.electron.api.cancelFetch).toHaveBeenCalledWith(fetch.mock.calls[1][0].requestId);
+    await act(async () => {
+      resolveProbe({ ok: true, status: 200, data: true });
+    });
+    expect(screen.queryByText('connectionSuccess')).toBeNull();
+    expect(testButton).toHaveProperty('disabled', false);
+  });
 
   it('inherits a visible HTTP provider interface for new recognition models', () => {
     const { getCategory } = renderSettings('speech-recognition');
@@ -477,10 +735,11 @@ describe('NonLanguageModelSettings', () => {
     currentConfig.voice = {};
     saveConfiguration.mockReset().mockResolvedValue(undefined);
     fetch.mockReset();
+    testBuiltinModel.mockReset();
     Object.defineProperty(window, 'electron', {
       configurable: true,
       value: {
-        api: { fetch, cancelFetch: vi.fn().mockResolvedValue(undefined) },
+        api: { fetch, testBuiltinModel, cancelFetch: vi.fn().mockResolvedValue(undefined) },
         onlineAsr: { saveConfiguration, clearConfiguration: vi.fn().mockResolvedValue(undefined) },
         onlineTts: {
           saveConfiguration: vi.fn(),

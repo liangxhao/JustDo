@@ -75,19 +75,20 @@ describe('modelDiscovery', () => {
     });
   });
 
-  test('uses the model list only for ids and names', () => {
+  test('retains model type but leaves other capabilities to model info', () => {
     expect(
       parseProviderModelsResponse({
         data: [
           {
             id: 'model-a',
             display_name: 'Model A',
+            mode: ' Embedding ',
             context_length: 128_000,
             supports_vision: true,
           },
         ],
       }),
-    ).toEqual([{ id: 'model-a', name: 'Model A' }]);
+    ).toEqual([{ id: 'model-a', name: 'Model A', mode: 'embedding' }]);
   });
 
   test('smart merges explicit metadata and preserves manual models and names', () => {

@@ -110,6 +110,8 @@ const translations: Record<LanguageType, Record<string, string>> = {
     nativeVideoLegacyUnsupported:
       '请在设置的视频模型页面配置视频服务，此入口不支持直接写入 OpenAI 视频配置。',
     nativeVideoConfigurationInvalid: '视频模型配置无效，请检查服务商、模型、服务地址和 API Key。',
+    embeddingModelConfigurationInvalid: '向量模型配置无效，请检查供应商、模型和服务地址。',
+    modelProviderCredentialsPreparationFailed: '无法准备模型供应商凭据。',
     decisionModelConfigurationInvalid:
       '决策模型配置未能生效，请检查供应商 URL、API Key、默认模型及凭据文件访问权限。',
     extensionCredentialStoreUnavailable: '无法读取本地扩展凭据文件，请检查文件内容和访问权限。',
@@ -371,6 +373,9 @@ const translations: Record<LanguageType, Record<string, string>> = {
       'Configure video services in Settings → Models → Video models. This entry point does not accept direct OpenAI video configuration.',
     nativeVideoConfigurationInvalid:
       'Invalid video configuration. Check the provider, model, service URL and API key.',
+    modelProviderCredentialsPreparationFailed: 'Failed to prepare model provider credentials.',
+    embeddingModelConfigurationInvalid:
+      'Invalid embedding model configuration. Check the provider, model and service URL.',
     decisionModelConfigurationInvalid:
       'Unable to apply decision model configuration. Check the provider URL, API Key, default model and credential file access.',
     extensionPackageRecoveryFailed: 'Runtime recovery also did not complete. If the AI engine status in the title bar, beside the minimize and maximize buttons, shows a failure, select “View reason” and follow its instructions.',

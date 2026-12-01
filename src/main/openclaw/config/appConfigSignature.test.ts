@@ -42,6 +42,12 @@ describe('runtime app configuration changes', () => {
     expect(getOpenClawAppConfigSignature({ voice: { recognitionMode: 'online' } })).not.toBe(baseline);
   });
 
+  it('synchronizes an explicitly cleared memory model selection', () => {
+    const automatic = { onlineModelProviders: { embedding: { providers: {} } } };
+    const cleared = { onlineModelProviders: { embedding: { providers: {}, defaultSelection: null } } };
+    expect(getOpenClawAppConfigSignature(cleared)).not.toBe(getOpenClawAppConfigSignature(automatic));
+  });
+
   it('only changes Control UI admission when both developer mode and its switch are enabled', () => {
     const baseline = getOpenClawAppConfigSignature({});
 

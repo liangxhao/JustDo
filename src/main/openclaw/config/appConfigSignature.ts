@@ -14,6 +14,7 @@ type RuntimeAppConfig = {
   providers?: unknown;
   onlineModelProviders?: {
     decision?: unknown;
+    embedding?: unknown;
     video?: unknown;
     'speech-recognition'?: unknown;
     'speech-synthesis'?: unknown;
@@ -34,6 +35,7 @@ export const getOpenClawAppConfigSignature = (config: unknown): string => {
     model: appConfig.model,
     providers: appConfig.providers,
     decisionModels: appConfig.onlineModelProviders?.decision,
+    embeddingModels: appConfig.onlineModelProviders?.embedding,
     nativeVideoModels: appConfig.onlineModelProviders?.video,
     recognitionModels: appConfig.onlineModelProviders?.['speech-recognition'],
     synthesisModels: appConfig.onlineModelProviders?.['speech-synthesis'],

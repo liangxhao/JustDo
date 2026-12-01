@@ -1,4 +1,3 @@
-import { OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
 import { OpenClawProviderId } from '../../../../shared/providers';
 import { BUILTIN_MODEL_JWT_FIELD } from '../../../providers/builtinModelCredential';
 import { isRecord } from '../configShape';
@@ -60,6 +59,5 @@ export const containsBuiltinCredentialRef = (value: unknown): boolean => {
 };
 
 export const containsBuiltinMemorySearchRef = (value: unknown): boolean =>
-  (isRecord(value) && value.provider === OpenClawExtensionId.RUNTIME_SERVICES) ||
-  containsBuiltinModelRef(value) ||
+  (isRecord(value) && value.provider === OpenClawProviderId.BuiltinModels) ||
   containsBuiltinCredentialRef(value);

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { ProviderName } from '@shared/providers';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,22 +20,25 @@ vi.mock('./NonLanguageModelSettings', () => ({
     kind,
     initialBuiltinModels,
     initialProviderId,
+    builtinEmbeddingCatalog,
   }: {
     kind: string;
     initialBuiltinModels?: boolean;
     initialProviderId?: string;
+    builtinEmbeddingCatalog?: { models: Array<{ id: string }> };
   }) => (
     <div
       data-testid="non-language-panel"
       data-builtin={Boolean(initialBuiltinModels)}
       data-provider={initialProviderId}
+      data-embedding-models={builtinEmbeddingCatalog?.models.map(model => model.id).join(',')}
     >{`non-language-${kind}`}</div>
   ),
 }));
 
 afterEach(cleanup);
 
-const languageSettings = {} as LanguageModelSettingsProps;
+const languageSettings = { providers: {} } as LanguageModelSettingsProps;
 const nonLanguageSettings = {
   categories: {},
   setCategory: vi.fn(),
@@ -121,6 +125,38 @@ describe('ModelSettingsTab', () => {
     expect(screen.getByRole('button', { name: 'export' })).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'modelTypeImage' }));
     expect(onKindChange).toHaveBeenCalledWith('image');
+  });
+
+  it('places the embedding catalog after language and supplies only built-in embedding models', () => {
+    render(
+      <ModelSettingsTab
+        activeKind="embedding"
+        onKindChange={vi.fn()}
+        languageSettings={{
+          ...languageSettings,
+          providers: {
+            [ProviderName.BuiltinModels]: {
+              enabled: true,
+              baseUrl: 'http://models.test/v1',
+              apiKey: '',
+              models: [{ id: 'language', name: 'Language' }],
+              embeddingModels: [{ id: 'embedding', name: 'Embedding' }],
+            },
+          },
+        }}
+        nonLanguageSettings={nonLanguageSettings}
+      />,
+    );
+
+    expect(
+      screen
+        .getAllByRole('tab')
+        .slice(0, 2)
+        .map(tab => tab.textContent),
+    ).toEqual(['modelTypeLanguage', 'modelTypeEmbedding']);
+    expect(screen.getByTestId('non-language-panel').getAttribute('data-embedding-models')).toBe(
+      'embedding',
+    );
   });
 
   it('remounts custom settings when the model category changes', () => {

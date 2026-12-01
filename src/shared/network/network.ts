@@ -33,6 +33,7 @@ export interface OutboundHeaderPolicyView {
 export const NetworkFetchPurpose = {
   ModelDiscovery: 'model-discovery',
   ModelConnectionTest: 'model-connection-test',
+  EmbeddingConnectionTest: 'embedding-connection-test',
   NonLanguageModelDiscovery: 'non-language-model-discovery',
 } as const;
 
@@ -65,11 +66,10 @@ export interface ApiResponse<T = unknown> {
   modelConnectionTestFormat?: ModelConnectionTestFormat;
 }
 
-export interface BuiltinModelProbeRequest {
+export type BuiltinModelProbeRequest = {
   modelId: string;
   requestId: string;
-  stream: boolean;
-}
+} & ({ stream: boolean } | { kind: 'embedding' });
 
 export const BuiltinModelProbeOutcome = {
   Completed: 'completed',
@@ -99,3 +99,8 @@ export const buildModelConnectionTestRequestBody = (
 
 export const getModelConnectionTestAcceptHeader = (stream: boolean): string =>
   stream ? 'text/event-stream, application/json' : 'application/json';
+
+export const EMBEDDING_MODEL_CONNECTION_TEST_INPUT = 'Hi';
+
+export const buildEmbeddingModelConnectionTestRequestBody = (modelId: string): string =>
+  JSON.stringify({ model: modelId, input: [EMBEDDING_MODEL_CONNECTION_TEST_INPUT] });

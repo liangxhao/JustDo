@@ -1,11 +1,19 @@
+import { normalizeEmbeddingModelBaseUrl } from '@shared/providers/embeddingModels';
 import type { OnlineSpeechProviderProtocol } from '@shared/speech/onlineSpeechModels';
 
 import { normalizeSpeechServiceBaseUrl } from '../../../../../plugins/sdk/speech-protocols';
 
 export type NonLanguageModelKind =
-  'speech-recognition' | 'speech-synthesis' | 'realtime-voice' | 'image' | 'video' | 'decision';
+  | 'embedding'
+  | 'speech-recognition'
+  | 'speech-synthesis'
+  | 'realtime-voice'
+  | 'image'
+  | 'video'
+  | 'decision';
 
 const ENDPOINT_SUFFIXES: Record<NonLanguageModelKind, string> = {
+  embedding: '/embeddings',
   'speech-recognition': '/realtime',
   'speech-synthesis': '/audio/speech',
   'realtime-voice': '/realtime',
@@ -41,6 +49,7 @@ export const normalizeNonLanguageModelBaseUrl = (
 ): string => {
   const trimmed = baseUrl.trim();
   if (!trimmed) return '';
+  if (kind === 'embedding') return normalizeEmbeddingModelBaseUrl(trimmed) ?? trimmed;
   if (protocol) {
     try {
       const url = new URL(trimmed);

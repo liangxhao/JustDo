@@ -28,6 +28,44 @@ const providerConfig = {
   models: [{ id: 'model', name: 'Model' }],
 };
 
+test('round-trips embedding defaults by provider name and preserves explicit cancellation', () => {
+  const config = {
+    displayName: 'Private vectors',
+    baseUrl: 'https://vectors.internal/v1',
+    apiKey: 'private-placeholder',
+    models: [{ id: 'org/embed', name: 'Vectors' }],
+  };
+  const selected = { providerId: 'source', modelId: 'org/embed' };
+  const createPayload = (defaultSelection: typeof selected | null) =>
+    createProvidersExportPayload([], {
+      embedding: {
+        providers: [{ key: 'source', config, apiKey: encryptedApiKey }],
+        defaultSelection,
+      },
+    });
+  const parseCategory = (defaultSelection: typeof selected | null) => {
+    const category = parseModelProvidersImportPayload(createPayload(defaultSelection))
+      .onlineModelProviders.embedding!;
+    return {
+      ...category,
+      providers: category.providers.map(provider => ({ ...provider, apiKey: 'key' })),
+    };
+  };
+  const existing = { embedding: { providers: { destination: config } } };
+
+  const merged = mergeImportedOnlineModelProviders(existing, {
+    embedding: parseCategory(selected),
+  });
+  const canceled = mergeImportedOnlineModelProviders(merged, { embedding: parseCategory(null) });
+
+  expect(merged.embedding?.defaultSelection).toEqual({
+    providerId: 'destination',
+    modelId: 'org/embed',
+  });
+  expect(canceled.embedding?.defaultSelection).toBeNull();
+  expect(JSON.stringify(createPayload(selected))).not.toContain('private-placeholder');
+});
+
 test('round-trips provider-level speech protocols and per-model parameters using a version that older readers reject', () => {
   const config = {
     displayName: 'Private speech',

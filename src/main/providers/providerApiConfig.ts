@@ -368,8 +368,7 @@ export function validateProviderModelRequestOptions(
     if (!config.enabled || withRequestParams.length === 0) continue;
     const name = getEffectiveCustomProviderDisplayName(provider, config.displayName);
     const providerId = normalizeOpenClawProviderId(name);
-    const embeddingModels: ProviderModel[] = Array.isArray(config.embeddingModels) ? config.embeddingModels : [];
-    const enabledIds = [...enabledModels, ...embeddingModels].flatMap(model =>
+    const enabledIds = enabledModels.flatMap(model =>
       typeof model?.id === 'string' && model.id.trim() ? [model.id] : [],
     );
     for (const { id } of withRequestParams) {
@@ -499,9 +498,9 @@ export function resolveAllEnabledProviderConfigs(): ProviderRawConfig[] {
     const models = (providerConfig.models ?? []).filter(
       model => isProviderModelEnabled(model) && model.id?.trim(),
     );
-    const embeddingModels = (providerConfig.embeddingModels ?? []).filter(model =>
-      model.id?.trim(),
-    );
+    const embeddingModels = providerName === ProviderName.BuiltinModels
+      ? (providerConfig.embeddingModels ?? []).filter(model => model.id?.trim())
+      : [];
     if (models.length === 0 && embeddingModels.length === 0) continue;
 
     const headers = resolveCustomProviderHeaders(providerName, providerConfig.headers);

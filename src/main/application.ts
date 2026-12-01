@@ -1009,6 +1009,8 @@ const getOpenClawConfigSyncService = (): OpenClawConfigSyncService => {
       },
       getDecisionModelCategory: () =>
         getStore().get<AppConfigSettings>('app_config')?.onlineModelProviders?.decision,
+      getEmbeddingModelCategory: () =>
+        getStore().get<AppConfigSettings>('app_config')?.onlineModelProviders?.embedding,
       getNativeVideoCategory: () =>
         getStore().get<AppConfigSettings>('app_config')?.onlineModelProviders?.video,
       getSpeechModelSettings: () => {
@@ -1618,6 +1620,7 @@ type AppConfigSettings = {
   providers?: unknown;
   onlineModelProviders?: {
     decision?: unknown;
+    embedding?: unknown;
     video?: unknown;
     'speech-recognition'?: unknown;
     'speech-synthesis'?: unknown;
@@ -1817,9 +1820,13 @@ if (agentBridgeArgv) {
         throw error;
       }
     },
-    hasBuiltinModel: modelId => {
-      const config = getStore().get<{ providers?: Record<string, { models?: { id: string }[] }> }>('app_config');
-      const models = config?.providers?.[ProviderName.BuiltinModels]?.models;
+    hasBuiltinModel: (modelId, kind) => {
+      const config = getStore().get<{ providers?: Record<string, {
+        models?: { id: string }[];
+        embeddingModels?: { id: string }[];
+      }> }>('app_config');
+      const builtin = config?.providers?.[ProviderName.BuiltinModels];
+      const models = kind === 'embedding' ? builtin?.embeddingModels : builtin?.models;
       return Array.isArray(models) && models.some(model => model?.id === modelId);
     },
   });

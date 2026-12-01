@@ -330,6 +330,7 @@ export const settingsTranslations = {
     usageStatsStillRefreshing: '统计仍在后台更新，可稍后刷新重试',
     model: '模型',
     modelTypeLanguage: '语言模型',
+    modelTypeEmbedding: '向量模型',
     modelTypeSpeechRecognition: '语音识别',
     modelTypeSpeechSynthesis: '语音合成',
     modelTypeRealtimeVoice: '语音对话',
@@ -382,6 +383,14 @@ export const settingsTranslations = {
     modelTypeDecision: '决策模型',
     customDecisionProtocolHint:
       '接口需兼容 TypeSafe System One API（/systemone）。支持内网服务，URL 和 API Key 必填。选择默认模型后用于决策评估；不支持模型发现的服务可手动添加。',
+    customEmbeddingProtocolHint:
+      '接口需兼容 OpenAI Embeddings（/embeddings）。记忆检索会向所选服务发送需要向量化的文本。',
+    embeddingModelMemoryHint: '默认向量模型用于记忆检索。',
+    embeddingModelNoDefault: '未设置默认向量模型，可在列表中选择。',
+    embeddingModelDefaultUnavailable: '已选的默认向量模型当前不可用。',
+    embeddingModelAutomaticDefault: '自动默认',
+    embeddingBuiltinModelsEmpty: '暂无内置向量模型。',
+    embeddingModelDiscoveryIncomplete: '已探测到 {count} 个向量模型。部分模型未能验证，可手动添加。',
     decisionApiKeyRequired: '请输入 API Key',
     decisionModelIdInvalid: '模型 ID 仅支持字母、数字、点、下划线、斜杠和连字符，最长 128 个字符',
     customModelNoProviders: '尚未添加供应商',
@@ -1472,6 +1481,7 @@ export const settingsTranslations = {
     usageStatsStillRefreshing: 'Usage is still updating; refresh again shortly',
     model: 'Model',
     modelTypeLanguage: 'Language models',
+    modelTypeEmbedding: 'Embedding models',
     modelTypeSpeechRecognition: 'Speech recognition',
     modelTypeSpeechSynthesis: 'Speech synthesis',
     modelTypeRealtimeVoice: 'Voice conversation',
@@ -1536,6 +1546,14 @@ export const settingsTranslations = {
     modelTypeDecision: 'Decision models',
     customDecisionProtocolHint:
       'Requires a TypeSafe System One-compatible API (/systemone). Intranet services are supported. URL and API Key are required. The default model handles decision evaluations. Add models manually if discovery is unavailable.',
+    customEmbeddingProtocolHint:
+      'Requires an OpenAI-compatible embeddings endpoint (/embeddings). Memory search sends text to the selected service to generate embeddings.',
+    embeddingModelMemoryHint: 'Memory search uses the default embedding model.',
+    embeddingModelNoDefault: 'No default embedding model selected. Choose one from the list.',
+    embeddingModelDefaultUnavailable: 'The selected default embedding model is unavailable.',
+    embeddingModelAutomaticDefault: 'Automatic default',
+    embeddingBuiltinModelsEmpty: 'No built-in embedding models available.',
+    embeddingModelDiscoveryIncomplete: 'Detected {count} embedding models. Some models could not be verified. You can add them manually.',
     decisionApiKeyRequired: 'Enter an API Key',
     decisionModelIdInvalid:
       'Model IDs must use letters, digits, dots, underscores, slashes or hyphens, up to 128 characters',

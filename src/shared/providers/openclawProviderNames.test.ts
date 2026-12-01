@@ -21,14 +21,16 @@ describe('configured OpenClaw provider ids', () => {
     ...overrides,
   });
 
-  it('uses canonical display names and ignores providers without usable models', () => {
+  it('uses canonical display names and reserves the built-in embedding connection only', () => {
     expect(
       listConfiguredOpenClawProviderIds({
         internal: provider({ displayName: 'My Proxy' }),
         disabled: provider({ enabled: false }),
         empty: provider({ models: [] }),
+        builtin_models: provider({ apiKey: '', models: [], embeddingModels: [{ id: 'vector' }] }),
+        legacyCustom: provider({ models: [], embeddingModels: [{ id: 'vector' }] }),
       }),
-    ).toEqual(['my proxy']);
+    ).toEqual(['builtin_models', 'my proxy']);
   });
 
   it('retires a provider only when its last usable model is removed', () => {

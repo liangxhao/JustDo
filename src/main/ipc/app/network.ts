@@ -1,3 +1,5 @@
+import { STATUS_CODES } from 'node:http';
+
 import { type BrowserWindow, ipcMain, type IpcMainInvokeEvent, session, type WebContents } from 'electron';
 
 import { builtinModelRouteKey } from '../../../../plugins/extensions/runtime-services/contracts/model-auth';
@@ -5,9 +7,11 @@ import { BUILTIN_MODEL_PROVIDER_CONFIG } from '../../../config/builtinModels';
 import {
   type ApiFetchOptions,
   type ApiResponse,
+  buildEmbeddingModelConnectionTestRequestBody,
   buildModelConnectionTestRequestBody,
   BuiltinModelProbeOutcome,
   type BuiltinModelProbeResult,
+  EMBEDDING_MODEL_CONNECTION_TEST_INPUT,
   getModelConnectionTestAcceptHeader,
   MODEL_CONNECTION_TEST_MAX_TOKENS,
   MODEL_CONNECTION_TEST_REQUEST_PURPOSE,
@@ -99,6 +103,7 @@ const waitForProbeCredential = async (
 };
 
 const MODEL_PROBE_MAX_BODY_BYTES = 16 * 1024;
+const EMBEDDING_PROBE_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MODEL_PROBE_GENERATED_HEADER_ALLOWANCE = 4;
 const MODEL_PROBE_MAX_ID_LENGTH = 512;
 const MAX_REQUEST_ID_LENGTH = 128;
@@ -183,11 +188,31 @@ const validateModelProbe = (options: ApiFetchOptions): { body?: string; stream?:
         }),
       };
     }
+    case NetworkFetchPurpose.EmbeddingConnectionTest: {
+      const invalid = 'Invalid embedding model connection test request.';
+      if (
+        method !== 'POST' || !pathname.endsWith('/embeddings') ||
+        url.search || url.hash || typeof options.body !== 'string' ||
+        Buffer.byteLength(options.body, 'utf8') > MODEL_PROBE_MAX_BODY_BYTES
+      ) throw new Error(invalid);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(options.body);
+      } catch {
+        throw new Error(invalid);
+      }
+      if (
+        !isRecord(parsed) || !hasOnlyKeys(parsed, ['model', 'input']) ||
+        !isModelProbeId(parsed.model) || !Array.isArray(parsed.input) ||
+        parsed.input.length !== 1 || parsed.input[0] !== EMBEDDING_MODEL_CONNECTION_TEST_INPUT
+      ) throw new Error(invalid);
+      return { body: buildEmbeddingModelConnectionTestRequestBody(parsed.model) };
+    }
     case NetworkFetchPurpose.NonLanguageModelDiscovery: {
       if (
         method !== 'GET' ||
         options.body !== undefined ||
-        !['/models', '/openapi.json', '/audio/voices', '/voices', '/api/voices'].some(suffix =>
+        !['/models', '/model/info', '/openapi.json', '/audio/voices', '/voices', '/api/voices'].some(suffix =>
           pathname.endsWith(suffix),
         )
       ) {
@@ -207,6 +232,37 @@ const redactJsonStrings = (value: unknown, redact: (text: string) => string): un
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactJsonStrings(item, redact)]));
   }
   return value;
+};
+
+const isValidEmbeddingProbeResponse = (value: unknown): boolean => {
+  if (!isRecord(value) || !Array.isArray(value.data) || value.data.length !== 1) return false;
+  const [item] = value.data;
+  return isRecord(item) && (item.index === undefined || item.index === 0) &&
+    Array.isArray(item.embedding) && item.embedding.length > 0 &&
+    item.embedding.every(component => typeof component === 'number' && Number.isFinite(component));
+};
+
+const readEmbeddingProbeResult = async (response: Response): Promise<boolean> => {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  const body = Buffer.alloc(EMBEDDING_PROBE_MAX_RESPONSE_BYTES);
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return isValidEmbeddingProbeResponse(JSON.parse(body.toString('utf8', 0, size)));
+      if (value.byteLength > body.length - size) {
+        void reader.cancel().catch((): void => undefined);
+        return false;
+      }
+      body.set(value, size);
+      size += value.byteLength;
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.releaseLock();
+  }
 };
 
 const fetchApiResponse = async (
@@ -230,11 +286,19 @@ const fetchApiResponse = async (
     : await session.defaultSession.fetch(options.url, init);
   const contentType = response.headers.get('content-type') || '';
   const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
+  const isEmbeddingProbe = options.purpose === NetworkFetchPurpose.EmbeddingConnectionTest;
   const metadata = {
     status: response.status,
-    statusText: redact?.(response.statusText) ?? response.statusText,
-    headers: Object.fromEntries(response.headers.entries()),
+    statusText: isEmbeddingProbe ? (STATUS_CODES[response.status] ?? '') : (redact?.(response.statusText) ?? response.statusText),
+    headers: isEmbeddingProbe ? {} : Object.fromEntries(response.headers.entries()),
   };
+  if (isEmbeddingProbe) {
+    if (!response.ok || mediaType === 'text/event-stream') {
+      void response.body?.cancel().catch((): void => undefined);
+      return { ...metadata, ok: response.ok, data: null };
+    }
+    return { ...metadata, ok: true, data: (await readEmbeddingProbeResult(response)) ? true : null };
+  }
   let text: string;
   try {
     if (options.modelConnectionTestStream !== undefined && mediaType === 'text/event-stream') {
@@ -273,7 +337,7 @@ const fetchApiResponse = async (
 
 export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewBuiltinModelCredential }: {
   getMainWindow: () => BrowserWindow | null;
-  hasBuiltinModel: (modelId: string) => boolean;
+  hasBuiltinModel: (modelId: string, kind?: 'embedding') => boolean;
   renewBuiltinModelCredential: () => Promise<void>;
 }): void => {
   ipcMain.removeAllListeners('network:status-change');
@@ -308,7 +372,8 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
 
   ipcMain.handle(NetworkIpc.TestBuiltinModel, async (event, request: unknown): Promise<BuiltinModelProbeResult> => {
     if (!isMainFrame(event)) throw new Error('Model connection test requires the main application frame.');
-    if (!isRecord(request) || !hasOnlyKeys(request, ['modelId', 'requestId', 'stream']) ||
+    const isEmbedding = isRecord(request) && request.kind === 'embedding';
+    if (!isRecord(request) || !hasOnlyKeys(request, isEmbedding ? ['kind', 'modelId', 'requestId'] : ['modelId', 'requestId', 'stream']) ||
       (Object.hasOwn(request, 'stream') && typeof request.stream !== 'boolean') ||
       !isModelProbeId(request.modelId) || typeof request.requestId !== 'string' ||
       !request.requestId.trim() || request.requestId.length > MAX_REQUEST_ID_LENGTH) {
@@ -316,17 +381,20 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
     }
     const { modelId, requestId } = request;
     const interrupted = { outcome: BuiltinModelProbeOutcome.Interrupted } as const;
+    const hasCatalogModel = () => hasBuiltinModel(modelId, isEmbedding ? 'embedding' : undefined);
     try {
       const route = BUILTIN_MODEL_PROVIDER_CONFIG.enabled && builtinModelRouteKey(BUILTIN_MODEL_PROVIDER_CONFIG.baseUrl);
-      if (!route || !hasBuiltinModel(modelId)) return interrupted;
+      if (!route || !hasCatalogModel()) return interrupted;
       const authSessionId = getBuiltinModelCredentialSessionOwnerId();
       // A persisted catalog by itself does not authorize a replacement login.
       if (!authSessionId) return interrupted;
-      const url = `${route.replace(/\/+$/, '')}/chat/completions`;
+      const url = `${route.replace(/\/+$/, '')}/${isEmbedding ? 'embeddings' : 'chat/completions'}`;
       const stream = request.stream === true;
-      const body = buildModelConnectionTestRequestBody(modelId, MODEL_CONNECTION_TEST_MAX_TOKENS, {
-        stream, includeMetadata: true,
-      });
+      const body = isEmbedding
+        ? buildEmbeddingModelConnectionTestRequestBody(modelId)
+        : buildModelConnectionTestRequestBody(modelId, MODEL_CONNECTION_TEST_MAX_TOKENS, {
+            stream, includeMetadata: true,
+          });
       const generatedHeaders = buildOpenAIJsonRequestHeaders(body, undefined, {
         accept: getModelConnectionTestAcceptHeader(stream),
         includeContentLength: false,
@@ -348,20 +416,24 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
             }
           }
         }
-        if (!isCurrent() || !hasBuiltinModel(modelId)) return interrupted;
+        if (!isCurrent() || !hasCatalogModel()) return interrupted;
         const policyHeaders = applyMainProcessOutboundHeaderPolicy(url, generatedHeaders, MainProcessOutboundHeaderSource.ModelProbe);
         const binding = getActiveBuiltinModelCredentialBinding();
         if (!isCurrent() || binding?.authSessionId !== authSessionId) return interrupted;
         const accessToken = binding.credential.accessToken;
         const redact = (value: string) => value.replaceAll(accessToken, '[redacted]');
-        const auth = buildBuiltinModelRequestHeaders(binding.credential);
+        const auth = isEmbedding
+          ? { Authorization: `Bearer ${accessToken}` }
+          : buildBuiltinModelRequestHeaders(binding.credential);
         const authNames = new Set(Object.keys(auth).map(name => name.toLowerCase()));
         const headers = Object.fromEntries(Object.entries(policyHeaders).filter(([name]) => !authNames.has(name.toLowerCase())));
         let response: Omit<ApiResponse, 'headers'>;
         try {
           const fetched = await fetchApiResponse({
             url, method: 'POST', headers: { ...headers, ...auth }, body,
-            purpose: NetworkFetchPurpose.ModelConnectionTest, modelConnectionTestStream: stream,
+            ...(isEmbedding
+              ? { purpose: NetworkFetchPurpose.EmbeddingConnectionTest }
+              : { purpose: NetworkFetchPurpose.ModelConnectionTest, modelConnectionTestStream: stream }),
           }, signal, redact);
           const { ok, status, statusText, data, error, modelConnectionTestFormat } = fetched;
           response = {
@@ -373,7 +445,7 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
           response = { ok: false, status: 0, statusText: message, data: null, error: message };
         }
         if (!isCurrent() || getBuiltinModelCredentialSessionOwnerId() !== authSessionId ||
-          !hasBuiltinModel(modelId)) return interrupted;
+          !hasCatalogModel()) return interrupted;
         return { outcome: BuiltinModelProbeOutcome.Completed, response };
       });
     } catch (error) {

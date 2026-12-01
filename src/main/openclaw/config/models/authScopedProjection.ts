@@ -131,6 +131,9 @@ export const buildLoginScopedOpenClawConfig = (
     managedProviders,
     OpenClawProviderId.BuiltinModels,
   );
+  const builtinProvider = managedProviders[OpenClawProviderId.BuiltinModels];
+  const hasManagedBuiltinLanguageModels = isRecord(builtinProvider) &&
+    Array.isArray(builtinProvider.models) && builtinProvider.models.length > 0;
   const providers = { ...existingProviders };
   delete providers[OpenClawProviderId.BuiltinModels];
   const providerAliases = new Map<string, string>();
@@ -257,8 +260,7 @@ export const buildLoginScopedOpenClawConfig = (
       ? defaults.model
       : undefined;
 
-  const shouldRemoveBuiltinRefs = !hasManagedBuiltinProvider;
-  if (!shouldRemoveBuiltinRefs) {
+  if (hasManagedBuiltinLanguageModels) {
     if (
       managedDefaultPrimary.startsWith(`${OpenClawProviderId.BuiltinModels}/`) &&
       (!defaults.model || containsBuiltinModelRef(defaults.model))
@@ -288,7 +290,7 @@ export const buildLoginScopedOpenClawConfig = (
   const existingEntries = isRecord(existingAgents.entries) ? existingAgents.entries : {};
   const managedEntries = isRecord(managedAgents.entries) ? managedAgents.entries : {};
   const agentEntries = mergeAgentEntriesWithManagedMainSettings(managedEntries, existingEntries);
-  if (shouldRemoveBuiltinRefs) {
+  if (!hasManagedBuiltinLanguageModels) {
     for (const [id, entry] of Object.entries(agentEntries)) {
       if (!isRecord(entry) || !containsBuiltinModelRef(entry.model)) continue;
       const managedEntry = isRecord(managedEntries[id]) ? managedEntries[id] : undefined;
@@ -342,7 +344,7 @@ export const buildLoginScopedOpenClawConfig = (
   const existingMemorySearch = isRecord(existingMemory.search) ? existingMemory.search : undefined;
   const managedMemorySearch = isRecord(managedMemory.search) ? managedMemory.search : undefined;
   const memory = { ...existingMemory };
-  if (!shouldRemoveBuiltinRefs && managedMemorySearch) {
+  if (hasManagedBuiltinProvider && managedMemorySearch) {
     memory.search = managedMemorySearch;
   } else if (
     containsBuiltinMemorySearchRef(existingMemorySearch) ||

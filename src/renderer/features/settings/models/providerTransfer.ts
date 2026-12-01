@@ -1,4 +1,5 @@
-import { normalizeOpenClawProviderId } from '@shared/providers';
+import { normalizeOpenClawProviderId, ProviderName } from '@shared/providers';
+import type { EmbeddingModelSelection } from '@shared/providers/embeddingModels';
 import { isModelThinking, validateModelRequestBody } from '@shared/providers/modelDiscovery';
 import {
   MODEL_PROVIDER_HEADER_LIMITS,
@@ -34,6 +35,7 @@ type OnlineModelProvider = OnlineModelCategory['providers'][string];
 export const PROVIDERS_EXPORT_VERSION = 5;
 
 export const TRANSFERRED_NON_LANGUAGE_MODEL_KINDS: readonly NonLanguageModelKind[] = [
+  'embedding',
   'speech-recognition',
   'speech-synthesis',
   'realtime-voice',
@@ -55,8 +57,14 @@ export type SerializedOnlineModelProvider = Omit<OnlineModelProvider, 'apiKey'> 
   apiKey: PasswordEncryptedPayload | string;
 };
 
+interface SerializedEmbeddingModelSelection {
+  providerName: string;
+  modelId: string;
+}
+
 export interface SerializedOnlineModelCategory {
   defaultProvider?: string;
+  defaultSelection?: SerializedEmbeddingModelSelection | null;
   providers: SerializedOnlineModelProvider[];
 }
 
@@ -74,6 +82,7 @@ export interface ParsedProvidersImportPayload {
 
 export interface ExportedOnlineModelCategoryInput {
   defaultProviderId?: string;
+  defaultSelection?: EmbeddingModelSelection | null;
   providers: Array<{
     key: string;
     config: OnlineModelProvider;
@@ -259,6 +268,46 @@ const parseOnlineModelProvider = (
   };
 };
 
+const parseEmbeddingModelSelection = (
+  value: unknown,
+  providers: SerializedOnlineModelProvider[],
+): SerializedEmbeddingModelSelection | null | undefined => {
+  if (value === null || value === undefined) return value;
+  if (
+    !isRecord(value) ||
+    typeof value.providerName !== 'string' ||
+    typeof value.modelId !== 'string' ||
+    !value.modelId.trim()
+  ) {
+    throw new Error('Invalid embedding model selection');
+  }
+  const { providerName, modelId } = value;
+  if (
+    providerName !== ProviderName.BuiltinModels &&
+    !providers.some(
+      provider =>
+        normalizeDisplayName(provider.displayName) === normalizeDisplayName(providerName) &&
+        provider.models.some(model => model.id === modelId),
+    )
+  ) {
+    throw new Error('Invalid embedding model selection');
+  }
+  return { providerName, modelId };
+};
+
+const serializeEmbeddingModelSelection = (
+  category: ExportedOnlineModelCategoryInput,
+): SerializedEmbeddingModelSelection | null | undefined => {
+  const selection = category.defaultSelection;
+  if (selection === null || selection === undefined) return selection;
+  const providerName =
+    selection.providerId === ProviderName.BuiltinModels
+      ? ProviderName.BuiltinModels
+      : category.providers.find(provider => provider.key === selection.providerId)?.config
+          .displayName;
+  return providerName ? { providerName, modelId: selection.modelId } : undefined;
+};
+
 const parseOnlineModelCategories = (
   value: unknown,
 ): ParsedProvidersImportPayload['onlineModelProviders'] => {
@@ -288,8 +337,13 @@ const parseOnlineModelCategories = (
     ) {
       throw new Error('Invalid online model default provider');
     }
+    const defaultSelection =
+      kind === 'embedding'
+        ? parseEmbeddingModelSelection(category.defaultSelection, providers)
+        : undefined;
     categories[kind] = {
       providers,
+      ...(defaultSelection !== undefined ? { defaultSelection } : {}),
       ...(typeof category.defaultProvider === 'string'
         ? { defaultProvider: category.defaultProvider }
         : {}),
@@ -340,6 +394,8 @@ export const createProvidersExportPayload = (
         ? category.providers.find(provider => provider.key === category.defaultProviderId)?.config
             .displayName
         : undefined;
+      const defaultSelection =
+        kind === 'embedding' ? serializeEmbeddingModelSelection(category) : undefined;
       return [
         [
           kind,
@@ -350,6 +406,7 @@ export const createProvidersExportPayload = (
               displayName: config.displayName.trim(),
             })),
             ...(defaultProvider ? { defaultProvider } : {}),
+            ...(defaultSelection !== undefined ? { defaultSelection } : {}),
           },
         ],
       ];
@@ -446,6 +503,32 @@ export const mergeImportedOnlineModelProviders = (
         getAvailableProviderId(providers, provider.displayName);
       providers[id] = provider;
       providerIdByName.set(normalizedName, id);
+    }
+    if (kind === 'embedding') {
+      const importedSelection = importedCategory.defaultSelection;
+      let defaultSelection = existingCategory.defaultSelection;
+      if (importedSelection === null) {
+        defaultSelection = null;
+      } else if (importedSelection) {
+        const providerId =
+          importedSelection.providerName === ProviderName.BuiltinModels
+            ? ProviderName.BuiltinModels
+            : providerIdByName.get(normalizeDisplayName(importedSelection.providerName));
+        if (providerId) defaultSelection = { providerId, modelId: importedSelection.modelId };
+      } else if (
+        defaultSelection &&
+        defaultSelection.providerId !== ProviderName.BuiltinModels &&
+        !providers[defaultSelection.providerId]?.models.some(
+          model => model.id === defaultSelection?.modelId,
+        )
+      ) {
+        defaultSelection = null;
+      }
+      merged[kind] = {
+        providers,
+        ...(defaultSelection !== undefined ? { defaultSelection } : {}),
+      };
+      continue;
     }
     let defaultProviderId = importedCategory.defaultProvider
       ? providerIdByName.get(normalizeDisplayName(importedCategory.defaultProvider))

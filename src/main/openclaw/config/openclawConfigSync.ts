@@ -84,6 +84,12 @@ import {
   releaseDecisionModelDefault,
   resolveDecisionModelSelection,
 } from './models/decisionModelConfig';
+import {
+  addBuiltinMemoryProvider,
+  applyExplicitMemoryEmbeddingConfig,
+  buildBuiltinMemoryProviderConnection,
+  resolveMemoryEmbeddingConfig,
+} from './models/memoryEmbeddingConfig';
 import { matchesProjectedModelDefaults, projectModelDefaults } from './models/modelDefaultConfigChange';
 import {
   collectNativeLanguageProviders,
@@ -96,7 +102,6 @@ import {
   resolveNativeVideoSelection,
 } from './models/nativeVideoModelConfig';
 import {
-  buildBuiltinMemorySearchConfig,
   buildConfiguredProviderModel,
   buildConfiguredProviderModels,
   buildManagedOpenClawModelCatalogConfig,
@@ -177,6 +182,7 @@ type OpenClawConfigSyncDeps = {
   getBrowserMode?: () => BrowserModeValue;
   getControlUiEnabled?: () => boolean;
   getDecisionModelCategory?: () => unknown;
+  getEmbeddingModelCategory?: () => unknown;
   getNativeVideoCategory?: () => unknown;
   getSpeechModelSettings?: () => ManagedSpeechModelSettings;
   getLocalSttConfig?: () => Record<string, unknown> | null;
@@ -314,6 +320,7 @@ export class OpenClawConfigSync {
   private readonly getSpeechModelSettings?: () => ManagedSpeechModelSettings;
   private restoreUnmanagedVideo?: (config: Record<string, unknown>) => void;
   private readonly getDecisionModelCategory: () => unknown;
+  private readonly getEmbeddingModelCategory: () => unknown;
   private decisionSelection: ReturnType<typeof resolveDecisionModelSelection>;
   private decisionSelectionToRelease: ReturnType<typeof resolveDecisionModelSelection>;
   private restoreDecisionSnapshotRequested = false;
@@ -343,6 +350,7 @@ export class OpenClawConfigSync {
     this.getNativeVideoCategory = deps.getNativeVideoCategory ?? (() => undefined);
     this.getSpeechModelSettings = deps.getSpeechModelSettings;
     this.getDecisionModelCategory = deps.getDecisionModelCategory ?? (() => undefined);
+    this.getEmbeddingModelCategory = deps.getEmbeddingModelCategory ?? (() => undefined);
     this.engineManager = deps.engineManager;
     this.getCoworkConfig = deps.getCoworkConfig;
     this.getAgentRuntimeSettings =
@@ -578,6 +586,19 @@ export class OpenClawConfigSync {
     };
   }
 
+  private prepareBuiltinCredential(
+    config: Record<string, unknown>,
+  ): NonNullable<ReturnType<typeof syncBuiltinCredentialFile>> {
+    const binding = getActiveBuiltinModelCredentialBinding();
+    const prepared = binding && syncBuiltinCredentialFile(
+      config,
+      this.engineManager.getStateDir(),
+      binding,
+      getBuiltinCredentialNodeRuntimeSource,
+    );
+    return prepared || this.withdrawUnusableBuiltinCredential(config);
+  }
+
   syncModelDefaults(): ModelDefaultsConfigPublication {
     const configPath = this.engineManager.getConfigPath();
     const failed = (error: string): ModelDefaultsConfigPublication => ({
@@ -659,7 +680,7 @@ export class OpenClawConfigSync {
       if (configRecord(defaults.model).primary !== primaryModel) {
         const managedProviderIds = new Set([selected.providerId]);
         for (const provider of configured) {
-          const model = provider.models[0] ?? provider.embeddingModels[0];
+          const model = provider.models[0];
           if (model) managedProviderIds.add(buildConfiguredProviderModel(provider, model).providerId);
         }
         const nativePrimary = resolveNativeLanguageModelReference(
@@ -928,9 +949,19 @@ export class OpenClawConfigSync {
       };
     }
     const apiResolution = resolveRawApiConfig();
+    const enabledProviders = resolveAllEnabledProviderConfigs();
+    let memoryEmbedding: ReturnType<typeof resolveMemoryEmbeddingConfig>;
+    try {
+      memoryEmbedding = resolveMemoryEmbeddingConfig(this.getEmbeddingModelCategory(), enabledProviders);
+    } catch {
+      return {
+        ok: false, changed: false, configChanged: false, configPath,
+        error: t('embeddingModelConfigurationInvalid'),
+      };
+    }
 
     if (!apiResolution.config) {
-      return this.writeMinimalConfig(configPath, reason, extensionMcpNames, retiredMcpNames, workspaceInventory);
+      return this.writeMinimalConfig(configPath, reason, extensionMcpNames, retiredMcpNames, workspaceInventory, memoryEmbedding);
     }
 
     const allProvidersMap: Record<string, OpenClawProviderSelection['providerConfig']> =
@@ -963,8 +994,6 @@ export class OpenClawConfigSync {
       maxTokens: apiResolution.providerMetadata?.maxTokens,
       headers: apiResolution.config.headers,
     });
-    const enabledProviders = resolveAllEnabledProviderConfigs();
-    const memorySearchConfig = buildBuiltinMemorySearchConfig(enabledProviders);
     const modelRequestParams = new Map<string, ModelRequestParams>();
     const existingAgentDefaults = configRecord(configRecord(existingConfig?.agents).defaults);
     const existingModelRows = configRecord(existingAgentDefaults.models);
@@ -992,7 +1021,7 @@ export class OpenClawConfigSync {
           );
         const ref = usesLiteralRequestKey ? literalRef : canonicalRef;
         const other = usesLiteralRequestKey && findModelRequestParamsConflict(
-          sel.providerId, [...p.models, ...p.embeddingModels].map(entry => entry.id), model.id, ref,
+          sel.providerId, p.models.map(entry => entry.id), model.id, ref,
         );
         // Legacy configurations use the keys of this map to grant model access.
         if (other || (hasLegacyAllowlist && !Object.hasOwn(existingModelRows, ref))) {
@@ -1119,10 +1148,14 @@ export class OpenClawConfigSync {
     );
     const connectivityTools: Record<string, unknown> = connectivityConfig.tools;
 
+    const builtinMemoryConnection = buildBuiltinMemoryProviderConnection(memoryEmbedding.search);
+    const managedProviders = builtinMemoryConnection && !Object.hasOwn(allProvidersMap, OpenClawProviderId.BuiltinModels)
+      ? { ...allProvidersMap, [OpenClawProviderId.BuiltinModels]: builtinMemoryConnection }
+      : allProvidersMap;
     const managedModels: Record<string, unknown> = {
       ...buildManagedOpenClawModelCatalogConfig(),
       mode: 'replace',
-      providers: allProvidersMap,
+      providers: managedProviders,
     };
     const managedSecrets = buildManagedOpenClawSecrets(existingConfig);
     const availableModelRefs = new Set(
@@ -1154,7 +1187,7 @@ export class OpenClawConfigSync {
       models: {
         ...managedModels,
         providers: {
-          ...allProvidersMap,
+          ...managedProviders,
           ...Object.fromEntries([...nativeProviders.values()].map(provider => [provider.configKey, provider.config])),
         },
       },
@@ -1165,7 +1198,7 @@ export class OpenClawConfigSync {
         },
       },
       memory: {
-        search: memorySearchConfig,
+        search: memoryEmbedding.search,
       },
       agents: {
         defaults: {
@@ -1301,18 +1334,12 @@ export class OpenClawConfigSync {
         stateDir,
         resolveAllProviderSecrets(),
       );
-      const binding = getActiveBuiltinModelCredentialBinding();
-      const builtinSecrets = binding ? syncBuiltinCredentialFile(
-        preparedSecrets.config,
-        stateDir,
-        binding,
-        getBuiltinCredentialNodeRuntimeSource,
-      ) : null;
-      builtinCredentialSessionId = builtinSecrets?.builtinCredentialSessionId;
-      const projection = builtinSecrets ?? this.withdrawUnusableBuiltinCredential(preparedSecrets.config);
+      const memory = applyExplicitMemoryEmbeddingConfig(preparedSecrets.config, memoryEmbedding, stateDir);
+      const projection = this.prepareBuiltinCredential(memory.config);
+      builtinCredentialSessionId = projection.builtinCredentialSessionId;
       preparedSecrets = {
         config: projection.config,
-        secretsChanged: preparedSecrets.secretsChanged || projection.secretsChanged,
+        secretsChanged: preparedSecrets.secretsChanged || memory.secretsChanged || projection.secretsChanged,
       };
     } catch {
       return {
@@ -1320,7 +1347,7 @@ export class OpenClawConfigSync {
         changed: false,
         configChanged: false,
         configPath,
-        error: 'Failed to prepare managed model provider credentials.',
+        error: t('modelProviderCredentialsPreparationFailed'),
       };
     }
     const configToPersist = projectManagedOpenClawExecNotifications(
@@ -1507,6 +1534,9 @@ export class OpenClawConfigSync {
     extensionMcpNames: ReadonlySet<string>,
     retiredMcpNames: ReadonlySet<string>,
     workspaceInventory: WorkspaceExtensionInventory | undefined,
+    memoryEmbedding: ReturnType<typeof resolveMemoryEmbeddingConfig> = {
+      explicit: false, search: { enabled: false },
+    },
   ): OpenClawConfigSyncResult {
     const coworkConfig = this.getCoworkConfig();
     const currentContent = readConfigContent(configPath);
@@ -1643,7 +1673,7 @@ export class OpenClawConfigSync {
         // The managed permission extension is part of Gateway readiness even
         // before a model is configured. Runtime extensions are precompiled.
       },
-      { enabled: false },
+      memoryEmbedding.search,
     );
 
     if (isRecord(previousConfig)) {
@@ -1700,17 +1730,46 @@ export class OpenClawConfigSync {
     minimalConfig = projectManagedOpenClawExecNotifications(
       projectManagedOpenClawBrowserConfig(withComputerControlPolicy(minimalConfig)),
     );
-    const publish = (config: Record<string, unknown>, changed?: boolean): OpenClawConfigSyncResult => {
-      const withdrawal = this.withdrawUnusableBuiltinCredential(withNativeLanguageDefault(config, previousConfig, nativeProviders));
-      const projected = withModelRequestParams(withdrawal.config, previousConfig);
+    const publish = (config: Record<string, unknown>): OpenClawConfigSyncResult => {
+      const search = memoryEmbedding.search;
+      const builtinMemoryConnection = buildBuiltinMemoryProviderConnection(search);
+      const withLanguageDefault = withNativeLanguageDefault(config, previousConfig, nativeProviders);
+      let memory: ReturnType<typeof applyExplicitMemoryEmbeddingConfig>;
+      let credential: NonNullable<ReturnType<typeof syncBuiltinCredentialFile>>;
+      try {
+        memory = applyExplicitMemoryEmbeddingConfig(
+          withLanguageDefault,
+          memoryEmbedding,
+          this.engineManager.getStateDir(),
+        );
+        credential = builtinMemoryConnection
+          ? this.prepareBuiltinCredential(addBuiltinMemoryProvider(memory.config, search, builtinMemoryConnection))
+          : this.withdrawUnusableBuiltinCredential(memory.config);
+      } catch {
+        return {
+          ok: false,
+          changed: false,
+          configChanged: false,
+          configPath,
+          error: t('modelProviderCredentialsPreparationFailed'),
+        };
+      }
+      const projected = withModelRequestParams(credential.config, previousConfig);
       const result = this.publishProjectedConfig(
         configPath, currentContent, previousConfig, projected,
-        projected === withdrawal.config ? changed : undefined,
+        undefined, credential.builtinCredentialSessionId !== undefined,
       );
-      return result.ok && withdrawal.secretsChanged ? { ...result, changed: true, secretsChanged: true } : result;
+      if (!result.ok) return result;
+      const secretsChanged = memory.secretsChanged || credential.secretsChanged;
+      return {
+        ...result,
+        changed: result.changed || secretsChanged,
+        ...(secretsChanged && { secretsChanged }),
+        ...(credential.builtinCredentialSessionId && { builtinCredentialSessionId: credential.builtinCredentialSessionId }),
+      };
     };
     if (!hasOpenClawConfigChanged(currentContent ?? '', minimalConfig)) {
-      return publish(minimalConfig, false);
+      return publish(minimalConfig);
     }
 
     const isAuthLogin = reason === BuiltinModelSyncReason.AuthLogin;
@@ -1900,7 +1959,7 @@ export class OpenClawConfigSync {
                 ),
                 meta: minimalConfig.meta,
               },
-              { enabled: false },
+              memoryEmbedding.search,
             ),
           );
           const mergedConfig = projectManagedOpenClawExecNotifications(mergedBrowserConfig);
@@ -1920,6 +1979,6 @@ export class OpenClawConfigSync {
       }
     }
 
-    return publish(minimalConfig, true);
+    return publish(minimalConfig);
   }
 }

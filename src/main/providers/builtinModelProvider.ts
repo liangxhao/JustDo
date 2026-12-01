@@ -1,6 +1,7 @@
 import { builtinModelRouteKey } from '../../../plugins/extensions/runtime-services/contracts/model-auth';
 import { BUILTIN_MODEL_PROVIDER_CONFIG } from '../../config/builtinModels';
 import { ProviderName } from '../../shared/providers';
+import { compareEmbeddingModelIds } from '../../shared/providers/embeddingModels';
 import {
   buildProviderModelInfoUrl,
   buildProviderModelsUrl,
@@ -96,9 +97,6 @@ type BuiltinModels = {
   embeddingModels: ProviderModel[];
 };
 
-const compareModelIds = (left: ProviderModel, right: ProviderModel): number =>
-  left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-
 type DiscoveryDiagnostic = {
   phase: 'request' | 'response';
   optionalHttpStatus?: number;
@@ -190,7 +188,7 @@ async function fetchBuiltinModels(
 
   return {
     chatModels,
-    embeddingModels: embeddingModels.sort(compareModelIds),
+    embeddingModels: embeddingModels.sort(compareEmbeddingModelIds),
   };
 }
 

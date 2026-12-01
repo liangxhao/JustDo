@@ -111,6 +111,7 @@ type EmbeddingAdapter = {
     provider: {
       embedBatch: (inputs: string[], options?: { signal?: AbortSignal }) => Promise<number[][]>;
     };
+    runtime: { cacheKeyData: Record<string, unknown> };
   }>;
 };
 type HistoryHandler = (request: {
@@ -210,12 +211,12 @@ async function createEmbeddingProvider(data: unknown, ok = true, options?: Param
   });
   const { registerEmbeddingProvider } = registerPlugin();
   const adapter = registerEmbeddingProvider.mock.calls[0][0] as EmbeddingAdapter;
-  const { provider } = await adapter.create(options ?? {
+  const { provider, runtime } = await adapter.create(options ?? {
     config: {},
     model: 'test-embedding',
     remote: { baseUrl: 'https://example.test/v1/' },
   });
-  return { provider, release };
+  return { provider, runtime, release };
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -333,6 +334,32 @@ describe('runtime services startup and progress', () => {
 });
 
 describe('runtime services embeddings', () => {
+  test('keeps independently authenticated routes separate in the embedding cache', async () => {
+    const baseUrl = 'https://models.example.test/v1';
+    const model = 'embedding-alias';
+    const options = { config: {}, model, remote: { baseUrl } };
+    const { runtime: anonymous } = await createEmbeddingProvider({}, true, options);
+    const createWithKey = async (apiKey: string, builtin = false) => {
+      const { runtime } = await createEmbeddingProvider({}, true, {
+        ...options,
+        remote: { baseUrl, apiKey },
+        config: builtin ? { models: { providers: { [BUILTIN_MODEL_PROVIDER_ID]: { baseUrl, apiKey } } } } : {},
+      });
+      return runtime.cacheKeyData;
+    };
+
+    const expectedIdentity = { endpointUrl: `${baseUrl}/embeddings`, model };
+    expect(anonymous.cacheKeyData).toEqual(expectedIdentity);
+    const first = await createWithKey('custom-key-first');
+    expect(first).toMatchObject(expectedIdentity);
+    expect(JSON.stringify(first)).not.toContain('custom-key-first');
+    expect(await createWithKey('custom-key-first')).toEqual(first);
+    expect(await createWithKey('custom-key-second')).not.toEqual(first);
+    expect(await createWithKey('builtin-token-first', true)).toEqual(expectedIdentity);
+    expect(await createWithKey('builtin-token-renewed', true)).toEqual(expectedIdentity);
+    expect(sdk.fetchWithSsrFGuard).not.toHaveBeenCalled();
+  });
+
   test('stops using a resolved built-in key after logout even on the same adapter', async () => {
     const baseUrl = 'https://models.example.test/v1';
     const apiKey = 'previously-resolved';

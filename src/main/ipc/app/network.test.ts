@@ -7,6 +7,7 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { startLocalModelServer } from '../../../../tests/fixtures/localModelServer';
 import {
   type ApiFetchOptions,
+  buildEmbeddingModelConnectionTestRequestBody,
   type BuiltinModelProbeRequest,
   type BuiltinModelProbeResult,
   ModelConnectionTestFormat,
@@ -74,7 +75,7 @@ import { registerNetworkHandlers as registerHandlers } from './network';
 type ApiFetchHandler = (event: unknown, options: ApiFetchOptions) => Promise<unknown>;
 const registerNetworkHandlers = (
   getMainWindow = (): BrowserWindow | null => null,
-  hasBuiltinModel = (modelId: string) => modelId === 'team-model',
+  hasBuiltinModel: Parameters<typeof registerHandlers>[0]['hasBuiltinModel'] = modelId => modelId === 'team-model',
   renewBuiltinModelCredential: Parameters<typeof registerHandlers>[0]['renewBuiltinModelCredential'] = async () => {},
 ) => registerHandlers({ getMainWindow, hasBuiltinModel, renewBuiltinModelCredential });
 
@@ -237,13 +238,16 @@ const expireJwt = () => {
   return clock;
 };
 
-const createBuiltinProbe = (renew?: Parameters<typeof registerHandlers>[0]['renewBuiltinModelCredential']) => {
+const createBuiltinProbe = (
+  renew?: Parameters<typeof registerHandlers>[0]['renewBuiltinModelCredential'],
+  hasBuiltinModel?: Parameters<typeof registerHandlers>[0]['hasBuiltinModel'],
+) => {
   const mainFrame = {};
   const sender = Object.assign(new EventEmitter(), { id: 44, mainFrame, isDestroyed: () => false });
   const window = { webContents: sender, isDestroyed: () => false } as unknown as BrowserWindow;
   const event = { sender, senderFrame: mainFrame };
   const request = { modelId: 'team-model', requestId: 'builtin-probe', stream: false };
-  registerNetworkHandlers(() => window, undefined, renew);
+  registerNetworkHandlers(() => window, hasBuiltinModel, renew);
   const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.TestBuiltinModel)![1] as (
     event: unknown, request: BuiltinModelProbeRequest,
   ) => Promise<BuiltinModelProbeResult>;
@@ -406,6 +410,142 @@ test('keeps a custom probe\'s own authentication at the same endpoint as the bui
     headers: { Authorization: 'Bearer custom-api-key' }, body: probeBody, purpose: NetworkFetchPurpose.ModelConnectionTest });
   expect(mocks.fetch.mock.calls[0][1]).toMatchObject({ headers: { Authorization: 'Bearer custom-api-key' } });
   expect(JSON.stringify(mocks.fetch.mock.calls)).not.toContain(token);
+});
+
+test('tests a built-in embedding only against its configured route and current catalog', async () => {
+  const token = installJwt();
+  const { handler, event } = createBuiltinProbe(undefined,
+    (modelId, kind) => modelId === (kind === 'embedding' ? 'team-vector' : 'team-model'));
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => ({
+    ...headers, 'X-Policy-Header': 'configured', authorization: 'superseded',
+  }));
+  mocks.fetch.mockResolvedValue(new Response(JSON.stringify({
+    data: [{ index: 0, embedding: [0.25, 0.5] }],
+    echoed: token,
+  }), { headers: { 'x-echo-token': token }, statusText: token }));
+  const request = { kind: 'embedding', modelId: 'team-vector', requestId: 'embedding-probe' } as const;
+
+  await expect(handler(event, { ...request, modelId: 'team-model' })).resolves.toEqual({ outcome: 'interrupted' });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  await expect(handler(event, request)).resolves.toEqual({
+    outcome: 'completed',
+    response: { ok: true, status: 200, statusText: 'OK', data: true },
+  });
+  expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(`${testProviderConfig.baseUrl}/embeddings`,
+    expect.objectContaining({
+      method: 'POST',
+      redirect: 'error',
+      headers: expect.objectContaining({
+        Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-Policy-Header': 'configured',
+      }),
+      body: JSON.stringify({ model: 'team-vector', input: ['Hi'] }),
+    }),
+  );
+  const sentHeaders = Object.keys(mocks.fetch.mock.calls[0][1].headers)
+    .map(name => name.toLowerCase());
+  expect(sentHeaders).not.toContain('x-access-jwt');
+  expect(sentHeaders).not.toContain('x-user-account');
+  expect(sentHeaders.filter(name => name === 'authorization')).toHaveLength(1);
+});
+
+test.each([
+  [200, '{"data":[{"embedding":[0,0.5]}]}', true],
+  [200, '{"data":[{"embedding":[1e400]}]}', null],
+  [403, '{"data":[{"embedding":[0,0.5]}]}', null],
+])('reports embedding probe validation without returning the response payload (%#)', async (status, body, data) => {
+  const token = installJwt();
+  const customKey = 'custom-embedding-key';
+  const headers = { Authorization: `Bearer ${customKey}` };
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, requestHeaders) => requestHeaders);
+  mocks.fetch.mockResolvedValue(new Response(body, {
+    status, statusText: customKey, headers: { 'x-echo-key': customKey },
+  }));
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+  const options = {
+    url: `${testProviderConfig.baseUrl}/embeddings`,
+    method: 'POST', headers, body: buildEmbeddingModelConnectionTestRequestBody('custom-vector'),
+    purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
+  };
+
+  await expect(handler({}, options)).resolves.toEqual({
+    ok: status === 200, status, statusText: status === 200 ? 'OK' : 'Forbidden', headers: {}, data,
+  });
+  expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(options.url, expect.objectContaining({
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ model: 'custom-vector', input: ['Hi'] }),
+  }));
+  expect(JSON.stringify(mocks.fetch.mock.calls)).not.toContain(token);
+});
+
+test.each([
+  { url: 'https://models.example.test/v1/chat/completions' },
+  { body: JSON.stringify({ model: 'fixture', input: ['workspace content'] }) },
+])('rejects a mismatched embedding probe route or input before adding headers (%#)', async override => {
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+  await expect(handler({}, {
+    url: 'https://models.example.test/v1/embeddings',
+    method: 'POST',
+    headers: {},
+    body: buildEmbeddingModelConnectionTestRequestBody('fixture'),
+    purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
+    ...override,
+  })).resolves.toMatchObject({ ok: false, status: 0, statusText: 'Invalid embedding model connection test request.' });
+  expect(mocks.applyMainProcessOutboundHeaderPolicy).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+test('allows embedding model role metadata discovery', async () => {
+  const data = { data: [{ model_name: 'team-vector', model_info: { mode: 'embedding' } }] };
+  mocks.fetch.mockResolvedValue(new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } }));
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => headers);
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler({}, {
+    url: 'https://models.example.test/v1/model/info',
+    method: 'GET', headers: {}, purpose: NetworkFetchPurpose.NonLanguageModelDiscovery,
+  })).resolves.toMatchObject({ ok: true, data });
+});
+
+test('cancels an unexpected event stream from an embedding probe', async () => {
+  const cancel = vi.fn();
+  mocks.fetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+    headers: { 'content-type': 'text/event-stream' },
+  }));
+  mocks.applyMainProcessOutboundHeaderPolicy.mockReturnValue({});
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler({}, {
+    url: 'https://models.example.test/v1/embeddings',
+    method: 'POST', headers: {}, body: buildEmbeddingModelConnectionTestRequestBody('fixture'),
+    purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
+  })).resolves.toMatchObject({ ok: true, status: 200, data: null });
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+test('cancels an embedding probe response as soon as its body exceeds one MiB', async () => {
+  const cancel = vi.fn();
+  mocks.fetch.mockResolvedValue(new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"data":[{"embedding":[0.5]}],"padding":"'));
+      controller.enqueue(new Uint8Array(1024 * 1024).fill(120));
+    },
+    cancel,
+  }), { headers: { 'content-type': 'application/json' } }));
+  mocks.applyMainProcessOutboundHeaderPolicy.mockReturnValue({});
+  registerNetworkHandlers();
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === NetworkIpc.Fetch)![1] as ApiFetchHandler;
+
+  await expect(handler({}, {
+    url: 'https://models.example.test/v1/embeddings',
+    method: 'POST', headers: {}, body: buildEmbeddingModelConnectionTestRequestBody('fixture'),
+    purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
+  })).resolves.toMatchObject({ ok: true, status: 200, data: null });
+  expect(cancel).toHaveBeenCalledOnce();
 });
 
 test('reads the first meaningful SSE reply without waiting for the provider to close the stream', async () => {

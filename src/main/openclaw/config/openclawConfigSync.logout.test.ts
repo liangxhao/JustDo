@@ -18,6 +18,7 @@ import { createDefaultExternalAgentSettings } from '../../../shared/integrations
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
 import { type ConfiguredProviderModel, OMIT_MODEL_THINKING } from '../../../shared/providers/modelDiscovery';
 import { type NativeMcpDataBinding,nativeMcpDataDirectory, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
+import { EXTENSION_SECRET_PROVIDER } from '../../plugins/extensions/extensionSecretFile';
 import { inspectBundledOpenClawExtensions, inspectLocalOpenClawExtensions } from '../../plugins/extensions/openclawLocalExtensions';
 import {
   BUILTIN_TOKEN_MIN_REMAINING_SECONDS,
@@ -107,6 +108,7 @@ const createConfigurationFixture = (
   bindings: NativeMcpDataBinding[] = [],
   agents: Agent[] = [],
   externalSettings = createDefaultExternalAgentSettings(),
+  getEmbeddingModelCategory?: () => unknown,
 ) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-config-contract-'));
   temporaryDirectories.push(stateDir);
@@ -143,6 +145,7 @@ const createConfigurationFixture = (
     getBrowserMode: () => BrowserMode.User,
     getAgents: () => agents,
     getExternalAgentSettings: () => externalSettings,
+    getEmbeddingModelCategory,
     getNativeMcpDataBindings: () => bindings,
   } as never);
   return { appConfig, configPath, stateDir, sync, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
@@ -889,6 +892,107 @@ const setActiveJwt = (): string => {
   setActiveBuiltinModelCredential(inspectBuiltinModelCredential(accessToken, 'user@example.com').credential!);
   return accessToken;
 };
+
+test.each([true, false])('projects the independently selected memory model with language models configured=%s', configured => {
+  const apiKey = 'synthetic-memory-credential';
+  const providers = { lan: {
+    baseUrl: 'http://vectors.example.test/v1/embeddings',
+    apiKey,
+    models: [{ id: 'team/vector' }],
+  } };
+  let defaultSelection: { providerId: string; modelId: string } | null = { providerId: 'lan', modelId: 'team/vector' };
+  const fixture = createConfigurationFixture(configured, 'local', undefined, [], [], undefined,
+    () => ({ providers, defaultSelection }));
+
+  expect(fixture.sync.sync('startup')).toMatchObject({ ok: true, configChanged: true, secretsChanged: true });
+  const config = fixture.read();
+  const search = config.memory.search;
+  expect(search).toMatchObject({
+    enabled: true,
+    provider: 'runtime-services',
+    model: 'team/vector',
+    remote: {
+      baseUrl: 'http://vectors.example.test/v1',
+      apiKey: { source: 'file', provider: EXTENSION_SECRET_PROVIDER },
+    },
+  });
+  expect(config.models.providers?.lan).toBeUndefined();
+  expect(JSON.stringify(config)).not.toContain(apiKey);
+  const credentials = JSON.parse(fs.readFileSync(config.secrets.providers[EXTENSION_SECRET_PROVIDER].path, 'utf8'));
+  expect(credentials[search.remote.apiKey.id.slice(1)]).toBe(apiKey);
+  expect(fixture.sync.sync(BuiltinModelSyncReason.AuthLogin).ok).toBe(true);
+  expect(fixture.read().memory.search).toEqual(search);
+  expect(fixture.sync.sync(BuiltinModelSyncReason.AuthLogout).ok).toBe(true);
+  expect(fixture.read().memory.search).toEqual(search);
+
+  defaultSelection = null;
+  expect(fixture.sync.sync('app-config-change')).toMatchObject({ ok: true, configChanged: true });
+  expect(fixture.read().memory.search).toEqual({ enabled: false });
+});
+
+test.each([
+  { language: 'none', primary: undefined },
+  { language: 'separate provider', primary: 'internal/internal-model' },
+  { language: 'shared built-in provider', primary: 'builtin_models/chat' },
+])('keeps the built-in embedding model out of the language catalog with $language language models', ({
+  language, primary,
+}) => {
+  setActiveJwt();
+  let embeddingModels = [{ id: 'embedding-a' }, { id: 'embedding-z' }];
+  const defaultSelection = { providerId: 'builtin_models', modelId: 'embedding-z' };
+  const builtinLanguageModels = language === 'shared built-in provider' ? [{ id: 'chat' }] : [];
+  const otherLanguageProvider = language === 'separate provider';
+  const previousLanguageReference = { primary: 'builtin_models/embedding-a' };
+  const existing = otherLanguageProvider ? {
+    agents: {
+      defaults: { model: previousLanguageReference },
+      entries: { reviewer: { model: previousLanguageReference } },
+    },
+  } : undefined;
+  const fixture = createConfigurationFixture(false, 'local', existing, [], [], undefined,
+    () => ({ providers: {}, defaultSelection }));
+  const otherLanguage = otherLanguageProvider ? fixture.appConfig : undefined;
+  setStoreGetter(() => ({ get: () => ({
+    ...otherLanguage,
+    providers: {
+      ...otherLanguage?.providers,
+      builtin_models: {
+        enabled: true, apiKey: '', baseUrl: 'https://builtin.example.test/v1',
+        models: builtinLanguageModels, embeddingModels,
+      },
+    },
+  }) }) as never);
+
+  expect(fixture.sync.sync(BuiltinModelSyncReason.AuthLogin)).toMatchObject({ ok: true, configChanged: true });
+  const config = fixture.read();
+  expect(config.agents.defaults.model?.primary).toBe(primary);
+  if (otherLanguageProvider) expect(config.agents.entries.reviewer.model?.primary).toBe(primary);
+  expect(config.models.providers.builtin_models).toMatchObject({
+    baseUrl: 'https://builtin.example.test/v1',
+    apiKey: buildBuiltinModelSecretRef('X-ACCESS-JWT'),
+    models: builtinLanguageModels,
+  });
+  expect(config.memory.search).toMatchObject({
+    enabled: true,
+    model: 'embedding-z',
+    remote: { apiKey: buildBuiltinModelSecretRef('X-ACCESS-JWT') },
+  });
+
+  embeddingModels = [{ id: 'embedding-a' }];
+  expect(fixture.sync.sync(BuiltinModelSyncReason.ManualRefresh)).toMatchObject({ ok: true, configChanged: true });
+  expect(fixture.read().memory.search).toEqual({ enabled: false });
+});
+
+test('rejects a selected embedding endpoint with credentials in its URL', () => {
+  const fixture = createConfigurationFixture(false, 'local', undefined, [], [], undefined, () => ({
+    providers: { lan: { baseUrl: 'https://user:password@vectors.example.test/v1', models: [{ id: 'vector' }] } },
+    defaultSelection: { providerId: 'lan', modelId: 'vector' },
+  }));
+
+  expect(fixture.sync.sync('app-config-change')).toMatchObject({ ok: false, configChanged: false });
+  expect(fs.existsSync(fixture.configPath)).toBe(false);
+});
+
 test('keeps both browser providers under browser-mode ownership', () => {
   expect(listManagedOpenClawPluginIds()).toEqual(
     expect.arrayContaining(['browser', 'embedded-browser']),

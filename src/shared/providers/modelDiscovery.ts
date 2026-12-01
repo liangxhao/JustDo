@@ -124,6 +124,11 @@ const getStringArray = (record: Record<string, unknown> | null, key: string): st
     : null;
 };
 
+const readProviderModelMode = (record: Record<string, unknown> | null): string | undefined => {
+  const mode = toRecord(record?.model_info)?.mode ?? record?.mode;
+  return typeof mode === 'string' ? mode.trim().toLowerCase() || undefined : undefined;
+};
+
 const parseCapabilities = (
   value: unknown,
   fallbackId = '',
@@ -152,8 +157,6 @@ const parseCapabilities = (
     'supports_image',
     'vision',
   ]);
-  const rawMode = modelInfo?.mode ?? record?.mode;
-  const normalizedMode = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : undefined;
 
   return {
     id,
@@ -176,7 +179,7 @@ const parseCapabilities = (
       'max_completion_tokens',
       'output_token_limit',
     ]),
-    mode: normalizedMode,
+    mode: readProviderModelMode(record),
   };
 };
 
@@ -233,9 +236,11 @@ export const parseProviderModelsResponse = (payload: unknown): DiscoveredProvide
 
     seen.add(id);
     const rawName = model?.name ?? model?.display_name;
+    const mode = readProviderModelMode(model);
     models.push({
       id,
       name: typeof rawName === 'string' && rawName.trim() ? rawName.trim() : id,
+      ...(mode ? { mode } : {}),
     });
   }
 

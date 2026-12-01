@@ -76,6 +76,7 @@ type OpenClawConfigSyncServiceDeps = {
   getBrowserMode?: () => BrowserMode;
   getControlUiEnabled?: () => boolean;
   getDecisionModelCategory?: () => unknown;
+  getEmbeddingModelCategory?: () => unknown;
   getNativeVideoCategory?: () => unknown;
   getSpeechModelSettings?: () => ManagedSpeechModelSettings;
   getLocalSttConfig?: () => Record<string, unknown> | null;
@@ -2433,6 +2434,7 @@ export class OpenClawConfigSyncService {
         getBrowserMode: this.deps.getBrowserMode,
         getControlUiEnabled: this.deps.getControlUiEnabled,
         getDecisionModelCategory: this.deps.getDecisionModelCategory,
+        getEmbeddingModelCategory: this.deps.getEmbeddingModelCategory,
         getNativeVideoCategory: this.deps.getNativeVideoCategory,
         getLocalSttConfig: this.deps.getLocalSttConfig,
         getSpeechModelSettings: this.deps.getSpeechModelSettings,

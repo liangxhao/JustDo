@@ -906,10 +906,8 @@ const Settings: React.FC<SettingsProps> = ({
         throw new Error(i18nService.t('connectionInvalidResponse'));
       }
 
-      const discoveredModels = parseProviderModelsResponse(modelsResponse.data).map(model => ({
-        id: model.id,
-        name: model.name,
-      }));
+      const discoveredModels = parseProviderModelsResponse(modelsResponse.data);
+      const modelCount = discoveredModels.filter(model => model.mode !== 'embedding').length;
       setProviders(current => ({
         ...current,
         ...(current[provider]?.baseUrl.trim() === baseUrl &&
@@ -926,11 +924,8 @@ const Settings: React.FC<SettingsProps> = ({
           : {}),
       }));
 
-      const messageKey =
-        discoveredModels.length === 0 ? 'noModelsDetected' : 'modelDetectionSummary';
-      setModelDiscoveryMessage(
-        i18nService.t(messageKey).replace('{count}', String(discoveredModels.length)),
-      );
+      const messageKey = modelCount === 0 ? 'noModelsDetected' : 'modelDetectionSummary';
+      setModelDiscoveryMessage(i18nService.t(messageKey).replace('{count}', String(modelCount)));
     } catch (discoveryError) {
       if (discoveryGeneration !== modelDiscoveryGenerationRef.current) {
         return;

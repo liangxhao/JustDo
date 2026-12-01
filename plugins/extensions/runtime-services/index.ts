@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { redactSensitiveText } from 'openclaw/plugin-sdk/logging-core';
 import {
@@ -573,8 +575,8 @@ const plugin = {
           'content-type': 'application/json',
           ...(options.remote?.headers ?? {}),
         };
-        const apiKey = typeof key === 'string' ? key.trim() : '';
-        if (!readCredential && apiKey && !headers.authorization) headers.authorization = `Bearer ${apiKey}`;
+        const apiKey = !readCredential && !headers.authorization && typeof key === 'string' ? key.trim() : '';
+        if (apiKey) headers.authorization = `Bearer ${apiKey}`;
         const endpointUrl = `${baseUrl}/embeddings`;
         const request = async (inputs: unknown[], signal?: AbortSignal): Promise<number[][]> => {
           const requestHeaders = readCredential
@@ -611,7 +613,13 @@ const plugin = {
           },
           runtime: {
             id: PLUGIN_ID,
-            cacheKeyData: { endpointUrl, model },
+            cacheKeyData: {
+              endpointUrl,
+              model,
+              // A static key can select a different embedding model behind the
+              // same endpoint and alias. Built-in JWT renewals keep their identity.
+              ...(apiKey ? { credentialFingerprint: createHash('sha256').update(apiKey).digest('hex') } : {}),
+            },
           },
         };
       },

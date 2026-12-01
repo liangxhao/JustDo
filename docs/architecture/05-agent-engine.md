@@ -817,6 +817,7 @@ Main 在 `runtime/systemPromptReplacementRegistry.ts` 注册内置规则，先�
 显式绝对工作区可离线浏览；用户目录、相对路径和隐式工作区通过原生
 `agents.files.list` 取得实际路径，避免复制 OpenClaw 的默认身份和目录推导规则。
 
+“设置 → 模型 → 向量模型”保存记忆的默认向量模型。Main 将该选择投影到 OpenClaw 的原生记忆配置。
 搜索经 `memory.search` 返回原生结果与 `searchMode / stale / warning / action`。
 页面保留会话和额外目录来源的检索片段，只有通过工作区内规范记忆文件校验的命中
 可打开本地预览；片段来源不扩大文件读取权限。过期或失败诊断不能伪装成普通空结果。

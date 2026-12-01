@@ -62,15 +62,11 @@ export const listConfiguredOpenClawProviderIds = (providers: unknown): string[] 
   for (const [providerKey, value] of Object.entries(providers)) {
     if (!isRecord(value) || value.enabled !== true) continue;
     if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) continue;
-    if (
-      providerKey !== 'builtin_models' &&
-      (typeof value.apiKey !== 'string' || !value.apiKey.trim())
-    ) {
-      continue;
-    }
+    const builtin = providerKey === 'builtin_models';
+    if (!builtin && (typeof value.apiKey !== 'string' || !value.apiKey.trim())) continue;
     if (
       !hasConfiguredProviderModel(value.models, true) &&
-      !hasConfiguredProviderModel(value.embeddingModels, false)
+      !(builtin && hasConfiguredProviderModel(value.embeddingModels, false))
     ) {
       continue;
     }

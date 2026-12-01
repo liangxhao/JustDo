@@ -8,6 +8,7 @@ import {
   OpenClawProviderId,
   ProviderName,
 } from '../../../../shared/providers';
+import { getDefaultEmbeddingModelSelection } from '../../../../shared/providers/embeddingModels';
 import {
   type ConfiguredProviderModel,
   isModelThinking,
@@ -25,7 +26,6 @@ import { OPENCLAW_MODEL_PROVIDER_TIMEOUT_SECONDS } from '../policies/executionPo
 import {
   buildBuiltinModelOpenClawHeaders,
   buildBuiltinModelSecretRef,
-  type OpenClawBuiltinSecretRef,
 } from './builtinSecretProjection';
 import { managedProviderHeaderSecretRef, managedProviderSecretRef } from './providerSecretFile';
 
@@ -324,18 +324,15 @@ export function buildConfiguredProviderModels(
   provider: ProviderRawConfig,
   hasGlobalThinking: boolean,
 ): OpenClawProviderSelection[] {
-  const ids = [...provider.models, ...provider.embeddingModels].map(model => model.id);
-  return [
-    ...provider.models.map(model => {
-      const selection = buildConfiguredProviderModel(provider, model, { hasGlobalThinking });
-      if (selection.requestParams && findModelRequestParamsConflict(selection.providerId, ids, selection.sessionModelId)) {
-        const { requestParams: _requestParams, ...catalogModel } = selection;
-        return catalogModel;
-      }
-      return selection;
-    }),
-    ...provider.embeddingModels.map(model => buildConfiguredProviderModel(provider, model)),
-  ];
+  const ids = provider.models.map(model => model.id);
+  return provider.models.map(model => {
+    const selection = buildConfiguredProviderModel(provider, model, { hasGlobalThinking });
+    if (selection.requestParams && findModelRequestParamsConflict(selection.providerId, ids, selection.sessionModelId)) {
+      const { requestParams: _requestParams, ...catalogModel } = selection;
+      return catalogModel;
+    }
+    return selection;
+  });
 }
 
 export type ManagedMemorySearchConfig =
@@ -345,21 +342,21 @@ export type ManagedMemorySearchConfig =
       model: string;
       remote: {
         baseUrl: string;
-        apiKey: string | OpenClawBuiltinSecretRef;
-        headers: Record<string, string | OpenClawBuiltinSecretRef>;
+        apiKey?: Readonly<Record<string, string>>;
+        headers: Record<string, string>;
       };
     }
   | { enabled: false };
 
 export const buildBuiltinMemorySearchConfig = (
   providers: ProviderRawConfig[],
+  modelId?: string,
 ): ManagedMemorySearchConfig => {
   const provider = providers.find(
     candidate => candidate.providerName === ProviderName.BuiltinModels,
   );
-  const model = provider?.embeddingModels
-    .filter(candidate => candidate.id.trim())
-    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))[0];
+  const selectedId = modelId ?? getDefaultEmbeddingModelSelection(undefined, provider?.embeddingModels)?.modelId;
+  const model = provider?.embeddingModels.find(candidate => candidate.id === selectedId);
   if (!provider || !model) {
     return { enabled: false };
   }

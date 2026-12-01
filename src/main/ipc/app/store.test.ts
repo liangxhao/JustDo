@@ -68,15 +68,17 @@ describe('store IPC', () => {
     expect(onAppConfigChanged).not.toHaveBeenCalled();
   });
 
-  it('rejects request settings that would reach an embedding model through the native fallback key', async () => {
+  it('rejects request settings that would reach another language model through the native fallback key', async () => {
     get.mockReturnValue({ providers: {} });
 
     await expect(handlers.get(AppConfigIpc.Patch)!({}, {
       providers: {
         office: {
           enabled: true,
-          models: [{ id: 'office/office/chat$&', requestBody: { temperature: 0.5 } }],
-          embeddingModels: [{ id: 'office/chat$&' }],
+          models: [
+            { id: 'office/office/chat$&', requestBody: { temperature: 0.5 } },
+            { id: 'office/chat$&' },
+          ],
         },
       },
     })).rejects.toThrow(/office\/office\/chat\$&.*office\/chat\$&/);
