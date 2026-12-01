@@ -4,7 +4,7 @@ This inventory was audited against the unmodified `openclaw@2026.10.7` npm archi
 
 ## Disposition
 
-The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 48 patches, including context and finalization recovery (043–048), immediate skill discovery after manual import (049) and exact workspace file access for host harnesses (050). [pristine-targets.json](pristine-targets.json) records 94 exact pristine patch target hashes bound to the locked npm archive.
+The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 49 patches, including context and finalization recovery (043–048), immediate skill discovery after manual import (049), exact workspace file access for host harnesses (050) and continuation after a blank stop with settled tools (051). [pristine-targets.json](pristine-targets.json) records 94 exact pristine patch target hashes bound to the locked npm archive.
 
 The latest dev rebase refines existing capability 026 to preserve its live delivery policy through the native subscription parameter clone. The fresh C artifact was rebuilt from the locked pristine package and passed the historical C strict target matrix recorded below. Earlier B source/import/SQLite records are explicitly historical and do not establish C artifact acceptance.
 
@@ -81,6 +81,7 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | summarize settled tools after a bare transport opener and retain the original output-limit failure. | upstream #174376 and #182231 or equivalent behavior is installed. |
 | [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
 | [050-harness-workspace-file-access.cjs](050-harness-workspace-file-access.cjs) | — | admit a host-only harness with exact enforcement of configured workspace file access. | native preparation and invocation recognize an equivalent typed file policy capability. |
+| [051-settled-tool-continuation.cjs](051-settled-tool-continuation.cjs) | — | use ordinary empty-reply recovery after a blank stop with proven settled tool results. | native recovery retains tools after settled reads and writes and publishes exhaustion on another blank stop. |
 
 ## Locked target source owners
 
@@ -136,6 +137,7 @@ The following paths were returned by a clean application on the pristine target.
 | 048 | `dist/assistant-visible-text-BmBadD-q.mjs`, `dist/chat-display-projection.core-B4GjbqxA.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
 | 049 | `dist/agents-models-skills-Bqpau12X.mjs`, `dist/skills-Y9xSqBdN.mjs` |
 | 050 | `dist/execution-environment-vhGltHa_.mjs`, `dist/config-contracts-Db6WHFol.d.ts` |
+| 051 | `dist/embedded-agent-DAqZgJpR.mjs` |
 
 ## Test ownership
 
@@ -193,6 +195,7 @@ Native restart recovery is covered by `tests/openclaw/runtime/main-session-resta
 | 048 | `settled-finalization-output-cutoff.test.ts` |
 | 049 | `manual-skill-status-refresh.test.ts`, `src/main/ipc/plugins/skills.test.ts` |
 | 050 | `harness-workspace-file-access.test.ts`, ACPX host tool bridge contracts and isolated Windows Gateway tests |
+| 051 | `settled-tool-continuation.test.ts` |
 
 ### 033: plugin directory publication and retained installed files
 
@@ -767,6 +770,16 @@ The freshly bundled Windows Gateway passed an authenticated loopback probe with 
 The locked `src/agents/harness/execution-environment.ts` uses one guard for session preparation and attempt dispatch. A local full session with `tools.fs.workspaceOnly: true` rejects every unconsented `host-only` harness before its tool factory or CLI can run. The released harness SDK requires `host-only` for local CLIs and has no workspace file policy capability. Removing that declaration would skip the native placement and permission checks. Native consent and configuration changes would release the policy the session is meant to enforce.
 
 The guard now accepts `workspaceOnlyFileAccessSupport: "exact"` alongside `conversationToolPolicySupport: "exact"` for the configured file policy. The same guard still checks the required workspace boundary, sandbox, remote placement, session permission and native tool restrictions. The harness must enforce the configured workspace scope through the Gateway tool factory. The patch adds the property to the published SDK, checks both source owners before writing and verifies the same branch in the new bundle. Remove it when the locked release provides equivalent admission in both native paths with a typed capability.
+
+### 051 Continue after a settled tool batch and a blank stop
+
+The locked Gateway can receive a normal model stop with no answer after a successful tool batch. Its next request enters isolated finalization, supplies a synthetic instruction in the model's user-message slot and omits tool definitions. An unfinished task can then only receive a summary.
+
+The built-in runner uses ordinary empty-reply recovery when it owes a reply, the current model stops blank, and native finalization admits its completed tool batch. Recovery uses the native transcript and current tool permissions for both reads and writes. The native outer run and empty-reply budgets govern same-run dispatch. The native writer suppresses persistence of the internal prompt as a user turn. The existing run records that continuation started so native retries during preparation cannot lose it. If the continuation stops blank with no further tool work and the reply remains due, or finishes another eligible tool batch and stops blank, the existing terminal path publishes reply exhaustion. Progress before a tool call continues to use native delivery evidence.
+
+The decision uses the original admitted run's settlement and delivery evidence, which public hooks cannot access at this point. Once the run settles with 031's reply-exhaustion marker, Main uses its existing continuation rule and budget. Patch 051 uses the built-in harness binding provided by 046. [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the read-only case. Remove 051 once the locked runtime also covers successful writes and repeated blank stops in the same way.
+
+An isolated Gateway replay issued a successful write, a blank stop and a second blank stop with no new tool work. The production retry coordinator received the original run's exhaustion marker. Its first successor executed two identical writes requested by the model, stopped blank twice and published the same failure. Its second successor returned an answer in the same physical session. All eight model requests offered the write tool. The transcript retained three write results and one user turn. The probe used a local fixture model and the Gateway source graph.
 
 ## Validation boundary
 

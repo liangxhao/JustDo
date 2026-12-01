@@ -21,6 +21,7 @@ const nativeRetryFailureEnvelopes = [
     '\n\nTry starting a fresh session or using a model with a larger context window.',
   'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',
   missingReplyCopy,
+  "Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying.",
 ];
 const nativeRetryFailureCopies = new Set([
   ...nativeRetryFailureEnvelopes,

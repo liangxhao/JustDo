@@ -100,6 +100,7 @@ describe('automatic error retry display projection', () => {
       '\n\nTry starting a fresh session or using a model with a larger context window.',
     "⚠️ Agent couldn't generate a response. Please try again.",
     "Your request couldn't be completed: Agent couldn't generate a response. Please try again.",
+    "⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying.",
   ])('hides native failure copy in public history while retaining partial text and media (%s)', failureCopy => {
     const copy = { type: 'text', text: failureCopy };
     const partial = { type: 'text', text: 'Useful partial answer' };

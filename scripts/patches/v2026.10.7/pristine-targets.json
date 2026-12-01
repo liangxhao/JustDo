@@ -466,6 +466,14 @@
         "dist/execution-environment-vhGltHa_.mjs",
         "dist/config-contracts-Db6WHFol.d.ts"
       ]
+    },
+    {
+      "file": "051-settled-tool-continuation.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/embedded-agent-DAqZgJpR.mjs"
+      ]
     }
   ],
   "targets": [

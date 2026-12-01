@@ -11,8 +11,9 @@ export const SESSION_READER_RETRY_RULE_ID = 'session-reader-not-current';
 export const TRANSCRIPT_PROJECTION_REBUILDING_CODE = 'session_transcript_projection_rebuilding';
 export const REPLY_GENERATION_EXHAUSTED_CODE = 'reply_generation_exhausted';
 
+const CONTINUE_SAVED_TASK = 'Continue the task requested in the saved user message from the current conversation and workspace state.';
 const CONTINUE_SAVED_INPUT_PROMPT = [
-  'Continue the task requested in the saved user message from the current conversation and workspace state.',
+  CONTINUE_SAVED_TASK,
   'Review completed work and verify the outcome of previous actions before deciding what needs to run next.',
   'If you cannot continue, explain what is complete, what remains, and the blocker.',
 ].join(' ');
@@ -51,7 +52,7 @@ export const AUTOMATIC_ERROR_RETRY_RULES: readonly AutomaticErrorRetryRule[] = [
   {
     id: 'reply-generation-exhausted',
     errorCodes: [REPLY_GENERATION_EXHAUSTED_CODE],
-    fixedPrompt: CONTINUE_SAVED_INPUT_PROMPT,
+    fixedPrompt: CONTINUE_SAVED_TASK,
   },
 ];
 

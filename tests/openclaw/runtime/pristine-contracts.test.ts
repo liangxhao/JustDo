@@ -107,6 +107,8 @@ const EXPECTED_PATCH_FILES = [
   '047-settled-finalization-prepared-history.cjs',
   '048-settled-finalization-output-cutoff.cjs',
   '049-manual-skill-status-refresh.cjs',
+  '050-harness-workspace-file-access.cjs',
+  '051-settled-tool-continuation.cjs',
 ] as const;
 
 const UPSTREAM_CONTRACTS = [
