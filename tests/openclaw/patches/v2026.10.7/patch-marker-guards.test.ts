@@ -234,7 +234,7 @@ const admissionCases = [
   {
     name: '016-cron-session-permission.cjs',
     files: {
-      'schema.mjs': 'const CronSessionTargetSchema = Type.Union([]);\nfunction cronAgentTurnPayloadSchema(params) {\nreturn closedObject({kind: Type.Literal("agentTurn"), toolsAllow: Type.Optional(params.toolsAllow),});\n}',
+      'schema.mjs': 'const CronSessionTargetSchema = Type.Union([]);\nfunction cronAgentTurnPayloadSchema(params) {\nreturn closedObject({kind: Type.Literal("agentTurn"), toolsAllow: Type.Optional(params.toolsAllow),});\n}\nconst CronPayloadPatchSchema = Type.Union([cronAgentTurnPayloadSchema({toolsAllow: {}})]);',
       'merge.mjs': 'function mergeCronPayload(current, patch) {\nconst next = {}; if (typeof patch.message === "string") next.message = patch.message; return next;\n}\nfunction buildPayloadFromPatch(patch) {\nreturn { message: patch.message, };\n}',
       'prepare.mjs': 'async function run(input) {\nconst cronSession = await prepareCronSession({skillLibrarySelections: input.job.skillLibrarySelections});\nconst selectedWorkspace = await selectWorkspace();\nconst workspaceDir = selectedWorkspace.workspaceDir;\nreturn cronSession;\n}',
       'execute.mjs': 'const execution = { toolsAllow: params.agentPayload?.toolsAllow, scheduledRuntimeAuthority: params.job.runtimeAuthority, };',

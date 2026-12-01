@@ -15,14 +15,19 @@ test('cron permission changes require an unscoped admin and full-job runs remain
   const respond = (_ok: boolean, _data: unknown, error: { message: string }) =>
     errors.push(error.message);
   expect(check(full, admin, undefined, respond, false)).toBe(true);
+  expect(check({ ...full, sessionTarget: 'current' }, admin, undefined, respond, true)).toBe(true);
   expect(check(full, { connect: { scopes: ['operator.write'] } }, undefined, respond, false)).toBe(
     false,
   );
   expect(check(full, admin, { sessionKey: 'scoped' }, respond, true)).toBe(false);
+  const current = { ...full, sessionTarget: 'current' };
+  expect(check(current, admin, { sessionKey: 'scoped' }, respond, false)).toBe(false);
+  expect(check({ ...current, payload: { kind: 'agentTurn' } }, admin, { sessionKey: 'scoped' }, respond, true)).toBe(false);
   expect(check(readOnly, {}, undefined, respond, true)).toBe(false);
   expect(check(readOnly, {}, undefined, respond, false)).toBe(true);
   expect(check({ ...full, sessionTarget: 'main' }, admin, undefined, respond, true)).toBe(false);
-  expect(errors).toHaveLength(4);
+  expect(check({ ...full, sessionTarget: 'session:reports' }, admin, undefined, respond, true)).toBe(false);
+  expect(errors).toHaveLength(7);
 });
 test('cron permission state uses the selected workspace after async session preparation', async () => {
   const native = `async function run(input) {
@@ -34,6 +39,9 @@ test('cron permission state uses the selected workspace after async session prep
   const compiled = prepare(native).replaceAll('input', 'input3').replaceAll('undefined', 'void 0');
   const prepareSeam = seams.find((entry: { name: string }) => entry.name === 'PREPARE');
   expect(() => verifySeam(compiled, prepareSeam, 'gateway-bundle.mjs')).not.toThrow();
+  expect(() =>
+    verifySeam(compiled.replace('["isolated", "current"].includes(input3.job.sessionTarget)', '(input3.job.sessionTarget === "isolated")'), prepareSeam, 'gateway-bundle.mjs'),
+  ).toThrow('historical or partial');
   expect(() =>
     verifySeam(
       compiled.replace('sessionRoot = workspaceDir', 'sessionRoot = wrongRoot'),
@@ -50,6 +58,11 @@ test('cron permission state uses the selected workspace after async session prep
       job: { sessionTarget: 'isolated', payload: { kind: 'agentTurn', permissionMode: 'full' } },
     }),
   ).toEqual({ permissionMode: 'full', sessionRoot: 'project' });
+  expect(
+    await run({
+      job: { sessionTarget: 'current', payload: { kind: 'agentTurn', permissionMode: 'full' } },
+    }),
+  ).toEqual({ permissionMode: 'full', sessionRoot: 'project' });
   await expect(
     run({ job: { sessionTarget: 'main', payload: { kind: 'agentTurn', permissionMode: 'full' } } }),
   ).rejects.toThrow();
@@ -61,19 +74,32 @@ test('cron schema uses its native union, literal and optional builders', () => {
   const native = `const CronSessionTargetSchema = Type.Union([]);
 function cronAgentTurnPayloadSchema(params) {
 return closedObject({kind: Type.Literal("agentTurn"), toolsAllow: Type.Optional(params.toolsAllow),});
-}`;
-  const build = vm.runInNewContext(schema(native) + ';cronAgentTurnPayloadSchema', {
+}
+const CronPayloadPatchSchema = Type.Union([cronAgentTurnPayloadSchema({toolsAllow: {}})]);`;
+  const [create, update] = vm.runInNewContext(schema(native) + ';[cronAgentTurnPayloadSchema({ toolsAllow: {} }), CronPayloadPatchSchema.anyOf[0]]', {
     closedObject: (v: unknown) => v,
     Type: {
       Union: (v: unknown) => ({ anyOf: v }),
       Literal: (v: unknown) => ({ const: v }),
       Optional: (v: object) => ({ ...v, '~optional': true }),
+      Null: () => ({ type: 'null' }),
     },
   });
-  expect(build({ toolsAllow: {} }).permissionMode).toEqual({
+  expect(create.permissionMode).toEqual({
     anyOf: [{ const: 'read-only' }, { const: 'full' }],
     '~optional': true,
   });
+  expect(update.permissionMode.anyOf).toEqual([...create.permissionMode.anyOf, { type: 'null' }]);
+
+  const seam = seams.find((entry: { name: string }) => entry.name === 'SCHEMA');
+  const bundled = schema(native.replace(
+    'const CronPayloadPatchSchema =',
+    'var CronPayloadPatchSchema;\nCronPayloadPatchSchema =',
+  ));
+  expect(() => verifySeam(bundled, seam, 'gateway-bundle.mjs')).not.toThrow();
+  expect(() =>
+    verifySeam(bundled.replace('allowPermissionClear: true,', ''), seam, 'gateway-bundle.mjs'),
+  ).toThrow('historical or partial');
 });
 
 test('bundled cron handlers retain aliased job identity and validate exact current patches', () => {

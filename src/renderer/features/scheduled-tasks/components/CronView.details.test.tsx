@@ -2,7 +2,7 @@
 
 import { configureStore } from '@reduxjs/toolkit';
 import type { ScheduledTask } from '@shared/scheduledTask/types';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
@@ -42,12 +42,15 @@ const job: ScheduledTask = {
   updatedAt: '',
 };
 
-function showDetails(overrides: Partial<ScheduledTask> = {}) {
+function showDetails(overrides: Partial<ScheduledTask> = {}, onSaveExecutionPermission = vi.fn()) {
   const store = configureStore({ reducer: { agent: () => ({ agents: [] }) } });
-  render(
-    <Provider store={store}>
-      <TaskDetailsDialog job={{ ...job, ...overrides }} onClose={() => {}} />
-    </Provider>,
+  return render(
+    <TaskDetailsDialog
+      job={{ ...job, ...overrides }}
+      onClose={() => {}}
+      onSaveExecutionPermission={onSaveExecutionPermission}
+    />,
+    { wrapper: ({ children }) => <Provider store={store}>{children}</Provider> },
   );
 }
 
@@ -77,6 +80,37 @@ test('does not promise a conversation reply when automatic delivery is disabled'
 
   expect(deliveryText()).toBe(i18nService.t('cronDialogDeliveryModeNone'));
   expect(screen.queryByText(i18nService.t('cronDetailsDeliveryCurrent'))).toBeNull();
+});
+
+test('saves an explicit Full selection against the revision displayed in the task details', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  const permissionJob = { ...job, canSetExecutionPermission: true, configRevision: 'revision-1' };
+  const { rerender } = showDetails(permissionJob, onSave);
+  const mode = screen.getByLabelText(i18nService.t('cronDialogPermissionTitle')) as HTMLSelectElement;
+  const save = screen.getByRole('button', {
+    name: i18nService.t('cronDetailsSaveExecutionPermission'),
+  }) as HTMLButtonElement;
+
+  expect(mode.value).toBe('');
+  expect(save.disabled).toBe(true);
+  fireEvent.change(mode, { target: { value: 'full' } });
+  expect(onSave).not.toHaveBeenCalled();
+  rerender(
+    <TaskDetailsDialog
+      job={{ ...permissionJob, configRevision: 'revision-2' }}
+      onClose={() => {}}
+      onSaveExecutionPermission={onSave}
+    />,
+  );
+  expect(mode.value).toBe('');
+  expect(save.disabled).toBe(true);
+  fireEvent.change(mode, { target: { value: 'full' } });
+  fireEvent.click(save);
+
+  await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith('report', {
+    mode: 'full',
+    expectedConfigRevision: 'revision-2',
+  }));
 });
 
 test('preserves notification destinations without inferring a conversation reply from a loop name', () => {

@@ -2,8 +2,8 @@
 
 // Capability: persist per-task native session permission modes and apply them on every run.
 // Target: openclaw@2026.10.7 cron schema, payload merge, RPC handlers and isolated runner.
-// Scope: explicit admin-authored isolated agent-turn jobs; no agent or global override.
-// Safety: only unscoped operator.admin can author modes, edit or manually run Full jobs.
+// Scope: per-job mode for isolated and current agent turns; no shared-session or global override.
+// Safety: only unscoped operator.admin can set or clear modes, edit or manually run Full jobs.
 // Remove when: upstream cron supports per-run native session permission modes.
 const fs = require('fs');
 const path = require('path');
@@ -17,8 +17,8 @@ const {
 const PREFIX = 'RUNTIME_CRON_SESSION_PERMISSION_V2026_10_7';
 const guard = `function justDoCronPermissionGuard(job, client, scoped, respond, explicit = false) {
   const mode = job?.payload?.permissionMode;
-  if (mode !== undefined && (job.payload.kind !== "agentTurn" || job.sessionTarget !== "isolated")) {
-    respond(false, undefined, { code: "INVALID_REQUEST", message: "Scheduled session permissions require an isolated agent-turn job." });
+  if (mode !== undefined && (job.payload.kind !== "agentTurn" || !["isolated", "current"].includes(job.sessionTarget))) {
+    respond(false, undefined, { code: "INVALID_REQUEST", message: "Scheduled session permissions require a detached agent-turn job." });
     return false;
   }
   if (!explicit && mode !== "full") return true;
@@ -39,29 +39,24 @@ function inFunction(text, name, edit) {
   return once(text, new RegExp(`function ${name}\\([^]*?\\n\\}`), edit, name);
 }
 
+const patchSchemaOptions = /\bCronPayloadPatchSchema\s*=[^]*?\bcronAgentTurnPayloadSchema\(\{\s*/;
+
 function schema(text) {
   const union = /CronSessionTargetSchema\s*=\s*([\w$.]+)\(/.exec(text)?.[1];
   if (!union) throw new Error('Cron union schema builder missing');
-  return inFunction(text, 'cronAgentTurnPayloadSchema', body => {
+  text = inFunction(text, 'cronAgentTurnPayloadSchema', body => {
     const literal = /kind:\s*([\w$.]+)\("agentTurn"\)/.exec(body)?.[1];
     if (!literal) throw new Error('Cron literal schema builder missing');
+    const nullType = literal.replace(/\.\w+$/, '.Null');
     return once(
       body,
       /toolsAllow:\s*([\w$.]+)\((\w+)\.toolsAllow\),/,
-      (anchor, optional) =>
-        'permissionMode: ' +
-        optional +
-        '(' +
-        union +
-        '([' +
-        literal +
-        '("read-only"), ' +
-        literal +
-        '("full")])),\n' +
-        anchor,
+      (anchor, optional, params) =>
+        `permissionMode: ${optional}(${union}([${literal}("read-only"), ${literal}("full")].concat(${params}.allowPermissionClear ? [${nullType}()] : []))),\n${anchor}`,
       'permission schema',
     );
   });
+  return once(text, patchSchemaOptions, '$&allowPermissionClear: true,\n', 'permission clear schema');
 }
 
 function merge(text) {
@@ -69,7 +64,7 @@ function merge(text) {
     once(
       body,
       /if \(typeof patch\.message === "string"\)/,
-      'if (patch.permissionMode !== undefined) next.permissionMode = patch.permissionMode;\nif (typeof patch.message === "string")',
+      'if (patch.permissionMode === null) delete next.permissionMode;\nelse if (patch.permissionMode !== undefined) next.permissionMode = patch.permissionMode;\nif (typeof patch.message === "string")',
       'permission update',
     ),
   );
@@ -77,7 +72,7 @@ function merge(text) {
     once(
       body,
       /message: patch\.message,/,
-      'message: patch.message,\n...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),',
+      'message: patch.message,\n...(patch.permissionMode != null ? { permissionMode: patch.permissionMode } : {}),',
       'permission replacement',
     ),
   );
@@ -94,7 +89,7 @@ function prepare(text) {
     /const workspaceDir = selectedWorkspace\.workspaceDir;/,
     anchor =>
       anchor +
-      '\nif (INPUT_BINDING.job.payload.kind === "agentTurn" && INPUT_BINDING.job.payload.permissionMode !== undefined) {\n  if (INPUT_BINDING.job.sessionTarget !== "isolated" || !["read-only", "full"].includes(INPUT_BINDING.job.payload.permissionMode)) throw new Error("Invalid scheduled session permission mode");\n  cronSession.sessionEntry.permissionMode = INPUT_BINDING.job.payload.permissionMode;\n  cronSession.sessionEntry.sessionRoot = workspaceDir;\n}'.replaceAll(
+      '\nif (INPUT_BINDING.job.payload.kind === "agentTurn" && INPUT_BINDING.job.payload.permissionMode !== undefined) {\n  if (!["isolated", "current"].includes(INPUT_BINDING.job.sessionTarget) || !["read-only", "full"].includes(INPUT_BINDING.job.payload.permissionMode)) throw new Error("Invalid scheduled session permission mode");\n  cronSession.sessionEntry.permissionMode = INPUT_BINDING.job.payload.permissionMode;\n  cronSession.sessionEntry.sessionRoot = workspaceDir;\n}'.replaceAll(
         'INPUT_BINDING',
         inputName,
       ),
@@ -208,22 +203,24 @@ const seams = [
 ];
 
 function strip(text, seam) {
-  if (seam.name === 'SCHEMA')
+  if (seam.name === 'SCHEMA') {
+    const clearOption = new RegExp(`(${patchSchemaOptions.source})allowPermissionClear:\\s*true,\\s*`);
     return inFunction(text, 'cronAgentTurnPayloadSchema', body =>
-      body.replace(/permissionMode: [^;]*?\("full"\)\]\)\),\s*/g, ''),
-    );
+      body.replace(/permissionMode:[^]*?(?=toolsAllow:)/g, ''),
+    ).replace(clearOption, '$1');
+  }
   if (seam.name === 'MERGE')
     return inFunction(
       inFunction(text, 'mergeCronPayload', body =>
         body.replace(
-          /if \(patch\.permissionMode !== (?:undefined|void 0)\) next\.permissionMode = patch\.permissionMode;\s*/g,
+          /(?:if \(patch\.permissionMode === null\) delete next\.permissionMode;\s*else )?if \(patch\.permissionMode !== (?:undefined|void 0)\) next\.permissionMode = patch\.permissionMode;\s*/g,
           '',
         ),
       ),
       'buildPayloadFromPatch',
       body =>
         body.replace(
-          /\.\.\.\(?patch\.permissionMode !== (?:undefined|void 0) \? \{ permissionMode: patch\.permissionMode \} : \{\}\)?,\s*/g,
+          /\.\.\.\(?patch\.permissionMode (?:!= null|!== (?:undefined|void 0)) \? \{ permissionMode: patch\.permissionMode \} : \{\}\)?,\s*/g,
           '',
         ),
     );
@@ -264,7 +261,7 @@ function transform(text, seam, file = '') {
   const normalized = value => {
     let code = normalizeJustDoGatewayBundle(value).replace(/undefined/g, 'void0');
     code = code.replace(
-      /\.\.\.\((patch\.permissionMode!==void0\?\{permissionMode:patch\.permissionMode\}:\{\})\)/g,
+      /\.\.\.\((patch\.permissionMode!=null\?\{permissionMode:patch\.permissionMode\}:\{\})\)/g,
       '...$1',
     );
     code = code.replace(
@@ -293,7 +290,7 @@ function transform(text, seam, file = '') {
     let partial = false;
     if (seam.name === 'SCHEMA')
       inFunction(clean, 'cronAgentTurnPayloadSchema', body => {
-        partial = /\bpermissionMode:/.test(body);
+        partial = /\bpermissionMode:/.test(body) || /\ballowPermissionClear\s*:/.test(clean);
         return body;
       });
     else if (seam.name === 'MERGE') {

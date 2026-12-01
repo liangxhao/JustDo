@@ -457,6 +457,63 @@ describe('scheduled task agent assignment', () => {
     );
   });
 
+  test('grants and restores permissions without replacing a conversation task’s native tool scope', async () => {
+    const original = {
+      ...gatewayJob,
+      sessionTarget: 'current' as const,
+      sessionKey: 'agent:main:source-conversation',
+      owner: { agentId: 'main', sessionKey: 'agent:main:source-conversation' },
+      configRevision: 'revision-1',
+      payload: { ...gatewayJob.payload, toolsAllow: ['read', 'exec'] },
+    };
+    let current = original;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'cron.get') return current;
+      if (method === 'cron.update') {
+        const { patch } = params as { patch: { payload: { permissionMode: 'full' | null } } };
+        current = patch.payload.permissionMode === 'full'
+          ? { ...original, configRevision: 'revision-2', payload: { ...original.payload, ...patch.payload } }
+          : original;
+        return current;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    });
+    const service = new CronJobService({
+      getGatewayClient: () => ({ request }) as never,
+      ensureGatewayReady: vi.fn(),
+    });
+
+    expect((await service.getJob(current.id))?.canSetExecutionPermission).toBe(true);
+    await expect(service.updateJob(current.id, {
+      executionPermission: { mode: 'full', expectedConfigRevision: 'stale' },
+    })).rejects.toThrow('Scheduled task configuration changed');
+    const task = await service.updateJob(current.id, {
+      executionPermission: { mode: 'full', expectedConfigRevision: 'revision-1' },
+    });
+
+    expect(task).toMatchObject({
+      sessionKey: current.sessionKey,
+      sessionTarget: 'current',
+      payload: { permissionMode: 'full', toolsAllow: ['read', 'exec'] },
+    });
+    const restored = await service.updateJob(original.id, {
+      executionPermission: { mode: null, expectedConfigRevision: 'revision-2' },
+    });
+    expect(restored.payload).toEqual(original.payload);
+    expect(request.mock.calls.filter(([method]) => method === 'cron.update')).toEqual([
+      ['cron.update', {
+        id: original.id,
+        patch: { payload: { kind: 'agentTurn', permissionMode: 'full' } },
+        expectedConfigRevision: 'revision-1',
+      }],
+      ['cron.update', {
+        id: original.id,
+        patch: { payload: { kind: 'agentTurn', permissionMode: null } },
+        expectedConfigRevision: 'revision-2',
+      }],
+    ]);
+  });
+
   test('changes and clears the task model through native merge semantics without losing other options', async () => {
     const current = {
       ...gatewayJob,
@@ -874,6 +931,8 @@ describe('scheduled task agent assignment', () => {
       if (method === 'cron.get') {
         return {
           ...gatewayJob,
+          sessionTarget: 'session:agent:main:source-conversation' as const,
+          configRevision: 'revision-1',
           scheduledToolPolicy: { version: 1, mode: 'account' as const },
         };
       }
@@ -887,7 +946,10 @@ describe('scheduled task agent assignment', () => {
     await expect(service.updateJob(gatewayJob.id, { name: 'Unsafe rename' })).rejects.toThrow(
       'read-only',
     );
-    expect(request.mock.calls.map(([method]) => method)).toEqual(['cron.get']);
+    await expect(service.updateJob(gatewayJob.id, {
+      executionPermission: { mode: 'full', expectedConfigRevision: 'revision-1' },
+    })).rejects.toThrow('does not support this execution permission edit');
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['cron.get', 'cron.get']);
   });
 
   test('returns native cron.runs pagination metadata', async () => {

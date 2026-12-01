@@ -51,12 +51,16 @@ fallbacks 的空数组明确禁用备用模型，lightContext 的 false 明确�
 任务详情对 current + agentTurn + announce 明确说明最终回复会写入创建任务的会话，
 配置了外部通知时还会按其设置发送。其余 announce 使用中性的通知设置说明，保留已知通道、
 目标和账户信息；缺少这些字段不能推断为仅应用内发送，也不从任务名或提示词推断 `/loop` 身份。
-current + none 不显示回复原会话的承诺。会话绑定的助手任务提示用户返回对应会话界面更新运行参数；
+current + none 不显示回复原会话的承诺。会话绑定的助手任务显示与原对话的关联。
 其他高级任务仍提示用户可启停、立即运行或删除，并可在对话中向助手提供任务名称和修改要求。
-这些提示不改变原有编辑限制；工具范围的 `*` 显示为所有工具，
-同时说明仍遵循权限设置，不将其解释为完全权限。
+工具范围的 `*` 显示为所有工具，同时说明仍遵循权限设置。
 
-模型发起任务变更时由 automation-permission 根据原生 session mode 审批。无人值守不意味着自动 full，也不能用某个 Agent 名称绕开审批。
+模型发起任务变更时由 automation-permission 根据原生 session mode 审批。对话的权限设置作用于当前对话，定时任务的执行权限由用户为该任务单独保存。
+具有配置版本的 `current` 或 `isolated` 高级助手任务使用普通时间调度且未设任务级只读模式时，
+可在任务详情为后续运行选择“完全权限”或恢复“跟随原有权限”。保存绑定详情所显示的任务配置版本，
+只更新原生 `payload.permissionMode`。原任务归属、会话绑定、通知设置及工具范围继续生效，
+原生审批继续由 Gateway 判定。权限变更会使依赖旧执行版本的请求者身份失效，撤销完全权限时不会恢复这类授权。
+完全权限任务支持通过桌面任务卡片手动运行。
 
 ### 内置浏览器后台执行
 
@@ -64,7 +68,7 @@ current + none 不显示回复原会话的承诺。会话绑定的助手任务�
 任务可在后台使用同一个 `browser` 工具。`current` 由 OpenClaw 在独立运行会话中执行，浏览器页面归本次运行。
 Main 通过原生 job API 核对任务身份和形态，表单的编辑限制以及高级通知等配置不影响浏览器准入。
 `systemEvent`、脚本、命令、系统托管和直接绑定持久会话的 `session:…` 任务不在此范围内。
-原生最终工具权限仍是前提，只读任务不因无人值守获得浏览器权限。任务专用的 `permissionMode` 只适用于 `isolated` 任务。
+原生最终工具权限仍是前提，只读任务不因无人值守获得浏览器权限。任务专用的 `permissionMode` 作用于 `isolated` 和 `current` 的独立运行会话。
 
 公开 prompt/tool hooks 及 V2 invocation guard 提供确切 jobId、runId、sessionKey、物理 sessionId、生命周期 revision 和工作区；模型参数不能建立这些绑定。Main 以完整原生运行身份创建后台 scope，强制 headless=true，不依赖打开详情或 Renderer ready ACK，显式 false 返回冲突。
 

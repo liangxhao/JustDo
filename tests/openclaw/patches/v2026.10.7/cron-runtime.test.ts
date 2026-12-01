@@ -83,6 +83,11 @@ describe.skipIf(!matchingRuntime || !fs.existsSync(runtimeDir))(
       expect(merge(full, { kind: 'agentTurn', message: 'Renamed' })).toMatchObject({
         permissionMode: 'full',
       });
+      expect(merge(full, { kind: 'agentTurn', permissionMode: null })).toEqual({
+        kind: 'agentTurn',
+        message: 'Report',
+        toolsAllow: ['*'],
+      });
       expect(
         merge(full, { kind: 'agentTurn', permissionMode: 'read-only', toolsAllow: ['read'] }),
       ).toMatchObject({ permissionMode: 'read-only' });

@@ -502,12 +502,88 @@ export function CronJobCard({
   );
 }
 
+type ExecutionPermissionUpdate = NonNullable<ScheduledTaskUpdateInput['executionPermission']>;
+
+function TaskExecutionPermissionForm({
+  configRevision,
+  initialMode,
+  onSave,
+}: {
+  configRevision: string;
+  initialMode: ExecutionPermissionUpdate['mode'];
+  onSave: (input: ExecutionPermissionUpdate) => Promise<void>;
+}) {
+  const t = i18nService.t.bind(i18nService);
+  const [draft, setDraft] = useState<ExecutionPermissionUpdate | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const mode = draft?.expectedConfigRevision === configRevision ? draft.mode : initialMode;
+
+  const save = async () => {
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      await onSave({ mode, expectedConfigRevision: configRevision });
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-border-subtle bg-surface-raised/30 px-4 py-3">
+      <label htmlFor="task-execution-permission" className="text-xs font-medium text-secondary">
+        {t('cronDialogPermissionTitle')}
+      </label>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <select
+          id="task-execution-permission"
+          className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          aria-describedby="task-execution-permission-hint"
+          value={mode ?? ''}
+          onChange={event => {
+            setDraft({
+              mode:
+                event.target.value === ScheduledTaskPermission.Full
+                  ? ScheduledTaskPermission.Full
+                  : null,
+              expectedConfigRevision: configRevision,
+            });
+          }}
+          disabled={saving}
+        >
+          <option value="">{t('cronDetailsExecutionPermissionDefault')}</option>
+          <option value={ScheduledTaskPermission.Full}>{t('cronDialogPermissionFull')}</option>
+        </select>
+        <button
+          type="button"
+          disabled={saving || mode === initialMode}
+          onClick={() => void save()}
+          className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+        >
+          {t('cronDetailsSaveExecutionPermission')}
+        </button>
+      </div>
+      <p id="task-execution-permission-hint" className="mt-2 text-xs text-secondary">
+        {t('cronDetailsExecutionPermissionHint')}
+      </p>
+      {saveFailed && (
+        <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+          {t('cronDetailsExecutionPermissionError')}
+        </p>
+      )}
+    </section>
+  );
+}
+
 interface TaskDetailsDialogProps {
   job: ScheduledTask;
   onClose: () => void;
+  onSaveExecutionPermission?: (id: string, input: ExecutionPermissionUpdate) => Promise<void>;
 }
 
-export function TaskDetailsDialog({ job, onClose }: TaskDetailsDialogProps) {
+export function TaskDetailsDialog({ job, onClose, onSaveExecutionPermission }: TaskDetailsDialogProps) {
   const t = i18nService.t.bind(i18nService);
   const systemPresentation = getKnownSystemTaskPresentation(job);
   const isKnownSystemTask = systemPresentation !== null;
@@ -697,6 +773,7 @@ export function TaskDetailsDialog({ job, onClose }: TaskDetailsDialogProps) {
     ...(!isKnownSystemTask ? [{ label: t('cronDetailsTaskId'), value: job.id }] : []),
   ];
   const technicalRows = [{ label: t('cronDetailsTaskId'), value: job.id }];
+  const { configRevision } = job;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={onClose}>
@@ -783,6 +860,22 @@ export function TaskDetailsDialog({ job, onClose }: TaskDetailsDialogProps) {
               </pre>
             </div>
           )}
+
+          {job.canSetExecutionPermission &&
+            job.payload.kind === 'agentTurn' &&
+            configRevision &&
+            onSaveExecutionPermission && (
+              <TaskExecutionPermissionForm
+                key={job.id}
+                configRevision={configRevision}
+                initialMode={
+                  job.payload.permissionMode === ScheduledTaskPermission.Full
+                    ? ScheduledTaskPermission.Full
+                    : null
+                }
+                onSave={input => onSaveExecutionPermission(job.id, input)}
+              />
+            )}
         </div>
         <div className="flex justify-end border-t border-border-subtle px-5 py-3">
           <button
@@ -2364,7 +2457,17 @@ export const CronView: React.FC<CronViewProps> = ({
           onSave={handleSave}
         />
 
-        {detailsJob && <TaskDetailsDialog job={detailsJob} onClose={() => setDetailsJobId(null)} />}
+        {detailsJob && (
+          <TaskDetailsDialog
+            job={detailsJob}
+            onClose={() => setDetailsJobId(null)}
+            onSaveExecutionPermission={async (id, executionPermission) => {
+              if (!engine.ready) throw new Error('Scheduled task engine is unavailable');
+              await scheduledTaskService.updateTaskById(id, { executionPermission });
+              window.dispatchEvent(new CustomEvent('app:showToast', { detail: t('cronToastUpdated') }));
+            }}
+          />
+        )}
 
         {jobToRun && (
           <div

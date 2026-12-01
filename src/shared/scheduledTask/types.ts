@@ -205,7 +205,8 @@ export interface ScheduledTask {
   declarationKey?: string | null;
   /** Native features intentionally preserved outside JustDo's basic editor. */
   advancedFeatures?: ScheduledTaskAdvancedFeature[];
-  /** Opaque OpenClaw revision used to reject stale destructive confirmations. */
+  canSetExecutionPermission?: boolean;
+  /** Opaque OpenClaw revision for operations that depend on the displayed configuration. */
   configRevision?: string | null;
   state: TaskState;
   createdAt: string;
@@ -285,6 +286,11 @@ export interface ScheduledTaskInput {
 /** Native updates merge payload fields; null explicitly clears an override. */
 export type ScheduledTaskUpdateInput = Omit<Partial<ScheduledTaskInput>, 'payload'> & {
   payload?: EditableScheduledTaskPayloadPatch;
+  /** Changes the run's session mode while retaining the native tool scope. */
+  executionPermission?: {
+    mode: 'full' | null;
+    expectedConfigRevision: string;
+  };
 };
 
 export interface ScheduledTaskManualRunResult {

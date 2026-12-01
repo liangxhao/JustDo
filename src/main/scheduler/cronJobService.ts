@@ -543,6 +543,21 @@ function resolveGatewayJobManagement(job: GatewayJob): ScheduledTask['management
   return 'editable';
 }
 
+function canSetExecutionPermission(job: GatewayJob): boolean {
+  // The details control toggles a Full override without replacing an explicit preset.
+  return (
+    Boolean(job.configRevision) &&
+    resolveGatewayJobManagement(job) === 'advanced' &&
+    job.payload.kind === PayloadKind.AgentTurn &&
+    job.payload.permissionMode !== ScheduledTaskPermission.ReadOnly &&
+    (job.sessionTarget === 'current' || job.sessionTarget === SessionTarget.Isolated) &&
+    (job.schedule.kind === ScheduleKind.At ||
+      job.schedule.kind === ScheduleKind.Every ||
+      job.schedule.kind === ScheduleKind.Cron) &&
+    job.trigger === undefined
+  );
+}
+
 function collectGatewayAdvancedFeatures(job: GatewayJob): ScheduledTaskAdvancedFeature[] {
   const features: ScheduledTaskAdvancedFeature[] = [];
   if (job.owner !== undefined) features.push('owner');
@@ -674,6 +689,7 @@ export function mapGatewayJob(job: GatewayJob): ScheduledTask {
     management: resolveGatewayJobManagement(job),
     declarationKey: job.declarationKey ?? null,
     ...(advancedFeatures.length > 0 ? { advancedFeatures } : {}),
+    ...(canSetExecutionPermission(job) ? { canSetExecutionPermission: true } : {}),
     configRevision: job.configRevision ?? null,
     state: mapGatewayTaskState(job.state),
     createdAt: new Date(safeFiniteNumber(job.createdAtMs, Date.now())).toISOString(),
@@ -1062,6 +1078,39 @@ export class CronJobService {
   }
 
   async updateJob(id: string, input: ScheduledTaskUpdateInput): Promise<ScheduledTask> {
+    if (input.executionPermission !== undefined) {
+      const { executionPermission } = input;
+      if (
+        Object.keys(input).length !== 1 ||
+        !executionPermission ||
+        (executionPermission.mode !== ScheduledTaskPermission.Full &&
+          executionPermission.mode !== null) ||
+        typeof executionPermission.expectedConfigRevision !== 'string' ||
+        !executionPermission.expectedConfigRevision
+      ) {
+        throw new Error('Invalid scheduled task execution permission edit');
+      }
+      const client = await this.client();
+      return this.withTaskMutation(id, async () => {
+        const current = await this.findGatewayJob(client, id);
+        if (!current) throw new Error(`Scheduled task not found: ${id}`);
+        if (!canSetExecutionPermission(current)) {
+          throw new Error('Scheduled task does not support this execution permission edit');
+        }
+        if (current.configRevision !== executionPermission.expectedConfigRevision) {
+          throw new Error('Scheduled task configuration changed');
+        }
+        // Omit toolsAllow to preserve the native tool cap and any pinned exec policy.
+        const updated = await client.request<GatewayJob>('cron.update', {
+          id,
+          patch: {
+            payload: { kind: PayloadKind.AgentTurn, permissionMode: executionPermission.mode },
+          },
+          expectedConfigRevision: executionPermission.expectedConfigRevision,
+        });
+        return mapGatewayJob(updated);
+      });
+    }
     return this.updateJobLocked(id, input);
   }
 

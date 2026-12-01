@@ -171,8 +171,7 @@ export const scheduledTaskTranslations = {
     cronDialogSubtitle: '设置任务内容、执行计划和结果处理方式',
     cronDetailsTitle: '任务详情',
     cronDetailsDescription: '说明',
-    cronDetailsConversationHint:
-      '此定时任务通过会话发起。如需更新运行参数，请前往对应的会话界面修改。',
+    cronDetailsConversationHint: '此定时任务与创建它的对话关联。',
     cronDetailsAdvancedHint:
       '此任务的部分设置暂不支持在这里编辑。你可以启停、立即运行或删除任务；如需修改，请在对话中告诉助手任务名称和修改要求。',
     cronDetailsPayloadType: '任务类型',
@@ -253,6 +252,10 @@ export const scheduledTaskTranslations = {
     cronDialogPermissionCustom: '保留现有自定义权限',
     cronDialogPermissionReadOnlyHint: '仅允许读取文件、检索记忆和获取指定网址的网页内容。',
     cronDialogPermissionFullHint: '允许执行命令和修改文件，无需人工审批。',
+    cronDetailsExecutionPermissionDefault: '跟随原有权限',
+    cronDetailsSaveExecutionPermission: '保存权限',
+    cronDetailsExecutionPermissionHint: '权限变更适用于后续运行，仍遵循任务已有的工具范围和审批策略。',
+    cronDetailsExecutionPermissionError: '无法确认权限已保存，请先核对当前设置。',
     cronDialogCreateTitle: '创建任务',
     cronDialogEditTitle: '编辑任务',
     cronDialogTaskName: '任务名称',
@@ -557,8 +560,7 @@ export const scheduledTaskTranslations = {
     cronDialogSubtitle: 'Define the task, its schedule, and how results are handled',
     cronDetailsTitle: 'Task details',
     cronDetailsDescription: 'Description',
-    cronDetailsConversationHint:
-      'This scheduled task was started from a conversation. To update its run settings, return to that conversation.',
+    cronDetailsConversationHint: 'This scheduled task is linked to the conversation that created it.',
     cronDetailsAdvancedHint:
       'Some settings cannot be edited here yet. You can enable, pause, run, or delete the task. To make changes, tell the assistant the task name and what you want to change in chat.',
     cronDetailsPayloadType: 'Task type',
@@ -647,6 +649,11 @@ export const scheduledTaskTranslations = {
     cronDialogPermissionReadOnlyHint:
       'Can only read files, retrieve memories, and fetch web content from specified URLs.',
     cronDialogPermissionFullHint: 'Commands and file changes run without human approval.',
+    cronDetailsExecutionPermissionDefault: 'Use existing permissions',
+    cronDetailsSaveExecutionPermission: 'Save permissions',
+    cronDetailsExecutionPermissionHint:
+      'Changes apply to future runs. The task’s existing tool scope and approval policies still apply.',
+    cronDetailsExecutionPermissionError: 'Could not confirm the save. Check the current permissions.',
     cronDialogCreateTitle: 'Create Task',
     cronDialogEditTitle: 'Edit Task',
     cronDialogTaskName: 'Task Name',
