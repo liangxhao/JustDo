@@ -1,6 +1,6 @@
 import '@xterm/xterm/css/xterm.css';
 
-import { resolveBrowserPanelShortcutAction } from '@shared/browser/browser';
+import { isCustomAppShortcut, resolveAppShortcut } from '@shared/app/shortcuts';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -8,10 +8,10 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { defaultConfig } from '@/app/config';
 import { configService } from '@/services/config';
 import { i18nService } from '@/services/i18n';
 import { useOwnerWindow } from '@/shared/dom/ownerDocument';
+import { forwardSurfaceKeyboard } from '@/shared/dom/surfaceKeyboard';
 
 import TerminalContextMenu from './TerminalContextMenu';
 
@@ -295,40 +295,31 @@ const TerminalPanel = ({ cwd, isObscured, terminalId, sessionId }: TerminalPanel
 
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown') return true;
-      const shortcuts = {
-        ...defaultConfig.shortcuts!,
-        ...(configService.getConfig().shortcuts ?? {}),
-      };
-      const shortcutAction = event.repeat
-        ? null
-        : resolveBrowserPanelShortcutAction(event, {
-            terminal: shortcuts.terminal,
-            browser: shortcuts.browser,
-            'side-chat': shortcuts.sideChat,
-            files: shortcuts.files,
-            review: shortcuts.review,
-          });
-      if (shortcutAction) {
-        event.preventDefault();
+      if (isImeComposing || event.isComposing || event.keyCode === 229) {
         event.stopPropagation();
-        window.dispatchEvent(new CustomEvent(`cowork:shortcut:${shortcutAction}`));
-        return false;
+        return true;
       }
       const key = event.key.toLowerCase();
       const isMac = window.electron.platform === 'darwin';
       const primaryModifier = isMac ? event.metaKey : event.ctrlKey;
       const terminalClipboardModifier = isMac ? event.metaKey : event.ctrlKey && event.shiftKey;
-      if (primaryModifier && key === 'f') {
-        openSearch();
-        return false;
+      if (primaryModifier && !event.shiftKey && !event.altKey && key === 'f') {
+        const shortcut = resolveAppShortcut(event, configService.getConfig().shortcuts);
+        if (!shortcut || !isCustomAppShortcut(event, shortcut)) {
+          event.preventDefault();
+          openSearch();
+          return false;
+        }
       }
       if (terminalClipboardModifier && key === 'c' && terminal.hasSelection()) {
+        event.preventDefault();
         const selection = terminal.getSelection();
         if (selection)
           ignoreTerminalActionFailure(ownerWindow.navigator.clipboard.writeText(selection));
         return false;
       }
       if (terminalClipboardModifier && key === 'v') {
+        event.preventDefault();
         void ownerWindow.navigator.clipboard
           .readText()
           .then(text => {
@@ -337,7 +328,10 @@ const TerminalPanel = ({ cwd, isObscured, terminalId, sessionId }: TerminalPanel
           .catch(() => undefined);
         return false;
       }
-      return true;
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        forwardSurfaceKeyboard(event, ownerWindow.document, document);
+      }
+      return !event.defaultPrevented;
     });
 
     const createPromise =

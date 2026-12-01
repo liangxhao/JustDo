@@ -52,6 +52,7 @@ const HighlightedText: React.FC<{ text: string; query: string }> = ({ text, quer
 
 interface CoworkSearchModalProps {
   isOpen: boolean;
+  suspended?: boolean;
   onClose: () => void;
   sessions: CoworkSessionSummary[];
   scopeSessionIds?: string[];
@@ -87,6 +88,7 @@ const INDEX_RETRY_DELAYS = [500, 1_000, 2_000, 3_000, 3_000] as const;
 
 const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
   isOpen,
+  suspended = false,
   onClose,
   sessions: providedSessions,
   scopeSessionIds,
@@ -146,7 +148,7 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const resultListRef = useRef<HTMLUListElement>(null);
-  useDialogFocusTrap(dialogRef, searchInputRef, 'cowork-search', true, isOpen);
+  useDialogFocusTrap(dialogRef, searchInputRef, 'cowork-search', true, isOpen && !suspended);
   const language = i18nService.getLanguage();
   const filteredSessions = useMemo(
     () =>
@@ -282,6 +284,9 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
       setPinnedOnly(false);
       setGroupId('');
     }
+    return () => {
+      dialogGenerationRef.current += 1;
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -290,7 +295,7 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
   }, [activeIndex]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || suspended) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (
         event.key === 'Escape' &&
@@ -303,7 +308,7 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
     };
     document.addEventListener('keydown', handleEscape);
     return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, suspended]);
 
   const handleSelectSession = async (
     sessionId: string,
@@ -388,7 +393,7 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || suspended) return null;
 
   const hasQuery = Boolean(searchQuery.trim());
   const hasSearchNotice =

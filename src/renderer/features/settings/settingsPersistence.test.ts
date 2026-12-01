@@ -27,7 +27,6 @@ describe('settings app config updates', () => {
         providers: current.providers!,
         currentProviders: current.providers!,
         browserProxy,
-        shortcuts: current.shortcuts!,
         onlineModelProviders: current.onlineModelProviders!,
       }),
     ).toEqual({ browserProxy });
@@ -51,7 +50,6 @@ describe('settings app config updates', () => {
         developerMode: defaultConfig.developerMode,
         controlUiEnabled: defaultConfig.controlUiEnabled,
         voice: defaultConfig.voice,
-        shortcuts: defaultConfig.shortcuts!,
         onlineModelProviders: defaultConfig.onlineModelProviders!,
       }),
     ).toEqual({ appearance });
@@ -83,7 +81,6 @@ describe('settings app config updates', () => {
         developerMode: defaultConfig.developerMode,
         controlUiEnabled: defaultConfig.controlUiEnabled,
         voice: defaultConfig.voice,
-        shortcuts: defaultConfig.shortcuts!,
         onlineModelProviders: defaultConfig.onlineModelProviders!,
       }),
     ).toMatchObject({ api, providers });
@@ -106,7 +103,6 @@ describe('settings app config updates', () => {
         developerMode: defaultConfig.developerMode,
         controlUiEnabled: defaultConfig.controlUiEnabled,
         voice: defaultConfig.voice,
-        shortcuts: defaultConfig.shortcuts!,
         onlineModelProviders: defaultConfig.onlineModelProviders!,
       }),
     ).toEqual({
@@ -133,7 +129,6 @@ describe('settings app config updates', () => {
         developerMode: defaultConfig.developerMode,
         controlUiEnabled: defaultConfig.controlUiEnabled,
         voice,
-        shortcuts: defaultConfig.shortcuts!,
         onlineModelProviders: defaultConfig.onlineModelProviders!,
       }),
     ).toEqual({ voice });
@@ -168,7 +163,6 @@ describe('settings app config updates', () => {
         developerMode: defaultConfig.developerMode,
         controlUiEnabled: defaultConfig.controlUiEnabled,
         voice: defaultConfig.voice,
-        shortcuts: defaultConfig.shortcuts!,
         onlineModelProviders,
       }),
     ).toEqual({ onlineModelProviders });
@@ -180,7 +174,6 @@ describe('Control UI preference persistence', () => {
     ...defaultConfig,
     providers: defaultConfig.providers!,
     currentProviders: defaultConfig.providers!,
-    shortcuts: defaultConfig.shortcuts!,
     onlineModelProviders: defaultConfig.onlineModelProviders!,
   };
 

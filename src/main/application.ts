@@ -5,6 +5,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   Menu,
   nativeTheme,
   powerMonitor,
@@ -29,6 +30,7 @@ import {
   AppInitializationTask,
   AppInitializationTaskStatus,
 } from '../shared/app/initialization';
+import { type ShortcutActionEvent, ShortcutIpc } from '../shared/app/shortcuts';
 import { SHUTDOWN_BUDGET_MS } from '../shared/app/shutdownPolicy';
 import { StartupRoute } from '../shared/app/startup/routing';
 import {
@@ -117,6 +119,7 @@ import { AutoUpdateService } from './core/app/autoUpdateService';
 import { runApplicationCleanup, settleCleanupTasks } from './core/app/cleanupPhases';
 import { isNsisInstalledApp } from './core/app/installedApp';
 import { createInstallerShutdownListener } from './core/app/installerShutdown';
+import { ShortcutService } from './core/app/shortcutService';
 import { createTray, destroyTray, updateTrayMenu } from './core/app/trayManager';
 import { resolveAppUpdateResourceUrl } from './core/app/updateResourceUrl';
 import {
@@ -210,6 +213,7 @@ import {
   registerWorkspaceWindowHandlers,
 } from './ipc/app';
 import { registerAppInitializationHandlers } from './ipc/app/initialization';
+import { registerShortcutHandlers } from './ipc/app/shortcuts';
 import { registerAgentCliIntegrationHandlers } from './ipc/clients/agentCli';
 import { registerAppServerIntegrationHandlers } from './ipc/clients/appServer';
 import {
@@ -1621,6 +1625,8 @@ type AppConfigSettings = {
   };
   voice?: unknown;
   localSpeechExtensions?: unknown;
+  shortcuts?: unknown;
+  globalShortcuts?: unknown;
 };
 
 const resolveThemeFromConfig = (config?: AppConfigSettings): 'light' | 'dark' => {
@@ -2434,6 +2440,7 @@ if (agentBridgeArgv) {
         getInitialTheme() === 'dark' ? TITLEBAR_COLORS.dark.color : '#F8F9FB',
       getIconPath: getAppIconPath,
       getRendererPreferenceStore: getStore,
+      getLocalShortcuts: () => shortcutService.getLocalSettings(),
       isBrowserGuestAutomating: guestId => browserAgentBridge.isAutomatingGuest(guestId),
       browserGuestPreloadPath: BROWSER_GUEST_PRELOAD_PATH,
       mediaPlaybackPreloadPath: MEDIA_PLAYBACK_PRELOAD_PATH,
@@ -2509,6 +2516,29 @@ if (agentBridgeArgv) {
       disposeComputerOverlay = undefined;
     });
   };
+
+  const shortcutService = new ShortcutService({
+    platform: process.platform,
+    native: globalShortcut,
+    onActivate: action => {
+      createWindow();
+      const window = mainWindow;
+      if (
+        action === 'showApp' ||
+        appShutdown.isQuitting() ||
+        !window ||
+        window.isDestroyed() ||
+        !window.isVisible() ||
+        window.webContents.isLoadingMainFrame()
+      ) return;
+      window.webContents.send(ShortcutIpc.Action, { action, source: 'system' } satisfies ShortcutActionEvent);
+    },
+  });
+  registerShortcutHandlers({
+    getMainWindow: () => mainWindowCreationReady ? mainWindow : null,
+    getStore,
+    service: shortcutService,
+  });
 
   const runAppCleanup = async (): Promise<void> => {
     startupHistoryAdmissionReady = false;
@@ -2615,6 +2645,7 @@ if (agentBridgeArgv) {
     cleanupTimeoutMs: SHUTDOWN_BUDGET_MS.applicationExit,
     onBeginCleanup: () => {
       installerShutdown?.markQuitting();
+      shortcutService.dispose();
       void stopBrowserAuthenticationTransport();
       stopLogMaintenance();
       startupWindowHandoff.stop();
@@ -2965,6 +2996,7 @@ if (agentBridgeArgv) {
       devServerPort: Number(process.env.JUSTDO_DEV_SERVER_PORT || packageJson.devServer.port),
     });
     mainWindowCreationReady = true;
+    shortcutService.initialize(appConfig?.shortcuts, appConfig?.globalShortcuts);
     createWindow();
     if (startupCoordinator.route !== StartupRoute.Normal) {
       initialization.advance(AppInitializationStep.Runtime, 1);

@@ -37,14 +37,17 @@ vi.mock('./models/ModelSettingsTab', () => ({
     activeKind,
     initialBuiltinModels,
     initialProviderId,
+    speechCatalogNavigation,
   }: {
     activeKind: string;
     initialBuiltinModels?: boolean;
     initialProviderId?: string;
+    speechCatalogNavigation?: number;
   }) => (
     <div
       data-testid="model-target"
       data-provider={initialProviderId}
+      data-catalog-navigation={speechCatalogNavigation}
     >{`${activeKind}:${Boolean(initialBuiltinModels)}`}</div>
   ),
 }));
@@ -177,4 +180,61 @@ test.each([
   fireEvent.click(screen.getByRole('button', { name: 'voiceSettings' }));
   expect(screen.getByRole('button', { name: 'input-on' })).toBeTruthy();
   expect(updateConfig).not.toHaveBeenCalled();
+});
+
+test('handles the same explicit settings destination after a retained visit', async () => {
+  const store = configureStore({ reducer: () => ({}) });
+  const onClose = vi.fn();
+  const page = (visible: boolean, navigationRevision: number) => (
+    <Provider store={store}>
+      <Settings
+        initialTab="model"
+        speechModels="tts"
+        onClose={onClose}
+        visible={visible}
+        navigationRevision={navigationRevision}
+      />
+    </Provider>
+  );
+  const view = render(page(true, 1));
+  expect(screen.getByTestId('model-target')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'voiceSettings' }));
+  expect(screen.queryByTestId('model-target')).toBeNull();
+
+  view.rerender(page(false, 1));
+  view.rerender(page(true, 2));
+
+  expect((await screen.findByTestId('model-target')).textContent).toBe('speech-synthesis:true');
+});
+
+test('reopens retained Settings at a different speech catalog and provider', async () => {
+  const store = configureStore({ reducer: () => ({}) });
+  const onClose = vi.fn();
+  const page = (
+    visible: boolean,
+    navigationRevision: number,
+    speechModels: LocalSpeechModelKind,
+    providerId: string,
+  ) => (
+    <Provider store={store}>
+      <Settings
+        initialTab="model"
+        speechModels={speechModels}
+        speechModelTarget={{ source: 'online', providerId }}
+        onClose={onClose}
+        visible={visible}
+        navigationRevision={navigationRevision}
+      />
+    </Provider>
+  );
+  const view = render(page(true, 1, 'asr', 'office'));
+  expect(screen.getByTestId('model-target').textContent).toBe('speech-recognition:false');
+  expect(screen.getByTestId('model-target').getAttribute('data-provider')).toBe('office');
+
+  view.rerender(page(false, 1, 'asr', 'office'));
+  view.rerender(page(true, 2, 'tts', 'studio'));
+
+  expect(screen.getByTestId('model-target').textContent).toBe('speech-synthesis:false');
+  expect(screen.getByTestId('model-target').getAttribute('data-provider')).toBe('studio');
+  expect(screen.getByTestId('model-target').getAttribute('data-catalog-navigation')).toBe('2');
 });

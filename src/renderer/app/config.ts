@@ -1,3 +1,4 @@
+import { DEFAULT_SHORTCUTS, type ShortcutSettingsValue } from '@shared/app/shortcuts';
 import {
   BrowserMode,
   type BrowserMode as BrowserModeValue,
@@ -133,19 +134,7 @@ export interface AppConfig {
     isDevelopment: boolean;
     testMode?: boolean;
   };
-  // 快捷键配置
-  shortcuts?: {
-    newChat: string;
-    search: string;
-    settings: string;
-    sendMessage: string;
-    terminal: string;
-    browser: string;
-    sideChat: string;
-    files: string;
-    review: string;
-    [key: string]: string | undefined;
-  };
+  shortcuts: ShortcutSettingsValue;
 }
 
 const buildDefaultProviders = (): AppConfig['providers'] => {
@@ -211,17 +200,7 @@ export const defaultConfig: AppConfig = {
     isDevelopment: process.env.NODE_ENV === 'development',
     testMode: process.env.NODE_ENV === 'development',
   },
-  shortcuts: {
-    newChat: 'Ctrl+N',
-    search: 'Ctrl+F',
-    settings: 'Ctrl+,',
-    sendMessage: 'Enter',
-    terminal: 'Ctrl+`',
-    browser: 'Ctrl+Shift+B',
-    sideChat: 'Ctrl+Alt+S',
-    files: 'Ctrl+P',
-    review: 'Ctrl+Shift+G',
-  },
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 // 配置存储键

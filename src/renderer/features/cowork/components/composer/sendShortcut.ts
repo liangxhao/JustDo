@@ -1,27 +1,20 @@
+import { isSendShortcut, matchesShortcut, resolveSendShortcut } from '@shared/app/shortcuts';
 import type { KeyboardEvent } from 'react';
 
 import { configService } from '@/services/config';
-import { matchesShortcut } from '@/services/shortcuts';
 
 export function isComposerSendShortcut(
   event: KeyboardEvent<HTMLTextAreaElement>,
-  shortcut = configService.getConfig().shortcuts?.sendMessage ?? 'Enter',
+  shortcut: string = configService.getConfig().shortcuts.sendMessage,
 ): boolean {
   if (
     event.defaultPrevented ||
     event.key !== 'Enter' ||
     event.nativeEvent.isComposing ||
-    event.nativeEvent.keyCode === 229
+    event.nativeEvent.keyCode === 229 ||
+    !isSendShortcut(shortcut)
   )
     return false;
 
-  const sendShortcut = ['Enter', 'Shift+Enter', 'Ctrl+Enter', 'Alt+Enter'].includes(shortcut)
-    ? shortcut
-    : 'Enter';
-  return matchesShortcut(
-    event,
-    sendShortcut === 'Ctrl+Enter' && navigator.platform.includes('Mac')
-      ? 'Cmd+Enter'
-      : sendShortcut,
-  );
+  return matchesShortcut(event, resolveSendShortcut(shortcut, window.electron.platform));
 }

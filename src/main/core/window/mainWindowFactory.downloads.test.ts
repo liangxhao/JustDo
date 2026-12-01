@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { DEFAULT_SHORTCUTS, ShortcutIpc, type ShortcutSettingsValue } from '../../../shared/app/shortcuts';
 import {
   BROWSER_GUEST_COMMAND_CHANNEL,
   BROWSER_PANEL_PARTITION,
@@ -100,6 +101,7 @@ const directory = path.join(process.cwd(), 'build', '下载 文件');
 let browserSession: ReturnType<typeof makeSession>;
 let window: EventEmitter;
 let settings: { askWhereToSave: boolean; directory: string };
+let shortcutSettings: ShortcutSettingsValue;
 let origin: EventEmitter & {
   id: number;
   session: typeof browserSession;
@@ -131,6 +133,7 @@ beforeEach(() => {
   });
   mocks.createWindow.mockReturnValue(window);
   settings = { askWhereToSave: true, directory: '' };
+  shortcutSettings = { ...DEFAULT_SHORTCUTS };
   createMainWindow({
     appName: 'SampleProduct',
     firstLaunch: false,
@@ -144,6 +147,7 @@ beforeEach(() => {
     getBackgroundColor: () => '#ffffff',
     getIconPath: () => undefined,
     getRendererPreferenceStore: () => ({ get: vi.fn(), set: vi.fn() }),
+    getLocalShortcuts: () => shortcutSettings,
     getBrowserDownloadSettings: () => settings,
     isBrowserGuestAutomating: mocks.automating,
     getProxyCredentials: () => null,
@@ -206,7 +210,7 @@ test('keeps an automated guest input out of shell shortcuts and native menus unt
   origin.emit('context-menu', {}, {});
   expect(mocks.automating).toHaveBeenCalledWith(origin.id);
   expect(preventDefault).not.toHaveBeenCalled();
-  expect(host.send).not.toHaveBeenCalledWith(BrowserIpc.PanelShortcutAction, expect.anything());
+  expect(host.send).not.toHaveBeenCalledWith(ShortcutIpc.Action, expect.anything());
   expect(sendToGuest).not.toHaveBeenCalled();
   expect(mocks.menuPopup).not.toHaveBeenCalled();
 
@@ -214,10 +218,46 @@ test('keeps an automated guest input out of shell shortcuts and native menus unt
   origin.emit('before-input-event', { preventDefault }, key);
   origin.emit('before-input-event', { preventDefault }, { ...key, key: 'l' });
   origin.emit('context-menu', {}, {});
-  expect(host.send).toHaveBeenCalledWith(BrowserIpc.PanelShortcutAction, 'files');
+  expect(host.send).toHaveBeenCalledWith(ShortcutIpc.Action, { action: 'files', source: 'browser' });
   expect(sendToGuest).toHaveBeenCalledWith(BROWSER_GUEST_COMMAND_CHANNEL, 'focus-address');
   expect(mocks.menuPopup).toHaveBeenCalledOnce();
   expect(preventDefault).toHaveBeenCalledTimes(2);
+});
+
+test('routes the shell search shortcut from a browser guest without intercepting composition or repeats', () => {
+  const host = (window as unknown as { webContents: { send: ReturnType<typeof vi.fn> } })
+    .webContents;
+  const event = { preventDefault: vi.fn() };
+  const key = { type: 'keyDown', control: true, alt: false, shift: false, meta: false };
+
+  origin.emit('before-input-event', event, { ...key, key: 'n', isComposing: true });
+  origin.emit('before-input-event', event, { ...key, key: 'n', isAutoRepeat: true });
+  origin.emit('before-input-event', event, { ...key, key: 'f' });
+
+  expect(host.send).toHaveBeenCalledExactlyOnceWith(ShortcutIpc.Action, {
+    action: 'search', source: 'browser',
+  });
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+
+test('honors an explicit custom shortcut over a browser command while reserved edit combinations stay in the guest', () => {
+  shortcutSettings = { ...shortcutSettings, terminal: 'Ctrl+R', files: 'Ctrl+C' };
+  const sendToGuest = vi.fn();
+  Object.assign(origin, { send: sendToGuest });
+  const host = (window as unknown as { webContents: { send: ReturnType<typeof vi.fn> } })
+    .webContents;
+  const event = { preventDefault: vi.fn() };
+  const input = { type: 'keyDown', control: true, alt: false, shift: false, meta: false };
+
+  origin.emit('before-input-event', event, { ...input, key: 'r' });
+  origin.emit('before-input-event', event, { ...input, key: 'r', isAutoRepeat: true });
+  origin.emit('before-input-event', event, { ...input, key: 'c' });
+
+  expect(host.send).toHaveBeenCalledExactlyOnceWith(ShortcutIpc.Action, {
+    action: 'terminal', source: 'browser',
+  });
+  expect(event.preventDefault).toHaveBeenCalledTimes(2);
+  expect(sendToGuest).not.toHaveBeenCalled();
 });
 
 test.each([

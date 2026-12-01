@@ -35,6 +35,7 @@ interface ModelSettingsTabProps {
   };
   activeKind: ModelKind;
   onKindChange: (kind: ModelKind) => void;
+  speechCatalogNavigation?: number;
   initialBuiltinModels?: boolean;
   initialProviderId?: string;
 }
@@ -44,6 +45,7 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
   nonLanguageSettings,
   activeKind,
   onKindChange,
+  speechCatalogNavigation,
   initialBuiltinModels,
   initialProviderId,
 }) => {
@@ -269,7 +271,7 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
         {activeKind === 'language' ? <LanguageModelSettings {...languageSettings} /> : null}
         {activeKind !== 'language' ? (
           <NonLanguageModelSettings
-            key={activeKind}
+            key={[activeKind, speechCatalogNavigation, initialBuiltinModels, initialProviderId].join(':')}
             kind={activeKind}
             initialBuiltinModels={initialBuiltinModels}
             initialProviderId={initialProviderId}

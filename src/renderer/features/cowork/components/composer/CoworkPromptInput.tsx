@@ -24,6 +24,7 @@ import {
   RuntimeModelKind,
 } from '@shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
+import { resolveSendShortcut } from '@shared/app/shortcuts';
 import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
 import { recordingImagesInStepOrder } from '@shared/browser/browserRecording';
 import {
@@ -176,19 +177,6 @@ import { usePlanModeComposerFeature } from './usePlanModeComposerFeature';
 // CoworkAttachment is aliased from the Redux-persisted DraftAttachment type
 // so that attachment state survives view switches (cowork ↔ skills, etc.)
 type CoworkAttachment = DraftAttachment;
-
-const SEND_SHORTCUT_OPTIONS = [
-  { value: 'Enter', label: 'Enter', labelMac: 'Enter' },
-  { value: 'Ctrl+Enter', label: 'Ctrl+Enter', labelMac: 'Cmd+Enter' },
-] as const;
-
-const isMacPlatform = navigator.platform.includes('Mac');
-
-const getSendShortcutLabel = (value: string): string => {
-  const option = SEND_SHORTCUT_OPTIONS.find(o => o.value === value);
-  if (!option) return value;
-  return isMacPlatform ? option.labelMac : option.label;
-};
 
 export interface CoworkPromptInputRef {
   supportsImages: () => boolean;
@@ -2322,13 +2310,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
     // Sync send shortcut from config
     const [currentSendShortcut, setCurrentSendShortcut] = useState(
-      () => configService.getConfig().shortcuts?.sendMessage ?? 'Enter',
+      () => configService.getConfig().shortcuts.sendMessage,
     );
+    const sendShortcutLabel = resolveSendShortcut(currentSendShortcut, window.electron.platform);
 
     // Sync when config is updated elsewhere (e.g. Settings panel)
     useEffect(() => {
       const syncFromConfig = () => {
-        const latest = configService.getConfig().shortcuts?.sendMessage ?? 'Enter';
+        const latest = configService.getConfig().shortcuts.sendMessage;
         setCurrentSendShortcut(latest);
       };
       window.addEventListener('config-updated', syncFromConfig);
@@ -3113,7 +3102,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                       canSubmit={canSubmit}
                       canQueue={canQueue}
                       size="large"
-                      sendTitle={getSendShortcutLabel(currentSendShortcut)}
+                      sendTitle={sendShortcutLabel}
                       onStop={onStop && canStopRun ? handleStopClick : undefined}
                       onSend={() => void handleSubmit()}
                     />
@@ -3198,7 +3187,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                   canSubmit={canSubmit}
                   canQueue={canQueue}
                   size="normal"
-                  sendTitle={getSendShortcutLabel(currentSendShortcut)}
+                  sendTitle={sendShortcutLabel}
                   onStop={onStop && canStopRun ? handleStopClick : undefined}
                   onSend={() => void handleSubmit()}
                 />

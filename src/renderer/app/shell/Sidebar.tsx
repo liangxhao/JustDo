@@ -1,7 +1,5 @@
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
-import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 import { CoworkSessionExportFailure } from '@shared/cowork/sessionExport';
-import type { CoworkSessionMessageSearchMatch } from '@shared/cowork/sessionSearch';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
 import { useSelector } from 'react-redux';
@@ -11,7 +9,6 @@ import {
   type FilePreviewNavigationOptions,
   runGuardedFilePreviewNavigation,
 } from '@/features/cowork/components/preview/filePreviewNavigation';
-import CoworkSearchModal from '@/features/cowork/components/sessions/CoworkSearchModal';
 import CoworkSessionList from '@/features/cowork/components/sessions/CoworkSessionList';
 import ExportSessionModal from '@/features/cowork/components/sessions/ExportSessionModal';
 import { toggleVisibleSessionSelection } from '@/features/cowork/components/sessions/sessionSelection';
@@ -19,7 +16,6 @@ import { getSessionTranscriptActionError } from '@/features/cowork/components/se
 import {
   selectCoworkSessions,
   selectCurrentSessionId,
-  selectGroups,
   selectSessionDirectory,
 } from '@/features/cowork/coworkSelectors';
 import { coworkService } from '@/features/cowork/coworkService';
@@ -33,6 +29,7 @@ import Modal from '@/shared/components/ui/Modal';
 import { store } from '@/store';
 
 import NavigationRail from './NavigationRail';
+import { isShellSessionVisible, loadShellSession } from './shellSessions';
 import { SidebarView } from './sidebarNavigation';
 import { useSessionListResize } from './useSessionListResize';
 
@@ -56,7 +53,8 @@ interface SidebarProps {
   onBeforeCoworkNavigation: (options?: FilePreviewNavigationOptions) => Promise<boolean>;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
-  onRevealSearchMatch?: (match: CoworkSessionMessageSearchMatch) => void;
+  onSearch: () => void;
+  searchOpen: boolean;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
@@ -72,7 +70,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onBeforeCoworkNavigation,
   isCollapsed,
   onToggleCollapse,
-  onRevealSearchMatch,
+  onSearch,
+  searchOpen,
 }) => {
   const sessionNavigationRequestRef = useRef(0);
   const homePanelId = useId();
@@ -84,7 +83,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   }, []);
   const sessions = useSelector(selectCoworkSessions);
   const directory = useSelector(selectSessionDirectory);
-  const groups = useSelector(selectGroups);
   const sessionListStatus = useSelector(
     (state: import('@/store').RootState) => state.cowork.sessionListStatus,
   );
@@ -92,7 +90,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   const unreadScheduledTaskResults = useSelector(
     (state: import('@/store').RootState) => state.scheduledTask.unreadResultCount,
   );
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [exportTarget, setExportTarget] = useState<{ id: string; title: string } | null>(null);
   const exportTargetRetrying = useAutomaticErrorRetryActivity(exportTarget?.id);
   const [isBatchMode, setIsBatchMode] = useState(false);
@@ -111,49 +108,29 @@ const Sidebar: React.FC<SidebarProps> = ({
   const canResizeSessionList = sessionListResize.minWidth < sessionListResize.maxWidth;
 
   useEffect(() => {
-    const handleSearch = () => {
-      sessionNavigationRequestRef.current += 1;
-      onShowCowork();
-      setIsSearchOpen(true);
-    };
-    window.addEventListener('cowork:shortcut:search', handleSearch);
-    return () => {
-      window.removeEventListener('cowork:shortcut:search', handleSearch);
-    };
-  }, [onShowCowork]);
-
-  useEffect(() => {
     if (isHomePanelVisible) return;
     sessionNavigationRequestRef.current += 1;
-    setIsSearchOpen(false);
     setIsBatchMode(false);
     setSelectedIds(new Set());
     setShowBatchDeleteConfirm(false);
   }, [isHomePanelVisible]);
 
-  const handleSelectSession = async (
-    sessionId: string,
-    match?: CoworkSessionMessageSearchMatch,
-  ) => {
+  useEffect(() => {
+    if (searchOpen) sessionNavigationRequestRef.current += 1;
+  }, [searchOpen]);
+
+  const handleSelectSession = async (sessionId: string) => {
     const requestId = ++sessionNavigationRequestRef.current;
-    let selected = false;
+    const isCurrent = () => requestId === sessionNavigationRequestRef.current;
     await runGuardedFilePreviewNavigation(
       onBeforeCoworkNavigation,
       async () => {
-        if (requestId !== sessionNavigationRequestRef.current) return;
+        if (!isCurrent()) return;
         onShowCowork();
-        const target = appBrowserRegistry.sessionNavigation(sessionId);
-        const loaded = await coworkService.loadSession(target.sessionId, {
-          canSelect: () => requestId === sessionNavigationRequestRef.current && target.isCurrent(),
-        });
-        if (requestId !== sessionNavigationRequestRef.current || !loaded) return;
-        selected = store.getState().cowork.currentSession?.id === target.sessionId;
-        if (selected && match && target.sessionId === match.sessionId) onRevealSearchMatch?.(match);
-        if (selected && target.isCurrent()) target.selected();
+        await loadShellSession(sessionId, isCurrent);
       },
       { preserveTabs: true },
     );
-    return selected;
   };
 
   const handleDeleteSession = async (sessionId: string) => {
@@ -175,13 +152,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   };
 
   useSyncExternalStore(appBrowserRegistry.subscribe, appBrowserRegistry.getContextRevision);
-  const visibleDirectory = directory.filter(session => {
-    const anchor = appBrowserRegistry.sessionPresentation(session.id).anchorSessionId;
-    if (anchor && anchor !== session.id) return false;
-    return (
-      Boolean(session.external) || (session.agentId || MAIN_USER_AGENT_ID) === MAIN_USER_AGENT_ID
-    );
-  });
+  const visibleDirectory = directory.filter(isShellSessionVisible);
   const visibleDirectoryIds = new Set(visibleDirectory.map(session => session.id));
   const visibleSessions = sessions.filter(session => visibleDirectoryIds.has(session.id));
   const handleCopySession = async (sessionId: string) => {
@@ -294,7 +265,6 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   const navigateFromRail = (navigate: () => void) => {
     sessionNavigationRequestRef.current += 1;
-    setIsSearchOpen(false);
     navigate();
   };
 
@@ -362,8 +332,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => {
                   sessionNavigationRequestRef.current += 1;
-                  onShowCowork();
-                  setIsSearchOpen(true);
+                  onSearch();
                 }}
                 className="non-draggable ml-auto h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-secondary hover:text-foreground hover:bg-surface-raised transition-colors"
                 aria-label={i18nService.t('search')}
@@ -479,15 +448,6 @@ const Sidebar: React.FC<SidebarProps> = ({
         sessionTitle={exportTarget?.title ?? ''}
         onClose={() => setExportTarget(null)}
         onExport={handleExport}
-      />
-      <CoworkSearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        sessions={visibleSessions}
-        scopeSessionIds={visibleDirectory.map(session => session.id)}
-        groups={groups}
-        currentSessionId={currentSessionId}
-        onSelectSession={handleSelectSession}
       />
     </>
   );

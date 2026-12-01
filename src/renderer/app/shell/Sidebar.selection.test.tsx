@@ -63,6 +63,8 @@ it.each([false, true])('selects and deletes only currently displayed rows, colla
     onShowPlugins={vi.fn()}
     onNewChat={vi.fn()}
     onBeforeCoworkNavigation={async () => true}
+    onSearch={vi.fn()}
+    searchOpen={false}
     isCollapsed={false}
     onToggleCollapse={vi.fn()}
   />);

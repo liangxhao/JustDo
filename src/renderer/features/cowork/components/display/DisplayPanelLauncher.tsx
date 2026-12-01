@@ -17,7 +17,6 @@ import { getBrowserLocalFilePath } from '@shared/browser/browserHistory';
 import { getBrowserFilePreviewKind } from '@shared/preview/filePreview';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { defaultConfig } from '@/app/config';
 import { configService } from '@/services/config';
 import { i18nService } from '@/services/i18n';
 import { rendererPreferences } from '@/services/rendererPreferences';
@@ -240,7 +239,7 @@ const DisplayPanelLauncher = ({
   const pendingDeletion = useRef<string | null>(null);
   const historyEpoch = useRef(0);
   const historyVisible = useRef(false);
-  const shortcuts = { ...defaultConfig.shortcuts, ...config.shortcuts };
+  const { shortcuts } = config;
   const navigationDisabled = browserDisabled && !onNavigateBrowser;
   const openAddress = onNavigateBrowser ?? onCreateBrowser;
 

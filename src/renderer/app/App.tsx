@@ -1,5 +1,7 @@
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
+import type { AppShortcutAction } from '@shared/app/shortcuts';
 import { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
+import type { CoworkSessionMessageSearchMatch } from '@shared/cowork/sessionSearch';
 import { BuiltinModelIpc } from '@shared/providers/builtinModels';
 import {
   type ApprovalDecision,
@@ -18,8 +20,10 @@ import { useDispatch, useSelector } from 'react-redux';
 
 import { applyAppearanceConfig } from '@/app/appearance';
 import { observeChatContentWidth } from '@/app/chatContentWidth';
-import { defaultConfig, getProviderDisplayName } from '@/app/config';
+import { getProviderDisplayName } from '@/app/config';
+import ApplicationSessionSearch from '@/app/shell/ApplicationSessionSearch';
 import BottomRightStatusStack from '@/app/shell/BottomRightStatusStack';
+import { loadShellSession } from '@/app/shell/shellSessions';
 import Sidebar from '@/app/shell/Sidebar';
 import { SidebarView } from '@/app/shell/sidebarNavigation';
 import ApplicationLoading, {
@@ -28,6 +32,7 @@ import ApplicationLoading, {
 } from '@/app/shell/startup/routing/ApplicationLoading';
 import { RendererStartupActivity } from '@/app/shell/startup/routing/startupPresentation';
 import Toast, { type ToastContent } from '@/app/shell/Toast';
+import { useAppShortcuts } from '@/app/shell/useAppShortcuts';
 import WindowHeader from '@/app/shell/window/WindowHeader';
 import { WorkspaceNotifications } from '@/app/shell/WorkspaceNotifications';
 import { agentService } from '@/features/agents/agentService';
@@ -41,7 +46,7 @@ import {
 } from '@/features/cowork/approvalQueue';
 import { CoworkView, type CoworkViewHandle } from '@/features/cowork/components';
 import ExecApprovalModal from '@/features/cowork/components/approvals/ExecApprovalModal';
-import { workspaceKeyboardDocument } from '@/features/cowork/components/display/workspace/useWorkspacePortal';
+import type { WorkspaceShortcutAction } from '@/features/cowork/components/CoworkView';
 import {
   type FilePreviewNavigationOptions,
   runGuardedFilePreviewNavigation,
@@ -85,9 +90,11 @@ import WorkboardView from '@/features/workboard/components/WorkboardView';
 import { useWorkboardAvailability } from '@/features/workboard/useWorkboardAvailability';
 import { configService } from '@/services/config';
 import { i18nService } from '@/services/i18n';
-import { matchesShortcut } from '@/services/shortcuts';
-import { isDomHTMLElement } from '@/shared/dom/ownerDocument';
 import { themeService } from '@/theme/themeService';
+
+function getShortcutBindings() {
+  return configService.getConfig().shortcuts;
+}
 
 const InitializedApp: React.FC = () => {
   useEffect(() => {
@@ -100,6 +107,14 @@ const InitializedApp: React.FC = () => {
 
   useSyncExternalStore(appBrowserRegistry.subscribe, appBrowserRegistry.getContextRevision);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsMounted, setSettingsMounted] = useState(false);
+  const [settingsNavigationRevision, setSettingsNavigationRevision] = useState(0);
+  const settingsLeaveGuard = useRef<((onLeave: () => void, onCancel?: () => void) => void) | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchSuspended, setSearchSuspended] = useState(false);
+  const searchGeneration = useRef(0);
+  const shortcutBlockedRef = useRef(false);
+  const [workspaceShortcut, setWorkspaceShortcut] = useState<{ action: WorkspaceShortcutAction } | null>(null);
   const [settingsOptions, setSettingsOptions] = useState<SettingsOpenOptions>({});
   const [mainView, setMainView] = useState<SidebarView>(SidebarView.Home);
   const [appPageVisible, setAppPageVisible] = useState(false);
@@ -388,13 +403,17 @@ const InitializedApp: React.FC = () => {
 
   const handleShowSettings = useCallback((options?: SettingsOpenOptions) => {
     window.dispatchEvent(new Event(SPEECH_SURFACE_HIDDEN_EVENT));
-    setSettingsOptions({
-      initialTab: options?.initialTab,
-      speechModels: options?.speechModels,
-      speechModelTarget: options?.speechModelTarget,
-      browserPage: options?.browserPage,
-      notice: options?.notice,
-    });
+    if (options) {
+      setSettingsNavigationRevision(revision => revision + 1);
+      setSettingsOptions({
+        initialTab: options.initialTab,
+        speechModels: options.speechModels,
+        speechModelTarget: options.speechModelTarget,
+        browserPage: options.browserPage,
+        notice: options.notice,
+      });
+    }
+    setSettingsMounted(true);
     setShowSettings(true);
   }, []);
   useEffect(() => {
@@ -483,13 +502,17 @@ const InitializedApp: React.FC = () => {
   }, []);
 
   const handlePreparedNewChat = useCallback(
-    async (prepare?: () => Promise<boolean>): Promise<boolean> => {
+    async ({
+      canCommit,
+      leaveSettings = false,
+    }: { canCommit?: () => boolean; leaveSettings?: boolean } = {}): Promise<boolean> => {
       return runGuardedFilePreviewNavigation(
         requestCoworkNavigation,
         () => {
           const shouldClearInput = mainView === 'cowork' || !!currentSessionId;
           coworkService.clearSession();
           appBrowserRegistry.dismissPages();
+          if (leaveSettings) setShowSettings(false);
           setMainView('cowork');
           window.setTimeout(() => {
             window.dispatchEvent(
@@ -499,8 +522,8 @@ const InitializedApp: React.FC = () => {
             );
           }, 0);
         },
-        { preserveTabs: true },
-        prepare,
+        { preserveTabs: true, canCommit },
+        canCommit && (() => Promise.resolve(canCommit())),
       );
     },
     [mainView, currentSessionId, requestCoworkNavigation],
@@ -589,6 +612,8 @@ const InitializedApp: React.FC = () => {
 
   const handleCloseSettings = () => {
     setShowSettings(false);
+    setSettingsMounted(false);
+    setSettingsOptions({});
     const config = configService.getConfig();
 
     if (config.providers) {
@@ -632,107 +657,54 @@ const InitializedApp: React.FC = () => {
     }
   };
 
-  const isShortcutInputActive = (event?: Event) => {
-    const activeElement = ((event && workspaceKeyboardDocument.get(event)) ?? document)
-      .activeElement;
-    if (!isDomHTMLElement(activeElement)) return false;
-    return activeElement.dataset.shortcutInput === 'true';
-  };
+  const requestSettingsLeave = useCallback((): Promise<boolean> => {
+    const guard = pageNavigation.current.showSettings ? settingsLeaveGuard.current : null;
+    if (!guard) return Promise.resolve(true);
+    return new Promise(resolve => guard(() => resolve(true), () => resolve(false)));
+  }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.repeat ||
-        pendingApprovals.length > 0 ||
-        isShortcutInputActive(event)
-      )
-        return;
+  const openSessionSearch = useCallback(() => {
+    window.electron.workspaceWindow?.focusMain();
+    setSearchOpen(true);
+  }, []);
 
-      const { shortcuts } = configService.getConfig();
-      const activeShortcuts = {
-        ...defaultConfig.shortcuts,
-        ...(shortcuts ?? {}),
-      };
+  const closeSessionSearch = useCallback(() => {
+    searchGeneration.current += 1;
+    setSearchSuspended(false);
+    setSearchOpen(false);
+  }, []);
 
-      if (matchesShortcut(event, activeShortcuts.newChat)) {
-        event.preventDefault();
-        handleNewChat();
-        return;
+  const selectSearchSession = useCallback(async (
+    sessionId: string,
+    match?: CoworkSessionMessageSearchMatch,
+  ): Promise<boolean> => {
+    const generation = searchGeneration.current;
+    const revision = pageNavigation.current.revision;
+    const isCurrent = () =>
+      generation === searchGeneration.current &&
+      revision === pageNavigation.current.revision &&
+      !shortcutBlockedRef.current;
+    setSearchSuspended(true);
+    try {
+      if (!(await requestSettingsLeave()) || !isCurrent()) return false;
+      if (!(await requestCoworkNavigation({ preserveTabs: true, canCommit: isCurrent })) || !isCurrent()) {
+        return false;
       }
-
-      if (matchesShortcut(event, activeShortcuts.search)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('cowork:shortcut:search'));
-        return;
-      }
-
-      if (matchesShortcut(event, activeShortcuts.settings)) {
-        event.preventDefault();
-        handleShowSettings();
-        return;
-      }
-
-      if (matchesShortcut(event, activeShortcuts.terminal)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('cowork:shortcut:terminal'));
-        return;
-      }
-
-      if (matchesShortcut(event, activeShortcuts.browser)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('cowork:shortcut:browser'));
-        return;
-      }
-
-      if (matchesShortcut(event, activeShortcuts.sideChat)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('cowork:shortcut:side-chat'));
-        return;
-      }
-
-      if (matchesShortcut(event, activeShortcuts.review)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('cowork:shortcut:review'));
-        return;
-      }
-
-      if (matchesShortcut(event, activeShortcuts.files)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('cowork:shortcut:files'));
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [handleShowSettings, handleNewChat, pendingApprovals.length]);
-
-  useEffect(() => {
-    if (!isInitialized) return;
-    const syncPanelShortcuts = () => {
-      const shortcuts = {
-        ...defaultConfig.shortcuts!,
-        ...(configService.getConfig().shortcuts ?? {}),
-      };
-      window.electron.browser.setPanelShortcuts({
-        terminal: shortcuts.terminal,
-        browser: shortcuts.browser,
-        'side-chat': shortcuts.sideChat,
-        files: shortcuts.files,
-        review: shortcuts.review,
+      const selectedId = await loadShellSession(sessionId, isCurrent, selected => {
+        appBrowserRegistry.dismissPages();
+        if (match?.sessionId === selected) coworkViewRef.current?.revealSearchMatch(match);
+        setShowSettings(false);
+        setMainView(SidebarView.Home);
+        closeSessionSearch();
       });
-    };
-    syncPanelShortcuts();
-    window.addEventListener('config-updated', syncPanelShortcuts);
-    const unsubscribe = window.electron.browser.onPanelShortcutAction(action => {
-      if (pendingApprovals.length > 0 || isShortcutInputActive()) return;
-      window.dispatchEvent(new CustomEvent(`cowork:shortcut:${action}`));
-    });
-    return () => {
-      window.removeEventListener('config-updated', syncPanelShortcuts);
-      unsubscribe();
-    };
-  }, [isInitialized, pendingApprovals.length]);
+      return selectedId !== null;
+    } finally {
+      if (generation === searchGeneration.current) {
+        if (revision === pageNavigation.current.revision) setSearchSuspended(false);
+        else closeSessionSearch();
+      }
+    }
+  }, [closeSessionSearch, requestCoworkNavigation, requestSettingsLeave]);
 
   useEffect(() => {
     return () => {
@@ -759,14 +731,6 @@ const InitializedApp: React.FC = () => {
     });
     return unsubscribe;
   }, [handleShowSettings]);
-
-  // 监听托盘菜单新建任务的 IPC 事件
-  useEffect(() => {
-    const unsubscribe = window.electron.ipcRenderer.on('app:newTask', () => {
-      handleNewChat();
-    });
-    return unsubscribe;
-  }, [handleNewChat]);
 
   const activePlanInteraction = pendingInteractions.find(
     interaction =>
@@ -802,6 +766,62 @@ const InitializedApp: React.FC = () => {
         );
 
   const activeApproval = pendingApprovals[0] ?? null;
+  const shortcutBlocked = Boolean(
+    activeApproval || isQuestionWindowVisible || displayedPlanInteraction || modalInteraction,
+  );
+  shortcutBlockedRef.current = shortcutBlocked;
+
+  useEffect(() => {
+    if (!workspaceShortcut) return;
+    if (appPageVisible && !showSettings && mainView === SidebarView.Home && !shortcutBlocked) return;
+    setWorkspaceShortcut(null);
+    if (!showSettings && mainView === SidebarView.Home && !shortcutBlocked) {
+      coworkViewRef.current?.runWorkspaceShortcut(workspaceShortcut.action);
+    }
+  }, [appPageVisible, mainView, shortcutBlocked, showSettings, workspaceShortcut]);
+  const routeShortcut = useCallback((action: AppShortcutAction) => {
+    if (shortcutBlocked || searchOpen) return;
+
+    if (action === 'settings') {
+      window.electron.workspaceWindow?.focusMain();
+      if (!showSettings) handleShowSettings();
+      return;
+    }
+    if (action === 'search') {
+      openSessionSearch();
+      return;
+    }
+
+    const revision = pageNavigation.current.revision;
+    const isCurrent = () => revision === pageNavigation.current.revision && !shortcutBlockedRef.current;
+    void (async () => {
+      if (!(await requestSettingsLeave()) || !isCurrent()) return;
+      if (action === 'newChat') {
+        window.electron.workspaceWindow?.focusMain();
+        await handlePreparedNewChat({ canCommit: isCurrent, leaveSettings: true });
+        return;
+      }
+      if (showSettings || mainView !== SidebarView.Home || appPageVisible) {
+        if (!(await requestCoworkNavigation({ preserveTabs: true, canCommit: isCurrent })) || !isCurrent()) return;
+        appBrowserRegistry.dismissPages();
+        setShowSettings(false);
+        setMainView(SidebarView.Home);
+      }
+      setWorkspaceShortcut({ action });
+    })().catch(() => undefined);
+  }, [
+    appPageVisible, handlePreparedNewChat, handleShowSettings, mainView, openSessionSearch,
+    requestCoworkNavigation, requestSettingsLeave, searchOpen, shortcutBlocked, showSettings,
+  ]);
+  useAppShortcuts(
+    isInitialized && !initError && !shortcutBlocked && !searchOpen,
+    getShortcutBindings,
+    routeShortcut,
+  );
+
+  useEffect(() => {
+    return window.electron.ipcRenderer.on('app:newTask', () => routeShortcut('newChat'));
+  }, [routeShortcut]);
 
   const questionWindows = structuredQuestionInteractions.map(interaction => {
     const presentation = appBrowserRegistry.interactionPresentation(
@@ -873,6 +893,7 @@ const InitializedApp: React.FC = () => {
             <Settings
               onClose={handleCloseSettings}
               initialTab={settingsOptions.initialTab}
+              navigationRevision={settingsNavigationRevision}
               speechModels={settingsOptions.speechModels}
               speechModelTarget={settingsOptions.speechModelTarget}
               notice={settingsOptions.notice}
@@ -923,12 +944,15 @@ const InitializedApp: React.FC = () => {
       <div
         className={`${showSettings ? 'flex' : 'grid grid-cols-[2.75rem_auto_minmax(0,1fr)] grid-rows-[2.25rem_minmax(0,1fr)]'} flex-1 min-h-0 overflow-hidden`}
       >
-        {showSettings && (
-          <div className="flex-1 min-w-0 p-1.5">
+        {settingsMounted && (
+          <div className={showSettings ? 'flex-1 min-w-0 p-1.5' : 'hidden'}>
             <div className="relative h-full min-h-0 overflow-hidden rounded-xl bg-background">
               <Settings
                 onClose={handleCloseSettings}
+                visible={showSettings}
+                leaveGuardRef={settingsLeaveGuard}
                 initialTab={settingsOptions.initialTab}
+                navigationRevision={settingsNavigationRevision}
                 speechModels={settingsOptions.speechModels}
                 speechModelTarget={settingsOptions.speechModelTarget}
                 notice={settingsOptions.notice}
@@ -950,7 +974,8 @@ const InitializedApp: React.FC = () => {
             onBeforeCoworkNavigation={requestCoworkNavigation}
             isCollapsed={isSidebarCollapsed}
             onToggleCollapse={handleToggleSidebar}
-            onRevealSearchMatch={match => coworkViewRef.current?.revealSearchMatch(match)}
+            onSearch={openSessionSearch}
+            searchOpen={searchOpen}
           />
         )}
         {!showSettings && (
@@ -1038,6 +1063,13 @@ const InitializedApp: React.FC = () => {
           </div>
         </div>
       </div>
+      {searchOpen && (
+        <ApplicationSessionSearch
+          onClose={closeSessionSearch}
+          onSelectSession={selectSearchSession}
+          suspended={searchSuspended || shortcutBlocked}
+        />
+      )}
       {questionWindows}
       <div hidden={Boolean(activeApproval)}>{interactionModal}</div>
       {activeApproval && (

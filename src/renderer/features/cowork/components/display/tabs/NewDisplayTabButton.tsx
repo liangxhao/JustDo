@@ -1,7 +1,6 @@
 import { PlusIcon } from '@heroicons/react/24/outline';
 import { type Ref, useEffect, useState } from 'react';
 
-import { defaultConfig } from '@/app/config';
 import { configService } from '@/services/config';
 import { i18nService } from '@/services/i18n';
 
@@ -23,11 +22,11 @@ const NewDisplayTabButton = ({
   detached = false,
 }: NewDisplayTabButtonProps) => {
   const [shortcut, setShortcut] = useState(
-    () => configService.getConfig().shortcuts?.browser ?? defaultConfig.shortcuts!.browser,
+    () => configService.getConfig().shortcuts.browser,
   );
   useEffect(() => {
     const update = () =>
-      setShortcut(configService.getConfig().shortcuts?.browser ?? defaultConfig.shortcuts!.browser);
+      setShortcut(configService.getConfig().shortcuts.browser);
     window.addEventListener('config-updated', update);
     return () => window.removeEventListener('config-updated', update);
   }, []);

@@ -1,5 +1,3 @@
-import { matchesShortcut, type ShortcutInput } from '../app/shortcuts';
-
 export const BrowserIpc = {
   GetStatus: 'browser:getStatus',
   CanSetMode: 'browser:canSetMode',
@@ -12,8 +10,6 @@ export const BrowserIpc = {
   PanelHttpAuthRequest: 'browser:panelHttpAuthRequest',
   PanelHttpAuthResponse: 'browser:panelHttpAuthResponse',
   PanelHttpAuthDismissed: 'browser:panelHttpAuthDismissed',
-  PanelSetShortcuts: 'browser:panelSetShortcuts',
-  PanelShortcutAction: 'browser:panelShortcutAction',
   ListImportSources: 'browser:listImportSources',
   ImportData: 'browser:importData',
   ListHistory: 'browser:listHistory',
@@ -76,52 +72,6 @@ export type BrowserAgentSessionEvent = {
   targetId?: string;
   label?: string;
   profile?: BrowserAgentProfile;
-};
-
-export type BrowserPanelShortcutAction = 'terminal' | 'browser' | 'side-chat' | 'files' | 'review';
-
-export type BrowserPanelShortcutSettings = Record<BrowserPanelShortcutAction, string>;
-
-export const DEFAULT_BROWSER_PANEL_SHORTCUTS: BrowserPanelShortcutSettings = {
-  terminal: 'Ctrl+`',
-  browser: 'Ctrl+Shift+B',
-  'side-chat': 'Ctrl+Alt+S',
-  files: 'Ctrl+P',
-  review: 'Ctrl+Shift+G',
-};
-
-export const normalizeBrowserPanelShortcutSettings = (
-  value: unknown,
-): BrowserPanelShortcutSettings | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.terminal !== 'string' ||
-    typeof record.browser !== 'string' ||
-    typeof record['side-chat'] !== 'string' ||
-    typeof record.files !== 'string' ||
-    typeof record.review !== 'string'
-  )
-    return null;
-  return {
-    terminal: record.terminal.slice(0, 80),
-    browser: record.browser.slice(0, 80),
-    'side-chat': record['side-chat'].slice(0, 80),
-    files: record.files.slice(0, 80),
-    review: record.review.slice(0, 80),
-  };
-};
-
-export const resolveBrowserPanelShortcutAction = (
-  input: ShortcutInput,
-  shortcuts: BrowserPanelShortcutSettings,
-): BrowserPanelShortcutAction | null => {
-  if (matchesShortcut(input, shortcuts.terminal)) return 'terminal';
-  if (matchesShortcut(input, shortcuts.browser)) return 'browser';
-  if (matchesShortcut(input, shortcuts['side-chat'])) return 'side-chat';
-  if (matchesShortcut(input, shortcuts.files)) return 'files';
-  if (matchesShortcut(input, shortcuts.review)) return 'review';
-  return null;
 };
 
 export type BrowserLocalHtmlPreviewResult =

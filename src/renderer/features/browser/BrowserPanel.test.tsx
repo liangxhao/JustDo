@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 
+import { DEFAULT_SHORTCUTS } from '@shared/app/shortcuts';
 import {
   BROWSER_AGENT_PANEL_TARGET_ID,
   BROWSER_GUEST_COMMAND_CHANNEL,
@@ -20,11 +21,12 @@ import {
 import { type BrowserAnnotationDraft } from '@shared/browser/browserAnnotation';
 import { BrowserRecordingChannel } from '@shared/browser/browserRecording';
 import type { RecordingNetworkCommand, RecordingNetworkReply } from '@shared/browser/browserRecordingNetwork';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import React, { type ComponentProps, StrictMode, useEffect, useRef, useState } from 'react';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { useAppShortcuts } from '@/app/shell/useAppShortcuts';
 import CoworkDisplayPanel from '@/features/cowork/components/display/CoworkDisplayPanel';
 import {
   BROWSER_DISPLAY_TAB_PREFIX,
@@ -651,6 +653,7 @@ describe('BrowserPanel embedded webview', () => {
     Object.defineProperty(window, 'electron', {
       configurable: true,
       value: {
+        shortcuts: { onAction: () => vi.fn() },
         browser: {
           listHistory,
           setRecordingLease: vi.fn().mockResolvedValue(true),
@@ -1690,45 +1693,17 @@ describe('BrowserPanel embedded webview', () => {
     });
   });
 
-  it('forwards the configured browser shortcut from panel controls', () => {
+  it('lets the shell handle application shortcuts from panel controls', () => {
     const handleShortcut = vi.fn();
-    window.addEventListener('cowork:shortcut:browser', handleShortcut);
+    renderHook(() => useAppShortcuts(true, () => DEFAULT_SHORTCUTS, handleShortcut));
     render(<BrowserPanelHarness />);
 
-    fireEvent.keyDown(screen.getByRole('complementary'), {
-      key: 'B',
-      ctrlKey: true,
-      shiftKey: true,
-    });
+    const panel = screen.getByRole('complementary');
+    fireEvent.keyDown(panel, { key: 'B', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(panel, { key: 'p', ctrlKey: true });
+    fireEvent.keyDown(panel, { key: 'g', ctrlKey: true, shiftKey: true });
 
-    expect(handleShortcut).toHaveBeenCalledOnce();
-    window.removeEventListener('cowork:shortcut:browser', handleShortcut);
-  });
-
-  it('forwards the files shortcut from panel controls', () => {
-    const handleShortcut = vi.fn();
-    window.addEventListener('cowork:shortcut:files', handleShortcut);
-    render(<BrowserPanelHarness />);
-
-    fireEvent.keyDown(screen.getByRole('complementary'), { key: 'p', ctrlKey: true });
-
-    expect(handleShortcut).toHaveBeenCalledOnce();
-    window.removeEventListener('cowork:shortcut:files', handleShortcut);
-  });
-
-  it('forwards the review shortcut from panel controls', () => {
-    const handleShortcut = vi.fn();
-    window.addEventListener('cowork:shortcut:review', handleShortcut);
-    render(<BrowserPanelHarness />);
-
-    fireEvent.keyDown(screen.getByRole('complementary'), {
-      key: 'g',
-      shiftKey: true,
-      ctrlKey: true,
-    });
-
-    expect(handleShortcut).toHaveBeenCalledOnce();
-    window.removeEventListener('cowork:shortcut:review', handleShortcut);
+    expect(handleShortcut.mock.calls).toEqual([['browser'], ['files'], ['review']]);
   });
 
   it('does not read guest zoom until the current webview emits dom-ready', async () => {

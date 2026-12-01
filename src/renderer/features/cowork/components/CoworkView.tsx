@@ -13,6 +13,7 @@ import {
   ShareIcon,
 } from '@heroicons/react/24/outline';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
+import type { AppShortcutAction } from '@shared/app/shortcuts';
 import { type BrowserAgentInteractionState } from '@shared/browser/browser';
 import { type BrowserAnnotationDraft } from '@shared/browser/browserAnnotation';
 import { BrowserLinkTarget, isWebBrowserLink } from '@shared/browser/browserLinkOpening';
@@ -321,7 +322,10 @@ export interface CoworkViewProps {
   onPlanRespond?: (result: CoworkInteractionResult) => Promise<boolean>;
 }
 
+export type WorkspaceShortcutAction = Exclude<AppShortcutAction, 'newChat' | 'search' | 'settings'>;
+
 export interface CoworkViewHandle {
+  runWorkspaceShortcut: (action: WorkspaceShortcutAction) => void;
   requestFilePreviewTransition: (options?: FilePreviewNavigationOptions) => Promise<boolean>;
   revealSearchMatch: (
     match: import('@shared/cowork/sessionSearch').CoworkSessionMessageSearchMatch,
@@ -1819,14 +1823,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     requestAnimationFrame(() => displayPanelToggleRef.current?.focus());
   }, [setIsDisplayPanelOpen, setIsWorkspaceFilesOpen]);
 
-  useEffect(() => {
-    const handleNewSession = () => onNewChat?.();
-    window.addEventListener('cowork:shortcut:new-session', handleNewSession);
-    return () => {
-      window.removeEventListener('cowork:shortcut:new-session', handleNewSession);
-    };
-  }, [onNewChat]);
-
   useSessionFocusRefresh(currentSession?.id, isOpenClawEngine && currentSessionRuntimeRunning);
 
   useCoworkRuntimePolling({
@@ -1904,21 +1900,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       return true;
     },
     [setFilePreviews, setUnsupportedFilePreviews, setPreferredDisplayTabId],
-  );
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      requestFilePreviewTransition,
-      revealSearchMatch: match =>
-        setPendingSourceReveal({
-          sessionId: match.sessionId,
-          entryId: match.messageId,
-          nativeSessionKey: match.nativeSessionKey,
-          nativeSessionId: match.nativeSessionId,
-        }),
-    }),
-    [requestFilePreviewTransition],
   );
 
   useEffect(
@@ -2264,31 +2245,36 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     workspaceFilesRootPath,
   ]);
 
-  useEffect(() => {
-    const handleTerminalShortcut = () => handleCreateTerminalTab();
-    const handleBrowserShortcut = () => handleCreateBrowserTab();
-    const handleSideChatShortcut = () => handleCreateSideChat();
-    const handleFilesShortcut = () => handleOpenWorkspaceFiles();
-    const handleReviewShortcut = () => openReview();
-    window.addEventListener('cowork:shortcut:terminal', handleTerminalShortcut);
-    window.addEventListener('cowork:shortcut:browser', handleBrowserShortcut);
-    window.addEventListener('cowork:shortcut:side-chat', handleSideChatShortcut);
-    window.addEventListener('cowork:shortcut:files', handleFilesShortcut);
-    window.addEventListener('cowork:shortcut:review', handleReviewShortcut);
-    return () => {
-      window.removeEventListener('cowork:shortcut:terminal', handleTerminalShortcut);
-      window.removeEventListener('cowork:shortcut:browser', handleBrowserShortcut);
-      window.removeEventListener('cowork:shortcut:side-chat', handleSideChatShortcut);
-      window.removeEventListener('cowork:shortcut:files', handleFilesShortcut);
-      window.removeEventListener('cowork:shortcut:review', handleReviewShortcut);
+  const runWorkspaceShortcut = useCallback((action: WorkspaceShortcutAction) => {
+    const handlers = {
+      terminal: handleCreateTerminalTab,
+      browser: () => handleCreateBrowserTab(),
+      sideChat: handleCreateSideChat,
+      files: handleOpenWorkspaceFiles,
+      review: () => openReview(),
     };
+    handlers[action]();
+    if (isWorkspaceDetached) window.electron.workspaceWindow?.focus();
   }, [
-    handleCreateBrowserTab,
-    handleCreateSideChat,
-    handleCreateTerminalTab,
-    handleOpenWorkspaceFiles,
-    openReview,
+    handleCreateBrowserTab, handleCreateSideChat, handleCreateTerminalTab,
+    handleOpenWorkspaceFiles, isWorkspaceDetached, openReview,
   ]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      requestFilePreviewTransition,
+      runWorkspaceShortcut,
+      revealSearchMatch: match =>
+        setPendingSourceReveal({
+          sessionId: match.sessionId,
+          entryId: match.messageId,
+          nativeSessionKey: match.nativeSessionKey,
+          nativeSessionId: match.nativeSessionId,
+        }),
+    }),
+    [requestFilePreviewTransition, runWorkspaceShortcut],
+  );
 
   const closeTerminalTab = useCallback(
     (id: string) => {

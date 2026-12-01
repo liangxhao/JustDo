@@ -1,3 +1,4 @@
+import { readLocalShortcuts, type ShortcutSaveResult, type ShortcutSettingsDraft } from '@shared/app/shortcuts';
 import {
   normalizeBrowserDownloadSettings,
   normalizeBrowserMode,
@@ -83,6 +84,7 @@ export class ConfigService {
   private config: AppConfig = defaultConfig;
   private updateConfigQueue: Promise<void> = Promise.resolve();
   private modelSelectionRevision = 0;
+  private shortcutRevision = 0;
   private latestReloadRequestId = 0;
 
   private enqueueConfigPersistence(config: Partial<AppConfig>): void {
@@ -175,10 +177,7 @@ export class ConfigService {
           appearance: normalizeAppearanceConfig(storedConfig.appearance),
           voice: normalizeLocalSpeechSettings(storedConfig.voice),
           localSpeechExtensions: normalizeLocalSpeechExtensionSettings(storedConfig.localSpeechExtensions),
-          shortcuts: {
-            ...defaultConfig.shortcuts!,
-            ...(storedConfig.shortcuts ?? {}),
-          } as AppConfig['shortcuts'],
+          shortcuts: readLocalShortcuts(storedConfig.shortcuts, window.electron.platform),
           providers: mergedProviders as AppConfig['providers'],
         };
         this.config = mergedConfig;
@@ -202,6 +201,23 @@ export class ConfigService {
     return this.config;
   }
 
+  saveShortcutSettings(settings: ShortcutSettingsDraft): Promise<ShortcutSaveResult> {
+    const update = this.updateConfigQueue.then(async () => {
+      const result = await window.electron.shortcuts.saveSettings(settings);
+      if (result.success) {
+        this.shortcutRevision += 1;
+        this.config = {
+          ...this.config,
+          shortcuts: result.settings.local,
+        };
+        window.dispatchEvent(new CustomEvent('config-updated'));
+      }
+      return result;
+    });
+    this.updateConfigQueue = update.then(() => undefined, () => undefined);
+    return update;
+  }
+
   acceptDefaultModelSelection(modelId: string, providerKey?: string): void {
     this.modelSelectionRevision += 1;
     this.config = {
@@ -218,6 +234,7 @@ export class ConfigService {
   async reloadFromStore(): Promise<AppConfig> {
     const requestId = ++this.latestReloadRequestId;
     const modelRevision = this.modelSelectionRevision;
+    const shortcutRevision = this.shortcutRevision;
     const storedConfig = await localStore.getItem<AppConfig>(CONFIG_KEYS.APP_CONFIG);
     if (!storedConfig || requestId !== this.latestReloadRequestId) {
       return this.config;
@@ -265,10 +282,10 @@ export class ConfigService {
       appearance: normalizeAppearanceConfig(storedConfig.appearance),
       voice: normalizeLocalSpeechSettings(storedConfig.voice),
       localSpeechExtensions: normalizeLocalSpeechExtensionSettings(storedConfig.localSpeechExtensions),
-      shortcuts: {
-        ...this.config.shortcuts,
-        ...(storedConfig.shortcuts ?? {}),
-      } as AppConfig['shortcuts'],
+      shortcuts:
+        shortcutRevision === this.shortcutRevision
+          ? readLocalShortcuts(storedConfig.shortcuts, window.electron.platform)
+          : this.config.shortcuts,
       ...(normalizedProviders ? { providers: normalizedProviders } : {}),
     };
     this.config = mergedConfig;
@@ -288,7 +305,7 @@ export class ConfigService {
     return this.config;
   }
 
-  async updateConfig(newConfig: Omit<Partial<AppConfig>, 'localSpeechExtensions'> & {
+  async updateConfig(newConfig: Omit<Partial<AppConfig>, 'localSpeechExtensions' | 'shortcuts'> & {
     localSpeechExtensions?: Partial<LocalSpeechExtensionSettings>;
   }) {
     const update = this.updateConfigQueue.then(async () => {
@@ -357,6 +374,7 @@ export class ConfigService {
       this.config = {
         ...this.config,
         ...saved,
+        shortcuts: this.config.shortcuts,
         localSpeechExtensions: normalizeLocalSpeechExtensionSettings(
           saved.localSpeechExtensions ?? this.config.localSpeechExtensions,
         ),

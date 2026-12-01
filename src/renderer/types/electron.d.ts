@@ -2,6 +2,12 @@ import type {
   AppInitializationState,
   AppInitializationWindowContext,
 } from '../../shared/app/initialization';
+import type {
+  ShortcutActionEvent,
+  ShortcutSaveResult,
+  ShortcutSettingsDraft,
+  ShortcutSettingsSnapshot,
+} from '../../shared/app/shortcuts';
 type DiagnosticScanProgress =
   import('../../shared/cowork/diagnostics/sessionDiagnostics').DiagnosticScanProgress;
 type DiagnosticHistoryUpdate =
@@ -148,9 +154,6 @@ type BrowserAgentSessionEvent = import('../../shared/browser/browser').BrowserAg
 type BrowserAgentTabReference = import('../../shared/browser/browser').BrowserAgentTabReference;
 type BrowserAgentTabRegistration =
   import('../../shared/browser/browser').BrowserAgentTabRegistration;
-type BrowserPanelShortcutAction = import('../../shared/browser/browser').BrowserPanelShortcutAction;
-type BrowserPanelShortcutSettings =
-  import('../../shared/browser/browser').BrowserPanelShortcutSettings;
 type BrowserStatusResult = import('../../shared/browser/browser').BrowserStatusResult;
 type ApiFetchOptions = import('../../shared/network/network').ApiFetchOptions;
 type FilePreviewReadResult = import('../../shared/preview/filePreview').FilePreviewReadResult;
@@ -521,8 +524,6 @@ interface IElectronAPI {
     onPanelFaviconUpdated: (
       callback: (event: BrowserPanelFaviconUpdatedEvent) => void,
     ) => () => void;
-    setPanelShortcuts: (shortcuts: BrowserPanelShortcutSettings) => void;
-    onPanelShortcutAction: (callback: (action: BrowserPanelShortcutAction) => void) => () => void;
     registerAgentTab: (registration: BrowserAgentTabRegistration) => void;
     unregisterAgentTab: (reference: BrowserAgentTabReference) => void;
     setAgentActiveTab: (reference: BrowserAgentTabReference) => void;
@@ -573,6 +574,13 @@ interface IElectronAPI {
     set: <T>(key: string, value: T) => Promise<void>;
     patchAppConfig: <T extends object>(patch: Partial<T>) => Promise<T>;
     remove: (key: string) => Promise<void>;
+  };
+  shortcuts: {
+    getSettings: () => Promise<ShortcutSettingsSnapshot>;
+    saveSettings: (settings: ShortcutSettingsDraft) => Promise<ShortcutSaveResult>;
+    beginCapture: () => Promise<boolean>;
+    endCapture: () => Promise<void>;
+    onAction: (callback: (event: ShortcutActionEvent) => void) => () => void;
   };
   plugins: {
     onOperationProgress: (callback: (progress: PluginOperationProgress) => void) => () => void;

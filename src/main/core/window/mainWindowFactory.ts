@@ -16,6 +16,14 @@ import path from 'path';
 
 import { initializationWindowArguments } from '../../../shared/app/initialization';
 import { MediaCaptureIpc, MediaCaptureSurface } from '../../../shared/app/mediaCapture';
+import {
+  formatShortcutInput,
+  isCustomAppShortcut,
+  resolveAppShortcut,
+  type ShortcutActionEvent,
+  ShortcutIpc,
+  type ShortcutSettingsValue,
+} from '../../../shared/app/shortcuts';
 import { StartupFailureSource } from '../../../shared/app/startupFailure';
 import {
   BROWSER_GUEST_COMMAND_CHANNEL,
@@ -25,11 +33,8 @@ import {
   BrowserIpc,
   browserProfileFromPartition,
   BrowserTabPresentation,
-  DEFAULT_BROWSER_PANEL_SHORTCUTS,
   normalizeBrowserPanelHttpAuthResponse,
-  normalizeBrowserPanelShortcutSettings,
   resolveBrowserGuestShortcut,
-  resolveBrowserPanelShortcutAction,
 } from '../../../shared/browser/browser';
 import { WebpageEmbedIpc, type WebpageEmbedRequest } from '../../../shared/browser/webpageEmbed';
 import type { WorkspaceWindowBounds } from '../../../shared/cowork/workspaceWindow';
@@ -106,6 +111,7 @@ type MainWindowFactoryOptions = {
   getBackgroundColor: () => string;
   getIconPath: () => string | undefined;
   getRendererPreferenceStore: () => { get(key: string): unknown };
+  getLocalShortcuts: () => ShortcutSettingsValue;
   getBrowserDownloadSettings: () => BrowserDownloadSettings;
   isBrowserGuestAutomating?: (webContentsId: number) => boolean;
   getProxyCredentials: () => {
@@ -435,17 +441,6 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
       },
     });
   };
-  let browserPanelShortcuts = DEFAULT_BROWSER_PANEL_SHORTCUTS;
-  const handleBrowserPanelShortcuts = (event: Electron.IpcMainEvent, value: unknown) => {
-    if (
-      event.sender !== mainWindow.webContents ||
-      event.senderFrame !== mainWindow.webContents.mainFrame
-    )
-      return;
-    const normalized = normalizeBrowserPanelShortcutSettings(value);
-    if (normalized) browserPanelShortcuts = normalized;
-  };
-  ipcMain.on(BrowserIpc.PanelSetShortcuts, handleBrowserPanelShortcuts);
   const handleBrowserHttpAuthResponse = (event: Electron.IpcMainEvent, value: unknown) => {
     if (
       event.sender !== mainWindow.webContents ||
@@ -465,7 +460,6 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
   };
   ipcMain.on(BrowserIpc.PanelHttpAuthResponse, handleBrowserHttpAuthResponse);
   mainWindow.once('closed', () => {
-    ipcMain.off(BrowserIpc.PanelSetShortcuts, handleBrowserPanelShortcuts);
     ipcMain.off(BrowserIpc.PanelHttpAuthResponse, handleBrowserHttpAuthResponse);
     pendingBrowserHttpAuth.dispose();
   });
@@ -682,29 +676,33 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
         return { action: 'deny' };
       });
       guestContents.on('before-input-event', (event, input) => {
-        if (options.isBrowserGuestAutomating?.(guestContents.id)) return;
-        const shortcutAction =
-          input.type === 'keyDown' && !input.isAutoRepeat
-            ? resolveBrowserPanelShortcutAction(
-                {
-                  key: input.key,
-                  altKey: input.alt,
-                  ctrlKey: input.control,
-                  shiftKey: input.shift,
-                  metaKey: input.meta,
-                },
-                browserPanelShortcuts,
-              )
-            : null;
-        if (shortcutAction) {
+        if (
+          input.type !== 'keyDown' || input.isComposing ||
+          options.isBrowserGuestAutomating?.(guestContents.id)
+        ) return;
+        const key = {
+          key: input.key,
+          altKey: input.alt,
+          ctrlKey: input.control,
+          shiftKey: input.shift,
+          metaKey: input.meta,
+        };
+        const command = resolveBrowserGuestShortcut(input);
+        const action = formatShortcutInput(key) && resolveAppShortcut(key, options.getLocalShortcuts());
+        if (action && (!command || isCustomAppShortcut(key, action))) {
+          if (input.isAutoRepeat && !command) return;
           event.preventDefault();
-          mainWindow.webContents.send(BrowserIpc.PanelShortcutAction, shortcutAction);
+          if (!input.isAutoRepeat) {
+            mainWindow.webContents.send(ShortcutIpc.Action, {
+              action, source: 'browser',
+            } satisfies ShortcutActionEvent);
+          }
           return;
         }
-        const command = resolveBrowserGuestShortcut(input);
-        if (!command) return;
-        event.preventDefault();
-        guestContents.send(BROWSER_GUEST_COMMAND_CHANNEL, command);
+        if (command) {
+          event.preventDefault();
+          guestContents.send(BROWSER_GUEST_COMMAND_CHANNEL, command);
+        }
       });
       guestContents.on('will-navigate', (event, url) => {
         if (isAllowedExternalBrowserUrl(url)) {

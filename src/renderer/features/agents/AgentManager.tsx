@@ -55,7 +55,7 @@ const emptyProfile = (): AgentProfileInput => ({
 const inputClass =
   'mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10 disabled:opacity-50';
 
-export type AgentLeaveGuard = (proceed: () => void) => void;
+export type AgentLeaveGuard = (proceed: () => void, onCancel?: () => void) => void;
 
 export default function AgentManager({
   leaveGuard,
@@ -87,7 +87,7 @@ export default function AgentManager({
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
   useDialogFocusTrap(deleteDialogRef, cancelDeleteRef, 'delete-agent', true, confirmDelete);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const discardActionRef = useRef<(() => void) | null>(null);
+  const discardActionRef = useRef<{ proceed: () => void; onCancel?: () => void } | null>(null);
   const discardDialogRef = useRef<HTMLDivElement>(null);
   const cancelDiscardRef = useRef<HTMLButtonElement>(null);
   useDialogFocusTrap(discardDialogRef, cancelDiscardRef, 'discard-agent', true, confirmDiscard);
@@ -102,22 +102,26 @@ export default function AgentManager({
   const profileDirty = JSON.stringify(profile) !== original;
   const fileDirty = snapshot !== null && snapshot.content !== content;
   const dirty = profileDirty || fileDirty || roleDraft !== null;
-  const requestDiscard = (proceed: () => void, needsConfirmation: boolean) => {
-    if (busy || confirmDelete || discardActionRef.current) return;
+  const requestDiscard = (proceed: () => void, needsConfirmation: boolean, onCancel?: () => void) => {
+    if (busy || confirmDelete || discardActionRef.current) {
+      onCancel?.();
+      return;
+    }
     if (!needsConfirmation) {
       proceed();
       return;
     }
     // Keep the first navigation intent until this dialog is resolved.
-    discardActionRef.current = proceed;
+    discardActionRef.current = { proceed, onCancel };
     setConfirmDiscard(true);
   };
-  const canLeave: AgentLeaveGuard = proceed => requestDiscard(proceed, dirty);
+  const canLeave: AgentLeaveGuard = (proceed, onCancel) => requestDiscard(proceed, dirty, onCancel);
   const resolveDiscard = (discard: boolean) => {
-    const proceed = discardActionRef.current;
+    const action = discardActionRef.current;
     discardActionRef.current = null;
     setConfirmDiscard(false);
-    if (discard) proceed?.();
+    if (discard) action?.proceed();
+    else action?.onCancel?.();
   };
   useEffect(() => {
     leaveGuard.current = canLeave;

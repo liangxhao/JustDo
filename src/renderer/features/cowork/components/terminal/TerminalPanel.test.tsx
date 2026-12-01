@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { DEFAULT_SHORTCUTS } from '@shared/app/shortcuts';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { defaultConfig } from '@/app/config';
-import { configService } from '@/services/config';
+import { useAppShortcuts } from '@/app/shell/useAppShortcuts';
 import { i18nService } from '@/services/i18n';
 
 const mocks = vi.hoisted(() => {
@@ -108,6 +108,7 @@ describe('TerminalPanel', () => {
       configurable: true,
       value: {
         platform: 'win32',
+        shortcuts: { onAction: () => vi.fn() },
         shell: { openExternal: vi.fn().mockResolvedValue({ success: true }) },
         terminal: {
           create,
@@ -167,102 +168,25 @@ describe('TerminalPanel', () => {
     expect(mocks.terminal.dispose).toHaveBeenCalled();
   });
 
-  it('handles a configured panel shortcut before xterm consumes it', async () => {
-    vi.spyOn(configService, 'getConfig').mockReturnValue({
-      ...defaultConfig,
-      shortcuts: {
-        ...defaultConfig.shortcuts!,
-        terminal: 'Ctrl+K',
-      },
-    });
-    const shortcutListener = vi.fn();
-    window.addEventListener('cowork:shortcut:terminal', shortcutListener);
-
+  it('offers configured shortcuts to the shell and prioritizes terminal find', async () => {
+    const handleShortcut = vi.fn();
+    renderHook(() => useAppShortcuts(true, () => ({ ...DEFAULT_SHORTCUTS, terminal: 'Ctrl+K' }), handleShortcut));
     const view = render(
-      <TerminalPanel
-        terminalId="terminal:shortcut"
-        cwd={'E:\\workspace\\JustDo'}
-        isObscured={false}
-      />,
+      <TerminalPanel terminalId="terminal:shortcut" cwd="C:/project" isObscured={false} />,
     );
 
     await waitFor(() => expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalled());
     const handlerCalls = mocks.terminal.attachCustomKeyEventHandler.mock.calls;
     const handler = handlerCalls[handlerCalls.length - 1]?.[0] as (event: KeyboardEvent) => boolean;
-    const event = new KeyboardEvent('keydown', {
-      key: 'k',
-      ctrlKey: true,
-      cancelable: true,
-    });
-    const stopPropagation = vi.spyOn(event, 'stopPropagation');
+    const openTerminal = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true });
+    const find = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, cancelable: true });
 
-    expect(handler(event)).toBe(false);
-    expect(event.defaultPrevented).toBe(true);
-    expect(stopPropagation).toHaveBeenCalledOnce();
-    expect(shortcutListener).toHaveBeenCalledOnce();
+    expect(handler(openTerminal)).toBe(false);
+    act(() => { expect(handler(find)).toBe(false); });
+    expect(openTerminal.defaultPrevented).toBe(true);
+    expect(find.defaultPrevented).toBe(true);
+    expect(handleShortcut).toHaveBeenCalledExactlyOnceWith('terminal');
 
-    window.removeEventListener('cowork:shortcut:terminal', shortcutListener);
-    view.unmount();
-    await waitFor(() => expect(close).toHaveBeenCalled());
-  });
-
-  it('forwards the files shortcut before xterm consumes it', async () => {
-    const shortcutListener = vi.fn();
-    window.addEventListener('cowork:shortcut:files', shortcutListener);
-
-    const view = render(
-      <TerminalPanel
-        terminalId="terminal:files-shortcut"
-        cwd={'E:\\workspace\\JustDo'}
-        isObscured={false}
-      />,
-    );
-
-    await waitFor(() => expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalled());
-    const handlerCalls = mocks.terminal.attachCustomKeyEventHandler.mock.calls;
-    const handler = handlerCalls[handlerCalls.length - 1]?.[0] as (event: KeyboardEvent) => boolean;
-    const event = new KeyboardEvent('keydown', {
-      key: 'p',
-      ctrlKey: true,
-      cancelable: true,
-    });
-
-    expect(handler(event)).toBe(false);
-    expect(event.defaultPrevented).toBe(true);
-    expect(shortcutListener).toHaveBeenCalledOnce();
-
-    window.removeEventListener('cowork:shortcut:files', shortcutListener);
-    view.unmount();
-    await waitFor(() => expect(close).toHaveBeenCalled());
-  });
-
-  it('forwards the review shortcut before xterm consumes it', async () => {
-    const shortcutListener = vi.fn();
-    window.addEventListener('cowork:shortcut:review', shortcutListener);
-
-    const view = render(
-      <TerminalPanel
-        terminalId="terminal:review-shortcut"
-        cwd={'E:\\workspace\\JustDo'}
-        isObscured={false}
-      />,
-    );
-
-    await waitFor(() => expect(mocks.terminal.attachCustomKeyEventHandler).toHaveBeenCalled());
-    const handlerCalls = mocks.terminal.attachCustomKeyEventHandler.mock.calls;
-    const handler = handlerCalls[handlerCalls.length - 1]?.[0] as (event: KeyboardEvent) => boolean;
-    const event = new KeyboardEvent('keydown', {
-      key: 'g',
-      shiftKey: true,
-      ctrlKey: true,
-      cancelable: true,
-    });
-
-    expect(handler(event)).toBe(false);
-    expect(event.defaultPrevented).toBe(true);
-    expect(shortcutListener).toHaveBeenCalledOnce();
-
-    window.removeEventListener('cowork:shortcut:review', shortcutListener);
     view.unmount();
     await waitFor(() => expect(close).toHaveBeenCalled());
   });

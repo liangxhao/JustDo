@@ -4,7 +4,6 @@ import {
   BrowserMode,
   BrowserSearchEngine,
   BrowserTabPresentation,
-  DEFAULT_BROWSER_PANEL_SHORTCUTS,
   isBrowserAgentProfile,
   isBrowserProfileRunning,
   normalizeBrowserDownloadSettings,
@@ -13,11 +12,9 @@ import {
   normalizeBrowserPanelHttpAuthRequest,
   normalizeBrowserPanelHttpAuthResponse,
   normalizeBrowserPanelOpenTabEvent,
-  normalizeBrowserPanelShortcutSettings,
   normalizeBrowserSearchEngine,
   parseDevToolsActivePort,
   resolveBrowserAddressInput,
-  resolveBrowserPanelShortcutAction,
 } from './browser';
 
 test('accepts bounded inline favicon updates and navigation resets only', () => {
@@ -41,18 +38,6 @@ test('accepts bounded inline favicon updates and navigation resets only', () => 
   ]) {
     expect(normalizeBrowserPanelFaviconUpdatedEvent({ ...event, ...changes })).toBeNull();
   }
-});
-
-test('routes configured review shortcuts and respects an explicitly disabled binding', () => {
-  const input = { key: 'g', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false };
-  expect(resolveBrowserPanelShortcutAction(input, DEFAULT_BROWSER_PANEL_SHORTCUTS)).toBe('review');
-  const settings = normalizeBrowserPanelShortcutSettings({
-    ...DEFAULT_BROWSER_PANEL_SHORTCUTS,
-    review: 'Ctrl+Shift+R',
-  })!;
-  expect(resolveBrowserPanelShortcutAction(input, settings)).toBeNull();
-  expect(resolveBrowserPanelShortcutAction({ ...input, key: 'r' }, settings)).toBe('review');
-  expect(resolveBrowserPanelShortcutAction(input, { ...settings, review: '' })).toBeNull();
 });
 
 describe('browser agent profile names', () => {

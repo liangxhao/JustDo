@@ -21,7 +21,6 @@ interface SettingsAppConfigDraft {
   developerMode: AppConfig['developerMode'];
   controlUiEnabled: AppConfig['controlUiEnabled'];
   voice: AppConfig['voice'];
-  shortcuts: NonNullable<AppConfig['shortcuts']>;
   onlineModelProviders: NonNullable<AppConfig['onlineModelProviders']>;
 }
 
@@ -75,9 +74,6 @@ export const buildSettingsAppConfigUpdate = (
   }
   if (hasConfigValueChanged(current.voice, draft.voice)) {
     update.voice = draft.voice;
-  }
-  if (hasConfigValueChanged(current.shortcuts, draft.shortcuts)) {
-    update.shortcuts = draft.shortcuts;
   }
   if (hasConfigValueChanged(current.onlineModelProviders ?? {}, draft.onlineModelProviders)) {
     update.onlineModelProviders = draft.onlineModelProviders;

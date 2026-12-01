@@ -67,7 +67,6 @@ import {
 } from '@/app/appearance';
 import {
   type AppConfig,
-  defaultConfig,
   getCustomProviderDefaultName,
   getVisibleProviders,
   isBuiltinModelsProvider,
@@ -105,11 +104,7 @@ import {
   type NonLanguageModelProviders,
 } from '@/features/settings/models/nonLanguageModelConfig';
 import type { NonLanguageModelKind } from '@/features/settings/models/NonLanguageModelSettings';
-import ShortcutsSettings, {
-  findShortcutConflict,
-  shortcutLabelMap,
-  type ShortcutSettingsValue,
-} from '@/features/settings/preferences/ShortcutsSettings';
+import ShortcutsSettings from '@/features/settings/preferences/ShortcutsSettings';
 import AgentRuntimeSettingsTab from '@/features/settings/runtime/AgentRuntimeSettingsTab';
 import WindowsSandboxSettingsTab from '@/features/settings/runtime/WindowsSandboxSettingsTab';
 import WorktreeSettingsPage from '@/features/settings/runtime/WorktreeSettingsPage';
@@ -160,6 +155,9 @@ const DEVELOPER_MODE_REVEAL_CLICKS = 10;
 
 const getEnabledSettingsTab = (tab?: TabType): TabType => tab ?? 'general';
 
+const getSpeechModelKind = (kind: LocalSpeechModelKind): ModelKind =>
+  kind === LocalSpeechModelKind.Asr ? 'speech-recognition' : 'speech-synthesis';
+
 export type SettingsOpenOptions = {
   initialTab?: TabType;
   speechModels?: LocalSpeechModelKind;
@@ -170,8 +168,13 @@ export type SettingsOpenOptions = {
   noticeExtra?: string;
 };
 
+export type SettingsLeaveGuard = (proceed: () => void, onCancel?: () => void) => void;
+
 interface SettingsProps extends SettingsOpenOptions {
   onClose: () => void;
+  leaveGuardRef?: React.MutableRefObject<SettingsLeaveGuard | null>;
+  visible?: boolean;
+  navigationRevision?: number;
 }
 const MODEL_DISCOVERY_TIMEOUT_MS = 15_000;
 const SAVE_SUCCESS_FEEDBACK_DURATION_MS = 1_800;
@@ -209,6 +212,9 @@ const withTimeout = <T,>(promise: Promise<T>, timeoutMs: number, message: string
 
 const Settings: React.FC<SettingsProps> = ({
   onClose,
+  leaveGuardRef,
+  visible = true,
+  navigationRevision,
   initialTab,
   speechModels,
   speechModelTarget,
@@ -220,6 +226,7 @@ const Settings: React.FC<SettingsProps> = ({
   const dispatch = useDispatch();
   // 状态
   const agentLeaveGuard = useRef<AgentLeaveGuard | null>(null);
+  const shortcutsLeaveGuard = useRef<SettingsLeaveGuard | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>(getEnabledSettingsTab(initialTab));
   const [generalTitleClicks, setGeneralTitleClicks] = useState(0);
   const developerModeAvailable =
@@ -230,11 +237,7 @@ const Settings: React.FC<SettingsProps> = ({
   }, [activeTab]);
 
   const [activeModelKind, setActiveModelKind] = useState<ModelKind>(
-    speechModels === LocalSpeechModelKind.Asr
-      ? 'speech-recognition'
-      : speechModels === LocalSpeechModelKind.Tts
-        ? 'speech-synthesis'
-        : 'language',
+    speechModels ? getSpeechModelKind(speechModels) : 'language',
   );
   const [initialBuiltinModels, setInitialBuiltinModels] = useState<boolean | undefined>(
     speechModels ? speechModelTarget?.source !== 'online' : undefined,
@@ -242,6 +245,7 @@ const Settings: React.FC<SettingsProps> = ({
   const [initialSpeechProviderId, setInitialSpeechProviderId] = useState(
     speechModelTarget?.providerId,
   );
+  const [speechCatalogNavigation, setSpeechCatalogNavigation] = useState(navigationRevision ?? 0);
   const [activeIntegrationView, setActiveIntegrationView] = useState<IntegrationSettingsViewId>(
     IntegrationSettingsView.AgentDelegation,
   );
@@ -305,6 +309,7 @@ const Settings: React.FC<SettingsProps> = ({
   const initialThemeIdRef = useRef<string>(themeService.getThemeId());
   const initialAppearanceRef = useRef<AppearanceConfig>(appearance);
   const initialLanguageRef = useRef<LanguageType>(i18nService.getLanguage());
+  const previewsWereHidden = useRef(false);
   const initialMaxGoalContinuationTurnsRef = useRef(DEFAULT_MAX_GOAL_CONTINUATION_TURNS);
   const initialMaxRetainedDisplayTabsRef = useRef(DEFAULT_MAX_RETAINED_DISPLAY_TABS);
   const connectionTestRef = useRef({ generation: 0, requestId: null as string | null });
@@ -337,14 +342,36 @@ const Settings: React.FC<SettingsProps> = ({
     setTestResult(null);
   }, [cancelConnectionTest]);
 
+  const requestSettingsTransition = useCallback<SettingsLeaveGuard>((proceed, onCancel) => {
+    const guard = shortcutsLeaveGuard.current ?? agentLeaveGuard.current;
+    if (guard) guard(proceed, onCancel);
+    else proceed();
+  }, []);
+
+  const requestLeaveSettings = useCallback<SettingsLeaveGuard>(
+    (proceed, onCancel) => {
+      requestSettingsTransition(() => {
+        handleCloseTestResultModal();
+        setNoticeMessage(null);
+        setError(null);
+        setAuthFeedbackFocusTarget(null);
+        proceed();
+      }, onCancel);
+    },
+    [handleCloseTestResultModal, requestSettingsTransition],
+  );
+
   const handleCloseSettings = useCallback(() => {
-    const close = () => {
-      cancelConnectionTest();
-      onClose();
+    requestLeaveSettings(onClose);
+  }, [onClose, requestLeaveSettings]);
+
+  useEffect(() => {
+    if (!leaveGuardRef || !visible) return;
+    leaveGuardRef.current = requestLeaveSettings;
+    return () => {
+      leaveGuardRef.current = null;
     };
-    if (agentLeaveGuard.current) agentLeaveGuard.current(close);
-    else close();
-  }, [cancelConnectionTest, onClose]);
+  }, [leaveGuardRef, requestLeaveSettings, visible]);
 
   useEffect(
     () => () => {
@@ -458,18 +485,6 @@ const Settings: React.FC<SettingsProps> = ({
 
   // 创建引用来确保内容区域的滚动
   const contentRef = useRef<HTMLDivElement>(null);
-  // 快捷键设置
-  const [shortcuts, setShortcuts] = useState<ShortcutSettingsValue>({
-    newChat: 'Ctrl+N',
-    search: 'Ctrl+F',
-    settings: 'Ctrl+,',
-    sendMessage: defaultConfig.shortcuts!.sendMessage,
-    terminal: defaultConfig.shortcuts!.terminal,
-    browser: defaultConfig.shortcuts!.browser,
-    sideChat: defaultConfig.shortcuts!.sideChat,
-    files: defaultConfig.shortcuts!.files,
-    review: defaultConfig.shortcuts!.review,
-  });
 
   // State for model editing
   const [modelEditor, setModelEditor] = useState<{ editingId?: string } | null>(null);
@@ -704,13 +719,6 @@ const Settings: React.FC<SettingsProps> = ({
         });
       }
 
-      // 加载快捷键设置
-      if (config.shortcuts) {
-        setShortcuts(prev => ({
-          ...prev,
-          ...config.shortcuts,
-        }));
-      }
     } catch {
       setError('Failed to load settings');
     }
@@ -728,6 +736,18 @@ const Settings: React.FC<SettingsProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!visible) return;
+    return i18nService.subscribe(() => {
+      setLanguage(i18nService.getLanguage());
+      if (noticeI18nKey) {
+        const base = i18nService.t(noticeI18nKey);
+        setNoticeMessage(noticeExtra ? `${base} (${noticeExtra})` : base);
+      }
+    });
+  }, [noticeI18nKey, noticeExtra, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
     return createSettingsPreviewRestore(
       {
         themeId: initialThemeIdRef,
@@ -742,11 +762,23 @@ const Settings: React.FC<SettingsProps> = ({
           i18nService.setLanguage(initialLanguage, { persist: false }),
       },
     );
-  }, []);
+  }, [visible]);
 
   useEffect(() => {
-    applyAppearanceConfig(appearance);
-  }, [appearance]);
+    if (visible) applyAppearanceConfig(appearance);
+  }, [appearance, visible]);
+
+  useEffect(() => {
+    if (!visible) {
+      previewsWereHidden.current = true;
+      return;
+    }
+    if (!previewsWereHidden.current) return;
+    previewsWereHidden.current = false;
+    if (theme === 'system') themeService.setTheme(theme);
+    else themeService.restoreTheme(themeId, theme);
+    i18nService.setLanguage(language, { persist: false });
+  }, [language, theme, themeId, visible]);
 
   // 监听标签页切换，确保内容区域滚动到顶部
   useEffect(() => {
@@ -763,28 +795,28 @@ const Settings: React.FC<SettingsProps> = ({
     let cancelled = false;
     if (initialTab) {
       const changeTab = () => {
-        if (!cancelled) setActiveTab(getEnabledSettingsTab(initialTab));
+        if (cancelled) return;
+        if (initialTab === 'model' && speechModels) {
+          setActiveModelKind(getSpeechModelKind(speechModels));
+          setInitialBuiltinModels(speechModelTarget?.source !== 'online');
+          setInitialSpeechProviderId(speechModelTarget?.providerId);
+          setSpeechCatalogNavigation(navigationRevision ?? 0);
+        }
+        setActiveTab(getEnabledSettingsTab(initialTab));
       };
-      if (agentLeaveGuard.current) agentLeaveGuard.current(changeTab);
-      else changeTab();
+      requestSettingsTransition(changeTab);
     }
     return () => {
       cancelled = true;
     };
-  }, [initialTab]);
-
-  // Subscribe to language changes
-  useEffect(() => {
-    const unsubscribe = i18nService.subscribe(() => {
-      setLanguage(i18nService.getLanguage());
-      // Re-translate notice message on language change
-      if (noticeI18nKey) {
-        const base = i18nService.t(noticeI18nKey);
-        setNoticeMessage(noticeExtra ? `${base} (${noticeExtra})` : base);
-      }
-    });
-    return unsubscribe;
-  }, [noticeI18nKey, noticeExtra]);
+  }, [
+    initialTab,
+    navigationRevision,
+    requestSettingsTransition,
+    speechModels,
+    speechModelTarget?.providerId,
+    speechModelTarget?.source,
+  ]);
 
   // Compute visible providers based on language, including user-defined entries.
   const visibleProviders = useMemo(() => {
@@ -1315,7 +1347,6 @@ const Settings: React.FC<SettingsProps> = ({
                 developerMode,
                 controlUiEnabled,
                 voice: normalizedVoice,
-                shortcuts,
                 onlineModelProviders: normalizedConfigurations,
               });
               if (Object.keys(update).length > 0) {
@@ -1366,27 +1397,7 @@ const Settings: React.FC<SettingsProps> = ({
       if (tab !== 'model') setModelEditor(null);
       setActiveTab(tab);
     };
-    if (agentLeaveGuard.current) agentLeaveGuard.current(changeTab);
-    else changeTab();
-  };
-
-  // 快捷键更新处理
-  const handleShortcutChange = (key: keyof ShortcutSettingsValue, value: string) => {
-    // Check for conflicts with other shortcuts
-    const conflictKey = findShortcutConflict(shortcuts, key, value);
-    if (conflictKey) {
-      const conflictLabel = i18nService.t(
-        shortcutLabelMap[conflictKey as keyof ShortcutSettingsValue] ?? conflictKey,
-      );
-      setNoticeMessage(
-        i18nService.t('shortcutConflict').replace('{0}', value).replace('{1}', conflictLabel),
-      );
-      return;
-    }
-    setShortcuts(prev => ({
-      ...prev,
-      [key]: value,
-    }));
+    requestSettingsTransition(changeTab);
   };
 
   // Handlers for model operations
@@ -1567,12 +1578,12 @@ const Settings: React.FC<SettingsProps> = ({
   const renderTabContent = () => {
     switch (activeTab) {
       case 'agents':
-        return (
+        return visible ? (
           <AgentManager
             leaveGuard={agentLeaveGuard}
             savedExternalAgents={initialExternalAgentSettings?.agents}
           />
-        );
+        ) : null;
       case 'general':
         return (
           <GeneralSettingsPage
@@ -1631,6 +1642,7 @@ const Settings: React.FC<SettingsProps> = ({
       case 'model':
         return (
           <ModelSettingsTab
+            speechCatalogNavigation={speechCatalogNavigation}
             initialBuiltinModels={initialBuiltinModels}
             initialProviderId={initialSpeechProviderId}
             activeKind={activeModelKind}
@@ -1738,9 +1750,7 @@ const Settings: React.FC<SettingsProps> = ({
               handleTabChange('model');
             }}
             onManageModels={(kind, target) => {
-              setActiveModelKind(
-                kind === LocalSpeechModelKind.Asr ? 'speech-recognition' : 'speech-synthesis',
-              );
+              setActiveModelKind(getSpeechModelKind(kind));
               setInitialBuiltinModels(target?.source !== 'online');
               setInitialSpeechProviderId(target?.providerId);
               handleTabChange('model');
@@ -1749,7 +1759,7 @@ const Settings: React.FC<SettingsProps> = ({
         );
 
       case 'shortcuts':
-        return <ShortcutsSettings shortcuts={shortcuts} onShortcutChange={handleShortcutChange} />;
+        return <ShortcutsSettings leaveGuardRef={shortcutsLeaveGuard} visible={visible} />;
 
       case 'im':
         return (
@@ -1833,7 +1843,7 @@ const Settings: React.FC<SettingsProps> = ({
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <form
             onSubmit={event => {
-              if (['agents', 'computer', 'usage', 'storage'].includes(activeTab))
+              if (['agents', 'computer', 'shortcuts', 'usage', 'storage'].includes(activeTab))
                 event.preventDefault();
               else void handleSubmit(event);
             }}
@@ -1926,7 +1936,7 @@ const Settings: React.FC<SettingsProps> = ({
             {/* Footer buttons */}
             <div
               className={
-                activeTab === 'agents'
+                ['agents', 'shortcuts'].includes(activeTab)
                   ? 'hidden'
                   : 'flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border-subtle px-3 py-2 sm:px-5 sm:py-3'
               }
@@ -2007,7 +2017,7 @@ const Settings: React.FC<SettingsProps> = ({
         {testResult && (
           <ModelConnectionTestDialog
             result={testResult}
-            active={!error && !noticeMessage}
+            active={visible && !error && !noticeMessage}
             launcherRef={connectionTestLauncherRef}
             retestStream={retestStream}
             canRetest={testResult.provider === activeProvider && (!isTesting || retestStream !== testResult.stream)}

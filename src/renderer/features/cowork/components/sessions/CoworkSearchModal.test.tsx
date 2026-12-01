@@ -482,6 +482,29 @@ describe('CoworkSearchModal', () => {
     expect(search).toHaveBeenCalledTimes(2);
   });
 
+  test('does not close a newly opened search when a retired selection settles', async () => {
+    let finishSelection!: (value: boolean) => void;
+    const select = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          finishSelection = resolve;
+        }),
+    );
+    const close = vi.fn();
+    const previous = renderSearch(undefined, { onSelectSession: select, onClose: close });
+    fireEvent.keyDown(previous.input, { key: 'Enter' });
+    expect(select).toHaveBeenCalledOnce();
+
+    previous.unmount();
+    const reopened = renderSearch(undefined, { onClose: close });
+    await act(async () => {
+      finishSelection(true);
+    });
+
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole('searchbox')).toBe(reopened.input);
+  });
+
   test('keeps the dialog open if navigation is declined and prevents duplicate selection', async () => {
     let finishSelection!: (value: boolean) => void;
     const select = vi.fn(

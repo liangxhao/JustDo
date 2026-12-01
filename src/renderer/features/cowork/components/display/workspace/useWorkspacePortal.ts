@@ -14,8 +14,6 @@ import { createWorkspaceWindowControls } from './workspaceWindowControls';
 
 export const WORKSPACE_PRESENTATION_EVENT = 'cowork:workspace-presentation-changed';
 
-export { surfaceKeyboardDocument as workspaceKeyboardDocument } from '@/shared/dom/surfaceKeyboard';
-
 const copyAppearance = (target: Document, controls: Window['electron']['window']): (() => void) => {
   const widthObserver = observeChatContentWidth(target.documentElement, controls);
   const cleanup = copyDocumentAppearance(document, target, () => widthObserver.update());

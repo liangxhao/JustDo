@@ -12,6 +12,7 @@ import {
   RectangleGroupIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
+import { isCustomAppShortcut, resolveAppShortcut } from '@shared/app/shortcuts';
 import type { BrowserAgentInteractionState, BrowserGuestCommand, BrowserPanelFrame, BrowserPanelHttpAuthRequest, BrowserPanelHttpAuthResponse, BrowserPanelTab } from '@shared/browser/browser';
 import {
   BROWSER_AGENT_PANEL_TARGET_ID,
@@ -26,7 +27,6 @@ import {
   normalizeBrowserSearchEngine,
   resolveBrowserAddressInput,
   resolveBrowserGuestShortcut,
-  resolveBrowserPanelShortcutAction,
   stepBrowserZoomFactor,
 } from '@shared/browser/browser';
 import type { BrowserAnnotationDraft, BrowserAnnotationPoint, BrowserAnnotationRegion, BrowserAnnotationStroke, BrowserInspectedElement } from '@shared/browser/browserAnnotation';
@@ -44,7 +44,6 @@ import React, {
   useState,
 } from 'react';
 
-import { defaultConfig } from '@/app/config';
 import {
   browserAnnotationDataBytes,
   buildBrowserAnnotationDraft,
@@ -2571,25 +2570,8 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
           event.stopPropagation();
           return;
         }
-        const shortcuts = {
-          ...defaultConfig.shortcuts!,
-          ...(configService.getConfig().shortcuts ?? {}),
-        };
-        const shortcutAction = event.repeat
-          ? null
-          : resolveBrowserPanelShortcutAction(event.nativeEvent, {
-              terminal: shortcuts.terminal,
-              browser: shortcuts.browser,
-              'side-chat': shortcuts.sideChat,
-              files: shortcuts.files,
-              review: shortcuts.review,
-            });
-        if (shortcutAction) {
-          event.preventDefault();
-          event.stopPropagation();
-          window.dispatchEvent(new CustomEvent(`cowork:shortcut:${shortcutAction}`));
-          return;
-        }
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+            event.nativeEvent.getModifierState('AltGraph')) return;
         const command = resolveBrowserGuestShortcut({
           type: 'keyDown',
           key: event.key,
@@ -2599,6 +2581,8 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
           shift: event.shiftKey,
         });
         if (!command) return;
+        const shortcut = resolveAppShortcut(event.nativeEvent, configService.getConfig().shortcuts);
+        if (shortcut && isCustomAppShortcut(event.nativeEvent, shortcut)) return;
         event.preventDefault();
         runBrowserCommand(command);
       }}

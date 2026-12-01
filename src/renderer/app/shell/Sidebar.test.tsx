@@ -35,10 +35,6 @@ vi.mock('@/features/cowork/components/sessions/CoworkSessionList', () => ({
     <button type="button" onClick={() => onExportSession(exportSource.id)}>Export target</button>
   ),
 }));
-vi.mock('@/features/cowork/components/sessions/CoworkSearchModal', () => ({
-  default: ({ isOpen }: { isOpen: boolean }) =>
-    isOpen ? <div role="dialog">session-search</div> : null,
-}));
 vi.mock('@/services/config', () => ({
   configService: { getConfig: () => config },
 }));
@@ -72,6 +68,8 @@ const createProps = () => ({
   onShowPlugins: vi.fn(),
   onNewChat: vi.fn(),
   onBeforeCoworkNavigation: vi.fn(async () => true),
+  onSearch: vi.fn(),
+  searchOpen: false,
   isCollapsed: false,
   onToggleCollapse: vi.fn(),
 });
@@ -194,12 +192,11 @@ describe('Sidebar', () => {
     expect(screen.getByRole('complementary')).toBeTruthy();
   });
 
-  it('opens search by shortcut even when the home list is collapsed', () => {
+  it('opens the application search from the home list', () => {
     const props = createProps();
-    render(<Sidebar {...props} isCollapsed />);
-    fireEvent(window, new Event('cowork:shortcut:search'));
-    expect(screen.getByRole('dialog').textContent).toBe('session-search');
-    expect(props.onShowCowork).toHaveBeenCalledOnce();
+    render(<Sidebar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: translations.zh.search }));
+    expect(props.onSearch).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])('keeps WebChat out of More when Control UI is %s', enabled => {

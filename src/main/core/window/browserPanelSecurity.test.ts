@@ -4,7 +4,6 @@ import {
   isBrowserGuestZoomDirection,
   resolveBrowserGuestShortcut,
   resolveBrowserGuestWheelZoomDirection,
-  resolveBrowserPanelShortcutAction,
   stepBrowserZoomFactor,
 } from '../../../shared/browser/browser';
 import {
@@ -213,61 +212,6 @@ describe('resolveBrowserGuestShortcut', () => {
     expect(resolveBrowserGuestShortcut(input({ key: 'Tab', control: true, shift: true }))).toBe(
       'previous-tab',
     );
-  });
-
-  it('resolves configured app shortcuts before browser-local commands', () => {
-    const shortcutInput = {
-      key: 'k',
-      altKey: false,
-      ctrlKey: true,
-      shiftKey: false,
-      metaKey: false,
-    };
-    expect(
-      resolveBrowserPanelShortcutAction(shortcutInput, {
-        terminal: 'Ctrl+K',
-        browser: 'Ctrl+B',
-        'side-chat': 'Ctrl+Alt+S',
-        files: 'Ctrl+P',
-        review: 'Ctrl+Shift+G',
-      }),
-    ).toBe('terminal');
-    expect(
-      resolveBrowserPanelShortcutAction(
-        { ...shortcutInput, key: 'b' },
-        {
-          terminal: 'Ctrl+K',
-          browser: 'Ctrl+B',
-          'side-chat': 'Ctrl+Alt+S',
-          files: 'Ctrl+P',
-          review: 'Ctrl+Shift+G',
-        },
-      ),
-    ).toBe('browser');
-    expect(
-      resolveBrowserPanelShortcutAction(
-        { ...shortcutInput, key: 's', altKey: true },
-        {
-          terminal: 'Ctrl+K',
-          browser: 'Ctrl+B',
-          'side-chat': 'Ctrl+Alt+S',
-          files: 'Ctrl+P',
-          review: 'Ctrl+Shift+G',
-        },
-      ),
-    ).toBe('side-chat');
-    expect(
-      resolveBrowserPanelShortcutAction(
-        { ...shortcutInput, key: 'p' },
-        {
-          terminal: 'Ctrl+K',
-          browser: 'Ctrl+B',
-          'side-chat': 'Ctrl+Alt+S',
-          files: 'Ctrl+P',
-          review: 'Ctrl+Shift+G',
-        },
-      ),
-    ).toBe('files');
   });
 
   it('does not intercept page typing or modified application shortcuts', () => {

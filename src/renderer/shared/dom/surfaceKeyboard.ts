@@ -5,7 +5,12 @@ export function forwardSurfaceKeyboard(
   source: Document,
   destination: Document,
 ): void {
-  if (event.defaultPrevented || event.isComposing) return;
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.getModifierState('AltGraph')
+  ) return;
   const forwarded = new KeyboardEvent('keydown', {
     key: event.key,
     code: event.code,

@@ -17,7 +17,7 @@ interface PreviewRestoreActions {
   restoreLanguage: (language: Language) => void;
 }
 
-/** Build an unmount cleanup that reads the latest successfully committed snapshots. */
+/** Restore previews from the latest successfully committed snapshots. */
 export const createSettingsPreviewRestore = (
   snapshots: PreviewSnapshots,
   actions: PreviewRestoreActions,

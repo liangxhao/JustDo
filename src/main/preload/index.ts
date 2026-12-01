@@ -35,6 +35,13 @@ import {
 import { LogIpc } from '../../shared/app/logIpc';
 import { MediaCaptureIpc, MediaCaptureSurface } from '../../shared/app/mediaCapture';
 import {
+  normalizeShortcutActionEvent,
+  ShortcutIpc,
+  type ShortcutSaveResult,
+  type ShortcutSettingsDraft,
+  type ShortcutSettingsSnapshot,
+} from '../../shared/app/shortcuts';
+import {
   HistoryRecoveryIpc,
   type HistoryWorkspaceResult,
   type StartupSupportAction,
@@ -83,8 +90,6 @@ import {
   type BrowserModeSwitchAvailabilityResult,
   type BrowserModeUpdateResult,
   type BrowserPanelHttpAuthResponse,
-  type BrowserPanelShortcutAction,
-  type BrowserPanelShortcutSettings,
   type BrowserStatusResult,
   normalizeBrowserPanelFaviconUpdatedEvent,
   normalizeBrowserPanelHttpAuthRequest,
@@ -375,6 +380,14 @@ contextBridge.exposeInMainWorld('electron', {
     patchAppConfig: (patch: AppConfigPatch) => ipcRenderer.invoke(AppConfigIpc.Patch, patch),
     remove: (key: string) => ipcRenderer.invoke('store:remove', key),
   },
+  shortcuts: {
+    getSettings: (): Promise<ShortcutSettingsSnapshot> => ipcRenderer.invoke(ShortcutIpc.GetSettings),
+    saveSettings: (settings: ShortcutSettingsDraft): Promise<ShortcutSaveResult> =>
+      ipcRenderer.invoke(ShortcutIpc.SaveSettings, settings),
+    beginCapture: (): Promise<boolean> => ipcRenderer.invoke(ShortcutIpc.BeginCapture),
+    endCapture: (): Promise<void> => ipcRenderer.invoke(ShortcutIpc.EndCapture),
+    onAction: createIpcSubscription(ShortcutIpc.Action, normalizeShortcutActionEvent),
+  },
   plugins: {
     onOperationProgress: createPluginOperationSubscription(),
   },
@@ -538,15 +551,6 @@ contextBridge.exposeInMainWorld('electron', {
       BrowserIpc.PanelFaviconUpdated,
       normalizeBrowserPanelFaviconUpdatedEvent,
     ),
-    setPanelShortcuts: (shortcuts: BrowserPanelShortcutSettings) =>
-      ipcRenderer.send(BrowserIpc.PanelSetShortcuts, shortcuts),
-    onPanelShortcutAction: (callback: (action: BrowserPanelShortcutAction) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, action: unknown) => {
-        if (action === 'terminal' || action === 'browser') callback(action);
-      };
-      ipcRenderer.on(BrowserIpc.PanelShortcutAction, handler);
-      return () => ipcRenderer.removeListener(BrowserIpc.PanelShortcutAction, handler);
-    },
     registerAgentTab: (registration: BrowserAgentTabRegistration) =>
       ipcRenderer.send(BrowserIpc.AgentRegisterTab, registration),
     unregisterAgentTab: (reference: BrowserAgentTabReference) =>

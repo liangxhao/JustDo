@@ -70,6 +70,7 @@ it.each([
       finish = resolve;
     });
     if (options?.canSelect?.() === false) return null;
+    options?.onSelected?.();
     return { id: 'source' } as never;
   });
   const view = render(
@@ -84,6 +85,8 @@ it.each([
       onShowPlugins={vi.fn()}
       onNewChat={vi.fn()}
       onBeforeCoworkNavigation={async () => true}
+      onSearch={vi.fn()}
+      searchOpen={false}
       isCollapsed={false}
       onToggleCollapse={vi.fn()}
     />,
@@ -105,6 +108,7 @@ it('keeps normal collaboration navigation valid when selecting its anchor', asyn
       finish = resolve;
     });
     if (options?.canSelect?.() === false) return null;
+    options?.onSelected?.();
     return { id: 'source' } as never;
   });
   const props = {
@@ -117,6 +121,8 @@ it('keeps normal collaboration navigation valid when selecting its anchor', asyn
     onShowPlugins: vi.fn(),
     onNewChat: vi.fn(),
     onBeforeCoworkNavigation: async () => true,
+    onSearch: vi.fn(),
+    searchOpen: false,
     isCollapsed: false,
     onToggleCollapse: vi.fn(),
   };
