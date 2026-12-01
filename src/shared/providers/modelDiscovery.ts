@@ -1,5 +1,15 @@
+import { AGENT_RUNTIME_THINKING_LEVELS, AgentRuntimeThinkingLevel } from '../agents/agentRuntimeSettings';
+
 export const DEFAULT_MODEL_CONTEXT_LENGTH = 200_000;
 export const DEFAULT_MODEL_MAX_TOKENS = 32_000;
+
+export const OMIT_MODEL_THINKING = 'omit';
+
+const modelThinkingLevels = AGENT_RUNTIME_THINKING_LEVELS.filter(level =>
+  level !== AgentRuntimeThinkingLevel.Off &&
+  level !== AgentRuntimeThinkingLevel.Adaptive &&
+  level !== AgentRuntimeThinkingLevel.Ultra,
+);
 
 export type DiscoveredProviderModel = {
   id: string;
@@ -18,7 +28,12 @@ export type ConfiguredProviderModel = {
   supportsImage?: boolean;
   contextLength?: number;
   maxTokens?: number;
+  thinking?: (typeof modelThinkingLevels)[number] | typeof OMIT_MODEL_THINKING;
+  requestBody?: Record<string, unknown>;
 };
+
+export const isModelThinking = (value: unknown): value is NonNullable<ConfiguredProviderModel['thinking']> =>
+  value === OMIT_MODEL_THINKING || modelThinkingLevels.some(level => level === value);
 
 export type ProviderModelDiscovery = {
   chatModels: DiscoveredProviderModel[];
@@ -29,6 +44,32 @@ const toRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+
+const reservedRequestBodyKeys = new Set([
+  'model', 'messages', 'stream', 'tools', 'tool_choice', 'functions', 'function_call',
+  '__proto__', 'constructor', 'prototype',
+]);
+
+export function validateModelRequestBody(value: unknown):
+  | { ok: true; value: Record<string, unknown> }
+  | { ok: false; field?: string } {
+  const body = toRecord(value);
+  if (!body || ![Object.prototype, null].includes(Object.getPrototypeOf(body))) return { ok: false };
+  const field = Object.keys(body).find(key => reservedRequestBodyKeys.has(key));
+  if (field !== undefined) return { ok: false, field };
+
+  let hasInclude = false;
+  try {
+    JSON.stringify(body, (key, entry) => {
+      if (key === '$include') hasInclude = true;
+      if (typeof entry === 'number' && !Number.isFinite(entry)) throw new TypeError();
+      return entry;
+    });
+  } catch {
+    return { ok: false };
+  }
+  return hasInclude ? { ok: false, field: '$include' } : { ok: true, value: body };
+}
 
 const getPositiveNumber = (
   record: Record<string, unknown> | null,

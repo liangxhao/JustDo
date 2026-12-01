@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { appNativePolicies } from '../../../../tests/plugins/host/nativePolicies';
 import {
   AgentRuntimeCodeMode,
+  AgentRuntimeThinkingLevel,
   createDefaultAgentRuntimeSettings,
 } from '../../../shared/agents/agentRuntimeSettings';
 import type { Agent } from '../../../shared/agents/agents';
@@ -15,6 +16,7 @@ import { runtimeAgentId } from '../../../shared/agents/runtimeAgents';
 import { BrowserMode, type BrowserMode as BrowserModeValue } from '../../../shared/browser/browser';
 import { createDefaultExternalAgentSettings } from '../../../shared/integrations/externalAgents';
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
+import { type ConfiguredProviderModel, OMIT_MODEL_THINKING } from '../../../shared/providers/modelDiscovery';
 import { type NativeMcpDataBinding,nativeMcpDataDirectory, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
 import { inspectBundledOpenClawExtensions, inspectLocalOpenClawExtensions } from '../../plugins/extensions/openclawLocalExtensions';
 import {
@@ -459,13 +461,13 @@ describe('language model catalog publication', () => {
   const addedModel = { id: 'deployment/model-b', name: 'Second Model', supportsImage: true };
   const additions = [{ providerKey: 'internal', modelIds: [addedModel.id] }];
 
-  const prepareAddition = () => {
+  const prepareAddition = (options?: Partial<ConfiguredProviderModel>) => {
     const fixture = createConfigurationFixture(true);
     expect(fixture.sync.sync('startup')).toMatchObject({ ok: true });
     const existing = fixture.appConfig.providers.internal;
     const next = {
       ...fixture.appConfig,
-      providers: { internal: { ...existing, models: [...existing.models, addedModel] } },
+      providers: { internal: { ...existing, models: [...existing.models, { ...addedModel, ...options }] } },
     };
     setStoreGetter(() => ({ get: () => next }) as never);
     return fixture;
@@ -493,13 +495,132 @@ describe('language model catalog publication', () => {
             ...beforeProvider,
             models: [
               ...beforeProvider.models,
-              expect.objectContaining({ id: addedModel.id, name: addedModel.name, input: ['text', 'image'] }),
+              expect.objectContaining({
+                id: addedModel.id,
+                name: addedModel.name,
+                input: ['text', 'image'],
+                compat: { supportsUsageInStreaming: true, supportsReasoningEffort: false },
+              }),
             ],
           },
         },
       },
     });
     expect(fs.readFileSync(secretsPath, 'utf8')).toBe(credentials);
+  });
+
+  test('updates request options for the exact managed model without creating a model allowlist', () => {
+    const fixture = createConfigurationFixture(true);
+    const provider = fixture.appConfig.providers.internal;
+    const selectedModel = { id: 'lab/production', name: 'Lab Chat' };
+    const firstBody = { temperature: 0.2 };
+    let hasRequestOptions = true;
+    setStoreGetter(() => ({ get: () => ({
+      model: { ...fixture.appConfig.model, defaultModel: selectedModel.id },
+      providers: { internal: { ...provider, models: [
+        ...provider.models.map(model => ({ ...model, requestBody: firstBody })),
+        { ...selectedModel, ...(hasRequestOptions ? {
+          thinking: AgentRuntimeThinkingLevel.XHigh,
+          requestBody: { chat_template_kwargs: { reasoning_effort: 25 } },
+        } : {}) },
+      ] } },
+    }) }) as never);
+
+    expect(fixture.sync.sync('startup').ok).toBe(true);
+    const initialConfig = fixture.read();
+    expect(initialConfig.agents.defaults.model.primary).toBe(`internal/${selectedModel.id}`);
+    const models = initialConfig.models.providers.internal.models;
+    expect(initialConfig.agents.defaults).toMatchObject({
+      modelPolicy: {},
+      models: {
+        'internal/internal-model': { params: { extra_body: firstBody } },
+        [`internal/${selectedModel.id}`]: {
+          params: { thinking: 'xhigh', extra_body: { chat_template_kwargs: { reasoning_effort: 25 } } },
+        },
+      },
+    });
+    expect(models[0].compat.supportsReasoningEffort).toBe(false);
+    expect(models[1]).toMatchObject({
+      id: selectedModel.id,
+      thinkingLevelMap: { xhigh: 'xhigh' },
+      compat: { supportsUsageInStreaming: true },
+    });
+    expect(models[1].compat).not.toHaveProperty('supportsReasoningEffort');
+
+    initialConfig.agents.defaults.models[`internal/${selectedModel.id}`].params.thinking = 'low';
+    fs.writeFileSync(fixture.configPath, JSON.stringify(initialConfig));
+    hasRequestOptions = false;
+    expect(fixture.sync.sync('app-config-change')).toMatchObject({ ok: true, configChanged: true });
+    const updated = fixture.read();
+    const updatedModels = updated.models.providers.internal.models;
+    expect(updatedModels[0]).toEqual(models[0]);
+    expect(updated.agents.defaults.models).toEqual({
+      'internal/internal-model': { params: { extra_body: firstBody } },
+      [`internal/${selectedModel.id}`]: { params: { thinking: 'low' } },
+    });
+    expect(updatedModels[1]).not.toHaveProperty('params');
+    expect(updatedModels[1]).not.toHaveProperty('thinkingLevelMap');
+  });
+
+  test('updates request options on an existing legacy allowlist row without creating an allow entry', () => {
+    const requestBody = { chat_template_kwargs: { reasoning_effort: 25 } };
+    const fixture = prepareAddition({ thinking: OMIT_MODEL_THINKING, requestBody });
+    const config = fixture.read();
+    const ref = `internal/${addedModel.id}`;
+    const legacyRows = {
+      'Internal / deployment / *': {},
+      'team/other-model': { alias: 'Previous', params: { temperature: 0.2 } },
+    };
+    config.agents.defaults.models = legacyRows;
+    delete config.meta.migrations.modelPolicyAllowlist;
+    const source = JSON.stringify(config);
+    fs.writeFileSync(fixture.configPath, source);
+
+    expect(fixture.sync.syncModelCatalogAdditions(additions, source)).toBeUndefined();
+    expect(fixture.sync.sync('app-config-change')).toMatchObject({ ok: false, error: expect.stringContaining(ref) });
+    expect(fs.readFileSync(fixture.configPath, 'utf8')).toBe(source);
+
+    config.agents.defaults.models[ref] = { alias: 'Second' };
+    fs.writeFileSync(fixture.configPath, JSON.stringify(config));
+    expect(fixture.sync.sync('app-config-change').ok).toBe(true);
+
+    const defaults = fixture.read().agents.defaults;
+    expect(defaults.models).toEqual({
+      ...legacyRows,
+      [ref]: { alias: 'Second', params: { extra_body: requestBody } },
+    });
+    expect(defaults.modelPolicy).toBeUndefined();
+  });
+
+  test('preserves active literal-row params and rejects publishing into a shared fallback key', () => {
+    const id = ' internal/fixture ';
+    const literalRef = 'internal/internal/fixture';
+    const model = { ...addedModel, id, thinking: AgentRuntimeThinkingLevel.High };
+    const fixture = prepareAddition(model);
+    const config = fixture.read();
+    const nativeRow = { params: { temperature: 0.2, extra_body: { seed: 17 } } };
+    config.agents.defaults.modelPolicy = {};
+    config.agents.defaults.models = { [literalRef]: nativeRow };
+    fs.writeFileSync(fixture.configPath, JSON.stringify(config));
+
+    expect(fixture.sync.sync('app-config-change').ok).toBe(true);
+    expect(fixture.read().agents.defaults.models).toEqual({
+      [literalRef]: { params: { ...nativeRow.params, thinking: 'high' } },
+    });
+
+    const provider = fixture.appConfig.providers.internal;
+    const setModels = (models: ConfiguredProviderModel[]) => setStoreGetter(() => ({ get: () => ({
+      ...fixture.appConfig,
+      providers: { internal: { ...provider, models: [...provider.models, ...models] } },
+    }) }) as never);
+    setModels([model, { ...addedModel, id: literalRef }]);
+    expect(fixture.sync.sync('app-config-change')).toMatchObject({
+      ok: false, error: expect.stringContaining(literalRef),
+    });
+
+    setModels([{ ...addedModel, id }]);
+    expect(fixture.sync.sync('app-config-change').ok).toBe(true);
+    expect(fixture.read().agents.defaults.models).toEqual({ [literalRef]: nativeRow });
   });
 
   test('uses the model append path for JSON5 with an external default', () => {

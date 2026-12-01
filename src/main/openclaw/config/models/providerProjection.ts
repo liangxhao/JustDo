@@ -1,3 +1,4 @@
+import { AgentRuntimeThinkingLevel } from '../../../../shared/agents/agentRuntimeSettings';
 import { OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
 import {
   getEffectiveCustomProviderDisplayName,
@@ -7,12 +8,18 @@ import {
   OpenClawProviderId,
   ProviderName,
 } from '../../../../shared/providers';
+import {
+  type ConfiguredProviderModel,
+  isModelThinking,
+  OMIT_MODEL_THINKING,
+  validateModelRequestBody,
+} from '../../../../shared/providers/modelDiscovery';
 import { OPENAI_REQUEST_USER_AGENT } from '../../../../shared/providers/modelRequestHeaders';
 import {
   BUILTIN_MODEL_JWT_FIELD,
   isActiveBuiltinModelDevelopmentApiKey,
 } from '../../../providers/builtinModelCredential';
-import type { ProviderRawConfig } from '../../../providers/providerApiConfig';
+import { findModelRequestParamsConflict, type ProviderRawConfig } from '../../../providers/providerApiConfig';
 import { isRecord } from '../configShape';
 import { OPENCLAW_MODEL_PROVIDER_TIMEOUT_SECONDS } from '../policies/executionPolicyProjection';
 import {
@@ -83,11 +90,13 @@ export const resolveModelDisplayName = (modelId: string, userModelName?: string)
 };
 
 export type OpenClawProviderApi = 'openai-completions';
+export type ModelRequestParams = { thinking?: string; extra_body?: Record<string, unknown> };
 
 export type OpenClawProviderSelection = {
   providerId: string;
   sessionModelId: string;
   primaryModel: string;
+  requestParams?: ModelRequestParams;
   providerConfig: {
     baseUrl: string;
     api: OpenClawProviderApi;
@@ -104,7 +113,10 @@ export type OpenClawProviderSelection = {
       reasoning?: boolean;
       compat: {
         supportsUsageInStreaming: true;
+        supportsReasoningEffort?: false;
       };
+      thinkingLevelMap?: Record<string, string>;
+      params?: { managedRequestDigests: Record<string, string>; usesLiteralRequestKey?: true };
       cost?: {
         input: number;
         output: number;
@@ -177,11 +189,14 @@ export const buildProviderSelection = (options: {
   displayName?: string;
   contextLength?: number; // 用户配置的上下文窗口长度
   maxTokens?: number; // 用户配置的最大输出 token 数量
+  requestOptions?: Pick<ConfiguredProviderModel, 'thinking' | 'requestBody'>;
+  hasGlobalThinking?: boolean;
   headers?: Record<string, string>;
 }): OpenClawProviderSelection => {
   const providerName = options.providerName ?? '';
   const descriptor = resolveDescriptor(providerName);
-  const effectiveProviderId = isJustDoCustomProviderKey(providerName)
+  const isCustomProvider = isJustDoCustomProviderKey(providerName);
+  const effectiveProviderId = isCustomProvider
     ? normalizeOpenClawProviderId(
         getEffectiveCustomProviderDisplayName(providerName, options.displayName),
       )
@@ -217,11 +232,30 @@ export const buildProviderSelection = (options: {
   const effectiveMaxTokens = options.maxTokens ?? descriptor.modelDefaults?.maxTokens ?? 32_000;
   const customHeaderNames =
     providerName === ProviderName.BuiltinModels ? [] : Object.keys(options.headers ?? {});
+  const thinking = isCustomProvider && isModelThinking(options.requestOptions?.thinking)
+    ? options.requestOptions.thinking
+    : undefined;
+  const bodyValidation = isCustomProvider && options.requestOptions?.requestBody !== undefined
+    ? validateModelRequestBody(options.requestOptions.requestBody)
+    : undefined;
+  const body = bodyValidation?.ok && Object.keys(bodyValidation.value).length > 0
+    ? bodyValidation.value
+    : undefined;
+  const concreteThinking = thinking === OMIT_MODEL_THINKING ? undefined : thinking;
+  const requestParams = concreteThinking || body ? {
+    ...(concreteThinking ? { thinking: concreteThinking } : {}),
+    ...(body ? { extra_body: body } : {}),
+  } : undefined;
+  const omitEffort = isCustomProvider && options.requestOptions !== undefined && (
+    thinking === OMIT_MODEL_THINKING ||
+    (!thinking && !options.hasGlobalThinking)
+  );
 
   return {
     providerId: effectiveProviderId,
     sessionModelId,
     primaryModel: `${effectiveProviderId}/${sessionModelId}`,
+    ...(requestParams ? { requestParams } : {}),
     providerConfig: {
       baseUrl,
       api,
@@ -252,7 +286,11 @@ export const buildProviderSelection = (options: {
           input: modelInput,
           compat: {
             supportsUsageInStreaming: true,
+            ...(omitEffort ? { supportsReasoningEffort: false } : {}),
           },
+          ...(thinking === AgentRuntimeThinkingLevel.XHigh || thinking === AgentRuntimeThinkingLevel.Max
+            ? { thinkingLevelMap: { [thinking]: thinking } }
+            : {}),
           ...(reasoning !== undefined ? { reasoning } : { reasoning: true }),
           ...(descriptor.modelDefaults?.cost ? { cost: descriptor.modelDefaults.cost } : {}),
           ...(effectiveContextWindow ? { contextWindow: effectiveContextWindow } : {}),
@@ -266,6 +304,7 @@ export const buildProviderSelection = (options: {
 export const buildConfiguredProviderModel = (
   provider: ProviderRawConfig,
   model: ProviderRawConfig['models'][number],
+  languageOptions?: { hasGlobalThinking: boolean },
 ): OpenClawProviderSelection => buildProviderSelection({
   apiKey: provider.apiKey,
   baseURL: provider.baseURL,
@@ -277,8 +316,27 @@ export const buildConfiguredProviderModel = (
   displayName: provider.displayName,
   contextLength: model.contextLength,
   maxTokens: model.maxTokens,
+  ...(languageOptions ? { requestOptions: model, ...languageOptions } : {}),
   headers: provider.headers,
 });
+
+export function buildConfiguredProviderModels(
+  provider: ProviderRawConfig,
+  hasGlobalThinking: boolean,
+): OpenClawProviderSelection[] {
+  const ids = [...provider.models, ...provider.embeddingModels].map(model => model.id);
+  return [
+    ...provider.models.map(model => {
+      const selection = buildConfiguredProviderModel(provider, model, { hasGlobalThinking });
+      if (selection.requestParams && findModelRequestParamsConflict(selection.providerId, ids, selection.sessionModelId)) {
+        const { requestParams: _requestParams, ...catalogModel } = selection;
+        return catalogModel;
+      }
+      return selection;
+    }),
+    ...provider.embeddingModels.map(model => buildConfiguredProviderModel(provider, model)),
+  ];
+}
 
 export type ManagedMemorySearchConfig =
   | {

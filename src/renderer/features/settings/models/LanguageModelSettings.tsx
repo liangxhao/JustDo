@@ -14,7 +14,10 @@ import {
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { normalizeOpenClawProviderId } from '@shared/providers';
-import { buildOpenAIChatCompletionsUrl } from '@shared/providers/modelDiscovery';
+import {
+  buildOpenAIChatCompletionsUrl,
+  type ConfiguredProviderModel,
+} from '@shared/providers/modelDiscovery';
 import React, { useEffect, useState } from 'react';
 
 import {
@@ -66,14 +69,7 @@ export interface LanguageModelSettingsProps {
   handleAddCustomProvider: () => void;
   handleAddModel: () => void;
   handleDetectModels: () => void;
-  handleEditModel: (
-    modelId: string,
-    modelName: string,
-    supportsImage?: boolean,
-    contextLength?: number,
-    maxTokens?: number,
-    capabilitiesConfirmed?: boolean,
-  ) => void;
+  handleEditModel: (model: ConfiguredProviderModel) => void;
   handleDeleteModel: (modelId: string) => void;
   handleModelEnabledChange: (modelId: string, enabled: boolean) => void;
   handleSetAllModelsEnabled: (enabled: boolean) => void;
@@ -566,16 +562,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                         {!isReadOnly && !capabilitiesConfirmed && (
                           <button
                             type="button"
-                            onClick={() =>
-                              handleEditModel(
-                                model.id,
-                                model.name,
-                                model.supportsImage,
-                                model.contextLength,
-                                model.maxTokens,
-                                model.capabilitiesConfirmed,
-                              )
-                            }
+                            onClick={() => handleEditModel(model)}
                             className="rounded-md p-0.5 text-red-500 transition-colors hover:bg-red-500/10 hover:text-red-600"
                             title={i18nService.t('modelCapabilitiesNeedConfirmation')}
                             aria-label={i18nService.t('modelCapabilitiesNeedConfirmation')}
@@ -613,16 +600,7 @@ const LanguageModelSettings: React.FC<LanguageModelSettingsProps> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() =>
-                                handleEditModel(
-                                  model.id,
-                                  model.name,
-                                  model.supportsImage,
-                                  model.contextLength,
-                                  model.maxTokens,
-                                  model.capabilitiesConfirmed,
-                                )
-                              }
+                              onClick={() => handleEditModel(model)}
                               disabled={isModelActionBusy}
                               className="rounded-md p-0.5 text-secondary transition-colors hover:bg-primary-muted hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                               title={i18nService.t('editModel')}

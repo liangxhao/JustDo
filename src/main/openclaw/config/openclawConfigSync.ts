@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import fs from 'fs';
@@ -23,7 +23,7 @@ import {
   type ExternalAgentSettings,
 } from '../../../shared/integrations/externalAgents';
 import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
-import { OpenClawProviderId } from '../../../shared/providers';
+import { normalizeOpenClawProviderId, OpenClawProviderId } from '../../../shared/providers';
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
 import { t } from '../../core/i18n';
 import type { Agent, CoworkConfig } from '../../data/coworkStore';
@@ -35,6 +35,8 @@ import type { OpenClawHookRecord } from '../../plugins/hooks';
 import type { McpServerRecord } from '../../plugins/mcp';
 import { getActiveBuiltinModelCredentialBinding } from '../../providers/builtinModelCredential';
 import {
+  findModelRequestParamsConflict,
+  modelRequestParamsKey,
   resolveAllEnabledProviderConfigs,
   resolveAllProviderSecrets,
   resolveRawApiConfig,
@@ -65,7 +67,7 @@ import {
   mergeManagedOpenClawBrowserConfig,
   projectManagedOpenClawBrowserConfig,
 } from './configCompatibility';
-import { ensureDir, isRecord } from './configShape';
+import { ensureDir, isRecord, sortJsonValue } from './configShape';
 import {
   buildMissingEmbeddedBrowserResult,
   buildVerifiedConfigSyncResult,
@@ -96,12 +98,20 @@ import {
 import {
   buildBuiltinMemorySearchConfig,
   buildConfiguredProviderModel,
+  buildConfiguredProviderModels,
   buildManagedOpenClawModelCatalogConfig,
   buildProviderSelection,
+  type ModelRequestParams,
   type OpenClawProviderSelection,
   withMemorySearch,
 } from './models/providerProjection';
-import { matchesProviderSecretFile, restrictCredentialFile, syncProviderSecretFile } from './models/providerSecretFile';
+import {
+  MANAGED_PROVIDER_SECRET_SOURCE,
+  matchesProviderSecretFile,
+  providerSecretIdentity,
+  restrictCredentialFile,
+  syncProviderSecretFile,
+} from './models/providerSecretFile';
 import {
   collectWorkspaceExtensionInventory,
   inspectConfiguredPluginPaths,
@@ -220,6 +230,69 @@ const withNativeLanguageDefault = (
       ...(main && { entries: { ...entries, main } }),
     },
   };
+};
+
+const hasLegacyModelAllowlist = (source: unknown): boolean => {
+  const config = configRecord(source);
+  const defaults = configRecord(configRecord(config.agents).defaults);
+  const migrated = configRecord(configRecord(config.meta).migrations).modelPolicyAllowlist === true;
+  return !migrated && !isRecord(defaults.modelPolicy) &&
+    Object.keys(configRecord(defaults.models)).some(ref => ref.trim());
+};
+
+const digestModelRequestParam = (value: unknown): string =>
+  createHash('sha256').update(JSON.stringify(sortJsonValue(value)) ?? '').digest('hex');
+
+const withModelRequestParams = (
+  config: Record<string, unknown>,
+  source: unknown,
+  requests?: ReadonlyMap<string, ModelRequestParams>,
+): Record<string, unknown> => {
+  const previous = configRecord(source);
+  const previousDefaults = configRecord(configRecord(previous.agents).defaults);
+  const agents = configRecord(config.agents);
+  const defaults = { ...configRecord(agents.defaults) };
+  const models = { ...configRecord(defaults.models ?? previousDefaults.models) };
+  const policy = defaults.modelPolicy ?? previousDefaults.modelPolicy;
+  const migrated = configRecord(configRecord(previous.meta).migrations).modelPolicyAllowlist === true;
+  const hasLegacyAllowlist = hasLegacyModelAllowlist(previous);
+  const nextProviders = configRecord(configRecord(config.models).providers);
+  const previousProviders = configRecord(configRecord(previous.models).providers);
+
+  for (const [provider, value] of Object.entries(previousProviders)) {
+    const entry = configRecord(value);
+    if (!providerSecretIdentity(entry.apiKey).startsWith(`${MANAGED_PROVIDER_SECRET_SOURCE}:/`) ||
+        !Array.isArray(entry.models)) continue;
+    if (!requests && Object.hasOwn(nextProviders, provider)) continue;
+    for (const model of entry.models) {
+      const digests = model?.params?.managedRequestDigests;
+      if (!isRecord(digests) || typeof model.id !== 'string') continue;
+      const providerId = normalizeOpenClawProviderId(provider);
+      const ref = model.params.usesLiteralRequestKey === true
+        ? `${providerId}/${model.id.trim()}` : modelRequestParamsKey(providerId, model.id);
+      const row = models[ref];
+      if (!isRecord(row)) continue;
+      const { params, ...metadata } = row;
+      const remaining = { ...configRecord(params) };
+      for (const key of ['thinking', 'extra_body']) {
+        if (Object.hasOwn(digests, key) && digests[key] === digestModelRequestParam(remaining[key])) delete remaining[key];
+      }
+      if (Object.keys(remaining).length) models[ref] = { ...metadata, params: remaining };
+      else if (hasLegacyAllowlist || Object.keys(metadata).length) models[ref] = metadata;
+      else delete models[ref];
+    }
+  }
+
+  for (const [ref, params] of requests ?? []) {
+    const entry = configRecord(models[ref]);
+    models[ref] = { ...entry, params: { ...configRecord(entry.params), ...params } };
+  }
+
+  if (Object.keys(models).length) defaults.models = models;
+  else delete defaults.models;
+  if (isRecord(policy)) defaults.modelPolicy = policy;
+  else if (!migrated && !hasLegacyAllowlist && defaults.models) defaults.modelPolicy = {};
+  return isDeepStrictEqual(defaults, agents.defaults ?? {}) ? config : { ...config, agents: { ...agents, defaults } };
 };
 
 const ownsConfigInclude = (value: unknown): boolean =>
@@ -581,6 +654,7 @@ export class OpenClawConfigSync {
         displayName: resolution.providerMetadata?.displayName });
       const configured = resolveAllEnabledProviderConfigs();
       const defaults = configRecord(configRecord(current.agents).defaults);
+      const hasGlobalThinking = typeof defaults.thinkingDefault === 'string';
       let primaryModel = selected.primaryModel;
       if (configRecord(defaults.model).primary !== primaryModel) {
         const managedProviderIds = new Set([selected.providerId]);
@@ -601,12 +675,12 @@ export class OpenClawConfigSync {
         const provider = configured.find(entry => entry.providerName === addition.providerKey);
         if (!provider) return;
         const addedIds = new Set(addition.modelIds);
-        const selections = [...provider.models, ...provider.embeddingModels].map(entry =>
-          buildConfiguredProviderModel(provider, entry));
+        const selections = buildConfiguredProviderModels(provider, hasGlobalThinking);
         const first = selections[0];
         const nativeModels = selections.flatMap(entry => entry.providerConfig.models);
         if (!first || new Set(nativeModels.map(entry => entry.id)).size !== nativeModels.length ||
             addition.modelIds.some(id => !nativeModels.some(entry => entry.id === id))) return;
+        if (selections.some(entry => entry.requestParams)) return;
         const previousModels = nativeModels.filter(entry => !addedIds.has(entry.id));
         const expected = { ...first.providerConfig, models: previousModels };
         if (!previousModels.length || !isDeepStrictEqual(providers[first.providerId], expected)) return;
@@ -874,6 +948,8 @@ export class OpenClawConfigSync {
     }
 
     const providerName = apiResolution.providerMetadata?.providerName ?? '';
+    const agentRuntimeSettings = this.getAgentRuntimeSettings();
+    const hasGlobalThinking = agentRuntimeSettings.agent.thinking !== null;
     const providerSelection = buildProviderSelection({
       apiKey,
       baseURL,
@@ -889,17 +965,59 @@ export class OpenClawConfigSync {
     });
     const enabledProviders = resolveAllEnabledProviderConfigs();
     const memorySearchConfig = buildBuiltinMemorySearchConfig(enabledProviders);
+    const modelRequestParams = new Map<string, ModelRequestParams>();
+    const existingAgentDefaults = configRecord(configRecord(existingConfig?.agents).defaults);
+    const existingModelRows = configRecord(existingAgentDefaults.models);
+    const hasLegacyAllowlist = hasLegacyModelAllowlist(existingConfig);
     for (const p of enabledProviders) {
-      for (const m of [...p.models, ...p.embeddingModels]) {
-        const sel = buildConfiguredProviderModel(p, m);
+      for (const sel of buildConfiguredProviderModels(p, hasGlobalThinking)) {
         if (!allProvidersMap[sel.providerId]) {
           allProvidersMap[sel.providerId] = { ...sel.providerConfig, models: [] };
         }
         const existing = allProvidersMap[sel.providerId];
-        const alreadyHas = existing.models.some(em => em.id === sel.providerConfig.models[0]?.id);
-        if (!alreadyHas && sel.providerConfig.models.length > 0) {
-          existing.models.push(...sel.providerConfig.models);
+        const model = sel.providerConfig.models[0];
+        if (!model || existing.models.some(entry => entry.id === model.id)) continue;
+        const params = sel.requestParams;
+        if (!params) {
+          existing.models.push(model);
+          continue;
         }
+        const canonicalRef = modelRequestParamsKey(sel.providerId, model.id);
+        const literalRef = `${sel.providerId}/${model.id.trim()}`;
+        // Native request lookup falls back to the literal row when the canonical row has no params.
+        const usesLiteralRequestKey = canonicalRef !== literalRef &&
+          !isRecord(configRecord(existingModelRows[canonicalRef]).params) && (
+            isRecord(configRecord(existingModelRows[literalRef]).params) ||
+            (hasLegacyAllowlist && !Object.hasOwn(existingModelRows, canonicalRef) && Object.hasOwn(existingModelRows, literalRef))
+          );
+        const ref = usesLiteralRequestKey ? literalRef : canonicalRef;
+        const other = usesLiteralRequestKey && findModelRequestParamsConflict(
+          sel.providerId, [...p.models, ...p.embeddingModels].map(entry => entry.id), model.id, ref,
+        );
+        // Legacy configurations use the keys of this map to grant model access.
+        if (other || (hasLegacyAllowlist && !Object.hasOwn(existingModelRows, ref))) {
+          if (reason === 'app-config-change') {
+            const context = { model: model.id, provider: p.displayName ?? sel.providerId };
+            return {
+              ok: false,
+              changed: false,
+              configChanged: false,
+              configPath,
+              error: other
+                ? t('conflictingModelRequestIds', { ...context, other })
+                : t('modelRequestNeedsExactAllowlistEntry', { ...context, ref }),
+            };
+          }
+          existing.models.push(model);
+          continue;
+        }
+        modelRequestParams.set(ref, params);
+        const managedRequestDigests = Object.fromEntries(Object.entries(params).map(([key, value]) =>
+          [key, digestModelRequestParam(value)],
+        ));
+        existing.models.push({
+          ...model, params: { managedRequestDigests, ...(usesLiteralRequestKey && { usesLiteralRequestKey: true }) },
+        });
       }
     }
 
@@ -928,7 +1046,6 @@ export class OpenClawConfigSync {
         };
       }
     }
-    const existingAgentDefaults = configRecord(configRecord(existingConfig?.agents).defaults);
     const primaryModel = resolveNativeLanguageModelReference(existingAgentDefaults.model, nativeProviders) ??
       providerSelection.primaryModel;
 
@@ -948,7 +1065,6 @@ export class OpenClawConfigSync {
     const preinstalledPluginIds = readPreinstalledPluginIds().filter(
       id => !isUserToggleableBundledPlugin(id, appPolicies) && isBundledAvailable(id),
     );
-    const agentRuntimeSettings = this.getAgentRuntimeSettings();
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
     if (
       browserMode === BrowserMode.Embedded &&
@@ -1169,13 +1285,13 @@ export class OpenClawConfigSync {
 
     // Login already preserves native rows. Keep its credential-based alias reconciliation
     // restricted to the app's own providers, since native rows may share a literal key.
-    const scopedConfig = withNativeLanguageDefault(
+    const scopedConfig = withModelRequestParams(withNativeLanguageDefault(
       isAuthLogin && existingConfig
         ? buildLoginScopedOpenClawConfig(existingConfig, { ...managedConfig, models: managedModels })
         : managedConfig,
       existingConfig,
       nativeProviders,
-    );
+    ), existingConfig, modelRequestParams);
     let preparedSecrets: ReturnType<typeof syncProviderSecretFile>;
     let builtinCredentialSessionId: string | undefined;
     try {
@@ -1586,7 +1702,11 @@ export class OpenClawConfigSync {
     );
     const publish = (config: Record<string, unknown>, changed?: boolean): OpenClawConfigSyncResult => {
       const withdrawal = this.withdrawUnusableBuiltinCredential(withNativeLanguageDefault(config, previousConfig, nativeProviders));
-      const result = this.publishProjectedConfig(configPath, currentContent, previousConfig, withdrawal.config, changed);
+      const projected = withModelRequestParams(withdrawal.config, previousConfig);
+      const result = this.publishProjectedConfig(
+        configPath, currentContent, previousConfig, projected,
+        projected === withdrawal.config ? changed : undefined,
+      );
       return result.ok && withdrawal.secretsChanged ? { ...result, changed: true, secretsChanged: true } : result;
     };
     if (!hasOpenClawConfigChanged(currentContent ?? '', minimalConfig)) {

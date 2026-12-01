@@ -1,3 +1,5 @@
+import { validateModelRequestBody } from '@shared/providers/modelDiscovery';
+
 export type ModelFormValidationError =
   | 'modelNameAndIdRequired'
   | 'modelIdExists'
@@ -43,3 +45,11 @@ export const validateModelForm = ({
   }
   return null;
 };
+
+export function parseModelRequestBody(text: string): ReturnType<typeof validateModelRequestBody> {
+  try {
+    return validateModelRequestBody(text.trim() ? JSON.parse(text) : {});
+  } catch {
+    return { ok: false };
+  }
+}

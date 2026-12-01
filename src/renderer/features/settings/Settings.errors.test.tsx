@@ -8,14 +8,17 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { Provider } from 'react-redux';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import type { AppConfig } from '@/app/config';
+
 import type { LanguageModelSettingsProps } from './models/LanguageModelSettings';
 import Settings from './Settings';
 
-const { fetchModels, refreshBuiltinModels, testBuiltinModel, locale } = vi.hoisted(() => ({
+const { fetchModels, refreshBuiltinModels, testBuiltinModel, locale, savedConfig } = vi.hoisted(() => ({
   fetchModels: vi.fn(),
   refreshBuiltinModels: vi.fn(),
   testBuiltinModel: vi.fn(),
   locale: { language: 'zh' as 'zh' | 'en' },
+  savedConfig: { patch: {} as Partial<AppConfig> },
 }));
 
 vi.mock('@/app/shell/window/WindowHeader', () => ({ default: () => null }));
@@ -42,7 +45,11 @@ vi.mock('@/services/config', async () => {
             models: [{ id: 'manual-model', name: 'Manual', enabled: true }],
           },
         },
+        ...savedConfig.patch,
       }),
+      updateConfig: async (patch: Partial<AppConfig>) => {
+        savedConfig.patch = { ...savedConfig.patch, ...patch };
+      },
     },
   };
 });
@@ -51,6 +58,7 @@ vi.mock('@/theme/themeService', () => ({
     getTheme: () => 'light',
     getThemeId: () => 'classic-light',
     restoreTheme: vi.fn(),
+    setTheme: vi.fn(),
   },
 }));
 vi.mock('@/services/i18n', async () => {
@@ -90,6 +98,15 @@ vi.mock('./models/ModelSettingsTab', () => ({
       <button type="button" onClick={() => languageSettings.handleTestModelConnection('manual-model')}>
         test custom model
       </button>
+      <button
+        type="button"
+        onClick={() => {
+          const model = languageSettings.providers.office?.models?.[0];
+          if (model) languageSettings.handleEditModel(model);
+        }}
+      >
+        edit custom model
+      </button>
       <button type="button" onClick={() => languageSettings.handleTestConnection()}>
         test all models
       </button>
@@ -108,6 +125,7 @@ beforeEach(() => {
   refreshBuiltinModels.mockReset();
   testBuiltinModel.mockReset();
   locale.language = 'zh';
+  savedConfig.patch = {};
   vi.stubGlobal('electron', {
     api: { fetch: fetchModels, testBuiltinModel, cancelFetch: vi.fn().mockResolvedValue(undefined) },
     builtinModels: { refresh: refreshBuiltinModels },
@@ -267,6 +285,69 @@ test('ignores a failed discovery response after switching providers', async () =
   });
   expect(fetchModels).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+const openCustomModelEditor = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'edit custom model' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'editModel' }));
+  fireEvent.click(dialog.getByText('modelRequestBody'));
+  return {
+    dialog,
+    thinking: dialog.getByRole('combobox', { name: 'modelThinking' }),
+    requestBody: dialog.getByRole<HTMLTextAreaElement>('textbox', { name: 'modelRequestBody' }),
+    save: dialog.getByRole('button', { name: 'save' }),
+    cancel: dialog.getByRole('button', { name: 'cancel' }),
+  };
+};
+
+test('persists per-model thinking and multiline JSON and clears the body when saved as an empty object', async () => {
+  const settings = renderSettings();
+  const edit = openCustomModelEditor();
+  const requestBody = { chat_template_kwargs: { reasoning_effort: 40, enable_thinking: true } };
+  expect(edit.thinking).toHaveProperty('value', '');
+  fireEvent.change(edit.thinking, { target: { value: 'omit' } });
+  fireEvent.change(edit.requestBody, { target: { value: JSON.stringify(requestBody, null, 2) } });
+  fireEvent.keyDown(edit.requestBody, { key: 'Enter' });
+  expect(screen.getByRole('dialog', { name: 'editModel' })).toBeTruthy();
+
+  fireEvent.click(edit.save);
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await screen.findByText('settingsSaved');
+  expect(savedConfig.patch.providers?.office.models?.[0]).toMatchObject({
+    id: 'manual-model', thinking: 'omit', requestBody,
+  });
+
+  settings.unmount();
+  renderSettings();
+  const reopened = openCustomModelEditor();
+  expect(reopened.thinking).toHaveProperty('value', 'omit');
+  expect(JSON.parse(reopened.requestBody.value)).toEqual(requestBody);
+
+  fireEvent.change(reopened.thinking, { target: { value: 'high' } });
+  fireEvent.change(reopened.requestBody, { target: { value: '{}' } });
+  fireEvent.click(reopened.save);
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await screen.findByText('settingsSaved');
+  expect(savedConfig.patch.providers?.office.models?.[0]).toMatchObject({ thinking: 'high' });
+  expect(savedConfig.patch.providers?.office.models?.[0]).not.toHaveProperty('requestBody');
+});
+
+test('keeps a model editor open on a protected request field and discards the invalid draft on cancel', () => {
+  renderSettings();
+  const edit = openCustomModelEditor();
+  const invalid = '{"messages":[]}';
+  fireEvent.change(edit.thinking, { target: { value: 'high' } });
+  fireEvent.change(edit.requestBody, { target: { value: invalid } });
+  fireEvent.click(edit.save);
+
+  expect(edit.dialog.getByRole('alert').textContent).toBe('modelRequestBodyManagedField');
+  expect(edit.requestBody).toHaveProperty('value', invalid);
+  expect(edit.requestBody.getAttribute('aria-invalid')).toBe('true');
+
+  fireEvent.click(edit.cancel);
+  const reopened = openCustomModelEditor();
+  expect(reopened.thinking).toHaveProperty('value', '');
+  expect(reopened.requestBody).toHaveProperty('value', '');
 });
 
 const successfulBuiltinProbe = {

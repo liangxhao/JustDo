@@ -5,6 +5,12 @@ import {
   ProviderName,
   validateCustomProviderDisplayName,
 } from '../../shared/providers';
+import {
+  type ConfiguredProviderModel,
+  isModelThinking,
+  OMIT_MODEL_THINKING,
+  validateModelRequestBody,
+} from '../../shared/providers/modelDiscovery';
 import { normalizeModelProviderHeaders } from '../../shared/providers/modelProviderHeaders';
 import type { CoworkApiConfig } from '../cowork/coworkConfigStore';
 import type { SqliteStore } from '../data/sqliteStore';
@@ -13,14 +19,7 @@ import {
   getActiveBuiltinModelCredential,
 } from './builtinModelCredential';
 
-type ProviderModel = {
-  id: string;
-  name?: string;
-  enabled?: boolean;
-  supportsImage?: boolean;
-  contextLength?: number;
-  maxTokens?: number;
-};
+type ProviderModel = Omit<ConfiguredProviderModel, 'name'> & { name?: string };
 
 type ProviderConfig = {
   enabled: boolean;
@@ -330,6 +329,58 @@ export type ProviderManagedSecretValues = Record<
   string,
   { apiKey: string; headers: Record<string, string> }
 >;
+
+// OpenClaw looks up the canonical key, then falls back to the literal provider/model key.
+export const modelRequestParamsKey = (provider: string, id: string): string => {
+  const model = id.trim();
+  return model.toLowerCase().startsWith(`${provider}/`) ? model : `${provider}/${model}`;
+};
+
+export const findModelRequestParamsConflict = (
+  provider: string,
+  ids: readonly string[],
+  id: string,
+  key = modelRequestParamsKey(provider, id),
+): string | undefined => ids.find(other => other !== id &&
+    (modelRequestParamsKey(provider, other) === key || `${provider}/${other.trim()}` === key));
+
+export function validateProviderModelRequestOptions(
+  providers: unknown,
+): { key: string; params?: Record<string, string> } | undefined {
+  if (!providers || typeof providers !== 'object') return;
+  for (const [provider, config] of Object.entries(providers)) {
+    if (!isJustDoCustomProviderKey(provider) || !Array.isArray(config?.models)) continue;
+    const models: ProviderModel[] = config.models.filter(Boolean);
+    for (const { requestBody } of models) {
+      if (requestBody === undefined) continue;
+      const result = validateModelRequestBody(requestBody);
+      if (result.ok === false) {
+        return result.field !== undefined
+          ? { key: 'modelRequestBodyManagedField', params: { field: result.field } }
+          : { key: 'modelRequestBodyInvalid' };
+      }
+    }
+    const enabledModels = models.filter(isProviderModelEnabled);
+    const withRequestParams = enabledModels.filter(model => typeof model.id === 'string' && model.id.trim() && (
+      (isModelThinking(model.thinking) && model.thinking !== OMIT_MODEL_THINKING) ||
+      (model.requestBody && Object.keys(model.requestBody).length > 0)
+    ));
+    if (!config.enabled || withRequestParams.length === 0) continue;
+    const name = getEffectiveCustomProviderDisplayName(provider, config.displayName);
+    const providerId = normalizeOpenClawProviderId(name);
+    const embeddingModels: ProviderModel[] = Array.isArray(config.embeddingModels) ? config.embeddingModels : [];
+    const enabledIds = [...enabledModels, ...embeddingModels].flatMap(model =>
+      typeof model?.id === 'string' && model.id.trim() ? [model.id] : [],
+    );
+    for (const { id } of withRequestParams) {
+      const other = findModelRequestParamsConflict(providerId, enabledIds, id);
+      if (other !== undefined) return {
+        key: 'conflictingModelRequestIds',
+        params: { provider: name, model: id, other },
+      };
+    }
+  }
+}
 
 export function resolveAllProviderSecrets(): ProviderManagedSecretValues {
   const result: ProviderManagedSecretValues = {};

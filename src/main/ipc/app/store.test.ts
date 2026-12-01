@@ -55,6 +55,35 @@ describe('store IPC', () => {
     expect(onAppConfigChanged).not.toHaveBeenCalled();
   });
 
+  it('rejects a custom request body that could replace the application messages', async () => {
+    get.mockReturnValue({ providers: {} });
+
+    await expect(handlers.get(AppConfigIpc.Patch)!({}, {
+      providers: {
+        internal: { models: [{ id: 'chat', requestBody: { messages: [] } }] },
+      },
+    })).rejects.toThrow(/messages/);
+
+    expect(set).not.toHaveBeenCalled();
+    expect(onAppConfigChanged).not.toHaveBeenCalled();
+  });
+
+  it('rejects request settings that would reach an embedding model through the native fallback key', async () => {
+    get.mockReturnValue({ providers: {} });
+
+    await expect(handlers.get(AppConfigIpc.Patch)!({}, {
+      providers: {
+        office: {
+          enabled: true,
+          models: [{ id: 'office/office/chat$&', requestBody: { temperature: 0.5 } }],
+          embeddingModels: [{ id: 'office/chat$&' }],
+        },
+      },
+    })).rejects.toThrow(/office\/office\/chat\$&.*office\/chat\$&/);
+
+    expect(set).not.toHaveBeenCalled();
+  });
+
   it('does not report credential cleanup as a successful manual refresh or an error', async () => {
     refreshBuiltinModels.mockResolvedValueOnce(false);
 

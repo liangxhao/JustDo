@@ -20,6 +20,7 @@ import {
   ProviderRegistry,
   validateCustomProviderDisplayName,
 } from '@shared/providers';
+import type { ConfiguredProviderModel } from '@shared/providers/modelDiscovery';
 import {
   defaultLocalSpeechExtensionSettings,
   type LocalSpeechExtensionSettings,
@@ -77,15 +78,7 @@ export interface AppConfig {
       /** Stable local identity used only to correlate provider renames. */
       identity?: string;
       readonly?: boolean;
-      models?: Array<{
-        id: string;
-        name: string;
-        enabled?: boolean;
-        capabilitiesConfirmed?: boolean;
-        supportsImage?: boolean;
-        contextLength?: number;
-        maxTokens?: number;
-      }>;
+      models?: ConfiguredProviderModel[];
       embeddingModels?: Array<{
         id: string;
         name: string;
@@ -163,15 +156,7 @@ const buildDefaultProviders = (): AppConfig['providers'] => {
       apiKey: string;
       baseUrl: string;
       apiFormat?: 'openai';
-      models?: Array<{
-        id: string;
-        name: string;
-        enabled?: boolean;
-        capabilitiesConfirmed?: boolean;
-        supportsImage?: boolean;
-        contextLength?: number;
-        maxTokens?: number;
-      }>;
+      models?: ConfiguredProviderModel[];
     }
   > = {};
 

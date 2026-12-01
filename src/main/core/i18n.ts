@@ -184,6 +184,10 @@ const translations: Record<LanguageType, Record<string, string>> = {
     selectedModelProviderNotReady: '所选模型的提供商尚未就绪，请检查配置和认证状态。',
     selectedModelRouteChanged: '所选模型的路由已变更，请重新选择模型。',
     externalModelProviderIdInUse: 'OpenClaw 配置文件已使用供应商名称 {provider}，请使用其他名称。',
+    modelRequestBodyInvalid: '自定义请求体须为有效的 JSON 对象。',
+    modelRequestBodyManagedField: '请从自定义请求体中移除保留字段「{field}」。',
+    conflictingModelRequestIds: '供应商「{provider}」的模型「{model}」和「{other}」在 OpenClaw 中对应同一组请求参数。请停用其中一个模型，或清除导致冲突的模型级请求设置。',
+    modelRequestNeedsExactAllowlistEntry: 'OpenClaw 正在使用旧版模型允许列表。请先为「{ref}」添加明确的模型条目，再保存该模型的请求参数。',
     sessionModelPreparationChanged: '模型准备期间连接或配置发生变化，请重试。',
     sessionModelConfigurationUnavailable: '无法读取模型配置，请稍后重试。',
     sessionModelIdentityChanged: '模型准备期间会话身份发生变化，操作已停止。',
@@ -447,6 +451,10 @@ const translations: Record<LanguageType, Record<string, string>> = {
       'The selected model route has changed. Please select the model again.',
     externalModelProviderIdInUse:
       'The OpenClaw configuration already uses the provider name {provider}. Choose a different name.',
+    modelRequestBodyInvalid: 'The custom request body must be a valid JSON object.',
+    modelRequestBodyManagedField: 'Remove the reserved field {field} from the custom request body.',
+    conflictingModelRequestIds: 'OpenClaw uses the same request parameter key for “{model}” and “{other}” from “{provider}”. Disable one model or clear the conflicting model-level request settings.',
+    modelRequestNeedsExactAllowlistEntry: 'OpenClaw is using a legacy model allowlist. Add an exact entry for “{ref}” before saving its request parameters.',
     sessionModelPreparationChanged:
       'The connection or configuration changed while preparing the model. Try again.',
     sessionModelConfigurationUnavailable:
@@ -564,14 +572,11 @@ export function matchesTranslation(key: string, value: string): boolean {
  * Returns the key itself if no translation exists.
  */
 export function t(key: string, params?: Record<string, string | number>): string {
-  let text =
+  const text =
     translations[currentLanguage][key] ??
     translations[currentLanguage === 'zh' ? 'en' : 'zh'][key] ??
     key;
-  if (params) {
-    for (const [k, v] of Object.entries(params)) {
-      text = text.replace(`{${k}}`, String(v));
-    }
-  }
-  return text;
+  return params ? text.replace(/\{([^{}]+)\}/g, (placeholder, name: string) =>
+    Object.hasOwn(params, name) ? String(params[name]) : placeholder,
+  ) : text;
 }

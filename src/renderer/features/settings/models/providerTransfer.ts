@@ -1,4 +1,5 @@
 import { normalizeOpenClawProviderId } from '@shared/providers';
+import { isModelThinking, validateModelRequestBody } from '@shared/providers/modelDiscovery';
 import {
   MODEL_PROVIDER_HEADER_LIMITS,
   validateModelProviderHeaderName,
@@ -139,6 +140,12 @@ const parseProviderConfig = (value: unknown): SerializedProviderConfig => {
 
   const { identity: _identity, readonly: _readonly, headers: rawHeaders, ...config } = value;
   const headers = parseSerializedHeaders(rawHeaders);
+  if (Array.isArray(config.models) && config.models.some(model => isRecord(model) && (
+    (model.thinking !== undefined && !isModelThinking(model.thinking)) ||
+    (model.requestBody !== undefined && !validateModelRequestBody(model.requestBody).ok)
+  ))) {
+    throw new Error('Invalid language model request settings');
+  }
   return {
     ...(config as Omit<SerializedProviderConfig, 'displayName'>),
     ...(headers ? { headers } : {}),

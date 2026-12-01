@@ -1,11 +1,13 @@
 import {
   ArrowPathIcon,
   CheckCircleIcon,
+  ChevronRightIcon,
   ExclamationTriangleIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import {
   type AgentRuntimeSettings,
+  AgentRuntimeThinkingLevel,
   createDefaultAgentRuntimeSettings,
   validateAgentRuntimeSettings,
 } from '@shared/agents/agentRuntimeSettings';
@@ -40,9 +42,12 @@ import { normalizeOpenClawProviderId } from '@shared/providers';
 import { type BuiltinModelAuthIssue, BuiltinModelRefreshErrorCode } from '@shared/providers/builtinModels';
 import {
   buildProviderModelsUrl,
+  type ConfiguredProviderModel,
   DEFAULT_MODEL_CONTEXT_LENGTH,
   DEFAULT_MODEL_MAX_TOKENS,
+  isModelThinking,
   mergeDiscoveredProviderModels,
+  OMIT_MODEL_THINKING,
   parseProviderModelsResponse,
 } from '@shared/providers/modelDiscovery';
 import { mergeModelProviderHeaders } from '@shared/providers/modelProviderHeaders';
@@ -87,7 +92,7 @@ import IntegrationSettingsTab, {
   type IntegrationSettingsViewId,
 } from '@/features/settings/integrations/IntegrationSettingsTab';
 import { hasConfirmedModelCapabilities } from '@/features/settings/models/modelCapabilityState';
-import { validateModelForm } from '@/features/settings/models/modelFormValidation';
+import { parseModelRequestBody, validateModelForm } from '@/features/settings/models/modelFormValidation';
 import { mergeRefreshedBuiltinProvider } from '@/features/settings/models/modelSettingsRefresh';
 import ModelSettingsTab, { type ModelKind } from '@/features/settings/models/ModelSettingsTab';
 import {
@@ -467,14 +472,17 @@ const Settings: React.FC<SettingsProps> = ({
   });
 
   // State for model editing
-  const [isAddingModel, setIsAddingModel] = useState(false);
-  const [isEditingModel, setIsEditingModel] = useState(false);
-  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [modelEditor, setModelEditor] = useState<{ editingId?: string } | null>(null);
+  const editingModelId = modelEditor?.editingId;
   const [newModelName, setNewModelName] = useState('');
   const [newModelId, setNewModelId] = useState('');
   const [newModelSupportsImage, setNewModelSupportsImage] = useState(false);
   const [newModelContextLength, setNewModelContextLength] = useState<number | undefined>(undefined);
   const [newModelMaxTokens, setNewModelMaxTokens] = useState<number | undefined>(undefined);
+  const [newModelThinking, setNewModelThinking] = useState<ConfiguredProviderModel['thinking']>();
+  const [newModelRequestBody, setNewModelRequestBody] = useState('');
+  const [modelRequestBodyError, setModelRequestBodyError] = useState<string | null>(null);
+  const modelRequestBodyRef = useRef<HTMLDetailsElement>(null);
   const [modelCapabilitiesInitiallyConfirmed, setModelCapabilitiesInitiallyConfirmed] =
     useState(false);
   const [modelCapabilitiesDirty, setModelCapabilitiesDirty] = useState(false);
@@ -825,18 +833,7 @@ const Settings: React.FC<SettingsProps> = ({
       },
     }));
     setActiveProvider(newKey);
-    setIsAddingModel(false);
-    setIsEditingModel(false);
-    setEditingModelId(null);
-    setNewModelName('');
-    setNewModelId('');
-    setNewModelSupportsImage(false);
-    setNewModelContextLength(undefined);
-    setNewModelMaxTokens(undefined);
-    setModelCapabilitiesInitiallyConfirmed(false);
-    setModelCapabilitiesDirty(false);
-    setModelFormError(null);
-    setModelDiscoveryMessage(null);
+    setModelEditor(null);
   };
 
   const handleDetectModels = async () => {
@@ -987,17 +984,7 @@ const Settings: React.FC<SettingsProps> = ({
     cancelConnectionTest();
     modelDiscoveryGenerationRef.current += 1;
     setIsDetectingModels(false);
-    setIsAddingModel(false);
-    setIsEditingModel(false);
-    setEditingModelId(null);
-    setNewModelName('');
-    setNewModelId('');
-    setNewModelSupportsImage(false);
-    setNewModelContextLength(undefined);
-    setNewModelMaxTokens(undefined);
-    setModelCapabilitiesInitiallyConfirmed(false);
-    setModelCapabilitiesDirty(false);
-    setModelFormError(null);
+    setModelEditor(null);
     setModelDiscoveryMessage(null);
     setDisplayNameError(null);
     setActiveProvider(provider);
@@ -1376,19 +1363,7 @@ const Settings: React.FC<SettingsProps> = ({
   const handleTabChange = (tab: TabType) => {
     if (tab === activeTab) return;
     const changeTab = () => {
-      if (tab !== 'model') {
-        setIsAddingModel(false);
-        setIsEditingModel(false);
-        setEditingModelId(null);
-        setNewModelName('');
-        setNewModelId('');
-        setNewModelSupportsImage(false);
-        setNewModelContextLength(undefined);
-        setNewModelMaxTokens(undefined);
-        setModelCapabilitiesInitiallyConfirmed(false);
-        setModelCapabilitiesDirty(false);
-        setModelFormError(null);
-      }
+      if (tab !== 'model') setModelEditor(null);
       setActiveTab(tab);
     };
     if (agentLeaveGuard.current) agentLeaveGuard.current(changeTab);
@@ -1415,50 +1390,21 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   // Handlers for model operations
-  const handleAddModel = () => {
+  const openModelEditor = (model?: ConfiguredProviderModel) => {
     if (isProviderReadOnly(activeProvider, providers[activeProvider])) {
       return;
     }
 
-    setIsAddingModel(true);
-    setIsEditingModel(false);
-    setEditingModelId(null);
-    setNewModelName('');
-    setNewModelId('');
-    setNewModelSupportsImage(false);
-    setNewModelContextLength(undefined);
-    setNewModelMaxTokens(undefined);
-    setModelCapabilitiesInitiallyConfirmed(false);
-    setModelCapabilitiesDirty(false);
-    setModelFormError(null);
-  };
-
-  const handleEditModel = (
-    modelId: string,
-    modelName: string,
-    supportsImage?: boolean,
-    contextLength?: number,
-    maxTokens?: number,
-    capabilitiesConfirmed?: boolean,
-  ) => {
-    if (isProviderReadOnly(activeProvider, providers[activeProvider])) {
-      return;
-    }
-
-    setIsAddingModel(false);
-    setIsEditingModel(true);
-    setEditingModelId(modelId);
-    setNewModelName(modelName);
-    setNewModelId(modelId);
-    const hasConfirmedCapabilities = hasConfirmedModelCapabilities({
-      capabilitiesConfirmed,
-      supportsImage,
-      contextLength,
-      maxTokens,
-    });
-    setNewModelSupportsImage(hasConfirmedCapabilities ? !!supportsImage : false);
-    setNewModelContextLength(hasConfirmedCapabilities ? contextLength : undefined);
-    setNewModelMaxTokens(hasConfirmedCapabilities ? maxTokens : undefined);
+    setModelEditor({ editingId: model?.id });
+    setNewModelName(model?.name ?? '');
+    setNewModelId(model?.id ?? '');
+    const hasConfirmedCapabilities = !!model && hasConfirmedModelCapabilities(model);
+    setNewModelSupportsImage(hasConfirmedCapabilities && !!model?.supportsImage);
+    setNewModelContextLength(hasConfirmedCapabilities ? model?.contextLength : undefined);
+    setNewModelMaxTokens(hasConfirmedCapabilities ? model?.maxTokens : undefined);
+    setNewModelThinking(isModelThinking(model?.thinking) ? model.thinking : undefined);
+    setNewModelRequestBody(model?.requestBody ? JSON.stringify(model.requestBody, null, 2) : '');
+    setModelRequestBodyError(null);
     setModelCapabilitiesInitiallyConfirmed(hasConfirmedCapabilities);
     setModelCapabilitiesDirty(false);
     setModelFormError(null);
@@ -1515,22 +1461,32 @@ const Settings: React.FC<SettingsProps> = ({
       contextLength: effectiveContextLength,
       maxTokens: effectiveMaxTokens,
       existingModelIds: currentModels.map(model => model.id),
-      editingModelId: isEditingModel ? editingModelId : null,
+      editingModelId,
     });
     if (validationError) {
       setModelFormError(i18nService.t(validationError));
       return;
     }
+    const requestBody = parseModelRequestBody(newModelRequestBody);
+    if (!requestBody.ok) {
+      setModelRequestBodyError(
+        requestBody.field !== undefined
+          ? i18nService.t('modelRequestBodyManagedField').replace('{field}', requestBody.field)
+          : i18nService.t('modelRequestBodyInvalid'),
+      );
+      if (modelRequestBodyRef.current) modelRequestBodyRef.current.open = true;
+      return;
+    }
 
     const capabilitiesConfirmed = modelCapabilitiesInitiallyConfirmed || modelCapabilitiesDirty;
-    const existingModel = isEditingModel
-      ? currentModels.find(model => model.id === editingModelId)
-      : undefined;
-    const nextModel = {
+    const existingModel = currentModels.find(model => model.id === editingModelId);
+    const nextModel: ConfiguredProviderModel = {
       id: modelId,
       name: modelName,
       enabled: existingModel?.enabled ?? true,
       capabilitiesConfirmed,
+      ...(newModelThinking ? { thinking: newModelThinking } : {}),
+      ...(Object.keys(requestBody.value).length > 0 ? { requestBody: requestBody.value } : {}),
       ...(capabilitiesConfirmed
         ? {
             supportsImage: newModelSupportsImage,
@@ -1540,7 +1496,7 @@ const Settings: React.FC<SettingsProps> = ({
         : {}),
     };
     const updatedModels =
-      isEditingModel && editingModelId
+      editingModelId !== undefined
         ? currentModels.map(model => (model.id === editingModelId ? nextModel : model))
         : [...currentModels, nextModel];
 
@@ -1552,40 +1508,17 @@ const Settings: React.FC<SettingsProps> = ({
       },
     }));
 
-    setIsAddingModel(false);
-    setIsEditingModel(false);
-    setEditingModelId(null);
-    setNewModelName('');
-    setNewModelId('');
-    setNewModelSupportsImage(false);
-    setNewModelContextLength(undefined);
-    setNewModelMaxTokens(undefined);
-    setModelCapabilitiesInitiallyConfirmed(false);
-    setModelCapabilitiesDirty(false);
-    setModelFormError(null);
-  };
-
-  const handleCancelModelEdit = () => {
-    setIsAddingModel(false);
-    setIsEditingModel(false);
-    setEditingModelId(null);
-    setNewModelName('');
-    setNewModelId('');
-    setNewModelSupportsImage(false);
-    setNewModelContextLength(undefined);
-    setNewModelMaxTokens(undefined);
-    setModelCapabilitiesInitiallyConfirmed(false);
-    setModelCapabilitiesDirty(false);
-    setModelFormError(null);
+    setModelEditor(null);
   };
 
   const handleModelDialogKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      handleCancelModelEdit();
+      setModelEditor(null);
       return;
     }
-    if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'BUTTON') {
+    const target = e.target as HTMLInputElement;
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && (target.type === 'text' || target.type === 'number')) {
       e.preventDefault();
       handleSaveNewModel();
     }
@@ -1714,9 +1647,9 @@ const Settings: React.FC<SettingsProps> = ({
               handleProviderConfigChange,
               toggleProviderEnabled,
               handleAddCustomProvider,
-              handleAddModel,
+              handleAddModel: () => openModelEditor(),
               handleDetectModels,
-              handleEditModel,
+              handleEditModel: openModelEditor,
               handleDeleteModel,
               handleModelEnabledChange,
               handleSetAllModelsEnabled,
@@ -2123,26 +2056,26 @@ const Settings: React.FC<SettingsProps> = ({
           </div>
         )}
 
-        {(isAddingModel || isEditingModel) && (
+        {modelEditor && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/35 px-4 rounded-2xl">
             <div
               role="dialog"
               aria-modal="true"
               aria-label={
-                isEditingModel ? i18nService.t('editModel') : i18nService.t('addNewModel')
+                i18nService.t(editingModelId === undefined ? 'addNewModel' : 'editModel')
               }
               onClick={e => e.stopPropagation()}
               onMouseDown={e => e.stopPropagation()}
               onKeyDown={handleModelDialogKeyDown}
-              className="w-full max-w-md rounded-2xl bg-background border-border border shadow-modal p-4"
+              className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-background border-border border shadow-modal p-4"
             >
               <div className="flex items-center justify-between mb-3">
                 <h4 className="text-sm font-semibold text-foreground">
-                  {isEditingModel ? i18nService.t('editModel') : i18nService.t('addNewModel')}
+                  {i18nService.t(editingModelId === undefined ? 'addNewModel' : 'editModel')}
                 </h4>
                 <button
                   type="button"
-                  onClick={handleCancelModelEdit}
+                  onClick={() => setModelEditor(null)}
                   className="p-1 text-secondary hover:text-foreground rounded-md hover:bg-surface-raised"
                 >
                   <XMarkIcon className="h-4 w-4" />
@@ -2192,29 +2125,22 @@ const Settings: React.FC<SettingsProps> = ({
                   </div>
                 </>
                 <div className="rounded-xl border border-border bg-surface p-3">
-                  <div className="mb-2">
-                    <div>
-                      <h5 className="text-xs font-semibold text-foreground">
-                        {i18nService.t('modelCapabilities')}
-                      </h5>
-                      <p className="mt-0.5 text-[10px] text-muted">
-                        {i18nService.t('modelCapabilitiesHint')}
-                      </p>
-                    </div>
-                  </div>
-                  {!modelCapabilitiesInitiallyConfirmed && (
-                    <div className="mb-3 flex gap-2 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-2 text-red-600 dark:text-red-400">
-                      <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
-                      <p className="text-[10px] leading-4">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h5 className="shrink-0 text-xs font-semibold text-foreground">
+                      {i18nService.t('modelCapabilities')}
+                    </h5>
+                    {!modelCapabilitiesInitiallyConfirmed && (
+                      <p className="flex min-w-0 items-center justify-end gap-1 text-right text-[9px] leading-tight text-red-600 dark:text-red-400">
+                        <ExclamationTriangleIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
                         {i18nService.t('modelCapabilitiesConfirmationWarning')}
                       </p>
-                    </div>
-                  )}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                    <label className="min-w-0">
+                      <span className="mb-1 block text-xs font-medium text-secondary">
                         {i18nService.t('contextLength')}
-                      </label>
+                      </span>
                       <input
                         type="number"
                         value={newModelContextLength ?? ''}
@@ -2228,11 +2154,11 @@ const Settings: React.FC<SettingsProps> = ({
                         min={1}
                         step={1}
                       />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
+                    </label>
+                    <label className="min-w-0">
+                      <span className="mb-1 block text-xs font-medium text-secondary">
                         {i18nService.t('maxTokens')}
-                      </label>
+                      </span>
                       <input
                         type="number"
                         value={newModelMaxTokens ?? ''}
@@ -2246,38 +2172,94 @@ const Settings: React.FC<SettingsProps> = ({
                         min={1}
                         step={1}
                       />
-                    </div>
-                  </div>
-                  <p className="mt-2 text-[10px] text-muted">
-                    {i18nService.t('modelTokenDefaultsHint')}
-                  </p>
-                  <label className="mt-3 flex cursor-pointer items-center justify-between rounded-lg bg-surface-inset px-3 py-2">
-                    <span className="flex items-baseline gap-1.5 text-xs text-secondary">
-                      {i18nService.t('supportsImageInput')}
-                      {!modelCapabilitiesInitiallyConfirmed && !modelCapabilitiesDirty && (
-                        <span className="text-[10px] text-muted">
-                          {i18nService.t('defaultImageInputOff')}
+                    </label>
+                    <div className="min-w-0">
+                      <label htmlFor="model-thinking" className="mb-1 block text-xs font-medium text-secondary">
+                        {i18nService.t('modelThinking')}
+                      </label>
+                      <select
+                        id="model-thinking"
+                        value={newModelThinking ?? ''}
+                        onChange={event => {
+                          const value = event.target.value;
+                          setNewModelThinking(isModelThinking(value) ? value : undefined);
+                        }}
+                        aria-describedby={newModelThinking === OMIT_MODEL_THINKING ? 'model-thinking-omit-hint' : undefined}
+                        className="block h-[34px] w-full rounded-xl border border-border bg-surface-inset px-3 text-xs text-foreground focus:border-primary focus:ring-1 focus:ring-primary/30"
+                      >
+                        <option value="">{i18nService.t('modelThinkingInherit')}</option>
+                        <option value={OMIT_MODEL_THINKING}>{i18nService.t('modelThinkingOmit')}</option>
+                        <option value={AgentRuntimeThinkingLevel.Minimal}>{i18nService.t('modelThinkingMinimal')}</option>
+                        <option value={AgentRuntimeThinkingLevel.Low}>{i18nService.t('modelThinkingLow')}</option>
+                        <option value={AgentRuntimeThinkingLevel.Medium}>{i18nService.t('modelThinkingMedium')}</option>
+                        <option value={AgentRuntimeThinkingLevel.High}>{i18nService.t('modelThinkingHigh')}</option>
+                        <option value={AgentRuntimeThinkingLevel.XHigh}>{i18nService.t('modelThinkingXHigh')}</option>
+                        <option value={AgentRuntimeThinkingLevel.Max}>{i18nService.t('modelThinkingMax')}</option>
+                      </select>
+                      {newModelThinking === OMIT_MODEL_THINKING && (
+                        <span id="model-thinking-omit-hint" className="mt-1 block text-[10px] text-muted">
+                          {i18nService.t('modelThinkingOmitHint')}
                         </span>
                       )}
-                    </span>
-                    <input
-                      id={`${activeProvider}-supportsImage`}
-                      type="checkbox"
-                      checked={newModelSupportsImage}
-                      onChange={e => {
-                        setNewModelSupportsImage(e.target.checked);
-                        setModelCapabilitiesDirty(true);
-                      }}
-                      className="h-3.5 w-3.5 text-primary focus:ring-primary bg-surface border-border rounded"
-                    />
-                  </label>
+                    </div>
+                    <label className="min-w-0 cursor-pointer">
+                      <span className="mb-1 block text-xs font-medium text-secondary">
+                        {i18nService.t('supportsImageInput')}
+                      </span>
+                      <span className="flex h-[34px] items-center justify-between rounded-xl border border-border bg-surface-inset px-3">
+                        <span aria-hidden="true" className="text-xs text-muted">
+                          {i18nService.t(newModelSupportsImage ? 'modelImageInputOn' : 'modelImageInputOff')}
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={newModelSupportsImage}
+                          onChange={e => {
+                            setNewModelSupportsImage(e.target.checked);
+                            setModelCapabilitiesDirty(true);
+                          }}
+                          className="h-3.5 w-3.5 shrink-0 rounded border-border bg-surface text-primary focus:ring-primary"
+                        />
+                      </span>
+                    </label>
+                  </div>
                 </div>
+                <details ref={modelRequestBodyRef} className="group rounded-xl border border-border bg-surface">
+                  <summary className="flex cursor-pointer list-none items-center justify-between rounded-xl px-3 py-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 [&::-webkit-details-marker]:hidden">
+                    {i18nService.t('modelRequestBody')}
+                    <ChevronRightIcon className="h-3.5 w-3.5 text-muted group-open:rotate-90" aria-hidden="true" />
+                  </summary>
+                  <div className="space-y-1.5 border-t border-border px-3 pb-3 pt-2">
+                    <p id="model-request-body-hint" className="text-[10px] text-muted">
+                      {i18nService.t('modelRequestBodyHint')}
+                    </p>
+                    <textarea
+                      value={newModelRequestBody}
+                      onChange={event => {
+                        setNewModelRequestBody(event.target.value);
+                        setModelRequestBodyError(null);
+                      }}
+                      aria-label={i18nService.t('modelRequestBody')}
+                      aria-invalid={!!modelRequestBodyError}
+                      aria-describedby={modelRequestBodyError ? 'model-request-body-hint model-request-body-error' : 'model-request-body-hint'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      rows={4}
+                      placeholder="{}"
+                      className="block w-full rounded-lg border border-border bg-surface-inset px-2.5 py-2 font-mono text-xs text-foreground focus:border-primary focus:ring-1 focus:ring-primary/30"
+                    />
+                    {modelRequestBodyError && (
+                      <p id="model-request-body-error" role="alert" className="text-[10px] text-red-600 dark:text-red-400">
+                        {modelRequestBodyError}
+                      </p>
+                    )}
+                  </div>
+                </details>
               </div>
 
               <div className="flex justify-end space-x-2 mt-4">
                 <button
                   type="button"
-                  onClick={handleCancelModelEdit}
+                  onClick={() => setModelEditor(null)}
                   className="px-3 py-1.5 text-xs text-foreground hover:bg-surface-raised rounded-xl border border-border"
                 >
                   {i18nService.t('cancel')}

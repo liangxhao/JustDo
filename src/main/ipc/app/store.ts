@@ -20,6 +20,7 @@ import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
 import type { SqliteStore } from '../../data/sqliteStore';
 import { getBuiltinModelAuthErrorCode } from '../../providers/builtinModelAuthDiagnostics';
 import { describeBuiltinModelAuthIssue } from '../../providers/builtinModelTokenExchange';
+import { validateProviderModelRequestOptions } from '../../providers/providerApiConfig';
 
 interface StoreHandlerDependencies {
   getStore: () => SqliteStore;
@@ -79,6 +80,8 @@ export const registerStoreHandlers = ({
     const nextProviders = asRecord(value)?.providers;
     const previousProviders = asRecord(previous)?.providers;
     if (nextProviders !== previousProviders) {
+      const modelOptionsError = validateProviderModelRequestOptions(nextProviders);
+      if (modelOptionsError) throw new Error(t(modelOptionsError.key, modelOptionsError.params));
       const previousIds = new Set(listConfiguredOpenClawProviderIds(previousProviders));
       const addedIds = listConfiguredOpenClawProviderIds(nextProviders).filter(id => !previousIds.has(id));
       if (addedIds.length > 0) {

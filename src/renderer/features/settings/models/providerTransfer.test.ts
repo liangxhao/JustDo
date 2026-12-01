@@ -204,11 +204,21 @@ describe('provider transfer format', () => {
     expect(() => parseModelProvidersImportPayload(payload)).toThrow();
   });
   test('exports current providers as a list without internal keys', () => {
+    const models = [
+      ...providerConfig.models,
+      {
+        id: 'deployment/chat',
+        name: 'Internal Chat',
+        thinking: 'omit' as const,
+        requestBody: { chat_template_kwargs: { reasoning_effort: 40, enable_thinking: true } },
+      },
+    ];
     const payload = createProvidersExportPayload([
       {
         key: 'custom_7',
         config: {
           ...providerConfig,
+          models,
           displayName: 'AcmeProxy',
           headers: { 'X-Tenant': encryptedApiKey },
         },
@@ -222,6 +232,7 @@ describe('provider transfer format', () => {
       providers: [
         {
           ...providerConfig,
+          models,
           apiKey: encryptedApiKey,
           headers: { 'X-Tenant': encryptedApiKey },
           displayName: 'AcmeProxy',
@@ -230,9 +241,29 @@ describe('provider transfer format', () => {
       onlineModelProviders: {},
     });
     expect(JSON.stringify(payload)).not.toContain('custom_7');
-    expect(parseModelProvidersImportPayload(payload).providers[0]?.headers).toEqual({
-      'X-Tenant': encryptedApiKey,
+    expect(parseModelProvidersImportPayload(JSON.parse(JSON.stringify(payload))).providers[0]).toMatchObject({
+      headers: { 'X-Tenant': encryptedApiKey },
+      models,
     });
+  });
+
+  test.each([
+    { thinking: 'unknown' },
+    { requestBody: ['not an object'] },
+  ])('rejects unsupported language model request options on import', options => {
+    const payload = {
+      type: EXPORT_FORMAT_TYPE,
+      version: PROVIDERS_EXPORT_VERSION,
+      onlineModelProviders: {},
+      providers: [{
+        ...providerConfig,
+        displayName: 'AcmeProxy',
+        apiKey: encryptedApiKey,
+        models: [{ ...providerConfig.models[0], ...options }],
+      }],
+    };
+
+    expect(() => parseModelProvidersImportPayload(payload)).toThrow('Invalid language model request settings');
   });
 
   test('rejects imported provider headers that exceed limits or contain invalid plaintext values', () => {
