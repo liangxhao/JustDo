@@ -1,3 +1,4 @@
+import { readAcpToolCallId } from '../../model/tools/acp-tool-activity';
 import { asRecord, type ChatState, readNonBlankString } from '../chat-controller-support';
 import type { GatewayClient, GatewayEventFrame, GatewayHelloOk } from '../client';
 
@@ -7,6 +8,7 @@ const START_READS = 4;
 const ACTIVE_READ_RETRIES = 2;
 const MAX_TOOLS = 128;
 const MAX_TOOL_METADATA_LENGTH = 240;
+const MAX_TOOL_INPUT_BYTES = 8_192;
 const MAX_THINKING_LENGTH = 16_000;
 const MAX_THINKING_SEGMENTS = 128;
 
@@ -30,6 +32,10 @@ export interface AcpRunToolProgress {
   status: (typeof TOOL_STATUSES)[number];
   title?: string;
   target?: string;
+  toolCallId?: string;
+  afterThinkingItemId?: string;
+  input?: unknown;
+  inputRevision?: number;
 }
 
 export interface AcpRunThinkingProgress {
@@ -60,6 +66,7 @@ interface RetiredRead {
   runId: string;
   exactTerminal: boolean;
   requested: boolean;
+  observedTools?: readonly AcpRunToolProgress[];
 }
 
 function isKnownValue<T extends string>(value: unknown, allowed: readonly T[]): value is T {
@@ -68,6 +75,16 @@ function isKnownValue<T extends string>(value: unknown, allowed: readonly T[]): 
 
 function readDisplayText(value: unknown, limit: number): string | undefined {
   return typeof value === 'string' && value.length <= limit && value.trim() ? value : undefined;
+}
+
+function readToolInput(value: unknown): unknown {
+  const input = readDisplayText(value, MAX_TOOL_INPUT_BYTES);
+  if (!input || new TextEncoder().encode(input).length > MAX_TOOL_INPUT_BYTES) return undefined;
+  try {
+    return JSON.parse(input) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 function readSnapshot(value: unknown, scope: ReadScope, retired = false): AcpRunProgressSnapshot | null {
@@ -85,30 +102,42 @@ function readSnapshot(value: unknown, scope: ReadScope, retired = false): AcpRun
 
   const tools: AcpRunToolProgress[] = [];
   const ids = new Set<number>();
+  const callIds = new Set<string>();
   for (const item of snapshot.tools) {
     const row = asRecord(item);
+    const toolCallId = readAcpToolCallId(row?.toolCallId);
     if (
       !row ||
       typeof row.id !== 'number' ||
       !Number.isSafeInteger(row.id) ||
       row.id < 0 ||
       ids.has(row.id) ||
+      (row.toolCallId !== undefined && (!toolCallId || callIds.has(toolCallId))) ||
       typeof row.kind !== 'string' ||
       typeof row.status !== 'string'
     ) {
       return null;
     }
     ids.add(row.id);
+    if (toolCallId) callIds.add(toolCallId);
     if (!isKnownValue(row.status, TOOL_STATUSES)) continue;
     const kind = isKnownValue(row.kind, TOOL_KINDS) ? row.kind : 'other';
     const title = readDisplayText(row.title, MAX_TOOL_METADATA_LENGTH);
     const target = readDisplayText(row.target, MAX_TOOL_METADATA_LENGTH);
+    const afterThinkingItemId = readDisplayText(row.afterThinkingItemId, MAX_TOOL_METADATA_LENGTH);
+    const input = retired ? undefined : readToolInput(row.input);
+    const inputRevision = row.inputRevision;
     tools.push({
       id: row.id,
       kind,
       status: row.status,
       ...(title ? { title } : {}),
       ...(target ? { target } : {}),
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(afterThinkingItemId ? { afterThinkingItemId } : {}),
+      ...(input !== undefined ? { input } : {}),
+      ...(typeof inputRevision === 'number' && Number.isSafeInteger(inputRevision) && inputRevision > 0
+        ? { inputRevision } : {}),
     });
   }
   if (retired) return { runId, tools, retired: true };
@@ -254,8 +283,11 @@ export class AcpRunProgress {
         this.hiddenDisplayRunId = this.getState().transcript.activeTurn?.runId ??
           this.runId ?? this.snapshot?.runId;
         const retired = this.retiredRead;
-        if (retired && (this.request?.retired === retired ||
-          (this.snapshot?.retired && this.snapshot.runId === retired.runId))) retired.requested = false;
+        if (retired) {
+          retired.observedTools = undefined;
+          if (this.request?.retired === retired ||
+            (this.snapshot?.retired && this.snapshot.runId === retired.runId)) retired.requested = false;
+        }
       } else this.hiddenDisplayRunId = undefined;
       this.scope = next;
       this.runId = undefined;
@@ -364,16 +396,16 @@ export class AcpRunProgress {
       const exactTerminal = nativeRunId === runId;
       const displayRunId = previousDisplayRunId ?? this.getState().transcript.activeTurn?.runId;
       const knownRun = this.runId ?? this.snapshot?.runId;
-      if (exactTerminal) this.rememberSettledRun(nativeRunId);
       const hiddenDisplayMatches = this.hiddenDisplayRunId &&
         this.nativeRunId(this.hiddenDisplayRunId) === nativeRunId;
       const ownsTerminalDisplay = displayRunId
         ? this.nativeRunId(displayRunId) === nativeRunId
         : knownRun === nativeRunId || hiddenDisplayMatches;
-      if ((this.scope || hiddenDisplayMatches) && ownsTerminalDisplay && this.matchesCurrentDisplay(nativeRunId)) {
-        this.queueRetiredRead(nativeRunId, exactTerminal);
-        return;
-      }
+      const shouldReadRetired = Boolean((this.scope || hiddenDisplayMatches) && ownsTerminalDisplay &&
+        this.matchesCurrentDisplay(nativeRunId));
+      if (shouldReadRetired) this.queueRetiredRead(nativeRunId, exactTerminal);
+      if (exactTerminal) this.rememberSettledRun(nativeRunId, shouldReadRetired);
+      if (shouldReadRetired) return;
     }
     if (
       runId &&
@@ -435,12 +467,17 @@ export class AcpRunProgress {
       (!this.runId || this.runId === runId) && (!this.snapshot || this.snapshot.runId === runId);
   }
 
-  private rememberSettledRun(runId: string): void {
+  private rememberSettledRun(runId: string, keepVisible: boolean): void {
     this.settledRuns.add(runId);
     if (this.settledRuns.size > 16)
       this.settledRuns.delete(this.settledRuns.values().next().value!);
     if (this.runId === runId) this.runId = undefined;
-    if (this.snapshot?.runId === runId && !this.snapshot.retired) this.setSnapshot(null);
+    if (this.snapshot?.runId === runId && !this.snapshot.retired) {
+      const tools = keepVisible ? this.snapshot.tools.filter(tool => tool.toolCallId && tool.inputRevision &&
+        tool.input !== undefined && (tool.status === 'completed' || tool.status === 'failed')) : [];
+      // Keep details already visible in this view until the exact compact receipt arrives.
+      this.setSnapshot(tools.length ? { runId, tools, retired: true } : null);
+    }
   }
 
   private queueRetiredRead(runId: string, exactTerminal: boolean): void {
@@ -448,7 +485,8 @@ export class AcpRunProgress {
     const hasRetiredTools = this.snapshot?.retired && this.snapshot.runId === runId;
     if (previous?.runId === runId &&
       (previous.exactTerminal || (!exactTerminal && (!previous.requested || hasRetiredTools)))) return;
-    this.retiredRead = { runId, exactTerminal, requested: false };
+    this.retiredRead = { runId, exactTerminal, requested: false,
+      observedTools: this.snapshot?.runId === runId ? this.snapshot.tools : undefined };
     this.scheduleRead();
   }
 
@@ -482,8 +520,11 @@ export class AcpRunProgress {
     const runId = terminal?.runId ?? this.runId;
     const request = new AbortController();
     this.request = { controller: request, retired: terminal };
-    if (terminal) terminal.requested = true;
-    else this.remainingReads = Math.max(this.remainingReads - 1, 0);
+    const observedTools = terminal?.observedTools;
+    if (terminal) {
+      terminal.requested = true;
+      terminal.observedTools = undefined;
+    } else this.remainingReads = Math.max(this.remainingReads - 1, 0);
     this.nextReadAt = Date.now() + READ_INTERVAL_MS;
     try {
       const response = await scope.client.request(
@@ -505,7 +546,17 @@ export class AcpRunProgress {
         const retired = readSnapshot(result?.retired, scope, true);
         if (retired?.runId === terminal.runId && retired.tools.length) {
           this.remainingReads = 0;
-          this.setSnapshot(retired);
+          const tools = retired.tools.map(tool => {
+            if (!tool.toolCallId || !tool.inputRevision) return tool;
+            const observed = observedTools?.find(value => value.toolCallId === tool.toolCallId &&
+              value.inputRevision === tool.inputRevision);
+            return observed?.input !== undefined ? { ...tool, input: observed.input } : tool;
+          });
+          this.setSnapshot({ ...retired, tools });
+          return;
+        }
+        if (terminal.exactTerminal) {
+          this.setSnapshot(null);
           return;
         }
         // The wire alias can finish while the verified native producer runs.
@@ -533,7 +584,11 @@ export class AcpRunProgress {
     } catch (error) {
       if (scope !== this.scope || request.signal.aborted || !sameScope(scope, this.readScope()))
         return;
-      if (terminal || this.snapshot?.retired) return;
+      if (terminal) {
+        if (terminal.exactTerminal && this.retiredRead === terminal) this.setSnapshot(null);
+        return;
+      }
+      if (this.snapshot?.retired) return;
       const code = asRecord(error)?.gatewayCode;
       if (
         this.snapshot &&
@@ -569,7 +624,12 @@ export class AcpRunProgress {
             tool.kind === current.kind &&
             tool.status === current.status &&
             tool.title === current.title &&
-            tool.target === current.target
+            tool.target === current.target &&
+            tool.toolCallId === current.toolCallId &&
+            tool.afterThinkingItemId === current.afterThinkingItemId &&
+            tool.inputRevision === current.inputRevision &&
+            (tool.input === current.input || (tool.inputRevision !== undefined &&
+              tool.input !== undefined && current.input !== undefined))
           );
         }))
     )

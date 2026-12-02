@@ -67,6 +67,46 @@ function chat(
 }
 
 describe('agent event reducer', () => {
+  test('projects distinct native Thinking segments and closes only the named item', () => {
+    const state = createChatTranscriptState('session-1', 'sid-1');
+    const emit = (seq: number, itemId: string, data: Record<string, unknown>) =>
+      reduceAgentEvent(state, agent(seq, 'thinking', { thinkingSegment: true, itemId, ...data }), dependencies);
+    emit(1, 'thought-a', { text: 'Inspect' });
+    emit(2, 'thought-a', { text: 'Inspect the fixture' });
+    emit(3, 'thought-a', { text: 'Inspect the fixture for changes', phase: 'end' });
+    expect(state.activeTurn!.items).toMatchObject([
+      { type: 'thinking', text: 'Inspect the fixture for changes', status: 'completed' },
+    ]);
+
+    emit(4, 'thought-b', { text: 'Check' });
+    emit(5, 'unknown', { phase: 'end' });
+    emit(6, 'thought-b', { text: 'Check the result' });
+    expect(projectTurnItems(state.activeTurn!).filter(item => item.kind === 'live-process').map(item => item.item))
+      .toMatchObject([
+        { type: 'thinking', thinkingItemId: 'thought-a', text: 'Inspect the fixture for changes', status: 'completed' },
+        { type: 'thinking', thinkingItemId: 'thought-b', text: 'Check the result', status: 'running' },
+      ]);
+    emit(7, 'thought-b', { phase: 'end' });
+    expect(state.activeTurn!.items.at(-1)).toMatchObject({
+      type: 'thinking', text: 'Check the result', status: 'completed',
+    });
+    emit(8, 'thought-c', { phase: 'end', text: 'Only the final snapshot arrived' });
+    expect(state.activeTurn!.items.at(-1)).toMatchObject({
+      type: 'thinking', text: 'Only the final snapshot arrived', status: 'completed',
+    });
+  });
+
+  test('keeps ordinary keyed native Thinking on its cumulative projection without an explicit segment', () => {
+    const state = createChatTranscriptState('session-1', 'sid-1');
+    reduceAgentEvent(state, agent(1, 'thinking', { itemId: 'first', text: 'Check' }), dependencies);
+    reduceAgentEvent(state, agent(2, 'thinking', {
+      itemId: 'new-occurrence', phase: 'end', text: 'Check the result',
+    }), dependencies);
+    expect(state.activeTurn!.items).toMatchObject([
+      { type: 'thinking', text: 'Check the result', status: 'running' },
+    ]);
+  });
+
   test('updates the same native assistant item across intervening thinking without duplicating text', () => {
     const state = createChatTranscriptState('session-1', 'sid-1');
     reduceAgentEvent(

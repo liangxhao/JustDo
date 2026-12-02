@@ -50,6 +50,7 @@ vi.mock('openclaw/plugin-sdk/agent-harness-runtime', async original => {
   };
 });
 
+import { createRunToolProgress } from '../run-tool-progress.js';
 import { createManagedInputDisposition } from './input-disposition.js';
 import { runManagedAcpHarnessAttempt } from './managed-harness-attempt.js';
 
@@ -154,7 +155,7 @@ it('publishes native execution activity after prompt admission and before the fi
       getStatus: async () => ({ models: { currentModelId: 'sonnet' } }), runTurn } as never,
     agent: 'claude', harnessId: 'acp-claude', label: 'Claude',
     assertCurrent: () => {},
-    observeToolProgress,
+    toolProgress: { observe: observeToolProgress, history: () => [], isCurrent: () => true },
   });
   expect(result.terminal.kind).toBe('failed');
   expect(runTurn).toHaveBeenCalledOnce();
@@ -172,8 +173,79 @@ it('publishes native execution activity after prompt admission and before the fi
   ]);
   expect(frames[1].data.itemId).toBe(frames[0].data.itemId);
   expect(frames[3].data.itemId).not.toBe(frames[0].data.itemId);
-  expect(observeToolProgress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolCallId: 'tool-id', status: 'in_progress' }));
+  expect(observeToolProgress).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ toolCallId: 'tool-id', status: 'in_progress' }), frames[3].data.itemId,
+  );
   expect(onToolResult).toHaveBeenCalledExactlyOnceWith({ text: 'Reading' });
+});
+
+it.each(['completed', 'cancelled'] as const)('splits ACP Thinking when the attempt is %s', async status => {
+  fixture.continueAfterPrompt = true;
+  initializeGlobalHookRunner({ hooks: [], plugins: [] } as never);
+  const runId = `managed-thinking-phases-${status}`;
+  const sessionKey = 'agent:main:chat:fixture';
+  const sessionId = 'native-id';
+  const toolProgress = createRunToolProgress(runId);
+  const onReasoningStream = vi.fn();
+  const onPartialReply = vi.fn();
+  const runTurn = async function* () {
+    yield { type: 'text_delta', stream: 'thought', text: 'First' };
+    yield { type: 'text_delta', stream: 'thought', text: ' pass' };
+    yield { type: 'tool_call', toolCallId: 'one', kind: 'read', status: 'in_progress', text: 'Reading' };
+    yield { type: 'tool_call', toolCallId: 'two', kind: 'read', status: 'in_progress', text: 'Reading again' };
+    yield { type: 'text_delta', stream: 'thought', text: 'Second' };
+    yield { type: 'tool_call', toolCallId: 'one', status: 'completed', text: 'Read' };
+    yield { type: 'text_delta', stream: 'thought', text: ' pass' };
+    yield { type: 'text_delta', stream: 'output', text: 'Visible reply' };
+    yield { type: 'tool_call', toolCallId: 'three', kind: 'read', status: 'pending', text: 'Reading again' };
+    yield { type: 'text_delta', stream: 'thought', text: 'Last pass' };
+    yield { type: 'done', status };
+  };
+
+  const result = await runManagedAcpHarnessAttempt({
+    input: { agentId: 'main', sessionKey, sessionId, runId, sessionFile: '/synthetic/session',
+      workspaceDir: '/project', provider: 'acp-claude', modelId: 'sonnet', model: { api: 'anthropic-messages' },
+      prompt: 'Inspect the fixture.', timeoutMs: 10_000, hostCapabilities: { assertActive: () => {} },
+      onReasoningStream, onPartialReply, userTurnTranscriptRecorder: {
+        persistApproved: async () => {}, getAdmissionReceipt: () => ({ entryId: 'phase-input' }),
+        isBlocked: () => false, hasPersisted: () => true,
+        getPersistedMessage: () => ({ role: 'user', content: 'Inspect the fixture.', idempotencyKey: 'phase-input' }),
+      } } as never,
+    runtime: { ensureSession: async () => ({ sessionKey: 'owned-acp' }),
+      getStatus: async () => ({ models: { currentModelId: 'sonnet' } }), runTurn } as never,
+    agent: 'claude', harnessId: 'acp-claude', label: 'Claude',
+    assertCurrent: () => {},
+    toolProgress: { ...toolProgress, isCurrent: () => true },
+  });
+
+  const published = vi.mocked(emitAgentEvent).mock.calls.map(([frame]) => frame).filter(frame => frame.runId === runId);
+  const frames = published.filter(frame => frame.stream === 'thinking').map(frame => frame.data);
+  const ended = status === 'completed';
+  expect(frames.every(frame => frame.thinkingSegment === true)).toBe(true);
+  expect(frames.map(frame => frame.text ?? frame.phase)).toEqual([
+    'First', 'First pass', 'end', 'Second', 'Second pass', 'Last pass', ...(ended ? ['end'] : []),
+  ]);
+  expect(frames.map(frame => frame.itemId)).toEqual([
+    frames[0].itemId, frames[0].itemId, frames[0].itemId, frames[3].itemId, frames[3].itemId,
+    frames[5].itemId, ...(ended ? [frames[5].itemId] : []),
+  ]);
+  expect(new Set(frames.map(frame => frame.itemId)).size).toBe(3);
+  expect(toolProgress.snapshot({ runId, sessionId, sessionKey }).tools.map(tool => tool.afterThinkingItemId))
+    .toEqual([frames[0].itemId, frames[0].itemId, undefined]);
+  expect(result.terminal.kind).toBe(ended ? 'ok' : 'aborted');
+  const reply = fixture.entries.at(-1)?.message;
+  expect(reply?.idempotencyKey).toEqual(expect.any(String));
+  expect(published.find(frame => frame.stream === 'assistant')?.data).toMatchObject({
+    itemId: reply?.idempotencyKey, replyHistoryRunId: runId,
+  });
+  expect(reply?.content).toEqual([
+    { type: 'thinking', thinking: 'First pass' },
+    { type: 'thinking', thinking: 'Second pass' },
+    { type: 'thinking', thinking: 'Last pass' },
+    { type: 'text', text: 'Visible reply' },
+  ]);
+  expect(onReasoningStream).toHaveBeenLastCalledWith({ text: 'First passSecond passLast pass' });
+  expect(onPartialReply).toHaveBeenCalledExactlyOnceWith({ text: 'Visible reply' });
 });
 
 it.each(['block', 'throw', 'invalid', 'write-failure'])('does not submit or replay a native %s gate rejection', async mode => {

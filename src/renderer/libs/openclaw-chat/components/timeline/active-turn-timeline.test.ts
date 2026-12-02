@@ -9,6 +9,7 @@ vi.mock('../markdown/markdown', () => ({
   toStreamingMarkdownHtmlParts: (text: string) => ({ stable: text, tail: '' }),
 }));
 
+import { projectPersistedTimeline } from '../../model/timeline/project-history-timeline';
 import type { ProcessSummaryTimelineItem } from '../../model/timeline/project-turn-items';
 import { renderTerminalTimelineMessage, renderTimelineItem } from './active-turn-timeline';
 
@@ -80,6 +81,38 @@ function summary(): ProcessSummaryTimelineItem {
 }
 
 describe('active turn timeline', () => {
+  test('keeps the reported ACP title in the Tool heading while arguments arrive and after history takes over', () => {
+    const fixture = summary();
+    const tool = fixture.items[1];
+    if (tool.type !== 'tool') throw new Error('Expected tool fixture');
+    const title = 'Read project notes';
+    const target = 'notes.md';
+    const input = { path: target, limit: 20 };
+    tool.name = 'read';
+    tool.input = undefined;
+    tool.presentation = { observedStatus: 'running', title };
+    expect(flatten(renderTimelineItem(fixture, 100, true))).toContain(`>${title}</strong>`);
+
+    tool.input = input;
+    tool.presentation = { observedStatus: 'completed', title, observedTarget: target };
+    const [history] = projectPersistedTimeline([{
+      role: 'custom', customType: 'acp-tool-activity', display: true, excludeFromContext: true,
+      __openclaw: { runId: tool.runId },
+      content: [
+        { type: 'toolCall', id: tool.toolCallId, name: tool.name, arguments: input, title, target },
+        { type: 'toolResult', toolCallId: tool.toolCallId, toolName: tool.name, isError: false },
+      ],
+    }]);
+    if (history.kind !== 'process-summary') throw new Error('Expected persisted Tool summary');
+
+    for (const item of [fixture, history]) {
+      const rendered = flatten(renderTimelineItem(item, 100, true));
+      expect(rendered).toContain(`>${title}</strong>`);
+      expect(rendered).toContain(`>${target}</span>`);
+      expect(rendered).toContain('"limit": 20');
+    }
+  });
+
   test.each(['write', 'edit'])('%s shows its preview while the tool details are collapsed', name => {
     const fixture = summary();
     const tool = fixture.items[1];

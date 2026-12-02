@@ -59,7 +59,7 @@ export type CompleteAcpxRuntime = CompleteAcpRuntime & {
 
 interface AcpTurnProgressObservation {
   observe(event: AcpRuntimeEvent): void;
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 export type CaptureAcpTurnProgress = (
@@ -87,7 +87,7 @@ async function* observeTurnEvents(
     }
   } finally {
     try {
-      observation.close();
+      await observation.close();
     } catch {
       // Closing the observation must preserve the transport's own result.
     }

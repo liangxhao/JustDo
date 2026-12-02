@@ -21,6 +21,7 @@ export interface ThinkingItem extends BaseTurnItem {
   type: 'thinking';
   status: ProcessStatus;
   text: string;
+  thinkingItemId?: string;
   /** External thinking projected only for the currently observed run. */
   observed?: true;
   /** Authoritative history text awaiting a matching delayed Agent snapshot. */
@@ -61,6 +62,8 @@ export interface ContentItem extends BaseTurnItem {
   sourceMode: 'delta' | 'snapshot' | 'replaceable';
   /** Native assistant message owner; cumulative updates can cross Thinking boundaries. */
   assistantItemId?: string;
+  /** The producer writes assistantItemId as the committed reply's idempotency key for this run. */
+  replyHistoryRunId?: string;
   /** Last text update; lastSeq may also advance when a Tool closes this segment. */
   lastTextSeq?: number;
   /** Chat is a cumulative alternative, never an Agent message baseline. */

@@ -2,7 +2,7 @@
 // private homes, locked adapter dependencies and a synthetic loopback model.
 // node probe-ordinary-harness.mjs ABS_RUNTIME ABS_CLAUDE_EXECUTABLE
 // Add --production-catalog to inspect an assembled runtime without test loader flags.
-// Add --progress to verify live and retired Tool progress on the ordinary chat route.
+// Add --progress to verify live Tool progress and its native chat history on the ordinary chat route.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
@@ -640,7 +640,7 @@ async function probe() {
         const tool = snapshot.tools.find(item => item.status === 'completed');
         if (tool) {
           assert.ok(Number.isSafeInteger(tool.id));
-          return tool.id;
+          return tool;
         }
       }
       await new Promise(resolve => setTimeout(resolve, 75));
@@ -749,12 +749,13 @@ async function probe() {
       assert.notEqual(settled.data.aborted, true);
       if (verifyRunProgress) {
         assert.ok(observedOrdinaryTool, 'The synthetic model did not observe the ordinary tool result.');
-        const toolId = await observedOrdinaryTool;
+        const liveTool = await observedOrdinaryTool;
         assert.deepEqual(await client.request(runProgressMethod, subject), { snapshot: null });
         const { snapshot, retired } = await client.request(runProgressMethod, { ...subject, includeRetired: true });
         assert.equal(snapshot, null);
         assertProgressIdentity(retired, subject);
-        assert.ok(retired.tools.some(tool => tool.id === toolId && tool.status === 'completed'),
+        assert.ok(retired.tools.some(tool => tool.toolCallId === liveTool.toolCallId && tool.id === liveTool.id &&
+          tool.status === 'completed' && tool.input === undefined),
           'The completed live Tool must appear in the exact retired observation.');
         runProgressProof = { liveTool: true, activeClearedAfterTerminal: true, retiredTool: true };
         await progress('ordinary-progress-verified');
@@ -766,6 +767,18 @@ async function probe() {
       const history = await client.request('chat.history', { sessionKey, limit: 20 });
       assert.ok(JSON.stringify(history).includes('Read the synthetic fixture once'));
       assert.ok(JSON.stringify(history).includes('ordinary harness complete'));
+      if (runProgressProof) {
+        const liveTool = await observedOrdinaryTool;
+        if (target === 'claude') assert.equal(typeof liveTool.input, 'string', 'Claude must report the fixture arguments.');
+        if (typeof liveTool.input === 'string') {
+          const calls = history.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+            .filter(block => block?.type === 'toolCall' && block.id === liveTool.toolCallId);
+          assert.equal(calls.length, 1, 'Native chat history must include exactly one matching Tool call.');
+          assert.equal(calls[0].runId, runId);
+          assert.deepEqual(calls[0].arguments, JSON.parse(liveTool.input));
+          runProgressProof.nativeToolInput = true;
+        }
+      }
       assert.ok(
         roleContextObserved,
         'The ordinary harness must inject its canonical role home while tools use the project root.',

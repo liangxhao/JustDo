@@ -21,6 +21,11 @@ import {
   normalizeTranscriptSessionKey,
   type TranscriptReducerDependencies,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
+import {
+  hasCommittedReply,
+  readCommittedLiveReplyId,
+  readOwnedLiveReply,
+} from '@/libs/openclaw-chat/model/history/assistant-history-handoff';
 import { ChunkedMessageHistory } from '@/libs/openclaw-chat/model/history/chunked-message-history';
 import {
   isLocallyOptimisticHistoryTail,
@@ -84,6 +89,7 @@ import {
   MISSING_TERMINAL_HISTORY_RETRY_DELAYS_MS,
   normalizeSessionId,
   PostFinalHistoryRecovery,
+  type PostFinalHistoryRequest,
   readExplicitMessageRunId,
   readLatestOpenClawMessageSeq,
   readNonBlankString,
@@ -269,15 +275,7 @@ export interface ChatControllerRecoveryContext {
   readonly resetAssistantSnapshotSource: () => void;
   readonly messageSubscriptionSeq: number;
   readonly subscribedMessageSessionKey: string | null;
-  readonly schedulePostFinalHistoryReload: (
-    sessionKey: string,
-    options: {
-      runId: string | null;
-      baselineMessageSeq: number | null;
-      baselineCompleteMessageCount: number;
-      requireSnapshot?: boolean;
-    },
-  ) => void;
+  readonly schedulePostFinalHistoryReload: (sessionKey: string, request: PostFinalHistoryRequest) => void;
   readonly flushPendingHistoryReload: () => void;
   readonly resetActiveToolHistoryCatchUpForRun: (sessionKey: string) => void;
   readonly scheduleChatLifecycleEndFallback: () => void;
@@ -577,6 +575,7 @@ export function postFinalHistoryHasCaughtUp(
 ): boolean {
   // A final append or its media hydration does not establish full coverage.
   if (recovery.requireSnapshot) return false;
+  if (recovery.replyOwner) return hasCommittedReply(this.state.chatMessages, recovery.replyOwner);
   const messages = this.state.chatMessages.filter(
     message => !isLocallyOptimisticHistoryTail(message) && !isTruncatedHistoryMessage(message),
   );
@@ -675,22 +674,14 @@ export function scheduleNextPostFinalHistoryReload(
 export function schedulePostFinalHistoryReload(
   this: ChatControllerRecoveryContext,
   sessionKey: string,
-  options: {
-    runId: string | null;
-    baselineMessageSeq: number | null;
-    baselineCompleteMessageCount: number;
-    requireSnapshot?: boolean;
-  },
+  request: PostFinalHistoryRequest,
 ): void {
   this.clearPostFinalHistoryReload();
   const recovery: PostFinalHistoryRecovery = {
+    ...request,
     sessionKey,
     sessionId: this.state.currentSessionId ?? this.state.transcript.sessionId,
     historyGeneration: this.state.transcript.historyGeneration,
-    runId: options.runId,
-    baselineMessageSeq: options.baselineMessageSeq,
-    baselineCompleteMessageCount: options.baselineCompleteMessageCount,
-    requireSnapshot: options.requireSnapshot,
     attempt: 0,
   };
   this.postFinalHistoryRecovery = recovery;
@@ -1093,9 +1084,10 @@ export function handleTimelineEvent(
       }
       // Independent Chat/Agent coalescing can overlap text even when the Chat
       // sequence is consecutive. Keep a single live text source for this run.
+      const retractsText = isChatTextRetraction(payload);
       if (
         payload.state === 'delta' &&
-        !isChatTextRetraction(payload) &&
+        !retractsText &&
         this.assistantSnapshotRunId &&
         (!payload.runId || payload.runId === this.assistantSnapshotRunId)
       ) {
@@ -1125,9 +1117,11 @@ export function handleTimelineEvent(
           this.transcriptDependencies,
         );
       }
-      const persistedFinal = findPersistedChatFinal(
-        payload, this.state.chatMessages, this.state.transcript.activeTurn,
-      );
+      const turn = this.state.transcript.activeTurn;
+      const persistedFinal = findPersistedChatFinal(payload, this.state.chatMessages, turn);
+      const retainedContentItemId = retractsText && payload.runId
+        ? readCommittedLiveReplyId(turn, payload.runId, this.state.chatMessages)
+        : undefined;
       if (persistedFinal) payload = { ...payload, message: persistedFinal };
       // Both chat.final delivery paths use OpenClaw's display projection and
       // can therefore carry only an 8K preview. Do not let that preview
@@ -1140,6 +1134,7 @@ export function handleTimelineEvent(
         this.state.transcript,
         reducerPayload,
         this.transcriptDependencies,
+        retainedContentItemId,
       );
       const externalFinal =
         reduceResult === 'ignored-run' &&
@@ -1777,17 +1772,28 @@ export function handleFinal(
     )
     : null;
   if (!yieldedActivity) this.finishCurrentTurnTiming('final', payload.runId);
-  const baselineMessageSeq = readLatestOpenClawMessageSeq(this.state.chatMessages);
-  const baselineCompleteMessageCount = this.state.chatMessages.filter(
-    candidate =>
-      !isLocallyOptimisticHistoryTail(candidate) && !isTruncatedHistoryMessage(candidate),
-  ).length;
+  const ownedReply = readOwnedLiveReply(activeTurn, payload.runId);
+  const recoveryIdentity = {
+    runId: payload.runId?.trim() || null,
+    requireSnapshot: persistedFinal !== null,
+  };
+  const recoveryRequest: PostFinalHistoryRequest = ownedReply
+    ? { ...recoveryIdentity, replyOwner: ownedReply.owner }
+    : {
+        ...recoveryIdentity,
+        baselineMessageSeq: readLatestOpenClawMessageSeq(this.state.chatMessages),
+        baselineCompleteMessageCount: this.state.chatMessages.filter(candidate =>
+          !isLocallyOptimisticHistoryTail(candidate) && !isTruncatedHistoryMessage(candidate),
+        ).length,
+      };
   const projectedMessage = stripAssistantSilentReplySuffix(persistedFinal ?? payload.message);
   const terminalNeedsHydration = isTruncatedHistoryMessage(projectedMessage);
   const message = terminalNeedsHydration
     ? completeTruncatedTerminalFromActiveTurn(projectedMessage, this.state.transcript.activeTurn)
     : projectedMessage;
-  const willAppend = message && !isTruncatedHistoryMessage(message) && !shouldHideMessage(message);
+  // The confirmed live owner stays visible while existing history recovery fetches the native row.
+  const willAppend = message && !isTruncatedHistoryMessage(message) && !shouldHideMessage(message) &&
+    !ownedReply;
   const liveThinkingText = collectActiveThinkingText(this.state.transcript.activeTurn);
   debugLog('[ChatCtrl] ▶ chat.final', {
     hasMessage: !!message,
@@ -1852,12 +1858,7 @@ export function handleFinal(
   if (!needsPersistenceRecovery) {
     this.clearPostFinalHistoryReload();
   } else {
-    this.schedulePostFinalHistoryReload(this.state.sessionKey, {
-      runId: payload.runId?.trim() || null,
-      baselineMessageSeq,
-      baselineCompleteMessageCount,
-      requireSnapshot: persistedFinal !== null,
-    });
+    this.schedulePostFinalHistoryReload(this.state.sessionKey, recoveryRequest);
   }
   debugLog('[ChatCtrl] ▶ chat.final (done)', this._snap());
   this.notify();

@@ -8,6 +8,7 @@ import {
 } from '../../model/tools/edit-tool-diff';
 import { fileToolCode, fileToolIdentity } from '../../model/tools/file-tool-presentation';
 import { asToolRecord } from '../../model/tools/tool-message-adapter';
+import { isDisplayOnlyTool } from '../../model/tools/tool-presentation';
 import { getCodeModeSource } from './code-mode-presentation';
 
 const TOOL_INPUT_JSON_INDENT = '  ';
@@ -68,7 +69,7 @@ export function toolEditInputBodyRanges(text: string, root?: string): ToolInputM
 }
 
 export function projectToolInlinePreview(tool: ToolItem): ToolInlinePreview | null {
-  if (tool.presentation?.observedStatus) return null;
+  if (isDisplayOnlyTool(tool)) return null;
   const name = tool.name.toLowerCase();
   const envelope = asToolRecord(tool.input);
   const coreName = typeof envelope?.id === 'string'

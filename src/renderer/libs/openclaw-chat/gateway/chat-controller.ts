@@ -26,6 +26,7 @@ import {
   LocalPlaceholderDraft,
   normalizeSessionId,
   PostFinalHistoryRecovery,
+  type PostFinalHistoryRequest,
   readChatContextUsageSnapshot,
   readNonBlankString,
   readStringList,
@@ -137,6 +138,10 @@ import {
   RECENT_RUN_RETENTION_MS,
   type TranscriptReducerDependencies,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
+import {
+  readCommittedLiveReplyId,
+  readOwnedLiveReply,
+} from '@/libs/openclaw-chat/model/history/assistant-history-handoff';
 import { ChunkedMessageHistory } from '@/libs/openclaw-chat/model/history/chunked-message-history';
 import { markOptimisticHistoryTail } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import {
@@ -1678,17 +1683,12 @@ export class ChatController {
 
   private schedulePostFinalHistoryReload(
     sessionKey: string,
-    options: {
-      runId: string | null;
-      baselineMessageSeq: number | null;
-      baselineCompleteMessageCount: number;
-      requireSnapshot?: boolean;
-    },
+    request: PostFinalHistoryRequest,
   ): void {
     return chatControllerRecovery.schedulePostFinalHistoryReload.call(
       this.chatControllerRecoveryContext,
       sessionKey,
-      options,
+      request,
     );
   }
 
@@ -1792,24 +1792,24 @@ export class ChatController {
 
     const [sessionKey, cached] = cachedEntry;
     if (this.conflictsWithInactiveChatRun(payload.runId, cached)) return;
+    const retractsText = isChatTextRetraction(payload);
     if (
       payload.state === 'delta' &&
-      !isChatTextRetraction(payload) &&
+      !retractsText &&
       cached.assistantSnapshotRunId &&
       (!payload.runId || payload.runId === cached.assistantSnapshotRunId)
     ) {
       cached.ignoredDeltaAfterAssistantSnapshotCount += 1;
       return;
     }
-    const liveThinkingText = collectActiveThinkingText(cached.transcript.activeTurn);
-    const startedAt = cached.transcript.activeTurn?.startedAt ?? null;
-    const persistedFinal = findPersistedChatFinal(
-      payload,
-      this.chatMessagesBySession.get(sessionKey)?.recentMessages ?? [],
-      cached.transcript.activeTurn,
-    );
+    const turn = cached.transcript.activeTurn;
+    const messages = this.chatMessagesBySession.get(sessionKey)?.recentMessages ?? [];
+    const liveThinkingText = collectActiveThinkingText(turn);
+    const startedAt = turn?.startedAt ?? null;
+    const persistedFinal = findPersistedChatFinal(payload, messages, turn);
+    const retainedContentItemId = retractsText ? readCommittedLiveReplyId(turn, payload.runId, messages) : undefined;
     if (persistedFinal) payload = { ...payload, message: persistedFinal };
-    const reduceResult = reduceChatEvent(cached.transcript, payload, this.transcriptDependencies);
+    const reduceResult = reduceChatEvent(cached.transcript, payload, this.transcriptDependencies, retainedContentItemId);
     if (reduceResult !== 'applied') return;
     if (payload.state === 'delta') return;
     const failedErrorMessage =
@@ -1842,7 +1842,8 @@ export class ChatController {
         this.chatMessagesBySession.get(sessionKey)?.recentMessages,
       );
     }
-    if (terminalMessage && !shouldHideMessage(terminalMessage) && !persistedFinal) {
+    const ownedReply = payload.state === 'final' && readOwnedLiveReply(cached.transcript.activeTurn, payload.runId);
+    if (terminalMessage && !shouldHideMessage(terminalMessage) && !persistedFinal && !ownedReply) {
       const runScopedMessage =
         payload.runId && typeof terminalMessage === 'object' && !Array.isArray(terminalMessage)
           ? { ...(terminalMessage as Record<string, unknown>), runId: payload.runId }
@@ -3760,6 +3761,7 @@ export class ChatController {
       restoreLiveState: { get: () => this.restoreLiveState.bind(this) },
       clearPostFinalHistoryReload: { get: () => this.clearPostFinalHistoryReload.bind(this) },
       clearDeferredHistoryReload: { get: () => this.clearDeferredHistoryReload.bind(this) },
+      schedulePostFinalHistoryReload: { get: () => this.schedulePostFinalHistoryReload.bind(this) },
       clearActiveToolHistoryCatchUp: { get: () => this.clearActiveToolHistoryCatchUp.bind(this) },
       initializeConnectedSession: { get: () => this.initializeConnectedSession.bind(this) },
       settledCompactionEventIds: { get: () => this.settledCompactionEventIds },

@@ -1,6 +1,9 @@
-import { isAcpSessionKey, normalizeAgentId } from 'openclaw/plugin-sdk/routing';
+import { isAcpSessionKey, normalizeAgentId, resolveAgentIdFromSessionKey } from 'openclaw/plugin-sdk/routing';
+import { captureSessionEntryCurrentCheck } from 'openclaw/plugin-sdk/session-binding-runtime';
+import { resolveStorePath } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
+import { appendRunToolHistory } from './run-tool-history.js';
 import {
   createRunToolProgress,
   forgetRetiredRunToolProgress,
@@ -47,7 +50,7 @@ function parseRequest(params: unknown): RunToolProgressRequest | null {
     ...(includeRetired === true ? { includeRetired } : {}) };
 }
 
-/** Observational only. Reads do not activate a runtime or settle a native run. */
+/** Observes the current transport. Reads do not activate it or settle a native run. */
 export function registerRunToolProgress(
   api: OpenClawPluginApi,
   backendOwner: () => object | undefined,
@@ -97,7 +100,7 @@ export function registerRunToolProgress(
         lifecycleRevision: entry.lifecycleRevision,
         lifecycleGeneration: event.lifecycleGeneration,
         startSeq: event.seq,
-        progress: createRunToolProgress(),
+        progress: createRunToolProgress(runId),
       });
       return;
     }
@@ -198,13 +201,15 @@ export function registerRunToolProgress(
       return undefined;
     }
     forgetRetiredRunToolProgress(owner, run.identity);
+    if (run.transport) run.progress = createRunToolProgress(requestId);
     const observation = { agent: target, signal };
     run.transport = observation;
     const isCurrent = () => !signal?.aborted && !api.lifecycle.signal?.aborted &&
       owner === backendOwner() && standalone.get(requestId) === run && run.transport === observation;
+    let closed = false;
     return {
       observe(event) {
-        if (!isCurrent()) return;
+        if (closed || !isCurrent()) return;
         if (event.type === 'tool_call') {
           run.progress.observe(event);
         } else if (event.type === 'text_delta' && event.stream === 'thought') {
@@ -215,8 +220,30 @@ export function registerRunToolProgress(
           run.progress.finishThinking();
         }
       },
-      close() {
-        if (isCurrent()) run.progress.finishThinking();
+      async close() {
+        if (closed || !isCurrent()) return;
+        closed = true;
+        run.progress.finishThinking();
+        const tools = run.progress.history();
+        if (!tools.length) return;
+
+        const isActive = (config = api.runtime.config.current()) => {
+          if (!isCurrent()) return false;
+          if (isAgentAllowed(target, config)) return true;
+          standalone.delete(requestId);
+          return false;
+        };
+        const config = api.runtime.config.current();
+        if (!isActive(config)) return;
+        const { sessionKey, sessionId } = run.identity;
+        const agentId = resolveAgentIdFromSessionKey(sessionKey);
+        const storePath = resolveStorePath(config.session?.store, { agentId });
+        const current = await captureSessionEntryCurrentCheck({ agentId, sessionKey, storePath, isActive });
+        const entry = api.runtime.agent.session.getSessionEntry({ agentId, sessionKey, storePath,
+          readConsistency: 'latest' });
+        if (entry?.sessionId !== sessionId || entry.lifecycleRevision !== run.lifecycleRevision) return;
+        await appendRunToolHistory({ ...run.identity, agentId, storePath, config,
+          source: current.assertCurrent, tools });
       },
     };
   };

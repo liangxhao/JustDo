@@ -131,7 +131,8 @@ export function createManagedAcpHarness(options: {
           );
           tools.assertCurrent();
           const capturedTools = tools;
-          const toolProgress = createRunToolProgress();
+          const toolProgress = createRunToolProgress(input.runId);
+          const hasToolProgressSource = () => submissionStarted && !capturedTools.grant.aborted;
           retireRun = options.onRun({
             ...tools.grant.identity,
             runtimeId,
@@ -144,7 +145,7 @@ export function createManagedAcpHarness(options: {
                 ...(discussionModels.includes(input.modelId) ? ['discussion' as const] : [])];
             },
             isCurrent: () => !generation.signal.aborted && capturedTools.grant.isActive(),
-            isToolProgressCurrent: () => submissionStarted && !capturedTools.grant.aborted &&
+            isToolProgressCurrent: () => hasToolProgressSource() &&
               options.isEnabled() && options.qualification().supported,
           });
           runtime = await options.createRuntime(tools.mcpServer, input);
@@ -159,7 +160,7 @@ export function createManagedAcpHarness(options: {
             harnessId: runtimeId,
             label,
             assertCurrent: tools.assertCurrent,
-            observeToolProgress: toolProgress.observe,
+            toolProgress: { ...toolProgress, isCurrent: hasToolProgressSource },
             onSubmissionStarted: () => { submissionStarted = true; },
             onNativeSubmissionSettled: clear => { clearNativeSubmission = clear; },
             inputDispositions: options.inputDispositions,

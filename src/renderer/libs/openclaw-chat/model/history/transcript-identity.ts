@@ -12,6 +12,17 @@ export interface TranscriptIdentity {
   value: string;
 }
 
+const LOCAL_OPTIMISTIC_MESSAGE_FLAG = '__justdoOptimisticHistoryTail';
+
+export function markOptimisticHistoryTail(message: unknown): unknown {
+  const record = asRecord(message);
+  return record ? { ...record, [LOCAL_OPTIMISTIC_MESSAGE_FLAG]: true } : message;
+}
+
+export function isLocallyOptimisticHistoryTail(message: unknown): boolean {
+  return asRecord(message)?.[LOCAL_OPTIMISTIC_MESSAGE_FLAG] === true;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)

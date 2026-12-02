@@ -23,6 +23,7 @@ import {
   type ChatTranscriptState,
   type ToolItem,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
+import type { ReplyHistoryOwner } from '@/libs/openclaw-chat/model/history/assistant-history-handoff';
 import { isLocallyOptimisticHistoryTail } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import { readTranscriptIdentity } from '@/libs/openclaw-chat/model/history/transcript-identity';
 import { type EditorDraftPayload } from '@/libs/openclaw-chat/model/input/editor-draft';
@@ -226,15 +227,19 @@ export type SessionLiveState = Pick<
   ignoredDeltaAfterAssistantSnapshotCount: number;
 };
 
-export type PostFinalHistoryRecovery = {
+export type PostFinalHistoryRequest = {
+  runId: string | null;
+  /** A single final append does not establish complete process-history coverage. */
+  requireSnapshot?: boolean;
+} & (
+  | { replyOwner: ReplyHistoryOwner }
+  | { replyOwner?: undefined; baselineMessageSeq: number | null; baselineCompleteMessageCount: number }
+);
+
+export type PostFinalHistoryRecovery = PostFinalHistoryRequest & {
   sessionKey: string;
   sessionId: string | null;
   historyGeneration: number;
-  runId: string | null;
-  baselineMessageSeq: number | null;
-  baselineCompleteMessageCount: number;
-  /** A single final append does not establish complete process-history coverage. */
-  requireSnapshot?: boolean;
   attempt: number;
 };
 

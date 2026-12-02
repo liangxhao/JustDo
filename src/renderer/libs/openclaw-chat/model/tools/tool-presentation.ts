@@ -10,6 +10,7 @@ import {
 } from '../../../../../../plugins/extensions/ask-user-question/contracts/result';
 import { getTranscriptMedia, type TranscriptMedia } from '../../attachments';
 import type { ThinkingItem, ToolItem } from '../chat-transcript-state';
+import { isAcpToolActivityMessage } from './acp-tool-activity';
 import { isToolResultType, readToolCallId, readToolOutput } from './tool-message-adapter';
 
 export interface ToolPresentation {
@@ -25,6 +26,9 @@ export interface ToolPresentation {
   /** A tool status reported without a native invocation or result payload. */
   observedStatus?: 'pending' | 'running' | 'completed' | 'failed';
   observedTarget?: string;
+  /** Native owner of a display-only observation shown in an aliased active turn. */
+  observedRunId?: string;
+  displayOnly?: true;
   commandBearing?: boolean;
   hideFromChannelProgress?: boolean;
   suppressChannelProgress?: boolean;
@@ -39,6 +43,15 @@ const record = (value: unknown): Record<string, unknown> =>
 
 /** Display-safe projection of native tool/item fields; never changes execution status. */
 export function readToolPresentation(source: Record<string, unknown>): ToolPresentation {
+  if (isAcpToolActivityMessage(source)) {
+    const title = typeof source.title === 'string' ? source.title.trim().slice(0, 240) : '';
+    const target = typeof source.target === 'string' ? source.target.trim().slice(0, 240) : '';
+    return {
+      displayOnly: true,
+      ...(title ? { title } : {}),
+      ...(target ? { observedTarget: target } : {}),
+    };
+  }
   const result = record(source.result);
   const details = record(source.details ?? result.details);
   const marker = record(source.__openclaw);
@@ -139,6 +152,14 @@ export function readToolPresentation(source: Record<string, unknown>): ToolPrese
   return projection;
 }
 
+export function isDisplayOnlyTool(tool: ToolItem): boolean {
+  return tool.presentation?.displayOnly === true || tool.presentation?.observedStatus !== undefined;
+}
+
+export function toolDisclosureIdentity(tool: ToolItem): string {
+  return JSON.stringify([tool.presentation?.observedRunId ?? tool.runId, tool.toolCallId]);
+}
+
 export const OPERATION_NAMES = {
   commands: ['exec', 'bash', 'shell', 'run_command', 'run_terminal_cmd'],
   reads: ['read', 'read_file', 'readfile', 'notebookread', 'notebook_read'],
@@ -170,6 +191,7 @@ export function toolOperation(tool: ToolItem): ToolOperation {
 export function toolOutcome(tool: ToolItem): string {
   const prepared = tool.presentation;
   if (prepared?.observedStatus) return prepared.observedStatus;
+  if (prepared?.displayOnly) return tool.status;
   if (tool.status === 'cancelled' || tool.status === 'interrupted') return tool.status;
   if (prepared?.outcome === 'cancelled') return 'cancelled';
   if (prepared?.exitCode !== undefined && prepared.exitCode !== 0) return 'failed';

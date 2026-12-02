@@ -1,12 +1,25 @@
+import { captureSessionEntryCurrentCheck } from 'openclaw/plugin-sdk/session-binding-runtime';
 import { expect, it, vi } from 'vitest';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
 import { registerRunToolProgress } from './register-run-tool-progress.js';
+import { appendRunToolHistory } from './run-tool-history.js';
+
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({ captureSessionEntryCurrentCheck: vi.fn() }));
+vi.mock('./run-tool-history.js', () => ({ appendRunToolHistory: vi.fn() }));
 
 const session = { sessionKey: 'agent:main:acp:child', sessionId: 'physical' };
 const identity = { ...session, runId: 'run' };
+const opaqueCallId = expect.stringMatching(/^acp-tool:/u);
 
 function setup() {
+  vi.mocked(appendRunToolHistory).mockReset().mockResolvedValue(undefined);
+  vi.mocked(captureSessionEntryCurrentCheck).mockReset().mockImplementation(async ({ isActive }) => ({
+    isCurrent: () => isActive?.() ?? true,
+    assertCurrent: () => {
+      if (isActive?.() === false) throw new Error('Fixture transport changed');
+    },
+  }));
   const nativeEntry = { sessionId: session.sessionId, lifecycleRevision: 'revision' };
   const readEntry = vi.fn(() => nativeEntry);
   const onAgentEvent = vi.fn<OpenClawPluginApi['runtime']['events']['onAgentEvent']>(() => () => {});
@@ -71,7 +84,8 @@ it('reads compact in-flight ACP tools by verified run and stops exposing them af
   const observe = claimTransport()!;
   observe(tool);
   expect(await read()).toEqual([true, { snapshot: { ...identity,
-    tools: [{ id: 1, kind: 'execute', status: 'in_progress' }] } }]);
+    tools: [{ id: 1, kind: 'execute', status: 'in_progress', toolCallId: opaqueCallId,
+      input: JSON.stringify({ command }), inputRevision: 1 }] } }]);
   observe({ type: 'tool_call', tag: 'tool_call_update', toolCallId: tool.toolCallId,
     title: 'Bash', status: 'completed', text: '' });
   observe({ ...tool, kind: undefined, rawInput: undefined });
@@ -81,9 +95,12 @@ it('reads compact in-flight ACP tools by verified run and stops exposing them af
     title: 'Search for private fixture note', text: '' });
   observe({ ...tool, toolCallId: 'web', kind: 'fetch',
     title: 'https://fixture.invalid/private-note', rawInput: undefined });
-  const tools = [{ id: 1, kind: 'execute', status: 'completed', title: 'Bash' },
-    { id: 2, kind: 'other', status: 'in_progress' },
-    { id: 3, kind: 'fetch', status: 'in_progress' }];
+  const finished = { id: 1, kind: 'execute', status: 'completed', title: 'Bash', toolCallId: opaqueCallId,
+    inputRevision: 1 };
+  const tools = [{ ...finished, input: JSON.stringify({ command }) },
+    { id: 2, kind: 'other', status: 'in_progress', toolCallId: opaqueCallId,
+      input: '{"query":"private fixture note"}', inputRevision: 2 },
+    { id: 3, kind: 'fetch', status: 'in_progress', toolCallId: opaqueCallId }];
   readEntry.mockClear();
   expect(await read(session)).toEqual([true, { snapshot: { ...identity, tools } }]);
   expect(await read({ ...identity, sessionId: 'wrong' })).toEqual([true, { snapshot: null }]);
@@ -101,7 +118,7 @@ it('reads compact in-flight ACP tools by verified run and stops exposing them af
   event(6, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
   expect(await read()).toEqual([true, { snapshot: null }]);
   expect(await read({ ...identity, includeRetired: true })).toEqual([true, { snapshot: null,
-    retired: { ...identity, tools: [tools[0]] } }]);
+    retired: { ...identity, tools: [finished] } }]);
 });
 
 it('captures adapter-published thought and tool details for the exact native transport', async () => {
@@ -129,7 +146,7 @@ it('captures adapter-published thought and tool details for the exact native tra
   oldObserver.observe({ type: 'text_delta', stream: 'thought', text: 'Retired transport' });
   observer.observe({ type: 'text_delta', stream: 'output', text: 'Assistant output excluded from progress' });
   observer.observe({ type: 'text_delta', stream: 'thought', text: 'Plan fixture\r\n' });
-  oldObserver.close();
+  await oldObserver.close();
   observer.observe({ type: 'text_delta', stream: 'thought', text: 'then read' });
   const tool = {
     type: 'tool_call' as const, toolCallId: 'adapter-only', kind: 'read' as const, status: 'in_progress',
@@ -138,11 +155,13 @@ it('captures adapter-published thought and tool details for the exact native tra
     rawOutput: { content: 'ignored' }, content: [{ type: 'content', content: { text: 'ignored' } }],
   };
   observer.observe(tool);
-  const completion = { ...tool, title: 'tool call', status: 'completed', locations: [], rawInput: {} };
+  const completion = { type: tool.type, toolCallId: tool.toolCallId, title: 'tool call',
+    status: 'completed', text: tool.text };
   observer.observe(completion);
   event(2, 'acp', { phase: 'runtime_event', eventType: 'tool_call', toolCallId: 'diagnostic-only',
     status: 'in_progress', title: 'Diagnostic duplicate' });
-  const firstTool = { id: 2, kind: 'read', status: 'completed', title: 'Read fixture file', target: 'project/fixture.md' };
+  const firstTool = { id: 2, kind: 'read', status: 'completed', title: 'Read fixture file', target: 'project/fixture.md',
+    toolCallId: opaqueCallId, input: '{"path":"ignored.md","encoding":"ignored"}', inputRevision: 1 };
   expect(await read()).toEqual([true, { snapshot: { ...identity, outputThroughId: 0,
     thinking: [{ id: 1, text: 'Plan fixture\nthen read', active: false }], tools: [firstTool] } }]);
 
@@ -176,15 +195,60 @@ it('captures adapter-published thought and tool details for the exact native tra
   const beforeClose = (await read())[1].snapshot;
   expect(beforeClose.outputThroughId).toBe(4);
   expect(beforeClose.thinking.at(-1)).toMatchObject({ id: 5, active: true });
-  observer.close();
+  await observer.close();
   expect((await read())[1].snapshot.thinking.at(-1)).toMatchObject({ id: 5, active: false });
+  const [write] = vi.mocked(appendRunToolHistory).mock.calls[0];
+  expect(write).toMatchObject({ ...identity, agentId: 'main', tools: [
+    { status: 'completed', toolCallId: snapshot.tools[0].toolCallId, input: firstTool.input },
+  ] });
+  expect(write.source).not.toThrow();
 
   signal.abort();
+  expect(write.source).toThrow('Fixture transport changed');
   observer.observe({ ...tool, toolCallId: 'unowned-after-abort' });
   expect(await read()).toEqual([true, { snapshot: null }]);
   event(3, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
   observer.observe(tool);
   expect(await read()).toEqual([true, { snapshot: null }]);
+});
+
+it('cannot append a completed Tool after the observed session changes during writer preparation', async () => {
+  const { capture, backendOwner, event, nativeEntry } = setup();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  const observer = capture(backendOwner(), {
+    handle: { sessionKey: session.sessionKey, backend: 'acpx', runtimeSessionName: 'native' },
+    requestId: identity.runId, mode: 'prompt', text: 'Fixture',
+  }, 'codex')!;
+  const tool = { type: 'tool_call' as const, toolCallId: 'completed-read', kind: 'read' as const,
+    status: 'completed', text: '', rawInput: { path: 'fixture.md' } };
+  observer.observe(tool);
+  const prepared = Promise.withResolvers<Awaited<ReturnType<typeof captureSessionEntryCurrentCheck>>>();
+  vi.mocked(captureSessionEntryCurrentCheck).mockReturnValueOnce(prepared.promise);
+  const closed = observer.close();
+  expect(captureSessionEntryCurrentCheck).toHaveBeenCalledOnce();
+  nativeEntry.lifecycleRevision = 'successor';
+  prepared.resolve({ isCurrent: () => false, assertCurrent: vi.fn() });
+  await closed;
+  expect(appendRunToolHistory).not.toHaveBeenCalled();
+});
+
+it('does not restore a tool observation whose owner denied history before settlement', async () => {
+  const { capture, backendOwner, event, config, read } = setup();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  const observer = capture(backendOwner(), {
+    handle: { sessionKey: session.sessionKey, backend: 'acpx', runtimeSessionName: 'native' },
+    requestId: identity.runId, mode: 'prompt', text: 'Fixture',
+  }, 'codex')!;
+  const tool = { type: 'tool_call' as const, toolCallId: 'completed-read', kind: 'read' as const,
+    status: 'completed', text: '', rawInput: { path: 'fixture.md' } };
+  observer.observe(tool);
+  config.acp.enabled = false;
+  await observer.close();
+  config.acp.enabled = true;
+  event(2, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
+
+  expect(appendRunToolHistory).not.toHaveBeenCalled();
+  expect(await read({ ...identity, includeRetired: true })).toEqual([true, { snapshot: null }]);
 });
 
 it('rejects ambiguous current runs and retires snapshots across revision, owner and plugin lifecycle changes', async () => {
@@ -249,7 +313,7 @@ it('retains only adapter-settled tools from a short run for an explicit, current
       .toMatchObject([false, undefined, { code: 'INVALID_REQUEST' }]);
     expect(await read({ ...explicit, runId: 'different-run' })).toEqual([true, { snapshot: null }]);
     expect(await read(explicit)).toEqual([true, { snapshot: null, retired: { ...identity,
-      tools: [{ id: 2, kind: 'read', title: 'Read fixture', status: 'completed' }] } }]);
+      tools: [{ id: 2, kind: 'read', title: 'Read fixture', status: 'completed', toolCallId: opaqueCallId }] } }]);
     nativeEntry.lifecycleRevision = 'successor';
     expect(await read(explicit)).toEqual([true, { snapshot: null }]);
     nativeEntry.lifecycleRevision = 'revision';

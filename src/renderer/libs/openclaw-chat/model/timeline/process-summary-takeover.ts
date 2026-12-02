@@ -1,3 +1,4 @@
+import { toolDisclosureIdentity } from '../tools/tool-presentation';
 import type { PersistedTimelineItem } from './project-history-timeline';
 import type { ActiveTurnTimelineItem, ProcessSummaryTimelineItem } from './project-turn-items';
 
@@ -16,6 +17,7 @@ interface SummaryIdentity {
   runId: string;
   itemIds: Set<string>;
   toolCallIds: Set<string>;
+  observedToolIdentities: Set<string>;
   thinkingTexts: string[];
 }
 
@@ -28,16 +30,22 @@ function normalizeThinkingText(text: string): string {
 }
 
 function identityOf(summary: ProcessSummaryTimelineItem): SummaryIdentity {
+  const toolCallIds = new Set<string>();
+  const observedToolIdentities = new Set<string>();
+  for (const item of summary.items) {
+    if (item.type !== 'tool' || !item.toolCallId) continue;
+    if (item.presentation?.observedRunId || item.presentation?.displayOnly) {
+      observedToolIdentities.add(toolDisclosureIdentity(item));
+    } else {
+      toolCallIds.add(item.toolCallId);
+    }
+  }
   return {
     key: summary.key,
     runId: summary.runId,
     itemIds: new Set(summary.items.map(item => item.id).filter(Boolean)),
-    toolCallIds: new Set(
-      summary.items
-        .filter(item => item.type === 'tool')
-        .map(item => item.toolCallId)
-        .filter(Boolean),
-    ),
+    toolCallIds,
+    observedToolIdentities,
     thinkingTexts: summary.items
       .filter(item => item.type === 'thinking')
       .map(item => normalizeThinkingText(item.text))
@@ -84,28 +92,34 @@ export class ProcessSummaryTakeoverTracker {
     const summaries = items
       .map(asSummary)
       .filter((summary): summary is ProcessSummaryTimelineItem => summary !== null);
+    const previous = this.openSummary?.key === openKey ? this.openSummary : null;
     const exact = summaries.find(summary => summary.key === openKey);
-    if (exact) {
+    if (exact && !previous?.observedToolIdentities.size) {
       this.openSummary = identityOf(exact);
       return exact.key;
     }
-    if (!this.openSummary || this.openSummary.key !== openKey) return null;
+    if (!previous) return null;
 
     const ranked = summaries
-      .map(summary => ({ summary, identity: identityOf(summary) }))
-      .map(candidate => ({
-        ...candidate,
-        score: correlationScore(this.openSummary as SummaryIdentity, candidate.identity),
-      }))
-      .filter(candidate => candidate.score >= 20)
-      .sort((left, right) => right.score - left.score);
-    if (ranked.length === 0 || ranked[0].score === ranked[1]?.score) {
+      .map(summary => {
+        const identity = identityOf(summary);
+        return {
+          identity,
+          toolMatches: intersectionSize(previous.observedToolIdentities, identity.observedToolIdentities),
+          score: correlationScore(previous, identity),
+        };
+      })
+      .filter(candidate => candidate.toolMatches > 0 || candidate.identity.key === openKey ||
+        (!previous.observedToolIdentities.size && candidate.score >= 20))
+      .sort((left, right) => right.toolMatches - left.toolMatches || right.score - left.score);
+    const [best, next] = ranked;
+    if (!best || (best.toolMatches === next?.toolMatches && best.score === next?.score)) {
       this.openSummary = null;
       return null;
     }
 
-    this.openSummary = ranked[0].identity;
-    return ranked[0].summary.key;
+    this.openSummary = best.identity;
+    return best.identity.key;
   }
 
   clear(): void {

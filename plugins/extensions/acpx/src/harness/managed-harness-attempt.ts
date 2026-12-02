@@ -28,7 +28,9 @@ import { buildSessionContext, SessionManager } from 'openclaw/plugin-sdk/agent-s
 import { resolveStorePath } from 'openclaw/plugin-sdk/session-store-runtime';
 import { appendSessionTranscriptMessageByIdentityStrict } from 'openclaw/plugin-sdk/session-transcript-runtime';
 
-import type { AcpRuntimeEvent, AcpRuntimeHandle, AcpRuntimeTurnInput } from '../../runtime-api.js';
+import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from '../../runtime-api.js';
+import { appendRunToolHistory } from '../run-tool-history.js';
+import type { createRunToolProgress } from '../run-tool-progress.js';
 import type { CompleteAcpxRuntime } from '../runtime-proxy.js';
 import type { ManagedInputDisposition } from './input-disposition.js';
 import { MANAGED_AGENT_DEFINITIONS, type ManagedAcpTarget } from './managed-targets.js';
@@ -40,7 +42,9 @@ export async function runManagedAcpHarnessAttempt(params: {
   harnessId: string;
   label: string;
   assertCurrent: () => void;
-  observeToolProgress?: (event: Extract<AcpRuntimeEvent, { type: 'tool_call' }>) => void;
+  toolProgress?: Pick<ReturnType<typeof createRunToolProgress>, 'observe' | 'history'> & {
+    isCurrent: () => boolean;
+  };
   onSubmissionStarted?: () => void;
   onNativeSubmissionSettled?: (clear: () => void) => void;
   inputDispositions?: ManagedInputDisposition;
@@ -298,9 +302,27 @@ export async function runManagedAcpHarnessAttempt(params: {
     };
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
-    // Keep Gateway pacing within a Thinking segment when visible output intervenes.
+    const source = createNativeSessionBindingAuthority([], assertActive).assertLegacyCurrent;
+    const thinkingBlocks: Array<{ type: 'thinking'; thinking: string }> = [];
     let liveReasoning = '';
     let reasoningSegment = 1;
+    let lastThinkingItemId: string | undefined;
+    const finishThinking = (publishEnd = false) => {
+      if (liveReasoning.trim()) {
+        thinkingBlocks.push({ type: 'thinking', thinking: liveReasoning });
+        if (publishEnd && lastThinkingItemId) {
+          emitAgentEvent({
+            runId: input.runId,
+            sessionKey,
+            sessionId: input.sessionId,
+            stream: 'thinking',
+            data: { itemId: lastThinkingItemId, thinkingSegment: true, phase: 'end' },
+          });
+        }
+        reasoningSegment += 1;
+      }
+      liveReasoning = '';
+    };
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, 'onPermissionRequest' | 'assertActive'> = {
@@ -370,19 +392,22 @@ export async function runManagedAcpHarnessAttempt(params: {
           if (event.stream === 'thought') {
             reasoning += event.text;
             liveReasoning += event.text;
-            emitAgentEvent({
-              runId: input.runId,
-              sessionKey,
-              sessionId: input.sessionId,
-              stream: 'thinking',
-              data: {
-                text: liveReasoning,
-                delta: event.text,
-                itemId: `${requestId}:acp:thinking:${reasoningSegment}`,
-              },
-            });
+            if (liveReasoning.trim()) {
+              lastThinkingItemId = `${requestId}:acp:thinking:${reasoningSegment}`;
+              emitAgentEvent({
+                runId: input.runId,
+                sessionKey,
+                sessionId: input.sessionId,
+                stream: 'thinking',
+                data: { text: liveReasoning, delta: event.text, itemId: lastThinkingItemId, thinkingSegment: true },
+              });
+            }
             await input.onReasoningStream?.({ text: reasoning });
           } else {
+            if (event.text.trim()) {
+              finishThinking();
+              lastThinkingItemId = undefined;
+            }
             if (!text) {
               await input.onAssistantMessageStart?.();
               assertActive();
@@ -390,7 +415,7 @@ export async function runManagedAcpHarnessAttempt(params: {
             text += event.text;
             const update = {
               stream: 'assistant',
-              data: { text, delta: event.text, itemId: assistantItemId },
+              data: { text, delta: event.text, itemId: assistantItemId, replyHistoryRunId: input.runId },
             };
             emitAgentEvent({
               runId: input.runId,
@@ -398,20 +423,18 @@ export async function runManagedAcpHarnessAttempt(params: {
               sessionId: input.sessionId,
               ...update,
             });
-            if (event.text && liveReasoning) {
-              liveReasoning = '';
-              reasoningSegment += 1;
-            }
             await input.onAgentEvent?.(update);
             assertActive();
             await input.onPartialReply?.({ text });
           }
         } else {
+          let startsTool = false;
           try {
-            params.observeToolProgress?.(event);
+            startsTool = params.toolProgress?.observe(event, lastThinkingItemId) === true;
           } catch {
             // Presentation observations do not own delivery or execution.
           }
+          if (startsTool) finishThinking(true);
           const existing = event.toolCallId
             ? toolMetas.find(tool => tool.toolCallId === event.toolCallId)
             : undefined;
@@ -429,7 +452,24 @@ export async function runManagedAcpHarnessAttempt(params: {
           await input.onToolResult?.({ text: event.text });
         }
       },
+      onEvent: event => {
+        if (event.type === 'done' && event.status === 'completed' && !signal.aborted) {
+          assertActive();
+          finishThinking(true);
+        }
+      },
+    }).finally(async () => {
+      const progress = params.toolProgress;
+      if (!progress?.isCurrent()) return;
+      const tools = progress.history();
+      if (!tools.length) return;
+      const toolSource = createNativeSessionBindingAuthority([], () => {
+        assertActive();
+        if (!progress.isCurrent()) throw new Error('The ACP tool observation is no longer current.');
+      }).assertLegacyCurrent;
+      await appendRunToolHistory({ ...transcript, config: input.config, runId: input.runId, source: toolSource, tools });
     });
+    finishThinking();
     cancelled = outcome.terminalStatus === 'cancelled';
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
@@ -443,7 +483,7 @@ export async function runManagedAcpHarnessAttempt(params: {
       model: input.modelId,
       api: input.model.api,
       content: [
-        ...(reasoning ? [{ type: 'thinking' as const, thinking: reasoning }] : []),
+        ...thinkingBlocks,
         ...(text ? [{ type: 'text' as const, text }] : []),
       ],
       stopReason: cancelled ? 'aborted' : 'stop',
@@ -463,9 +503,7 @@ export async function runManagedAcpHarnessAttempt(params: {
       runId: input.runId,
       updateMode: 'inline',
       message: { ...assistant, idempotencyKey: assistantItemId },
-      preparation: {
-        source: createNativeSessionBindingAuthority([], assertActive).assertLegacyCurrent,
-      },
+      preparation: { source },
     });
     if (written.kind !== 'result') {
       throw new Error('ACP assistant transcript was not committed');

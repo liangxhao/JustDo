@@ -47,7 +47,9 @@ import {
 } from '../../model/tools/spawn-tool-target';
 import { asToolRecord } from '../../model/tools/tool-message-adapter';
 import {
+  isDisplayOnlyTool,
   projectProcessNesting,
+  toolDisclosureIdentity,
   toolOperation,
   toolOutcome,
   toolTarget,
@@ -397,8 +399,12 @@ function renderToolDetail(
   sessionKey?: string,
   resultScope?: ToolResultScope,
 ): TemplateResult {
-  if (tool.presentation?.observedStatus) {
-    const { title, observedTarget } = tool.presentation;
+  const displayOnly = isDisplayOnlyTool(tool);
+  const raw = preview !== null;
+  const patch = raw || displayOnly ? [] : fileToolPatch(tool);
+  const input = patch.length ? null : toolInputText(tool.input);
+  if (displayOnly && input === null) {
+    const { title, observedTarget } = tool.presentation ?? {};
     const toolInfo = title ?? resolveToolDisplay(tool.name).title;
     const targetInfo = observedTarget
       ? `\n${i18nService.t('coworkToolTargetPath')}\n${observedTarget}`
@@ -414,11 +420,8 @@ function renderToolDetail(
       </div>
     `;
   }
-  const raw = preview !== null;
-  const outputCode = raw ? null : fileToolCode(tool, true);
-  const patch = raw ? [] : fileToolPatch(tool);
-  const input = patch.length ? null : toolInputText(tool.input);
-  const result = raw ? tool.output ?? tool.error : outputCode?.text ?? toolResultText(tool);
+  const outputCode = raw || displayOnly ? null : fileToolCode(tool, true);
+  const result = displayOnly ? undefined : raw ? tool.output ?? tool.error : outputCode?.text ?? toolResultText(tool);
   const media = (tool.presentation?.media ?? []).map(item => ({
     url: item.path,
     label:
@@ -473,13 +476,14 @@ function renderToolDetail(
               >
                 <justdo-tool-output
                   data-tool-search-source=${raw ? 'raw-result' : nothing}
-                  .text=${result ?? (raw ? '' : i18nService.t('coworkToolNoOutput'))}
+                  .text=${result ?? (displayOnly ? toolStateLabel(tool) : raw ? '' : i18nService.t('coworkToolNoOutput'))}
                   .showEmptyResult=${raw && result === undefined}
                   .language=${outputCode ? resolveFileCodeLanguage(outputCode.path) : ''}
-                  .terminal=${!raw && toolOperation(tool) === 'commands'}
+                  .terminal=${!displayOnly && !raw && toolOperation(tool) === 'commands'}
                   .partial=${tool.presentation?.partial === true}
-                  .identity=${{ runId: tool.runId, toolCallId: tool.toolCallId, messageId: tool.presentation?.resultMessageId }}
-                  .resultScope=${resultScope}
+                  .identity=${displayOnly ? undefined :
+                    { runId: tool.runId, toolCallId: tool.toolCallId, messageId: tool.presentation?.resultMessageId }}
+                  .resultScope=${displayOnly ? undefined : resultScope}
                 ></justdo-tool-output>
               </div>
             `
@@ -747,8 +751,8 @@ function renderToolInputPreview(
   inlinePreview: ToolInlinePreview | null,
   readImage?: ToolImageArtifactReader,
 ) {
-  if (tool.presentation?.observedStatus) {
-    const preview = tool.presentation.observedTarget ?? tool.presentation.title;
+  if (isDisplayOnlyTool(tool)) {
+    const preview = tool.presentation?.observedTarget ?? toolTarget(tool);
     return preview ? html`<span class="process-summary__tool-input" title=${preview}>${preview}</span>` : nothing;
   }
   if (inlinePreview?.kind === 'edit' && inlinePreview.diff.path) {
@@ -775,12 +779,13 @@ function renderToolRow(
     live?: boolean;
   },
 ): TemplateResult {
-  const title = resolveToolDisplay(tool.name).title;
+  const displayOnly = isDisplayOnlyTool(tool);
+  const title = (displayOnly ? tool.presentation?.title : undefined) ?? resolveToolDisplay(tool.name).title;
   const renderRow = (resultScope?: ToolResultScope): TemplateResult => {
     const detailContent = () => renderToolDetail(tool, preview, options.sessionKey, resultScope);
     const details = html`
       <details
-        data-tool-identity=${JSON.stringify([tool.runId, tool.toolCallId])}
+        data-tool-identity=${toolDisclosureIdentity(tool)}
         class=${`process-summary__tool${options.live ? ' process-live__tool' : ''}${
           preview?.kind === 'edit' ? ' process-summary__tool--edit' : ''
         }`}
@@ -792,7 +797,7 @@ function renderToolRow(
             aria-label=${toolStateLabel(tool)}
           ></span>
           <strong title=${title}>${title}</strong>
-          ${renderSpawnedAgentLink(tool)}
+          ${displayOnly ? nothing : renderSpawnedAgentLink(tool)}
           ${renderToolInputPreview(tool, preview, options.readToolImage)}
         </summary>
         <div class="process-disclosure-content">

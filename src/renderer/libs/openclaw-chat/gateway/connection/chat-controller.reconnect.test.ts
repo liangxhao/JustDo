@@ -1,6 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { projectPersistedMessagesForActiveTurn } from '../../model/history/optimistic-history-tail';
+import { projectTurnItems } from '../../model/timeline/project-turn-items';
 import { ChatController } from '../chat-controller';
+import { extractSnapshotText } from '../chat-controller-support';
+import type { GatewayHelloOk } from '../client';
 
 const controllers: ChatController[] = [];
 const sessionKey = 'agent:main:justdo:offline-start';
@@ -188,6 +192,88 @@ test.each(['text', 'attachment'])(
     expect(controller.state.transcript.activeTurn).toBeNull();
   },
 );
+
+function startStockQueuedReply() {
+  const controller = new ChatController({ initialHistoryRetryDelaysMs: [] });
+  controllers.push(controller);
+  const sessionId = 'physical-stock-queue';
+  const clientRunId = 'client-queued-run';
+  const nativeRunId = 'native-followup-run';
+  const text = 'The stock queued reply.';
+  const user = {
+    role: 'user', content: 'Follow up.', __openclaw: { id: 'queued-user', seq: 1, runId: clientRunId },
+  };
+  const reply = {
+    role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', timestamp: Date.now(),
+    __openclaw: { id: 'queued-reply', seq: 2, runId: nativeRunId },
+  };
+  const history = {
+    sessionId, messages: [user, reply],
+    sessionInfo: { key: sessionKey, sessionId, hasActiveRun: false, activeRunIds: [] },
+  };
+  const client = {
+    generation: 1, stop: vi.fn(), request: vi.fn(async (method: string) =>
+      method === 'chat.history' || method === 'chat.startup' ? history : {}),
+  };
+  const hello: GatewayHelloOk = { type: 'hello-ok', protocol: 3, features: { methods: ['acpx.runProgress.read'] } };
+  controller.state.client = client as never;
+  controller.state.hello = hello;
+  controller.state.connected = true;
+  controller.state.sessionKey = controller.state.transcript.sessionKey = sessionKey;
+  controller.state.currentSessionId = controller.state.transcript.sessionId = sessionId;
+  controller.state.chatMessages = controller.state.transcript.persistedMessages = [user];
+  const transport = controller as unknown as {
+    handleEvent(event: { event: string; payload: unknown }): void;
+    handleClose(): void;
+    handleHello(value: GatewayHelloOk): void;
+  };
+  const emit = (event: string, payload: Record<string, unknown>) =>
+    transport.handleEvent({ event, payload: { sessionKey, sessionId, ...payload } });
+  const visibleReply = () => {
+    const turn = controller.state.transcript.activeTurn;
+    return [
+      ...projectPersistedMessagesForActiveTurn(controller.state.chatMessages, turn)
+        .map(extractSnapshotText),
+      ...projectTurnItems(turn).flatMap(item => item.kind === 'content' ? [item.item.text] : []),
+    ].filter(value => value === text);
+  };
+
+  emit('agent', { runId: clientRunId, stream: 'lifecycle', seq: 1, data: { phase: 'start' } });
+  emit('sessions.changed', { runId: nativeRunId, clientRunId, phase: 'start' });
+  emit('agent', {
+    runId: clientRunId, stream: 'assistant', seq: 2,
+    data: { itemId: 'stock-stream:0', text, delta: text },
+  });
+  return { controller, user, reply, text, client, hello, transport, emit, clientRunId, nativeRunId, visibleReply };
+}
+
+test('still displays an admitted stock queued reply after the Chat buffer is released', () => {
+  const { controller, emit, clientRunId, nativeRunId, reply, text, visibleReply } = startStockQueuedReply();
+  expect(visibleReply()).toEqual([text]);
+  emit('session.message', { runId: nativeRunId, messageSeq: 2, message: reply, hasActiveRun: true });
+
+  // The stock stream's occurrence ID is independent of the native history ID.
+  emit('chat', { runId: clientRunId, seq: 2, state: 'delta', replace: true, deltaText: '' });
+  expect(visibleReply()).toEqual([text]);
+  expect(controller.state.transcript.activeTurn?.status).toBe('running');
+  expect(projectTurnItems(controller.state.transcript.activeTurn).some(item => item.kind === 'content')).toBe(false);
+});
+
+test('reconnects a stock queued final to history carrying the native run ID', async () => {
+  const { controller, user, reply, text, client, hello, transport, emit, clientRunId, visibleReply } =
+    startStockQueuedReply();
+  emit('chat', { runId: clientRunId, seq: 3, state: 'final', message: { role: 'assistant', content: text } });
+  expect(controller.state.transcript.activeTurn?.status).toBe('final');
+  expect(visibleReply()).toEqual([text]);
+  transport.handleClose();
+  client.generation += 1;
+  transport.handleHello({ ...hello });
+
+  await vi.waitFor(() => expect(controller.state.initialHistoryReady).toBe(true));
+  expect(controller.state.chatMessages).toEqual([user, reply]);
+  expect(controller.state.transcript.activeTurn).toBeNull();
+  expect(visibleReply()).toEqual([text]);
+});
 
 test('keeps pending Main work when reconnect startup fails', async () => {
   const request = vi

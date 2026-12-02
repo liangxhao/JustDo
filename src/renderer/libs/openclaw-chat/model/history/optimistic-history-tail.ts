@@ -2,6 +2,7 @@ import { QUEUED_INPUT_RUN_ID_PREFIX } from '@shared/openclaw/pendingInputs';
 
 import { cleanFailureDisplayText } from '../../pipeline/system-message-display';
 import type { AssistantTurn, ChatTranscriptState } from '../chat-transcript-state';
+import { isAcpToolActivityMessage } from '../tools/acp-tool-activity';
 import { isTurnCompactionMessage, matchesCompactionHistory } from '../turn/compaction-item';
 import {
   isFailedRunMessage,
@@ -13,28 +14,16 @@ import {
   shouldRetainCutoffDisplay,
   withFailureDetailsForDisplay,
 } from '../turn/failed-run-message';
-import { readTranscriptIdentity } from './transcript-identity';
+import {
+  hasReplyHistoryOwner,
+  readLatestLiveAssistantReply,
+  readReplyHistoryOwner,
+  type ReplyHistoryOwner,
+  shouldRetainOwnedReply,
+} from './assistant-history-handoff';
+import { isLocallyOptimisticHistoryTail, readTranscriptIdentity } from './transcript-identity';
 
-const LOCAL_OPTIMISTIC_MESSAGE_FLAG = '__justdoOptimisticHistoryTail';
-
-export function markOptimisticHistoryTail(message: unknown): unknown {
-  if (!message || typeof message !== 'object' || Array.isArray(message)) {
-    return message;
-  }
-  return {
-    ...(message as Record<string, unknown>),
-    [LOCAL_OPTIMISTIC_MESSAGE_FLAG]: true,
-  };
-}
-
-export function isLocallyOptimisticHistoryTail(message: unknown): boolean {
-  return Boolean(
-    message &&
-    typeof message === 'object' &&
-    !Array.isArray(message) &&
-    (message as Record<string, unknown>)[LOCAL_OPTIMISTIC_MESSAGE_FLAG] === true,
-  );
-}
+export { isLocallyOptimisticHistoryTail, markOptimisticHistoryTail } from './transcript-identity';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -106,7 +95,11 @@ export function readCommittedSteerTargetRunId(message: unknown): string | null {
 }
 
 /** Anchor live output above a later committed input or successor response. */
-export function readMessageFollowingActiveTurn(messages: readonly unknown[], runId: string): string | null {
+export function readMessageFollowingActiveTurn(
+  messages: readonly unknown[],
+  runId: string,
+  replyOwner?: ReplyHistoryOwner,
+): string | null {
   let lastOwnedSequence = 0;
   let followingId: string | null = null;
   for (const message of messages) {
@@ -120,7 +113,8 @@ export function readMessageFollowingActiveTurn(messages: readonly unknown[], run
     // Gateway stamped after injection, not a successor turn.
     const steerTarget = readCommittedSteerTargetRunId(message);
     const owner = steerTarget ?? readActiveTurnMessageRunId(message);
-    if ((role === 'user' || role === 'assistant') && owner === runId) {
+    const ownsReply = replyOwner && hasReplyHistoryOwner(message, replyOwner);
+    if ((role === 'user' || role === 'assistant') && (owner === runId || ownsReply)) {
       lastOwnedSequence = sequence;
       followingId = null;
     } else if (!followingId && lastOwnedSequence > 0 && sequence > lastOwnedSequence && (
@@ -174,6 +168,7 @@ export function projectPersistedMessagesForActiveTurn<T>(
   activeTurn: AssistantTurn | null,
   pendingUserMessage: unknown = null,
   displayTurn = withFailureDetailsForDisplay(activeTurn, messages),
+  replyOwner = readReplyHistoryOwner(readLatestLiveAssistantReply(activeTurn)),
 ): T[] {
   if (!activeTurn) return messages;
   const displayTerminal = displayTurn?.items.find(item => item.type === 'terminal');
@@ -194,7 +189,12 @@ export function projectPersistedMessagesForActiveTurn<T>(
     // Followup inputs can be persisted while this run still owns its output.
     // Exact run ownership must survive a later user row in the same transcript.
     if (isTurnCompactionMessage(activeTurn, message)) return false;
-    if (readActiveTurnMessageRunId(message) !== activeTurn.runId) return true;
+    if (readActiveTurnMessageRunId(message) !== activeTurn.runId) {
+      return !replyOwner || !hasReplyHistoryOwner(message, replyOwner);
+    }
+    // Display-only observations complement the live reply and have independent call IDs.
+    const outer = asRecord(message);
+    if (isAcpToolActivityMessage(asRecord(outer?.message) ?? outer)) return true;
     if (displayedCutoffSummary && isPureOutputCutoffFailure(message)) return false;
     // Persisted diagnostics can describe a model attempt rather than the
     // whole-run failure. Show the native diagnostic alongside the retained
@@ -249,21 +249,23 @@ export function projectPersistedMessagesForActiveTurn<T>(
 
 /**
  * OpenClaw WebChat replaces live state with authoritative chat.history.
- * Retire the terminal projection only after the optimistic fallback is gone.
+ * Wait for explicitly owned replies to reach history before retiring their live body.
  */
 export function retireSettledActiveTurn(
   state: ChatTranscriptState,
   messages: unknown[],
   preserveCompactionPositions = false,
 ): boolean {
-  if (!state.activeTurn || state.activeTurn.status === 'running') return false;
+  const turn = state.activeTurn;
+  if (!turn || turn.status === 'running') return false;
   if (isLocallyOptimisticHistoryTail(messages[messages.length - 1])) return false;
-  if (shouldRetainCutoffDisplay(state.activeTurn, messages, Date.now())) return false;
+  if (shouldRetainCutoffDisplay(turn, messages, Date.now())) return false;
+  if (shouldRetainOwnedReply(turn, messages)) return false;
   // A durable final append can precede its compaction marker. Keep the live
   // position until that marker arrives or a reconciled full snapshot takes over.
   if (
     preserveCompactionPositions &&
-    state.activeTurn.items.some(
+    turn.items.some(
       item =>
         item.type === 'compaction' &&
         item.message &&
@@ -271,13 +273,13 @@ export function retireSettledActiveTurn(
     )
   )
     return false;
-  const terminal = state.activeTurn.items.find(item => item.type === 'terminal');
+  const terminal = turn.items.find(item => item.type === 'terminal');
   const normalizeError = (value: string): string => value.replace(/\s+/g, ' ').trim();
   if (
-    state.activeTurn.status === 'error' &&
+    turn.status === 'error' &&
     !messages.some(message => {
       if (isLocallyOptimisticHistoryTail(message)) return false;
-      if (readActiveTurnMessageRunId(message) !== state.activeTurn?.runId) return false;
+      if (readActiveTurnMessageRunId(message) !== turn.runId) return false;
       const outer = asRecord(message);
       const record = asRecord(outer?.message) ?? outer;
       const error = record?.errorMessage ?? outer?.errorMessage;

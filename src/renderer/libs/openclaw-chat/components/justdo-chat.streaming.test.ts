@@ -19,6 +19,8 @@ import type { ToolOutput } from './tools/tool-output';
 
 type TestGatewayEvent = { event: string; payload: unknown };
 
+const ACP_READ_CALL = 'acp-tool:39e96982-12f5-46ec-ae89-76597e68c36e:2';
+
 const controllers: ChatController[] = [];
 
 function gatewayEventHandler(controller: ChatController): (event: TestGatewayEvent) => void {
@@ -102,7 +104,10 @@ describe('justdo-chat direct-property streaming', () => {
         sessionKey: state.sessionKey, sessionId: 'native-session', runId: 'native-run',
         tools: [
           { id: 1, kind: 'execute', status },
-          { id: 2, kind: 'read', status: 'completed', title: 'Reading configuration', target: 'src/config.ts' },
+          {
+            id: 2, toolCallId: ACP_READ_CALL, kind: 'read', status: 'completed',
+            title: 'Reading configuration', target: 'src/config.ts', input: '{"path":"src/config.ts","limit":20}',
+          },
         ],
       },
     });
@@ -198,11 +203,11 @@ describe('justdo-chat direct-property streaming', () => {
     readTool.querySelector('summary')!.click();
     await chat.updateComplete;
     const readDetail = readTool.querySelector('.process-summary__tool-detail')!;
-    const [readInfo, readStatus] = readDetail.querySelectorAll<ToolOutput>('justdo-tool-output');
-    expect(readInfo.text).toBe(`Reading configuration\n${i18nService.t('coworkToolTargetPath')}\nsrc/config.ts`);
+    const [readParams, readStatus] = readDetail.querySelectorAll<ToolOutput>('justdo-tool-output');
+    expect(JSON.parse(readParams.text)).toEqual({ path: 'src/config.ts', limit: 20 });
     expect(readStatus.text).toBe(i18nService.t('coworkStatusCompleted'));
-    expect(readDetail.textContent).not.toContain(i18nService.t('coworkToolInput'));
-    expect(readDetail.textContent).not.toContain(i18nService.t('coworkToolResult'));
+    expect(readDetail.textContent).toContain(i18nService.t('coworkToolInput'));
+    expect(readDetail.textContent).toContain(i18nService.t('coworkToolResult'));
     expect(turn.items.map(item => item.type)).toEqual(['thinking', 'content']);
     expect(turn.toolById.size).toBe(0);
     expect(state.chatMessages).toEqual([]);
@@ -267,12 +272,13 @@ describe('justdo-chat direct-property streaming', () => {
     const liveTool = shadow.querySelector('.process-live--tool')!;
     const completedThinking = shadow.querySelector('[data-thinking-body]')!;
     expect(completedThinking.compareDocumentPosition(liveTool)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(liveTool.querySelector('.process-summary__tool-input')?.textContent).toBe('Read settings');
+    expect(liveTool.querySelector('.process-summary__tool-title strong')?.textContent).toBe('Read settings');
     expect(state.transcript.activeTurn).toBeNull();
 
     await vi.advanceTimersByTimeAsync(650);
     await chat.updateComplete;
     expect(shadow.querySelector('.process-live--tool')).toBe(liveTool);
+    expect(liveTool.querySelector('.process-summary__tool-title strong')?.textContent).toBe('Read settings');
     expect(liveTool.querySelector('.process-summary__tool-input')?.textContent).toBe('settings.json');
 
     const turn = beginAssistantTurn(
@@ -335,7 +341,10 @@ describe('justdo-chat direct-property streaming', () => {
 
     progress = {
       runId: 'native-run', clientRunId: 'client-run', retired: true,
-      tools: [{ id: 1, kind: 'read', status: 'completed', title: 'Read configuration', target: 'settings.json' }],
+      tools: [{
+        id: 2, toolCallId: ACP_READ_CALL, kind: 'read', status: 'completed',
+        title: 'Read configuration', target: 'settings.json',
+      }],
     };
     notifyController(controller);
     await chat.updateComplete;
@@ -370,6 +379,52 @@ describe('justdo-chat direct-property streaming', () => {
     expect(shadow.querySelector('.process-summary__tool')).toBeNull();
     expect(shadow.querySelector('.process-summary-group > summary')?.textContent).toContain(i18nService.t('coworkThinkingLabel'));
     expect(shadow.querySelector('.process-summary-group > summary')?.textContent).not.toContain('Tool');
+
+    const durableTool = {
+      role: 'custom', customType: 'acp-tool-activity', display: true, excludeFromContext: true,
+      __openclaw: { runId: 'native-run' },
+      content: [
+        { type: 'toolCall', id: ACP_READ_CALL, name: 'read', arguments: { path: 'settings.json', limit: 20 } },
+        { type: 'toolResult', toolCallId: ACP_READ_CALL, toolName: 'read', isError: false },
+      ],
+    };
+    visibleHistory = [history[0], durableTool, history[1]];
+    await controller.loadHistory();
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const openTool = async (element: JustDoChatElement) => {
+      const root = element.shadowRoot!;
+      for (const selector of ['.completed-process', '.process-summary-group']) {
+        const details = root.querySelector<HTMLDetailsElement>(selector);
+        if (details && !details.open) details.querySelector<HTMLElement>('summary')!.click();
+        await element.updateComplete;
+      }
+      const tools = root.querySelectorAll<HTMLDetailsElement>('.process-summary__tool');
+      expect(tools).toHaveLength(1);
+      const [tool] = tools;
+      expect(tool.dataset.toolIdentity).toBe(JSON.stringify(['native-run', ACP_READ_CALL]));
+      if (!tool.open) tool.querySelector<HTMLElement>('summary')!.click();
+      materializeDisclosureContents(tool);
+      await element.updateComplete;
+      return tool;
+    };
+    const assertParams = (tool: HTMLDetailsElement) => {
+      const [params, status] = tool.querySelectorAll<ToolOutput>('.process-summary__tool-detail justdo-tool-output');
+      expect(JSON.parse(params.text)).toEqual({ path: 'settings.json', limit: 20 });
+      expect(status.text).toBe(i18nService.t('coworkStatusCompleted'));
+      expect(tool.querySelector('.process-summary__tool-status--completed')).not.toBeNull();
+      expect(tool.closest('.process-tool-preview-layout')).toBeNull();
+    };
+    assertParams(await openTool(chat));
+
+    progress = null;
+    chat.remove();
+    const reopened = document.createElement('justdo-chat') as JustDoChatElement;
+    reopened.controller = controller;
+    document.body.append(reopened);
+    await reopened.updateComplete;
+    await frames.drain(reopened);
+    assertParams(await openTool(reopened));
   });
 
   test('shows a neutral first-send indicator until a real connection interruption', async () => {

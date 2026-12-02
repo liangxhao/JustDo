@@ -101,7 +101,12 @@ function agentTailAtSequence(turn: AssistantTurn, seq: number): TurnItem | undef
   return preceding;
 }
 
-function textOwnerForEvent(turn: AssistantTurn, event: NormalizedAgentEvent, backfill: boolean) {
+function textOwnerForEvent(
+  turn: AssistantTurn,
+  event: NormalizedAgentEvent,
+  backfill: boolean,
+  thinkingItemId: string | null = null,
+) {
   const assistantItemId = event.stream === 'assistant' ? eventItemId(event.data) : null;
   if (assistantItemId !== null) {
     // Native snapshots are cumulative for this message, even when Thinking or
@@ -117,6 +122,8 @@ function textOwnerForEvent(turn: AssistantTurn, event: NormalizedAgentEvent, bac
     const owned = turn.items.find(
       item =>
         item.type === type &&
+        !(item.type === 'thinking' && thinkingItemId !== null &&
+          item.thinkingItemId !== undefined && item.thinkingItemId !== thinkingItemId) &&
         item.firstSeq === firstSeq &&
         !(item.type === 'content' && item.chatFallback),
     );
@@ -131,6 +138,7 @@ function textOwnerForEvent(turn: AssistantTurn, event: NormalizedAgentEvent, bac
       if (
         item.type !== type ||
         !item.recoveredSnapshotText ||
+        (item.type === 'thinking' && thinkingItemId !== null && item.thinkingItemId !== undefined) ||
         (item.type === 'content' && item.preambleItemId !== undefined)
       )
         return false;
@@ -175,6 +183,10 @@ function textOwnerForEvent(turn: AssistantTurn, event: NormalizedAgentEvent, bac
     tail.assistantItemId !== assistantItemId
   )
     return undefined;
+  if (
+    tail?.type === 'thinking' && thinkingItemId !== null &&
+    tail.thinkingItemId !== undefined && tail.thinkingItemId !== thinkingItemId
+  ) return undefined;
   return tail?.type === 'content' && tail.preambleItemId !== undefined ? undefined : tail;
 }
 
@@ -827,22 +839,29 @@ function reduceThinking(
   turn: AssistantTurn,
   event: NormalizedAgentEvent,
   dependencies: TranscriptReducerDependencies,
-  backfill = false,
-): void {
+  backfill: boolean,
+  thinkingItemId: string | null,
+): ThinkingItem | undefined {
+  const owner = thinkingItemId === null ? undefined : turn.items.find(
+    (item): item is ThinkingItem => item.type === 'thinking' && item.runId === turn.runId &&
+      item.thinkingItemId === thinkingItemId,
+  );
   const snapshot = stringValue(event.data.thinking) ?? stringValue(event.data.text);
   const delta = stringValue(event.data.delta);
   const isDelta =
     event.data.replace !== true && delta !== null && (snapshot === null || !snapshot.trim());
   const text = isDelta ? delta : (snapshot ?? delta);
-  if (text === null) return;
+  if (text === null) return owner;
   if (!text.trim()) {
-    const tail = textOwnerForEvent(turn, event, backfill);
+    const tail = thinkingItemId !== null && event.data.phase === 'end'
+      ? owner
+      : owner ?? textOwnerForEvent(turn, event, backfill, thinkingItemId);
     if (event.data.replace === true && tail?.type === 'thinking') {
       tail.text = text;
       delete tail.recoveredSnapshotText;
       tail.lastSeq = event.agentSeq;
       tail.updatedAt = event.timestamp;
-      return;
+      return tail;
     }
     // Empty snapshots are transport/control frames, not process boundaries. A
     // whitespace-only delta can still be meaningful inside an existing stream.
@@ -851,28 +870,31 @@ function reduceThinking(
       tail.lastSeq = event.agentSeq;
       tail.updatedAt = event.timestamp;
     }
-    return;
+    return owner;
   }
   const normalizedText = text.trim();
   const recovered =
-    snapshotSegmentFirstSeq(event) === null
+    !owner && snapshotSegmentFirstSeq(event) === null
       ? turn.items.find(
           (item): item is ThinkingItem =>
             item.type === 'thinking' &&
+            (thinkingItemId === null || item.thinkingItemId === undefined) &&
             typeof item.recoveredSnapshotText === 'string' &&
             item.recoveredSnapshotText.includes(normalizedText),
         )
       : undefined;
   if (recovered) {
+    if (thinkingItemId !== null) recovered.thinkingItemId = thinkingItemId;
     recovered.lastSeq = Math.max(recovered.lastSeq, event.agentSeq);
     recovered.updatedAt = Math.max(recovered.updatedAt, event.timestamp);
     if (recovered.recoveredSnapshotText === normalizedText) {
       delete recovered.recoveredSnapshotText;
     }
-    return;
+    return recovered;
   }
   const recoveredTool =
-    snapshotSegmentFirstSeq(event) === null ? pendingRecoveredTool(turn) : undefined;
+    thinkingItemId === null && snapshotSegmentFirstSeq(event) === null
+      ? pendingRecoveredTool(turn) : undefined;
   if (recoveredTool) {
     const existing = thinkingBeforeTool(turn, recoveredTool);
     if (existing) {
@@ -887,7 +909,7 @@ function reduceThinking(
       existing.status = 'completed';
       existing.lastSeq = event.agentSeq;
       existing.updatedAt = event.timestamp;
-      return;
+      return existing;
     }
     hydrateToolPrecedingThinking(
       turn,
@@ -898,15 +920,18 @@ function reduceThinking(
       event.timestamp,
       dependencies,
     );
-    return;
+    return undefined;
   }
-  const tail = textOwnerForEvent(turn, event, backfill);
-  if (!backfill && tail?.type !== 'thinking')
+  const tail = owner ?? textOwnerForEvent(turn, event, backfill, thinkingItemId);
+  if (!backfill && tail?.type !== 'thinking') {
+    if (thinkingItemId !== null) completeRunningThinking(turn, event.agentSeq, event.timestamp);
     completeStreamingContent(turn, event.agentSeq, event.timestamp);
+  }
   if (
     tail?.type === 'thinking' &&
-    (tail.status === 'running' || backfill || snapshotSegmentFirstSeq(event) !== null)
+    (tail.status === 'running' || owner || backfill || snapshotSegmentFirstSeq(event) !== null)
   ) {
+    if (thinkingItemId !== null) tail.thinkingItemId = thinkingItemId;
     tail.text = isDelta
       ? `${tail.text}${text}`
       : updateSnapshot(
@@ -917,11 +942,12 @@ function reduceThinking(
     if (!isDelta && tail.recoveredSnapshotText === text.trim()) delete tail.recoveredSnapshotText;
     tail.lastSeq = event.agentSeq;
     tail.updatedAt = event.timestamp;
-    return;
+    return tail;
   }
   const item: ThinkingItem = {
     ...createBase(turn, event, dependencies, 'thinking'),
     type: 'thinking',
+    ...(thinkingItemId !== null ? { thinkingItemId } : {}),
     status:
       backfill && turn.items.some(candidate => candidate.firstSeq > event.agentSeq)
         ? 'completed'
@@ -930,6 +956,7 @@ function reduceThinking(
   };
   if (backfill || snapshotSegmentFirstSeq(event) !== null) insertAgentItemBySequence(turn, item);
   else appendAgentItem(turn, item);
+  return item;
 }
 
 function reducePreamble(
@@ -1467,7 +1494,15 @@ export function reduceAgentEvent(
   }
   let projectionScopeId = textScope?.id;
   if (event.stream === 'thinking') {
-    reduceThinking(turn, event, dependencies, insertBySequence);
+    // Native item IDs alone can identify cumulative reasoning or persistence receipts.
+    const thinkingItemId = event.data.thinkingSegment === true ? eventItemId(event.data) : null;
+    const item = reduceThinking(turn, event, dependencies, insertBySequence, thinkingItemId);
+    if (thinkingItemId !== null && event.data.phase === 'end' && item?.status === 'running' &&
+      item.thinkingItemId === thinkingItemId) {
+      item.status = 'completed';
+      item.lastSeq = event.agentSeq;
+      item.updatedAt = event.timestamp;
+    }
   } else if (event.stream === 'assistant') {
     const observation = readTerminalGuardObservation(event.data);
     if (observation?.action === 'commit' || observation?.action === 'rollback') {
@@ -1482,7 +1517,12 @@ export function reduceAgentEvent(
         : null;
       if (content) content.lastTextSeq = Math.max(content.lastTextSeq ?? -1, event.agentSeq);
       const assistantItemId = eventItemId(event.data);
-      if (content && assistantItemId !== null) content.assistantItemId = assistantItemId;
+      if (content && assistantItemId !== null) {
+        if (content.assistantItemId !== assistantItemId) delete content.replyHistoryRunId;
+        content.assistantItemId = assistantItemId;
+        const replyHistoryRunId = stringValue(event.data.replyHistoryRunId);
+        if (replyHistoryRunId?.trim()) content.replyHistoryRunId = replyHistoryRunId;
+      }
       if (content && textScope) content.assistantTextScopeId = textScope.id;
       if (content && hasChatFallback) content.assistantTextSourcePending = true;
       projectionScopeId ??= content?.assistantTextScopeId;
@@ -1630,6 +1670,7 @@ export function reduceChatEvent(
   state: ChatTranscriptState,
   event: NormalizedChatEvent,
   dependencies: TranscriptReducerDependencies,
+  retainedContentItemId?: string,
 ): TranscriptReduceResult {
   if (event.runId && state.retiredDisplayRunIds.has(event.runId)) return 'ignored-run';
   if (event.runId && isTerminalRun(state, event.runId) && state.activeTurn?.runId !== event.runId) {
@@ -1695,6 +1736,7 @@ export function reduceChatEvent(
       for (const item of turn.items) {
         if (
           item.type !== 'content' ||
+          item.id === retainedContentItemId ||
           item.preambleItemId !== undefined ||
           (event.sourceSeq !== undefined && (item.lastTextSeq ?? item.lastSeq) > event.sourceSeq)
         )

@@ -10,6 +10,10 @@ import {
   normalizeTranscriptSessionKey,
   resetChatTranscriptState,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
+import {
+  readOwnedLiveReply,
+  shouldRetainOwnedReply,
+} from '@/libs/openclaw-chat/model/history/assistant-history-handoff';
 import { ChunkedMessageHistory } from '@/libs/openclaw-chat/model/history/chunked-message-history';
 import { latestHistoryWindow } from '@/libs/openclaw-chat/model/history/history-window';
 import { isPendingUserMessageMatch } from '@/libs/openclaw-chat/model/input/optimistic-user-message';
@@ -24,6 +28,7 @@ import {
   LocalCompactionStatus,
   LocalPlaceholderDraft,
   messageTimestampMs,
+  type PostFinalHistoryRequest,
   PROGRESS_CARD_GET_METHOD,
   SessionLiveState,
   SessionSelectionOptions,
@@ -149,6 +154,7 @@ export interface ChatControllerSessionContext {
   readonly cacheCurrentLiveState: (sessionKey: string) => void;
   readonly restoreLiveState: (sessionKey: string) => boolean;
   readonly clearPostFinalHistoryReload: () => void;
+  readonly schedulePostFinalHistoryReload: (sessionKey: string, request: PostFinalHistoryRequest) => void;
   readonly clearDeferredHistoryReload: () => void;
   readonly clearActiveToolHistoryCatchUp: () => void;
   readonly initializeConnectedSession: (params: {
@@ -226,11 +232,12 @@ export function cacheCurrentLiveState(
   this.cacheCurrentTurnTiming();
   this.state.transcript.historyGeneration += 1;
   this.state.transcript.revision += 1;
+  const turn = this.state.transcript.activeTurn;
   const hasUnsettledTurn =
     this.state.chatSending ||
     this.state.pendingUserMessage !== null ||
-    this.state.transcript.activeTurn?.status === 'running';
-  if (!hasUnsettledTurn && this.state.transcript.activeTurn) {
+    turn?.status === 'running';
+  if (turn && !hasUnsettledTurn && !shouldRetainOwnedReply(turn, this.state.chatMessages)) {
     this.state.transcript.activeTurn = null;
     this.state.transcript.revision += 1;
   }
@@ -767,7 +774,17 @@ export async function initializeConnectedSession(
     }
     return;
   }
+  const turn = this.state.transcript.activeTurn;
   await this.loadInitialHistory(params);
+  if (
+    turn?.status === 'final' && this.state.transcript.activeTurn === turn &&
+    !this.state.chatSending && !this.state.historyPreparationTimedOut &&
+    this.isConnectionInitializationCurrent(params) &&
+    shouldRetainOwnedReply(turn, this.state.chatMessages)
+  ) {
+    const reply = readOwnedLiveReply(turn, turn.runId);
+    if (reply) this.schedulePostFinalHistoryReload(params.sessionKey, { runId: turn.runId, replyOwner: reply.owner });
+  }
 }
 
 function restoreSelectedMessageHistory(this: ChatControllerSessionContext): void {

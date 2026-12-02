@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
+import type { ToolPresentation } from '../tools/tool-presentation';
 import {
   createProcessSummarySessionIdentity,
   ProcessSummaryTakeoverSetTracker,
@@ -9,7 +10,7 @@ import type { ProcessSummaryTimelineItem } from './project-turn-items';
 
 function summary(
   key: string,
-  options: { runId?: string; toolCallId?: string; thinking?: string } = {},
+  options: { runId?: string; toolCallId?: string; thinking?: string; presentation?: ToolPresentation } = {},
 ): ProcessSummaryTimelineItem {
   const runId = options.runId ?? 'run-1';
   return {
@@ -29,6 +30,7 @@ function summary(
             status: 'completed',
             toolCallId: options.toolCallId,
             name: 'Read',
+            presentation: options.presentation,
           },
         ]
       : [
@@ -92,6 +94,29 @@ describe('ProcessSummaryTakeoverTracker', () => {
     tracker.resolve(live.key, [live]);
 
     expect(tracker.resolve(live.key, [persisted])).toBe(persisted.key);
+  });
+
+  test('keeps the expanded ACP Tool in its native owner when the aliased Thinking group remains', () => {
+    const tracker = new ProcessSummaryTakeoverTracker();
+    const toolCallId = 'adapter-observation/read:configuration';
+    const thinking = summary('active-summary', { runId: 'client-run' });
+    const observed = summary('acp-tool', {
+      runId: 'client-run', toolCallId,
+      presentation: { observedStatus: 'completed', observedRunId: 'native-run' },
+    });
+    const active = {
+      ...thinking, items: [...thinking.items, ...observed.items], toolCount: 1,
+    };
+    const durable = summary('native-summary', {
+      runId: 'native-run', toolCallId, presentation: { displayOnly: true },
+    });
+    const unrelated = summary('unrelated-summary', {
+      runId: 'another-run', toolCallId, presentation: { displayOnly: true },
+    });
+
+    tracker.resolve(active.key, [active]);
+    expect(tracker.resolve(active.key, [thinking, unrelated, durable])).toBe(durable.key);
+    expect(tracker.resolve(durable.key, [unrelated])).toBeNull();
   });
 
   test('uses an explicit shared run ID when history carries it', () => {

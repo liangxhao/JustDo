@@ -8,6 +8,7 @@ const METHOD = 'acpx.runProgress.read';
 const SESSION_KEY = 'agent:worker:acp:one';
 const SESSION_ID = 'physical-session';
 const TOOL: AcpRunToolProgress = { id: 1, kind: 'execute', status: 'in_progress' };
+const TOOL_CALL_ID = 'acp-tool:39e96982-12f5-46ec-ae89-76597e68c36e:1';
 const document = Object.defineProperty(new EventTarget(), 'hidden', {
   configurable: true,
   get: () => false,
@@ -118,6 +119,28 @@ test('updates the output boundary even when live process rows have not changed',
   expect(progress.current).toBeNull();
 });
 
+test('updates live args and omits malformed or oversized values without dropping the tool', async () => {
+  const { progress, request } = setup();
+  const tool = { ...TOOL, toolCallId: TOOL_CALL_ID };
+  request
+    .mockResolvedValueOnce(snapshot([{ ...tool, input: '{"command":"first"}' }]))
+    .mockResolvedValueOnce(snapshot([{ ...tool, input: '{"command":"second"}' }]))
+    .mockResolvedValueOnce(snapshot([{ ...tool, input: JSON.stringify('界'.repeat(3_000)) }]))
+    .mockResolvedValueOnce(snapshot([{ ...tool, input: '{"command":' }]))
+    .mockResolvedValueOnce(snapshot([tool, { ...tool, id: 2 }]));
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(progress.current?.tools).toEqual([{ ...tool, input: { command: 'first' } }]);
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progress.current?.tools).toEqual([{ ...tool, input: { command: 'second' } }]);
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progress.current?.tools).toEqual([tool]);
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progress.current?.tools).toEqual([tool]);
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progress.current).toBeNull();
+});
+
 test('keeps known tools when a snapshot contains future kinds and statuses', async () => {
   const { progress, request } = setup();
   const tools = [
@@ -181,8 +204,11 @@ test('only the exact settled lifecycle retires a current tool snapshot immediate
 
 test('reads the exact retired tool once when the run settles before the first poll', async () => {
   const { progress, request } = setup();
-  const completed = { ...TOOL, status: 'completed' as const };
-  request.mockResolvedValue({ snapshot: null, retired: snapshot([completed]).snapshot });
+  const completed = { ...TOOL, toolCallId: TOOL_CALL_ID, status: 'completed' as const };
+  request.mockResolvedValue({
+    snapshot: null,
+    retired: snapshot([{ ...completed, input: '{"command":"omitted"}' }]).snapshot,
+  });
 
   progress.onGatewayEvent(lifecycle('start'));
   progress.onGatewayEvent(lifecycle('end', true));
@@ -198,6 +224,34 @@ test('reads the exact retired tool once when the run settles before the first po
   await vi.advanceTimersByTimeAsync(3_000);
   expect(request).toHaveBeenCalledTimes(1);
   expect(progress.current?.retired).toBe(true);
+});
+
+test.each([
+  ['same revision', 1, 'completed'],
+  ['same revision before completion was observed', 1, 'in_progress'],
+  ['changed revision', 2, 'completed'],
+  ['unavailable receipt', undefined, 'completed'],
+] as const)('hands off visible tool arguments with %s', async (_label, revision, status) => {
+  const { progress, request } = setup();
+  const tool = { ...TOOL, toolCallId: TOOL_CALL_ID, status: 'completed' as const };
+  const input = { command: 'fixture' };
+  const live = { ...tool, input, inputRevision: 1, status };
+  const receipt = Promise.withResolvers<unknown>();
+  request.mockResolvedValueOnce(snapshot([{ ...live, input: JSON.stringify(input) }])).mockReturnValueOnce(receipt.promise);
+  progress.onGatewayEvent(lifecycle('start'));
+  await vi.advanceTimersByTimeAsync(1);
+
+  progress.onGatewayEvent(lifecycle('end', true));
+  expect(progress.current).toEqual(status === 'completed' ? { runId: 'run-1', tools: [live], retired: true } : null);
+  await vi.advanceTimersByTimeAsync(650);
+  receipt.resolve({ snapshot: null, retired: revision === undefined ? undefined :
+    snapshot([{ ...tool, inputRevision: revision }]).snapshot });
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(progress.current).toEqual(revision === undefined ? null : {
+    runId: 'run-1', retired: true,
+    tools: [revision === 1 ? { ...live, status: 'completed' } : { ...tool, inputRevision: revision }],
+  });
 });
 
 test('reissues an aborted exact retired read after reattaching to the same binding', async () => {

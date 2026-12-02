@@ -79,6 +79,10 @@ import {
   type AssistantTurnTiming,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import {
+  readLatestLiveAssistantReply,
+  readReplyHistoryOwner,
+} from '@/libs/openclaw-chat/model/history/assistant-history-handoff';
+import {
   projectPersistedMessagesForActiveTurn,
   readMessageFollowingActiveTurn,
 } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
@@ -99,7 +103,7 @@ import {
   projectChatMinimapEntries,
 } from '@/libs/openclaw-chat/model/timeline/chat-minimap';
 import { coalesceAdjacentProcessSummaries } from '@/libs/openclaw-chat/model/timeline/coalesce-process-summaries';
-import { nativeAnswerSource, unfoldProcessItems } from '@/libs/openclaw-chat/model/timeline/completed-process';
+import { unfoldProcessItems } from '@/libs/openclaw-chat/model/timeline/completed-process';
 import { HistoryProcessIdentity } from '@/libs/openclaw-chat/model/timeline/history-process-identity';
 import { PersistedTimelineCache } from '@/libs/openclaw-chat/model/timeline/persisted-timeline-cache';
 import {
@@ -165,7 +169,7 @@ import {
   createToolImageArtifactReader,
   type ToolImageArtifactReader,
 } from '../gateway/history/tool-image-artifacts';
-import { resolveFullToolOutput } from '../model/tools/tool-presentation';
+import { resolveFullToolOutput, toolDisclosureIdentity } from '../model/tools/tool-presentation';
 import { chatStyles } from './justdo-chat.styles';
 import { renderMessageDiagram } from './markdown/mermaidRenderer';
 import { RichMessageControls } from './markdown/rich-message-controls';
@@ -188,7 +192,11 @@ import {
 } from './native-widget/host';
 import { getNativeWidgetPresentations } from './native-widget/presentations';
 import { NativeWidgetView } from './native-widget/view';
-import { projectAcpRunProgress } from './timeline/acp-run-progress';
+import {
+  attachRetiredAcpTools,
+  projectAcpRunProgress,
+  suppressAlreadyPresentedAcpTools,
+} from './timeline/acp-run-progress';
 import type { TerminalErrorMessage } from './timeline/terminal-error-message';
 import { EditDiffMonacoController } from './tools/edit-diff-monaco';
 import { isRawOnlyTerminalMatch, terminalSourceOmissions } from './tools/terminal-output';
@@ -275,24 +283,6 @@ function lastHistoryMessage(timeline: readonly PersistedTimelineItem[]) {
     if (item.kind === 'history-message') return item;
   }
   return undefined;
-}
-
-function attachRetiredAcpTools(
-  timeline: readonly PersistedTimelineItem[],
-  progress: AcpRunProgressSnapshot,
-): readonly PersistedTimelineItem[] {
-  for (let index = timeline.length - 1; index >= 0; index -= 1) {
-    const item = timeline[index];
-    if (item.kind === 'phase-boundary') break;
-    if (item.kind !== 'history-message') continue;
-    const answer = nativeAnswerSource(item);
-    if (!answer || (answer.runId !== progress.runId && answer.runId !== progress.clientRunId)) break;
-    const summaries = projectAcpRunProgress([], progress, { runId: answer.runId, status: 'final' })
-      .filter((row): row is ProcessSummaryTimelineItem => row.kind === 'process-summary');
-    if (summaries.length) return [...timeline.slice(0, index), ...summaries, ...timeline.slice(index)];
-    break;
-  }
-  return timeline;
 }
 
 @customElement('justdo-chat')
@@ -931,13 +921,14 @@ export class JustDoChatElement extends LitElement {
     const activeTurn = projectRetryFailureTurn(
       withFailureDetailsForDisplay(sourceActiveTurn, sourcePersistedMessages, holdCutoffNotice), hiddenActiveFailureRuns,
     );
+    const replyOwner = readReplyHistoryOwner(readLatestLiveAssistantReply(sourceActiveTurn));
     let pendingMessage = (ctrl?.state.pendingUserMessage as GatewayMessage | null) ?? null;
     const compactionOwners =
       activeTurn?.items
         .filter(item => item.type === 'compaction')
         .map(item => [item.eventId, item.historyEntryId, item.message?.__openclaw?.id]) ?? [];
     const activeTurnHistoryKey = activeTurn
-      ? `${activeTurn.runId}:${activeTurn.status}:${[...activeTurn.toolById.keys()].join(
+      ? `${activeTurn.runId}:${JSON.stringify(replyOwner ?? null)}:${activeTurn.status}:${[...activeTurn.toolById.keys()].join(
           ',',
         )}:${pendingMessage === null ? 'settled' : 'pending'}:${JSON.stringify(compactionOwners)}:${JSON.stringify(
           sourceActiveTurn?.items.filter(item => item.type === 'terminal').map(item => item.message),
@@ -950,13 +941,14 @@ export class JustDoChatElement extends LitElement {
       this.projectedActiveHistorySource = activePersistedMessages;
       this.projectedActiveTurnKey = activeTurnHistoryKey;
       this.projectedFollowingMessageId = sourceActiveTurn
-        ? readMessageFollowingActiveTurn(activePersistedMessages, sourceActiveTurn.runId)
+        ? readMessageFollowingActiveTurn(activePersistedMessages, sourceActiveTurn.runId, replyOwner)
         : null;
       this.projectedActiveMessages = projectPersistedMessagesForActiveTurn(
         activePersistedMessages,
         sourceActiveTurn,
         pendingMessage,
         activeTurn,
+        replyOwner,
       );
     }
     let messages = this.projectedActiveMessages;
@@ -1098,7 +1090,9 @@ export class JustDoChatElement extends LitElement {
           ? projectActiveTurnFooter(activeFooterTiming)
           : null;
       const activeTurnFooter = historyOwnsFooter ? null : projectedFooter;
-      const acpProgress = ctrl?.getAcpRunProgress() ?? null;
+      const acpProgress = suppressAlreadyPresentedAcpTools(
+        ctrl?.getAcpRunProgress() ?? null, historyTimeline, activeTimeline,
+      );
       const historyProgress = acpProgress?.retired && pendingMessage === null &&
         (!sourceActiveTurn || (sourceActiveTurn.status === 'final' &&
           (sourceActiveTurn.runId === acpProgress.runId || sourceActiveTurn.runId === acpProgress.clientRunId) &&
@@ -3029,7 +3023,7 @@ export class JustDoChatElement extends LitElement {
         `process:${process.id}`,
         // Live and persisted projections can assign different row IDs to the same call.
         ...(process.type === 'tool' && process.toolCallId && process.toolCallId !== process.id
-          ? [JSON.stringify([process.runId, process.toolCallId])] : []),
+          ? [toolDisclosureIdentity(process)] : []),
       ]) : []),
     ]));
   }

@@ -9,6 +9,27 @@ import { projectPersistedTimeline } from './project-history-timeline';
 import { projectTurnItems } from './project-turn-items';
 
 describe('projectPersistedTimeline', () => {
+  test('restores ACP tool arguments as display-only for an opaque call ID', () => {
+    const toolCallId = 'adapter-observation/edit:configuration';
+    const input = { path: 'config.json', oldText: 'old', newText: 'new' };
+    const message: GatewayMessage = {
+      role: 'custom', customType: 'acp-tool-activity', display: true, excludeFromContext: true,
+      __openclaw: { runId: 'native-run' },
+      content: [
+        { type: 'toolCall', id: toolCallId, name: 'edit', arguments: input },
+        { type: 'toolResult', toolCallId, toolName: 'edit', isError: false },
+      ],
+    };
+
+    expect(projectPersistedTimeline([message])).toMatchObject([{
+      kind: 'process-summary',
+      items: [{
+        type: 'tool', runId: 'native-run', toolCallId, input, status: 'completed',
+        presentation: { displayOnly: true },
+      }],
+    }]);
+  });
+
   test('filters raw native control inputs before direct-view timelines and keeps projected results', () => {
     const human: GatewayMessage = { role: 'user', content: 'Continue the original task.', __openclaw: { id: 'human' } };
     const result: GatewayMessage = {
