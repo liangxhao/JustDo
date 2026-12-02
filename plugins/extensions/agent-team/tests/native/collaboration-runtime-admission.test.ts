@@ -10,8 +10,6 @@ const proof = { ...identity, lifecycleRevision: 'revision', runtimeId: 'acp-clau
   active: true, proven: true, ownerGeneration: 'adapter-generation/run-grant', modelRef: 'acp-claude/original-model',
   verifiedUseCases: ['conversation', 'collaboration'] };
 const config = { agents: { entries: { developer: {} } } };
-const inventory = (useCases: string[]) => ({ runtimes: [{ runtimeId: 'acp-claude', registered: true,
-  verifiedUseCases: useCases, permissionModes: ['full'] }] });
 const api = (request: ReturnType<typeof vi.fn>) => ({
   runtime: { config: { current: () => config }, gateway: { request } },
 });
@@ -22,15 +20,14 @@ beforeEach(() => {
 });
 
 it('does not turn conversation-only runtime qualification into Team execution', async () => {
-  const request = vi.fn(async () => inventory(['conversation']));
+  const request = vi.fn(async () => ({ ...proof, verifiedUseCases: ['conversation'] }));
   await expect(assertNativeTeamRuntime(api(request) as never, identity, 'collaboration'))
     .rejects.toThrow('teamExecutionRuntimeNotVerified');
   expect(request).toHaveBeenCalledOnce();
 });
 
 it('requires this exact active producer in addition to the requested use-case qualification', async () => {
-  const request = vi.fn(async (method: string) => method === 'acpx.agentRuntimes.list'
-    ? inventory(['conversation', 'collaboration']) : proof);
+  const request = vi.fn(async () => proof);
   await expect(assertNativeTeamRuntime(api(request) as never, identity, 'collaboration'))
     .resolves.toMatchObject({ runtimeId: 'acp-claude', verifiedUseCases: ['conversation', 'collaboration'] });
   expect(request).toHaveBeenLastCalledWith('acpx.agentRuntimes.describeRun', {
@@ -41,12 +38,10 @@ it('requires this exact active producer in addition to the requested use-case qu
 });
 
 it('rejects a retired producer or an incarnation changed while reading its proof', async () => {
-  const request = vi.fn(async (method: string) => method === 'acpx.agentRuntimes.list'
-    ? inventory(['conversation', 'collaboration']) : { ...proof, active: false, proven: false });
+  const request = vi.fn(async () => ({ ...proof, active: false, proven: false }));
   await expect(assertNativeTeamRuntime(api(request) as never, identity, 'collaboration'))
     .rejects.toThrow('teamExecutionRuntimeNotVerified');
-  request.mockImplementation(async (method: string) => {
-    if (method === 'acpx.agentRuntimes.list') return inventory(['conversation', 'collaboration']);
+  request.mockImplementation(async () => {
     native.entry = { ...native.entry, lifecycleRevision: 'replacement' };
     return proof;
   });
@@ -76,22 +71,19 @@ it('keeps an explicit OpenClaw source independent from other configured runtime 
 });
 
 it.each(['model', 'model-use-case', 'missing-use-cases'])(
-  'does not borrow the runtime inventory discussion qualification with a %s producer mismatch', async mismatch => {
-    const request = vi.fn(async (method: string) => method === 'acpx.agentRuntimes.list'
-      ? inventory(['conversation', 'collaboration', 'discussion'])
-      : { ...proof, ...(mismatch === 'model' ? { modelRef: 'acp-claude/another-model',
+  'rejects discussion with a %s producer mismatch', async mismatch => {
+    const request = vi.fn(async (method: string) => ({ ...proof, ...(mismatch === 'model' ? { modelRef: 'acp-claude/another-model',
         verifiedUseCases: ['conversation', 'discussion'] } : mismatch === 'missing-use-cases'
-          ? { verifiedUseCases: undefined } : {}) });
+          ? { verifiedUseCases: undefined } : {}) }));
     await expect(assertNativeTeamRuntime(api(request) as never, identity, 'discussion'))
       .rejects.toThrow('teamExecutionRuntimeNotVerified');
-    expect(request.mock.calls.map(([method]) => method)).toEqual(['acpx.agentRuntimes.list', 'acpx.agentRuntimes.describeRun']);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['acpx.agentRuntimes.describeRun']);
   },
 );
 
 it('uses exact active-run discussion qualification without launching a model catalog process per tool', async () => {
-  const request = vi.fn(async (method: string) => method === 'acpx.agentRuntimes.list'
-    ? inventory(['conversation', 'collaboration', 'discussion']) : { ...proof, verifiedUseCases: ['conversation', 'discussion'] });
+  const request = vi.fn(async (method: string) => ({ ...proof, verifiedUseCases: ['conversation', 'discussion'] }));
   await expect(assertNativeTeamRuntime(api(request) as never, identity, 'discussion'))
     .resolves.toMatchObject({ verifiedUseCases: ['conversation', 'discussion'] });
-  expect(request.mock.calls.map(([method]) => method)).toEqual(['acpx.agentRuntimes.list', 'acpx.agentRuntimes.describeRun']);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(['acpx.agentRuntimes.describeRun']);
 });

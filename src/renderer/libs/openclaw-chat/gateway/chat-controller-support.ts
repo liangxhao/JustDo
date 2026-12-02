@@ -196,6 +196,7 @@ export type ChatHistorySnapshot = {
   sessionInfo?: {
     key?: string;
     sessionId?: string;
+    agentRuntime?: { id?: string };
     updatedAt?: number;
     totalTokens?: number;
     totalTokensFresh?: boolean;

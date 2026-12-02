@@ -204,6 +204,13 @@ export function initializeAgentExecutionTables(db: Database.Database): void {
 }
 
 export class AgentExecutionStore {
+  static openExisting(db: Database.Database, includeSessionBindings: boolean): AgentExecutionStore | undefined {
+    const [preferences, bindings] = tableDefinitions;
+    const existing = db.prepare('SELECT 1 FROM sqlite_master WHERE name IN (?, ?) LIMIT 1')
+      .get(preferences.name, includeSessionBindings ? bindings.name : null);
+    return existing ? new AgentExecutionStore(db) : undefined;
+  }
+
   constructor(private readonly db: Database.Database) {
     initializeAgentExecutionTables(db);
   }

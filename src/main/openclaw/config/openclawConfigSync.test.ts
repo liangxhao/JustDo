@@ -838,6 +838,22 @@ describe('OpenClaw managed ACP config', () => {
     expect(result.entries.codex).not.toHaveProperty('model');
   });
 
+  test('keeps the existing assistant when an enabled ACP target has the same ID', () => {
+    const settings = createDefaultExternalAgentSettings();
+    settings.agents.codex.enabled = true;
+    const model = 'internal/model';
+    const sync = new OpenClawConfigSync({
+      getAgents: () => [{ id: 'codex', name: 'Existing assistant', enabled: true, model }],
+      engineManager: { getStateDir: () => '/state' },
+    } as never);
+
+    const { entries } = sync['buildAgentsEntries'](model, new Set([model]), '/project', settings);
+
+    expect(entries.codex).toMatchObject({ identity: { name: 'Existing assistant' }, model: { primary: model } });
+    expect(entries.codex).not.toHaveProperty('runtime');
+    expect(buildManagedOpenClawAcpConfig(settings).allowedAgents).toContain('codex');
+  });
+
   test('reconciles managed ACP runtime owners when an external agent is toggled', () => {
     const settings = createDefaultExternalAgentSettings();
     settings.agents.codex.enabled = true;
@@ -866,9 +882,7 @@ describe('OpenClaw managed ACP config', () => {
     settings.agents.codex.enabled = true;
     const managed = buildManagedExternalAgentEntries('/managed', settings);
     const existing = { codex: { model: { primary: 'internal/model' }, workspace: '/role' } };
-    expect(() => mergeAgentEntriesWithManagedMainSettings(managed, existing))
-      .toThrow('agentExecutionTargetConflict');
-    expect(existing.codex.workspace).toBe('/role');
+    expect(mergeAgentEntriesWithManagedMainSettings(managed, existing)).toEqual(existing);
   });
 
   test('registers native ACP commands without a runtime downloader', () => {

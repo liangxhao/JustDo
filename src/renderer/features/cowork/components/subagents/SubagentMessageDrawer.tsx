@@ -99,7 +99,8 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
   const childRunning = isActiveSubagentStatus(displaySubagent?.status);
   const shouldPollStatus = childRunning || hasActiveChildTurn;
   const { conversation, send, sendDisabled, sendError, remove, deleting, deleteDisabled } =
-    useSubagentConversation({ controller, parentSessionId, sessionKey: subagentSessionKey,
+    useSubagentConversation({ controller, parentSessionId,
+      sessionKey: subagentRuntime === 'acp' ? undefined : subagentSessionKey,
       isObscured, childRunning });
   const showDeleteConfirmation = !isObscured && deleteTarget && conversation &&
     deleteTarget.productSessionId === conversation.productSessionId &&

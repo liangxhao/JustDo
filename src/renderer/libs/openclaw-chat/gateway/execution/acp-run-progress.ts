@@ -1,5 +1,8 @@
+import { getAgentExecutionRuntimeDefinition } from '@shared/agents/agentExecutionSelection';
+import { isNativeAcpSessionKey } from '@shared/openclaw/acpSessionKey';
+
 import { readAcpToolCallId } from '../../model/tools/acp-tool-activity';
-import { asRecord, type ChatState, readNonBlankString } from '../chat-controller-support';
+import { asRecord, type ChatHistorySnapshot, type ChatState, readNonBlankString } from '../chat-controller-support';
 import type { GatewayClient, GatewayEventFrame, GatewayHelloOk } from '../client';
 
 const ACP_RUN_PROGRESS_METHOD = 'acpx.runProgress.read';
@@ -12,23 +15,11 @@ const MAX_TOOL_INPUT_BYTES = 8_192;
 const MAX_THINKING_LENGTH = 16_000;
 const MAX_THINKING_SEGMENTS = 128;
 
-const TOOL_KINDS = [
-  'read',
-  'edit',
-  'delete',
-  'move',
-  'search',
-  'execute',
-  'think',
-  'fetch',
-  'switch_mode',
-  'other',
-] as const;
 const TOOL_STATUSES = ['pending', 'in_progress', 'completed', 'failed'] as const;
 
 export interface AcpRunToolProgress {
   id: number;
-  kind: (typeof TOOL_KINDS)[number];
+  kind: string;
   status: (typeof TOOL_STATUSES)[number];
   title?: string;
   target?: string;
@@ -67,10 +58,6 @@ interface RetiredRead {
   exactTerminal: boolean;
   requested: boolean;
   observedTools?: readonly AcpRunToolProgress[];
-}
-
-function isKnownValue<T extends string>(value: unknown, allowed: readonly T[]): value is T {
-  return typeof value === 'string' && (allowed as readonly string[]).includes(value);
 }
 
 function readDisplayText(value: unknown, limit: number): string | undefined {
@@ -113,15 +100,15 @@ function readSnapshot(value: unknown, scope: ReadScope, retired = false): AcpRun
       row.id < 0 ||
       ids.has(row.id) ||
       (row.toolCallId !== undefined && (!toolCallId || callIds.has(toolCallId))) ||
-      typeof row.kind !== 'string' ||
       typeof row.status !== 'string'
     ) {
       return null;
     }
     ids.add(row.id);
     if (toolCallId) callIds.add(toolCallId);
-    if (!isKnownValue(row.status, TOOL_STATUSES)) continue;
-    const kind = isKnownValue(row.kind, TOOL_KINDS) ? row.kind : 'other';
+    const status = TOOL_STATUSES.find(value => value === row.status);
+    if (!status) continue;
+    const kind = readDisplayText(row.kind, MAX_TOOL_METADATA_LENGTH) ?? 'tool';
     const title = readDisplayText(row.title, MAX_TOOL_METADATA_LENGTH);
     const target = readDisplayText(row.target, MAX_TOOL_METADATA_LENGTH);
     const afterThinkingItemId = readDisplayText(row.afterThinkingItemId, MAX_TOOL_METADATA_LENGTH);
@@ -130,7 +117,7 @@ function readSnapshot(value: unknown, scope: ReadScope, retired = false): AcpRun
     tools.push({
       id: row.id,
       kind,
-      status: row.status,
+      status,
       ...(title ? { title } : {}),
       ...(target ? { target } : {}),
       ...(toolCallId ? { toolCallId } : {}),
@@ -197,6 +184,7 @@ function sameScope(left: ReadScope | undefined, right: ReadScope | undefined): b
 export class AcpRunProgress {
   private readonly views = new Map<Document, Set<() => void>>();
   private binding?: ReadScope;
+  private managedBinding?: ReadScope;
   private scope?: ReadScope;
   private snapshot: AcpRunProgressSnapshot | null = null;
   private runId?: string;
@@ -236,6 +224,14 @@ export class AcpRunProgress {
     return sameScope(this.scope, this.readScope()) ? this.snapshot : null;
   }
 
+  setSessionInfo(sessionInfo: ChatHistorySnapshot['sessionInfo']): void {
+    const binding = this.readBinding();
+    const runtimeId = sessionInfo?.agentRuntime?.id;
+    if (!binding || !runtimeId || sessionInfo?.key !== binding.sessionKey ||
+      sessionInfo.sessionId !== binding.sessionId) return;
+    this.managedBinding = getAgentExecutionRuntimeDefinition(runtimeId)?.kind === 'acp' ? binding : undefined;
+  }
+
   private readBinding(): ReadScope | undefined {
     const state = this.getState();
     const { client, hello, sessionKey, currentSessionId, transcript } = state;
@@ -262,14 +258,23 @@ export class AcpRunProgress {
     };
   }
 
-  private readScope(binding = this.readBinding()): ReadScope | undefined {
+  private readAcpBinding(): ReadScope | undefined {
+    const binding = this.readBinding();
+    // The native ACP route identifies a child before its history has runtime metadata.
+    if (binding && (isNativeAcpSessionKey(binding.sessionKey) || sameScope(this.managedBinding, binding)))
+      return binding;
+    return undefined;
+  }
+
+  private readScope(binding = this.readAcpBinding()): ReadScope | undefined {
+    if (!binding) return undefined;
     return !this.getState().historyReadFailed && [...this.views.keys()].some(document => !document.hidden)
       ? binding
       : undefined;
   }
 
   readonly sync = (): void => {
-    const binding = this.readBinding();
+    const binding = this.readAcpBinding();
     if (!sameScope(this.binding, binding)) {
       this.binding = binding;
       this.runLink = undefined;

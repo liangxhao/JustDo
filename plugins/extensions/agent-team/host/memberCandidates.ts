@@ -6,7 +6,7 @@ import {
 } from '@app-plugin/sdk/agent-execution';
 import { PermissionMode } from '@runtime-services/sdk/permissions';
 
-import type { TeamHostGatewayRequest, TeamHostStore } from './ports';
+import type { TeamHostAgent, TeamHostGatewayRequest, TeamHostStore } from './ports';
 
 const TEAM_MEMBER_USE_CASES = [
   AgentExecutionUseCase.Collaboration,
@@ -115,19 +115,38 @@ function runtimeCapabilities(
   return { useCases, permissionAllowed: modes.includes(permissionMode), discussionDefaultModelId };
 }
 
+function pickBuiltinMembers(agents: readonly TeamHostAgent[], ids: ReadonlySet<unknown>): TeamMemberCandidate[] | null {
+  const builtin = agents.filter(agent => ids.has(agent.id) &&
+    (!agent.executionSelection || agent.executionSelection.runtimeId === AgentExecutionRuntimeId.OpenClaw));
+  return builtin.length === ids.size ? builtin.map(({ id, name, description }) => ({ id, name, description })) : null;
+}
+
 /** Candidate discovery reads configuration and inventory. Creation owns active qualification. */
 export async function discoverTeamMembers(
   store: Pick<TeamHostStore, 'listAgents' | 'listRuntimeAgents'>,
   request: TeamHostGatewayRequest,
   permissionMode: PermissionMode,
   useCase?: TeamMemberUseCase,
+  selectors?: readonly unknown[],
 ): Promise<{ available: TeamMemberCandidate[]; unavailable: TeamMemberUnavailable[] }> {
   const profiles = store.listAgents();
+  const isEligible = (agent: TeamHostAgent) => agent.enabled && agent.deletedAt == null && !agent.executionSelection?.authProfileRef;
+  const eligibleProfiles = profiles.filter(isEligible);
+  const exactIds = selectors && new Set(selectors);
+  if (exactIds?.size) {
+    const builtin = pickBuiltinMembers(eligibleProfiles, exactIds);
+    if (builtin) return { available: builtin, unavailable: [] };
+  }
   const profileIds = new Set(profiles.map(agent => agent.id));
   const agents = [
-    ...profiles,
-    ...(store.listRuntimeAgents?.() ?? []).filter(agent => !profileIds.has(agent.id)),
-  ].filter(agent => agent.enabled && agent.deletedAt == null && !agent.executionSelection?.authProfileRef);
+    ...eligibleProfiles,
+    ...(store.listRuntimeAgents?.() ?? []).filter(agent => !profileIds.has(agent.id) && isEligible(agent)),
+  ];
+  if (selectors?.length) {
+    const resolvedIds = new Set(selectors.map(value => resolveTeamMemberId(agents, value)));
+    const builtin = pickBuiltinMembers(agents, resolvedIds);
+    if (builtin) return { available: builtin, unavailable: [] };
+  }
   const external = agents.some(agent =>
     agent.executionSelection && agent.executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw);
   let rows: unknown[] | undefined;

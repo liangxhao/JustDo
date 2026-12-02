@@ -2033,18 +2033,15 @@ it('freezes all owned member choices while an unknown heterogeneous group prepar
   expect(coordinator.metadata.runtimeSelections.get(room.id, 'bob')).toMatchObject({ origin: 'legacy', selectionRevision: 0 });
   expect(coordinator.metadata.runtimeSelections.get(room.id, 'main')).toBeUndefined();
   expect(request.mock.calls.filter(([method]) => method === Gateway.ResolveExecution)).toHaveLength(2);
-  expect(request.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toEqual([
-    ['acpx.agentRuntimes.resolve', { runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' } }, { timeoutMs: 90_000 }],
-  ]);
+  expect(request.mock.calls.some(([method]) => method.startsWith('acpx.agentRuntimes.'))).toBe(false);
 });
 
 it('allows slow model resolution for heterogeneous create and send without extending reads or Stop', async () => {
   executionPreferences.set('alice', { executionSelection: { runtimeId: 'acp-claude',
     model: { kind: 'native', id: 'original-model' } }, executionRevision: 1 });
-  const modelResolution = [Gateway.ResolveExecution, 'acpx.agentRuntimes.resolve'];
   const implementation = request.getMockImplementation()!;
   request.mockImplementation(async (method, params, options) => {
-    if (modelResolution.includes(method) && (options?.timeoutMs ?? 30_000) <= 43_336)
+    if (method === Gateway.ResolveExecution && (options?.timeoutMs ?? 30_000) <= 43_336)
       throw new Error('Model resolution timed out');
     return implementation(method, params, options);
   });
@@ -2059,7 +2056,7 @@ it('allows slow model resolution for heterogeneous create and send without exten
   const longRequests = request.mock.calls.filter(([, , options]) => options);
   expect(longRequests.map(([method]) => method)).toEqual([
     Gateway.ResolveExecution, Gateway.ResolveExecution, Gateway.Prepare,
-    'acpx.agentRuntimes.resolve', Gateway.Prepare, Gateway.Start,
+    Gateway.Prepare, Gateway.Start,
   ]);
   expect(longRequests.every(([, , options]) => options.timeoutMs === 90_000)).toBe(true);
 });

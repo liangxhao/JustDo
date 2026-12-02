@@ -566,7 +566,7 @@ export const registerCoworkSessionExecutionHandlers = ({
                 },
               }
             : {}),
-          ...(selectedModelRef && !pluginSubmission
+          ...(selectedModelRef && !externalRuntime && !pluginSubmission
             ? { beforeNativeSend: async () => assertInitialModelAvailable() }
             : {}),
           onAccepted: prepared => {

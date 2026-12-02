@@ -124,12 +124,14 @@ test('paginates aliases with a scope-bound cursor and exact native offset', asyn
   );
   expect(request).toHaveBeenLastCalledWith('sessions.list', {
     archived: 'all',
+    rowMode: 'compact',
     offset: 50,
     limit: 50,
   });
   await listGatewaySubagentChildren(client(request), [root, 'alias'], undefined, second.nextCursor);
   expect(request).toHaveBeenLastCalledWith('sessions.list', {
     archived: 'all',
+    rowMode: 'compact',
     offset: 0,
     limit: 50,
   });
@@ -148,6 +150,7 @@ test('reauthorizes the parent before exposing nested children', async () => {
   });
   expect(request).toHaveBeenLastCalledWith('sessions.list', {
     archived: 'all',
+    rowMode: 'compact',
     offset: 0,
     limit: 50,
   });
@@ -167,6 +170,7 @@ test('skips unrelated pages before returning durable children without a native p
   expect(result.nextCursor).toBeUndefined();
   expect(request).toHaveBeenLastCalledWith('sessions.list', {
     archived: 'all',
+    rowMode: 'compact',
     offset: 50,
     limit: 50,
   });

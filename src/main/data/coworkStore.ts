@@ -338,7 +338,17 @@ export class CoworkStore {
   }
 
   get executionSelections(): AgentExecutionStore {
-    return this.executionSelectionStore ??= new AgentExecutionStore(this.db);
+    return this.executionSelectionStore ?? this.cacheExecutionSelections(new AgentExecutionStore(this.db));
+  }
+
+  private getExistingExecutionSelections(includeSessionBindings = false): AgentExecutionStore | undefined {
+    return this.executionSelectionStore ?? this.cacheExecutionSelections(AgentExecutionStore.openExisting(this.db, includeSessionBindings));
+  }
+
+  private cacheExecutionSelections<T extends AgentExecutionStore | undefined>(store: T): T {
+    // A caller's outer transaction can still roll back the newly created tables.
+    if (store && !this.db.inTransaction) this.executionSelectionStore = store;
+    return store;
   }
 
   beginSessionRun(input: BeginSessionRunInput): SessionRunTiming {
@@ -770,12 +780,10 @@ export class CoworkStore {
         origin: AgentExecutionSelectionOrigin.AssistantDefault };
       this.assertRuntimeAgentSelection(agentId, executionDefault.selection);
     }
-    // A missing optional preference table proves there is no saved external
-    // default. Existing tables are validated before entering the transaction.
-    const captureDefault = !forkSource && options.captureExecutionDefault !== false;
-    const preferences = executionDefault ? this.executionSelections : captureDefault && (this.executionSelectionStore || this.getOne(
-      'SELECT type FROM sqlite_master WHERE name = ?', ['agent_execution_preferences'],
-    )) ? this.executionSelections : undefined;
+    const captureDefault = !executionDefault && !forkSource && options.captureExecutionDefault !== false;
+    const preferences = executionDefault && executionDefault.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw
+      ? this.executionSelections
+      : captureDefault ? this.getExistingExecutionSelections() : undefined;
     const create = (): CoworkSession => {
       const preference = executionDefault
         ? { selection: executionDefault.selection, revision: executionDefault.sourceRevision }
@@ -874,11 +882,7 @@ export class CoworkStore {
   }
 
   getSessionExecutionBinding(id: string) {
-    if (!this.executionSelectionStore && !this.getOne(
-      'SELECT type FROM sqlite_master WHERE name IN (?, ?) LIMIT 1',
-      ['agent_execution_preferences', 'session_execution_bindings'],
-    )) return null;
-    return this.executionSelections.getSessionBinding(id);
+    return this.getExistingExecutionSelections(true)?.getSessionBinding(id) ?? null;
   }
 
   getSession(id: string): CoworkSession | null {
@@ -1661,9 +1665,7 @@ export class CoworkStore {
     if (Object.keys(aliases).length === 0) {
       return { agents: 0, sessions: 0, runtimeSettings: 0 };
     }
-    const executionSelections = this.executionSelectionStore || this.getOne(
-      'SELECT type FROM sqlite_master WHERE name = ?', ['agent_execution_preferences'],
-    ) ? this.executionSelections : undefined;
+    const executionSelections = this.getExistingExecutionSelections();
 
     return this.db.transaction(() => {
       let agentChanges = 0;
@@ -1750,9 +1752,9 @@ export class CoworkStore {
   saveAgentProfile(rawInput: AgentProfileInput & { id: string }): Agent {
     this.assertAgentProfileWritable(rawInput.id);
     const input = { ...normalizeAgentProfileExecutionSelection(rawInput), id: rawInput.id };
-    // Initialize optional schema before the profile transaction, whose rollback
-    // must not leave a cached preference store referring to rolled-back tables.
-    const executionSelections = this.executionSelections;
+    const selection = input.executionSelection;
+    // Reuse any existing store across the profile reads in this transaction.
+    const executionSelections = selection ? this.executionSelections : this.getExistingExecutionSelections();
     return this.db.transaction(() => {
       const existing = this.getAgent(input.id);
       if (existing?.deletedAt) throw new Error('agentUnavailable');
@@ -1787,10 +1789,10 @@ export class CoworkStore {
           .prepare('UPDATE agents SET is_default = ? WHERE id = ?')
           .run(Number(input.isDefault), input.id);
       }
-      if (input.executionSelection !== undefined) {
-        executionSelections.savePreference({
+      if (selection) {
+        executionSelections!.savePreference({
           agentId: input.id,
-          selection: input.executionSelection,
+          selection,
           expectedRevision: input.executionRevision ?? 0,
         });
       }
@@ -1845,9 +1847,11 @@ export class CoworkStore {
 
     const rows = this.getAll<AgentRow>(`
       SELECT * FROM agents ORDER BY is_default DESC, created_at ASC
-    `);
+    `).filter(row => !hasRuntimeAgentRowIdentity(row));
+    if (rows.length === 0) return [];
 
-    return rows.filter(row => !hasRuntimeAgentRowIdentity(row)).map(row => this.mapAgentRow(row));
+    const executionSelections = this.getExistingExecutionSelections();
+    return rows.map(row => this.mapAgentRow(row, executionSelections));
   }
 
   /** Settings-owned runtime identities are candidates, not native qualification receipts. */
@@ -1951,7 +1955,7 @@ export class CoworkStore {
         createdAt: row.created_at, updatedAt: row.updated_at };
     }
     if (!row) return null;
-    return this.mapAgentRow(row);
+    return this.mapAgentRow(row, this.getExistingExecutionSelections());
   }
 
   updateAgent(id: string, updates: UpdateAgentRequest): Agent | null {
@@ -2016,10 +2020,8 @@ export class CoworkStore {
     is_default: number;
     created_at: number;
     updated_at: number;
-  }): Agent {
-    const executionPreference = this.executionSelectionStore || this.getOne(
-      'SELECT type FROM sqlite_master WHERE name = ?', ['agent_execution_preferences'],
-    ) ? this.executionSelections.getPreference(row.id) : null;
+  }, executionSelections: AgentExecutionStore | undefined): Agent {
+    const executionPreference = executionSelections?.getPreference(row.id);
     let skillIds: string[] = [];
     try {
       skillIds = JSON.parse(row.skill_ids);

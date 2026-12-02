@@ -761,11 +761,14 @@ test('saves typed execution preferences with the profile and preserves them for 
   const profile = { id: 'review', name: 'Review', description: '', icon: '', model: '',
     enabled: true, isDefault: false };
   const selection = { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'Vendor/Model' } };
+  store.saveAgentProfile(profile);
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE name IN ('agent_execution_preferences', 'session_execution_bindings')").all())
+    .toEqual([]);
   const saved = store.saveAgentProfile({ ...profile, executionSelection: selection, executionRevision: 0 });
 
   expect(saved).toMatchObject({ executionSelection: selection, executionRevision: 1 });
   expect(store.listAgents()).toContainEqual(saved);
-  expect(store.saveAgentProfile({ ...profile, name: 'Renamed' }))
+  expect(new CoworkStore(db).saveAgentProfile({ ...profile, name: 'Renamed' }))
     .toMatchObject({ name: 'Renamed', executionSelection: selection, executionRevision: 1 });
   expect(() => store.saveAgentProfile({ ...profile, name: 'Stale', executionSelection: selection,
     executionRevision: 0 })).toThrow('agentExecutionRevisionConflict');
@@ -1030,6 +1033,31 @@ test('creates a fresh member from a fixed selection instead of the latest assist
     execution: { selection: { runtimeId: 'openclaw', model: { kind: 'native', id: 'invalid' } },
       sourceRevision: 7, origin: 'assistant-default' } })).toThrow();
   expect(store.listSessions()).toHaveLength(before);
+});
+
+test('keeps optional execution tables out of builtin member creation and recovers from outer transaction rollback', () => {
+  store.saveAgentProfile({ id: 'main', name: 'Main', description: '', model: '', icon: '',
+    enabled: true, isDefault: true });
+  const intent = { title: 'Member', cwd: '/tmp', agentId: 'main', execution: {
+    selection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' as const } },
+    sourceRevision: null, origin: 'assistant-default' as const,
+  } };
+  const optionalTables = db.prepare("SELECT name FROM sqlite_master WHERE name IN ('agent_execution_preferences', 'session_execution_bindings')");
+  const builtin = store.createSessionWithExecution(intent);
+  expect(optionalTables.all()).toEqual([]);
+
+  const external = { ...intent, execution: { ...intent.execution,
+    selection: { ...intent.execution.selection, runtimeId: 'acp-claude' },
+  } };
+  expect(() => db.transaction(() => {
+    store.createSessionWithExecution(external);
+    throw new Error('Abort member creation');
+  })()).toThrow('Abort member creation');
+
+  expect(optionalTables.all()).toEqual([]);
+  expect(store.getSessionExecutionBinding(builtin.id)).toBeNull();
+  const member = store.createSessionWithExecution(external);
+  expect(store.getSessionExecutionBinding(member.id)?.selection).toEqual(external.execution.selection);
 });
 
 test('atomically retains a plugin policy requirement and its resolved default model', () => {

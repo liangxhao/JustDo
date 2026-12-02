@@ -120,12 +120,6 @@ export const mergeAgentEntriesWithManagedMainSettings = (
     ...managedEntries,
     ...unmanagedExistingEntries,
   };
-  for (const [agentId, entry] of Object.entries(managedEntries)) {
-    if (!externalAgentIds.has(agentId)) continue;
-    if (!isRecord(entry) || !isRecord(entry.runtime) || entry.runtime.type !== 'acp') continue;
-    if (Object.hasOwn(unmanagedExistingEntries, agentId)) throw new Error('agentExecutionTargetConflict');
-    entries[agentId] = entry;
-  }
   // Authentication sync preserves native settings, but managed role homes and
   // inheritance from agents.defaults.cwd must match normal settings sync.
   for (const [agentId, entry] of Object.entries(managedEntries)) {

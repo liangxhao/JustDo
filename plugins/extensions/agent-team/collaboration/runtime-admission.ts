@@ -29,16 +29,11 @@ export async function assertNativeTeamRuntime(
       !(entry.lifecycleRevision === null || (typeof entry.lifecycleRevision === 'string' && entry.lifecycleRevision)))
     throw new Error('teamExecutionRuntimeNotVerified');
   const runtimeId = override!;
-  const permissionMode = ({ guarded: 'ask', workspace: 'auto', full: 'full' } as Record<string, string>)[entry.permissionMode ?? ''];
-  const rpc = <T>(method: string, params: Record<string, unknown>) =>
-    api.runtime.gateway.request<T>(method, params, { scopes: ['operator.read'] });
-  const inventory = await rpc('acpx.agentRuntimes.list', {});
-  if (typeof entry.modelOverride !== 'string' || !entry.modelOverride || entry.providerOverride !== runtimeId)
+  if (entry.permissionMode !== 'full' || !entry.modelOverride || entry.providerOverride !== runtimeId)
     throw new Error('teamExecutionRuntimeNotVerified');
-  const evidence = assertTeamRuntimeUseCase(inventory, runtimeId, useCase, permissionMode);
-  const producer = await rpc<Record<string, unknown>>('acpx.agentRuntimes.describeRun', {
+  const producer = await api.runtime.gateway.request<Record<string, unknown>>('acpx.agentRuntimes.describeRun', {
     runtimeId, sessionKey: identity.sessionKey, sessionId: identity.sessionId, runId: identity.runId,
-  });
+  }, { scopes: ['operator.read'] });
   const current = read();
   const producerUseCases = producer.verifiedUseCases;
   if (producer.active !== true || producer.proven !== true || typeof producer.ownerGeneration !== 'string' ||
@@ -51,5 +46,5 @@ export async function assertNativeTeamRuntime(
       current.agentRuntimeOverride !== runtimeId || current.permissionMode !== entry.permissionMode ||
       current.providerOverride !== entry.providerOverride || current.modelOverride !== entry.modelOverride)
     throw new Error('teamExecutionRuntimeNotVerified');
-  return { ...evidence, verifiedUseCases: evidence.verifiedUseCases.filter(kind => producerUseCases.includes(kind)) };
+  return { runtimeId, verifiedUseCases: Object.values(AgentExecutionUseCase).filter(kind => producerUseCases.includes(kind)) };
 }

@@ -67,8 +67,12 @@ it('returns discussion qualification for the selected attested model without pro
   expect((await registry.resolve({ runtimeId: 'acp-codex', model: { kind: 'native', id: 'gpt-5.4' } })).verifiedUseCases)
     .toEqual(['conversation', 'collaboration']);
   cliVersion = 'codex-cli 0.166.0-alpha.6';
-  expect((await registry.resolve({ runtimeId: 'acp-codex', model: { kind: 'native', id: 'gpt-5.4' } })).verifiedUseCases)
-    .toContain('discussion');
+  const discussion = { runtimeId: 'acp-codex', model: { kind: 'native', id: 'gpt-5.4' },
+    reuseVerifiedModelFor: 'discussion' } as const;
+  const upgraded = await registry.resolve(discussion);
+  expect(upgraded.verifiedUseCases).toContain('discussion');
+  expect(upgraded).not.toHaveProperty('reused');
+  await expect(registry.resolve(discussion)).resolves.toMatchObject({ reused: true });
   expect((await registry.resolve({ runtimeId: 'acp-claude', model: { kind: 'native', id: 'sonnet' } })).verifiedUseCases)
     .toContain('discussion');
   expect((await registry.resolve({ runtimeId: 'acp-claude', model: { kind: 'native', id: 'opus' } })).verifiedUseCases)
@@ -131,6 +135,10 @@ it('publishes qualification only after actual native policy transport and model 
   });
   expect(close).toHaveBeenCalledOnce();
   expect(shutdown).toHaveBeenCalledOnce();
+  await expect(registry.resolve({ runtimeId: 'acp-claude',
+    model: { kind: 'native', id: 'exact-default' }, reuseVerifiedModelFor: 'conversation',
+  })).resolves.toMatchObject({ modelRef: 'acp-claude/exact-default', reused: true });
+  expect(createHarnessRuntime).toHaveBeenCalledOnce();
   expect(
     registerAgentHarness.mock.calls[0][0].supports({
       requestedRuntime: 'acp-claude',
@@ -143,8 +151,10 @@ it('publishes qualification only after actual native policy transport and model 
     registry.resolve({
       runtimeId: 'acp-claude',
       model: { kind: 'native', id: 'unknown-selection' },
+      reuseVerifiedModelFor: 'conversation',
     }),
   ).rejects.toThrow('cannot be resolved');
+  expect(createHarnessRuntime).toHaveBeenCalledTimes(2);
   currentModelId = 'default';
   await expect(
     registry.resolve({

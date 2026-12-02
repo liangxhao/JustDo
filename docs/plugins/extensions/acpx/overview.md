@@ -19,6 +19,9 @@ adapter processes, isolated adapter state, and permission mediation.
   The packaged entry imports separate runtime modules only when an ACP operation,
   explicit diagnostic, or Pi catalog operation needs them. Diagnostic errors use
   the native redactor before the RPC replies.
+- Standalone ACP progress registers its event observer at startup. The native
+  history writer and its session-store dependencies load when an owned ACP run
+  closes with eligible terminal tool observations.
 - Runtime chunks locate bundled adapters and the stdio tool bridge from the ACPX
   plugin root. Assembly compiles the Claude and Codex policy workers separately
   and preserves dependency package layout for native resources such as the
@@ -74,7 +77,9 @@ diagnostics. Ordinary-session harnesses use explicit runtime/provider identities
 they do not replace an assistant ID with an ACP target or spawn a subagent.
 The read-only `acpx.agentRuntimes.list` inventory reports registration separately
 from verified use cases and permission modes. `resolve` checks the versioned native
-policy and model catalog before a session can be prepared. After discovery and
+policy and model catalog before a session can be prepared. For an exact model,
+`reuseVerifiedModelFor` allows reuse only when that model already qualifies for
+the requested use case under the current backend and configuration. After discovery and
 transport cleanup complete, Gateway catalog and harness registrations can read
 the verified models for the active ACPX backend and matching configuration.
 The observation is in memory and expires with its owner. `describeRun` requires

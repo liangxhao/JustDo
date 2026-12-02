@@ -1401,8 +1401,7 @@ export class OpenClawConfigSync {
     const agents = this.getAgents?.() ?? [];
     const mainAgent = agents.find(agent => agent.id === 'main');
     const externalEntries = buildManagedExternalAgentEntries(mainWorkspaceDir, externalAgentSettings);
-    if (agents.some(agent => Object.hasOwn(externalEntries, normalizeOpenClawAgentId(agent.id))))
-      throw new Error('agentExecutionTargetConflict');
+    const protectedAgentIds = new Set(agents.map(agent => normalizeOpenClawAgentId(agent.id)));
 
     const list = [
       mainAgent
@@ -1420,9 +1419,9 @@ export class OpenClawConfigSync {
         agents,
         fallbackPrimaryModel: defaultPrimaryModel,
       }),
-      ...Object.entries(
-        externalEntries,
-      ).map(([id, entry]) => ({ id, ...entry })),
+      ...Object.entries(externalEntries)
+        .filter(([id]) => !protectedAgentIds.has(id))
+        .map(([id, entry]) => ({ id, ...entry })),
     ];
 
     const entries = Object.fromEntries(
@@ -1450,7 +1449,7 @@ export class OpenClawConfigSync {
 
     return { ownership: 'explicit', entries: projectRuntimeAgentEntries({
       stateDir: this.engineManager.getStateDir(), settings: externalAgentSettings, entries,
-      protectedAgentIds: new Set(agents.map(agent => normalizeOpenClawAgentId(agent.id))),
+      protectedAgentIds,
     }) as Record<string, Record<string, unknown>> };
   }
 

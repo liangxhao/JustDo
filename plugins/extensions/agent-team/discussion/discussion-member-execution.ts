@@ -4,7 +4,7 @@ import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
 import { getSessionEntry, patchSessionEntry, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { DiscussionMemberExecution } from '../contracts/discussionExecution';
-import { assertTeamRuntimeUseCase, verifyTeamRuntimeUseCase } from '../contracts/runtimeAdmission';
+import { assertTeamRuntimeUseCase, resolveTeamRuntimeSelection } from '../contracts/runtimeAdmission';
 import { type TeamDiscussionRoom,teamDiscussionSessionKey } from '../contracts/teamDiscussion';
 import type { PreparedDiscussionMember } from './discussion-execution';
 import { captureDiscussionSourcePolicy, discussionExecutionPolicyFingerprint,
@@ -39,12 +39,9 @@ export async function resolveDiscussionExecution(api: OpenClawPluginApi, input: 
     if (!resolved.provider || !resolved.model) throw new Error('teamExecutionSelectionInvalid');
     return { runtimeId: selection.runtimeId, modelRef: `${resolved.provider}/${resolved.model}` };
   }
-  if (selection.model.kind === 'provider') throw new Error('teamExecutionSelectionInvalid');
-  const inventory = await rpc(api, 'acpx.agentRuntimes.list', {});
-  const resolved = await verifyTeamRuntimeUseCase({ inventory, selection, useCase: AgentExecutionUseCase.Discussion,
+  const { runtimeId, modelRef } = await resolveTeamRuntimeSelection({ selection, useCase: AgentExecutionUseCase.Discussion,
     permissionMode: input.permissionMode, resolve: params => rpc(api, 'acpx.agentRuntimes.resolve', params) });
-  if (!resolved.modelRef) throw new Error('teamExecutionSelectionInvalid');
-  return { runtimeId: resolved.runtimeId, modelRef: resolved.modelRef };
+  return { runtimeId, modelRef };
 }
 
 const productPermissionModes: Readonly<Record<string, string>> = { guarded: 'ask', workspace: 'auto', full: 'full' };
@@ -74,15 +71,13 @@ export async function verifyDiscussionMemberRuntime(
   if (runtimeId === AgentExecutionRuntimeId.OpenClaw) return;
   const modelId = nativeModelId(runtimeId, expectedModelRef);
   const productMode = productPermissionModes[permissionMode] ?? '';
-  const inventory = await rpc(api, 'acpx.agentRuntimes.list', {});
   assertCurrent();
-  if (hasCurrentDiscussionModel(inventory, runtimeId, modelId, productMode)) return;
-  // Direct callers can qualify an exact model without a prior product-side probe.
-  await verifyTeamRuntimeUseCase({ inventory,
+  await resolveTeamRuntimeSelection({
     selection: { runtimeId, model: { kind: 'native', id: modelId } },
     expectedModelRef, useCase: AgentExecutionUseCase.Discussion,
     permissionMode: productMode,
     resolve: params => rpc(api, 'acpx.agentRuntimes.resolve', params) });
+  assertCurrent();
 }
 
 /** Read-only check at dispatch. The run factory still attests the live CLI and exact active model. */

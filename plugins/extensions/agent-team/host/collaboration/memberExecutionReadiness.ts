@@ -6,7 +6,7 @@ import { APP_GATEWAY_REQUEST_TIMEOUT_MAX_MS } from '@app-plugin/sdk/main';
 
 import { CollaborationGateway, type CollaborationRoom } from '../../contracts/collaboration';
 import { parseCollaborationSourceSafety, type CollaborationSourceSafety } from '../../contracts/collaborationSourceSafety';
-import { verifyTeamRuntimeUseCase } from '../../contracts/runtimeAdmission';
+import { resolveTeamRuntimeSelection } from '../../contracts/runtimeAdmission';
 import type { TeamHostGatewayRequest, TeamHostSession, TeamHostStore } from '../ports';
 
 const policy = (row: TeamHostSession | null) => row && JSON.stringify([
@@ -108,9 +108,7 @@ export async function readCollaborationMemberReadiness(input: {
   if (!input.source) throw new Error('teamCollaborationSourcePolicyUnsupported');
   const sourceSafety = await readCollaborationSourceSafety({ source: input.source,
     request: input.request, assertCurrent, expected: input.sourceSafety });
-  const inventory = await input.request('acpx.agentRuntimes.list', {});
-  assertCurrent();
-  await verifyTeamRuntimeUseCase({ inventory, selection: binding.selection, expectedModelRef: fixed.modelRef,
+  await resolveTeamRuntimeSelection({ selection: binding.selection, expectedModelRef: fixed.modelRef,
     useCase: AgentExecutionUseCase.Collaboration, permissionMode: product.permissionMode,
     resolve: params => resolveCollaborationRuntimeModel(input.request, params, input.expiresAt) });
   assertCurrent();

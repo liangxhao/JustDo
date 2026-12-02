@@ -1,11 +1,10 @@
 import type { OpenClawPluginApi } from '../runtime-api.js';
 import type { registerManagedAgentHarnesses } from './agent-runtime-registration.js';
-import { MANAGED_ACP_TARGETS } from './harness/managed-targets.js';
 
 export const AGENT_RUNTIMES_LIST_METHOD = 'acpx.agentRuntimes.list';
-export const RUNTIME_NOT_VERIFIED_REASON = 'runtime-not-verified';
 
-type ManagedUseCase = 'conversation' | 'collaboration' | 'discussion' | 'organizer';
+const USE_CASES = ['conversation', 'collaboration', 'discussion', 'organizer'] as const;
+export type ManagedUseCase = typeof USE_CASES[number];
 type ManagedPermission = 'ask' | 'auto' | 'full';
 
 export interface ManagedAgentRuntimeDescriptor {
@@ -24,22 +23,10 @@ export interface ManagedAgentRuntimeDescriptor {
   reason?: string;
 }
 
-/** Candidates are configuration choices, never evidence that an executor is admitted. */
-export function listManagedAgentRuntimeCandidates(): ManagedAgentRuntimeDescriptor[] {
-  return MANAGED_ACP_TARGETS.map(target => ({
-    runtimeId: `acp-${target}`,
-    target,
-    registered: false,
-    verifiedUseCases: [],
-    permissionModes: [],
-    reason: RUNTIME_NOT_VERIFIED_REASON,
-  }));
-}
-
 /** This read must not initialize ACP, probe a login, or activate a harness. */
 export function registerAgentRuntimeCandidates(
   api: OpenClawPluginApi,
-  registry?: ReturnType<typeof registerManagedAgentHarnesses>,
+  registry: ReturnType<typeof registerManagedAgentHarnesses>,
 ): void {
   api.registerGatewayMethod(
     AGENT_RUNTIMES_LIST_METHOD,
@@ -56,7 +43,7 @@ export function registerAgentRuntimeCandidates(
         });
         return;
       }
-      respond(true, { runtimes: registry?.list() ?? listManagedAgentRuntimeCandidates() });
+      respond(true, { runtimes: registry.list() });
     },
     { scope: 'operator.read' },
   );
@@ -88,15 +75,7 @@ export function registerAgentRuntimeCandidates(
         sessionId: string;
         runId: string;
       };
-      respond(
-        true,
-        registry?.describeRun(request) ?? {
-          ...request,
-          lifecycleRevision: null,
-          active: false,
-          proven: false,
-        },
-      );
+      respond(true, registry.describeRun(request));
     },
     { scope: 'operator.read' },
   );
@@ -108,10 +87,12 @@ export function registerAgentRuntimeCandidates(
       if (
         !value ||
         Array.isArray(value) ||
-        Object.keys(value).sort().join(',') !== 'model,runtimeId' ||
+        Object.keys(value).some(key => key !== 'model' && key !== 'runtimeId' && key !== 'reuseVerifiedModelFor') ||
         typeof value.runtimeId !== 'string' ||
         !model ||
         Array.isArray(model) ||
+        (value.reuseVerifiedModelFor !== undefined &&
+          (model.kind !== 'native' || !USE_CASES.includes(value.reuseVerifiedModelFor as ManagedUseCase))) ||
         !(
           (model.kind === 'runtime-default' && Object.keys(model).length === 1) ||
           (model.kind === 'native' &&
@@ -129,13 +110,13 @@ export function registerAgentRuntimeCandidates(
         return;
       }
       try {
-        if (!registry) throw new Error('The managed runtime registry is unavailable.');
         respond(
           true,
           await registry.resolve(
             value as {
               runtimeId: string;
               model: { kind: 'native'; id: string } | { kind: 'runtime-default' };
+              reuseVerifiedModelFor?: ManagedUseCase;
             },
           ),
         );

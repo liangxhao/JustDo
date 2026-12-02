@@ -1743,28 +1743,21 @@ test('keeps a follow-up turn visible when return history still lacks the active 
   ]);
 });
 
-test.each([
-  '/exec gateway full off',
-  '/elevated full',
-  '/config set tools.exec.mode full',
-  '/config: set tools.exec.mode full',
-  '/cron list',
-  '/nodes',
-  '/openclaw repair',
-  '/plugin list',
-  '/restart',
-  '/update',
-])('does not send the app-managed command %s to Gateway', async message => {
-  const request = vi.fn();
+test('sends an app-managed slash command as literal chat text', async () => {
+  const message = '/config: set tools.exec.mode full';
+  const request = vi.fn().mockResolvedValue({ runId: 'run-1', status: 'started' });
   const controller = new ChatController();
   controller.state.client = { request } as never;
   controller.state.connected = true;
   controller.state.sessionKey = 'agent:main:justdo:session-1';
 
-  await expect(controller.sendMessage(message)).rejects.toThrow('managed by the app');
+  await controller.sendMessage(message);
 
-  expect(request).not.toHaveBeenCalled();
-  expect(controller.state.chatMessages).toEqual([]);
+  expect(request).toHaveBeenCalledWith('chat.send', expect.objectContaining({
+    message,
+    suppressCommandInterpretation: true,
+  }));
+  expect(controller.state.chatMessages).toEqual([expect.objectContaining({ role: 'user', content: message })]);
 });
 
 test('does not apply history when the session changes during native detail hydration', async () => {

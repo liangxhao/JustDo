@@ -26,11 +26,11 @@ Main complete 通知携带明确状态，运行快照携带正 revision；字段
 
 ### 普通会话的执行运行时
 
-OpenClaw 继续拥有会话、执行与 transcript；助手选择的是普通 Agent Harness，而非另一个产品后端。可选 ACPX 插件通过公开 SDK 注册显式运行时，使用 `sessions.create` 的 model/agentRuntime 原子准备。应用模型与 ACP native 模型分别处理，未知或不兼容模型不能回落到另一运行时。无固定产品绑定的外部原生会话、未验收的外部复制/分叉入口拒绝继续执行，不根据当前助手偏好补造历史选择。
+OpenClaw 拥有会话、执行和 transcript。可选 ACPX 插件通过公开 SDK 注册普通 Agent Harness，使用 `sessions.create` 原子固定模型和运行时。应用模型与 ACP native 模型分别处理，未知或不兼容模型不能回落到另一运行时。无固定产品绑定的 ACP 原生会话和未验收的 ACP 复制、分叉入口拒绝继续执行，历史运行时选择以原有绑定为准。
 
-`acpx.agentRuntimes.list` 是无进程探测的只读注册/用途目录；`resolve` 负责所属适配器的 CLI 政策版本、账号与模型目录检查，解析后再校验当前用途及权限模式。继续既有会话时重新检查固定模型，不能重新解析变化后的默认。`describeRun` 只证明精确 runtimeId/key/SID/runId 对应的当前 producer，不返回令牌或用最新运行代替指定运行。目录、模型准备和运行证明分别服务不同边界。
+`acpx.agentRuntimes.list` 是无进程探测的只读注册和用途目录。主会话准备直接请求所属适配器的 `resolve`，由它检查 CLI 政策版本、账号和模型目录，调用方用返回结果确认用途及权限模式。续聊携带固定模型；所属适配器只在当前目录已验证该精确模型时复用结果，否则重新解析原模型。`describeRun` 只证明精确 runtimeId/key/SID/runId 对应的当前 producer。主会话的 ACP 绑定检查按已登记的 ACP 运行时和原生 ACP 身份触发。普通历史续聊复用已读出的精确原生会话。
 
-适配器的目录缓存不等于原生模型发布。准备 owner 必须先调用公开 `models.list({agentId,provider,refresh:true})` 发布该助手的原生目录，并核对固定 provider/model 存在，再创建原生会话。native ID 为 `default` 且无法解析时拒绝准备，不猜测底层模型或换用应用 Provider。
+首次创建原生会话，以及冷启动后重新解析固定模型时，准备 owner 调用 `models.list({agentId,provider,refresh:true})` 发布该助手的原生目录并核对精确模型。已有会话在适配器目录已就绪时复用固定模型，当前模型资格由原生执行入口校验。native ID 为 `default` 且无法解析时拒绝准备，不猜测底层模型或换用应用 Provider。
 
 ```mermaid
 flowchart TB
@@ -410,7 +410,7 @@ Gateway 运行期间不执行同步编译缓存序列化，缓存由 launcher �
 
 Main 仅记录准备 RPC 耗时与可用布尔值，不记录描述符、错误正文或截图；该耗时含 RPC 和宿主准备，不等同于 agent 内纯能力探测耗时。
 
-运行状态、侧栏原生会话发现和配置变更后的模型修复扫描使用原生 `sessions.list` 的 `rowMode: compact`，省略能力目录、插件状态等详情字段；需要完整能力或权限事实时仍使用 `sessions.describe`。省略字段表示未知，不是清除回执。子任务列表仍读取完整行以保留 ACP runtime 分类。侧栏并发刷新只保留一个在途目录读取和一个共享后续读取；在读取期间到达的请求等待后续新读取，完成结果不缓存，不复制 transcript 或建立第二份目录权威。
+运行状态、子任务列表、侧栏原生会话发现和配置变更后的模型修复扫描使用原生 `sessions.list` 的 `rowMode: compact`，省略能力目录、插件状态等详情字段；需要完整能力或权限事实时仍使用 `sessions.describe`。省略字段表示未知，不是清除回执。侧栏并发刷新只保留一个在途目录读取和一个共享后续读取；在读取期间到达的请求等待后续新读取，完成结果不缓存，不复制 transcript 或建立第二份目录权威。
 
 Renderer 将会话变更通知按固定 100 ms 窗口合并，读取期间的通知在完成后再刷新一次；手动读取不等待该窗口，清理监听时取消排队并淘汰旧结果。运行状态的并发强制刷新也共享一个后续读取，完整分页要求合并为更强的要求，原有快照代次校验及有效期保持不变。
 
@@ -686,7 +686,7 @@ Gateway 只读核对 `sessions.describe.goalContinuation.lastAccepted` 与当前
 
 Plan-mode 通过原生 session extension、turn hook、工具和 scoped RPC 实现。Main 持久化计划文件及 handoff，批准后用原生 reset 建立实施上下文；这是产品交接，不是另一套原生恢复状态机。
 
-子任务查询分页读取 `sessions.list({ archived:'all' })`。普通子任务使用 `spawnedBy`。带有受信创建来源的可见子会话使用持久 `parentSessionKey` 组织详情导航，使其在控制关系到期后仍可打开。聊天卡片通过 `sessions.describe` 精确读取已知子会话，并核对直接父级、原生会话 ID 和当前连接。OpenClaw 的原生会话投影拥有委派执行与控制归属。
+子任务查询分页读取 `sessions.list({ archived:'all', rowMode:'compact' })`。普通子任务使用 `spawnedBy`。带有受信创建来源的可见子会话使用持久 `parentSessionKey` 组织详情导航，使其在控制关系到期后仍可打开。列表按原生 ACP 会话命名空间识别 ACP 委派。聊天卡片通过 `sessions.describe` 精确读取已知子会话，并核对直接父级、原生会话 ID 和当前连接。完整详情可识别普通会话键上 Gateway 明确投影的 ACPX 绑定。OpenClaw 的原生会话投影拥有委派执行与控制归属。
 
 浏览列表校验分页和会话键，可选模型展示字段异常时省略该字段。对当前认证连接上可确认的插件重载或会话数据准备拒绝，浏览读取最多重试两次，共用 10 秒恢复预算。根列表重试从第一页开始，并在刷新代次变化时停止旧读取。界面根据连接、超时、引擎拒绝或数据异常等原因提供提示。
 

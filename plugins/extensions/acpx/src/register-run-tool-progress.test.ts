@@ -28,9 +28,10 @@ function setup() {
   const backendOwner = vi.fn(() => ({}));
   backendOwner.mockReturnValue({});
   const config = { acp: { enabled: true, allowedAgents: ['codex'] } };
+  const readConfig = vi.fn(() => config);
   const capture = registerRunToolProgress({
     lifecycle: { onDispose },
-    runtime: { agent: { session: { getSessionEntry: readEntry } }, config: { current: () => config },
+    runtime: { agent: { session: { getSessionEntry: readEntry } }, config: { current: readConfig },
       events: { onAgentEvent } },
     registerGatewayMethod: register,
   } as never, backendOwner, () => [], () => false);
@@ -62,12 +63,12 @@ function setup() {
     mode: 'prompt',
     text: 'Fixture',
   }, agent)?.observe;
-  return { nativeEntry, read, readEntry, event, backendOwner, capture, claimTransport, config,
+  return { nativeEntry, read, readEntry, readConfig, event, backendOwner, capture, claimTransport, config,
     dispose: onDispose.mock.calls[0][0] };
 }
 
 it('reads compact in-flight ACP tools by verified run and stops exposing them after exact settlement', async () => {
-  const { read, readEntry, event, claimTransport } = setup();
+  const { read, readEntry, readConfig, event, claimTransport } = setup();
   const command = 'printf "private fixture note"';
   const tool = { type: 'tool_call' as const, toolCallId: 'adapter-private-id',
     tag: 'tool_call', kind: 'execute' as const, title: command, status: 'in_progress' as const,
@@ -98,15 +99,17 @@ it('reads compact in-flight ACP tools by verified run and stops exposing them af
   const finished = { id: 1, kind: 'execute', status: 'completed', title: 'Bash', toolCallId: opaqueCallId,
     inputRevision: 1 };
   const tools = [{ ...finished, input: JSON.stringify({ command }) },
-    { id: 2, kind: 'other', status: 'in_progress', toolCallId: opaqueCallId,
+    { id: 2, kind: 'tool', status: 'in_progress', toolCallId: opaqueCallId,
       input: '{"query":"private fixture note"}', inputRevision: 2 },
     { id: 3, kind: 'fetch', status: 'in_progress', toolCallId: opaqueCallId }];
   readEntry.mockClear();
+  readConfig.mockClear();
   expect(await read(session)).toEqual([true, { snapshot: { ...identity, tools } }]);
   expect(await read({ ...identity, sessionId: 'wrong' })).toEqual([true, { snapshot: null }]);
   expect(await read({ ...identity, runId: 'wrong' })).toEqual([true, { snapshot: null }]);
   expect(await read({ ...identity, agentId: 'main' })).toMatchObject([false, undefined, { code: 'INVALID_REQUEST' }]);
   expect(readEntry).toHaveBeenCalledExactlyOnceWith({ sessionKey: session.sessionKey, readConsistency: 'latest' });
+  expect(readConfig).toHaveBeenCalledOnce();
 
   event(1, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
   event(3, 'lifecycle', { phase: 'end' }, { sessionId: session.sessionId });
@@ -225,7 +228,7 @@ it('cannot append a completed Tool after the observed session changes during wri
   const prepared = Promise.withResolvers<Awaited<ReturnType<typeof captureSessionEntryCurrentCheck>>>();
   vi.mocked(captureSessionEntryCurrentCheck).mockReturnValueOnce(prepared.promise);
   const closed = observer.close();
-  expect(captureSessionEntryCurrentCheck).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(captureSessionEntryCurrentCheck).toHaveBeenCalledOnce());
   nativeEntry.lifecycleRevision = 'successor';
   prepared.resolve({ isCurrent: () => false, assertCurrent: vi.fn() });
   await closed;

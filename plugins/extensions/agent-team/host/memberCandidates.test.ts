@@ -77,6 +77,27 @@ describe('Team member candidates', () => {
     expect(resolveTeamMemberId(candidates, 'deleted')).toBeUndefined();
   });
 
+  it('resolves exact and unambiguous OpenClaw invitations without querying the external runtime catalog', async () => {
+    const store = {
+      listAgents: () => [assistant('reviewer', 'Review')],
+      listRuntimeAgents: vi.fn(() => [runtimeAgent('claude', 'Claude Code')]),
+    };
+    const request = vi.fn().mockRejectedValue(new Error('ACPX unavailable'));
+
+    const candidates = await listTeamMemberCandidates(store, request, 'full', 'collaboration', ['reviewer']);
+
+    expect(resolveTeamMemberId(candidates, 'reviewer')).toBe('reviewer');
+    expect(store.listRuntimeAgents).not.toHaveBeenCalled();
+    const byName = await listTeamMemberCandidates(store, request, 'full', 'collaboration', [' Review ']);
+    expect(resolveTeamMemberId(byName, ' Review ')).toBe('reviewer');
+    expect(request).not.toHaveBeenCalled();
+
+    store.listRuntimeAgents.mockReturnValueOnce([runtimeAgent('claude', 'Review')]);
+    const ambiguous = await discoverTeamMembers(store, request, 'full', 'collaboration', [' Review ']);
+    expect(resolveTeamMemberId([...ambiguous.available, ...ambiguous.unavailable], ' Review ')).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('distinguishes absent Team registration, incompatible use and permission, and unreadable inventory', async () => {
     const store = {
       listAgents: () => [assistant('assistant-a', '助手 A')],

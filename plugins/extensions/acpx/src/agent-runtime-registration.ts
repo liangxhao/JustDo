@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { AgentHarnessV2 } from 'openclaw/plugin-sdk/agent-harness-runtime';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
-import type { ManagedAgentRuntimeDescriptor } from './agent-runtime-candidates.js';
+import type { ManagedAgentRuntimeDescriptor, ManagedUseCase } from './agent-runtime-candidates.js';
 import { createManagedInputDisposition } from './harness/input-disposition.js';
 import type { ActiveHarnessRun } from './harness/managed-harness.js';
 import {
@@ -66,7 +66,6 @@ type RuntimeState = {
   target: ManagedAcpTarget;
   runtimeId: string;
   definition: (typeof MANAGED_AGENT_DEFINITIONS)[ManagedAcpTarget];
-  registered: boolean;
   toolProgressSource: RunToolProgressSource;
   disposed?: boolean;
   publication?: { catalogs: Catalogs; observation: CatalogObservation };
@@ -93,7 +92,6 @@ export function registerManagedAgentHarnesses(
       target,
       definition: MANAGED_AGENT_DEFINITIONS[target],
       runtimeId,
-      registered: false,
       toolProgressSource: { active: true, runtimeId, signal: api.lifecycle.signal },
     };
   });
@@ -143,7 +141,6 @@ export function registerManagedAgentHarnesses(
     });
   };
   for (const state of states) {
-    if (typeof api.registerAgentHarness !== 'function') continue;
     let loaded:
       | ReturnType<(typeof import('./harness/managed-harness.js'))['createManagedAcpHarness']>
       | undefined;
@@ -242,40 +239,36 @@ export function registerManagedAgentHarnesses(
       },
     };
     api.registerAgentHarness(harness);
-    state.registered = true;
   }
-  const list = (): ManagedAgentRuntimeDescriptor[] =>
-    states.map(state => {
-      const catalog = readCatalog(state);
-      const policy = qualification(state, catalog);
-      const ready = state.registered && enabled(state) && policy.supported;
-      const needsVerification = state.registered && enabled(state) &&
-        policy.reason === 'runtime-policy-check-required';
-      const availableDiscussionModels = ready && catalog ? verifiedDiscussionModels(state.target, catalog.policy)
-        .filter(id => catalog.models.has(id)) : [];
-      const discussion = state.definition.discussion;
-      const discussionDefault = discussion?.defaultModelId;
-      return {
-        runtimeId: state.runtimeId,
-        target: state.target,
-        registered: state.registered,
-        verifiedUseCases: ready ? ['conversation', 'collaboration',
-          ...(availableDiscussionModels.length ? ['discussion' as const] : [])] : [],
-        permissionModes: ready ? ['full'] : [],
-        ...(availableDiscussionModels.length ? { verifiedDiscussionModelIds: availableDiscussionModels } : {}),
-        ...(needsVerification ? {
-          potentialUseCases: ['conversation', 'collaboration', ...(discussion ? ['discussion' as const] : [])],
-          potentialPermissionModes: ['full'],
-        } : {}),
-        ...(discussionDefault && (needsVerification || availableDiscussionModels.includes(discussionDefault))
-          ? { discussionDefaultModelId: discussionDefault } : {}),
-        ...(ready
-          ? {}
-          : { reason: enabled(state) ? policy.reason : 'target-disabled' }),
-      };
-    });
+  const describe = (state: RuntimeState): ManagedAgentRuntimeDescriptor => {
+    const catalog = readCatalog(state);
+    const policy = qualification(state, catalog);
+    const targetEnabled = enabled(state);
+    const ready = targetEnabled && policy.supported;
+    const needsVerification = targetEnabled && policy.reason === 'runtime-policy-check-required';
+    const availableDiscussionModels = ready && catalog ? verifiedDiscussionModels(state.target, catalog.policy)
+      .filter(id => catalog.models.has(id)) : [];
+    const discussion = state.definition.discussion;
+    const discussionDefault = discussion?.defaultModelId;
+    return {
+      runtimeId: state.runtimeId,
+      target: state.target,
+      registered: true,
+      verifiedUseCases: ready ? ['conversation', 'collaboration',
+        ...(availableDiscussionModels.length ? ['discussion' as const] : [])] : [],
+      permissionModes: ready ? ['full'] : [],
+      ...(availableDiscussionModels.length ? { verifiedDiscussionModelIds: availableDiscussionModels } : {}),
+      ...(needsVerification ? {
+        potentialUseCases: ['conversation', 'collaboration', ...(discussion ? ['discussion' as const] : [])],
+        potentialPermissionModes: ['full'],
+      } : {}),
+      ...(discussionDefault && (needsVerification || availableDiscussionModels.includes(discussionDefault))
+        ? { discussionDefaultModelId: discussionDefault } : {}),
+      ...(ready ? {} : { reason: targetEnabled ? policy.reason : 'target-disabled' }),
+    };
+  };
   return {
-    list,
+    list: () => states.map(describe),
     isProgressEnabled(runtimeId: string): boolean {
       const state = states.find(candidate => candidate.runtimeId === runtimeId);
       return Boolean(state && enabled(state) && qualification(state).supported);
@@ -326,16 +319,32 @@ export function registerManagedAgentHarnesses(
     async resolve(request: {
       runtimeId: string;
       model: { kind: 'native'; id: string } | { kind: 'runtime-default' };
+      reuseVerifiedModelFor?: ManagedUseCase;
     }) {
       const state = states.find(value => value.runtimeId === request.runtimeId);
       const owner = backendOwner();
       const settings = state && catalogSettings(api.runtime.config.current(), state.target);
-      if (!state || !state.registered || state.disposed || !owner || !settings)
+      if (!state || state.disposed || !owner || !settings)
         throw new Error('The managed agent runtime is unavailable.');
       const isCurrent = () => !state.disposed && backendOwner() === owner &&
         catalogSettings(api.runtime.config.current(), state.target) === settings;
+      const describeModel = (observation: CatalogObservation, id: string) => ({
+        runtimeId: state.runtimeId,
+        target: state.target,
+        registered: true,
+        verifiedUseCases: ['conversation' as const, 'collaboration' as const,
+          ...(verifiedDiscussionModels(state.target, observation.policy).includes(id) ? ['discussion' as const] : [])],
+        permissionModes: ['full'] as const,
+        modelRef: `${request.runtimeId}/${id}`,
+      });
       const currentCatalogs = catalogsByOwner.get(owner);
       const previous = currentCatalogs?.get(state.target);
+      if (request.reuseVerifiedModelFor && request.model.kind === 'native' && previous?.settings === settings &&
+        previous.models.has(request.model.id)) {
+        const cached = describeModel(previous, request.model.id);
+        if (cached.verifiedUseCases.some(useCase => useCase === request.reuseVerifiedModelFor))
+          return { ...cached, reused: true as const };
+      }
       const invalidatePrevious = () => {
         if (currentCatalogs && previous?.settings === settings &&
             (!previous.policy?.modelId || request.model.kind === 'runtime-default' ||
@@ -474,12 +483,7 @@ export function registerManagedAgentHarnesses(
       catalogs.set(state.target, observation);
       catalogsByOwner.set(owner, catalogs);
       state.publication = { catalogs, observation };
-      return {
-        ...list().find(value => value.runtimeId === request.runtimeId)!,
-        verifiedUseCases: ['conversation', 'collaboration',
-          ...(verifiedDiscussionModels(state.target, observation.policy).includes(id) ? ['discussion' as const] : [])],
-        modelRef: `${request.runtimeId}/${id}`,
-      };
+      return describeModel(observation, id);
     },
   };
 }

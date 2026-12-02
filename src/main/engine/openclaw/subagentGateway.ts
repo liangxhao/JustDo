@@ -5,6 +5,8 @@ import {
   type CoworkSubagentDetailTask,
   SubagentReadFailure,
 } from '../../../shared/cowork/subagentDetails';
+import { isNativeAcpSessionKey } from '../../../shared/openclaw/acpSessionKey';
+import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import { redactLogText } from '../../core/logging/logRedaction';
 import { isVisibleNativeChildSession } from '../../openclaw/sessions/visibleChildSession';
 import type { GatewayClientLike } from '../gateway/types';
@@ -77,8 +79,7 @@ type ListGatewaySubagentsOptions = {
   requireComplete?: boolean;
 };
 
-// OpenClaw 2026.9.8 owns delegated work through session lineage and lifecycle.
-// Product IDs are the stable native session keys, never a second task ledger.
+// OpenClaw owns delegated work through session lineage and lifecycle.
 const SESSION_PAGE_SIZE = 500;
 const optionalString = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -121,6 +122,9 @@ const fromSession = (row: SessionRow, parentKey = browseParentKey(row)): Gateway
   const model = optionalString(row.model);
   const provider = optionalString(row.modelProvider);
   const activeRunIds = Array.isArray(row.activeRunIds) ? row.activeRunIds : [];
+  const runtime = row.agentRuntime as { id?: unknown; source?: unknown } | null | undefined;
+  const isAcp = isNativeAcpSessionKey(key) ||
+    (runtime?.id === OpenClawExtensionId.ACPX && runtime.source === 'session-key');
   return {
     id: key,
     taskName: key,
@@ -129,13 +133,7 @@ const fromSession = (row: SessionRow, parentKey = browseParentKey(row)): Gateway
     label: label ?? key,
     labelSource: label ? 'label' : 'taskName',
     status,
-    runtime:
-      (typeof row.agentRuntime === 'object' &&
-        row.agentRuntime !== null &&
-        (row.agentRuntime as { id?: string }).id === 'acp') ||
-      key.includes(':acp:')
-        ? 'acp'
-        : 'subagent',
+    runtime: isAcp ? 'acp' : 'subagent',
     parentTaskId: parentKey,
     swarmGroupId: optionalString(row.swarmGroupId),
     agentId: optionalString(row.agentId),
@@ -154,16 +152,16 @@ const fromSession = (row: SessionRow, parentKey = browseParentKey(row)): Gateway
 };
 const readPage = async (
   client: GatewayRequestClient,
-  options: { offset: number; limit?: number; rowMode?: 'compact'; browse?: boolean; parentKey?: string },
+  options: { offset: number; limit?: number; browse?: boolean; parentKey?: string },
 ) => {
   // The native spawnedBy query uses expiring control links and can omit completed
   // children whose durable row still has spawnedBy. Read native rows and match
   // their explicit ancestry locally; do not infer membership or cache history.
-  const { limit = SESSION_PAGE_SIZE, rowMode, browse, parentKey } = options;
+  const { limit = SESSION_PAGE_SIZE, browse, parentKey } = options;
   let { offset } = options;
   for (;;) {
     const response = await client.request('sessions.list', {
-      limit, offset, archived: 'all', ...(rowMode ? { rowMode } : {}),
+      limit, offset, archived: 'all', rowMode: OPENCLAW_COMPACT_SESSION_ROW_MODE,
     });
     const page = parseSessionPage(response, offset, browse);
     const sessions = parentKey
@@ -193,7 +191,7 @@ function parseSessionPage(value: unknown, offset: number, browse?: boolean) {
 
 const listSessions = async (
   client: GatewayRequestClient,
-  options: { rowMode?: 'compact'; browse?: boolean } = {},
+  options: { browse?: boolean } = {},
 ): Promise<SessionRow[]> => {
   const rows: SessionRow[] = [];
   let offset = 0;
@@ -205,7 +203,7 @@ const listSessions = async (
   }
 };
 export const listPersistedGatewaySessions = (client: GatewayRequestClient): Promise<SessionRow[]> =>
-  listSessions(client, { rowMode: OPENCLAW_COMPACT_SESSION_ROW_MODE });
+  listSessions(client);
 
 // Keep one read in flight and one shared follow-up. A request arriving during
 // a read waits for the follow-up, so an intervening sessions.changed is not lost.

@@ -67,102 +67,26 @@ const agentPolicyKeys = [
   'contextLimits',
 ] as const;
 
-const memberPreferenceKeys = [
-  'providerOverride',
-  'modelOverride',
-  'modelOverrideSource',
-  'modelOverrideRouteResolution',
-  'modelOverrideFallbackOriginProvider',
-  'modelOverrideFallbackOriginModel',
-  'agentRuntimeOverride',
-  'contextWindow',
-  'thinkingLevel',
-  'fastMode',
-  'verboseLevel',
-  'traceLevel',
-  'reasoningLevel',
-  'authProfileOverride',
-  'authProfileOverrideSource',
-  'authProfileOverrideCompactionCount',
-  'nativeRuntimeConsent',
-] as const satisfies readonly (keyof SessionEntry)[];
-
-const inheritedSecurityKeys = [
-  'permissionMode',
-  'toolOverrides',
-  'inheritedToolPolicyVersion',
-  'inheritedToolPolicySource',
-  'inheritedToolAllow',
-  'inheritedToolDeny',
-  'execHost',
-  'execNode',
-  'execCwd',
-  'elevatedLevel',
-  'sandboxMode',
-  'sandbox',
-] as const satisfies readonly (keyof SessionEntry)[];
-
-export interface DiscussionMemberPolicyLayers {
-  sourceUpperBound: Partial<SessionEntry>;
-  memberRestrictions: Partial<SessionEntry>;
-  memberSessionPreferences: Partial<SessionEntry>;
-  sourceAgentUpperBound: { tools: unknown; sandbox: unknown };
-  memberAgentConfig: unknown;
-  securityFingerprint: string;
-}
-
-/**
- * Inputs to a trusted runtime policy resolver, not an effective policy or grant.
- * Keep allow/deny layers separate: group names and wildcard policies cannot be
- * safely intersected by comparing strings. Legacy unbound rooms retain their
- * existing source inheritance until the resolver proves the member's boundary.
- */
-export function discussionMemberPolicyLayers(
-  cfg: OpenClawConfig,
-  sourceAgentId: string,
-  source: SessionEntry,
-  memberAgentId: string,
-  member: SessionEntry,
-): DiscussionMemberPolicyLayers {
-  if (sourceAgentId === memberAgentId || !cfg.agents?.entries?.[sourceAgentId] ||
-      !cfg.agents?.entries?.[memberAgentId] || hasUnsupportedDiscussionSourcePolicy(source) ||
-      hasUnsupportedDiscussionSourcePolicy(member))
-    throw new Error('teamDiscussionSourcePolicyUnsupported');
-  const select = (entry: SessionEntry, keys: readonly (keyof SessionEntry)[]) =>
-    Object.fromEntries(keys.map(key => [key, structuredClone(entry[key])])) as Partial<SessionEntry>;
-  const sourceUpperBound = select(source, inheritedSecurityKeys);
-  const memberRestrictions = select(member, inheritedSecurityKeys);
-  const sourceAgent = cfg.agents.entries[sourceAgentId];
-  const sourceAgentUpperBound = {
-    tools: structuredClone(sourceAgent.tools),
-    sandbox: structuredClone(sourceAgent.sandbox),
-  };
-  return {
-    sourceUpperBound,
-    memberRestrictions,
-    memberSessionPreferences: select(member, memberPreferenceKeys),
-    sourceAgentUpperBound,
-    memberAgentConfig: structuredClone(cfg.agents.entries[memberAgentId]),
-    securityFingerprint: JSON.stringify([sourceUpperBound, memberRestrictions, sourceAgentUpperBound]),
-  };
-}
-
 /** Supported source ceiling algebra; unfamiliar routing/profile policy stays closed. */
 export function resolveDiscussionMemberSecurity(
   cfg: OpenClawConfig, sourceAgentId: string, source: SessionEntry,
   memberAgentId: string, member: SessionEntry,
   createMatcher: (policy: { allow?: string[]; deny?: string[] }) => (name: string) => boolean,
 ): { patch: Partial<SessionEntry>; allowsTool(name: string): boolean } {
-  discussionMemberPolicyLayers(cfg, sourceAgentId, source, memberAgentId, member);
   const unsupported = (): never => { throw new Error('teamDiscussionSourcePolicyUnsupported'); };
-  const sourceTools = cfg.agents?.entries?.[sourceAgentId]?.tools;
-  const sourceModelPolicy = cfg.agents?.entries?.[sourceAgentId]?.modelPolicy;
+  const agents = cfg.agents?.entries;
+  const sourceAgent = agents?.[sourceAgentId];
+  if (sourceAgentId === memberAgentId || !sourceAgent || !agents?.[memberAgentId] ||
+      hasUnsupportedDiscussionSourcePolicy(source) || hasUnsupportedDiscussionSourcePolicy(member))
+    return unsupported();
+  const sourceTools = sourceAgent.tools;
+  const sourceModelPolicy = sourceAgent.modelPolicy;
   if (sourceModelPolicy !== undefined && JSON.stringify(sourceModelPolicy) !== '{}') return unsupported();
   if ((cfg.tools?.profile && cfg.tools.profile !== 'full') ||
       Object.keys(cfg.tools?.byProvider ?? {}).length ||
       (sourceTools && Object.keys(sourceTools).some(key => !['allow', 'deny', 'alsoAllow', 'profile'].includes(key))) ||
       (sourceTools?.profile && sourceTools.profile !== 'full') ||
-      (cfg.agents?.entries?.[sourceAgentId]?.sandbox?.mode && cfg.agents.entries[sourceAgentId].sandbox!.mode !== 'off'))
+      (sourceAgent.sandbox?.mode && sourceAgent.sandbox.mode !== 'off'))
     return unsupported();
   const list = (value: unknown): string[] | undefined => {
     if (value === undefined) return undefined;

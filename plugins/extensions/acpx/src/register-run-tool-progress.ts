@@ -1,9 +1,6 @@
 import { isAcpSessionKey, normalizeAgentId, resolveAgentIdFromSessionKey } from 'openclaw/plugin-sdk/routing';
-import { captureSessionEntryCurrentCheck } from 'openclaw/plugin-sdk/session-binding-runtime';
-import { resolveStorePath } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
-import { appendRunToolHistory } from './run-tool-history.js';
 import {
   createRunToolProgress,
   forgetRetiredRunToolProgress,
@@ -156,20 +153,18 @@ export function registerRunToolProgress(
         };
         const candidates = readManaged(request, readCurrentRevision);
         const owner = backendOwner();
-        const config = standalone.size ? api.runtime.config.current() : undefined;
-        const scoped = owner && config
-          ? [...standalone.values()].filter(run => {
-              if (run.owner !== owner || !run.transport || run.transport.signal?.aborted ||
-                !matchesRunToolProgressRequest(run.identity, request)) return false;
-              if (isAgentAllowed(run.transport.agent, config)) return true;
-              standalone.delete(run.identity.runId);
-              return false;
-            })
-          : [];
-        const entry = scoped.length ? readCurrentEntry() : undefined;
-        const currentStandalone = entry
-          ? scoped.filter(run => (run.lifecycleRevision ?? null) === (entry.lifecycleRevision ?? null))
-          : [];
+        const runs = request.runId ? [standalone.get(request.runId)] : standalone.values();
+        const currentStandalone: StandaloneRun[] = [];
+        let config: ReturnType<typeof api.runtime.config.current> | undefined;
+        for (const run of runs) {
+          if (!run || run.owner !== owner || !run.transport || run.transport.signal?.aborted ||
+            !matchesRunToolProgressRequest(run.identity, request)) continue;
+          if (!isAgentAllowed(run.transport.agent, config ??= api.runtime.config.current())) {
+            standalone.delete(run.identity.runId);
+            continue;
+          }
+          if (readCurrentRevision() === (run.lifecycleRevision ?? null)) currentStandalone.push(run);
+        }
         if (currentStandalone.length <= 1) {
           const [run] = currentStandalone;
           if (run) candidates.push(run.progress.snapshot(run.identity));
@@ -235,6 +230,13 @@ export function registerRunToolProgress(
         };
         const config = api.runtime.config.current();
         if (!isActive(config)) return;
+        const [{ captureSessionEntryCurrentCheck }, { resolveStorePath }, { appendRunToolHistory }] =
+          await Promise.all([
+            import('openclaw/plugin-sdk/session-binding-runtime'),
+            import('openclaw/plugin-sdk/session-store-runtime'),
+            import('./run-tool-history.js'),
+          ]);
+        if (!isActive()) return;
         const { sessionKey, sessionId } = run.identity;
         const agentId = resolveAgentIdFromSessionKey(sessionKey);
         const storePath = resolveStorePath(config.session?.store, { agentId });

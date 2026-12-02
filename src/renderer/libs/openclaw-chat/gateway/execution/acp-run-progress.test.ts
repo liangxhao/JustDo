@@ -77,6 +77,45 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test.each([
+  [undefined, 'agent:main:justdo:unknown', false],
+  ['another-runtime', 'agent:main:justdo:non-acp', false],
+  ['openclaw', 'agent:main:justdo:embedded', false],
+  ['acp-opencode', 'agent:main:justdo:external', true],
+  ['acpx', SESSION_KEY, true],
+  ['openclaw', SESSION_KEY, true],
+  ['acpx', 'acp:unscoped-child', true],
+] as const)('uses the native %s history route on %s to decide whether ACP progress is needed', async (
+  runtimeId, sessionKey, shouldReadProgress,
+) => {
+  const controller = new ChatController();
+  const request = vi.fn(async (method: string) => method === 'chat.history'
+    ? { messages: [], sessionId: SESSION_ID, sessionInfo: {
+        key: sessionKey, sessionId: SESSION_ID, agentRuntime: { id: runtimeId },
+      } }
+    : { snapshot: null });
+  Object.assign(controller.state, {
+    client: { generation: 1, request, stop: vi.fn() } as unknown as GatewayClient,
+    connected: true,
+    hello: { type: 'hello-ok', protocol: 3, features: { methods: [METHOD] } },
+    sessionKey,
+  });
+  cleanup = controller.observeAcpRunProgress(document, vi.fn());
+
+  expect(await controller.loadHistory()).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  const transport = controller as unknown as { handleEvent(event: GatewayEventFrame): void };
+  const start = lifecycle('start');
+  transport.handleEvent({ ...start, payload: { ...start.payload as object, sessionKey } });
+  transport.handleEvent({ type: 'event', event: 'session.tool', payload: {
+    sessionKey, sessionId: SESSION_ID, stream: 'tool', data: { phase: 'start' },
+  } });
+  await vi.advanceTimersByTimeAsync(2_600);
+
+  expect(request.mock.calls.some(([method]) => method === METHOD)).toBe(shouldReadProgress);
+  controller.disconnect();
+});
+
 test('a matching tool start after quiet preparation recovers progress before assistant text', async () => {
   const { progress, request } = setup();
   await vi.advanceTimersByTimeAsync(3_000);
@@ -141,7 +180,7 @@ test('updates live args and omits malformed or oversized values without dropping
   expect(progress.current).toBeNull();
 });
 
-test('keeps known tools when a snapshot contains future kinds and statuses', async () => {
+test('preserves reported tool kinds alongside rows with unknown statuses', async () => {
   const { progress, request } = setup();
   const tools = [
     TOOL,
@@ -156,7 +195,7 @@ test('keeps known tools when a snapshot contains future kinds and statuses', asy
   await vi.advanceTimersByTimeAsync(1);
   expect(progress.current?.tools).toEqual([
     TOOL,
-    { id: 2, kind: 'other', status: 'completed', title: 'Process fixture' },
+    tools[1],
   ]);
   await vi.advanceTimersByTimeAsync(650);
   expect(progress.current).toBeNull();

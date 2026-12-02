@@ -20,7 +20,7 @@ import { assertNativeTeamRuntime } from './runtime-admission';
 import { assertSimpleCollaborationSourceSafety } from './source-safety';
 import { type CollaborationSourceSubject,CollaborationSourceSubjects } from './source-subjects';
 
-const managed = (key?: string) => Boolean(key && /^agent:[^:]+:justdo:[^:]+$/.test(key));
+const managed = (key?: string): key is string => Boolean(key && /^agent:[^:]+:justdo:[^:]+$/.test(key));
 const DISCUSSION = 'team_discussion';
 const CREATE = 'assistants_create';
 const ASSISTANTS = 'task_assistants';
@@ -371,8 +371,15 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
         const identity = { sessionKey: params.sessionKey as string, sessionId: params.sessionId, runId: params.runId };
         const subject = sourceSubjects.read(identity.sessionKey);
         const native = getSessionEntry({ sessionKey: identity.sessionKey, readConsistency: 'latest' });
-        if (!native || native.sessionId !== identity.sessionId ||
-            (!policyOwner.isCurrent() && !await policyOwner.bind()))
+        if (!native || native.sessionId !== identity.sessionId)
+          throw new Error('teamCollaborationSourcePolicyUnsupported');
+        if (!subject && !delegatedSources.has(identity) && !native.acp &&
+            [native.agentRuntimeOverride, native.agentHarnessId].every(id =>
+              !id || ['openclaw', 'auto', 'default'].includes(id))) {
+          respond(true, { managed: false });
+          return;
+        }
+        if (!policyOwner.isCurrent() && !await policyOwner.bind())
           throw new Error('teamCollaborationSourcePolicyUnsupported');
         const ownership = await policyOwner.inspect({ sessionKey: identity.sessionKey, sessionId: identity.sessionId,
           lifecycleRevision: native.lifecycleRevision ?? null });
@@ -646,7 +653,8 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
   );
   api.on('before_prompt_build', async (_event, ctx) => {
     if (!managed(ctx.sessionKey) || !ctx.sessionId || !ctx.runId) return;
-    await rpc('collaboration.reconcileSubject', { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId });
+    if (sourceSubjects.read(ctx.sessionKey))
+      await rpc('collaboration.reconcileSubject', { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId });
     if (ctx.inputProvenance?.kind !== 'inter_session' ||
         ctx.inputProvenance.sourceTool !== 'sessions_send' || !managed(ctx.inputProvenance.sourceSessionKey)) return;
     await rpc('collaboration.bindRunSource', { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId,

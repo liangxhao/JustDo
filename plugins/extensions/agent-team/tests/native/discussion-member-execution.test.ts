@@ -110,9 +110,18 @@ it('uses the exact model returned by the discussion qualification request', asyn
     permissionMode: 'full',
   })).resolves.toEqual({ runtimeId: choice.selection.runtimeId, modelRef: choice.modelRef });
   expect(f.request.mock.calls).toEqual([
-    ['acpx.agentRuntimes.list', {}, expect.anything()],
     ['acpx.agentRuntimes.resolve', choice.selection, expect.anything()],
   ]);
+});
+
+it('rejects a guarded external discussion before querying the runtime owner', async () => {
+  const f = fixture();
+  await expect(resolveDiscussionExecution(f.api as never, {
+    agentId: choice.agentId,
+    selection: choice.selection,
+    permissionMode: 'ask',
+  })).rejects.toThrow('teamExecutionRuntimeNotVerified');
+  expect(f.request).not.toHaveBeenCalled();
 });
 
 it('does not promote conversation/collaboration qualification to discussion execution', async () => {

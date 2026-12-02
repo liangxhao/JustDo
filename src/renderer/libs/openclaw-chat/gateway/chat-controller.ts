@@ -3384,7 +3384,12 @@ export class ChatController {
           this.historyLoadSeq = value;
         },
       },
-      applySessionContextUsage: { get: () => this.applySessionContextUsage.bind(this) },
+      applyHistorySessionInfo: {
+        get: () => (info, sessionKey) => {
+          this.acpRunProgress.setSessionInfo(info);
+          this.applySessionContextUsage(info, sessionKey);
+        },
+      },
       projectLocalCompactionStatus: { get: () => this.projectLocalCompactionStatus.bind(this) },
       recordLoadedSessionMessageSeq: { get: () => this.recordLoadedSessionMessageSeq.bind(this) },
       hydrateActiveToolItemsFromHistory: {

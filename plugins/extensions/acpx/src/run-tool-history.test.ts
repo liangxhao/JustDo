@@ -184,7 +184,8 @@ it('writes one context-excluded native row with exact ordered display pairs and 
   progress.observe({ toolCallId: 'adapter-failed', kind: 'execute', status: 'pending', title: 'Terminal' });
   progress.observe({ toolCallId: 'adapter-failed', status: 'failed', title: 'echo fixture', rawInput: { command: 'echo fixture' } });
   progress.observe({ toolCallId: 'adapter-pending', kind: 'read', status: 'pending', rawInput: { path: 'pending' } });
-  progress.observe({ toolCallId: 'adapter-completed', kind: 'read', status: 'completed', rawInput: { path: 'fixture.md' } });
+  progress.observe({ toolCallId: 'adapter-completed', kind: 'custom_lookup', status: 'in_progress', rawInput: { path: 'fixture.md' } });
+  progress.observe({ toolCallId: 'adapter-completed', status: 'completed' });
   const tools = progress.history();
   const [failed, completed] = tools;
   const source = () => {};
@@ -196,12 +197,12 @@ it('writes one context-excluded native row with exact ordered display pairs and 
       role: 'custom', customType: 'acp-tool-activity', display: true, excludeFromContext: true,
       timestamp: failed.timestamp, runId: identity.runId, idempotencyKey: `${failed.toolCallId}:history`,
       content: [
-        { type: 'toolCall', id: failed.toolCallId, name: 'exec', title: 'Terminal',
+        { type: 'toolCall', id: failed.toolCallId, name: 'tool', kind: 'execute', title: 'Terminal',
           arguments: { command: 'echo fixture' }, runId: identity.runId },
-        { type: 'toolResult', toolCallId: failed.toolCallId, toolName: 'exec', isError: true, runId: identity.runId },
-        { type: 'toolCall', id: completed.toolCallId, name: 'read', target: 'fixture.md',
+        { type: 'toolResult', toolCallId: failed.toolCallId, toolName: 'tool', isError: true, runId: identity.runId },
+        { type: 'toolCall', id: completed.toolCallId, name: 'tool', kind: 'custom_lookup', target: 'fixture.md',
           arguments: { path: 'fixture.md' }, runId: identity.runId },
-        { type: 'toolResult', toolCallId: completed.toolCallId, toolName: 'read', isError: false, runId: identity.runId },
+        { type: 'toolResult', toolCallId: completed.toolCallId, toolName: 'tool', isError: false, runId: identity.runId },
       ],
     },
   });

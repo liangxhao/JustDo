@@ -79,7 +79,7 @@ export function useSubagentConversation({
   }, [controller, isObscured, parentSessionId, sessionKey]);
 
   useEffect(() => {
-    if (!controller) return;
+    if (!controller || !sessionKey) return;
     const refresh = () => {
       const next = readConnection(controller, sessionKey);
       setConnection(previous => (sameConnection(previous, next) ? previous : next));

@@ -714,11 +714,11 @@ test.each(['same', 'runtime', 'permission', 'binding'])('rechecks fixed executio
   const request = vi.fn(async (method: string) => {
     if (method === 'sessions.describe') {
       reads++;
-      if (reads === 2 && changed === 'binding') revision++;
+      if (changed === 'binding') revision++;
       return { session: { key, sessionId: 'gateway-session-1', lifecycleRevision: 'incarnation-1',
-        agentRuntime: { id: reads === 2 && changed === 'runtime' ? 'openclaw' : 'acp-claude', source: 'session-key' },
+        agentRuntime: { id: changed === 'runtime' ? 'openclaw' : 'acp-claude', source: 'session-key' },
         modelProvider: 'acp-claude', model: 'sonnet', sessionRoot: session.cwd,
-        permissionMode: reads === 2 && changed === 'permission' ? 'guarded' : 'full' } };
+        permissionMode: changed === 'permission' ? 'guarded' : 'full' } };
     }
     if (method === 'chat.send') throw new Error('Native send boundary reached');
     return {};
@@ -734,7 +734,7 @@ test.each(['same', 'runtime', 'permission', 'binding'])('rechecks fixed executio
   const result = internals.runTurn(session.id, 'continue', { finalSyncAdmission: admission });
   if (changed === 'same') await expect(result).rejects.toThrow('Native send boundary reached');
   else await expect(result).rejects.toMatchObject({ requestSent: false });
-  expect(reads).toBe(2);
+  expect(reads).toBe(1);
   expect(admission).toHaveBeenCalledTimes(changed === 'same' ? 1 : 0);
   expect(request.mock.calls.filter(([method]) => method === 'chat.send')).toHaveLength(changed === 'same' ? 1 : 0);
 });

@@ -358,6 +358,21 @@ it('starts a hot candidate without attempting its unpublished policy proof RPC',
   expect(h.policyOwnerBind).toHaveBeenCalledOnce();
 });
 
+it('runs ordinary builtin prompts and tools without depending on the Team policy owner', async () => {
+  const h = await fixture(true, true);
+  configureOwned(h);
+  h.setProofPublished(false);
+  const ctx = { sessionKey: ownedSourceKey, sessionId: ownedSourceEntry.sessionId, runId: 'ordinary-run' };
+  const request = vi.spyOn(h.runtime.gateway, 'request');
+
+  await h.hooks.get('before_prompt_build')!({}, ctx);
+  expect(request).not.toHaveBeenCalled();
+  expect(await h.trustedPolicies.get('collaboration-source-ceiling')!.evaluate({ toolName: 'read' }, ctx))
+    .toBeUndefined();
+  expect(h.policyOwnerBind).not.toHaveBeenCalled();
+  expect(h.policyOwnerInspect).not.toHaveBeenCalled();
+});
+
 it('restores a cold native subject from its original anchor before a new human run captures ownership', async () => {
   const first = await ownedFixture();
   const old = first.subjectOwners.get(ownedPeerKey);

@@ -739,24 +739,23 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         ? initialModelClient.request(method, params, requestOptions)
         : initialModelClient.request(method, params),
       assertCurrent: assertPreparationCurrent,
-      beforeInspect: async () => {
-        await waitForSessionStorageReadiness({
-          client: initialModelClient, sessionKey, agentId: session.agentId,
-          isCurrent: isInitialModelContextCurrent, signal: options.signal,
-        });
-      },
+      readExistingSession: () => waitForSessionStorageReadiness({
+        client: initialModelClient, sessionKey, agentId: session.agentId,
+        isCurrent: isInitialModelContextCurrent, signal: options.signal,
+      }),
     });
     assertPreparationCurrent();
     if (executionPreparation) {
       options = { ...options, modelRef: executionPreparation.modelRef };
       const entry = executionPreparation.existingEntry;
+      if (options.expectedSessionId && entry?.sessionId !== options.expectedSessionId)
+        throw new Error('agentExecutionBindingConflict');
       if (entry) {
-        if (options.expectedSessionId && entry.sessionId !== options.expectedSessionId)
-          throw new Error('agentExecutionBindingConflict');
         this.assertPreparedSessionEntry(entry, nativePermissionMode, workspaceRoot);
         await ensureProjectGitRepository(workspaceRoot);
         assertPreparationCurrent();
-        this.store.updateSession(sessionId, { modelRef: executionPreparation.modelRef });
+        if (session.modelRef !== executionPreparation.modelRef)
+          this.store.updateSession(sessionId, { modelRef: executionPreparation.modelRef });
         this.rememberSessionKey(sessionId, sessionKey);
         const prepared = {
           sessionKey, gatewaySessionId: entry.sessionId as string,
@@ -901,30 +900,19 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     const generation = this.gatewayClientGeneration;
     const previous = this.preparedNativeSessions.get(sessionId);
     const gatewayRevision = this.engineManager.getGatewaySessionPreparationRevision?.();
-    const describedEntry = await waitForSessionStorageReadiness({
+    const describedEntry = executionPreparation ? null : await waitForSessionStorageReadiness({
       client,
       sessionKey,
-      agentId: options.agentId || session.agentId || DEFAULT_MANAGED_AGENT_ID,
+      agentId: session.historyBinding ? session.agentId : options.agentId || session.agentId || DEFAULT_MANAGED_AGENT_ID,
       isCurrent: isInitialModelContextCurrent,
       signal: options.signal,
     });
     assertPreparationCurrent();
     if (!executionPreparation) assertUnboundSessionExecution(describedEntry);
-    if (session.historyBinding) {
-      const described = await client.request<{ session?: { sessionId?: string; [key: string]: unknown } }>(
-        'sessions.describe', { key: sessionKey, agentId: session.agentId },
-      );
-      assertPreparationCurrent();
-      if (!executionPreparation) assertUnboundSessionExecution(described.session);
-      if (this.gatewayClient !== client || this.gatewayClientGeneration !== generation ||
-        session.historyBinding.sessionKey !== sessionKey ||
-        described.session?.sessionId !== session.historyBinding.nativeSessionId
-      )
-        throw new Error(
-          'The imported conversation identity changed. No replacement conversation was created.',
-        );
+    if (session.historyBinding && (session.historyBinding.sessionKey !== sessionKey ||
+      describedEntry?.sessionId !== session.historyBinding.nativeSessionId)) {
+      throw new Error('The imported conversation identity changed. No replacement conversation was created.');
     }
-    assertPreparationCurrent();
     const managedRoot =
       !session.external && !session.historyBinding && !session.nativeParentSessionId &&
       sessionKey === buildManagedSessionKey(session.id, session.agentId);
@@ -1697,7 +1685,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       });
       if (isStartCancelled()) return;
       const sessionKey = preparedSession.sessionKey;
-      const executionBinding = this.store.getSessionExecutionBinding?.(sessionId);
+      const executionBinding = session.executionSelection
+        ? this.store.getSessionExecutionBinding(sessionId)
+        : null;
       if (session.executionSelection && !executionBinding) throw new Error('agentExecutionBindingConflict');
 
       const useDefaultPlanModeOff = options.planMode === false &&
@@ -1835,6 +1825,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
             preparedSession.gatewaySessionId, toOpenClawSessionPermissionMode(session.permissionMode),
             (options.workspaceRoot || session.cwd).trim());
         };
+        const needsNativeSendBinding = options.finalSyncAdmission || options.onNativeAccepted || options.automaticErrorRetryOwner;
         const send = async () => {
           if (useDefaultPlanModeOff && !isNativeSendCurrent()) {
             throw Object.assign(new Error('The prepared native owner changed.'), { requestSent: false });
@@ -1845,10 +1836,12 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
               await assertFixedSessionPolicyOwner(executionBinding,
                 (method, params) => client.request(method, params), assertExecutionCurrent);
             }
-            const described = await client.request<{ session?: Record<string, unknown> }>(
-              'sessions.describe', { key: sessionKey, agentId },
-            );
-            assertExecutionEntry(described.session);
+            if (!needsNativeSendBinding) {
+              const described = await client.request<{ session?: Record<string, unknown> }>(
+                'sessions.describe', { key: sessionKey, agentId },
+              );
+              assertExecutionEntry(described.session);
+            }
           } else if (options.initialModelRef) {
             const assertCurrent = () => {
               if (
@@ -1892,7 +1885,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
               });
             }
           }
-          if (options.finalSyncAdmission || options.onNativeAccepted || options.automaticErrorRetryOwner) {
+          if (needsNativeSendBinding) {
             nativeSendBinding = await prepareNativeSendBinding({
               client, isCurrent: isNativeSendCurrent, sessionKey,
               nativeSessionId: preparedSession.gatewaySessionId,
@@ -4198,9 +4191,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   }
 
   async patchSessionModel(sessionId: string, model: string, agentId?: string) {
-    if (this.store.getSessionExecutionBinding(sessionId)) {
-      return { ok: false as const, error: 'agentExecutionBindingConflict' };
-    }
     if (this.store.getSession(sessionId)?.branchCreationPending) {
       return { ok: false as const, error: t('coworkBranchCreationPending') };
     }

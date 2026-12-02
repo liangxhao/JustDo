@@ -248,7 +248,7 @@ adapter 的职责是把 ACP 请求转换为目标 Agent 能理解的调用，并
 - 在整个目录中唯一，发布后保持稳定。
 - ACP 目标 ID 使用目录中的原值。派生的 `runtime-agent-<id>` 须符合 OpenClaw 助手身份的 64 字符上限。
 
-ID 还会写入原生 `agents.entries`，应避免与 `main`、既有外部 Agent 或受管助手档案 ID 冲突。
+ID 还会写入原生 `agents.entries`。请选择独立于 `main`、现有外部 Agent 和助手档案的 ID。发生同名冲突时，配置同步保留已有助手的身份，外部 Agent 的普通会话和 Team 使用独立的受管身份。原生 ACP 委派仍按同名条目解析默认目录和执行设置，调用者可以通过 `sessions_spawn.cwd` 指定任务目录。
 目录校验只检查目录内部的格式和重复项，不能代替跨入口的命名审查。
 
 不要把版本号、用户名称、安装路径或模型名称放进 ID。例如使用 `example-agent`，不要使用

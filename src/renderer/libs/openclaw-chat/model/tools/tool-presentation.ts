@@ -44,7 +44,8 @@ const record = (value: unknown): Record<string, unknown> =>
 /** Display-safe projection of native tool/item fields; never changes execution status. */
 export function readToolPresentation(source: Record<string, unknown>): ToolPresentation {
   if (isAcpToolActivityMessage(source)) {
-    const title = typeof source.title === 'string' ? source.title.trim().slice(0, 240) : '';
+    const label = source.title ?? source.kind;
+    const title = typeof label === 'string' ? label.trim().slice(0, 240) : '';
     const target = typeof source.target === 'string' ? source.target.trim().slice(0, 240) : '';
     return {
       displayOnly: true,
@@ -161,7 +162,7 @@ export function toolDisclosureIdentity(tool: ToolItem): string {
 }
 
 export const OPERATION_NAMES = {
-  commands: ['exec', 'bash', 'shell', 'run_command', 'run_terminal_cmd'],
+  commands: ['exec', 'execute', 'bash', 'shell', 'run_command', 'run_terminal_cmd'],
   reads: ['read', 'read_file', 'readfile', 'notebookread', 'notebook_read'],
   edits: [
     'edit',

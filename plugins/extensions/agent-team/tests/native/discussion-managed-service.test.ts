@@ -81,6 +81,7 @@ async function fixture() {
   const runtimes = ['acp-claude', 'acp-codex'].map(runtimeId => ({ runtimeId, registered: true,
     verifiedUseCases: ['conversation', 'discussion'], permissionModes: ['full'],
     verifiedDiscussionModelIds: [] as string[] }));
+  const discoveries: string[] = [];
   const methods = new Map<string, (input: any) => unknown>();
   const hooks = new Map<string, (event: any, ctx: any) => any>();
   let service: any, policy: any, options: any, cleanup!: () => void;
@@ -89,8 +90,12 @@ async function fixture() {
     if (method === 'acpx.agentRuntimes.list') return { runtimes };
     if (method === 'acpx.agentRuntimes.resolve') {
       const runtime = runtimes.find(row => row.runtimeId === params.runtimeId)!;
+      const modelRef = `${params.runtimeId}/${params.model.id}`;
+      if (params.reuseVerifiedModelFor === 'discussion' && runtime.verifiedDiscussionModelIds.includes(params.model.id))
+        return { ...runtime, modelRef, reused: true };
+      discoveries.push(modelRef);
       runtime.verifiedDiscussionModelIds = ['native/model'];
-      return { ...runtime, modelRef: `${params.runtimeId}/${params.model.id}` };
+      return { ...runtime, modelRef };
     }
     if (method === 'models.list') return { models: [{ provider: params.provider, id: 'native/model' }] };
     if (method === 'sessions.create') {
@@ -159,7 +164,7 @@ async function fixture() {
     inputProvenance: { kind: 'inter_session', sourceSessionKey: key, sourceChannel: 'agent-team', sourceTool: 'team_discussion' }, ...changes });
   const evaluate = (toolName = 'read', changes: any = {}) => policy.evaluate({ toolName }, { ...identity, ...changes });
   const finish = async () => { cleanup?.(); await service.stop(); };
-  return { root, dataDirectory, source, config, effects, owners, prepare, start, call, identity, prompt, evaluate, finish, gateway,
+  return { root, dataDirectory, source, config, effects, owners, prepare, start, call, identity, prompt, evaluate, finish, gateway, discoveries,
     hooks,
     clearPublishedModels: () => { for (const runtime of runtimes) runtime.verifiedDiscussionModelIds = []; },
     startup: () => hooks.get('gateway_start')!({}, {}),
@@ -348,11 +353,17 @@ it('reuses only backend-published exact models through native preparation and St
   await f.prepare();
   await f.prepare(false);
   await f.start();
-  expect(f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toHaveLength(2);
+  expect(f.discoveries).toEqual(['acp-claude/native/model', 'acp-codex/native/model']);
+  const requests = f.gateway.mock.calls.filter(([method, params]) =>
+    method === 'acpx.agentRuntimes.resolve' && params.reuseVerifiedModelFor === 'discussion');
+  expect(requests).toHaveLength(6);
+  expect(requests.every(([, params]) => params.model.kind === 'native' && params.model.id === 'native/model')).toBe(true);
+  expect(f.gateway.mock.calls.some(([method]) => method === 'acpx.agentRuntimes.list')).toBe(false);
 
   f.clearPublishedModels();
+  f.gateway.mockClear();
   await expect(f.options.beforeParticipant('alice')).rejects.toThrow('teamExecutionRuntimeNotVerified');
-  expect(f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toHaveLength(2);
+  expect(f.gateway.mock.calls.map(([method]) => method)).toEqual(['acpx.agentRuntimes.list']);
   expect(await f.evaluate()).toMatchObject({ allow: false });
   await f.finish();
 });
@@ -397,7 +408,7 @@ it.each(['prepare', 'start'] as const)('fences native %s effects when the organi
   const implementation = f.gateway.getMockImplementation()!;
   f.gateway.mockClear();
   f.gateway.mockImplementation(async (method, params, options) => {
-    if (method === 'acpx.agentRuntimes.list') {
+    if (method === 'acpx.agentRuntimes.resolve') {
       reached.resolve();
       await resume.promise;
     }
@@ -412,7 +423,8 @@ it.each(['prepare', 'start'] as const)('fences native %s effects when the organi
     resume.resolve();
 
     await expect(result).rejects.toThrow('teamDiscussionSessionChanged');
-    expect(f.gateway.mock.calls.some(([method]) => ['acpx.agentRuntimes.resolve', 'sessions.create'].includes(method))).toBe(false);
+    expect(f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toHaveLength(1);
+    expect(f.gateway.mock.calls.some(([method]) => method === 'sessions.create')).toBe(false);
     expect(native.execute).not.toHaveBeenCalled();
     expect(custody.writeExecutionReceipt).not.toHaveBeenCalled();
   } finally {
@@ -438,8 +450,9 @@ it('restores policy metadata while requiring runtime availability for Start and 
   const f = await fixture(); await f.prepare(); await f.restart();
   const implementation = f.gateway.getMockImplementation()!;
   f.gateway.mockClear();
-  f.gateway.mockImplementation((method, params) => method === 'acpx.agentRuntimes.list'
-    ? Promise.resolve({ runtimes: [{ runtimeId: 'acp-claude', registered: false, verifiedUseCases: [], permissionModes: [] }] })
+  f.gateway.mockImplementation((method, params) => method === 'acpx.agentRuntimes.resolve'
+    ? Promise.resolve({ runtimeId: params.runtimeId, modelRef: `${params.runtimeId}/${params.model.id}`,
+        registered: false, verifiedUseCases: [], permissionModes: [] })
     : implementation(method, params));
   await f.call('teamDiscussion.reconcileSubjects', {});
   expect(f.owners.get(f.identity.sessionKey).receipt.owner.registrationId).toBe('registration-2');

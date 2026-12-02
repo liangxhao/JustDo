@@ -156,11 +156,6 @@ export default function AgentManager({
   });
   useEffect(() => {
     void agentService.loadAgents();
-    let current = true;
-    void window.electron.agents.runtimes?.().then(result => {
-      if (current && result.success) setRuntimeAvailability(result.value);
-    }).catch(() => {});
-    return () => { current = false; };
   }, []);
   const executionSelection = profile.executionSelection ?? createDefaultAgentExecutionSelection(profile.model);
   const externalExecution = executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
@@ -170,9 +165,18 @@ export default function AgentManager({
       (runtime.targetId !== undefined && savedExternalAgents?.[runtime.targetId]?.enabled),
   );
   const showSavedRuntime = !selectableRuntimes.some(runtime => runtime.runtimeId === executionSelection.runtimeId);
-  const executionAvailability = showSavedRuntime
-    ? undefined
-    : runtimeAvailability.find(runtime => runtime.runtimeId === executionSelection.runtimeId);
+  const inspectRuntimeAvailability = externalExecution && !showSavedRuntime;
+  useEffect(() => {
+    if (!inspectRuntimeAvailability) return;
+    let current = true;
+    void window.electron.agents.runtimes?.().then(result => {
+      if (current && result.success) setRuntimeAvailability(result.value);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [inspectRuntimeAvailability]);
+  const executionAvailability = inspectRuntimeAvailability
+    ? runtimeAvailability.find(runtime => runtime.runtimeId === executionSelection.runtimeId)
+    : undefined;
   const awaitsRuntimeModelCheck = executionAvailability?.registered === true &&
     executionAvailability.reason === AgentExecutionAvailabilityReason.PolicyCheckRequired;
   const selectRuntime = (runtimeId: string) => setProfile({ ...profile,
@@ -700,8 +704,8 @@ export default function AgentManager({
                     {t(externalExecution ? 'agentExecutionExternalHelp' : 'agentExecutionBuiltInHelp')}
                     {' '}{t('agentExecutionNewSessionsOnly')}
                   </p>
-                  {externalExecution && !executionAvailability?.verifiedUseCases.includes('conversation') &&
-                    !awaitsRuntimeModelCheck && (
+                  {externalExecution && (showSavedRuntime || (executionAvailability &&
+                    !executionAvailability.verifiedUseCases.includes('conversation') && !awaitsRuntimeModelCheck)) && (
                     <span role="status" className="leading-relaxed text-amber-600 dark:text-amber-400">
                       {t(
                         executionAvailability?.reason === AgentExecutionAvailabilityReason.TargetPermissionRestriction

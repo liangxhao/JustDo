@@ -10,6 +10,7 @@ import {
 } from './subagentGateway';
 const root = 'agent:main:justdo:parent';
 const child = 'agent:main:subagent:child';
+const acpChild = 'agent:codex:acp:child';
 const client = (request: ReturnType<typeof vi.fn>) => ({ request }) as unknown as GatewayClientLike;
 const row = {
   key: child,
@@ -81,6 +82,7 @@ test('projects native session lifecycle and stable identities without task RPCs'
     limit: 500,
     offset: 0,
     archived: 'all',
+    rowMode: 'compact',
   });
 });
 
@@ -132,7 +134,7 @@ test('uses native active run identity and configured model for ACP sessions', as
   const request = vi.fn().mockResolvedValue({
     session: {
       ...row,
-      agentRuntime: { id: 'acp', source: 'session' },
+      key: acpChild,
       model: 'model',
       modelProvider: 'provider',
       runtimeMs: 42,
@@ -140,7 +142,7 @@ test('uses native active run identity and configured model for ACP sessions', as
       totalTokens: 50,
     },
   });
-  expect(await getGatewaySubagentDetails(client(request), child)).toMatchObject({
+  expect(await getGatewaySubagentDetails(client(request), acpChild)).toMatchObject({
     runtime: 'acp',
     model: 'provider/model',
     runtimeMs: 42,
@@ -149,22 +151,36 @@ test('uses native active run identity and configured model for ACP sessions', as
   });
 });
 
-test('preserves ACP classification from runtime metadata when listing ordinary session keys', async () => {
+test('uses native ACP keys for compact listings and ignores the old runtime alias', async () => {
   const request = vi.fn().mockResolvedValue({
-    sessions: [{ ...row, agentRuntime: { id: 'acp', source: 'session' } }],
+    sessions: [
+      { ...row, key: acpChild },
+      { ...row, agentRuntime: { id: 'acp', source: 'session' } },
+      { ...row, key: 'agent:main:subagent:fixture:acp:tail' },
+    ],
     hasMore: false,
   });
-  expect(child).not.toContain(':acp:');
   expect(await listGatewaySubagents({ client: client(request), parentKeys: [root] })).toMatchObject([
-    { sessionKey: child, runtime: 'acp' },
+    { sessionKey: acpChild, runtime: 'acp' },
+    { sessionKey: child, runtime: 'subagent' },
+    { sessionKey: 'agent:main:subagent:fixture:acp:tail', runtime: 'subagent' },
   ]);
   expect(request).toHaveBeenCalledTimes(1);
   expect(request).toHaveBeenCalledWith('sessions.list', {
     limit: 500,
     offset: 0,
     archived: 'all',
+    rowMode: 'compact',
   });
-  expect(request.mock.calls[0][1]).not.toHaveProperty('rowMode');
+});
+
+test('reports the native ACPX backend from exact session details on an ordinary key', async () => {
+  const request = vi.fn().mockResolvedValue({
+    session: { ...row, agentRuntime: { id: 'acpx', source: 'session-key' } },
+  });
+
+  expect(await getGatewaySubagentDetails(client(request), child)).toMatchObject({ runtime: 'acp' });
+  expect(request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key: child });
 });
 
 test('rejects a mismatched describe result and root rows', async () => {

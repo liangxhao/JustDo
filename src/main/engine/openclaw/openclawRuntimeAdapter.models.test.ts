@@ -385,7 +385,7 @@ test('keeps explicitly bound worktree sessions outside ordinary managed-model re
   h.request.mockResolvedValueOnce({
     session: {
       sessionId: 'native-1', worktree: { id: 'tree-1' }, sessionRoot: process.cwd(),
-      permissionMode: 'full', modelOverride: 'removed',
+      permissionMode: 'full', modelOverride: 'removed', agentRuntime: { id: 'codex', source: 'model' },
     },
   } as never);
   await expect(h.adapter.prepareSession('session-1')).resolves.toEqual({
@@ -395,14 +395,16 @@ test('keeps explicitly bound worktree sessions outside ordinary managed-model re
   expect(h.updateSession).not.toHaveBeenCalled();
 });
 
-test('prepares imported history with its exact native identity and current workspace permissions', async () => {
+test('prepares imported history after one exact native read, including native Codex sessions', async () => {
   const h = fixture();
   const key = 'agent:main:justdo:session-1';
   Object.assign(h.session, { nativeSessionKey: key, historyBinding: {
     sessionKey: key, nativeSessionId: 'native-1', availability: 'native',
   } });
+  h.request.mockResolvedValueOnce({ session: { key, sessionId: 'native-1',
+    agentRuntime: { id: 'codex', source: 'model' } } });
   await expect(h.adapter.prepareSession('session-1')).resolves.toEqual({ sessionKey: key, gatewaySessionId: 'native-1' });
-  expect(h.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'sessions.describe', 'sessions.create']);
+  expect(h.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'sessions.create']);
 });
 
 test('an imported binding cannot silently open a new empty session after identity or connection changes', async () => {
@@ -412,7 +414,7 @@ test('an imported binding cannot silently open a new empty session after identit
     sessionKey: key, nativeSessionId: 'original-missing-identity', availability: 'native',
   } });
   await expect(h.adapter.prepareSession('session-1')).rejects.toThrow(/identity changed/);
-  expect(h.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'sessions.describe']);
+  expect(h.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe']);
 });
 
 test('preparing unopened history adopts current new-conversation permissions before native admission', async () => {

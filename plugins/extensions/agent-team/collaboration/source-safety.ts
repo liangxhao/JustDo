@@ -8,15 +8,11 @@ import { parseCollaborationSourceSafety, type CollaborationSourceSafety } from '
 const builtin = (id: unknown) => id === undefined || id === '' || ['openclaw', 'auto', 'default'].includes(String(id));
 const empty = (value: unknown) => value === undefined ||
   (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
-// Diagnostics contain field digests only and never participate in admission.
-const diagnosticFacts = new Map<string, Record<string, string>>();
-
 /** Independent collaboration currently supports only the common full local source ceiling. */
 export function assertSimpleCollaborationSourceSafety(api: OpenClawPluginApi, sessionKey: string,
   expected?: CollaborationSourceSafety): CollaborationSourceSafety {
-  let changedFields: string[] = [];
   const unsupported = (): never => {
-    if (expected) api.logger.warn(`[AgentTeam] source safety changed fields=${changedFields.join(',') || 'unavailable'}`);
+    if (expected) api.logger.warn('[AgentTeam] Could not confirm the original collaboration source policy.');
     throw new Error('teamCollaborationSourcePolicyUnsupported');
   };
   if (!/^agent:[^:]+:justdo:[^:]+$/u.test(sessionKey)) return unsupported();
@@ -26,23 +22,6 @@ export function assertSimpleCollaborationSourceSafety(api: OpenClawPluginApi, se
   const entry = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
   const sourceTools = agent?.tools;
   const sourceSandbox = agent?.sandbox;
-  const fields = { sessionKey, sessionId: entry?.sessionId, lifecycleRevision: entry?.lifecycleRevision,
-    archivedAt: entry?.archivedAt, sessionRoot: entry?.sessionRoot, permissionMode: entry?.permissionMode,
-    agentRuntimeOverride: entry?.agentRuntimeOverride, agentHarnessId: entry?.agentHarnessId, acp: entry?.acp,
-    providerOverride: entry?.providerOverride, modelOverride: entry?.modelOverride, authProfileOverride: entry?.authProfileOverride,
-    toolOverrides: entry?.toolOverrides, inheritedToolPolicyVersion: entry?.inheritedToolPolicyVersion,
-    inheritedToolPolicySource: entry?.inheritedToolPolicySource, inheritedToolAllow: entry?.inheritedToolAllow,
-    inheritedToolDeny: entry?.inheritedToolDeny, execHost: entry?.execHost, execNode: entry?.execNode, execCwd: entry?.execCwd,
-    elevatedLevel: entry?.elevatedLevel, sandboxMode: entry?.sandboxMode, sandbox: entry?.sandbox,
-    nativeRuntimeConsent: entry?.nativeRuntimeConsent, agentTools: agent?.tools, agentSandbox: agent?.sandbox,
-    agentModelPolicy: agent?.modelPolicy, agentRuntime: agent?.runtime, agentModels: agent?.models,
-    defaultSandbox: cfg.agents?.defaults?.sandbox, globalTools: cfg.tools };
-  const facts = Object.fromEntries(Object.entries(fields).map(([name, value]) =>
-    [name, createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex')]));
-  if (expected) {
-    const previous = diagnosticFacts.get(expected.policyFingerprint);
-    if (previous) changedFields = Object.keys(facts).filter(name => facts[name] !== previous[name]);
-  }
   if (!agent || !entry?.sessionId || entry.archivedAt !== undefined || entry.permissionMode !== 'full' ||
       !(entry.lifecycleRevision === null || (typeof entry.lifecycleRevision === 'string' && entry.lifecycleRevision)) ||
       entry.acp || agent.runtime?.type === 'acp' || !builtin(entry.agentRuntimeOverride) || !builtin(entry.agentHarnessId) ||
@@ -72,7 +51,5 @@ export function assertSimpleCollaborationSourceSafety(api: OpenClawPluginApi, se
   const receipt = parseCollaborationSourceSafety({ sessionKey, sessionId: entry.sessionId,
     lifecycleRevision: entry.lifecycleRevision, policyFingerprint: createHash('sha256').update(JSON.stringify(policy)).digest('hex') });
   if (expected && JSON.stringify(receipt) !== JSON.stringify(parseCollaborationSourceSafety(expected))) return unsupported();
-  if (diagnosticFacts.size >= 256) diagnosticFacts.delete(diagnosticFacts.keys().next().value!);
-  diagnosticFacts.set(receipt.policyFingerprint, facts);
   return receipt;
 }

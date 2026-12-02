@@ -176,7 +176,7 @@ export interface ChatControllerHistoryContext {
   readonly immediateHistoryReloadRequested: Set<string>;
   readonly _snap: () => Record<string, unknown>;
   historyLoadSeq: number;
-  readonly applySessionContextUsage: (value: unknown, sessionKey: string) => boolean;
+  readonly applyHistorySessionInfo: (sessionInfo: ChatHistorySnapshot['sessionInfo'], sessionKey: string) => void;
   readonly projectLocalCompactionStatus: (sessionKey: string, messages: unknown[]) => unknown[];
   readonly recordLoadedSessionMessageSeq: (
     sessionKey: string,
@@ -1490,7 +1490,7 @@ export async function loadHistory(
     }
     this.state.currentSessionId = authoritativeSessionId;
     this.state.transcript.sessionId = authoritativeSessionId;
-    this.applySessionContextUsage(result?.sessionInfo, sessionKey);
+    this.applyHistorySessionInfo(result?.sessionInfo, sessionKey);
     const refreshPendingInputs = () => {
       // A complete empty custody page can notify synchronously. Start this
       // only after committing history, or after rejecting a same-identity

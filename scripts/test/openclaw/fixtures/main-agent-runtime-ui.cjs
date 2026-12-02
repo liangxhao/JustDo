@@ -25,7 +25,7 @@ function interactWithControl({ selector, label, match, action, value }) {
       case 'title':
         return element.getAttribute('title') === label;
       case 'field':
-        return normalize(element.closest('label')?.textContent)?.startsWith(label);
+        return Array.from(element.labels ?? []).some((fieldLabel) => normalize(fieldLabel.textContent)?.startsWith(label));
       case 'span':
         return Array.from(element.querySelectorAll('span'))
           .some((span) => visible(span) && normalize(span.innerText) === label);
@@ -289,13 +289,10 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     value: runtimeId,
   }));
   await click('.agent-profile-footer button', labels.save);
-  await waitFor(labels.settingsSaved, () => control({
-    selector: 'p[role="status"]', label: labels.settingsSaved, action: 'read',
-  }), replyTimeoutMs);
   await waitFor('the saved main assistant execution runtime', async () => {
     const agents = await evaluate(() => window.electron.agents.list());
     return agents.find((agent) => agent.id === 'main')?.executionSelection?.runtimeId === runtimeId;
-  });
+  }, replyTimeoutMs);
   check('main-runtime-selected-via-ui', { runtimeId });
   await closeSettings();
 

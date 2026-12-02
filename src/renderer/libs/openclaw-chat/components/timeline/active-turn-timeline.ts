@@ -405,7 +405,7 @@ function renderToolDetail(
   const input = patch.length ? null : toolInputText(tool.input);
   if (displayOnly && input === null) {
     const { title, observedTarget } = tool.presentation ?? {};
-    const toolInfo = title ?? resolveToolDisplay(tool.name).title;
+    const toolInfo = title ?? tool.name;
     const targetInfo = observedTarget
       ? `\n${i18nService.t('coworkToolTargetPath')}\n${observedTarget}`
       : '';
@@ -780,7 +780,7 @@ function renderToolRow(
   },
 ): TemplateResult {
   const displayOnly = isDisplayOnlyTool(tool);
-  const title = (displayOnly ? tool.presentation?.title : undefined) ?? resolveToolDisplay(tool.name).title;
+  const title = displayOnly ? tool.presentation?.title ?? tool.name : resolveToolDisplay(tool.name).title;
   const renderRow = (resultScope?: ToolResultScope): TemplateResult => {
     const detailContent = () => renderToolDetail(tool, preview, options.sessionKey, resultScope);
     const details = html`

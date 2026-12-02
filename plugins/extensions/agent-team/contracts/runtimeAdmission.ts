@@ -9,7 +9,7 @@ import {
 export interface TeamRuntimeEvidence {
   runtimeId: string;
   verifiedUseCases: AgentExecutionUseCase[];
-  /** Exact model returned by a live, qualified resolution. Inventory alone cannot pin it. */
+  /** Exact model returned by the current runtime owner. Inventory alone cannot pin it. */
   modelRef?: string;
 }
 
@@ -34,37 +34,29 @@ export function assertTeamRuntimeUseCase(
     Object.values(AgentExecutionUseCase).includes(kind as AgentExecutionUseCase)) };
 }
 
-/** Ready inventory is not selected-model qualification for discussion. */
-export async function verifyTeamRuntimeUseCase(input: {
-  inventory: unknown;
+interface TeamRuntimeResolution {
   selection: AgentExecutionSelection;
   expectedModelRef?: string;
   useCase: AgentExecutionUseCase;
   permissionMode: string;
-  requireModelResolution?: boolean;
-  resolve(request: { runtimeId: string; model: RuntimeModelSelection }): Promise<unknown>;
-}): Promise<TeamRuntimeEvidence> {
+  resolve(request: { runtimeId: string; model: RuntimeModelSelection; reuseVerifiedModelFor?: AgentExecutionUseCase }): Promise<unknown>;
+}
+
+/** Resolve through the owning runtime, which may reuse qualification for a fixed model. */
+export async function resolveTeamRuntimeSelection(
+  input: TeamRuntimeResolution,
+): Promise<TeamRuntimeEvidence & { modelRef: string }> {
   const { selection } = input;
-  if (selection.authProfileRef) throw new Error('teamExecutionRuntimeNotVerified');
-  const rows = (input.inventory as { runtimes?: unknown } | null)?.runtimes;
-  const matches = Array.isArray(rows) && rows.length <= 32
-    ? rows.filter(row => row && typeof row === 'object' && row.runtimeId === selection.runtimeId) : [];
-  const runtime = matches.length === 1 ? matches[0] : undefined;
-  const verifiedConversation = runtime?.registered === true &&
-    Array.isArray(runtime.verifiedUseCases) && runtime.verifiedUseCases.includes(AgentExecutionUseCase.Conversation);
-  const resolveDiscussion = verifiedConversation && input.useCase === AgentExecutionUseCase.Discussion;
-  const resolveSupportedSelection = verifiedConversation && input.requireModelResolution &&
-    runtime.verifiedUseCases.includes(input.useCase) && Array.isArray(runtime.permissionModes) &&
-    runtime.permissionModes.includes(input.permissionMode);
-  if (selection.runtimeId === AgentExecutionRuntimeId.OpenClaw || runtime?.registered !== true ||
-      runtime.reason !== 'runtime-policy-check-required' && !resolveDiscussion && !resolveSupportedSelection)
-    return assertTeamRuntimeUseCase(input.inventory, selection.runtimeId, input.useCase, input.permissionMode);
+  if (selection.authProfileRef || selection.runtimeId === AgentExecutionRuntimeId.OpenClaw || input.permissionMode !== 'full')
+    throw new Error('teamExecutionRuntimeNotVerified');
+  if (selection.model.kind === RuntimeModelKind.Provider) throw new Error('teamExecutionSelectionInvalid');
   const expected = input.expectedModelRef;
   if (expected !== undefined && !expected.startsWith(`${selection.runtimeId}/`))
     throw new Error('teamExecutionSelectionInvalid');
   const model = expected === undefined ? selection.model :
     { kind: RuntimeModelKind.Native, id: expected.slice(selection.runtimeId.length + 1) } as const;
-  const resolved = await input.resolve({ runtimeId: selection.runtimeId, model });
+  const resolved = await input.resolve({ runtimeId: selection.runtimeId, model,
+    ...(expected === undefined ? {} : { reuseVerifiedModelFor: input.useCase }) });
   const value = resolved as Record<string, unknown> | null;
   if (!value || value.runtimeId !== selection.runtimeId || typeof value.modelRef !== 'string' ||
       value.modelRef.length > 1024 || !/^[^\s/\0]+\/[^\s\0]+$/u.test(value.modelRef) ||

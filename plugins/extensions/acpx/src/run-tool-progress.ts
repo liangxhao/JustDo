@@ -11,7 +11,7 @@ const MAX_TOOL_INPUT_BYTES = 8_192;
 const MAX_TOOL_INPUT_DEPTH = 12;
 const TOOL_INPUT_REDACTION_PROBE = 'acp-input-value';
 export const MAX_TOOL_HISTORY_ENTRY_BYTES = 96 * 1024;
-// The fixed JSON fields, generated call IDs, timestamp and known tool names fit
+// The fixed JSON fields, generated call IDs and timestamp fit
 // in this allowance for either the message envelope or a call/result pair.
 const TOOL_HISTORY_FRAME_BYTES = 320;
 const MAX_THINKING_CHARS = 16_000;
@@ -20,15 +20,11 @@ const MAX_RETIRED_RUNS = 128;
 // Managed cleanup can release the observation before Gateway publishes whole-run settlement.
 const RETIRED_TOOL_TTL_MS = 60_000;
 
-const TOOL_KINDS = [
-  'read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other',
-] as const;
 const TOOL_STATUSES = ['pending', 'in_progress', 'completed', 'failed'] as const;
 
-type ToolKind = (typeof TOOL_KINDS)[number];
 type ToolStatus = (typeof TOOL_STATUSES)[number];
 
-const KNOWN_TOOL_TITLES = new Map<string, ToolKind>([
+const STATIC_TOOL_TITLE_KINDS = new Map([
   ['read', 'read'], ['read file', 'read'], ['read_file', 'read'],
   ['edit', 'edit'], ['edit file', 'edit'], ['edit_file', 'edit'], ['write', 'edit'], ['write_file', 'edit'],
   ['delete', 'delete'], ['delete file', 'delete'], ['move', 'move'], ['move file', 'move'],
@@ -37,7 +33,7 @@ const KNOWN_TOOL_TITLES = new Map<string, ToolKind>([
   ['terminal', 'execute'],
   ['think', 'think'], ['fetch', 'fetch'], ['webfetch', 'fetch'], ['switch_mode', 'switch_mode'],
 ]);
-const ARGUMENT_TITLE_KINDS = new Set<ToolKind>(['execute', 'fetch', 'search']);
+const ARGUMENT_TITLE_KINDS = new Set(['execute', 'fetch', 'search']);
 
 export interface RunToolProgressIdentity {
   sessionKey: string;
@@ -52,7 +48,7 @@ interface ToolProgress {
   toolCallId: string;
   afterThinkingItemId?: string;
   inputRevision?: number;
-  kind: ToolKind;
+  kind: string;
   status: ToolStatus;
   title?: string;
   target?: string;
@@ -67,7 +63,7 @@ interface TrackedToolProgress {
 
 export interface AcpToolHistoryObservation {
   toolCallId: string;
-  kind: ToolKind;
+  kind: string;
   status: 'completed' | 'failed';
   input: string;
   timestamp: number;
@@ -248,22 +244,13 @@ function compactToolInput(source: unknown): string | undefined {
   }
 }
 
-function toolTitle(value: unknown, kind: ToolKind, staticTitleOnly: boolean): string | undefined {
+function toolTitle(value: unknown, kind: string, staticTitleOnly: boolean): string | undefined {
   const title = toolDetail(value);
   if (!title) return undefined;
   const normalized = title.toLowerCase();
   if (normalized === 'tool call') return undefined;
-  if (staticTitleOnly && KNOWN_TOOL_TITLES.get(normalized) !== kind) return undefined;
+  if (staticTitleOnly && STATIC_TOOL_TITLE_KINDS.get(normalized) !== kind) return undefined;
   return title;
-}
-
-function getToolKind(kind: unknown, title: unknown, previous?: ToolKind): ToolKind {
-  const known = TOOL_KINDS.find(value => value === kind);
-  if (known && known !== 'other') return known;
-  if (previous && previous !== 'other') return previous;
-  return typeof title === 'string' && title.length <= 32
-    ? KNOWN_TOOL_TITLES.get(title.trim().toLowerCase()) ?? 'other'
-    : 'other';
 }
 
 export function matchesRunToolProgressRequest(
@@ -284,6 +271,8 @@ export function createRunToolProgress(runId: string) {
   let nextInputRevision = 1;
   const runIdBytes = Buffer.byteLength(JSON.stringify(runId));
   const pairFrameBytes = TOOL_HISTORY_FRAME_BYTES + 2 * runIdBytes;
+  const historyToolBytes = (kind: string, input: string) =>
+    pairFrameBytes + Buffer.byteLength(JSON.stringify(kind)) + Buffer.byteLength(input);
   let historyBytes = TOOL_HISTORY_FRAME_BYTES + runIdBytes;
   let thinkingChars = 0;
   let outputThroughId: number | undefined;
@@ -313,7 +302,7 @@ export function createRunToolProgress(runId: string) {
       const startsTool = !previous && (status === 'pending' || status === 'in_progress' || event.tag === 'tool_call');
       if (startsTool) finishThinking();
       const thinkingAnchor = startsTool ? afterThinkingItemId : previous?.afterThinkingItemId;
-      const kind = getToolKind(event.kind, event.title, previous?.kind);
+      const kind = toolDetail(event.kind) ?? previous?.kind ?? 'tool';
       const decodedInput = decodeToolInput(event.rawInput);
       const rawInput = asRecord(decodedInput);
       // A title can repeat command or query arguments, including on sparse updates.
@@ -332,10 +321,10 @@ export function createRunToolProgress(runId: string) {
         (currentStatus === 'completed' || currentStatus === 'failed' ? Date.now() : undefined);
       const previousInput = recorded?.input;
       let input = event.rawInput === undefined ? previousInput : compactToolInput(decodedInput);
-      if (input !== previousInput) {
-        if (previousInput !== undefined) historyBytes -= pairFrameBytes + Buffer.byteLength(previousInput);
+      if (input !== previousInput || (input !== undefined && kind !== previous?.kind)) {
+        if (previousInput !== undefined && previous) historyBytes -= historyToolBytes(previous.kind, previousInput);
         if (input !== undefined) {
-          const updatedBytes = historyBytes + pairFrameBytes + Buffer.byteLength(input);
+          const updatedBytes = historyBytes + historyToolBytes(kind, input);
           if (updatedBytes <= MAX_TOOL_HISTORY_ENTRY_BYTES) historyBytes = updatedBytes;
           else input = undefined;
         }

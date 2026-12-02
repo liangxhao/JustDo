@@ -9,19 +9,6 @@ import {
 type NativeAppend = Parameters<typeof appendSessionTranscriptMessageByIdentityStrict>[0];
 type NativeSource = NonNullable<NonNullable<NativeAppend['preparation']>['source']>;
 
-const TOOL_NAMES = {
-  read: 'read',
-  edit: 'edit',
-  delete: 'delete',
-  move: 'move',
-  search: 'search',
-  execute: 'exec',
-  think: 'think',
-  fetch: 'fetch',
-  switch_mode: 'switch_mode',
-  other: 'tool',
-} satisfies Record<AcpToolHistoryObservation['kind'], string>;
-
 type RunToolHistoryParams = RunToolProgressIdentity & Pick<NativeAppend, 'storePath' | 'config'> & {
   agentId: string;
   source: NativeSource;
@@ -34,13 +21,12 @@ export async function appendRunToolHistory({ source, tools, ...target }: RunTool
   if (!first) return;
   try {
     const pairs = tools.map(tool => {
-      const { toolCallId } = tool;
-      const name = TOOL_NAMES[tool.kind];
+      const { toolCallId, kind } = tool;
       const input: unknown = JSON.parse(tool.input);
       return {
         tool,
-        call: { type: 'toolCall', id: toolCallId, name, arguments: input, runId: target.runId },
-        result: { type: 'toolResult', toolCallId, toolName: name, isError: tool.status === 'failed', runId: target.runId },
+        call: { type: 'toolCall', id: toolCallId, name: 'tool', kind, arguments: input, runId: target.runId },
+        result: { type: 'toolResult', toolCallId, toolName: 'tool', isError: tool.status === 'failed', runId: target.runId },
       };
     });
     const message = {

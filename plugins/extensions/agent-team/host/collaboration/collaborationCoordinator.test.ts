@@ -230,7 +230,7 @@ it('freezes the selected assistant default before native member readiness checks
   const f = executionSelectionFixture();
   const native = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
-    if (method === 'acpx.agentRuntimes.list')
+    if (method === 'acpx.agentRuntimes.resolve')
       f.changeDefault({ runtimeId: 'acp-codex', model: { kind: 'native', id: 'new-default' } });
     return native(method, params);
   });
@@ -251,20 +251,6 @@ it('atomically pins a live qualified runtime default before product session prep
   const fixture = executionSelectionFixture();
   const selection = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' as const } };
   fixture.changeDefault(selection);
-  const original = request.getMockImplementation()!;
-  let qualified = false;
-  request.mockImplementation(async (method, params) => {
-    if (method === 'acpx.agentRuntimes.list' && !qualified) {
-      return { runtimes: [{ runtimeId: 'acp-claude', registered: true, reason: 'runtime-policy-check-required',
-        verifiedUseCases: [], permissionModes: [] }] };
-    }
-    if (method === 'acpx.agentRuntimes.resolve') {
-      qualified = true;
-      return { runtimeId: 'acp-claude', registered: true, modelRef: 'acp-claude/original-model',
-        verifiedUseCases: ['conversation', 'collaboration'], permissionModes: ['full'] };
-    }
-    return original(method, params);
-  });
   const prepareNative = prepare.getMockImplementation()!;
   prepare.mockImplementation(async id => {
     expect(fixture.bindings.get(id)).toMatchObject({ state: 'preparing', selection,
@@ -282,7 +268,12 @@ it('atomically pins a live qualified runtime default before product session prep
   const resolves = request.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve');
   expect(resolves).toEqual([
     ['acpx.agentRuntimes.resolve', { runtimeId: selection.runtimeId, model: selection.model }, { timeoutMs: expect.any(Number) }],
+    ['acpx.agentRuntimes.resolve', { runtimeId: selection.runtimeId, model: { kind: 'native', id: 'original-model' },
+      reuseVerifiedModelFor: 'collaboration' }, { timeoutMs: expect.any(Number) }],
   ]);
+  const methods = request.mock.calls.map(([method]) => method);
+  expect(methods.slice(methods.indexOf('collaboration.sourceSafety'), methods.indexOf('acpx.agentRuntimes.resolve') + 1))
+    .toEqual(['collaboration.sourceSafety', 'acpx.agentRuntimes.resolve']);
   expect(resolves[0][2].timeoutMs).toBeGreaterThan(30_000);
   expect(resolves[0][2].timeoutMs).toBeLessThanOrEqual(45_000);
   expect(prepare).toHaveBeenCalledExactlyOnceWith('peer-b', { requiredUseCase: 'collaboration' });
@@ -478,13 +469,13 @@ it('rejects an unsupported source ceiling before creating an external collaborat
   }));
 });
 
-it.each(['acpx.agentRuntimes.list', 'acpx.agentRuntimes.resolve'])('rechecks source policy after %s before allocating a member', async changedDuring => {
+it('rechecks source policy after exact model resolution before allocating a member', async () => {
   const f = executionSelectionFixture();
   const native = request.getMockImplementation()!;
   let changed = false;
   request.mockImplementation(async (method, params) => {
     const result = await native(method, params);
-    if (method === changedDuring) changed = true;
+    if (method === 'acpx.agentRuntimes.resolve') changed = true;
     return method === 'collaboration.sourceSafety' && changed
       ? { ...result, policyFingerprint: 'b'.repeat(64) } : result;
   });
@@ -570,22 +561,20 @@ it('reconciles an uncertain runtime member without replacing its frozen selectio
 it('rechecks fixed runtime readiness without acquiring a changed assistant default', async () => {
   const f = executionSelectionFixture();
   await f.submit();
-  const native = request.getMockImplementation()!;
-  request.mockImplementation(async (method, params) => method === 'acpx.agentRuntimes.list'
-    ? { runtimes: [{ runtimeId: 'acp-claude', registered: true, reason: 'runtime-policy-check-required' }] }
-    : native(method, params));
+  request.mockClear();
   f.changeDefault({ runtimeId: 'acp-codex', model: { kind: 'runtime-default' } });
   await f.submit('read-confirmed-intent', 'b', Date.now() + 45_000);
   expect(f.create).toHaveBeenCalledOnce();
   expect(prepare).toHaveBeenCalledOnce();
   const fixedResolve = request.mock.calls.findLast(([method]) => method === 'acpx.agentRuntimes.resolve');
-  expect(fixedResolve?.[1]).toEqual({ runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' } });
+  expect(fixedResolve?.[1]).toEqual({ runtimeId: 'acp-claude', model: { kind: 'native', id: 'original-model' },
+    reuseVerifiedModelFor: 'collaboration' });
+  expect(request.mock.calls.some(([method]) => method === 'acpx.agentRuntimes.list')).toBe(false);
   expect(fixedResolve?.[2].timeoutMs).toBeGreaterThan(30_000);
   expect(fixedResolve?.[2].timeoutMs).toBeLessThanOrEqual(45_000);
   expect(request).toHaveBeenLastCalledWith('collaboration.resolve', expect.objectContaining({
     result: expect.objectContaining({ member: expect.objectContaining({ sessionId: 'peer-b' }) }),
   }));
-  request.mockImplementation(native);
   f.useCases.splice(1, 1);
   await f.submit('revoked-collaboration');
   expect(prepare).toHaveBeenCalledOnce();

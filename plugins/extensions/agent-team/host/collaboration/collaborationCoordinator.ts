@@ -30,7 +30,7 @@ import {
 import type { CollaborationSourceSafety } from '../../contracts/collaborationSourceSafety';
 import { hasBlockingGoalExecution } from '../../contracts/goalExecutionAdmission';
 import { captureTeamMemberExecutionSelections } from '../../contracts/memberExecutionSelections';
-import { type TeamRuntimeEvidence,verifyTeamRuntimeUseCase } from '../../contracts/runtimeAdmission';
+import { resolveTeamRuntimeSelection, type TeamRuntimeEvidence } from '../../contracts/runtimeAdmission';
 import { AgentTeamSettingsService } from '../data/agentTeamSettingsService';
 import { CollaborationStore } from '../data/collaborationStore';
 import {
@@ -955,13 +955,8 @@ export class CollaborationCoordinator {
           throw new Error('teamExecutionRuntimeNotVerified');
         sourceSafety = await readCollaborationSourceSafety({ source: sourceMember(),
           request: this.deps.requestGateway, assertCurrent });
-        const inventory = await this.deps.requestGateway('acpx.agentRuntimes.list', {});
-        assertCurrent();
-        await readCollaborationSourceSafety({ source: sourceMember(), request: this.deps.requestGateway,
-          assertCurrent, expected: sourceSafety });
-        const evidence = await verifyTeamRuntimeUseCase({ inventory, selection: selected!.selection,
+        const evidence = await resolveTeamRuntimeSelection({ selection: selected!.selection,
           useCase: AgentExecutionUseCase.Collaboration, permissionMode: source.permissionMode,
-          requireModelResolution: true,
           resolve: params => resolveCollaborationRuntimeModel(this.deps.requestGateway, params, expiresAt) });
         await readCollaborationSourceSafety({ source: sourceMember(), request: this.deps.requestGateway,
           assertCurrent, expected: sourceSafety });
@@ -1067,6 +1062,7 @@ export class CollaborationCoordinator {
             this.deps.requestConnectedGateway ?? this.deps.requestGateway,
             source.permissionMode,
             AgentExecutionUseCase.Collaboration,
+            input?.agentId === source.agentId ? undefined : [input?.agentId],
           );
           this.assertRequestActive(request.expiresAt);
           const current = this.metadata.getRoomForSession(parsed.sessionId);
@@ -1305,7 +1301,6 @@ export class CollaborationCoordinator {
         await readCollaborationMemberReadiness({ member: target, store: this.deps.getStore(),
           request: this.deps.requestGateway, assertCurrent: assertSendCurrent, expiresAt: request.expiresAt,
           source: organizer, sourceSafety });
-        await recheckSourceSafety?.();
         request.input = { to: target.agentId, message: input.message };
       }
       if (request.operation === 'create' || request.operation === 'discussion') {

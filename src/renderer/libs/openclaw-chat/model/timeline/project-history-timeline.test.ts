@@ -16,8 +16,8 @@ describe('projectPersistedTimeline', () => {
       role: 'custom', customType: 'acp-tool-activity', display: true, excludeFromContext: true,
       __openclaw: { runId: 'native-run' },
       content: [
-        { type: 'toolCall', id: toolCallId, name: 'edit', arguments: input },
-        { type: 'toolResult', toolCallId, toolName: 'edit', isError: false },
+        { type: 'toolCall', id: toolCallId, name: 'tool', kind: 'present_plan', arguments: input },
+        { type: 'toolResult', toolCallId, toolName: 'tool', isError: false },
       ],
     };
 
@@ -25,7 +25,7 @@ describe('projectPersistedTimeline', () => {
       kind: 'process-summary',
       items: [{
         type: 'tool', runId: 'native-run', toolCallId, input, status: 'completed',
-        presentation: { displayOnly: true },
+        presentation: { displayOnly: true, title: 'present_plan' },
       }],
     }]);
   });

@@ -379,6 +379,15 @@ describe('subagent transcript initialization', () => {
         },
       ]);
       expect(mocks.connect).toHaveBeenCalledTimes(1);
+      const [controller] = mocks.instances;
+      await act(async () => {
+        Object.assign(controller.state, {
+          connected: true, initialHistoryReady: true, currentSessionId: 'native-child',
+          client: { generation: 1 }, hello: {},
+        });
+        controller.notify();
+      });
+      expect(mocks.getSubagentConversation).toHaveBeenCalledTimes(runtime === 'acp' ? 0 : 1);
     },
   );
 });

@@ -43,7 +43,7 @@ function toToolItem(nativeRunId: string, runId: string, tool: AcpRunToolProgress
     id,
     runId,
     toolCallId: tool.toolCallId ?? id,
-    name: tool.kind === 'execute' ? 'exec' : tool.kind === 'other' ? 'tool' : tool.kind,
+    name: tool.kind,
     status: observedStatus === 'pending' ? 'running' : observedStatus,
     presentation: {
       observedStatus, title: tool.title, observedTarget: tool.target,

@@ -79,9 +79,9 @@ function assistantText(chat: JustDoChatElement): string {
   );
 }
 
-function prepareController(): ChatController {
+function prepareController(sessionKey = 'agent:main:justdo:streaming-test'): ChatController {
   const controller = new ChatController();
-  controller.state.sessionKey = 'agent:main:justdo:streaming-test';
+  controller.state.sessionKey = sessionKey;
   controller.state.transcript.sessionKey = controller.state.sessionKey;
   controllers.push(controller);
   return controller;
@@ -97,13 +97,14 @@ afterEach(() => {
 describe('justdo-chat direct-property streaming', () => {
   test('renders ACP observations with the shared Tool row, status indicators and process summary', async () => {
     vi.useFakeTimers();
-    const controller = prepareController();
+    const controller = prepareController('agent:main:acp:streaming-test');
     const { state } = controller;
+    const reportedKind = 'repository_inspection';
     const makeSnapshot = (status: 'pending' | 'in_progress' | 'completed') => ({
       snapshot: {
         sessionKey: state.sessionKey, sessionId: 'native-session', runId: 'native-run',
         tools: [
-          { id: 1, kind: 'execute', status },
+          { id: 1, kind: reportedKind, status },
           {
             id: 2, toolCallId: ACP_READ_CALL, kind: 'read', status: 'completed',
             title: 'Reading configuration', target: 'src/config.ts', input: '{"path":"src/config.ts","limit":20}',
@@ -130,7 +131,7 @@ describe('justdo-chat direct-property streaming', () => {
     const shadow = chat.shadowRoot!;
     const liveRow = shadow.querySelector('.process-live--tool .process-summary__tool')!;
     const status = liveRow.querySelector('.process-summary__tool-status')!;
-    expect(liveRow.querySelector('.process-summary__tool-title strong')?.textContent).toBe('Exec');
+    expect(liveRow.querySelector('.process-summary__tool-title strong')?.textContent).toBe(reportedKind);
     expect(status.getAttribute('aria-label')).toBe(i18nService.t('coworkProgressCardPending'));
     expect(state.transcript.activeTurn).toBeNull();
 
@@ -197,7 +198,7 @@ describe('justdo-chat direct-property streaming', () => {
     await chat.updateComplete;
     const [fallbackInfo, fallbackStatus] =
       tool.querySelectorAll<ToolOutput>('.process-summary__tool-detail justdo-tool-output');
-    expect(fallbackInfo.text).toBe('Exec');
+    expect(fallbackInfo.text).toBe(reportedKind);
     expect(fallbackStatus.text).toBe(i18nService.t('coworkStatusCompleted'));
     const readTool = group.querySelectorAll<HTMLDetailsElement>('.process-summary__tool')[1];
     readTool.querySelector('summary')!.click();
@@ -230,7 +231,7 @@ describe('justdo-chat direct-property streaming', () => {
 
   test('renders ACP thinking before tools and groups it with the Tool rows before the reply', async () => {
     vi.useFakeTimers();
-    const controller = prepareController();
+    const controller = prepareController('agent:main:acp:streaming-test');
     const { state } = controller;
     const makeSnapshot = (text: string, active: boolean, tools: unknown[] = []) => ({
       snapshot: {

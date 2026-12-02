@@ -164,9 +164,11 @@ it('explains the external target and conversation permission requirements withou
       reason: 'target-permission-restriction' },
   ] });
   mount([profile], ['codex']);
+  expect(window.electron.agents.runtimes).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('combobox', { name: /agentExecutionRuntime/ }),
     { target: { value: 'acp-codex' } });
   await screen.findByText('agentExecutionTargetPermissionRequired');
+  expect(window.electron.agents.runtimes).toHaveBeenCalledOnce();
   expect(save).not.toHaveBeenCalled();
   expect(coworkService.updateConfig).not.toHaveBeenCalled();
 });
@@ -182,7 +184,7 @@ it.each([
   await act(async () => { mount([profile], ['opencode']); });
 
   const selector = screen.getByRole('combobox', { name: /agentExecutionRuntime/ });
-  fireEvent.change(selector, { target: { value: 'acp-opencode' } });
+  await act(async () => { fireEvent.change(selector, { target: { value: 'acp-opencode' } }); });
 
   expect(selector).toHaveProperty('value', 'acp-opencode');
   expect(Boolean(screen.queryByText('agentExecutionUnavailable'))).toBe(unavailableNotice);
