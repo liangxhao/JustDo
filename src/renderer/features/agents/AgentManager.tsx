@@ -669,9 +669,14 @@ export default function AgentManager({
                 />
               </label>
               <div className="agent-profile-field text-xs text-secondary">
-                <label htmlFor={executionRuntimeInputId} className="font-medium">
-                  {t('agentExecutionRuntime')}
-                </label>
+                <div>
+                  <label htmlFor={executionRuntimeInputId} className="block font-medium leading-tight">
+                    {t('agentExecutionRuntime')}
+                  </label>
+                  <small className="block leading-tight">
+                    {t('agentExecutionRuntimeExperimental')}
+                  </small>
+                </div>
                 <div className="grid min-w-0 gap-1.5">
                   <select
                     id={executionRuntimeInputId}

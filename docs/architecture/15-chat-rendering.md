@@ -906,9 +906,9 @@ safeguard 已生成有效整段摘要、独立的工具轮前缀摘要仅因空�
 
 输入框上下文占用来自 `chat.history.sessionInfo`、`sessions.changed` 与 `session.message` 的 Gateway 投影，`totalTokens` 是最近请求的 prompt 快照（不含输出 Token），不是会话累计消耗。
 
-分母优先使用 `contextBudgetStatus.promptBudgetBeforeReserve`，其次是原生 `contextTokens`，最后才是当前模型配置；最近请求预算在提示中单独标明，不能用 `remainingPromptBudgetTokens` 或预估 `estimatedPromptTokens` 替代这个口径。Gateway 负责过滤不匹配当前模型/窗口的预算。过期快照保留 `~` 与估算说明，使用中性色；明确未知用量隐藏占用，不能沿用旧准确值。
+占用率按总上下文容量计算。优先使用 Gateway 提供的 `contextTokens`，缺失或无效时使用当前模型配置的上下文容量。过期快照以 `~` 和中性色表示。明确未知用量隐藏占用，不能沿用旧准确值。
 
-仅生命周期且省略用量的事件不覆盖已有快照。更新须匹配当前 canonical session 与 native sessionId，并拒绝同一会话较旧的 updatedAt；预算变化也必须触发 UI 更新。这里只保存用量元数据，不增加 transcript 缓存或轮询。
+仅生命周期且省略用量的事件不覆盖已有快照。更新须匹配当前 canonical session 与 native sessionId，并拒绝同一会话较旧的 updatedAt；总上下文容量变化也必须触发 UI 更新。这里只保存用量元数据，不增加 transcript 缓存或轮询。
 
 原生压缩器可以在保持逻辑会话 key 的同时提交后继物理 sessionId。管理会话只把 `reason:compact`、`compacted:true` 且 key／sessionId 一致的完整 Gateway 快照作为补读通知，不直接采纳事件中的新身份；当前连接与历史世代仍有效、`chat.history` 的顶层及 `sessionInfo` 身份均确认后，才原子替换显示历史、分页与占用。旧占用立即退役，后继缺少用量时隐藏占用。
 

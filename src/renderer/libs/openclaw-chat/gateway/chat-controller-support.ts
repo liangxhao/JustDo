@@ -106,8 +106,6 @@ export interface ChatContextUsageSnapshot {
   sessionId: string | null;
   totalTokens: number | null;
   contextTokens: number | null;
-  /** Effective last-prompt limit after reserving compaction headroom, projected by Gateway. */
-  promptBudgetTokens?: number;
   totalTokensFresh: boolean;
   updatedAt: number | null;
   modelRef: string | null;
@@ -406,15 +404,11 @@ export function readChatContextUsageSnapshot(
     fallbackSessionKey;
   const provider = typeof row.modelProvider === 'string' ? row.modelProvider.trim() : '';
   const model = typeof row.model === 'string' ? row.model.trim() : '';
-  const promptBudgetTokens = readNonNegativeFiniteNumber(
-    asRecord(row.contextBudgetStatus)?.promptBudgetBeforeReserve,
-  );
   return {
     sessionKey,
     sessionId: normalizeSessionId(row.sessionId),
     totalTokens,
     contextTokens: readNonNegativeFiniteNumber(row.contextTokens),
-    ...(promptBudgetTokens !== null && promptBudgetTokens > 0 ? { promptBudgetTokens } : {}),
     totalTokensFresh: row.totalTokensFresh !== false,
     updatedAt: readNonNegativeFiniteNumber(row.updatedAt),
     modelRef: model ? (provider ? `${provider}/${model}` : model) : null,
@@ -431,7 +425,6 @@ export function contextUsageSnapshotsEqual(
     left.sessionId === right.sessionId &&
     left.totalTokens === right.totalTokens &&
     left.contextTokens === right.contextTokens &&
-    left.promptBudgetTokens === right.promptBudgetTokens &&
     left.totalTokensFresh === right.totalTokensFresh &&
     left.updatedAt === right.updatedAt &&
     left.modelRef === right.modelRef

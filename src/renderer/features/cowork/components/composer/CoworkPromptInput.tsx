@@ -253,16 +253,6 @@ interface GoalCompletionFeedbackState {
 const goalFeedbackStorageKey = (sessionId: string): string =>
   `justdo:goal-completion-feedback:${sessionId}`;
 
-const formatContextLength = (tokens: number): string => {
-  if (tokens >= 1_000_000)
-    return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (tokens >= 1_000) {
-    const k = tokens / 1_000;
-    return `${parseFloat(k.toFixed(1))}k`;
-  }
-  return `${tokens}`;
-};
-
 const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInputProps>(
   (props, ref) => {
     const ownerDocument = useOwnerDocument();
@@ -2031,38 +2021,19 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       ) {
         return null;
       }
-      const { contextTokens, fromLastPrompt } = resolveContextUsageLimit(
-        contextUsage,
+      const contextTokens = resolveContextUsageLimit(
+        contextUsage.contextTokens,
         effectiveSelectedModel?.contextLength,
       );
       if (contextTokens <= 0) return null;
-      const { usedTokens, percentage, overflowed } = resolveContextUsageDisplay(
-        contextUsage.totalTokens,
-        contextTokens,
-      );
-      const estimatePrefix = contextUsage.totalTokensFresh ? '' : '~';
-      const overflowSuffix = overflowed ? '+' : '';
-      const label = i18nService.t(
-        fromLastPrompt ? 'coworkContextUsagePromptBudgetLabel' : 'coworkContextUsageFullLabel',
-      );
-      const approximateSuffix = contextUsage.totalTokensFresh
-        ? ''
-        : ` · ${i18nService.t('coworkContextUsageApproximate')}`;
       return {
-        percentage,
+        ...resolveContextUsageDisplay(contextUsage.totalTokens, contextTokens),
+        contextTokens,
         approximate: !contextUsage.totalTokensFresh,
-        label,
-        text: `${estimatePrefix}${formatContextLength(usedTokens)}${overflowSuffix} / ${formatContextLength(contextTokens)} · ${estimatePrefix}${percentage}%${approximateSuffix}`,
       };
     }, [contextUsage, effectiveAgentId, effectiveSelectedModel, sessionId]);
-    const contextUsageStatus = sessionId && contextUsageDisplay ? contextUsageDisplay : null;
-    const contextUsageBadge = contextUsageStatus ? (
-      <ContextUsageIndicator
-        label={contextUsageStatus.label}
-        detail={contextUsageStatus.text}
-        percentage={contextUsageStatus.percentage}
-        approximate={contextUsageStatus.approximate}
-      />
+    const contextUsageBadge = contextUsageDisplay ? (
+      <ContextUsageIndicator {...contextUsageDisplay} />
     ) : null;
 
     const {

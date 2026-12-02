@@ -1,27 +1,10 @@
 import { normalizeMessageSessionKey } from '@shared/openclaw/messageDomain';
 
-import type { ChatContextUsageSnapshot } from '@/libs/openclaw-chat/gateway/chat-controller';
-
-// OpenClaw 2026.9.6 can omit the last-prompt budget before the first request
-// or when the model/window changes. These fallbacks are current API states,
-// not compatibility with an older Gateway.
-export const resolveContextUsageLimit = (
-  usage: Pick<ChatContextUsageSnapshot, 'contextTokens' | 'promptBudgetTokens'>,
-  fallback?: number,
-) => {
+export const resolveContextUsageLimit = (contextTokens: number | null, fallback?: number) => {
   const validLimit = (value: number | null | undefined): value is number =>
     typeof value === 'number' && Number.isFinite(value) && value > 0;
-  if (validLimit(usage.promptBudgetTokens)) {
-    return { contextTokens: usage.promptBudgetTokens, fromLastPrompt: true };
-  }
-  return {
-    contextTokens: validLimit(usage.contextTokens)
-      ? usage.contextTokens
-      : validLimit(fallback)
-        ? fallback
-        : 0,
-    fromLastPrompt: false,
-  };
+  if (validLimit(contextTokens)) return contextTokens;
+  return validLimit(fallback) ? fallback : 0;
 };
 
 export const resolveContextUsageDisplay = (totalTokens: number, contextTokens: number) => {

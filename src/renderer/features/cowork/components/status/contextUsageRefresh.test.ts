@@ -7,26 +7,15 @@ import {
 } from './contextUsageRefresh';
 
 describe('resolveContextUsageLimit', () => {
-  it('uses the last prompt budget instead of the advertised model window', () => {
-    const limit = resolveContextUsageLimit(
-      { contextTokens: 200_000, promptBudgetTokens: 100_000 },
-      300_000,
-    );
-    expect(limit).toEqual({ contextTokens: 100_000, fromLastPrompt: true });
-    expect(resolveContextUsageDisplay(80_000, limit.contextTokens).percentage).toBe(80);
+  it('uses the Gateway context window when available', () => {
+    const limit = resolveContextUsageLimit(200_000, 300_000);
+    expect(limit).toBe(200_000);
+    expect(resolveContextUsageDisplay(80_000, limit).percentage).toBe(40);
   });
 
-  it('falls back to native context then configured model for an invalid budget', () => {
-    expect(
-      resolveContextUsageLimit({ contextTokens: 200_000, promptBudgetTokens: NaN }, 300_000),
-    ).toEqual({ contextTokens: 200_000, fromLastPrompt: false });
-    expect(resolveContextUsageLimit({ contextTokens: null }, 300_000)).toEqual({
-      contextTokens: 300_000,
-      fromLastPrompt: false,
-    });
-    expect(
-      resolveContextUsageLimit({ contextTokens: 0, promptBudgetTokens: -1 }, Infinity),
-    ).toEqual({ contextTokens: 0, fromLastPrompt: false });
+  it('falls back to the configured model window when Gateway has no valid window', () => {
+    expect(resolveContextUsageLimit(null, 300_000)).toBe(300_000);
+    expect(resolveContextUsageLimit(0, Infinity)).toBe(0);
   });
 });
 

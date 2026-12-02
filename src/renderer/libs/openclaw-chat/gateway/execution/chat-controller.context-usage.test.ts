@@ -37,36 +37,22 @@ function setup() {
 }
 
 describe('Gateway context usage projections', () => {
-  it('projects budget changes even when the token snapshot and timestamp stay the same', () => {
+  it('projects context window changes even when the token count and timestamp stay the same', () => {
     const { controller, handleEvent, row, notify } = setup();
     handleEvent({
       event: 'session.message',
       payload: {
         sessionKey,
-        session: { ...row, contextBudgetStatus: { promptBudgetBeforeReserve: 100_000 } },
+        session: { ...row, contextTokens: 100_000 },
       },
     });
-    expect(controller.state.contextUsage?.promptBudgetTokens).toBe(100_000);
+    expect(controller.state.contextUsage?.contextTokens).toBe(100_000);
     handleEvent({
       event: 'sessions.changed',
-      payload: { ...row, contextBudgetStatus: { promptBudgetBeforeReserve: 120_000 } },
+      payload: { ...row, contextTokens: 120_000 },
     });
-    expect(controller.state.contextUsage?.promptBudgetTokens).toBe(120_000);
+    expect(controller.state.contextUsage?.contextTokens).toBe(120_000);
     expect(notify).toHaveBeenCalledTimes(2);
-  });
-
-  it('drops a cleared prompt budget and restores the native context limit', () => {
-    const { controller, handleEvent, row } = setup();
-    handleEvent({
-      event: 'sessions.changed',
-      payload: { ...row, contextBudgetStatus: { promptBudgetBeforeReserve: 100_000 } },
-    });
-    handleEvent({
-      event: 'sessions.changed',
-      payload: { ...row, updatedAt: 200, contextBudgetStatus: null },
-    });
-    expect(controller.state.contextUsage?.promptBudgetTokens).toBeUndefined();
-    expect(controller.state.contextUsage?.contextTokens).toBe(200_000);
   });
 
   it('retires accurate usage when Gateway projects unavailable usage without totalTokens', () => {
@@ -115,13 +101,12 @@ describe('Gateway context usage projections', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('keeps approximate totals and ignores invalid budget fields', () => {
+  it('keeps approximate totals and zero-token usage', () => {
     expect(
       readChatContextUsageSnapshot(
         {
           totalTokens: 42_000,
           totalTokensFresh: false,
-          contextBudgetStatus: { promptBudgetBeforeReserve: Infinity },
         },
         sessionKey,
       ),
