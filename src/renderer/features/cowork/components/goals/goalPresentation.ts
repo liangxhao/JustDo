@@ -1,6 +1,6 @@
 import { type SessionGoal, SessionGoalStatus } from '@shared/cowork/sessionGoal';
 
-export type GoalTone = 'active' | 'muted' | 'warning' | 'danger' | 'success';
+type GoalTone = 'active' | 'muted' | 'warning' | 'success';
 
 export interface GoalPresentation {
   labelKey:
@@ -10,13 +10,12 @@ export interface GoalPresentation {
     | 'coworkGoalUsageLimited'
     | 'coworkGoalBudgetLimited'
     | 'coworkGoalComplete';
-  hintKey:
+  hintKey?:
     | 'coworkGoalActiveHint'
     | 'coworkGoalPausedHint'
     | 'coworkGoalBlockedHint'
     | 'coworkGoalUsageLimitedHint'
-    | 'coworkGoalBudgetLimitedHint'
-    | 'coworkGoalCompleteHint';
+    | 'coworkGoalBudgetLimitedHint';
   tone: GoalTone;
 }
 
@@ -55,7 +54,6 @@ export const getGoalPresentation = (status: SessionGoal['status']): GoalPresenta
     case SessionGoalStatus.Complete:
       return {
         labelKey: 'coworkGoalComplete',
-        hintKey: 'coworkGoalCompleteHint',
         tone: 'success',
       };
   }

@@ -1,11 +1,18 @@
+// @vitest-environment jsdom
+
 import { GoalExecutionPhase, SessionGoalStatus } from '@shared/cowork/sessionGoal';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
 
 import GoalStatusCard, { formatGoalElapsed, goalElapsedEnd } from './GoalStatusCard';
+
+afterEach(cleanup);
+
+const actionLabel = (key: string) => `aria-label="${i18nService.t(key)}"`;
 
 const activeGoal = {
   schemaVersion: 1 as const,
@@ -83,15 +90,15 @@ describe('GoalStatusCard', () => {
     );
 
     expect(rendered).toContain(i18nService.t('coworkGoalActiveHint'));
-    expect(rendered).toContain(`>${i18nService.t('coworkGoalPause')}<`);
-    expect(rendered).not.toContain(`>${i18nService.t('coworkGoalContinue')}<`);
+    expect(rendered).toContain(actionLabel('coworkGoalPause'));
+    expect(rendered).not.toContain(actionLabel('coworkGoalContinue'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalMarkComplete'));
     expect(rendered).not.toContain('42k');
     expect(rendered).not.toContain('50k');
     expect(rendered).toContain(i18nService.t('coworkGoalEdit'));
   });
 
-  it('exposes complete first-row text when its visible labels are truncated', () => {
+  it('exposes full status and summary text when their labels are truncated', () => {
     const statusNote = 'Five quicksort implementations completed and repaired';
     const rendered = renderToStaticMarkup(
       React.createElement(GoalStatusCard, {
@@ -125,18 +132,19 @@ describe('GoalStatusCard', () => {
     expect(complete).not.toContain(`aria-label="${i18nService.t('coworkGoalEdit')}"`);
   });
 
-  it('formats elapsed goal age', () => {
+  it('formats compact elapsed goal age in both languages', () => {
     const previousLanguage = i18nService.getLanguage();
     try {
       i18nService.setLanguage('en', { persist: false });
       const start = 1_000_000;
-      expect(formatGoalElapsed(start, start + 30_000)).toBe('Running for less than 1 min');
-      expect(formatGoalElapsed(start, start + 17 * 60_000)).toBe('Running for 17 min');
-      expect(formatGoalElapsed(start, start + 125 * 60_000)).toBe('Running for 2 hr 5 min');
-      expect(formatGoalElapsed(start, start + 50 * 60 * 60_000)).toBe('Running for 2 d 2 hr');
+      expect(formatGoalElapsed(start, start + 30_000)).toBe('<1 min');
+      expect(formatGoalElapsed(start, start + 17 * 60_000)).toBe('17 min');
+      expect(formatGoalElapsed(start, start + 125 * 60_000)).toBe('2 hr 5 min');
+      expect(formatGoalElapsed(start, start + 50 * 60 * 60_000)).toBe('2 d 2 hr');
 
       i18nService.setLanguage('zh', { persist: false });
-      expect(formatGoalElapsed(start, start + 125 * 60_000)).toBe('已运行 2 小时 5 分钟');
+      expect(formatGoalElapsed(start, start + 30_000)).toBe('<1 分钟');
+      expect(formatGoalElapsed(start, start + 125 * 60_000)).toBe('2 小时 5 分钟');
     } finally {
       i18nService.setLanguage(previousLanguage, { persist: false });
     }
@@ -180,9 +188,10 @@ describe('GoalStatusCard', () => {
     );
 
     expect(rendered).toContain(i18nService.t('coworkGoalPhaseRunning'));
-    expect(rendered).toContain(`>${i18nService.t('coworkGoalPause')}<`);
-    expect(rendered).not.toContain(`>${i18nService.t('coworkGoalContinue')}<`);
-    expect(rendered).not.toContain(`>${i18nService.t('coworkGoalMarkComplete')}<`);
+    expect(rendered).toContain(actionLabel('coworkGoalPause'));
+    expect(rendered).not.toContain(actionLabel('coworkGoalContinue'));
+    expect(rendered).not.toContain(actionLabel('coworkGoalMarkComplete'));
+    expect(rendered).not.toContain(i18nService.t('coworkGoalActive'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalActiveHint'));
   });
 
@@ -204,7 +213,8 @@ describe('GoalStatusCard', () => {
 
     expect(rendered).toContain(i18nService.t('coworkGoalPause'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalMarkComplete'));
-    expect(rendered).toContain('3');
+    expect(rendered).toContain(i18nService.t('coworkGoalContinuationCount').replace('{count}', '3'));
+    expect(rendered).toContain('<span aria-hidden="true">3</span>');
     expect(rendered).toContain(i18nService.t('coworkGoalPhaseRunning'));
   });
 
@@ -249,7 +259,7 @@ describe('GoalStatusCard', () => {
     const rendered = renderToStaticMarkup(tree);
 
     expect(rendered).toContain(i18nService.t('coworkGoalStoppedHint'));
-    expect(rendered).not.toContain(`>${i18nService.t('coworkGoalPause')}<`);
+    expect(rendered).not.toContain(actionLabel('coworkGoalPause'));
     expect(rendered).toContain(`aria-label="${i18nService.t('coworkGoalEdit')}"`);
     expect(continueButton).not.toBeNull();
     continueButton?.props.onClick?.();
@@ -305,7 +315,7 @@ describe('GoalStatusCard', () => {
       expect(rendered).toContain(i18nService.t(labelKey));
       expect(rendered).toContain(i18nService.t('coworkGoalResume'));
       expect(rendered).toContain(i18nService.t('coworkGoalEnd'));
-      expect(rendered).not.toContain(`>${i18nService.t('coworkGoalContinue')}<`);
+      expect(rendered).not.toContain(actionLabel('coworkGoalContinue'));
     },
   );
 
@@ -329,18 +339,30 @@ describe('GoalStatusCard', () => {
     expect(rendered).not.toContain(i18nService.t('coworkGoalBlocked'));
   });
 
-  it('renders continue improving and confirm complete for a completed goal', () => {
+  it('shows completion actions and the result summary with a screen-reader-only status', () => {
+    const statusNote = 'The dashboard is ready for review';
     const rendered = renderToStaticMarkup(
       React.createElement(GoalStatusCard, {
-        goal: { ...activeGoal, status: SessionGoalStatus.Complete },
+        goal: {
+          ...activeGoal,
+          status: SessionGoalStatus.Complete,
+          completedAt: activeGoal.createdAt + 30_000,
+          lastStatusNote: statusNote,
+        },
         onClear: vi.fn(),
         onContinueImproving: vi.fn(),
       }),
     );
 
     expect(rendered).toContain(i18nService.t('coworkGoalComplete'));
-    expect(rendered).toContain(i18nService.t('coworkGoalContinueImproving'));
-    expect(rendered).toContain(i18nService.t('coworkGoalMarkComplete'));
+    expect(rendered).toContain('role="status" aria-live="polite" class="sr-only"');
+    expect(rendered).toContain(`title="${statusNote}"`);
+    const elapsed = i18nService.t('coworkGoalElapsedLessThanMinute').replace('<', '&lt;');
+    expect(rendered).toContain(
+      i18nService.t('coworkGoalElapsedLabel').replace('{elapsed}', elapsed),
+    );
+    expect(rendered).toContain(actionLabel('coworkGoalContinueImproving'));
+    expect(rendered).toContain(actionLabel('coworkGoalMarkComplete'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalClear'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalEnd'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalResume'));
@@ -364,44 +386,52 @@ describe('GoalStatusCard', () => {
     expect(rendered).toContain(i18nService.t('coworkGoalComplete'));
     expect(rendered).toContain(i18nService.t('coworkGoalMarkComplete'));
     expect(rendered).not.toContain(i18nService.t('coworkGoalPause'));
-    expect(rendered).not.toContain(`>${i18nService.t('coworkGoalContinue')}<`);
+    expect(rendered).not.toContain(actionLabel('coworkGoalContinue'));
   });
 
-  it('clears the goal when completion is confirmed', () => {
+  it('labels the icon-only confirmation on focus and clears the goal on activation', async () => {
     const onClear = vi.fn();
-    const tree = GoalStatusCard({
+    render(React.createElement(GoalStatusCard, {
       goal: { ...activeGoal, status: SessionGoalStatus.Complete },
       onClear,
-    });
-    const confirmButton = findButtonByLabel(tree, i18nService.t('coworkGoalMarkComplete'));
+    }));
+    const name = i18nService.t('coworkGoalMarkComplete');
+    const confirmButton = screen.getByRole('button', { name });
 
-    expect(confirmButton).not.toBeNull();
-    confirmButton?.props.onClick?.();
+    expect(confirmButton.textContent).toBe('');
+    fireEvent.focusIn(confirmButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(name);
+    fireEvent.click(confirmButton);
     expect(onClear).toHaveBeenCalledOnce();
   });
 
   it('enters and cancels completion feedback without changing the goal', () => {
+    const goal = { ...activeGoal, status: SessionGoalStatus.Complete };
     const onContinueImproving = vi.fn();
     const onCancelContinueImproving = vi.fn();
-    const initialTree = GoalStatusCard({
-      goal: { ...activeGoal, status: SessionGoalStatus.Complete },
-      onClear: vi.fn(),
-      onContinueImproving,
-    });
-    findButtonByLabel(initialTree, i18nService.t('coworkGoalContinueImproving'))?.props.onClick?.();
+    const cancelLabel = i18nService.t('coworkGoalCancelImproving');
+    const { rerender } = render(React.createElement(GoalStatusCard, { goal, onContinueImproving }));
 
-    const feedbackTree = GoalStatusCard({
-      goal: { ...activeGoal, status: SessionGoalStatus.Complete },
-      completionFeedbackActive: true,
-      onClear: vi.fn(),
-      onCancelContinueImproving,
-    });
-    const feedbackMarkup = renderToStaticMarkup(feedbackTree);
-    findButtonByLabel(feedbackTree, i18nService.t('coworkGoalCancelImproving'))?.props.onClick?.();
-
+    fireEvent.click(
+      screen.getByRole('button', { name: i18nService.t('coworkGoalContinueImproving') }),
+    );
     expect(onContinueImproving).toHaveBeenCalledOnce();
-    expect(feedbackMarkup).toContain(i18nService.t('coworkGoalCompletionFeedbackHint'));
-    expect(feedbackMarkup).not.toContain(i18nService.t('coworkGoalMarkComplete'));
+
+    rerender(React.createElement(GoalStatusCard, {
+      goal,
+      completionFeedbackActive: true,
+      onContinueImproving,
+    }));
+    expect(screen.getByText(i18nService.t('coworkGoalCompletionFeedbackHint'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: i18nService.t('coworkGoalMarkComplete') })).toBeNull();
+    expect(screen.getByRole('button', { name: cancelLabel }).hasAttribute('disabled')).toBe(true);
+
+    rerender(React.createElement(GoalStatusCard, {
+      goal,
+      completionFeedbackActive: true,
+      onCancelContinueImproving,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: cancelLabel }));
     expect(onCancelContinueImproving).toHaveBeenCalledOnce();
   });
 

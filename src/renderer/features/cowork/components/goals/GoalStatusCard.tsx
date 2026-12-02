@@ -1,9 +1,17 @@
+import './GoalStatusCard.css';
+
 import {
   ArrowPathIcon,
-  CheckCircleIcon,
+  ArrowPathRoundedSquareIcon,
+  ChatBubbleBottomCenterTextIcon,
+  CheckIcon,
+  ClockIcon,
   ExclamationTriangleIcon,
   PauseCircleIcon,
-  PencilSquareIcon,
+  PauseIcon,
+  PencilIcon,
+  PlayIcon,
+  XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { FlagIcon } from '@heroicons/react/24/solid';
 import {
@@ -15,8 +23,9 @@ import {
 } from '@shared/cowork/sessionGoal';
 import React, { useEffect, useRef, useState } from 'react';
 
-import { getGoalPresentation, type GoalTone } from '@/features/cowork/components/goals/goalPresentation';
+import { getGoalPresentation } from '@/features/cowork/components/goals/goalPresentation';
 import { i18nService } from '@/services/i18n';
+import Tooltip from '@/shared/components/ui/Tooltip';
 
 interface GoalStatusCardProps {
   goal: SessionGoal | null;
@@ -73,6 +82,22 @@ export const goalElapsedEnd = (goal: SessionGoal, now: number): number => {
   }
 };
 
+const GoalMetric = ({
+  icon: Icon,
+  label,
+  value,
+}: {
+  icon: typeof ClockIcon;
+  label: string;
+  value: string;
+}) => (
+  <span className="inline-flex items-center gap-1 whitespace-nowrap" title={label}>
+    <Icon aria-hidden="true" className="h-3 w-3 shrink-0" />
+    <span className="sr-only">{label}</span>
+    <span aria-hidden="true">{value}</span>
+  </span>
+);
+
 const GoalElapsed = ({ goal }: { goal: SessionGoal }) => {
   const [now, setNow] = useState(() => Date.now());
 
@@ -82,20 +107,24 @@ const GoalElapsed = ({ goal }: { goal: SessionGoal }) => {
     return () => window.clearInterval(timer);
   }, [goal.status]);
 
+  const value = formatGoalElapsed(goal.createdAt, goalElapsedEnd(goal, now));
   return (
-    <span className="flex-shrink-0 text-[10px] tabular-nums text-secondary">
-      {formatGoalElapsed(goal.createdAt, goalElapsedEnd(goal, now))}
-    </span>
+    <GoalMetric
+      icon={ClockIcon}
+      label={i18nService.t('coworkGoalElapsedLabel').replace('{elapsed}', value)}
+      value={value}
+    />
   );
 };
 
-interface GoalObjectiveEditorProps {
+interface GoalCardHeaderProps {
   objective: string;
   canEdit: boolean;
+  children?: React.ReactNode;
   onEdit?: (objective: string) => Promise<boolean>;
 }
 
-const GoalObjectiveEditor = ({ objective, canEdit, onEdit }: GoalObjectiveEditorProps) => {
+const GoalCardHeader = ({ objective, canEdit, children, onEdit }: GoalCardHeaderProps) => {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(objective);
   const [saving, setSaving] = useState(false);
@@ -133,9 +162,11 @@ const GoalObjectiveEditor = ({ objective, canEdit, onEdit }: GoalObjectiveEditor
     }
   };
 
-  if (editing) {
-    return (
-      <div className="flex min-w-0 flex-1 basis-64 items-start gap-2">
+  const canStartEditing = canEdit && !!onEdit;
+
+  return (
+    <div className="goal-card-header">
+      {editing ? (
         <textarea
           ref={inputRef}
           rows={2}
@@ -154,124 +185,116 @@ const GoalObjectiveEditor = ({ objective, canEdit, onEdit }: GoalObjectiveEditor
               void save();
             }
           }}
-          className="max-h-40 min-h-14 min-w-32 flex-1 resize-y rounded-md border border-border bg-surface px-2.5 py-1 text-sm font-medium text-foreground outline-none transition-colors focus:border-primary disabled:opacity-60"
+          className="max-h-40 min-h-14 min-w-32 flex-1 basis-52 resize-y rounded-md border border-border bg-surface px-2.5 py-1 text-sm font-medium text-foreground outline-none transition-colors focus:border-primary disabled:opacity-60"
         />
-        <GoalActionButton
-          disabled={saving || !draft.trim()}
-          label={saving ? i18nService.t('saving') : i18nService.t('save')}
-          onClick={() => void save()}
-          primary
-        />
-        <GoalActionButton disabled={saving} label={i18nService.t('cancel')} onClick={cancel} />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-w-32 flex-1 basis-40 items-start gap-1.5">
-      <span className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words text-sm font-semibold leading-5 text-foreground">
-        {objective}
-      </span>
-      {canEdit && onEdit && (
-        <button
-          type="button"
-          aria-label={i18nService.t('coworkGoalEdit')}
-          title={i18nService.t('coworkGoalEdit')}
-          onClick={() => setEditing(true)}
-          className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-secondary transition-colors hover:bg-surface-raised hover:text-foreground"
+      ) : (
+        <h2
+          className="line-clamp-2 min-w-0 flex-1 basis-20 whitespace-pre-wrap break-words text-sm font-semibold leading-6 text-foreground"
+          title={objective}
         >
-          <PencilSquareIcon className="h-3.5 w-3.5" />
-        </button>
+          {objective}
+        </h2>
+      )}
+      {(editing || canStartEditing || children) && (
+        <div className="goal-card-actions">
+          {editing ? (
+            <>
+              <GoalActionButton
+                action="save"
+                busy={saving}
+                disabled={saving || !draft.trim()}
+                label={saving ? i18nService.t('saving') : i18nService.t('save')}
+                onClick={() => void save()}
+              />
+              <GoalActionButton
+                action="cancel"
+                disabled={saving}
+                label={i18nService.t('cancel')}
+                onClick={cancel}
+              />
+            </>
+          ) : canStartEditing && (
+            <GoalActionButton
+              action="edit"
+              label={i18nService.t('coworkGoalEdit')}
+              onClick={() => setEditing(true)}
+            />
+          )}
+          {children}
+        </div>
       )}
     </div>
   );
 };
 
-const TONE_CLASSES: Record<GoalTone, { card: string; badge: string; label: string; bar: string }> =
-  {
-    active: {
-      card: 'border-primary/20 bg-gradient-to-br from-primary/[0.07] via-surface to-surface',
-      badge: 'bg-primary/10 text-primary',
-      label: 'text-primary',
-      bar: 'bg-primary',
-    },
-    muted: {
-      card: 'border-border/80 bg-gradient-to-br from-secondary/[0.06] via-surface to-surface',
-      badge: 'bg-secondary/10 text-secondary',
-      label: 'text-secondary',
-      bar: 'bg-secondary',
-    },
-    warning: {
-      card: 'border-amber-400/30 bg-gradient-to-br from-amber-500/[0.08] via-surface to-surface',
-      badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
-      label: 'text-amber-600 dark:text-amber-400',
-      bar: 'bg-amber-500',
-    },
-    danger: {
-      card: 'border-red-400/30 bg-gradient-to-br from-red-500/[0.08] via-surface to-surface',
-      badge: 'bg-red-500/10 text-red-600 dark:text-red-400',
-      label: 'text-red-600 dark:text-red-400',
-      bar: 'bg-red-500',
-    },
-    success: {
-      card: 'border-emerald-400/30 bg-gradient-to-br from-emerald-500/[0.09] via-surface to-surface',
-      badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-      label: 'text-emerald-600 dark:text-emerald-400',
-      bar: 'bg-emerald-500',
-    },
-  };
-
-const GoalStatusIcon = ({ status }: { status: SessionGoal['status'] }) => {
-  if (status === SessionGoalStatus.Complete) return <CheckCircleIcon className="h-4 w-4" />;
-  if (status === SessionGoalStatus.Paused) return <PauseCircleIcon className="h-4 w-4" />;
+const GoalStatusIcon = ({ status, live }: { status: SessionGoal['status']; live: boolean }) => {
+  if (live) return <ArrowPathIcon aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin" />;
+  if (status === SessionGoalStatus.Paused) {
+    return <PauseCircleIcon aria-hidden="true" className="h-3 w-3 shrink-0" />;
+  }
   if (
     status === SessionGoalStatus.Blocked ||
     status === SessionGoalStatus.UsageLimited ||
     status === SessionGoalStatus.BudgetLimited
   ) {
-    return <ExclamationTriangleIcon className="h-4 w-4" />;
+    return <ExclamationTriangleIcon aria-hidden="true" className="h-3 w-3 shrink-0" />;
   }
-  return <FlagIcon className="h-4 w-4" />;
+  return <FlagIcon aria-hidden="true" className="h-3 w-3 shrink-0" />;
 };
 
-const getPrimaryActionLabel = (status: SessionGoal['status']) => {
-  switch (status) {
-    case SessionGoalStatus.Active:
-      return i18nService.t('coworkGoalPause');
-    case SessionGoalStatus.Paused:
-    case SessionGoalStatus.Blocked:
-    case SessionGoalStatus.UsageLimited:
-    case SessionGoalStatus.BudgetLimited:
-      return i18nService.t('coworkGoalResume');
-    case SessionGoalStatus.Complete:
-      return i18nService.t('coworkGoalMarkComplete');
-  }
-};
+const EndGoalIcon = (props: React.SVGProps<SVGSVGElement>) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <path d="M4 21V8m0-4c5-3 10 3 16 0v11l-2 .8M4 15c2.7-1.6 5.3-.6 8 0M3 3l18 18" />
+  </svg>
+);
+
+const SaveGoalIcon = (props: React.SVGProps<SVGSVGElement>) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 0v6h9V3M7 21v-7h10v7" />
+  </svg>
+);
+
+const GOAL_ACTION_ICONS = {
+  cancel: XMarkIcon,
+  confirm: CheckIcon,
+  edit: PencilIcon,
+  end: EndGoalIcon,
+  feedback: ChatBubbleBottomCenterTextIcon,
+  pause: PauseIcon,
+  resume: PlayIcon,
+  save: SaveGoalIcon,
+} as const;
 
 const GoalActionButton = ({
-  disabled,
+  action,
+  busy = false,
+  disabled = false,
   label,
   onClick,
-  primary = false,
 }: {
-  disabled: boolean;
+  action: keyof typeof GOAL_ACTION_ICONS;
+  busy?: boolean;
+  disabled?: boolean;
   label: string;
   onClick: () => void;
-  primary?: boolean;
-}) => (
-  <button
-    type="button"
-    disabled={disabled}
-    onClick={onClick}
-    className={
-      primary
-        ? 'flex-shrink-0 whitespace-nowrap rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white shadow-sm transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50'
-        : 'flex-shrink-0 whitespace-nowrap rounded-md border border-border/70 bg-surface/80 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-50'
-    }
-  >
-    {label}
-  </button>
-);
+}) => {
+  const Icon = busy ? ArrowPathIcon : GOAL_ACTION_ICONS[action];
+  return (
+    <Tooltip content={label} className="shrink-0" dismissOnClick renderInPortal>
+      <button
+        type="button"
+        className="goal-card-action"
+        data-action={action}
+        aria-label={label}
+        aria-busy={busy || undefined}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        <Icon aria-hidden="true" strokeWidth={2} className={`h-3.5 w-3.5${busy ? ' animate-spin' : ''}`} />
+      </button>
+    </Tooltip>
+  );
+};
 
 const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
   goal,
@@ -301,10 +324,8 @@ const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
         ? SessionGoalStatus.Blocked
         : status;
   const presentation = getGoalPresentation(effectiveStatus);
-  const tone = TONE_CLASSES[presentation.tone];
-  const statusLabel = goal
-    ? i18nService.t(presentation.labelKey)
-    : i18nService.t('coworkGoalCreating');
+  const awaitingConfirmation = effectiveStatus === SessionGoalStatus.Complete;
+  const continuationCount = matchedExecution?.continuationCount ?? 0;
   const executionRunning =
     matchedExecution?.phase === GoalExecutionPhase.Running ||
     matchedExecution?.phase === GoalExecutionPhase.Continuing;
@@ -319,9 +340,13 @@ const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
     !stopped &&
     (executionRunning || retrying || (!waiting && isRunning)) &&
     effectiveStatus === SessionGoalStatus.Active;
+  const runningLabel = live && !retrying ? i18nService.t('coworkGoalPhaseRunning') : undefined;
+  const statusLabel = goal
+    ? runningLabel ?? i18nService.t(presentation.labelKey)
+    : i18nService.t('coworkGoalCreating');
   const canEdit =
     !!goal &&
-    effectiveStatus !== SessionGoalStatus.Complete &&
+    !awaitingConfirmation &&
     !completionFeedbackActive &&
     (!isRunning || stopped) &&
     !executionRunning &&
@@ -331,42 +356,40 @@ const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
     ? i18nService.t('coworkGoalCompletionFeedbackHint')
     : retrying
       ? retryHint
-      : matchedExecution?.phase === GoalExecutionPhase.Stopped
+      : stopped
         ? i18nService.t('coworkGoalStoppedHint')
         : waiting
           ? i18nService.t('coworkGoalWaitingHint')
-        : goal?.lastStatusNote || i18nService.t(presentation.hintKey);
-  const liveExecutionHint = retrying
-    ? retryHint
-    : i18nService.t('coworkGoalPhaseRunning');
+          : goal?.lastStatusNote || (presentation.hintKey && i18nService.t(presentation.hintKey));
+  const liveExecutionHint = retrying ? retryHint : !goal ? runningLabel : undefined;
+  const executionHint = live ? liveExecutionHint : idleExecutionHint;
+  const onFeedbackAction = completionFeedbackActive
+    ? onCancelContinueImproving
+    : onContinueImproving;
   const goalActions = !goal ? null : stopped && effectiveStatus === SessionGoalStatus.Active ? (
     <GoalActionButton
+      action="resume"
       disabled={disabled || !onContinue}
       label={i18nService.t('coworkGoalContinue')}
       onClick={() => onContinue?.()}
-      primary
-    />
-  ) : live ? (
-    <GoalActionButton
-      disabled={disabled || !onPause}
-      label={i18nService.t('coworkGoalPause')}
-      onClick={() => onPause?.()}
     />
   ) : effectiveStatus === SessionGoalStatus.Active ? (
     <GoalActionButton
+      action="pause"
       disabled={disabled || !onPause}
       label={i18nService.t('coworkGoalPause')}
       onClick={() => onPause?.()}
     />
-  ) : effectiveStatus !== SessionGoalStatus.Complete ? (
+  ) : !awaitingConfirmation ? (
     <>
       <GoalActionButton
+        action="resume"
         disabled={disabled || isRunning || !onResume}
-        label={getPrimaryActionLabel(effectiveStatus)}
+        label={i18nService.t('coworkGoalResume')}
         onClick={() => onResume?.()}
-        primary
       />
       <GoalActionButton
+        action="end"
         disabled={disabled || isRunning || !onEnd}
         label={i18nService.t('coworkGoalEnd')}
         onClick={() => onEnd?.()}
@@ -375,20 +398,19 @@ const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
   ) : (
     <>
       <GoalActionButton
-        disabled={disabled || (!onContinueImproving && !onCancelContinueImproving)}
+        action={completionFeedbackActive ? 'cancel' : 'feedback'}
+        disabled={disabled || !onFeedbackAction}
         label={i18nService.t(
           completionFeedbackActive ? 'coworkGoalCancelImproving' : 'coworkGoalContinueImproving',
         )}
-        onClick={() =>
-          completionFeedbackActive ? onCancelContinueImproving?.() : onContinueImproving?.()
-        }
+        onClick={() => onFeedbackAction?.()}
       />
       {!completionFeedbackActive && (
         <GoalActionButton
+          action="confirm"
           disabled={disabled || isRunning || !onClear}
-          label={getPrimaryActionLabel(effectiveStatus)}
+          label={i18nService.t('coworkGoalMarkComplete')}
           onClick={() => onClear?.()}
-          primary
         />
       )}
     </>
@@ -396,79 +418,57 @@ const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
 
   return (
     <section
-      className={`relative mb-2 overflow-hidden rounded-xl border shadow-subtle ${tone.card}`}
+      className="goal-status-card shadow-subtle"
+      data-tone={presentation.tone}
       aria-label={i18nService.t('coworkGoalTitle')}
     >
-      <div className={`absolute inset-y-0 left-0 w-0.5 ${tone.bar}`} />
-      <div className="py-2.5 pl-3.5 pr-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <div
-            className={`relative flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full ${tone.badge}`}
-          >
-            {live && <span className="absolute inset-0 animate-ping rounded-full bg-primary/15" />}
-            <span className="relative block">
-              <GoalStatusIcon status={effectiveStatus} />
-            </span>
-          </div>
+      <GoalCardHeader
+        key={goal?.id ?? 'pending-goal'}
+        objective={objective}
+        canEdit={canEdit}
+        onEdit={onEdit}
+      >
+        {goalActions}
+      </GoalCardHeader>
+
+      <div className="goal-card-content">
+        <div className="goal-card-summary">
           <span
             role="status"
             aria-live="polite"
-            title={statusLabel}
-            className={`min-w-0 truncate text-[11px] font-semibold ${tone.label}`}
+            title={awaitingConfirmation ? undefined : statusLabel}
+            className={awaitingConfirmation ? 'sr-only' : 'goal-card-status'}
           >
-            {statusLabel}
+            {!awaitingConfirmation && <GoalStatusIcon status={effectiveStatus} live={live} />}
+            <span className="truncate">{statusLabel}</span>
           </span>
-          {live && (
-            <span className="inline-flex flex-shrink-0 items-center gap-1 rounded-full border border-primary/15 bg-primary/[0.06] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-primary">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
-              {i18nService.t('coworkGoalLive')}
-            </span>
-          )}
-          {matchedExecution && matchedExecution.continuationCount > 0 && (
-            <span className="flex-shrink-0 rounded-full border border-foreground/[0.06] bg-surface/60 px-2 py-0.5 text-[10px] tabular-nums text-secondary">
-              {i18nService
-                .t('coworkGoalContinuationCount')
-                .replace('{count}', String(matchedExecution.continuationCount))}
-            </span>
-          )}
-          {goal && <GoalElapsed goal={goal} />}
-          {live ? (
-            <span className="flex min-w-0 items-center gap-1.5 text-[10px] text-secondary">
-              <ArrowPathIcon className="h-3 w-3 flex-shrink-0 animate-spin text-primary" />
-              <span className="truncate" title={liveExecutionHint}>
-                {liveExecutionHint}
-              </span>
-            </span>
-          ) : (
-            <span className="flex min-w-0 items-center gap-1.5 text-[10px] text-secondary">
-              <span className={`h-1 w-1 flex-shrink-0 rounded-full ${tone.bar}`} />
-              <span className="truncate" title={idleExecutionHint}>
-                {idleExecutionHint}
-              </span>
+          {executionHint && (
+            <span className="min-w-0 truncate" title={executionHint}>
+              {executionHint}
             </span>
           )}
         </div>
-
-        <div className="mt-1.5 flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1.5 pl-8">
-          <GoalObjectiveEditor
-            key={goal?.id ?? 'pending-goal'}
-            objective={objective}
-            canEdit={canEdit}
-            onEdit={onEdit}
-          />
-          {goalActions && (
-            <div className="ml-auto flex max-w-full flex-shrink-0 flex-wrap items-center justify-end gap-2">
-              {goalActions}
-            </div>
-          )}
-        </div>
-        {(retrying || stopped) && matchedExecution?.error && (
-          <details className="mt-1.5 pl-8 text-xs text-secondary">
-            <summary className="cursor-pointer">{i18nService.t('coworkErrorDetails')}</summary>
-            <p className="mt-1 whitespace-pre-wrap break-words">{matchedExecution.error}</p>
-          </details>
+        {goal && (
+          <div className="goal-card-metrics">
+            {continuationCount > 0 && (
+              <GoalMetric
+                icon={ArrowPathRoundedSquareIcon}
+                label={i18nService
+                  .t('coworkGoalContinuationCount')
+                  .replace('{count}', String(continuationCount))}
+                value={String(continuationCount)}
+              />
+            )}
+            <GoalElapsed goal={goal} />
+          </div>
         )}
       </div>
+      {(retrying || stopped) && matchedExecution?.error && (
+        <details className="mt-1.5 text-xs text-secondary">
+          <summary className="cursor-pointer">{i18nService.t('coworkErrorDetails')}</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words">{matchedExecution.error}</p>
+        </details>
+      )}
     </section>
   );
 };
