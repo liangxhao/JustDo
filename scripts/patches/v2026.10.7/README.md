@@ -4,7 +4,7 @@ This inventory was audited against the unmodified `openclaw@2026.10.7` npm archi
 
 ## Disposition
 
-The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 49 patches, including context and finalization recovery (043–048), immediate skill discovery after manual import (049), exact workspace file access for host harnesses (050) and continuation after a blank stop with settled tools (051). [pristine-targets.json](pristine-targets.json) records 94 exact pristine patch target hashes bound to the locked npm archive.
+The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 50 patches, including context and finalization recovery (043–048), immediate skill discovery after manual import (049), exact workspace file access for host harnesses (050), continuation after a blank stop with settled tools (051) and repeated settlement context (052). [pristine-targets.json](pristine-targets.json) records 94 exact pristine patch target hashes bound to the locked npm archive.
 
 The latest dev rebase refines existing capability 026 to preserve its live delivery policy through the native subscription parameter clone. The fresh C artifact was rebuilt from the locked pristine package and passed the historical C strict target matrix recorded below. Earlier B source/import/SQLite records are explicitly historical and do not establish C artifact acceptance.
 
@@ -82,6 +82,7 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
 | [050-harness-workspace-file-access.cjs](050-harness-workspace-file-access.cjs) | — | admit a host-only harness with exact enforcement of configured workspace file access. | native preparation and invocation recognize an equivalent typed file policy capability. |
 | [051-settled-tool-continuation.cjs](051-settled-tool-continuation.cjs) | — | use ordinary empty-reply recovery after a blank stop with proven settled tool results. | native recovery retains tools after settled reads and writes and publishes exhaustion on another blank stop. |
+| [052-subagent-settle-context.cjs](052-subagent-settle-context.cjs) | — | omit repeated result bodies from the exact settlement turn carrying their batch. | native runtime facts apply the equivalent exact-turn predicate. |
 
 ## Locked target source owners
 
@@ -138,6 +139,7 @@ The following paths were returned by a clean application on the pristine target.
 | 049 | `dist/agents-models-skills-Bqpau12X.mjs`, `dist/skills-Y9xSqBdN.mjs` |
 | 050 | `dist/execution-environment-vhGltHa_.mjs`, `dist/config-contracts-Db6WHFol.d.ts` |
 | 051 | `dist/embedded-agent-DAqZgJpR.mjs` |
+| 052 | `dist/attempt-system-prompt-prepare-77TR2SVS.mjs` |
 
 ## Test ownership
 
@@ -196,6 +198,7 @@ Native restart recovery is covered by `tests/openclaw/runtime/main-session-resta
 | 049 | `manual-skill-status-refresh.test.ts`, `src/main/ipc/plugins/skills.test.ts` |
 | 050 | `harness-workspace-file-access.test.ts`, ACPX host tool bridge contracts and isolated Windows Gateway tests |
 | 051 | `settled-tool-continuation.test.ts` |
+| 052 | `subagent-settle-context.test.ts` |
 
 ### 033: plugin directory publication and retained installed files
 
@@ -780,6 +783,12 @@ The built-in runner uses ordinary empty-reply recovery when it owes a reply, the
 The decision uses the original admitted run's settlement and delivery evidence, which public hooks cannot access at this point. Once the run settles with 031's reply-exhaustion marker, Main uses its existing continuation rule and budget. Patch 051 uses the built-in harness binding provided by 046. [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the read-only case. Remove 051 once the locked runtime also covers successful writes and repeated blank stops in the same way.
 
 An isolated Gateway replay issued a successful write, a blank stop and a second blank stop with no new tool work. The production retry coordinator received the original run's exhaustion marker. Its first successor executed two identical writes requested by the model, stopped blank twice and published the same failure. Its second successor returned an answer in the same physical session. All eight model requests offered the write tool. The transcript retained three write results and one user turn. The probe used a local fixture model and the Gateway source graph.
+
+### 052 Subagent settlement context
+
+The locked prompt builder adds the same child findings to each model request while the requester continues an active settlement turn whose input already carries that batch. The actual native projection reproduced this across three prompt builds with a fixed registry fixture and 042 present. The public Gateway and plugin APIs do not expose both the current model attempt identity and its scoped registry snapshot, which this decision needs.
+
+This backports [OpenClaw #171939](https://github.com/openclaw/openclaw/pull/171939) by carrying the admitted attempt's run ID into runtime facts. The native identity helper admits omission only for an exact dispatching wake with no scheduled retry. Results for other turns, other batches and scheduled retries remain visible. The active and recent lists retain their native metadata. This projection leaves transport, stored receipts and the classification of suspended deliveries to their existing owners. Remove 052 when the locked native prompt builder verifies the same admission condition.
 
 ## Validation boundary
 

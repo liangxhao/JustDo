@@ -109,6 +109,7 @@ const EXPECTED_PATCH_FILES = [
   '049-manual-skill-status-refresh.cjs',
   '050-harness-workspace-file-access.cjs',
   '051-settled-tool-continuation.cjs',
+  '052-subagent-settle-context.cjs',
 ] as const;
 
 const UPSTREAM_CONTRACTS = [

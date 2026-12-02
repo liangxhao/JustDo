@@ -474,6 +474,14 @@
       "targets": [
         "dist/embedded-agent-DAqZgJpR.mjs"
       ]
+    },
+    {
+      "file": "052-subagent-settle-context.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/attempt-system-prompt-prepare-77TR2SVS.mjs"
+      ]
     }
   ],
   "targets": [
