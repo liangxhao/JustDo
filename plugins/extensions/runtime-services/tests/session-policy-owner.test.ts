@@ -272,9 +272,7 @@ function fixture(
     failWrite: () => {
       writeFailure = true;
     },
-    failRunWrite: () => {
-      runWriteFailure = true;
-    },
+    setRunWriteFailure: (value: boolean) => { runWriteFailure = value; },
     failReservationWrite: () => { reservationWriteFailure = true; },
     observeRunPublication: (callback: (phase: string) => void) => {
       observeRunPublication = callback;
@@ -351,7 +349,7 @@ it('permanently blocks input when the native revision changes or its durable obs
   expect(f.input('changed-revision')).toMatchObject({ outcome: 'block' });
   f.native.lifecycleRevision = subject.lifecycleRevision;
   expect(f.input('changed-revision')).toMatchObject({ outcome: 'block' });
-  f.failRunWrite();
+  f.setRunWriteFailure(true);
   f.capture('unpersisted');
   expect(f.input('unpersisted')).toMatchObject({ outcome: 'block' });
 });
@@ -850,7 +848,7 @@ it('fails closed for corrupt or disappearing run metadata and capture writes', (
   expect(restarted.policy('bad-terminal')).toMatchObject({ allow: false });
   const failed = fixture();
   failed.call('enroll', { expectedGeneration: 0 });
-  failed.failRunWrite();
+  failed.setRunWriteFailure(true);
   failed.capture('failed-write');
   expect(failed.policy('failed-write')).toMatchObject({ allow: false });
 });
@@ -909,11 +907,20 @@ it('uses only exact settled lifecycle terminals and never revives a terminal tha
 
 it('fails closed at the run observation bound rather than reusing an earlier run', () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  for (let i = 0; i < 4096; i++) f.capture(`bounded-${i}`);
+  expect(f.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
+  const capacity = 4096;
+  f.capture('first');
+  // Failed writes still count as retired observations. Keep real disk writes at the boundary.
+  f.setRunWriteFailure(true);
+  for (let i = 1; i < capacity - 1; i++) f.capture(`retired-${i}`);
+  f.setRunWriteFailure(false);
+  f.capture('last');
   f.capture('overflow');
-  expect(f.policy('overflow')).toMatchObject({ allow: false });
-  expect(f.policy('bounded-0')).toBeUndefined();
+  expect(f.policy('overflow')).toMatchObject({
+    allow: false, reason: expect.stringContaining('run registry is full'),
+  });
+  expect(f.policy('first')).toBeUndefined();
+  expect(f.policy('last')).toBeUndefined();
 }, 35_000);
 
 const waitForOwner = { waitForActive: true, ownerToken: undefined, providerScope: undefined };

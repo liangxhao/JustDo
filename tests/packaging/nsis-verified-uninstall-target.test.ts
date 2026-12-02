@@ -167,6 +167,7 @@ describe.runIf(process.platform === 'win32' && Boolean(compiler) && Boolean(plug
         const composed = createWindowsInstallerScript(templates);
         const lookup = isolateRegistry(readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-existing-installation.nsh'), 'utf8'));
         const previousUninstaller = readFileSync(path.join(repositoryRoot, 'scripts/packaging/nsis-previous-uninstaller.nsh'), 'utf8')
+          .replaceAll('\r\n', '\n')
           .replace('${IfNot} ${Silent}', '${If} $ProbeCase != "uninstaller-nonzero"')
           .replace('${If} ${Silent}\n    System::Call', '${If} $ProbeCase != "slow-uninstaller"\n    System::Call')
           .replace(/^[ \t]*MessageBox MB_RETRYCANCEL[^\r\n]*/m, [

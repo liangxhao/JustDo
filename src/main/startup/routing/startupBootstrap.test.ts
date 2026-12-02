@@ -105,6 +105,7 @@ function fixture() {
     registerLocalFileScheme: vi.fn(), registerContentSecurityPolicy: vi.fn(),
     bindOpenClawGatewayPortProxyBypass: vi.fn(),
     applySystemProxyPreference: async () => { calls.push('proxy'); },
+    shortcutService: { initialize: () => { calls.push('shortcuts'); } },
     createStartupBootstrapWindow: () => ({ window: {} }),
     startupWindowHandoff: { setBootstrap: vi.fn(), showBootstrap: vi.fn() },
     createStartupWindow: () => { calls.push('failure-window'); return { loaded: Promise.resolve() }; },
@@ -140,7 +141,7 @@ test.each([false, true])('startup state is readable before Store opens and engin
   } else {
     expect(f.owner.preparation()).toBeInstanceOf(StartupEnginePreparation);
     expect(f.calls).toEqual(['admission', 'user-data', 'store', 'plugins', 'engine',
-      'plugin-schema', 'proxy', 'main-window']);
+      'plugin-schema', 'proxy', 'shortcuts', 'main-window']);
   }
 });
 
