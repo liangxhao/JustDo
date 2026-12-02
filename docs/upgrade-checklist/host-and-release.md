@@ -20,9 +20,18 @@
 - [ ] 出站 Header 声明从已启用的原生 owner 加载，覆盖扩展 ID 大小写、停用/卸载后
       失效、规则重叠、换证和 URL 未命中。使用实际模型请求核对匹配、覆盖和隔离，
       同时核对 Windows 有效企业 CA 与无效继承路径下的默认信任链。
+- [ ] 用实际聊天请求核对外部配置供应商的精确 provider/model。保存无关设置和重启后仍可使用，
+      同名冲突保留原外部配置，移除当前模型后要求重新选择。自定义语言模型分别验收继承、
+      显式思考档位和「不指定」以及 `params.extra_body` 的实际请求体，旧允许列表的准入范围保持。
+- [ ] 验收向量默认的未设置、已选择与显式清空三种状态，覆盖登录刷新、删除和重启；
+      分别检查连接测试的 `/embeddings` 请求、原生 `memory.search` 的实际模型与索引状态。
+      语言模型分别用 JSON 和 SSE 验证连接测试、模式错配与取消，仅有保活的流按无有效输出处理。
+- [ ] 自定义非浏览器代理下，按实际流量核对已配置回环语言模型的发现、测试和 Gateway 请求，
+      覆盖仅同主机但端口不同的普通回环目标。Gateway 控制连接仍直达，浏览器按独立代理配置路由。
 
 依据：[认证生命周期](../features/account/authentication-builtin-model-lifecycle.md)、
-[登录 SDK](../features/account/login-sdk-template.md)、[出站请求头](../features/network/outbound-headers.md)。
+[登录 SDK](../features/account/login-sdk-template.md)、[模型管理](../features/models/model-management.md)、
+[出站请求头](../features/network/outbound-headers.md)。
 
 ## Apps、Widget 与跨轮资源
 
@@ -43,8 +52,12 @@
       超链接经受控会话浏览器打开；后续输入仍需人类确认进入既有草稿。
 - [ ] draw.io 冷缓存、断公网时打开/编辑/保存/PNG/SVG/其他受支持导出，检查本地资源
       URL 避开 Chromium 禁用端口。界面布局、图标、插件侧资源规范不能代替原生权限验收。
+- [ ] 用真实 draw.io 更新回执关闭并重开侧栏画布，覆盖空白/文件入口首次成功修改，
+      以及超过工具元数据预算的完整快照。快照写失败时成功回执仍可读取；只凭同会话、
+      当前分支的成功调用恢复原请求 XML，提示可能的差异。已恢复视图继续按现行权限准入。
 
-依据：[MCP Apps](../features/chat/mcp-apps.md)、[交互回答](../features/chat/interactive-answers.md)。
+依据：[MCP Apps](../features/chat/mcp-apps.md)、[交互回答](../features/chat/interactive-answers.md)、
+[draw.io 画布恢复](../plugins/extensions/drawio/current-canvas.md#5-数据与恢复)。
 
 ## CLI、ACP 与 Chrome
 
@@ -56,6 +69,9 @@
 - [ ] 通用 WebSocket 固定端口占用只影响该入口，Chrome 和 stdio 仍可用。保存的自动或
       固定模式保持，修改端口或令牌在应用重启后生效。外部客户端恢复原模型已下架的
       会话时，验证 `thread/resume` 显式选用有效模型以及后续 `turn/start` 的逐轮选择。
+- [ ] 通用 app-server 的 `thread/goal/get`、`thread/goal/set`、`thread/goal/clear` 通过 stdio 和 WebSocket
+      验收同一线程。确认原生 Goal 写入回执、订阅通知、发起连接首轮派发和模型终态的顺序；
+      活动线程创建或替换目标、过时身份均按原生准入拒绝，未知写入按同线程回读。
 - [ ] 支持双向 RPC 的 app-server 只呈现实际发送 owner 的原生命令／插件审批；ACK 前暂扣的审批
       必须经实际 run 绑定后才展示。命令会话授权要求实验协商与明确选项，每次仍原生 allow-once；
       App 持久授权只接受原生明确 action。取消／断线／身份变化后旧回复不能授权，观察者不接管。
@@ -73,6 +89,15 @@
 - [ ] 出站 ACP 子任务真实完成回传后，来源运行仍保留应有的工具权限；覆盖前后台切换、
       原生重新读取结构化 spawn lineage 及缺失/不匹配 lineage 的拒绝。外部长任务区分
       客户端等待、单 RPC 超时、断开后的取消请求与原生执行终态。
+- [ ] 同一冻结产物先验收关闭外部 Agent 委派和 Agent Team 时的普通内置首发、续聊、停止及重连。
+      仅启用外部 Agent 或 Team 后重复内置路径。显式切换 `main` 的默认运行时只作用于
+      新会话；旧会话保持绑定的运行时和模型，外部新会话使用所选 CLI 的模型与认证，
+      冷重启仍按原身份续聊。用真实 CLI 分别验收主聊、原生 ACP 子任务与支持该用途的
+      Team 成员调用、终态、停止和[进度历史接管](streaming-and-execution.md#消息身份thinking-与-commentary-交接)。
+- [ ] 对照 050，先在目标原包验证 typed workspace file policy 同时约束 `host-only`
+      harness 的原生准备和逐轮执行。其他条件合规的本地 full 会话开启 workspace-only 时，
+      声明支持精确文件策略的 harness 可执行工作区内工具。越界、没有原生同意且缺少该能力的
+      harness，以及不满足原生沙箱、放置和权限要求的操作仍被拒绝。两个入口均具备等价能力时退役 050。
 - [ ] 安装版真实 Chrome Native Messaging 发现、鉴权、配对、连接/重连和流式进度单独验收。
       迁移数据根后验证旧发现记录不能覆盖活动资料。组件测试或开发环境连接通过，不证明
       exe 安装后的注册和路径正确。
@@ -86,6 +111,7 @@
       授权的最终正文和交付件描述也只取自该轮，文件路径、字节及其他轮次保持隔离。
 
 依据：[Agent CLI](../features/external-clients/agent-cli.md)、[共享 app-server](../features/external-clients/app-server.md)、
+[助手运行时切换](../features/assistants/profiles-and-subagents.md#执行运行时选择)、
 [侧聊](../plugins/chrome-extensions/chrome-assistant/side-panel.md)、
 [网页发起](../plugins/chrome-extensions/chrome-assistant/website-launch.md)。
 
@@ -107,6 +133,10 @@
       同时扫描 bundled SKILL、角色模板和提示词中的已退役工具/RPC，不能只检查 TypeScript 调用；
       不引入要求用户另装 LibreOffice 等运行条件。`skills_search/read` 的发现/权限与
       实际模型选择分开验收，不能只看技能目录存在。
+- [ ] 对照 049，先在目标原包以已热缓存的原生清单验证手动导入新增和同路径覆盖。
+      导入提交后由 Main 经认证管理员连接请求一次 `skills.status({ refresh: true })` 或等价刷新，
+      立即显示最新清单。只有读取权限的连接可普通读取，显式刷新仍被拒绝。刷新失败保留
+      已导入文件并提示待刷新。公开能力覆盖以上场景后退役 049。
 - [ ] 所有来源按当前 `plugins/` 分类组装，运行资源在 `build/runtimes/`、下载缓存在
       `cache/`；重建指纹和安装资源不能继续引用已迁走的目录。
 - [ ] Windows Gateway/worker 保留 `CHOKIDAR_USEPOLLING=true`，移除继承的统一 polling
@@ -140,8 +170,9 @@
 
 - [ ] 新装、双击覆盖和应用内安装更新分别核对安装路径。覆盖每用户/整机安装、盘符
       变更、失效及冲突注册记录。对符合条件的已确认本机每用户安装，验证同卷暂存、
-      精确停止旧进程和中断回滚。回退旧卸载器前核对回滚结果及卸载器身份；保留用户
-      资料和无关文件。
+      精确停止旧进程和中断回滚。复现资源文件占用，分别验证解除后重试成功和持续占用时
+      完整回滚，重新核对已注册旧卸载器身份后才回退，保留用户资料和无关文件。核对
+      `install-timing.log` 的 `phase=payload-upgrade-publish` 与可取得的候选进程，现场归因需有独立证据。
 - [ ] 最终安装版以随包静态首屏承接 loopback 初始化，覆盖延迟可连、断连和重试；
       核对主 Renderer 仍走原不可变资源检查、CSP、导航守卫及 Chromium 沙箱 ACL。
       归档完整性检查覆盖内嵌载荷位于默认搜索窗口之外的安装包。
@@ -155,7 +186,9 @@
 
 - [ ] 替换前保留旧发行产物和可重复的样本。固定主机、Node、配置、启用插件、资料规模
       和模型条件，用隔离资料多次比较冷、热启动，记录样本和中位数。原样 npm 包的
-      对照用于定位上游变化，安装版须用各自冻结运行时复测。
+      对照用于定位上游变化，安装版须用各自冻结运行时复测。普通续开与有代表性的多扩展
+      资料分别取样，记录提前注册与首次使用加载的开销，复核原生引导、绑定后插件加载及
+      宿主 MCP 归属读取，确认按需加载的扩展首次使用仍能正常注册与执行。
 - [ ] 分开记录主界面可交互、Gateway 子进程启动到 `/healthz`、`/readyz` 和认证连接
       可用。普通新会话分段记录点击到可发、首次提交到接收、原生准备/排队、模型首事件
       和正文首次呈现。记录原生请求次数、分页及慢阶段，复验精确身份和 Stop，避免把

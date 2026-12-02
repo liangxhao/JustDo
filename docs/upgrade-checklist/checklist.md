@@ -167,6 +167,10 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] 核对 `queueMode:followup`、`pendingInputs`、`inputReceipts`、独立 pending 分页、
       `suppressCommandInterpretation` 和精确撤回。接收 run 与后继执行 run 不混淆；
       普通尚未持久化输入不误入排队卡片，消费后正式用户消息及时出现。
+- [ ] 排队编辑与引导在精确撤回成功后才提交新输入身份，沿用已批准的附件、引用和权限。
+      运行切走时检查原生 followup 接管，引导成功按 `steerTargetRunId` 对齐历史。
+      消费与撤回竞争、回执不明时保留输入并后台核对；只有确认原输入已撤回且替换未发出时
+      才提供手动恢复排队。见[待处理输入](../architecture/15-chat-rendering.md#原生待处理输入与排队发送)。
 - [ ] 覆盖首条输入已接收但 transcript 尚未创建、发送与停止竞争、结果不明、重连及
       Gateway 重启。保留草稿与原请求身份，先核对原生事实；不能盲目重发或自动执行中断输入。
 - [ ] 主聊、侧聊、Goal、Plan、结构化待答和 Swarm 使用各自的提交规则。Team 模式提示随普通聊天提交。
@@ -234,6 +238,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       绕过缓存执行只读 `get`，不会调用可能发起模型工作的原生 `refresh`。暂态失败保留
       已确认卡片并显示错误，明确 `null` 或撤权时清理，同 revision 可确认刷新，旧结果
       不接管。
+- [ ] 回放 Code Mode 下进度工具入口错误、后续实际工具成功的顺序。核对目标原生是否清理
+      已恢复的工具错误及实际整轮结算，失败的进度更新仍可展开工具详情，已有工具结果与交付保留。
 - [ ] 输出通过认证 `artifacts.list(sessionKey,messageRole:'assistant')` 与助手明确
       交付引用形成；工具 Write 参数、任意触及文件和用户附件不冒充助手交付。
       核对 artifact ID、附件身份、message seq、managed-media 伴生关联与截断补全。
@@ -370,6 +376,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       `null` 为清除。新建显式 `delivery:none`，不靠上游默认规避外发。
 - [ ] 手动运行与真实定时触发分别检查原生 run/session 身份、模型请求和权限审批。
       接收 ACK 不显示完成，无人值守不自动 full；超时不重复提交第二次运行。
+- [ ] 对话创建、权限受限且符合条件的 `current` / `isolated` 高级助手任务，从详情按当前
+      配置版本授予和撤回「完全权限」。在隔离环境用同一个工作区外写入验证授予后可执行、撤回
+      后恢复原限制；过期版本和非管理员变更仍被拒绝。原对话权限、任务 owner、通知及工具范围保持有效。
 - [ ] 冷启动先订阅再读取，等待 Main 的 Gateway readiness；不以提前空成功列表掩盖
       冷启动，不在 Renderer 加与宿主冲突的独立初始化期限。退出先停止 polling。
 - [ ] 首次同步持久 baseline，不把全部旧历史变成未读；增量同步跨多页追赶，
@@ -378,9 +387,10 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       未读计数、筛选、标记已读和详情跳转一致。正文仍按原生 session 读取，不复制历史。
 - [ ] 运行中结果拒绝删除；删除/reconcile barrier、分步 artifact 清理、持久 tombstone
       与丢失响应后的幂等正常。部分清理失败保留可恢复记录，不能删除后又被同步复活。
-- [ ] 「技能库自动整理」按原生 declarationKey/Agent 聚合，不按名称或 prompt 猜。
-      UI 聚合 ID 不传 cron mutation；系统任务不开放普通删除，统一开关映射
-      `skills.workshop.autonomous.mode`，未设置时应用显式 off，保留用户明确选择。
+- [ ] 用原生 `declarationKey` 验收长期记忆整理的系统归类与保护，既有旧版原生心跳仍归系统。
+      用户、助手和模板创建的任务即使有声明标识也归自定义；纠正已有结果分类时保留 `readAt`。
+      定时任务页只管理现行系统任务，退役的每周技能整理和 `skills.workshop.autonomous.mode`
+      写入入口继续关闭。技能自动学习配置由其所属功能管理。
 - [ ] 原生结果已清理、Gateway 离线、历史单页失败和助手软删除分别显示真实状态，
       不创建空 transcript 或用空列表认定全部任务已删。
 - [ ] 运行中重启 Gateway，核对原生 job/run 回执与实例更换，确保记录明确中断、同一
@@ -429,7 +439,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] Skill 有效赢家按目标原生目录优先级与会话 cwd 核对，验证工程 `skills/`、
       `.agents/skills/` 与其他同名来源、删除后的回落及 Windows 沙箱读取配套文件。
       管理页的主助手清单与真实模型运行分别检查，区分 `eligible` 和 `enabled`，测新扫描、
-      watcher 延迟和启停后的迟到响应。关闭赢家不自动改用下一份；已退役的发现刷新补丁不恢复。
+      watcher 延迟和启停后的迟到响应。关闭赢家不自动改用下一份。手动导入后的即时发现按
+      [宿主专题](host-and-release.md#插件发布技能与离线资产)复验 049，9.8 的旧刷新补丁保持退役。
 - [ ] 验证 `skills_search/skills_read` 按需发现已安装技能：即使提示词目录因预算省略，
       仍可搜索并读取完整说明；覆盖元数据/有界正文搜索、完整读取超出搜索前缀的正文、
       禁用及禁止模型调用的技能过滤。用与产品导入相同的 `stateDir/skills` 位置验证。
@@ -573,7 +584,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 | 快捷键            | 编辑/冲突/恢复默认、发送方式与工具提示，实际文档焦点、中文输入法和独立窗口有效，不重复注册                                                      |
 | 语音              | 麦克风/输出设备、在线与本地输入/朗读、附件转录、模型下载与取消、释放、显式插件关闭                                                              |
 | 宠物              | 选择、显示和浮动位置持久化，侧栏拆出/收回仍保留主窗口归属与拖动范围                                                                             |
-| 模型              | 语言/决策/图像/视频/ASR/TTS 目录、发现、默认与会话/助手 override、保存/导入导出、多能力 endpoint/SecretRef 隔离                                 |
+| 模型              | 语言/向量/决策/图像/视频/ASR/TTS 目录、发现、默认与会话/助手 override、保存/导入导出、多能力 endpoint/SecretRef 隔离                            |
 | 助手              | 档案、角色文件、独立模型、主助手切换开关、编辑冲突与历史保留                                                                                    |
 | 执行设置          | Agent thinking/timeout/并发、Goal、问答/审批期限、侧栏容量、Code Mode、MCP timeout、SubAgent model/visibility/depth/容量、原生 Swarm 开关与容量 |
 | 沙箱与隔离        | 执行方式、权限映射、Windows MXC 执行器 probe 与真实隔离准入、失败诊断；设置不能静默扩大宿主权限                                                 |
@@ -594,7 +605,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] null、0、缺字段、空字符串和显式 false 按各字段含义处理，不依据新上游默认
       重置旧用户选择。重点验证 timeout=0、thinking/model 继承、visibility、可选插件
       disable、`skills.workshop.autonomous.mode` 与 `automaticErrorRetry.maxContinuations`。
-      自动续跑的次数保存在应用设置，0 停用，缺值依当前默认，显式次数不投影到 Gateway。
+      自动续跑的次数保存在应用设置，并通过 Runtime Services 投影到内置隔离总结。
+      Main 后继续跑与原生同轮总结分别计次；缺值用当前默认，0 禁止额外尝试，首次原生总结仍可执行。
 - [ ] 完整配置、无模型最小配置、正常保存、登录、Token 轮换与退出同步分别验证。
       保留非受管权限、原生 `meta.migrations`、env、Worktree 设置与用户可选开关；
       受管 OpenAI/QuickJS/浏览器/TypeSafe 等按各自契约投影，不删除其他 deny/allowlist。
@@ -716,14 +728,14 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
 | owned execution（019）                             | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
 | 共享终端（020/021）                                | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；欢迎文字只影响展示，删除候选需单独说明用户影响                                               |
 | 压缩/转发（022/原生）                              | operation-scoped 状态/取消覆盖准备与清理，自动恢复压缩生命周期；恢复调用者授权后仅退出源 transcript/CLI-history 写入 scope，目标保持自己的写入 claim                             |
-| 上下文与补答（031/043–048）                         | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)验证逐项删减条件，另核对无实际调用的 `toolUse` 补答耗尽后的精确终态和应用续跑 |
+| 上下文与补答（031/043–048/051）                     | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)验证逐项删减条件，另核对无实际调用的 `toolUse` 补答耗尽后的精确终态和应用续跑 |
 | 电脑提示/Windows 恢复（023/024）                   | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
 | SQLite 退休/历史发布（025/027）                    | 非阻塞 checkpoint 保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布成功或失败响应                                                     |
 | 流式交接（026/028/032/034）                        | attempt 级 finalize admission、消息 scope 与真实完成关联、长参数无正文进度及有界恢复；详见[流式专题](streaming-and-execution.md)                                                 |
 | 格式恢复/Goal（029/031）                           | 同一原生循环按目标版本核对纠正预算和精确整轮结算；Goal 前驱、回交 owner 和累计次数原子准入，未知发送不重放                                                                       |
 | MCP Apps（030/039/041）                           | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，039 下次升级删除，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                              |
 | 插件发布（033/040）                               | 同一事务、stage 与精确字节的有界 rename 恢复；在线卸载、停用和更新核对目标 rollback capture、其他 owner 与失败语义，详见[宿主专题](host-and-release.md)                          |
-| ACP、技能与子任务模型（036/037/038）               | ACP 完成后保留来源工具权利，按会话 cwd 解析技能，子任务模型校验使用有效插件清单 |
+| ACP、技能与子任务模型（036/037/038/049/050）       | ACP 完成后保留来源工具权利，按会话 cwd 解析技能，子任务模型校验使用有效插件清单；049/050 按[宿主专题](host-and-release.md)用目标原包核对等价能力 |
 | 子任务结算（042/052）                              | 按[子任务结算补丁退役](#142-子任务结算补丁退役)分别验收结算派发与模型上下文 |
 
 - [ ] 以下均指 9.8 旧编号：删除的 002/003 由 Main MCP/Chrome 启动器及配置投影承载，
@@ -739,11 +751,11 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
 
 ### 14.1 压缩与补答补丁退役
 
-本节针对 `v2026.10.7` 目录中为上下文溢出和工具运行后缺少答复新增的 043–048。
+本节针对 `v2026.10.7` 目录中为上下文溢出和工具运行后缺少答复新增的 043–048、051。
 上游标签 `v2026.12.1`（`6a27c358fd6`）提供了下列源码证据。升级时先在目标原包上
 回放，再从原包按删减后的补丁集重建并复验。移除原生已覆盖的代码，在目标版本总账逐项记录
 「移除 / 缩减 / 保留」及证据。按[现有回放用例](streaming-and-execution.md#工具轮预检后压缩摘要为空)
-分别计数普通聊天、压缩摘要和禁用工具的补答请求，确认已完成的工具只执行一次，核对同一
+分别计数普通聊天、压缩摘要和禁用工具的补答请求，确认恢复过程未重放已完成的工具调用，核对同一
 原生运行的精确身份、带 `executionSettled: true` 的整轮终态和桌面呈现。
 
 - [ ] **043 空前缀摘要恢复，按回放结果缩减。** `v2026.12.1` 的独立前缀摘要仍有抛错路径。
@@ -771,10 +783,12 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
       工具的补答。无论产生可见摘要还是空答或 `NO_REPLY` 耗尽，仍应以 `phase: error` 和
       `stopReason: length` 结算。复验已有工具失败、已交付正文、Markdown 代码、媒体和取消。
       若原生已覆盖补答与失败结算，仅保留仍缺失的投影或状态传递。
-- [ ] 保留 051 时，移除 046 提供的 harness 绑定前确认 051 能使用目标版的原生绑定。回放
-      成功写入后连续返回无正文的 `stop`，验证任务未完成时仍可继续调用工具，耗尽时仍有 031 的
-      `reply_generation_exhausted` 整轮回执。046–048 的同轮补答保持禁用工具。
-      Main 的续跑另按[应用规则的退役门槛](streaming-and-execution.md#已登记错误的自动续跑)验收。
+- [ ] **051 工具完成后的空停。** 在目标原包分别回放成功读取、成功写入后无答复的 `stop`，
+      验证同一原生 run 保留现有工具结果与权限，并允许执行下一项工具。再次空停时分别覆盖有、无
+      新结算工具，均须有可供 Main 接管的精确整轮耗尽证据（当前为 `reply_generation_exhausted`）。
+      历史保留已完成的工具记录，原用户输入只出现一次。读、写及重复空停均通过才退役。
+      保留 051 时，移除 046 前确认目标版提供等价 harness 绑定。046–048 的隔离总结始终禁用工具。
+      Main 续跑按[应用规则](streaming-and-execution.md#已登记错误的自动续跑)验收。
 
 ### 14.2 子任务结算补丁退役
 

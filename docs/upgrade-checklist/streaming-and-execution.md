@@ -26,6 +26,13 @@
 - [ ] 在 Chrome 侧栏实际消费 Main 转发的事件，覆盖迟订阅、累计 commentary 与分段历史
       交错、只追加未落盘尾段、完整历史接管和不同 scope 的相同文字。桌面 Stop 后侧栏
       及时停止计时，迟到进度不会复活；模型、时间和复制只出现在最后一条正文的页脚。
+- [ ] Chrome 历史尾部有待恢复错误时，覆盖无游标的完整单页。核对物理会话、活动叶、
+      生命周期、历史消息与待处理输入后显示本次投影，增量缓存继续要求合法游标。无游标且
+      需分页或核验失败时，保留已显示内容并报告失败。终态先于答复入库时保留流式正文，
+      迟到刷新不覆盖新推送。
+- [ ] 真实 ACP 流验收同轮 Thinking/工具排序、缺 Thinking 锚点时的上报顺序，以及
+      隐藏后重开的补读。刷新或重连后由同 run、同调用的 `chat.history` 接管已结束工具的
+      标题、目标和可信参数；正文接管不闪空、不重复，旧会话和代次的快照失效。
 - [ ] 展示层按原生可见性和 `internal_system` 来源过滤内部输入，桌面、侧栏和历史接管
       保持一致，用户或助手写下相同文案仍可见。真实失败只展示一次，并保留先前有效的
       partial、工具和交付件；验证实时错误、原生终态和随后历史投影同时到达。
@@ -38,6 +45,8 @@
       用当前会话的托管文档验证另存、旧/外部地址拒绝，播放验证单段 Range 和换会话释放。
 
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[媒体与文件工具](../architecture/chat-runtime-presentation.md#5-媒体与文件工具)、
+[Chrome 历史](../plugins/chrome-extensions/chrome-assistant/side-panel.md#空历史与待处理输入)、
+[ACP 过程投影](../architecture/chat-runtime-presentation.md#acp-thinking-与工具进度)、
 [028 审计](../features/execution/session-diagnostics.md)、[补丁总账](../../scripts/patches/v2026.10.7/README.md)。
 
 ## 首发、重连与整轮结算
@@ -59,6 +68,8 @@
       派发期间送达。只转交仍应回报的结果，检查重复唤醒和重启后的结算证据；子任务列表
       读取失败保留上次权威结果，独立验证成功空列表和旧父会话/连接响应失效。模型校验
       回归父运行的插件清单已退役，读取当前有效模型清单，实际启动仍保留父运行权限。
+      用同轮原生证据区分让出后等待子任务和一般等待，迟到历史只补文案。主轮结算后若原生
+      仍报告子任务活动，单独展示该状态，父会话仍可按原生准入发送。
 
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[自动重试](../features/execution/automatic-error-retry.md)、
 [助手与子任务](../features/assistants/profiles-and-subagents.md)、[补丁总账](../../scripts/patches/v2026.10.7/README.md)。
@@ -78,7 +89,7 @@
 | 上下文溢出 `context_overflow` | 分别以模型 HTTP 400 `context_length_exceeded` 和工具结果后的[本地预算预检](#工具轮预检后压缩摘要为空)触发。原生恢复后仍失败时，核对 `phase:error`、`executionSettled:true`、`livenessState:blocked`、`errorObservation.failoverReason:context_overflow`，以及同轮 `executionFailure` 的精确身份和错误码为 `null`、`context_overflow` 或 `context_length_exceeded` 时的映射。 | 只有 HTTP 状态、报错正文或 `agent.wait` 失败；普通压缩失败、原生压缩已恢复、取消、超时或压缩后会话身份变更。 |
 | 会话读取许可失效 `session_reader_not_current` | 核对 `Session reader operation is no longer current` 及其已知前缀、包装。若只有 `chat.error`，以精确 `agent.wait` 已结束失败及 `sessions.describe` 的 SID、revision、`lastRunId` 补证；`executionFailure` 身份匹配且无结构化错误码时，核对当前分支最后的原始输入幂等键与其后同 run 的 `run-failed-before-reply` 精确回执。续跑仍关联原始输入。 | 只有错误气泡，缺原输入或原生自定义回执，历史正文伪装成回执，或较新输入、分支和 run 已接管。 |
 | 会话历史索引重建 `session_transcript_projection_rebuilding` | 核对本轮实时整轮失败的 `error` 精确为 `Session transcript projection is rebuilding: <sessionId>`，其中 SID 与本轮一致。若目标版增加原生恢复，分别验证原 run 恢复和原生仍以该错误结算。后者走共用额度，同一前驱只准入一个后继。 | 读取历史窗口变化 `Session transcript history window changed: <sessionId>`、其他 SID、普通历史查询失败、未结算、让出、超时或旧 run 被替换。 |
-| 原生补答耗尽 `reply_generation_exhausted` | 用普通桌面聊天重放连续两次 HTTP 200、可见内容为空且 `stopReason:stop` 的模型响应。核对原生一次补答耗尽后，以同一 run 的已结算失败发布 `stopReason:error` 和结构化耗尽标记。用目标安装包的 Gateway 和 Main 联合验证同一物理会话的后继派发、成功后隐藏中间错误，以及原生诊断保留。 | 泛化失败文案、未联系模型的失败、尚未耗尽的空尝试、正常静默、取消和超时。 |
+| 原生补答耗尽 `reply_generation_exhausted` | 用普通桌面聊天重放 HTTP 200、可见内容为空且 `stopReason:stop` 的模型响应。隔离样例显式使用小额非零重试预算并按额度耗尽原生补答，核对同一 run 的已结算失败发布 `stopReason:error` 和结构化耗尽标记。用目标安装包的 Gateway 和 Main 联合验证同一物理会话的后继派发、成功后隐藏中间错误，以及原生诊断保留。 | 泛化失败文案、未联系模型的失败、尚未耗尽的空尝试、正常静默、取消和超时。 |
 
 - [ ] 核对 `runtimeServices.executionFailure` 在目标 SDK 下仍按精确 sessionKey、SID、
       revision 和 run 读回，读取前后身份核验与 `identityMatched` 语义保持有效。读取失败或证据
@@ -118,7 +129,7 @@ JustDo 续跑规则。这组隔离证据无法定位现场在错误读回、规�
 - [ ] 验证瞬时消息估算建议截断、持久分支却已经裁剪的组合。锁定版本会把零条截断记录为
       已处理，可能重复走同一路由。045 只修复无进展转压缩。用目标运行时核对上游 #199636
       的持久上下文估算、有界恢复以及重读同一已保存输入后的工具执行次数。
-- [ ] 用一次已结算工具重放 046。让模型端点依次返回 HTTP 503、空正文、HTTP 503 和正常答案。
+- [ ] 使用三次额外补答预算和一次已结算工具重放 046。让模型端点依次返回 HTTP 503、空正文、HTTP 503 和正常答案。
       核对四条摘要请求均在同一 run 和会话中发出且禁用工具，工具只执行一次。另验证四次耗尽、
       认证失败、部分回复、超时、取消及用户已收到回复时的终态。
 - [ ] 核对 #186288 或 047 对隔离总结的模型输入。原轮已排除的旧历史不得在总结时恢复，
@@ -197,6 +208,10 @@ SDK 用例另行验证 `tool_call → show_widget` 的 70 KiB HTML 参数缓冲�
 - [ ] 纠正反馈仅含固定类别、索引、长度与可信偏移；不带参数原文或异常预览。
       Stop、审批、超时、yield、finalize rejection 保留原生语义；子任务/Workflow
       只显示当前精确终态的有界错误，不能被普通 `summary: failed` 吞掉或泄漏私有诊断。
+- [ ] 用实际插件组合验证内置 Goal 创建、暂停后显式恢复及原生 restart-safe 准入，
+      核对全局 `before_agent_run` 的实际影响。外部会话中的 `/goal`、`/compact`、`/stop`
+      按统一斜杠策略原文发送，使用 `suppressCommandInterpretation`，无需读取 Goal。
+      停止按钮走独立取消通路。已有内置会话仍核对本会话发送所需的 Goal 与执行状态。
 - [ ] 对照 031：`sessions.describe` 的 Goal continuation 前驱结算与 lastAccepted、
       sessionId/revision、原生实例、队列和子任务回交 owner 参与最终原子准入。
       普通 final 仍可能有回交，不能仅判断 yielded 或 active subagent。
@@ -213,8 +228,13 @@ SDK 用例另行验证 `tool_call → show_widget` 的 70 KiB HTML 参数缓冲�
 - [ ] ask_user_question 默认启用配置的超时（当前默认十分钟）；超时返回原工具结果后
       当前轮继续。点击单题/多题弹窗的 × 取消时，开启和关闭超时两种设置都立即解除提问，清除计时器，
       不提交答案、不触发 Stop/Goal 暂停；问答结束本身不提前创建 Goal 后继轮。
+- [ ] 用 Gateway 服务与执行工具分属不同注册表的组合，验证模型重试和连接重建后直接调用
+      及 Tool Search 调用均可提问。两轮复用 `toolCallId` 时，回答仍匹配精确原生会话、run
+      与请求；Chrome 验证普通会话答复及插件托管或子执行来源的拒绝。缺最终正文或末轮仍受
+      保护时，已结束问答与相邻的已结束 Thinking/Tool 合组。正文到达后沿用正文前的常规过程，
+      仍在执行的工具、正文、审批与交付各自保留边界，刷新和折叠后仍可按原生顺序查看。
 
-依据：[Goal](../features/execution/goal-mode.md)、[交互回答](../features/chat/interactive-answers.md)、
+依据：[Goal](../features/execution/goal-mode.md)、[原生结构化问答](../plugins/chrome-extensions/chrome-assistant/side-panel.md#原生结构化问答)、
 [工具格式纠正](../architecture/05-agent-engine.md#工具调用格式纠正)及补丁总账。
 
 ## 重放拒绝与诊断
