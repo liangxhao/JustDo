@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Provider } from 'react-redux';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { APP_NAME } from '@/app/constants';
 import { coworkService } from '@/features/cowork/coworkService';
 import { assistantTranslations } from '@/services/i18n/assistantTranslations';
 
@@ -79,18 +80,28 @@ beforeEach(() => {
   });
 });
 
-it('offers only OpenClaw and enabled external runtimes without gateway availability data', async () => {
+it('labels the built-in and enabled external runtimes without gateway availability data', async () => {
+  translationState.language = 'zh';
   mount([profile], ['codex', 'opencode']);
-  const selector = screen.getByRole('combobox', { name: /agentExecutionRuntime/ });
+  const selector = screen.getByRole('combobox', {
+    name: '执行运行时',
+    description: '应用默认的执行方式。 仅影响新会话。',
+  });
   expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual([
-    'OpenClaw',
-    'Codex',
-    'OpenCode',
+    `${APP_NAME}（内置）`,
+    'Codex（外部）',
+    'OpenCode（外部）',
   ]);
+  fireEvent.change(selector, { target: { value: 'acp-codex' } });
+  expect(screen.getByRole('combobox', {
+    name: '执行运行时',
+    description: '通过 ACP 执行，可用功能因 Agent 而异。 仅影响新会话。',
+  })).toBe(selector);
   await waitFor(() => expect(readFile).toHaveBeenCalled());
 });
 
 it('preserves a saved disabled runtime and model when editing the assistant', async () => {
+  translationState.language = 'en';
   const configuredProfile = {
     ...profile,
     executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'claude-local' } },
@@ -99,12 +110,13 @@ it('preserves a saved disabled runtime and model when editing the assistant', as
   save.mockResolvedValueOnce({ success: true, value: { ...configuredProfile, name: 'Edited reviewer' } });
   mount([configuredProfile]);
 
-  const selector = screen.getByRole('combobox', { name: /agentExecutionRuntime/ });
+  const selector = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Execution runtime' });
   expect(selector).toHaveProperty('value', 'acp-claude');
-  expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual(['OpenClaw']);
-  expect(screen.getByRole('textbox', { name: 'agentExecutionNativeModel' })).toHaveProperty('value', 'claude-local');
+  expect(selector.selectedOptions[0]?.textContent).toBe('Claude Code (external)');
+  expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual([`${APP_NAME} (built-in)`]);
+  expect(screen.getByRole('textbox', { name: 'Runtime model' })).toHaveProperty('value', 'claude-local');
 
-  fireEvent.change(screen.getByRole('textbox', { name: 'agentName' }), { target: { value: 'Edited reviewer' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Edited reviewer' } });
   fireEvent.click(screen.getByRole('button', { name: 'save' }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
     name: 'Edited reviewer',
@@ -269,7 +281,8 @@ describe('independent Agent manager', () => {
     },
   );
 
-  it('shows the normalized saved profile and retains unsaved role text', async () => {
+  it('shows the normalized saved profile and confirms it with a toast', async () => {
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
     save.mockResolvedValue({
       success: true,
       value: { ...profile, name: 'Reviewer renamed', description: 'Review changes' },
@@ -307,6 +320,11 @@ describe('independent Agent manager', () => {
     );
     expect(screen.getByRole('button', { name: 'save' })).toHaveProperty('disabled', true);
     expect(writeFile).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'app:showToast',
+      detail: { message: 'settingsSaved', tone: 'success' },
+    }));
+    expect(screen.queryByText('settingsSaved')).toBeNull();
   });
   it('uses an application dialog when native confirmations are disabled and retains edits on failure', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
@@ -718,6 +736,11 @@ it('saves the complete preset with user edits through native role files', async 
 });
 
 it('keeps a created profile and role draft when the initial native role write fails', async () => {
+  const dispatch = vi.spyOn(window, 'dispatchEvent');
+  const savedToast = expect.objectContaining({
+    type: 'app:showToast',
+    detail: { message: 'settingsSaved', tone: 'success' },
+  });
   translationState.language = 'en';
   const dictionary = assistantTranslations.en;
   save.mockResolvedValue({ success: true, value: profile });
@@ -737,6 +760,7 @@ it('keeps a created profile and role draft when the initial native role write fa
   await waitFor(() =>
     expect(screen.getByRole('alert').textContent).toBe(dictionary.agentTemplateSaveFailed),
   );
+  expect(dispatch).not.toHaveBeenCalledWith(savedToast);
   await waitFor(() =>
     expect(screen.getByRole('textbox', { name: 'AGENTS.md' })).toHaveProperty('value', edited),
   );
@@ -745,7 +769,8 @@ it('keeps a created profile and role draft when the initial native role write fa
     false,
   );
   fireEvent.click(screen.getByRole('button', { name: dictionary.agentSaveFile }));
-  await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(savedToast));
+  expect(writeFile).toHaveBeenCalledTimes(2);
   expect(writeFile).toHaveBeenNthCalledWith(
     2,
     'review',
@@ -754,4 +779,5 @@ it('keeps a created profile and role draft when the initial native role write fa
     expect.objectContaining({ content: 'Read only' }),
   );
   expect(save).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('settingsSaved')).toBeNull();
 });

@@ -30,11 +30,16 @@ import {
   type AgentFileSnapshot,
   type AgentProfileInput,
 } from '@shared/agents/agents';
+import {
+  getExternalAgentDefinition,
+  getExternalAgentRuntimeDisplayName,
+} from '@shared/integrations/externalAgentCatalog';
 import type { ExternalAgentSettings } from '@shared/integrations/externalAgents';
-import { type MutableRefObject, useEffect, useRef, useState } from 'react';
+import { type MutableRefObject, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector } from 'react-redux';
 
+import { APP_NAME } from '@/app/constants';
 import { coworkService } from '@/features/cowork/coworkService';
 import { toOpenClawModelRef } from '@/features/models/openclawModelRef';
 import { i18nService } from '@/services/i18n';
@@ -54,6 +59,24 @@ const emptyProfile = (): AgentProfileInput => ({
 });
 const inputClass =
   'mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10 disabled:opacity-50';
+
+function executionRuntimeLabel(runtimeId: string) {
+  if (runtimeId === AgentExecutionRuntimeId.OpenClaw) {
+    return i18nService.t('agentExecutionBuiltInOption').replace('{name}', APP_NAME);
+  }
+  const runtime = getAgentExecutionRuntimeDefinition(runtimeId);
+  const target = runtime?.targetId ? getExternalAgentDefinition(runtime.targetId) : undefined;
+  const name = target ? getExternalAgentRuntimeDisplayName(target) : (runtime?.name ?? runtimeId);
+  return i18nService.t('agentExecutionExternalOption').replace('{name}', () => name);
+}
+
+function showSavedToast() {
+  window.dispatchEvent(
+    new CustomEvent('app:showToast', {
+      detail: { message: i18nService.t('settingsSaved'), tone: 'success' },
+    }),
+  );
+}
 
 export type AgentLeaveGuard = (proceed: () => void, onCancel?: () => void) => void;
 
@@ -93,11 +116,13 @@ export default function AgentManager({
   useDialogFocusTrap(discardDialogRef, cancelDiscardRef, 'discard-agent', true, confirmDiscard);
   const [loadingFile, setLoadingFile] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [showDeletedNotice, setShowDeletedNotice] = useState(false);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const initialized = useRef(false);
+  const executionRuntimeInputId = useId();
+  const executionRuntimeHelpId = `${executionRuntimeInputId}-help`;
   const t = (key: string) => i18nService.t(key);
   const profileDirty = JSON.stringify(profile) !== original;
   const fileDirty = snapshot !== null && snapshot.content !== content;
@@ -142,7 +167,7 @@ export default function AgentManager({
   const selectableRuntimes = AGENT_EXECUTION_RUNTIME_CATALOG.filter(
     runtime =>
       runtime.kind === 'openclaw' ||
-      (runtime.targetId !== undefined && savedExternalAgents?.[runtime.targetId].enabled),
+      (runtime.targetId !== undefined && savedExternalAgents?.[runtime.targetId]?.enabled),
   );
   const showSavedRuntime = !selectableRuntimes.some(runtime => runtime.runtimeId === executionSelection.runtimeId);
   const executionAvailability = showSavedRuntime
@@ -180,7 +205,7 @@ export default function AgentManager({
       setSnapshot(null);
       setContent('');
       setError('');
-      setNotice('');
+      setShowDeletedNotice(false);
     });
   useEffect(() => {
     if (initialized.current || !agents.length) return;
@@ -206,7 +231,7 @@ export default function AgentManager({
       setContent('');
       setFileName('AGENTS.md');
       setError('');
-      setNotice('');
+      setShowDeletedNotice(false);
     });
   const duplicate = () => {
     const source = agents.find(agent => agent.id === profile.id);
@@ -227,7 +252,7 @@ export default function AgentManager({
       () => {
         setRoleDraft(null);
         setError('');
-        setNotice('');
+        setShowDeletedNotice(false);
         setFileName(next);
       },
       fileDirty || roleDraft !== null,
@@ -238,7 +263,7 @@ export default function AgentManager({
       () => {
         setRoleDraft(null);
         setError('');
-        setNotice('');
+        setShowDeletedNotice(false);
         setReload(value => value + 1);
       },
       fileDirty || roleDraft !== null,
@@ -279,7 +304,7 @@ export default function AgentManager({
   const save = async () => {
     setBusy(true);
     setError('');
-    setNotice('');
+    setShowDeletedNotice(false);
     try {
       const result = await window.electron.agents.save(profile);
       if (!result.success) {
@@ -321,7 +346,7 @@ export default function AgentManager({
       setProfile(next);
       setOriginal(JSON.stringify(next));
       await agentService.loadAgents();
-      if (roleSaved) setNotice('settingsSaved');
+      if (roleSaved) showSavedToast();
     } catch {
       setError('agentSaveFailed');
     } finally {
@@ -332,7 +357,7 @@ export default function AgentManager({
     if (!confirmDelete || !profile.id || profile.id === 'main' || profile.isDefault || busy) return;
     setBusy(true);
     setError('');
-    setNotice('');
+    setShowDeletedNotice(false);
     try {
       const result = await window.electron.agents.delete(profile.id);
       if (!result.success) {
@@ -346,7 +371,7 @@ export default function AgentManager({
       setContent('');
       setFileName('AGENTS.md');
       await agentService.loadAgents();
-      setNotice('agentDeleted');
+      setShowDeletedNotice(true);
     } catch {
       setError('agentDeleteFailed');
     } finally {
@@ -358,7 +383,7 @@ export default function AgentManager({
     if (!profile.id || !snapshot) return;
     setBusy(true);
     setError('');
-    setNotice('');
+    setShowDeletedNotice(false);
     try {
       const result = await window.electron.agents.writeFile(
         profile.id,
@@ -370,7 +395,7 @@ export default function AgentManager({
         setSnapshot(result.value);
         setContent(result.value.content);
         setRoleDraft(null);
-        setNotice('settingsSaved');
+        showSavedToast();
       } else setError(result.error);
     } catch {
       setError('agentSaveFailed');
@@ -543,13 +568,13 @@ export default function AgentManager({
               {t(error)}
             </p>
           )}
-          {notice && (
+          {showDeletedNotice && (
             <p
               role="status"
               className="flex items-center gap-2 rounded-xl bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300"
             >
               <CheckIcon className="h-4 w-4" />
-              {t(notice)}
+              {t('agentDeleted')}
             </p>
           )}
           {!profile.id && (
@@ -643,27 +668,33 @@ export default function AgentManager({
                   onChange={e => setProfile({ ...profile, description: e.target.value })}
                 />
               </label>
-              <label className="agent-profile-field text-xs font-medium text-secondary">
-                {t('agentExecutionRuntime')}
-                <span className="grid min-w-0 gap-1.5">
+              <div className="agent-profile-field text-xs text-secondary">
+                <label htmlFor={executionRuntimeInputId} className="font-medium">
+                  {t('agentExecutionRuntime')}
+                </label>
+                <div className="grid min-w-0 gap-1.5">
                   <select
+                    id={executionRuntimeInputId}
+                    aria-describedby={executionRuntimeHelpId}
                     className={inputClass}
                     value={executionSelection.runtimeId}
                     onChange={e => selectRuntime(e.target.value)}
                   >
                     {showSavedRuntime && (
                       <option value={executionSelection.runtimeId} disabled hidden>
-                        {getAgentExecutionRuntimeDefinition(executionSelection.runtimeId)?.name ??
-                          executionSelection.runtimeId}
+                        {executionRuntimeLabel(executionSelection.runtimeId)}
                       </option>
                     )}
                     {selectableRuntimes.map(runtime => (
                       <option key={runtime.runtimeId} value={runtime.runtimeId}>
-                        {runtime.name}
+                        {executionRuntimeLabel(runtime.runtimeId)}
                       </option>
                     ))}
                   </select>
-                  <span className="leading-relaxed">{t('agentExecutionNewSessionsOnly')}</span>
+                  <p id={executionRuntimeHelpId} className="leading-relaxed">
+                    {t(externalExecution ? 'agentExecutionExternalHelp' : 'agentExecutionBuiltInHelp')}
+                    {' '}{t('agentExecutionNewSessionsOnly')}
+                  </p>
                   {externalExecution && !executionAvailability?.verifiedUseCases.includes('conversation') &&
                     !awaitsRuntimeModelCheck && (
                     <span role="status" className="leading-relaxed text-amber-600 dark:text-amber-400">
@@ -676,8 +707,8 @@ export default function AgentManager({
                       )}
                     </span>
                   )}
-                </span>
-              </label>
+                </div>
+              </div>
               {externalExecution && <label className="agent-profile-field text-xs font-medium text-secondary">
                 {t('agentExecutionNativeModel')}
                 <input className={inputClass} maxLength={768}

@@ -539,7 +539,7 @@ const InitializedApp: React.FC = () => {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, nextToast.duration ?? 2600);
+    }, nextToast.duration ?? 10_000);
   }, []);
 
   const handleDownloadAppUpdate = useCallback(async () => {
@@ -874,6 +874,7 @@ const InitializedApp: React.FC = () => {
     [activeApproval, dismissApproval],
   );
   const windowsStandaloneTitleBar = isWindows ? <WindowHeader showEngineStatus /> : null;
+  const toastCard = toast && <Toast {...toast} onClose={() => setToast(null)} />;
 
   if (!isInitialized) {
     return (
@@ -887,6 +888,7 @@ const InitializedApp: React.FC = () => {
   if (initError) {
     return (
       <div className="h-screen overflow-hidden flex flex-col">
+        {showSettings && toastCard}
         {!showSettings && windowsStandaloneTitleBar}
         {showSettings ? (
           <div className="min-h-0 flex-1 bg-background">
@@ -939,7 +941,7 @@ const InitializedApp: React.FC = () => {
             />
           )}
         </BottomRightStatusStack>
-        {toast && <Toast {...toast} onClose={() => setToast(null)} />}
+        {toastCard}
       </WorkspaceNotifications>
       <div
         className={`${showSettings ? 'flex' : 'grid grid-cols-[2.75rem_auto_minmax(0,1fr)] grid-rows-[2.25rem_minmax(0,1fr)]'} flex-1 min-h-0 overflow-hidden`}
