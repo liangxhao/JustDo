@@ -144,7 +144,7 @@ node plugins/extensions/drawio/scripts/test/native-smoke.mjs
 `native-smoke.mjs` 检查所选宿主 `vendor/openclaw-runtime/current` 中的捆绑插件发现、工具物化与原生 App 准入，不请求模型。
 `home-model.native-smoke.mjs` 从显式宿主提供的 `tests/openclaw/runtime/native-smoke-target.mjs` 读取冻结产物校验规则，
 并使用该宿主已安装的 esbuild；必须用所选运行时自带的 Node 执行，可继续通过参数或 `OPENCLAW_TEST_NATIVE_RUNTIME_DIR` 指定运行时。
-该探针使用隔离 Gateway、合成模型及编辑器 ACK，验证模型切换后的同一画布与精确终态；不能代替真实 iframe 或企业模型验收。
+该探针使用隔离 Gateway、合成模型及编辑器 ACK，验证模型切换后的同一画布、精确终态，以及关闭侧栏画布后用实际更新回执恢复超出工具元数据预算的完整快照。真实 iframe 和企业模型需另行验收。
 
 宿主集成验收需要另行提供真实 Gateway、MCP Apps 宿主、原生保存接口及受支持的浏览器。应按下列层次记录环境与替代边界，而不把包内单测当作完整宿主验收：
 

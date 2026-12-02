@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({ dispatch: vi.fn(), entry: vi.fn() }));
@@ -5,6 +7,7 @@ vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({
   dispatchGatewayMethod: sdk.dispatch,
 }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.entry }));
+vi.mock('openclaw/plugin-sdk/session-key-runtime', () => ({ isIncognitoSessionKey: () => false }));
 
 import {
   DRAWIO_CANVAS_METHOD, DRAWIO_EDIT_TOOL, DRAWIO_SEND_METHOD, DRAWIO_SEND_NOT_ISSUED,
@@ -27,6 +30,7 @@ let service: { start: (ctx: unknown) => void; stop: () => void };
 let live: boolean;
 let emitted: ReturnType<typeof vi.fn>;
 let connections: Map<string, AbortController>;
+const blobStore = { registerIfAbsent: vi.fn(), lookup: vi.fn() };
 async function request(
   method: string,
   params: Record<string, unknown>,
@@ -78,6 +82,7 @@ beforeEach(() => {
   handlers = new Map();
   emitted = vi.fn();
   connections = new Map();
+  blobStore.registerIfAbsent.mockResolvedValue(true);
   sdk.entry.mockReturnValue({ sessionId: scope.sessionId, lifecycleRevision: 'generation' });
   sdk.dispatch.mockImplementation(async (method, params) => {
     if (method === 'chat.history') return { ok: true, payload: { ...scope } };
@@ -100,7 +105,10 @@ beforeEach(() => {
   });
   registerDiagramEditing({
     source: '/plugin/index.cjs',
-    runtime: { config: { current: () => ({ mcp: { apps: { enabled: true } } }) } },
+    runtime: {
+      config: { current: () => ({ mcp: { apps: { enabled: true } } }) },
+      state: { openBlobStore: () => blobStore },
+    },
     registerService: (value: typeof service) => {
       service = value;
     },
@@ -455,7 +463,7 @@ describe('authenticated draw.io editing adapter', () => {
     ).rejects.toThrow();
   });
 
-  it('rejects a previous run stamp before dispatch and applies a regenerated current-run candidate', async () => {
+  it.each([true, false])('applies a regenerated candidate with snapshot storage available=%s', async stored => {
     const { token } = await prepare();
     const send = (runId: string) => request(DRAWIO_SEND_METHOD, {
       ...scope,
@@ -519,22 +527,33 @@ describe('authenticated draw.io editing adapter', () => {
     });
     expect(operation.xml).not.toBe(staleXml);
     expect(operation.xml).toContain(manualCell);
+    const padding = '"'.repeat(1024 * 1024 - Buffer.byteLength(regeneratedXml) - 7);
+    const exportedXml = regeneratedXml.replace('</root>', `<!--${padding}--></root>`);
+    if (!stored) blobStore.registerIfAbsent.mockRejectedValueOnce(new Error('Blob worker unavailable'));
     await request(DRAWIO_CANVAS_METHOD, {
       ...canvas,
       action: 'ack',
       operationId: operation.operationId,
       result: {
         status: 'applied',
-        snapshot: { ...fresh, xml: regeneratedXml, contentStamp: 'confirmed' },
+        snapshot: { ...fresh, xml: exportedXml, contentStamp: 'confirmed' },
       },
     });
-    expect((await updating).details.diagramUpdate).toMatchObject({
+    const result = await updating;
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
       status: 'applied',
       runId: 'current-run',
       toolCallId: 'regenerated-update',
-      xml: regeneratedXml,
-      baseContentStamp: fresh.contentStamp,
+      operationId: operation.operationId,
     });
+    expect(result.details).toEqual({
+      diagramUpdateInputSha256: createHash('sha256').update(regeneratedXml).digest('hex'),
+      ...(stored ? { diagramUpdateSnapshotSha256: createHash('sha256').update(exportedXml).digest('hex') } : {}),
+    });
+    expect(blobStore.registerIfAbsent).toHaveBeenCalledTimes(1);
+    const [, bytes] = blobStore.registerIfAbsent.mock.calls[0];
+    expect(bytes.byteLength).toBe(1024 * 1024);
+    expect(bytes.toString() === exportedXml).toBe(true);
   });
 
   it('does not authorize a guessed run or retained invocation after source invalidation', async () => {

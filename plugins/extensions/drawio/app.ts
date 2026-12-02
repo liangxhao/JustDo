@@ -443,7 +443,13 @@ app.ontoolresult = async result => {
     return;
   }
   busy = false;
-  status.textContent = '';
+  status.textContent =
+    diagram.recoveredFromInput === true
+      ? text(
+          '已从原工具请求恢复，可能与关闭前的画布有差异',
+          'Restored from the original tool request. The canvas may differ from the closed editor.',
+        )
+      : '';
   xml = diagram.xml;
   name = typeof diagram.title === 'string' ? diagram.title : 'Diagram';
   title.textContent = name;

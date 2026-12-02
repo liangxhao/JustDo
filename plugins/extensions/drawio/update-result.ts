@@ -47,8 +47,9 @@ function failed(result: Record<string, unknown>) {
     ['error', 'failed'].includes(String(details.status))
   );
 }
+
 /** Only call with a real native tool result; no assistant-nested or prose admission. */
-function readDiagramUpdate(
+export function readDiagramUpdate(
   value: unknown,
   toolName: string | undefined,
   toolCallId: string | undefined,
@@ -68,7 +69,7 @@ function readDiagramUpdate(
   return receipt as unknown as DiagramUpdateReceipt;
 }
 
-/** Compact, history-visible index. Full XML stays in the native result receipt. */
+/** Compact, history-visible index. */
 export function diagramUpdateReference(receipt: ReferenceFields) {
   return {
     kind: DRAWIO_REFERENCE_KIND,
@@ -101,40 +102,4 @@ export function readDiagramReference(value: unknown, toolCallId: string) {
   if (compact.kind !== DRAWIO_REFERENCE_KIND) return;
   if (!validReference(compact, toolCallId)) return;
   return diagramUpdateReference(compact as unknown as ReferenceFields);
-}
-
-export function selectConfirmedDiagramUpdate(
-  messages: unknown[],
-  target: {
-    viewId: string;
-    sessionKey: string;
-    sessionId: string;
-    agentId: string;
-    diagramId?: string;
-  },
-) {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = object(messages[index]);
-    if (
-      !['tool', 'toolresult', 'tool_result', 'function'].includes(
-        String(message.role).toLowerCase(),
-      )
-    )
-      continue;
-    const receipt = readDiagramUpdate(
-      message,
-      message.toolName as string,
-      message.toolCallId as string,
-    );
-    if (
-      !receipt ||
-      receipt.source.originViewId !== target.viewId ||
-      receipt.source.sessionKey !== target.sessionKey ||
-      receipt.source.sessionId !== target.sessionId ||
-      receipt.source.agentId !== target.agentId ||
-      (target.diagramId && receipt.diagramId !== target.diagramId)
-    )
-      continue;
-    return receipt;
-  }
 }

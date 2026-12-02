@@ -14,8 +14,8 @@ import {
   DRAWIO_TOOL,
 } from './contracts';
 import { getDiagramEditingState, readAdmittedDiagramSource } from './editing';
-import { selectDiagramResult } from './restore-result';
-import { selectConfirmedDiagramUpdate } from './update-result';
+import { selectConfirmedDiagramUpdate, selectDiagramResult } from './restore-result';
+import { readDiagramSnapshot } from './snapshot-storage';
 
 type Resource = { read: () => Promise<unknown>; close: () => void };
 type ResourceModule = {
@@ -167,13 +167,19 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
           const editing = getDiagramEditingState();
           const recoveredSource = editing.recovered.get(viewId)?.source;
           const originalViewId = recoveredSource?.originViewId ?? viewId;
-          const confirmed = selectConfirmedDiagramUpdate(messages, {
-            viewId: originalViewId,
-            sessionKey,
-            sessionId,
-            agentId,
-            ...(typeof params.diagramId === 'string' ? { diagramId: params.diagramId } : {}),
-          });
+          const confirmed = await selectConfirmedDiagramUpdate(
+            messages,
+            {
+              viewId: originalViewId,
+              sessionKey,
+              sessionId,
+              agentId,
+              allowInputRecovery: method === DRAWIO_RESTORE_METHOD,
+              ...(typeof params.diagramId === 'string' ? { diagramId: params.diagramId } : {}),
+            },
+            (identity, digest) => readDiagramSnapshot(api, identity, digest),
+          );
+          assertRequestCurrent();
           if (method === DRAWIO_CURRENT_METHOD) {
             let editorPayload: Record<string, unknown> | undefined;
             if (params.editorResource === true) {
@@ -256,7 +262,11 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
             (typeof selected.diagram.diagramId === 'string'
               ? selected.diagram.diagramId
               : `diagram-${createHash('sha256').update(`${sessionId}/${originalViewId}`).digest('hex').slice(0, 32)}`);
-          const diagram = { ...validated, diagramId };
+          const diagram = {
+            ...validated,
+            diagramId,
+            ...(confirmed?.recoveredFromInput ? { recoveredFromInput: true } : {}),
+          };
           const source: DiagramSource = confirmed?.source ?? {
             kind: 'native-history-recovery',
             diagramId,

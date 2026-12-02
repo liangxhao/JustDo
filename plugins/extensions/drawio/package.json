@@ -36,6 +36,7 @@
       "editing.ts",
       "restore.ts",
       "restore-result.ts",
+      "snapshot-storage.ts",
       "update-result.ts",
       "skills/drawio-diagrams/SKILL.md"
     ]

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 
 import { type CanvasOwner, DiagramCanvasState } from './canvas-state';
@@ -13,11 +15,15 @@ import {
   DRAWIO_SERVER,
   type PreparedDiagramCanvas,
 } from './contracts';
+import { saveDiagramSnapshot } from './snapshot-storage';
 import { diagramUpdateReference } from './update-result';
 
 type DispatchGatewayMethod =
   typeof import('openclaw/plugin-sdk/gateway-method-runtime').dispatchGatewayMethod;
 type ValidateDiagram = typeof import('./editor-resource.mjs').validateDiagram;
+
+// OpenClaw drops plugin-defined tool result details above this UTF-8 budget.
+const NATIVE_TOOL_RESULT_DETAILS_BYTES = 8192;
 
 const object = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -537,6 +543,19 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
                 ctx.assertInvocationCurrent,
                 signal,
               );
+              const inlineDetails = { diagramUpdate: receipt };
+              let details: Record<string, unknown> = inlineDetails;
+              if (
+                Buffer.byteLength(JSON.stringify(inlineDetails)) > NATIVE_TOOL_RESULT_DETAILS_BYTES
+              ) {
+                const snapshotDigest = signal?.aborted
+                  ? undefined
+                  : await saveDiagramSnapshot(api, receipt);
+                details = {
+                  diagramUpdateInputSha256: createHash('sha256').update(diagram.xml).digest('hex'),
+                  ...(snapshotDigest ? { diagramUpdateSnapshotSha256: snapshotDigest } : {}),
+                };
+              }
               return {
                 content: [
                   {
@@ -544,7 +563,7 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
                     text: JSON.stringify(diagramUpdateReference(receipt)),
                   },
                 ],
-                details: { diagramUpdate: receipt },
+                details,
               };
             } catch (error) {
               throw error instanceof Error ? error : new Error('Diagram update unavailable');

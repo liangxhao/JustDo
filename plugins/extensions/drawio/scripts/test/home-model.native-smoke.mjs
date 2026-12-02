@@ -354,7 +354,7 @@ try {
             status: 'applied',
             snapshot: {
               diagramId: operation.diagramId,
-              xml: operation.xml,
+              xml: expected.appliedXml,
               title: operation.title,
               contentStamp: `applied-${expected.runId}`,
             },
@@ -466,6 +466,13 @@ try {
         '<root>',
         `<root><mxCell id="model-${selected}" value="${selected}" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="30" as="geometry"/></mxCell>`,
       );
+    // Exercise the full accepted snapshot size with an editor export that is
+    // distinct from the model's tool arguments and exceeds the details budget.
+    expected.appliedXml = expected.xml;
+    if (selected === 'alpha') {
+      const padding = '"'.repeat(1024 * 1024 - Buffer.byteLength(expected.xml) - 7);
+      expected.appliedXml = expected.xml.replace('</root>', `<!--${padding}--></root>`);
+    }
     const prepared = await browser.request('drawio.canvas', {
       ...scope,
       viewId: opened.viewId,
@@ -501,15 +508,42 @@ try {
       viewId: opened.viewId,
     });
     assert.equal(current.diagram.diagramId, diagramId);
-    assert.equal(current.diagram.xml, expected.xml);
+    assert.ok(current.diagram.xml === expected.appliedXml, 'current view reads the editor ACK XML');
     const { session } = await backend.request('sessions.describe', {
       key: scope.sessionKey,
       agentId: 'main',
     });
     assert.equal(session.modelProvider, 'fixture');
     assert.equal(session.model, selected, 'requested model remains selected after the canvas turn');
-    xml = expected.xml;
-    await browser.request('drawio.canvas', { ...canvas, action: 'detach', token: '' });
+    xml = expected.appliedXml;
+    await browser.request('drawio.canvas', {
+      ...canvas,
+      action: 'detach',
+      token: '',
+      ...(selected === 'alpha' ? { forgetSource: true } : {}),
+    });
+    const history = await browser.request('chat.history', { sessionKey: scope.sessionKey, limit: 50 });
+    const reference = history.messages
+      .filter(item => item.role === 'toolResult' && item.toolName === 'drawio_diagram')
+      .map(item => item.content?.[0]?.text)
+      .findLast(value => value?.includes('drawio.diagram-reference.v1'));
+    assert.ok(reference, 'the real tool result retains the compact card reference');
+    const receipt = JSON.parse(reference);
+    assert.equal(receipt.runId, runId);
+    const restored = await browser.request('drawio.app.restore', {
+      ...scope,
+      viewId: opened.viewId,
+      diagramId,
+      operationId: receipt.operationId,
+    });
+    assert.notEqual(restored.viewId, opened.viewId);
+    const restoredDiagram = restored.payload.toolResult.structuredContent;
+    assert.equal(restoredDiagram.diagramId, diagramId);
+    assert.equal(restoredDiagram.title, receipt.title);
+    assert.ok(restoredDiagram.xml === expected.appliedXml, 'reopening restores the editor ACK XML');
+    assert.equal(restoredDiagram.recoveredFromInput, undefined);
+    assert.equal(restored.payload.messageSupported, false);
+    assert.equal(restored.payload.updateModelContextSupported, false);
     await assertAssetsAlive();
     checks.push(
       `model ${selected} reads the fresh snapshot, updates the same canvas, records a real receipt and remains selected`,
@@ -535,6 +569,7 @@ try {
   assert.ok(requestedModels.includes('alpha') && requestedModels.includes('beta'));
   checks.push(
     'the original service-owned offline asset origin remains readable through both model changes and native turns',
+    'after closing, the real update card restores the full acknowledged diagram without tool or context permissions',
   );
   const evidence = path.join(state, 'result.json');
   fs.writeFileSync(
