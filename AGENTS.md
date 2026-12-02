@@ -28,6 +28,10 @@ npm test
   before implementation. After implementation, conduct an independent multi-agent
   code review and resolve findings before delivery.
 - Before non-trivial pushes, prefer `npm run lint && npm run build && npm test`.
+- Preserve existing behavior when adding features. Before delivery, verify both
+  the new behavior and affected existing workflows through their normal entry
+  points. For optional integrations, verify the default workflow with the
+  integration disabled.
 - During development and repackaging, run focused tests for the changed behavior.
   Routine repackaging uses existing tests and required build-time checks; do not
   add installation/cold-start rehearsals or repeated whole-artifact inventories
@@ -114,10 +118,18 @@ npm test
   Do not split/merge directories merely to equalize file counts.
 - Let authorized operations proceed by default. Add a blocking check only when
   a specific requirement calls for it or it prevents a concrete, consequential
-  failure. Enforce it where the operation owns the decision and reuse existing
-  checks or operation errors when they already cover the failure. Repeat a check
-  only when the relevant state can change and checking again prevents harm.
-  Keep optional diagnostics out of the path that decides whether work can start.
+  failure. Enforce it at the boundary that owns the decision and reuse existing
+  checks or operation errors that already cover the failure. Verify that new
+  checks still admit valid existing workflows. Repeat a check only when the
+  relevant state can change and rechecking prevents harm. Keep optional
+  diagnostics out of admission decisions.
+- Add code only when it serves the requested behavior or an existing requirement.
+  During review, scan the changed paths for unused or duplicate code, redundant
+  checks and queries, and compatibility branches that no supported path needs.
+  Remove what the review finds unnecessary before delivery.
+- Add legacy compatibility code only when a supported caller or data format
+  requires it and existing handling does not cover it. Reuse the existing path
+  wherever it already handles the case.
 - Group repository scripts by responsibility: runtime preparation in
   `scripts/openclaw/` and `scripts/runtime/`, archives/installers in
   `scripts/packaging/`, read-only evidence in `scripts/diagnostics/`, and host
@@ -219,11 +231,12 @@ npm test
   [upgrade checklist](docs/upgrade-checklist/checklist.md). Validate patches, SDK
   contracts, complete source replacement and the freshly rebuilt artifact.
 
-- Avoid new OpenClaw runtime patches; prefer application-side or `runtime-services`
-  changes through supported native APIs. A new patch requires documented evidence
-  that these alternatives cannot meet the requirement and independent cross-review
-  by multiple agents before implementation. Keep it limited to the smallest
-  necessary native change to preserve future OpenClaw upgrades.
+- Do not add a new OpenClaw runtime patch without explicit user approval.
+  Prefer application-side or `runtime-services` changes through supported native
+  APIs. A new patch also requires documented evidence that these alternatives
+  cannot meet the requirement and independent cross-review by multiple agents
+  before implementation. Keep the patch limited to the smallest necessary native
+  change to preserve future OpenClaw upgrades.
 - Apply current patches to the locked pristine OpenClaw package.
   Historical/partial patch shapes must fail clearly; do not add compatibility,
   migration or in-place upgrades for older application patch revisions.
