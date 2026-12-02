@@ -1,3 +1,5 @@
+import { PRODUCT_NAME } from '@shared/productMetadata';
+
 export const pluginsTranslations = {
   zh: {
     marketplaceValidationReasonUnavailable:
@@ -432,11 +434,11 @@ export const pluginsTranslations = {
     importExtensionProgress: '导入中',
     importExtensionTooltip: '从本地文件夹或压缩文件导入扩展',
     selectExtensionSourceDescription:
-      '支持原生扩展及 Codex、Claude、Cursor 兼容插件包。导入会安装代码和依赖并接受其声明的能力，请仅选择可信来源。',
+      `支持导入 ${PRODUCT_NAME} 的扩展包。校验通过后会直接安装，请仅选择可信来源的扩展包。`,
     selectExtensionFolders: '选择文件夹',
-    selectExtensionFoldersDescription: '每个文件夹对应一个扩展目录',
+    selectExtensionFoldersDescription: '可一次选择多个扩展文件夹',
     selectExtensionArchives: '选择压缩文件',
-    selectExtensionArchivesDescription: '可一次选择多个扩展压缩文件；支持 ZIP、TAR、TAR.GZ 和 TGZ',
+    selectExtensionArchivesDescription: '可一次选择多个压缩包，支持 ZIP、TAR、TAR.GZ 和 TGZ',
     extensionArchiveFiles: '扩展压缩文件',
     extensionImportSuccess: '扩展 {extensionId} 导入成功',
     extensionImportFailed: '扩展导入失败',
@@ -987,12 +989,12 @@ export const pluginsTranslations = {
     importExtensionProgress: 'Importing',
     importExtensionTooltip: 'Import an extension from a local folder or archive',
     selectExtensionSourceDescription:
-      'Supports native extensions and Codex-, Claude-, or Cursor-compatible bundles. Importing installs code and dependencies and accepts declared capabilities, so only select trusted sources.',
+      `You can import ${PRODUCT_NAME} extension packages. Installation starts automatically after validation. Choose packages from sources you trust.`,
     selectExtensionFolders: 'Select folders',
-    selectExtensionFoldersDescription: 'Each folder is imported as one extension',
+    selectExtensionFoldersDescription: 'Select one or more extension folders',
     selectExtensionArchives: 'Select archives',
     selectExtensionArchivesDescription:
-      'Select multiple extension archives at once. Supports ZIP, TAR, TAR.GZ, and TGZ',
+      'Select one or more ZIP, TAR, TAR.GZ, or TGZ archives',
     extensionArchiveFiles: 'Extension archives',
     extensionImportSuccess: 'Extension {extensionId} imported successfully',
     extensionImportFailed: 'Extension import failed',
