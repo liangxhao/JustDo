@@ -1131,19 +1131,23 @@ describe('foldCompletedProcessRows', () => {
     const onlyProcess = prepareVisibleTimelineRows([summary('process'), progress]);
     expect(foldCompletedProcessRows(onlyProcess)).toEqual(onlyProcess);
     const trailing = summary('trailing');
+    const failedQuestion = question('trailing-question');
+    failedQuestion.item.status = 'failed';
     const final = message('final', 'assistant', true);
     const result = foldCompletedProcessRows(
-      prepareVisibleTimelineRows([message('commentary'), final, trailing, progress]),
+      prepareVisibleTimelineRows([message('commentary'), final, trailing, failedQuestion, progress]),
     );
     expect(result.map(row => row.item.kind)).toEqual([
       'completed-process',
       'history-message',
       'process-summary',
+      'completed-process',
       'progress-receipt',
     ]);
     expect(result[1].item).toBe(final);
     expect(result[2].item).toBe(trailing);
-    expect(result[3].item).toBe(progress);
+    expect(result[3].item).toMatchObject({ items: [failedQuestion] });
+    expect(result[4].item).toBe(progress);
   });
 
   test('groups display rows across native run boundaries without merging or rewriting their ownership', () => {

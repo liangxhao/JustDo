@@ -218,19 +218,33 @@ describe('PersistedTimelineRenderCache', () => {
     });
     expect(live.activeRows.map(row => row.item.kind)).toEqual(['process-summary', 'completed-process']);
 
+    const finishedQuestion = { ...question, item: { ...question.item, status: 'failed' as const } };
+    const working = summary('working');
+    const recorded = summary('recorded');
+    const following = summary('following');
+    const persisted = cache.get([working, finishedQuestion, recorded], { protectTrailingTurn: true });
+    const liveAfterFailure = projectIncrementalTimelineView({
+      persisted,
+      activeTimeline: [following],
+      suppressTrailingAssistantFooter: true,
+    });
+    expect(liveAfterFailure.persistedRows).toMatchObject([
+      { item: { kind: 'completed-process', items: [working, finishedQuestion, recorded] } },
+    ]);
+    expect(liveAfterFailure.activeRows[0].item).toBe(following);
+
     const final = activeContent('final answer', 4);
     if (final.kind !== 'content') throw new Error('Missing final content');
     final.item.status = 'completed';
-    question.item.status = 'completed';
     const settled = projectIncrementalTimelineView({
-      persisted: cache.get([summary('working'), question], { protectTrailingTurn: true }),
-      activeTimeline: [summary('following'), final],
+      persisted,
+      activeTimeline: [following, final],
       suppressTrailingAssistantFooter: true,
       foldSettledTurn: true,
     });
     const combined = [...settled.persistedRows, ...settled.activeRows];
     expect(combined.map(row => row.item.kind)).toEqual(['completed-process', 'content']);
-    expect(combined[0].item).toMatchObject({ items: [summary('working'), question, summary('following')] });
+    expect(combined[0].item).toMatchObject({ items: [working, finishedQuestion, recorded, following] });
   });
 
   test('folds a settled turn across its persisted/live seam while preserving final content', () => {

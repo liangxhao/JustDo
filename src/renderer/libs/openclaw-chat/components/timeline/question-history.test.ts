@@ -112,6 +112,57 @@ describe('question history host boundary', () => {
     expect(disclosure.querySelector('input, textarea, select, form')).toBeNull();
   });
 
+  test('folds repeated failed questions with adjacent completed Thinking and Tool before any final reply', async () => {
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    const messages: GatewayMessage[] = [
+      { role: 'user', content: '创建项目', __openclaw: { id: 'prompt' } },
+    ];
+    for (const attempt of [1, 2]) {
+      messages.push(
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: '确认接下来的步骤。' },
+            { type: 'toolCall', id: `read-${attempt}`, name: 'read', arguments: { path: 'README.md' } },
+            { type: 'toolCall', id: `question-${attempt}`, name: 'ask_user_question', arguments: input },
+          ],
+          __openclaw: { id: `attempt-${attempt}` },
+        },
+        { role: 'toolResult', toolCallId: `read-${attempt}`, toolName: 'read', content: 'Project README' },
+        {
+          role: 'toolResult',
+          toolCallId: `question-${attempt}`,
+          toolName: 'ask_user_question',
+          isError: true,
+          content: `Question attempt ${attempt} failed`,
+        },
+      );
+    }
+    messages.push({
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'waiting', name: 'read', arguments: { path: 'package.json' } }],
+      __openclaw: { id: 'waiting-call' },
+    });
+    chat.messages = messages;
+    document.body.append(chat);
+
+    const root = await inspect(chat);
+    const disclosures = root.querySelectorAll<HTMLDetailsElement>('.completed-process');
+    expect(disclosures).toHaveLength(1);
+    const disclosure = disclosures[0];
+    expect(disclosure.open).toBe(false);
+    const summaries = [...root.querySelectorAll('.process-summary-group')];
+    expect(summaries).toHaveLength(2);
+    expect(summaries.map(summary => summary.closest('.completed-process'))).toEqual([
+      disclosure, disclosure,
+    ]);
+    expect(disclosure.textContent).toContain('Question attempt 1 failed');
+    expect(disclosure.textContent).toContain('Question attempt 2 failed');
+    const waiting = root.querySelector('.process-live--tool');
+    expect(waiting?.textContent).toContain('package.json');
+    expect(waiting?.closest('.completed-process')).toBeNull();
+  });
+
   test('uses the same closed process disclosure for a live pending question', async () => {
     const chat = document.createElement('justdo-chat') as JustDoChatElement;
     const tool: ToolItem = {

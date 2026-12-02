@@ -155,6 +155,10 @@ function canFold(item: VisibleTimelineItem, foldUnresolvedTools = false): item i
   return Boolean(extractTextCached(message)?.trim());
 }
 
+function isSettledProcessSummary(item: VisibleTimelineItem): boolean {
+  return item.kind === 'process-summary' && canFold(item);
+}
+
 export interface ProcessFoldOptions {
   /** The controller still owns the live tail; do not collapse its persisted prefix. */
   protectTrailingTurn?: boolean;
@@ -269,6 +273,23 @@ export function foldCompletedProcessRows(
   options: ProcessFoldOptions = {},
 ): VisibleTimelineRow[] {
   const result: VisibleTimelineRow[] = [];
+  const questionSummaryRows = new Set<VisibleTimelineRow>();
+  const reopenedGroups = new Map<string, VisibleTimelineRow>();
+  const processGroup = (
+    items: readonly SourceTimelineItem[],
+    showAvatar: boolean,
+    anchor = items[items.length - 1].key,
+  ): VisibleTimelineRow => {
+    const key = `completed-process:${anchor}`;
+    const previous = reopenedGroups.get(key);
+    if (previous?.item.kind === 'completed-process' && previous.showAvatar === showAvatar) {
+      const previousItems = previous.item.items;
+      if (previousItems.length === items.length && items.every((item, index) => item === previousItems[index])) {
+        return previous;
+      }
+    }
+    return { item: { kind: 'completed-process', key, items }, showAvatar, showFooter: false };
+  };
   let turn: VisibleTimelineRow[] = [];
   const flushTurn = (protectedTurn = false) => {
     let finalIndex = -1;
@@ -293,7 +314,12 @@ export function foldCompletedProcessRows(
         ? final.runState === 'running'
         : final.kind !== 'content' || final.item.status !== 'completed')
     ) {
-      result.push(...turn);
+      for (const row of turn) {
+        if (isSettledProcessSummary(row.item) && !options.keepVisibleKeys?.has(row.item.key)) {
+          questionSummaryRows.add(row);
+        }
+        result.push(row);
+      }
       turn = [];
       return;
     }
@@ -328,22 +354,12 @@ export function foldCompletedProcessRows(
             // from individual rows to a native-order summary after a result.
             const ordered = projectProcessNesting(item.items).items;
             const tail = ordered[ordered.length - 1];
-            return tail?.id
-              ? { ...item, key: `history-folded-process:${tail.type}:${tail.id}` }
-              : item;
+            const key = tail?.id ? `history-folded-process:${tail.type}:${tail.id}` : item.key;
+            return key === item.key ? item : { ...item, key };
           })
         : sourceItems;
-      result.push({
-        item: {
-          kind: 'completed-process',
-          // Older pages can reveal an earlier prefix of this same process.
-          // Its retained tail, rather than the page's first item, owns the shell.
-          key: `completed-process:${items[items.length - 1].key}`,
-          items,
-        },
-        showAvatar: prefix.some(row => row.showAvatar && !compactionMarker(row.item)),
-        showFooter: false,
-      });
+      // Older pages can reveal more of the same process before its retained tail.
+      result.push(processGroup(items, prefix.some(row => row.showAvatar && !compactionMarker(row.item))));
       prefix = [];
     };
     turn.forEach((row, index) => {
@@ -370,20 +386,22 @@ export function foldCompletedProcessRows(
     flushPrefix();
     turn = [];
   };
-  // A pending question may already have its own disclosure in the cached
-  // persisted prefix. Rejoin it with adjacent settled process when a final
-  // answer arrives, without opening other completed process groups.
-  const sourceRows = rows.flatMap(row =>
-    row.item.kind === 'completed-process' &&
-    (row.item.items.every(item => item.kind === 'question-presentation') ||
-      (options.foldUnresolvedTools && row.item.items.some(hasUnresolvedTool)))
-      ? row.item.items.map((item, index) => ({
-          item,
-          showAvatar: index === 0 && row.showAvatar,
-          showFooter: false,
-        }))
-      : [row],
-  );
+  // Cached question disclosures can rejoin the surrounding process when the
+  // final answer arrives. Reuse unchanged rows to keep them in the history lane.
+  const sourceRows = rows.flatMap(row => {
+    const { item } = row;
+    if (item.kind !== 'completed-process') return [row];
+    const anchoredByQuestion = item.items.some(child =>
+      child.kind === 'question-presentation' && item.key === `completed-process:${child.key}`,
+    ) && item.items.every(child => child.kind === 'question-presentation' || isSettledProcessSummary(child));
+    if (!anchoredByQuestion && !(options.foldUnresolvedTools && item.items.some(hasUnresolvedTool))) return [row];
+    reopenedGroups.set(item.key, row);
+    return item.items.map((child, index) => ({
+      item: child,
+      showAvatar: index === 0 && row.showAvatar,
+      showFooter: false,
+    }));
+  });
   const protectedProcessKeys = new Set<string>();
   if (options.foldUnresolvedTools && options.protectTrailingTurn) {
     let start = 0;
@@ -410,33 +428,50 @@ export function foldCompletedProcessRows(
     }
   }
   flushTurn(options.protectTrailingTurn);
-  // Question history uses the existing process disclosure even while the
-  // active turn is protected or no final assistant text exists yet. Other
-  // live tools and interactive deliveries retain their visibility rules.
+  // Even without final text, an ended question can group adjacent archived
+  // Thinking/Tool summaries. While waiting, a question can fold on its own.
+  // Apply exact-run steering before broader question grouping.
+  const questionRows = foldSettledSteering(result, options);
   const folded: VisibleTimelineRow[] = [];
-  let questions: VisibleTimelineRow[] = [];
-  const flushQuestions = () => {
-    if (!questions.length) return;
-    folded.push({
-      item: {
-        kind: 'completed-process',
-        key: `completed-process:${questions[questions.length - 1].item.key}`,
-        items: questions.map(row => row.item as SourceTimelineItem),
-      },
-      showAvatar: questions.some(row => row.showAvatar),
-      showFooter: false,
-    });
-    questions = [];
+  const appendQuestionGroup = (start: number, end: number, anchor: string) => {
+    const group = questionRows.slice(start, end);
+    folded.push(processGroup(
+      group.map(row => row.item as SourceTimelineItem),
+      group.some(row => row.showAvatar),
+      anchor,
+    ));
   };
-  for (const row of result) {
-    if (row.item.kind === 'question-presentation') questions.push(row);
-    else {
-      flushQuestions();
-      folded.push(row);
+  for (let start = 0; start < questionRows.length;) {
+    let end = start;
+    let lastQuestionKey: string | undefined;
+    let hasSettledQuestion = false;
+    for (; end < questionRows.length; end += 1) {
+      const row = questionRows[end];
+      const { item } = row;
+      if (item.kind === 'question-presentation') {
+        lastQuestionKey = item.key;
+        hasSettledQuestion ||= item.item.status !== 'running';
+      } else if (!questionSummaryRows.has(row)) break;
+    }
+    if (lastQuestionKey !== undefined && hasSettledQuestion) {
+      appendQuestionGroup(start, end, lastQuestionKey);
+      start = end;
+      continue;
+    }
+    if (end === start) end += 1;
+    while (start < end) {
+      if (questionRows[start].item.kind !== 'question-presentation') {
+        folded.push(questionRows[start]);
+        start += 1;
+        continue;
+      }
+      let next = start + 1;
+      while (next < end && questionRows[next].item.kind === 'question-presentation') next += 1;
+      appendQuestionGroup(start, next, questionRows[next - 1].item.key);
+      start = next;
     }
   }
-  flushQuestions();
-  return foldSettledSteering(folded, options);
+  return folded;
 }
 
 export function unfoldProcessItems(items: readonly VisibleTimelineItem[]): SourceTimelineItem[] {

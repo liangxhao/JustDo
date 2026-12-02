@@ -53,6 +53,20 @@ describe('Chrome extension side panel state', () => {
     },
   );
 
+  it('includes completed Thinking and Tool in the failed question disclosure before any final reply', () => {
+    const questions = [{ id: 'stack', question: 'Which stack?', options: [{ id: 'react', label: 'React' }, { id: 'vue', label: 'Vue' }] }];
+    const entries = messagesFromThread({ id: 'one', turns: [{ id: 'turn', items: [
+      { type: 'reasoning', id: 'thinking', summary: ['Check the project.'], status: 'completed' },
+      { type: 'toolCall', id: 'read-1', toolName: 'read', status: 'completed', output: 'Project README' },
+      { type: 'toolCall', id: 'question-1', toolName: 'ask_user_question', status: 'failed', isError: true, input: { questions }, output: 'Stopped waiting.' },
+    ] }] });
+
+    expect(entries).toMatchObject([{ role: 'completed-process', items: [
+      { role: 'process', thinkingCount: 1, toolCount: 1 },
+      { role: 'question-presentation', item: { status: 'failed', output: 'Stopped waiting.' } },
+    ] }]);
+  });
+
   it('preserves native pending status separately from canonical user messages', () => {
     const entries = messagesFromThread({
       id: 'one',

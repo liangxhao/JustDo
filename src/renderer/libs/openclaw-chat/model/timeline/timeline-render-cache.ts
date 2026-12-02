@@ -193,8 +193,12 @@ export function projectIncrementalTimelineView(params: {
   }
   const lastPersisted = persisted.timeline[persisted.timeline.length - 1];
   const firstActive = activeTimeline[0];
+  // A raw trailing summary may already belong to a question disclosure. Only
+  // replace an exposed summary at the seam, never its containing disclosure.
   const mergedSeam =
-    lastPersisted && firstActive ? mergeProcessSummaries(lastPersisted, firstActive) : null;
+    lastPersisted && firstActive && persistedRows[persistedRows.length - 1]?.item === lastPersisted
+      ? mergeProcessSummaries(lastPersisted, firstActive)
+      : null;
   const seamRow = mergedSeam
     ? (prepareVisibleTimelineRows([mergedSeam], {
         initialAssistantTurnOpen: persisted.assistantTurnOpenBeforeLast,

@@ -21259,8 +21259,24 @@ function canFold(item, foldUnresolvedTools = false) {
   if (normalizeMessage(message).content.some((block2) => block2.type !== "text")) return false;
   return Boolean(extractTextCached(message)?.trim());
 }
+function isSettledProcessSummary(item) {
+  return item.kind === "process-summary" && canFold(item);
+}
 function foldCompletedProcessRows(rows, options = {}) {
   const result = [];
+  const questionSummaryRows = /* @__PURE__ */ new Set();
+  const reopenedGroups = /* @__PURE__ */ new Map();
+  const processGroup = (items, showAvatar, anchor = items[items.length - 1].key) => {
+    const key = `completed-process:${anchor}`;
+    const previous = reopenedGroups.get(key);
+    if (previous?.item.kind === "completed-process" && previous.showAvatar === showAvatar) {
+      const previousItems = previous.item.items;
+      if (previousItems.length === items.length && items.every((item, index) => item === previousItems[index])) {
+        return previous;
+      }
+    }
+    return { item: { kind: "completed-process", key, items }, showAvatar, showFooter: false };
+  };
   let turn = [];
   const flushTurn = (protectedTurn = false) => {
     let finalIndex = -1;
@@ -21276,7 +21292,12 @@ function foldCompletedProcessRows(rows, options = {}) {
     }
     const final = turn[finalIndex]?.item;
     if (!final || protectedTurn || (final.kind === "history-message" ? final.runState === "running" : final.kind !== "content" || final.item.status !== "completed")) {
-      result.push(...turn);
+      for (const row of turn) {
+        if (isSettledProcessSummary(row.item) && !options.keepVisibleKeys?.has(row.item.key)) {
+          questionSummaryRows.add(row);
+        }
+        result.push(row);
+      }
       turn = [];
       return;
     }
@@ -21306,19 +21327,10 @@ function foldCompletedProcessRows(rows, options = {}) {
         if (item.kind !== "process-summary") return item;
         const ordered = projectProcessNesting(item.items).items;
         const tail = ordered[ordered.length - 1];
-        return tail?.id ? { ...item, key: `history-folded-process:${tail.type}:${tail.id}` } : item;
+        const key = tail?.id ? `history-folded-process:${tail.type}:${tail.id}` : item.key;
+        return key === item.key ? item : { ...item, key };
       }) : sourceItems;
-      result.push({
-        item: {
-          kind: "completed-process",
-          // Older pages can reveal an earlier prefix of this same process.
-          // Its retained tail, rather than the page's first item, owns the shell.
-          key: `completed-process:${items[items.length - 1].key}`,
-          items
-        },
-        showAvatar: prefix.some((row) => row.showAvatar && !compactionMarker(row.item)),
-        showFooter: false
-      });
+      result.push(processGroup(items, prefix.some((row) => row.showAvatar && !compactionMarker(row.item))));
       prefix = [];
     };
     turn.forEach((row, index) => {
@@ -21337,13 +21349,20 @@ function foldCompletedProcessRows(rows, options = {}) {
     flushPrefix();
     turn = [];
   };
-  const sourceRows = rows.flatMap(
-    (row) => row.item.kind === "completed-process" && (row.item.items.every((item) => item.kind === "question-presentation") || options.foldUnresolvedTools && row.item.items.some(hasUnresolvedTool)) ? row.item.items.map((item, index) => ({
-      item,
+  const sourceRows = rows.flatMap((row) => {
+    const { item } = row;
+    if (item.kind !== "completed-process") return [row];
+    const anchoredByQuestion = item.items.some(
+      (child) => child.kind === "question-presentation" && item.key === `completed-process:${child.key}`
+    ) && item.items.every((child) => child.kind === "question-presentation" || isSettledProcessSummary(child));
+    if (!anchoredByQuestion && !(options.foldUnresolvedTools && item.items.some(hasUnresolvedTool))) return [row];
+    reopenedGroups.set(item.key, row);
+    return item.items.map((child, index) => ({
+      item: child,
       showAvatar: index === 0 && row.showAvatar,
       showFooter: false
-    })) : [row]
-  );
+    }));
+  });
   const protectedProcessKeys = /* @__PURE__ */ new Set();
   if (options.foldUnresolvedTools && options.protectTrailingTurn) {
     let start = 0;
@@ -21361,29 +21380,46 @@ function foldCompletedProcessRows(rows, options = {}) {
     }
   }
   flushTurn(options.protectTrailingTurn);
+  const questionRows = result;
   const folded = [];
-  let questions = [];
-  const flushQuestions = () => {
-    if (!questions.length) return;
-    folded.push({
-      item: {
-        kind: "completed-process",
-        key: `completed-process:${questions[questions.length - 1].item.key}`,
-        items: questions.map((row) => row.item)
-      },
-      showAvatar: questions.some((row) => row.showAvatar),
-      showFooter: false
-    });
-    questions = [];
+  const appendQuestionGroup = (start, end, anchor) => {
+    const group = questionRows.slice(start, end);
+    folded.push(processGroup(
+      group.map((row) => row.item),
+      group.some((row) => row.showAvatar),
+      anchor
+    ));
   };
-  for (const row of result) {
-    if (row.item.kind === "question-presentation") questions.push(row);
-    else {
-      flushQuestions();
-      folded.push(row);
+  for (let start = 0; start < questionRows.length; ) {
+    let end = start;
+    let lastQuestionKey;
+    let hasSettledQuestion = false;
+    for (; end < questionRows.length; end += 1) {
+      const row = questionRows[end];
+      const { item } = row;
+      if (item.kind === "question-presentation") {
+        lastQuestionKey = item.key;
+        hasSettledQuestion ||= item.item.status !== "running";
+      } else if (!questionSummaryRows.has(row)) break;
+    }
+    if (lastQuestionKey !== void 0 && hasSettledQuestion) {
+      appendQuestionGroup(start, end, lastQuestionKey);
+      start = end;
+      continue;
+    }
+    if (end === start) end += 1;
+    while (start < end) {
+      if (questionRows[start].item.kind !== "question-presentation") {
+        folded.push(questionRows[start]);
+        start += 1;
+        continue;
+      }
+      let next = start + 1;
+      while (next < end && questionRows[next].item.kind === "question-presentation") next += 1;
+      appendQuestionGroup(start, next, questionRows[next - 1].item.key);
+      start = next;
     }
   }
-  flushQuestions();
   return folded;
 }
 
