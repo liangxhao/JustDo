@@ -4,7 +4,7 @@ import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
 import type { McpAppDescriptor } from '@shared/plugins/mcpApps';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
-import { getTranscriptMedia } from '@/libs/openclaw-chat/attachments';
+import { getTranscriptMedia, hasRenderableTranscriptMedia } from '@/libs/openclaw-chat/attachments';
 import { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
 import { stripEmbedShortcodesFromTextParts } from '@/libs/openclaw-chat/pipeline/embed-shortcodes';
 import { collapseRepeatedFailures } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
@@ -837,12 +837,11 @@ export function projectPersistedTimeline(
       return;
     }
 
+    const hasTranscriptMedia = () => hasRenderableTranscriptMedia(message, role) ||
+      (message !== outer && hasRenderableTranscriptMedia(outer, role));
     if (!content) {
       const senderLabel = message.senderLabel ?? outer.senderLabel;
       const fallbackText = message.text ?? (message === outer ? undefined : outer.text);
-      const hasTranscriptMedia =
-        getTranscriptMedia(message).length > 0 ||
-        (message !== outer && getTranscriptMedia(outer).length > 0);
       const hasBlankAssistantControlContent =
         role === 'assistant' &&
         (message.content === null ||
@@ -851,7 +850,8 @@ export function projectPersistedTimeline(
         !(typeof fallbackText === 'string' && fallbackText.trim()) &&
         !(typeof senderLabel === 'string' && senderLabel.trim()) &&
         !(typeof marker?.kind === 'string' && marker.kind.trim()) &&
-        !hasTranscriptMedia;
+        !hasTranscriptMedia() && getTranscriptMedia(message).length === 0 &&
+        (message === outer || getTranscriptMedia(outer).length === 0);
       if (
         (attachments.length === 0 && !hasBlankAssistantControlContent) ||
         (typeof message.content === 'string' && message.content.trim().length > 0)
@@ -873,6 +873,7 @@ export function projectPersistedTimeline(
 
     let visibleBlocks: unknown[] = [];
     let visibleBlockStart = 0;
+    let emittedContent = false;
     const flushVisibleBlocks = () => {
       if (visibleBlocks.length === 0) return;
       emitMessage(
@@ -880,6 +881,7 @@ export function projectPersistedTimeline(
         `${messageKey}:content:${visibleBlockStart}`,
         displayTiming,
       );
+      emittedContent = true;
       visibleBlocks = [];
     };
 
@@ -938,6 +940,11 @@ export function projectPersistedTimeline(
       visibleBlocks.push(rawBlock);
     });
     flushVisibleBlocks();
+    // A redacted diagnostic can leave only tools or transcript-level media.
+    if (!emittedContent && hasTranscriptMedia()) {
+      flushSummary();
+      emitMessage(visibleMessageWithContent(outerMessage, message, []), `${messageKey}:content:0`, displayTiming);
+    }
 
     for (const [index, attached] of attachments.entries()) {
       applyToolOnlyMessage(
@@ -1017,7 +1024,7 @@ export function projectPersistedTimeline(
         return text.trim() ? [{ ...record, text }] : [];
       });
       if (!changed) return [item];
-      if (!cleaned.length && !getTranscriptMedia(source).length) return [];
+      if (!cleaned.length && !hasRenderableTranscriptMedia(source, 'assistant')) return [];
       return [{ ...item, message: visibleMessageWithContent(item.message, source, cleaned) }];
     }
     if (item.kind !== 'process-summary') return [item];

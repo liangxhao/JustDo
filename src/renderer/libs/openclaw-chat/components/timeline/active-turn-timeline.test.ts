@@ -6,6 +6,7 @@ import { i18nService } from '@/services/i18n';
 vi.mock('../markdown/markdown', () => ({
   toSanitizedMarkdownHtml: (text: string) => `<p>${text}</p>`,
   toStreamingMarkdownHtml: (text: string) => text,
+  toStreamingMarkdownHtmlParts: (text: string) => ({ stable: text, tail: '' }),
 }));
 
 import type { ProcessSummaryTimelineItem } from '../../model/timeline/project-turn-items';
@@ -415,7 +416,6 @@ describe('active turn timeline', () => {
     expect(rendered).toContain('const value = 1;');
     expect(rendered).toContain('edit-diff__line--added');
     expect(rendered).toContain('const value = 2;');
-    expect(rendered).toContain('process-live--preview');
     for (const action of ['reviewOpenFile', 'coworkEditDiffUnifiedMode', 'coworkEditDiffSplitMode']) {
       const label = i18nService.t(action);
       expect(header).toContain(`title=${label}`);
@@ -687,7 +687,7 @@ describe('active turn timeline', () => {
       const rendered = flatten(
         renderTimelineItem({
           kind: 'content',
-          key: `content:partial:${text}`,
+          key: 'content:partial',
           item: {
             id: `content:partial:${text}`,
             runId: 'run-1',

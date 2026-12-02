@@ -12,7 +12,6 @@ import {
 import { readRecordingNetworkSummary } from '@shared/browser/browserRecordingNetwork';
 import { parseCoworkSessionKey } from '@shared/cowork/sessionKey';
 import {
-  isInvalidManagedAssistantDelivery,
   isLocalAssistantDeliverableSource,
   unwrapAssistantDeliverableSource,
 } from '@shared/openclaw/assistantDeliverables';
@@ -23,7 +22,7 @@ import {
   pluginMessageText,
   pluginReplyMirror,
 } from '@/features/plugins/app/messagePresentation';
-import { getTranscriptMedia } from '@/libs/openclaw-chat/attachments';
+import { assistantMediaUrls, getTranscriptMedia } from '@/libs/openclaw-chat/attachments';
 import { stripOpenClawLogHintText } from '@/libs/openclaw-chat/pipeline/system-message-display';
 import { stripInboundMetadata } from '@/libs/openclaw-chat/shims/backend-helpers';
 import {
@@ -42,6 +41,7 @@ import { normalizeEmbedHeight, previewFromEmbedShortcode } from './embed-present
 import { scanEmbedShortcodes } from './embed-shortcodes';
 import { isNativeCanvasPreview } from './native-canvas';
 import { partitionTaggedReasoning } from './tagged-reasoning';
+export { assistantMediaUrls } from '@/libs/openclaw-chat/attachments';
 export {
   isToolResultMessage,
   normalizeRoleForGrouping,
@@ -361,19 +361,6 @@ export function uniqueAssistantMediaUrlsByLabel(urls: Iterable<string>): Map<str
     }
   }
   return byLabel;
-}
-
-export function assistantMediaUrls(message: Record<string, unknown>): string[] {
-  const delivery = asRecord(message.openclawDelivery);
-  if (!Array.isArray(delivery?.mediaUrls)) return [];
-  return [
-    ...new Set(
-      delivery.mediaUrls.flatMap(value => {
-        const url = pickTrimmedString(value);
-        return url && !isInvalidManagedAssistantDelivery(url) ? [url] : [];
-      }),
-    ),
-  ];
 }
 
 function applyAssistantMediaUrls(

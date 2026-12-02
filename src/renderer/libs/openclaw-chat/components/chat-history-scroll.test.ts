@@ -110,6 +110,51 @@ test('keeps a long folded turn and its true final answer stable across native hi
   expect(request.mock.calls.every(([, params]) => params.limit === 250)).toBe(true);
 });
 
+test('mounts the next exact answer when the first visible live answer has no history replacement', async () => {
+  const runId = 'run-with-two-answers';
+  const controller = new ChatController();
+  controllers.push(controller);
+  controller.state.sessionKey = sessionKey;
+  controller.state.currentSessionId = sessionId;
+  controller.state.transcript = createChatTranscriptState(sessionKey, sessionId);
+  const turn = beginAssistantTurn(controller.state.transcript, { runId, sessionId, startedAt: 1 }, {
+    now: () => 1, createId: prefix => `${prefix}-two-answers`,
+  });
+  for (const [index, id] of ['withdrawn', 'answer'].entries()) {
+    turn.items.push({
+      id, runId, type: 'content', status: 'streaming', text: `Live ${id}`, sourceMode: 'delta',
+      assistantTextScopeId: `scope-${id}`, firstSeq: index + 1, lastSeq: index + 1, startedAt: 1, updatedAt: 1,
+    });
+  }
+  controller.state.chatSending = true;
+  const input: GatewayMessage = { role: 'user', content: 'Work', __openclaw: { id: 'input', runId } };
+  let messages = [input];
+  vi.spyOn(controller, 'getLoadedMessages').mockImplementation(() => messages);
+  const chat = document.createElement('justdo-chat') as JustDoChatElement;
+  chat.controller = controller;
+  document.body.append(chat);
+  await chat.updateComplete;
+  const root = chat.shadowRoot!;
+  const reading = ['withdrawn', 'answer'].map(displayKey => ({
+    displayKey, key: root.querySelector<HTMLElement>(`[data-group-key="${displayKey}"]`)!.dataset.readingAnchor!,
+  }));
+  vi.spyOn(ChatScrollController.prototype, 'liveReadingAnchors', 'get').mockReturnValue(reading);
+
+  messages = [input, ...Array.from({ length: 40 }, (_, index): GatewayMessage => ({
+    role: 'user', content: `Late input ${index}`, __openclaw: { id: `late-${index}` },
+  })), {
+    role: 'assistant', content: 'Durable answer', runId, __openclaw: { id: 'final-answer', runId },
+    openclawDelivery: { messageScopeId: 'scope-answer' },
+  }];
+  controller.state.transcript.activeTurn = null;
+  controller.state.chatSending = false;
+  chat.requestUpdate();
+  await chat.updateComplete;
+
+  expect(root.querySelector('[data-entry-id="final-answer"]')?.textContent).toContain('Durable answer');
+  expect(root.querySelector('[data-entry-id="late-39"]')).toBeNull();
+});
+
 test('retains expanded unresolved tool history across native page prepends', async () => {
   const { controller, chat } = setup({ unresolvedTools: true });
   await controller.loadHistory();

@@ -478,7 +478,7 @@ export const chatStyles = [
 
     .history-viewport-row:has(> :is(.chat-group--timeline, .completed-process))
       + .history-viewport-spacer[data-viewport-edge='after']
-      + :is(.chat-history-row, .chat-group--content, [data-quote-source]:has(> .chat-group--streaming)),
+      + :is(.chat-history-row, .chat-group--content),
     .history-viewport-row:has(> :is(.chat-history-row, .chat-group--content))
       + .history-viewport-spacer[data-viewport-edge='after']
       + :is(.chat-group--timeline, .completed-process) {
@@ -726,12 +726,11 @@ export const chatStyles = [
       margin-top: max(var(--justdo-timeline-gap, 4px), var(--justdo-assistant-row-gap, 0px));
     }
 
-    /* Streaming Content is wrapped once for selection and quotation. */
     :is(.chat-container, .completed-process__items)
       > :is(.chat-group--timeline, .completed-process)
-      + :is(.chat-group--content, [data-quote-source]:has(> .chat-group--streaming)),
+      + .chat-group--content,
     :is(.chat-container, .completed-process__items)
-      > :is(.chat-group--content, [data-quote-source]:has(> .chat-group--streaming))
+      > .chat-group--content
       + :is(.chat-group--timeline, .completed-process),
     :is(.chat-container, .completed-process__items)
       > .chat-history-row
@@ -2893,14 +2892,13 @@ export const chatStyles = [
       position: relative;
       width: 100%;
       box-sizing: border-box;
-      margin: var(--justdo-active-turn-footer-margin-top, 8px) 0 22px;
+      margin-top: var(--justdo-assistant-footer-margin-top, 2px);
       color: var(--justdo-chat-text, #111827);
     }
     .active-turn__footer {
       display: flex;
       flex: 1;
       min-width: 0;
-      min-height: 28px;
       align-items: center;
       gap: 6px;
       color: var(--justdo-chat-muted, #64748b);
@@ -3557,16 +3555,12 @@ export const chatStyles = [
       background: var(--edit-diff-background-deep);
     }
     .process-live {
-      width: min(100%, 680px);
+      width: 100%;
       box-sizing: border-box;
       padding: 4px 2px;
       border: 0;
       background: transparent;
       font-size: 12px;
-    }
-    .process-live--preview {
-      width: 100%;
-      max-width: none;
     }
     .process-live--tool,
     .process-summary__item--tool {

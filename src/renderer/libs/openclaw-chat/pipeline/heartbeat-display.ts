@@ -2,6 +2,7 @@
  * Heartbeat display behavior.
  * Copied from OpenClaw ui/src/ui/chat/heartbeat-display.ts
  */
+import { hasRenderableTranscriptMedia } from '@/libs/openclaw-chat/attachments';
 import { normalizeLowercaseStringOrEmpty } from '@/libs/openclaw-chat/shims/normalization-core';
 
 const HEARTBEAT_TOKEN = 'HEARTBEAT_OK';
@@ -113,5 +114,5 @@ export function isAssistantHeartbeatAckForDisplay(message: unknown): boolean {
   if (hasReasoningDisplayBlock(content)) return false;
   const { text, hasVisibleNonTextContent } = resolveDisplayContent(content);
   if (hasVisibleNonTextContent) return false;
-  return stripHeartbeatTokenForDisplay(text).shouldSkip;
+  return stripHeartbeatTokenForDisplay(text).shouldSkip && !hasRenderableTranscriptMedia(message, role);
 }

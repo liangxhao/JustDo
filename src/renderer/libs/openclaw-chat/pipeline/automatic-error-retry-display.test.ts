@@ -92,6 +92,21 @@ describe('automatic error retry display projection', () => {
     expect(projected[2].content).toBe(stringPartial.content);
   });
 
+  it('keeps an identified assistant paragraph while holding a distinct unbound diagnostic', () => {
+    const diagnostic = "Agent couldn't generate a response. Please try again.";
+    const paragraph = `${diagnostic}\n\nThe report explains why.`;
+    const authored = { role: 'assistant', stopReason: 'error', content: paragraph,
+      __openclaw: { runId: 'run', idempotencyKey: 'run:assistant' } };
+    const unbound = { role: 'assistant', stopReason: 'error', content: `${diagnostic}\n\nUseful partial` };
+    const inconsistent = { ...authored, run_id: 'other-run' };
+
+    const provisional = projectRetryFailureMessages([authored, unbound, inconsistent], new Set(), new Set(['run']));
+    expect(provisional[0].content).toBe(paragraph);
+    expect(provisional[1].content).toBe('Useful partial');
+    expect(provisional[2]).toBe(inconsistent);
+    expect(projectRetryFailureMessages([authored], new Set(['run']), new Set(['run']))[0].content).toBe(paragraph);
+  });
+
   it.each([
     'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
     'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',

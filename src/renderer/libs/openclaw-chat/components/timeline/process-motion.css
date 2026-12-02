@@ -68,7 +68,7 @@
 .process-tool-preview {
   min-width: 0;
 }
-.completed-process[data-process-auto-fold] {
+:is(.completed-process, .process-summary-group)[data-process-auto-fold] {
   /* Auto-fold bridges the old rows without opening or mounting their contents. */
   block-size: var(--process-auto-fold-size);
   overflow: clip;

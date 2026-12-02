@@ -3,6 +3,7 @@ import {
   isImageMimeType,
   toAttachmentDataUrl,
 } from '@shared/cowork/attachments';
+import { isInvalidManagedAssistantDelivery } from '@shared/openclaw/assistantDeliverables';
 
 import type { GatewayContentBlock, MessageContentItem } from '@/libs/openclaw-chat/types';
 
@@ -127,4 +128,20 @@ export function getTranscriptMedia(message: unknown): TranscriptMedia[] {
       ...(fact?.kind ? { kind: fact.kind } : {}),
     };
   }).filter((media): media is TranscriptMedia => media !== undefined);
+}
+
+export function assistantMediaUrls(message: Record<string, unknown>): string[] {
+  const delivery = asRecord(message.openclawDelivery);
+  if (!Array.isArray(delivery?.mediaUrls)) return [];
+  return [...new Set(delivery.mediaUrls.flatMap(value => {
+    const url = readTrimmedString(value);
+    return url && !isInvalidManagedAssistantDelivery(url) ? [url] : [];
+  }))];
+}
+
+export function hasRenderableTranscriptMedia(message: unknown, role: string): boolean {
+  if (getTranscriptMedia(message).some(media =>
+    !isTranscriptImage(media) && !isInvalidManagedAssistantDelivery(media.path))) return true;
+  const record = asRecord(message);
+  return role === 'assistant' && record !== null && assistantMediaUrls(record).length > 0;
 }

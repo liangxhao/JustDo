@@ -3,6 +3,8 @@
 import { html, render } from 'lit';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import type { ToolItem } from '../../model/chat-transcript-state';
+import type { ProcessSummaryTimelineItem } from '../../model/timeline/project-turn-items';
 import type { CompletedProcessTimelineItem } from '../../model/timeline/timeline-avatar-state';
 import { CompletedProcessMotion } from './completed-process-motion';
 import { disclosureContent } from './disclosure-content';
@@ -76,11 +78,11 @@ function fixture() {
       vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 640, height));
       return row;
     },
-    mount(item = group(), expanded = false) {
+    mount(item: CompletedProcessTimelineItem | ProcessSummaryTimelineItem = group(), expanded = false) {
       const container = document.createElement('div');
       root.replaceChildren(container);
       const contents = vi.fn(() => html`<p>Existing process content</p>`);
-      render(html`<details class="completed-process" ?open=${expanded}>
+      render(html`<details class=${item.kind === 'completed-process' ? 'completed-process' : 'process-summary-group'} ?open=${expanded}>
         <summary>Process</summary><div class="process-disclosure-content">${disclosureContent(contents)}</div>
       </details>`, container);
       const details = container.querySelector('details')!;
@@ -155,6 +157,116 @@ test('matches streaming Thinking by exact typed identity across summary key chan
   view.motion.afterRender();
   expect(returning.details.open).toBe(false);
   expect(returning.contents).not.toHaveBeenCalled();
+});
+
+test('keeps the visible Thinking height when the first answer introduces a closed summary', () => {
+  const view = fixture();
+  view.source('<span class="chat-group--streaming-thinking" data-live-process-id="native-thinking"></span>');
+  const summary = group().items[0];
+  if (summary.kind !== 'process-summary') throw new Error('Missing summary fixture');
+  view.motion.capture(view.root);
+  const { details, contents } = view.mount(summary);
+  view.motion.afterRender();
+
+  expect(details.style.getPropertyValue('--process-auto-fold-size')).toBe('180px');
+  nextFrame();
+  expect(details.style.getPropertyValue('--process-auto-fold-size')).toBe('38px');
+  expect(details.open).toBe(false);
+  expect(contents).not.toHaveBeenCalled();
+});
+
+test.each([false, true])('continues an in-flight Thinking collapse only next to the exact answer (spacer=%s)', spacer => {
+  let now = 0;
+  vi.spyOn(window.performance, 'now').mockImplementation(() => now);
+  const view = fixture();
+  view.root.className = 'chat-container';
+  view.source('<span class="chat-group--streaming-thinking" data-live-process-id="native-thinking"></span>');
+  const summary = group().items[0];
+  if (summary.kind !== 'process-summary') throw new Error('Missing summary fixture');
+  view.motion.capture(view.root);
+  const live = view.mount(summary);
+  view.motion.afterRender();
+  nextFrame();
+
+  const liveRow = live.details.parentElement!;
+  liveRow.className = 'chat-group chat-group--timeline';
+  vi.spyOn(liveRow, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 20, 640, 120));
+  const liveAnswer = document.createElement('div');
+  liveAnswer.className = 'chat-group chat-group--content';
+  liveAnswer.dataset.readingAnchor = 'same-native-answer';
+  liveAnswer.dataset.groupKey = 'live-answer';
+  view.root.append(liveAnswer);
+  now = 73;
+  view.motion.capture(view.root);
+  expect(view.motion.pendingAnswerHandoffs).toEqual([{ key: 'same-native-answer', displayKey: 'live-answer' }]);
+  view.motion.approveAnswerHandoff('same-native-answer', 'history-answer', 'history-fold');
+
+  const history = view.mount({ ...group('history-fold', 'history-summary'), items: [] });
+  history.details.parentElement!.className = 'history-viewport-row';
+  if (spacer) view.root.append(document.createElement('div'));
+  const historyRow = document.createElement('div');
+  historyRow.className = 'history-viewport-row';
+  const historyAnswer = document.createElement('div');
+  historyAnswer.dataset.historyKey = 'history-answer';
+  historyAnswer.dataset.readingAnchor = 'same-native-answer';
+  historyRow.append(historyAnswer);
+  view.root.append(historyRow);
+  view.motion.afterRender();
+
+  expect(history.details.style.getPropertyValue('--process-auto-fold-size')).toBe(spacer ? '' : '120px');
+  now = 80;
+  nextFrame();
+  expect(history.details.style.getPropertyValue('--process-auto-fold-duration')).toBe(spacer ? '' : '160ms');
+  expect(history.contents).not.toHaveBeenCalled();
+});
+
+test('smoothly absorbs a late Tool result into an existing summary', () => {
+  const view = fixture();
+  const summary = group().items[0];
+  if (summary.kind !== 'process-summary') throw new Error('Missing summary fixture');
+  const { details, contents } = view.mount(summary);
+  details.querySelector('summary')!.dataset.processSummaryKey = summary.key;
+  view.motion.afterRender();
+  const live = view.source('<span class="process-live--tool" data-live-process-id="late-tool"></span>', 62, 36);
+  view.motion.capture(view.root);
+  const tool: ToolItem = {
+    ...summary.items[0], type: 'tool', id: 'late-tool', toolCallId: 'native-call', name: 'read',
+  };
+  live.remove();
+  view.motion.ref({ ...summary, toolCount: 1, items: [...summary.items, tool] }, false)(details);
+  view.motion.afterRender();
+
+  expect(details.style.getPropertyValue('--process-auto-fold-size')).toBe('78px');
+  nextFrame();
+  expect(details.style.getPropertyValue('--process-auto-fold-size')).toBe('38px');
+  expect(details.open).toBe(false);
+  expect(contents).not.toHaveBeenCalled();
+});
+
+test('continues closing a tool group when history assigns a new presentation identity', () => {
+  const view = fixture();
+  const withTool = (key: string, id: string): CompletedProcessTimelineItem => {
+    const item = group(key, `${key}:summary`);
+    const summary = item.items[0];
+    if (summary.kind !== 'process-summary') throw new Error('Missing summary fixture');
+    const tool: ToolItem = {
+      ...summary.items[0], type: 'tool', id, toolCallId: 'native-call', name: 'read',
+    };
+    return { ...item, items: [{ ...summary, thinkingCount: 0, toolCount: 1, items: [tool] }] };
+  };
+  view.source('<details class="process-summary-group"><summary data-process-summary-key="old-summary" data-process-summary-tail=\'["thinking","last-thought"]\' data-process-summary-last-tool=\'["run","native-call"]\'>Tool 1</summary></details>');
+  view.motion.capture(view.root);
+  const first = view.mount(withTool('live', 'live-item'));
+  view.motion.afterRender();
+  nextFrame();
+  vi.mocked(first.details.getBoundingClientRect).mockReturnValue(new DOMRect(0, 20, 640, 85));
+  view.motion.capture(view.root);
+  const history = view.mount(withTool('history', 'history-item'));
+  view.motion.afterRender();
+
+  expect(history.details.style.getPropertyValue('--process-auto-fold-size')).toBe('85px');
+  expect(history.details.open).toBe(false);
+  expect(history.contents).not.toHaveBeenCalled();
 });
 
 test('counts the visible summary of a closed live process disclosure', () => {

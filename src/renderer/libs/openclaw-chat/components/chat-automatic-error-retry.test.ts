@@ -64,9 +64,10 @@ test('shows retry backoff below the conversation and holds errors until the fina
     } satisfies AssistantTurn;
     document.body.append(chat);
     await chat.updateComplete;
-    expect(chat.shadowRoot!.textContent).not.toContain(error);
-
     const root = chat.shadowRoot!;
+    const question = root.querySelector('.chat-group--user')!;
+    expect(question?.textContent).toContain('Retry the saved task');
+    expect(root.textContent).not.toContain(error);
     const retryLabel = () => root.querySelector('.chat-working-indicator__label');
     const retryDetail = () => root.querySelector('.chat-working-indicator__detail');
     const backoff = { ...receipt(Disposition.Pending, Phase.Checking), attempt: 0, retryAt: Date.now() + 5_000 };
@@ -76,8 +77,7 @@ test('shows retry backoff below the conversation and holds errors until the fina
       expect(retryLabel()?.textContent?.trim()).toBe(i18nService.t('coworkWorkingRetrying'));
     });
     const label = retryLabel()!;
-    const question = root.querySelector('.chat-group--user')!;
-    expect(question.textContent).toContain('Retry the saved task');
+    expect(root.querySelector('.chat-group--user')).toBe(question);
     expect(question.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(root.textContent).not.toContain(error);
     expect(retryDetail()?.textContent).toContain(i18nService.t('coworkProgressRetryCount').replace('{attempt}', '1').replace('{max}', '2'));
@@ -207,6 +207,102 @@ test('renders ordinary history immediately while retry metadata is still loading
     expect(chat.shadowRoot!.textContent).toContain('Ordinary answer');
     expect(chat.shadowRoot!.querySelector('.chat-working-indicator__label')).toBeNull();
     chat.remove();
+  } finally {
+    Object.defineProperty(window, 'electron', { configurable: true, value: original });
+  }
+});
+
+test('keeps prior history and useful partial output mounted when retry metadata times out', async () => {
+  vi.useFakeTimers();
+  const nativeFailure = "Agent couldn't generate a response. Please try again.";
+  const original = window.electron;
+  Object.defineProperty(window, 'electron', { configurable: true, value: {
+    ...original,
+    cowork: {
+      ...original?.cowork,
+      getAutomaticErrorRetry: () => new Promise(() => {}),
+      onAutomaticErrorRetryChanged: () => () => {},
+    },
+  } });
+  try {
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.productSessionId = 'product';
+    chat.messages = [
+      { role: 'assistant', content: 'Previous answer', __openclaw: { id: 'earlier' } },
+      { role: 'user', content: 'Current question', __openclaw: { id: 'question' } },
+      { role: 'assistant', content: [{ type: 'text', text: 'The report is ready' }, { type: 'text', text: nativeFailure }],
+        stopReason: 'error', __openclaw: { id: 'failed' } },
+      { role: 'assistant', content: nativeFailure, stopReason: 'error', __openclaw: {
+        id: 'file-only-failure', media: [{ path: 'E:/out/proof.pdf', fileName: 'proof.pdf', contentType: 'application/pdf' }],
+      } },
+      { role: 'assistant', content: nativeFailure, stopReason: 'error', __openclaw: {
+        id: 'image-reference', media: [{ path: 'E:/out/still-loading.png', contentType: 'image/png' }],
+      } },
+      { role: 'assistant', content: nativeFailure, stopReason: 'error', __openclaw: { id: 'native-delivery' },
+        openclawDelivery: { mediaUrls: ['E:/out/delivered.pdf'] } },
+    ];
+    document.body.append(chat);
+    await chat.updateComplete;
+    const root = chat.shadowRoot!;
+    const earlier = root.querySelector('[data-entry-id="earlier"]');
+    const checking = () => root.querySelector('.chat-working-indicator__label');
+    expect(earlier?.textContent).toContain('Previous answer');
+    expect(root.textContent).toContain('The report is ready');
+    expect(root.textContent).toContain('proof.pdf');
+    expect(root.textContent).toContain('delivered.pdf');
+    expect(root.querySelector('[data-entry-id="image-reference"]')).toBeNull();
+    expect(root.textContent).not.toContain(nativeFailure);
+    expect(checking()?.textContent?.trim()).toBe(i18nService.t('coworkErrorRetryChecking'));
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await chat.updateComplete;
+    expect(root.querySelector('[data-entry-id="earlier"]')).toBe(earlier);
+    expect(root.textContent).toContain(nativeFailure);
+    expect(root.textContent).toContain('proof.pdf');
+    expect(checking()).toBeNull();
+  } finally {
+    Object.defineProperty(window, 'electron', { configurable: true, value: original });
+  }
+});
+
+test('keeps the active answer and timer while checking a prior error from the same run', async () => {
+  const original = window.electron;
+  let publish!: (value: AutomaticErrorRetryPresentation) => void;
+  Object.defineProperty(window, 'electron', { configurable: true, value: {
+    ...original,
+    cowork: {
+      ...original?.cowork,
+      getAutomaticErrorRetry: () => new Promise(() => {}),
+      onAutomaticErrorRetryChanged: (listener: typeof publish) => { publish = listener; return () => {}; },
+    },
+  } });
+  try {
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    const startedAt = Date.now() - 2_000;
+    chat.productSessionId = 'product';
+    chat.messages = [{ role: 'assistant', content: error, errorMessage: error, stopReason: 'error',
+      runId: 'native-run', __openclaw: { id: 'prior-attempt', runId: 'native-run' } }];
+    chat.activeTurn = {
+      runId: 'native-run', sessionId: 'native-session', sessionKey: 'agent:main:justdo:product',
+      lifecycleGeneration: null, id: 'turn', status: 'running', lastAgentSeq: 3, startedAt,
+      modelRef: 'internal/model', toolById: new Map(), items: [{ id: 'answer', runId: 'native-run',
+        firstSeq: 3, lastSeq: 3, startedAt, updatedAt: startedAt, type: 'content',
+        sourceMode: 'delta', status: 'streaming', text: 'Current answer' }],
+    } satisfies AssistantTurn;
+    document.body.append(chat);
+    await chat.updateComplete;
+
+    const root = chat.shadowRoot!;
+    expect(root.textContent).toContain('Current answer');
+    const footer = root.querySelector('.active-turn__footer');
+    expect(footer).not.toBeNull();
+    expect(root.textContent).not.toContain(error);
+    expect(root.textContent).not.toContain(i18nService.t('coworkErrorRetryChecking'));
+
+    publish(receipt(Disposition.Candidate, Phase.Eligible));
+    await chat.updateComplete;
+    expect(root.querySelector('.active-turn__footer')).toBe(footer);
+    expect(root.textContent).not.toContain(i18nService.t('coworkErrorRetryChecking'));
   } finally {
     Object.defineProperty(window, 'electron', { configurable: true, value: original });
   }

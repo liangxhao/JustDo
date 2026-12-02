@@ -1049,25 +1049,33 @@ function renderSanitizedMarkdownHtml(
 }
 
 export function toStreamingMarkdownHtml(text: string, options: MarkdownRenderOptions = {}): string {
-  if (!text) return '';
+  const { stable, tail } = toStreamingMarkdownHtmlParts(text, options);
+  return stable + tail;
+}
+
+export function toStreamingMarkdownHtmlParts(
+  text: string,
+  options: MarkdownRenderOptions = {},
+): { stable: string; tail: string } {
   const input = text.replace(/\r\n?/g, '\n');
-  if (!input.trim()) return '';
+  if (!input.trim()) return { stable: '', tail: '' };
   const streamingOptions = { ...options, streaming: true };
 
   if (
     options.allowDetails &&
     !options.allowProgressElement &&
     input.length > Math.max(options.parseLimit ?? MARKDOWN_PARSE_LIMIT, 1)
-  )
-    return toSanitizedMarkdownHtml(input, streamingOptions);
+  ) {
+    return { stable: toSanitizedMarkdownHtml(input, streamingOptions), tail: '' };
+  }
 
   const { boundary, detailsTail } = splitDetailsStreamingMarkdown(input, options);
   const stableMarkdown = input.slice(0, boundary);
   const streamingTail = input.slice(boundary);
-  const stableHtml = toSanitizedMarkdownHtml(stableMarkdown, streamingOptions);
-  if (!streamingTail.trim()) return stableHtml;
+  const stable = toSanitizedMarkdownHtml(stableMarkdown, streamingOptions);
+  if (!streamingTail.trim()) return { stable, tail: '' };
   if (detailsTail) {
-    return `${stableHtml}${renderSanitizedMarkdownHtml(streamingTail, streamingOptions, true)}`;
+    return { stable, tail: renderSanitizedMarkdownHtml(streamingTail, streamingOptions, true) };
   }
   // Markdown-it can render an open fence without inventing a closing marker.
   // Wait for the complete info line so a partially streamed language name
@@ -1081,7 +1089,7 @@ export function toStreamingMarkdownHtml(text: string, options: MarkdownRenderOpt
   const isMermaid = info.split(/\s+/)[0]?.toLowerCase() === 'mermaid';
   const hasInvalidBacktickInfo = openingFence?.[1][0] === '`' && info.includes('`');
   if (openingFence && !isMermaid && !hasInvalidBacktickInfo) {
-    return `${stableHtml}${toSanitizedMarkdownHtml(streamingTail, streamingOptions)}`;
+    return { stable, tail: toSanitizedMarkdownHtml(streamingTail, streamingOptions) };
   }
-  return `${stableHtml}${toEscapedPlainTextHtml(streamingTail)}`;
+  return { stable, tail: toEscapedPlainTextHtml(streamingTail) };
 }

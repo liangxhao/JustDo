@@ -1,6 +1,12 @@
 import { isDomHTMLElement } from '@/shared/dom/ownerDocument';
 export type ChatScrollMode = 'follow' | 'paused';
 
+interface ReadingAnchor {
+  element: HTMLElement;
+  offset: number;
+  replacement?: { key: string; offset: number };
+}
+
 export class ChatScrollController {
   private static readonly MIN_HISTORY_SHIFT_THRESHOLD_PX = 160;
   private static readonly HISTORY_SHIFT_THRESHOLD_VIEWPORTS = 2;
@@ -12,7 +18,8 @@ export class ChatScrollController {
   private unseenRevisions = 0;
   private resizeObserver: ResizeObserver | null = null;
   private observedContent: Element | null = null;
-  private pausedAnchors: Array<{ element: HTMLElement; offset: number }> = [];
+  private pausedAnchors: ReadingAnchor[] = [];
+  private retainedHistoryAnswer: HTMLElement | null = null;
   private anchorCaptureFrame: number | null = null;
   private anchorCaptureWindow: Window | null = null;
   private pendingOlderHistoryRequest: object | null = null;
@@ -42,6 +49,25 @@ export class ChatScrollController {
 
   get isDraggingScrollbar(): boolean {
     return this.scrollbarPointerId !== null;
+  }
+
+  get liveReadingAnchors(): { key: string; displayKey: string }[] {
+    if (this.mode !== 'paused' || this.isDraggingScrollbar || this.navigationTargetTop !== null ||
+      this.interactionAnchor) return [];
+    return this.pausedAnchors.flatMap(anchor => {
+      const displayKey = anchor.element.dataset.groupKey;
+      if (displayKey && anchor.replacement && anchor.element.matches('.chat-group--content')) {
+        return [{ key: anchor.replacement.key, displayKey }];
+      }
+      return [];
+    });
+  }
+
+  get retainedHistoryAnchor(): { key: string; anchorKey: string } | undefined {
+    const element = this.retainedHistoryAnswer;
+    const key = element?.dataset.historyKey;
+    const anchorKey = element?.dataset.readingAnchor;
+    return key && anchorKey ? { key, anchorKey } : undefined;
   }
 
   private updateScrollAvailability(): void {
@@ -86,7 +112,7 @@ export class ChatScrollController {
     }
   }
 
-  afterRender(revision: number): void {
+  afterRender(revision: number, historyHandoffKey?: string): void {
     const host = this.host;
     if (!host) return;
     if (this.isDraggingScrollbar) {
@@ -103,7 +129,7 @@ export class ChatScrollController {
     }
     const navigating = this.navigationTargetTop !== null;
     if (!navigating) {
-      const survivingAnchor = this.takeReadingAnchor();
+      const survivingAnchor = this.takeReadingAnchor(historyHandoffKey);
       if (survivingAnchor) {
         const nextOffset =
           survivingAnchor.element.getBoundingClientRect().top - host.getBoundingClientRect().top;
@@ -125,6 +151,7 @@ export class ChatScrollController {
 
   jumpToLatest(): void {
     this.mode = 'follow';
+    this.retainedHistoryAnswer = null;
     this.unseenRevisions = 0;
     this.clearPendingHistoryShifts();
     this.interactionAnchor = null;
@@ -192,6 +219,7 @@ export class ChatScrollController {
     this.anchorScrollRemainder = 0;
     const modeChanged = this.mode !== 'paused';
     this.mode = 'paused';
+    this.retainedHistoryAnswer = null;
     this.interactionAnchor = null;
     this.pausedAnchors = [];
     this.navigationTargetTop = Math.max(0, top);
@@ -207,6 +235,7 @@ export class ChatScrollController {
     if (!this.host || !element.isConnected) return;
     this.cancelScrollbarInteraction();
     this.anchorScrollRemainder = 0;
+    this.retainedHistoryAnswer = null;
     this.finishNavigation();
     const modeChanged = this.mode !== 'paused';
     this.mode = 'paused';
@@ -221,6 +250,7 @@ export class ChatScrollController {
   reset(): void {
     this.anchorScrollRemainder = 0;
     this.mode = 'follow';
+    this.retainedHistoryAnswer = null;
     this.unseenRevisions = 0;
     this.previousRevision = -1;
     this.clearPendingHistoryShifts();
@@ -233,6 +263,7 @@ export class ChatScrollController {
 
   disconnect(): void {
     this.anchorScrollRemainder = 0;
+    this.retainedHistoryAnswer = null;
     this.host?.removeEventListener('scroll', this.handleScroll);
     this.host?.removeEventListener('scrollend', this.handleScrollEnd);
     this.host?.removeEventListener('wheel', this.handleHistoryIntent);
@@ -295,6 +326,7 @@ export class ChatScrollController {
     }
     this.anchorScrollRemainder = 0;
     this.interactionAnchor = null;
+    this.retainedHistoryAnswer = null;
     const modeChanged = this.mode !== 'paused';
     this.mode = 'paused';
     this.pausedAnchors = this.captureVisibleAnchorsNow(host);
@@ -412,6 +444,8 @@ export class ChatScrollController {
       if (touchY !== null) this.historyTouchY = touchY;
     }
     if (scrollIntent && this.nestedElementConsumesScroll(event, upward)) return;
+    const hadRetainedAnswer = this.retainedHistoryAnswer !== null;
+    if (scrollIntent) this.retainedHistoryAnswer = null;
     if (scrollIntent && this.navigationTargetTop !== null) {
       // User input owns scrolling from this point, including interrupted smooth navigation.
       host.scrollTo({ top: host.scrollTop, behavior: 'instant' });
@@ -436,6 +470,8 @@ export class ChatScrollController {
       ) {
         this.requestOlderHistory();
       }
+    } else if (scrollIntent && hadRetainedAnswer) {
+      this.pausedAnchors = this.captureVisibleAnchorsNow(host);
     }
   };
 
@@ -479,15 +515,18 @@ export class ChatScrollController {
     this.lastScrollTop = scrollTop;
     if (scrollDelta === 0) return;
     this.anchorScrollRemainder = 0;
+    const hadRetainedAnswer = this.retainedHistoryAnswer !== null;
+    this.retainedHistoryAnswer = null;
     if (this.isDraggingScrollbar) {
       this.scrollbarDirection = Math.sign(scrollDelta);
       return;
     }
     // The next frame refreshes the visible rows. Until then, keep the old
     // anchors relative to the user's new position so resize cannot undo it.
-    this.pausedAnchors = this.pausedAnchors.map(anchor => ({
+    this.pausedAnchors = hadRetainedAnswer ? this.captureVisibleAnchorsNow(host) : this.pausedAnchors.map(anchor => ({
       ...anchor,
       offset: anchor.offset - scrollDelta,
+      replacement: anchor.replacement && { ...anchor.replacement, offset: anchor.replacement.offset - scrollDelta },
     }));
     if (this.interactionAnchor) {
       this.interactionAnchor = {
@@ -559,11 +598,38 @@ export class ChatScrollController {
     this.updateScrollAvailability();
   }
 
-  private takeReadingAnchor(): { element: HTMLElement; offset: number } | undefined {
+  private takeReadingAnchor(historyHandoffKey?: string): ReadingAnchor | undefined {
     const interaction = this.interactionAnchor;
     this.interactionAnchor = null;
     if (interaction && this.canRestoreAnchor(interaction.element)) return interaction;
-    return this.pausedAnchors.find(anchor => this.canRestoreAnchor(anchor.element));
+    let replacements: Map<string, HTMLElement | null> | undefined;
+    for (const anchor of this.pausedAnchors) {
+      if (this.canRestoreAnchor(anchor.element)) return anchor;
+      if (!anchor.replacement) continue;
+      replacements ??= this.readingAnchorElements();
+      const element = replacements.get(anchor.replacement.key);
+      const priorGroupKey = anchor.element.dataset.groupKey;
+      const historyKey = priorGroupKey ? historyHandoffKey : anchor.element.dataset.historyKey;
+      if (element && ((priorGroupKey && element.dataset.groupKey === priorGroupKey) ||
+        (historyKey && element.dataset.historyKey === historyKey))) {
+        if ((priorGroupKey && historyKey && historyKey === element.dataset.historyKey) ||
+          anchor.element === this.retainedHistoryAnswer) {
+          this.retainedHistoryAnswer = element;
+        }
+        return { element, offset: anchor.replacement.offset };
+      }
+    }
+    return undefined;
+  }
+
+  private readingAnchorElements(): Map<string, HTMLElement | null> {
+    const anchors = new Map<string, HTMLElement | null>();
+    const elements = this.host?.shadowRoot?.querySelectorAll<HTMLElement>('[data-reading-anchor]');
+    for (const element of elements ?? []) {
+      const key = element.dataset.readingAnchor;
+      if (key && this.canRestoreAnchor(element)) anchors.set(key, anchors.has(key) ? null : element);
+    }
+    return anchors;
   }
 
   private canRestoreAnchor(element: HTMLElement): boolean {
@@ -687,7 +753,7 @@ export class ChatScrollController {
 
   private captureVisibleAnchorsNow(
     host: HTMLElement,
-  ): Array<{ element: HTMLElement; offset: number }> {
+  ): ReadingAnchor[] {
     this.cancelScheduledAnchorCapture();
     return this.captureVisibleAnchors(host);
   }
@@ -700,15 +766,12 @@ export class ChatScrollController {
     this.anchorCaptureWindow = null;
   }
 
-  private captureVisibleAnchors(host: HTMLElement): Array<{
-    element: HTMLElement;
-    offset: number;
-  }> {
+  private captureVisibleAnchors(host: HTMLElement): ReadingAnchor[] {
     const root = host.shadowRoot;
     if (!root) return [];
     const viewportTop = host.getBoundingClientRect().top;
     const rows = [...root.querySelectorAll<HTMLElement>(
-      '.chat-container .history-viewport-row, .chat-container > [data-history-key], .chat-container > [data-process-id], .chat-container > .timeline-content, .chat-container > .chat-group, .chat-container > [data-quote-source]:has(> .chat-group--streaming)',
+      '.chat-container .history-viewport-row, .chat-container > [data-history-key], .chat-container > [data-process-id], .chat-container > .timeline-content, .chat-container > .chat-group',
     )];
     const virtualRows = rows.filter(element =>
       element.matches?.('.history-viewport-row') && !element.closest('details:not([open])'),
@@ -735,18 +798,35 @@ export class ChatScrollController {
       }
     }
     const viewportBottom = viewportTop + host.clientHeight;
-    const visibleAnchor = (element: HTMLElement) => {
+    let replacementElements: Map<string, HTMLElement | null> | undefined;
+    const visibleAnchor = (element: HTMLElement): ReadingAnchor[] => {
       const rect = element.getBoundingClientRect();
       // A newly mounted row may be shorter than its temporary drag height.
       // Its empty trailing space isn't a reading position to restore.
       const content = element.matches?.('.history-viewport-row') && element.style?.height
         ? element.firstElementChild?.getBoundingClientRect()
         : undefined;
-      return rect.top < viewportBottom && Math.min(rect.bottom, content?.bottom ?? rect.bottom) > viewportTop
-        ? [{ element, offset: rect.top - viewportTop }]
-        : [];
+      if (rect.top >= viewportBottom || Math.min(rect.bottom, content?.bottom ?? rect.bottom) <= viewportTop) {
+        return [];
+      }
+      const marked = element.matches?.('[data-reading-anchor]') ? element : element.firstElementChild;
+      if (isDomHTMLElement(marked) && marked.dataset.readingAnchor) {
+        const key = marked.dataset.readingAnchor;
+        replacementElements ??= this.readingAnchorElements();
+        if (replacementElements.get(key) === marked) {
+          const offset = (marked === element ? rect : marked.getBoundingClientRect()).top - viewportTop;
+          return [{ element: marked, offset, replacement: { key, offset } }];
+        }
+      }
+      return [{ element, offset: rect.top - viewportTop }];
     };
     const anchors = candidates.slice(low, low + 4).flatMap(visibleAnchor);
+    if (this.retainedHistoryAnswer) {
+      const retained = this.canRestoreAnchor(this.retainedHistoryAnswer)
+        ? visibleAnchor(this.retainedHistoryAnswer)[0] : undefined;
+      if (retained) return [retained, ...anchors.filter(anchor => anchor.element !== retained.element).slice(0, 3)];
+      this.retainedHistoryAnswer = null;
+    }
     if (anchors.length) return anchors;
     // If the details heading is on screen but its nested window starts
     // below the viewport, keep the heading as the local reading position.

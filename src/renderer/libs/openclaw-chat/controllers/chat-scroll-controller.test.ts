@@ -120,6 +120,108 @@ describe('ChatScrollController', () => {
     target.remove();
   });
 
+  test.each(['exact', 'ambiguous', 'other scope', 'unapproved row'] as const)(
+    'preserves a paused answer across history replacement only for an %s identity', match => {
+      const { target, controller } = scrollbarHost(undefined, undefined, 400);
+      const content = document.createElement('div');
+      content.className = 'chat-container';
+      target.attachShadow({ mode: 'open' }).append(content);
+      document.body.append(target);
+      const live = document.createElement('div');
+      live.className = 'chat-group chat-group--content';
+      live.dataset.groupKey = 'live-answer';
+      live.dataset.readingAnchor = 'session:answer';
+      live.getBoundingClientRect = () => new DOMRect(0, 75, 500, 180);
+      content.append(live);
+      controller.navigateTo(400, 'instant');
+      controller.beforeRender();
+
+      const container = document.createElement('div');
+      container.className = 'history-viewport-row';
+      container.getBoundingClientRect = () => new DOMRect(0, 240, 500, 190);
+      const persisted = document.createElement('div');
+      persisted.dataset.historyKey = 'persisted-answer';
+      persisted.dataset.readingAnchor = match === 'other scope' ? 'new-session:answer' : 'session:answer';
+      persisted.getBoundingClientRect = () => new DOMRect(0, 250, 500, 180);
+      container.append(persisted);
+      content.replaceChildren(container);
+      if (match === 'ambiguous') content.append(container.cloneNode(true));
+      controller.afterRender(2, match === 'unapproved row' ? undefined : 'persisted-answer');
+
+      expect(target.scrollTop).toBe(match === 'exact' ? 575 : 400);
+      expect(controller.state.mode).toBe('paused');
+      controller.disconnect();
+      target.remove();
+    },
+  );
+
+  test.each([['groupKey', true], ['historyKey', true], ['historyKey', false]] as const)(
+    'rebinds a remounted %s only for the same row identity (same identity=%s)', (identity, same) => {
+      const { target, controller } = scrollbarHost(undefined, undefined, 400);
+      const content = document.createElement('div');
+      content.className = 'chat-container';
+      target.attachShadow({ mode: 'open' }).append(content);
+      document.body.append(target);
+      const before = document.createElement('div');
+      before.className = 'chat-group chat-group--content';
+      before.dataset[identity] = 'row';
+      before.dataset.readingAnchor = 'session:answer';
+      before.getBoundingClientRect = () => new DOMRect(0, 75, 500, 180);
+      content.append(before);
+      controller.navigateTo(400, 'instant');
+      controller.beforeRender();
+
+      const next = before.cloneNode() as HTMLElement;
+      next.dataset[identity] = same ? 'row' : 'different-native-entry';
+      next.getBoundingClientRect = () => new DOMRect(0, 250, 500, 180);
+      before.replaceWith(next);
+      controller.afterRender(2);
+
+      expect(target.scrollTop).toBe(same ? 575 : 400);
+      controller.disconnect();
+      target.remove();
+    },
+  );
+
+  test('keeps the restored answer ahead of newly visible rows until the user scrolls', () => {
+    const { target, controller } = scrollbarHost(undefined, undefined, 400);
+    Object.defineProperty(target, 'scrollHeight', { value: 1800 });
+    const content = document.createElement('div');
+    content.className = 'chat-container';
+    target.attachShadow({ mode: 'open' }).append(content);
+    document.body.append(target);
+    const live = document.createElement('div');
+    live.className = 'chat-group chat-group--content';
+    live.dataset.groupKey = 'live-answer';
+    live.dataset.readingAnchor = 'session:answer';
+    live.getBoundingClientRect = () => new DOMRect(0, 500 - target.scrollTop, 500, 180);
+    content.append(live);
+    controller.navigateTo(400, 'instant');
+    controller.beforeRender();
+
+    const previous = document.createElement('div');
+    previous.dataset.historyKey = 'previous';
+    previous.getBoundingClientRect = () => new DOMRect(0, 740 - target.scrollTop, 500, 60);
+    const answer = document.createElement('div');
+    answer.dataset.historyKey = 'persisted-answer';
+    answer.dataset.readingAnchor = 'session:answer';
+    let answerTop = 800;
+    answer.getBoundingClientRect = () => new DOMRect(0, answerTop - target.scrollTop, 500, 180);
+    content.replaceChildren(previous, answer);
+    controller.afterRender(2, 'persisted-answer');
+    expect(answer.getBoundingClientRect().top).toBe(100);
+
+    controller.beforeRender();
+    answerTop += 160;
+    controller.afterRender(3);
+    expect(answer.getBoundingClientRect().top).toBe(100);
+
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+    expect(controller.retainedHistoryAnchor).toBeUndefined();
+    controller.disconnect();
+    target.remove();
+  });
+
   test('keeps scrollbar dragging paused until the matching pointer is released at the bottom', () => {
     const { target, controller, press } = scrollbarHost();
     press();

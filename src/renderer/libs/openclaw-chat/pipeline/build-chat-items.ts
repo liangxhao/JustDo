@@ -1,6 +1,7 @@
 // Control UI chat module implements build chat items behavior.
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
 
+import { hasRenderableTranscriptMedia } from '@/libs/openclaw-chat/attachments';
 import {
   isAssistantHeartbeatAckForDisplay,
   stripHeartbeatTokenForDisplay,
@@ -616,7 +617,8 @@ function hasRenderableNormalizedMessage(message: unknown): boolean {
   }
   const role = normalizeRoleForGrouping(normalized.role);
   const hasVisibleSenderLabel = role === 'assistant' && Boolean(normalized.senderLabel?.trim());
-  return normalized.content.length > 0 || Boolean(normalized.replyTarget) || hasVisibleSenderLabel;
+  return normalized.content.length > 0 || Boolean(normalized.replyTarget) || hasVisibleSenderLabel ||
+    ((role === 'assistant' || role === 'user') && hasRenderableTranscriptMedia(message, role));
 }
 
 function sanitizeStreamText(text: string): string {

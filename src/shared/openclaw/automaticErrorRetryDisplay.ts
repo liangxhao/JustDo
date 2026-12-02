@@ -70,21 +70,28 @@ export function isRetryFailureMessage(value: unknown): boolean {
 }
 
 /** Remove terminal error copy from a display clone, retaining tools and file/media blocks. */
-export function projectRetryFailureMessages<T>(messages: T[], hiddenRunIds: ReadonlySet<string>): T[] {
+export function projectRetryFailureMessages<T>(
+  messages: T[], hiddenRunIds: ReadonlySet<string>, checkingRunIds?: ReadonlySet<string>,
+): T[] {
   let changed = false;
   const projected = messages.map(value => {
     const runId = retryMessageRunId(value);
-    if (!runId || !hiddenRunIds.has(runId) || !isRetryFailureMessage(value)) return value;
+    const hidden = runId !== undefined && hiddenRunIds.has(runId);
+    const checking = !hidden && checkingRunIds !== undefined &&
+      (runId === undefined || checkingRunIds.has(runId));
+    if ((!hidden && !checking) || !isRetryFailureMessage(value)) return value;
     const outer = record(value)!;
     const raw = record(outer.message) ?? outer;
     const innerMarker = record(raw.__openclaw);
     const outerMarker = record(outer.__openclaw);
     const marker = innerMarker ?? outerMarker;
-    if ([raw.runId, outer.runId, innerMarker?.runId, innerMarker?.run_id, outerMarker?.runId, outerMarker?.run_id]
+    if ([raw.runId, raw.run_id, outer.runId, outer.run_id, innerMarker?.runId, innerMarker?.run_id, outerMarker?.runId, outerMarker?.run_id]
       .some(id => typeof id === 'string' && id && id !== runId)) return value;
     // Public chat history removes errorMessage. OpenClaw tags terminal assistant
     // errors separately from other messages, and that row may contain partial text.
-    const nativeTerminalError = marker?.runId === runId && marker.idempotencyKey === `${runId}:terminal-error`;
+    const nativeTerminalError = runId && marker?.runId === runId && marker.idempotencyKey === `${runId}:terminal-error`;
+    const identifiedMessage = [innerMarker?.idempotencyKey, outerMarker?.idempotencyKey]
+      .some(key => typeof key === 'string' && key.length > 0);
     const errorMessage = typeof raw.errorMessage === 'string' ? raw.errorMessage.trim() : undefined;
     const projectText = (text: unknown): unknown => {
       if (raw.role !== 'assistant') return undefined;
@@ -93,7 +100,7 @@ export function projectRetryFailureMessages<T>(messages: T[], hiddenRunIds: Read
       if (errorMessage !== undefined && (trimmed === errorMessage || trimmed === `Error: ${errorMessage}`)) {
         return undefined;
       }
-      if (nativeTerminalError) {
+      if (nativeTerminalError || (checking && !identifiedMessage)) {
         if (isKnownAutomaticRetryFailureCopy(text)) return undefined;
         return stripNativeFailureFromTerminalText(text);
       }

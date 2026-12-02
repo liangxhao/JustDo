@@ -70,4 +70,23 @@ describe('automatic error retry presentation subscription', () => {
     expect(f.remove).toHaveBeenCalledOnce();
   });
 
+  it('releases provisional suppression on an exact live decision while the first read is pending', () => {
+    let publish!: (value: AutomaticErrorRetryPresentation) => void;
+    const controller = new AutomaticErrorRetryPresentationController(vi.fn(), () => ({
+      getAutomaticErrorRetry: () => new Promise(() => {}),
+      onAutomaticErrorRetryChanged: listener => { publish = listener; return () => {}; },
+    }));
+    controller.selectSession('session');
+    expect(controller.checkingRuns(binding, [failure], null).has('run')).toBe(true);
+
+    const final = snapshot({ phase: Phase.Failed });
+    final.runs[0].disposition = Disposition.Final;
+    publish(final);
+
+    expect(controller.hydrating).toBe(true);
+    expect(controller.checkingRuns(binding, [failure], null).size).toBe(0);
+    expect(controller.hiddenRuns(binding, [failure], null).size).toBe(0);
+    controller.dispose();
+  });
+
 });

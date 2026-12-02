@@ -28,6 +28,7 @@ import {
 import {
   toSanitizedMarkdownHtml,
   toStreamingMarkdownHtml,
+  toStreamingMarkdownHtmlParts,
 } from '@/libs/openclaw-chat/components/markdown/markdown';
 import { renderChatAvatar } from '@/libs/openclaw-chat/components/message/chat-avatar';
 import type { OpenMessageFileLink } from '@/libs/openclaw-chat/message-actions';
@@ -62,6 +63,8 @@ export type UserMessageStatus = {
 
 type MessageRenderOptions = {
   disclosureOwner?: string;
+  readingAnchor?: string;
+  streamingAssistant?: boolean;
   searchQuery?: string;
   showFooter?: boolean;
   showAvatar?: boolean;
@@ -97,7 +100,7 @@ type MessageRenderOptions = {
 
 type AssistantTimelineContentOptions = Pick<
   MessageRenderOptions,
-  'onSpeak' | 'showAvatar' | 'speechState' | 'workingDirectory' | 'sessionKey' | 'assistantAvatar' | 'onOpenFile'
+  'onSpeak' | 'showAvatar' | 'speechState' | 'workingDirectory' | 'sessionKey' | 'assistantAvatar' | 'onOpenFile' | 'readingAnchor'
 > & {
   key: string;
   timestamp: number;
@@ -838,6 +841,10 @@ function renderOrderedBubble(
           }
           if (item.type === 'text') {
             if (!item.text) return nothing;
+            const markdownOptions = { allowDetails: true, fileLinks };
+            const { stable, tail } = streaming
+              ? toStreamingMarkdownHtmlParts(item.text, markdownOptions)
+              : { stable: toSanitizedMarkdownHtml(item.text, markdownOptions), tail: '' };
             return html`
               <div
                 class="chat-bubble__text markdown-content"
@@ -846,7 +853,7 @@ function renderOrderedBubble(
                   disclosureOwner ? JSON.stringify([disclosureOwner, bubbleIndex, index]) : nothing
                 }
               >
-                ${unsafeHTML((streaming ? toStreamingMarkdownHtml : toSanitizedMarkdownHtml)(item.text, { allowDetails: true, fileLinks }))}
+                ${unsafeHTML(stable)}${tail ? unsafeHTML(tail) : nothing}
               </div>
             `;
           }
@@ -899,25 +906,25 @@ export function renderMessageBlock(
     );
   const showAvatar = opts?.showAvatar ?? true;
   const isContinuation = !showAvatar;
-  const speechText =
-    group.role === 'assistant'
-      ? group.messages
-          .map(message => extractTextCached(message.message)?.trim() ?? '')
-          .filter(Boolean)
-          .join('\n\n')
-      : '';
   let speechMessageIndex = -1;
-  group.messages.forEach((message, index) => {
-    if (extractTextCached(message.message)?.trim()) speechMessageIndex = index;
-  });
-  const speechAction = renderSpeechButton(group.key, speechText, opts);
+  const speechParts: string[] = [];
+  if (group.role === 'assistant' && opts?.onSpeak) {
+    group.messages.forEach((message, index) => {
+      const text = extractTextCached(message.message)?.trim();
+      if (!text) return;
+      speechMessageIndex = index;
+      speechParts.push(text);
+    });
+  }
+  const speechAction = renderSpeechButton(group.key, speechParts.join('\n\n'), opts);
 
   return html`
     <div
       class=${`chat-group chat-group--${role} chat-group--content${
         isContinuation ? ' chat-group--continuation' : ''
-      }`}
+      }${opts?.streamingAssistant ? ' chat-group--streaming' : ''}`}
       data-group-key=${group.key}
+      data-reading-anchor=${opts?.readingAnchor ?? nothing}
     >
       <div class="chat-group__avatar">${showAvatar ? avatar : nothing}</div>
       <div class="chat-group__content">
@@ -1013,11 +1020,21 @@ function renderSingleMessage(
       opts?.sessionKey,
     );
   }
+  const streaming = opts?.streamingAssistant ?? false;
+  const rawContent = (message as { content?: unknown }).content;
+  if (streaming && typeof rawContent === 'string' && !rawContent.trim()) {
+    return renderReadingIndicator();
+  }
+  // An unfinished Markdown block needs its original trailing line breaks.
+  const assistant = streaming && typeof rawContent === 'string' &&
+    normalized.content.every(item => item.type === 'text')
+    ? { ...normalized, content: [{ type: 'text' as const, text: rawContent }] }
+    : normalized;
   return html`<div
     data-quote-source
     data-assistant-entry=${identity?.kind === 'openclaw-id' ? identity.value : nothing}
   >
-    ${renderAssistantMessage(normalized, message, opts?.workingDirectory, trailingAction, disclosureOwner, false, Boolean(opts?.onOpenFile), opts?.sessionKey)}
+    ${renderAssistantMessage(assistant, message, opts?.workingDirectory, trailingAction, disclosureOwner, streaming, Boolean(opts?.onOpenFile), opts?.sessionKey)}
   </div>`;
 }
 
@@ -1170,19 +1187,6 @@ export function renderAssistantTimelineContent(
   text: string,
   opts: AssistantTimelineContentOptions,
 ): TemplateResult {
-  if (opts.streaming) {
-    return html`<div data-quote-source>
-      ${renderStreamingGroup(text, opts.timestamp, null, {
-        showAvatar: opts.showAvatar,
-        assistantAvatar: opts.assistantAvatar,
-        disclosureOwner: opts.key,
-        onOpenFile: opts.onOpenFile,
-        workingDirectory: opts.workingDirectory,
-        sessionKey: opts.sessionKey,
-      })}
-    </div>`;
-  }
-
   return renderMessageBlock(
     {
       kind: 'group',
@@ -1193,24 +1197,26 @@ export function renderAssistantTimelineContent(
           key: `${opts.key}:message`,
           message: {
             role: 'assistant',
-            content: text,
+            content: opts.streaming ? partitionTaggedReasoning(text).text : text,
             timestamp: opts.timestamp,
           },
         },
       ],
       timestamp: opts.timestamp,
-      isStreaming: false,
+      isStreaming: opts.streaming,
     },
     {
       showAvatar: opts.showAvatar,
       assistantAvatar: opts.assistantAvatar,
       showFooter: false,
-      speechState: opts.speechState,
-      onSpeak: opts.onSpeak,
+      speechState: opts.streaming ? undefined : opts.speechState,
+      onSpeak: opts.streaming ? undefined : opts.onSpeak,
       workingDirectory: opts.workingDirectory,
       sessionKey: opts.sessionKey,
       onOpenFile: opts.onOpenFile,
       disclosureOwner: opts.key,
+      readingAnchor: opts.readingAnchor,
+      streamingAssistant: opts.streaming,
     },
   ) as TemplateResult;
 }

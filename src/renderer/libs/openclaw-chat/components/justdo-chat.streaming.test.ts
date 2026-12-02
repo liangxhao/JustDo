@@ -132,7 +132,7 @@ describe('justdo-chat direct-property streaming', () => {
     await vi.advanceTimersByTimeAsync(650);
     await chat.updateComplete;
     expect(shadow.querySelector('.process-live--tool .process-summary__tool')).toBe(liveRow);
-    expect(shadow.querySelector('.process-live--preview')).toBeNull();
+    expect(shadow.querySelector('.process-tool-preview-layout')).toBeNull();
     expect(status.classList.contains('process-summary__tool-status--running')).toBe(true);
     expect(status.getAttribute('aria-label')).toBe(i18nService.t('coworkToolRunning'));
 
@@ -950,6 +950,39 @@ describe('justdo-chat direct-property streaming', () => {
 });
 
 describe('justdo-chat assistant stream rendering', () => {
+  test('returns keyboard focus to the process entry when the focused live summary folds', async () => {
+    const frames = createAnimationFrameHarness();
+    const transcript = createChatTranscriptState('agent:main:focus-test');
+    const turn = beginAssistantTurn(transcript, { runId: 'focus-run', startedAt: 1_000 }, {
+      now: () => 1_000, createId: prefix => `${prefix}-1`,
+    });
+    turn.items.push({
+      type: 'thinking', id: 'focus-thinking', runId: turn.runId, status: 'completed',
+      firstSeq: 1, lastSeq: 1, startedAt: 1_001, updatedAt: 1_001, text: 'Reviewing the process.',
+    }, {
+      type: 'content', id: 'focus-answer', runId: turn.runId, status: 'completed', sourceMode: 'snapshot',
+      firstSeq: 2, lastSeq: 2, startedAt: 1_002, updatedAt: 1_002, text: 'Review finished.',
+    });
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.messages = [{ role: 'user', content: 'Review the process.' }];
+    chat.activeTurn = turn;
+    chat.isStreaming = true;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const root = chat.shadowRoot!;
+    const original = root.querySelector<HTMLElement>('.process-summary-group > summary')!;
+    original.focus();
+    expect(root.activeElement).toBe(original);
+
+    chat.activeTurn = { ...turn, status: 'final', endedAt: 1_004 };
+    chat.isStreaming = false;
+    await chat.updateComplete;
+
+    expect(original.isConnected).toBe(false);
+    expect(root.activeElement).toBe(root.querySelector('.completed-process > summary'));
+  });
+
   test.each(['result-only', 'assistant-call'] as const)(
     'shows delayed Thinking before a recovered %s Tool before its live start arrives',
     async source => {

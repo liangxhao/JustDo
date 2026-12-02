@@ -21,6 +21,26 @@ function messageBubble(role: 'user' | 'assistant', text: string): TemplateResult
 }
 
 describe('shared Markdown rendering in chat bubbles', () => {
+  test('retains existing Markdown during a tail update and the answer body at completion', () => {
+    const host = document.createElement('div');
+    const show = (text: string, streaming: boolean) => render(renderAssistantTimelineContent(text, {
+      key: 'live-answer', timestamp: 1, streaming,
+    }), host);
+
+    show('**Answer heading**\n\nInitial', true);
+    const body = host.querySelector('.chat-bubble__text');
+    const heading = body?.querySelector('p');
+    expect(heading?.textContent).toBe('Answer heading');
+    show('**Answer heading**\n\nInitial tail is longer.', true);
+    expect(body?.querySelector('p')).toBe(heading);
+    expect(body?.textContent).toContain('Initial tail is longer.');
+
+    show('**Answer heading**\n\nInitial tail is longer.', false);
+    expect(host.querySelector('.chat-bubble__text')).toBe(body);
+    expect(host.querySelector('.chat-group--streaming')).toBeNull();
+    expect(body?.querySelectorAll('p')).toHaveLength(2);
+  });
+
   test.each([false, true])('hides inline reasoning in assistant bodies (streaming: %s)', streaming => {
     const host = document.createElement('div');
     const source = '<think>PRIVATE_THOUGHT</think>Public answer with `<think>literal</think>`.';

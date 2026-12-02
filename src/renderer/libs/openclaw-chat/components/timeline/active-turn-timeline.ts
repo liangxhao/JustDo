@@ -6,6 +6,7 @@ import './terminal-error-message';
 
 import { PRODUCT_NAME } from '@shared/productMetadata';
 import { html, nothing, type TemplateResult } from 'lit';
+import { ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import type { OpenMessageFileLink } from '@/libs/openclaw-chat/message-actions';
@@ -892,6 +893,8 @@ export function renderTimelineItem(
     sessionKey?: string;
     readToolImage?: ToolImageArtifactReader;
     withinCompletedProcess?: boolean;
+    onProcessSummaryRender?: (element?: Element) => void;
+    readingAnchor?: string;
   },
   renderProcessItems?: (
     items: readonly (ThinkingItem | ToolItem)[],
@@ -984,7 +987,7 @@ export function renderTimelineItem(
     return renderAssistantTimelineRow(
       html`
         <section
-          class=${`process-live process-live--tool${preview ? ' process-live--preview' : ''}`}
+          class="process-live process-live--tool"
           style=${toolNestingStyle(item.kind === 'live-process' ? item.toolDepth : undefined)}
           data-live-process-id=${tool.id}
         >
@@ -1007,6 +1010,14 @@ export function renderTimelineItem(
   if (item.kind === 'process-summary') {
     const { items: ordered, depths } = projectProcessNesting(item.items);
     const tail = ordered[ordered.length - 1];
+    let lastTool: ToolItem | undefined;
+    for (let index = ordered.length - 1; index >= 0; index--) {
+      const process = ordered[index];
+      if (process.type === 'tool') {
+        lastTool = process;
+        break;
+      }
+    }
     const renderProcess = (process: ThinkingItem | ToolItem) => renderProcessItem(
       process, depths, editDiffModes, onEditDiffModeChange, renderThinking,
       contentOptions?.sessionKey, contentOptions?.readToolImage,
@@ -1022,13 +1033,16 @@ export function renderTimelineItem(
     }
     return renderAssistantTimelineRow(
       html`
-        <details class="process-summary-group" ?open=${expanded}>
+        <details class="process-summary-group" ?open=${expanded} ${ref(contentOptions?.onProcessSummaryRender)}>
           <summary
             role="button"
             @click=${(event: Event) => event.preventDefault()}
             class="process-summary"
             data-process-summary-key=${item.key}
             data-process-summary-tail=${tail ? JSON.stringify([tail.type, tail.id]) : nothing}
+            data-process-summary-last-tool=${lastTool
+              ? JSON.stringify([lastTool.runId, lastTool.toolCallId])
+              : nothing}
             aria-expanded=${expanded}
           >
             ${renderSummaryMetrics(item)}

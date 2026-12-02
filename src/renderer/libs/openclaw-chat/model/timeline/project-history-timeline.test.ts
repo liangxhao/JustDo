@@ -575,6 +575,21 @@ describe('projectPersistedTimeline', () => {
     ]);
   });
 
+  test.each([
+    { label: 'empty content', content: [] },
+    { label: 'tool only', content: [{ type: 'toolcall', toolCallId: 'call', name: 'read' }] },
+  ])(
+    'preserves transcript media when structured content has no visible body ($label)', ({ content }) => {
+      const message = { role: 'assistant', content,
+        MediaPaths: ['C:\\openclaw\\media\\report.pdf'], MediaTypes: ['application/pdf'] };
+
+      const projected = projectPersistedTimeline([message]);
+      expect(projected.find(item => item.kind === 'history-message')).toMatchObject({
+        kind: 'history-message', message: { content: [], MediaPaths: message.MediaPaths },
+      });
+    },
+  );
+
   test('keeps reused Tool call ids isolated by run', () => {
     const result = projectPersistedTimeline([
       {

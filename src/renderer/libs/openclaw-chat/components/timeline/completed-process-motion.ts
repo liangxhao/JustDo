@@ -1,3 +1,5 @@
+import type { ThinkingItem, ToolItem } from '../../model/chat-transcript-state';
+import type { ProcessSummaryTimelineItem } from '../../model/timeline/project-turn-items';
 import type {
   CompletedProcessTimelineItem,
   SourceTimelineItem,
@@ -13,9 +15,13 @@ const SOURCE_SELECTOR = [
   '[data-message-disclosure-owner]',
   '[data-live-process-id]',
   '[data-inline-process-id]',
+  'details[data-tool-identity]',
 ].join(',');
 
+type FoldGroup = CompletedProcessTimelineItem | ProcessSummaryTimelineItem;
+
 interface SourceBounds {
+  element: HTMLElement;
   top: number;
   bottom: number;
   visible: boolean;
@@ -33,11 +39,21 @@ interface PendingFold {
 }
 
 interface ProcessGroup {
+  kind: FoldGroup['kind'];
+  rowIdentity: string;
   sources: ReadonlySet<string>;
   element: HTMLDetailsElement | null;
   expanded: boolean;
   pending: PendingFold | null;
   ref: (element?: Element) => void;
+}
+
+interface AnswerHandoffSource {
+  anchor: { key: string; displayKey: string };
+  answer: HTMLElement;
+  row: HTMLElement;
+  size: number;
+  deadline: number | null;
 }
 
 function processIdentity(type: string, id: string): string {
@@ -48,16 +64,26 @@ function rowIdentity(key: string): string {
   return JSON.stringify(['row', key]);
 }
 
+function toolIdentity(runId: string, callId: string): string {
+  return JSON.stringify(['tool-call', runId, callId]);
+}
+
+function addProcessIdentities(identities: Set<string>, process: ThinkingItem | ToolItem): void {
+  identities.add(processIdentity(process.type, process.id));
+  if (process.type === 'tool' && process.runId && process.toolCallId) {
+    identities.add(toolIdentity(process.runId, process.toolCallId));
+  }
+}
+
 function sourceIdentities(items: readonly SourceTimelineItem[]): Set<string> {
   const identities = new Set<string>();
   for (const item of items) {
     identities.add(rowIdentity(item.key));
     if (item.kind === 'process-summary') {
-      for (const process of item.items)
-        identities.add(processIdentity(process.type, process.id));
+      for (const process of item.items) addProcessIdentities(identities, process);
     } else if ('item' in item &&
       (item.item.type === 'thinking' || item.item.type === 'tool')) {
-      identities.add(processIdentity(item.item.type, item.item.id));
+      addProcessIdentities(identities, item.item);
     }
   }
   return identities;
@@ -67,6 +93,18 @@ function elementIdentities(element: HTMLElement): string[] {
   const identities: string[] = [];
   const key = element.dataset.historyKey ?? element.dataset.processSummaryKey;
   if (key) identities.push(rowIdentity(key));
+  const toolCall = element.dataset.toolIdentity ?? element.dataset.processSummaryLastTool;
+  if (toolCall) {
+    try {
+      const identity: unknown = JSON.parse(toolCall);
+      if (Array.isArray(identity) && identity.length === 2 &&
+        typeof identity[0] === 'string' && identity[0] && typeof identity[1] === 'string' && identity[1]) {
+        identities.push(toolIdentity(identity[0], identity[1]));
+      }
+    } catch {
+      // An invalid tool marker cannot identify a source row.
+    }
+  }
   if (element.dataset.processSummaryTail) {
     try {
       const tail: unknown = JSON.parse(element.dataset.processSummaryTail);
@@ -109,15 +147,27 @@ function insideHiddenDisclosure(element: HTMLElement): boolean {
   return false;
 }
 
-/** Animates only an already visible flat process becoming a new disclosure. */
+/** Bridges the layout while previously visible process rows move into a disclosure. */
 export class CompletedProcessMotion {
   private scope: string | null = null;
   private readonly groups = new Map<string, ProcessGroup>();
   private readonly seenGroups = new Set<string>();
   private readonly consumedSources = new Set<string>();
-  private sources = new Map<string, SourceBounds>();
+  private readonly sources = new Map<string, SourceBounds>();
+  private readonly flatSources = new Map<string, SourceBounds>();
+  private readonly answerHandoffSources = new Map<string, AnswerHandoffSource>();
+  private readonly approvedAnswerHandoffs = new Map<string, { source: AnswerHandoffSource; historyKey: string }>();
 
   constructor(private readonly host: HTMLElement) {}
+
+  get pendingAnswerHandoffs(): AnswerHandoffSource['anchor'][] {
+    return [...this.answerHandoffSources.values()].map(source => source.anchor);
+  }
+
+  approveAnswerHandoff(anchorKey: string, historyKey: string, processKey: string): void {
+    const source = this.answerHandoffSources.get(anchorKey);
+    if (source) this.approvedAnswerHandoffs.set(rowIdentity(processKey), { source, historyKey });
+  }
 
   reset(scope: string | null): void {
     if (this.scope === scope) return;
@@ -126,39 +176,80 @@ export class CompletedProcessMotion {
     this.seenGroups.clear();
     this.consumedSources.clear();
     this.sources.clear();
+    this.flatSources.clear();
+    this.answerHandoffSources.clear();
+    this.approvedAnswerHandoffs.clear();
     this.scope = scope;
   }
 
   capture(root: ParentNode): void {
-    this.sources = new Map();
+    this.sources.clear();
+    this.flatSources.clear();
+    this.answerHandoffSources.clear();
+    this.approvedAnswerHandoffs.clear();
     if (this.scope === null || !this.host.isConnected) return;
     for (const group of this.groups.values()) {
       if (group.pending) this.measurePending(group.pending);
     }
     const viewport = this.host.getBoundingClientRect();
+    const rowBounds = new Map<Element, DOMRect>();
     for (const element of root.querySelectorAll<HTMLElement>(SOURCE_SELECTOR)) {
       if (element.closest('.completed-process') || insideHiddenDisclosure(element)) continue;
       // Native takeover can retain only an inner process ID. Its displayed source
       // still includes the enclosing summary's header, padding and open contents.
-      const source = element.closest<HTMLElement>('.process-summary-group') ?? element;
+      const enclosingSummary = element.closest<HTMLElement>('.process-summary-group');
+      const source = enclosingSummary ?? element;
       const row = source.closest<HTMLElement>('.history-viewport-row, .chat-group') ?? source;
-      const bounds = row.getBoundingClientRect();
+      let bounds = rowBounds.get(row);
+      if (!bounds) {
+        bounds = row.getBoundingClientRect();
+        rowBounds.set(row, bounds);
+      }
       if (bounds.height <= 0) continue;
-      for (const identity of elementIdentities(element))
-        this.sources.set(identity, {
-          top: bounds.top,
-          bottom: bounds.bottom,
-          visible: bounds.bottom > viewport.top && bounds.top < viewport.bottom,
-        });
+      const sourceBounds = { element: row, top: bounds.top, bottom: bounds.bottom,
+        visible: bounds.bottom > viewport.top && bounds.top < viewport.bottom };
+      const flat = !enclosingSummary && element.closest('[data-live-process-id]');
+      for (const identity of elementIdentities(element)) {
+        this.sources.set(identity, sourceBounds);
+        if (flat) this.flatSources.set(identity, sourceBounds);
+      }
+    }
+    this.captureAnswerHandoffs(root, viewport, rowBounds);
+  }
+
+  private captureAnswerHandoffs(root: ParentNode, viewport: DOMRect, rowBounds: Map<Element, DOMRect>): void {
+    for (const group of this.groups.values()) {
+      const details = group.element;
+      const pending = group.pending;
+      if (group.kind !== 'process-summary' || !pending || !details || details.open) continue;
+      const row = details.closest<HTMLElement>('.chat-container > .chat-group--timeline');
+      const answer = row?.nextElementSibling as HTMLElement | null;
+      if (!row || !answer?.matches('.chat-group--content[data-reading-anchor][data-group-key]')) continue;
+      const key = answer.dataset.readingAnchor;
+      const displayKey = answer.dataset.groupKey;
+      if (!key || !displayKey) continue;
+      const bounds = rowBounds.get(row) ?? row.getBoundingClientRect();
+      if (bounds.height <= 0 || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) continue;
+      this.answerHandoffSources.set(key, { anchor: { key, displayKey }, answer, row, size: bounds.height, deadline: pending.deadline });
+    }
+    if (!this.answerHandoffSources.size) return;
+    const unique = new Set<string>();
+    for (const row of root.querySelectorAll<HTMLElement>('[data-reading-anchor]')) {
+      const key = row.dataset.readingAnchor;
+      if (!key) continue;
+      if (unique.has(key)) this.answerHandoffSources.delete(key);
+      unique.add(key);
     }
   }
 
-  ref(item: CompletedProcessTimelineItem, expanded: boolean): (element?: Element) => void {
-    const key = item.key;
-    const sources = sourceIdentities(item.items);
+  ref(item: FoldGroup, expanded: boolean): (element?: Element) => void {
+    const key = JSON.stringify([item.kind, item.key]);
+    const sources = sourceIdentities(item.kind === 'completed-process' ? item.items : [item]);
     let group = this.groups.get(key);
     if (!group) {
       const registration: ProcessGroup = {
+        kind: item.kind,
+        rowIdentity: rowIdentity(item.key),
         sources: new Set(),
         element: null,
         expanded,
@@ -179,30 +270,13 @@ export class CompletedProcessMotion {
       this.groups.set(key, group);
     }
     group.sources = sources;
-    // Native history can change the outer key while retaining the exact sources.
-    if (!group.pending && !expanded) {
-      for (const previous of this.groups.values()) {
-        const pending = previous.pending;
-        if (previous === group || !pending ||
-          ![...sources].some(source => previous.sources.has(source))) continue;
-        if (pending.deadline !== null && pending.deadline <= pending.window.performance.now()) {
-          this.stop(previous);
-          continue;
-        }
-        this.suspend(pending);
-        this.clearTransient(pending.element);
-        pending.element = null;
-        group.pending = pending;
-        previous.pending = null;
-        break;
-      }
-    }
     group.expanded = expanded;
     if (expanded) this.stop(group);
     return group.ref;
   }
 
   afterRender(): void {
+    this.transferReplacedFolds();
     for (const [key, group] of this.groups) {
       const details = group.element;
       if (!details?.isConnected) {
@@ -215,24 +289,73 @@ export class CompletedProcessMotion {
         this.remember(key, group);
         continue;
       }
-      if (group.pending) {
+      const removedFlatRows = group.kind === 'process-summary'
+        ? [...group.sources].flatMap(identity => {
+          const bound = this.flatSources.get(identity);
+          return bound && !bound.element.isConnected ? [bound] : [];
+        })
+        : [];
+      const hasVisibleRemovedRows = removedFlatRows.some(bound => bound.visible);
+      if (group.pending && !hasVisibleRemovedRows) {
         this.remember(key, group);
         if (group.pending.element !== details)
           this.stage(group, group.pending.extent, group.pending);
         continue;
       }
-      if (this.seenGroups.has(key)) continue;
-      const bounds = [...group.sources]
-        .filter(identity => !this.consumedSources.has(identity))
-        .flatMap(identity => this.sources.get(identity) ?? []);
+      if (this.seenGroups.has(key) && !hasVisibleRemovedRows) continue;
+      const existingSummary = this.sources.get(group.rowIdentity);
+      const bounds = group.kind === 'process-summary'
+        ? hasVisibleRemovedRows ? [...removedFlatRows, ...(existingSummary ? [existingSummary] : [])] : []
+        : [...group.sources].filter(identity => !this.consumedSources.has(identity))
+          .flatMap(identity => this.sources.get(identity) ?? []);
       this.remember(key, group);
-      if (!bounds.some(bound => bound.visible) ||
-        details.parentElement?.closest('details:not([open])')) continue;
+      if (details.parentElement?.closest('details:not([open])')) continue;
+      if (!bounds.some(bound => bound.visible)) {
+        if (group.kind === 'completed-process') this.continueAnswerHandoff(group, details);
+        continue;
+      }
       const extent = Math.max(...bounds.map(bound => bound.bottom)) -
         Math.min(...bounds.map(bound => bound.top));
+      this.stop(group);
       this.stage(group, extent);
     }
     this.sources.clear();
+    this.flatSources.clear();
+    this.answerHandoffSources.clear();
+    this.approvedAnswerHandoffs.clear();
+  }
+
+  private continueAnswerHandoff(group: ProcessGroup, details: HTMLDetailsElement): void {
+    const approved = this.approvedAnswerHandoffs.get(group.rowIdentity);
+    if (!approved || approved.source.row.isConnected || approved.source.answer.isConnected) return;
+    const row = details.closest('.history-viewport-row') ?? details;
+    const next = row.nextElementSibling;
+    const answer = (next?.matches('.history-viewport-row') ? next.firstElementChild : next) as HTMLElement | null;
+    if (answer?.dataset.historyKey !== approved.historyKey ||
+      answer.dataset.readingAnchor !== approved.source.anchor.key) return;
+    // The neighboring section occupies the same place before a proven answer.
+    // This carries its layout only, without identifying any reasoning blocks.
+    const { size, deadline } = approved.source;
+    this.stage(group, size, { size, deadline });
+  }
+
+  private transferReplacedFolds(): void {
+    // Wait for the DOM commit: an overlapping group may still be mounted.
+    for (const previous of this.groups.values()) {
+      const pending = previous.pending;
+      if (!pending || previous.element?.isConnected ||
+        (pending.deadline !== null && pending.deadline <= pending.window.performance.now())) continue;
+      const replacements = [...this.groups.values()].filter(group =>
+        group.kind === previous.kind && group.element?.isConnected && !group.element.open &&
+        !group.expanded && !group.pending && [...group.sources].some(source => previous.sources.has(source)),
+      );
+      if (replacements.length !== 1) continue;
+      this.suspend(pending);
+      this.clearTransient(pending.element);
+      pending.element = null;
+      replacements[0].pending = pending;
+      previous.pending = null;
+    }
   }
 
   cancel(details: HTMLDetailsElement): void {
@@ -246,10 +369,12 @@ export class CompletedProcessMotion {
 
   private remember(key: string, group: ProcessGroup): void {
     this.seenGroups.add(key);
-    for (const source of group.sources) this.consumedSources.add(source);
+    if (group.kind === 'completed-process') {
+      for (const source of group.sources) this.consumedSources.add(source);
+    }
   }
 
-  private stage(group: ProcessGroup, extent: number, retained?: PendingFold): void {
+  private stage(group: ProcessGroup, extent: number, retained?: Pick<PendingFold, 'size' | 'deadline'>): void {
     const details = group.element;
     const ownerWindow = this.host.ownerDocument.defaultView;
     const css = (ownerWindow as (Window & typeof globalThis) | null)?.CSS;
@@ -259,11 +384,14 @@ export class CompletedProcessMotion {
       return;
     }
     const targetSize = details.getBoundingClientRect().height;
+    const targetRowSize = group.kind === 'process-summary'
+      ? details.closest('.chat-group')?.getBoundingClientRect().height ?? targetSize
+      : targetSize;
     const size = retained?.size ?? extent;
     const duration = retained?.deadline === null || retained?.deadline === undefined
       ? COLLAPSE_DURATION_MS
       : Math.max(0, retained.deadline - ownerWindow.performance.now());
-    if (size <= 0 || targetSize <= 0 || Math.abs(size - targetSize) < 0.5 || duration <= 0) {
+    if (size <= 0 || targetSize <= 0 || Math.abs(size - targetRowSize) < 0.5 || duration <= 0) {
       this.stop(group);
       return;
     }

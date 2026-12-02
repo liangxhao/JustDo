@@ -86,7 +86,7 @@ function setup(count = 1_000, options: {
   const ref = (value: HistoryViewportHandle | null) => {
     handle = value;
   };
-  const commit = (scope = 'native-session') =>
+  const commit = (scope = 'native-session', readingAnchorKey?: string) =>
     render(
       historyViewport({
         items,
@@ -96,6 +96,7 @@ function setup(count = 1_000, options: {
         scope,
         retainedLayouts: options.retainedLayouts,
         follow: () => follow,
+        readingAnchorKey,
         isDraggingScrollbar: () => dragging,
         beforeCommit: before,
         afterCommit: after,
@@ -182,6 +183,26 @@ test('retains the actual reading node when older rows are prepended', () => {
   fixture.commit();
   expect(fixture.rows()).toContain(reading);
   expect(reading.isConnected).toBe(true);
+});
+
+test('mounts only the off-window handoff row alongside the normal visible range', () => {
+  const fixture = setup();
+  fixture.setFollow(false);
+  fixture.host.dispatchEvent(new Event('scroll'));
+  fixture.flush();
+  const normalRows = fixture.rows();
+  const button = normalRows[0].querySelector('button')!;
+  button.focus();
+
+  fixture.commit('native-session', 'row-950');
+  const handoff = fixture.rows().find(row => row.dataset.historyKey === 'row-950');
+  expect(handoff).toBeDefined();
+  expect(fixture.rows()).toEqual([...normalRows, handoff]);
+  expect(document.activeElement).toBe(button);
+  expect(fixture.list.querySelector('[data-viewport-edge="gap"]')).not.toBeNull();
+
+  fixture.flush();
+  expect(fixture.rows()).toEqual(normalRows);
 });
 
 test('materializes explicit targets and relinquishes that pin to real scrolling input', () => {

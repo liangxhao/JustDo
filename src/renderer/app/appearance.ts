@@ -222,10 +222,6 @@ export const applyAppearanceConfig = (
     usesDocumentLayout ? '44px' : '0px',
   );
   root.style.setProperty(
-    '--justdo-active-turn-footer-margin-top',
-    usesDocumentLayout ? `${DOCUMENT_FOOTER_GAPS[appearance.messageDensity]}px` : '8px',
-  );
-  root.style.setProperty(
     '--justdo-code-white-space',
     appearance.wrapCodeBlocks ? 'pre-wrap' : 'pre',
   );

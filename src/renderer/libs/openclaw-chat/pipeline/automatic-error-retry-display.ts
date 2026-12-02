@@ -12,6 +12,11 @@ export function isRetryFailurePreview(item: TurnItem): boolean {
     isKnownAutomaticRetryFailureCopy(item.text);
 }
 
+export function isRetryFailureTurn(turn: AssistantTurn): boolean {
+  return turn.status === 'error' || (turn.status === 'running' &&
+    turn.items.some(item => item.runId === turn.runId && isRetryFailurePreview(item)));
+}
+
 export function projectRetryFailureTurn(turn: AssistantTurn | null, hiddenRunIds: ReadonlySet<string>): AssistantTurn | null {
   if (!turn || !hiddenRunIds.has(turn.runId)) return turn;
   if (turn.status === 'running') {
@@ -33,22 +38,22 @@ export function projectRetryWaitingItem(
   presentation: AutomaticErrorRetryPresentation | undefined,
   turn: AssistantTurn | null,
   timeline: readonly ActiveTurnTimelineItem[],
-  holdCutoffNotice: boolean,
+  checkingFailure: boolean,
 ): WaitingTimelineItem | undefined {
   const key = `waiting:${turn?.runId ?? 'pending-turn'}`;
   const checking: WaitingTimelineItem = { kind: 'waiting', key, labelKey: 'coworkErrorRetryChecking' };
-  const cutoff = holdCutoffNotice ? checking : undefined;
-  if (!presentation) return cutoff;
+  const heldFailure = checkingFailure ? checking : undefined;
+  if (!presentation) return heldFailure;
   const activity = timeline.find(item => item.kind === 'waiting')?.activity;
   const liveRunId = turn?.status === 'running' ? turn.runId : activity?.runId;
-  if (liveRunId && !presentation.runs.some(run => run.runId === liveRunId)) return cutoff;
+  if (liveRunId && !presentation.runs.some(run => run.runId === liveRunId)) return heldFailure;
 
   const launching = presentation.phase === Phase.Preparing || presentation.phase === Phase.Running;
   if (launching || presentation.phase === Phase.Unknown) {
     const successorId = presentation.runs[presentation.runs.length - 1]?.runId;
     const terminal = launching && turn && turn.runId === successorId && turn.status !== 'running';
     const hasNativeProgress = activity && activity.runId === successorId && activity.stage !== 'starting';
-    if (terminal || hasNativeProgress) return cutoff;
+    if (terminal || hasNativeProgress) return heldFailure;
   }
 
   const retryAt = presentation.phase === Phase.Checking && Number.isSafeInteger(presentation.retryAt)

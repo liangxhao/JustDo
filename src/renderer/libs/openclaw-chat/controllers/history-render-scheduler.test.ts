@@ -54,6 +54,21 @@ test('prepends a page in bounded commits from the retained anchor towards older 
   expect(update).toHaveBeenCalled();
 });
 
+test('includes the handoff answer in the current batch without presenting the intervening rows', () => {
+  const { scheduler, commit, frame } = setup();
+  scheduler.select(rows(0, 50), 'session');
+  commit();
+  const target = rows(0, 150);
+
+  const first = scheduler.select(target, 'session', false, 'row-149');
+  expect(first).toEqual([...rows(0, 58), ...rows(149, 150)]);
+  expect(scheduler.isPending).toBe(true);
+
+  commit();
+  frame();
+  expect(scheduler.select(target, 'session')).toEqual([...rows(0, 66), ...rows(149, 150)]);
+});
+
 test('supersedes an unfinished older page with newer navigation and never commits retired rows', () => {
   const { scheduler, frames, commit, frame } = setup();
   scheduler.select(rows(100, 150), 'session');

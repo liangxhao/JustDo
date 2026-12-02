@@ -5,7 +5,7 @@ import {
 } from '@shared/cowork/automaticErrorRetry';
 
 import type { AssistantTurn } from '../model/chat-transcript-state';
-import { isRetryFailureMessage, isRetryFailurePreview, retryMessageRunId } from '../pipeline/automatic-error-retry-display';
+import { isRetryFailureMessage, isRetryFailureTurn, retryMessageRunId } from '../pipeline/automatic-error-retry-display';
 
 type Binding = { sessionKey: string; nativeSessionId: string | null };
 type RetryApi = {
@@ -18,6 +18,17 @@ type RetryApi = {
 };
 
 const HYDRATION_TIMEOUT_MS = 5_000;
+
+function failedRunIds(messages: unknown[], turn: AssistantTurn | null): Set<string> {
+  const runs = new Set<string>();
+  for (const message of messages) {
+    const runId = retryMessageRunId(message);
+    if (runId && isRetryFailureMessage(message)) runs.add(runId);
+  }
+  if (turn && isRetryFailureTurn(turn)) runs.add(turn.runId);
+  return runs;
+}
+
 /** View-owned metadata projection. Never changes transcript state or execution outcomes. */
 export class AutomaticErrorRetryPresentationController {
   private sessionId: string | null = null;
@@ -70,10 +81,8 @@ export class AutomaticErrorRetryPresentationController {
 
   hiddenRuns(binding: Binding, messages: unknown[], turn: AssistantTurn | null): ReadonlySet<string> {
     const hidden = new Set<string>();
-    if (!binding.nativeSessionId) return hidden;
-    const failedRuns = new Set(messages.filter(isRetryFailureMessage).map(retryMessageRunId));
-    if (turn && (turn.status === 'error' || (turn.status === 'running' &&
-        turn.items.some(item => item.runId === turn.runId && isRetryFailurePreview(item))))) failedRuns.add(turn.runId);
+    if (!binding.nativeSessionId || !this.snapshots.size) return hidden;
+    const failedRuns = failedRunIds(messages, turn);
     for (const snapshot of this.snapshots.values()) {
       for (const run of snapshot.runs) {
         if (run.sessionKey !== binding.sessionKey || run.nativeSessionId !== binding.nativeSessionId) continue;
@@ -84,6 +93,20 @@ export class AutomaticErrorRetryPresentationController {
       }
     }
     return hidden;
+  }
+
+  checkingRuns(binding: Binding, messages: unknown[], turn: AssistantTurn | null): ReadonlySet<string> {
+    if (!this.loading) return new Set();
+    const checking = failedRunIds(messages, turn);
+    // A live snapshot can settle the display before the initial read resolves.
+    for (const snapshot of this.snapshots.values()) {
+      for (const run of snapshot.runs) {
+        if (run.sessionKey === binding.sessionKey && run.nativeSessionId === binding.nativeSessionId) {
+          checking.delete(run.runId);
+        }
+      }
+    }
+    return checking;
   }
 
   progress(binding: Binding, hiddenRuns: ReadonlySet<string>): AutomaticErrorRetryPresentation | undefined {

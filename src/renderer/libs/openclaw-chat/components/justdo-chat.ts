@@ -52,6 +52,7 @@ import {
 } from '@/libs/openclaw-chat/components/timeline/disclosure-content';
 import { historyViewport, type HistoryViewportHandle } from '@/libs/openclaw-chat/components/timeline/history-viewport';
 import { runProgressLabelKey } from '@/libs/openclaw-chat/components/timeline/run-progress-label';
+import { WorkingTailMotion } from '@/libs/openclaw-chat/components/timeline/working-tail-motion';
 import { AutomaticErrorRetryPresentationController } from '@/libs/openclaw-chat/controllers/automatic-error-retry-presentation';
 import { ChatScrollController } from '@/libs/openclaw-chat/controllers/chat-scroll-controller';
 import { HistoryDisclosureState } from '@/libs/openclaw-chat/controllers/history-disclosure-state';
@@ -116,10 +117,12 @@ import {
   projectTurnItems,
 } from '@/libs/openclaw-chat/model/timeline/project-turn-items';
 import type {
+  CompletedProcessTimelineItem,
   VisibleTimelineItem,
   VisibleTimelineRow,
 } from '@/libs/openclaw-chat/model/timeline/timeline-avatar-state';
 import {
+  type IncrementalTimelineView,
   PersistedTimelineRenderCache,
   projectIncrementalTimelineView,
 } from '@/libs/openclaw-chat/model/timeline/timeline-render-cache';
@@ -133,11 +136,11 @@ import {
 } from '@/libs/openclaw-chat/model/turn/failed-run-message';
 import { projectWaitingStatus } from '@/libs/openclaw-chat/model/turn/run-activity';
 import {
-  isRetryFailureMessage,
-  isRetryFailurePreview,
+  isRetryFailureTurn,
   projectRetryFailureMessages,
   projectRetryFailureTurn,
   projectRetryWaitingItem,
+  retryMessageRunId,
 } from '@/libs/openclaw-chat/pipeline/automatic-error-retry-display';
 import { buildChatItems } from '@/libs/openclaw-chat/pipeline/build-chat-items';
 import { extractTextCached } from '@/libs/openclaw-chat/pipeline/message-extract';
@@ -205,6 +208,15 @@ const PROCESS_ROW_ESTIMATE_PX = 64;
 const MAX_SPEECH_AUDIO_BASE64_LENGTH = 64 * 1024 * 1024;
 const TOOL_PREVIEW_DISCLOSURE_SELECTOR = '.process-tool-preview-layout > details[data-tool-identity]';
 const EDIT_PATH_SEARCH_SELECTOR = '[data-tool-search-source="edit-path"]';
+
+type HistoryViewportName = 'history' | typeof FOLLOWING_HISTORY_VIEWPORT;
+
+interface HistoryAnswerMatch {
+  viewport: HistoryViewportName;
+  key: string;
+  enclosingProcess?: CompletedProcessTimelineItem;
+  precedingProcessKey?: string;
+}
 
 interface SearchDomMatch {
   node: Text;
@@ -440,6 +452,7 @@ export class JustDoChatElement extends LitElement {
     },
   );
   private readonly historyViewports = new Map<string, HistoryViewportHandle>();
+  private historyReadingHandoffKey?: string;
   private readonly processViewportLayouts = new Map<string, HistoryViewportWindow>();
   private historyPresentationRows: readonly VisibleTimelineRow[] = [];
   private readonly historyProcessIdentity = new HistoryProcessIdentity();
@@ -481,6 +494,7 @@ export class JustDoChatElement extends LitElement {
   );
   private readonly historyDisclosureState = new HistoryDisclosureState();
   private readonly completedProcessMotion = new CompletedProcessMotion(this);
+  private readonly workingTailMotion = new WorkingTailMotion();
   private readonly messageDisclosureState = new MessageDisclosureState();
   private renderStartedAt = 0;
   private readonly processSummaryTakeoverTracker = new ProcessSummaryTakeoverTracker();
@@ -498,7 +512,13 @@ export class JustDoChatElement extends LitElement {
   private renderedOpenProcessSummaryKey: string | null = null;
   private renderedCollapsedProcessSummaryKeys: ReadonlySet<string> = new Set();
   private focusedProcessSummaryKeyBeforeRender: string | null = null;
-  private liveProcessFocus: { row: HTMLElement; target?: VisibleTimelineItem } | null = null;
+  private liveProcessFocus: {
+    element: Element;
+    processId?: string;
+    summaryKey?: string;
+    summaryTail?: string;
+    target?: VisibleTimelineItem;
+  } | null = null;
   private completedProcessFocus: {
     element: HTMLElement;
     key: string;
@@ -507,6 +527,7 @@ export class JustDoChatElement extends LitElement {
     toolIdentity?: string;
   } | null = null;
   private processSummarySessionIdentity: string | null = null;
+  private processMotionScope: string | null = null;
   private lastSearchEnhancementKey = '';
   private lastMermaidEnhancementKey = '';
   private lastMinimapSyncKey = '';
@@ -614,6 +635,7 @@ export class JustDoChatElement extends LitElement {
     this.historySearchIndex.clear();
     this.historyDisclosureState.reset(null);
     this.completedProcessMotion.reset(null);
+    this.workingTailMotion.reset(null);
     this.messageDisclosureState.reset(null);
     this.thinkingContentPresentation.reset(null);
     this._controller = ctrl;
@@ -866,6 +888,7 @@ export class JustDoChatElement extends LitElement {
 
   render(): TemplateResult {
     this.historyPresentationRows = [];
+    this.historyReadingHandoffKey = undefined;
     this.retryCountdownAt = undefined;
     // Use controller state if available, otherwise use direct properties
     const ctrl = this._controller;
@@ -874,36 +897,39 @@ export class JustDoChatElement extends LitElement {
       ctrl ? (ctrl.getLoadedMessages() as GatewayMessage[]) : this.messages,
     );
     this.automaticErrorRetry.selectSession(this.productSessionId || null);
-    if (this.automaticErrorRetry.hydrating &&
-      (sourceActiveTurn?.status === 'error' ||
-        (sourceActiveTurn?.status === 'running' && sourceActiveTurn.items.some(item =>
-          item.runId === sourceActiveTurn.runId && isRetryFailurePreview(item))) ||
-        sourcePersistedMessages.some(isRetryFailureMessage))) {
-      return html`<div class="chat-shell"><div class="chat-container">
-        ${renderReadingIndicatorGroup({ label: i18nService.t('coworkErrorRetryChecking') })}
-      </div></div>`;
-    }
     const retryBinding = {
       sessionKey: ctrl?.state.sessionKey ?? sourceActiveTurn?.sessionKey ?? '',
-      nativeSessionId: ctrl?.state.currentSessionId ?? sourceActiveTurn?.sessionId ?? null,
+      nativeSessionId: ctrl?.state.currentSessionId ?? ctrl?.state.transcript.sessionId ?? sourceActiveTurn?.sessionId ?? null,
     };
     const hiddenRetryRunIds = this.automaticErrorRetry.hiddenRuns(
       retryBinding, sourcePersistedMessages, sourceActiveTurn,
     );
-    const retryProgress = this.automaticErrorRetry.progress(retryBinding, hiddenRetryRunIds);
+    const activeFailure = sourceActiveTurn !== null && isRetryFailureTurn(sourceActiveTurn);
+    const observedRetry = this.automaticErrorRetry.progress(retryBinding, hiddenRetryRunIds);
+    const retryProgress = sourceActiveTurn && !activeFailure && observedRetry?.phase === AutomaticErrorRetryPhase.Eligible
+      ? undefined : observedRetry;
     const retryUncertain = retryProgress?.phase === AutomaticErrorRetryPhase.Unknown ||
       retryProgress?.phase === AutomaticErrorRetryPhase.Cancelled;
     const retryBusy = Boolean(retryProgress) && !retryUncertain;
     const holdCutoffNotice = this.waitForOutputCutoffReply(sourceActiveTurn);
-    const retryHistoryKey = [...hiddenRetryRunIds].sort().join('\0');
+    const checkingRuns = this.automaticErrorRetry.hydrating
+      ? this.automaticErrorRetry.checkingRuns(retryBinding, sourcePersistedMessages, sourceActiveTurn)
+      : undefined;
+    const checkingActiveFailure = sourceActiveTurn !== null && activeFailure && checkingRuns?.has(sourceActiveTurn.runId) === true;
+    const hiddenActiveFailureRuns = checkingActiveFailure
+      ? new Set([...hiddenRetryRunIds, sourceActiveTurn.runId])
+      : sourceActiveTurn && !activeFailure && hiddenRetryRunIds.has(sourceActiveTurn.runId)
+        ? this.automaticErrorRetry.hiddenRuns(retryBinding, [], sourceActiveTurn)
+        : hiddenRetryRunIds;
+    const retryHistoryKey = JSON.stringify([[...hiddenRetryRunIds].sort(), checkingRuns ? [...checkingRuns].sort() : null]);
     if (this.retryHistorySource !== sourcePersistedMessages || this.retryHistoryKey !== retryHistoryKey) {
       this.retryHistorySource = sourcePersistedMessages;
       this.retryHistoryKey = retryHistoryKey;
-      this.retryHistoryMessages = projectRetryFailureMessages(sourcePersistedMessages, hiddenRetryRunIds);
+      this.retryHistoryMessages = projectRetryFailureMessages(sourcePersistedMessages, hiddenRetryRunIds, checkingRuns);
     }
     const activePersistedMessages = this.retryHistoryMessages;
     const activeTurn = projectRetryFailureTurn(
-      withFailureDetailsForDisplay(sourceActiveTurn, sourcePersistedMessages, holdCutoffNotice), hiddenRetryRunIds,
+      withFailureDetailsForDisplay(sourceActiveTurn, sourcePersistedMessages, holdCutoffNotice), hiddenActiveFailureRuns,
     );
     let pendingMessage = (ctrl?.state.pendingUserMessage as GatewayMessage | null) ?? null;
     const compactionOwners =
@@ -953,6 +979,12 @@ export class JustDoChatElement extends LitElement {
       this.actionEligibilityIds = planImplementationEntryIds(this.forkEligibilityMessages);
     }
     const isStreaming = ctrl ? ctrl.state.chatSending : this.isStreaming;
+    const lastSourceMessage = sourcePersistedMessages[sourcePersistedMessages.length - 1];
+    const checkingHydration = sourceActiveTurn
+      ? checkingActiveFailure
+      : !isStreaming && checkingRuns !== undefined &&
+        lastSourceMessage !== activePersistedMessages[activePersistedMessages.length - 1] &&
+        !hiddenRetryRunIds.has(retryMessageRunId(lastSourceMessage) ?? '');
     this.userMessageHistoryActionsAvailable = Boolean(
       ctrl &&
       ctrl.state.connected &&
@@ -1021,7 +1053,9 @@ export class JustDoChatElement extends LitElement {
     if (ctrl || activeTurn) {
       const historyTimeline = getHistoryTimeline();
       const nativeTimeline = this.projectActiveTimeline(activeTurn);
-      const retryWaiting = projectRetryWaitingItem(retryProgress, activeTurn, nativeTimeline, holdCutoffNotice);
+      const retryWaiting = projectRetryWaitingItem(retryProgress, activeTurn, nativeTimeline,
+        holdCutoffNotice || (checkingHydration && (sourceActiveTurn !== null ||
+          !nativeTimeline.some(item => item.kind === 'waiting'))));
       this.retryCountdownAt = retryWaiting?.retry?.retryAt;
       const activeTimeline = retryWaiting
         ? [...nativeTimeline.filter(item => item.kind !== 'waiting' && item.kind !== 'waiting-status'), retryWaiting]
@@ -1058,7 +1092,7 @@ export class JustDoChatElement extends LitElement {
         item.kind === 'history-message' && item.runReceiptId === footerReceipt.id,
       );
       const projectedFooter =
-        (!activeTurn || !hiddenRetryRunIds.has(activeTurn.runId)) &&
+        (!activeTurn || !hiddenActiveFailureRuns.has(activeTurn.runId)) &&
         (activeTimeline.length > 0 || trailingReceipt ||
           (liveTiming?.status === 'running' && pendingMessage !== null))
           ? projectActiveTurnFooter(activeFooterTiming)
@@ -1127,6 +1161,8 @@ export class JustDoChatElement extends LitElement {
           historyGeneration: ctrl?.state.transcript.historyGeneration ?? 0,
         }),
       );
+      const historyReadingHandoff = this.resolveHistoryAnswerHandoffs(timelineView);
+      this.historyReadingHandoffKey = historyReadingHandoff?.key;
       return html`
         <div class="chat-shell">
           ${this.renderMinimap(
@@ -1137,15 +1173,17 @@ export class JustDoChatElement extends LitElement {
           <div
             class="chat-container"
             role="log"
+            ?data-following-history=${Boolean(timelineView.followingRows?.length)}
             aria-busy=${activeTurn?.status === 'running' || isStreaming || retryBusy || holdCutoffNotice}
           >
             <div class="sr-only" role="status" aria-live="polite">
               ${retryWaiting ? nothing : ctrl?.state.runActivity?.stage === 'waiting-continuation'
                 ? i18nService.t(runProgressLabelKey(ctrl.state.runActivity.stage, ctrl.state.runActivity))
-                : activeTurn && (activeTurn.status !== 'error' || !hiddenRetryRunIds.has(activeTurn.runId))
+                : activeTurn && (activeTurn.status !== 'error' || !hiddenActiveFailureRuns.has(activeTurn.runId))
                   ? i18nService.t(this.activeTurnStatusKey(activeTurn)) : nothing}
             </div>
-            ${this.renderPersistedRows(timelineView.persistedRows)}
+            ${this.renderPersistedRows(timelineView.persistedRows, 'history',
+              historyReadingHandoff?.viewport === 'history' ? historyReadingHandoff : undefined)}
             ${
               timelineView.seamRow
                 ? this.renderVisibleTimelineItem(
@@ -1187,7 +1225,7 @@ export class JustDoChatElement extends LitElement {
                       class="active-turn chat-group chat-group--assistant chat-group--continuation"
                     >
                       <div class="chat-group__avatar" aria-hidden="true"></div>
-                      <footer class="active-turn__footer">
+                      <footer class="chat-group__content active-turn__footer">
                         ${this.activeTurnFooter(
                           activeTurnFooter,
                           messages,
@@ -1202,7 +1240,8 @@ export class JustDoChatElement extends LitElement {
                 : nothing
             }
             ${timelineView.followingRows
-              ? this.renderPersistedRows(timelineView.followingRows, FOLLOWING_HISTORY_VIEWPORT)
+              ? this.renderPersistedRows(timelineView.followingRows, FOLLOWING_HISTORY_VIEWPORT,
+                  historyReadingHandoff?.viewport === FOLLOWING_HISTORY_VIEWPORT ? historyReadingHandoff : undefined)
               : nothing}
             ${
               ctrl
@@ -1249,6 +1288,9 @@ export class JustDoChatElement extends LitElement {
           ${this.renderMinimap(minimapEntries)}
           <div class="chat-container" role="log">
             ${this.renderPersistedRows(visibleRows)}
+            ${checkingHydration
+              ? renderReadingIndicatorGroup({ label: i18nService.t('coworkErrorRetryChecking') })
+              : nothing}
           </div>
         </div>
       `;
@@ -1351,6 +1393,7 @@ export class JustDoChatElement extends LitElement {
     this.historyDisclosureState.reset(null);
     this.processViewportLayouts.clear();
     this.completedProcessMotion.reset(null);
+    this.workingTailMotion.reset(null);
     this.messageDisclosureState.reset(null);
     this.thinkingContentPresentation.reset(null);
     this.processSummaryTakeoverTracker.clear();
@@ -1416,6 +1459,7 @@ export class JustDoChatElement extends LitElement {
     }
     this.historyDisclosureState.capture(this.renderRoot);
     this.completedProcessMotion.capture(this.renderRoot);
+    this.workingTailMotion.capture(this.renderRoot, this.chatScrollController.state.mode === 'follow');
     this.messageDisclosureState.capture(this.renderRoot as ShadowRoot);
     // Native details changes open synchronously; its toggle event is queued.
     // Capture before a stream/page commit can restore an older preference.
@@ -1448,9 +1492,14 @@ export class JustDoChatElement extends LitElement {
     this.focusedProcessSummaryKeyBeforeRender =
       focusedKey === this.openProcessSummaryKey ? focusedKey : null;
     const focusedElement = this.shadowRoot?.activeElement;
-    const liveProcessRow = focusedElement?.closest<HTMLElement>('[data-live-process-id]');
-    this.liveProcessFocus = liveProcessRow ? { row: liveProcessRow } : null;
     const completedKey = focusedElement?.closest<HTMLElement>('[data-completed-process-key]')?.dataset.completedProcessKey;
+    const processId = focusedElement?.closest<HTMLElement>('[data-live-process-id]')?.dataset.liveProcessId;
+    const liveSummary = focusedElement?.closest('.process-summary-group');
+    const heading = liveSummary?.firstElementChild;
+    const summary = !completedKey && isDomHTMLElement(heading) ? heading.dataset : undefined;
+    this.liveProcessFocus = focusedElement && (processId || summary?.processSummaryKey)
+      ? { element: focusedElement, processId, summaryKey: summary?.processSummaryKey,
+          summaryTail: summary?.processSummaryTail } : null;
     this.completedProcessFocus = isDomHTMLElement(focusedElement) && completedKey ? {
       element: focusedElement,
       key: completedKey,
@@ -1509,7 +1558,8 @@ export class JustDoChatElement extends LitElement {
     this.syncReturningProcessSummaries();
     this.restoreCompletedProcessFocus();
     this.completedProcessMotion.afterRender();
-    this.chatScrollController.afterRender(transcriptRevision);
+    this.workingTailMotion.afterRender(this.renderRoot);
+    this.chatScrollController.afterRender(transcriptRevision, this.historyReadingHandoffKey);
     this.syncScrollIndicator();
     this.scheduleEditDiffMonacoSync();
     if (changedProperties?.has('searchQuery') || changedProperties?.has('searchCaseSensitive')) {
@@ -1595,13 +1645,15 @@ export class JustDoChatElement extends LitElement {
   private restoreFoldedLiveProcessFocus(): void {
     const focus = this.liveProcessFocus;
     this.liveProcessFocus = null;
-    if (!focus?.target || focus.row.isConnected || this.shadowRoot?.activeElement) return;
+    if (!focus?.target || focus.element.isConnected || this.shadowRoot?.activeElement) return;
+    const documentFocus = this.ownerDocument.activeElement;
+    if (documentFocus && documentFocus !== this.ownerDocument.body && documentFocus !== this) return;
 
     if (focus.target.kind === 'completed-process') {
       const key = focus.target.key;
       Array.from(this.renderRoot.querySelectorAll<HTMLDetailsElement>('[data-completed-process-key]'))
         .find(element => element.dataset.completedProcessKey === key)
-        ?.querySelector<HTMLElement>(':scope > summary')
+        ?.querySelector<HTMLElement>('summary')
         ?.focus({ preventScroll: true });
       return;
     }
@@ -1640,18 +1692,23 @@ export class JustDoChatElement extends LitElement {
     activeItems: readonly VisibleTimelineItem[],
     sessionIdentity: string,
   ): void {
-    if (this.liveProcessFocus && this.processSummarySessionIdentity === sessionIdentity) {
-      const processId = this.liveProcessFocus.row.dataset.liveProcessId;
-      const containsProcess = (item: VisibleTimelineItem) => item.kind === 'process-summary' &&
-        item.items.some(process => process.id === processId);
-      this.liveProcessFocus.target = activeItems.find(item => containsProcess(item) ||
-        (item.kind === 'completed-process' && item.items.some(containsProcess)));
-    }
-    this.completedProcessMotion.reset(JSON.stringify([
+    const motionScope = JSON.stringify([
       sessionIdentity,
       this._controller?.state.client?.generation ?? 0,
       this.historyOwnerRevision,
-    ]));
+    ]);
+    const focus = this.liveProcessFocus;
+    if (focus && this.processMotionScope === motionScope) {
+      const containsProcess = (item: VisibleTimelineItem) => item.kind === 'process-summary' &&
+        (item.key === focus.summaryKey || item.items.some(process => process.id === focus.processId ||
+          (focus.summaryTail && JSON.stringify([process.type, process.id]) === focus.summaryTail)));
+      const matches = activeItems.filter(item => containsProcess(item) ||
+        (item.kind === 'completed-process' && item.items.some(containsProcess)));
+      if (matches.length === 1) focus.target = matches[0];
+    }
+    this.processMotionScope = motionScope;
+    this.completedProcessMotion.reset(motionScope);
+    this.workingTailMotion.reset(motionScope);
     let persisted = this.persistedProcessSummaries.get(rows);
     if (!persisted) {
       persisted = unfoldProcessItems(rows.map(row => row.item))
@@ -1754,8 +1811,12 @@ export class JustDoChatElement extends LitElement {
     const summaryButton = element?.closest<HTMLElement>('[data-process-summary-key]');
     if (summaryButton) {
       const summaryKey = summaryButton.dataset.processSummaryKey ?? null;
+      const details = summaryButton.parentElement;
       this.chatScrollController.preserveAnchorForInteraction(summaryButton);
-      animateDisclosureOpening(summaryButton.parentElement);
+      if (details?.matches('.process-summary-group')) {
+        this.completedProcessMotion.cancel(details as HTMLDetailsElement);
+      }
+      animateDisclosureOpening(details);
       if (this.processSummariesExpanded && summaryKey) {
         const collapsedKeys = new Set(this.renderedCollapsedProcessSummaryKeys);
         if (collapsedKeys.has(summaryKey)) {
@@ -2753,15 +2814,83 @@ export class JustDoChatElement extends LitElement {
     return read;
   }
 
+  private resolveHistoryAnswerHandoffs(view: IncrementalTimelineView): HistoryAnswerMatch | undefined {
+    const reading = this.chatScrollController.liveReadingAnchors;
+    const animating = this.completedProcessMotion.pendingAnswerHandoffs;
+    const workingTail = this.workingTailMotion.pendingAnswerHandoff;
+    const retained = this.historyRenderScheduler.isPending ? this.chatScrollController.retainedHistoryAnchor : undefined;
+    if (!reading.length && !animating.length && !workingTail && !retained) return;
+    const liveKeys = new Set(view.activeRows.flatMap(({ item }) => item.kind === 'completed-process'
+      ? item.items.map(child => child.key) : [item.key]));
+    const wanted = new Set([...reading, ...animating]
+      .filter(anchor => !liveKeys.has(anchor.displayKey)).map(anchor => anchor.key));
+    if (workingTail && !liveKeys.has(workingTail.displayKey)) wanted.add(workingTail.key);
+    if (retained) wanted.add(retained.anchorKey);
+    if (!wanted.size) return;
+
+    const matches = new Map<string, HistoryAnswerMatch | null>();
+    let retainedMatch: HistoryAnswerMatch | null | undefined;
+    const matchItem = (item: VisibleTimelineItem, viewport: HistoryViewportName,
+      enclosingProcess?: CompletedProcessTimelineItem, precedingProcessKey?: string) => {
+      if (item.kind !== 'history-message') return;
+      const anchor = this.historyAnswerAnchor(item.message);
+      if (!anchor || !wanted.has(anchor)) return;
+      const match = { viewport, key: item.key, enclosingProcess, precedingProcessKey };
+      matches.set(anchor, matches.has(anchor) ? null : match);
+      if (retained && retained.key === item.key && retained.anchorKey === anchor) {
+        retainedMatch = retainedMatch === undefined ? match : null;
+      }
+    };
+    const history = [
+      ['history', view.persistedRows], [FOLLOWING_HISTORY_VIEWPORT, view.followingRows ?? []],
+    ] as const;
+    for (const [viewport, rows] of history) {
+      for (const [index, { item }] of rows.entries()) {
+        if (item.kind === 'completed-process') {
+          for (const child of item.items) matchItem(child, viewport, item);
+        } else {
+          const previous = rows[index - 1]?.item;
+          matchItem(item, viewport, undefined, previous?.kind === 'completed-process' ? previous.key : undefined);
+        }
+      }
+    }
+    for (const anchor of animating) {
+      if (liveKeys.has(anchor.displayKey)) continue;
+      const match = matches.get(anchor.key);
+      if (match?.precedingProcessKey) this.completedProcessMotion.approveAnswerHandoff(anchor.key, match.key, match.precedingProcessKey);
+    }
+    const isAvailable = (match: HistoryAnswerMatch): boolean =>
+      !match.enclosingProcess || this.completedProcessExpanded(match.enclosingProcess);
+    if (retainedMatch && isAvailable(retainedMatch)) return retainedMatch;
+    for (const anchor of reading) {
+      if (liveKeys.has(anchor.displayKey)) continue;
+      const match = matches.get(anchor.key);
+      if (match && isAvailable(match)) return match;
+    }
+    if (workingTail && !liveKeys.has(workingTail.displayKey) && !view.followingRows?.length) {
+      const match = matches.get(workingTail.key);
+      if (match && !match.enclosingProcess) {
+        this.workingTailMotion.approveHistoryAnswer(match.key);
+        return match;
+      }
+    }
+    return undefined;
+  }
+
   private renderPersistedRows(
     rows: readonly VisibleTimelineRow[],
-    viewport: 'history' | typeof FOLLOWING_HISTORY_VIEWPORT = 'history',
+    viewport: HistoryViewportName = 'history',
+    readingHandoff?: HistoryAnswerMatch,
   ) {
+    const readingAnchorScope = this.assistantReadingAnchorScope;
+    const readingAnchorKey = readingHandoff?.enclosingProcess?.key ?? readingHandoff?.key;
+    const childAnchorKey = readingHandoff?.enclosingProcess ? readingHandoff.key : undefined;
     const renderedRows = viewport === 'history'
       ? this.historyRenderScheduler.select(
           rows,
           this.processSummarySessionIdentity ?? 'direct',
           Boolean(this.searchQuery.trim()),
+          readingAnchorKey,
         )
       : rows;
     return guard(
@@ -2769,6 +2898,9 @@ export class JustDoChatElement extends LitElement {
         renderedRows,
         this.persistedRenderRevision,
         this.mediaSessionKey,
+        readingAnchorScope,
+        readingAnchorKey,
+        childAnchorKey,
         this.readToolImages(),
         this.userMessageHistoryActionsAvailable,
         this.actionableUserEntryId,
@@ -2796,12 +2928,15 @@ export class JustDoChatElement extends LitElement {
                     row.showFooter,
                     this.persistedRenderRevision,
                     this.mediaSessionKey,
+                    readingAnchorScope,
                     this.historyMessageActionsKey(item, row.showFooter),
                   ],
                   () => this.renderVisibleTimelineItem(item, row.showAvatar, row.showFooter),
                 )
-              : this.renderVisibleTimelineItem(item, row.showAvatar, row.showFooter);
+              : this.renderVisibleTimelineItem(item, row.showAvatar, row.showFooter, false,
+                  item.key === readingAnchorKey ? childAnchorKey : undefined);
           },
+          readingAnchorKey,
         ),
     );
   }
@@ -2811,6 +2946,7 @@ export class JustDoChatElement extends LitElement {
     items: readonly T[],
     key: (item: T) => string,
     render: (item: T, index: number) => unknown,
+    readingAnchorKey?: string,
   ) {
     const isMainHistory = name === 'history' || name === FOLLOWING_HISTORY_VIEWPORT;
     return historyViewport({
@@ -2821,6 +2957,7 @@ export class JustDoChatElement extends LitElement {
       scope: JSON.stringify([this.processSummarySessionIdentity ?? 'direct',
         this._controller?.state.client?.generation ?? 0, this.historyOwnerRevision, name]),
       follow: () => isMainHistory && this.chatScrollController.state.mode === 'follow',
+      readingAnchorKey,
       estimatedRowHeight: isMainHistory ? undefined : PROCESS_ROW_ESTIMATE_PX,
       retainedLayouts: isMainHistory ? undefined : this.processViewportLayouts,
       isDraggingScrollbar: () => this.chatScrollController.isDraggingScrollbar,
@@ -2864,11 +3001,45 @@ export class JustDoChatElement extends LitElement {
           Boolean(this.onAssistantMessageFork);
   }
 
+  private get assistantReadingAnchorScope(): string | undefined {
+    const state = this._controller?.state;
+    if (!state || !this.processSummarySessionIdentity) return undefined;
+    return JSON.stringify([
+      this.processSummarySessionIdentity, state.client?.generation ?? 0, this.historyOwnerRevision,
+    ]);
+  }
+
+  private assistantReadingAnchor(runId: unknown, messageScopeId: unknown): string | undefined {
+    if (typeof runId !== 'string' || !runId || typeof messageScopeId !== 'string' || !messageScopeId) return;
+    const scope = this.assistantReadingAnchorScope;
+    return scope ? JSON.stringify([scope, runId, messageScopeId]) : undefined;
+  }
+
+  private historyAnswerAnchor(message: GatewayMessage): string | undefined {
+    if (!openClawEntryId(message) || message.role !== 'assistant' || isFailedRunMessage(message) ||
+      message.phase === 'commentary' || message.channel === 'commentary') return;
+    const delivery = message.openclawDelivery as { messageScopeId?: unknown } | undefined;
+    return this.assistantReadingAnchor(message.__openclaw?.runId ?? message.runId, delivery?.messageScopeId);
+  }
+
+  private completedProcessExpanded(item: CompletedProcessTimelineItem): boolean {
+    return this.historyDisclosureState.expanded(item.key, this.processSummariesExpanded, item.items.flatMap(child => [
+      child.key,
+      ...(child.kind === 'process-summary' ? child.items.flatMap(process => [
+        `process:${process.id}`,
+        // Live and persisted projections can assign different row IDs to the same call.
+        ...(process.type === 'tool' && process.toolCallId && process.toolCallId !== process.id
+          ? [JSON.stringify([process.runId, process.toolCallId])] : []),
+      ]) : []),
+    ]));
+  }
+
   private renderVisibleTimelineItem(
     item: VisibleTimelineItem,
     showAvatar: boolean,
     showFooter: boolean,
     withinCompletedProcess = false,
+    childReadingAnchorKey?: string,
   ): TemplateResult | typeof nothing {
     if (item.kind === 'compaction') {
       return item.item.message
@@ -2880,22 +3051,7 @@ export class JustDoChatElement extends LitElement {
         : nothing;
     }
     if (item.kind === 'completed-process') {
-      const expanded = this.historyDisclosureState.expanded(
-        item.key,
-        this.processSummariesExpanded,
-        item.items.flatMap(child => [
-          child.key,
-          ...(child.kind === 'process-summary'
-            ? child.items.flatMap(process => [
-                `process:${process.id}`,
-                // The live and persisted projections can assign different row IDs to the same call.
-                ...(process.type === 'tool' && process.toolCallId && process.toolCallId !== process.id
-                  ? [JSON.stringify([process.runId, process.toolCallId])]
-                  : []),
-              ])
-            : []),
-        ]),
-      );
+      const expanded = this.completedProcessExpanded(item);
       return renderCompletedProcess(item, {
         sessionIdentity: this.processSummarySessionIdentity,
         showAvatar,
@@ -2909,6 +3065,7 @@ export class JustDoChatElement extends LitElement {
           item.items,
           child => child.key,
           render,
+          expanded ? childReadingAnchorKey : undefined,
         ),
       });
     }
@@ -2948,6 +3105,7 @@ export class JustDoChatElement extends LitElement {
           : historyItem,
       );
       const entryId = openClawEntryId(item.message);
+      const readingAnchor = this.historyAnswerAnchor(item.message);
       const pendingInputState = nativePendingInputState(item.message);
       const userMessageStatus: UserMessageStatus | undefined =
         pendingInputState === 'cancelled' || pendingInputState === 'interrupted'
@@ -3047,6 +3205,7 @@ export class JustDoChatElement extends LitElement {
           data-history-key=${item.key}
           data-minimap-anchor=${item.key}
           data-entry-id=${entryId ?? nothing}
+          data-reading-anchor=${readingAnchor ?? nothing}
           ${ref(sendMotionRef(item.message))}
         >
           ${this.renderItems(
@@ -3091,6 +3250,12 @@ export class JustDoChatElement extends LitElement {
         sessionKey: this.mediaSessionKey,
         readToolImage: this.readToolImages(),
         withinCompletedProcess,
+        readingAnchor: item.kind === 'content' && item.item.preambleItemId === undefined
+          ? this.assistantReadingAnchor(item.nativeRunId, item.item.assistantTextScopeId)
+          : undefined,
+        onProcessSummaryRender: item.kind === 'process-summary' && !withinCompletedProcess
+          ? this.completedProcessMotion.ref(item, expanded)
+          : undefined,
       },
       item.kind === 'process-summary'
         ? (items, render) => this.renderHistoryViewport(

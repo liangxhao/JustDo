@@ -32,7 +32,7 @@ export class HistoryRenderScheduler<T extends { item: { key: string } }> {
       : Promise.resolve();
   }
 
-  select(target: readonly T[], scope: string, immediate = false): readonly T[] {
+  select(target: readonly T[], scope: string, immediate = false, readingAnchorKey?: string): readonly T[] {
     if (scope !== this.scope) {
       this.clear();
       this.scope = scope;
@@ -61,6 +61,16 @@ export class HistoryRenderScheduler<T extends { item: { key: string } }> {
       this.flush();
     } else if (this.isPending && this.advanceAllowed) {
       this.advance();
+    }
+    if (readingAnchorKey) {
+      // Present the exact replacement now, even when the rest is still queued.
+      const pendingIndex = this.pending.indexOf(readingAnchorKey, this.cursor);
+      if (pendingIndex >= 0) {
+        this.pending.splice(pendingIndex, 1);
+        this.ready.add(readingAnchorKey);
+        this.visible = this.isPending ? this.target.filter(row => this.ready.has(row.item.key)) : this.target;
+        this.committedBatch = true;
+      }
     }
     return this.visible;
   }

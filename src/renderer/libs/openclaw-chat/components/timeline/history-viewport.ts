@@ -22,6 +22,8 @@ export interface HistoryViewportOptions<T> {
   host: HTMLElement;
   scope: string;
   follow?: boolean | (() => boolean);
+  /** Mount the persisted answer in the commit that removes its live counterpart. */
+  readingAnchorKey?: string;
   rowTag?: 'div' | 'li';
   estimatedRowHeight?: number;
   retainedLayouts?: Map<string, HistoryViewportWindow>;
@@ -59,6 +61,7 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
   private subscribedHost: HTMLElement | null = null;
   private disclosures = new Set<HTMLDetailsElement>();
   private requestedKey: string | null = null;
+  private readingAnchorIndex: number | undefined;
   private interactionIntervals: ViewportInterval[] = [];
   private renderedLayout = '';
   private fixedRowHeights = false;
@@ -95,6 +98,9 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
     const changedRows = this.window.setRows(this.keys, options.scope);
     if (this.isConnected) this.subscribe();
     if (changedScope || previous?.ref !== options.ref) options.ref?.(this);
+    this.readingAnchorIndex = options.readingAnchorKey && !this.requestedKey && !this.hasClosedDisclosure() &&
+      !options.isDraggingScrollbar?.() && !this.isFollowing()
+      ? this.indices.get(options.readingAnchorKey) : undefined;
     const retainedStart = retainedKey === undefined ? undefined : this.indices.get(retainedKey);
     const retainedEnd = retainedStart === undefined
       ? 0
@@ -113,7 +119,8 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
       : this.select(changedRows ? readingAnchor : null);
     const changedRange = this.rangeChanged(next);
     this.range = next;
-    if (changedScope || changedRows || changedRange || previous?.items !== options.items)
+    if (changedScope || changedRows || changedRange || this.readingAnchorIndex !== undefined ||
+      previous?.items !== options.items)
       this.refresh();
     return this.template(this.range);
   }
@@ -122,6 +129,7 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
     const index = this.indices.get(key) ?? -1;
     if (index < 0 || !this.options || !this.isConnected) return false;
     this.requestedKey = key;
+    this.readingAnchorIndex = undefined;
     this.commit(this.preserveInteractions(this.window.ensureIndex(index, this.viewportHeight())));
     return true;
   }
@@ -151,6 +159,7 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
       // dragging, replacing a spacer with rows of different heights changes
       // the native scrollbar extent and can interrupt the thumb gesture.
       const changedMeasurements = !this.fixedRowHeights && this.measure();
+      this.readingAnchorIndex = undefined;
       const next = this.select(changedMeasurements ? anchor : null);
       const changedDragState = this.fixedRowHeights !== dragging;
       this.fixedRowHeights = dragging;
@@ -187,7 +196,9 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
   }
 
   private layout(range: HistoryViewportRange): ViewportEntry[] {
-    const intervals = [range, ...this.interactionIntervals]
+    const additional = this.readingAnchorIndex === undefined ? []
+      : [{ start: this.readingAnchorIndex, end: this.readingAnchorIndex + 1 }];
+    const intervals = [range, ...this.interactionIntervals, ...additional]
       .filter(interval => interval.end > interval.start)
       .sort((left, right) => left.start - right.start);
     const merged: ViewportInterval[] = [];
@@ -284,8 +295,7 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
         return this.preserveInteractions(this.window.ensureIndex(requestedIndex, height));
       this.requestedKey = null;
     }
-    const following = typeof options.follow === 'function' ? options.follow() : options.follow;
-    if (following) return this.preserveInteractions(this.window.select(null, height));
+    if (this.isFollowing()) return this.preserveInteractions(this.window.select(null, height));
     const anchoredIndex = anchor ? (this.indices.get(anchor.key) ?? -1) : -1;
     if (anchor && anchoredIndex >= 0) {
       return this.preserveInteractions(
@@ -299,6 +309,11 @@ class HistoryViewportDirective extends AsyncDirective implements HistoryViewport
         origin.getBoundingClientRect().top
       : 0;
     return this.preserveInteractions(this.window.select(top, height));
+  }
+
+  private isFollowing(): boolean {
+    const follow = this.options?.follow;
+    return typeof follow === 'function' ? follow() : follow === true;
   }
 
   private preserveInteractions(range: HistoryViewportRange): HistoryViewportRange {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 vi.mock('../markdown/markdown', () => ({
   toSanitizedMarkdownHtml: (text: string) => text,
   toStreamingMarkdownHtml: (text: string) => text,
+  toStreamingMarkdownHtmlParts: (text: string) => ({ stable: text, tail: '' }),
 }));
 
 import { defaultConfig } from '@/app/config';
