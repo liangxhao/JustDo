@@ -1,5 +1,6 @@
 import { isValidModelConnectionTestResponse } from '@shared/network/modelConnectionTestResponse';
 import {
+  type ApiResponse,
   buildModelConnectionTestRequestBody,
   BuiltinModelProbeOutcome,
   type BuiltinModelProbeResult,
@@ -51,6 +52,8 @@ const stringifyConnectivityLogValue = (value: unknown): string => {
 };
 
 type CompletedModelConnectionTestResult = Extract<ModelConnectionTestResult, { status: ModelConnectionTestStatus }>;
+type ConnectionProbeResult = BuiltinModelProbeResult |
+  { outcome: typeof BuiltinModelProbeOutcome.Completed; response: ApiResponse };
 
 interface ModelConnectionTestActionsOptions {
   providers: ProvidersConfig;
@@ -207,6 +210,16 @@ export function createModelConnectionTestActions({
 
     const requestLog = openaiUrl === undefined ? [] : [`${i18nService.t('testRequestUrl')}: ${openaiUrl}`];
     const expectedFormat = stream ? ModelConnectionTestFormat.EventStream : ModelConnectionTestFormat.Json;
+    const timeoutMessage = i18nService
+      .t('connectionTestTimeout')
+      .replace('{seconds}', String(MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000));
+    const failureMessage = (error: unknown): string =>
+      error instanceof Error && (!builtinProvider || error.message === timeoutMessage)
+        ? error.message
+        : i18nService.t('connectionFailed');
+    const failureLogDetail = (error: unknown): string => builtinProvider
+      ? failureMessage(error)
+      : error instanceof Error ? error.stack || error.message : stringifyConnectivityLogValue(error);
     try {
       showTestResultModal(
         {
@@ -239,7 +252,7 @@ export function createModelConnectionTestActions({
         connectionTestRef.current.requestId = requestId;
 
         try {
-          let request: Promise<BuiltinModelProbeResult>;
+          let request: Promise<ConnectionProbeResult>;
           if (openaiUrl === undefined) {
             request = window.electron.api.testBuiltinModel({ modelId: model.id, requestId, stream })
               .catch(() => ({ outcome: BuiltinModelProbeOutcome.Interrupted }));
@@ -260,9 +273,7 @@ export function createModelConnectionTestActions({
           const outcome = await withModelConnectionTestTimeout(
             request,
             () => window.electron.api.cancelFetch(requestId),
-            i18nService
-              .t('connectionTestTimeout')
-              .replace('{seconds}', String(MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000)),
+            timeoutMessage,
           );
           if (!isCurrentTest()) {
             return;
@@ -279,7 +290,8 @@ export function createModelConnectionTestActions({
           const { response } = outcome;
           const data = response.data || {};
           const actualFormat = response.modelConnectionTestFormat;
-          if (response.ok && actualFormat === expectedFormat && isValidModelConnectionTestResponse(data, stream)) {
+          const valid = builtinProvider ? data === true : isValidModelConnectionTestResponse(data, stream);
+          if (response.ok && actualFormat === expectedFormat && valid) {
             const nextResult: CompletedModelConnectionTestResult = {
               status: 'success',
               modelLabel,
@@ -292,8 +304,11 @@ export function createModelConnectionTestActions({
           }
 
           const unexpectedFormat = response.ok && actualFormat !== undefined && actualFormat !== expectedFormat;
-          const hasOutputInOtherFormat = unexpectedFormat && isValidModelConnectionTestResponse(data, !stream);
-          const responseError = response.error || (hasOutputInOtherFormat ? null : getConnectivityErrorMessage(data));
+          const transportError = 'error' in response ? response.error : undefined;
+          const hasOutputInOtherFormat = !builtinProvider && unexpectedFormat && isValidModelConnectionTestResponse(data, !stream);
+          const responseError = builtinProvider
+            ? null
+            : transportError || (hasOutputInOtherFormat ? null : getConnectivityErrorMessage(data));
           const modeMismatch = unexpectedFormat && !responseError;
           const detail = responseError || (modeMismatch
             ? i18nService.t(stream ? 'connectionTestReceivedJson' : 'connectionTestReceivedEventStream')
@@ -309,7 +324,9 @@ export function createModelConnectionTestActions({
               ...requestLog,
               `${i18nService.t('testModel')}: ${modelLabel} (${model.id})`,
               ...(response.status > 0 ? [`${i18nService.t('testStatus')}: ${response.status}`] : []),
-              `${i18nService.t('testResponse')}: ${stringifyConnectivityLogValue(data)}`,
+              builtinProvider
+                ? `${i18nService.t('testError')}: ${detail}`
+                : `${i18nService.t('testResponse')}: ${stringifyConnectivityLogValue(data)}`,
             ].join('\n'),
           };
           results.push(nextResult);
@@ -326,13 +343,11 @@ export function createModelConnectionTestActions({
             status: 'failed',
             modelLabel,
             modelId: model.id,
-            detail: err instanceof Error ? err.message : i18nService.t('connectionFailed'),
+            detail: failureMessage(err),
             log: [
               ...requestLog,
               `${i18nService.t('testModel')}: ${modelLabel} (${model.id})`,
-              `${i18nService.t('testError')}: ${
-                err instanceof Error ? err.stack || err.message : stringifyConnectivityLogValue(err)
-              }`,
+              `${i18nService.t('testError')}: ${failureLogDetail(err)}`,
             ].join('\n'),
           };
           results.push(nextResult);
@@ -370,15 +385,13 @@ export function createModelConnectionTestActions({
       }
       showTestResultModal(
         {
-          message: err instanceof Error ? err.message : i18nService.t('connectionFailed'),
+          message: failureMessage(err),
           modelLabel: modelsToTest[0]?.name?.trim() || modelsToTest[0]?.id,
           modelId: modelsToTest[0]?.id,
           log: [
             ...requestLog,
             `${i18nService.t('testModel')}: ${modelsToTest[0]?.name?.trim() || modelsToTest[0]?.id} (${modelsToTest[0]?.id})`,
-            `${i18nService.t('testError')}: ${
-              err instanceof Error ? err.stack || err.message : stringifyConnectivityLogValue(err)
-            }`,
+            `${i18nService.t('testError')}: ${failureLogDetail(err)}`,
           ].join('\n'),
         },
       );

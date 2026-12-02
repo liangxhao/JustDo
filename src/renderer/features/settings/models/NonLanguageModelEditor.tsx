@@ -38,6 +38,7 @@ import {
   parseOnlineSpeechProviderProtocol,
 } from '@shared/speech/onlineSpeechModels';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import type { AppConfig, OnlineModelVoiceConfig } from '@/app/config';
 import {
@@ -54,6 +55,10 @@ import {
   MODEL_CONNECTION_TEST_TIMEOUT_MS,
   withModelConnectionTestTimeout,
 } from './modelConnectionTest';
+import ModelConnectionTestDialog, {
+  type ModelConnectionTestDialogHost,
+  type ModelConnectionTestDialogResult,
+} from './ModelConnectionTestDialog';
 import {
   getNonLanguageModelCategoryValidationError,
   getNonLanguageModelProviderNameError,
@@ -67,6 +72,7 @@ import {
   type NonLanguageModelKind,
   normalizeNonLanguageModelBaseUrl,
 } from './nonLanguageModelUrls';
+import type { ModelConnectionTestResult } from './providerSettingsConfig';
 import SpeechModelOptionsEditor from './SpeechModelOptionsEditor';
 
 export type { NonLanguageModelKind } from './nonLanguageModelUrls';
@@ -94,10 +100,8 @@ const DISCOVERY_TIMEOUT_MS = 10_000;
 type DiscoveredVoice = OnlineModelVoiceConfig;
 type DiscoveredModel = { id: string; name: string; voices?: DiscoveredVoice[] };
 type DetectionRequestsRef = React.MutableRefObject<Set<string>>;
-type EmbeddingModelTest = {
-  modelId: string;
-  status: 'testing' | 'success' | 'failed';
-  message: string;
+type EmbeddingModelTest = ModelConnectionTestDialogResult & {
+  modelResults: [ModelConnectionTestResult];
 };
 
 const FOCUSABLE_SELECTOR = [
@@ -299,6 +303,7 @@ export interface NonLanguageModelEditorProps {
   initialProviderId?: string;
   videoProviders?: readonly (typeof NATIVE_VIDEO_PROVIDERS)[number][];
   builtinEmbeddingCatalog?: BuiltinEmbeddingCatalog;
+  connectionTestDialogHost?: ModelConnectionTestDialogHost;
 }
 
 const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
@@ -309,6 +314,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   initialProviderId,
   videoProviders = [],
   builtinEmbeddingCatalog,
+  connectionTestDialogHost,
 }) => {
   const isEmbedding = kind === 'embedding';
   const supportsCatalogDefault = kind === 'image' || kind === 'video' || kind === 'decision';
@@ -356,6 +362,7 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   const [detectingModels, setDetectingModels] = useState(false);
   const [detectionMessage, setDetectionMessage] = useState('');
   const [embeddingModelTest, setEmbeddingModelTest] = useState<EmbeddingModelTest | null>(null);
+  const embeddingTestLauncherRef = useRef<HTMLButtonElement | null>(null);
   const [detectedVoices, setDetectedVoices] = useState<DiscoveredVoice[]>([]);
   const [manualVoiceId, setManualVoiceId] = useState('');
   const [detectingVoices, setDetectingVoices] = useState(false);
@@ -433,13 +440,17 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   }, [hasBuiltinCatalog, initialBuiltinModels]);
   useEffect(() => setShowApiKey(false), [activeProviderId]);
 
-  const invalidateModelDetection = useCallback((): void => {
+  const cancelModelRequests = useCallback((): void => {
     modelDetectionGenerationRef.current += 1;
     cancelDetectionRequests(modelDetectionRequestsRef);
-    setDetectingModels(false);
-    setDetectionMessage('');
     setEmbeddingModelTest(null);
   }, []);
+
+  const invalidateModelDetection = useCallback((): void => {
+    cancelModelRequests();
+    setDetectingModels(false);
+    setDetectionMessage('');
+  }, [cancelModelRequests]);
 
   const invalidateVoiceDetection = (): void => {
     voiceDetectionGenerationRef.current += 1;
@@ -475,7 +486,22 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   useLayoutEffect(() => {
     if (isEmbedding) invalidateModelDetection();
   }, [isEmbedding, embeddingProviderId, embeddingBaseUrl, embeddingApiKey, invalidateModelDetection]);
-  const testingEmbedding = embeddingModelTest?.status === 'testing';
+  const testingEmbedding = embeddingModelTest?.modelResults[0].status === 'testing';
+  const settingsVisible = connectionTestDialogHost?.visible ?? true;
+  const testedEmbeddingModel = embeddingModelTest
+    ? (showBuiltinModels ? builtinEmbeddingModels : customEmbeddingProvider?.models)?.find(
+        model => model.id === embeddingModelTest.modelResults[0].modelId,
+      )
+    : undefined;
+  const canTestEmbedding =
+    !detectingModels &&
+    !testingEmbedding &&
+    (showBuiltinModels ? builtinEmbeddingCatalog?.refreshDisabled === false : Boolean(embeddingBaseUrl));
+
+  useLayoutEffect(() => {
+    if (embeddingModelTest && (!settingsVisible || !testedEmbeddingModel)) cancelModelRequests();
+  }, [cancelModelRequests, embeddingModelTest, settingsVisible, testedEmbeddingModel]);
+
   let speechProviderProtocol: OnlineSpeechProviderProtocol | undefined;
   let speechProviderProtocolInvalid = false;
   if (activeProvider && isOnlineSpeechModelKind(kind)) {
@@ -788,55 +814,69 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     );
   };
 
-  const testEmbeddingModel = async (modelId: string, builtin: boolean): Promise<void> => {
-    if (testingEmbedding || detectingModels) return;
+  const testEmbeddingModel = async (model: Provider['models'][number]): Promise<void> => {
+    if (!canTestEmbedding) return;
+    const request = embeddingBaseUrl
+      ? buildEmbeddingModelTestRequest(embeddingBaseUrl, embeddingApiKey ?? '', model.id)
+      : undefined;
+    const providerName = customEmbeddingProvider?.displayName || i18nService.t('builtinModelsProvider');
+    const modelIdentity = { modelId: model.id, modelLabel: model.name?.trim() || model.id };
     const generation = ++modelDetectionGenerationRef.current;
-    const isCurrent = () => generation === modelDetectionGenerationRef.current;
     const timeoutMessage = i18nService
       .t('connectionTestTimeout')
       .replace('{seconds}', String(MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000));
-    const setResult = (status: EmbeddingModelTest['status'], message: string) => {
-      if (isCurrent()) setEmbeddingModelTest({ modelId, status, message });
+    const setResult = (row: ModelConnectionTestResult) => {
+      if (generation !== modelDetectionGenerationRef.current) return;
+      setEmbeddingModelTest({
+        providerName,
+        baseUrl: embeddingBaseUrl,
+        requestUrl: request?.url,
+        message:
+          row.status === 'testing'
+            ? i18nService.t('testing')
+            : i18nService.t('connectionTestSummary').replace('{tested}', '1').replace('{total}', '1'),
+        modelResults: [row],
+      });
     };
-    setResult('testing', i18nService.t('connectionTestRunning'));
+    const fail = (detail: string, httpStatus?: number) => {
+      setResult({
+        ...modelIdentity,
+        status: 'failed',
+        detail,
+        httpStatus,
+        log: [
+          `${i18nService.t('testModel')}: ${model.id}`,
+          ...(httpStatus ? [`${i18nService.t('testStatus')}: ${httpStatus}`] : []),
+          `${i18nService.t('testError')}: ${detail}`,
+        ].join('\n'),
+      });
+    };
+    setResult({ ...modelIdentity, status: 'testing' });
     try {
       const response = await runCatalogRequest(
         modelDetectionRequestsRef,
         async requestId => {
-          if (builtin) {
-            const result = await window.electron.api.testBuiltinModel({
-              kind: 'embedding',
-              modelId,
-              requestId,
-            });
-            return result.outcome === BuiltinModelProbeOutcome.Completed
-              ? result.response
-              : undefined;
-          }
-          const request = buildEmbeddingModelTestRequest(
-            embeddingBaseUrl ?? '',
-            embeddingApiKey ?? '',
-            modelId,
-          );
-          return window.electron.api.fetch({ ...request, requestId });
+          if (request) return window.electron.api.fetch({ ...request, requestId });
+          const result = await window.electron.api.testBuiltinModel({
+            kind: 'embedding',
+            modelId: model.id,
+            requestId,
+          });
+          return result.outcome === BuiltinModelProbeOutcome.Completed ? result.response : undefined;
         },
         timeoutMessage,
         MODEL_CONNECTION_TEST_TIMEOUT_MS,
       );
       if (response?.ok && response.data === true) {
-        setResult('success', i18nService.t('connectionSuccess'));
+        setResult({ ...modelIdentity, status: 'success' });
       } else {
-        const failure = i18nService.t(
-          response?.ok ? 'connectionInvalidResponse' : 'connectionFailed',
-        );
-        setResult(
-          'failed',
-          !response?.ok && response?.status ? `${failure} (HTTP ${response.status})` : failure,
+        fail(
+          i18nService.t(response?.ok ? 'connectionInvalidResponse' : 'connectionFailed'),
+          response?.status || undefined,
         );
       }
     } catch (error) {
-      setResult(
-        'failed',
+      fail(
         error instanceof Error && error.message === timeoutMessage
           ? timeoutMessage
           : i18nService.t('connectionFailed'),
@@ -1085,9 +1125,6 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
   const renderModelList = (models: readonly Provider['models'][number][], builtin = false) => {
     const providerId = builtin ? ProviderName.BuiltinModels : activeProviderId;
     const canChooseDefault = isEmbedding || supportsCatalogDefault;
-    const canTest = builtin
-      ? builtinEmbeddingCatalog?.refreshDisabled === false
-      : Boolean(embeddingBaseUrl);
     if (models.length === 0) {
       return (
         <div className="flex min-h-[140px] items-center justify-center rounded-lg bg-surface-raised/40 text-xs text-muted">
@@ -1103,10 +1140,6 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
             (isEmbedding
               ? embeddingSelection?.modelId === model.id
               : supportsCatalogDefault && activeProvider?.defaultModel === model.id);
-          const status =
-            isEmbedding && embeddingModelTest?.modelId === model.id
-              ? embeddingModelTest
-              : undefined;
           return (
             <li
               key={model.id}
@@ -1143,14 +1176,6 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                     {model.id}
                   </div>
                 ) : null}
-                {status ? (
-                  <div
-                    role="status"
-                    className={`text-[10px] ${status.status === 'failed' ? 'text-red-500' : 'text-secondary'}`}
-                  >
-                    {status.message}
-                  </div>
-                ) : null}
               </div>
               <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1 whitespace-nowrap">
                 {canChooseDefault ? (
@@ -1167,8 +1192,11 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
                 {isEmbedding ? (
                   <button
                     type="button"
-                    onClick={() => void testEmbeddingModel(model.id, builtin)}
-                    disabled={!canTest || detectingModels || testingEmbedding}
+                    onClick={event => {
+                      embeddingTestLauncherRef.current = event.currentTarget;
+                      void testEmbeddingModel(model);
+                    }}
+                    disabled={!canTestEmbedding}
                     title={i18nService.t('testThisModel')}
                     aria-label={`${i18nService.t('testThisModel')}: ${model.name}`}
                     className="rounded-md p-1 text-secondary hover:bg-primary-muted hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
@@ -1204,8 +1232,21 @@ const NonLanguageModelEditor: React.FC<NonLanguageModelEditorProps> = ({
     );
   };
 
+  const testDialog = embeddingModelTest && testedEmbeddingModel && settingsVisible ? (
+    <ModelConnectionTestDialog
+      result={embeddingModelTest}
+      active={!connectionTestDialogHost?.blocked}
+      launcherRef={embeddingTestLauncherRef}
+      canRetest={canTestEmbedding}
+      onRetest={() => void testEmbeddingModel(testedEmbeddingModel)}
+      onClose={cancelModelRequests}
+    />
+  ) : null;
+  const dialogContainer = connectionTestDialogHost?.containerRef.current;
+
   return (
     <div className="space-y-4">
+      {testDialog && (dialogContainer ? createPortal(testDialog, dialogContainer) : testDialog)}
       {isEmbedding ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <p className="text-xs leading-5 text-secondary" aria-live="polite">

@@ -4,12 +4,14 @@ import { type BrowserWindow, ipcMain, type IpcMainInvokeEvent, session, type Web
 
 import { builtinModelRouteKey } from '../../../../plugins/extensions/runtime-services/contracts/model-auth';
 import { BUILTIN_MODEL_PROVIDER_CONFIG } from '../../../config/builtinModels';
+import { isValidModelConnectionTestResponse } from '../../../shared/network/modelConnectionTestResponse';
 import {
   type ApiFetchOptions,
   type ApiResponse,
   buildEmbeddingModelConnectionTestRequestBody,
   buildModelConnectionTestRequestBody,
   BuiltinModelProbeOutcome,
+  type BuiltinModelProbeResponse,
   type BuiltinModelProbeResult,
   EMBEDDING_MODEL_CONNECTION_TEST_INPUT,
   getModelConnectionTestAcceptHeader,
@@ -225,15 +227,6 @@ const validateModelProbe = (options: ApiFetchOptions): { body?: string; stream?:
   }
 };
 
-const redactJsonStrings = (value: unknown, redact: (text: string) => string): unknown => {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map(item => redactJsonStrings(item, redact));
-  if (isRecord(value)) {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactJsonStrings(item, redact)]));
-  }
-  return value;
-};
-
 const isValidEmbeddingProbeResponse = (value: unknown): boolean => {
   if (!isRecord(value) || !Array.isArray(value.data) || value.data.length !== 1) return false;
   const [item] = value.data;
@@ -268,7 +261,6 @@ const readEmbeddingProbeResult = async (response: Response): Promise<boolean> =>
 const fetchApiResponse = async (
   options: Pick<ApiFetchOptions, 'url' | 'method' | 'headers' | 'body' | 'purpose'> & { modelConnectionTestStream?: boolean },
   signal?: AbortSignal,
-  redact?: (value: string) => string,
 ): Promise<ApiResponse> => {
   const init: RequestInit = {
     method: options.method,
@@ -289,7 +281,7 @@ const fetchApiResponse = async (
   const isEmbeddingProbe = options.purpose === NetworkFetchPurpose.EmbeddingConnectionTest;
   const metadata = {
     status: response.status,
-    statusText: isEmbeddingProbe ? (STATUS_CODES[response.status] ?? '') : (redact?.(response.statusText) ?? response.statusText),
+    statusText: isEmbeddingProbe ? (STATUS_CODES[response.status] ?? '') : response.statusText,
     headers: isEmbeddingProbe ? {} : Object.fromEntries(response.headers.entries()),
   };
   if (isEmbeddingProbe) {
@@ -307,8 +299,8 @@ const fetchApiResponse = async (
         void response.body?.cancel().catch((): void => undefined);
         return { ...metadata, ok: true, data: null, modelConnectionTestFormat };
       }
-      const payload = await readModelConnectionTestStream(response.body);
-      return { ...metadata, ok: response.ok, data: redact ? redactJsonStrings(payload, redact) : payload, modelConnectionTestFormat };
+      const data = await readModelConnectionTestStream(response.body);
+      return { ...metadata, ok: response.ok, data, modelConnectionTestFormat };
     }
     text = await response.text();
   } catch (error) {
@@ -316,20 +308,18 @@ const fetchApiResponse = async (
       ...metadata,
       ok: false,
       data: null,
-      error: error instanceof Error ? redact?.(error.message) ?? error.message : 'Unknown error',
+      error: error instanceof Error ? error.message : 'Unknown error',
     };
   }
-  let data: unknown = redact?.(text) ?? text;
+  let data: unknown = text;
   if (/\bapplication\/(?:[\w.-]+\+)?json\b/i.test(contentType)) {
     try {
-      const parsed: unknown = JSON.parse(text);
-      data = redact ? null : parsed;
-      if (redact) data = redactJsonStrings(parsed, redact);
+      data = JSON.parse(text);
       if (options.modelConnectionTestStream !== undefined && /^application\/(?:[\w.-]+\+)?json$/.test(mediaType)) {
         return { ...metadata, ok: response.ok, data, modelConnectionTestFormat: ModelConnectionTestFormat.Json };
       }
     } catch {
-      // Keep malformed response text. Omit a parsed body if redaction failed.
+      // Keep malformed response text for custom connections.
     }
   }
   return { ...metadata, ok: response.ok, data };
@@ -421,28 +411,36 @@ export const registerNetworkHandlers = ({ getMainWindow, hasBuiltinModel, renewB
         const binding = getActiveBuiltinModelCredentialBinding();
         if (!isCurrent() || binding?.authSessionId !== authSessionId) return interrupted;
         const accessToken = binding.credential.accessToken;
-        const redact = (value: string) => value.replaceAll(accessToken, '[redacted]');
         const auth = isEmbedding
           ? { Authorization: `Bearer ${accessToken}` }
           : buildBuiltinModelRequestHeaders(binding.credential);
         const authNames = new Set(Object.keys(auth).map(name => name.toLowerCase()));
         const headers = Object.fromEntries(Object.entries(policyHeaders).filter(([name]) => !authNames.has(name.toLowerCase())));
-        let response: Omit<ApiResponse, 'headers'>;
+        let response: BuiltinModelProbeResponse;
         try {
           const fetched = await fetchApiResponse({
             url, method: 'POST', headers: { ...headers, ...auth }, body,
             ...(isEmbedding
               ? { purpose: NetworkFetchPurpose.EmbeddingConnectionTest }
               : { purpose: NetworkFetchPurpose.ModelConnectionTest, modelConnectionTestStream: stream }),
-          }, signal, redact);
-          const { ok, status, statusText, data, error, modelConnectionTestFormat } = fetched;
+          }, signal);
+          const { status, data, modelConnectionTestFormat } = fetched;
+          const ok = fetched.ok && !(isRecord(data) && data.error);
+          const valid = ok && (isEmbedding
+            ? data === true
+            : modelConnectionTestFormat !== undefined && isValidModelConnectionTestResponse(
+                data, modelConnectionTestFormat === ModelConnectionTestFormat.EventStream,
+              ));
+          // Service-controlled text can contain endpoint or credential details.
           response = {
-            ok, status, statusText, data, ...(error && { error }),
+            ok,
+            status,
+            statusText: STATUS_CODES[status] ?? '',
+            data: valid ? true : null,
             ...(modelConnectionTestFormat && { modelConnectionTestFormat }),
           };
-        } catch (error) {
-          const message = error instanceof Error ? redact(error.message) : 'Network error';
-          response = { ok: false, status: 0, statusText: message, data: null, error: message };
+        } catch {
+          response = { ok: false, status: 0, statusText: '', data: null };
         }
         if (!isCurrent() || getBuiltinModelCredentialSessionOwnerId() !== authSessionId ||
           !hasCatalogModel()) return interrupted;

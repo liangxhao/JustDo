@@ -15,6 +15,7 @@ import { decryptWithPassword, encryptWithPassword } from '@/features/settings/mo
 import { i18nService } from '@/services/i18n';
 
 import LanguageModelSettings, { type LanguageModelSettingsProps } from './LanguageModelSettings';
+import type { ModelConnectionTestDialogHost } from './ModelConnectionTestDialog';
 import {
   createEmptyNonLanguageModelCategory,
   type NonLanguageModelCategory,
@@ -36,6 +37,7 @@ interface ModelSettingsTabProps {
   };
   activeKind: ModelKind;
   onKindChange: (kind: ModelKind) => void;
+  connectionTestDialogHost?: ModelConnectionTestDialogHost;
   speechCatalogNavigation?: number;
   initialBuiltinModels?: boolean;
   initialProviderId?: string;
@@ -46,6 +48,7 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
   nonLanguageSettings,
   activeKind,
   onKindChange,
+  connectionTestDialogHost,
   speechCatalogNavigation,
   initialBuiltinModels,
   initialProviderId,
@@ -286,6 +289,7 @@ const ModelSettingsTab: React.FC<ModelSettingsTabProps> = ({
           <NonLanguageModelSettings
             key={[activeKind, speechCatalogNavigation, initialBuiltinModels, initialProviderId].join(':')}
             kind={activeKind}
+            connectionTestDialogHost={connectionTestDialogHost}
             initialBuiltinModels={activeKind === 'embedding' ? undefined : initialBuiltinModels}
             initialProviderId={activeKind === 'embedding' ? undefined : initialProviderId}
             builtinEmbeddingCatalog={

@@ -3,7 +3,7 @@
 import { BuiltinModelProbeOutcome, NetworkFetchPurpose } from '@shared/network/network';
 import { ProviderName } from '@shared/providers';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { type ComponentProps, type FormEvent, useState } from 'react';
+import { type ComponentProps, createRef, type FormEvent, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { currentConfig, engineReadiness } = vi.hoisted(() => ({
@@ -43,6 +43,7 @@ import { buildVoiceDiscoveryUrls } from './nonLanguageModelUrls';
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('NonLanguageModelSettings', () => {
@@ -206,34 +207,95 @@ describe('NonLanguageModelSettings', () => {
     ]);
     expect(screen.queryByRole('button', { name: 'testThisModel: chat' })).toBeNull();
     expect(screen.getByText('modelDetectionSummarySimple')).toBeTruthy();
+
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, data: true });
+    fireEvent.click(screen.getByRole('button', { name: 'testThisModel: discovered/vector' }));
+    const result = within(screen.getByRole('dialog', { name: 'connectionTestResult' }));
+    await result.findByText('connectionSuccess');
+    fireEvent.click(result.getByRole('button', { name: 'close' }));
+    expect(screen.getByText('modelDetectionSummarySimple')).toBeTruthy();
+
     fireEvent.change(screen.getByLabelText('apiKey'), { target: { value: 'new-test-key' } });
     expect(screen.queryByText('modelDetectionSummarySimple')).toBeNull();
   });
 
-  it('tests built-in embedding rows with the Main authentication path', async () => {
-    testBuiltinModel.mockResolvedValueOnce({
-      outcome: BuiltinModelProbeOutcome.Completed,
-      response: { ok: true, status: 200, data: true },
-    });
-    const { getCategory } = renderSettings('embedding', undefined, undefined, {
+  it('shows built-in probe results in the Settings overlay while Settings is visible', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const builtinUrl = 'https://builtin-vectors.example.test/v1/embeddings';
+    const privateError = `Model service is busy at ${builtinUrl}`;
+    testBuiltinModel
+      .mockResolvedValueOnce({
+        outcome: BuiltinModelProbeOutcome.Completed,
+        response: { ok: true, status: 200, data: true },
+      })
+      .mockResolvedValueOnce({
+        outcome: BuiltinModelProbeOutcome.Completed,
+        response: { ok: false, status: 503, data: { error: privateError }, error: privateError },
+      });
+    const setCategory = vi.fn();
+    const containerRef = createRef<HTMLDivElement>();
+    const builtinEmbeddingCatalog = {
       models: [{ id: 'builtin/vector', name: 'Built-in vector' }],
       onRefresh: vi.fn(),
       isRefreshing: false,
       refreshDisabled: false,
-    });
+    };
+    const editor = (visible: boolean, blocked = false) => (
+      <>
+        <div ref={containerRef} />
+        <NonLanguageModelSettings
+          kind="embedding"
+          category={{ providers: {} }}
+          setCategory={setCategory}
+          builtinEmbeddingCatalog={builtinEmbeddingCatalog}
+          connectionTestDialogHost={{ containerRef, visible, blocked }}
+        />
+      </>
+    );
+    const { rerender } = render(editor(true));
     fireEvent.click(screen.getByRole('button', { name: 'testThisModel: Built-in vector' }));
 
-    expect(await screen.findByText('connectionSuccess')).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: 'connectionTestResult' });
+    const result = within(dialog);
+    expect(await result.findByText('connectionSuccess')).toBeTruthy();
+    expect(within(result.getByRole('listitem')).getByText('Built-in vector')).toBeTruthy();
+    expect(result.queryByRole('combobox', { name: 'connectionTestMode' })).toBeNull();
+    expect(containerRef.current?.contains(dialog)).toBe(true);
     expect(testBuiltinModel).toHaveBeenCalledWith({
       kind: 'embedding',
       modelId: 'builtin/vector',
       requestId: expect.any(String),
     });
     expect(fetch).not.toHaveBeenCalled();
-    expect(getCategory()).toEqual({ providers: {} });
+    expect(setCategory).not.toHaveBeenCalled();
+
+    fireEvent.click(result.getByRole('button', { name: 'connectionTestRetest' }));
+    const failedDialog = await screen.findByRole('dialog', { name: 'connectionTestResult' });
+    const failedResult = within(failedDialog);
+    expect(await failedResult.findByText('connectionFailed')).toBeTruthy();
+    expect(failedDialog.textContent).not.toContain(builtinUrl);
+    fireEvent.click(failedResult.getByRole('button', { name: 'connectionTestModelErrorDetails' }));
+    const details = await screen.findByRole('dialog', { name: 'connectionTestErrorDetails' });
+    const errorDialog = within(details);
+    expect(errorDialog.queryByText('testRequestUrl')).toBeNull();
+    expect(details.textContent).not.toContain(builtinUrl);
+    fireEvent.click(errorDialog.getByRole('button', { name: 'connectionTestCopyLog' }));
+    await errorDialog.findByText('copied');
+    expect(writeText).toHaveBeenCalledWith(
+      ['testModel: builtin/vector', 'testStatus: 503', 'testError: connectionFailed'].join('\n'),
+    );
+    fireEvent.keyDown(details, { key: 'Escape' });
+
+    rerender(editor(true, true));
+    expect(failedDialog.getAttribute('aria-hidden')).toBe('true');
+    rerender(editor(false));
+    expect(containerRef.current?.contains(failedDialog)).toBe(false);
+    rerender(editor(true));
+    expect(screen.queryByRole('dialog', { name: 'connectionTestResult' })).toBeNull();
   });
 
-  it('tests an unsaved custom embedding connection and ignores results after its address changes', async () => {
+  it('retests draft embeddings in the shared dialog and cancels a pending probe when closed', async () => {
     currentConfig.onlineModelProviders = {
       embedding: {
         providers: {
@@ -249,20 +311,38 @@ describe('NonLanguageModelSettings', () => {
     const { getCategory } = renderSettings('embedding');
     fireEvent.click(screen.getByRole('button', { name: 'Office' }));
     fireEvent.change(screen.getByLabelText('apiKey'), { target: { value: 'draft-key' } });
-    fetch.mockResolvedValueOnce({ ok: true, status: 200, data: null });
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: null,
+      error: 'private-service-diagnostic',
+    });
     const testButton = screen.getByRole('button', { name: 'testThisModel: Custom vector' });
     fireEvent.click(testButton);
 
-    expect(await screen.findByText('connectionInvalidResponse')).toBeTruthy();
-    expect(fetch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: 'http://vectors.lan/v1/embeddings',
-        method: 'POST',
-        purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
-        headers: expect.objectContaining({ Authorization: 'Bearer draft-key' }),
-        body: JSON.stringify({ model: 'custom/vector', input: ['Hi'] }),
-      }),
-    );
+    const dialog = await screen.findByRole('dialog', { name: 'connectionTestResult' });
+    const result = within(dialog);
+    expect(result.getByText('http://vectors.lan/v1')).toBeTruthy();
+    expect(
+      await within(result.getByRole('listitem')).findByText('connectionInvalidResponse'),
+    ).toBeTruthy();
+    const request = expect.objectContaining({
+      url: 'http://vectors.lan/v1/embeddings',
+      method: 'POST',
+      purpose: NetworkFetchPurpose.EmbeddingConnectionTest,
+      headers: expect.objectContaining({ Authorization: 'Bearer draft-key' }),
+      body: JSON.stringify({ model: 'custom/vector', input: ['Hi'] }),
+    });
+    expect(fetch).toHaveBeenNthCalledWith(1, request);
+
+    fireEvent.click(result.getByRole('button', { name: 'connectionTestModelErrorDetails' }));
+    const details = await screen.findByRole('dialog', { name: 'connectionTestErrorDetails' });
+    expect(within(details).getByText('http://vectors.lan/v1/embeddings')).toBeTruthy();
+    fireEvent.click(within(details).getByRole('button', { name: 'connectionTestShowLog' }));
+    expect(details.querySelector('pre')?.textContent).toContain('custom/vector');
+    expect(details.textContent).not.toContain('draft-key');
+    expect(details.textContent).not.toContain('private-service-diagnostic');
+    fireEvent.keyDown(details, { key: 'Escape' });
 
     let resolveProbe!: (response: unknown) => void;
     fetch.mockImplementationOnce(
@@ -271,16 +351,21 @@ describe('NonLanguageModelSettings', () => {
           resolveProbe = resolve;
         }),
     );
-    fireEvent.click(testButton);
+    fireEvent.click(result.getByRole('button', { name: 'connectionTestRetest' }));
+    const retest = await screen.findByRole('dialog', { name: 'connectionTestResult' });
+    expect(
+      within(within(retest).getByRole('listitem')).getByText('connectionTestRunning'),
+    ).toBeTruthy();
+    expect(fetch).toHaveBeenNthCalledWith(2, request);
     const requestId = fetch.mock.calls[1][0].requestId;
-    fireEvent.change(screen.getByLabelText('baseUrl *'), {
-      target: { value: 'http://other-vectors.lan/v1' },
-    });
+    expect(requestId).not.toBe(fetch.mock.calls[0][0].requestId);
+    fireEvent.keyDown(retest, { key: 'Escape' });
     expect(window.electron.api.cancelFetch).toHaveBeenCalledWith(requestId);
     await act(async () => {
       resolveProbe({ ok: true, status: 200, data: true });
     });
-    expect(screen.queryByText('connectionSuccess')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'connectionTestResult' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(testButton));
     expect(getCategory().defaultSelection).toBeUndefined();
     expect(getCategory().providers.office.apiKey).toBe('draft-key');
   });
@@ -308,10 +393,11 @@ describe('NonLanguageModelSettings', () => {
     const testButton = screen.getByRole('button', { name: 'testThisModel: Vector' });
     fetch.mockResolvedValueOnce({ ok: true, status: 200, data: true });
     fireEvent.click(testButton);
-    expect(await screen.findByText('connectionSuccess')).toBeTruthy();
+    const result = await screen.findByRole('dialog', { name: 'connectionTestResult' });
+    expect(await within(result).findByText('connectionSuccess')).toBeTruthy();
 
     rerender(editor('http://other-vectors.lan/v1', 'initial-key'));
-    expect(screen.queryByText('connectionSuccess')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'connectionTestResult' })).toBeNull();
 
     let resolveProbe!: (response: unknown) => void;
     fetch.mockImplementationOnce(
@@ -321,14 +407,15 @@ describe('NonLanguageModelSettings', () => {
         }),
     );
     fireEvent.click(testButton);
-    expect(screen.getByText('connectionTestRunning')).toBeTruthy();
+    const pending = within(screen.getByRole('dialog', { name: 'connectionTestResult' }));
+    expect(within(pending.getByRole('listitem')).getByText('connectionTestRunning')).toBeTruthy();
     rerender(editor('http://other-vectors.lan/v1', 'imported-key'));
 
     expect(window.electron.api.cancelFetch).toHaveBeenCalledWith(fetch.mock.calls[1][0].requestId);
     await act(async () => {
       resolveProbe({ ok: true, status: 200, data: true });
     });
-    expect(screen.queryByText('connectionSuccess')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'connectionTestResult' })).toBeNull();
     expect(testButton).toHaveProperty('disabled', false);
   });
 

@@ -77,8 +77,13 @@ export const BuiltinModelProbeOutcome = {
   Interrupted: 'interrupted',
 } as const;
 
+export type BuiltinModelProbeResponse = Pick<
+  ApiResponse<true | null>,
+  'ok' | 'status' | 'statusText' | 'data' | 'modelConnectionTestFormat'
+>;
+
 export type BuiltinModelProbeResult =
-  | { outcome: typeof BuiltinModelProbeOutcome.Completed; response: Omit<ApiResponse, 'headers'> }
+  | { outcome: typeof BuiltinModelProbeOutcome.Completed; response: BuiltinModelProbeResponse }
   | { outcome: typeof BuiltinModelProbeOutcome.AuthenticationRejected; issue: BuiltinModelAuthIssue }
   | { outcome: typeof BuiltinModelProbeOutcome.Interrupted };
 

@@ -19,6 +19,7 @@ type Props = Pick<
   | 'initialBuiltinModels'
   | 'initialProviderId'
   | 'builtinEmbeddingCatalog'
+  | 'connectionTestDialogHost'
 >;
 
 const NonLanguageModelSettings: React.FC<Props> = props =>

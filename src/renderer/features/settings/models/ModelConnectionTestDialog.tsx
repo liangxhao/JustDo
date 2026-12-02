@@ -16,13 +16,27 @@ import { useDialogFocusTrap } from '@/shared/hooks/useDialogFocusTrap';
 import { MODEL_CONNECTION_TEST_TIMEOUT_MS } from './modelConnectionTest';
 import type { ModelConnectionTestResult, ProviderConnectionTestResult } from './providerSettingsConfig';
 
+export type ModelConnectionTestDialogResult = Pick<
+  ProviderConnectionTestResult,
+  'message' | 'providerName' | 'baseUrl' | 'requestUrl' | 'modelLabel' | 'modelId' | 'log' | 'modelResults'
+>;
+
+export interface ModelConnectionTestDialogHost {
+  containerRef: RefObject<HTMLElement | null>;
+  visible: boolean;
+  blocked: boolean;
+}
+
 interface ModelConnectionTestDialogProps {
-  result: ProviderConnectionTestResult;
+  result: ModelConnectionTestDialogResult;
   active: boolean;
   launcherRef: RefObject<HTMLElement | null>;
-  retestStream: boolean;
+  streaming?: {
+    tested: boolean;
+    selected: boolean;
+    onChange: (stream: boolean) => void;
+  };
   canRetest: boolean;
-  onModeChange: (stream: boolean) => void;
   onRetest: () => void;
   onClose: () => void;
 }
@@ -146,9 +160,8 @@ export default function ModelConnectionTestDialog({
   result,
   active,
   launcherRef,
-  retestStream,
+  streaming,
   canRetest,
-  onModeChange,
   onRetest,
   onClose,
 }: ModelConnectionTestDialogProps) {
@@ -162,7 +175,8 @@ export default function ModelConnectionTestDialog({
   const summaryLog = result.log;
   const passedCount = rows.filter(row => row.status === 'success').length;
   const failedCount = rows.filter(row => row.status === 'failed').length;
-  const parameters = `stream=${String(result.stream)} · timeout=${MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000}s`;
+  const timeout = `timeout=${MODEL_CONNECTION_TEST_TIMEOUT_MS / 1000}s`;
+  const parameters = streaming ? `stream=${String(streaming.tested)} · ${timeout}` : timeout;
 
   useDialogFocusTrap(dialogRef, closeRef, headingId, true, active, launcherRef);
   useLayoutEffect(() => {
@@ -202,16 +216,18 @@ export default function ModelConnectionTestDialog({
               {i18nService.t('connectionTestResult')}
             </h4>
             <div className="ml-auto flex items-center gap-1.5">
-              <div className="relative flex shrink-0 items-center">
-                <select aria-label={i18nService.t('connectionTestMode')} value={String(retestStream)}
-                  onChange={event => onModeChange(event.target.value === 'true')}
-                  className="peer h-[26px] cursor-pointer appearance-none rounded-md border border-border bg-surface pl-2 pr-5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/30 hover:bg-surface-raised focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30">
-                  <option value="false">{i18nService.t('connectionTestNonStreaming')}</option>
-                  <option value="true">{i18nService.t('connectionTestStreaming')}</option>
-                </select>
-                <ChevronDownIcon aria-hidden="true"
-                  className="pointer-events-none absolute right-1.5 h-2.5 w-2.5 text-secondary transition-colors peer-hover:text-foreground peer-focus-visible:text-primary" />
-              </div>
+              {streaming && (
+                <div className="relative flex shrink-0 items-center">
+                  <select aria-label={i18nService.t('connectionTestMode')} value={String(streaming.selected)}
+                    onChange={event => streaming.onChange(event.target.value === 'true')}
+                    className="peer h-[26px] cursor-pointer appearance-none rounded-md border border-border bg-surface pl-2 pr-5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/30 hover:bg-surface-raised focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30">
+                    <option value="false">{i18nService.t('connectionTestNonStreaming')}</option>
+                    <option value="true">{i18nService.t('connectionTestStreaming')}</option>
+                  </select>
+                  <ChevronDownIcon aria-hidden="true"
+                    className="pointer-events-none absolute right-1.5 h-2.5 w-2.5 text-secondary transition-colors peer-hover:text-foreground peer-focus-visible:text-primary" />
+                </div>
+              )}
               <button type="button" disabled={!canRetest} onClick={onRetest}
                 className="inline-flex h-[26px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-primary/20 bg-primary-muted px-2 text-[11px] font-medium text-foreground transition-colors enabled:hover:border-primary/30 enabled:hover:bg-primary/15 enabled:active:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50">
                 <ArrowPathIcon className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />

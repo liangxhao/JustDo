@@ -265,11 +265,11 @@ test.each([false, true])('sends an authenticated model probe with stream=%s to a
 
     const result = await handler(event, { ...request, stream });
 
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       outcome: 'completed',
       response: {
-        ok: true, modelConnectionTestFormat: ModelConnectionTestFormat.Json,
-        data: { choices: [{ message: { content: 'local fixture reply' } }] },
+        ok: true, status: 200, statusText: 'OK', data: true,
+        modelConnectionTestFormat: ModelConnectionTestFormat.Json,
       },
     });
     expect(local.requests).toHaveLength(1);
@@ -280,6 +280,7 @@ test.each([false, true])('sends an authenticated model probe with stream=%s to a
       ...JSON.parse(probeBody), max_tokens: 64, stream, metadata: { request_purpose: 'connection_test' },
     });
     expect(JSON.stringify(result)).not.toContain(token);
+    expect(JSON.stringify(result)).not.toContain(local.baseUrl);
   } finally {
     await local.close();
   }
@@ -374,30 +375,78 @@ test('rejects an unconfigured built-in probe without sending credentials or maki
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
-test.each(['application/json', 'text/event-stream'])('redacts the built-in probe JWT from a %s error', async contentType => {
+test.each([
+  { contentType: 'application/json', status: 403 },
+  { contentType: 'text/event-stream', status: 403 },
+  { contentType: 'application/json', status: 200 },
+  { contentType: 'text/event-stream', status: 200 },
+])('omits built-in credentials and endpoints from $contentType errors (HTTP $status)', async ({ contentType, status }) => {
   const token = installJwt();
+  const url = `${testProviderConfig.baseUrl}/chat/completions`;
+  const echoedDetails = `Rejected by ${url} using ${token}`;
+  const stream = contentType === 'text/event-stream';
   mocks.applyMainProcessOutboundHeaderPolicy.mockReturnValue({
     'x-access-jwt': 'untrusted', 'x-user-account': 'wrong-account',
   });
-  const escapedToken = `\\u${token.charCodeAt(0).toString(16).padStart(4, '0')}${token.slice(1)}`;
-  const body = JSON.stringify({ error: { [token]: 'echoed key', message: `echo ${token}` } }).replaceAll(token, escapedToken);
-  const responseBody = contentType === 'text/event-stream' ? `data: ${body}\n\n` : body;
-  mocks.fetch.mockResolvedValue(new Response(responseBody, {
-    status: 403, headers: { 'content-type': contentType, 'x-echo-token': token },
+  const body = JSON.stringify({ error: { [url]: token, message: echoedDetails } });
+  mocks.fetch.mockResolvedValue(new Response(stream ? `data: ${body}\n\n` : body, {
+    status,
+    statusText: echoedDetails,
+    headers: { 'content-type': contentType, 'x-echo-token': token, 'x-echo-route': url },
   }));
   const { handler, event, request } = createBuiltinProbe();
 
-  const result = await handler(event, request);
+  const result = await handler(event, { ...request, stream });
 
-  expect(result).toMatchObject({
+  expect(result).toEqual({
     outcome: 'completed',
-    response: { ok: false, status: 403, data: { error: { '[redacted]': 'echoed key', message: 'echo [redacted]' } } },
+    response: {
+      ok: false, status, statusText: status === 403 ? 'Forbidden' : 'OK', data: null,
+      modelConnectionTestFormat: stream ? ModelConnectionTestFormat.EventStream : ModelConnectionTestFormat.Json,
+    },
   });
   expect(JSON.stringify(result)).not.toContain(token);
+  expect(JSON.stringify(result)).not.toContain(testProviderConfig.baseUrl);
   expect(mocks.fetch.mock.calls[0][1]).toMatchObject({
     redirect: 'error', headers: { Authorization: `Bearer ${token}`, 'X-ACCESS-JWT': token, 'X-User-Account': 'test-user' },
   });
   expect(mocks.fetch.mock.calls[0][1].headers).not.toHaveProperty('x-access-jwt');
+});
+
+test('reports a built-in transport failure without returning its exception details', async () => {
+  const token = installJwt();
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => headers);
+  mocks.fetch.mockRejectedValue(new Error(`Transport failed at ${testProviderConfig.baseUrl} using ${token}`));
+  const { handler, event, request } = createBuiltinProbe();
+
+  await expect(handler(event, request)).resolves.toEqual({
+    outcome: 'completed',
+    response: { ok: false, status: 0, statusText: '', data: null },
+  });
+});
+
+test('validates built-in SSE output without returning the generated text or route', async () => {
+  const token = installJwt();
+  const url = `${testProviderConfig.baseUrl}/chat/completions`;
+  const chunk = JSON.stringify({ choices: [{ delta: { content: `Echo ${url} ${token}` } }] });
+  const cancel = vi.fn();
+  mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => headers);
+  mocks.fetch.mockResolvedValue(new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${chunk}\n\n`));
+    },
+    cancel,
+  }), { statusText: url, headers: { 'content-type': 'text/event-stream', 'x-echo-token': token } }));
+  const { handler, event, request } = createBuiltinProbe();
+
+  await expect(handler(event, { ...request, stream: true })).resolves.toEqual({
+    outcome: 'completed',
+    response: {
+      ok: true, status: 200, statusText: 'OK', data: true,
+      modelConnectionTestFormat: ModelConnectionTestFormat.EventStream,
+    },
+  });
+  expect(cancel).toHaveBeenCalledOnce();
 });
 
 test('keeps a custom probe\'s own authentication at the same endpoint as the built-in provider', async () => {
@@ -419,10 +468,11 @@ test('tests a built-in embedding only against its configured route and current c
   mocks.applyMainProcessOutboundHeaderPolicy.mockImplementation((_url, headers) => ({
     ...headers, 'X-Policy-Header': 'configured', authorization: 'superseded',
   }));
+  const url = `${testProviderConfig.baseUrl}/embeddings`;
   mocks.fetch.mockResolvedValue(new Response(JSON.stringify({
     data: [{ index: 0, embedding: [0.25, 0.5] }],
-    echoed: token,
-  }), { headers: { 'x-echo-token': token }, statusText: token }));
+    echoed: { url, token },
+  }), { headers: { 'x-echo-token': token, 'x-echo-route': url }, statusText: url }));
   const request = { kind: 'embedding', modelId: 'team-vector', requestId: 'embedding-probe' } as const;
 
   await expect(handler(event, { ...request, modelId: 'team-model' })).resolves.toEqual({ outcome: 'interrupted' });
@@ -431,7 +481,7 @@ test('tests a built-in embedding only against its configured route and current c
     outcome: 'completed',
     response: { ok: true, status: 200, statusText: 'OK', data: true },
   });
-  expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(`${testProviderConfig.baseUrl}/embeddings`,
+  expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(url,
     expect.objectContaining({
       method: 'POST',
       redirect: 'error',

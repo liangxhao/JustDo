@@ -485,6 +485,7 @@ const Settings: React.FC<SettingsProps> = ({
 
   // 创建引用来确保内容区域的滚动
   const contentRef = useRef<HTMLDivElement>(null);
+  const settingsRootRef = useRef<HTMLDivElement>(null);
 
   // State for model editing
   const [modelEditor, setModelEditor] = useState<{ editingId?: string } | null>(null);
@@ -1637,6 +1638,11 @@ const Settings: React.FC<SettingsProps> = ({
       case 'model':
         return (
           <ModelSettingsTab
+            connectionTestDialogHost={{
+              containerRef: settingsRootRef,
+              visible,
+              blocked: Boolean(error || noticeMessage || testResult),
+            }}
             speechCatalogNavigation={speechCatalogNavigation}
             initialBuiltinModels={initialBuiltinModels}
             initialProviderId={initialSpeechProviderId}
@@ -1825,7 +1831,7 @@ const Settings: React.FC<SettingsProps> = ({
   };
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
+    <div ref={settingsRootRef} className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
       <WindowHeader showEngineStatus />
       <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
         <SettingsNavigation
@@ -2014,9 +2020,8 @@ const Settings: React.FC<SettingsProps> = ({
             result={testResult}
             active={visible && !error && !noticeMessage}
             launcherRef={connectionTestLauncherRef}
-            retestStream={retestStream}
+            streaming={{ tested: testResult.stream, selected: retestStream, onChange: setRetestStream }}
             canRetest={testResult.provider === activeProvider && (!isTesting || retestStream !== testResult.stream)}
-            onModeChange={setRetestStream}
             onRetest={() => void handleTestConnection({ ...testResult.scope, stream: retestStream })}
             onClose={handleCloseTestResultModal}
           />

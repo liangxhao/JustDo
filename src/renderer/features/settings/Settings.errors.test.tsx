@@ -13,7 +13,8 @@ import type { AppConfig } from '@/app/config';
 import type { LanguageModelSettingsProps } from './models/LanguageModelSettings';
 import Settings from './Settings';
 
-const { fetchModels, refreshBuiltinModels, testBuiltinModel, locale, savedConfig } = vi.hoisted(() => ({
+const { builtinBaseUrl, fetchModels, refreshBuiltinModels, testBuiltinModel, locale, savedConfig } = vi.hoisted(() => ({
+  builtinBaseUrl: 'https://builtin-models.example.test/v1',
   fetchModels: vi.fn(),
   refreshBuiltinModels: vi.fn(),
   testBuiltinModel: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('@/services/config', async () => {
           builtin_models: {
             ...defaultConfig.providers?.builtin_models,
             enabled: false,
+            baseUrl: builtinBaseUrl,
             models: [
               { id: 'team-model', name: 'Team Model', enabled: true },
               { id: 'second-model', name: 'Second Model', enabled: true },
@@ -354,21 +356,33 @@ const successfulBuiltinProbe = {
   outcome: 'completed',
   response: {
     ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.Json,
-    data: { choices: [{ message: { content: 'Hi' } }] },
+    data: true,
   },
 };
 
-const successfulStreamingProbe = {
+const successfulBuiltinStreamingProbe = {
   outcome: 'completed',
   response: {
     ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream,
-    data: { choices: [{ delta: { content: 'Hi' } }] },
+    data: true,
   },
+};
+
+const successfulCustomResponse = {
+  ...successfulBuiltinProbe.response,
+  headers: {},
+  data: { choices: [{ message: { content: 'Hi' } }] },
+};
+
+const successfulCustomStreamingResponse = {
+  ...successfulBuiltinStreamingProbe.response,
+  headers: {},
+  data: { choices: [{ delta: { content: 'Hi' } }] },
 };
 
 test('runs a single built-in model in non-streaming mode and can retest it in streaming mode', async () => {
   const pending = Promise.withResolvers<typeof successfulBuiltinProbe>();
-  testBuiltinModel.mockReturnValueOnce(pending.promise).mockResolvedValue(successfulStreamingProbe);
+  testBuiltinModel.mockReturnValueOnce(pending.promise).mockResolvedValue(successfulBuiltinStreamingProbe);
   renderSettings();
   fireEvent.click(screen.getByRole('button', { name: 'switch-provider' }));
 
@@ -432,7 +446,7 @@ test('stops an interrupted provider-wide probe and shows only the completed rows
   expect(dialog.queryByText('connectionFailed')).toBeNull();
   expect(testBuiltinModel).toHaveBeenCalledTimes(2);
 
-  testBuiltinModel.mockResolvedValue(successfulStreamingProbe);
+  testBuiltinModel.mockResolvedValue(successfulBuiltinStreamingProbe);
   fireEvent.change(dialog.getByRole('combobox', { name: 'connectionTestMode' }), { target: { value: 'true' } });
   fireEvent.click(dialog.getByRole('button', { name: 'connectionTestRetest' }));
 
@@ -448,8 +462,9 @@ test('keeps a failure compact, copies its full diagnosis and retests in the sele
   const serverError = { error: 'Model requires streaming', trace: 'diagnostic-id-123' };
   fetchModels.mockResolvedValueOnce({
     ok: false, status: 400, statusText: 'Bad Request', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream,
+    headers: {},
     data: serverError,
-  }).mockResolvedValueOnce(successfulStreamingProbe.response);
+  }).mockResolvedValueOnce(successfulCustomStreamingResponse);
   renderSettings();
   fireEvent.click(screen.getByRole('button', { name: 'test custom model' }));
 
@@ -495,10 +510,10 @@ test('keeps a failure compact, copies its full diagnosis and retests in the sele
 
 test('reports a mismatch for either mode without changing model enablement', async () => {
   fetchModels.mockResolvedValueOnce({
-    ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream, data: null,
+    ok: true, status: 200, statusText: 'OK', modelConnectionTestFormat: ModelConnectionTestFormat.EventStream, headers: {}, data: null,
   }).mockResolvedValueOnce({
-    ...successfulBuiltinProbe.response,
-    data: { ...successfulBuiltinProbe.response.data, message: 'OK' },
+    ...successfulCustomResponse,
+    data: { ...successfulCustomResponse.data, message: 'OK' },
   });
   renderSettings();
   fireEvent.click(screen.getByRole('button', { name: 'test custom model' }));
@@ -562,15 +577,36 @@ test('returns focus through a provider-wide probe with partial results and an au
   await vi.waitFor(() => expect(document.activeElement).toBe(testButton));
 });
 
-test('shows the built-in server response without disabling the model', async () => {
+test('shows a built-in probe failure with a sanitized diagnosis and keeps the model enabled', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const privateError = `Model service is busy at ${builtinBaseUrl}/chat/completions`;
   testBuiltinModel.mockResolvedValue({
     outcome: 'completed',
-    response: { ok: false, status: 503, statusText: 'Service Unavailable', data: { error: 'Model service is busy' } },
+    response: { ok: false, status: 503, statusText: 'Service Unavailable', data: { error: privateError }, error: privateError },
   });
   renderSettings();
   fireEvent.click(screen.getByRole('button', { name: 'switch-provider' }));
   fireEvent.click(screen.getByRole('button', { name: 'test built-in model' }));
 
-  await screen.findAllByText('Model service is busy');
+  const dialog = await screen.findByRole('dialog', { name: 'connectionTestResult' });
+  const result = within(dialog);
+  expect(await result.findByText('connectionFailed')).toBeTruthy();
+  expect(result.getByText('HTTP 503')).toBeTruthy();
+  expect(dialog.textContent).not.toContain(builtinBaseUrl);
+  expect(dialog.textContent).not.toContain('Model service is busy');
   expect(screen.getByText('true', { selector: 'output' })).toBeTruthy();
+
+  fireEvent.click(result.getByRole('button', { name: 'connectionTestModelErrorDetails' }));
+  const details = await screen.findByRole('dialog', { name: 'connectionTestErrorDetails' });
+  const errorDialog = within(details);
+  expect(errorDialog.queryByText('testRequestUrl')).toBeNull();
+  expect(details.textContent).not.toContain(builtinBaseUrl);
+  fireEvent.click(errorDialog.getByRole('button', { name: 'connectionTestCopyLog' }));
+  await errorDialog.findByText('copied');
+  expect(writeText).toHaveBeenCalledOnce();
+  expect(writeText.mock.calls[0][0]).toContain('testStatus: 503');
+  expect(writeText.mock.calls[0][0]).toContain('testError: connectionFailed');
+  expect(writeText.mock.calls[0][0]).not.toContain(builtinBaseUrl);
+  expect(writeText.mock.calls[0][0]).not.toContain('Model service is busy');
 });
