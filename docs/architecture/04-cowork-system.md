@@ -150,6 +150,9 @@ OpenClaw v2026.9.8 的 lifecycle `end/error` 可能只是一次模型尝试结�
 ## 7. 计划、问答与审批
 
 ask_user_question 的 pending、默认和超时在 Extension 中；Main 转接 event/RPC，Renderer 展示并提交，重连使用 list/replay。UI 消失不等于问题被回答。
+Gateway 服务与运行时工具注册可以属于不同的原生插件注册表。问答插件在同一 Gateway 进程内共享请求状态和调用来源，当前服务负责事件发布和清理。
+工具钩子只记录原生 `runId` 与工具调用标识。实际执行使用原生 V2 调用授权和当前会话身份建立问答来源，回答及超时沿用该来源。
+重连读取到待回答问题后立即发布。计划审阅及其产物恢复在随后处理，避免延迟问答。
 
 present_plan 将规范化计划作为工作区内受控文件持久化，并保存 SHA-256、长度、创建时 workspace root 与 handoff 身份。持久文件、handoff 和 awaitingReview 标记就绪后才展示侧栏。批准后通过原生 reset 建立实施上下文边界，注入隐藏实施指令；可见历史与模型上下文不同，不能删除规划历史来模拟 reset。
 

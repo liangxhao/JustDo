@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 
+import type { AppMainHost, AppSession } from '@app-plugin/sdk/main';
 import type Database from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { AppMainHost, AppSession } from '@app-plugin/sdk/main';
 import {
   discussionMemberSessionKey,
   TeamDiscussionGateway,
@@ -15,7 +15,7 @@ import { resolveTeamExecutionSession } from './executionSession';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()));
-function fixture(borrowed = false, standalone = false) {
+function fixture(borrowed = false, standalone = false, lifecycleRevision: string | null = 'child-revision') {
   const sqlite = new DatabaseSync(':memory:');
   cleanups.push(() => sqlite.close());
   const database = {
@@ -38,6 +38,7 @@ function fixture(borrowed = false, standalone = false) {
   initializeCollaborationTables(database);
   initializeTeamDiscussionTables(database);
   const groups = new TeamDiscussionStore(database);
+  const revision = lifecycleRevision === null ? {} : { lifecycleRevision };
   const room: TeamDiscussionRoom = {
     id: 'room-a',
     title: 'Discussion',
@@ -50,13 +51,13 @@ function fixture(borrowed = false, standalone = false) {
     createdAt: 1,
     updatedAt: 1,
     ...(standalone ? {} : { sourceSessionId: 'product-root' }),
-    ...(borrowed
+    ...(borrowed && lifecycleRevision !== null
       ? {
           summarySource: {
             agentId: 'role',
             sessionKey: 'agent:role:justdo:product-root',
             sessionId: 'native-child',
-            lifecycleRevision: 'child-revision',
+            lifecycleRevision,
           },
         }
       : {}),
@@ -65,7 +66,7 @@ function fixture(borrowed = false, standalone = false) {
         agentId: 'role',
         name: 'Role',
         sessionId: 'native-child',
-        lifecycleRevision: 'child-revision',
+        ...revision,
         ...(borrowed ? { ownership: 'source', sessionKey: 'agent:role:justdo:product-root' } : {}),
       },
       {
@@ -88,7 +89,7 @@ function fixture(borrowed = false, standalone = false) {
   const query = {
     sessionKey: discussionMemberSessionKey(room, 'role'),
     nativeSessionId: 'native-child',
-    lifecycleRevision: 'child-revision',
+    lifecycleRevision,
     runId: 'run-a',
   };
   const owners = new Map<string, AppSession>([
@@ -108,7 +109,7 @@ function fixture(borrowed = false, standalone = false) {
     session: {
       key: query.sessionKey,
       sessionId: query.nativeSessionId,
-      lifecycleRevision: query.lifecycleRevision,
+      ...revision,
       activeRunIds: [query.runId],
     },
   };
@@ -121,7 +122,7 @@ function fixture(borrowed = false, standalone = false) {
         agentId: 'role',
         sessionKey: query.sessionKey,
         sessionId: query.nativeSessionId,
-        lifecycleRevision: query.lifecycleRevision,
+        ...revision,
         runId: query.runId,
         outcome: 'running',
       },
@@ -139,10 +140,14 @@ function fixture(borrowed = false, standalone = false) {
   return { host, query, groups, room, reserved, owners, request, status, description, sqlite };
 }
 
-it.each([false, true])(
-  'uses the exact Native run before Main receipt reconciliation (borrowed: %s)',
-  async borrowed => {
-    const f = fixture(borrowed);
+it.each([
+  { borrowed: false, lifecycleRevision: 'child-revision' },
+  { borrowed: true, lifecycleRevision: 'child-revision' },
+  { borrowed: false, lifecycleRevision: null },
+])(
+  'uses the exact Native run before Main receipt reconciliation ($borrowed, $lifecycleRevision)',
+  async ({ borrowed, lifecycleRevision }) => {
+    const f = fixture(borrowed, false, lifecycleRevision);
     expect(f.groups.executions(f.reserved.discussionId)).toEqual([]);
     expect(await resolveTeamExecutionSession(f.host, f.query)).toEqual({
       ownerSessionId: 'product-root',

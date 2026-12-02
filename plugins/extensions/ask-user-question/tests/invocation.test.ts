@@ -1,15 +1,21 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 import { expect, test, vi } from 'vitest';
 
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
   getSessionEntry: vi.fn(),
 }));
 
-import plugin, { type AskUserInvocation,AskUserQuestionManager } from '../index';
+import plugin, { type AskUserInvocation, AskUserQuestionManager } from '../index';
 
 const question = {
   id: 'choice',
   question: 'Which result?',
-  options: [{ id: 'one', label: 'First' }],
+  options: [
+    { id: 'one', label: 'First' },
+    { id: 'two', label: 'Second' },
+  ],
 };
 const logger = { info: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: vi.fn() };
 const invocation = (toolCallId: string, guard = () => {}): AskUserInvocation => ({
@@ -102,38 +108,83 @@ test('retired Native invocation cannot accept an answer or later select timeout 
   }
 });
 
-test('factory admits a real V2 child identity without using a key prefix as authority', () => {
-  const tools = vi.fn();
-  plugin.register({
-    pluginConfig: {},
-    logger,
-    registerService: vi.fn(),
-    registerGatewayMethod: vi.fn(),
-    registerTool: tools,
-    on: vi.fn(),
-  } as never);
-  const factory = tools.mock.calls[0][0];
-  expect(factory.contextVersion).toBe(2);
-  expect(
-    factory.create({
-      sessionKey: 'agent:main:subagent:worker',
-      sessionId: 'native',
-      assertInvocationCurrent: () => {},
-    }),
-  ).toMatchObject({ name: 'ask_user_question' });
-  expect(
-    factory.create({
-      sessionKey: 'agent:main:justdo:source',
-      sessionId: 'native',
-    }),
-  ).toBeNull();
-  expect(() =>
-    factory.create({
-      sessionKey: 'agent:main:justdo:source',
-      sessionId: 'native',
-      assertInvocationCurrent: () => {
-        throw new Error('not admitted');
+test('a prepared tool registry publishes questions through the current Gateway service', async () => {
+  const register = () => {
+    const api = {
+      pluginConfig: {},
+      logger,
+      registerService: vi.fn(),
+      registerGatewayMethod: vi.fn(),
+      registerTool: vi.fn(),
+      on: vi.fn(),
+    };
+    plugin.register(api as never);
+    return api;
+  };
+  const retired = register().registerService.mock.calls[0][0];
+  const gateway = register();
+  const gatewayService = gateway.registerService.mock.calls[0][0];
+  const prepared = register();
+  const emit = vi.fn();
+  retired.start({ gatewayEvents: { emit: vi.fn() } });
+  gatewayService.start({ gatewayEvents: { emit } });
+  try {
+    retired.stop();
+    const sessionKey = 'agent:main:subagent:worker';
+    const sessionId = 'native';
+    const runId = 'native-run';
+    const toolCallId = 'native-call';
+    const nativeInvocation = new AsyncLocalStorage<string>();
+    const assertInvocationCurrent = () => {
+      if (nativeInvocation.getStore() !== toolCallId) throw new Error('not admitted');
+    };
+    const factory = prepared.registerTool.mock.calls[0][0];
+    expect(factory.contextVersion).toBe(2);
+    const tool = factory.create({ sessionKey, sessionId, assertInvocationCurrent });
+    expect(tool.name).toBe('ask_user_question');
+
+    const before = prepared.on.mock.calls.find(([name]) => name === 'before_tool_call')![1];
+    const readSession = vi.mocked(getSessionEntry);
+    readSession.mockReturnValue(undefined);
+    expect(
+      before(
+        { toolName: tool.name },
+        { toolName: tool.name, sessionKey, sessionId, runId, toolCallId },
+      ),
+    ).toBeUndefined();
+    expect(readSession).not.toHaveBeenCalled();
+    readSession.mockReturnValue({ sessionId, lifecycleRevision: 'revision' } as never);
+
+    const answer = nativeInvocation.run(toolCallId, () =>
+      tool.execute(toolCallId, { questions: [question] }),
+    );
+    expect(readSession).toHaveBeenCalledTimes(1);
+    const request = emit.mock.calls.find(([name]) => name === 'requested')?.[1];
+    expect(request?.source).toEqual({
+      sessionKey,
+      nativeSessionId: sessionId,
+      runId,
+      toolCallId,
+      lifecycleRevision: 'revision',
+    });
+    const resolve = gateway.registerGatewayMethod.mock.calls.find(
+      ([method]) => method === 'askUserQuestion.resolve',
+    )![1];
+    const respond = vi.fn();
+    resolve({
+      params: {
+        requestId: request.requestId,
+        source: request.source,
+        behavior: 'submit',
+        answers: { choice: { selected: ['one'] } },
       },
-    }),
-  ).toThrow('not admitted');
+      respond,
+    });
+    expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ status: 'answered' }));
+    await expect(answer).resolves.toMatchObject({
+      details: { askUserQuestion: { response: { status: 'answered' } } },
+    });
+  } finally {
+    gatewayService.stop();
+  }
 });

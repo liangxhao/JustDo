@@ -4,7 +4,7 @@ export const ASK_USER_ID_PATTERN = '^[A-Za-z][A-Za-z0-9_-]{0,63}$';
 export const ASK_USER_QUESTION_TOOL_NAME = 'ask_user_question';
 
 /** Native factory identity, never supplied by model tool arguments. */
-export interface AskUserSource {
+export type AskUserSource = {
   sessionKey: string;
   nativeSessionId: string;
   toolCallId: string;
@@ -12,7 +12,7 @@ export interface AskUserSource {
   lifecycleRevision?: string | null;
   agentId?: string;
   ownerPluginId?: string;
-}
+};
 export const parseAskUserSource = (value: unknown): AskUserSource | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const source = value as Record<string, unknown>;

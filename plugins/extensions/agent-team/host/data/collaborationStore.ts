@@ -328,6 +328,13 @@ export class CollaborationStore {
     return row ? this.getRoom(row.room_id) : undefined;
   }
 
+  getRoomForSessionKey(sessionKey: string): CollaborationRoom | undefined {
+    const row = this.db
+      .prepare('SELECT room_id FROM collaboration_members WHERE session_key = ?')
+      .get(sessionKey) as { room_id: string } | undefined;
+    return row ? this.getRoom(row.room_id) : undefined;
+  }
+
   stopRounds(roomId: string): void {
     this.db.transaction(() => {
       const stop = this.db.prepare(

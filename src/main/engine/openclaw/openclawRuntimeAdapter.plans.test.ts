@@ -140,6 +140,7 @@ type SessionPreparationInternals = {
   gatewayClient: GatewayClientLike | null;
   gatewayClientGeneration: number;
   ensureGatewayClientReady: () => Promise<void>;
+  reconcilePendingAskUserInteractions: (generation: number) => Promise<void>;
 };
 
 const getSessionPreparationInternals = (
@@ -730,6 +731,32 @@ test('external question views read only structured pending questions and receive
   f.adapter.handleGatewayEvent({ event: AskUserQuestionGateway.RESOLVED_EVENT,
     payload: { requestId: next.requestId, status: 'answered' } });
   expect(changed).toHaveBeenCalledWith({ requestId: next.requestId });
+});
+
+test('reconnection publishes pending questions while unrelated plan recovery is still waiting', async () => {
+  const { store } = createEmptyStore();
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const pending = createAskUserRequest();
+  const planList = Promise.withResolvers<{ requests: unknown[] }>();
+  const request = vi.fn(async (method: string) => {
+    if (method === AskUserQuestionGateway.LIST) return { requests: [pending] };
+    if (method === PlanModeGateway.LIST) return planList.promise;
+    throw new Error(`Unexpected method: ${method}`);
+  });
+  const internals = getSessionPreparationInternals(adapter);
+  internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request };
+  internals.gatewayClientGeneration = 1;
+  const changed = vi.fn();
+  adapter.on(AskUserInteractionEvent.Changed, changed);
+
+  const restoring = internals.reconcilePendingAskUserInteractions(1);
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith(PlanModeGateway.LIST, {}));
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1' });
+  } finally {
+    planList.resolve({ requests: [] });
+    await restoring;
+  }
 });
 
 test('a withdrawn external question view cannot submit after asynchronous source verification', async () => {

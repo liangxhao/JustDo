@@ -7,9 +7,9 @@ import { CoworkInteractionKind } from '../../shared/cowork/interactions/interact
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import { ChromeExtensionQuestions } from './chromeExtensionQuestions';
 
-const fixture = () => {
+const fixture = (lifecycleRevision: string | null = 'revision') => {
   const source = { sessionKey: 'agent:main:justdo:one', nativeSessionId: 'physical',
-    lifecycleRevision: 'revision', runId: 'run', toolCallId: 'call', agentId: 'main' };
+    lifecycleRevision, runId: 'run', toolCallId: 'call', agentId: 'main' };
   const questions = [{ id: 'target', question: 'Which targets?', multiSelect: true, allowOther: true,
     defaultOptionIds: ['prod'], options: [{ id: 'dev', label: 'Same', input: { label: 'Details' } },
       { id: 'prod', label: 'Same' }] }];
@@ -21,7 +21,7 @@ const fixture = () => {
     toolInput: { ...request, sessionId: 'one' } } };
   const session = { id: 'one', source: CoworkSessionSource.ChromeExtension, agentId: 'main', cwd: '/task' };
   const client = { request: vi.fn(async () => ({ session: { key: source.sessionKey, sessionId: source.nativeSessionId,
-    lifecycleRevision: source.lifecycleRevision } })) };
+    ...(lifecycleRevision !== null ? { lifecycleRevision } : {}) } })) };
   let generation = 1;
   const runtime = Object.assign(new EventEmitter(), {
     getGatewayClient: () => client,
@@ -48,6 +48,21 @@ describe('Chrome native pending question views', () => {
     expect(f.runtime.resolveAskUserInteraction).toHaveBeenCalledExactlyOnceWith(f.request.requestId, answer,
       { assertCurrent: expect.any(Function) });
     expect(f.client.request).toHaveBeenCalledWith('sessions.describe', { key: f.source.sessionKey });
+  });
+
+  it('admits an exact question for a native session whose lifecycle revision is absent', async () => {
+    const f = fixture(null);
+    await expect(f.bridge.list('one', vi.fn())).resolves.toMatchObject([
+      { requestId: f.request.requestId },
+    ]);
+    await f.bridge.respond('one', f.request.requestId, { behavior: 'cancel' }, vi.fn());
+    expect(f.runtime.resolveAskUserInteraction).toHaveBeenCalledOnce();
+    f.client.request.mockResolvedValueOnce({ session: {
+      key: f.source.sessionKey,
+      sessionId: f.source.nativeSessionId,
+      lifecycleRevision: 'new-revision',
+    } });
+    await expect(f.bridge.list('one', vi.fn())).resolves.toEqual([]);
   });
 
   it.each(['another thread', 'plugin', 'source mismatch', 'physical session', 'revision', 'not available'])(

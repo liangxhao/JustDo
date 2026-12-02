@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import {
   APP_EXECUTION_SOURCE_BINDING,
   readAppExecutionSourceBinding,
@@ -11,81 +13,53 @@ type NativeEntry = {
   pluginOwnerId?: string;
 };
 type ToolContext = {
-  toolName: string;
-  sessionKey?: string;
   sessionId?: string;
   runId?: string;
   toolCallId?: string;
   abortSignal?: AbortSignal;
 };
 type Call = {
-  source: Pick<
-    AskUserSource,
-    'sessionKey' | 'nativeSessionId' | 'runId' | 'toolCallId' | 'lifecycleRevision'
-  >;
+  runId: string;
   signal?: AbortSignal;
-  claimed: boolean;
   release(): void;
 };
-const key = (sessionKey: string, sessionId: string, toolCallId: string): string =>
-  JSON.stringify([sessionKey, sessionId, toolCallId]);
+const key = (sessionId: string, toolCallId: string): string =>
+  JSON.stringify([sessionId, toolCallId]);
 const unavailable = (): Error => new Error('The question has no current native tool invocation.');
 
-/** The hook supplies run provenance; V2 assertInvocationCurrent remains execution authority. */
+/** The pinned host supplies the run ID in the hook and invocation authority in the V2 tool. */
 export class AskUserInvocationScopes {
-  private active = false;
-  private readonly calls = new Map<string, Call>();
-
-  constructor(private readonly readEntry: (sessionKey: string) => NativeEntry | undefined) {}
-
-  activate(): void {
-    this.active = true;
-  }
+  private readonly calls = new Map<string, Map<string, Call>>();
 
   clear(): void {
-    this.active = false;
-    for (const call of this.calls.values()) call.release();
+    for (const runs of this.calls.values()) {
+      for (const call of runs.values()) call.release();
+    }
   }
 
-  prepare(context: ToolContext): void {
-    const { sessionKey, sessionId, runId, toolCallId, abortSignal } = context;
-    if (
-      !this.active ||
-      !sessionKey ||
-      !sessionId ||
-      !runId ||
-      !toolCallId ||
-      context.toolName !== 'ask_user_question' ||
-      abortSignal?.aborted
-    )
-      throw unavailable();
-    const entry = this.readEntry(sessionKey);
-    if (entry?.sessionId !== sessionId) throw unavailable();
-    const callKey = key(sessionKey, sessionId, toolCallId);
-    if (this.calls.has(callKey) || this.calls.size >= 8_192) throw unavailable();
+  observe({ sessionId, runId, toolCallId, abortSignal }: ToolContext): void {
+    if (!sessionId || !runId || !toolCallId || abortSignal?.aborted) return;
+    const callKey = key(sessionId, toolCallId);
+    const runs = this.calls.get(callKey) ?? new Map<string, Call>();
+    if (runs.has(runId)) return;
     const call: Call = {
-      source: {
-        sessionKey,
-        nativeSessionId: sessionId,
-        runId,
-        toolCallId,
-        lifecycleRevision: entry.lifecycleRevision ?? null,
-      },
+      runId,
       signal: abortSignal,
-      claimed: false,
       release: () => {
         abortSignal?.removeEventListener('abort', call.release);
-        if (this.calls.get(callKey) === call) this.calls.delete(callKey);
+        if (runs.get(runId) !== call) return;
+        runs.delete(runId);
+        if (!runs.size) this.calls.delete(callKey);
       },
     };
-    this.calls.set(callKey, call);
+    runs.set(runId, call);
+    this.calls.set(callKey, runs);
     abortSignal?.addEventListener('abort', call.release, { once: true });
   }
 
   finish(context: ToolContext): void {
-    if (!context.sessionKey || !context.sessionId || !context.toolCallId) return;
-    const call = this.calls.get(key(context.sessionKey, context.sessionId, context.toolCallId));
-    if (call?.source.runId === context.runId) call.release();
+    if (!context.sessionId || !context.toolCallId || !context.runId) return;
+    this.calls.get(key(context.sessionId, context.toolCallId))?.get(context.runId)?.release();
   }
 
   claim(
@@ -97,26 +71,36 @@ export class AskUserInvocationScopes {
       assertInvocationCurrent(): void;
     },
     toolCallId: string,
+    readEntry: () => NativeEntry | undefined,
   ): { source: AskUserSource; signal?: AbortSignal; assertCurrent(): void } {
-    const callKey = key(context.sessionKey, context.sessionId, toolCallId);
-    const call = this.calls.get(callKey);
-    if (!call || call.claimed) throw unavailable();
-    const assertCurrent = (): void => {
-      context.assertInvocationCurrent();
-      const entry = this.readEntry(context.sessionKey);
-      if (
-        !this.active ||
-        this.calls.get(callKey) !== call ||
-        call.signal?.aborted ||
-        entry?.sessionId !== context.sessionId ||
-        (entry.lifecycleRevision ?? null) !== call.source.lifecycleRevision
-      )
-        throw unavailable();
+    const runs = this.calls.get(key(context.sessionId, toolCallId));
+    if (runs?.size !== 1) throw unavailable();
+    const [call] = runs.values();
+    call.release();
+    const withinInvocation = AsyncLocalStorage.snapshot();
+    context.assertInvocationCurrent();
+    const entry = readEntry();
+    if (entry?.sessionId !== context.sessionId) throw unavailable();
+    const source = {
+      sessionKey: context.sessionKey,
+      nativeSessionId: context.sessionId,
+      runId: call.runId,
+      toolCallId,
+      lifecycleRevision: entry.lifecycleRevision ?? null,
     };
-    assertCurrent();
-    call.claimed = true;
-    const entry = this.readEntry(context.sessionKey);
-    const binding = readAppExecutionSourceBinding(context.toolBindings, call.source);
+    const assertCurrent = (): void =>
+      withinInvocation(() => {
+        context.assertInvocationCurrent();
+        const current = readEntry();
+        if (
+          call.signal?.aborted ||
+          current?.sessionId !== source.nativeSessionId ||
+          (current.lifecycleRevision ?? null) !== source.lifecycleRevision
+        ) {
+          throw unavailable();
+        }
+      });
+    const binding = readAppExecutionSourceBinding(context.toolBindings, source);
     if (
       context.toolBindings &&
       typeof context.toolBindings === 'object' &&
@@ -127,7 +111,7 @@ export class AskUserInvocationScopes {
     const ownerPluginId = binding?.ownerPluginId ?? entry?.pluginOwnerId;
     return {
       source: {
-        ...call.source,
+        ...source,
         ...(context.agentId ? { agentId: context.agentId } : {}),
         ...(ownerPluginId ? { ownerPluginId } : {}),
       },

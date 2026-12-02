@@ -1,6 +1,5 @@
-import { expect, test } from 'vitest';
-
 import { createAppExecutionSourceBindings } from '@app-plugin/sdk/execution-source';
+import { expect, test } from 'vitest';
 
 import { AskUserInvocationScopes } from '../invocation';
 
@@ -12,36 +11,34 @@ const context = {
   toolCallId: 'tool-one',
 };
 
-test('requires the exact live Native hook and V2 guard, without trusting model arguments', () => {
+test('uses the observed run and current V2 session to bind the question', () => {
   let entry = {
     sessionId: 'native-child',
     lifecycleRevision: 'revision-one',
     pluginOwnerId: 'swarm-workflow',
   };
-  const scopes = new AskUserInvocationScopes(() => entry);
-  scopes.activate();
+  const scopes = new AskUserInvocationScopes();
+  const readEntry = () => entry;
   const factory = { ...context, assertInvocationCurrent() {} };
-  expect(() => scopes.claim(factory, context.toolCallId)).toThrow('current native');
-  scopes.prepare(context);
-  const call = scopes.claim(factory, context.toolCallId);
+  scopes.observe(context);
+  const call = scopes.claim(factory, context.toolCallId, readEntry);
   expect(call.source).toMatchObject({
     runId: 'run-one',
     nativeSessionId: 'native-child',
     lifecycleRevision: 'revision-one',
     ownerPluginId: 'swarm-workflow',
   });
-  expect(() => scopes.claim(factory, context.toolCallId)).toThrow();
   entry = { ...entry, sessionId: 'replacement' };
   expect(call.assertCurrent).toThrow();
 });
 
 test('exact run binding overrides borrowed source metadata and cannot follow another incarnation', () => {
-  const scopes = new AskUserInvocationScopes(() => ({
+  const scopes = new AskUserInvocationScopes();
+  const readEntry = () => ({
     sessionId: 'native-child',
     lifecycleRevision: 'r',
-  }));
-  scopes.activate();
-  scopes.prepare(context);
+  });
+  scopes.observe(context);
   const toolBindings = createAppExecutionSourceBindings({
     sessionKey: context.sessionKey,
     nativeSessionId: context.sessionId,
@@ -51,12 +48,10 @@ test('exact run binding overrides borrowed source metadata and cannot follow ano
   const call = scopes.claim(
     { ...context, toolBindings, assertInvocationCurrent() {} },
     context.toolCallId,
+    readEntry,
   );
   expect(call.source.ownerPluginId).toBe('agent-team');
-  scopes.clear();
-  expect(call.assertCurrent).toThrow();
-  scopes.activate();
-  scopes.prepare({ ...context, runId: 'run-two', toolCallId: 'tool-two' });
+  scopes.observe({ ...context, runId: 'run-two', toolCallId: 'tool-two' });
   const wrongBinding = createAppExecutionSourceBindings({
     sessionKey: context.sessionKey,
     nativeSessionId: 'different-native',
@@ -66,23 +61,45 @@ test('exact run binding overrides borrowed source metadata and cannot follow ano
     scopes.claim(
       { ...context, toolBindings: wrongBinding, assertInvocationCurrent() {} },
       'tool-two',
+      readEntry,
     ),
   ).toThrow('current native');
-  scopes.prepare({ ...context, runId: 'ordinary-run', toolCallId: 'ordinary-call' });
-  const ordinary = scopes.claim({ ...context, assertInvocationCurrent() {} }, 'ordinary-call');
+  scopes.observe({ ...context, runId: 'ordinary-run', toolCallId: 'ordinary-call' });
+  const ordinary = scopes.claim(
+    { ...context, assertInvocationCurrent() {} },
+    'ordinary-call',
+    readEntry,
+  );
   expect(ordinary.source.ownerPluginId).toBeUndefined();
 });
 
 test('a sibling after-hook cannot retire another run, while own abort does', () => {
-  const scopes = new AskUserInvocationScopes(() => ({
+  const scopes = new AskUserInvocationScopes();
+  const readEntry = () => ({
     sessionId: 'native-child',
-  }));
-  scopes.activate();
+  });
   const abort = new AbortController();
-  scopes.prepare({ ...context, abortSignal: abort.signal });
-  const call = scopes.claim({ ...context, assertInvocationCurrent() {} }, context.toolCallId);
+  scopes.observe({ ...context, abortSignal: abort.signal });
   scopes.finish({ ...context, runId: 'sibling-run' });
+  const call = scopes.claim(
+    { ...context, assertInvocationCurrent() {} },
+    context.toolCallId,
+    readEntry,
+  );
   expect(call.assertCurrent).not.toThrow();
   abort.abort();
   expect(call.assertCurrent).toThrow();
+});
+
+test('an overlapping native call ID cannot borrow the other run identity', () => {
+  const scopes = new AskUserInvocationScopes();
+  const readEntry = () => ({ sessionId: context.sessionId });
+  const factory = { ...context, assertInvocationCurrent() {} };
+  const other = { ...context, runId: 'run-two' };
+  scopes.observe(context);
+  scopes.observe(other);
+
+  expect(() => scopes.claim(factory, context.toolCallId, readEntry)).toThrow('current native');
+  scopes.finish(context);
+  expect(scopes.claim(factory, other.toolCallId, readEntry).source.runId).toBe(other.runId);
 });

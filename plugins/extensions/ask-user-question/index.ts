@@ -9,15 +9,15 @@ import {
   ASK_USER_QUESTION_TOOL_NAME,
   type AskUserAnswers,
   type AskUserResponse,
+  type AskUserSource,
   MAX_ASK_USER_HEADER_LENGTH,
   MAX_ASK_USER_QUESTIONS,
   parseAnswers,
   parseAskUserSource,
-  sameAskUserSource,
-  type AskUserSource,
   parseQuestions,
   type Question,
   QUESTION_RESULT_VERSION,
+  sameAskUserSource,
 } from './contracts/result';
 import { AskUserInvocationScopes } from './invocation';
 
@@ -152,13 +152,13 @@ type GatewayEventEmitter = OpenClawPluginGatewayEvents['emit'];
 
 export class AskUserQuestionManager {
   private readonly pending = new Map<string, PendingRequest>();
-  private readonly requestIdByInvocation = new Map<string, string>();
   private emitGatewayEvent: GatewayEventEmitter | null = null;
 
-  constructor(private readonly logger: OpenClawPluginApi['logger']) {}
+  constructor(private logger: OpenClawPluginApi['logger']) {}
 
-  setGatewayEventEmitter(emitter: GatewayEventEmitter | null): void {
+  setGatewayEventEmitter(emitter: GatewayEventEmitter | null, logger = this.logger): void {
     this.emitGatewayEvent = emitter;
+    this.logger = logger;
   }
 
   list(): AskUserRequest[] {
@@ -179,17 +179,11 @@ export class AskUserQuestionManager {
     signal?: AbortSignal,
   ): Promise<AskUserResponse> {
     signal?.throwIfAborted();
-    invocation.assertCurrent();
     const source = parseAskUserSource(invocation.source);
     if (!source) throw new Error('Native question identity is unavailable.');
     if (!this.emitGatewayEvent) {
       throw new Error('Gateway event delivery is unavailable.');
     }
-    const identity = JSON.stringify(source);
-    if (this.requestIdByInvocation.has(identity)) {
-      throw new Error('This native tool invocation already has a pending question.');
-    }
-
     const requestId = `ask_${randomUUID()}`;
     const expiresAt =
       waitPolicy.mode === 'timeout' ? Date.now() + waitPolicy.timeoutMinutes * 60_000 : undefined;
@@ -235,7 +229,6 @@ export class AskUserQuestionManager {
       pending.timeout.unref?.();
     }
     this.pending.set(requestId, pending);
-    this.requestIdByInvocation.set(identity, requestId);
 
     try {
       this.emitGatewayEvent('requested', request, { scope: 'operator.read' });
@@ -282,7 +275,6 @@ export class AskUserQuestionManager {
     const pending = this.pending.get(requestId);
     if (!pending) return false;
     this.pending.delete(requestId);
-    this.requestIdByInvocation.delete(JSON.stringify(pending.request.source));
     if (pending.timeout) clearTimeout(pending.timeout);
     pending.removeAbortListener?.();
     pending.resolve(response);
@@ -389,6 +381,13 @@ export const ASK_USER_QUESTION_DESCRIPTION = [
   'After a timeout, continue with configured defaults or your best judgment; do not keep waiting for the expired question. A question timeout alone is not a reason to pause or block an active goal.',
 ].join(' ');
 
+const QUESTION_RUNTIME_KEY = Symbol.for('ask-user-question.runtime');
+type QuestionRuntime = {
+  manager: AskUserQuestionManager;
+  scopes: AskUserInvocationScopes;
+  serviceOwner?: symbol;
+};
+
 const plugin = {
   id: 'ask-user-question',
   name: 'Ask User Question',
@@ -400,10 +399,14 @@ const plugin = {
   },
   register(api: OpenClawPluginApi) {
     const config = parsePluginConfig(api.pluginConfig);
-    const manager = new AskUserQuestionManager(api.logger);
-    const scopes = new AskUserInvocationScopes(sessionKey =>
-      getSessionEntry({ sessionKey, readConsistency: 'latest' }),
-    );
+    // Gateway services and prepared run tools can use separate OpenClaw registries.
+    const shared = globalThis as typeof globalThis & { [QUESTION_RUNTIME_KEY]?: QuestionRuntime };
+    const runtime = (shared[QUESTION_RUNTIME_KEY] ??= {
+      manager: new AskUserQuestionManager(api.logger),
+      scopes: new AskUserInvocationScopes(),
+    });
+    const { manager, scopes } = runtime;
+    const owner = Symbol('ask-user-question-service');
 
     api.registerService({
       id: 'ask-user-question',
@@ -411,37 +414,21 @@ const plugin = {
         if (!ctx.gatewayEvents) {
           throw new Error('ask_user_question requires plugin Gateway events.');
         }
-        manager.setGatewayEventEmitter(ctx.gatewayEvents.emit);
-        scopes.activate();
+        runtime.serviceOwner = owner;
+        manager.setGatewayEventEmitter(ctx.gatewayEvents.emit, api.logger);
       },
       stop() {
+        if (runtime.serviceOwner !== owner) return;
+        runtime.serviceOwner = undefined;
         scopes.clear();
         manager.cancelAll();
         manager.setGatewayEventEmitter(null);
       },
     });
 
-    api.on(
-      'before_tool_call',
-      (event, context) => {
-        try {
-          if (
-            event.toolName !== ASK_USER_QUESTION_TOOL_NAME ||
-            (event.runId !== undefined && event.runId !== context.runId) ||
-            (event.toolCallId !== undefined && event.toolCallId !== context.toolCallId)
-          ) {
-            throw new Error('The question tool identity changed.');
-          }
-          scopes.prepare(context);
-        } catch (error) {
-          return {
-            block: true,
-            blockReason: error instanceof Error ? error.message : 'Question unavailable.',
-          };
-        }
-      },
-      { matcher: [ASK_USER_QUESTION_TOOL_NAME] },
-    );
+    api.on('before_tool_call', (_event, context) => scopes.observe(context), {
+      matcher: [ASK_USER_QUESTION_TOOL_NAME],
+    });
     api.on('after_tool_call', (_event, context) => scopes.finish(context), {
       matcher: [ASK_USER_QUESTION_TOOL_NAME],
     });
@@ -483,14 +470,8 @@ const plugin = {
         contextVersion: 2,
         create: ctx => {
           const sessionKey = ctx.sessionKey?.trim() ?? '';
-          if (
-            !sessionKey ||
-            !ctx.sessionId?.trim() ||
-            typeof ctx.assertInvocationCurrent !== 'function'
-          ) {
-            return null;
-          }
-          ctx.assertInvocationCurrent();
+          const sessionId = ctx.sessionId?.trim();
+          if (!sessionKey || !sessionId) return null;
           return {
             name: ASK_USER_QUESTION_TOOL_NAME,
             label: 'Ask User Question',
@@ -510,13 +491,21 @@ const plugin = {
                       text: 'Invalid questions or timeoutEnabled flag.',
                     },
                   ],
+                  details: undefined,
                   isError: true,
                 };
               }
               try {
                 const invocation = scopes.claim(
-                  { ...ctx, sessionKey, sessionId: ctx.sessionId! },
+                  {
+                    sessionKey,
+                    sessionId,
+                    agentId: ctx.agentId,
+                    toolBindings: ctx.toolBindings,
+                    assertInvocationCurrent: ctx.assertInvocationCurrent,
+                  },
                   toolCallId,
+                  () => getSessionEntry({ sessionKey, readConsistency: 'latest' }),
                 );
                 const signals = [signal, invocation.signal].filter((value): value is AbortSignal =>
                   Boolean(value),
@@ -552,6 +541,7 @@ const plugin = {
                       text: `ask_user_question failed: ${error instanceof Error ? error.message : String(error)}`,
                     },
                   ],
+                  details: undefined,
                   isError: true,
                 };
               }

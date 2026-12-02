@@ -1513,30 +1513,28 @@ export async function reconcilePendingAskUserInteractions(
   try {
     const askUserInteractions = await this.readPendingAskUserInteractions(client);
     if (generation !== this.gatewayClientGeneration || client !== this.gatewayClient) return;
+    for (const interaction of askUserInteractions) {
+      if (this.terminalAskUserIds.has(interaction.request.requestId)) continue;
+      const request = this.parseAskUserInteractionRequest(interaction);
+      if (!request) continue;
+      if (!this.pendingAskUserBindings.has(request.requestId))
+        bindAskUserRequest.call(this, request, client);
+      this.sendCoworkInteraction(interaction);
+    }
     const planModeInteractions = await this.readPendingPlanModeInteractions(
       client,
       generation,
     ).catch((): PlanModeInteractionEnvelope[] => []);
     if (generation !== this.gatewayClientGeneration || client !== this.gatewayClient) return;
-    const interactions = [...askUserInteractions, ...planModeInteractions];
-    for (const interaction of interactions) {
-      if (!this.terminalAskUserIds.has(interaction.request.requestId)) {
-        if (this.isPlanModeInteraction(interaction)) {
-          const request = parsePlanModeRequest({
-            requestId: interaction.request.requestId,
-            ...interaction.request.toolInput,
-          });
-          if (!request) continue;
-          this.pendingPlanModeRequests.set(request.requestId, request);
-          this.sendCoworkInteraction(interaction);
-          continue;
-        }
-        const request = this.parseAskUserInteractionRequest(interaction);
-        if (!request) continue;
-        if (!this.pendingAskUserBindings.has(request.requestId))
-          bindAskUserRequest.call(this, request, client);
-        this.sendCoworkInteraction(interaction);
-      }
+    for (const interaction of planModeInteractions) {
+      if (this.terminalAskUserIds.has(interaction.request.requestId)) continue;
+      const request = parsePlanModeRequest({
+        requestId: interaction.request.requestId,
+        ...interaction.request.toolInput,
+      });
+      if (!request) continue;
+      this.pendingPlanModeRequests.set(request.requestId, request);
+      this.sendCoworkInteraction(interaction);
     }
   } catch (error) {
     coworkLog('WARN', 'OpenClawRuntime', 'Failed to recover pending ask_user_question requests', {

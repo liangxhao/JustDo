@@ -7,9 +7,9 @@ import type {
 import { CollaborationDeliveryState } from '../contracts/collaboration';
 import {
   discussionMemberSessionKey,
+  type TeamDiscussionExecution,
   TeamDiscussionGateway,
   TeamDiscussionState,
-  type TeamDiscussionExecution,
 } from '../contracts/teamDiscussion';
 import { CollaborationStore } from './data/collaborationStore';
 import { TeamDiscussionStore } from './data/teamDiscussionStore';
@@ -36,7 +36,7 @@ export async function resolveTeamExecutionSession(
         discussionMemberSessionKey(room, item.agentId) === query.sessionKey &&
         item.sessionId === query.nativeSessionId &&
         (query.lifecycleRevision === undefined ||
-          item.lifecycleRevision === query.lifecycleRevision),
+          (item.lifecycleRevision ?? null) === query.lifecycleRevision),
     );
     if (
       !member ||
@@ -122,6 +122,15 @@ export async function resolveTeamExecutionSession(
     });
   }
   if (claims.length > 1) return null;
+  const findPeer = () => {
+    const room = peers.getRoomForSessionKey(query.sessionKey);
+    if (!room || room.deleting) return null;
+    const member = room.members.find(
+      item => item.sessionKey === query.sessionKey && item.sessionId !== room.anchorSessionId,
+    );
+    return member ? { room, member } : null;
+  };
+  if (!claims.length && !findPeer()) return null;
   const native = await host.requestConnectedGateway<{
     session?: {
       key?: string;
@@ -131,11 +140,11 @@ export async function resolveTeamExecutionSession(
     } | null;
   }>('sessions.describe', { key: query.sessionKey });
   host.assertActive();
+  const nativeRevision = native.session?.lifecycleRevision ?? null;
   if (
     native.session?.key !== query.sessionKey ||
     native.session.sessionId !== query.nativeSessionId ||
-    (query.lifecycleRevision !== undefined &&
-      native.session.lifecycleRevision !== query.lifecycleRevision) ||
+    (query.lifecycleRevision !== undefined && nativeRevision !== query.lifecycleRevision) ||
     (Array.isArray(native.session.activeRunIds) &&
       !native.session.activeRunIds.includes(query.runId))
   )
@@ -154,7 +163,7 @@ export async function resolveTeamExecutionSession(
         current.sourceSessionId,
         current.members,
       ]) !== claim.fingerprint ||
-      native.session.lifecycleRevision !== claim.lifecycleRevision ||
+      nativeRevision !== (claim.lifecycleRevision ?? null) ||
       (current.sourceSessionId && !sessions.getSession(current.sourceSessionId))
     )
       return null;
@@ -163,19 +172,9 @@ export async function resolveTeamExecutionSession(
   // Ordinary peers already have real product bindings. Missing Native run
   // metadata leaves their Core fallback intact; never read history for a label.
   if (!native.session.activeRunIds?.includes(query.runId)) return null;
-  const rooms = peers
-    .listRooms()
-    .filter(
-      room =>
-        !room.deleting &&
-        room.members.some(
-          member =>
-            member.sessionKey === query.sessionKey && member.sessionId !== room.anchorSessionId,
-        ),
-    );
-  if (rooms.length !== 1) return null;
-  const room = rooms[0];
-  const member = room.members.find(item => item.sessionKey === query.sessionKey)!;
+  const peer = findPeer();
+  if (!peer) return null;
+  const { room, member } = peer;
   const product = sessions.getSession(member.sessionId);
   if (
     !product ||

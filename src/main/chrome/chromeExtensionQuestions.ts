@@ -70,7 +70,8 @@ export class ChromeExtensionQuestions {
     const requests = candidates.filter(({ request }) => {
       const source = request.source!;
       return description.session?.key === source.sessionKey && description.session.sessionId === source.nativeSessionId &&
-        (source.lifecycleRevision === undefined || description.session.lifecycleRevision === source.lifecycleRevision);
+        (source.lifecycleRevision === undefined ||
+          (description.session.lifecycleRevision ?? null) === source.lifecycleRevision);
     });
     return { ...binding, requests };
   }

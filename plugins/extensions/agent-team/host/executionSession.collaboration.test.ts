@@ -190,14 +190,28 @@ function appFixture() {
   return { ...f, registration, invoke, nativeResult, sessionsChanged, executionSessionsChanged };
 }
 
-it('keeps a direct member user turn in the member conversation, even when Native identifies Team as its owner', async () => {
+it('keeps a direct member user turn with no native revision in the member conversation', async () => {
   const f = fixture();
+  f.query.lifecycleRevision = null;
+  f.description.session.lifecycleRevision = undefined;
   expect(await resolveTeamExecutionSession(f.host, f.query)).toEqual({
     ownerSessionId: 'product-member',
     label: 'Worker',
   });
   expect(f.peers.rounds(f.room.id)).toEqual([]);
   expect(f.peers.listDeliveries(f.room.id)).toEqual([]);
+});
+
+it('leaves a conversation outside Agent Team to the host without querying Native', async () => {
+  const f = fixture();
+  await expect(
+    resolveTeamExecutionSession(f.host, {
+      sessionKey: 'agent:member:justdo:unrelated',
+      nativeSessionId: 'unrelated',
+      runId: 'other-run',
+    }),
+  ).resolves.toBeNull();
+  expect(f.request).not.toHaveBeenCalled();
 });
 
 it('does not borrow an unrelated earlier delivery or open round for a direct member turn', async () => {
