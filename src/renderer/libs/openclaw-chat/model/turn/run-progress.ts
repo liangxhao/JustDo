@@ -1,5 +1,5 @@
 import type { AssistantTurn, ToolItem } from '../chat-transcript-state';
-import { isSessionsYieldTool, isSubtaskYield, isWaitingSessionsYield } from '../tools/tool-lifecycle';
+import { hasToolResultPayload, isSessionsYieldTool, isSubtaskYield, isWaitingSessionsYield } from '../tools/tool-lifecycle';
 import type { RunActivity, RunActivityOptions, RunContinuation, RunProgressStage } from './run-activity';
 
 export const RUN_STREAM_PROGRESS_ITEM_ID = 'run-stream-progress';
@@ -69,11 +69,33 @@ export function readRunContinuation(
   yielded?: true,
 ): RunContinuation | undefined {
   if (!turn || turn.runId !== runId) return;
-  if (activity?.runId === runId && activity.yielded && activity.continuation)
+  if (activity?.runId === runId && activity.yielded)
     return refineRunContinuation(activity, turn, gatewayServer)?.continuation;
-  const tool = [...turn.items].reverse().find(item => item.type === 'tool');
-  if (!tool || tool.agentSequenceUnconfirmed || !isSessionsYieldTool(tool.name)) return;
-  return { toolCallId: tool.toolCallId, waitingForSubtasks: isSubtaskYield(tool, gatewayServer, yielded) };
+  const latest = [...turn.items].reverse().find(item => item.type === 'tool');
+  if (latest && !latest.agentSequenceUnconfirmed && isSessionsYieldTool(latest.name) &&
+      (!yielded || latest.status === 'running' || isSuccessfulYield(latest) ||
+        (latest.status === 'completed' && !hasToolResultPayload(latest)))) {
+    return { toolCallId: latest.toolCallId, waitingForSubtasks: isSubtaskYield(latest, gatewayServer, yielded) };
+  }
+  const tool = yielded && uniqueSuccessfulYield(turn);
+  if (tool && isSubtaskYield(tool, gatewayServer, yielded)) {
+    return { toolCallId: tool.toolCallId, waitingForSubtasks: true };
+  }
+}
+
+function isSuccessfulYield(tool: ToolItem): boolean {
+  // already_pending refers to an earlier native wait and never paused this run.
+  return tool.status === 'completed' &&
+    (tool.yieldReceipt === 'yielded' || tool.yieldReceipt === 'yielded-for-subtasks');
+}
+
+function uniqueSuccessfulYield(turn: AssistantTurn): ToolItem | undefined {
+  const successful = [...turn.toolById.values()].filter(isSuccessfulYield);
+  if (successful.length !== 1) return;
+  const [tool] = successful;
+  const latest = [...turn.items].reverse().find(item => item.type === 'tool' && !item.agentSequenceUnconfirmed);
+  if (!latest || latest === tool ||
+      (tool.agentSequenceUnconfirmed && (tool.yieldReceiptAt ?? 0) > latest.updatedAt)) return tool;
 }
 
 /** A delayed result can decorate the bound wait without changing its stage or activity time. */
@@ -83,11 +105,13 @@ export function refineRunContinuation(
   gatewayServer: unknown,
 ): RunActivity | null {
   const continuation = activity?.continuation;
-  if (!activity || activity.stage !== 'waiting-continuation' || !continuation ||
-      continuation.waitingForSubtasks || turn?.runId !== activity.runId) return activity;
-  const tool = turn.toolById.get(continuation.toolCallId);
+  if (!activity || activity.stage !== 'waiting-continuation' ||
+      continuation?.waitingForSubtasks || turn?.runId !== activity.runId) return activity;
+  // Missing Tool frames leave the pause unbound until an exact receipt arrives.
+  const tool = continuation ? turn.toolById.get(continuation.toolCallId) :
+    activity.yielded ? uniqueSuccessfulYield(turn) : undefined;
   return tool && isSubtaskYield(tool, gatewayServer, activity.yielded)
-    ? { ...activity, continuation: { ...continuation, waitingForSubtasks: true } }
+    ? { ...activity, continuation: { toolCallId: tool.toolCallId, waitingForSubtasks: true } }
     : activity;
 }
 

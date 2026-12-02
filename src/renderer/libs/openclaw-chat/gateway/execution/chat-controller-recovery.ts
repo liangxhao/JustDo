@@ -34,7 +34,8 @@ import {
 import { applySessionMessagePayload } from '@/libs/openclaw-chat/model/history/session-message-apply';
 import { isPendingUserMessageMatch } from '@/libs/openclaw-chat/model/input/optimistic-user-message';
 import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/project-history-timeline';
-import { isNativeToolResultMessage } from '@/libs/openclaw-chat/model/tools/tool-message-adapter';
+import { isSessionsYieldTool } from '@/libs/openclaw-chat/model/tools/tool-lifecycle';
+import { isNativeToolResultMessage, readToolName, unwrapToolMessage } from '@/libs/openclaw-chat/model/tools/tool-message-adapter';
 import {
   readPreambleText,
   readToolProgressText,
@@ -1659,8 +1660,14 @@ export function handleTimelineEvent(
       this.scheduleActiveToolHistoryCatchUp(this.state.sessionKey, activeTurn.runId);
     }
     const appendWasHidden = payload?.message !== undefined && projectedAppend.length === 0;
+    const waitingActivity = this.state.runActivity;
+    const yieldResult = exactToolResult && waitingActivity?.yielded &&
+      !waitingActivity.continuation?.waitingForSubtasks &&
+      readExplicitMessageRunId(payload?.message) === waitingActivity.runId
+      ? unwrapToolMessage(payload?.message) : null;
     const needsHistoryFallback =
       !sessionIdentityMatches ||
+      (yieldResult !== null && isSessionsYieldTool(readToolName(yieldResult))) ||
       (!appendWasHidden && !compactionObserved && directApply?.kind !== 'applied') ||
       activeTailCatchUpPending ||
       (directApply?.kind === 'applied' && isTruncatedHistoryMessage(directApply.message));

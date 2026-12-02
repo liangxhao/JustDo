@@ -514,6 +514,7 @@ export class CoworkService {
       known: result.known,
       mainRunning: result.mainRunning,
       subagentRunning: result.subagentRunning,
+      ...(result.subagentActivity ? { subagentActivity: result.subagentActivity } : {}),
       running: result.running,
       revision: result.revision,
       ...(result.timing ? { timing: result.timing } : {}),

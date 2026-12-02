@@ -46,10 +46,20 @@ export interface SessionWorktreeBinding {
   isWorktree: boolean;
 }
 
+export interface SessionSubagentActivity {
+  sessionKey: string;
+  sessionId: string;
+  /** The time of the native observation on the local Gateway. Cached reads retain it. */
+  observedAt: number;
+  running: boolean;
+}
+
 export interface SessionRuntimeActivity {
   known: boolean;
   mainRunning: boolean;
   subagentRunning: boolean;
+  /** Child activity observed for the exact native conversation, including confirmed absence. */
+  subagentActivity?: SessionSubagentActivity;
   running: boolean;
   rootRunId?: string;
   worktreeBinding?: SessionWorktreeBinding;

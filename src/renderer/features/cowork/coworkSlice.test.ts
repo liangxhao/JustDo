@@ -761,6 +761,35 @@ describe('cowork session recent activity', () => {
 });
 
 describe('cowork session runtime snapshot', () => {
+  test('keeps independently observed children until a native read covers their completion', () => {
+    const sessionId = 'session-1';
+    const otherActivity = { known: true, mainRunning: false, subagentRunning: false, running: true };
+    const childActivity = {
+      sessionKey: 'agent:main:justdo:session-1', sessionId: 'native-id', observedAt: 1_000, running: true,
+    };
+    const running = coworkReducer(undefined, setSessionRuntimeSnapshot({
+      sessionId, snapshot: { ...otherActivity, revision: 1, subagentRunning: true, subagentActivity: childActivity },
+    }));
+    const partial = coworkReducer(running, setSessionRuntimeSnapshot({
+      sessionId, snapshot: { ...otherActivity, revision: 2, mainRunning: true },
+    }));
+    const childFinished = coworkReducer(partial, setSessionRuntimeSnapshot({
+      sessionId, snapshot: {
+        ...otherActivity, revision: 3, subagentActivity: { ...childActivity, observedAt: 2_000, running: false },
+      },
+    }));
+    const olderRoster = coworkReducer(childFinished, setSessionRuntimeSnapshot({
+      sessionId, snapshot: { ...otherActivity, revision: 4, subagentRunning: true, subagentActivity: childActivity },
+    }));
+
+    expect(running.sessionSubagentRuntimeActivity[sessionId]).toEqual(childActivity);
+    expect(running.sessionMainRuntimeActivity[sessionId]).toBeUndefined();
+    expect(partial.sessionSubagentRuntimeActivity[sessionId]).toEqual(childActivity);
+    expect(childFinished.sessionSubagentRuntimeActivity[sessionId]?.running).toBe(false);
+    expect(childFinished.sessionRuntimeActivity[sessionId]).toBe(true);
+    expect(olderRoster.sessionSubagentRuntimeActivity[sessionId]?.running).toBe(false);
+  });
+
   test('freezes activity and timing in one reducer transition', () => {
     const running = coworkReducer(
       undefined,

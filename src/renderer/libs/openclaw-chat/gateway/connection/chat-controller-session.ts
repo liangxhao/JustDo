@@ -1006,6 +1006,7 @@ export function handleHello(this: ChatControllerSessionContext, hello: GatewayHe
   debugLog('[ChatCtrl] handleHello — connected, sessionKey:', this.state.sessionKey);
   const resumedTransport = this.state.transportStatus === 'reconnecting';
   this.state.connected = true;
+  this.state.gatewayConnectedAt = Date.now();
   this.state.transportStatus = 'connected';
   this.messageSubscriptionSeq += 1;
   this.subscribedMessageSessionKey = null;

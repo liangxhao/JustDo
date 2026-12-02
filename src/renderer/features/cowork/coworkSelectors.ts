@@ -30,6 +30,11 @@ export const selectCurrentSessionMainRuntimeRunning = (state: RootState): boolea
     ? session.status === 'running'
     : state.cowork.sessionMainRuntimeActivity[session.id] === true;
 };
+export const selectCurrentSessionSubagentActivity = (state: RootState) => {
+  const session = state.cowork.currentSession;
+  const activity = session ? state.cowork.sessionSubagentRuntimeActivity[session.id] : undefined;
+  return activity?.running ? activity : undefined;
+};
 export const selectSessionRunTimings = (state: RootState) => state.cowork.sessionRunTimings;
 
 // Session Group selectors

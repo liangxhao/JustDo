@@ -402,6 +402,7 @@ export class ChatController {
     this.state = {
       client: null,
       connected: false,
+      gatewayConnectedAt: null,
       transportStatus: 'connecting',
       sessionKey: '',
       localPlaceholder: false,
@@ -1930,8 +1931,13 @@ export class ChatController {
     if (reduceResult !== 'applied') return;
     if (liveStart) this.recordChatRunStart(event, cached, previousTurn, previousRunId);
 
-    const tools = cached.transcript.activeTurn?.toolById;
+    const turn = cached.transcript.activeTurn;
+    const tools = turn?.toolById;
     const phase = event.data.phase;
+    if (event.agentSeq <= previousHighWater && event.stream === 'tool' &&
+        (phase === 'start' || phase === 'result')) {
+      cached.runActivity = refineRunContinuation(cached.runActivity, turn, this.state.hello?.server);
+    }
     let progress = readRunProgress(event.stream, event.data);
     if (event.stream === 'thinking' || (event.stream === 'assistant' && backgroundAssistantText)) {
       progress = {
@@ -2257,8 +2263,7 @@ export class ChatController {
         this.handleAgentEvent(event);
       } else {
         const activity = this.state.runActivity;
-        if (event.stream === 'tool' && (phase === 'start' || phase === 'result') &&
-            activity?.continuation && activity.continuation.toolCallId === event.data.toolCallId) {
+        if (event.stream === 'tool' && (phase === 'start' || phase === 'result')) {
           this.state.runActivity = refineRunContinuation(activity, turn, this.state.hello?.server);
         }
         this.notifyStream('terminal');

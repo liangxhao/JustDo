@@ -4,7 +4,12 @@ import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
 import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRetention';
 import type { SessionDirectoryEntry } from '@shared/cowork/sessionDirectory';
 import { DEFAULT_MAX_GOAL_CONTINUATION_TURNS } from '@shared/cowork/sessionGoal';
-import type { SessionRuntimeSnapshot, SessionRunTiming, SessionWorktreeBinding } from '@shared/cowork/sessionRun';
+import type {
+  SessionRuntimeSnapshot,
+  SessionRunTiming,
+  SessionSubagentActivity,
+  SessionWorktreeBinding,
+} from '@shared/cowork/sessionRun';
 import { ExternalSessionStatus } from '@shared/integrations/externalSession';
 import { DEFAULT_PERMISSION_MODE, type PermissionMode } from '@shared/security/approvals';
 
@@ -52,6 +57,7 @@ interface CoworkState {
   isCoworkActive: boolean;
   isStreaming: boolean;
   sessionMainRuntimeActivity: Record<string, boolean>;
+  sessionSubagentRuntimeActivity: Record<string, SessionSubagentActivity>;
   sessionRuntimeActivity: Record<string, boolean>;
   sessionWorktreeBindings: Record<string, SessionWorktreeBinding & { revision: number }>;
   sessionRunTimings: Record<string, SessionRunTiming[]>;
@@ -87,6 +93,7 @@ const initialState: CoworkState = {
   isCoworkActive: false,
   isStreaming: false,
   sessionMainRuntimeActivity: {},
+  sessionSubagentRuntimeActivity: {},
   sessionRuntimeActivity: {},
   sessionWorktreeBindings: {},
   sessionRunTimings: {},
@@ -191,6 +198,9 @@ const coworkSlice = createSlice({
         if (!running && directory.get(id)?.external?.status !== ExternalSessionStatus.Running) {
           delete state.sessionRuntimeActivity[id];
         }
+      }
+      for (const id of Object.keys(state.sessionSubagentRuntimeActivity)) {
+        if (!directory.has(id) && id !== state.currentSessionId) delete state.sessionSubagentRuntimeActivity[id];
       }
       state.sessions = state.sessions
         .filter(session => directory.has(session.id))
@@ -645,6 +655,11 @@ const coworkSlice = createSlice({
       action: PayloadAction<{ sessionId: string; snapshot: SessionRuntimeSnapshot }>,
     ) {
       const { sessionId, snapshot } = action.payload;
+      const childActivity = snapshot.subagentActivity;
+      const previousChildActivity = state.sessionSubagentRuntimeActivity[sessionId];
+      if (childActivity && (!previousChildActivity || childActivity.observedAt > previousChildActivity.observedAt)) {
+        state.sessionSubagentRuntimeActivity[sessionId] = childActivity;
+      }
       if (snapshot.mainRunning) state.sessionMainRuntimeActivity[sessionId] = true;
       // Unconfirmed admission/Stop cannot retire the last known main activity.
       else if (snapshot.known) delete state.sessionMainRuntimeActivity[sessionId];

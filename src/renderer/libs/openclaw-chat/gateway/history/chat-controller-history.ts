@@ -38,7 +38,9 @@ import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/pr
 import {
   hasToolResultPayload,
   isSessionsYieldTool,
+  isSubtaskYield,
   readSessionsYieldReceipt,
+  readYieldWithoutMessageWait,
 } from '@/libs/openclaw-chat/model/tools/tool-lifecycle';
 import {
   asToolRecord,
@@ -78,6 +80,7 @@ import {
   InFlightRunSnapshot,
   LocalCompactionStatus,
   mergeRefreshedHistoryWindow,
+  messageTimestampMs,
   normalizeSessionId,
   precedingSegmentsByToolCallId,
   readExplicitMessageRunId,
@@ -327,8 +330,9 @@ function restoreActiveToolParentsFromHistory(
   return changed;
 }
 
-function readOwnedYieldReceipt(messages: readonly unknown[], toolCallId: string): ToolItem['yieldReceipt'] {
+function readOwnedYieldReceipt(messages: readonly unknown[], toolCallId: string) {
   let source: Record<string, unknown> | undefined;
+  let timestamp: number | null = null;
   for (const value of messages) {
     const message = unwrapToolMessage(value);
     if (!message) continue;
@@ -340,13 +344,54 @@ function readOwnedYieldReceipt(messages: readonly unknown[], toolCallId: string)
       if (!candidate || readToolCallId(candidate) !== toolCallId) continue;
       if (source) return; // Multiple native rows cannot prove which result belongs to the invocation.
       source = candidate;
+      timestamp = messageTimestampMs(message);
     }
   }
   if (!source) return;
   const toolName = readToolName(source);
   if (toolName !== 'tool' && !isSessionsYieldTool(toolName)) return;
   const output = readToolOutput(source);
-  if (!readToolError(source, output).failed) return readSessionsYieldReceipt(output);
+  if (readToolError(source, output).failed) return;
+  const receipt = readSessionsYieldReceipt(output);
+  if (receipt) return { receipt, timestamp };
+}
+
+function readOwnedResultMessages(messages: readonly unknown[], runId: string): unknown[] {
+  return messages.filter(value => readExplicitMessageRunId(value) === runId &&
+    readOpenClawMessageSeq(value) !== null && isNativeToolResultMessage(value));
+}
+
+function refineRetainedYieldFromHistory(
+  this: ChatControllerHistoryContext,
+  messages: readonly unknown[],
+): void {
+  const activity = this.state.runActivity;
+  if (!activity?.yielded || activity.stage !== 'waiting-continuation' ||
+      activity.continuation?.waitingForSubtasks) return;
+  // Committed history may have already taken over the assistant reply. Only
+  // project the reason on the retained pause, without restoring that live turn.
+  const calls = readUniqueNativeToolCalls(messages, activity.runId);
+  const results = readOwnedResultMessages(messages, activity.runId);
+  const successful = [...calls].flatMap(([toolCallId, call]) => {
+    if (!call || !isSessionsYieldTool(readToolName(call))) return [];
+    const yieldReceipt = readOwnedYieldReceipt(results, toolCallId)?.receipt;
+    if (yieldReceipt !== 'yielded' && yieldReceipt !== 'yielded-for-subtasks') return [];
+    return [{ toolCallId, yieldReceipt, call }];
+  });
+  const boundCallId = activity.continuation?.toolCallId;
+  const evidence = boundCallId
+    ? successful.find(candidate => candidate.toolCallId === boundCallId)
+    : successful.length === 1 && successful[0].toolCallId === [...calls.keys()].pop()
+      ? successful[0] : undefined;
+  if (!evidence || !isSubtaskYield({
+    status: 'completed',
+    name: readToolName(evidence.call),
+    yieldReceipt: evidence.yieldReceipt,
+    yieldWithoutMessageWait: readYieldWithoutMessageWait(evidence.call.arguments ?? evidence.call.input),
+  }, this.state.hello?.server, activity.yielded)) return;
+  this.state.runActivity = { ...activity, continuation: {
+    toolCallId: evidence.toolCallId, waitingForSubtasks: true,
+  } };
 }
 
 export function hydrateActiveToolItemsFromHistory(
@@ -378,10 +423,7 @@ export function hydrateActiveToolItemsFromHistory(
   );
   const authoritativeSegmentsByToolId = precedingSegmentsByToolCallId(activeRunMessages);
   const authoritativeToolResultIds = toolResultCallIds(activeRunMessages);
-  const ownedResultMessages = activeRunMessages.filter(value =>
-    readExplicitMessageRunId(value) === activeTurn.runId && readOpenClawMessageSeq(value) !== null &&
-    isNativeToolResultMessage(value),
-  );
+  const ownedResultMessages = readOwnedResultMessages(activeRunMessages, activeTurn.runId);
   const ownedToolResults = toolResultCallIds(ownedResultMessages);
   const childByMissingParent = childrenByMissingToolParent(activeTurn);
   let nativeCalls: ReturnType<typeof readUniqueNativeToolCalls> | undefined;
@@ -404,14 +446,6 @@ export function hydrateActiveToolItemsFromHistory(
       ? persistedImages
       : undefined;
     let liveTool = activeTurn.toolById.get(toolCallId);
-    if (hasOwnedResult && liveTool && !liveTool.agentSequenceUnconfirmed &&
-        liveTool.yieldReceipt === undefined && isSessionsYieldTool(liveTool.name)) {
-      const receipt = readOwnedYieldReceipt(ownedResultMessages, toolCallId);
-      if (receipt) {
-        liveTool.yieldReceipt = receipt;
-        changed = true;
-      }
-    }
     if (!liveTool) {
       const child = childByMissingParent.get(toolCallId);
       if (child && readNativeCalls().get(toolCallId) === null) continue;
@@ -453,6 +487,26 @@ export function hydrateActiveToolItemsFromHistory(
         activeTurn.toolById.set(toolCallId, liveTool);
       }
       changed = true;
+    }
+    if (isSessionsYieldTool(liveTool.name)) {
+      if (hasOwnedResult && liveTool.yieldReceipt === undefined) {
+        const receipt = readOwnedYieldReceipt(ownedResultMessages, toolCallId);
+        if (receipt) {
+          liveTool.yieldReceipt = receipt.receipt;
+          if (receipt.timestamp !== null) liveTool.yieldReceiptAt = receipt.timestamp;
+          changed = true;
+        }
+      }
+      if (liveTool.yieldWithoutMessageWait === undefined) {
+        const call = readNativeCalls().get(toolCallId);
+        if (call && isSessionsYieldTool(readToolName(call))) {
+          const withoutMessageWait = readYieldWithoutMessageWait(call.arguments ?? call.input);
+          if (withoutMessageWait !== undefined) {
+            liveTool.yieldWithoutMessageWait = withoutMessageWait;
+            changed = true;
+          }
+        }
+      }
     }
     const authoritativeSegments = authoritativeSegmentsByToolId.get(toolCallId);
     if (authoritativeSegments) {
@@ -1527,6 +1581,10 @@ export async function loadHistory(
       backfillMissingSessionsYield: options.backfillActiveSessionsYield,
     });
     if (repairedActiveTail && !replacesHistoryProjection) this.publishActiveToolHistoryRepair();
+    if (!this.state.transcript.activeTurn && !rotatesSessionIdentity && !switchesHistoryBranch &&
+        authoritativeSessionId !== null && result?.sessionId === authoritativeSessionId) {
+      refineRetainedYieldFromHistory.call(this, messages);
+    }
     if (options.backfillActiveSessionsYield) {
       // Resolve the transcript-level gap only after the same authoritative
       // snapshot has passed the identity/time-limited Tool hydration step.

@@ -97,6 +97,7 @@ export type RuntimeSessionSnapshot = {
   known: boolean;
   sessions: Array<Record<string, unknown>>;
   hasMore: boolean;
+  observedAt?: number;
   nextOffset?: number;
 };
 

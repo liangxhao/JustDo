@@ -885,6 +885,88 @@ describe('justdo-chat direct-property streaming', () => {
     expect(chat.shadowRoot?.querySelector('[role="status"].sr-only')?.textContent?.trim()).toBe(label);
   });
 
+  test.each([false, true])('shows independently active subtasks after a parent reply (yielded: %s)', async yielded => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    controller.state.connected = true;
+    controller.state.gatewayConnectedAt = 1_000;
+    controller.state.client = { request: vi.fn().mockResolvedValue({}), stop: vi.fn() } as never;
+    controller.state.currentSessionId = 'physical-session';
+    controller.state.transcript.sessionId = 'physical-session';
+    const handle = gatewayEventHandler(controller);
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    const childActivity = {
+      sessionKey: controller.state.sessionKey, sessionId: 'physical-session', observedAt: 1_250, running: true,
+    };
+    chat.subagentActivity = childActivity;
+    document.body.append(chat);
+    const run = { sessionKey: controller.state.sessionKey, runId: 'parent-run', sessionId: 'physical-session' };
+    await chat.updateComplete;
+
+    handle({ event: 'agent', payload: { ...run, seq: 1, stream: 'lifecycle', data: { phase: 'start' } } });
+    handle({ event: 'chat', payload: {
+      ...run, state: 'final', ...(yielded ? { yielded: true } : {}),
+      message: { role: 'assistant', content: 'Delegated the work.' },
+    } });
+    await frames.drain(chat);
+    await chat.updateComplete;
+
+    const label = i18nService.t('coworkWorkingSubtasksRunning');
+    const indicators = chat.shadowRoot?.querySelectorAll('.chat-working-indicator__label');
+    expect(indicators).toHaveLength(1);
+    expect(indicators?.[0].textContent?.trim()).toBe(label);
+    expect(chat.shadowRoot?.querySelector('[role="status"].sr-only')?.textContent?.trim()).toBe(label);
+    expect(controller.state.chatSending).toBe(false);
+    expect(controller.shouldSubmitFollowup(run.sessionKey)).toBe(yielded);
+
+    chat.subagentActivity = { ...childActivity, sessionKey: 'agent:main:justdo:different-session' };
+    await chat.updateComplete;
+    expect(chat.shadowRoot?.querySelector('.chat-working-indicator__label')?.textContent?.trim()).toBe(
+      yielded ? i18nService.t('coworkWorkingWaitingContinuation') : undefined,
+    );
+  });
+
+  test('ignores earlier child observations on reconnect or same-key session rotation', async () => {
+    const controller = prepareController();
+    const state = controller.state;
+    state.connected = true;
+    state.gatewayConnectedAt = 1_000;
+    state.currentSessionId = 'first-session';
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    const first = {
+      sessionKey: state.sessionKey, sessionId: 'first-session', observedAt: 1_250, running: true,
+    };
+    chat.subagentActivity = first;
+    document.body.append(chat);
+    const childLabel = () => chat.shadowRoot?.querySelector('.chat-working-indicator__label')?.textContent?.trim();
+    const label = i18nService.t('coworkWorkingSubtasksRunning');
+    await chat.updateComplete;
+    expect(childLabel()).toBe(label);
+
+    state.connected = false;
+    chat.requestUpdate();
+    await chat.updateComplete;
+    expect(childLabel()).toBeUndefined();
+    state.connected = true;
+    state.gatewayConnectedAt = 2_000;
+    chat.requestUpdate();
+    await chat.updateComplete;
+    expect(childLabel()).toBeUndefined();
+    chat.subagentActivity = { ...first, observedAt: 2_250 };
+    await chat.updateComplete;
+    expect(childLabel()).toBe(label);
+
+    state.currentSessionId = 'replacement-session';
+    chat.requestUpdate();
+    await chat.updateComplete;
+    expect(childLabel()).toBeUndefined();
+    chat.subagentActivity = { ...first, sessionId: 'replacement-session', observedAt: 3_000 };
+    await chat.updateComplete;
+    expect(childLabel()).toBe(label);
+  });
+
   test('renders an accessible waiting row while a standalone consumer is streaming', async () => {
     const frames = createAnimationFrameHarness();
     const chat = document.createElement('justdo-chat') as JustDoChatElement;

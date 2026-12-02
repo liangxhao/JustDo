@@ -12,6 +12,10 @@ import {
 const productId = 'e7d0c7d7-ef00-40b0-b7ed-645479f97739';
 const key = `agent:main:justdo:${productId}`;
 const idle = { known: true, mainRunning: false, subagentRunning: false, running: false };
+const nativeSubagentActivity = {
+  sessionKey: key, sessionId: 'native-id', observedAt: expect.any(Number), running: false,
+};
+const nativeIdle = { ...idle, subagentActivity: nativeSubagentActivity };
 const unknown = { ...idle, known: false };
 
 beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
@@ -49,7 +53,7 @@ function fixture() {
 describe('current conversation runtime activity', () => {
   it('uses native activity and inactive-descendant omission without any global roster query', async () => {
     const f = fixture();
-    await expect(f.read()).resolves.toEqual(idle);
+    await expect(f.read()).resolves.toEqual(nativeIdle);
     expect(f.request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key, agentId: 'main' });
     expect(f.context.targetedSessionStatusChecks.size).toBe(0);
   });
@@ -63,7 +67,7 @@ describe('current conversation runtime activity', () => {
       });
       return { session: f.native };
     });
-    await expect(f.read()).resolves.toEqual(idle);
+    await expect(f.read()).resolves.toEqual(nativeIdle);
     expect(f.request).toHaveBeenCalledTimes(2);
     for (const call of f.request.mock.calls)
       expect(call).toEqual(['sessions.describe', { key, agentId: 'main' }]);
@@ -118,7 +122,7 @@ describe('current conversation runtime activity', () => {
       invalidateTargetedSessionStatusChecks(f.context.targetedSessionStatusChecks, { key, controlOwnerSessionKey: null });
       return { session: native };
     }).mockResolvedValue({ session: native });
-    await expect(f.read('native-id', null)).resolves.toEqual(idle);
+    await expect(f.read('native-id', null)).resolves.toEqual(nativeIdle);
     expect(f.request).toHaveBeenCalledTimes(2);
   });
 
@@ -129,7 +133,7 @@ describe('current conversation runtime activity', () => {
       invalidateTargetedSessionStatusChecks(f.context.targetedSessionStatusChecks, { key, controlOwnerSessionKey: null });
       return { session: row };
     }).mockResolvedValue({ session: row });
-    await expect(f.read()).resolves.toEqual(idle);
+    await expect(f.read()).resolves.toEqual(nativeIdle);
     expect(f.request).toHaveBeenCalledTimes(2);
   });
 
@@ -193,7 +197,9 @@ describe('current conversation runtime activity', () => {
       invalidateTargetedSessionStatusChecks(f.context.targetedSessionStatusChecks, { key: customKey, controlOwnerSessionKey: null });
       return { session: native };
     }).mockResolvedValue({ session: native });
-    await expect(f.read()).resolves.toEqual(idle);
+    await expect(f.read()).resolves.toEqual({
+      ...nativeIdle, subagentActivity: { ...nativeSubagentActivity, sessionKey: customKey },
+    });
     expect(f.request.mock.calls).toEqual([
       ['sessions.describe', { key: customKey, agentId: 'research' }],
       ['sessions.describe', { key: customKey, agentId: 'research' }],
@@ -273,7 +279,7 @@ describe('current conversation runtime activity', () => {
 
     await expect(getSessionRuntimeStatus.call(f.context, productId, {
       targeted: true, includeSubagents: true, reconcileDisconnected: true,
-    })).resolves.toEqual(idle);
+    })).resolves.toEqual(nativeIdle);
 
     expect(f.context.reconcileDisconnectedTurn).toHaveBeenCalledExactlyOnceWith(productId);
     expect(f.request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key, agentId: 'main' });
@@ -336,6 +342,7 @@ describe('current conversation runtime activity', () => {
 
     await expect(f.read()).resolves.toEqual({
       known: true, mainRunning: false, subagentRunning: true,
+      subagentActivity: { ...nativeSubagentActivity, running: true },
       running: true, rootRunId: 'bound-root',
     });
   });
@@ -351,6 +358,7 @@ describe('current conversation runtime activity', () => {
 
     await expect(f.read()).resolves.toEqual({
       known: true, mainRunning: false, subagentRunning: true, running: true,
+      subagentActivity: { ...nativeSubagentActivity, running: true },
     });
   });
 
@@ -363,13 +371,14 @@ describe('current conversation runtime activity', () => {
 
     await expect(f.read()).resolves.toEqual({
       known: true, mainRunning: true, subagentRunning: false, running: true,
+      subagentActivity: nativeSubagentActivity,
     });
   });
 
   it('does not attach a retained root to idle or unknown activity', async () => {
     const f = fixture();
     f.context.rootRunIdBySession.set(productId, 'previous-root');
-    await expect(f.read()).resolves.toEqual(idle);
+    await expect(f.read()).resolves.toEqual(nativeIdle);
     (f.context.unknownSessionRuns as Map<string, unknown>).set(productId, { runId: 'unconfirmed-run' });
     await expect(f.read()).resolves.toEqual(unknown);
   });
@@ -395,17 +404,17 @@ describe('current conversation runtime activity', () => {
     invalidateRuntimeSessionSnapshot.call(f.context);
     invalidateTargetedSessionStatusChecks(f.context.targetedSessionStatusChecks, { key: 'agent:other:unrelated', controlOwnerSessionKey: null });
     finish({ session: f.native });
-    await expect(reading).resolves.toEqual(idle);
+    await expect(reading).resolves.toEqual(nativeIdle);
   });
 
   it('keeps exact expected native identity and lifecycle revision', async () => {
     const f = fixture();
     await expect(f.read('rotated-native')).resolves.toEqual(unknown);
     await expect(f.read('native-id', 'rotated-revision')).resolves.toEqual(unknown);
-    await expect(f.read('native-id', 'native-revision')).resolves.toEqual(idle);
+    await expect(f.read('native-id', 'native-revision')).resolves.toEqual(nativeIdle);
     await expect(f.read('native-id', null)).resolves.toEqual(unknown);
     f.request.mockResolvedValue({ session: { ...f.native, lifecycleRevision: null } });
-    await expect(f.read('native-id', null)).resolves.toEqual(idle);
+    await expect(f.read('native-id', null)).resolves.toEqual(nativeIdle);
     for (const lifecycleRevision of [undefined, 0, '']) {
       f.request.mockResolvedValue({ session: { ...f.native, lifecycleRevision } });
       await expect(f.read('native-id', null)).resolves.toEqual(unknown);

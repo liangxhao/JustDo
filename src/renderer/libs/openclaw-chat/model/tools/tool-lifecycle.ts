@@ -8,8 +8,12 @@ export function isSessionsYieldTool(name: string): boolean {
 }
 
 export function readYieldWithoutMessageWait(args: unknown): boolean | undefined {
-  const input = asToolRecord(args);
-  return input ? !Object.prototype.hasOwnProperty.call(input, 'waitFor') : undefined;
+  try {
+    const input = asToolRecord(typeof args === 'string' ? JSON.parse(args) : args);
+    return input ? !Object.prototype.hasOwnProperty.call(input, 'waitFor') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readYieldResult(output: string): Record<string, unknown> | null {
@@ -53,7 +57,11 @@ export function readSessionsYieldReceipt(output: string | null): ToolItem['yield
   }
 }
 
-export function isSubtaskYield(tool: ToolItem, gatewayServer: unknown, yielded?: true): boolean {
+export function isSubtaskYield(
+  tool: Pick<ToolItem, 'status' | 'name' | 'yieldReceipt' | 'yieldWithoutMessageWait'>,
+  gatewayServer: unknown,
+  yielded?: true,
+): boolean {
   if (tool.status !== 'completed' || !isSessionsYieldTool(tool.name)) return false;
   if (tool.yieldReceipt === 'yielded-for-subtasks') return true;
   // An already_pending result refers to an earlier wait and does not pause this run.

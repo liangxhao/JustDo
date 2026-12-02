@@ -46,6 +46,8 @@ export interface ToolItem extends BaseTurnItem {
   yieldWithoutMessageWait?: boolean;
   /** Wait evidence from an admitted native result, independent of merged tool display output. */
   yieldReceipt?: 'yielded' | 'yielded-for-subtasks' | 'pending-subtasks';
+  /** Time of the exact native Yield result restored from history. */
+  yieldReceiptAt?: number;
   input?: unknown;
   output?: string;
   /** Sanitized native item progress; separate from the authoritative result. */

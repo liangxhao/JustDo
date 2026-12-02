@@ -810,6 +810,92 @@ describe('native run progress through the chat controller', () => {
     });
   });
 
+  test.each([
+    { arguments: '{}', resultRunId: 'run-progress', status: 'yielded', waitsForSubtasks: true },
+    { arguments: '{"waitFor":"message"}', resultRunId: 'run-progress', status: 'yielded', waitsForSubtasks: false },
+    { arguments: '{}', resultRunId: 'other-run', status: 'yielded', waitsForSubtasks: false },
+    { arguments: '{}', resultRunId: 'run-progress', status: 'already_pending', waitsForSubtasks: false },
+  ])('recovers the wait after losing the Yield tool frames (%j)', async fixture => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+    const spawn = { toolCallId: 'spawn-call', name: 'sessions_spawn' };
+    emit('tool', { ...spawn, phase: 'start' });
+    emit('tool', { ...spawn, phase: 'result', result: { details: { status: 'accepted' } } });
+    vi.setSystemTime(1_500);
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    });
+    handle({ event: 'chat', payload: { sessionKey, runId: 'run-progress', state: 'final', yielded: true } });
+    const pause = controller.state.runActivity;
+    expect(pause?.continuation).toBeUndefined();
+    controller.state.client!.request = vi.fn().mockResolvedValue({
+      sessionId: 'physical-session',
+      sessionInfo: { key: sessionKey, sessionId: 'physical-session', hasActiveRun: false },
+      messages: [
+        {
+          role: 'assistant', timestamp: 1_200, __openclaw: { id: 'yield-start', seq: 1, runId: 'run-progress' },
+          content: [{ type: 'toolCall', id: 'missing-yield', name: 'sessions_yield', arguments: fixture.arguments }],
+        },
+        {
+          role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'missing-yield', timestamp: 1_400,
+          __openclaw: { id: 'yield-result', seq: 2, runId: fixture.resultRunId },
+          content: [{ type: 'text', text: JSON.stringify({
+            status: fixture.status,
+            ...(fixture.status === 'already_pending' ? { pendingChildren: [{ state: 'running', wakeArmed: true }] } : {}),
+          }) }],
+        },
+      ],
+    });
+
+    await controller.loadHistory();
+
+    const activity = controller.state.runActivity;
+    expect(runProgressLabelKey(activity?.stage, activity ?? undefined)).toBe(fixture.waitsForSubtasks
+      ? 'coworkWorkingWaitingSubtasks' : 'coworkWorkingWaitingContinuation');
+    expect(activity?.lastAgentEventAt).toBe(pause?.lastAgentEventAt);
+  });
+
+  test('clarifies a retained pause when late committed Tool evidence follows a visible reply', async () => {
+    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+    emit('lifecycle', {
+      phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
+    });
+    const runId = 'run-progress';
+    const committed = {
+      role: 'assistant', timestamp: 1_300, __openclaw: { id: 'reply', seq: 3, runId },
+      content: [{ type: 'text', text: 'The work has been delegated.' }],
+    };
+    handle({ event: 'chat', payload: { sessionKey, runId, state: 'final', yielded: true, message: committed } });
+    const append = (message: { __openclaw: { seq: number } }) => handle({
+      event: 'session.message', payload: {
+        sessionKey, sessionId: 'physical-session', runId, messageSeq: message.__openclaw.seq,
+        hasActiveRun: false, message,
+      },
+    });
+    append(committed);
+    expect(controller.state.transcript.activeTurn).toBeNull();
+    expect(controller.state.runActivity?.continuation).toBeUndefined();
+    const call = {
+      role: 'assistant', timestamp: 1_100, __openclaw: { id: 'start', seq: 1, runId },
+      content: [{ type: 'toolCall', id: 'yield-call', name: 'sessions_yield', arguments: {} }],
+    };
+    const receipt = {
+      role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'yield-call', timestamp: 1_200,
+      __openclaw: { id: 'result', seq: 2, runId }, content: [{ type: 'text', text: '{"status":"yielded"}' }],
+    };
+    controller.state.client!.request = vi.fn().mockResolvedValue({
+      sessionId: 'physical-session',
+      sessionInfo: { key: sessionKey, sessionId: 'physical-session', hasActiveRun: false },
+      messages: [call, receipt, committed],
+    });
+
+    append(receipt);
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const activity = controller.state.runActivity;
+    expect(runProgressLabelKey(activity?.stage, activity ?? undefined)).toBe('coworkWorkingWaitingSubtasks');
+    expect(controller.state.transcript.activeTurn).toBeNull();
+  });
+
   test('uses a delayed native tool frame to clarify the current pause', () => {
     controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
     const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };

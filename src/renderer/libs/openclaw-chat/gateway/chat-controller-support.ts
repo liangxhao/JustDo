@@ -49,6 +49,8 @@ import { i18nService } from '@/services/i18n';
 export interface ChatState {
   client: GatewayClient | null;
   connected: boolean;
+  /** Local time at the latest authenticated Gateway hello. */
+  gatewayConnectedAt: number | null;
   transportStatus: ChatTransportStatus;
   sessionKey: string;
   /** The selected product draft does not own a Gateway session yet. */

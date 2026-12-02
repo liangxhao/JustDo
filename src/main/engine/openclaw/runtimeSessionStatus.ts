@@ -313,6 +313,7 @@ async function getTargetedSessionRuntimeStatus(
       if (!connectionCurrent()) return unknown(TargetedStatusReason.ConnectionChanged);
       if (blocked()) return unknown(TargetedStatusReason.UnknownCustody);
       if (local()) return localActivity();
+      const observedAt = Date.now();
       const described = await client.request<{ session?: Record<string, unknown> | null }>(
         'sessions.describe', { key, agentId: source.agentId },
       );
@@ -365,6 +366,9 @@ async function getTargetedSessionRuntimeStatus(
       const worktreeBinding = readWorktreeBinding(source, row);
       return {
         ...activity(mainRunning, subagentRunning, rootRunId),
+        ...(options.includeSubagents === true ? {
+          subagentActivity: { sessionKey: key, sessionId: row.sessionId, observedAt, running: subagentRunning },
+        } : {}),
         ...(worktreeBinding && { worktreeBinding }),
       };
     } catch {
@@ -505,10 +509,22 @@ export async function getSessionRuntimeStatuses(
     const rootRunId = localTurnActive ? this.getActiveRunId(sessionId)
       : !nativeMainRunning && (compacting || subagentRunning || scheduling)
         ? readContinuationRoot.call(this, sessionId) : undefined;
+    const exactKey = nativeKey || session?.external?.sessionKey ||
+      (session && buildManagedSessionKey(sessionId, session.agentId));
+    const row = exactKey ? rowByKey.get(exactKey) : undefined;
+    const subagentActivity = options?.includeSubagents && snapshot.known && snapshot.observedAt !== undefined &&
+      exactKey && typeof row?.sessionId === 'string' && row.sessionId.trim() &&
+      (!session?.historyBinding || session.historyBinding.nativeSessionId === row.sessionId) &&
+      (row.agentId === undefined || row.agentId === session?.agentId) &&
+      (row.hasActiveSubagentRun === true ||
+        (!snapshot.hasMore && (row.hasActiveSubagentRun === undefined || row.hasActiveSubagentRun === false)))
+      ? { sessionKey: exactKey, sessionId: row.sessionId, observedAt: snapshot.observedAt, running: row.hasActiveSubagentRun === true }
+      : undefined;
     statuses[sessionId] = {
       known,
       mainRunning,
       subagentRunning,
+      ...(subagentActivity && { subagentActivity }),
       running: mainRunning || subagentRunning || scheduling,
       ...(worktreeBinding && { worktreeBinding }),
       ...(rootRunId ? { rootRunId } : {}),
@@ -620,6 +636,7 @@ export async function getRuntimeSessionSnapshot(
       // Every recovery is a new scan: never combine pages across a plugin reload.
       const sessions: Array<Record<string, unknown>> = [];
       let offset = 0;
+      let observedAt: number | undefined;
       try {
         while (true) {
           if (!connectionCurrent() || snapshotGeneration !== this.runtimeSessionSnapshotGeneration) {
@@ -635,6 +652,7 @@ export async function getRuntimeSessionSnapshot(
           }];
           if (remaining !== undefined) args[2] = { timeoutMs: remaining, signal: AbortSignal.timeout(remaining) };
           const result = await client.request<{
+            ts?: number;
             sessions?: Array<Record<string, unknown>>;
             hasMore?: boolean;
             nextOffset?: number | null;
@@ -645,6 +663,12 @@ export async function getRuntimeSessionSnapshot(
           if (recoveryDeadline !== undefined && performance.now() >= recoveryDeadline) {
             throw new Error('Session snapshot recovery timed out');
           }
+          // A concurrent session-list caller may have started this page.
+          // Preserve Gateway's own snapshot time instead of dating that page when we joined.
+          const pageObservedAt = typeof result.ts === 'number' && Number.isSafeInteger(result.ts) && result.ts > 0
+            ? result.ts : undefined;
+          observedAt = offset === 0 ? pageObservedAt
+            : observedAt !== undefined && pageObservedAt !== undefined ? Math.min(observedAt, pageObservedAt) : undefined;
           const page = result.sessions ?? [];
           sessions.push(
             ...page.filter(
@@ -659,9 +683,11 @@ export async function getRuntimeSessionSnapshot(
             const { nextOffset } = result;
             const canContinue = result.hasMore === true &&
               typeof nextOffset === 'number' && Number.isSafeInteger(nextOffset) && nextOffset > offset;
-            return { known: true, sessions, hasMore, ...(canContinue ? { nextOffset } : {}) };
+            return { known: true, sessions, hasMore,
+              ...(observedAt !== undefined && { observedAt }), ...(canContinue ? { nextOffset } : {}) };
           }
-          if (page.length === 0) return { known: true, sessions, hasMore: true };
+          if (page.length === 0) return { known: true, sessions, hasMore: true,
+            ...(observedAt !== undefined && { observedAt }) };
           offset += page.length;
         }
       } catch (error) {

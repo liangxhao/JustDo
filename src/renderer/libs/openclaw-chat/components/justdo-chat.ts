@@ -7,7 +7,7 @@
  * 2. Via a ChatController reference (controller property)
  */
 import { AutomaticErrorRetryPhase } from '@shared/cowork/automaticErrorRetry';
-import type { SessionRunTiming } from '@shared/cowork/sessionRun';
+import type { SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
 import { ArtifactRpcMethod } from '@shared/openclaw/artifacts';
 import { EnginePhase, type OpenClawEngineStatus } from '@shared/openclaw/engineStatus';
 import { McpAppEvent } from '@shared/plugins/mcpApps';
@@ -307,6 +307,9 @@ export class JustDoChatElement extends LitElement {
 
   @property({ type: Boolean, attribute: false })
   declare isStreaming: boolean;
+
+  @property({ attribute: false })
+  declare subagentActivity: SessionSubagentActivity | undefined;
 
   @property({ type: String, attribute: false })
   declare assistantName: string;
@@ -1045,6 +1048,10 @@ export class JustDoChatElement extends LitElement {
     if (ctrl || activeTurn) {
       const historyTimeline = getHistoryTimeline();
       const nativeTimeline = this.projectActiveTimeline(activeTurn);
+      const waitingRow = nativeTimeline.find(item => item.kind === 'waiting');
+      const waitingLabel = waitingRow?.labelKey ?? (waitingRow?.stage === 'waiting-continuation'
+        ? runProgressLabelKey(waitingRow.stage, waitingRow.activity)
+        : undefined);
       const retryWaiting = projectRetryWaitingItem(retryProgress, activeTurn, nativeTimeline,
         holdCutoffNotice || (checkingHydration && (sourceActiveTurn !== null ||
           !nativeTimeline.some(item => item.kind === 'waiting'))));
@@ -1171,8 +1178,8 @@ export class JustDoChatElement extends LitElement {
             aria-busy=${activeTurn?.status === 'running' || isStreaming || retryBusy || holdCutoffNotice}
           >
             <div class="sr-only" role="status" aria-live="polite">
-              ${retryWaiting ? nothing : ctrl?.state.runActivity?.stage === 'waiting-continuation'
-                ? i18nService.t(runProgressLabelKey(ctrl.state.runActivity.stage, ctrl.state.runActivity))
+              ${retryWaiting ? nothing : waitingLabel
+                ? i18nService.t(waitingLabel)
                 : activeTurn && (activeTurn.status !== 'error' || !hiddenActiveFailureRuns.has(activeTurn.runId))
                   ? i18nService.t(this.activeTurnStatusKey(activeTurn)) : nothing}
             </div>
@@ -3513,17 +3520,22 @@ export class JustDoChatElement extends LitElement {
   }
 
   private projectActiveTimeline(turn: AssistantTurn | null) {
-    const waitingStatus = this._controller
+    const chat = this._controller?.state;
+    const waitingStatus = chat
       ? projectWaitingStatus({
-          activity: this._controller.state.runActivity,
-          transportStatus: this._controller.state.transportStatus,
+          activity: chat.runActivity,
+          transportStatus: chat.transportStatus,
         })
       : null;
+    const childActivity = this.subagentActivity;
     return projectTurnItems(
       turn,
-      this._controller?.state.chatSending ?? this.isStreaming,
+      chat?.chatSending ?? this.isStreaming,
       waitingStatus,
-      this._controller?.state.runActivity ?? null,
+      chat?.runActivity ?? null,
+      chat?.connected === true && chat.gatewayConnectedAt !== null && childActivity?.running === true &&
+        childActivity.sessionKey === chat.sessionKey && childActivity.sessionId === chat.currentSessionId &&
+        childActivity.observedAt > chat.gatewayConnectedAt,
     );
   }
 

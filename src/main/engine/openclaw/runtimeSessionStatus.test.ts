@@ -27,10 +27,10 @@ function harness(request: ReturnType<typeof vi.fn>) {
 describe('compact runtime session snapshots', () => {
   it('requests compact rows while retaining native activity and exact identities', async () => {
     const row = { key: 'agent:main:session', sessionId: 'native-id', hasActiveRun: true };
-    const request = vi.fn().mockResolvedValue({ sessions: [row], hasMore: false });
+    const request = vi.fn().mockResolvedValue({ sessions: [row], hasMore: false, ts: 1_200 });
     const context = harness(request);
     await expect(getRuntimeSessionSnapshot.call(context)).resolves.toEqual({
-      known: true, sessions: [row], hasMore: false,
+      known: true, sessions: [row], hasMore: false, observedAt: 1_200,
     });
     expect(request).toHaveBeenCalledWith('sessions.list', { rowMode: 'compact', limit: 500 });
   });
@@ -148,16 +148,17 @@ describe('compact runtime session snapshots', () => {
 
 describe('runtime activity and subagent display caches', () => {
   it.each([false, true])('does not grant runtime authority to cached running labels when hasMore=%s', async hasMore => {
-    const key = 'agent:main:session';
+    const key = 'agent:main:justdo:session';
     const context = {
-      store: { getSession: () => null },
+      store: { getSession: () => ({ id: 'session', agentId: 'main' }) },
       disconnectedSessionIds: new Set(), disconnectedRecoveryPromises: new Map(),
       goalContinuationCoordinator: { getSnapshot: () => undefined },
       isSessionActive: () => false, compactionInFlightSessionIds: new Set(),
       getSessionKeysForSession: () => [key], rootRunIdBySession: new Map(),
       runtimeRowString: (value: unknown) => typeof value === 'string' ? value : '',
       getRuntimeSessionSnapshot: vi.fn().mockResolvedValue({
-        known: true, sessions: [{ key, hasActiveRun: false, hasActiveSubagentRun: false }], hasMore,
+        known: true, observedAt: 1_200,
+        sessions: [{ key, sessionId: 'native-id', hasActiveRun: false, hasActiveSubagentRun: false }], hasMore,
       }),
       subagentStatusCache: new Map([['session', {
         expiresAt: Date.now() + 8_000, subagents: [{ status: 'running' }],
@@ -170,6 +171,7 @@ describe('runtime activity and subagent display caches', () => {
 
     expect(result.session).toEqual({
       known: !hasMore, mainRunning: false, subagentRunning: false, running: false,
+      ...(!hasMore ? { subagentActivity: { sessionKey: key, sessionId: 'native-id', observedAt: 1_200, running: false } } : {}),
     });
   });
 
