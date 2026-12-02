@@ -550,6 +550,7 @@ export class ChromeWebLaunchService {
         ...(input.modelRef ? { modelRef: input.modelRef } : {}),
       }, {
         assertCurrent: () => { this.assertOwner(launchId, owner); },
+        interpretSlashCommands: false,
         untrustedContext,
         finalSyncAdmission: binding => {
           this.assertOwner(launchId, owner);

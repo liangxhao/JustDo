@@ -3,7 +3,6 @@ import { appendErrorDisplayDetail } from '@shared/openclaw/errorDisplay';
 import { OPENCLAW_HISTORY_DETAIL_MAX_IDS } from '@shared/openclaw/historyIpc';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
-import { extractGoalFollowUpRequest } from '@shared/prompts/goalFollowUpPrompt';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
 import { normalizeTranscriptSessionKey } from '@/libs/openclaw-chat/model/chat-transcript-state';
@@ -297,7 +296,6 @@ export function shouldHideMessage(message: unknown): boolean {
 export function projectGatewayHistoryForDisplay(messages: unknown[]): unknown[] {
   return collapseAssistantMediaDeliveryCompanions(
     messages
-      .map(projectGoalFeedbackForDisplay)
       .map(projectBrowserAnnotationForDisplay)
       .map(stripAssistantSilentReplySuffix)
       .filter(message => !shouldHideMessage(message))
@@ -497,30 +495,6 @@ function projectBrowserAnnotationForDisplay(message: unknown): unknown {
     if (projected === null) return [block];
     changed = true;
     return projected;
-  });
-  return changed ? { ...record, content } : message;
-}
-
-function projectGoalFeedbackForDisplay(message: unknown): unknown {
-  const record = asRecord(message);
-  if (!record || String(record.role ?? '').toLowerCase() !== 'user') return message;
-  if (typeof record.content === 'string') {
-    const feedback = extractGoalFollowUpRequest(record.content);
-    return feedback === null ? message : { ...record, content: feedback };
-  }
-  if (typeof record.text === 'string') {
-    const feedback = extractGoalFollowUpRequest(record.text);
-    return feedback === null ? message : { ...record, text: feedback };
-  }
-  if (!Array.isArray(record.content)) return message;
-  let changed = false;
-  const content = record.content.map(block => {
-    const item = asRecord(block);
-    if (item?.type !== 'text' || typeof item.text !== 'string') return block;
-    const feedback = extractGoalFollowUpRequest(item.text);
-    if (feedback === null) return block;
-    changed = true;
-    return { ...item, text: feedback };
   });
   return changed ? { ...record, content } : message;
 }

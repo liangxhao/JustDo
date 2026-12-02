@@ -147,7 +147,7 @@ export interface JustDoChatWrapperRef {
   closeQueuedInputEdit: (inputId: string, expectedSessionKey: string) => boolean;
   updateQueuedInputEditText: (inputId: string, expectedSessionKey: string, text: string) => void;
   editQueuedInput: (inputId: string, expectedSessionKey: string, action: QueuedInputEditAction,
-    assertCurrent: (expectedPermissionMode: string | undefined) => void) => Promise<void>;
+    assertCurrent: (expectedPermissionMode: string | undefined) => void, executionRuntimeId?: string) => Promise<void>;
   steerQueuedInput: (
     inputId: string, expectedSessionKey: string, expectedRunId: string | null, restore: boolean,
     assertCurrent: QueuedInputActionGuard,
@@ -179,6 +179,8 @@ export interface JustDoChatWrapperRef {
     options?: {
       propagateRequestFailure?: boolean;
       expectedSessionKey?: string;
+      executionRuntimeId?: string;
+      interpretSlashCommands?: boolean;
       isCancelled?: () => boolean;
       onRequestUnknown?: (runId: string) => void | Promise<void>;
       clientTurnId?: string;
@@ -739,7 +741,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             controller.updateQueuedInputEditText(inputId, text);
           }
         },
-        editQueuedInput: async (inputId, expectedSessionKey, action, assertCurrent) => {
+        editQueuedInput: async (inputId, expectedSessionKey, action, assertCurrent, executionRuntimeId) => {
           const controller = controllerRef.current;
           if (!controller) throw new Error(i18nService.t('coworkQueueEditUnavailable'));
           const workspaceSessionId = activeProductSessionId.current ?? undefined;
@@ -749,7 +751,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
                 (activeProductSessionId.current ?? undefined) !== workspaceSessionId)
               throw new Error(i18nService.t('coworkQueueEditUnavailable'));
             assertCurrent(expectedPermissionMode);
-          }, workspaceSessionId);
+          }, workspaceSessionId, executionRuntimeId);
         },
         withdrawQueuedInput: async (inputId, expectedSessionKey) => {
           assertSessionMutationAllowed();

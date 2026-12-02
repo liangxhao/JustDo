@@ -1,5 +1,4 @@
 import { GoalExecutionPhase, SessionGoalStatus } from '@shared/cowork/sessionGoal';
-import { buildGoalFollowUpPrompt } from '@shared/prompts/goalFollowUpPrompt';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -71,23 +70,6 @@ describe('GoalStatusCard', () => {
     expect(rendered).toContain('Build a release dashboard');
     expect(rendered).toContain(i18nService.t('coworkGoalPhaseRunning'));
     expect(rendered).not.toContain('<button');
-  });
-
-  it('shows only the literal follow-up request for a templated Goal objective', () => {
-    const command = buildGoalFollowUpPrompt('Write five poems.', 'Write one more poem.');
-    const rendered = renderToStaticMarkup(
-      React.createElement(GoalStatusCard, {
-        goal: {
-          ...activeGoal,
-          objective: command.slice('/goal start '.length),
-        },
-        onPause: vi.fn(),
-      }),
-    );
-
-    expect(rendered).toContain('Write one more poem.');
-    expect(rendered).not.toContain('Write five poems.');
-    expect(rendered).not.toContain('sole task for this goal');
   });
 
   it('never presents an active goal as waiting for confirmation', () => {

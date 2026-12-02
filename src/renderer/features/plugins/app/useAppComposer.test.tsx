@@ -199,7 +199,7 @@ test('rejects a delayed prepare after disable and does not clear a new selection
   expect(view.result.current.features).toEqual([]);
 });
 test('denies special routes for ordinary-turn modes while preserving ordinary goal controls', () => {
-  const input = { running: false, plan: false, prompt: 'work', completionFeedback: false };
+  const input = { running: false, plan: false, slashCommand: false, completionFeedback: false };
   for (const goalStatus of Object.values(SessionGoalStatus).filter(
     status => status !== SessionGoalStatus.Complete,
   )) {
@@ -210,7 +210,7 @@ test('denies special routes for ordinary-turn modes while preserving ordinary go
   }
   for (const extra of [
     { plan: true },
-    { prompt: '/plan work' },
+    { slashCommand: true },
     { completionFeedback: true },
     { running: true },
   ]) {

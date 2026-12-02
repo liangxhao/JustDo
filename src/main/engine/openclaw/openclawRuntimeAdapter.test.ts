@@ -423,10 +423,16 @@ test('rejects forged answers before calling the extension resolve RPC', async ()
   expect(request).not.toHaveBeenCalled();
 });
 
-test('forwards private untrusted context from startSession to the Gateway payload', async () => {
+test.each([
+  { prompt: 'describe this page', interpretSlashCommands: false, suppress: false },
+  { prompt: '/stop', interpretSlashCommands: false, suppress: true },
+  { prompt: '/goal Review this page', interpretSlashCommands: false, suppress: true },
+  { prompt: '/config', interpretSlashCommands: undefined, suppress: true },
+  { prompt: '/usr/local/bin', interpretSlashCommands: undefined, suppress: true },
+])('sends ordinary input with browser context ($prompt)', async ({ prompt, interpretSlashCommands, suppress }) => {
   const { store, session } = createEmptyStore();
   const adapter = new OpenClawRuntimeAdapter(store, {});
-  const request = vi.fn(async (method: string) => {
+  const request = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
     if (method === 'chat.send') return { runId: 'gateway-run-1' };
     throw new Error(`Unexpected method: ${method}`);
   });
@@ -444,19 +450,24 @@ test('forwards private untrusted context from startSession to the Gateway payloa
     gatewaySessionId: 'gateway-session-1',
   });
 
-  const running = adapter.startSession(session.id, 'describe this page', {
+  const accepted = vi.fn();
+  const running = adapter.startSession(session.id, prompt, {
     agentId: 'main',
+    interpretSlashCommands,
     untrustedContext: '# Chrome tabs:\n- Current title: "Example"',
+    onAccepted: accepted,
   });
-  await vi.waitFor(() => expect(request).toHaveBeenCalledWith('chat.send', expect.anything()));
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
 
-  expect(request).toHaveBeenCalledWith(
-    'chat.send',
-    expect.objectContaining({
-      message: 'describe this page',
-      justdoUntrustedContext: '# Chrome tabs:\n- Current title: "Example"',
-    }),
-  );
+  const sent = request.mock.calls.find(([method]) => method === 'chat.send')?.[1];
+  expect(sent).toMatchObject({
+    message: prompt,
+    justdoUntrustedContext: '# Chrome tabs:\n- Current title: "Example"',
+    timeoutMs: 0,
+  });
+  if (suppress) expect(sent).toHaveProperty('suppressCommandInterpretation', true);
+  else expect(sent).not.toHaveProperty('suppressCommandInterpretation');
+  expect(sent).not.toHaveProperty('intent');
 
   internals.resolveTurn(session.id);
   await running;
@@ -608,7 +619,7 @@ test('reports preparation failures before an active turn is created', async () =
   expect(adapter.isSessionActive(session.id)).toBe(false);
 });
 
-test.each(['same', 'runtime', 'executionMode', 'assistant', 'owner', 'owner-runtime'])('pins the external native SID and rejects a changed policy before dispatch (%s)', async changed => {
+test.each(['same', '/goal Review the project', '/compact', '/restart', 'runtime', 'executionMode', 'assistant', 'owner', 'owner-runtime'])('pins the external native SID and rejects a changed policy before dispatch (%s)', async changed => {
   const { store, session } = createEmptyStore();
   const key = 'agent:main:justdo:session-1';
   const selection = { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } };
@@ -626,7 +637,7 @@ test.each(['same', 'runtime', 'executionMode', 'assistant', 'owner', 'owner-runt
     agentRuntime: { id: 'acp-claude', source: 'session-key' }, modelProvider: 'acp-claude', model: 'Vendor/Model',
     permissionMode: 'full', sessionRoot: session.cwd };
   let ownerAvailable = changed === 'owner-runtime';
-  const request = vi.fn(async (method: string) => {
+  const request = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
     if (method === 'sessions.describe') return { session: entry };
     if (method === 'runtimeServices.sessionPolicyOwner') {
       if (changed === 'owner-runtime') entry.agentRuntime.id = 'openclaw';
@@ -641,27 +652,46 @@ test.each(['same', 'runtime', 'executionMode', 'assistant', 'owner', 'owner-runt
   const internals = adapter as unknown as {
     gatewayClient: GatewayClientLike;
     prepareSession: () => Promise<{ sessionKey: string; gatewaySessionId: string }>;
-    runTurn: (id: string, prompt: string, options: { beforeNativeSend: () => Promise<void> }) => Promise<void>;
   };
   internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request } as unknown as GatewayClientLike;
   internals.prepareSession = vi.fn().mockResolvedValue({ sessionKey: key, gatewaySessionId: entry.sessionId });
-  await expect(internals.runTurn(session.id, 'continue', { beforeNativeSend: async () => {
-    if (changed === 'runtime') entry.agentRuntime.id = 'openclaw';
-    if (changed === 'executionMode') Object.assign(session, { executionMode: 'sandbox' });
-    if (changed === 'assistant') assistant.enabled = false;
-  } })).rejects.toThrow(changed === 'same' ? 'send boundary reached' : changed === 'owner'
+  const literalSlash = changed.startsWith('/');
+  const reachesSend = changed === 'same' || literalSlash;
+  const prompt = literalSlash ? changed : 'continue';
+  await expect(adapter.startSession(session.id, prompt, {
+    ...(literalSlash ? {
+      attachments: [{ name: 'notes.txt', mimeType: 'text/plain', base64Data: 'bm90ZXM=' }],
+      untrustedContext: 'Browser context',
+    } : {}),
+    beforeNativeSend: async () => {
+      if (changed === 'runtime') entry.agentRuntime.id = 'openclaw';
+      if (changed === 'executionMode') Object.assign(session, { executionMode: 'sandbox' });
+      if (changed === 'assistant') assistant.enabled = false;
+    },
+  })).rejects.toThrow(reachesSend ? 'send boundary reached' : changed === 'owner'
     ? /权限保护|agentExecutionPolicyOwnerUnavailable/ : /运行时身份|agentExecutionBindingConflict/);
   const sent = request.mock.calls.filter(([method]) => method === 'chat.send');
-  expect(sent).toHaveLength(changed === 'same' ? 1 : 0);
-  if (changed === 'same') expect(request).toHaveBeenCalledWith('chat.send', expect.objectContaining({
+  expect(sent).toHaveLength(reachesSend ? 1 : 0);
+  if (reachesSend) expect(sent[0][1]).toMatchObject({
     sessionKey: key, sessionId: 'gateway-session-1',
-  }));
+  });
+  if (literalSlash) {
+    expect(sent[0][1]).toMatchObject({
+      message: prompt,
+      suppressCommandInterpretation: true,
+      timeoutMs: 0,
+      attachments: [{ type: 'file', fileName: 'notes.txt', mimeType: 'text/plain', content: 'bm90ZXM=' }],
+      justdoUntrustedContext: 'Browser context',
+    });
+    expect(sent[0][1]).not.toHaveProperty('intent');
+  }
+  if (changed === 'same') expect(sent[0][1]).not.toHaveProperty('suppressCommandInterpretation');
   if (changed === 'owner') {
     // Reconciliation alone does not replay rejected input. A new explicit send
     // observes the fresh owner and reaches the original native send boundary.
     ownerAvailable = true;
     expect(request.mock.calls.filter(([method]) => method === 'chat.send')).toHaveLength(0);
-    await expect(internals.runTurn(session.id, 'new explicit input', { beforeNativeSend: async () => {} }))
+    await expect(adapter.startSession(session.id, 'new explicit input'))
       .rejects.toThrow('send boundary reached');
     expect(request.mock.calls.filter(([method]) => method === 'chat.send')).toHaveLength(1);
   }

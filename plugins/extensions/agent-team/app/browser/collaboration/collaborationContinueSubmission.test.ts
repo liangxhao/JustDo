@@ -55,14 +55,19 @@ it('preserves an unknown member submission without retrying', async () => {
   expect(deps.submit).toHaveBeenCalledTimes(1);
 });
 
-it('rejects slash execution before reading attachments or starting a member turn', async () => {
+it('passes slash-prefixed text to the same member send after attachment preparation', async () => {
   const deps = context();
+  const message = '/plan review this change';
   expect(
-    await submitCollaborationContinuation({ requestId: 'next', message: ' /goal create' }, deps),
-  ).toBe('rejected');
-  expect(deps.submit).not.toHaveBeenCalled();
-  expect(deps.stageAudio).not.toHaveBeenCalled();
-  expect(deps.beforeSubmit).not.toHaveBeenCalled();
+    await submitCollaborationContinuation(
+      { requestId: 'next', message, attachmentPaths: ['E:/picked.wav'] }, deps,
+    ),
+  ).toBe('target_accepted');
+  expect(deps.stageAudio).toHaveBeenCalledExactlyOnceWith('E:/picked.wav', 'E:/project');
+  expect(deps.beforeSubmit).toHaveBeenCalledOnce();
+  expect(deps.submit).toHaveBeenCalledExactlyOnceWith(
+    target, `${message}\nMEDIA:E:/project/chosen.wav`, [], 'agent-team-member-next',
+  );
 });
 
 it('does not submit after a source switch during attachment staging', async () => {

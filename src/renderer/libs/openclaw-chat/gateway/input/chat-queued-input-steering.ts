@@ -4,6 +4,8 @@ import {
   replaceBrowserGatewayRecording,
 } from '@shared/browser/browserMessageContext';
 import type { GatewayAttachmentPayload } from '@shared/cowork/attachments';
+import { stripChatInputControls } from '@shared/cowork/messageInput';
+import { resolveSlashInput } from '@shared/cowork/slashCommands';
 import { type NativePendingInput, QUEUED_INPUT_RUN_ID_PREFIX } from '@shared/openclaw/pendingInputs';
 
 import {
@@ -66,8 +68,6 @@ type Source = {
 
 // Limit inactive and dismissed queue copies, which can include base64 attachments.
 const INACTIVE_REQUEST_BUDGET = 32 * 1024 * 1024;
-// Gateway strips these controls before checking whether a message is empty.
-const STRIPPED_CHAT_CONTROLS = /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 // Retain original send parameters and open editors within the renderer session.
 const sources = new WeakMap<object, Map<string, Source>>();
 const owners = new WeakMap<ChatState, object>();
@@ -306,6 +306,7 @@ export async function finishQueuedInputEdit(
   onRequest: () => void,
   onWithdrawal: (runId: string) => void,
   workspaceSessionId?: string,
+  executionRuntimeId?: string,
 ): Promise<void> {
   const source = scopedSources(state).find(item => item.row?.id === id);
   const editable = source?.editable;
@@ -324,7 +325,9 @@ export async function finishQueuedInputEdit(
     throw new Error(i18nService.t('coworkQueueEditUnavailable'));
   }
 
-  if (text.startsWith('/')) throw new Error(i18nService.t('coworkQueueCommandUnsupported'));
+  if (resolveSlashInput(text, { executionRuntimeId }).command) {
+    throw new Error(i18nService.t('coworkQueueCommandUnsupported'));
+  }
   if (text.includes('\u0000')) throw new Error(i18nService.t('coworkQueueEditInvalidText'));
   const { message, attachments } = source.request;
   const prefix = message.slice(0, editable.start);
@@ -332,7 +335,7 @@ export async function finishQueuedInputEdit(
   // Replace just the typed span. The suffix can contain media paths and quoted messages.
   const separator = text && !editable.text && suffix && !suffix.startsWith('\n\n') ? '\n\n' : '';
   const updated = prefix + text + separator + (text ? suffix : suffix.replace(/^\n\n/, ''));
-  if (!attachments?.length && !updated.replace(STRIPPED_CHAT_CONTROLS, '').trim()) {
+  if (!attachments?.length && !stripChatInputControls(updated).trim()) {
     throw new Error(i18nService.t('coworkQueueEditEmpty'));
   }
   await submitReplacement(state, source, assertCurrent, 'followup', {

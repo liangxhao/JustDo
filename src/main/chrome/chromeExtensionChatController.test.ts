@@ -1441,7 +1441,7 @@ describe('ChromeExtensionChatController', () => {
     expect(finishSessionRun).not.toHaveBeenCalled();
   });
 
-  it('uses the runtime lifecycle and returns after Gateway accepts the turn', async () => {
+  it.each(['sidebar', 'website'] as const)('uses the runtime lifecycle and returns after Gateway accepts the %s turn', async surface => {
     const finishSessionRun = vi.fn();
     const startSession = vi.fn((_sessionId, _prompt, options) => {
       options.onAccepted?.();
@@ -1472,9 +1472,13 @@ describe('ChromeExtensionChatController', () => {
         }) as never,
     });
 
+    const message = surface === 'website' ? '/stop' : 'Hello';
+    const trusted = surface === 'website'
+      ? { assertCurrent: vi.fn(), interpretSlashCommands: false as const }
+      : undefined;
     await expect(
       controller.sendMessage({
-        message: 'Hello',
+        message,
         pageContext: {
           title: 'Example',
           url: 'https://example.com/',
@@ -1482,11 +1486,11 @@ describe('ChromeExtensionChatController', () => {
           pageText: 'Visible page content',
         },
         sessionId: session.id,
-      }),
+      }, trusted),
     ).resolves.toMatchObject({ sessionId: session.id, runId: expect.any(String) });
     expect(startSession).toHaveBeenCalledWith(
       session.id,
-      'Hello',
+      message,
       expect.objectContaining({
         agentId: 'main',
         clientTurnId: expect.any(String),
@@ -1498,6 +1502,10 @@ describe('ChromeExtensionChatController', () => {
     expect(startSession.mock.calls[0]?.[2]?.untrustedContext).toContain(
       '<user__page_text format="json-string">',
     );
+    if (surface === 'website')
+      expect(startSession.mock.calls[0][2]).toHaveProperty('interpretSlashCommands', false);
+    else
+      expect(startSession.mock.calls[0][2]).not.toHaveProperty('interpretSlashCommands');
     expect(finishSessionRun).not.toHaveBeenCalled();
   });
 

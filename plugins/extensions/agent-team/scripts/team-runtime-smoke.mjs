@@ -591,7 +591,6 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
             ` previousResponse=${typeof body.previous_response_id === 'string'} inputTypes=${(body.input ?? []).map(item => item.type).join(',')}`);
           assert.match(context, /"chat_type"\s*:\s*"group"/u, 'The real inbound context must be a group.');
           assert.ok(!context.includes('private-group-memory-canary'), 'Private canonical MEMORY must not enter a group prompt.');
-          assert.ok(!context.includes('blocked-direct-input-canary'), 'A rejected direct input must never be replayed into a group prompt.');
           assert.ok(!context.includes('project-persona-must-not-load'), 'Project persona must not replace the canonical role.');
           groupContexts.add(member.agentId);
           const phase = groupPhases.get(member.agentId) ?? 0;

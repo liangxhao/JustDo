@@ -1,11 +1,13 @@
+import { AgentExecutionRuntimeId } from '../agents/agentExecutionSelection';
+import { stripChatInputControls } from './messageInput';
+
 export const SlashCommandIpc = {
   List: 'slashCommands:list',
 } as const;
 
-const SLASH_COMMAND_PATTERN = /^\/([^\s/:]+)(?:(?:\s*:\s*|\s+)([\s\S]*))?$/;
+const SLASH_COMMAND_PATTERN = /^\/([a-z0-9_-]+)(?:(?:\s*:\s*|\s+)([\s\S]*))?$/i;
 
 export const SlashCommandExecution = {
-  Blocked: 'blocked',
   Gateway: 'gateway',
   Local: 'local',
 } as const;
@@ -62,16 +64,16 @@ const MANAGED_SLASH_COMMANDS = new Set([
  * Only commands whose transport differs from a normal Gateway chat message
  * belong here. New Gateway-native commands require no JustDo-side entry.
  */
-const SPECIAL_SLASH_COMMAND_BEHAVIORS: Readonly<Record<string, SlashCommandBehavior>> = {
-  compact: {
+const SPECIAL_SLASH_COMMAND_BEHAVIORS = new Map<string, SlashCommandBehavior>([
+  ['compact', {
     execution: SlashCommandExecution.Local,
     clearComposerBeforeExecution: true,
-  },
-  goal: {
+  }],
+  ['goal', {
     execution: SlashCommandExecution.Gateway,
     beforeSend: [SlashCommandBeforeSendHook.EnsureSessionEntry],
-  },
-};
+  }],
+]);
 
 export const parseSlashCommand = (value: string): ParsedSlashCommand | null => {
   const match = SLASH_COMMAND_PATTERN.exec(value.trim());
@@ -82,26 +84,33 @@ export const parseSlashCommand = (value: string): ParsedSlashCommand | null => {
   };
 };
 
-export const resolveSlashCommandBehavior = (
+export const supportsOpenClawSlashCommands = (executionRuntimeId?: string): boolean =>
+  !executionRuntimeId || executionRuntimeId === AgentExecutionRuntimeId.OpenClaw;
+
+/** Routes slash input independently of the optional completion catalog. */
+export const resolveSlashInput = (
   value: string,
-): (ParsedSlashCommand & SlashCommandBehavior) | null => {
-  const command = parseSlashCommand(value);
-  if (!command) return null;
+  options: { executionRuntimeId?: string; interpretSlashCommands?: boolean } = {},
+): {
+  command: (ParsedSlashCommand & SlashCommandBehavior) | null;
+  suppressCommandInterpretation: boolean;
+} => {
+  const commandText = stripChatInputControls(value.normalize('NFC'));
+  if (!commandText.trimStart().startsWith('/')) {
+    return { command: null, suppressCommandInterpretation: false };
+  }
+  const command = options.interpretSlashCommands !== false &&
+    supportsOpenClawSlashCommands(options.executionRuntimeId) ? parseSlashCommand(commandText) : null;
+  // App settings have their own controls. Keep the typed text in the user turn.
+  if (!command || MANAGED_SLASH_COMMANDS.has(command.name)) {
+    return { command: null, suppressCommandInterpretation: true };
+  }
   return {
-    ...command,
-    ...(MANAGED_SLASH_COMMANDS.has(command.name)
-      ? { execution: SlashCommandExecution.Blocked }
-      : (SPECIAL_SLASH_COMMAND_BEHAVIORS[command.name] ?? DEFAULT_SLASH_COMMAND_BEHAVIOR)),
+    command: { ...command, ...(SPECIAL_SLASH_COMMAND_BEHAVIORS.get(command.name) ?? DEFAULT_SLASH_COMMAND_BEHAVIOR) },
+    suppressCommandInterpretation: false,
   };
 };
 
-export const hasSlashCommandBeforeSendHook = (
-  value: string,
-  hook: SlashCommandBeforeSendHook,
-): boolean => resolveSlashCommandBehavior(value)?.beforeSend?.includes(hook) ?? false;
-
-export const shouldClearSlashCommandComposerBeforeExecution = (value: string): boolean =>
-  resolveSlashCommandBehavior(value)?.clearComposerBeforeExecution ?? false;
 const GOAL_CONTROL_ACTIONS = new Set([
   'block',
   'blocked',
@@ -115,17 +124,14 @@ const GOAL_CONTROL_ACTIONS = new Set([
 ]);
 const GOAL_CREATE_ACTIONS = new Set(['create', 'set', 'start']);
 
-export const isGoalSlashCommand = (value: string): boolean =>
-  parseSlashCommand(value)?.name === 'goal';
-
 export const isGoalClearCommand = (value: string): boolean => {
-  const command = parseSlashCommand(value);
+  const { command } = resolveSlashInput(value);
   if (command?.name !== 'goal') return false;
   return command.argumentsText.toLowerCase() === 'clear';
 };
 
 export const isGoalEditCommand = (value: string): boolean => {
-  const command = parseSlashCommand(value);
+  const { command } = resolveSlashInput(value);
   if (command?.name !== 'goal') return false;
   const [action = ''] = command.argumentsText.split(/\s+/, 1);
   return action.toLowerCase() === 'edit';
@@ -133,8 +139,7 @@ export const isGoalEditCommand = (value: string): boolean => {
 
 /** Returns the objective only when the command starts a new goal. */
 export const parseGoalStartObjective = (value: string): string | null => {
-  const trimmed = value.trim();
-  const command = parseSlashCommand(trimmed);
+  const { command } = resolveSlashInput(value);
   if (command?.name !== 'goal') return null;
   const { argumentsText } = command;
   if (!argumentsText) return null;
@@ -201,6 +206,9 @@ export const SlashCommandBlacklist: ReadonlySet<string> = new Set([
   'crestodian',
   'openclaw',
 ]);
+
+export const shouldSuggestSlashCommand = (name: string): boolean =>
+  !SlashCommandBlacklist.has(name) && resolveSlashInput(`/${name}`).command !== null;
 
 export const SlashCommandCategory = {
   Session: 'session',

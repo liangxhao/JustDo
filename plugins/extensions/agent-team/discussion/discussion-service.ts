@@ -49,7 +49,6 @@ import { registerDiscussionSummary } from './discussion-summary';
 
 const DiscussionMemberGateway = {
   CaptureIngress: 'teamDiscussion.captureMemberIngress',
-  CheckAdmission: 'teamDiscussion.checkMemberAdmission',
   CheckRun: 'teamDiscussion.checkMemberRun',
   ReconcileSubjects: 'teamDiscussion.reconcileSubjects',
 } as const;
@@ -355,25 +354,6 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
     }, { scopes: ['operator.admin'] });
     if (typeof result?.managed !== 'boolean') throw new Error('teamDiscussionSessionChanged');
   }, { priority: 1000 });
-  api.on('before_agent_run', async (_event, ctx) => {
-    const subject = parseTeamDiscussionSessionKey(ctx.sessionKey);
-    if (!subject) return;
-    const blocked = { outcome: 'block' as const, reason: 'The discussion member input or source policy is no longer current.' };
-    try {
-      ctx.hookInvocation?.assertActive();
-      const provenance = ctx.inputProvenance;
-      const origin = provenance?.kind === 'inter_session' && parseTeamDiscussionSessionKey(provenance.sourceSessionKey);
-      const sourceSessionKey = origin && origin.roomId === subject.roomId && provenance?.kind === 'inter_session' &&
-        provenance.sourceChannel === TEAM_DISCUSSION_CHANNEL && provenance.sourceTool === 'team_discussion'
-        ? provenance.sourceSessionKey : undefined;
-      const result = await api.runtime.gateway.request<{ managed?: boolean; admitted?: boolean }>(DiscussionMemberGateway.CheckAdmission, {
-        sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, sourceSessionKey,
-      }, { scopes: ['operator.admin'] });
-      ctx.hookInvocation?.assertActive();
-      if (result?.managed === false || result?.managed === true && result.admitted === true) return;
-    } catch { /* A failed owning admission proof cannot authorize model input. */ }
-    return blocked;
-  }, { priority: 1000 });
   const deliver = async (to: string, payload: ReplyPayload) => {
     const roomId = to.replace(/^(?:agent-team:)?(?:group:)?/, '');
     const revision = serviceRevision;
@@ -520,43 +500,6 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         respond(true, { managed: true });
       } catch {
         api.logger?.warn(`[AgentTeam] Discussion ingress rejected stage=${stage}`);
-        request.respond(false, undefined, { code: 'invalid_request', message: 'teamDiscussionSessionChanged' });
-      }
-    },
-    { scope: 'operator.admin' },
-  );
-  api.registerGatewayMethod(
-    DiscussionMemberGateway.CheckAdmission,
-    async request => {
-      try {
-        const assertMetadataCurrent = captureMetadataGuard(request);
-        assertMetadataCurrent();
-        const { params, respond } = request;
-        const subject = parseTeamDiscussionSessionKey(params.sessionKey);
-        if (!subject || !ledger) throw new Error('teamDiscussionSessionChanged');
-        if (!await classifySubject(params.sessionKey as string, params.sessionId as string)) {
-          assertMetadataCurrent(); respond(true, { managed: false }); return;
-        }
-        const { assertRequestCurrent } = captureRequestGuards(request);
-        const { getGroupThreadDeliverySession } = await import('openclaw/plugin-sdk/channel-inbound');
-        assertRequestCurrent();
-        const delivery = getGroupThreadDeliverySession();
-        if (!policyOwner.isCurrent() || !delivery || delivery.agentId !== subject.agentId || delivery.sessionKey !== params.sessionKey ||
-            typeof params.sessionId !== 'string' || typeof params.runId !== 'string')
-          throw new Error('teamDiscussionSessionChanged');
-        const run = [...runs.values()].find(candidate => candidate.roomId === subject.roomId &&
-          candidate.memberPolicies?.has(params.sessionKey as string) && candidate.participantEpochs?.has(params.sessionKey as string));
-        const entry = getSessionEntry({ sessionKey: params.sessionKey as string, readConsistency: 'latest' });
-        const epoch = run?.participantEpochs?.get(params.sessionKey as string);
-        if (!run || run.state !== 'running' || run.controller.signal.aborted || run.cleanupComplete ||
-            !epoch || run.provenanceSourceKey !== params.sourceSessionKey || !entry?.lifecycleRevision ||
-            entry.sessionId !== params.sessionId || !memberIngress.admits({ sessionKey: params.sessionKey as string,
-              sessionId: params.sessionId, lifecycleRevision: entry.lifecycleRevision, runId: params.runId }, epoch))
-          throw new Error('teamDiscussionSessionChanged');
-        run.memberPolicies!.get(params.sessionKey as string)!.assertCurrent();
-        assertRequestCurrent();
-        respond(true, { managed: true, admitted: true });
-      } catch {
         request.respond(false, undefined, { code: 'invalid_request', message: 'teamDiscussionSessionChanged' });
       }
     },

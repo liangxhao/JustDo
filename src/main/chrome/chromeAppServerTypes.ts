@@ -38,6 +38,8 @@ export interface ChromeExtensionChatRequest {
 /** Application-owned callbacks; never constructed from wire request properties. */
 export interface ChromeExtensionTrustedSendHooks {
   assertCurrent: () => void;
+  /** Website launch input is task text. */
+  interpretSlashCommands?: false;
   /** Ordinary interactive side-panel turn, proved by its Main app-server owner. */
   automaticErrorRetry?: true;
   untrustedContext?: string;

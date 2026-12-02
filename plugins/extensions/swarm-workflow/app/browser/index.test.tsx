@@ -67,20 +67,18 @@ test('appends the prepared instruction to the exact source session draft', async
   const mode = registerWorkflowMode(invoke);
 
   expect(mode.ordinaryTurnOnly).toBe(true);
-  await expect(mode.prepare({ prompt: 'Review the project', sessionId: 'source' })).resolves.toEqual({
-    prompt: 'Review the project\n\n<swarm-workflow mode="auto"/>',
+  await expect(mode.prepare({ prompt: '/tmp/project Review', sessionId: 'source' })).resolves.toEqual({
+    prompt: '/tmp/project Review\n\n<swarm-workflow mode="auto"/>',
   });
   expect(invoke).toHaveBeenCalledExactlyOnceWith('workflow.prepare', { mode: 'auto', verify: true }, 'source');
 });
 
-test.each([
-  ['a planning turn', { prompt: 'Review the project', planModeEnabled: true }, 'swarmWorkflowPlan'],
-  ['a slash command', { prompt: ' /help' }, 'swarmWorkflowInvalid'],
-] as const)('rejects %s before requesting workflow preparation', async (_case, input, messageKey) => {
+test('rejects a planning turn before requesting workflow preparation', async () => {
   const invoke = vi.fn();
   const mode = registerWorkflowMode(invoke);
 
-  await expect(mode.prepare({ ...input, sessionId: 'source' })).rejects.toThrow(messageKey);
+  await expect(mode.prepare({ prompt: 'Review the project', planModeEnabled: true, sessionId: 'source' }))
+    .rejects.toThrow('swarmWorkflowPlan');
   expect(invoke).not.toHaveBeenCalled();
 });
 

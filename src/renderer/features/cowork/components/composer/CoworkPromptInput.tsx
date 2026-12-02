@@ -19,7 +19,6 @@ export { appendMediaDirectiveLines } from './draft/composerMedia';
 import { ArrowPathIcon, ChevronDownIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { FolderIcon } from '@heroicons/react/24/solid';
 import {
-  AgentExecutionRuntimeId,
   getAgentExecutionRuntimeDefinition,
   RuntimeModelKind,
 } from '@shared/agents/agentExecutionSelection';
@@ -38,9 +37,9 @@ import {
 } from '@shared/cowork/sessionGoal';
 import {
   isGoalClearCommand,
-  isGoalSlashCommand,
   parseGoalStartObjective,
-  shouldClearSlashCommandComposerBeforeExecution,
+  resolveSlashInput,
+  supportsOpenClawSlashCommands,
 } from '@shared/cowork/slashCommands';
 import type { OpenClawModelChoice } from '@shared/openclaw/models';
 import { isLocalAudioAttachment } from '@shared/speech/localAsr';
@@ -56,7 +55,6 @@ import {
   withoutRecordingFilesForSend,
 } from '@/features/browser/recording/prepareBrowserRecordingForSend';
 import AttachmentCard from '@/features/cowork/components/composer/attachments/AttachmentCard';
-import { rejectBlockedSlashCommand } from '@/features/cowork/components/composer/blockedSlashCommand';
 import { resolveAgentModelSelection } from '@/features/cowork/components/composer/selection/agentModelSelection';
 import FolderSelectorPopover, {
   areFolderPathsEqual,
@@ -177,6 +175,9 @@ import { usePlanModeComposerFeature } from './usePlanModeComposerFeature';
 // CoworkAttachment is aliased from the Redux-persisted DraftAttachment type
 // so that attachment state survives view switches (cowork ↔ skills, etc.)
 type CoworkAttachment = DraftAttachment;
+
+const isSlashMenuInput = (value: string): boolean =>
+  value === '/' || (value.startsWith('/') && resolveSlashInput(value).command !== null);
 
 export interface CoworkPromptInputRef {
   supportsImages: () => boolean;
@@ -346,8 +347,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const executionSelection = sessionId
       ? currentSessionExecution
       : currentAgent?.executionSelection;
-    const externalExecution =
-      executionSelection && executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
+    const externalExecution = !!executionSelection && !supportsOpenClawSlashCommands(executionSelection.runtimeId);
     const showWorktreeCheckbox = useSelector(
       (state: RootState) => state.cowork.config.showWorktreeCheckbox === true,
     );
@@ -365,6 +365,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         gatewayPrompt?: string,
         queue = false,
         submission?: ComposerSubmissionMetadata,
+        slashCommand = false,
       ) => {
         const submit = queue ? queuePrompt : submitPrompt;
         if (!submit) return false;
@@ -374,7 +375,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           composerSendContext.current === sendContext &&
           currentDraftKeyRef.current === draftKey &&
           appComposer.isCurrentSelection();
-        const quotes = [...submittedMessageQuotes(prompt, messageQuotes, isSideChat)];
+        const quotes = submittedMessageQuotes(messageQuotes, slashCommand);
         const baseGateway =
           quotedGatewayPrompt(prompt, gatewayPrompt, quotes, isSideChat) ?? prompt;
         try {
@@ -434,7 +435,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       ],
     );
     const supportsAttachments = !remoteManaged && !isSideChat;
-    const supportsSlashCommands = !remoteManaged && !isSideChat;
+    const supportsSlashCommands = !remoteManaged && !isSideChat && !externalExecution;
     const supportsAgentControls = !remoteManaged && !isSideChat;
     const supportsSpeechInput = !remoteManaged;
     const draftPrompt = useSelector(
@@ -616,16 +617,17 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const goalStateSessionIdRef = useRef(sessionId);
     const initialGoalObjectiveRef = useRef(initialGoalObjective);
     initialGoalObjectiveRef.current = initialGoalObjective;
-    const goalStateMatchesSession = goalStateSessionIdRef.current === sessionId;
+    const goalStateMatchesSession = !externalExecution && goalStateSessionIdRef.current === sessionId;
     const hasSessionGoal = goalStateMatchesSession && Boolean(sessionGoal || pendingGoalObjective);
     const {
-      goalReadReady,
+      goalReadReady: nativeGoalReadReady,
       goalReadPending,
       goalReadFailed,
       goalSubmissionBlocked,
       readGoal,
       invalidateGoalRead,
-    } = useGoalReadiness(sessionId, isSideChat, engineReadiness.ready);
+    } = useGoalReadiness(externalExecution ? undefined : sessionId, isSideChat, engineReadiness.ready);
+    const goalReadReady = externalExecution || nativeGoalReadReady;
     const retryGoalReadRef = useRef<(() => Promise<void>) | null>(null);
     const summaryGoalObjective = goalStateMatchesSession
       ? (sessionGoal?.objective ?? pendingGoalObjective ?? undefined)
@@ -827,16 +829,27 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       slashCommandRefreshPendingRef.current = false;
     }, [disabled, resetSlashMenuState]);
 
+    useEffect(() => {
+      if (supportsSlashCommands) return;
+      slashCommandRefreshSeqRef.current += 1;
+      slashCommandRefreshPendingRef.current = false;
+      resetSlashMenuState();
+    }, [supportsSlashCommands, resetSlashMenuState]);
+
     const updateSlashMenu = useCallback(
       (
         nextValue: string,
         options?: { commandsOverride?: SlashCommandDef[]; keepExpanded?: boolean },
       ) => {
+        if (!supportsSlashCommands || !isSlashMenuInput(nextValue)) {
+          resetSlashMenuState();
+          return;
+        }
         const showAll = options?.keepExpanded ?? slashMenuExpanded;
-        const activeSlashCommands = options?.commandsOverride ?? slashCommands;
+        const commands = options?.commandsOverride ?? slashCommands;
         const argMatch = nextValue.match(/^\/(\S+)\s(.*)$/);
         if (argMatch) {
-          const command = getSlashCommandByName(argMatch[1], activeSlashCommands);
+          const command = getSlashCommandByName(argMatch[1], commands);
           const filter = argMatch[2].toLowerCase();
           if (command?.argOptions?.length) {
             const filtered = filter
@@ -863,7 +876,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
 
         const items = getSlashCommandCompletions(commandMatch[1], {
-          commands: activeSlashCommands,
+          commands,
           showAll,
         });
         setSlashMenuMode('command');
@@ -873,12 +886,12 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         setSlashMenuIndex(0);
         setSlashMenuOpen(items.length > 0);
       },
-      [resetSlashMenuState, slashCommands, slashMenuExpanded],
+      [supportsSlashCommands, resetSlashMenuState, slashCommands, slashMenuExpanded],
     );
 
     const refreshSlashCommands = useCallback(
       (nextValue: string) => {
-        if (!/^\/(?:\S*(?:\s.*)?)?$/.test(nextValue) || slashCommandRefreshPendingRef.current) {
+        if (!supportsSlashCommands || !isSlashMenuInput(nextValue) || slashCommandRefreshPendingRef.current) {
           return;
         }
 
@@ -905,7 +918,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             }
           });
       },
-      [effectiveAgentId, slashCommandSessionKey, slashMenuExpanded, updateSlashMenu],
+      [effectiveAgentId, slashCommandSessionKey, slashMenuExpanded, supportsSlashCommands, updateSlashMenu],
     );
 
     const commitValue = useCallback(
@@ -1068,11 +1081,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       async (promptOverride?: string, submission?: ComposerSubmissionMetadata) => {
         const promptValue = promptOverride ?? value;
         const trimmedValue = promptValue.trim();
+        const { command } = resolveSlashInput(trimmedValue, { interpretSlashCommands: supportsSlashCommands });
+        const rawSlashCommand = command !== null;
         if (
           blocksAppComposerSubmission(appComposer.selected, {
             running: isRunActive,
             plan: planModeEnabled,
-            prompt: trimmedValue,
+            slashCommand: rawSlashCommand,
             completionFeedback: completionFeedbackRef.current !== null,
             goalStatus: sessionGoalRef.current?.status,
           })
@@ -1111,13 +1126,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           return;
         }
         if (goalSubmissionBlocked) return;
-        if (browserRecording && trimmedValue.startsWith('/')) {
+        if (browserRecording && rawSlashCommand) {
           window.dispatchEvent(
             new CustomEvent('app:showToast', { detail: i18nService.t('recordingSpecial') }),
           );
           return;
         }
-        if (isRunActive && canQueue && trimmedValue.startsWith('/')) {
+        if (isRunActive && canQueue && rawSlashCommand) {
           window.dispatchEvent(
             new CustomEvent('app:showToast', {
               detail: i18nService.t('coworkQueueCommandUnsupported'),
@@ -1125,7 +1140,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           );
           return;
         }
-        if (rejectBlockedSlashCommand(trimmedValue)) return;
         if (browserRecording && completionFeedbackRef.current) {
           window.dispatchEvent(
             new CustomEvent('app:showToast', { detail: i18nService.t('recordingSpecial') }),
@@ -1189,7 +1203,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               goalForResume.status === SessionGoalStatus.BudgetLimited ||
               executionAwaitsInputForGoal) &&
             !isRunActive &&
-            !isGoalSlashCommand(trimmedValue);
+            !rawSlashCommand;
           if (resumeWithInput && browserRecording) {
             window.dispatchEvent(
               new CustomEvent('app:showToast', { detail: i18nService.t('recordingSpecial') }),
@@ -1269,7 +1283,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             }
           }
 
-          const rawSlashCommand = trimmedValue.startsWith('/');
           const submittedRecording = browserRecording
             ? {
                 ...browserRecording,
@@ -1405,7 +1418,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             );
           };
           const feedback = submittedCompletionFeedback;
-          if (feedback && sessionId && !trimmedValue.startsWith('/')) {
+          if (feedback && sessionId && !rawSlashCommand) {
             const outcome = await submitGoalCompletionFeedback({
               completedGoalId: feedback.completedGoalId,
               preparedObjective: feedback.preparedObjective,
@@ -1511,8 +1524,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             clearSubmittedBrowserAnnotations();
             return;
           }
-          const goalObjective = isRunActive ? null : parseGoalStartObjective(trimmedValue);
-          const goalClear = !isRunActive && isGoalClearCommand(trimmedValue);
+          const goalCommand = !isRunActive && command?.name === 'goal';
+          const goalObjective = goalCommand ? parseGoalStartObjective(trimmedValue) : null;
+          const goalClear = goalCommand && isGoalClearCommand(trimmedValue);
           if (goalObjective) {
             cancelGoalClear();
             setPendingGoalObjective(goalObjective);
@@ -1522,8 +1536,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
 
           const clearBeforeSubmit =
-            !isRunActive && !(canSelectWorktree && useWorktree) &&
-            shouldClearSlashCommandComposerBeforeExecution(trimmedValue);
+            command?.clearComposerBeforeExecution && !isRunActive && !(canSelectWorktree && useWorktree);
           if (clearBeforeSubmit) {
             clearSubmittedInput();
           }
@@ -1539,7 +1552,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               externalHomeModelRef && submission
                 ? { ...submission, externalModelRef: externalHomeModelRef }
                 : submission && submissionAvailabilityRef.current.canQueue &&
-              !appComposer.selected && !trimmedValue.startsWith('/')
+              !appComposer.selected && !rawSlashCommand
                 ? {
                     ...submission,
                     editableQueueText: trimmedValue,
@@ -1550,6 +1563,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                       canQueueFollowup(),
                   }
                 : submission,
+              rawSlashCommand,
             );
           } catch (error) {
             if (goalClear) cancelGoalClear();
@@ -1599,6 +1613,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         isRunActive,
         canQueue,
         goalSubmissionBlocked,
+        supportsSlashCommands,
         isStopPending,
         canQueueFollowup,
         disabled,
@@ -1819,7 +1834,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       // without executing slash commands or the send shortcut.
       if (disabled) return;
 
-      if (slashMenuOpen && slashMenuMode === 'args' && slashMenuArgItems.length > 0) {
+      if (supportsSlashCommands && slashMenuOpen && slashMenuMode === 'args' && slashMenuArgItems.length > 0) {
         const len = slashMenuArgItems.length;
         switch (event.key) {
           case 'ArrowDown':
@@ -1845,7 +1860,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
       }
 
-      if (slashMenuOpen && slashMenuItems.length > 0) {
+      if (supportsSlashCommands && slashMenuOpen && slashMenuItems.length > 0) {
         const len = slashMenuItems.length;
         switch (event.key) {
           case 'ArrowDown':
@@ -2299,7 +2314,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     // OpenClaw owns Goal lifecycle state. Refresh from exact session events instead of polling
     // an idle active Goal, which cannot change without a Gateway event or a new run.
     useEffect(() => {
-      if (!engineReadiness.ready || isSideChat || !sessionId || sessionId.startsWith('temp-'))
+      if (!engineReadiness.ready || externalExecution || isSideChat || !sessionId || sessionId.startsWith('temp-'))
         return;
       let cancelled = false;
       const retry = createGoalReadRetry(() => void fetchGoal());
@@ -2392,6 +2407,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       applyAcceptedGoalClear,
       cancelGoalClear,
       engineReadiness.ready,
+      externalExecution,
       isSideChat,
       invalidateGoalRead,
       readGoal,

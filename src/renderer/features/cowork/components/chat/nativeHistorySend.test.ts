@@ -38,11 +38,11 @@ function fixture() {
     failSessionRun: vi.fn().mockResolvedValue(undefined),
   };
   const beforeSend = vi.fn().mockResolvedValue(undefined);
-  const send = () =>
+  const send = (message = 'Review this change') =>
     sendNativeHistoryMessage(
       controller,
       target,
-      'Review this change',
+      message,
       [],
       'agent-team-member-request',
       vi.fn(),
@@ -74,6 +74,22 @@ it('sends native chat.send only to the selected peer and records its run under t
     'peer',
   );
 });
+
+it.each(['/goal start Review this change', '/stop', '/plan Review alternatives'])(
+  'sends member input %s as ordinary text', async message => {
+    const { request, send } = fixture();
+
+    expect(await send(message)).toBe('accepted');
+
+    expect(request).toHaveBeenCalledExactlyOnceWith('chat.send', expect.objectContaining({
+      sessionKey: target.sessionKey,
+      sessionId: 'native-peer',
+      message,
+      suppressCommandInterpretation: true,
+    }));
+    expect(request.mock.calls[0]?.[1]).not.toHaveProperty('intent');
+  },
+);
 
 it.each(['source-key', 'loading', 'busy', 'queued', 'disconnected', 'history-error'])(
   'rejects %s before recording or sending a turn',

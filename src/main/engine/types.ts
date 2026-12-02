@@ -186,6 +186,8 @@ export type CoworkStartOptions = {
   attachments?: CoworkAttachmentPayload[];
   agentId?: string;
   clientTurnId?: string;
+  /** Main-owned prompt-only input policy, never accepted as an IPC option. */
+  interpretSlashCommands?: boolean;
   planMode?: boolean;
   /** Ordinary desktop first turns may use native default-off after confirmed creation. */
   allowDefaultPlanModeOff?: true;

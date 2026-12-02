@@ -1,5 +1,3 @@
-import { buildGoalFollowUpPrompt } from '@shared/prompts/goalFollowUpPrompt';
-
 interface GoalRestartResponse {
   success: boolean;
   objective?: string;
@@ -34,7 +32,8 @@ export const submitGoalCompletionFeedback = async ({
 }: SubmitGoalCompletionFeedbackOptions): Promise<GoalCompletionFeedbackOutcome> => {
   // Preparing feedback clears the completed goal. Require a new objective before
   // that mutation; an attachment alone cannot form a /goal start command.
-  if (!feedback.trim()) return 'send_failed';
+  const followUpRequest = feedback.trim();
+  if (!followUpRequest) return 'send_failed';
   let result: GoalRestartResponse;
   try {
     result = await restart(completedGoalId, preparedObjective?.trim() || undefined);
@@ -48,7 +47,7 @@ export const submitGoalCompletionFeedback = async ({
   if (canSend && !canSend()) return 'context_changed';
 
   try {
-    const sent = await send(buildGoalFollowUpPrompt(objective, feedback));
+    const sent = await send(`/goal start ${followUpRequest}`);
     return sent === false ? 'send_failed' : 'sent';
   } catch {
     return 'send_failed';

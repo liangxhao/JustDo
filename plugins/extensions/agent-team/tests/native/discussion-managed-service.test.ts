@@ -157,11 +157,10 @@ async function fixture() {
   const identity = { sessionKey: key, sessionId: 'alice-native', runId: 'native-run', lifecycleRevision: 'revision' };
   const prompt = async (changes: any = {}) => hooks.get('before_prompt_build')!({}, { ...identity,
     inputProvenance: { kind: 'inter_session', sourceSessionKey: key, sourceChannel: 'agent-team', sourceTool: 'team_discussion' }, ...changes });
-  const admit = async (changes: Record<string, unknown> = {}) => hooks.get('before_agent_run')!({}, { ...identity,
-    inputProvenance: { kind: 'inter_session', sourceSessionKey: key, sourceChannel: 'agent-team', sourceTool: 'team_discussion' }, ...changes });
   const evaluate = (toolName = 'read', changes: any = {}) => policy.evaluate({ toolName }, { ...identity, ...changes });
   const finish = async () => { cleanup?.(); await service.stop(); };
-  return { root, dataDirectory, source, config, effects, owners, prepare, start, call, identity, prompt, admit, evaluate, finish, gateway,
+  return { root, dataDirectory, source, config, effects, owners, prepare, start, call, identity, prompt, evaluate, finish, gateway,
+    hooks,
     clearPublishedModels: () => { for (const runtime of runtimes) runtime.verifiedDiscussionModelIds = []; },
     startup: () => hooks.get('gateway_start')!({}, {}),
     releaseCleanup: () => cleanup?.(),
@@ -435,7 +434,7 @@ it('reconciles an existing exact owner after restart without new native creation
   await f.finish();
 });
 
-it('restores only policy metadata while an unavailable runtime and a bare group turn remain denied', async () => {
+it('restores policy metadata while requiring runtime availability for Start and group ingress for tools', async () => {
   const f = await fixture(); await f.prepare(); await f.restart();
   const implementation = f.gateway.getMockImplementation()!;
   f.gateway.mockClear();
@@ -461,7 +460,9 @@ it('does not repair missing Required ownership for an existing subject', async (
 });
 
 it('joins prompt ingress captured before native start with that exact execution and live participant', async () => {
-  const f = await fixture(); await f.prepare(); await f.start();
+  const f = await fixture();
+  expect(f.hooks.has('before_agent_run')).toBe(false);
+  await f.prepare(); await f.start();
   const resolutions = f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve').length;
   await f.options.beforeParticipant('alice');
   expect(f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toHaveLength(resolutions);
@@ -473,51 +474,6 @@ it('joins prompt ingress captured before native start with that exact execution 
   expect(await f.evaluate()).toBeUndefined();
   f.options.onOutcome('alice', 'completed', f.identity.runId);
   expect(await f.evaluate()).toMatchObject({ allow: false });
-  await f.finish();
-});
-
-it('admits captured native group input before visible execution start without granting tool access', async () => {
-  const f = await fixture(); await f.prepare(); await f.start(); await f.options.beforeParticipant('alice');
-  native.delivery = { agentId: 'alice', sessionKey: f.identity.sessionKey };
-  await f.prompt(); f.gateway.mockClear();
-  expect(await f.admit()).toBeUndefined();
-  expect(f.gateway.mock.calls.map(([method]) => method)).toEqual(['teamDiscussion.checkMemberAdmission']);
-  expect((await f.call(TeamDiscussionGateway.Status, { roomId: 'room', discussionId: 'batch' })).executions).toEqual([]);
-  expect(await f.evaluate()).toMatchObject({ allow: false });
-  await f.finish();
-});
-
-it.each(['bare-input', 'missing-capture', 'missing-epoch', 'forged-source', 'wrong-run', 'changed-revision', 'closed-owner', 'retired-owner'] as const)(
-  'blocks managed model input with %s before a visible execution start', async mismatch => {
-    const f = await fixture(); await f.prepare(); await f.start(); await f.options.beforeParticipant('alice');
-    native.delivery = { agentId: 'alice', sessionKey: f.identity.sessionKey };
-    if (mismatch !== 'missing-capture') await f.prompt();
-    const changes: Record<string, unknown> = {};
-    if (mismatch === 'bare-input') { native.delivery = undefined; changes.inputProvenance = undefined; }
-    if (mismatch === 'missing-epoch') f.options.afterParticipant('alice');
-    if (mismatch === 'forged-source') changes.inputProvenance = { kind: 'inter_session',
-      sourceSessionKey: teamDiscussionSessionKey('other', 'alice'), sourceChannel: 'agent-team', sourceTool: 'team_discussion' };
-    if (mismatch === 'wrong-run') changes.runId = 'uncaptured-native-run';
-    if (mismatch === 'changed-revision') native.entries.get(f.identity.sessionKey).lifecycleRevision = 'replacement';
-    if (mismatch === 'closed-owner') new DiscussionLedger(path.join(f.dataDirectory, 'discussion-receipts')).closeRoom('room');
-    if (mismatch === 'retired-owner') native.owner.isCurrent.mockReturnValue(false);
-    f.gateway.mockClear();
-    expect(await f.admit(changes)).toMatchObject({ outcome: 'block' });
-    expect(f.gateway.mock.calls.map(([method]) => method)).toEqual(['teamDiscussion.checkMemberAdmission']);
-    expect((await f.call(TeamDiscussionGateway.Status, { roomId: 'room', discussionId: 'batch' })).executions).toEqual([]);
-    await f.finish();
-  },
-);
-
-it('leaves an exact unguarded builtin subject on its original model admission path', async () => {
-  const f = await fixture();
-  native.entries.set(f.identity.sessionKey, { sessionId: f.identity.sessionId, lifecycleRevision: 'revision',
-    sessionRoot: f.root, permissionMode: 'full', agentRuntimeOverride: 'openclaw' });
-  expect(await f.admit({ inputProvenance: undefined })).toBeUndefined();
-  expect(await f.call('teamDiscussion.checkMemberAdmission', f.identity,
-    { client: { connect: { client: { mode: 'ui' } } } })).toEqual({ managed: false });
-  expect(native.execute).not.toHaveBeenCalled();
-  expect(native.owner.reserve).not.toHaveBeenCalled();
   await f.finish();
 });
 

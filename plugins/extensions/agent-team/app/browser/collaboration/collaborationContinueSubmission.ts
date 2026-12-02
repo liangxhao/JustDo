@@ -34,7 +34,7 @@ export async function submitCollaborationContinuation(
   input: CollaborationContinueRequest,
   context: ContinueSubmissionContext,
 ): Promise<CollaborationContinueStatus> {
-  if (!input.message.trim() || input.message.trimStart().startsWith('/')) return 'rejected';
+  if (!input.message.trim()) return 'rejected';
   context.assertCurrent();
   const images: CoworkAttachmentPayload[] = [];
   const media: string[] = [];

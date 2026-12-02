@@ -71,11 +71,12 @@ subjects recover through the existing exact-subject generation CAS.
 Reservations are never released, overwritten or adopted by a replacement
 registration. A lost ACK does not authorize another reserve or create. If the
 creator retires or the Gateway restarts before exact enrollment, the pending key
-remains unknown and inert; a missing native row does not authorize retry. A run
-observed while pending is permanently retired and cannot gain authority when the
-subject is later enrolled. Consumers still own their original creation intent;
-the Required service neither creates sessions nor interprets runtime or source
-policy. Existing enrolled-subject consumers need no reservation.
+remains unknown and its tool calls are denied. A missing native row does not
+authorize retry. A run observed while pending is permanently retired and cannot
+gain authority when the subject is later enrolled. Consumers still own their
+original creation intent; the Required service neither creates sessions nor
+interprets runtime or source policy. Existing enrolled-subject consumers need
+no reservation.
 
 Consumers must enroll before exposing execution on an owned subject. On recovery,
 revalidate their own durable source metadata before `inspect` and CAS `enroll`;
@@ -91,20 +92,17 @@ same-ID native recovery nor a Gateway restart can recapture that old run under a
 fresh owner's generation. Missing captures, corrupt or disappearing run metadata,
 terminal runs and the bounded in-memory run registry fail closed. The current
 registry retains at most 4,096 run identities, including retired runs, per
-Required registration. At capacity, new managed turns are denied with a capacity
-reason until the Gateway restarts. Persistent captures and tombstones are looked
-up by exact run hash without directory scans and are not evicted to admit work.
+Required registration. At capacity, new managed runs receive a tool denial with
+a capacity reason until the Gateway restarts. Persistent captures and tombstones
+are looked up by exact run hash without directory scans and are not evicted to admit work.
 Persisted subjects still require fresh owner reconciliation after that restart.
 The fence does not interpret source policies, transcripts, tasks or any optional
 plugin's data.
 
-The public `before_agent_run` input gate reads that existing capture and the
-current exact native subject and owner before model submission. Missing,
-uncertain, mismatched or retired captures block input and permanently retire a
-known run identity. This gate never creates a capture, starts execution, enrolls
-an owner or persists prompt content. Passing it is only the absence of this
-negative veto; consumer admission and the independent tool fence still apply.
-Unmanaged subjects are unaffected.
+The fence checks the existing capture, exact native subject and current owner at
+tool invocation. A missing, uncertain or mismatched capture denies tools and
+permanently retires the exact run when its identity is available. Model input
+follows native dispatch and the consumer's admission rules.
 
 The authenticated backend may call `runtimeServices.sessionPolicyOwner` with
 `operation: 'inspect'`, the exact subject and `waitForActive: true`, without an

@@ -82,10 +82,9 @@ The session-policy-owner fence protects an existing native subject whose tools
 require an optional extension's live policy. Enrollment fixes the native session
 key, SID and lifecycle revision. Only the proven native owner can enroll or CAS
 rebind that same subject. Required policy remains after the optional owner is
-disabled and rejects model input and tools without a live matching
-owner. The owner must revalidate its own persisted source metadata before
-reconciliation; a new SID or missing source metadata is not permission to adopt a
-different subject.
+disabled and rejects tool calls without a live matching owner. The owner must
+revalidate its own persisted source metadata before reconciliation; a new SID or
+missing source metadata is not permission to adopt a different subject.
 
 Native-only creators can first reserve an absent session key with their proven
 owner lease. New reservations require an exact canonical agent session key from
@@ -104,13 +103,11 @@ apply. Each exact run durably captures one owner generation in a content-free,
 create-once record. Retirement adds a separate permanent marker. Later owner
 rebindings or Gateway restarts cannot recapture an old logical run with new
 authority. Required prompt capture runs after higher-priority consumer
-reconciliation hooks. A separate `before_agent_run` negative gate checks that
-same durable observation, current exact native subject and owner before model
-submission; missing or retired observations block input without creating a run
-or storing prompt content. Passing this gate does not replace the tool fence or
-the consumer's admission rules. Unmanaged subjects remain unaffected.
-At 4,096 observed runs per registration, new managed turns
-fail closed until the Gateway restarts and owners reconcile again. Persistent
+reconciliation hooks. Each tool call checks the durable observation, exact
+native subject and current owner. Missing or retired observations deny tools.
+Model input follows native dispatch and the consumer's admission rules.
+At 4,096 observed runs per registration, new managed runs cannot call tools
+until the Gateway restarts and owners reconcile again. Persistent
 run records are looked up by the exact run hash without scanning old files and
 are not removed to make room. Corrupt, unreadable or disappearing enrollment or
 run metadata remains fenced.

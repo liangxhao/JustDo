@@ -261,8 +261,6 @@ function fixture(
     hookOptions,
     capture: (run = 'run-one', extra = {}) =>
       hooks.get('before_prompt_build')({}, { ...ctx(run), ...extra }),
-    input: (run = 'run-one', extra = {}, event = {}) =>
-      hooks.get('before_agent_run')(event, { ...ctx(run), ...extra }),
     policy: (run = 'run-one', extra = {}) => policy({}, { ...ctx(run), ...extra }),
     event: (run = 'run-one', data = { phase: 'end', executionSettled: true }) =>
       onEvent({ ...ctx(run), stream: 'lifecycle', data }),
@@ -304,66 +302,19 @@ function fixture(
 it('leaves unenrolled native sessions untouched without allocating storage', () => {
   const f = fixture();
   expect(f.call('inspect').payload).toEqual({ state: 'unmanaged', generation: 0 });
-  expect(f.input()).toBeUndefined();
   f.capture();
   expect(f.policy()).toBeUndefined();
   expect(fs.readdirSync(f.directory)).toEqual([]);
 });
 
-it('blocks uncaptured or incomplete managed input without observing a start or persisting prompt content', () => {
-  const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  const marker = 'PRIVATE_INPUT_CANARY';
-  expect(f.input('uncaptured', {}, { prompt: marker })).toMatchObject({ outcome: 'block' });
-  expect(f.input('missing-run', { runId: undefined })).toMatchObject({ outcome: 'block' });
-  expect(f.input('missing-session', { sessionId: undefined })).toMatchObject({ outcome: 'block' });
-  f.capture('uncaptured');
-  expect(f.input('uncaptured')).toMatchObject({ outcome: 'block' });
-  expect(f.policy('uncaptured')).toMatchObject({ allow: false });
-  for (const file of fs.readdirSync(f.directory, { recursive: true })) {
-    if (String(file).endsWith('.json'))
-      expect(fs.readFileSync(path.join(f.directory, String(file)), 'utf8')).not.toContain(marker);
-  }
-});
-
-it('checks current exact observation before submission and keeps the independent late tool fence', () => {
-  const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  f.capture('current');
-  expect(f.input('current')).toBeUndefined();
-  f.initial.retire();
-  expect(f.policy('current')).toMatchObject({ allow: false });
-  expect(f.input('current')).toMatchObject({ outcome: 'block' });
-  const next = f.newOwner();
-  expect(f.call('enroll', { expectedGeneration: 1, ownerToken: next.token }).ok).toBe(true);
-  expect(f.input('current')).toMatchObject({ outcome: 'block' });
-  f.capture('fresh');
-  expect(f.input('fresh')).toBeUndefined();
-});
-
-it('permanently blocks input when the native revision changes or its durable observation is unavailable', () => {
+it('retires a captured tool run when its native revision changes', () => {
   const f = fixture();
   f.call('enroll', { expectedGeneration: 0 });
   f.capture('changed-revision');
   f.native.lifecycleRevision = 'replacement';
-  expect(f.input('changed-revision')).toMatchObject({ outcome: 'block' });
+  expect(f.policy('changed-revision')).toMatchObject({ allow: false });
   f.native.lifecycleRevision = subject.lifecycleRevision;
-  expect(f.input('changed-revision')).toMatchObject({ outcome: 'block' });
-  f.setRunWriteFailure(true);
-  f.capture('unpersisted');
-  expect(f.input('unpersisted')).toMatchObject({ outcome: 'block' });
-});
-
-it('blocks pending subjects and reserved aliases before submission after owner disable or restart', () => {
-  const f = fixture(); f.setNativePresent(false);
-  f.call('reserve'); f.setNativePresent(true);
-  f.capture('pending');
-  expect(f.input('pending')).toMatchObject({ outcome: 'block' });
-  f.initial.retire();
-  const restarted = fixture(f.directory);
-  restarted.capture('disabled-direct');
-  expect(restarted.input('disabled-direct')).toMatchObject({ outcome: 'block' });
-  expect(restarted.input('alias-direct', { sessionKey: 'agent:example:chat:Owned' })).toMatchObject({ outcome: 'block' });
+  expect(f.policy('changed-revision')).toMatchObject({ allow: false });
 });
 
 it.each(['agent:example:chat:Owned', 'AGENT:EXAMPLE:chat:owned', 'agent:example:agent-team:group:RoomABC', 'main'])(
@@ -589,7 +540,6 @@ it('allows an exact member turn observed by a different registration in the same
 
   observer.capture('member-turn');
 
-  expect(observer.input('member-turn')).toBeUndefined();
   expect(observer.policy('member-turn')).toBeUndefined();
   expect(observer.call('enroll', {
     expectedGeneration: 1,
@@ -603,8 +553,8 @@ it('keeps previous observations and uncaptured turns fenced after an owner retir
   expect(gateway.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
   const observer = fixture(gateway.directory, gateway.realm);
   observer.capture('admitted-turn');
-  expect(observer.input('admitted-turn')).toBeUndefined();
-  expect(observer.input('uncaptured-turn')).toMatchObject({ outcome: 'block' });
+  expect(observer.policy('admitted-turn')).toBeUndefined();
+  expect(observer.policy('uncaptured-turn')).toMatchObject({ allow: false });
 
   gateway.initial.retire();
   expect(fs.existsSync(observer.runFile('admitted-turn', true))).toBe(true);
@@ -616,11 +566,9 @@ it('keeps previous observations and uncaptured turns fenced after an owner retir
   const nextObserver = fixture(gateway.directory, gateway.realm);
   for (const runId of ['admitted-turn', 'uncaptured-turn']) {
     nextObserver.capture(runId);
-    expect(nextObserver.input(runId)).toMatchObject({ outcome: 'block' });
     expect(nextObserver.policy(runId)).toMatchObject({ allow: false });
   }
   nextObserver.capture('fresh-turn');
-  expect(nextObserver.input('fresh-turn')).toBeUndefined();
   expect(nextObserver.policy('fresh-turn')).toBeUndefined();
 });
 
@@ -629,7 +577,7 @@ it('requires the original live lease object when a writer replaces it under the 
   const first = gateway.call('enroll', { expectedGeneration: 0 }).payload;
   const observer = fixture(gateway.directory, gateway.realm);
   observer.capture('first-lease-turn');
-  expect(observer.input('first-lease-turn')).toBeUndefined();
+  expect(observer.policy('first-lease-turn')).toBeUndefined();
 
   const { pluginId, registrationId } = gateway.initial.owner;
   const replacement = gateway.newOwner(pluginId, registrationId);
@@ -637,9 +585,9 @@ it('requires the original live lease object when a writer replaces it under the 
     .toEqual(first);
   expect(gateway.initial.owner.isCurrent()).toBe(true);
 
-  expect(observer.input('first-lease-turn')).toMatchObject({ outcome: 'block' });
+  expect(observer.policy('first-lease-turn')).toMatchObject({ allow: false });
   observer.capture('replacement-lease-turn');
-  expect(observer.input('replacement-lease-turn')).toBeUndefined();
+  expect(observer.policy('replacement-lease-turn')).toBeUndefined();
   gateway.initial.retire();
   expect(observer.policy('replacement-lease-turn')).toBeUndefined();
 });
@@ -660,7 +608,6 @@ it('rejects an exact-looking receipt copied into a different native state direct
 
   otherState.capture('copied-state-turn');
 
-  expect(otherState.input('copied-state-turn')).toMatchObject({ outcome: 'block' });
   expect(otherState.policy('copied-state-turn')).toMatchObject({ allow: false });
 });
 
@@ -670,13 +617,13 @@ it('does not let another observer adopt an existing run capture while the same o
   const first = fixture(gateway.directory, gateway.realm);
   const other = fixture(gateway.directory, gateway.realm);
   first.capture('existing-turn');
-  expect(first.input('existing-turn')).toBeUndefined();
+  expect(first.policy('existing-turn')).toBeUndefined();
   const captured = fs.readFileSync(first.runFile('existing-turn'));
 
   other.capture('existing-turn');
 
   expect(fs.readFileSync(first.runFile('existing-turn'))).toEqual(captured);
-  expect(other.input('existing-turn')).toMatchObject({ outcome: 'block' });
+  expect(other.policy('existing-turn')).toMatchObject({ allow: false });
 });
 
 it('retires the observed run when its observer is disposed while the writer stays active', () => {
@@ -684,7 +631,7 @@ it('retires the observed run when its observer is disposed while the writer stay
   expect(gateway.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
   const observer = fixture(gateway.directory, gateway.realm);
   observer.capture('observer-turn');
-  expect(observer.input('observer-turn')).toBeUndefined();
+  expect(observer.policy('observer-turn')).toBeUndefined();
   const captured = fs.readFileSync(observer.runFile('observer-turn'));
 
   observer.dispose();
@@ -694,10 +641,8 @@ it('retires the observed run when its observer is disposed while the writer stay
   expect(gateway.call('inspect').payload).toMatchObject({ state: 'active', generation: 1 });
   const nextObserver = fixture(gateway.directory, gateway.realm);
   nextObserver.capture('observer-turn');
-  expect(nextObserver.input('observer-turn')).toMatchObject({ outcome: 'block' });
   expect(nextObserver.policy('observer-turn')).toMatchObject({ allow: false });
   nextObserver.capture('fresh-turn');
-  expect(nextObserver.input('fresh-turn')).toBeUndefined();
   expect(nextObserver.policy('fresh-turn')).toBeUndefined();
 });
 

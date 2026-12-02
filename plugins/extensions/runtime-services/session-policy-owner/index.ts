@@ -426,24 +426,9 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
     },
     { priority: SESSION_POLICY_OWNER_CAPTURE_PRIORITY },
   );
-  api.on('before_agent_run', (_event, ctx) => {
-    if (!ctx.sessionKey) return;
-    const value = readPolicy(ctx.sessionKey);
-    if (!value.present) return;
-    const identity = runIdentity(ctx);
-    try {
-      // Read the prior observation only. Passing this negative gate grants
-      // neither model submission nor tools and never records execution start.
-      if (capturedRunCurrent(ctx, value.receipt)) return;
-    } catch {
-      // Native identity or durable capture uncertainty remains fail-closed.
-    }
-    if (identity) retireRun(identity);
-    return { outcome: 'block', reason: DENIED };
-  });
   api.registerTrustedToolPolicy({
     id: SESSION_POLICY_OWNER_POLICY,
-    description: 'Keep enrolled native subjects inert without their current proven policy owner.',
+    description: 'Withhold tools from enrolled native subjects without their current proven policy owner.',
     evaluate(_event, ctx) {
       if (!ctx.sessionKey) return;
       const value = readPolicy(ctx.sessionKey);
@@ -457,7 +442,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
         allow: false,
         reason:
           !run && runs.size >= SESSION_POLICY_OWNER_RUN_CAPACITY
-            ? 'The session policy run registry is full; restart the Gateway before new managed turns.'
+            ? 'The session policy run registry is full. Restart the Gateway before using tools in a new managed run.'
             : DENIED,
       };
     },

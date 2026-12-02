@@ -100,9 +100,7 @@ Native 客户端先通过公开 `api.lifecycle.runInBackgroundContext` 在原注
 
 `gateway_start` 可在公开接口发布后恢复既有元数据，但 HELLO 不证明该异步工作已完成。Main 最终发送使用有界、只读的 `waitForActive` 屏障，等待 Required 收到精确身份的真实 enrollment 通知后再读 active 事实；没有通知、身份不明或到期即拒绝。屏障不触发业务重绑、模型请求或输入重放，默认 inspect 仍即时返回，供 owner 自身执行 CAS。
 
-业务重验 hook 先执行，Required 在公开 `before_prompt_build` 的较低优先级持久捕获本轮 SID/run、lifecycle revision 与当前 owner generation/reference。原生恢复可能沿用同一 logical run ID，首次捕获必须按精确身份定点读取、原子创建且不可覆盖；终态、拒绝和 owner 退休另存永久退休标记。重启、重绑、重复 prompt hook 和迟到终态不能使已观察的旧 run 获得新 owner 权限。取消、读取和精确删除等合法清理 RPC 不依赖工具围栏。这是通用权限收紧能力，Required 不导入可选插件。
-
-Required 同时在原生 `before_agent_run` 作受管输入负校验：只读取既有捕获、持久退休记录、精确原生身份和当前 owner，不创建授权、恢复 owner 或补造执行开始。无当前策略 owner 时在模型输入前拒绝；具体业务插件仍负责自己的输入和工具政策。外部 harness 必须执行公开输入门禁，不能仅遵守工具围栏。
+业务重验 hook 先执行，Required 在公开 `before_prompt_build` 的较低优先级持久捕获本轮 SID/run、lifecycle revision 与当前 owner generation/reference。原生恢复可能沿用同一 logical run ID，首次捕获必须按精确身份定点读取、原子创建且不可覆盖。工具策略核对捕获、持久退休记录、精确原生身份和当前 owner。终态、工具拒绝或 owner 退休会写入永久退休标记。重启、重绑、重复 prompt hook 和迟到终态不能使已观察的旧 run 获得新 owner 权限。取消、读取和精确删除等合法清理 RPC 独立于工具围栏。模型输入由原生执行入口准入。
 
 ### 发布、quiesce 和迟到握手
 

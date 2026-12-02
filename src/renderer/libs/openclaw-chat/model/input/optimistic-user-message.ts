@@ -1,7 +1,6 @@
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
 import { readRecordingFileReference } from '@shared/browser/browserRecordingFiles';
 import { readRecordingNetworkSummary } from '@shared/browser/browserRecordingNetwork';
-import { parseGoalStartObjective } from '@shared/cowork/slashCommands';
 
 import { pluginMessageText } from '@/features/plugins/app/messagePresentation';
 import { getTranscriptMedia } from '@/libs/openclaw-chat/attachments';
@@ -154,14 +153,10 @@ export function isPendingUserMessageMatch(
   if (hasMessageMedia(message) || hasMessageMedia(pending)) return false;
   const pendingContent = messageContentIdentity(pending);
   const persistedContent = messageContentIdentity(message);
-  const pendingText = pendingContent.text;
-  const persistedText = persistedContent.text;
-  const comparablePendingText = parseGoalStartObjective(pendingText) ?? pendingText;
-  const comparablePersistedText = parseGoalStartObjective(persistedText) ?? persistedText;
   const pendingTimestamp = messageTimestamp(pending);
   if (
     messageRole(message) !== 'user' ||
-    comparablePersistedText !== comparablePendingText ||
+    persistedContent.text !== pendingContent.text ||
     pendingContent.recordings === null ||
     persistedContent.recordings === null ||
     persistedContent.recordings !== pendingContent.recordings ||

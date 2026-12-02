@@ -79,8 +79,6 @@ export function parseWebLaunchActualInput(raw: unknown): WebLaunchActualInput {
   assertWebLaunchKeys(value, ['prompt', 'context', 'modelRef', 'permissionMode']);
   const prompt = webLaunchString(value.prompt, WebLaunchLimits.promptCharacters);
   if (!prompt.trim()) return failWebLaunch('INVALID_REQUEST');
-  // This entry admits ordinary user text, not conversation-control commands.
-  if (/^\s*\//u.test(prompt)) return failWebLaunch('UNSUPPORTED_INPUT');
   const input: WebLaunchActualInput = { prompt };
   if (value.context !== undefined) {
     const context = webLaunchRecord(value.context);

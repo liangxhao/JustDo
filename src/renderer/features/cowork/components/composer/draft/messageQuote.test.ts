@@ -1,4 +1,5 @@
 import { composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
+import { resolveSlashInput } from '@shared/cowork/slashCommands';
 import { expect, test, vi } from 'vitest';
 
 import { chatTranslations } from '@/services/i18n/chatTranslations';
@@ -35,7 +36,7 @@ test('serializes opaque extension contexts while keeping their display text out 
   expect(messageQuoteAttachments([extensionQuote])).toEqual([]);
   const native = { id: 'native', text: 'Selected text', sessionKey: 'session', entryId: 'entry' };
   expect(messageQuoteAttachments([extensionQuote, native])).toEqual([messageQuoteAttachment(native)]);
-  expect(submittedMessageQuotes('/help', [extensionQuote], false)).toEqual([]);
+  expect(submittedMessageQuotes([extensionQuote], true)).toEqual([]);
 });
 
 test('keeps extension quote drafts isolated and removable without interpreting their context', () => {
@@ -124,7 +125,7 @@ test.each(['/model provider/model', '/goal clear', '/new', '/status'])(
   prompt => {
     const quote = { id: 'q', sessionKey: 'native', entryId: 'entry', text: 'reference' };
     const state = reducer(undefined, addDraftMessageQuote({ draftKey: 'one', quote }));
-    const submitted = submittedMessageQuotes(prompt, state.draftMessageQuotes.one, false);
+    const submitted = submittedMessageQuotes(state.draftMessageQuotes.one, resolveSlashInput(prompt).command !== null);
     expect(appendMessageQuotes(prompt, submitted, 'Reference')).toBe(prompt);
     const accepted = reducer(
       state,
@@ -143,7 +144,7 @@ test('matches native side-chat selection prefill', () => {
   };
   const prompt = appendMessageQuotes(
     '/explain this',
-    submittedMessageQuotes('/explain this', [quote], true),
+    submittedMessageQuotes([quote], false),
     'Reference',
     true,
   );
@@ -154,7 +155,7 @@ test('matches native side-chat selection prefill', () => {
 
 test('includes quotes in ordinary and resolved plan prompts', () => {
   const quote = { id: 'q', sessionKey: 'native', entryId: 'entry', text: 'reference' };
-  expect(submittedMessageQuotes('plan the change', [quote], false)).toEqual([quote]);
+  expect(submittedMessageQuotes([quote], false)).toEqual([quote]);
 });
 
 test('failed quote submissions retain drafts and accepted resumes clear only submitted quotes', async () => {

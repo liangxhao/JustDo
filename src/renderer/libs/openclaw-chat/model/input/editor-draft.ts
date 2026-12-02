@@ -5,7 +5,6 @@ import {
   recordingImageFingerprint,
 } from '@shared/browser/browserRecording';
 import type { CoworkAttachmentPayload } from '@shared/cowork/attachments';
-import { extractGoalFollowUpRequest } from '@shared/prompts/goalFollowUpPrompt';
 
 import { pluginMessageText } from '@/features/plugins/app/messagePresentation';
 import { splitMediaFromOutput } from '@/libs/openclaw-chat/shims/backend-helpers';
@@ -30,15 +29,14 @@ export function parseEditorDraftPayload(
   );
   const browserPrompt = parseBrowserAnnotationPrompt(rawEditorText);
   const visibleText = browserPrompt?.userText ?? rawEditorText;
-  const goalText = extractGoalFollowUpRequest(visibleText) ?? visibleText;
-  const parsedMedia = splitMediaFromOutput(goalText);
+  const parsedMedia = splitMediaFromOutput(visibleText);
   const filePaths = parsedMedia.mediaUrls ?? [];
   const text = filePaths.length
     ? (parsedMedia.segments ?? [])
         .filter(segment => segment.type === 'text')
         .map(segment => segment.text)
         .join('\n\n')
-    : goalText;
+    : visibleText;
   const rawAttachments = (Array.isArray(editorAttachments) ? editorAttachments : []).flatMap(
     (attachment, index) => {
       if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)) return [];

@@ -6,7 +6,7 @@ export function blocksAppComposerSubmission(
   input: {
     running: boolean;
     plan: boolean;
-    prompt: string;
+    slashCommand: boolean;
     goalStatus?: SessionGoalStatus;
     completionFeedback: boolean;
   },
@@ -16,7 +16,7 @@ export function blocksAppComposerSubmission(
     ((!mode.allowQueue && input.running) ||
       (!!mode.ordinaryTurnOnly &&
         (input.plan ||
-          input.prompt.trimStart().startsWith('/') ||
+          input.slashCommand ||
           input.completionFeedback ||
           (!!input.goalStatus && input.goalStatus !== SessionGoalStatus.Complete))))
   );

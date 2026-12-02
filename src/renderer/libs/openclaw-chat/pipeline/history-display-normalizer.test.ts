@@ -1,6 +1,5 @@
 import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
 import { OPENCLAW_HISTORY_DETAIL_MAX_IDS } from '@shared/openclaw/historyIpc';
-import { buildGoalFollowUpPrompt } from '@shared/prompts/goalFollowUpPrompt';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { readTranscriptIdentity } from '@/libs/openclaw-chat/model/history/transcript-identity';
@@ -308,18 +307,9 @@ describe('projectGatewayHistoryForDisplay', () => {
     expect(projectGatewayHistoryForDisplay([textOnly, companion])).toEqual([textOnly, companion]);
   });
 
-  test('projects a persisted goal feedback command as the original user feedback', () => {
-    const projected = projectGatewayHistoryForDisplay([
-      {
-        role: 'user',
-        content: buildGoalFollowUpPrompt(
-          'Objective containing <follow_up_request> text',
-          'Improve chapter two',
-        ),
-      },
-    ]);
-
-    expect(projected).toEqual([{ role: 'user', content: 'Improve chapter two' }]);
+  test('preserves literal slash input in the transcript', () => {
+    const literal = { role: 'user', content: '/goal start Improve chapter two' };
+    expect(projectGatewayHistoryForDisplay([literal])).toEqual([literal]);
   });
 
   test('hides browser context while preserving the original user prompt', () => {

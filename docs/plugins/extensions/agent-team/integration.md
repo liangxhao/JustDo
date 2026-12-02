@@ -140,7 +140,7 @@ bootstrap 采用群聊规则、排除私有 `MEMORY.md`。来源的 key/SID/revi
 工具权限和精确执行绑定保持不变，不改写会话历史，也不自行铸造 memory
 audience／owner 身份。讨论完成后的固定来源汇总仍是独立的私聊执行。
 
-模型提交前还执行原生 `before_agent_run` 输入门禁。Required 拒绝缺少当前精确 owner 与运行捕获的受管输入，Team 拒绝没有真实群聊入站和 live participant 的裸成员输入；通过输入门禁仍不代表取得工具权限。禁用后直接给群成员发消息不能先把私有 direct 上下文交给外部模型，再只在工具层拦截。ACP harness 通过公开 hook runner 执行相同门禁，拒绝、异常和无效结果均不提交模型输入。
+成员模型输入沿用原生运行时的准入。Team 和 Required 在工具执行处核对群聊入站、live participant 和当前策略 owner。直接向裸成员会话发送的输入可能进入模型，工具仍需通过这些检查。
 
 工具执行重新核对来源身份、当前来源限制、成员固定模型与安全策略、live participant、精确 producer 及用途资格。准备后来源收紧 MCP、skills 或 webSearch 时，成员尚未应用相应限制则拒绝开始和 owner 恢复，须重新准备；不能只比较 `permissionMode`。用途按实际 CLI 版本和选中模型核实，不能把运行时中某个模型的群聊资格授予全部模型。
 

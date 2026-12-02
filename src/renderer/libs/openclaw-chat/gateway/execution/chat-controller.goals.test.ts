@@ -1,6 +1,5 @@
 import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
 import { ProgressCardStepStatus } from '@shared/openclaw/progressCard';
-import { buildGoalFollowUpPrompt } from '@shared/prompts/goalFollowUpPrompt';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
@@ -167,7 +166,7 @@ test('can display user feedback while sending a combined goal command to the Gat
   await controller.sendMessage(
     'Please improve chapter two.',
     [],
-    buildGoalFollowUpPrompt('Write the novel', 'Please improve chapter two.'),
+    '/goal start Please improve chapter two.',
   );
 
   expect(controller.state.chatMessages[controller.state.chatMessages.length - 1]).toMatchObject({
@@ -186,7 +185,7 @@ test('can display user feedback while sending a combined goal command to the Gat
   );
 });
 
-test('never renders an internal goal follow-up prompt when no display override is supplied', async () => {
+test('displays the native Goal objective when the command itself is typed', async () => {
   const request = vi.fn((method: string, params?: Record<string, unknown>) =>
     Promise.resolve(
       method === 'sessions.create'
@@ -206,7 +205,7 @@ test('never renders an internal goal follow-up prompt when no display override i
   controller.state.connected = true;
   controller.state.sessionKey = 'agent:main:justdo:session-1';
   controller.state.currentSessionId = 'gateway-session-1';
-  const gatewayPrompt = buildGoalFollowUpPrompt('Write five poems', '再来一首');
+  const gatewayPrompt = '/goal start 再来一首';
 
   await controller.sendMessage(gatewayPrompt);
 
@@ -222,6 +221,42 @@ test('never renders an internal goal follow-up prompt when no display override i
     }),
   );
 });
+
+test.each([
+  { message: '/goal start Write release notes', executionRuntimeId: 'acp-claude' },
+  { message: '/compact', executionRuntimeId: 'acp-claude' },
+  { message: '/stop', executionRuntimeId: 'acp-claude' },
+  { message: '/plan Check the release notes', executionRuntimeId: undefined },
+  { message: '/README.md', executionRuntimeId: undefined },
+])(
+  'sends $message as ordinary text when command interpretation does not apply',
+  async ({ message, executionRuntimeId }) => {
+    const request = vi.fn(async (_method: string, params: Record<string, unknown>) => ({
+      runId: params.idempotencyKey,
+      status: 'started',
+    }));
+    const controller = new ChatController();
+    Object.assign(controller.state, {
+      client: { request },
+      connected: true,
+      sessionKey: 'agent:main:justdo:session-1',
+      currentSessionId: 'gateway-session-1',
+    });
+
+    await controller.sendMessage(message, [], message, { executionRuntimeId });
+
+    expect(request).toHaveBeenCalledExactlyOnceWith('chat.send', {
+      sessionKey: controller.state.sessionKey,
+      sessionId: 'gateway-session-1',
+      message,
+      suppressCommandInterpretation: true,
+      deliver: false,
+      justdoUserInitiated: true,
+      idempotencyKey: expect.any(String),
+    });
+    expect(controller.state.chatMessages.at(-1)).toMatchObject({ role: 'user', content: message });
+  },
+);
 
 test('reuses the exact native Goal start identity after an ambiguous transport failure', async () => {
   let sendAttempts = 0;
@@ -544,7 +579,7 @@ test('propagates a Goal edit transport failure when requested by the caller', as
   expect(controller.state.chatSending).toBe(false);
 });
 
-test('reconciles a pending Goal command with its persisted objective without duplication', async () => {
+test('reconciles a pending Goal objective with its persisted message without duplication', async () => {
   const timestamp = Date.now();
   const request = vi.fn().mockImplementation((method: string) => {
     if (method === 'chat.startup' || method === 'chat.history') {
@@ -565,7 +600,7 @@ test('reconciles a pending Goal command with its persisted objective without dup
   controller.state.client = { request } as never;
   controller.state.connected = true;
   controller.state.sessionKey = 'agent:main:justdo:session-1';
-  controller.setPendingUserMessage('/goal write two poems');
+  controller.setPendingUserMessage('write two poems');
 
   await expect(controller.loadHistory(false, { reconcileSuspended: true })).resolves.toBe(true);
 
@@ -750,7 +785,7 @@ test('starts a continued Goal cleanly when browser annotations remain in the dra
   controller.state.connected = true;
   controller.state.sessionKey = 'agent:main:justdo:session-1';
   controller.state.currentSessionId = 'gateway-session-1';
-  const goalPrompt = buildGoalFollowUpPrompt('Ship the release', 'Add release notes');
+  const goalPrompt = '/goal start Add release notes';
   const gatewayMessage = composeBrowserGatewayPrompt(goalPrompt, [
     {
       id: 'annotation-1',
@@ -831,11 +866,11 @@ test('does not apply a Goal resume receipt to a different selected session', () 
   expect(controller.state.chatRunId).toBeNull();
 });
 
-test('reconciles a pending Goal command from session.message without duplication', () => {
+test('reconciles a pending Goal objective from session.message without duplication', () => {
   const sessionKey = 'agent:main:justdo:session-1';
   const controller = new ChatController();
   controller.state.sessionKey = sessionKey;
-  controller.setPendingUserMessage('/goal write two poems');
+  controller.setPendingUserMessage('write two poems');
 
   (
     controller as unknown as {

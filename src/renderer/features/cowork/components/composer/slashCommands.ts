@@ -1,5 +1,5 @@
 import type { SlashCommandCategory, SlashCommandTier } from '@shared/cowork/slashCommands';
-import { SlashCommandBlacklist } from '@shared/cowork/slashCommands';
+import { shouldSuggestSlashCommand } from '@shared/cowork/slashCommands';
 
 export type { SlashCommandCategory, SlashCommandTier };
 export type SlashCommandDef = import('@shared/cowork/slashCommands').SlashCommand;
@@ -433,14 +433,14 @@ const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
 ];
 
 export const SLASH_COMMANDS: SlashCommandDef[] = ALL_SLASH_COMMANDS.filter(
-  command => !SlashCommandBlacklist.has(command.name),
+  command => shouldSuggestSlashCommand(command.name),
 );
 
 export function mergeAppSlashCommands(commands: SlashCommandDef[]): SlashCommandDef[] {
   return commands
-    .filter(command => !SlashCommandBlacklist.has(command.name))
+    .filter(command => shouldSuggestSlashCommand(command.name))
     .map(command => {
-      const aliases = command.aliases?.filter(alias => !SlashCommandBlacklist.has(alias));
+      const aliases = command.aliases?.filter(shouldSuggestSlashCommand);
       return aliases?.length === command.aliases?.length ? command : { ...command, aliases };
     });
 }

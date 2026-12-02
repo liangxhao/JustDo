@@ -90,8 +90,8 @@ import {
 import { readRunExecutionTiming } from '../../../shared/cowork/sessionRun';
 import { isSourceGroupedSession } from '../../../shared/cowork/sessionSource';
 import {
-  hasSlashCommandBeforeSendHook,
   parseGoalStartObjective,
+  resolveSlashInput,
   SlashCommandBeforeSendHook,
 } from '../../../shared/cowork/slashCommands';
 import { type NormalizedAgentEvent, type NormalizedChatEvent } from '../../../shared/openclaw/agentEvent';
@@ -592,6 +592,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       agentId: options.agentId,
       workspaceRoot: options.workspaceRoot,
       clientTurnId: options.clientTurnId,
+      interpretSlashCommands: options.interpretSlashCommands,
       automaticErrorRetry: options.automaticErrorRetry,
       automaticErrorRetryOwner: options.automaticErrorRetryOwner,
       beforeNativeSend: options.beforeNativeSend,
@@ -1588,6 +1589,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       agentId?: string;
       workspaceRoot?: string;
       clientTurnId?: string;
+      interpretSlashCommands?: boolean;
       automaticErrorRetry?: boolean;
       automaticErrorRetryOwner?: CoworkStartOptions['automaticErrorRetryOwner'];
       beforeNativeSend?: () => Promise<void>;
@@ -1620,7 +1622,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     }
     const browserPrompt = parseBrowserAnnotationPrompt(prompt);
     const commandPrompt = browserPrompt?.userText ?? prompt;
-    const goalStartObjective = parseGoalStartObjective(commandPrompt);
 
     const previousStart = this.pendingTurnStarts.get(sessionId);
     if (previousStart) {
@@ -1667,6 +1668,13 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
 
       const session = this.store.getSession(sessionId);
       if (!session) throw new Error(`Session ${sessionId} not found`);
+      const slashInput = resolveSlashInput(commandPrompt, {
+        executionRuntimeId: session.executionSelection?.runtimeId,
+        interpretSlashCommands: options.interpretSlashCommands,
+      });
+      const goalStartObjective = slashInput.command?.name === 'goal'
+        ? parseGoalStartObjective(commandPrompt)
+        : null;
 
       const confirmationMode =
         options.confirmationMode ?? this.confirmationModeBySession.get(sessionId) ?? 'modal';
@@ -1768,10 +1776,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           executionBinding || options.initialModelRef || options.finalSyncAdmission || options.onNativeAccepted ||
           options.automaticErrorRetryOwner ||
           goalStartObjective !== null ||
-          hasSlashCommandBeforeSendHook(
-            commandPrompt,
-            SlashCommandBeforeSendHook.EnsureSessionEntry,
-          )
+          slashInput.command?.beforeSend?.includes(SlashCommandBeforeSendHook.EnsureSessionEntry)
             ? preparedSession.gatewaySessionId
             : undefined;
         if (isStartCancelled()) return;
@@ -1787,6 +1792,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           sessionKey,
           ...(commandSessionId ? { sessionId: commandSessionId } : {}),
           message: goalStartObjective ?? prompt.trim(),
+          ...(slashInput.suppressCommandInterpretation ? { suppressCommandInterpretation: true } : {}),
           ...(goalStartObjective !== null
             ? {
                 intent: {

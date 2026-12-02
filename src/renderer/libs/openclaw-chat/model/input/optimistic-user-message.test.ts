@@ -56,8 +56,8 @@ describe('mergePendingUserMessageForDisplay', () => {
     ]);
   });
 
-  test('reconciles a Goal command with its persisted objective without duplicating it', () => {
-    const pendingGoal = {
+  test('keeps literal slash text distinct from a persisted Goal objective', () => {
+    const pendingSlashText = {
       role: 'user',
       content: '/goal write two poems',
       timestamp: 100,
@@ -69,7 +69,8 @@ describe('mergePendingUserMessageForDisplay', () => {
       __openclaw: { id: 'goal-message' },
     } as GatewayMessage;
 
-    expect(mergePendingUserMessageForDisplay([persistedGoal], pendingGoal)).toEqual([
+    expect(mergePendingUserMessageForDisplay([persistedGoal], pendingSlashText)).toEqual([
+      pendingSlashText,
       persistedGoal,
     ]);
   });

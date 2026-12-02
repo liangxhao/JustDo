@@ -73,8 +73,8 @@ async function queuedSteeringFixture(
   return {
     controller, request, refresh, event, original, runId, assertCurrent,
     steer: (restore = false) => controller.steerQueuedInput('input', sessionKey, 'justdo-active', restore, assertCurrent),
-    edit: (action: Parameters<typeof controller.editQueuedInput>[2]) =>
-      controller.editQueuedInput('input', sessionKey, action, assertCurrent),
+    edit: (action: Parameters<typeof controller.editQueuedInput>[2], executionRuntimeId?: string) =>
+      controller.editQueuedInput('input', sessionKey, action, assertCurrent, undefined, executionRuntimeId),
   };
 }
 
@@ -526,18 +526,22 @@ describe('editing a queued input', () => {
     expect(queuedInputSnapshot(f.controller.state, []).items.map(item => item.id)).toEqual(['c', 'edited']);
   });
 
-  test('saves changed text with the original attachments, context, and permissions', async () => {
+  test.each([
+    { text: 'Edited body', executionRuntimeId: undefined },
+    { text: '/compact', executionRuntimeId: 'acp-claude' },
+    { text: '/workspace/release-notes.md', executionRuntimeId: undefined },
+  ])('saves $text with the original attachments, context, and permissions', async ({ text, executionRuntimeId }) => {
     const f = await queuedSteeringFixture('Original', 'Original\n\nMEDIA:/workspace/audio.wav');
     await f.edit({ kind: 'begin' });
     f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
 
-    await f.edit({ kind: 'save', text: 'Edited body' });
+    await f.edit({ kind: 'save', text }, executionRuntimeId);
 
     expect(f.request.mock.calls).toEqual([
       ['chat.abort', { sessionKey, runId: f.runId, discardPendingInput: true }],
       ['chat.send', {
         ...f.original,
-        message: 'Edited body\n\nMEDIA:/workspace/audio.wav',
+        message: `${text}\n\nMEDIA:/workspace/audio.wav`,
         idempotencyKey: expect.any(String),
       }],
     ]);

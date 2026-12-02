@@ -13,7 +13,6 @@ import {
   type SessionGoal,
   SessionGoalStatus,
 } from '@shared/cowork/sessionGoal';
-import { extractGoalFollowUpRequest } from '@shared/prompts/goalFollowUpPrompt';
 import React, { useEffect, useRef, useState } from 'react';
 
 import { getGoalPresentation, type GoalTone } from '@/features/cowork/components/goals/goalPresentation';
@@ -291,8 +290,7 @@ const GoalStatusCard: React.FC<GoalStatusCardProps> = ({
   onEnd,
 }) => {
   const status = goal?.status ?? SessionGoalStatus.Active;
-  const rawObjective = goal?.objective ?? pendingObjective ?? '';
-  const objective = extractGoalFollowUpRequest(`/goal start ${rawObjective}`) ?? rawObjective;
+  const objective = goal?.objective ?? pendingObjective ?? '';
   const matchedExecution =
     goal && execution && (!execution.goalId || execution.goalId === goal.id) ? execution : null;
   const effectiveStatus =

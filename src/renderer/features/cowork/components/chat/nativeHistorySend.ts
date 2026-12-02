@@ -58,6 +58,7 @@ export async function sendNativeHistoryMessage(
     await controller.sendMessage(message, images, message, {
       propagateRequestFailure: true,
       expectedSessionKey: target.sessionKey,
+      interpretSlashCommands: false,
       clientTurnId,
       isCancelled: () => {
         try {

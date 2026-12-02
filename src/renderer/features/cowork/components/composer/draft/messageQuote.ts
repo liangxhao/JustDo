@@ -75,11 +75,10 @@ export function appendMessageQuotes(
 
 /** Raw slash commands keep their arguments exact and leave quote drafts untouched. */
 export function submittedMessageQuotes(
-  prompt: string,
   quotes: readonly MessageQuote[],
-  sideChat: boolean,
+  slashCommand: boolean,
 ): readonly MessageQuote[] {
-  return !sideChat && prompt.trimStart().startsWith('/') ? EMPTY_MESSAGE_QUOTES : quotes;
+  return slashCommand ? EMPTY_MESSAGE_QUOTES : quotes;
 }
 
 /** Clear only the snapshot accepted by the transport; later draft additions survive. */

@@ -1891,6 +1891,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
       const execution = router.startSession(session.id, message, {
         agentId: session.agentId,
         ...(visionModelRef ? { initialModelRef: visionModelRef } : {}),
+        ...(trusted?.interpretSlashCommands === false ? { interpretSlashCommands: false } : {}),
         attachments,
         clientTurnId: runId,
         ...(retryOwner ? { automaticErrorRetryOwner: retryOwner } : {}),

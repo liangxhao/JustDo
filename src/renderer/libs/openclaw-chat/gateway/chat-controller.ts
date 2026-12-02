@@ -100,7 +100,7 @@ import {
 } from '@shared/cowork/sessionGoal';
 import {
   parseGoalStartObjective,
-  resolveSlashCommandBehavior,
+  resolveSlashInput,
   SlashCommandBeforeSendHook,
   SlashCommandExecution,
 } from '@shared/cowork/slashCommands';
@@ -112,7 +112,6 @@ import {
 } from '@shared/openclaw/agentEvent';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
 import { type ProgressCard } from '@shared/openclaw/progressCard';
-import { extractGoalFollowUpRequest } from '@shared/prompts/goalFollowUpPrompt';
 import { modelRefFromIdentity } from '@shared/providers/modelRef';
 import type { LocalTtsSpeakResult } from '@shared/speech/localTts';
 
@@ -2821,6 +2820,7 @@ export class ChatController {
     action: QueuedInputEditAction,
     assertCurrent: (expectedPermissionMode: string | undefined) => void,
     workspaceSessionId?: string,
+    executionRuntimeId?: string,
   ): Promise<void> {
     if (action.kind === 'cancel' && this.closeQueuedInputEdit(inputId, expectedSessionKey)) return;
     let refresh = false;
@@ -2842,6 +2842,7 @@ export class ChatController {
           () => { refresh = true; },
           runId => retireNativeQueuedInput(this.state, runId),
           workspaceSessionId,
+          executionRuntimeId,
         );
       }
     } finally {
@@ -2916,6 +2917,8 @@ export class ChatController {
     options: {
       propagateRequestFailure?: boolean;
       expectedSessionKey?: string;
+      executionRuntimeId?: string;
+      interpretSlashCommands?: boolean;
       isCancelled?: () => boolean;
       onRequestUnknown?: (runId: string) => void | Promise<void>;
       clientTurnId?: string;
@@ -2951,20 +2954,11 @@ export class ChatController {
 
     const browserPrompt = parseBrowserAnnotationPrompt(gatewayMessage);
     const commandMessage = browserPrompt?.userText ?? gatewayMessage;
-    const goalStartObjective = parseGoalStartObjective(commandMessage);
+    const { command: slashCommand, suppressCommandInterpretation } = resolveSlashInput(commandMessage, options);
+    const goalCommand = slashCommand?.name === 'goal';
+    const goalStartObjective = goalCommand ? parseGoalStartObjective(commandMessage) : null;
     const gatewayOutboundMessage = goalStartObjective ?? gatewayMessage;
-    const displayMessage =
-      extractGoalFollowUpRequest(commandMessage) ?? goalStartObjective ?? message;
-    const slashCommand =
-      goalStartObjective === null ? resolveSlashCommandBehavior(commandMessage) : null;
-    if (slashCommand?.execution === SlashCommandExecution.Blocked) {
-      const error = new Error(
-        `The /${slashCommand.name} command is managed by the app and cannot be run from chat.`,
-      );
-      this.state.lastError = error.message;
-      this.notify();
-      throw error;
-    }
+    const displayMessage = goalStartObjective ?? message;
     if (slashCommand?.execution === SlashCommandExecution.Local) {
       const handler = this.localSlashCommandHandlers.get(slashCommand.name);
       if (!handler) {
@@ -2978,11 +2972,7 @@ export class ChatController {
     this.ensureTranscriptSessionIdentity();
 
     try {
-      const beforeSendHooks =
-        goalStartObjective === null
-          ? (slashCommand?.beforeSend ?? [])
-          : [SlashCommandBeforeSendHook.EnsureSessionEntry];
-      for (const hook of beforeSendHooks) {
+      for (const hook of slashCommand?.beforeSend ?? []) {
         const handler = this.slashCommandBeforeSendHandlers.get(hook);
         if (!handler) throw new Error(`No slash command hook registered for ${hook}`);
         await handler(sessionKey);
@@ -3042,6 +3032,7 @@ export class ChatController {
         ? { sessionId: goalStartSessionId || this.state.currentSessionId }
         : {}),
       message: gatewayOutboundMessage,
+      ...(suppressCommandInterpretation ? { suppressCommandInterpretation: true } : {}),
       ...(goalStartOperation
         ? {
             intent: {
@@ -3060,7 +3051,7 @@ export class ChatController {
     const nativeSessionId = this.state.currentSessionId;
     // Prepare optional canvas context before optimistic insertion or native dispatch.
     const preparedSend =
-      (commandMessage.startsWith('/') && goalStartObjective === null) ||
+      (slashCommand && goalStartObjective === null) ||
       !this.mcpApps.hasCanvasPreparations
         ? { method: 'chat.send', params: nativeSend }
         : await this.mcpApps.prepareChatSend(nativeSend);

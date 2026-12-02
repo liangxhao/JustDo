@@ -934,7 +934,6 @@ async function probe() {
     let groupDisableProof;
     let groupRestartProof;
     let sourceCeilingProof;
-    let activeBareInputProof;
     const verifySourceCeiling = async () => {
       await progress('source-ceiling');
       const currentConfig = await appliedConfig();
@@ -951,25 +950,6 @@ async function probe() {
     }
     if (process.argv.includes('--group-lifecycle')) {
       assert.ok(groupProof);
-      await progress('group-active-bare-input');
-      const activeSubject = team.getGroupSubjects()[0];
-      const activeIdentity = { sessionKey: activeSubject.sessionKey, sessionId: activeSubject.sessionId,
-        lifecycleRevision: activeSubject.lifecycleRevision };
-      const beforeBareOwner = await client.request('runtimeServices.sessionPolicyOwner', { operation: 'inspect', ...activeIdentity });
-      assert.equal(beforeBareOwner.state, 'active');
-      const requestsBeforeBare = requests;
-      const bare = await client.request('chat.send', { sessionKey: activeSubject.sessionKey, sessionId: activeSubject.sessionId,
-        message: 'blocked-direct-input-canary: this bare group input must not reach a model.',
-        idempotencyKey: randomUUID(), justdoUserInitiated: true, deliver: false, timeoutMs: 0 });
-      const bareTerminal = await terminal(bare.runId);
-      assert.equal(bareTerminal.sessionKey, activeSubject.sessionKey);
-      assert.equal(bareTerminal.sessionId, activeSubject.sessionId);
-      assert.equal(bareTerminal.data.phase, 'error');
-      assert.equal(requests, requestsBeforeBare, 'An active bare group input must not submit a model request.');
-      const afterBareOwner = await client.request('runtimeServices.sessionPolicyOwner', { operation: 'inspect', ...activeIdentity });
-      assert.equal(afterBareOwner.state, 'active');
-      assert.equal(afterBareOwner.generation, beforeBareOwner.generation);
-      activeBareInputProof = { currentOwner: true, noParticipantEpoch: true, noModelInput: true, exactWholeRunSettled: true };
       await progress('group-stop');
       const pendingGroup = team.runGroup({ reuse: true, hold: true });
       void pendingGroup.catch(() => {}); // Keep failure owned while waiting for both real CLI requests.
@@ -1002,40 +982,10 @@ async function probe() {
       await progress('group-disable-retired-owner');
       const subject = nativeSubject(subjects[0]);
       const retired = await client.request('runtimeServices.sessionPolicyOwner', { operation: 'inspect', ...subject });
-      assert.notEqual(retired.state, 'active');
-      await progress('group-disable-catalog');
-      const negativeModel = await client.request('acpx.agentRuntimes.resolve', {
-        runtimeId, model: { kind: 'native', id: nativeModelId },
-      });
-      assert.equal(negativeModel.modelRef, modelRef);
-      await client.request('models.list', { agentId: subjects[0].agentId, provider: runtimeId, refresh: true });
-      await progress('group-disable-send');
-      const requestsBeforeNegative = requests;
-      let direct;
-      try {
-        direct = await client.request('chat.send', { sessionKey: subject.sessionKey, sessionId: subject.sessionId,
-          message: 'blocked-direct-input-canary: read the synthetic fixture once in this new direct turn.', idempotencyKey: randomUUID(),
-          justdoUserInitiated: true, deliver: false, timeoutMs: 0 });
-      } catch (error) {
-        assert.equal(error.code, 'UNAVAILABLE');
-        assert.equal(error.message, 'The session policy owner or exact run is unavailable or retired.');
-        assert.equal(requests, requestsBeforeNegative, 'An explicit policy-owner input rejection must not submit a model input.');
-        groupDisableProof = { retainedRequiredFence: true, nativeSendRejected: true, noModelInput: true };
-      }
-      if (direct) {
-        const blocked = await terminal(direct.runId);
-        assert.equal(blocked.sessionKey, subject.sessionKey);
-        assert.equal(blocked.sessionId, subject.sessionId);
-        assert.equal(blocked.data.phase, 'error');
-        assert.equal(requests, requestsBeforeNegative, 'A blocked input must never submit a model request.');
-        const producer = await client.request('acpx.agentRuntimes.describeRun', { runtimeId,
-          sessionKey: subject.sessionKey, sessionId: subject.sessionId, runId: direct.runId });
-        assert.equal(producer.active, false);
-        groupDisableProof = { retainedRequiredFence: true, nativeInputGateBlocked: true,
-          exactWholeRunSettled: true, noModelInput: true, producerRetired: true };
-      }
+      assert.equal(retired.state, 'retired');
       assert.deepEqual(await Promise.all(subjects.map(readPhysicalSubject)), physicalSubjects,
-        'A denied direct send must preserve each exact native subject and fixed route.');
+        'Disabling Team must preserve each exact native subject and fixed route.');
+      groupDisableProof = { ownerInactive: true, sameNativeSubjects: true };
       await progress('group-reenable');
       await appliedConfig();
       const enabled = await client.request('plugins.setEnabled', { pluginId: 'agent-team', enabled: true,
@@ -1096,7 +1046,6 @@ async function probe() {
       ...(ownerRestoreProof ? { ownerRestore: ownerRestoreProof } : {}),
       ...(humanAfterRestoreProof ? { humanAfterRestore: humanAfterRestoreProof } : {}),
       ...(groupProof ? { group: groupProof } : {}),
-      ...(activeBareInputProof ? { activeBareInput: activeBareInputProof } : {}),
       ...(groupStopProof ? { groupStop: groupStopProof } : {}),
       ...(groupDisableProof ? { groupDisable: groupDisableProof } : {}),
       ...(groupRestartProof ? { groupRestart: groupRestartProof } : {}),

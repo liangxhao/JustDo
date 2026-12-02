@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  hasSlashCommandBeforeSendHook,
   isGoalClearCommand,
   isGoalEditCommand,
   parseGoalStartObjective,
   parseSlashCommand,
-  resolveSlashCommandBehavior,
-  shouldClearSlashCommandComposerBeforeExecution,
+  resolveSlashInput,
   SlashCommandBeforeSendHook,
 } from './slashCommands';
 
@@ -25,10 +23,33 @@ describe('slash command behavior', () => {
   });
 
   it('defaults new commands to Gateway delivery', () => {
-    expect(resolveSlashCommandBehavior('/future-command value')).toMatchObject({
+    expect(resolveSlashInput('/future-command value').command).toMatchObject({
       name: 'future-command',
       argumentsText: 'value',
       execution: 'gateway',
+    });
+  });
+
+  it.each(['/goal start ship it', '/compact', '/stop', '/config: show', '/future-command'])(
+    'routes external input %s as literal text', value => {
+      expect(resolveSlashInput(value, { executionRuntimeId: 'acp-claude' })).toEqual({
+        command: null,
+        suppressCommandInterpretation: true,
+      });
+    },
+  );
+
+  it('routes path-like inputs and explicit prompt-only inputs as literal text', () => {
+    for (const input of [
+      resolveSlashInput(' /usr/local/bin/node'),
+      resolveSlashInput('/README.md'),
+      resolveSlashInput('/compact', { interpretSlashCommands: false }),
+    ]) {
+      expect(input).toEqual({ command: null, suppressCommandInterpretation: true });
+    }
+    expect(resolveSlashInput('Open /usr/local/bin/node')).toEqual({
+      command: null,
+      suppressCommandInterpretation: false,
     });
   });
 
@@ -44,28 +65,20 @@ describe('slash command behavior', () => {
     '/id',
     '/context',
   ])('allows read-only command %s to reach the Gateway', value => {
-    expect(resolveSlashCommandBehavior(value)).toMatchObject({
+    expect(resolveSlashInput(value).command).toMatchObject({
       execution: 'gateway',
     });
   });
 
   it('describes special command behavior centrally', () => {
-    expect(shouldClearSlashCommandComposerBeforeExecution('/compact')).toBe(true);
-    expect(
-      hasSlashCommandBeforeSendHook('/goal ship it', SlashCommandBeforeSendHook.EnsureSessionEntry),
-    ).toBe(true);
+    expect(resolveSlashInput('/compact').command).toMatchObject({
+      execution: 'local',
+      clearComposerBeforeExecution: true,
+    });
+    expect(resolveSlashInput('/goal ship it').command?.beforeSend).toContain(
+      SlashCommandBeforeSendHook.EnsureSessionEntry,
+    );
   });
-
-  it.each(['/plan', '/PLAN implement this', '/plan:', '/plan : implement this'])(
-    'rejects the retired Plan command %s without clearing the draft',
-    value => {
-      expect(resolveSlashCommandBehavior(value)).toMatchObject({
-        name: 'plan',
-        execution: 'blocked',
-      });
-      expect(shouldClearSlashCommandComposerBeforeExecution(value)).toBe(false);
-    },
-  );
 
   it.each([
     'exec',
@@ -85,21 +98,33 @@ describe('slash command behavior', () => {
     'nodes',
     'crestodian',
     'openclaw',
+    'PLAN',
     'restart',
     'update',
-  ])('blocks the app-managed /%s command from Gateway delivery', name => {
-    expect(resolveSlashCommandBehavior(`/${name} full`)).toMatchObject({
-      name,
-      execution: 'blocked',
+  ])('sends app-managed /%s as text without executing the command', name => {
+    expect(resolveSlashInput(`/${name} full`)).toEqual({
+      command: null,
+      suppressCommandInterpretation: true,
     });
   });
 
-  it('blocks managed commands written with colon syntax', () => {
-    expect(resolveSlashCommandBehavior('/update: now')).toMatchObject({
-      name: 'update',
-      argumentsText: 'now',
-      execution: 'blocked',
+  it('treats colon syntax the same for app-managed commands', () => {
+    expect(resolveSlashInput('/update: now')).toEqual({
+      command: null,
+      suppressCommandInterpretation: true,
     });
+  });
+
+  it('classifies input after the same control filtering as Gateway', () => {
+    expect(resolveSlashInput('\u0001/con\u0007fig show')).toEqual({
+      command: null,
+      suppressCommandInterpretation: true,
+    });
+    expect(resolveSlashInput('\u0001/stop', { executionRuntimeId: 'acp-claude' })).toEqual({
+      command: null,
+      suppressCommandInterpretation: true,
+    });
+    expect(resolveSlashInput('/com\u0007pact').command?.execution).toBe('local');
   });
 });
 

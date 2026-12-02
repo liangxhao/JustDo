@@ -1,6 +1,11 @@
 import { parseBrowserAnnotationPrompt } from '../browser/browserMessageContext';
 import { type CoworkAttachmentPayload, parseCoworkAttachments } from './attachments';
 
+// Match Gateway's stripped controls. NUL is rejected separately.
+const STRIPPED_CHAT_CONTROLS = /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
+export const stripChatInputControls = (text: string): string => text.replace(STRIPPED_CHAT_CONTROLS, '');
+
 /** Validate content independently of the optional user-written text. */
 export function hasMessageInput(input: {
   prompt: string;

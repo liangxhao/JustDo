@@ -4,9 +4,14 @@ Goal 的 objective、token 预算和六种状态由 OpenClaw 原生会话持有�
 Main 的 GoalContinuationCoordinator 只协调续跑、等待和停止，不保存消息正文或重造执行器。
 自动续跑上限见[运行参数](agent-runtime-settings.md)，权限仍遵循[权限管理](openclaw-permission-management.md)。
 
-首次启动和显式恢复要求原生 restart-safe 准入。Runtime Services 的内部存储会话通过
-原生锁定 harness 禁止执行，不注册会使全部 Goal 准入失败的全局执行拦截钩子；
-保护边界见[应用插件宿主](../../plugins/sdk/app-plugin-runtime.md)。
+首次启动和显式恢复要求原生 restart-safe 准入。锁定运行时发现任何全局注册的
+`before_agent_run` 钩子时，会拒绝 Goal 启动和恢复。Runtime Services 和 Agent Team
+在工具调用时核对受管会话的权限，Runtime Services 的内部存储会话由原生锁定 harness
+保护。见[应用插件宿主](../../plugins/sdk/app-plugin-runtime.md)。
+
+桌面输入框在内置 OpenClaw 会话中提供 `/goal` 命令补全，也支持手动输入命令。
+固定为外部运行时的桌面会话直接按通用斜杠规则发送普通消息，包括 `/goal`，无需读取 Goal 状态。
+详见[斜杠输入](../../architecture/15-chat-rendering.md#斜杠输入)。
 
 ## 续跑与不确定发送
 

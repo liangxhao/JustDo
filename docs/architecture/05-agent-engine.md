@@ -72,7 +72,7 @@ sequenceDiagram
 
 上图只表示成功核实的结算路径。断线、未知接纳和清理失败保留原身份及资源责任，不重发输入、换 owner 或据 idle 补造完成；关闭可选插件也不能删除 borrowed source 或跳过通用收据重核。持久外部会话可在已核实空闲后恢复，但每轮使用新的 MCP grant。
 
-插件策略约束的原生会话由 Required 服务提供持久的 owner 负围栏，模型输入与工具分别校验；创建前预留、精确身份登记、generation CAS 与只读就绪屏障的通用接口见 [SDK 宿主合同](../plugins/sdk/app-plugin-runtime.md)。原生开始或精确终态不能由提示钩子补造。群聊的成员入站、participant 与来源安全上限由 [Agent Team](../plugins/extensions/agent-team/integration.md#成员运行时的固定与恢复) 维护，外部适配器政策与输入处置由 [ACPX](../plugins/extensions/acpx/adapters.md#ordinary-session-tool-policy) 维护。
+插件策略约束的原生工具调用由 Required 服务提供持久的 owner 负围栏，原生执行入口负责模型输入准入。创建前预留、精确身份登记、generation CAS 与只读就绪屏障的通用接口见 [SDK 宿主合同](../plugins/sdk/app-plugin-runtime.md)。原生开始或精确终态不能由提示钩子补造。群聊的成员入站、participant 与来源安全上限由 [Agent Team](../plugins/extensions/agent-team/integration.md#成员运行时的固定与恢复) 维护，外部适配器政策与输入处置由 [ACPX](../plugins/extensions/acpx/adapters.md#ordinary-session-tool-policy) 维护。
 
 | 层                           | 所有状态                                               | 主要入口                     |
 | ---------------------------- | ------------------------------------------------------ | ---------------------------- |

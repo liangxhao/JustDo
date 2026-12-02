@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
+import { SessionGoalStatus } from '@shared/cowork/sessionGoal';
 import type { OpenClawModelsListResult } from '@shared/openclaw/models';
 import { ProviderName } from '@shared/providers/constants';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { flushSync } from 'react-dom';
 import { Provider, useSelector } from 'react-redux';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 
 import { setAgents } from '@/features/agents/agentSlice';
 import {
   addDraftAttachment,
+  addDraftMessageQuote,
   removeDraftBrowserRecording,
+  removeDraftMessageQuotes,
   setConfig,
+  setCurrentSession,
   setDraftBrowserRecording,
 } from '@/features/cowork/coworkSlice';
 import { setAvailableModels, setSelectedModel } from '@/features/models/modelSlice';
@@ -26,6 +30,7 @@ import { readAppInput } from '../../../../../../plugins/extensions/runtime-servi
 import CoworkPromptInput, { type CoworkPromptInputRef } from './CoworkPromptInput';
 import { captureHomeComposerModelSelection } from './selection/homeModelSelection';
 import * as composerModelSelection from './selection/selectComposerModel';
+import { getSlashCommandByName } from './slashCommands';
 const desktop = vi.hoisted(() => ({
   modes: [] as AppMode[],
   views: [],
@@ -189,7 +194,11 @@ test('offers Stop during automatic retry before a native run starts, even with a
   expect(draft).toHaveProperty('value', 'Keep this draft');
 });
 
-test('switching the home assistant to an external runtime drops Worktree and sends without an application model', async () => {
+test('switching the home assistant to an external runtime removes unavailable actions and preserves ordinary sends', async () => {
+  if (!HTMLElement.prototype.scrollIntoView) {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    onTestFinished(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); });
+  }
   const assistant = {
     id: 'main',
     name: 'Main',
@@ -207,11 +216,16 @@ test('switching the home assistant to an external runtime drops Worktree and sen
     success: true,
     models: [{ id: 'default', name: 'OpenClaw model', provider: 'team', isExternal: true, tags: ['default'] }],
   });
+  const listCommands = vi.fn().mockResolvedValue({
+    success: true,
+    commands: [getSlashCommandByName('goal')],
+  });
   vi.stubGlobal('electron', {
     extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
     localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
     localSpeechModels: { onChanged: () => () => {} },
     openclaw: { models: { list: listModels } },
+    slashCommands: { list: listCommands },
   });
   const onSubmit = vi.fn(() => false);
   render(
@@ -232,7 +246,10 @@ test('switching the home assistant to an external runtime drops Worktree and sen
   const worktree = screen.getByRole('checkbox', { name: worktreeLabel });
   fireEvent.click(worktree);
   expect(worktree).toHaveProperty('checked', true);
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use the selected runtime' } });
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: '/goal' } });
+  await waitFor(() => expect(listCommands).toHaveBeenCalledOnce());
+  expect(screen.getByRole('option', { name: /\/goal/ })).toBeTruthy();
 
   act(() => {
     store.dispatch(setAgents([{
@@ -242,13 +259,117 @@ test('switching the home assistant to an external runtime drops Worktree and sen
   });
   expect(screen.getByText(/Claude/)).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: worktreeLabel })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+  expect(screen.queryByRole('option', { name: /\/goal/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: i18nService.t('slashCommandButton') })).toBeNull();
+  listCommands.mockClear();
+
+  const quote = { id: 'command-quote', text: 'Selected project context', sessionKey: 'native-project' };
+  act(() => store.dispatch(addDraftMessageQuote({ draftKey: 'external-runtime-draft', quote })));
+  onTestFinished(() => store.dispatch(removeDraftMessageQuotes({ draftKey: 'external-runtime-draft', ids: [quote.id] })));
+  const draft = '/compact';
+  const quotedPrompt = `${draft}\n\n> ${quote.text}`;
+  fireEvent.change(input, { target: { value: draft } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') })));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
   expect(onSubmit).toHaveBeenCalledWith(
-    'Use the selected runtime', undefined, undefined, false, undefined, expect.any(Object),
+    quotedPrompt,
+    [expect.objectContaining({ name: 'selection-comment.txt', mimeType: 'text/plain' })],
+    quotedPrompt, false, undefined, expect.any(Object),
   );
+  expect(input).toHaveProperty('value', draft);
+  expect(listCommands).not.toHaveBeenCalled();
   expect(listModels).not.toHaveBeenCalled();
   expect(captureHomeComposerModelSelection(store.getState(), 'main', 'team/default')).toEqual({});
+});
+
+test.each([
+  { action: 'sends', status: 'error', isStreaming: false, button: 'coworkSendMessage' },
+  { action: 'queues', status: 'running', isStreaming: true, button: 'coworkQueueMessage' },
+] as const)('$action slash text without Goal state in a fixed external session', async ({ status, isStreaming, button }) => {
+  const previousSession = store.getState().cowork.currentSession;
+  const sessionId = 'fixed-external-session';
+  store.dispatch(setCurrentSession({
+    id: sessionId, title: 'External runtime', status, pinned: false,
+    cwd: 'E:/workspace', agentId: 'main', executionMode: 'local', permissionMode: 'full',
+    activeSkillIds: [], createdAt: 1, updatedAt: 1,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'runtime-default' } },
+  }));
+  onTestFinished(() => store.dispatch(setCurrentSession(previousSession)));
+  const getSessionGoal = vi.fn().mockResolvedValue({ success: false, error: 'Session not found in gateway' });
+  const getGoalExecution = vi.fn().mockResolvedValue({ success: false });
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    cowork: {
+      getSessionGoal,
+      getGoalExecution,
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+    slashCommands: { list: vi.fn().mockResolvedValue({ success: true, commands: [] }) },
+  });
+  const onSubmit = vi.fn(() => true);
+  const onQueue = vi.fn(() => true);
+  const onGoalPresenceChange = vi.fn();
+  render(
+    <Provider store={store}>
+      <CoworkPromptInput
+        sessionId={sessionId}
+        onSubmit={onSubmit}
+        onQueue={onQueue}
+        isStreaming={isStreaming}
+        onGoalPresenceChange={onGoalPresenceChange}
+      />
+    </Provider>,
+  );
+  const text = '/goal start write two poems';
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
+  const send = await screen.findByRole('button', { name: i18nService.t(button) });
+  await act(async () => fireEvent.click(send));
+
+  const submit = isStreaming ? onQueue : onSubmit;
+  expect(submit).toHaveBeenCalledWith(text, undefined, undefined, false, undefined,
+    expect.objectContaining({ editableQueueText: text, canQueueFollowup: expect.any(Function) }));
+  expect(onGoalPresenceChange).toHaveBeenLastCalledWith(sessionId, false, true, undefined);
+  expect(getSessionGoal).not.toHaveBeenCalled();
+  expect(getGoalExecution).not.toHaveBeenCalled();
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '');
+});
+
+test('submits a native command directly when the current Goal awaits input', async () => {
+  const sessionId = 'blocked-goal-command';
+  const goal = {
+    schemaVersion: 1, id: 'goal-1', objective: 'Review the project', status: SessionGoalStatus.Blocked,
+    createdAt: 1, updatedAt: 1, tokenStart: 0, tokensUsed: 0, continuationTurns: 0,
+  };
+  const mutateSessionGoal = vi.fn();
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal }),
+      getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
+      mutateSessionGoal,
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+    slashCommands: { list: vi.fn().mockResolvedValue({ success: true, commands: [] }) },
+  });
+  store.dispatch(setAvailableModels([{ id: 'native-command-model', name: 'Model' }]));
+  const onSubmit = vi.fn().mockResolvedValue(true);
+  render(<Provider store={store}>
+    <CoworkPromptInput sessionId={sessionId} onSubmit={onSubmit} />
+  </Provider>);
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: ' /compact' } });
+  const send = screen.getByRole('button', { name: i18nService.t('coworkSendMessage') });
+  await waitFor(() => expect(send).toHaveProperty('disabled', false));
+  fireEvent.click(send);
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('/compact', undefined, undefined, false, undefined, expect.any(Object)));
+  expect(mutateSessionGoal).not.toHaveBeenCalled();
 });
 
 test('keeps inline voice alive across task start and both composer layouts with text editing intact', async () => {
@@ -751,7 +872,7 @@ test('keeps a new draft when audio staging finishes for a discarded one', async 
   await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
 });
 
-test('prepares a recording file before ordinary send and leaves request values out of the Gateway input', async () => {
+test.each(['/tmp/results', '/plan Review the recording'])('sends %s with its recording', async prompt => {
   const sessionId = 'recording-file-submit';
   const reference = { recordingId: 'rec-7m4k9q2x8d', revision: 'rev-000001', requestCount: 1 };
   const recordingFiles = vi.fn().mockResolvedValue({ status: 'prepared', reference });
@@ -786,7 +907,7 @@ test('prepares a recording file before ordinary send and leaves request values o
     render(<Provider store={store}>
       <CoworkPromptInput sessionId={sessionId} workingDirectory="E:/项目" onSubmit={onSubmit} />
     </Provider>);
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use this recording' } });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: prompt } });
     const send = screen.getByRole('button', { name: i18nService.t('coworkSendMessage') });
     await waitFor(() => expect(send).toHaveProperty('disabled', false));
     fireEvent.click(send);
@@ -802,7 +923,7 @@ test('prepares a recording file before ordinary send and leaves request values o
     const gatewayPrompt = String(onSubmit.mock.calls[0][2]);
     expect(gatewayPrompt).not.toMatch(/api-canary|example=network|networkInstruction|"method"|"status"/);
     expect(parseBrowserAnnotationPrompt(gatewayPrompt)).toMatchObject({
-      userText: 'Use this recording', recording: { recordingRef: reference, steps: [{ url: 'https://demo.test/' }] },
+      userText: prompt, recording: { recordingRef: reference, steps: [{ url: 'https://demo.test/' }] },
     });
   } finally {
     store.dispatch(removeDraftBrowserRecording({ draftKey: sessionId, id: 'recording-local-id' }));

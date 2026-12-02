@@ -18,13 +18,13 @@ import type { AppShortcutAction } from '@shared/app/shortcuts';
 import { type BrowserAgentInteractionState } from '@shared/browser/browser';
 import { type BrowserAnnotationDraft } from '@shared/browser/browserAnnotation';
 import { BrowserLinkTarget, isWebBrowserLink } from '@shared/browser/browserLinkOpening';
-import { BROWSER_ANNOTATION_CONTEXT_MAX_LENGTH, composeBrowserGatewayPrompt, serializeBrowserAnnotationContext } from '@shared/browser/browserMessageContext';
+import { BROWSER_ANNOTATION_CONTEXT_MAX_LENGTH, composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt, serializeBrowserAnnotationContext } from '@shared/browser/browserMessageContext';
 import { type BrowserRecordingDraft, recordingImagesInStepOrder } from '@shared/browser/browserRecording';
 import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRetention';
 import { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
 import { getMessageTitleInput } from '@shared/cowork/messageInput';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
-import { isGoalEditCommand } from '@shared/cowork/slashCommands';
+import { isGoalEditCommand, resolveSlashInput } from '@shared/cowork/slashCommands';
 import type { SubagentReadFailure } from '@shared/cowork/subagentDetails';
 import { ExternalSessionSource } from '@shared/integrations/externalSession';
 import { type ProgressCard, type ProgressCardViewState } from '@shared/openclaw/progressCard';
@@ -1299,16 +1299,16 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       // Capture active skill IDs before clearing them
       const sessionSkillIds = [...activeSkillIds];
 
-      const initialGoal = inferInitialGoalObjective(prompt, true);
       const outboundPrompt = gatewayPrompt ?? prompt;
+      const commandText = parseBrowserAnnotationPrompt(outboundPrompt)?.userText ?? outboundPrompt;
+      const { command } = resolveSlashInput(commandText, { executionRuntimeId: runtimeId });
+      const initialGoal = inferInitialGoalObjective(commandText, command?.name === 'goal');
       const deferInitialSubtaskReads =
         !worktree &&
         !startInPlanMode &&
         !appWorkspaceRequestId &&
         !pluginSubmission &&
-        !initialGoal &&
-        !prompt.trimStart().startsWith('/') &&
-        !outboundPrompt.trimStart().startsWith('/') &&
+        !command &&
         !readAppInput(outboundPrompt);
       const tempSession: CoworkSession = {
         id: tempSessionId,
@@ -1326,10 +1326,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
 
       const prepareHomePromotion = (targetSessionId: string) => {
         // Prepare the input for the new owner before its first synchronous render.
-        pendingPromptRef.current = prompt;
+        pendingPromptRef.current = initialGoal ?? prompt;
         pendingSendMotionRef.current = submission?.sendMotionOrigin;
         pendingAttachmentsRef.current = attachments ?? [];
-        pendingGatewayPromptRef.current = gatewayPrompt;
+        pendingGatewayPromptRef.current = initialGoal ? undefined : gatewayPrompt;
         pendingInitialGoalRef.current = initialGoal
           ? { sessionId: targetSessionId, objective: initialGoal }
           : null;
@@ -1416,7 +1416,14 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                       () => isPendingStartCancelled() || isTransportCancelled(),
                       nativeSessionId => {
                         unconfirmedInitialSessionId = request.sessionId;
-                        if (prompt.trimStart().startsWith('/') || readAppInput(outboundPrompt) ||
+                        const wireMessage = typeof request.params.message === 'string'
+                          ? request.params.message : outboundPrompt;
+                        const wireCommandText = parseBrowserAnnotationPrompt(wireMessage)?.userText ?? wireMessage;
+                        const { command: wireCommand } = resolveSlashInput(wireCommandText, {
+                          interpretSlashCommands: request.params.suppressCommandInterpretation !== true,
+                        });
+                        if (wireCommand || request.params.intent !== undefined ||
+                          readAppInput(outboundPrompt) ||
                           pendingMessageSubmissionsRef.current.has(request.sessionId)) return;
                         const operation = createSessionSubmission(originalDraftIsCurrent && canonicalDraftIsCurrent
                           ? () => originalDraftIsCurrent() && canonicalDraftIsCurrent()
@@ -1436,7 +1443,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                             window.electron.cowork.listSessionRuns(request.sessionId),
                             window.electron.cowork.getSession(request.sessionId),
                             fingerprintChatInput(
-                              typeof request.params.message === 'string' ? request.params.message : gatewayPrompt ?? prompt,
+                              wireMessage,
                               attachments ?? [],
                             ),
                           ]);
@@ -2574,6 +2581,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
 
   // When there's a current session, show the session detail view
   if (currentSession) {
+    const executionRuntimeId = currentSession.executionSelection?.runtimeId;
     const submitFollowup = (
       chat: JustDoChatWrapperRef,
       sessionKey: string,
@@ -2720,7 +2728,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       prompt: string,
       attachments?: CoworkAttachmentPayload[],
       gatewayPrompt?: string,
-      submission?: boolean | { clientTurnId: string; assertCurrent?(): void },
+      submission?: boolean | { clientTurnId: string; interpretSlashCommands?: boolean; assertCurrent?(): void },
       _pluginSubmission?: AppSubmission,
       composerSubmission?: ComposerSubmissionMetadata,
     ) => {
@@ -2747,7 +2755,13 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         }
         return allowFollowup && !chat.hasCanvasPreparations() ? queue() : false;
       }
-      const goalEdit = isGoalEditCommand(outboundPrompt);
+      const slashOptions = {
+        executionRuntimeId,
+        interpretSlashCommands: typeof submission === 'object' ? submission.interpretSlashCommands : undefined,
+      };
+      const commandText = parseBrowserAnnotationPrompt(outboundPrompt)?.userText ?? outboundPrompt;
+      const { command } = resolveSlashInput(commandText, slashOptions);
+      const goalEdit = command?.name === 'goal' && isGoalEditCommand(commandText);
       const targetSessionKey = currentGatewaySessionKey;
       if (!targetSessionKey) return false;
       if (hasPendingMessageSubmission(currentSession.id)) {
@@ -2831,6 +2845,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             sendMotionOrigin: composerSubmission?.sendMotionOrigin,
             propagateRequestFailure: true,
             expectedSessionKey: targetSessionKey,
+            ...slashOptions,
             allowInactivePredecessor: !explicitPlugin && composerSubmission?.canQueueFollowup?.() === true,
             isCancelled: () => {
               try {
@@ -3868,7 +3883,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                           if (action.kind === 'cancel' &&
                               chatWrapperRef.current?.closeQueuedInputEdit(inputId, queuedInputs.sessionKey)) return;
                           await runQueuedInputAction((chat, sessionKey, assertCurrent) =>
-                            chat.editQueuedInput(inputId, sessionKey, action, permission => assertCurrent(permission, 'prepare'))
+                            chat.editQueuedInput(
+                              inputId, sessionKey, action, permission => assertCurrent(permission, 'prepare'),
+                              executionRuntimeId,
+                            )
                           );
                         }}
                         getEditText={inputId =>
@@ -4121,6 +4139,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                         send: input =>
                           handleSendMessage(input.display, input.attachments, input.gateway, {
                             clientTurnId: input.clientTurnId,
+                            interpretSlashCommands: false,
                             assertCurrent: input.assertCurrent,
                           }),
                         outcomeUnknown: () =>

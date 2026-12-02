@@ -110,6 +110,19 @@ function fixture() {
 }
 
 describe('webpage launch admission and persistence', () => {
+  it('submits slash-prefixed website text through the prompt-only sender', async () => {
+    const f = fixture();
+    const prompt = '/stop is the name of the button to review';
+    const prepared = f.prepare({ input: { ...input, prompt } });
+    f.submit(prepared, { input: { prompt, context: input.context, permissionMode: 'full' } });
+    await tick();
+
+    expect(f.chat.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: prompt, sessionId: prepared.internal.threadId }),
+      expect.objectContaining({ interpretSlashCommands: false }),
+    );
+  });
+
   it('atomically creates one Full session and only persists hashes/metadata', () => {
     const f = fixture();
     const title = 'Review the order and identify unfinished shipments';

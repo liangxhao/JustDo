@@ -4,13 +4,16 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 import ts from 'typescript';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
 
 import { registerCustody } from '../../custody/service';
 import { INERT_CUSTODY_HARNESS } from '../../sdk/custody';
+import { registerSessionPolicyOwner } from '../../session-policy-owner';
 
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({}));
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({}));
+vi.mock('openclaw/plugin-sdk/routing', () => ({ parseAgentSessionKey: vi.fn() }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: vi.fn() }));
 
 // Opt-in published-function conformance. No Gateway, model or user storage is opened.
 const runtimeRoot = process.env.OPENCLAW_NATIVE_PACKAGE_ROOT;
@@ -42,17 +45,26 @@ function nativeExports(prefix: string): Record<string, unknown> {
   return Object.fromEntries(exports.map(item => [(item.propertyName ?? item.name).text, module[item.name.text]]));
 }
 
-describe.skipIf(!runtimeRoot)('custody and locked native Goal admission', () => {
+describe.skipIf(!runtimeRoot)('Runtime Services and locked native Goal admission', () => {
   test('does not obstruct Goal start/resume while native work and storage ownership guards remain active', () => {
     const metadata = JSON.parse(readFileSync(path.join(runtimeRoot!, 'package.json'), 'utf8'));
     expect(metadata.name).toBe('openclaw');
     expect(metadata.version).toBe('2026.10.7');
     const hooks = new Set<string>();
-    registerCustody({
+    const api = {
       id: 'runtime-services',
       on: (name: string) => hooks.add(name),
       registerAgentHarness() {}, registerService() {}, registerGatewayMethod() {},
-    } as never, { scope: 'goal-admission-fixture', resolve: () => undefined, dispose() {} });
+      registerTrustedToolPolicy() {},
+      runtime: {
+        state: { resolveStateDir: () => path.resolve('build', 'goal-admission-fixture') },
+        events: { onAgentEvent: () => () => {} },
+      },
+      lifecycle: { onDispose: (dispose: () => void) => onTestFinished(dispose) },
+    } as never;
+    const owners = { scope: 'goal-admission-fixture', resolve: () => undefined, dispose() {} };
+    registerCustody(api, owners);
+    registerSessionPolicyOwner(api, owners);
 
     const owner = nativeSource('chat-send-handler-', 'resolveRestartSafeChatAdmission');
     const native = nativeDeclarations(owner, [

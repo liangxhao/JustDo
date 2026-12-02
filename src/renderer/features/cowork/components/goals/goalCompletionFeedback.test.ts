@@ -1,4 +1,3 @@
-import { buildGoalFollowUpPrompt } from '@shared/prompts/goalFollowUpPrompt';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -31,7 +30,7 @@ describe('submitGoalCompletionFeedback', () => {
     expect(shouldDiscardGoalCompletionFeedback('goal-1', null)).toBe(false);
   });
 
-  it('prepares the old goal before sending one combined goal-and-feedback message', async () => {
+  it('prepares the completed Goal before starting a new Goal with the feedback', async () => {
     const order: string[] = [];
     const onPrepared = vi.fn(() => order.push('prepared'));
     const restart = vi.fn(async () => {
@@ -54,9 +53,7 @@ describe('submitGoalCompletionFeedback', () => {
     ).resolves.toBe('sent');
 
     expect(order).toEqual(['prepare', 'prepared', 'send']);
-    expect(send).toHaveBeenCalledWith(
-      buildGoalFollowUpPrompt('Ship the release', 'Also add release notes'),
-    );
+    expect(send).toHaveBeenCalledWith('/goal start Also add release notes');
   });
 
   it('does not send feedback when preparation fails', async () => {

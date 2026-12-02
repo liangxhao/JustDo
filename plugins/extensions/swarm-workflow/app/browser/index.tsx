@@ -70,8 +70,7 @@ export function register(host: AppBrowserHost): () => void {
     icon: <ShareIcon className="h-4 w-4" />,
     allowQueue: true,
     prepare: async input => {
-      if (input.planModeEnabled || input.prompt.trimStart().startsWith('/'))
-        throw new Error(input.planModeEnabled ? 'swarmWorkflowPlan' : 'swarmWorkflowInvalid');
+      if (input.planModeEnabled) throw new Error('swarmWorkflowPlan');
       let result: import('../../contracts/api').SwarmWorkflowPrepareResult;
       try {
         result = await host.invoke<import('../../contracts/api').SwarmWorkflowPrepareResult>(
