@@ -345,6 +345,12 @@ function Get-UpgradeErrorMessage([Exception]$ErrorObject) {
   return $ErrorObject.Message
 }
 
+function Get-RenameDiagnostic([Exception]$ErrorObject) {
+  if ($ErrorObject -isnot [InstallerPayloadFiles+RenameException]) { return 'rename-diagnostic=unavailable' }
+  try { return [InstallerPayloadFiles]::DescribeRenameFailure($ErrorObject) }
+  catch { return 'rename-diagnostic=unavailable' }
+}
+
 function Restore-Upgrade([switch]$DiscardOnly, [switch]$KeepStaged) {
   Assert-Directory $work
   $records = [Collections.Generic.HashSet[string]]::new([string[]]@('new', 'old', 'ready', 'plan', 'switching', 'published', 'committed'), [StringComparer]::Ordinal)
@@ -597,7 +603,8 @@ try {
           exit $switchRecoveryFailedExitCode
         }
         if ($retryable) {
-          Write-UpgradeDetail $step "win32=$($nativeError.NativeErrorCode) rollback=restored $(Get-UpgradeErrorMessage $nativeError)"
+          $diagnostic = Get-RenameDiagnostic $nativeError
+          Write-UpgradeDetail $step "win32=$($nativeError.NativeErrorCode) rollback=restored $diagnostic $(Get-UpgradeErrorMessage $nativeError)"
           exit $switchRetryExitCode
         }
         throw $failure

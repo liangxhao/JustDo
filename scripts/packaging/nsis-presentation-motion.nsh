@@ -131,7 +131,6 @@ Function InstallerRunWindowMotion
     ; NSIS SHOW precedes its own ShowWindow(page). Render the actual page now,
     ; while the parent is transparent, rather than fading an empty first frame.
     ShowWindow $InstallerWindowPage 8
-    SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 1 0
     ShowWindow $HWNDPARENT 4
     System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i ${JUSTDO_RDW_ATOMIC_REFRESH})i.r0'
   ${EndIf}
@@ -204,7 +203,6 @@ Function InstallerRunWindowMotion
     IntOp $0 $0 & 0xFFF7FFFF
     System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)i.r1'
     ${If} $InstallerMotionKind == "${INSTALLER_MOTION_OPEN}"
-      SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 1 0
       System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i ${JUSTDO_RDW_ATOMIC_REFRESH})i.r0'
     ${EndIf}
     !ifmacrodef InstallerMotionTraceComplete

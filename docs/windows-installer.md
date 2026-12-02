@@ -231,7 +231,15 @@ flow. This preserves user data and re-extracts the new payload only after the
 old uninstaller succeeds. Both interactive and silent setup follow this order.
 Setup does not run the uninstaller after incomplete rollback, an identity
 conflict, or a failed safety check. The timing log records the failed move,
-Windows error, rollback and fallback decision. Setup does not change ACLs,
+Windows error, rollback and fallback decision. After a retryable move fails and
+rollback completes, the publish entry also records the exact source entry and
+the Win32 results of opening the source for delete access and the destination
+parent for add access. If a sampled file reports a sharing error, the log
+includes its relative path and the first candidate process name and PID
+reported by Windows Restart Manager, when available. The probe samples up to
+96 descendants, skips reparse points, and has a 2.5-second deadline. The log reports
+processes using the sampled file as candidates. An empty, unavailable, or
+timed-out lookup leaves the cause undetermined. Setup does not change ACLs,
 disable endpoint security, or terminate unrelated programs.
 During staging, setup also guards the installed legacy uninstaller image from
 being opened for execution. The released legacy uninstaller itself is unchanged.
@@ -290,6 +298,9 @@ Windows' animation preference. The entrance explicitly shows the prepared child
 page before fading, since NSIS normally shows it after the SHOW callback. It runs
 once on the combined setup page, or writing when setup is skipped. Scope changes
 and entry into writing do not replay the window movement or fade.
+When switching pages in the same window, setup lays out the new child before
+revealing it and repainting. The top-level window stays visible throughout
+layout, keeping its taskbar button available.
 
 Exit runs once from successful completion, failed-result dismissal or the
 existing confirmed user-abort callback, before the native dialog is destroyed.
@@ -393,9 +404,10 @@ transition merely from the elapsed time or the requested animation values.
 The separate `tests/packaging/nsis-setup-presentation.test.ts` opt-in native fixture
 exercises one combined setup page, per-scope drafts, invalid input, native Browse,
 upgrade locking, forced scope and accepted/cancelled elevation handoff. It checks
-direct entry into writing, decoration cleanup, skipped setup and silent UI
-absence, rendered heading/mark pixels and saved screenshots. It substitutes isolated account/elevation
-ports and never installs the application or requests administrator credentials.
+direct entry into writing, top-level visibility during progress page layout,
+decoration cleanup, skipped setup, silent UI absence, rendered heading and mark
+pixels, and saved screenshots. It substitutes isolated account/elevation ports
+and never installs the application or requests administrator credentials.
 
 ### Previous-version removal failures
 

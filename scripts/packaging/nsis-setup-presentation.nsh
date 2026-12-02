@@ -286,7 +286,6 @@ Function InstallerSetupReveal
   Push $0
   StrCpy $InstallerWindowPage $InstallerSetupPage
   Call InstallerPresentationOpenMotion
-  SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 1 0
   ShowWindow $InstallerSetupPage 8
   ShowWindow $HWNDPARENT 4
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0185)i.r0'
@@ -297,7 +296,6 @@ FunctionEnd
 ; its real controls also handles Back navigation and a changed installation mode.
 Function InstallerSetupPrepare
   !insertmacro InstallerSetupSave
-  SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 0 0
   Call InstallerSetupDestroy
   StrCpy $InstallerSetupNextImage "0"
   StrCpy $InstallerSetupBackImage "0"

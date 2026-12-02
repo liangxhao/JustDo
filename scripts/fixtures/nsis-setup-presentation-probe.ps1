@@ -612,6 +612,7 @@ foreach($case in $cases){
       Native-Command $window 1
       Wait-Page 'progress'
       Assert-Condition ($pageState[1] -eq '1') 'Installation passed through another scope or directory page.'
+      Assert-Condition ($pageState[13] -eq '1') 'The installer window became invisible during progress page layout.'
       if($watching){
         $transient=[InstallerSetupProbe]::EndRectangleWatch()
         $watching=$false

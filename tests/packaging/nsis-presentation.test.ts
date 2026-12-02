@@ -43,7 +43,6 @@ describe.runIf(process.platform === 'win32' && existsSync(compiler)
         '!define JUSTDO_LANG_SIMPCHINESE 2052',
         '!define JUSTDO_LANG_TRADCHINESE 1028',
         '!define JUSTDO_WM_SETTEXT 0x000C',
-        '!define JUSTDO_WM_SETREDRAW 0x000B',
         '!define JUSTDO_RDW_ATOMIC_REFRESH 0x0185',
         '!define JUSTDO_PBM_SETRANGE32 0x0406',
         '!define JUSTDO_PBM_SETPOS 0x0402',

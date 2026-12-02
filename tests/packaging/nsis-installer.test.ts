@@ -1489,8 +1489,6 @@ describe('Windows installer presentation', () => {
     );
     expect(pageShow).toContain('GetDlgItem $0 $JustDoInstFilesPage 1004\n  ShowWindow $0 0');
     expect(pageShow).toContain('msctls_progress32');
-    expect(pageShow).toContain('SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 0 0');
-    expect(pageShow).toContain('SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 1 0');
     expect(pageShow).toContain('user32::RedrawWindow');
     expect(pageShow).not.toContain('Call JustDoCheckAppRunning');
     expect(nsisScript).toContain('SendMessage $JustDoProgressBar ${JUSTDO_PBM_SETMARQUEE} 0 0');

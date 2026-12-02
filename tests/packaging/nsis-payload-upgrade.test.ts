@@ -97,7 +97,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
         holder.once('exit', () => onError(new Error('File lock helper exited before becoming ready.')));
         holder.stdout.once('data', () => { clearTimeout(timeout); resolve(); });
       });
-      return release;
+      return { release, pid: holder.pid };
     } catch (error) {
       await release();
       throw error;
@@ -286,7 +286,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
   }, 20_000);
 
   it('retains the registered uninstaller for a retry when the launcher cannot be removed', async () => {
-    const release = await lockFile(path.join(root, executable));
+    const { release } = await lockFile(path.join(root, executable));
     try {
       invoke('RemoveManagedPayload', 2);
       expect(readFileSync(path.join(root, uninstaller), 'utf8')).toBe(oldVersion);
@@ -378,7 +378,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     invoke('Prepare');
     makePayload(incoming, newVersion);
     invoke('Publish');
-    const release = await lockFile(path.join(backup, executable));
+    const { release } = await lockFile(path.join(backup, executable));
     try {
       invoke('Clean', 13, newVersion);
       invoke('Recover', 13);
@@ -398,9 +398,17 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     invoke('Prepare');
     makePayload(incoming, newVersion);
     const stagedResources = statSync(path.join(incoming, 'resources'), { bigint: true }).ino;
-    const release = await lockFile(path.join(root, marker));
+    const lockedDirectory = path.join(root, 'resources', '子目录');
+    mkdirSync(lockedDirectory);
+    const lockedFile = path.join(lockedDirectory, 'runtime.dat');
+    writeFileSync(lockedFile, oldVersion);
+    const { release, pid } = await lockFile(lockedFile);
     try {
-      expect(invoke('Publish', 14)).toMatch(/step=backup-previous-payload message=win32=(5|32|33) rollback=restored/);
+      const detail = invoke('Publish', 14);
+      expect(detail).toMatch(/step=backup-previous-payload message=win32=(5|32|33) rollback=restored/);
+      expect(detail).toContain('rename-entry="resources" source-delete-win32=0 destination-add-win32=0');
+      expect(detail).toContain('blocked-file="resources/\\u5b50\\u76ee\\u5f55/runtime.dat"');
+      expect(detail).toContain('file-user-pid=' + pid + ' file-user-name=');
       expect(readFileSync(path.join(root, marker), 'utf8')).toBe(oldVersion);
       expect(readFileSync(path.join(root, executable), 'utf8')).toBe(oldVersion);
       expect(readFileSync(path.join(incoming, marker), 'utf8')).toBe(newVersion);
@@ -417,7 +425,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     invoke('Prepare');
     makePayload(incoming, newVersion);
     writeFileSync(path.join(incoming, 'new-runtime.dat'), 'bundled');
-    const release = await lockFile(path.join(root, marker));
+    const { release } = await lockFile(path.join(root, marker));
     try {
       invoke('Publish', 14);
     } finally {
@@ -433,7 +441,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     invoke('Prepare');
     makePayload(incoming, newVersion);
     const releaseSignal = path.join(fixture, 'release-lock');
-    const release = await lockFile(path.join(root, marker), releaseSignal);
+    const { release } = await lockFile(path.join(root, marker), releaseSignal);
     try {
       const result = await new Promise<{ code: number | null; detail: string }>((resolve, reject) => {
         const publishing = spawn(powershell, helperArguments('Publish'), { windowsHide: true });
@@ -450,6 +458,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
       });
       expect(result.code, result.detail).toBe(0);
       expect(result.detail).toMatch(/rename-retry win32=(5|32|33)/);
+      expect(result.detail).not.toContain('rename-entry=');
       expect(readFileSync(path.join(root, marker), 'utf8')).toBe(newVersion);
       invoke('Clean', 0, newVersion);
     } finally {
@@ -588,12 +597,12 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
       expect(readFileSync(path.join(root, authentication), 'utf8')).toBe(newVersion);
 
       makePayload(root, oldVersion);
-      const release = await lockFile(path.join(root, 'resources', 'app.asar'));
+      const { release, pid } = await lockFile(path.join(root, 'resources', 'app.asar'));
       try {
         const conventional = await new Promise<number | null>((resolve, reject) => {
           const instance = spawn(setup, [], { windowsHide: true });
           let watcher: ReturnType<typeof setInterval>;
-          const timeout = setTimeout(() => instance.kill(), 25_000);
+          const timeout = setTimeout(() => instance.kill(), 35_000);
           watcher = setInterval(() => {
             if (existsSync(fallbackMarker)) {
               clearInterval(watcher);
@@ -606,6 +615,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
         expect(conventional).toBe(0);
         const output = readFileSync(diagnostics, 'utf8');
         expect(output.match(/phase=payload-upgrade-publish result=14 /g)).toHaveLength(2);
+        expect(output).toMatch(new RegExp('blocked-file="resources/app\\.asar" file-user-count=\\d+ file-user-pid=' + pid + ' '));
         expect(output).toContain('phase=payload-upgrade-fallback-start');
         expect(output).toContain('fixture-conventional-upgrade');
         expect(readFileSync(path.join(root, executable), 'utf8')).toBe(newVersion);
@@ -616,5 +626,5 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     } finally {
       spawnSync('reg.exe', ['delete', 'HKCU\\' + key, '/f', '/reg:64'], { windowsHide: true, stdio: 'ignore' });
     }
-  }, 55_000);
+  }, 65_000);
 });

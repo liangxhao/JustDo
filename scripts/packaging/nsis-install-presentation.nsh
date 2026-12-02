@@ -573,7 +573,8 @@ Function InstallerPresentationShow
   Push $R3
   Push $R4
   Push $R5
-  SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 0 0
+  ; NSIS keeps the new child page hidden through layout. Disabling redraw on
+  ; the top-level window would clear WS_VISIBLE and can drop its taskbar button.
   FindWindow $JustDoInstFilesPage "#32770" "" $HWNDPARENT
   GetDlgItem $JustDoInstallLog $JustDoInstFilesPage 1016
   GetDlgItem $JustDoShowLogButton $JustDoInstFilesPage 1027
@@ -980,7 +981,7 @@ Function InstallerPresentationShow
   System::Call '$PLUGINSDIR\installer-clock.dll::Start(p $InstallerElapsed, i $InstallerPresentationStarted, w r0)i.s'
   Pop $InstallerClockActive
   Call InstallerPresentationOpenMotion
-  SendMessage $HWNDPARENT ${JUSTDO_WM_SETREDRAW} 1 0
+  ShowWindow $JustDoInstFilesPage 8
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i ${JUSTDO_RDW_ATOMIC_REFRESH})i.r0'
   ClearErrors
   Pop $R5
