@@ -13,6 +13,7 @@ const { transform: transformProviderRetry } = require('../../../../scripts/patch
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
 const textOwner = path.join(runtime, TARGETS.text);
 const displayOwner = path.join(runtime, TARGETS.display);
+const admissionOwner = path.join(runtime, TARGETS.admission);
 const runnerOwner = path.join(runtime, TARGETS.runner);
 
 async function loadToolCallSanitizer() {
@@ -77,7 +78,7 @@ function finalizerCase(outcome: 'answered' | 'empty', cancelBeforeDelivery = fal
   return { completion, run, fallback, finalAssistant };
 }
 
-describe.skipIf(!required && ![textOwner, displayOwner, runnerOwner].every(fs.existsSync))('native settled output cutoff', () => {
+describe.skipIf(!required && ![textOwner, displayOwner, admissionOwner, runnerOwner].every(fs.existsSync))('native settled output cutoff', () => {
   it('removes a standalone transport opener while retaining Markdown code and explanatory text', async () => {
     const sanitize = await loadToolCallSanitizer();
     expect(sanitize(' <tool_call>\n')).toBe('');
@@ -105,6 +106,86 @@ describe.skipIf(!required && ![textOwner, displayOwner, runnerOwner].every(fs.ex
       expect(shouldDrop({ ...marker, ...control })).toBe(false);
     }
     expect(marker.content).toBe('<tool_call>');
+  });
+
+  it.each(['stop', 'length'])('admits a tool-free summary when the completed assistant has only reasoning (%s)', stopReason => {
+    const original = fs.readFileSync(admissionOwner, 'utf8');
+    const readText = ({ content }: { content: { type: string; text?: string }[] }) =>
+      content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+    const payloadMetadata = new WeakMap<object, object>();
+    const read = (source: string) => {
+      const functions = [
+        'resolveCurrentAttemptAssistant', 'hasAsyncActivity', 'readSettledToolCalls', 'resolveSettledToolBatchEvidence',
+        'readAssistantSnapshotText', 'hasComposedVisibleAnswerAfterSettledTools', OWNERS.deliveryCount,
+        'joinAssistantTexts', 'isIncompleteTerminalAssistantTurn', 'classifyAssistantTurn',
+        'resolveIncompleteTurnPayloadText', OWNERS.admission,
+      ];
+      return runInNewContext([
+        ...functions.map(name => functionRange(source, name).text),
+        `({ admit: ${OWNERS.admission}, countDelivery: ${OWNERS.deliveryCount}, warning: resolveIncompleteTurnPayloadText })`,
+      ].join('\n'), {
+        SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION: 'Use the saved results. Tools are unavailable in this step.',
+        resolveRawAssistantAnswerText: readText,
+        extractEmbeddedAssistantText: readText,
+        getReplyPayloadMetadata: (payload: object) => payloadMetadata.get(payload),
+        parseReplyDirectives: (text: string) => ({ text }),
+        assessLastAssistantMessage: () => 'incomplete-text',
+        hasAttemptTerminalState: () => false,
+        hasAcceptedSessionSpawn: () => false,
+        hasCompletionMessageSessionSpawn: () => false,
+        resolveSourceReplyDelivery: () => 'missing',
+        shouldApplyNonVisibleTurnRetryGuard: () => true,
+        projectAgentRunAttemptTerminal: () => ({}),
+        renderAgentHarnessPreflightUserMessage: () => undefined,
+      });
+    };
+    const assistant = { role: 'assistant', stopReason, content: [
+      { type: 'thinking', thinking: 'Check what the write accomplished.', thinkingSignature: 'fixture-signature' },
+    ] as { type: string; thinking?: string; thinkingSignature?: string; text?: string }[] };
+    const input = {
+      allowEmptyStopContinuation: true, payloadCount: 0, aborted: false, timedOut: false,
+      attempt: {
+        currentAttemptCompletedAssistant: assistant, assistantTexts: [],
+        messagesSnapshot: [
+          { role: 'user', content: 'Save the note.' },
+          { role: 'toolResult', toolCallId: 'write-note', toolName: 'write', content: 'Note saved.' },
+        ],
+        terminal: { kind: 'ok' },
+        toolMetas: [{ toolCallId: 'write-note', toolName: 'write', replaySafe: false }],
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        replayMetadata: { hadPotentialSideEffects: true },
+      },
+    };
+    const reasoning = { text: 'Check what the write accomplished.', isReasoning: true };
+    const payloads = { attempt: input.attempt, payloads: [reasoning] };
+    const patched = transform(original, 'admission');
+    if (patched !== original) {
+      const before = read(original);
+      expect(before.admit(input)).toBeNull();
+      expect(before.countDelivery(payloads)).toBe(1);
+      expect(before.warning(input)).toBe(
+        "⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying.",
+      );
+    }
+    const after = read(patched);
+    const payloadCount = after.countDelivery(payloads);
+    expect(payloadCount).toBe(0);
+    expect(after.admit({ ...input, payloadCount })).toContain('Tools are unavailable');
+    const media = { ...reasoning, mediaUrls: ['/fixture/saved-result.png'] };
+    const reply = { text: 'The note was saved.' };
+    const delivered = { ...reasoning };
+    payloadMetadata.set(delivered, { hostNotice: true });
+    for (const payload of [reply, media, delivered]) {
+      const payloadCount = after.countDelivery({ ...payloads, payloads: [payload] });
+      expect(payloadCount).toBe(1);
+      expect(after.admit({ ...input, payloadCount })).toBeNull();
+    }
+    expect(after.admit({ ...input, attempt: { ...input.attempt, itemLifecycle: {
+      startedCount: 1, completedCount: 0, activeCount: 1,
+    } } })).toBeNull();
+    expect(after.admit({ ...input, attempt: { ...input.attempt, currentAttemptCompletedAssistant: {
+      ...assistant, content: [{ type: 'text', text: 'The note was saved.' }],
+    } } })).toBeNull();
   });
 
   it('uses the settled evidence for one summary without changing the incomplete result to success', async () => {
@@ -139,7 +220,7 @@ describe.skipIf(!required && ![textOwner, displayOwner, runnerOwner].every(fs.ex
   });
 
   it('verifies compiled source and rejects a partial cutoff projection', () => {
-    for (const [kind, owner] of [['text', textOwner], ['display', displayOwner], ['runner', runnerOwner]]) {
+    for (const [kind, owner] of [['text', textOwner], ['display', displayOwner], ['admission', admissionOwner], ['runner', runnerOwner]]) {
       const patched = transform(fs.readFileSync(owner, 'utf8'), kind);
       expect(transform(patched, kind)).toBe(patched);
       expect(() => verifyCurrent(transformSync(patched, { format: 'esm', target: 'node24' }).code, kind, false)).not.toThrow();

@@ -34,7 +34,11 @@ const IMPORTS = {
   loop: ['import { n as isBuiltInOpenClawAgentHarness } from "./builtin-openclaw-Ci5YBsOb.mjs";'],
 };
 const KIND = 'settled-finalization-provider-retry';
-const retryEligible = input => `terminalFallbackAllowed && !terminalFailed && isBuiltInOpenClawAgentHarness(${input}.finalization.harness)`;
+// The native attempt owner only captures this transcript for a transient provider interruption.
+// This budget check runs after the native finalizer has proved tool settlement and reply custody.
+const retryEligible = input => `terminalFallbackAllowed &&
+  (!terminalFailed || ${input}.initial.attempt.settledTurnFinalizationContext?.source === "openclaw-transcript") &&
+  isBuiltInOpenClawAgentHarness(${input}.finalization.harness)`;
 const configuredRetryCount = input =>
   `${input}.finalization.preparedAttempt.config?.plugins?.entries?.["runtime-services"]?.config?.settledFinalizationMaxRetries`;
 const attemptLimit = `finalizationProviderRetryAllowed

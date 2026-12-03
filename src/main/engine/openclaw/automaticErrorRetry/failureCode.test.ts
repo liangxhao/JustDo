@@ -124,8 +124,10 @@ describe('exact native retry error code reader', () => {
     expect(await readAutomaticErrorRetryFailureCode({ request }, binding, { ...receipt, error })).toBeNull();
   });
 
-  it('selects reply recovery only from a settled native error marked as exhausted', async () => {
-    const error = "Your request couldn't be completed: Agent couldn't generate a response. Please try again.";
+  it.each([
+    "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Please try again.",
+    "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying.",
+  ])('selects reply recovery only from a settled native error marked as exhausted (%s)', async error => {
     const native = { phase: 'error', executionSettled: true, stopReason: 'error', error };
     const observedFailureCode = readNativeRetryFailureCode({ ...native, replyGenerationExhausted: true }, binding.nativeSessionId);
     expect(observedFailureCode).toBe(REPLY_GENERATION_EXHAUSTED_CODE);

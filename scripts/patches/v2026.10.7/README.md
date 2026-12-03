@@ -78,7 +78,7 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [045-midturn-truncation-progress.cjs](045-midturn-truncation-progress.cjs) | — | route a hard overflow to native compaction when durable tool-result truncation made no change. | upstream #199636 or equivalent no-progress handling is installed. |
 | [046-settled-finalization-provider-retry.cjs](046-settled-finalization-provider-retry.cjs) | — | recover empty output and temporary provider failures inside built-in tool-free finalization using the configured retry budget. | native finalization supplies equivalent bounded recovery. |
 | [047-settled-finalization-prepared-history.cjs](047-settled-finalization-prepared-history.cjs) | — | retain the source attempt's smaller prepared history in the tool-free finalizer. | upstream #186288 or equivalent prepared finalization history is installed. |
-| [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | summarize settled tools after a bare transport opener and retain the original output-limit failure. | upstream #174376 and #182231 or equivalent behavior is installed. |
+| [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | summarize settled tools after a reasoning-only reply or bare transport opener and retain the original output-limit failure. | upstream #174376, #182231 and #194896 or equivalent behavior is installed. |
 | [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
 | [050-harness-workspace-file-access.cjs](050-harness-workspace-file-access.cjs) | — | admit a host-only harness with exact enforcement of configured workspace file access. | native preparation and invocation recognize an equivalent typed file policy capability. |
 | [051-settled-tool-continuation.cjs](051-settled-tool-continuation.cjs) | — | use ordinary empty-reply recovery after a blank stop with proven settled tool results. | native recovery retains tools after settled reads and writes and publishes exhaustion on another blank stop. |
@@ -135,7 +135,7 @@ The following paths were returned by a clean application on the pristine target.
 | 045 | `dist/builtin-openclaw-Ci5YBsOb.mjs` |
 | 046 | `dist/settled-turn-finalization-result-36KdhcIS.mjs`, `dist/builtin-openclaw-Ci5YBsOb.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
 | 047 | `dist/builtin-openclaw-Ci5YBsOb.mjs` |
-| 048 | `dist/assistant-visible-text-BmBadD-q.mjs`, `dist/chat-display-projection.core-B4GjbqxA.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
+| 048 | `dist/assistant-visible-text-BmBadD-q.mjs`, `dist/chat-display-projection.core-B4GjbqxA.mjs`, `dist/builtin-openclaw-Ci5YBsOb.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
 | 049 | `dist/agents-models-skills-Bqpau12X.mjs`, `dist/skills-Y9xSqBdN.mjs` |
 | 050 | `dist/execution-environment-vhGltHa_.mjs`, `dist/config-contracts-Db6WHFol.d.ts` |
 | 051 | `dist/embedded-agent-DAqZgJpR.mjs` |
@@ -671,10 +671,12 @@ retry onward. The original run's signal cancels the wait. The minimum delay
 covers the existing five-second maximum for eligible provider Retry-After hints.
 The loop rechecks active authority and existing delivery after waiting, then uses
 a concise corrective prompt on the next request. Custom harnesses retain the
-native empty answer limit. Explicit
+native empty answer limit. The same budget applies when the original
+post-tool turn failed and the native built-in runner captured its isolated
+finalization transcript for a transient transport failure. Native tool
+settlement and reply admission still govern entry to the loop. Explicit
 provider refusal, auth, billing, rate limiting, timeouts, cancellation and
-partial output retain their existing paths. Already failed original turns
-retain their existing failure policy.
+partial output retain their existing paths.
 
 The isolated retry loop publishes the existing `run_status/retrying` event on
 its admitted run immediately before each real wait. It uses that run's
@@ -751,12 +753,18 @@ rule filters a standalone cutoff opener from chat display before the native
 anchored delivery check can count it as an answer. The raw transcript, actual
 delivery, media and Markdown code retain their existing ownership. Finalizer
 admission still requires native tool settlement and current reply ownership.
+The required-reply alternative in #174376 accepts a completed assistant with
+only reasoning when the current assistant slot was lost during projection.
+It uses the native completed item counts and tool activity evidence to admit
+the tool-free summary after either a normal or length stop.
+The delivery count from upstream #194896 excludes standalone displayed
+reasoning and retains authored replies, media, speech and delivery metadata.
 
 For an admitted output-limit finalizer, the native restricted request asks for
 only the work established by existing results. The native terminal retains
 `error` and `length` even when an authored summary is available, and the summary
-includes a cutoff notice. Two empty summaries retain the same failure without a
-synthetic success. Cancellation and the existing receiver's delivery authority
+includes a cutoff notice. Exhausting the configured summary attempts retains
+the same failure. Cancellation and the existing receiver's delivery authority
 still govern publication. Public hooks and the host retry cannot change the
 source reply classification or the existing tool-free terminal owner.
 
@@ -780,7 +788,14 @@ The locked Gateway can receive a normal model stop with no answer after a succes
 
 The built-in runner uses ordinary empty-reply recovery when it owes a reply, the current model stops blank, and native finalization admits its completed tool batch. Recovery uses the native transcript and current tool permissions for both reads and writes. The native outer run and empty-reply budgets govern same-run dispatch. The native writer suppresses persistence of the internal prompt as a user turn. The existing run records that continuation started so native retries during preparation cannot lose it. If the continuation stops blank with no further tool work and the reply remains due, or finishes another eligible tool batch and stops blank, the existing terminal path publishes reply exhaustion. Progress before a tool call continues to use native delivery evidence.
 
-The decision uses the original admitted run's settlement and delivery evidence, which public hooks cannot access at this point. Once the run settles with 031's reply-exhaustion marker, Main uses its existing continuation rule and budget. Patch 051 uses the built-in harness binding provided by 046. [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the read-only case. Remove 051 once the locked runtime also covers successful writes and repeated blank stops in the same way.
+The directly following attempt can also exhaust recovery on a blank `toolUse`
+with no structured call. This case requires successful tool results on the
+first outer attempt, no compaction in either attempt, and native confirmation
+that the continuation produced no new tool activity, pending delivery, or
+possible effects. The 031 marker uses that proof. Main resumes from the saved
+request and asks the model to verify the existing outcomes before acting.
+
+The decision uses the original admitted run's settlement and delivery evidence, which public hooks cannot access at this point. Once the run settles with 031's reply-exhaustion marker, Main uses its existing continuation rule and budget. Patch 051 uses the built-in harness binding provided by 046. [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the read-only case. Remove 051 when the locked runtime also covers successful writes, repeated blank stops and the verified missing-call continuation.
 
 An isolated Gateway replay issued a successful write, a blank stop and a second blank stop with no new tool work. The production retry coordinator received the original run's exhaustion marker. Its first successor executed two identical writes requested by the model, stopped blank twice and published the same failure. Its second successor returned an answer in the same physical session. All eight model requests offered the write tool. The transcript retained three write results and one user turn. The probe used a local fixture model and the Gateway source graph.
 

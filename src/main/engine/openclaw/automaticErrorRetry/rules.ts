@@ -52,7 +52,7 @@ export const AUTOMATIC_ERROR_RETRY_RULES: readonly AutomaticErrorRetryRule[] = [
   {
     id: 'reply-generation-exhausted',
     errorCodes: [REPLY_GENERATION_EXHAUSTED_CODE],
-    fixedPrompt: CONTINUE_SAVED_TASK,
+    fixedPrompt: CONTINUE_SAVED_INPUT_PROMPT,
   },
 ];
 

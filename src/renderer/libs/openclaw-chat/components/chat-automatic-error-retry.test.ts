@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
 
+import { ChatController } from '../gateway/chat-controller';
 import type { AssistantTurn } from '../model/chat-transcript-state';
 import type { JustDoChatElement } from './justdo-chat';
 
@@ -155,6 +156,72 @@ test('holds a bound native error preview and reveals the same exact text when it
     await chat.updateComplete;
     expect(chat.shadowRoot!.textContent).toContain(text);
   } finally {
+    Object.defineProperty(window, 'electron', { configurable: true, value: original });
+  }
+});
+
+test('hides the superseded Gateway failure under the managed session alias', async () => {
+  const diagnostic = "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Please try again.";
+  const completed = receipt(Disposition.Superseded, Phase.Completed);
+  const originalRun = completed.runs[0];
+  completed.runs.push({
+    ...originalRun, runId: 'successor', clientTurnId: 'successor', attempt: 1, disposition: Disposition.Final,
+  });
+  let publish!: (value: AutomaticErrorRetryPresentation) => void;
+  const original = window.electron;
+  Object.defineProperty(window, 'electron', { configurable: true, value: {
+    ...original,
+    cowork: {
+      ...original?.cowork,
+      getAutomaticErrorRetry: async () => ({ success: true, presentations: [] }),
+      onAutomaticErrorRetryChanged: (callback: typeof publish) => { publish = callback; return () => {}; },
+    },
+  } });
+  const controller = new ChatController();
+  try {
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.productSessionId = 'product';
+    chat.controller = controller;
+    const failure = {
+      role: 'custom', customType: 'run-failed-before-reply', content: diagnostic, display: true, timestamp: 4,
+      __openclaw: { id: 'failure-entry', seq: 4, runId: 'native-run' },
+    };
+    const otherFailure = {
+      ...failure, content: 'A different run failed.', timestamp: 2,
+      __openclaw: { id: 'different-entry', seq: 2, runId: 'different-run' },
+    };
+    const messages = [
+      { role: 'user', content: 'Earlier task', timestamp: 1, __openclaw: { id: 'earlier-task', seq: 1 } },
+      otherFailure,
+      { role: 'user', content: 'Current task', timestamp: 3, __openclaw: { id: 'current-task', seq: 3 } },
+      failure,
+      { role: 'assistant', content: 'The task is complete.', timestamp: 5,
+        __openclaw: { id: 'answer-entry', seq: 5, runId: 'successor' } },
+    ];
+    controller.state.sessionKey = 'justdo:product';
+    controller.state.connected = true;
+    controller.state.client = { generation: 1, stop() {}, request: async () => ({
+      messages, sessionId: 'native-session', hasMore: false,
+      sessionInfo: { sessionId: 'native-session', activeLeafEntryId: 'answer-entry', activeRunIds: [] },
+    }) } as never;
+    await controller.loadHistory();
+    document.body.append(chat);
+    await chat.updateComplete;
+    const root = chat.shadowRoot!;
+    await vi.waitFor(() => expect(root.textContent?.includes(diagnostic)).toBe(true));
+
+    publish(completed);
+    await chat.updateComplete;
+    expect(root.textContent?.includes(diagnostic)).toBe(false);
+
+    await controller.loadHistory();
+    await chat.updateComplete;
+    expect(root.textContent?.includes('The task is complete.')).toBe(true);
+    expect(root.textContent?.includes(otherFailure.content)).toBe(true);
+    expect(root.textContent?.includes(diagnostic)).toBe(false);
+    expect(controller.getLoadedMessages()).toContainEqual(failure);
+  } finally {
+    controller.disconnect();
     Object.defineProperty(window, 'electron', { configurable: true, value: original });
   }
 });

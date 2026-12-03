@@ -1,10 +1,10 @@
 'use strict';
 
-// Capability: recover a tool-free summary after completed tools and an output-limit cut-off.
+// Capability: recover a tool-free summary after completed tools and a non-visible response.
 // Target: locked openclaw@2026.10.7 visible text and built-in settled finalization.
-// Scope: a standalone tool-call opener outside Markdown code and the existing admitted finalizer.
+// Scope: reasoning-only stops and a standalone tool-call opener outside Markdown code.
 // Safety: preserve settled tool receipts, cancellation, delivery ownership and the original length interruption.
-// Remove when: upstream #174376 and #182231 or equivalent behavior are installed.
+// Remove when: upstream #174376, #182231 and #194896 or equivalent behavior is installed.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,11 +16,14 @@ const { collect, functionRange, one, parse, same } = require('./prepared-read-pa
 const TARGETS = {
   text: 'dist/assistant-visible-text-BmBadD-q.mjs',
   display: 'dist/chat-display-projection.core-B4GjbqxA.mjs',
+  admission: 'dist/builtin-openclaw-Ci5YBsOb.mjs',
   runner: 'dist/embedded-agent-DAqZgJpR.mjs',
 };
 const OWNERS = {
   text: 'stripToolCallXmlTagsInternal',
   display: 'shouldDropAssistantHistoryMessage',
+  admission: 'resolveSettledToolTerminalContinuationInstruction',
+  deliveryCount: 'countSettledTurnDeliveryPayloads',
   finalizer: 'prepareTerminalWithSettledTurnFinalization',
   completion: 'completeEmbeddedRun',
 };
@@ -32,6 +35,9 @@ const NOTICE = '⚠️ The model was cut off at its output token limit. Some wor
 const noticePayload = `setReplyPayloadMetadata({ text: ${JSON.stringify(NOTICE)}, isError: true, isStatusNotice: true }, { hostNotice: true })`;
 const textGuard = (text, regions, insideCode = 'isInsideCode') => `if (/^\\s*<tool_call>\\s*$/i.test(${text}) && !${insideCode}(${text}.indexOf("<"), ${regions})) return "";`;
 const displayGuard = (entry, message, text, sanitize = 'stripToolCallXmlTags') => `if (typeof ${text} === "string" && ${entry}.stopReason === "length" && /^\\s*<tool_call>\\s*$/i.test(${text}) && ${sanitize}(${text}) === "" && !hasAssistantDisplayableNonTextContent(${message}) && !hasTranscriptMediaFacts(${entry})) return true;`;
+const payloadDelivery = (params, payload) => `Object.entries(${payload})
+  .some(([key, value]) => key !== "text" && key !== "isReasoning" && value !== void 0 && value !== false) ||
+  ${payload}.isReasoning !== true && (!text || !${params}.attempt.assistantTexts.some((candidate) => candidate.trim() === text))`;
 const summarize = attempt => `outputLimitCutoff && finalizationOutcome === "answered" ? resolveFinalAssistantVisibleText(${attempt}.currentAttemptCompletedAssistant ?? ${attempt}.currentAttemptAssistant) : void 0`;
 const requireAuthoredSummary = 'if (outputLimitCutoff && (!cutoffSummary || isSilentReplyText(cutoffSummary))) finalizationOutcome = "failed";';
 const outcome = initial => `outputLimitCutoff ? {
@@ -56,6 +62,19 @@ function editDisplay(source) {
   return `${DISPLAY_IMPORT}\n` + changeOwner(source, OWNERS.display, text => replace(text,
     /const text = extractAssistantTextForSilentCheck\(message\);/u,
     `$&\n\t${displayGuard('entry', 'message', 'text')}`));
+}
+
+function editAdmission(source) {
+  // Upstream #174376 uses the completed assistant if the projected current slot is absent.
+  const admitted = changeOwner(source, OWNERS.admission, owner => {
+    const selected = replace(owner, /attempt\.currentAttemptAssistant\?\.stopReason === "stop"/u,
+      '(assistantState.assistant?.stopReason === "stop" || assistantState.assistant?.stopReason === "length")');
+    return replace(selected, /assistantState\.emptyResponse\);/u, 'assistantState.visibleText.length === 0);');
+  });
+  // Upstream #194896 excludes reasoning shown on its own, while retaining actual delivery evidence.
+  return changeOwner(admitted, OWNERS.deliveryCount, owner => replace(owner,
+    /return Object\.entries\(payload\)\.some\(\(\[key, value\]\) => key !== "text" && value !== void 0 && value !== false\) \|\| !text \|\| !params\.attempt\.assistantTexts\.some\(\(candidate\) => candidate\.trim\(\) === text\);/u,
+    `return ${payloadDelivery('params', 'payload')};`));
 }
 
 function editRunner(source) {
@@ -106,6 +125,36 @@ function verifyDisplay(source, raw) {
     /^stripToolCallXmlTags\d*$/u.test(node.expression.getText(tree))), 'authored output marker sanitizer').expression.getText(tree);
   if (canonicalStatement(statements[5].getText(tree)) !== canonicalStatement(displayGuard(entry, message, text, sanitize)))
     throw new Error('delivery projection must exclude only a cutoff marker without visible media');
+}
+
+function verifyAdmission(source) {
+  const tree = parse(functionRange(source, OWNERS.admission).text);
+  const owner = tree.statements[0];
+  const params = owner.parameters[0].name.getText(tree);
+  const branch = one(collect(owner, node => ts.isVariableDeclaration(node) &&
+    node.name.getText(tree) === 'emptyStopAfterSettledTools'), 'settled reply admission');
+  const condition = branch.initializer.getText(tree).replace(/\bhasAcceptedSessionSpawn\d+\b/gu, 'hasAcceptedSessionSpawn');
+  const expected = `Boolean(${params}.allowEmptyStopContinuation &&
+    (assistantState.assistant?.stopReason === "stop" || assistantState.assistant?.stopReason === "length") &&
+    attempt.toolMetas.length > 0 && attempt.toolMetas.every((tool) => tool.isError !== true && tool.asyncStarted !== true) &&
+    attempt.itemLifecycle.startedCount > 0 && attempt.itemLifecycle.completedCount === attempt.itemLifecycle.startedCount &&
+    attempt.itemLifecycle.activeCount === 0 && !hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) &&
+    assistantState.visibleText.length === 0)`;
+  const gate = one(collect(owner, node => ts.isConditionalExpression(node) &&
+    node.whenFalse.getText(tree) === '!emptyStopAfterSettledTools'), 'settled reply admission use');
+  if (!same(condition, expected) ||
+      !same(gate.getText(tree), 'toolBatchAssistant?.stopReason === "toolUse" ? !allToolsProvenSettled : !emptyStopAfterSettledTools'))
+    throw new Error('non-visible reply recovery must preserve native tool settlement');
+
+  const delivery = parse(functionRange(source, OWNERS.deliveryCount).text);
+  const filter = one(collect(delivery, node => ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'filter'), 'settled reply payload filter');
+  const predicate = filter.arguments[0];
+  const result = predicate?.body?.statements?.at(-1);
+  if (!result || !ts.isArrowFunction(predicate) || !ts.isReturnStatement(result) ||
+      !same(result.expression?.getText(delivery), payloadDelivery(
+        delivery.statements[0].parameters[0].name.getText(delivery), predicate.parameters[0].name.getText(delivery))))
+    throw new Error('standalone reasoning must not count as settled reply delivery');
 }
 
 function verifyRunner(source, raw) {
@@ -159,16 +208,19 @@ function verifyRunner(source, raw) {
 function verifyCurrent(source, kind, raw = true) {
   if (kind === 'text') verifyText(source);
   else if (kind === 'display') verifyDisplay(source, raw);
+  else if (kind === 'admission') verifyAdmission(source);
   else verifyRunner(source, raw);
 }
 
 function transform(source, kind) {
-  const marker = kind === 'runner' ? 'outputLimitCutoff' : '^\\s*<tool_call>\\s*$';
+  const marker = kind === 'runner' ? 'outputLimitCutoff'
+    : kind === 'admission' ? 'assistantState.visibleText.length === 0);' : '^\\s*<tool_call>\\s*$';
   if (source.includes(marker)) {
     verifyCurrent(source, kind);
     return source;
   }
-  const result = kind === 'text' ? editText(source) : kind === 'display' ? editDisplay(source) : editRunner(source);
+  const edits = { text: editText, display: editDisplay, admission: editAdmission, runner: editRunner };
+  const result = edits[kind](source);
   verifyCurrent(result, kind);
   return result;
 }

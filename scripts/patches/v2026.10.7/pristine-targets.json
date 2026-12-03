@@ -446,6 +446,7 @@
       "targets": [
         "dist/assistant-visible-text-BmBadD-q.mjs",
         "dist/chat-display-projection.core-B4GjbqxA.mjs",
+        "dist/builtin-openclaw-Ci5YBsOb.mjs",
         "dist/embedded-agent-DAqZgJpR.mjs"
       ]
     },

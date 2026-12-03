@@ -7,13 +7,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { replyRecoveryRuntime as runtime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
 
 const { TARGET, PREPARE, TERMINAL, transform } = require('../../../../scripts/patches/v2026.10.7/051-settled-tool-continuation.cjs').__testing;
-const { transformKind: transformReplyResolution } = require('../../../../scripts/patches/v2026.10.7/031-goal-continuation-admission.cjs').__testing;
+const { transformRunner: transformFormatRecovery } = require('../../../../scripts/patches/v2026.10.7/029-tool-call-format-recovery.cjs').__testing;
+const { transform: transformAdmission, transformKind: transformReplyResolution } = require('../../../../scripts/patches/v2026.10.7/031-goal-continuation-admission.cjs').__testing;
 const { transform: transformRetry } = require('../../../../scripts/patches/v2026.10.7/046-settled-finalization-provider-retry.cjs').__testing;
+const { transform: transformCutoff } = require('../../../../scripts/patches/v2026.10.7/048-settled-finalization-output-cutoff.cjs').__testing;
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
 const runner = path.join(runtime, TARGET);
 const harness = path.join(runtime, 'dist/builtin-openclaw-Ci5YBsOb.mjs');
 
-function fixture(toolName: 'read' | 'write', options: { outerBudgetAvailable?: boolean; progress?: boolean } = {}) {
+function fixture(toolName: 'read' | 'write', options: {
+  outerBudgetAvailable?: boolean; progress?: boolean; failedToolResult?: boolean;
+} = {}) {
   const sourceWithExhaustion = transformReplyResolution(fs.readFileSync(runner, 'utf8'), 'replyResolution', runner);
   const runnerSource = transform(transformRetry(sourceWithExhaustion, 'loop'));
   const harnessSource = fs.readFileSync(harness, 'utf8');
@@ -23,7 +27,8 @@ function fixture(toolName: 'read' | 'write', options: { outerBudgetAvailable?: b
   const messagesSnapshot = [
     { role: 'user', content: 'Read the index and then the files it lists.' },
     { role: 'assistant', stopReason: 'toolUse', content: [...progress, { type: 'toolCall', id: 'index', name: toolName }] },
-    { role: 'toolResult', toolCallId: 'index', toolName, content: [{ type: 'text', text: 'other.txt' }] },
+    { role: 'toolResult', toolCallId: 'index', toolName, isError: options.failedToolResult,
+      content: [{ type: 'text', text: 'other.txt' }] },
     terminalAssistant,
   ];
   const replayMetadata = { replaySafe: toolName === 'read', hadPotentialSideEffects: toolName === 'write' };
@@ -43,11 +48,12 @@ function fixture(toolName: 'read' | 'write', options: { outerBudgetAvailable?: b
   }));
   const installPrompt = vi.fn();
   const runParams = { runId: 'run', sessionId: 'session' };
+  let replyDeliveryState: 'missing' | 'delivered' = 'missing';
   const assistantText = (message: { content: { type: string; text?: string }[] }) =>
     message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
   const source = [
     ...[
-      'readSettledToolCalls', 'resolveSettledToolBatchEvidence', 'readAssistantSnapshotText',
+      'isCurrentAttemptReplaySafe', 'readSettledToolCalls', 'resolveSettledToolBatchEvidence', 'readAssistantSnapshotText',
       'hasComposedVisibleAnswerAfterSettledTools', 'countSettledTurnDeliveryPayloads',
     ].map(name => functionRange(harnessSource, name).text),
     functionRange(runnerSource, 'resolveSettledTurnFinalizationRequest').text,
@@ -80,9 +86,11 @@ function fixture(toolName: 'read' | 'write', options: { outerBudgetAvailable?: b
     resolveAdmittedRunActiveAssertion: () => vi.fn(),
     resolveSessionWriterDeliveryAuthority: () => undefined,
     isBuiltInOpenClawAgentHarness: () => true,
-    observeReplyDelivery: async () => 'missing',
-    prepareEmbeddedRunTerminal: ({ attempt: current }: { attempt: typeof attempt }) => ({
-      replyDeliveryState: 'missing', payloadsWithToolMedia: current.assistantTexts.map(text => ({ text })),
+    observeReplyDelivery: async () => replyDeliveryState,
+    prepareEmbeddedRunTerminal: ({ attempt: current, replyDeliveryState }: {
+      attempt: typeof attempt; replyDeliveryState: string;
+    }) => ({
+      replyDeliveryState, payloadsWithToolMedia: current.assistantTexts.map(text => ({ text })),
     }),
     projectAgentRunAttemptTerminal: () => ({}),
     resolveEmptyResponseRetryInstruction: () => null,
@@ -100,23 +108,46 @@ function fixture(toolName: 'read' | 'write', options: { outerBudgetAvailable?: b
     isReplyPayloadTerminalContent: () => true,
     markReplyPayloadForSourceSuppressionDelivery: vi.fn(),
   });
-  const retryState = { emptyResponseAttempts: 0, settledToolContinuationStarted: false };
+  const retryState = {
+    emptyResponseAttempts: 0, settledToolContinuationStarted: false, settledToolContinuationFromFirstAttempt: false,
+  };
+  let attemptsDispatched = 0;
   return {
     summarize, installPrompt, retryState,
-    prepare: ({ newTool = true } = {}) => {
-      const current = newTool ? attempt : {
-        ...attempt, toolMetas: [], assistantTexts: [], itemLifecycle: { startedCount: 0, activeCount: 0, completedCount: 0 },
+    prepare: ({
+      newTool = true, toolUse = false, compactions = 0, contextCompactions = 0,
+      uncertain = false, skippedAttempt = false, structuredCall = false, delivered = false,
+    } = {}) => {
+      attemptsDispatched += skippedAttempt ? 2 : 1;
+      replyDeliveryState = delivered ? 'delivered' : 'missing';
+      const assistant = toolUse ? {
+        ...terminalAssistant, stopReason: 'toolUse',
+        content: structuredCall ? [{ type: 'toolCall', id: 'next-file', name: 'read', arguments: { path: 'other.txt' } }] : [],
+      } : terminalAssistant;
+      const current = {
+        ...attempt, currentAttemptAssistant: assistant, currentAttemptCompletedAssistant: assistant,
+        ...(newTool ? {} : {
+          toolMetas: [], assistantTexts: [],
+          itemLifecycle: { startedCount: 0, activeCount: 0, completedCount: 0 },
+          currentAttemptReplayMetadata: { replaySafe: !uncertain, hadPotentialSideEffects: uncertain },
+        }),
       };
       return prepare({
-        initial: { attempt: current, attemptAssistant: terminalAssistant, terminalState: { outcome: { status: 'ok', stopReason: 'stop' } } },
+        initial: {
+          attempt: current, attemptAssistant: assistant, attemptCompactionCount: compactions,
+          terminalState: { outcome: { status: 'ok', stopReason: assistant.stopReason } },
+        },
         finalization: {
           preparedAttempt: {},
           abortSignal: new AbortController().signal,
           harness: { finalizeSettledTurn: vi.fn() },
           resumedSettledToolTurn: retryState.settledToolContinuationStarted,
+          continuationFromFirstAttempt: retryState.settledToolContinuationFromFirstAttempt,
+          attemptNumber: attemptsDispatched,
           canContinueSettledTools: options.outerBudgetAvailable !== false,
         },
-        terminalBase: { runParams, activeErrorContext: {}, usageAccumulator: {} },
+        terminalBase: { runParams, activeErrorContext: {}, usageAccumulator: {},
+          contextRecoveryState: { autoCompactionCount: contextCompactions } },
       });
     },
     terminal: (prepared: { finalizationOutcome: string }) => terminal({
@@ -130,6 +161,17 @@ function fixture(toolName: 'read' | 'write', options: { outerBudgetAvailable?: b
 }
 
 describe.skipIf(!required && !fs.existsSync(runner))('native post-tool empty-stop continuation', () => {
+  it('keeps tool format recovery verifiable after all terminal patches compose', () => {
+    const native = fs.readFileSync(runner, 'utf8');
+    const formatRecovery = transformFormatRecovery(native, runner);
+    const exhaustion = transformAdmission(formatRecovery, ['replyResolution'], runner);
+    const retry = transformRetry(exhaustion, 'loop');
+    const patched = transform(transformCutoff(retry, 'runner'));
+
+    expect(transformFormatRecovery(patched, runner, { verifyOnly: true })).toBe(patched);
+    expect(transformAdmission(patched, ['replyResolution'], runner)).toBe(patched);
+  });
+
   it.each(['read', 'write'] as const)('uses normal retry after %s and keeps the original result available', async toolName => {
     const run = fixture(toolName);
     const prepared = await run.prepare();
@@ -152,6 +194,55 @@ describe.skipIf(!required && !fs.existsSync(runner))('native post-tool empty-sto
       action: 'complete', replyGenerationExhausted: true, incompleteTurnText: 'Missing final reply.', payloadCount: newTool ? 1 : 0,
     });
     expect(run.installPrompt).toHaveBeenCalledTimes(1);
+    expect(run.summarize).not.toHaveBeenCalled();
+  });
+
+  it('hands a missing tool call on the directly resumed attempt to the original exhaustion path', async () => {
+    const run = fixture('write');
+    expect(await run.terminal(await run.prepare())).toEqual({ action: 'retry' });
+
+    const terminal = await run.terminal(await run.prepare({ newTool: false, toolUse: true }));
+    expect(terminal).toMatchObject({ action: 'complete', replyGenerationExhausted: true });
+    expect(run.installPrompt).toHaveBeenCalledOnce();
+    expect(run.summarize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ compactions: 1 }, {}],
+    [{}, { compactions: 1 }],
+    [{}, { contextCompactions: 1 }],
+    [{}, { uncertain: true }],
+    [{}, { skippedAttempt: true }],
+  ])('retains a missing-call failure without direct settled evidence (%j, %j)', async (first, second) => {
+    const run = fixture('write');
+    expect(await run.terminal(await run.prepare(first))).toEqual({ action: 'retry' });
+
+    const terminal = await run.terminal(await run.prepare({ ...second, newTool: false, toolUse: true }));
+    expect(terminal).toMatchObject({ action: 'complete', replyGenerationExhausted: false });
+    expect(run.installPrompt).toHaveBeenCalledOnce();
+  });
+
+  it('does not carry a failed saved tool result as proof of successful work', async () => {
+    const run = fixture('write', { failedToolResult: true });
+    expect(await run.terminal(await run.prepare())).toEqual({ action: 'retry' });
+
+    const terminal = await run.terminal(await run.prepare({ newTool: false, toolUse: true }));
+    expect(terminal).toMatchObject({ action: 'complete', replyGenerationExhausted: false });
+  });
+
+  it.each([
+    { name: 'a structured tool call', structuredCall: true },
+    { name: 'an already delivered answer', delivered: true },
+  ])('does not count $name as missing reply generation', async ({ structuredCall, delivered }) => {
+    const run = fixture('write');
+    expect(await run.terminal(await run.prepare())).toEqual({ action: 'retry' });
+
+    const terminal = await run.terminal(await run.prepare({
+      newTool: false, toolUse: true, structuredCall, delivered,
+    }));
+    expect(terminal).toMatchObject({ action: 'complete' });
+    expect(terminal).not.toMatchObject({ replyGenerationExhausted: true });
+    expect(run.installPrompt).toHaveBeenCalledOnce();
     expect(run.summarize).not.toHaveBeenCalled();
   });
 

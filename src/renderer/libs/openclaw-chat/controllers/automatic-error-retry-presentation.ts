@@ -2,7 +2,9 @@ import {
   AutomaticErrorRetryDisposition as Disposition,
   AutomaticErrorRetryPhase as Phase,
   type AutomaticErrorRetryPresentation,
+  type AutomaticErrorRetryPresentedRun,
 } from '@shared/cowork/automaticErrorRetry';
+import { normalizeMessageSessionKey } from '@shared/openclaw/messageDomain';
 
 import type { AssistantTurn } from '../model/chat-transcript-state';
 import { isRetryFailureMessage, isRetryFailureTurn, retryMessageRunId } from '../pipeline/automatic-error-retry-display';
@@ -18,6 +20,11 @@ type RetryApi = {
 };
 
 const HYDRATION_TIMEOUT_MS = 5_000;
+
+function matchesBinding(run: AutomaticErrorRetryPresentedRun, binding: Binding): boolean {
+  return run.nativeSessionId === binding.nativeSessionId &&
+    normalizeMessageSessionKey(run.sessionKey) === normalizeMessageSessionKey(binding.sessionKey);
+}
 
 function failedRunIds(messages: unknown[], turn: AssistantTurn | null): Set<string> {
   const runs = new Set<string>();
@@ -85,7 +92,7 @@ export class AutomaticErrorRetryPresentationController {
     const failedRuns = failedRunIds(messages, turn);
     for (const snapshot of this.snapshots.values()) {
       for (const run of snapshot.runs) {
-        if (run.sessionKey !== binding.sessionKey || run.nativeSessionId !== binding.nativeSessionId) continue;
+        if (!matchesBinding(run, binding)) continue;
         if (run.disposition === Disposition.Superseded || run.disposition === Disposition.Pending ||
             (run.disposition === Disposition.Candidate && failedRuns.has(run.runId))) {
           hidden.add(run.runId);
@@ -101,7 +108,7 @@ export class AutomaticErrorRetryPresentationController {
     // A live snapshot can settle the display before the initial read resolves.
     for (const snapshot of this.snapshots.values()) {
       for (const run of snapshot.runs) {
-        if (run.sessionKey === binding.sessionKey && run.nativeSessionId === binding.nativeSessionId) {
+        if (matchesBinding(run, binding)) {
           checking.delete(run.runId);
         }
       }
@@ -111,7 +118,7 @@ export class AutomaticErrorRetryPresentationController {
 
   progress(binding: Binding, hiddenRuns: ReadonlySet<string>): AutomaticErrorRetryPresentation | undefined {
     return [...this.snapshots.values()].filter(value => value.runs.some(run =>
-      run.sessionKey === binding.sessionKey && run.nativeSessionId === binding.nativeSessionId &&
+      matchesBinding(run, binding) &&
       ([Phase.Checking, Phase.Preparing, Phase.Running].some(phase => phase === value.phase) ||
         (value.phase === Phase.Eligible && run.disposition === Disposition.Candidate && hiddenRuns.has(run.runId)) ||
         ((value.phase === Phase.Unknown || value.phase === Phase.Cancelled) && run.disposition === Disposition.Pending)),

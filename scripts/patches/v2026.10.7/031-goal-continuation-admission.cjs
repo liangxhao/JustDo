@@ -64,7 +64,8 @@ const ANCHORS = {
 };
 const exhaustedReply = input => `(Boolean(nextEmptyResponseRetryInstruction) &&
     retryState.emptyResponseAttempts >= 1 && (${input}.attemptAssistant?.stopReason === "stop" ||
-      (${input}.attemptAssistant?.stopReason === "toolUse" && incompleteTurnFallbackSafe && !terminalToolPresentation)))`;
+      (${input}.attemptAssistant?.stopReason === "toolUse" &&
+        (incompleteTurnFallbackSafe || ${input}.settledToolContinuation === true) && !terminalToolPresentation)))`;
 const REPLY_RECOVERY_EDITS = {
   replyResolution: [
     ['resolveEmbeddedRunTerminal', 'incompleteTurnText: incompletePayloadText',

@@ -49,14 +49,35 @@ function project(status?: number, retryAfterMs?: number) {
 
 function runFinalizer(
   outcomes: readonly ('empty' | 'temporary' | 'permanent' | 'answered')[],
-  options: { builtIn?: boolean; maxRetries?: number; cutoff?: boolean; deliveryDuringWait?: string; stopDuringWait?: boolean } = {},
+  options: {
+    builtIn?: boolean;
+    maxRetries?: number;
+    cutoff?: boolean;
+    deliveryDuringWait?: string;
+    stopDuringWait?: boolean;
+    originalFailure?: 'transient-transport' | 'unclassified';
+  } = {},
 ) {
   let source = transform(fs.readFileSync(path.join(runtime, TARGETS.loop), 'utf8'), 'loop');
   if (options.cutoff) source = transformCutoff(source, 'runner');
-  const original = { assistantTexts: [], currentAttemptCompletedAssistant: { stopReason: options.cutoff ? 'length' : 'stop' } };
+  const stopReason = options.cutoff ? 'length' : options.originalFailure ? 'error' : 'stop';
+  const terminalOutcome = options.originalFailure
+    ? { status: 'error', stopReason, error: 'The original provider response ended without a reply.' }
+    : { status: 'ok', stopReason };
+  const original = {
+    assistantTexts: [],
+    currentAttemptCompletedAssistant: { stopReason },
+    ...(options.originalFailure === 'transient-transport' ? {
+      settledTurnFinalizationContext: { source: 'openclaw-transcript', messages: [
+        { role: 'user', content: 'Write the note.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'write-note', name: 'write' }] },
+        { role: 'toolResult', toolCallId: 'write-note', toolName: 'write', content: 'Note saved.' },
+      ] },
+    } : {}),
+  };
   const answer = { text: 'Verified the saved tool evidence.', stopReason: 'stop' };
   let index = 0;
-  const run = vi.fn(async () => {
+  const run = vi.fn(async (_request: { settledAttempt: typeof original }) => {
     const outcome = outcomes[index++];
     if (outcome === 'temporary') throw new Error('temporary provider failure', {
       cause: { kind: 'settled-finalization-provider-retry' },
@@ -88,7 +109,7 @@ function runFinalizer(
     resolveSessionWriterDeliveryAuthority: () => undefined,
     isEmbeddedRunTerminalTimeout: () => false,
     isBuiltInOpenClawAgentHarness: () => options.builtIn !== false,
-    classifyAgentRunTerminalOutcome: () => 'success',
+    classifyAgentRunTerminalOutcome: ({ status }: { status: string }) => status === 'error' ? 'failure' : 'success',
     runPreparedSettledTurnFinalization: run,
     emitAgentEvent: emit,
     sleepWithAbort: delay,
@@ -106,7 +127,7 @@ function runFinalizer(
     markReplyPayloadForSourceSuppressionDelivery: vi.fn(),
   });
   const completion = owner({
-    initial: { attempt: original, terminalState: { outcome: { status: 'ok', stopReason: original.currentAttemptCompletedAssistant.stopReason } } },
+    initial: { attempt: original, terminalState: { outcome: terminalOutcome } },
     finalization: {
       preparedAttempt: {
         runId: 'native-run', sessionKey: 'native-key', lifecycleGeneration: 'native-generation',
@@ -171,6 +192,36 @@ describe.skipIf(!required && !fs.existsSync(projection))('native tool-free final
       expect(starting).toBeLessThan(f.run.mock.invocationCallOrder[index + 1]);
     }
     expect(f.fallback).not.toHaveBeenCalled();
+  });
+
+  it('retries a transient summary failure after the original post-tool transport failure', async () => {
+    const f = runFinalizer(['temporary', 'empty', 'answered'], { originalFailure: 'transient-transport' });
+
+    expect(await f.completion).toMatchObject({
+      finalizationOutcome: 'answered', terminalState: { outcome: { status: 'ok' } },
+    });
+    expect(f.run).toHaveBeenCalledTimes(3);
+    const savedContext = f.run.mock.calls[0][0].settledAttempt.settledTurnFinalizationContext;
+    expect(savedContext?.messages.filter(message => message.role === 'toolResult')).toEqual([
+      expect.objectContaining({ toolCallId: 'write-note', content: 'Note saved.' }),
+    ]);
+    expect(f.run.mock.calls.every(([request]) => request.settledAttempt.settledTurnFinalizationContext === savedContext))
+      .toBe(true);
+    expect(f.delay.mock.calls).toEqual([5_000, 10_000].map(ms => [ms, f.signal]));
+    expect(f.fallback).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original failure when settled summary retries lack native transient evidence', async () => {
+    const f = runFinalizer(['temporary', 'answered'], { originalFailure: 'unclassified' });
+
+    expect(await f.completion).toMatchObject({
+      finalizationOutcome: 'failed',
+      terminalState: { outcome: {
+        status: 'error', stopReason: 'error', error: 'The original provider response ended without a reply.',
+      } },
+    });
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.delay).not.toHaveBeenCalled();
   });
 
   it.each([
