@@ -606,7 +606,9 @@ describe('normalizeGatewayHistoryForDisplay', () => {
     expect(getToolInputs.mock.calls.flatMap(([params]) => params.toolCallIds)).toEqual(
       source.map(message => message.toolCallId),
     );
-    expect(messages).toEqual(
+    expect(
+      messages.map(message => Object.fromEntries(Object.entries(message as GatewayMessage))),
+    ).toEqual(
       source.map(message => ({
         ...message,
         toolName: 'read',
@@ -1659,6 +1661,98 @@ describe('normalizeGatewayHistoryForDisplay', () => {
         ],
       }),
     ]);
+  });
+
+  test('reuses same-page tool arguments while recovering results without a matching call', async () => {
+    const sessionKey = 'agent:main:history-tools';
+    const getToolInputs = vi.fn().mockResolvedValue({
+      success: true,
+      inputs: {
+        'older-page': { name: 'read', input: { path: 'older.txt' } },
+        partial: { name: 'read', input: { path: 'complete.txt' } },
+        'other-run': { name: 'read', input: { path: 'other-run.txt' } },
+        'conflicting-id': { name: 'read', input: { path: 'exact-id.txt' } },
+        repeated: { name: 'read', input: { path: 'recovered.txt' } },
+      },
+    });
+    vi.stubGlobal('electron', { openclaw: { history: { getToolInputs } } });
+    const result = (toolCallId: string, runId = 'first-run') => ({
+      role: 'toolResult',
+      toolCallId,
+      metadata: { runId },
+      content: 'file contents',
+    });
+    const call = (id: string, path: string) => ({
+      type: 'toolCall',
+      id,
+      name: 'read',
+      arguments: { path },
+    });
+    const messages = await normalizeGatewayHistoryForDisplay(
+      [
+        result('older-page'),
+        {
+          role: 'assistant',
+          metadata: { runId: 'first-run' },
+          content: [
+            call('local', 'current.txt'),
+            call('repeated', 'first.txt'),
+            call('other-run', 'first-run.txt'),
+            { ...call('canonical-id', 'different-call.txt'), toolCallId: 'conflicting-id' },
+            { type: 'toolCall', id: 'partial', name: 'read', partialArgs: { path: 'incomplete' } },
+          ],
+        },
+        result('local'),
+        result('repeated'),
+        result('partial'),
+        result('other-run', 'next-run'),
+        result('conflicting-id'),
+        { role: 'user', content: 'Read the next file' },
+        result('repeated', 'next-run'),
+      ],
+      { sessionKey },
+    );
+
+    expect(getToolInputs).toHaveBeenCalledExactlyOnceWith({
+      sessionKey,
+      toolCallIds: ['older-page', 'partial', 'other-run', 'conflicting-id', 'repeated'],
+    });
+    expect(messages.filter(message => (message as GatewayMessage).role === 'toolResult')).toEqual([
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'older.txt' } }),
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'current.txt' } }),
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'first.txt' } }),
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'complete.txt' } }),
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'other-run.txt' } }),
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'exact-id.txt' } }),
+      expect.objectContaining({ toolName: 'read', toolInput: { path: 'recovered.txt' } }),
+    ]);
+  });
+
+  test('uses native details when Gateway history projects only part of a yield input', async () => {
+    const sessionKey = 'agent:main:yield-history';
+    const id = 'yield-call';
+    const argumentsForDisplay = { waitFor: 'child-session' };
+    const nativeInput = { ...argumentsForDisplay, message: 'Resume at the next step.' };
+    const getToolInputs = vi.fn().mockResolvedValue({
+      success: true,
+      inputs: { [id]: { name: 'sessions_yield', input: nativeInput } },
+    });
+    vi.stubGlobal('electron', { openclaw: { history: { getToolInputs } } });
+    const result = { role: 'toolResult', toolCallId: id, content: 'Child completed' };
+
+    const messages = await normalizeGatewayHistoryForDisplay(
+      [
+        {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id, name: 'sessions_yield', arguments: argumentsForDisplay }],
+        },
+        result,
+      ],
+      { sessionKey },
+    );
+
+    expect(getToolInputs).toHaveBeenCalledExactlyOnceWith({ sessionKey, toolCallIds: [id] });
+    expect(messages[1]).toMatchObject({ ...result, toolName: 'sessions_yield', toolInput: nativeInput });
   });
 
   test('hydrates native compaction entry details for shared history consumers', async () => {

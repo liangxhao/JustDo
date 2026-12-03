@@ -7,6 +7,16 @@ import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
 import { normalizeTranscriptSessionKey } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import {
+  type HydratedHistoryToolInput,
+  withHydratedHistoryToolInput,
+} from '@/libs/openclaw-chat/model/history/transcript-identity';
+import { isSessionsYieldTool } from '@/libs/openclaw-chat/model/tools/tool-lifecycle';
+import {
+  isToolCallRecord,
+  isToolCallType,
+  readToolCallId,
+} from '@/libs/openclaw-chat/model/tools/tool-message-adapter';
+import {
   FAILED_RUN_MESSAGE_FLAG,
   FAILED_RUN_MESSAGE_ID,
   isFailedRunMessage,
@@ -35,6 +45,7 @@ const FAILED_RUN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const INTERRUPTED_MESSAGE_STORAGE_KEY = 'justdo-openclaw-interrupted-messages';
 const INTERRUPTED_MESSAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const LEGACY_INTERRUPTED_STATUS_TEXTS = new Set(['运行已中断。', 'The run was interrupted.']);
+const TOOL_RESULT_ROLES = new Set(['toolresult', 'tool_result', 'tool', 'function']);
 
 const collapsedDeliveryArtifacts = Symbol('collapsed-delivery-artifacts');
 type CollapsedDeliveryArtifact = {
@@ -88,7 +99,7 @@ type InterruptedMessageRecord = {
 type HistoryDisplayBridge = {
   getToolInputs?: (params: { sessionKey: string; toolCallIds: string[] }) => Promise<{
     success?: boolean;
-    inputs?: Record<string, { name?: string; input?: unknown }>;
+    inputs?: Record<string, HydratedHistoryToolInput>;
   }>;
   getCompactionDetails?: (params: { sessionKey: string; entryIds: string[] }) => Promise<{
     success?: boolean;
@@ -882,52 +893,98 @@ function hasMessageToolInput(message: unknown): boolean {
   );
 }
 
+function readHistoryToolCalls(message: Record<string, unknown> | null) {
+  const calls = new Map<string, HydratedHistoryToolInput | null>();
+  if (
+    message?.role !== 'assistant' ||
+    !Array.isArray(message.content) ||
+    typeof message.__justdoInterruptedOverlayId === 'string' ||
+    asRecord(message.__openclaw)?.truncated === true ||
+    isHiddenNativeMessage(message)
+  ) {
+    return calls;
+  }
+  for (const value of message.content) {
+    const block = asRecord(value);
+    if (!block || !isToolCallRecord(block)) continue;
+    const displayId = readToolCallId(block);
+    const id = readNonBlankString(block.id) ?? displayId;
+    if (!id) continue;
+    // Native history details look up the canonical block ID. Keep aliases,
+    // partial arguments and tools with projected inputs on the native path.
+    const input = asRecord(block.arguments);
+    const name =
+      id === block.id && id === displayId && isToolCallType(block.type)
+        ? readNonBlankString(block.name)
+        : undefined;
+    calls.set(
+      id,
+      !calls.has(id) && name && !isSessionsYieldTool(name) && input && Object.keys(input).length > 0
+        ? { name, input }
+        : null,
+    );
+  }
+  return calls;
+}
+
 async function hydrateMissingToolInputs(
   sessionKey: string,
   messages: unknown[],
 ): Promise<unknown[]> {
-  const missingIds = Array.from(
-    new Set(
-      messages
-        .filter(message => {
-          const raw = asRecord(message);
-          const role = typeof raw?.role === 'string' ? raw.role.toLowerCase() : '';
-          return ['toolresult', 'tool_result', 'tool', 'function'].includes(role);
-        })
-        .filter(message => !hasMessageToolInput(message))
-        .map(getToolResultId)
-        .filter((id): id is string => Boolean(id)),
-    ),
-  );
-  if (missingIds.length === 0) return messages;
+  const localInputs = new Map<number, HydratedHistoryToolInput>();
+  const missingIds = new Set<string>();
+  let previous: Record<string, unknown> | null = null;
+  let calls: ReturnType<typeof readHistoryToolCalls> | undefined;
+  messages.forEach((message, index) => {
+    const raw = asRecord(message);
+    if (typeof raw?.role !== 'string' || !TOOL_RESULT_ROLES.has(raw.role.toLowerCase())) {
+      previous = raw;
+      calls = undefined;
+      return;
+    }
+    const id = getToolResultId(raw);
+    if (!id) return;
+    // Limit reuse to one assistant message and its following result batch.
+    calls ??= readHistoryToolCalls(previous);
+    const local = calls.get(id);
+    calls.delete(id);
+    if (hasMessageToolInput(raw)) return;
+    const resultRunId = local ? messageRunId(raw, raw) : null;
+    const callRunId = local && previous ? messageRunId(previous, previous) : null;
+    if (local && (!callRunId || !resultRunId || callRunId === resultRunId)) {
+      localInputs.set(index, local);
+    } else {
+      missingIds.add(id);
+    }
+  });
 
-  const bridge = historyDisplayBridge();
-  if (!bridge?.getToolInputs) return messages;
-  const inputs: Record<string, { name?: string; input?: unknown }> = {};
-  for (let offset = 0; offset < missingIds.length; offset += OPENCLAW_HISTORY_DETAIL_MAX_IDS) {
-    try {
-      const result = await bridge.getToolInputs({
-        sessionKey,
-        toolCallIds: missingIds.slice(offset, offset + OPENCLAW_HISTORY_DETAIL_MAX_IDS),
-      });
-      if (result?.success && result.inputs) Object.assign(inputs, result.inputs);
-    } catch {
-      // Preserve the history and any successful batches if a detail lookup fails.
+  if (localInputs.size === 0 && missingIds.size === 0) return messages;
+  const bridge = missingIds.size > 0 ? historyDisplayBridge() : undefined;
+  const inputs: Record<string, HydratedHistoryToolInput> = Object.create(null);
+  if (bridge?.getToolInputs) {
+    const ids = [...missingIds];
+    for (let offset = 0; offset < ids.length; offset += OPENCLAW_HISTORY_DETAIL_MAX_IDS) {
+      try {
+        const result = await bridge.getToolInputs({
+          sessionKey,
+          toolCallIds: ids.slice(offset, offset + OPENCLAW_HISTORY_DETAIL_MAX_IDS),
+        });
+        if (result?.success && result.inputs) Object.assign(inputs, result.inputs);
+      } catch {
+        // Preserve the history and any successful batches if a detail lookup fails.
+      }
     }
   }
-  if (Object.keys(inputs).length === 0) return messages;
+  if (localInputs.size === 0 && Object.keys(inputs).length === 0) return messages;
 
-  return messages.map(message => {
+  return messages.map((message, index) => {
     const raw = asRecord(message);
-    if (!raw || hasMessageToolInput(raw)) return message;
     const id = getToolResultId(raw);
-    const hydrated = id ? inputs[id] : undefined;
-    if (!hydrated || !hasMeaningfulToolInput(hydrated.input)) return message;
-    return {
-      ...raw,
-      toolName: raw.toolName ?? raw.tool_name ?? hydrated.name,
-      toolInput: hydrated.input,
-    };
+    const hydrated = localInputs.get(index) ?? (id ? inputs[id] : undefined);
+    if (!raw || !hydrated || hasMessageToolInput(raw) || !hasMeaningfulToolInput(hydrated.input)) {
+      return message;
+    }
+    return withHydratedHistoryToolInput(raw, hydrated);
   });
 }
 

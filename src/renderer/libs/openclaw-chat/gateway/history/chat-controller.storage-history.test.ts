@@ -2,7 +2,52 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { ChatController } from '../chat-controller';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('opens tool-heavy history without requesting details for complete same-page calls', async () => {
+  const getToolInputs = vi.fn().mockResolvedValue({ success: true, inputs: {} });
+  vi.stubGlobal('electron', { openclaw: { history: { getToolInputs } } });
+  const controller = new ChatController();
+  controller.state.connected = true;
+  controller.state.sessionKey = 'agent:main:history-tools';
+  const toolMessages = Array.from({ length: 124 }, (_, index) => {
+    const id = `read-${index}`;
+    const toolInput = { path: `file-${index}.txt` };
+    return [
+      { role: 'assistant', content: [{ type: 'toolCall', id, name: 'read', arguments: toolInput }] },
+      { role: 'toolResult', toolCallId: id, content: 'file contents' },
+    ];
+  }).flat();
+  controller.state.client = {
+    request: vi.fn().mockResolvedValue({
+      sessionId: 'history-tools',
+      messages: [
+        { role: 'user', content: 'Read the files' },
+        ...toolMessages,
+        { role: 'assistant', content: 'Finished reading' },
+      ],
+    }),
+    stop: vi.fn(),
+  } as never;
+
+  try {
+    expect(await controller.loadHistory()).toBe(true);
+    expect(controller.state.initialHistoryReady).toBe(true);
+    expect(getToolInputs).not.toHaveBeenCalled();
+    expect(controller.getLoadedMessages().at(-2)).toMatchObject({
+      role: 'toolResult',
+      toolCallId: 'read-123',
+      toolName: 'read',
+      toolInput: { path: 'file-123.txt' },
+    });
+    expect(controller.getLoadedMessages().at(-1)).toMatchObject({ content: 'Finished reading' });
+  } finally {
+    controller.disconnect();
+  }
+});
 
 it.each([false, true])(
   'waits for authoritative history on reconnect with pending old read: %s',

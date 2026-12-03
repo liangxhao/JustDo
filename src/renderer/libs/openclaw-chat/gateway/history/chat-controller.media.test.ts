@@ -344,6 +344,57 @@ test('hydrates canonical managed inbound images from a full history refresh', as
   });
 });
 
+test('finishes loading a recent image when an older page fills a tool result', async () => {
+  const imageRead = Promise.withResolvers<{ success: true; dataUrl: string }>();
+  const readAssistantMediaDataUrl = vi.fn().mockReturnValue(imageRead.promise);
+  const toolInput = { path: 'report.txt' };
+  const toolCallId = 'read-call';
+  const getToolInputs = vi.fn().mockResolvedValueOnce({ success: false }).mockResolvedValue({
+    success: true,
+    inputs: { [toolCallId]: { name: 'read', input: toolInput } },
+  });
+  vi.stubGlobal('window', { electron: { openclaw: { engine: { readAssistantMediaDataUrl } } } });
+  vi.stubGlobal('electron', { openclaw: { history: { getToolInputs } } });
+  const result = {
+    role: 'toolResult',
+    toolCallId,
+    content: 'file contents',
+    __openclaw: { id: 'read-result' },
+  };
+  const image = {
+    role: 'assistant',
+    content: [{ type: 'image', url: '/api/chat/media/outgoing/session/photo/full' }],
+    __openclaw: { id: 'image-answer' },
+  };
+  const request = vi.fn((_method: string, params: { offset?: number }) =>
+    Promise.resolve(
+      params.offset === 1
+        ? { messages: [result], hasMore: false }
+        : { messages: [result, image], hasMore: true, nextOffset: 1 },
+    ),
+  );
+  const controller = new ChatController();
+  controller.state.client = { request, stop: vi.fn() } as never;
+  controller.state.connected = true;
+  controller.state.sessionKey = 'agent:main:history-media';
+
+  try {
+    await expect(controller.loadHistory()).resolves.toBe(true);
+    await expect(controller.loadOlderHistory()).resolves.toBe(false);
+    expect(controller.getLoadedMessages()).toHaveLength(2);
+    expect(controller.getLoadedMessages()[0]).toMatchObject({ ...result, toolInput });
+    const dataUrl = 'data:image/png;base64,YWJj';
+    imageRead.resolve({ success: true, dataUrl });
+    await vi.waitFor(() => {
+      expect(controller.getLoadedMessages()[1]).toMatchObject({
+        content: [{ type: 'image', url: dataUrl }],
+      });
+    });
+  } finally {
+    controller.disconnect();
+  }
+});
+
 test('hydrates the canonical image when the first session message replaces the optimistic row', async () => {
   let finishMediaRead!: (value: { success: true; dataUrl: string; mimeType: string }) => void;
   const readAssistantMediaDataUrl = vi.fn().mockReturnValue(

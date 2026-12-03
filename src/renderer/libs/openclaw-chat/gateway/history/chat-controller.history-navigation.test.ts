@@ -886,6 +886,73 @@ test('skips duplicate older pages until a page adds visible history', async () =
   expect(controller.state.historyNextCursor).toBeNull();
 });
 
+test.each(['recent call', 'older call', 'native detail'])(
+  'keeps one tool result with its input across an overlapping history page (%s)',
+  async inputSource => {
+    const result = {
+      role: 'toolResult',
+      toolCallId: 'read-call',
+      toolName: 'read',
+      content: 'file contents',
+      __openclaw: { id: 'read-result' },
+    };
+    const toolInput = { path: 'report.txt' };
+    const call = {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: result.toolCallId, name: 'read', arguments: toolInput }],
+      __openclaw: { id: 'read-request' },
+    };
+    const getToolInputs = vi.fn().mockResolvedValue({ success: false });
+    if (inputSource === 'native detail') {
+      getToolInputs.mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({
+        success: true,
+        inputs: { [result.toolCallId]: { name: 'read', input: toolInput } },
+      });
+    }
+    vi.stubGlobal('electron', { openclaw: { history: { getToolInputs } } });
+    const older = { role: 'user', content: 'Read the report', __openclaw: { id: 'older-user' } };
+    const request = vi.fn((_method: string, params: { offset?: number }) => {
+      if (params.offset === 2) {
+        return Promise.resolve({
+          messages: inputSource === 'native detail' ? [older, call] : [older],
+          hasMore: false,
+        });
+      }
+      if (params.offset === 1) {
+        return Promise.resolve({
+          messages: inputSource === 'older call' ? [call, result] : [result],
+          hasMore: true,
+          nextOffset: 2,
+        });
+      }
+      return Promise.resolve({
+        messages: inputSource === 'recent call' ? [call, result] : [result],
+        hasMore: true,
+        nextOffset: 1,
+      });
+    });
+    const controller = new ChatController();
+    controller.state.client = { request, stop: vi.fn() } as never;
+    controller.state.connected = true;
+    controller.state.sessionKey = 'agent:main:history-tool-seam';
+
+    try {
+      await expect(controller.loadHistory()).resolves.toBe(true);
+      await expect(controller.loadOlderHistory()).resolves.toBe(true);
+      if (inputSource === 'older call') await expect(controller.loadOlderHistory()).resolves.toBe(true);
+
+      expect(controller.getLoadedMessages()).toEqual([
+        older,
+        call,
+        expect.objectContaining({ ...result, toolInput }),
+      ]);
+      expect(controller.state.chatMessages.at(-1)).toMatchObject({ ...result, toolInput });
+    } finally {
+      controller.disconnect();
+    }
+  },
+);
+
 test('continues duplicate-only history pages without an artificial page cap', async () => {
   const recent = {
     role: 'assistant',

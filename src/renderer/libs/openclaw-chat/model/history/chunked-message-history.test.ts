@@ -37,7 +37,7 @@ describe('ChunkedMessageHistory', () => {
     const history = new ChunkedMessageHistory();
     history.reset([message(2), message(3)]);
 
-    expect(history.prepend([message(0), message(1), message(2)])).toBe(2);
+    expect(history.prepend([message(0), message(1), message(2)]).addedCount).toBe(2);
     expect(history.toArray()).toEqual([message(0), message(1), message(2), message(3)]);
   });
 

@@ -1,8 +1,11 @@
-import { readHistoryProjectionIdentity, readTranscriptIdentity } from './transcript-identity';
-
-function identityKey(message: unknown): string | null {
-  return readHistoryProjectionIdentity(message);
-}
+import { asToolRecord } from '../tools/tool-message-adapter';
+import {
+  type HydratedHistoryToolInput,
+  readHistoryProjectionIdentity,
+  readHydratedHistoryToolInput,
+  readTranscriptIdentity,
+  withHydratedHistoryToolInput,
+} from './transcript-identity';
 
 function sourceIdentityKey(message: unknown): string | null {
   const identity = readTranscriptIdentity(message);
@@ -60,7 +63,7 @@ export class ChunkedMessageHistory {
     const nextRecentIdentities = new Map<string, number>();
     const nextRecentSourceIdentities = new Map<string, number>();
     for (const message of messages) {
-      const key = identityKey(message);
+      const key = readHistoryProjectionIdentity(message);
       if (key) incrementIdentity(nextRecentIdentities, key);
       const sourceKey = sourceIdentityKey(message);
       if (sourceKey) incrementIdentity(nextRecentSourceIdentities, sourceKey);
@@ -94,28 +97,37 @@ export class ChunkedMessageHistory {
     this.flattenedCache = this.olderChunks.length === 0 ? messages : null;
   }
 
-  prepend(messages: unknown[]): number {
+  prepend(messages: unknown[]): { addedCount: number; hydratedExisting: boolean } {
     const duplicatesRemaining = new Map(this.olderIdentities);
     for (const [key, count] of this.recentIdentities) {
       duplicatesRemaining.set(key, (duplicatesRemaining.get(key) ?? 0) + count);
     }
+    const overlappingInputs = new Map<string, HydratedHistoryToolInput>();
+    const overlappingSources = new Set<string>();
     const unique = messages.filter(message => {
-      const key = identityKey(message);
-      if (!key) return true;
-      return !consumeIdentity(duplicatesRemaining, key);
+      const key = readHistoryProjectionIdentity(message);
+      if (!key || !consumeIdentity(duplicatesRemaining, key)) return true;
+      const detail = readHydratedHistoryToolInput(message);
+      const source = detail ? sourceIdentityKey(message) : null;
+      if (detail && source && !overlappingInputs.has(key)) {
+        overlappingInputs.set(key, detail);
+        overlappingSources.add(source);
+      }
+      return false;
     });
-    if (unique.length === 0) return 0;
+    const hydratedExisting = this.fillMissingToolInputs(overlappingInputs, overlappingSources);
+    if (unique.length === 0) return { addedCount: 0, hydratedExisting };
 
     this.olderChunks.unshift(unique);
     this.olderMessageCount += unique.length;
     for (const message of unique) {
-      const key = identityKey(message);
+      const key = readHistoryProjectionIdentity(message);
       if (key) incrementIdentity(this.olderIdentities, key);
       const sourceKey = sourceIdentityKey(message);
       if (sourceKey) incrementIdentity(this.olderSourceIdentities, sourceKey);
     }
     this.flattenedCache = null;
-    return unique.length;
+    return { addedCount: unique.length, hydratedExisting };
   }
 
   slice(start: number, end: number): unknown[] {
@@ -151,7 +163,7 @@ export class ChunkedMessageHistory {
   private rebuildRecentIdentities(): void {
     this.recentIdentities.clear();
     for (const message of this.recentChunk) {
-      const key = identityKey(message);
+      const key = readHistoryProjectionIdentity(message);
       if (key) incrementIdentity(this.recentIdentities, key);
     }
   }
@@ -163,11 +175,41 @@ export class ChunkedMessageHistory {
     for (const chunk of this.olderChunks) {
       this.olderMessageCount += chunk.length;
       for (const message of chunk) {
-        const key = identityKey(message);
+        const key = readHistoryProjectionIdentity(message);
         if (key) incrementIdentity(this.olderIdentities, key);
         const sourceKey = sourceIdentityKey(message);
         if (sourceKey) incrementIdentity(this.olderSourceIdentities, sourceKey);
       }
     }
+  }
+
+  private fillMissingToolInputs(
+    inputs: Map<string, HydratedHistoryToolInput>,
+    sources: Set<string>,
+  ): boolean {
+    if (inputs.size === 0) return false;
+    let changed = false;
+    const fillChunk = (chunk: unknown[]): unknown[] => {
+      let updated: unknown[] | undefined;
+      for (let index = 0; index < chunk.length && inputs.size > 0; index += 1) {
+        const message = asToolRecord(chunk[index]);
+        if (!message || !sources.has(sourceIdentityKey(message) ?? '')) continue;
+        const key = readHistoryProjectionIdentity(message);
+        const input = key ? inputs.get(key) : undefined;
+        if (!key || !input) continue;
+        inputs.delete(key);
+        if (readHydratedHistoryToolInput(message)) continue;
+        updated ??= chunk.slice();
+        updated[index] = withHydratedHistoryToolInput(message, input);
+        changed = true;
+      }
+      return updated ?? chunk;
+    };
+    if ([...sources].some(source => this.olderSourceIdentities.has(source))) {
+      this.olderChunks = this.olderChunks.map(fillChunk);
+    }
+    this.recentChunk = fillChunk(this.recentChunk);
+    if (changed) this.flattenedCache = null;
+    return changed;
   }
 }

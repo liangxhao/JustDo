@@ -1127,15 +1127,30 @@ export async function loadOlderHistory(this: ChatControllerHistoryContext): Prom
         this.notify();
         return true;
       }
-      const addedCount = this.currentMessageHistory.prepend(normalized);
-      const changed = addedCount > 0;
+      const { addedCount, hydratedExisting } = this.currentMessageHistory.prepend(normalized);
       const repeatedCursor: boolean =
         page.nextCursor === cursor ||
         (page.nextCursor !== null && seenCursors.has(page.nextCursor));
       this.state.historyHasMore = page.hasMore && !repeatedCursor;
       this.state.historyNextCursor = this.state.historyHasMore ? page.nextCursor : null;
       this.rememberHistoryPagination(sessionKey);
-      if (!changed) {
+      if (hydratedExisting) {
+        const recent = this.currentMessageHistory.recentMessages;
+        if (recent !== this.state.chatMessages) {
+          this.state.chatMessages = recent;
+          this.state.transcript.persistedMessages = recent;
+          this.hydrateCurrentSessionImages(recent, sessionKey);
+        }
+        this.state.visibleChatMessages = this.currentMessageHistory.slice(
+          this.state.historyWindowStart + addedCount,
+          this.state.historyWindowEnd + addedCount,
+        );
+        if (addedCount === 0) {
+          this.state.transcript.revision += 1;
+          if (this.state.historyHasMore) this.notify();
+        }
+      }
+      if (addedCount === 0) {
         if (!this.state.historyHasMore || !this.state.historyNextCursor) {
           this.notify();
           return false;

@@ -13,6 +13,37 @@ export interface TranscriptIdentity {
 }
 
 const LOCAL_OPTIMISTIC_MESSAGE_FLAG = '__justdoOptimisticHistoryTail';
+const historyToolInputSource = Symbol('history-tool-input-source');
+
+type HistoryToolInputSource = { toolName: unknown; toolInput: unknown };
+export type HydratedHistoryToolInput = { name?: string; input: unknown };
+
+function readHistoryToolInputSource(message: unknown): HistoryToolInputSource | undefined {
+  return (message as { [historyToolInputSource]?: HistoryToolInputSource } | null)?.[
+    historyToolInputSource
+  ];
+}
+
+export function readHydratedHistoryToolInput(message: unknown): HydratedHistoryToolInput | undefined {
+  const record = asRecord(message);
+  if (!record || !readHistoryToolInputSource(record)) return undefined;
+  return {
+    name: typeof record.toolName === 'string' ? record.toolName : undefined,
+    input: record.toolInput,
+  };
+}
+
+export function withHydratedHistoryToolInput(
+  message: Record<string, unknown>,
+  detail: HydratedHistoryToolInput,
+): Record<string, unknown> {
+  return {
+    ...message,
+    toolName: message.toolName ?? message.tool_name ?? detail.name,
+    toolInput: detail.input,
+    [historyToolInputSource]: { toolName: message.toolName, toolInput: message.toolInput },
+  };
+}
 
 export function markOptimisticHistoryTail(message: unknown): unknown {
   const record = asRecord(message);
@@ -121,8 +152,8 @@ function containsPresentPlanTool(value: unknown): boolean {
 /**
  * Identifies one displayed projection at a native history page seam.
  * OpenClaw may project sibling Thinking/Tool/Content rows from one transcript
- * event, so source id/seq alone is not unique. Keep the projection bytes in
- * the key and ignore only history-read timing metadata.
+ * event, so source id/seq alone is not unique. Use the native projection bytes
+ * before optional detail hydration and omit history-read timing metadata.
  */
 export function readHistoryProjectionIdentity(message: unknown): string | null {
   const identity = readTranscriptIdentity(message);
@@ -134,6 +165,8 @@ export function readHistoryProjectionIdentity(message: unknown): string | null {
     const { recordTimestampMs: _recordTimestampMs, ...stableMetadata } = metadata;
     projection = { ...record, __openclaw: stableMetadata };
   }
+  const toolInputSource = readHistoryToolInputSource(record);
+  if (toolInputSource) projection = { ...projection, ...toolInputSource };
   try {
     return `${identity.kind}:${identity.value}:${JSON.stringify(projection)}`;
   } catch {
