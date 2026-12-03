@@ -3,6 +3,9 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
 import { postFinalHistoryHasCaughtUp } from '@/libs/openclaw-chat/gateway/execution/chat-controller-recovery';
 import { beginAssistantTurn } from '@/libs/openclaw-chat/model/chat-transcript-state';
+import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/project-history-timeline';
+import { projectRetryFailureMessages } from '@/libs/openclaw-chat/pipeline/automatic-error-retry-display';
+import type { GatewayMessage } from '@/libs/openclaw-chat/types';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -315,6 +318,30 @@ test('keeps ordinary chat request failures handled inside the controller', async
 
   await expect(controller.sendMessage('hello')).resolves.toBeUndefined();
   expect(controller.state.lastError).toBe('ordinary send rejected');
+});
+
+test('hides a local send error only when its exact run is superseded', async () => {
+  const controller = new ChatController();
+  const runId = 'desktop-retry-run';
+  const diagnostic = "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Please try again.";
+  controller.state.client = {
+    request: vi.fn().mockRejectedValue(Object.assign(new Error(diagnostic), { gatewayCode: 'UNAVAILABLE' })),
+  } as never;
+  controller.state.connected = true;
+  controller.state.sessionKey = 'agent:main:justdo:product';
+  controller.state.currentSessionId = 'native-session';
+
+  await controller.sendMessage('Complete the saved task', [], undefined, { clientTurnId: runId });
+
+  const messages = controller.getLoadedMessages() as GatewayMessage[];
+  const displayedFailures = (hiddenRunId: string) =>
+    projectPersistedTimeline(projectRetryFailureMessages(messages, new Set([hiddenRunId])))
+      .filter(item => item.kind === 'history-message' &&
+        typeof item.message.content === 'string' && item.message.content.includes(diagnostic));
+  expect(controller.state.transcript.activeTurn).toBeNull();
+  expect(displayedFailures('other-run')).toHaveLength(1);
+  expect(displayedFailures(runId)).toHaveLength(0);
+  expect(messages.at(-1)?.content).toBe(diagnostic);
 });
 
 test('removes a rejected managed-terminal candidate before the revision continues', () => {

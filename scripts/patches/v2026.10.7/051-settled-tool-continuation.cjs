@@ -1,8 +1,8 @@
 'use strict';
 
-// Capability: keep normal tools in empty-reply recovery after a settled tool turn.
+// Capability: keep normal tools on task continuations after a settled tool turn.
 // Target: locked openclaw@2026.10.7 built-in Gateway runner.
-// Scope: required replies after a clean stop, including a missing call on the directly resumed attempt.
+// Scope: required replies with settled tool evidence and no final delivery.
 // Safety: continue from the native transcript using existing permissions and retry budgets.
 // Remove when: native recovery covers blank stops after settled reads and writes, including exhaustion.
 
@@ -21,52 +21,84 @@ const MARKER = 'settledToolContinuation';
 const STARTED = 'settledToolContinuationStarted';
 const FIRST_ATTEMPT = 'settledToolContinuationFromFirstAttempt';
 const BUILT_IN_IMPORT = 'import { n as isBuiltInOpenClawAgentHarness } from "./builtin-openclaw-Ci5YBsOb.mjs";';
-const INSTRUCTION = 'Continue the task from the current conversation.';
 
 const runOptions = `resumedSettledToolTurn: terminalRetryState.${STARTED} === true,
   continuationFromFirstAttempt: terminalRetryState.${FIRST_ATTEMPT} === true,
   attemptNumber: runRetryBudget.attemptsDispatched,
-  canContinueSettledTools: !isRunRetryBudgetExhausted(runRetryBudget)`;
-const selectContinuation = `const toolTurnOwesReply = prompt || (input.finalization.resumedSettledToolTurn && !input.toolCallRecoveryHandled);
-const noCompactionInRun = initial.attemptCompactionCount === 0 && input.terminalBase.contextRecoveryState.autoCompactionCount === 0;
-const missingCallAfterSettledTools = !prompt &&
-  input.finalization.continuationFromFirstAttempt && input.finalization.attemptNumber === 2 &&
-  noCompactionInRun && initial.terminalState.outcome.stopReason === "toolUse" &&
-  attempt.toolMetas.length === 0 && attempt.itemLifecycle.completedCount === 0 &&
-  isCurrentAttemptReplaySafe(attempt);
-let ${MARKER} = false;
-let ${FIRST_ATTEMPT} = false;
-if (toolTurnOwesReply &&
+  canContinueSettledTools: !isRunRetryBudgetExhausted(runRetryBudget),
+  delegatedSettledToolReply: terminalRetryState.delegatedSettledToolReply`;
+const selectContinuation = `const noCompactionInRun = initial.attemptCompactionCount === 0 && input.terminalBase.contextRecoveryState.autoCompactionCount === 0;
+const priorDelegatedToolReply = input.finalization.delegatedSettledToolReply;
+const sameDelegatedToolTurn = priorDelegatedToolReply &&
+  input.finalization.attemptNumber === priorDelegatedToolReply.attemptNumber + 1 && noCompactionInRun &&
+  initial.sessionIdUsed === priorDelegatedToolReply.sessionId &&
+  initial.sessionFileUsed === priorDelegatedToolReply.sessionFile &&
+  attempt.delegatedReplyUserEntryId === priorDelegatedToolReply.userEntryId;
+const currentBatch = prompt && resolveSettledToolBatchEvidence(attempt);
+const toolsProvenSettled = currentBatch?.allToolsProvenSettled && currentBatch.failedToolNames.size === 0 &&
+  !currentBatch.parkedCodeModeRun && !attempt.lastToolError &&
+  attempt.toolMetas.every(tool => tool.isError !== true && tool.asyncStarted !== true && tool.codeModeSuspended !== true);
+const emptyWithoutNewTools = attempt.toolMetas.length === 0 && attempt.itemLifecycle.startedCount === 0 &&
+  attempt.itemLifecycle.activeCount === 0 && attempt.itemLifecycle.completedCount === 0 &&
+  isCurrentAttemptReplaySafe(attempt) && !hasAttemptTerminalState(attempt) &&
+  countSettledTurnDeliveryPayloads({ payloads: prepared.payloadsWithToolMedia, attempt: initial.attempt }) === 0;
+const stopReason = initial.terminalState.outcome.stopReason;
+const missingToolCall = stopReason === "toolUse" && (sameDelegatedToolTurn ||
+  input.finalization.continuationFromFirstAttempt && input.finalization.attemptNumber === 2 && noCompactionInRun);
+const transientTranscriptFailure = initial.terminalState.outcome.status === "error" &&
+  attempt.settledTurnFinalizationContext?.source === "openclaw-transcript";
+const resumableToolTurn = toolsProvenSettled && (stopReason === "stop" || stopReason === "length" || transientTranscriptFailure);
+const replyAssistant = resolveCurrentAttemptAssistant(attempt);
+const blankStop = (stopReason === "stop" || missingToolCall) &&
+  replyAssistant?.content.every(block => block.type === "thinking" || block.type === "text" && !block.text.trim());
+const invisibleUnstructuredReply = replyAssistant?.content.every(block => block.type === "thinking" || block.type === "text") &&
+  resolveFinalAssistantVisibleText(replyAssistant) === void 0;
+const blankCutoff = sameDelegatedToolTurn && stopReason === "length" && invisibleUnstructuredReply;
+const blankInterruptedReply = sameDelegatedToolTurn && transientTranscriptFailure &&
+  !isTerminalAssistantError(replyAssistant) && (!replyAssistant || invisibleUnstructuredReply);
+const emptyToolContinuation = input.finalization.resumedSettledToolTurn && emptyWithoutNewTools &&
+  (initial.terminalState.outcome.status === "ok" && (blankStop || blankCutoff) || blankInterruptedReply);
+const delegatedSettledToolReply = isDelegatedReplyRetryRun(input.terminalBase.runParams, input.finalization.harness) &&
+  (!priorDelegatedToolReply || sameDelegatedToolTurn) && (resumableToolTurn || sameDelegatedToolTurn && emptyToolContinuation) &&
+  noCompactionInRun && attempt.delegatedReplyUserEntryId && initial.sessionIdUsed ? {
+    sessionId: initial.sessionIdUsed, sessionFile: initial.sessionFileUsed,
+    userEntryId: attempt.delegatedReplyUserEntryId, attemptNumber: input.finalization.attemptNumber
+  } : void 0;
+const ${MARKER} = isBuiltInOpenClawAgentHarness(input.finalization.harness) &&
+  !input.terminalBase.runParams.providerReviewAcknowledgment &&
+  resolveReplyExpectation(input.terminalBase.runParams) === "required" &&
+  input.terminalBase.runParams.sourceReplyDeliveryMode !== "message_tool_only" &&
+  input.finalization.preparedAttempt.disableTools !== true &&
+  input.finalization.preparedAttempt.silentExpected !== true &&
+  !input.finalization.hasTerminalToolPresentation && prepared.replyDeliveryState === "missing" &&
+  resolveSourceReplyDelivery(attempt, prepared.replyDeliveryState) === "missing" &&
+  !isEmbeddedRunTerminalInterrupted(initial.terminalState.outcome) && !initial.terminalState.signalOwnedInterruption &&
+  (delegatedSettledToolReply || !priorDelegatedToolReply &&
     (input.finalization.resumedSettledToolTurn || input.finalization.canContinueSettledTools) &&
-    isBuiltInOpenClawAgentHarness(input.finalization.harness) &&
-    resolveReplyExpectation(input.terminalBase.runParams) === "required" &&
-    input.terminalBase.runParams.sourceReplyDeliveryMode !== "message_tool_only" &&
-    initial.terminalState.outcome.status === "ok" &&
-    (initial.terminalState.outcome.stopReason === "stop" || missingCallAfterSettledTools) &&
-    initial.attemptAssistant?.content.every((block) => block.type === "thinking" || block.type === "text" && !block.text.trim())) {
-  const batch = prompt && resolveSettledToolBatchEvidence(attempt);
-  ${MARKER} = batch ? batch.allToolsProvenSettled && !batch.parkedCodeModeRun && !attempt.lastToolError :
-    attempt.itemLifecycle.startedCount === 0 && attempt.itemLifecycle.activeCount === 0 &&
-    !hasAttemptTerminalState(attempt) && !input.finalization.hasTerminalToolPresentation && prepared.replyDeliveryState === "missing" &&
-    countSettledTurnDeliveryPayloads({ payloads: prepared.payloadsWithToolMedia, attempt: initial.attempt }) === 0;
-  ${FIRST_ATTEMPT} = ${MARKER} && batch?.failedToolNames.size === 0 &&
-    input.finalization.attemptNumber === 1 && noCompactionInRun &&
-    attempt.toolMetas.every((tool) => tool.isError !== true && tool.asyncStarted !== true && tool.codeModeSuspended !== true);
-}
-if (!prompt && !${MARKER}) return preserveInitial("not-attempted");`;
+    (resumableToolTurn || emptyToolContinuation));
+const ${FIRST_ATTEMPT} = ${MARKER} && toolsProvenSettled &&
+  input.finalization.attemptNumber === 1 && noCompactionInRun;
+if (!${MARKER} && (!prompt || input.finalization.preparedAttempt.disableTools !== true)) return {
+  ...preserveInitial("not-attempted"), terminalState: (prompt && outputLimitTerminal) || initial.terminalState
+};
+if (${MARKER}) input.finalization.abortSignal.throwIfAborted();`;
 const admitContinuation = `if (${MARKER}) {
   assertFinalizationActive();
   return {
     ...preserveInitial("not-attempted"),
+    terminalState: outputLimitTerminal ?? initial.terminalState,
     ${MARKER}: true,
-    ${FIRST_ATTEMPT}
+    ${FIRST_ATTEMPT},
+    delegatedSettledToolReply
   };
 }`;
 const reasoning = `const nextReasoningOnlyRetryInstruction = replyRecoveryAllowed && !input.${MARKER} ? resolveReasoningOnlyRetryInstruction(retryInput) : null;`;
-const empty = `const nextEmptyResponseRetryInstruction = replyRecoveryAllowed ? (input.${MARKER} ? ${JSON.stringify(INSTRUCTION)} : resolveEmptyResponseRetryInstruction(retryInput)) : null;`;
+const empty = `const nextEmptyResponseRetryInstruction = replyRecoveryAllowed ? (input.${MARKER} ? CONTINUATION_PROMPT : resolveEmptyResponseRetryInstruction(retryInput)) : null;`;
 const markDispatch = `if (input.${MARKER}) {
   retryState.${STARTED} = true;
   retryState.${FIRST_ATTEMPT} = input.${FIRST_ATTEMPT};
+  retryState.delegatedSettledToolReply = input.delegatedSettledToolReply;
+  sessionPromptState.markOwnedTranscriptRetry();
 }`;
 // Native reply evidence excludes progress text. Keep actual payloads for publication.
 const replyPayloadCount = input => `${input}.${MARKER} ? 0 : payloadCount`;
@@ -80,7 +112,7 @@ function verifyCurrent(source, raw = true) {
   if (raw && source.split(BUILT_IN_IMPORT).length !== 2)
     throw new Error('settled-tool continuation requires the built-in harness binding from patch 046');
   const compare = value => canonicalHelper(`function seam(){${value}}`);
-  const aliases = /\b(isBuiltInOpenClawAgentHarness|resolveReplyExpectation|isCurrentAttemptReplaySafe|hasAttemptTerminalState|countSettledTurnDeliveryPayloads|resolveSettledToolBatchEvidence|resolveReasoningOnlyRetryInstruction|resolveEmptyResponseRetryInstruction|isRunRetryBudgetExhausted)\d+\b/g;
+  const aliases = /\b(isBuiltInOpenClawAgentHarness|resolveReplyExpectation|isCurrentAttemptReplaySafe|hasAttemptTerminalState|countSettledTurnDeliveryPayloads|resolveSettledToolBatchEvidence|resolveReasoningOnlyRetryInstruction|resolveEmptyResponseRetryInstruction|isRunRetryBudgetExhausted|isDelegatedReplyRetryRun|resolveSourceReplyDelivery|isEmbeddedRunTerminalInterrupted|resolveCurrentAttemptAssistant|resolveFinalAssistantVisibleText|isTerminalAssistantError|CONTINUATION_PROMPT)\d+\b/g;
   const matches = (actual, expected) => compare(actual.replace(aliases, '$1')) === compare(expected);
   const bindInput = (value, name) => value.replace(/\binput\b/g, () => name);
   const prepare = parse(functionRange(source, PREPARE).text);
@@ -97,16 +129,24 @@ function verifyCurrent(source, raw = true) {
     ts.isCallExpression(child) && /^resolveSettledTurnFinalizationRequest\d*$/u.test(child.expression.getText(prepare))).length), 'native finalization selection');
   const selectionBindings = { input: prepareInput, initial: initial.name.getText(prepare), attempt: attempt.name.getText(prepare),
     prepared: prepared.name.getText(prepare), prompt: prompt.name.getText(prepare) };
-  const bindSelection = value => value.replace(/(?<!\.)\b(input|initial|attempt|prepared|prompt)\b(?!\s*:)/g,
-    name => selectionBindings[name]);
-  const selectAt = statements.indexOf(prompt.parent.parent) + 1;
-  const selected = statements.slice(selectAt, selectAt + 7).map(node => node.getText(prepare)).join('\n');
-  const admit = one(statements.filter(node => ts.isIfStatement(node) &&
+  const compareSelection = (body, bindings) => canonicalHelper(`function seam(${bindings.join(', ')}){${body}}`);
+  const matchesSelection = (actual, expected) =>
+    compareSelection(actual.replace(aliases, '$1'), Object.values(selectionBindings)) ===
+    compareSelection(expected, Object.keys(selectionBindings));
+  const noCompaction = one(bindings.filter(node => node.name.getText(prepare) === 'noCompactionInRun'), 'settled continuation scope');
+  const selectAt = statements.indexOf(noCompaction.parent.parent);
+  const selectionExit = one(statements.filter(node => ts.isIfStatement(node) &&
+    ts.isReturnStatement(node.thenStatement) && same(node.expression.getText(prepare),
+      `!${MARKER} && (!${prompt.name.getText(prepare)} || ${prepareInput}.finalization.preparedAttempt.disableTools !== true)`)),
+  'execution permission before isolated finalization');
+  const selected = statements.slice(selectAt, statements.indexOf(selectionExit) + 2)
+    .map(node => node.getText(prepare)).join('\n');
+  const admit = one(statements.filter(node => ts.isIfStatement(node) && ts.isBlock(node.thenStatement) &&
     node.expression.getText(prepare) === MARKER), 'settled-tool continuation admission');
   const authority = statements[statements.indexOf(admit) - 1];
-  if (!matches(selected, bindSelection(selectContinuation)) || !ts.isIfStatement(authority) ||
+  if (!matchesSelection(selected, selectContinuation) || !ts.isIfStatement(authority) ||
       !ts.isThrowStatement(authority.thenStatement) || authority.expression.getText(prepare) !== '!assertFinalizationActive' ||
-      !matches(admit.getText(prepare), bindSelection(admitContinuation)))
+      !matchesSelection(admit.getText(prepare), admitContinuation))
     throw new Error('settled-tool continuation must follow native reply and authority admission');
 
   const terminal = parse(functionRange(source, TERMINAL).text);
@@ -124,6 +164,7 @@ function verifyCurrent(source, raw = true) {
       throw new Error('settled-tool continuation must use the existing bounded terminal retry');
   }
   const dispatch = one(collect(terminal, node => ts.isExpressionStatement(node) &&
+    ts.isBinaryExpression(node.expression) && node.expression.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
     same(node.expression.getText(terminal), 'retryState.emptyResponseAttempts += 1')), 'native empty-reply retry dispatch');
   const dispatchStatements = dispatch.parent.statements;
   if (!matches(dispatchStatements[dispatchStatements.indexOf(dispatch) + 1].getText(terminal), bindInput(markDispatch, terminalInput)))
@@ -133,7 +174,8 @@ function verifyCurrent(source, raw = true) {
   const call = one(collect(run, node => ts.isCallExpression(node) &&
     node.expression.getText(run) === PREPARE), 'native terminal preparation call');
   const options = collect(call, node => ts.isPropertyAssignment(node) &&
-    ['canContinueSettledTools', 'resumedSettledToolTurn', 'continuationFromFirstAttempt', 'attemptNumber'].includes(node.name.getText(run)));
+    ['canContinueSettledTools', 'resumedSettledToolTurn', 'continuationFromFirstAttempt', 'attemptNumber',
+      'delegatedSettledToolReply'].includes(node.name.getText(run)));
   if (!matches(`return { ${options.map(node => node.getText(run)).join(', ')} };`, `return { ${runOptions} };`))
     throw new Error('settled-tool continuation must retain the native run budget and retry state');
 }
@@ -183,4 +225,4 @@ function verifyPatch(root) {
   if (fs.existsSync(bundle)) verifyCurrent(readRuntimeTextFile(bundle), false);
 }
 
-module.exports = { applyPatch, verifyPatch, __testing: { TARGET, PREPARE, TERMINAL, transform } };
+module.exports = { applyPatch, verifyPatch, __testing: { TARGET, PREPARE, TERMINAL, transform, verifyCurrent } };

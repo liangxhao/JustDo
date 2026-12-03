@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { replyRecoveryRuntime as runtime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
 
-const { TARGETS, OWNER, transform, verifyCurrent } = require('../../../../scripts/patches/v2026.10.7/046-settled-finalization-provider-retry.cjs').__testing;
+const { TARGETS, OWNER, TERMINAL, RUN_LOOP, transform, verifyCurrent } = require('../../../../scripts/patches/v2026.10.7/046-settled-finalization-provider-retry.cjs').__testing;
 const { transform: transformCutoff } = require('../../../../scripts/patches/v2026.10.7/048-settled-finalization-output-cutoff.cjs').__testing;
 const { functionRange } = require('../../../../scripts/patches/v2026.10.7/prepared-read-patch-shapes.js');
 const projection = path.join(runtime, TARGETS.projection);
@@ -94,7 +94,8 @@ function runFinalizer(
     signal.throwIfAborted();
   });
   const fallback = vi.fn(() => original);
-  const owner = runInNewContext(`async ${functionRange(source, OWNER.loop).text}; ${OWNER.loop}`, {
+  const retryLimit = functionRange(source, 'resolveConfiguredReplyRetryLimit').text;
+  const owner = runInNewContext(`${retryLimit}\nasync ${functionRange(source, OWNER.loop).text}; ${OWNER.loop}`, {
     Error,
     MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS: 2,
     SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT: fallbackText,
@@ -292,13 +293,20 @@ describe.skipIf(!required && !fs.existsSync(projection))('native tool-free final
 
   it('verifies the composed finalizer with the native reply projection binding renamed', () => {
     const source = transform(fs.readFileSync(path.join(runtime, TARGETS.loop), 'utf8'), 'loop');
-    const { text } = functionRange(transformCutoff(source, 'runner'), OWNER.loop);
-    const renamed = text.replace(/\bprepared\b/gu, 'prepared2');
-    const compiled = transformSync(`async ${renamed}`, { format: 'esm', target: 'esnext' }).code;
+    const composed = transformCutoff(source, 'runner');
+    const finalizer = functionRange(composed, OWNER.loop).text.replace(/\bprepared\b/gu, 'prepared2');
+    const otherOwners = [TERMINAL, RUN_LOOP].map(owner => `async ${functionRange(composed, owner).text}`);
+    const budgetOwners = ['resolveConfiguredReplyRetryLimit', 'isDelegatedReplyRetryRun',
+      'isRunRetryBudgetExhausted', 'beginRunAttempt', 'recordRunRetry']
+      .map(owner => functionRange(composed, owner).text);
+    const renamed = [`async ${finalizer}`, ...otherOwners, ...budgetOwners].join('\n');
+    const compiled = transformSync(renamed, { format: 'esm', target: 'esnext' }).code;
     expect(() => verifyCurrent(compiled, 'loop')).not.toThrow();
     expect(() => verifyCurrent(renamed.replace('finalizationAttempt += 1;', ''), 'loop'))
       .toThrow('isolated finalization retry owner changed');
     expect(() => verifyCurrent(renamed.replace('prepared2 = { ...prepared2, replyDeliveryState:', 'other = { ...prepared2, replyDeliveryState:'), 'loop'))
       .toThrow('isolated finalization retry owner changed');
+    expect(() => verifyCurrent(compiled.replace('runRetryBudget.emptyResponseRetryPending = true;', ''), 'loop'))
+      .toThrow('delegated empty reply retry authority or native attempt reservation changed');
   });
 });

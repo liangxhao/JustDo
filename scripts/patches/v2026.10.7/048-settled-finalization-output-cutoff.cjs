@@ -82,12 +82,14 @@ function editRunner(source) {
   const finalizer = changeOwner(imports, OWNERS.finalizer, owner => {
     let text = replace(owner, /const prompt = /u, 'let prompt = ');
     text = replace(text, /if \(!prompt\) return preserveInitial\("not-attempted"\);/u,
-      `$&\n\tconst outputLimitCutoff = initial.terminalState.outcome.stopReason === "length";\n\tif (outputLimitCutoff) prompt += ${JSON.stringify(INSTRUCTION)};`);
+      `const outputLimitCutoff = initial.terminalState.outcome.stopReason === "length";
+\tconst outputLimitTerminal = ${outcome('initial')};
+\t$&
+\tif (outputLimitCutoff) prompt += ${JSON.stringify(INSTRUCTION)};`);
     text = replace(text, /if \(finalizationOutcome !== "answered" && terminalFallbackAllowed\) \{/u,
       'if (finalizationOutcome !== "answered" && terminalFallbackAllowed && !outputLimitCutoff) {');
     text = replace(text, /const completion = finalizationOutcome !== "answered" && preserveOriginalTerminal \? initial : \{/u,
-      `const outputLimitTerminal = ${outcome('initial')};
-\tconst cutoffSummary = ${summarize('attempt')};
+      `const cutoffSummary = ${summarize('attempt')};
 \t${requireAuthoredSummary}
 \tconst completion = outputLimitTerminal && finalizationOutcome !== "answered" ? { ...initial, terminalState: outputLimitTerminal } : finalizationOutcome !== "answered" && preserveOriginalTerminal ? initial : {`);
     text = replace(text, /terminalState: terminalFailed && finalizationOutcome !== "answered" \? initial\.terminalState : \{([\s\S]*?)signalOwnedInterruption: false\r?\n\t\t\},/u,

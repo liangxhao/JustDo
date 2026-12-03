@@ -25,6 +25,7 @@ import type { CoworkStore } from '../../../data/coworkStore';
 import type { GatewayClientLike, NativeRunTerminalReceipt } from '../../gateway/types';
 import { ExecutionSuccessorClaims } from '../executionSuccessorClaims';
 import { readNativeRetryFailureCode } from './failureCode';
+import { buildRetryHistoryPresentations } from './historyPresentation';
 import { AutomaticErrorRetryHost } from './host';
 import {
   AUTOMATIC_ERROR_RETRY_RULES, CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
@@ -381,6 +382,13 @@ describe('automatic error retry host transport', () => {
     expect(f.host.getPresentation(sessionId)).toMatchObject({
       phase: AutomaticErrorRetryPhase.Completed, attempt: 2, maxContinuations: 2,
     });
+    expect(buildRetryHistoryPresentations(sessionId, [...f.rows.values()])).toMatchObject([{
+      runs: [
+        { runId: rootRunId, disposition: AutomaticErrorRetryDisposition.Superseded },
+        { runId: firstRunId, disposition: AutomaticErrorRetryDisposition.Superseded },
+        { runId: secondRunId, disposition: AutomaticErrorRetryDisposition.Final },
+      ],
+    }]);
   });
 
   it.each([true, false])('resumes a stale reader only while its failed run is the native head (%s)', async isLatest => {

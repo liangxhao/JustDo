@@ -7,6 +7,7 @@ import {
   AutomaticErrorRetryPhase as Phase,
   type AutomaticErrorRetryPresentation,
 } from '@shared/cowork/automaticErrorRetry';
+import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
@@ -160,20 +161,25 @@ test('holds a bound native error preview and reveals the same exact text when it
   }
 });
 
-test('hides the superseded Gateway failure under the managed session alias', async () => {
+test.each(['live event', 'history read', 'run timings', 'settled successor'] as const)('hides a superseded Gateway failure under the managed session alias using %s', async source => {
   const diagnostic = "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Please try again.";
   const completed = receipt(Disposition.Superseded, Phase.Completed);
   const originalRun = completed.runs[0];
-  completed.runs.push({
-    ...originalRun, runId: 'successor', clientTurnId: 'successor', attempt: 1, disposition: Disposition.Final,
-  });
+  const successor: AutomaticErrorRetryPresentation['runs'][number] = {
+    ...originalRun, runId: 'successor', clientTurnId: 'successor', attempt: 1,
+    predecessorRunId: originalRun.runId, disposition: Disposition.Final,
+  };
+  completed.runs.push(successor);
   let publish!: (value: AutomaticErrorRetryPresentation) => void;
   const original = window.electron;
   Object.defineProperty(window, 'electron', { configurable: true, value: {
     ...original,
     cowork: {
       ...original?.cowork,
-      getAutomaticErrorRetry: async () => ({ success: true, presentations: [] }),
+      getAutomaticErrorRetry: async () => ({
+        success: true,
+        presentations: source === 'history read' ? [{ ...completed, phase: Phase.Failed, revision: 0 }] : [],
+      }),
       onAutomaticErrorRetryChanged: (callback: typeof publish) => { publish = callback; return () => {}; },
     },
   } });
@@ -208,11 +214,33 @@ test('hides the superseded Gateway failure under the managed session alias', asy
     document.body.append(chat);
     await chat.updateComplete;
     const root = chat.shadowRoot!;
-    await vi.waitFor(() => expect(root.textContent?.includes(diagnostic)).toBe(true));
-
-    publish(completed);
-    await chat.updateComplete;
-    expect(root.textContent?.includes(diagnostic)).toBe(false);
+    if (source !== 'history read') {
+      await vi.waitFor(() => expect(root.textContent).toContain(diagnostic));
+      if (source === 'live event') {
+        publish(completed);
+      } else if (source === 'settled successor') {
+        const timing: SessionRunTiming = {
+          id: 'successor-timing', sessionId: 'product', rootRunId: successor.runId, clientTurnId: successor.clientTurnId,
+          startedAt: 4, endedAt: 5, state: 'completed', automaticErrorRetry: successor,
+        };
+        chat.runTimings = [timing];
+        await chat.updateComplete;
+        expect(root.textContent).toContain(diagnostic);
+        chat.runTimings = [{ ...timing, executionTiming: { startedAt: 4, endedAt: 5 } }];
+      } else {
+        chat.runTimings = [{
+          id: 'original-timing', sessionId: 'product', rootRunId: originalRun.runId, clientTurnId: originalRun.clientTurnId,
+          startedAt: 3, endedAt: 4, state: 'failed', automaticErrorRetry: originalRun,
+        }, {
+          id: 'foreign-timing', sessionId: 'product', rootRunId: 'different-run', clientTurnId: 'different-run',
+          startedAt: 1, endedAt: 2, state: 'failed', automaticErrorRetry: { ...originalRun, nativeSessionId: 'foreign-session' },
+        }];
+      }
+    }
+    await vi.waitFor(() => {
+      expect(root.textContent).toContain('The task is complete.');
+      expect(root.textContent).not.toContain(diagnostic);
+    });
 
     await controller.loadHistory();
     await chat.updateComplete;

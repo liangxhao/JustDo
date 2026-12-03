@@ -2,8 +2,9 @@ import {
   AutomaticErrorRetryDisposition as Disposition,
   AutomaticErrorRetryPhase as Phase,
   type AutomaticErrorRetryPresentation,
-  type AutomaticErrorRetryPresentedRun,
+  type AutomaticErrorRetryRunMetadata,
 } from '@shared/cowork/automaticErrorRetry';
+import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { normalizeMessageSessionKey } from '@shared/openclaw/messageDomain';
 
 import type { AssistantTurn } from '../model/chat-transcript-state';
@@ -21,7 +22,7 @@ type RetryApi = {
 
 const HYDRATION_TIMEOUT_MS = 5_000;
 
-function matchesBinding(run: AutomaticErrorRetryPresentedRun, binding: Binding): boolean {
+function matchesBinding(run: AutomaticErrorRetryRunMetadata, binding: Binding): boolean {
   return run.nativeSessionId === binding.nativeSessionId &&
     normalizeMessageSessionKey(run.sessionKey) === normalizeMessageSessionKey(binding.sessionKey);
 }
@@ -86,9 +87,20 @@ export class AutomaticErrorRetryPresentationController {
     this.changed();
   }
 
-  hiddenRuns(binding: Binding, messages: unknown[], turn: AssistantTurn | null): ReadonlySet<string> {
+  hiddenRuns(
+    binding: Binding, messages: unknown[], turn: AssistantTurn | null, timings: readonly SessionRunTiming[] = [],
+  ): ReadonlySet<string> {
     const hidden = new Set<string>();
-    if (!binding.nativeSessionId || !this.snapshots.size) return hidden;
+    if (!binding.nativeSessionId) return hidden;
+    for (const timing of timings) {
+      const retry = timing.automaticErrorRetry;
+      if (!retry || timing.sessionId !== this.sessionId || !matchesBinding(retry, binding)) continue;
+      if (retry.disposition === Disposition.Superseded) hidden.add(timing.rootRunId ?? timing.clientTurnId);
+      // The latest timing can arrive before the predecessor's updated receipt.
+      if (timing.state === 'completed' && timing.executionTiming && retry.predecessorRunId)
+        hidden.add(retry.predecessorRunId);
+    }
+    if (!this.snapshots.size) return hidden;
     const failedRuns = failedRunIds(messages, turn);
     for (const snapshot of this.snapshots.values()) {
       for (const run of snapshot.runs) {

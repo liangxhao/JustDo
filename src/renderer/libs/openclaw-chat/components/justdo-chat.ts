@@ -881,7 +881,7 @@ export class JustDoChatElement extends LitElement {
       nativeSessionId: ctrl?.state.currentSessionId ?? ctrl?.state.transcript.sessionId ?? sourceActiveTurn?.sessionId ?? null,
     };
     const hiddenRetryRunIds = this.automaticErrorRetry.hiddenRuns(
-      retryBinding, sourcePersistedMessages, sourceActiveTurn,
+      retryBinding, sourcePersistedMessages, sourceActiveTurn, this.runTimings,
     );
     const activeFailure = sourceActiveTurn !== null && isRetryFailureTurn(sourceActiveTurn);
     const observedRetry = this.automaticErrorRetry.progress(retryBinding, hiddenRetryRunIds);
@@ -894,11 +894,12 @@ export class JustDoChatElement extends LitElement {
     const checkingRuns = this.automaticErrorRetry.hydrating
       ? this.automaticErrorRetry.checkingRuns(retryBinding, sourcePersistedMessages, sourceActiveTurn)
       : undefined;
-    const checkingActiveFailure = sourceActiveTurn !== null && activeFailure && checkingRuns?.has(sourceActiveTurn.runId) === true;
+    const checkingActiveFailure = sourceActiveTurn !== null && activeFailure &&
+      !hiddenRetryRunIds.has(sourceActiveTurn.runId) && checkingRuns?.has(sourceActiveTurn.runId) === true;
     const hiddenActiveFailureRuns = checkingActiveFailure
       ? new Set([...hiddenRetryRunIds, sourceActiveTurn.runId])
       : sourceActiveTurn && !activeFailure && hiddenRetryRunIds.has(sourceActiveTurn.runId)
-        ? this.automaticErrorRetry.hiddenRuns(retryBinding, [], sourceActiveTurn)
+        ? this.automaticErrorRetry.hiddenRuns(retryBinding, [], sourceActiveTurn, this.runTimings)
         : hiddenRetryRunIds;
     const retryHistoryKey = JSON.stringify([[...hiddenRetryRunIds].sort(), checkingRuns ? [...checkingRuns].sort() : null]);
     if (this.retryHistorySource !== sourcePersistedMessages || this.retryHistoryKey !== retryHistoryKey) {
@@ -992,7 +993,7 @@ export class JustDoChatElement extends LitElement {
             .join('\n')}`
       : 'idle';
     const displayRunTimings = this.runTimings.filter(timing =>
-      !timing.rootRunId || !hiddenRetryRunIds.has(timing.rootRunId),
+      !hiddenRetryRunIds.has(timing.rootRunId ?? timing.clientTurnId),
     );
     const latestRunTiming = displayRunTimings[displayRunTimings.length - 1] ?? null;
     const currentRunTiming = !this.useOpenRunTimingForActivity && latestRunTiming?.state === 'running'

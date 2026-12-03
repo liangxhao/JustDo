@@ -76,9 +76,9 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [043-empty-split-summary-recovery.cjs](043-empty-split-summary-recovery.cjs) | — | recover an exhausted, empty turn-prefix summary using an audited artifact from the same compaction. | native safeguard supplies equivalent empty-prefix recovery. |
 | [044-midturn-hard-context-limit.cjs](044-midturn-hard-context-limit.cjs) | — | let an estimated post-tool request inside the hard window proceed under soft compaction pressure. | upstream #200714 or equivalent hard-window handling is installed. |
 | [045-midturn-truncation-progress.cjs](045-midturn-truncation-progress.cjs) | — | route a hard overflow to native compaction when durable tool-result truncation made no change. | upstream #199636 or equivalent no-progress handling is installed. |
-| [046-settled-finalization-provider-retry.cjs](046-settled-finalization-provider-retry.cjs) | — | recover empty output and temporary provider failures inside built-in tool-free finalization using the configured retry budget. | native finalization supplies equivalent bounded recovery. |
+| [046-settled-finalization-provider-retry.cjs](046-settled-finalization-provider-retry.cjs) | — | use the configured budget for built-in tool-free finalization and replay-safe empty replies from delegated subagents. | native finalization and delegated subagents supply equivalent bounded recovery. |
 | [047-settled-finalization-prepared-history.cjs](047-settled-finalization-prepared-history.cjs) | — | retain the source attempt's smaller prepared history in the tool-free finalizer. | upstream #186288 or equivalent prepared finalization history is installed. |
-| [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | summarize settled tools after a reasoning-only reply or bare transport opener and retain the original output-limit failure. | upstream #174376, #182231 and #194896 or equivalent behavior is installed. |
+| [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | recognize a reasoning-only reply or bare tool opener after settled tools and preserve the output-limit failure when recovery is exhausted. | upstream #174376, #182231 and #194896 or equivalent behavior is installed. |
 | [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
 | [050-harness-workspace-file-access.cjs](050-harness-workspace-file-access.cjs) | — | admit a host-only harness with exact enforcement of configured workspace file access. | native preparation and invocation recognize an equivalent typed file policy capability. |
 | [051-settled-tool-continuation.cjs](051-settled-tool-continuation.cjs) | — | use ordinary empty-reply recovery after a blank stop with proven settled tool results. | native recovery retains tools after settled reads and writes and publishes exhaustion on another blank stop. |
@@ -656,7 +656,7 @@ Public APIs cannot change the outcome of this in-flight preflight. This is the
 no-progress part of upstream #199636. Evaluate its other estimate and replay
 changes separately when upgrading.
 
-### 046 Tool-free finalization retry
+### 046 Tool-free finalization and delegated empty reply retry
 
 A loopback replay completed one tool, then returned HTTP 503 to the isolated
 summary request. The locked built-in finalizer reduced that response to an
@@ -677,6 +677,22 @@ finalization transcript for a transient transport failure. Native tool
 settlement and reply admission still govern entry to the loop. Explicit
 provider refusal, auth, billing, rate limiting, timeouts, cancellation and
 partial output retain their existing paths.
+
+Ordinary native delegated subagents also reuse the admitted setting and schedule
+when the built-in runner approves an empty `stop` and the current attempt has no
+tool activity. Accumulated replay and delivery evidence still applies. The
+native run preserves its existing custody, task admission and timeout. Each
+approved retry reserves one attempt under its configured limit, leaving the same
+remaining native recovery allowance after that attempt begins. A limit of zero
+disables these extra empty reply attempts. Remove this part independently when
+the target runtime offers equivalent delegated recovery.
+An isolated Windows Gateway replay launched a child through `sessions_spawn`.
+The model endpoint received five requests after returning four empty stops.
+The same child run published four retry notices and settled with the final
+answer in native history.
+
+The isolated finalizer runs only for requests that already had tools disabled.
+Patch 051 uses the normal dispatcher for task recovery with tools.
 
 The isolated retry loop publishes the existing `run_status/retrying` event on
 its admitted run immediately before each real wait. It uses that run's
@@ -756,17 +772,16 @@ admission still requires native tool settlement and current reply ownership.
 The required-reply alternative in #174376 accepts a completed assistant with
 only reasoning when the current assistant slot was lost during projection.
 It uses the native completed item counts and tool activity evidence to admit
-the tool-free summary after either a normal or length stop.
+recovery after either a normal or length stop.
 The delivery count from upstream #194896 excludes standalone displayed
 reasoning and retains authored replies, media, speech and delivery metadata.
 
-For an admitted output-limit finalizer, the native restricted request asks for
-only the work established by existing results. The native terminal retains
-`error` and `length` even when an authored summary is available, and the summary
-includes a cutoff notice. Exhausting the configured summary attempts retains
-the same failure. Cancellation and the existing receiver's delivery authority
-still govern publication. Public hooks and the host retry cannot change the
-source reply classification or the existing tool-free terminal owner.
+Patch 051 resumes eligible tasks with their tools. An exhausted admitted cutoff
+retains `error` and `length`. For a request originally admitted with tools
+disabled, an isolated summary may report the established work and includes
+a cutoff notice. Its terminal retains `error` and `length` even when the summary
+is available. Cancellation and the existing receiver's delivery authority
+still govern publication.
 
 ### 049 Immediate discovery after manual skill import
 
@@ -786,7 +801,30 @@ The guard now accepts `workspaceOnlyFileAccessSupport: "exact"` alongside `conve
 
 The locked Gateway can receive a normal model stop with no answer after a successful tool batch. Its next request enters isolated finalization, supplies a synthetic instruction in the model's user-message slot and omits tool definitions. An unfinished task can then only receive a summary.
 
-The built-in runner uses ordinary empty-reply recovery when it owes a reply, the current model stops blank, and native finalization admits its completed tool batch. Recovery uses the native transcript and current tool permissions for both reads and writes. The native outer run and empty-reply budgets govern same-run dispatch. The native writer suppresses persistence of the internal prompt as a user turn. The existing run records that continuation started so native retries during preparation cannot lose it. If the continuation stops blank with no further tool work and the reply remains due, or finishes another eligible tool batch and stops blank, the existing terminal path publishes reply exhaustion. Progress before a tool call continues to use native delivery evidence.
+The built-in runner uses ordinary dispatch when it owes a reply and native
+evidence admits a continuation after a completed tool batch. Each task request
+uses the current tool permissions and the native transcript. The original
+tool results stay available as the model completes the remaining work. The
+native writer suppresses persistence of the internal prompt as a user turn.
+On app-owned runs, a second eligible blank stop publishes reply exhaustion.
+Progress before a tool call continues to use native delivery evidence.
+
+All continuations for an eligible native delegated subagent use the same 046
+budget and backoff. Each retry verifies that the same native input receipt
+is current. A new tool batch must have its own successful settlement evidence.
+Without new tool activity, an empty reply, a blank cutoff, a missing tool
+call, or a native-classified transient transport failure may use the same
+receipt. Structured calls, visible answers, and terminal provider errors keep
+their native handling. The current attempt retains the writer, authorization, delivery
+observation and terminal result. At exhaustion, the original terminal path
+reports the failure. Task recovery cannot enter isolated finalization unless
+the task originally had tools disabled.
+
+A Windows Gateway loopback replay used a delegated child and a retry limit of
+four. The model endpoint received seven requests, all offering the write tool.
+Four empty stops preceded the second write. The final request included both
+tool results and produced a visible answer for the same native run. Gateway
+published all four backoff events with waits of 5, 10, 15 and 15 seconds.
 
 The directly following attempt can also exhaust recovery on a blank `toolUse`
 with no structured call. This case requires successful tool results on the
@@ -797,7 +835,12 @@ request and asks the model to verify the existing outcomes before acting.
 
 The decision uses the original admitted run's settlement and delivery evidence, which public hooks cannot access at this point. Once the run settles with 031's reply-exhaustion marker, Main uses its existing continuation rule and budget. Patch 051 uses the built-in harness binding provided by 046. [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the read-only case. Remove 051 when the locked runtime also covers successful writes, repeated blank stops and the verified missing-call continuation.
 
-An isolated Gateway replay issued a successful write, a blank stop and a second blank stop with no new tool work. The production retry coordinator received the original run's exhaustion marker. Its first successor executed two identical writes requested by the model, stopped blank twice and published the same failure. Its second successor returned an answer in the same physical session. All eight model requests offered the write tool. The transcript retained three write results and one user turn. The probe used a local fixture model and the Gateway source graph.
+An isolated Windows app-server replay used the production retry coordinator and
+a loopback model. Six blank stops after the first write led to three linked
+successors in the same native session. All nine requests offered the write
+tool. The final successor performed a second write and returned the answer
+with both results available. The app-server view kept one user turn and
+suppressed intermediate errors.
 
 ### 052 Subagent settlement context
 

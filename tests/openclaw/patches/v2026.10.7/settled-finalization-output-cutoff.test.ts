@@ -37,7 +37,8 @@ function finalizerCase(outcome: 'answered' | 'empty', cancelBeforeDelivery = fal
   const observe = vi.fn(async () => 'missing').mockImplementationOnce(async () => 'missing');
   if (cancelBeforeDelivery) observe.mockImplementationOnce(async () => { signal.abort(); return 'missing'; });
   const fallback = vi.fn();
-  const owner = runInNewContext(`async ${functionRange(scoped, OWNERS.finalizer).text}; ${OWNERS.finalizer}`, {
+  const retryLimit = functionRange(scoped, 'resolveConfiguredReplyRetryLimit').text;
+  const owner = runInNewContext(`${retryLimit}\nasync ${functionRange(scoped, OWNERS.finalizer).text}; ${OWNERS.finalizer}`, {
     MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS: 2,
     formatErrorMessage: String,
     log$3: { warn: vi.fn() },

@@ -1,4 +1,5 @@
 import { createPropertyContext } from '@shared/app/propertyContext';
+import { FAILED_RUN_MESSAGE_FLAG } from '@shared/openclaw/runFailureDisplay';
 import type { RealtimeVoiceTimelineUpdate } from '@shared/speech/realtimeVoice';
 
 import { RealtimeVoiceProjection } from '../model/voice/realtime-voice-projection';
@@ -1134,8 +1135,11 @@ export class ChatController {
     const terminalMessage =
       state === 'error'
         ? {
-            role: 'assistant',
-            content: `Error: ${errorMessage ?? 'Unknown error'}`,
+            role: 'system',
+            content: errorMessage ?? 'Unknown error',
+            isError: true,
+            [FAILED_RUN_MESSAGE_FLAG]: true,
+            runId,
             timestamp: Date.now(),
           }
         : undefined;
