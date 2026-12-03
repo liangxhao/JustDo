@@ -35,6 +35,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useReducer,
@@ -2023,6 +2024,11 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   const currentSessionFolderName = currentSessionFolderPath
     ? getCompactFolderName(currentSessionFolderPath, 32)
     : '';
+  const historyWorkspaceUnavailable = currentSession?.historyBinding?.workspaceUnavailable === true;
+  const historyWorkspaceNoticeId = useId();
+  const historyWorkspaceNotice = historyWorkspaceUnavailable
+    ? i18nService.t('startupHistoryWorkspaceUnavailable')
+    : '';
   const homeWorkspaceFolderPath = config.workingDirectory.trim();
   const workspaceFilesRootPath = currentSession
     ? currentSessionFolderPath
@@ -3468,7 +3474,21 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     </span>
                   ))}
               </div>
-              <div className="non-draggable relative flex min-w-0 max-w-full items-center gap-1">
+              <div
+                className={`non-draggable relative flex min-w-0 items-center gap-1 ${
+                  historyWorkspaceUnavailable ? 'max-w-[calc(100%-4rem)]' : 'max-w-full'
+                }`}
+              >
+                {historyWorkspaceUnavailable && (
+                  <span
+                    id={historyWorkspaceNoticeId}
+                    role="status"
+                    className="min-w-0 truncate text-xs text-secondary"
+                    title={historyWorkspaceNotice}
+                  >
+                    {historyWorkspaceNotice}
+                  </span>
+                )}
                 {currentSessionFolderPath && currentSessionFolderName && (
                   <button
                     type="button"
@@ -3481,18 +3501,36 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     <span className="truncate">{currentSessionFolderName}</span>
                   </button>
                 )}
-                {!currentSession.external && !currentSession.branchCreationPending &&
-                  (!currentSession.nativeSessionKey || currentSession.historyBinding) &&
-                  !currentSession.id.startsWith('temp-') && (
-                    <SessionWorkspacePicker
-                      key={currentSession.id}
-                      sessionId={currentSession.id}
-                      cwd={currentSessionFolderPath}
-                      disabled={!isEngineReady || currentSessionRuntimeRunning ||
+                {(historyWorkspaceUnavailable ||
+                  (!currentSession.external &&
+                    !currentSession.branchCreationPending &&
+                    (!currentSession.nativeSessionKey || currentSession.historyBinding) &&
+                    !currentSession.id.startsWith('temp-'))) && (
+                  <SessionWorkspacePicker
+                    key={currentSession.id}
+                    sessionId={currentSession.id}
+                    cwd={currentSessionFolderPath}
+                    disabled={
+                      !historyWorkspaceUnavailable &&
+                      (!isEngineReady ||
+                        currentSessionRuntimeRunning ||
                         sessionTranscriptMutation !== null ||
-                        Boolean(queuedInputs?.items.length)}
-                    />
-                  )}
+                        Boolean(queuedInputs?.items.length))
+                    }
+                    recovery={
+                      historyWorkspaceUnavailable
+                        ? {
+                            noticeId: historyWorkspaceNoticeId,
+                            notice: historyWorkspaceNotice,
+                            onWorkspaceChanged: () =>
+                              coworkService.loadSession(currentSession.id, {
+                                canSelect: () => currentSessionIdRef.current === currentSession.id,
+                              }),
+                          }
+                        : undefined
+                    }
+                  />
+                )}
                 <button
                   type="button"
                   onMouseDown={event => event.stopPropagation()}
@@ -3689,16 +3727,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               )}
             </div>
             {/* Messages */}
-            <RestoredHistoryNotice
-              key={currentSession.id}
-              sessionId={currentSession.id}
-              binding={currentSession.historyBinding}
-              onWorkspaceChanged={() =>
-                coworkService.loadSession(currentSession.id, {
-                  canSelect: () => currentSessionIdRef.current === currentSession.id,
-                })
-              }
-            />
+            <RestoredHistoryNotice binding={currentSession.historyBinding} />
             <JustDoChatWrapper
               key="chat-controller"
               inputAdmissionOwner={pendingMessageSubmissionsRef.current}

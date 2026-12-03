@@ -21,22 +21,64 @@ export default function SessionWorkspacePicker({
   sessionId,
   cwd,
   disabled,
+  recovery,
 }: {
   sessionId: string;
   cwd: string;
   disabled: boolean;
+  recovery?: {
+    noticeId: string;
+    notice: string;
+    onWorkspaceChanged: () => Promise<unknown>;
+  };
 }) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const pendingRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const titleKey = saving ? 'workspacePickerApplying' : 'sessionWorkspaceChange';
-  const selectFolder = async (nextCwd: string) => {
-    if (disabled || pendingRef.current || nextCwd === cwd) return;
+  const title = i18nService.t(disabled ? 'sessionWorkspaceBusy' : titleKey);
+  const popoverOpen = !recovery && open && !disabled && !saving;
+  const applyWorkspaceChange = async (change: () => Promise<void>) => {
+    if (disabled || pendingRef.current) return;
     pendingRef.current = true;
     setSaving(true);
     setOpen(false);
     try {
+      await change();
+    } finally {
+      pendingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const openPicker = () => {
+    if (!recovery) {
+      setOpen(value => !value);
+      return;
+    }
+    void applyWorkspaceChange(async () => {
+      try {
+        const result = await window.electron.initialization.selectHistoryWorkspace({ sessionId });
+        if (result.success) {
+          await recovery.onWorkspaceChanged();
+          return;
+        }
+        if (result.cancelled) return;
+      } catch {
+        // Use the same feedback for IPC and session refresh failures.
+      }
+      window.dispatchEvent(
+        new CustomEvent('app:showToast', {
+          detail: { message: i18nService.t('startupHistoryWorkspaceFailed'), tone: 'error' },
+        }),
+      );
+    });
+  };
+
+  const selectFolder = (nextCwd: string) => {
+    if (nextCwd === cwd) return;
+    void applyWorkspaceChange(async () => {
       const result = await coworkService.setSessionWorkspace({
         sessionId,
         cwd: nextCwd,
@@ -49,10 +91,7 @@ export default function SessionWorkspacePicker({
           ),
         }),
       );
-    } finally {
-      pendingRef.current = false;
-      setSaving(false);
-    }
+    });
   };
   return (
     <>
@@ -60,20 +99,25 @@ export default function SessionWorkspacePicker({
         ref={anchorRef}
         type="button"
         disabled={disabled || saving}
-        onClick={() => setOpen(value => !value)}
+        onClick={openPicker}
         aria-label={i18nService.t('sessionWorkspaceChange')}
-        title={i18nService.t(disabled ? 'sessionWorkspaceBusy' : titleKey)}
-        aria-haspopup="dialog"
+        aria-describedby={recovery?.noticeId}
+        title={recovery ? `${title}\n${recovery.notice}` : title}
+        aria-haspopup={recovery ? undefined : 'dialog'}
         aria-busy={saving}
-        aria-expanded={open && !disabled && !saving}
-        className="inline-flex h-7 w-8 items-center justify-center rounded-lg text-secondary transition-colors hover:bg-surface-raised hover:text-primary disabled:opacity-40"
+        aria-expanded={recovery ? undefined : popoverOpen}
+        className={`inline-flex h-7 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
+          recovery
+            ? 'bg-surface-raised text-foreground ring-1 ring-inset ring-warning hover:bg-surface'
+            : 'text-secondary hover:bg-surface-raised hover:text-primary'
+        }`}
       >
         <FolderSwitchIcon className="h-4 w-4" />
       </button>
       <FolderSelectorPopover
-        isOpen={open && !disabled && !saving}
+        isOpen={popoverOpen}
         onClose={() => setOpen(false)}
-        onSelectFolder={nextCwd => void selectFolder(nextCwd)}
+        onSelectFolder={selectFolder}
         anchorRef={anchorRef}
         currentFolder={cwd}
         description={i18nService.t('sessionWorkspaceDescription')}

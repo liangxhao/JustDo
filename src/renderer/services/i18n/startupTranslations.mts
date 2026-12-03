@@ -69,7 +69,6 @@ export const startupTranslations = {
     startupHistoryUnavailable: '此会话的原始正文已缺失。标题已保留，可以继续发送新的消息。',
     startupHistoryWorkspaceUnavailable:
       '原工作目录已不存在。选择一个本机目录后，即可在此会话继续对话。',
-    startupHistoryChooseWorkspace: '选择工作目录',
     startupHistoryWorkspaceFailed: '工作目录选择失败，请重试。',
     startupDiagnosticsDetails: '查看诊断详情',
     startupDiagnosticsEvidence:
@@ -223,7 +222,6 @@ export const startupTranslations = {
       'The original transcript is unavailable. Its title is retained and you can continue with new messages.',
     startupHistoryWorkspaceUnavailable:
       'The original workspace no longer exists. Select a local folder to continue this conversation.',
-    startupHistoryChooseWorkspace: 'Choose workspace',
     startupHistoryWorkspaceFailed: 'Could not select a workspace. Please try again.',
     startupDiagnosticsDetails: 'View diagnostic details',
     startupDiagnosticsEvidence:
