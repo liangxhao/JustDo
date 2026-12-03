@@ -131,6 +131,39 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('hides painting of the retained detail when another workspace tab is selected', () => {
+  const onClose = vi.fn();
+  const drawer = (isObscured: boolean) => (
+    <SubagentMessageDrawer
+      parentSessionId="parent"
+      subagent={task}
+      onClose={onClose}
+      embedded
+      isObscured={isObscured}
+    />
+  );
+  const view = render(drawer(false));
+  const panel = view.container.querySelector('aside')!;
+  const [controller] = mocks.instances;
+
+  view.rerender(drawer(true));
+  expect(panel.style.opacity).toBe('0');
+  expect(panel.getAttribute('aria-hidden')).toBe('true');
+
+  act(() => {
+    controller.state.chatMessages = ['History received in the background'];
+    controller.state.initialHistoryReady = true;
+    controller.notify();
+  });
+
+  view.rerender(drawer(false));
+  expect(view.container.querySelector('aside')).toBe(panel);
+  expect(panel.style.opacity).toBe('');
+  expect(panel.hasAttribute('aria-hidden')).toBe(false);
+  expect(screen.getByText(/History received in the background/)).toBeTruthy();
+  expect(mocks.instances).toHaveLength(1);
+});
+
 describe('subagent transcript initialization', () => {
   it.each([
     ['delegated', 'subagent'],

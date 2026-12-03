@@ -578,7 +578,11 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
             ? 'inset-0 min-h-0 min-w-0'
             : 'right-0 top-2 bottom-4 z-[60] rounded-l-xl border border-r-0 border-border shadow-2xl'
         } ${isObscured ? 'invisible' : ''} ${isDashboardConversation ? '[--chat-content-width-progress:0]' : ''}`}
-        style={embedded ? undefined : { width: drawerWidth }}
+        style={{
+          width: embedded ? undefined : drawerWidth,
+          // Monaco Diff can make its descendants visible even when the drawer is invisible.
+          opacity: isObscured ? 0 : undefined,
+        }}
         aria-hidden={isObscured || undefined}
       >
         {!embedded && (
