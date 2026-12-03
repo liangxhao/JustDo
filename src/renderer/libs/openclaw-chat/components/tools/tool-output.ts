@@ -391,6 +391,8 @@ export class ToolOutput extends LitElement {
     const command = this.terminal ? this.terminalCommand : undefined;
     const text = this.resultText;
     const partial = this.resultPartial;
+    // The Exec terminal owns recovery for both readers in its row.
+    const canRecover = this.identity?.messageId && (!this.resultScope || this.terminal);
     const emptyResult = this.showEmptyResult && !text && !partial;
     const hasResult = command === undefined || text.length > 0 || partial || emptyResult;
     const copyCommand = Boolean(this.terminalCommandLanguage && command?.length);
@@ -498,7 +500,7 @@ export class ToolOutput extends LitElement {
               ${
                 partial
                   ? html`<span>${i18nService.t('messagePartialOutput')}</span>
-                      ${this.identity?.messageId ? html`<button type="button" ?disabled=${this.busy} @click=${() => this.recover()}>${i18nService.t('messageFullOutput')}</button>` : nothing}`
+                      ${canRecover ? html`<button type="button" ?disabled=${this.busy} @click=${() => this.recover()}>${i18nService.t('messageFullOutput')}</button>` : nothing}`
                   : nothing
               }
               ${renderPagination(page, pages, nextPage => {

@@ -9,6 +9,8 @@ import {
   classifyAgentEvent,
   classifyChatEvent,
   normalizeToolEvent,
+  readToolEventCallId,
+  readToolEventInvocation,
 } from '@shared/openclaw/messageDomain';
 
 import {
@@ -34,6 +36,7 @@ import {
   readSessionsYieldReceipt,
   readYieldWithoutMessageWait,
 } from '../tools/tool-lifecycle';
+import { isExecToolCall, projectExecToolOutput } from '../tools/tool-message-adapter';
 import { readToolPresentation } from '../tools/tool-presentation';
 import { projectAssistantTextScope, recordAssistantTextScope } from './assistant-text-scope';
 import { readPreambleText, reconcileChatTextSource } from './assistant-text-source';
@@ -338,14 +341,14 @@ function readYieldStart(event: NormalizedAgentEvent, name: string): boolean | un
 
 function fillsMissingToolInput(turn: AssistantTurn, event: NormalizedAgentEvent): boolean {
   if (event.stream !== 'tool' || event.deliveryEvent !== 'session.tool') return false;
-  const normalized = normalizeToolEvent(event.data);
-  const existing = normalized.toolCallId ? turn.toolById.get(normalized.toolCallId) : undefined;
+  const toolCallId = readToolEventCallId(event.data);
+  const existing = toolCallId ? turn.toolById.get(toolCallId) : undefined;
+  if (!existing || existing.status === 'running') return false;
+  const invocation = readToolEventInvocation(event.data);
   return (
-    existing !== undefined &&
-    existing.status !== 'running' &&
-    ((existing.input === undefined && normalized.input !== undefined && normalized.input !== null) ||
-      (existing.yieldWithoutMessageWait === undefined &&
-        readYieldStart(event, existing.name === 'tool' ? normalized.name : existing.name) !== undefined))
+    (existing.input === undefined && invocation.input !== undefined && invocation.input !== null) ||
+    (existing.yieldWithoutMessageWait === undefined &&
+      readYieldStart(event, existing.name === 'tool' ? invocation.name : existing.name) !== undefined)
   );
 }
 
@@ -1203,30 +1206,29 @@ function reduceTool(
   dependencies: TranscriptReducerDependencies,
   backfill = false,
 ): boolean {
-  const normalized = normalizeToolEvent(event.data);
-  const toolCallId = normalized.toolCallId;
-  if (!toolCallId) return false;
+  const toolCallId = readToolEventCallId(event.data);
+  if (!toolCallId || event.data.phase === 'input_delta') return false;
   const existing = turn.toolById.get(toolCallId);
-  if (event.data.phase === 'input_delta') return false;
-  const resolved = normalizeToolEvent(event.data, existing?.name ?? 'tool');
+  const resolved = normalizeToolEvent(event.data, existing?.name, (value, invocation) =>
+    isExecToolCall(invocation.name, invocation.input ?? existing?.input)
+      ? projectExecToolOutput(value, event.data.details)
+      : undefined,
+  );
   const yieldWithoutMessageWait = readYieldStart(event, resolved.name);
   const resolvedInput =
     resolved.input ??
     existing?.input ??
     inferSessionsYieldInput(resolved.name, resolved.output ?? existing?.output);
-  const sessionsYieldHasPayload =
-    hasToolResultPayload({
-      output: resolved.output ?? undefined,
-      error: resolved.error ?? undefined,
-    }) ||
-    (existing !== undefined && hasToolResultPayload(existing));
+  const { output, error } = resolved;
+  const isYield = isSessionsYieldTool(resolved.name);
   const outputlessSessionsYieldResult =
-    isSessionsYieldTool(resolved.name) &&
+    isYield &&
     resolved.status === 'completed' &&
-    !sessionsYieldHasPayload;
+    !hasToolResultPayload({ output: output ?? undefined, error: error ?? undefined }) &&
+    (existing === undefined || !hasToolResultPayload(existing));
   const status = outputlessSessionsYieldResult ? 'running' : resolved.status;
-  const yieldReceipt = isTerminalToolEvent(event) && status === 'completed' && isSessionsYieldTool(resolved.name)
-    ? readSessionsYieldReceipt(resolved.output)
+  const yieldReceipt = isYield && status === 'completed' && isTerminalToolEvent(event)
+    ? readSessionsYieldReceipt(output)
     : undefined;
 
   if (existing) {
@@ -1256,26 +1258,26 @@ function reduceTool(
       existing.input = resolvedInput;
     }
     if (
-      resolved.output !== null &&
+      output !== null &&
       !outputlessSessionsYieldResult &&
       (status !== 'running' || event.agentSeq >= (existing.progressSeq ?? -1)) &&
       (!preserveExistingTerminal || existing.output === undefined)
     ) {
-      existing.output = resolved.output;
+      existing.output = output;
     }
     if (
-      resolved.error !== null &&
+      error !== null &&
       !outputlessSessionsYieldResult &&
       (!preserveExistingTerminal || existing.error === undefined)
     ) {
-      existing.error = resolved.error;
+      existing.error = error;
     }
     if (!preserveExistingTerminal && (existing.status === 'running' || status !== 'running')) {
       existing.status = status;
     }
     if (
       existing.status !== 'running' ||
-      (resolved.output !== null && event.agentSeq >= (existing.progressSeq ?? -1))
+      (output !== null && event.agentSeq >= (existing.progressSeq ?? -1))
     )
       delete existing.progressText;
     existing.lastSeq = Math.max(existing.lastSeq, event.agentSeq);
@@ -1303,12 +1305,8 @@ function reduceTool(
     ...(yieldWithoutMessageWait !== undefined ? { yieldWithoutMessageWait } : {}),
     ...(yieldReceipt !== undefined ? { yieldReceipt } : {}),
     ...(resolvedInput !== undefined && resolvedInput !== null ? { input: resolvedInput } : {}),
-    ...(normalized.output !== null && !outputlessSessionsYieldResult
-      ? { output: normalized.output }
-      : {}),
-    ...(normalized.error !== null && !outputlessSessionsYieldResult
-      ? { error: normalized.error }
-      : {}),
+    ...(output !== null && !outputlessSessionsYieldResult ? { output } : {}),
+    ...(error !== null && !outputlessSessionsYieldResult ? { error } : {}),
   };
   if (backfill) insertAgentItemBySequence(turn, item);
   else appendAgentItem(turn, item);

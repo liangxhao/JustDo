@@ -219,12 +219,9 @@ function outputIndicatesToolFailure(output: string | null): boolean {
   }
 }
 
-export function normalizeToolEvent(
-  data: Record<string, unknown>,
-  fallbackName = 'tool',
-): NormalizedToolEvent {
+export function readToolEventCallId(data: Record<string, unknown>): string | null {
   const metadata = asRecord(data.metadata);
-  const toolCallId = firstString(
+  return firstString(
     data.toolCallId,
     data.tool_call_id,
     data.toolUseId,
@@ -234,6 +231,12 @@ export function normalizeToolEvent(
     metadata?.toolCallId,
     metadata?.toolUseId,
   );
+}
+
+type ToolInvocation = Pick<NormalizedToolEvent, 'toolCallId' | 'name' | 'input'>;
+
+export function readToolEventInvocation(data: Record<string, unknown>, fallbackName = 'tool'): ToolInvocation {
+  const metadata = asRecord(data.metadata);
   const name =
     firstString(data.name, data.toolName, data.tool_name, metadata?.toolName) ?? fallbackName;
   let input: unknown;
@@ -255,8 +258,22 @@ export function normalizeToolEvent(
       break;
     }
   }
-  let output: string | null = null;
-  for (const candidate of [
+  return { toolCallId: readToolEventCallId(data), name, ...(input !== undefined ? { input } : {}) };
+}
+
+export function toolResultHasErrorFields(value: Record<string, unknown>): boolean {
+  return value.isError !== undefined || value.is_error !== undefined ||
+    value.error !== undefined || value.status !== undefined;
+}
+
+export function normalizeToolEvent(
+  data: Record<string, unknown>,
+  fallbackName = 'tool',
+  projectOutput?: (value: unknown, invocation: ToolInvocation) => string | undefined,
+): NormalizedToolEvent {
+  const invocation = readToolEventInvocation(data, fallbackName);
+  const metadata = asRecord(data.metadata);
+  const rawOutput = [
     data.result,
     data.partialResult,
     data.output,
@@ -265,12 +282,9 @@ export function normalizeToolEvent(
     data.toolResult,
     data.summary,
     metadata?.toolResult,
-  ]) {
-    if (candidate !== undefined && candidate !== null) {
-      output = readableToolValue(candidate);
-      break;
-    }
-  }
+  ].find(candidate => candidate !== undefined && candidate !== null);
+  const projected = projectOutput?.(rawOutput, invocation);
+  const output = projected ?? (rawOutput === undefined ? null : readableToolValue(rawOutput));
   const rawError = data.error;
   const phase = typeof data.phase === 'string' ? data.phase.trim().toLowerCase() : '';
   const rawStatus = typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
@@ -283,18 +297,22 @@ export function normalizeToolEvent(
     rawStatus === 'error' ||
     rawStatus === 'failed' ||
     rawStatus === 'timeout' ||
-    outputIndicatesToolFailure(output);
+    outputIndicatesToolFailure(projected === undefined ? output : toolErrorEvidence(rawOutput));
   const error =
     rawError === undefined || rawError === null || rawError === false
       ? null
       : readableToolValue(rawError);
   return {
-    toolCallId,
-    name,
-    ...(input !== undefined ? { input } : {}),
+    ...invocation,
     output,
     error,
     failed,
     status: normalizeToolTerminalStatus(phase, failed),
   };
+}
+
+function toolErrorEvidence(value: unknown): string | null {
+  const result = asRecord(value);
+  if (value === undefined || (result && !toolResultHasErrorFields(result))) return null;
+  return readableToolValue(value);
 }

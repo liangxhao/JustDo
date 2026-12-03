@@ -38,13 +38,13 @@ import {
 import {
   asToolRecord,
   attachedToolMessages,
+  isExecToolCall,
   isToolCallRecord,
   isToolResultType,
   readToolCallId,
-  readToolError,
   readToolInput,
   readToolName,
-  readToolOutput,
+  readToolResult,
   unwrapToolMessage,
 } from '../tools/tool-message-adapter';
 import { readToolPresentation } from '../tools/tool-presentation';
@@ -519,11 +519,10 @@ export function projectPersistedTimeline(
       ? findToolByCallId(explicitToolCallId, runId)
       : findUnresolvedToolByName(sourceName, runId);
     const toolCallId = explicitToolCallId ?? tool?.toolCallId ?? fallbackId;
-    const sourceInput = readToolInput(source);
-    const output = readToolOutput(source);
-    const error = readToolError(source, output);
     const effectiveName = sourceName === 'tool' ? (tool?.name ?? sourceName) : sourceName;
-    const input = sourceInput ?? tool?.input ?? inferSessionsYieldInput(effectiveName, output);
+    const knownInput = readToolInput(source) ?? tool?.input;
+    const { output, error } = readToolResult(source, isExecToolCall(effectiveName, knownInput));
+    const input = knownInput ?? inferSessionsYieldInput(effectiveName, output);
     if (!tool) {
       tool = {
         id: fallbackId,

@@ -11,7 +11,14 @@ import {
 import { getTranscriptMedia, type TranscriptMedia } from '../../attachments';
 import type { ThinkingItem, ToolItem } from '../chat-transcript-state';
 import { isAcpToolActivityMessage } from './acp-tool-activity';
-import { isToolResultType, readToolCallId, readToolOutput } from './tool-message-adapter';
+import {
+  isExecToolCall,
+  isToolResultType,
+  readToolCallId,
+  readToolInput,
+  readToolName,
+  readToolOutput,
+} from './tool-message-adapter';
 
 export interface ToolPresentation {
   questionResult?: QuestionResult;
@@ -363,7 +370,8 @@ export function resolveFullToolOutput(
       (!item.runId || item.runId === identity.runId),
   );
   if (matches.length !== 1 || readToolPresentation(matches[0]).partial === true) return null;
-  return readToolOutput(matches[0]);
+  const [result] = matches;
+  return readToolOutput(result, isExecToolCall(readToolName(result), readToolInput(result)));
 }
 
 export function patchOperations(

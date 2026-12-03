@@ -221,7 +221,20 @@ describe('native tool presentation', () => {
 test('loads only one exact result identity and rejects partial, foreign and ambiguous results', () => {
   const identity = { runId: 'r', toolCallId: 'a', messageId: 'entry' };
   const result = { type: 'toolResult', toolCallId: 'a', text: '  output\n' };
+  const execResult = {
+    role: 'toolResult',
+    toolCallId: 'a',
+    toolName: 'exec',
+    result: { details: { status: 'completed', aggregated: '  output\n', exitCode: 0 } },
+  };
   expect(resolveFullToolOutput({ content: [result] }, identity)).toBe('  output\n');
+  expect(resolveFullToolOutput(execResult, identity)).toBe('  output\n');
+  expect(resolveFullToolOutput({
+    ...execResult,
+    result: undefined,
+    content: [{ type: 'text', text: '' }],
+    details: execResult.result.details,
+  }, identity)).toBe('  output\n');
   expect(resolveFullToolOutput({ content: [result, result] }, identity)).toBeNull();
   expect(resolveFullToolOutput({ runId: 'other', content: [result] }, identity)).toBeNull();
   expect(

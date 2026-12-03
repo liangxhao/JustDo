@@ -50,6 +50,7 @@ function incrementalToolRow(
   failed = false,
   input: Record<string, unknown> = { command: 'npm test' },
   name = 'exec',
+  result: unknown = failed ? 'Process exited with code 1' : '761 tests passed',
 ): LiveProcessTimelineItem {
   const state = createChatTranscriptState('justdo:session-1', 'session-1');
   let id = 0;
@@ -93,7 +94,7 @@ function incrementalToolRow(
         phase: 'result',
         toolCallId: 'call-1',
         name,
-        result: failed ? 'Process exited with code 1' : '761 tests passed',
+        result,
         isError: failed,
       },
     },
@@ -110,6 +111,7 @@ function refreshedSummary(
   failed = false,
   input: Record<string, unknown> = { command: 'npm test' },
   name = 'exec',
+  result?: unknown,
 ): ProcessSummaryTimelineItem {
   const item = projectPersistedTimeline([
     {
@@ -127,7 +129,9 @@ function refreshedSummary(
       role: 'toolResult',
       toolCallId: 'call-1',
       toolName: name,
-      content: [{ type: 'text', text: failed ? 'Process exited with code 1' : '761 tests passed' }],
+      ...(result === undefined
+        ? { content: [{ type: 'text', text: failed ? 'Process exited with code 1' : '761 tests passed' }] }
+        : Array.isArray(result) ? { content: result } : { result }),
       isError: failed,
     },
   ])[0];
@@ -167,6 +171,11 @@ describe('Tool timeline consistency', () => {
       await chat.updateComplete;
       await chat.historyRenderComplete;
     };
+    const commandOutput = async () => {
+      const terminal = chat.shadowRoot!.querySelector<ToolOutput>('[data-tool-search-source="exec-result"]')!;
+      await terminal.updateComplete;
+      return terminal.querySelector('.tool-output-terminal')?.textContent;
+    };
     const expected = [
       { title: 'Tool Call', indent: '' },
       { title: 'Exec', indent: '16px' },
@@ -181,9 +190,20 @@ describe('Tool timeline consistency', () => {
       send({ phase: 'start', toolCallId: childId, name: 'exec', parentToolCallId: rootId, args: childArgs });
       await commit();
       expect(visibleToolRows()).toEqual(expected);
+      send({
+        phase: 'update', toolCallId: childId, name: 'exec',
+        partialResult: {
+          content: [{ type: 'text', text: 'nest' }],
+          details: { status: 'running', sessionId: 'process-1', tail: 'nest' },
+        },
+      });
+      await commit();
+      expect(await commandOutput()).toBe('nest');
+
       send({ phase: 'result', toolCallId: childId, name: 'exec', result: 'nested' });
       await commit();
       expect(visibleToolRows()).toEqual(expected);
+      expect(await commandOutput()).toBe('nested');
 
       chat.activeTurn = null;
       chat.processSummariesExpanded = true;
@@ -201,27 +221,40 @@ describe('Tool timeline consistency', () => {
       ];
       await commit();
       expect(visibleToolRows()).toEqual(expected);
+      expect(await commandOutput()).toBe('nested');
     } finally {
       chat.remove();
     }
   });
 
-  test('displays an Exec input title in incremental and refreshed rows', () => {
+  test('displays the Exec title and command output in incremental and refreshed rows', () => {
     const input = { command: 'npm test', title: '  Run\n focused tests  ' };
+    const output = '  {"status":"failed"}\n';
+    const content = [{ type: 'text', text: output }];
+    const result = { content, details: { status: 'completed', cwd: 'workspace', exitCode: 0 } };
+    const rows = [
+      incrementalToolRow(false, input, 'exec', result),
+      refreshedSummary(false, input, 'exec', result),
+      refreshedSummary(false, input, 'exec', content),
+    ];
 
-    for (const row of [incrementalToolRow(false, input), refreshedSummary(false, input)]) {
+    for (const row of rows) {
       const view = document.createElement('div');
       render(renderTimelineItem(row, 3, true), view);
 
       const heading = view.querySelector('.process-summary__tool-title');
       expect(heading?.querySelector('strong')?.textContent?.trim()).toBe('Exec');
+      expect(heading?.querySelector('.process-summary__tool-status--completed')).not.toBeNull();
       expect(heading?.querySelector('.process-summary__tool-input')?.textContent).toBe(
         'Run focused tests',
       );
       const terminal = view.querySelector<ToolOutput>('[data-tool-search-source="exec-result"]');
       expect(terminal?.terminalCommand).toBe(input.command);
-      expect(terminal?.text).toBe('761 tests passed');
+      expect(terminal?.text).toBe(output);
       expect(terminal?.paginate).toBe(false);
+
+      view.querySelector<HTMLElement>('details[data-tool-identity] > summary')!.click();
+      expect(view.querySelector<ToolOutput>('[data-tool-search-source="raw-result"]')?.text).toBe(output);
     }
   });
 
@@ -381,10 +414,9 @@ describe('Tool timeline consistency', () => {
     document.body.append(view);
     try {
       const fullOutput = '\u001b[32mcomplete output\u001b[0m\n';
-      let requests = 0;
+      const requests: Array<(text: string) => void> = [];
       view.addEventListener(TOOL_OUTPUT_REQUEST, event => {
-        requests += 1;
-        (event as CustomEvent<{ complete(text: string): void }>).detail.complete(fullOutput);
+        requests.push((event as CustomEvent<{ complete(text: string): void }>).detail.complete);
       });
       render(renderTimelineItem(summary, 3, true), view);
       const terminal = view.querySelector<ToolOutput>('[data-tool-search-source="exec-result"]')!;
@@ -393,15 +425,20 @@ describe('Tool timeline consistency', () => {
       if (rawOpen) trigger.click();
       else expect(getRawResult()).toBeNull();
       await terminal.updateComplete;
-      const recover = Array.from(terminal.querySelectorAll<HTMLButtonElement>('button')).find(
+      const recoverButtons = Array.from(view.querySelectorAll<HTMLButtonElement>('button')).filter(
         button => button.textContent?.trim() === i18nService.t('messageFullOutput'),
-      )!;
+      );
+      expect(recoverButtons).toHaveLength(1);
+      const [recover] = recoverButtons;
+      expect(terminal.contains(recover)).toBe(true);
       recover.click();
+      recover.click();
+      expect(requests).toHaveLength(1);
+      requests[0](fullOutput);
       await terminal.updateComplete;
       if (!rawOpen) trigger.click();
       const raw = getRawResult()!;
       await raw.updateComplete;
-      expect(requests).toBe(1);
       expect(raw.querySelector('pre')?.textContent).toBe(fullOutput);
       expect(raw.querySelector('.message-reader-actions')).toBeNull();
       expect(terminal.querySelector('.tool-output-terminal')?.textContent).toBe('complete output\n');

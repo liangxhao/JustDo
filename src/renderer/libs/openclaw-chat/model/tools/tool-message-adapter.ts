@@ -1,4 +1,5 @@
 import { OPENCLAW_NESTED_TOOL_CUSTOM_TYPE } from '@shared/openclaw/constants';
+import { toolResultHasErrorFields } from '@shared/openclaw/messageDomain';
 
 import { isToolErrorOutput } from '@/libs/openclaw-chat/pipeline/tool-cards';
 
@@ -130,7 +131,7 @@ function readableOutput(value: unknown): string {
   }
 }
 
-export function readToolOutput(value: Record<string, unknown>): string | null {
+function toolOutputValue(value: Record<string, unknown>): unknown {
   const metadata = metadataOf(value);
   for (const candidate of [
     value.result,
@@ -141,9 +142,51 @@ export function readToolOutput(value: Record<string, unknown>): string | null {
     value.toolResult,
     metadata?.toolResult,
   ]) {
-    if (candidate !== undefined && candidate !== null) return readableOutput(candidate);
+    if (candidate !== undefined && candidate !== null) return candidate;
   }
-  return null;
+}
+
+export function readToolOutput(value: Record<string, unknown>, exec = false): string | null {
+  const output = toolOutputValue(value);
+  const projected = exec ? projectExecToolOutput(output, value.details) : undefined;
+  return projected ?? (output === undefined ? null : readableOutput(output));
+}
+
+export function isExecToolCall(name: string, input: unknown): boolean {
+  const normalized = name.toLowerCase();
+  return normalized === 'exec' || normalized === 'bash' || (
+    normalized === 'tool_call' && asToolRecord(input)?.id === 'openclaw:core:exec'
+  );
+}
+
+/** Read native command text while the result still has separate content and details fields. */
+export function projectExecToolOutput(output: unknown, messageDetails: unknown): string | undefined {
+  const result = asToolRecord(output);
+  const details = asToolRecord(result ? result.details : messageDetails);
+  const fallback = typeof details?.aggregated === 'string' ? details.aggregated
+    : details?.status === 'running' && typeof details.tail === 'string' ? details.tail : undefined;
+  // Plain messages already use the ordinary text reader unless details can supply missing text.
+  if (!result && fallback === undefined) return undefined;
+  const content = result ? result.content : output;
+  const blocks = Array.isArray(content) ? content.flatMap(block => {
+    if (!result && typeof block === 'string') return [block];
+    const part = asToolRecord(block);
+    return typeof part?.text === 'string' && (!result || part.type === 'text') ? [part.text] : [];
+  }) : [];
+  const text = typeof content === 'string' ? content : blocks.length ? blocks.join('\n') : undefined;
+  if (text) return result ? text : undefined;
+  return fallback ?? (result ? text : undefined);
+}
+
+export function readToolResult(value: Record<string, unknown>, exec: boolean) {
+  const raw = toolOutputValue(value);
+  const projected = exec ? projectExecToolOutput(raw, value.details) : undefined;
+  const record = asToolRecord(raw);
+  const usesNativeOutcome = exec && Array.isArray(value.content) && raw === value.content &&
+    (value.isError === false || value.is_error === false);
+  const rawText = raw === undefined || (projected !== undefined && record && !toolResultHasErrorFields(record))
+    ? null : readableOutput(raw);
+  return { output: projected ?? rawText, error: readToolError(value, usesNativeOutcome ? null : rawText) };
 }
 
 export function readToolError(
