@@ -12,13 +12,14 @@ type ServiceDiagnosticsOptions = {
   isQuitting: () => boolean;
   testJwt: (signal: AbortSignal) => Promise<ServiceDiagnosticResult>;
   testLiteLlm: (signal: AbortSignal) => Promise<ServiceDiagnosticResult>;
-  reportActivity: () => Promise<ServiceDiagnosticResult>;
+  reportActivity: (signal: AbortSignal) => Promise<ServiceDiagnosticResult>;
 };
 
 export function registerServiceDiagnosticsHandlers(options: ServiceDiagnosticsOptions): void {
-  const probes = {
+  const actions = {
     [ServiceDiagnosticAction.Jwt]: options.testJwt,
     [ServiceDiagnosticAction.LiteLlm]: options.testLiteLlm,
+    [ServiceDiagnosticAction.Activity]: options.reportActivity,
   };
 
   ipcMain.handle(ServiceDiagnosticsIpc.Run, async (event, request: unknown): Promise<ServiceDiagnosticResult> => {
@@ -34,25 +35,18 @@ export function registerServiceDiagnosticsHandlers(options: ServiceDiagnosticsOp
     if (options.isQuitting()) return { status: ServiceDiagnosticStatus.Skipped, reason: 'interrupted' };
 
     const began = performance.now();
+    const controller = new AbortController();
+    const onDestroyed = () => controller.abort();
+    event.sender.once('destroyed', onDestroyed);
     let result: ServiceDiagnosticResult;
     try {
-      if (action === ServiceDiagnosticAction.Activity) {
-        result = await options.reportActivity();
-      } else {
-        const controller = new AbortController();
-        const onDestroyed = () => controller.abort();
-        event.sender.once('destroyed', onDestroyed);
-        try {
-          result = await probes[action](controller.signal);
-        } finally {
-          if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', onDestroyed);
-        }
-      }
+      result = await actions[action](controller.signal);
     } catch {
-      // A thrown error cannot tell the caller whether an activity POST was accepted.
       const status = action === ServiceDiagnosticAction.Activity
         ? ServiceDiagnosticStatus.Unconfirmed : ServiceDiagnosticStatus.Failed;
       result = { status, reason: 'unavailable' };
+    } finally {
+      if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', onDestroyed);
     }
     return { ...result, elapsedMs: Math.round(performance.now() - began) };
   });

@@ -79,7 +79,7 @@ Gateway 按原生会话身份逐页读取仍可访问的对话历史，并按时
 
 开发者区域还提供[全局出站请求头策略](../network/outbound-headers.md#查看应用当前加载的策略)和[引擎启动详情](../../architecture/05-agent-engine.md#标题栏提示与入口清单)的只读查看入口。
 
-「打开诊断」在开发者区域打开独立弹窗。弹窗内可分别测试 JWT 换证、LiteLLM 连接或立即上报活跃度，各行展示本次操作的结果，也可以复制脱敏诊断。三个操作均由各自按钮触发。离开或隐藏设置页时关闭弹窗。操作通过主窗口的固定 preload 方法交给 Main。详见[服务诊断与活动上报](../account/authentication-builtin-model-lifecycle.md#开发者服务诊断)。
+「打开诊断」在开发者区域打开独立弹窗。弹窗内可分别测试 JWT 换证和 LiteLLM 连接，也可用「立即上报」向当前登录账号提交一次真实活跃度快照。各行展示本次操作的结果，并支持复制脱敏诊断。离开或隐藏设置页时关闭弹窗。操作通过主窗口的固定 preload 方法交给 Main。详见[服务诊断与活动上报](../account/authentication-builtin-model-lifecycle.md#开发者服务诊断)。
 
 执行设置页按 Agent、侧栏标签页、Goal 模式、Code Mode、MCP、SubAgent 和 Swarm 分组展示参数，保留各分组的适用范围、实验性标识与行为说明；所有分组始终展开，不通过分类切换或折叠隐藏设置。配置草稿仍由父级持有。
 

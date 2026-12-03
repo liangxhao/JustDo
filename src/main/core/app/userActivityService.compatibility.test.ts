@@ -14,12 +14,12 @@ test('a new client tolerates an old HTTP service and resumes reporting after its
   fs.writeFileSync(userInfoPath, JSON.stringify({ 'X-User-Account': 'alice' }));
   let status = 404;
   let responseBody = 'old service: unsupported endpoint';
-  const reports: Array<{ path: string; body: string }> = [];
+  const reports: Array<{ method: string; path: string; body: string; jwt: string | string[] | undefined }> = [];
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk.toString(); });
     request.on('end', () => {
-      reports.push({ path: request.url ?? '', body });
+      reports.push({ method: request.method ?? '', path: request.url ?? '', body, jwt: request.headers['x-access-jwt'] });
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(responseBody);
     });
@@ -35,7 +35,6 @@ test('a new client tolerates an old HTTP service and resumes reporting after its
   const service = new UserActivityService({
     getCredential: () => ({ userAccount: 'alice', accessToken: 'synthetic-jwt', expiresAt: Number.MAX_SAFE_INTEGER }),
     baseUrl: `http://127.0.0.1:${address.port}/v1`, productName: 'Example', version: '1', userInfoPath,
-    fetch: globalThis.fetch,
     stateStore: {
       read: () => state,
       write: next => { state = structuredClone(next); },
@@ -74,6 +73,13 @@ test('a new client tolerates an old HTTP service and resumes reporting after its
     const next = JSON.parse(reports[6].body);
     expect(next.event_type).toBe('usage.snapshot');
     expect(next.metadata.usage.daily[0].totalTokens).toBe(56);
+
+    const scheduledState = state;
+    await expect(service.reportNow(new AbortController().signal)).resolves.toEqual({ status: 'success', httpStatus: 200 });
+    expect(reports).toHaveLength(8);
+    expect(reports[7]).toMatchObject({ method: 'POST', path: '/user/activity', jwt: 'synthetic-jwt' });
+    expect(JSON.parse(reports[7].body)).toMatchObject({ event_type: 'usage.snapshot', user_id: 'alice' });
+    expect(state).toBe(scheduledState);
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
   } finally {

@@ -23,7 +23,6 @@ vi.mock('@/services/i18n', () => ({
       : key.startsWith('serviceDiagnostics')
         ? settingsTranslations.en[key as keyof typeof settingsTranslations.en] ?? key
         : key,
-    getLanguage: () => 'en',
     setLanguage: vi.fn(),
   },
 }));
@@ -84,14 +83,13 @@ test('groups developer controls without a developer mode switch', () => {
 test('opens one diagnostics dialog and preserves independent operation results when it is closed and reopened', async () => {
   let finishJwt: (result: ServiceDiagnosticResult) => void = () => {};
   const jwt = new Promise<ServiceDiagnosticResult>(resolve => { finishJwt = resolve; });
-  const report = {
-    status: ServiceDiagnosticStatus.Unconfirmed, reason: 'response-not-acknowledged',
-    nextCheckAt: Date.parse('2026-12-04T10:00:00+08:00'), attempts: 1, dailyLimit: 3,
+  const unconfirmedReport = {
+    status: ServiceDiagnosticStatus.Unconfirmed, reason: 'response-not-acknowledged', httpStatus: 200,
   };
   const run = vi.fn(async (action: ServiceDiagnosticAction): Promise<ServiceDiagnosticResult> => {
     if (action === ServiceDiagnosticAction.Jwt) return jwt;
     if (action === ServiceDiagnosticAction.LiteLlm) return { status: ServiceDiagnosticStatus.Reachable, httpStatus: 401 };
-    return report;
+    return unconfirmedReport;
   });
   const writeText = vi.fn(async (_value: string) => {});
   vi.stubGlobal('navigator', { clipboard: { writeText } });
@@ -125,16 +123,22 @@ test('opens one diagnostics dialog and preserves independent operation results w
   const reopened = within(screen.getByRole('dialog', { name: 'Service diagnostics' }));
   expect(reopened.getByText(/47 seconds ahead.*30 seconds/)).toBeTruthy();
   expect(reopened.getByText('Response received')).toBeTruthy();
-  fireEvent.click(reopened.getByRole('button', { name: 'Report now' }));
+  const reportNow = reopened.getByRole('button', { name: 'Report now' });
+  fireEvent.click(reportNow);
   expect(await reopened.findByText('Result unconfirmed')).toBeTruthy();
-  expect(reopened.getByText(/Beijing time/)).toBeTruthy();
+  expect(reopened.getByText('The server did not confirm the report.')).toBeTruthy();
+  expect(reopened.queryByText('Report confirmed')).toBeNull();
+  expect(run.mock.lastCall).toEqual([ServiceDiagnosticAction.Activity]);
+  run.mockResolvedValueOnce({ status: ServiceDiagnosticStatus.Success, httpStatus: 200 });
+  fireEvent.click(reportNow);
+  expect(await reopened.findByText('Report confirmed')).toBeTruthy();
 
   await act(async () => fireEvent.click(reopened.getByRole('button', { name: 'Copy diagnostics' })));
   const copied = writeText.mock.calls[0][0];
   expect(copied.split('\n').map(line => JSON.parse(line))).toEqual([
     expect.objectContaining({ action: ServiceDiagnosticAction.Jwt, credentialCode: 'issued-in-future' }),
     expect.objectContaining({ action: ServiceDiagnosticAction.LiteLlm, httpStatus: 401 }),
-    expect.objectContaining({ action: ServiceDiagnosticAction.Activity, status: ServiceDiagnosticStatus.Unconfirmed }),
+    expect.objectContaining({ action: ServiceDiagnosticAction.Activity, status: ServiceDiagnosticStatus.Success, httpStatus: 200 }),
   ]);
   expect(copied).not.toContain('private-token');
 

@@ -26,7 +26,7 @@ function setup() {
   const success = async (): Promise<ServiceDiagnosticResult> => ({ status: ServiceDiagnosticStatus.Success });
   const testJwt = vi.fn((_signal: AbortSignal) => success());
   const testLiteLlm = vi.fn((_signal: AbortSignal) => success());
-  const reportActivity = vi.fn(success);
+  const reportActivity = vi.fn((_signal: AbortSignal) => success());
   registerServiceDiagnosticsHandlers({
     getMainWindow: () => window as unknown as BrowserWindow,
     isQuitting: () => false,
@@ -53,7 +53,7 @@ test('accepts fixed actions from the main frame and rejects other sources and pa
   expect(reportActivity).toHaveBeenCalledTimes(1);
 });
 
-test('a report error on the bridge does not claim delivery or disclose the exception', async () => {
+test('an unexpected report error leaves delivery unconfirmed without disclosing the exception', async () => {
   const { event, run, reportActivity } = setup();
   reportActivity.mockRejectedValueOnce(new Error('private-transport-message'));
 
@@ -64,14 +64,14 @@ test('a report error on the bridge does not claim delivery or disclose the excep
   });
 });
 
-test('aborts the network probe when the originating window is destroyed', async () => {
-  const { event, sender, run, testJwt } = setup();
+test('aborts the report when the originating window is destroyed', async () => {
+  const { event, sender, run, reportActivity } = setup();
   const result = { status: ServiceDiagnosticStatus.Skipped, reason: 'interrupted' } as const;
   const execution = Promise.withResolvers<ServiceDiagnosticResult>();
-  testJwt.mockImplementationOnce(() => execution.promise);
+  reportActivity.mockImplementationOnce(() => execution.promise);
 
-  const pending = run(event, ServiceDiagnosticAction.Jwt);
-  const [signal] = testJwt.mock.calls[0];
+  const pending = run(event, ServiceDiagnosticAction.Activity);
+  const [signal] = reportActivity.mock.calls[0];
   signal.addEventListener('abort', () => execution.resolve(result), { once: true });
   sender.emit('destroyed');
 

@@ -115,7 +115,9 @@ describe('scheduled JWT user activity', () => {
     await advance(service, 2 * DAY_MS);
     service.start();
     await service.sync();
-    await expect(service.reportNow(() => null)).resolves.toEqual({ status: 'skipped', reason: 'reporting-disabled' });
+    await expect(service.reportNow(new AbortController().signal)).resolves.toEqual({
+      status: 'skipped', reason: 'reporting-disabled',
+    });
     expect(readFile).not.toHaveBeenCalled();
     expect(getCredential).not.toHaveBeenCalled();
     expect(collectMetadata).not.toHaveBeenCalled();
@@ -252,12 +254,22 @@ describe('scheduled JWT user activity', () => {
     expect(stateStore.snapshot()?.attempts).toBe(2);
   });
 
-  test('unsupported endpoint cooldown survives restart and reports latest data after deployment', async () => {
+  test.each([
+    { scenario: 'an unsupported endpoint', httpStatus: 404, oversized: false, reason: 'http-rejected' },
+    { scenario: 'an oversized proxy response with a success status', httpStatus: 200, oversized: true, reason: 'response-not-acknowledged' },
+    { scenario: 'an oversized proxy response with an unsupported status', httpStatus: 404, oversized: true, reason: 'http-rejected' },
+  ])('$scenario keeps its status and cooldown across restarts', async ({ httpStatus, oversized, reason }) => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { service, request, collectMetadata, stateStore, options } = setup();
-    request.mockResolvedValueOnce(new Response('route unavailable', { status: 404 }));
+    if (oversized) request.mockRejectedValueOnce(new ResponseLimitError(httpStatus));
+    else request.mockResolvedValueOnce(new Response('route unavailable', { status: httpStatus }));
     await startAndReport(service);
     const first = JSON.parse(request.mock.calls[0][1].body);
     expect(stateStore.snapshot()?.cooldownUntil).toBe(Date.now() + DAY_MS);
+    expect(stateStore.snapshot()?.lastSuccessAt).toBe(0);
+    expect(info.mock.calls.map(([line]) => JSON.parse(String(line).replace('[UserActivity] ', '')))).toContainEqual(
+      expect.objectContaining({ event: 'failed', reason, httpStatus }),
+    );
     service.stop();
     collectMetadata.mockResolvedValue(metadata(56));
     const restarted = new UserActivityService(options);
@@ -333,6 +345,21 @@ describe('scheduled JWT user activity', () => {
     });
     await startAndReport(service);
     expect(request.mock.calls[0][1].headers['X-ACCESS-JWT']).toBe('renewed-after-collection');
+  });
+
+  test('a clock rollback preserves a later persisted quota date', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const { service, request, stateStore } = setup();
+    stateStore.write({ date: '2026-11-06', attempts: 1, lastAttemptAt: INITIAL_TIME,
+      cooldownUntil: 0, lastSuccessAt: 0, fingerprint: null });
+
+    await startAndReport(service);
+
+    expect(request).not.toHaveBeenCalled();
+    expect(stateStore.snapshot()).toMatchObject({ date: '2026-11-06', attempts: 1 });
+    expect(info.mock.calls.map(([line]) => JSON.parse(String(line).replace('[UserActivity] ', '')))).toContainEqual(
+      expect.objectContaining({ event: 'waiting', reason: 'schedule-date-ahead', nextCheckAt: new Date(INITIAL_TIME + DAY_MS).toISOString() }),
+    );
   });
 
   test('crossing Beijing midnight during collection cannot spend the previous day quota on a request', async () => {
@@ -603,166 +630,122 @@ describe('scheduled JWT user activity', () => {
 });
 
 describe('manual JWT user activity', () => {
-  test('reports during warmup with active input and shares the window with the scheduled run', async () => {
-    const { service, request, isIdle, stateStore, collectMetadata } = setup();
+  test('sends one real snapshot after the automatic limit, without accessing the schedule', async () => {
+    const exhausted: UserActivityScheduleState = {
+      date: '2026-11-05', attempts: 3, lastAttemptAt: INITIAL_TIME,
+      cooldownUntil: INITIAL_TIME + DAY_MS, lastSuccessAt: INITIAL_TIME, fingerprint: 'a'.repeat(64),
+    };
+    const stateStore = createStateStore(exhausted);
+    const { service, request, collectMetadata, isIdle } = setup({ stateStore, baseUrl: 'https://model.test/team/v1' });
     isIdle.mockReturnValue(false);
+    await startAndReport(service);
+    expect(request).not.toHaveBeenCalled();
+    stateStore.read.mockClear();
+
+    const result = await service.reportNow(new AbortController().signal);
+
+    expect(result).toEqual({ status: 'success', httpStatus: 200 });
+    expect(request).toHaveBeenCalledOnce();
+    expect(collectMetadata).toHaveBeenCalledOnce();
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe('https://model.test/team/user/activity');
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: {
+      'X-ACCESS-JWT': 'short-lived-token', 'X-User-Account': 'alice',
+    } });
+    expect(JSON.parse(init.body)).toMatchObject({ user_id: 'alice', event_type: 'usage.snapshot',
+      metadata: { usage: { daily: [{ totalTokens: 12 }] } } });
+    expect(stateStore.read).not.toHaveBeenCalled();
+    expect(stateStore.write).not.toHaveBeenCalled();
+    expect(stateStore.snapshot()).toEqual(exhausted);
+  });
+
+  test('resumes an automatic check that became due during a manual report', async () => {
+    const { service, request, stateStore } = setup();
+    const response = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    request.mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    });
     service.start();
     await advance(service, WARMUP_MS - 1);
-    expect(request).not.toHaveBeenCalled();
+    const signal = new AbortController().signal;
+    const manual = service.reportNow(signal);
+    await started.promise;
 
-    let respond!: (response: Response) => void;
-    let didSend!: () => void;
-    const sent = new Promise<void>(resolve => { didSend = resolve; });
-    request.mockImplementationOnce(() => new Promise<Response>(resolve => { respond = resolve; didSend(); }));
-    const pending = service.reportNow(() => null);
-    await sent;
-    await expect(service.reportNow(() => null)).resolves.toEqual({ status: 'skipped', reason: 'busy' });
+    await expect(service.reportNow(signal)).resolves.toEqual({ status: 'skipped', reason: 'busy' });
     await vi.advanceTimersByTimeAsync(1);
-    respond(new Response('{"ok":true}'));
-
-    const nextCheckAt = INITIAL_TIME + WARMUP_MS - 1 + WINDOW_MS;
-    await expect(pending).resolves.toMatchObject({ status: 'success', httpStatus: 200,
-      attempts: 1, dailyLimit: 3, nextCheckAt });
-    await expect(service.reportNow(() => null)).resolves.toMatchObject({ status: 'skipped',
-      reason: 'minimum-interval', attempts: 1, nextCheckAt });
     expect(request).toHaveBeenCalledOnce();
-    expect(stateStore.snapshot()?.attempts).toBe(1);
-
-    isIdle.mockReturnValue(true);
-    collectMetadata.mockResolvedValue(metadata(34));
-    const scheduled = new Promise<void>(resolve => {
-      request.mockImplementationOnce(async () => { resolve(); return new Response('{"ok":true}'); });
-    });
-    // The timer that fired during the first request still needs a successor.
-    await vi.advanceTimersByTimeAsync(nextCheckAt - Date.now());
-    await scheduled;
+    expect(stateStore.write).not.toHaveBeenCalled();
+    response.resolve(new Response('{"ok":true}'));
+    await expect(manual).resolves.toEqual({ status: 'success', httpStatus: 200 });
     await service.sync();
+
     expect(request).toHaveBeenCalledTimes(2);
-    expect(stateStore.snapshot()?.attempts).toBe(2);
-  });
-
-  test('checks Gateway and JWT readiness and prevents sending when a run starts during collection', async () => {
-    let active = false;
-    let jwt: BuiltinModelCredential | null = null;
-    const { service, request, collectMetadata, stateStore } = setup({ getCredential: () => jwt });
-    service.start();
-    await service.sync();
-
-    await expect(service.reportNow(() => 'gateway-unavailable')).resolves.toMatchObject({
-      status: 'skipped', reason: 'gateway-unavailable', attempts: 0 });
-    await expect(service.reportNow(() => null)).resolves.toMatchObject({
-      status: 'skipped', reason: 'jwt-unavailable', attempts: 0 });
-    expect(collectMetadata).not.toHaveBeenCalled();
-
-    jwt = credential();
-    collectMetadata.mockImplementationOnce(async () => { active = true; return metadata(); });
-    await expect(service.reportNow(() => active ? 'active-sessions' : null)).resolves.toMatchObject({
-      status: 'skipped', reason: 'active-sessions', attempts: 1, nextCheckAt: INITIAL_TIME + WINDOW_MS });
     expect(stateStore.snapshot()?.attempts).toBe(1);
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  test.each(['active-sessions', 'credential-changed'] as const)(
-    'skips dispatch if proxy preparation outlives %s', async reason => {
-      let active = false;
-      let jwt = credential();
-      const { service, request, stateStore } = setup({ getCredential: () => jwt });
-      let beginProxyLookup!: () => void;
-      let finishProxyLookup!: () => void;
-      const resolvingProxy = new Promise<void>(resolve => { beginProxyLookup = resolve; });
-      const proxy = new Promise<void>(resolve => { finishProxyLookup = resolve; });
-      const dispatch = vi.fn();
-      request.mockImplementationOnce(async (_url, _init, options) => {
-        beginProxyLookup();
-        await proxy;
-        options.beforeDispatch();
-        dispatch();
-        return new Response('{"ok":true}');
-      });
-      service.start();
-      await service.sync();
-      const report = service.reportNow(() => active ? 'active-sessions' : null);
-      await resolvingProxy;
-
-      if (reason === 'active-sessions') active = true;
-      else jwt = credential('alice', 'rotated-token');
-      finishProxyLookup();
-
-      await expect(report).resolves.toMatchObject({ status: 'skipped', reason, attempts: 1 });
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(stateStore.snapshot()?.lastSuccessAt).toBe(0);
-    },
-  );
-
-  test('separates a future schedule date caused by a clock rollback from a spent quota', async () => {
-    const { service, request, stateStore } = setup();
-    stateStore.write({ date: '2026-11-06', attempts: 1, lastAttemptAt: INITIAL_TIME,
-      cooldownUntil: 0, lastSuccessAt: 0, fingerprint: null });
-    service.start();
-    await service.sync();
-
-    await expect(service.reportNow(() => null)).resolves.toEqual({ status: 'skipped',
-      reason: 'schedule-date-ahead', nextCheckAt: INITIAL_TIME + DAY_MS });
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  test('distinguishes an unacknowledged report from an acknowledged report with a local save failure', async () => {
-    const { service, request, stateStore } = setup();
-    request.mockResolvedValueOnce(new Response('{"ok":false}'));
-    service.start();
-    await service.sync();
-    await expect(service.reportNow(() => null)).resolves.toMatchObject({ status: 'unconfirmed',
-      reason: 'response-not-acknowledged', httpStatus: 200, nextCheckAt: INITIAL_TIME + DAY_MS });
-    await expect(service.reportNow(() => null)).resolves.toMatchObject({ status: 'skipped',
-      reason: 'endpoint-cooldown', attempts: 1 });
-    expect(stateStore.snapshot()?.lastSuccessAt).toBe(0);
-
-    vi.setSystemTime(INITIAL_TIME + DAY_MS);
-    stateStore.write.mockImplementationOnce(stateStore.write.getMockImplementation()!).mockImplementationOnce(() => {
-      throw new Error('private storage failure');
-    });
-    await expect(service.reportNow(() => null)).resolves.toMatchObject({ status: 'success',
-      reason: 'state-write-failed', phase: 'success-persistence', httpStatus: 200, attempts: 1 });
-    expect(request).toHaveBeenCalledTimes(2);
-  });
-
-  test('a dispatched request that times out stays unconfirmed and consumes its window', async () => {
-    const { service, request, stateStore } = setup();
-    let dispatched!: () => void;
-    const sent = new Promise<void>(resolve => { dispatched = resolve; });
-    request.mockImplementationOnce((_url, _init, options) => new Promise(() => {
-      options.beforeDispatch();
-      dispatched();
-    }));
-    service.start();
-    await service.sync();
-    const pending = service.reportNow(() => null);
-    await sent;
-    await vi.advanceTimersByTimeAsync(15_000);
-
-    await expect(pending).resolves.toMatchObject({ status: 'unconfirmed', reason: 'timeout',
-      phase: 'request', attempts: 1, nextCheckAt: INITIAL_TIME + WINDOW_MS });
-    expect(stateStore.snapshot()?.lastSuccessAt).toBe(0);
-    await vi.advanceTimersByTimeAsync(20 * 60_000);
-    expect(request).toHaveBeenCalledOnce();
   });
 
   test.each([
-    { httpStatus: 200, oversized: true, status: 'unconfirmed', reason: 'response-not-acknowledged', delay: DAY_MS },
-    { httpStatus: 404, oversized: true, status: 'failed', reason: 'http-rejected', delay: DAY_MS },
-    { httpStatus: 504, oversized: false, status: 'unconfirmed', reason: 'response-not-acknowledged', delay: WINDOW_MS },
-  ])('preserves HTTP $httpStatus evidence and its next report window', async ({ httpStatus, oversized, status, reason, delay }) => {
+    { httpStatus: 401, body: '{"error":"JWT denied"}', status: 'failed', reason: 'http-rejected' },
+    { httpStatus: 200, body: '{"ok":false}', status: 'unconfirmed', reason: 'response-not-acknowledged' },
+    { httpStatus: 503, body: '{}', status: 'unconfirmed', reason: 'response-not-acknowledged' },
+  ])('reports HTTP $httpStatus as $status and makes no second request', async ({ httpStatus, body, status, reason }) => {
     const { service, request, stateStore } = setup();
-    if (oversized) request.mockRejectedValueOnce(new ResponseLimitError(httpStatus));
-    else request.mockResolvedValueOnce(new Response(null, { status: httpStatus }));
+    request.mockResolvedValueOnce(new Response(body, { status: httpStatus }));
     service.start();
     await service.sync();
 
-    await expect(service.reportNow(() => null)).resolves.toMatchObject({
-      status, reason, httpStatus, attempts: 1, nextCheckAt: INITIAL_TIME + delay,
-    });
-    expect(stateStore.snapshot()?.lastSuccessAt).toBe(0);
-    expect(stateStore.snapshot()?.cooldownUntil).toBe(delay === DAY_MS ? INITIAL_TIME + DAY_MS : 0);
+    const result = await service.reportNow(new AbortController().signal);
+
+    expect(result).toMatchObject({ status, reason, httpStatus });
     expect(request).toHaveBeenCalledOnce();
+    expect(stateStore.write).not.toHaveBeenCalled();
+  });
+
+  test('prevents dispatch when the JWT rotates during proxy resolution', async () => {
+    let activeCredential = credential();
+    const { service, request } = setup({ getCredential: () => activeCredential });
+    const resolvingProxy = Promise.withResolvers<void>();
+    const releaseProxy = Promise.withResolvers<void>();
+    const dispatch = vi.fn();
+    request.mockImplementationOnce(async (_url, _init, transport) => {
+      resolvingProxy.resolve();
+      await releaseProxy.promise;
+      transport.beforeDispatch();
+      dispatch();
+      return new Response('{"ok":true}');
+    });
+    service.start();
+    await service.sync();
+    const pending = service.reportNow(new AbortController().signal);
+    await resolvingProxy.promise;
+
+    activeCredential = credential('alice', 'renewed-token');
+    releaseProxy.resolve();
+
+    await expect(pending).resolves.toMatchObject({ status: 'skipped', reason: 'credential-changed' });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  test.each(['timeout', 'interrupted'] as const)('keeps a dispatched %s unconfirmed without consuming an automatic window', async reason => {
+    const { service, request, stateStore } = setup();
+    const started = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    request.mockImplementationOnce((_url, _init, transport) => {
+      transport.beforeDispatch();
+      started.resolve();
+      return new Promise<Response>(() => {});
+    });
+    service.start();
+    await service.sync();
+    const pending = service.reportNow(controller.signal);
+    await started.promise;
+
+    if (reason === 'timeout') await vi.advanceTimersByTimeAsync(15_000);
+    else controller.abort();
+
+    await expect(pending).resolves.toMatchObject({ status: 'unconfirmed', reason });
+    expect(request).toHaveBeenCalledOnce();
+    expect(stateStore.write).not.toHaveBeenCalled();
   });
 });

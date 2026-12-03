@@ -63,21 +63,15 @@ const statusLabels = {
 } as const;
 
 const reasonLabels = new Map([
-  ['active-sessions', 'serviceDiagnosticsActiveSessions'],
   ['api-key-mode', 'serviceDiagnosticsApiKeyMode'],
   ['bridge-unavailable', 'serviceDiagnosticsBridgeUnavailable'],
   ['busy', 'serviceDiagnosticsBusy'],
   ['cancelled', 'serviceDiagnosticsInterrupted'],
-  ['collection-cancelled', 'serviceDiagnosticsStatsUnavailable'],
   ['config-invalid', 'serviceDiagnosticsInvalidConfiguration'],
   ['credential-changed', 'serviceDiagnosticsCredentialChanged'],
   ['credential-invalid', 'serviceDiagnosticsCredentialInvalid'],
-  ['daily-limit', 'serviceDiagnosticsDailyLimit'],
-  ['day-changed', 'serviceDiagnosticsDayChanged'],
   ['device-unavailable', 'serviceDiagnosticsDeviceUnavailable'],
-  ['endpoint-cooldown', 'serviceDiagnosticsEndpointCooldown'],
   ['endpoint-missing', 'serviceDiagnosticsEndpointMissing'],
-  ['gateway-unavailable', 'serviceDiagnosticsEngineUnavailable'],
   ['http-rejected', 'serviceDiagnosticsHttpRejected'],
   ['identity-changed', 'serviceDiagnosticsIdentityChanged'],
   ['identity-unavailable', 'serviceDiagnosticsIdentityChanged'],
@@ -92,7 +86,6 @@ const reasonLabels = new Map([
   ['login-suspended', 'serviceDiagnosticsLoginUnavailable'],
   ['login-too-large', 'serviceDiagnosticsLoginUnavailable'],
   ['login-unavailable', 'serviceDiagnosticsLoginUnavailable'],
-  ['minimum-interval', 'serviceDiagnosticsMinimumInterval'],
   ['network-error', 'serviceDiagnosticsNetworkFailure'],
   ['network-failure', 'serviceDiagnosticsNetworkFailure'],
   ['not-ready', 'serviceDiagnosticsNotReady'],
@@ -106,13 +99,9 @@ const reasonLabels = new Map([
   ['response-not-acknowledged', 'serviceDiagnosticsResponseNotAcknowledged'],
   ['response-too-large', 'serviceDiagnosticsResponseInvalid'],
   ['response-unreadable', 'serviceDiagnosticsResponseInvalid'],
-  ['schedule-date-ahead', 'serviceDiagnosticsScheduleDateAhead'],
-  ['state-read-failed', 'serviceDiagnosticsScheduleReadFailed'],
-  ['state-write-failed', 'serviceDiagnosticsScheduleWriteFailed'],
   ['statistics-unavailable', 'serviceDiagnosticsStatsUnavailable'],
   ['timeout', 'serviceDiagnosticsTimeout'],
   ['unavailable', 'serviceDiagnosticsUnavailable'],
-  ['unchanged', 'serviceDiagnosticsUnchanged'],
   ['url-invalid', 'serviceDiagnosticsInvalidConfiguration'],
 ]);
 
@@ -141,13 +130,10 @@ function diagnosticEvidence(action: ServiceDiagnosticAction, { result, checkedAt
     issuedAheadSeconds: result.issuedAheadSeconds,
     clockSkewLimitSeconds: result.clockSkewLimitSeconds,
     modelCount: result.modelCount,
-    nextCheckAt: result.nextCheckAt,
-    attempts: result.attempts,
-    dailyLimit: result.dailyLimit,
   };
 }
 
-function resultExplanation({ status, reason, phase, credentialCode, httpStatus, issuedAheadSeconds,
+function resultExplanation({ status, reason, credentialCode, httpStatus, issuedAheadSeconds,
   clockSkewLimitSeconds, modelCount }: ServiceDiagnosticResult): string | undefined {
   if (credentialCode === 'issued-in-future' && issuedAheadSeconds !== undefined && clockSkewLimitSeconds !== undefined) {
     return i18nService.t('serviceDiagnosticsIssuedInFuture')
@@ -157,13 +143,8 @@ function resultExplanation({ status, reason, phase, credentialCode, httpStatus, 
   if (status === ServiceDiagnosticStatus.Reachable) {
     return i18nService.t('serviceDiagnosticsAuthorizationUntested');
   }
-  if (status === ServiceDiagnosticStatus.Success) {
-    if (phase === 'success-persistence' && reason === 'state-write-failed') {
-      return i18nService.t('serviceDiagnosticsReportScheduleWarning');
-    }
-    if (modelCount !== undefined) {
-      return i18nService.t('serviceDiagnosticsModelCount').replace('{count}', String(modelCount));
-    }
+  if (status === ServiceDiagnosticStatus.Success && modelCount !== undefined) {
+    return i18nService.t('serviceDiagnosticsModelCount').replace('{count}', String(modelCount));
   }
   if (reason === 'http-rejected' && (httpStatus === 401 || httpStatus === 403)) {
     return i18nService.t('serviceDiagnosticsAuthorizationRejected');
@@ -179,36 +160,16 @@ function CheckResult({ row, check }: { row: DiagnosticRow; check: Check | undefi
   const { result } = check.completed;
   const label = result.status === ServiceDiagnosticStatus.Success ? row.successLabel : statusLabels[result.status];
   const explanation = resultExplanation(result);
-  const { attempts, dailyLimit, nextCheckAt } = result;
-  const nextCheck = nextCheckAt === undefined ? undefined : new Date(nextCheckAt);
-  const hasNextCheck = nextCheck !== undefined && Number.isFinite(nextCheck.getTime());
-  const hasQuota = attempts !== undefined && dailyLimit !== undefined;
 
   return (
-    <>
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className={`inline-flex items-center gap-1.5 font-medium ${statusStyles[result.status]}`}>
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-          {i18nService.t(label)}
-        </span>
-        {explanation && <span>{explanation}</span>}
-        {result.httpStatus !== undefined && <span className="tabular-nums">HTTP {result.httpStatus}</span>}
-      </div>
-      {(hasNextCheck || hasQuota) && (
-        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-          {hasQuota && (
-            <span>{i18nService.t('serviceDiagnosticsAttempts')
-              .replace('{used}', String(attempts)).replace('{limit}', String(dailyLimit))}</span>
-          )}
-          {hasNextCheck && (
-            <span>{i18nService.t('serviceDiagnosticsNextCheck').replace('{time}', new Intl.DateTimeFormat(
-              i18nService.getLanguage() === 'zh' ? 'zh-CN' : 'en-US',
-              { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' },
-            ).format(nextCheck))}</span>
-          )}
-        </div>
-      )}
-    </>
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span className={`inline-flex items-center gap-1.5 font-medium ${statusStyles[result.status]}`}>
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+        {i18nService.t(label)}
+      </span>
+      {explanation && <span>{explanation}</span>}
+      {result.httpStatus !== undefined && <span className="tabular-nums">HTTP {result.httpStatus}</span>}
+    </div>
   );
 }
 

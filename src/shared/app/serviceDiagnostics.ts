@@ -33,10 +33,6 @@ export type ServiceDiagnosticResult = Readonly<{
   issuedAheadSeconds?: number;
   clockSkewLimitSeconds?: number;
   modelCount?: number;
-  /** Unix milliseconds. */
-  nextCheckAt?: number;
-  attempts?: number;
-  dailyLimit?: number;
 }>;
 
 export interface ServiceDiagnosticsApi {

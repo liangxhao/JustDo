@@ -1247,12 +1247,6 @@ const getOpenClawRuntimeAdapter = () => {
   return coworkEngineService?.getRuntimeAdapter() ?? null;
 };
 
-const getUserActivityRuntimeBlockReason = (): 'gateway-unavailable' | 'active-sessions' | null => {
-  const runtime = getOpenClawRuntimeAdapter();
-  if (!runtime?.getGatewayClient()) return 'gateway-unavailable';
-  return runtime.hasActiveSessions() ? 'active-sessions' : null;
-};
-
 const getNativeLanguageProviders = () => readNativeLanguageProviders(
   getOpenClawEngineManager().getConfigPath(),
   new Set(listConfiguredOpenClawProviderIds(getStore().get<AppConfigSettings>('app_config')?.providers)),
@@ -1912,8 +1906,8 @@ if (agentBridgeArgv) {
       return getBuiltinModelAuth().exchange.testExchange(signal);
     },
     testLiteLlm: testBuiltinModelConnection,
-    reportActivity: async () => {
-      if (userActivityService) return userActivityService.reportNow(getUserActivityRuntimeBlockReason);
+    reportActivity: async signal => {
+      if (userActivityService) return userActivityService.reportNow(signal);
       if (!ACTIVITY_REPORTING_CONFIG.enabled) {
         return { status: ServiceDiagnosticStatus.Skipped, reason: 'reporting-disabled' };
       }
@@ -3414,7 +3408,12 @@ if (agentBridgeArgv) {
           read: () => getStore().get(USER_ACTIVITY_SCHEDULE_KEY),
           write: state => getStore().set(USER_ACTIVITY_SCHEDULE_KEY, state),
         },
-        isIdle: () => getUserActivityRuntimeBlockReason() === null && powerMonitor.getSystemIdleTime() >= 60,
+        isIdle: () => {
+          const runtime = getOpenClawRuntimeAdapter();
+          return Boolean(
+            runtime?.getGatewayClient() && !runtime.hasActiveSessions() && powerMonitor.getSystemIdleTime() >= 60,
+          );
+        },
         getIdleStatus: () => {
           const runtime = getOpenClawRuntimeAdapter();
           return {
