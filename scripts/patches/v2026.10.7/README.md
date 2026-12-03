@@ -833,7 +833,16 @@ that the continuation produced no new tool activity, pending delivery, or
 possible effects. The 031 marker uses that proof. Main resumes from the saved
 request and asks the model to verify the existing outcomes before acting.
 
-The decision uses the original admitted run's settlement and delivery evidence, which public hooks cannot access at this point. Once the run settles with 031's reply-exhaustion marker, Main uses its existing continuation rule and budget. Patch 051 uses the built-in harness binding provided by 046. [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the read-only case. Remove 051 when the locked runtime also covers successful writes, repeated blank stops and the verified missing-call continuation.
+The decision uses the admitted run's settlement and delivery evidence, which
+public hooks cannot access at this point. Once the run settles with 031's
+reply-exhaustion marker, Main uses its existing continuation rule and budget.
+Patch 051 uses 046's built-in harness binding, delegated retry admission,
+current user entry ID and same-run budget. It also consumes the output-limit
+outcome prepared by 048. When retaining 051, preserve those inputs or connect it
+to equivalent native evidence before retiring either dependency.
+[OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the
+read-only case. Remove 051 when the locked runtime also covers successful
+writes, repeated blank stops and the verified missing-call continuation.
 
 An isolated Windows app-server replay used the production retry coordinator and
 a loopback model. Six blank stops after the first write led to three linked

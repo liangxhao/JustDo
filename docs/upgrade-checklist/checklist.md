@@ -605,8 +605,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] null、0、缺字段、空字符串和显式 false 按各字段含义处理，不依据新上游默认
       重置旧用户选择。重点验证 timeout=0、thinking/model 继承、visibility、可选插件
       disable、`skills.workshop.autonomous.mode` 与 `automaticErrorRetry.maxContinuations`。
-      自动续跑的次数保存在应用设置，并通过 Runtime Services 投影到内置隔离总结。
-      Main 后继续跑与原生同轮总结分别计次；缺值用当前默认，0 禁止额外尝试，首次原生总结仍可执行。
+      自动续跑的次数保存在应用设置，并通过 Runtime Services 提供给内置隔离总结与原生子代理重试。
+      Main 后继、子代理同轮重试与隔离总结分别计次。缺值用当前默认，0 关闭各自额外尝试，
+      原请求已关闭工具时仍可按准入条件执行首次隔离总结。
 - [ ] 完整配置、无模型最小配置、正常保存、登录、Token 轮换与退出同步分别验证。
       保留非受管权限、原生 `meta.migrations`、env、Worktree 设置与用户可选开关；
       受管 OpenAI/QuickJS/浏览器/TypeSafe 等按各自契约投影，不删除其他 deny/allowlist。
@@ -797,8 +798,13 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
       同一个 run 共用配置的次数和 5、10、15 秒退避，后续可调用尚未完成的工具。
       回放同分支的瞬时断流、空截断以及跨尝试压缩、输入变更和等待中取消。
       目标版提供等价的子代理恢复后，单独移除这段。
-      读取、写入和两种耗尽路径均通过才退役。
-      保留 051 时，移除 046 前确认目标版提供等价 harness 绑定与同轮委派额度。
+      读取、写入和两种耗尽路径均通过才整体退役。候选版只覆盖读取时，缩减已覆盖的部分，
+      保留写入后续跑及仍缺失的耗尽分支。
+      保留 051 时，按[补丁间依赖](../../scripts/patches/v2026.10.7/README.md#051-continue-after-a-settled-tool-batch-and-a-blank-stop)
+      核对子代理的当前输入标识、重试准入与同轮额度，以及输出截断终态。由目标版原生能力
+      或保留的 046、048 代码提供这些依赖。
+      评估 031 的补答耗尽发布时，确认目标版能自行恢复，或者 Main 仍能从同一整轮终态
+      取得等价的结构化耗尽证据。031 的 Goal 准入另按[现有验收](streaming-and-execution.md#格式纠正goal-与问答)判断。
       Main 续跑按[应用规则](streaming-and-execution.md#已登记错误的自动续跑)验收。
 
 ### 14.2 子任务结算补丁退役
