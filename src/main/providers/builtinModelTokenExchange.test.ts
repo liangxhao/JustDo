@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { BUILTIN_MODEL_AUTH_CONFIG } from '../../config/builtinModelAuth';
+import { ResponseLimitError } from '../core/network/responseLimitError';
 import { BuiltinModelAuthDiagnosticReason } from './builtinModelAuthDiagnostics';
 import { clearActiveBuiltinModelCredential, getActiveBuiltinModelCredential } from './builtinModelCredential';
 import { resolveBuiltinModelCredentialExpiryDelayMs } from './builtinModelCredentialMonitor';
@@ -91,19 +92,23 @@ beforeEach(() => {
 });
 
 test('uses a development API key without login or token exchange', async () => {
+  const developmentConfig = { ...config, developmentAuthMode: 'api-key' as const, developmentApiKey: 'sk-development' };
   const fetch = vi.fn(async () => success());
   const service = new BuiltinModelTokenExchange({
     userInfoPath: path.join(directory, 'missing-user_info.json'),
-    getConfig: () => ({ ...config }),
-    getDevelopmentApiKey: () => 'sk-development',
+    getConfig: () => developmentConfig,
+    getDevelopmentApiKey: currentConfig => currentConfig.developmentApiKey,
     fetch,
   });
   const credential = await service.refresh();
+  const diagnostic = await service.testExchange(new AbortController().signal);
   expect(credential).toMatchObject({
     accessToken: 'sk-development',
     userAccount: '',
     authType: 'api-key',
   });
+  expect(diagnostic).toEqual({ status: 'skipped', reason: 'api-key-mode' });
+  expect(getActiveBuiltinModelCredential()).toBe(credential);
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -566,4 +571,116 @@ test('discards an in-flight response after configuration changes', async () => {
   resolve(success());
   expect(await pending).toBeNull();
   expect(getActiveBuiltinModelCredential()).toBeNull();
+});
+
+test('tests the issuer with a fresh cached token and keeps the live token on HTTP rejection', async () => {
+  login();
+  const fetch = vi.fn(async () => success());
+  const onInvalidated = vi.fn();
+  const service = new BuiltinModelTokenExchange({
+    userInfoPath: path.join(directory, 'user_info.json'), getConfig: () => config, fetch, onInvalidated,
+  });
+  const active = await service.refresh();
+  onInvalidated.mockClear();
+  fetch.mockResolvedValueOnce(new Response('private-response-fixture', { status: 401 }));
+
+  const result = await service.testExchange(new AbortController().signal);
+
+  expect(result).toMatchObject({ status: 'failed', phase: 'request', reason: 'http-rejected', httpStatus: 401 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(getActiveBuiltinModelCredential()).toBe(active);
+  expect(onInvalidated).not.toHaveBeenCalled();
+  expect(JSON.stringify(result)).not.toMatch(/private-response-fixture|mtoken-fixture|issuer\.test|user-1/);
+});
+
+test('reports the signing-time difference from receipt without installing the tested token', async () => {
+  login();
+  const { service, fetch } = setup(vi.fn(async () => {
+    vi.setSystemTime((NOW + 5) * 1000);
+    return success({ access_token: jwt('user-1', 300, 47) });
+  }));
+  const signal = new AbortController().signal;
+
+  const invalid = await service.testExchange(signal);
+  fetch.mockResolvedValueOnce(success());
+  const valid = await service.testExchange(signal);
+
+  expect(invalid).toMatchObject({ status: 'failed', phase: 'credential', reason: 'credential-invalid',
+    credentialCode: 'issued-in-future', httpStatus: 200, issuedAheadSeconds: 47, clockSkewLimitSeconds: 30 });
+  expect(valid).toEqual({ status: 'success', httpStatus: 200 });
+  expect(getActiveBuiltinModelCredential()).toBeNull();
+  expect(console.info).not.toHaveBeenCalled();
+});
+
+test('reports a proxied response limit with the received HTTP status', async () => {
+  login();
+  const { service, fetch } = setup();
+  fetch.mockRejectedValueOnce(new ResponseLimitError(200));
+
+  const result = await service.testExchange(new AbortController().signal);
+
+  expect(result).toMatchObject({
+    status: 'failed', phase: 'response', reason: 'response-too-large', httpStatus: 200,
+  });
+});
+
+test('discards a diagnostic result after the login changes and honours logout suspension', async () => {
+  login();
+  const { service, fetch } = setup();
+  const response = Promise.withResolvers<Response>();
+  fetch.mockReturnValueOnce(response.promise);
+  const signal = new AbortController().signal;
+  const probe = service.testExchange(signal);
+
+  login('user-2', 'other-mtoken');
+  response.resolve(success());
+  await expect(probe).resolves.toEqual({ status: 'skipped', reason: 'identity-unavailable' });
+  service.suspend();
+
+  await expect(service.testExchange(signal)).resolves.toEqual({ status: 'skipped', reason: 'login-suspended' });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(getActiveBuiltinModelCredential()).toBeNull();
+});
+
+test('does not dispatch a diagnostic exchange after the login changes during proxy preparation', async () => {
+  login();
+  const send = vi.fn();
+  const service = new BuiltinModelTokenExchange({
+    userInfoPath: path.join(directory, 'user_info.json'),
+    getConfig: () => config,
+    fetch: async (_url, _init, beforeDispatch) => {
+      await Promise.resolve();
+      beforeDispatch?.();
+      send();
+      return success();
+    },
+  });
+
+  const probe = service.testExchange(new AbortController().signal);
+  login('user-2', 'other-mtoken');
+
+  await expect(probe).resolves.toEqual({ status: 'skipped', reason: 'identity-unavailable' });
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('keeps scheduled renewal independent of an in-flight diagnostic', async () => {
+  login();
+  const { service, fetch } = setup();
+  await service.refresh();
+  const response = Promise.withResolvers<Response>();
+  fetch.mockReturnValueOnce(response.promise);
+  const signal = new AbortController().signal;
+  const probe = service.testExchange(signal);
+  const [, request] = fetch.mock.calls[1] as unknown as [string, RequestInit];
+  await expect(service.testExchange(signal)).resolves.toEqual({ status: 'skipped', reason: 'busy' });
+
+  vi.setSystemTime((NOW + 241) * 1000);
+  const renewal = await service.refresh();
+  response.resolve(success());
+
+  await expect(probe).resolves.toEqual({ status: 'skipped', reason: 'cancelled' });
+  expect(request.signal?.aborted).toBe(true);
+  expect(renewal?.expiresAt).toBe(NOW + 541);
+  expect(getActiveBuiltinModelCredential()).toBe(renewal);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });

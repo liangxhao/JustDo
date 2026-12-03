@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ServiceDiagnosticAction, type ServiceDiagnosticResult, ServiceDiagnosticStatus } from '@shared/app/serviceDiagnostics';
 import { OutboundCookieRefreshStatus, type OutboundHeaderPolicyView } from '@shared/network/network';
 import { defaultCustomProxyConfig, ProxyMode } from '@shared/network/proxy';
 import { EngineStartupOutcome, type EngineStartupProgress, EngineStartupStage } from '@shared/openclaw/engineStartupProgress';
@@ -7,6 +8,7 @@ import { type ComponentProps, createRef, useState } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { appTranslations } from '@/services/i18n/appTranslations.mts';
+import { settingsTranslations } from '@/services/i18n/settingsTranslations';
 
 import { GeneralSettingsPage } from './GeneralSettingsPage';
 
@@ -18,7 +20,10 @@ vi.mock('@/services/i18n', () => ({
   i18nService: {
     t: (key: string) => key.startsWith('engineStartup')
       ? appTranslations.en[key as keyof typeof appTranslations.en] ?? key
-      : key,
+      : key.startsWith('serviceDiagnostics')
+        ? settingsTranslations.en[key as keyof typeof settingsTranslations.en] ?? key
+        : key,
+    getLanguage: () => 'en',
     setLanguage: vi.fn(),
   },
 }));
@@ -37,7 +42,7 @@ afterEach(() => {
 
 type Props = ComponentProps<typeof GeneralSettingsPage>;
 const defaults: Props = {
-  language: 'zh', setLanguage: vi.fn(), autoLaunch: false,
+  visible: true, language: 'zh', setLanguage: vi.fn(), autoLaunch: false,
   isUpdatingAutoLaunch: false, setIsUpdatingAutoLaunch: vi.fn(), setAutoLaunchState: vi.fn(),
   setError: vi.fn(), preventSleep: false, isUpdatingPreventSleep: false,
   setIsUpdatingPreventSleep: vi.fn(), setPreventSleepState: vi.fn(),
@@ -65,6 +70,7 @@ test('hides developer settings until revealed', () => {
   expect(screen.queryByRole('region', { name: 'developerMode' })).toBeNull();
   expect(screen.queryByRole('switch', { name: 'controlUiTitle' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'outboundHeaderPolicyView' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Open diagnostics' })).toBeNull();
 });
 
 test('groups developer controls without a developer mode switch', () => {
@@ -73,6 +79,107 @@ test('groups developer controls without a developer mode switch', () => {
   expect(developerSettings.getByRole('switch', { name: 'controlUiTitle' })).toBeTruthy();
   expect(developerSettings.getByText('openclawGatewayPortTitle')).toBeTruthy();
   expect(developerSettings.queryByRole('switch', { name: 'developerMode' })).toBeNull();
+});
+
+test('opens one diagnostics dialog and preserves independent operation results when it is closed and reopened', async () => {
+  let finishJwt: (result: ServiceDiagnosticResult) => void = () => {};
+  const jwt = new Promise<ServiceDiagnosticResult>(resolve => { finishJwt = resolve; });
+  const report = {
+    status: ServiceDiagnosticStatus.Unconfirmed, reason: 'response-not-acknowledged',
+    nextCheckAt: Date.parse('2026-12-04T10:00:00+08:00'), attempts: 1, dailyLimit: 3,
+  };
+  const run = vi.fn(async (action: ServiceDiagnosticAction): Promise<ServiceDiagnosticResult> => {
+    if (action === ServiceDiagnosticAction.Jwt) return jwt;
+    if (action === ServiceDiagnosticAction.LiteLlm) return { status: ServiceDiagnosticStatus.Reachable, httpStatus: 401 };
+    return report;
+  });
+  const writeText = vi.fn(async (_value: string) => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  vi.stubGlobal('electron', { serviceDiagnostics: { run } });
+  render(<Draft />);
+
+  const launcher = screen.getByRole('button', { name: 'Open diagnostics' });
+  expect(screen.queryByRole('button', { name: 'Test exchange' })).toBeNull();
+  fireEvent.click(launcher);
+  const dialog = within(screen.getByRole('dialog', { name: 'Service diagnostics' }));
+  expect(run).not.toHaveBeenCalled();
+
+  const testJwt = dialog.getByRole('button', { name: 'Test exchange' });
+  fireEvent.click(testJwt);
+  expect(testJwt.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(testJwt);
+  fireEvent.click(dialog.getByRole('button', { name: 'Test connectivity' }));
+  expect(run.mock.calls).toEqual([[ServiceDiagnosticAction.Jwt], [ServiceDiagnosticAction.LiteLlm]]);
+  await dialog.findByText('JWT authorization was not checked.');
+  expect(dialog.getByText('HTTP 401')).toBeTruthy();
+
+  fireEvent.keyDown(testJwt, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Service diagnostics' })).toBeNull();
+  const jwtResult = {
+    status: ServiceDiagnosticStatus.Failed, reason: 'credential-invalid', credentialCode: 'issued-in-future',
+    issuedAheadSeconds: 47, clockSkewLimitSeconds: 30, accessToken: 'private-token',
+  };
+  await act(async () => { finishJwt(jwtResult); });
+
+  fireEvent.click(launcher);
+  const reopened = within(screen.getByRole('dialog', { name: 'Service diagnostics' }));
+  expect(reopened.getByText(/47 seconds ahead.*30 seconds/)).toBeTruthy();
+  expect(reopened.getByText('Response received')).toBeTruthy();
+  fireEvent.click(reopened.getByRole('button', { name: 'Report now' }));
+  expect(await reopened.findByText('Result unconfirmed')).toBeTruthy();
+  expect(reopened.getByText(/Beijing time/)).toBeTruthy();
+
+  await act(async () => fireEvent.click(reopened.getByRole('button', { name: 'Copy diagnostics' })));
+  const copied = writeText.mock.calls[0][0];
+  expect(copied.split('\n').map(line => JSON.parse(line))).toEqual([
+    expect.objectContaining({ action: ServiceDiagnosticAction.Jwt, credentialCode: 'issued-in-future' }),
+    expect.objectContaining({ action: ServiceDiagnosticAction.LiteLlm, httpStatus: 401 }),
+    expect.objectContaining({ action: ServiceDiagnosticAction.Activity, status: ServiceDiagnosticStatus.Unconfirmed }),
+  ]);
+  expect(copied).not.toContain('private-token');
+
+  const retry = Promise.withResolvers<ServiceDiagnosticResult>();
+  run.mockReturnValueOnce(retry.promise);
+  fireEvent.click(reopened.getByRole('button', { name: 'Test exchange' }));
+  await act(async () => fireEvent.click(reopened.getByRole('button', { name: 'Copy diagnostics' })));
+  expect(writeText.mock.lastCall?.[0].split('\n').map(line => JSON.parse(line).action)).toEqual([
+    ServiceDiagnosticAction.LiteLlm, ServiceDiagnosticAction.Activity,
+  ]);
+  await act(async () => { retry.resolve({ status: ServiceDiagnosticStatus.Success }); });
+});
+
+test('hiding the retained settings page removes the diagnostic dialog and releases keyboard focus', () => {
+  const { rerender } = render(<Draft />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open diagnostics' }));
+  expect(screen.getByRole('dialog', { name: 'Service diagnostics' })).toBeTruthy();
+  expect(fireEvent.keyDown(document, { key: 'Tab' })).toBe(false);
+
+  rerender(<Draft visible={false} />);
+
+  expect(screen.queryByRole('dialog', { name: 'Service diagnostics' })).toBeNull();
+  expect(fireEvent.keyDown(document, { key: 'Tab' })).toBe(true);
+
+  rerender(<Draft />);
+  expect(screen.getByRole('button', { name: 'Open diagnostics' })).toBeTruthy();
+  expect(screen.queryByRole('dialog', { name: 'Service diagnostics' })).toBeNull();
+});
+
+test('the diagnostics dialog does not take Tab away from an approval dialog', () => {
+  const approveKeyDown = vi.fn();
+  render(<>
+    <Draft />
+    <div role="alertdialog" aria-modal="true" onKeyDown={approveKeyDown}>
+      <button type="button">Deny execution</button>
+    </div>
+  </>);
+  fireEvent.click(screen.getByRole('button', { name: 'Open diagnostics' }));
+  const deny = screen.getByRole('button', { name: 'Deny execution' });
+  deny.focus();
+
+  fireEvent.keyDown(deny, { key: 'Tab' });
+
+  expect(approveKeyDown).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(deny);
 });
 
 test('shows startup details only in the revealed developer section and preserves measured timings', () => {

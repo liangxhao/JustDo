@@ -1,7 +1,12 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { startLocalModelServer } from '../../../tests/fixtures/localModelServer';
+import { ServiceDiagnosticStatus } from '../../shared/app/serviceDiagnostics';
 import { mainProcessFetch } from '../core/network/mainProcessFetch';
+import { ResponseLimitError } from '../core/network/responseLimitError';
 import type { SqliteStore } from '../data/sqliteStore';
 import { BuiltinModelAuthCoordinator } from './builtinModelAuthCoordinator';
 import {
@@ -13,7 +18,7 @@ import {
 } from './builtinModelCredential';
 import { BuiltinModelCredentialMonitor } from './builtinModelCredentialMonitor';
 import { BuiltinModelLifecycle } from './builtinModelLifecycle';
-import { BuiltinModelAccess, syncBuiltinModelProvider } from './builtinModelProvider';
+import { BuiltinModelAccess, syncBuiltinModelProvider, testBuiltinModelConnection } from './builtinModelProvider';
 
 const testProviderConfig = vi.hoisted(() => ({ enabled: true, baseUrl: 'http://127.0.0.1:1/v1' }));
 vi.mock('../../config/builtinModels', () => ({ BUILTIN_MODEL_PROVIDER_CONFIG: testProviderConfig }));
@@ -40,6 +45,123 @@ const createCredential = () => {
   ].join('.');
   return inspectBuiltinModelCredential(accessToken, 'user-123').credential!;
 };
+
+describe('testBuiltinModelConnection', () => {
+  beforeEach(() => {
+    testProviderConfig.baseUrl = 'https://models.example.test/proxy/v1';
+    vi.mocked(mainProcessFetch).mockClear();
+    setActiveBuiltinModelCredential(createCredential());
+  });
+
+  afterEach(() => {
+    clearActiveBuiltinModelCredential();
+    vi.unstubAllGlobals();
+  });
+
+  test('tests the configured directory once using the live credential and returns only the count', async () => {
+    const credential = getActiveBuiltinModelCredential();
+    const fetch = vi.fn(async () => Response.json({ data: [{ id: 'private-catalog-entry' }] }));
+    vi.stubGlobal('fetch', fetch);
+
+    const result = await testBuiltinModelConnection(new AbortController().signal);
+
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://models.example.test/proxy/v1/models', expect.objectContaining({
+      headers: {
+        Authorization: `Bearer ${credential?.accessToken}`,
+        'X-ACCESS-JWT': credential?.accessToken,
+        'X-User-Account': 'user-123',
+      },
+      redirect: 'manual',
+    }));
+    expect(result).toEqual({ status: ServiceDiagnosticStatus.Success, httpStatus: 200, modelCount: 1 });
+    expect(getActiveBuiltinModelCredential()).toBe(credential);
+  });
+
+  test('without a credential an HTTP response shows reachability with authorization still pending', async () => {
+    clearActiveBuiltinModelCredential();
+    const fetch = vi.fn(async () => new Response('private-response', { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
+
+    const result = await testBuiltinModelConnection(new AbortController().signal);
+
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://models.example.test/proxy/v1/models', expect.objectContaining({
+      headers: undefined,
+    }));
+    expect(result).toEqual({ status: ServiceDiagnosticStatus.Reachable, reason: 'jwt-unavailable', httpStatus: 401 });
+  });
+
+  test('a concurrent check shares one probe admission and an HTTP redirect is reported without following it', async () => {
+    const paths: string[] = [];
+    const server = createServer((request, response) => {
+      paths.push(request.url ?? '');
+      response.writeHead(302, { Location: '/login' });
+      response.end();
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
+      testProviderConfig.baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      const signal = new AbortController().signal;
+
+      const first = testBuiltinModelConnection(signal);
+      await expect(testBuiltinModelConnection(signal)).resolves.toEqual({ status: ServiceDiagnosticStatus.Skipped, reason: 'busy' });
+      await expect(first).resolves.toMatchObject({ status: ServiceDiagnosticStatus.Failed, reason: 'http-rejected', httpStatus: 302 });
+      expect(paths).toEqual(['/v1/models']);
+    } finally {
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
+  });
+
+  test.each([
+    { body: { data: [] }, status: 200, expected: { status: ServiceDiagnosticStatus.Success, modelCount: 0 } },
+    { body: { data: [{ secret: 'private' }] }, status: 200, expected: { status: ServiceDiagnosticStatus.Failed, reason: 'response-invalid-shape' } },
+    { body: { detail: 'private' }, status: 403, expected: { status: ServiceDiagnosticStatus.Failed, reason: 'http-rejected' } },
+  ])('distinguishes empty, invalid and rejected directories ($status, $expected.status)', async ({ body, status, expected }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status })));
+
+    const result = await testBuiltinModelConnection(new AbortController().signal);
+
+    expect(result).toMatchObject({ ...expected, httpStatus: status });
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
+
+  test('preserves HTTP evidence when a proxied directory exceeds the size limit', async () => {
+    vi.mocked(mainProcessFetch).mockRejectedValueOnce(new ResponseLimitError(200));
+
+    const result = await testBuiltinModelConnection(new AbortController().signal);
+
+    expect(result).toEqual({
+      status: ServiceDiagnosticStatus.Failed, reason: 'response-too-large', phase: 'response', httpStatus: 200,
+    });
+  });
+
+  test.each(['session changes', 'credential expires'])('does not dispatch when the %s during proxy preparation', async change => {
+    const send = vi.fn();
+    const now = vi.spyOn(Date, 'now');
+    vi.mocked(mainProcessFetch).mockImplementationOnce(async (_url, _request, options) => {
+      await Promise.resolve();
+      options?.beforeDispatch?.();
+      send();
+      return Response.json({ data: [] });
+    });
+
+    try {
+      const credential = getActiveBuiltinModelCredential()!;
+      const pending = testBuiltinModelConnection(new AbortController().signal);
+      if (change === 'session changes') clearActiveBuiltinModelCredential();
+      else now.mockReturnValue(credential.expiresAt * 1000);
+
+      await expect(pending).resolves.toEqual({ status: ServiceDiagnosticStatus.Skipped, reason: 'interrupted' });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
 
 describe('syncBuiltinModelProvider', () => {
   test.each(['', 'https://models.example.test/v1#', 'https://models.example.test/v1?tenant=example'])(

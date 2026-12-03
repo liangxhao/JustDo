@@ -30,6 +30,7 @@ import {
   AppInitializationTask,
   AppInitializationTaskStatus,
 } from '../shared/app/initialization';
+import { ServiceDiagnosticStatus } from '../shared/app/serviceDiagnostics';
 import { type ShortcutActionEvent, ShortcutIpc } from '../shared/app/shortcuts';
 import { SHUTDOWN_BUDGET_MS } from '../shared/app/shutdownPolicy';
 import { StartupRoute } from '../shared/app/startup/routing';
@@ -206,6 +207,7 @@ import {
   registerLocalFileHandlers,
   registerLogHandlers,
   registerNetworkHandlers,
+  registerServiceDiagnosticsHandlers,
   registerShellHandlers,
   registerStoreHandlers,
   registerTerminalHandlers,
@@ -362,7 +364,7 @@ import {
 } from './providers/builtinModelCredential';
 import { BuiltinModelCredentialMonitor } from './providers/builtinModelCredentialMonitor';
 import { BuiltinModelLifecycle } from './providers/builtinModelLifecycle';
-import { BuiltinModelAccess } from './providers/builtinModelProvider';
+import { BuiltinModelAccess, testBuiltinModelConnection } from './providers/builtinModelProvider';
 import { BuiltinModelTokenExchange, requiresBuiltinModelUserAction } from './providers/builtinModelTokenExchange';
 import {
   resolveAllEnabledProviderConfigs,
@@ -1109,9 +1111,8 @@ const getBuiltinModelAuth = () => {
   const exchange = new BuiltinModelTokenExchange({
     userInfoPath,
     getConfig: getBuiltinModelAuthConfig,
-    getDevelopmentApiKey: () =>
-      resolveBuiltinModelDevelopmentApiKey(getBuiltinModelAuthConfig(), app.isPackaged),
-    fetch: (url, init) => mainProcessFetch(url, init, { maxResponseBytes: 32_768 }),
+    getDevelopmentApiKey: config => resolveBuiltinModelDevelopmentApiKey(config, app.isPackaged),
+    fetch: (url, init, beforeDispatch) => mainProcessFetch(url, init, { maxResponseBytes: 32_768, beforeDispatch }),
     onInvalidated: () => revokeBuiltinCredentialFile(getOpenClawEngineManager().getStateDir()),
   });
   const coordinator = new BuiltinModelAuthCoordinator({
@@ -1244,6 +1245,12 @@ const getCoworkEngineRouter = () => {
 
 const getOpenClawRuntimeAdapter = () => {
   return coworkEngineService?.getRuntimeAdapter() ?? null;
+};
+
+const getUserActivityRuntimeBlockReason = (): 'gateway-unavailable' | 'active-sessions' | null => {
+  const runtime = getOpenClawRuntimeAdapter();
+  if (!runtime?.getGatewayClient()) return 'gateway-unavailable';
+  return runtime.hasActiveSessions() ? 'active-sessions' : null;
 };
 
 const getNativeLanguageProviders = () => readNativeLanguageProviders(
@@ -1895,6 +1902,27 @@ if (agentBridgeArgv) {
     },
   });
   registerAuthHandlers({ getService: getLoginService, getMainWindow: () => mainWindow });
+  registerServiceDiagnosticsHandlers({
+    getMainWindow: () => mainWindow,
+    isQuitting: () => appShutdown.isQuitting(),
+    testJwt: async signal => {
+      if (!BUILTIN_MODEL_PROVIDER_CONFIG.enabled) {
+        return { status: ServiceDiagnosticStatus.Skipped, reason: 'provider-disabled' };
+      }
+      return getBuiltinModelAuth().exchange.testExchange(signal);
+    },
+    testLiteLlm: testBuiltinModelConnection,
+    reportActivity: async () => {
+      if (userActivityService) return userActivityService.reportNow(getUserActivityRuntimeBlockReason);
+      if (!ACTIVITY_REPORTING_CONFIG.enabled) {
+        return { status: ServiceDiagnosticStatus.Skipped, reason: 'reporting-disabled' };
+      }
+      if (!BUILTIN_MODEL_PROVIDER_CONFIG.enabled) {
+        return { status: ServiceDiagnosticStatus.Skipped, reason: 'provider-disabled' };
+      }
+      return { status: ServiceDiagnosticStatus.Skipped, reason: 'not-ready' };
+    },
+  });
   registerWindowHandlers({
     getMainWindow: () => mainWindow,
     showSystemMenu,
@@ -3386,14 +3414,7 @@ if (agentBridgeArgv) {
           read: () => getStore().get(USER_ACTIVITY_SCHEDULE_KEY),
           write: state => getStore().set(USER_ACTIVITY_SCHEDULE_KEY, state),
         },
-        isIdle: () => {
-          const runtime = getOpenClawRuntimeAdapter();
-          return Boolean(
-            runtime?.getGatewayClient() &&
-            !runtime.hasActiveSessions() &&
-            powerMonitor.getSystemIdleTime() >= 60,
-          );
-        },
+        isIdle: () => getUserActivityRuntimeBlockReason() === null && powerMonitor.getSystemIdleTime() >= 60,
         getIdleStatus: () => {
           const runtime = getOpenClawRuntimeAdapter();
           return {

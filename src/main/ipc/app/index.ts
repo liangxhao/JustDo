@@ -9,6 +9,7 @@ export { registerImagePreviewHandlers } from './imagePreview';
 export { registerLocalFileHandlers } from './localFiles';
 export { registerLogHandlers } from './log';
 export { registerNetworkHandlers } from './network';
+export { registerServiceDiagnosticsHandlers } from './serviceDiagnostics';
 export { registerShellHandlers } from './shell';
 export { registerStoreHandlers } from './store';
 export { registerTerminalHandlers } from './terminal';

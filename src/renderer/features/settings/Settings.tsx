@@ -1583,6 +1583,7 @@ const Settings: React.FC<SettingsProps> = ({
       case 'general':
         return (
           <GeneralSettingsPage
+            visible={visible}
             language={language}
             setLanguage={setLanguage}
             autoLaunch={autoLaunch}

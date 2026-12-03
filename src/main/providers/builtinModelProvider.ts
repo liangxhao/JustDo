@@ -1,5 +1,6 @@
 import { builtinModelRouteKey } from '../../../plugins/extensions/runtime-services/contracts/model-auth';
 import { BUILTIN_MODEL_PROVIDER_CONFIG } from '../../config/builtinModels';
+import { type ServiceDiagnosticResult, ServiceDiagnosticStatus } from '../../shared/app/serviceDiagnostics';
 import { ProviderName } from '../../shared/providers';
 import { compareEmbeddingModelIds } from '../../shared/providers/embeddingModels';
 import {
@@ -12,6 +13,7 @@ import {
   parseProviderModelsResponse,
 } from '../../shared/providers/modelDiscovery';
 import { mainProcessFetch } from '../core/network/mainProcessFetch';
+import { ResponseLimitError } from '../core/network/responseLimitError';
 import { enqueueAppConfigUpdate } from '../data/appConfigUpdateQueue';
 import type { SqliteStore } from '../data/sqliteStore';
 import {
@@ -24,7 +26,13 @@ import {
   buildBuiltinModelRequestHeaders,
   type BuiltinModelCredential,
   getActiveBuiltinModelCredential,
+  getBuiltinModelCredentialSessionOwnerId,
+  isBuiltinModelCredentialUsable,
 } from './builtinModelCredential';
+
+const MODEL_DISCOVERY_TIMEOUT_MS = 15_000;
+const MODEL_DIRECTORY_PROBE_MAX_BYTES = 1024 * 1024;
+let modelDirectoryProbeRunning = false;
 
 type ProviderModel = {
   id: string;
@@ -120,6 +128,113 @@ const discoveryFailureReason = (phase: DiscoveryDiagnostic['phase'], error: unkn
     : error instanceof SyntaxError ? BuiltinModelAuthDiagnosticReason.ResponseInvalidJson
       : BuiltinModelAuthDiagnosticReason.ResponseUnreadable;
 
+function parseBuiltinModelDirectory(payload: unknown): DiscoveredProviderModel[] {
+  const data = (payload as { data?: unknown } | null)?.data;
+  if (
+    !Array.isArray(data) ||
+    data.some((entry: { id?: unknown } | null) => typeof entry?.id !== 'string' || !entry.id.trim())
+  ) {
+    throw new BuiltinModelDiscoveryShapeError('Invalid model list.');
+  }
+  return parseProviderModelsResponse(payload);
+}
+
+async function readModelDirectoryProbe(response: Response): Promise<DiscoveredProviderModel[]> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new BuiltinModelDiscoveryShapeError('Invalid model list.');
+  const bytes = Buffer.allocUnsafe(MODEL_DIRECTORY_PROBE_MAX_BYTES);
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return parseBuiltinModelDirectory(JSON.parse(bytes.toString('utf8', 0, size)));
+      if (value.byteLength > bytes.length - size) throw new ResponseLimitError(response.status);
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function modelDirectoryHttpOutcome(httpStatus: number, authenticated: boolean): ServiceDiagnosticResult | undefined {
+  if (!authenticated) return { status: ServiceDiagnosticStatus.Reachable, reason: 'jwt-unavailable', httpStatus };
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return { status: ServiceDiagnosticStatus.Failed, reason: 'http-rejected', phase: 'response', httpStatus };
+  }
+  return undefined;
+}
+
+/** Checks the configured model directory without refreshing credentials or updating the catalog. */
+export async function testBuiltinModelConnection(signal: AbortSignal): Promise<ServiceDiagnosticResult> {
+  if (!BUILTIN_MODEL_PROVIDER_CONFIG.enabled) {
+    return { status: ServiceDiagnosticStatus.Skipped, reason: 'provider-disabled' };
+  }
+  const baseUrl = normalizeModelProviderBaseUrl(BUILTIN_MODEL_PROVIDER_CONFIG.baseUrl);
+  if (!builtinModelRouteKey(baseUrl)) {
+    return { status: ServiceDiagnosticStatus.Skipped, reason: baseUrl ? 'url-invalid' : 'endpoint-missing' };
+  }
+
+  const interrupted = { status: ServiceDiagnosticStatus.Skipped, reason: 'interrupted' } as const;
+  if (signal.aborted) return interrupted;
+  if (modelDirectoryProbeRunning) return { status: ServiceDiagnosticStatus.Skipped, reason: 'busy' };
+  const credential = getActiveBuiltinModelCredential();
+  const authSessionId = getBuiltinModelCredentialSessionOwnerId();
+  const ownsSession = () => getBuiltinModelCredentialSessionOwnerId() === authSessionId;
+  const isCurrent = () => !signal.aborted && ownsSession();
+
+  const deadline = AbortSignal.timeout(MODEL_DISCOVERY_TIMEOUT_MS);
+  const requestSignal = AbortSignal.any([signal, deadline]);
+  let response: Response | undefined;
+  modelDirectoryProbeRunning = true;
+  try {
+    response = await mainProcessFetch(buildProviderModelsUrl(baseUrl), {
+      headers: credential ? buildBuiltinModelRequestHeaders(credential) : undefined,
+      signal: requestSignal,
+      redirect: 'manual',
+    }, {
+      maxResponseBytes: MODEL_DIRECTORY_PROBE_MAX_BYTES,
+      beforeDispatch: () => {
+        requestSignal.throwIfAborted();
+        if (!ownsSession() || (credential && !isBuiltinModelCredentialUsable(credential))) {
+          throw new DOMException('The model credential is no longer available.', 'AbortError');
+        }
+      },
+    });
+    if (!isCurrent()) return interrupted;
+    const httpStatus = response.status;
+    const httpOutcome = modelDirectoryHttpOutcome(httpStatus, Boolean(credential));
+    if (httpOutcome) return httpOutcome;
+    const models = await readModelDirectoryProbe(response);
+    return isCurrent() ? { status: ServiceDiagnosticStatus.Success, httpStatus, modelCount: models.length } : interrupted;
+  } catch (error) {
+    if (!isCurrent() || (!deadline.aborted && error instanceof DOMException && error.name === 'AbortError')) {
+      return interrupted;
+    }
+    const responseLimit = error instanceof ResponseLimitError ? error : undefined;
+    const httpStatus = response?.status ?? responseLimit?.httpStatus;
+    if (!response && httpStatus !== undefined && !deadline.aborted) {
+      const httpOutcome = modelDirectoryHttpOutcome(httpStatus, Boolean(credential));
+      if (httpOutcome) return httpOutcome;
+    }
+    const phase = response || responseLimit ? 'response' : 'request';
+    const reason = deadline.aborted ? BuiltinModelAuthDiagnosticReason.RequestTimeout
+      : responseLimit ? BuiltinModelAuthDiagnosticReason.ResponseTooLarge
+        : discoveryFailureReason(phase, error);
+    const networkCode = phase === 'request' ? getBuiltinModelAuthErrorCode(error) : undefined;
+    return {
+      status: ServiceDiagnosticStatus.Failed,
+      reason,
+      phase,
+      ...(httpStatus !== undefined && { httpStatus }),
+      ...(networkCode && networkCode !== 'unknown' && { networkCode }),
+    };
+  } finally {
+    modelDirectoryProbeRunning = false;
+    void response?.body?.cancel().catch((): void => undefined);
+  }
+}
+
 async function fetchBuiltinModels(
   store: SqliteStore,
   baseUrl: string,
@@ -128,7 +243,7 @@ async function fetchBuiltinModels(
   diagnostic: DiscoveryDiagnostic,
 ): Promise<BuiltinModels> {
   const headers = buildBuiltinModelRequestHeaders(credential);
-  const deadline = AbortSignal.timeout(15_000);
+  const deadline = AbortSignal.timeout(MODEL_DISCOVERY_TIMEOUT_MS);
   const requestSignal = AbortSignal.any([signal, deadline]);
   const modelsResponse = await mainProcessFetch(buildProviderModelsUrl(baseUrl), {
     headers,
@@ -139,16 +254,8 @@ async function fetchBuiltinModels(
   if (!modelsResponse.ok) {
     throw new BuiltinModelDiscoveryHttpError(modelsResponse.status);
   }
-  const payload: unknown = await modelsResponse.json();
-  const data = (payload as { data?: unknown } | null)?.data;
-  if (
-    !Array.isArray(data) ||
-    data.some((entry: { id?: unknown } | null) => typeof entry?.id !== 'string' || !entry.id.trim())
-  ) {
-    throw new BuiltinModelDiscoveryShapeError('Invalid model list.');
-  }
-  if (data.length === 0) return { chatModels: [], embeddingModels: [] };
-  const listedModels = parseProviderModelsResponse(payload);
+  const listedModels = parseBuiltinModelDirectory(await modelsResponse.json());
+  if (listedModels.length === 0) return { chatModels: [], embeddingModels: [] };
 
   diagnostic.phase = 'request';
   let infoById = new Map<string, DiscoveredProviderModel>();

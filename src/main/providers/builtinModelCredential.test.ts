@@ -64,15 +64,18 @@ describe('built-in model credential', () => {
     { overrides: { iss: '' }, code: BuiltinModelCredentialFailureCode.Issuer },
     { overrides: { jti: '' }, code: BuiltinModelCredentialFailureCode.TokenId },
     { overrides: { iat: String(NOW_SECONDS) }, code: BuiltinModelCredentialFailureCode.Timestamps },
-    { overrides: { iat: NOW_SECONDS + 31 }, code: BuiltinModelCredentialFailureCode.IssuedInFuture },
+    {
+      overrides: { iat: NOW_SECONDS + 31 }, code: BuiltinModelCredentialFailureCode.IssuedInFuture,
+      details: { issuedAheadSeconds: 31 },
+    },
     { overrides: { exp: NOW_SECONDS + 301 }, code: BuiltinModelCredentialFailureCode.LifetimeExceeded },
     { overrides: { exp: NOW_SECONDS }, code: BuiltinModelCredentialFailureCode.Lifetime },
     { overrides: { iat: NOW_SECONDS + 30, exp: NOW_SECONDS + 331 }, code: BuiltinModelCredentialFailureCode.LifetimeExceeded },
     { overrides: { iat: NOW_SECONDS - 300, exp: NOW_SECONDS - 1 }, code: BuiltinModelCredentialFailureCode.Expired },
     { overrides: { exp: NOW_SECONDS + 14 }, code: BuiltinModelCredentialFailureCode.Expired },
-  ])('classifies local credential rejection without returning claims: $code', ({ overrides, code }) => {
+  ])('classifies local credential rejection without returning claims: $code', ({ overrides, code, details }) => {
     const token = createJwt('user-123', overrides);
-    expect(inspectBuiltinModelCredential(token, 'user-123')).toEqual({ credential: null, failureCode: code });
+    expect(inspectBuiltinModelCredential(token, 'user-123')).toEqual({ credential: null, failureCode: code, ...details });
   });
 
   test('classifies invalid token encoding, account, algorithm and lifetime policy', () => {

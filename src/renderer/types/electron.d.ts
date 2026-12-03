@@ -1622,6 +1622,7 @@ interface IElectronAPI {
     onStateChanged: (callback: (state: AppUpdateState) => void) => () => void;
   };
   auth: import('../../shared/app/auth').AuthApi;
+  serviceDiagnostics: import('../../shared/app/serviceDiagnostics').ServiceDiagnosticsApi;
   builtinModels: {
     refresh: () => Promise<import('../../shared/providers/builtinModels').BuiltinModelRefreshResult>;
   };

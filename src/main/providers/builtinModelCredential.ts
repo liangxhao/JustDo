@@ -68,7 +68,7 @@ export type BuiltinModelCredentialFailureCode =
 
 type CredentialValidationResult =
   | { credential: ValidatedBuiltinModelJwt; failureCode: null }
-  | { credential: null; failureCode: BuiltinModelCredentialFailureCode };
+  | { credential: null; failureCode: BuiltinModelCredentialFailureCode; issuedAheadSeconds?: number };
 
 const rejectCredential = (failureCode: BuiltinModelCredentialFailureCode): CredentialValidationResult =>
   ({ credential: null, failureCode });
@@ -182,7 +182,14 @@ export const inspectBuiltinModelCredential = (
   ) {
     return rejectCredential(BuiltinModelCredentialFailureCode.Timestamps);
   }
-  if (issuedAt > nowSeconds + BUILTIN_TOKEN_CLOCK_SKEW_SECONDS) return rejectCredential(BuiltinModelCredentialFailureCode.IssuedInFuture);
+  if (issuedAt > nowSeconds + BUILTIN_TOKEN_CLOCK_SKEW_SECONDS) {
+    const issuedAheadSeconds = issuedAt - nowSeconds;
+    return {
+      credential: null,
+      failureCode: BuiltinModelCredentialFailureCode.IssuedInFuture,
+      issuedAheadSeconds: Number.isSafeInteger(issuedAheadSeconds) ? issuedAheadSeconds : undefined,
+    };
+  }
   if (expiresAt - issuedAt > maxLifetime) return rejectCredential(BuiltinModelCredentialFailureCode.LifetimeExceeded);
   if (expiresAt - issuedAt <= 0) return rejectCredential(BuiltinModelCredentialFailureCode.Lifetime);
   // Apply the same clock tolerance to both future bounds; the signed lifetime remains capped above.

@@ -35,18 +35,22 @@ export const useDialogFocusTrap = (
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const dialog = dialogRef.current;
+      if (event.key !== 'Tab' || !dialog) return;
+      const focused = ownerDocument.activeElement;
+      const activeModal = isDomHTMLElement(focused) ? focused.closest('[aria-modal="true"]') : null;
+      if (activeModal && !activeModal.contains(dialog)) return;
 
       const focusable = Array.from(
-        dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
       ).filter(element => !element.hasAttribute('hidden'));
       if (focusable.length === 0) {
         event.preventDefault();
-        dialogRef.current.focus();
+        dialog.focus();
         return;
       }
 
-      const currentIndex = focusable.indexOf(ownerDocument.activeElement as HTMLElement);
+      const currentIndex = focusable.indexOf(focused as HTMLElement);
       const nextIndex = event.shiftKey
         ? currentIndex <= 0
           ? focusable.length - 1

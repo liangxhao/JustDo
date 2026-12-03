@@ -15,6 +15,7 @@ import {
   resolveOutboundHeaderEntryValues,
   resolveOutboundHeaderProxyConfig,
 } from './outboundHeaderProxy';
+import { ResponseLimitError } from './responseLimitError';
 import { getFixedProxyUrl, isSystemProxyEnabled, resolveSystemProxyUrl } from './systemProxy';
 
 const resolveConfiguredProxy = async (requestUrl: string): Promise<string | null> => {
@@ -92,7 +93,7 @@ export const mainProcessFetch = async (
           if (options?.maxResponseBytes !== undefined && responseBytes > options.maxResponseBytes) {
             settled = true;
             response.destroy();
-            reject(new Error('Response exceeded the configured size limit.'));
+            reject(new ResponseLimitError(response.statusCode));
             return;
           }
           chunks.push(buffer);

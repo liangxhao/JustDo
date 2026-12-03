@@ -3,11 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'fs';
 
 import { ACTIVITY_REPORTING_CONFIG } from '../../../config/activityReporting';
+import { type ServiceDiagnosticResult, ServiceDiagnosticStatus } from '../../../shared/app/serviceDiagnostics';
 import {
   buildBuiltinModelRequestHeaders,
   type BuiltinModelCredential,
 } from '../../providers/builtinModelCredential';
 import { mainProcessFetch } from '../network/mainProcessFetch';
+import { ResponseLimitError } from '../network/responseLimitError';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STARTUP_DELAY_MS = 15 * 60 * 1000;
@@ -38,6 +40,8 @@ type ActivityLogFields = {
   activeSessions?: boolean;
   idleSeconds?: number;
 };
+type ActivityAttempt = { delay: number; result: ServiceDiagnosticResult };
+type ManualReportBlockReason = 'gateway-unavailable' | 'active-sessions';
 
 export const logDisabledUserActivity = (reason: 'reporting-disabled' | 'provider-disabled'): void => {
   try { console.info(`[UserActivity] ${JSON.stringify({ event: ActivityEvent.Disabled, reason })}`); } catch { /* Optional diagnostics. */ }
@@ -59,8 +63,7 @@ export type UserActivityValue =
 export type UserActivityMetadata = { [key: string]: UserActivityValue };
 
 const reportDate = (now: number): string => new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-const nextReportDay = (now: number): number =>
-  Date.parse(`${reportDate(now)}T00:00:00+08:00`) + DAY_MS;
+const nextReportDay = (date: string): number => Date.parse(`${date}T00:00:00+08:00`) + DAY_MS;
 
 const readScheduleState = (value: unknown, now: number): UserActivityScheduleState => {
   const date = reportDate(now);
@@ -198,7 +201,7 @@ export class UserActivityService {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private generation = 0;
-  private syncPromise: Promise<void> | null = null;
+  private syncPromise: Promise<ServiceDiagnosticResult> | null = null;
   private syncGeneration = 0;
   private syncRequested = false;
   private requestController: AbortController | null = null;
@@ -233,31 +236,48 @@ export class UserActivityService {
     this.syncRequested = false;
   }
 
-  sync(): Promise<void> {
+  async sync(): Promise<void> {
     if (!ACTIVITY_REPORTING_CONFIG.enabled) {
       this.stop();
-      return Promise.resolve();
+      return;
     }
-    if (!this.running) return Promise.resolve();
+    if (!this.running) return;
     if (this.syncPromise) {
       if (this.syncGeneration !== this.generation) this.syncRequested = true;
-      return this.syncPromise;
+      await this.syncPromise;
+      return;
     }
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    await this.runActivity();
+  }
+
+  async reportNow(getBlockReason: () => ManualReportBlockReason | null): Promise<ServiceDiagnosticResult> {
+    if (!ACTIVITY_REPORTING_CONFIG.enabled) {
+      return { status: ServiceDiagnosticStatus.Skipped, reason: 'reporting-disabled' };
+    }
+    if (!this.running) return { status: ServiceDiagnosticStatus.Skipped, reason: 'not-ready' };
+    if (this.syncPromise) return { status: ServiceDiagnosticStatus.Skipped, reason: 'busy' };
+    return this.runActivity(getBlockReason);
+  }
+
+  private runActivity(getManualBlockReason?: () => ManualReportBlockReason | null): Promise<ServiceDiagnosticResult> {
+    if (!getManualBlockReason && this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     const generation = this.generation;
     this.syncGeneration = generation;
-    const pending = this.syncActivity(generation)
-      .then(delay => {
-        if (!this.running || generation !== this.generation) return;
-        this.schedule(generation, delay);
+    const pending = this.syncActivity(generation, getManualBlockReason)
+      .then(({ delay, result }) => {
+        if (!this.timer) this.schedule(generation, delay);
+        return result;
       })
-      .catch(() => {
+      .catch((): ServiceDiagnosticResult => {
         // Optional reporting must never reject a caller's login/startup work.
         if (generation === this.generation) {
           this.note(ActivityEvent.Failed, { reason: 'unavailable', phase: 'scheduling' });
-          this.schedule(generation, IDLE_RECHECK_MS);
+          if (!this.timer) this.schedule(generation, IDLE_RECHECK_MS);
         }
+        return { status: ServiceDiagnosticStatus.Failed, reason: 'unavailable', phase: 'scheduling' };
       })
       .finally(() => {
         if (this.syncPromise !== pending) return;
@@ -306,19 +326,12 @@ export class UserActivityService {
     } catch { /* Optional diagnostics. */ }
   }
 
-  private noteScheduleWait(state: UserActivityScheduleState, delay: number): void {
-    try {
-      const now = this.now();
-      const reason = state.cooldownUntil > now ? 'endpoint-cooldown' :
-        state.attempts >= DAILY_WINDOW_LIMIT ? 'daily-limit' : 'minimum-interval';
-      this.noteWaiting(reason, delay, state);
-    } catch { /* Optional diagnostics. */ }
-  }
-
   private schedule(generation: number, delay: number): void {
     if (!this.running || generation !== this.generation) return;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.sync(), Math.min(DAY_MS, Math.max(1, delay)));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.sync();
+    }, Math.min(DAY_MS, Math.max(1, delay)));
     this.timer.unref();
   }
 
@@ -326,57 +339,95 @@ export class UserActivityService {
     return readScheduleState(this.options.stateStore.read(), this.now());
   }
 
-  private nextDelay(state: UserActivityScheduleState): number {
+  private nextWindow(state: UserActivityScheduleState, manual: boolean) {
     const now = this.now();
-    const due = Math.max(this.startupReadyAt, state.cooldownUntil,
-      state.lastAttemptAt ? state.lastAttemptAt + MIN_INTERVAL_MS : 0,
-      state.attempts >= DAILY_WINDOW_LIMIT || state.date > reportDate(now) ? nextReportDay(now) : 0);
-    return Math.max(0, due - now);
+    const date = reportDate(now);
+    const currentDay = state.date === date;
+    const futureDate = state.date > date;
+    const startupAt = manual ? 0 : this.startupReadyAt;
+    const nextDay = futureDate || (currentDay && state.attempts >= DAILY_WINDOW_LIMIT) ? nextReportDay(date) : 0;
+    const nextCheckAt = Math.max(startupAt, state.cooldownUntil, nextDay,
+      state.lastAttemptAt ? state.lastAttemptAt + MIN_INTERVAL_MS : 0);
+    const dayReason = futureDate ? 'schedule-date-ahead' : 'daily-limit';
+    const reason = nextCheckAt === state.cooldownUntil ? 'endpoint-cooldown' :
+      nextCheckAt === nextDay ? dayReason : nextCheckAt === startupAt ? 'startup-delay' : 'minimum-interval';
+    return { delay: Math.max(0, nextCheckAt - now), nextCheckAt, reason, currentDay };
   }
 
-  private isCurrent(generation: number, userId: string): boolean {
-    if (!this.running || generation !== this.generation) return false;
+  private currentCredential(generation: number, userId: string): BuiltinModelCredential | null {
+    if (!this.running || generation !== this.generation) return null;
     const credential = this.options.getCredential();
-    return Boolean(credential && credential.authType !== 'api-key' && credential.userAccount === userId);
+    return credential && credential.authType !== 'api-key' && credential.userAccount === userId ? credential : null;
   }
 
-  private async syncActivity(generation: number): Promise<number> {
+  private async syncActivity(
+    generation: number,
+    getManualBlockReason?: () => ManualReportBlockReason | null,
+  ): Promise<ActivityAttempt> {
+    const manual = getManualBlockReason !== undefined;
+    const getBlockReason = getManualBlockReason ?? (() => this.options.isIdle() ? null : 'not-idle');
+    let state: UserActivityScheduleState | undefined;
     let controller: AbortController | null = null;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let phase = 'schedule-read';
     let timedOut = false;
+    let mayHaveSent = false;
+    let dispatchBlockReason: string | undefined;
+    let httpStatus: number | undefined;
+    let remoteStatus: ServiceDiagnosticStatus | undefined;
+    const finish = (result: ServiceDiagnosticResult, delay?: number): ActivityAttempt => {
+      const next = state && this.nextWindow(state, manual);
+      return { delay: delay ?? Math.max(IDLE_RECHECK_MS, next?.delay ?? 0), result: {
+        ...(state && next?.currentDay ? { attempts: state.attempts, dailyLimit: DAILY_WINDOW_LIMIT } : {}),
+        ...(next && next.delay > 0 ? { nextCheckAt: next.nextCheckAt } : {}),
+        ...result,
+      } };
+    };
+    const wait = (reason: string, delay: number): ActivityAttempt => {
+      this.noteWaiting(reason, delay, state);
+      return finish({ status: ServiceDiagnosticStatus.Skipped, reason }, delay);
+    };
+    const defer = (result: ServiceDiagnosticResult): ActivityAttempt => {
+      phase = 'schedule-read';
+      state = this.readState();
+      return finish(result);
+    };
+    const persistCooldown = (): void => {
+      phase = 'schedule-read';
+      const latest = this.readState();
+      phase = 'cooldown-persistence';
+      const cooled = { ...latest, cooldownUntil: this.now() + DAY_MS };
+      this.options.stateStore.write(cooled);
+      state = cooled;
+    };
+    const identityChanged = (delay: number) => finish({
+      status: mayHaveSent ? ServiceDiagnosticStatus.Unconfirmed : ServiceDiagnosticStatus.Skipped,
+      reason: 'identity-changed',
+    }, delay);
+    const skipReservedWindow = (reason: string): ActivityAttempt => {
+      this.note(ActivityEvent.Skipped, { reason });
+      return finish({ status: ServiceDiagnosticStatus.Skipped, reason }, MIN_INTERVAL_MS);
+    };
     try {
       const startupDelay = this.startupReadyAt - this.now();
-      if (startupDelay > 0) {
-        this.noteWaiting('startup-delay', startupDelay);
-        return startupDelay;
-      }
-      let state = this.readState();
-      const delay = this.nextDelay(state);
-      if (delay > 0) {
-        this.noteScheduleWait(state, delay);
-        return delay;
-      }
+      if (!manual && startupDelay > 0) return wait('startup-delay', startupDelay);
+      state = this.readState();
+      const next = this.nextWindow(state, manual);
+      if (next.delay > 0) return wait(next.reason, next.delay);
       phase = 'idle-check';
-      if (!this.options.isIdle()) {
-        this.noteWaiting('not-idle', IDLE_RECHECK_MS, state);
-        return IDLE_RECHECK_MS;
-      }
+      const blockReason = getBlockReason();
+      if (blockReason) return wait(blockReason, IDLE_RECHECK_MS);
       phase = 'login-read';
       const payload = await readUserActivityPayload(
         this.options.userInfoPath, this.options.productName, this.options.version,
       );
-      if (generation !== this.generation || !this.running) return IDLE_RECHECK_MS;
-      if (!payload) {
-        this.noteWaiting('login-unavailable', IDLE_RECHECK_MS, state);
-        return IDLE_RECHECK_MS;
-      }
+      if (generation !== this.generation || !this.running) return identityChanged(IDLE_RECHECK_MS);
+      if (!payload) return wait('login-unavailable', IDLE_RECHECK_MS);
       phase = 'credential-check';
-      if (!this.isCurrent(generation, payload.user_id)) {
-        const credential = this.options.getCredential();
-        this.noteWaiting(!credential ? 'jwt-unavailable' : credential.authType === 'api-key' ? 'api-key-mode' :
-          'identity-changed', IDLE_RECHECK_MS, state);
-        return IDLE_RECHECK_MS;
+      const initialCredential = this.options.getCredential();
+      if (!initialCredential || initialCredential.authType === 'api-key' || initialCredential.userAccount !== payload.user_id) {
+        return wait(!initialCredential ? 'jwt-unavailable' : initialCredential.authType === 'api-key' ? 'api-key-mode' :
+          'identity-changed', IDLE_RECHECK_MS);
       }
       phase = 'configuration';
       const apiBaseUrl = buildActivityApiBaseUrl(this.options.baseUrl);
@@ -385,25 +436,21 @@ export class UserActivityService {
           endpointPath.split('/').some(segment => segment === '.' || segment === '..')) {
         this.note(ActivityEvent.Failed, { reason: 'invalid-endpoint', phase,
           nextCheckAt: new Date(this.now() + DAY_MS).toISOString() });
-        return DAY_MS;
+        return finish({ status: ServiceDiagnosticStatus.Failed, reason: 'invalid-endpoint', phase }, DAY_MS);
       }
       // Reserve before any native statistics work. Preparation failures and unchanged
       // snapshots consume a window too, bounding both collection and HTTP attempts.
       phase = 'schedule-read';
       state = this.readState();
-      const currentDelay = this.nextDelay(state);
-      if (currentDelay > 0) {
-        this.noteScheduleWait(state, currentDelay);
-        return currentDelay;
-      }
+      const currentWindow = this.nextWindow(state, manual);
+      if (currentWindow.delay > 0) return wait(currentWindow.reason, currentWindow.delay);
       phase = 'idle-check';
-      if (!this.options.isIdle()) {
-        this.noteWaiting('not-idle', IDLE_RECHECK_MS, state);
-        return IDLE_RECHECK_MS;
-      }
+      const currentBlock = getBlockReason();
+      if (currentBlock) return wait(currentBlock, IDLE_RECHECK_MS);
       const reserved = { ...state, attempts: state.attempts + 1, lastAttemptAt: this.now() };
       phase = 'window-reservation';
       this.options.stateStore.write(reserved);
+      state = reserved;
       this.note(ActivityEvent.Collecting, { attempt: reserved.attempts, dailyLimit: DAILY_WINDOW_LIMIT });
       controller = new AbortController();
       this.requestController = controller;
@@ -415,12 +462,12 @@ export class UserActivityService {
         ? await abortable(this.options.collectMetadata(signal), signal) : {};
       clearTimeout(timeout);
       timeout = undefined;
-      if (!this.isCurrent(generation, payload.user_id)) return MIN_INTERVAL_MS;
+      if (!this.currentCredential(generation, payload.user_id)) return identityChanged(MIN_INTERVAL_MS);
       if (signal.aborted || collected === null) {
-        this.note(ActivityEvent.Skipped, { reason: signal.aborted ? 'collection-cancelled' : 'statistics-unavailable',
-          nextCheckAt: new Date(this.now() + Math.max(IDLE_RECHECK_MS, this.nextDelay(reserved))).toISOString() });
-        phase = 'schedule-read';
-        return Math.max(IDLE_RECHECK_MS, this.nextDelay(this.readState()));
+        const reason = signal.aborted ? 'collection-cancelled' : 'statistics-unavailable';
+        this.note(ActivityEvent.Skipped, { reason,
+          nextCheckAt: new Date(this.now() + Math.max(IDLE_RECHECK_MS, this.nextWindow(reserved, manual).delay)).toISOString() });
+        return defer({ status: ServiceDiagnosticStatus.Skipped, reason });
       }
       phase = 'payload';
       const metadata = { ...this.options.getMetadata?.(), ...collected, ...payload.metadata,
@@ -441,91 +488,115 @@ export class UserActivityService {
         })).digest('hex');
       if (state.fingerprint === fingerprint && this.now() - state.lastSuccessAt < DAY_MS) {
         this.note(ActivityEvent.Skipped, { reason: 'unchanged',
-          nextCheckAt: new Date(this.now() + Math.max(IDLE_RECHECK_MS, this.nextDelay(reserved))).toISOString() });
-        phase = 'schedule-read';
-        return Math.max(IDLE_RECHECK_MS, this.nextDelay(this.readState()));
+          nextCheckAt: new Date(this.now() + Math.max(IDLE_RECHECK_MS, this.nextWindow(reserved, manual).delay)).toISOString() });
+        return defer({ status: ServiceDiagnosticStatus.Skipped, reason: 'unchanged' });
       }
       // Collection can outlive a login, token renewal or an idle interval.
       phase = 'credential-check';
-      if (!this.isCurrent(generation, payload.user_id)) {
+      const credential = this.currentCredential(generation, payload.user_id);
+      if (!credential) {
         if (generation === this.generation) this.note(ActivityEvent.Skipped, { reason: 'identity-changed' });
-        return MIN_INTERVAL_MS;
+        return identityChanged(MIN_INTERVAL_MS);
       }
+      const getSendBlockReason = () => {
+        const block = getBlockReason();
+        if (reserved.date !== reportDate(this.now())) return 'day-changed';
+        return block === 'not-idle' ? 'no-longer-idle' : block;
+      };
       phase = 'idle-check';
-      if (!this.options.isIdle() || reserved.date !== reportDate(this.now())) {
-        this.note(ActivityEvent.Skipped, { reason: reserved.date !== reportDate(this.now()) ? 'day-changed' : 'no-longer-idle' });
-        return MIN_INTERVAL_MS;
-      }
-      phase = 'credential-check';
-      const credential = this.options.getCredential();
-      if (!credential || credential.authType === 'api-key' || credential.userAccount !== payload.user_id) {
-        this.note(ActivityEvent.Skipped, { reason: 'credential-changed' });
-        return MIN_INTERVAL_MS;
-      }
+      const sendBlock = getSendBlockReason();
+      if (sendBlock) return skipReservedWindow(sendBlock);
       phase = 'request';
       this.note(ActivityEvent.Sending, { attempt: reserved.attempts, dailyLimit: DAILY_WINDOW_LIMIT });
       timeout = setTimeout(() => { timedOut = true; controller?.abort(); }, REQUEST_TIMEOUT_MS);
       timeout.unref();
-      const response = await abortable(this.request(`${apiBaseUrl}${endpointPath}`, {
-        method: 'POST',
-        headers: { ...buildBuiltinModelRequestHeaders(credential), 'Content-Type': 'application/json' },
-        body,
-        redirect: 'error',
-        signal,
-      }, { maxResponseBytes: MAX_RESPONSE_BYTES }).then(value => {
-        if (signal.aborted) void value.body?.cancel().catch((): void => undefined);
-        return value;
-      }), signal);
-      if (!this.isCurrent(generation, payload.user_id)) {
-        void response.body?.cancel().catch((): void => undefined);
-        return MIN_INTERVAL_MS;
-      }
-      if (!response.ok) {
-        void response.body?.cancel().catch((): void => undefined);
-        if (!this.isCurrent(generation, payload.user_id)) return MIN_INTERVAL_MS;
-        this.note(ActivityEvent.Failed, { reason: 'http-rejected', phase, httpStatus: response.status,
-          nextCheckAt: new Date(DEFERRED_HTTP_STATUSES.has(response.status) ? this.now() + DAY_MS :
-            this.now() + Math.max(IDLE_RECHECK_MS, this.nextDelay(reserved))).toISOString() });
-        if (DEFERRED_HTTP_STATUSES.has(response.status)) {
-          phase = 'schedule-read';
-          const latest = this.readState();
-          phase = 'cooldown-persistence';
-          this.options.stateStore.write({ ...latest, cooldownUntil: this.now() + DAY_MS });
+      const beforeDispatch = (): void => {
+        // Proxy selection can outlive the manual readiness check or current credentials.
+        if (manual) {
+          signal.throwIfAborted();
+          const current = this.currentCredential(generation, payload.user_id);
+          dispatchBlockReason = !current ? 'identity-changed' : current.accessToken !== credential.accessToken ?
+            'credential-changed' : getSendBlockReason() ?? undefined;
+          if (dispatchBlockReason) throw new Error('Activity report is no longer eligible');
         }
-        phase = 'schedule-read';
-        return Math.max(IDLE_RECHECK_MS, this.nextDelay(this.readState()));
+        mayHaveSent = true;
+      };
+      let response: Response | undefined;
+      try {
+        response = await abortable(this.request(`${apiBaseUrl}${endpointPath}`, {
+          method: 'POST',
+          headers: { ...buildBuiltinModelRequestHeaders(credential), 'Content-Type': 'application/json' },
+          body,
+          redirect: 'error',
+          signal,
+        }, { maxResponseBytes: MAX_RESPONSE_BYTES, beforeDispatch }).then(value => {
+          if (signal.aborted) void value.body?.cancel().catch((): void => undefined);
+          return value;
+        }), signal);
+        httpStatus = response.status;
+      } catch (error) {
+        // A proxy can reach the body limit after receiving the HTTP status.
+        if (!(error instanceof ResponseLimitError) || error.httpStatus === undefined) throw error;
+        httpStatus = error.httpStatus;
+      }
+      mayHaveSent = true;
+      if (!this.currentCredential(generation, payload.user_id)) {
+        void response?.body?.cancel().catch((): void => undefined);
+        return identityChanged(MIN_INTERVAL_MS);
+      }
+      if (httpStatus < 200 || httpStatus >= 300) {
+        void response?.body?.cancel().catch((): void => undefined);
+        const cooldown = DEFERRED_HTTP_STATUSES.has(httpStatus);
+        // An upstream failure can occur after the activity was saved.
+        const unconfirmed = httpStatus >= 500 && !cooldown;
+        remoteStatus = unconfirmed ? ServiceDiagnosticStatus.Unconfirmed : ServiceDiagnosticStatus.Failed;
+        const result = { status: remoteStatus, reason: unconfirmed ? 'response-not-acknowledged' : 'http-rejected', phase, httpStatus };
+        this.note(ActivityEvent.Failed, { reason: 'http-rejected', phase, httpStatus,
+          nextCheckAt: new Date(this.now() + (cooldown ? DAY_MS :
+            Math.max(IDLE_RECHECK_MS, this.nextWindow(reserved, manual).delay))).toISOString() });
+        if (!cooldown) return defer(result);
+        persistCooldown();
+        return finish(result);
       }
       phase = 'acknowledgement';
-      const acknowledged = await acknowledgesActivity(response, signal);
-      if (!this.isCurrent(generation, payload.user_id)) return MIN_INTERVAL_MS;
+      const acknowledged = response !== undefined && await acknowledgesActivity(response, signal);
+      if (!this.currentCredential(generation, payload.user_id)) return identityChanged(MIN_INTERVAL_MS);
       if (!acknowledged) {
-        this.note(ActivityEvent.Failed, { reason: 'response-not-acknowledged', phase, httpStatus: response.status,
+        remoteStatus = ServiceDiagnosticStatus.Unconfirmed;
+        const reason = 'response-not-acknowledged';
+        this.note(ActivityEvent.Failed, { reason, phase, httpStatus,
           nextCheckAt: new Date(this.now() + DAY_MS).toISOString() });
-        phase = 'schedule-read';
-        const latest = this.readState();
-        phase = 'cooldown-persistence';
-        this.options.stateStore.write({ ...latest, cooldownUntil: this.now() + DAY_MS });
-        return DAY_MS;
+        persistCooldown();
+        return finish({ status: remoteStatus, reason, phase, httpStatus }, DAY_MS);
       }
-      this.note(ActivityEvent.Succeeded, { httpStatus: response.status, attempt: reserved.attempts,
+      remoteStatus = ServiceDiagnosticStatus.Success;
+      this.note(ActivityEvent.Succeeded, { httpStatus, attempt: reserved.attempts,
         dailyLimit: DAILY_WINDOW_LIMIT });
       phase = 'schedule-read';
       const latest = this.readState();
       phase = 'success-persistence';
-      this.options.stateStore.write({ ...latest, fingerprint, lastSuccessAt: this.now() });
-      phase = 'schedule-read';
-      return Math.max(IDLE_RECHECK_MS, this.nextDelay(this.readState()));
+      const confirmed = { ...latest, fingerprint, lastSuccessAt: this.now() };
+      this.options.stateStore.write(confirmed);
+      state = confirmed;
+      return finish({ status: remoteStatus, httpStatus });
     } catch {
-      if (generation !== this.generation) return MIN_INTERVAL_MS;
+      if (generation !== this.generation) return identityChanged(MIN_INTERVAL_MS);
+      if (dispatchBlockReason) return skipReservedWindow(dispatchBlockReason);
       const reason = timedOut ? 'timeout' : phase === 'configuration' ? 'invalid-configuration' :
         phase === 'window-reservation' || phase === 'success-persistence' || phase === 'cooldown-persistence' ? 'state-write-failed' :
           phase === 'schedule-read' ? 'state-read-failed' : phase === 'payload' ? 'payload-invalid' :
             phase === 'request' ? 'network-error' : 'unavailable';
       this.note(ActivityEvent.Failed, { reason, phase });
+      const failure = {
+        status: remoteStatus ?? (mayHaveSent ? ServiceDiagnosticStatus.Unconfirmed : ServiceDiagnosticStatus.Failed),
+        reason,
+        phase,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+      };
       try {
-        return Math.max(IDLE_RECHECK_MS, this.nextDelay(this.readState()));
+        return defer(failure);
       } catch {
-        return IDLE_RECHECK_MS;
+        return finish(failure, IDLE_RECHECK_MS);
       }
     } finally {
       if (timeout) clearTimeout(timeout);

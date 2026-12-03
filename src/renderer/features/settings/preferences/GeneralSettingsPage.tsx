@@ -17,8 +17,10 @@ import { ControlUiSetting } from './ControlUiSetting';
 import { EngineStartupDetailsButton } from './EngineStartupDetailsButton';
 import { OutboundHeaderPolicySetting } from './OutboundHeaderPolicySetting';
 import { ProxySettingsSection } from './ProxySettingsSection';
+import { ServiceDiagnosticsSetting } from './ServiceDiagnosticsSetting';
 
 interface GeneralSettingsPageProps {
+  visible: boolean;
   language: LanguageType;
   setLanguage: React.Dispatch<React.SetStateAction<LanguageType>>;
   autoLaunch: boolean;
@@ -56,6 +58,7 @@ interface GeneralSettingsPageProps {
 }
 
 export function GeneralSettingsPage({
+  visible,
   language,
   setLanguage,
   autoLaunch,
@@ -256,6 +259,7 @@ export function GeneralSettingsPage({
             />
             <OutboundHeaderPolicySetting />
             <EngineStartupDetailsButton />
+            {visible && <ServiceDiagnosticsSetting />}
 
             {/* Gateway Port Configuration */}
             <div className="space-y-3 py-5">

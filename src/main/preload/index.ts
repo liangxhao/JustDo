@@ -34,6 +34,7 @@ import {
 } from '../../shared/app/initialization';
 import { LogIpc } from '../../shared/app/logIpc';
 import { MediaCaptureIpc, MediaCaptureSurface } from '../../shared/app/mediaCapture';
+import { type ServiceDiagnosticsApi, ServiceDiagnosticsIpc } from '../../shared/app/serviceDiagnostics';
 import {
   normalizeShortcutActionEvent,
   ShortcutIpc,
@@ -1401,6 +1402,9 @@ contextBridge.exposeInMainWorld('electron', {
   builtinModels: {
     refresh: (): Promise<BuiltinModelRefreshResult> => ipcRenderer.invoke(BuiltinModelIpc.Refresh),
   },
+  serviceDiagnostics: {
+    run: action => ipcRenderer.invoke(ServiceDiagnosticsIpc.Run, action),
+  } satisfies ServiceDiagnosticsApi,
   storageDirectory: {
     info: () => ipcRenderer.invoke(StorageDirectoryIpc.Info),
     scan: () => ipcRenderer.invoke(StorageDirectoryIpc.Scan),
