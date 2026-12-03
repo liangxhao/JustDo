@@ -207,7 +207,7 @@ Function InstallerRunPreviousUninstaller
     !insertmacro JustDoLogInstallEvent "phase=previous-uninstaller-command-rejected reason=length"
     Goto InstallerOldLaunchCleanup
   ${EndIf}
-  System::Call 'kernel32::CreateProcessW(w "$InstallerOldExecutable", w r2, p 0, p 0, i 0, i 0x04000000, p 0, p 0, p r0, p r1)i.r3 ?e'
+  System::Call 'kernel32::CreateProcessW(w "$InstallerOldExecutable", w r2, p 0, p 0, i 0, i 0x04000000, p 0, w "$WINDIR", p r0, p r1)i.r3 ?e'
   Pop $InstallerOldError
   ${If} $InstallerOldIdentityHandle != -1
     System::Call 'kernel32::CloseHandle(p $InstallerOldIdentityHandle)i'

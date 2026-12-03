@@ -9,6 +9,8 @@ param(
   [ValidatePattern('^[A-Za-z]+\.exe$')]
   [string]$BrowserAuthenticationExecutable,
 
+  [string]$AgentCliExecutable,
+
   [switch]$VerifiedExecutablesOnly
 )
 
@@ -38,21 +40,33 @@ try {
   if ($VerifiedExecutablesOnly) {
     $verifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($executable in $installedExecutables.Values) { $null = $verifiedPaths.Add($executable) }
-    foreach ($relativePath in @('resources\cfmind\node-runtime\node.exe', 'resources\python-win\python.exe',
-        'resources\python-win\pythonw.exe', 'resources\mingit\cmd\git.exe', 'resources\mingit\mingw64\bin\git.exe')) {
+    if ($AgentCliExecutable) { $null = $verifiedPaths.Add([IO.Path]::Combine($installRoot, $AgentCliExecutable)) }
+    if ($appProcessName) {
+      $null = $verifiedPaths.Add([IO.Path]::Combine($installRoot,
+        "resources\chrome-extension\native-host\$appProcessName-chrome-extension-native-host.exe"))
+    }
+    foreach ($relativePath in @('electron.exe', 'resources\cfmind\node-runtime\node.exe',
+        'resources\cfmind\dist\extensions\mxc\node_modules\@microsoft\mxc-sdk\bin\x64\wxc-exec.exe',
+        'resources\cfmind\dist\extensions\mxc\node_modules\@microsoft\mxc-sdk\bin\x64\wxc-host-prep.exe',
+        'resources\python-win\python.exe',
+        'resources\python-win\python3.exe', 'resources\python-win\pythonw.exe',
+        'resources\mingit\cmd\git.exe', 'resources\mingit\bin\git.exe', 'resources\mingit\mingw64\bin\git.exe',
+        'resources\local-tts\win-x64\runtime\bin\sherpa-onnx-offline.exe',
+        'resources\local-tts\win-x64\runtime\bin\sherpa-onnx-offline-tts.exe')) {
       $null = $verifiedPaths.Add([IO.Path]::Combine($installRoot, $relativePath))
     }
   }
 
+  function Test-InstalledExecutablePath([string]$executablePath) {
+    if ([string]::IsNullOrWhiteSpace($executablePath)) { return $false }
+    $fullPath = [IO.Path]::GetFullPath($executablePath)
+    return $fullPath.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase) -and
+      ($null -eq $verifiedPaths -or $verifiedPaths.Contains($fullPath))
+  }
+
   function Stop-MatchedProcess($process) {
     try {
-      $executablePath = $process.Path
-      if ([string]::IsNullOrWhiteSpace($executablePath)) { return }
-      $executablePath = [IO.Path]::GetFullPath($executablePath)
-      if (-not $executablePath.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase) -or
-          ($VerifiedExecutablesOnly -and -not $verifiedPaths.Contains($executablePath))) {
-        return
-      }
+      if (-not (Test-InstalledExecutablePath $process.Path)) { return }
       $process.Kill()
     } catch {
       [Console]::Error.WriteLine(
@@ -98,11 +112,7 @@ try {
           }
           $process.Id -ne $helperPid -and
           $process.Id -ne $callerPid -and
-          -not [string]::IsNullOrWhiteSpace($executablePath) -and
-          [IO.Path]::GetFullPath($executablePath).StartsWith(
-            $installRoot,
-            [StringComparison]::OrdinalIgnoreCase
-          )
+          (Test-InstalledExecutablePath $executablePath)
         } catch {
           # A same-named application whose path cannot be inspected must not be
           # silently treated as closed. Other protected system processes are
@@ -188,11 +198,7 @@ try {
         Stop-MatchedProcess $_
       }
       for ($attempt = 0; $attempt -lt 15; $attempt++) {
-        $remaining = @(Get-InstalledProcesses)
-        if ($VerifiedExecutablesOnly) {
-          $remaining = @($remaining | Where-Object { $verifiedPaths.Contains($_.Path) })
-        }
-        if ($remaining.Count -eq 0) { exit 0 }
+        if ((Get-InstalledProcesses).Count -eq 0) { exit 0 }
         Start-Sleep -Milliseconds 500
       }
       exit 1
@@ -204,12 +210,10 @@ try {
   $hresult = $failure.Exception.HResult
   $detail = ($failure.Exception.ToString() + ' ' + $failure.ScriptStackTrace) -replace '[\r\n]+', ' '
   Write-Output "error-type=$exceptionType hresult=$hresult category=$($failure.CategoryInfo.Category) detail=$detail"
-  # Process inventory is only an optimization before the installer performs
-  # the real filesystem replacement. If Windows denies process enumeration,
-  # fall back to an exclusive-open probe of the installed executables. This
-  # keeps a genuinely locked application blocking the upgrade without making
-  # WMI/process API health a prerequisite for installation. Locks on any other
-  # installed file are still reported by the old-version removal/copy step.
+  # Upgrade callers rely on the actual file operations when process paths are
+  # unavailable. An exclusive-open probe cannot establish process ownership.
+  if ($VerifiedExecutablesOnly) { exit 2 }
+  # Manual removal retains its existing executable lock probe.
   if ($Action -in @('Find', 'Wait', 'Stop') -and
       -not [string]::IsNullOrWhiteSpace($installRoot)) {
     $locked = $false

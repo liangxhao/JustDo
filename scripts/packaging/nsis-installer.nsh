@@ -655,16 +655,15 @@ FunctionEnd
 !macroend
 !endif
 
-!macro FindJustDoProcesses _RESULT
-  ; Return 0 only when a process whose executable lives in this installation
-  ; is running. Exclude the calling installer/uninstaller and this PowerShell
-  ; helper so an installer launched from $INSTDIR cannot match itself.
+!macro FindJustDoProcesses _RESULT _FILTER
+  ; Return 0 only for a matching process under this installation. Upgrade
+  ; checks select product executables, so setup and other files are not matched.
   System::Call 'Kernel32::GetCurrentProcessId()i.r0'
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_INSTALL_ROOT", "$INSTDIR").r1'
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_CALLER_PID", "$0").r1'
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_APP_PROCESS_NAME", "${APP_FILENAME}").r1'
   !insertmacro JustDoResolveNativePowerShell $R8
-  nsExec::ExecToStack /TIMEOUT=15000 '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action Find ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
+  nsExec::ExecToStack /TIMEOUT=15000 '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action Find ${_FILTER} -AgentCliExecutable "${AGENT_CLI_EXECUTABLE}" ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
   Pop ${_RESULT}
   Pop $R9
   System::Call 'Kernel32::SetEnvironmentVariable(t "JUSTDO_INSTALL_ROOT", t "")i'
@@ -680,7 +679,7 @@ FunctionEnd
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_CALLER_PID", "$0").r1'
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_APP_PROCESS_NAME", "${APP_FILENAME}").r1'
   !insertmacro JustDoResolveNativePowerShell $R8
-  nsExec::ExecToStack /TIMEOUT=${INSTALLER_PROCESS_WAIT_TIMEOUT} '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action Wait -MaxAttempts ${_MAX_ATTEMPTS} ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
+  nsExec::ExecToStack /TIMEOUT=${INSTALLER_PROCESS_WAIT_TIMEOUT} '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action Wait -MaxAttempts ${_MAX_ATTEMPTS} -VerifiedExecutablesOnly -AgentCliExecutable "${AGENT_CLI_EXECUTABLE}" ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
   Pop ${_RESULT}
   Pop $R9
   System::Call 'Kernel32::SetEnvironmentVariable(t "JUSTDO_INSTALL_ROOT", t "")i'
@@ -694,7 +693,7 @@ FunctionEnd
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_CALLER_PID", "$0").r1'
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_APP_PROCESS_NAME", "${APP_FILENAME}").r1'
   !insertmacro JustDoResolveNativePowerShell $R8
-  nsExec::ExecToStack /TIMEOUT=15000 '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action RequestQuit ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
+  nsExec::ExecToStack /TIMEOUT=15000 '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action RequestQuit -VerifiedExecutablesOnly -AgentCliExecutable "${AGENT_CLI_EXECUTABLE}" ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
   Pop ${_RESULT}
   Pop $R9
   System::Call 'Kernel32::SetEnvironmentVariable(t "JUSTDO_INSTALL_ROOT", t "")i'
@@ -730,7 +729,7 @@ FunctionEnd
       System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_CALLER_PID", "$0").r1'
       System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("JUSTDO_APP_PROCESS_NAME", "${APP_FILENAME}").r1'
       !insertmacro JustDoResolveNativePowerShell $R8
-      nsExec::ExecToStack /TIMEOUT=15000 '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action Stop ${_FILTER} ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
+      nsExec::ExecToStack /TIMEOUT=15000 '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\justdo-process-helper.ps1" -Action Stop ${_FILTER} -AgentCliExecutable "${AGENT_CLI_EXECUTABLE}" ${BROWSER_AUTHENTICATION_PROCESS_ARGUMENT}'
       Pop ${_RESULT}
       Pop $R9
       System::Call 'Kernel32::SetEnvironmentVariable(t "JUSTDO_INSTALL_ROOT", t "")i'
@@ -766,6 +765,36 @@ FunctionEnd
 !macroend
 
 !ifndef BUILD_UNINSTALLER
+Function InstallerClosePreviousProcesses
+  Exch $INSTDIR
+  Push $0
+  Push $1
+  Push $R8
+  Push $R9
+  !insertmacro FindJustDoProcesses $0 "-VerifiedExecutablesOnly"
+  !insertmacro JustDoLogInstallEvent "phase=previous-installation-process-check path=$INSTDIR result=$0 detail=$R9"
+  ${If} $0 == "0"
+    !insertmacro InstallerShowCorePhase "正在关闭旧版应用及运行时…" "Closing the previous application and its runtimes…"
+    !insertmacro RequestAndWaitForInstallerQuit $0
+    ${If} $0 != "0"
+      !insertmacro StopJustDoProcesses $0 "-VerifiedExecutablesOnly"
+    ${EndIf}
+    !insertmacro JustDoLogInstallEvent "phase=previous-installation-process-close path=$INSTDIR result=$0 detail=$R9"
+    ${If} $0 != "1"
+      StrCpy $0 "recheck"
+    ${EndIf}
+  ${Else}
+    StrCpy $0 "0"
+  ${EndIf}
+  ; A shutdown can take long enough for the registered target to change.
+  Pop $R9
+  Pop $R8
+  Pop $1
+  Exch $0
+  Exch 1
+  Pop $INSTDIR
+FunctionEnd
+
 Function JustDoCheckAppRunning
   ${If} $JustDoProcessCheckComplete == "1"
     Return
@@ -792,7 +821,7 @@ Function JustDoCheckAppRunning
     Goto JustDoInstallProcessReady
   ${EndIf}
   ${If} ${Silent}
-    !insertmacro FindJustDoProcesses $0
+    !insertmacro FindJustDoProcesses $0 "-VerifiedExecutablesOnly"
     !insertmacro JustDoLogInstallEvent "phase=process-check-result mode=silent result=$0 detail=$R9"
     ${If} $0 == "0"
       !insertmacro JustDoLogInstallEvent "phase=graceful-shutdown-start mode=silent"
@@ -817,7 +846,7 @@ Function JustDoCheckAppRunning
     ${EndIf}
   ${Else}
     JustDoInstallProcessCheck:
-      !insertmacro FindJustDoProcesses $0
+      !insertmacro FindJustDoProcesses $0 "-VerifiedExecutablesOnly"
       !insertmacro JustDoLogInstallEvent "phase=process-check-result mode=interactive result=$0 detail=$R9"
       ${If} $0 == "0"
         ${If} $LANGUAGE == ${JUSTDO_LANG_SIMPCHINESE}
@@ -854,7 +883,7 @@ Function JustDoCheckAppRunning
             !insertmacro JustDoSetInstallStatus "正在结束仍占用安装目录的进程…" "Closing processes still using the installation…"
             !insertmacro InstallerMarkPhase
             !insertmacro JustDoLogInstallEvent "phase=forced-shutdown-start reason=graceful-timeout"
-            !insertmacro StopJustDoProcesses $0 ""
+            !insertmacro StopJustDoProcesses $0 "-VerifiedExecutablesOnly"
             !insertmacro JustDoLogInstallEvent "phase=forced-shutdown-result result=$0 detail=$R9"
           ${EndIf}
           ${If} $0 == "0"
@@ -1675,7 +1704,7 @@ FunctionEnd
   File /oname=$PLUGINSDIR\justdo-process-helper.ps1 "${PROJECT_DIR}\scripts\packaging\nsis-process-helper.ps1"
   ${If} ${Silent}
     ${If} ${isUpdated}
-      !insertmacro FindJustDoProcesses $0
+      !insertmacro FindJustDoProcesses $0 "-VerifiedExecutablesOnly"
       ${If} $0 == "0"
         SetErrorLevel 2
         Abort "The previous application is still using this installation."
@@ -1689,7 +1718,7 @@ FunctionEnd
     ${EndIf}
   ${Else}
     JustDoUninstallProcessCheck:
-      !insertmacro FindJustDoProcesses $0
+      !insertmacro FindJustDoProcesses $0 ""
       ${If} $0 == "0"
         ${If} $LANGUAGE == ${LANG_SIMPCHINESE}
         ${OrIf} $LANGUAGE == ${LANG_TRADCHINESE}

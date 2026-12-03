@@ -47,6 +47,9 @@ Var InstallerPayloadSlot
     Push "reason=helper-files-unavailable"
     Push "error"
   ${Else}
+    ; The C# compiler must resolve the framework System.dll, not the NSIS
+    ; plug-in of the same name in $PLUGINSDIR or a file in the old payload.
+    System::Call 'kernel32::SetCurrentDirectoryW(w "$WINDIR")i'
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\payload-upgrade.ps1" -Action ${_ACTION} -InstallRoot "${_ROOT}" -Application "${PRODUCT_FILENAME}.exe" -Uninstaller "Uninstall ${PRODUCT_FILENAME}.exe" -AgentCli "${AGENT_CLI_EXECUTABLE}" -Authentication "name:${BROWSER_AUTHENTICATION_EXECUTABLE}" -RegisteredVersion "v${_VERSION}" -InstallKey "${INSTALL_REGISTRY_KEY}" -UninstallKey "${UNINSTALL_REGISTRY_KEY}" -StagingSlot "slot:$InstallerPayloadSlot"'
     ${If} ${Errors}
       Pop $1
@@ -404,7 +407,7 @@ Var InstallerSelectiveLegacyRemoval
     StrCpy $InstallerPayloadSwitchRetried 0
     InstallerRetryPayloadSwitch:
     !insertmacro InstallerShowCorePhase "正在复查旧版是否已退出…" "Confirming the previous version is closed…"
-    !insertmacro FindJustDoProcesses $0
+    !insertmacro FindJustDoProcesses $0 "-VerifiedExecutablesOnly"
     ${If} $0 == "0"
       !insertmacro InstallerShowCorePhase "正在关闭旧版应用…" "Closing the previous application…"
       !insertmacro RequestAndWaitForInstallerQuit $0
@@ -478,7 +481,6 @@ Var InstallerSelectiveLegacyRemoval
     SetErrorLevel 2
     Abort "Could not clear the staged files before running the previous uninstaller."
   ${EndIf}
-  SetOutPath "$PLUGINSDIR"
   StrCpy $JustDoPayloadLogsAllowed "0"
   Call JustDoSelectInstallLogDirectory
   !insertmacro InstallerReleaseLegacyGuard

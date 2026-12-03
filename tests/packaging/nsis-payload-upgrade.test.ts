@@ -285,17 +285,25 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
     expect(existsSync(path.join(root, 'resources'))).toBe(false);
   }, 20_000);
 
-  it('retains the registered uninstaller for a retry when the launcher cannot be removed', async () => {
+  it('keeps the previous payload intact for a retry when the launcher cannot be removed', async () => {
+    const sharedFile = path.join(fixture, 'shared-file');
+    writeFileSync(sharedFile, 'shared contents');
+    const libraries = ['icudtl.dat', 'resources.pak'].map(name => path.join(root, name));
+    for (const library of libraries) linkSync(sharedFile, library);
     const { release } = await lockFile(path.join(root, executable));
     try {
       invoke('RemoveManagedPayload', 2);
       expect(readFileSync(path.join(root, uninstaller), 'utf8')).toBe(oldVersion);
       expect(readFileSync(path.join(root, executable), 'utf8')).toBe(oldVersion);
+      expect(readFileSync(path.join(root, 'resources', 'app.asar'), 'utf8')).toBe(oldVersion);
+      for (const library of libraries) expect(readFileSync(library, 'utf8')).toBe('shared contents');
     } finally {
       await release();
     }
     invoke('RemoveManagedPayload');
     expect(existsSync(path.join(root, uninstaller))).toBe(false);
+    expect(libraries.some(existsSync)).toBe(false);
+    expect(readFileSync(sharedFile, 'utf8')).toBe('shared contents');
   }, 20_000);
 
   it('publishes over a conflicting directory after preserving it in the installation root', () => {
@@ -506,7 +514,7 @@ describe.runIf(process.platform === 'win32')('same-volume upgrade staging', () =
       '!macro JustDoAddInstallActivity ZH EN',
       '!insertmacro JustDoLogInstallEvent "${EN}"',
       '!macroend',
-      '!macro FindJustDoProcesses TARGET', 'StrCpy ${TARGET} 1', '!macroend',
+      '!macro FindJustDoProcesses TARGET FILTER', 'StrCpy ${TARGET} 1', '!macroend',
       '!macro RequestAndWaitForInstallerQuit TARGET', 'StrCpy ${TARGET} 0', '!macroend',
       '!macro StopJustDoProcesses TARGET FILTER', 'StrCpy ${TARGET} 0', '!macroend',
       '!macro setIsTryToKeepShortcuts', 'StrCpy $isTryToKeepShortcuts "false"', '!macroend',

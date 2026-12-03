@@ -141,6 +141,10 @@ describe('Windows uninstaller process handling', () => {
           Write-Output "locked-find=$LASTEXITCODE"
           & $env:JUSTDO_TEST_HELPER -Action Wait -MaxAttempts 1 -BrowserAuthenticationExecutable $env:TEST_AUTH_EXECUTABLE
           Write-Output "locked-wait=$LASTEXITCODE"
+          & $env:JUSTDO_TEST_HELPER -Action Find -VerifiedExecutablesOnly -BrowserAuthenticationExecutable $env:TEST_AUTH_EXECUTABLE
+          Write-Output "upgrade-locked-find=$LASTEXITCODE"
+          & $env:JUSTDO_TEST_HELPER -Action Stop -VerifiedExecutablesOnly -BrowserAuthenticationExecutable $env:TEST_AUTH_EXECUTABLE
+          Write-Output "upgrade-locked-stop=$LASTEXITCODE"
         } finally { $held.Dispose() }
         & $env:JUSTDO_TEST_HELPER -Action Find -BrowserAuthenticationExecutable $env:TEST_AUTH_EXECUTABLE
         Write-Output "unlocked-find=$LASTEXITCODE"
@@ -172,6 +176,8 @@ describe('Windows uninstaller process handling', () => {
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain('locked-find=0');
       expect(result.stdout).toContain('locked-wait=1');
+      expect(result.stdout).toContain('upgrade-locked-find=2');
+      expect(result.stdout).toContain('upgrade-locked-stop=2');
       expect(result.stdout).toContain('unlocked-find=1');
       expect(result.stdout).toContain('unlocked-wait=0');
     },
@@ -217,7 +223,7 @@ describe('Windows installer process handling', () => {
     expect(nsisScript).toContain('JUSTDO_INSTALL_ROOT');
     expect(nsisScript).toContain('justdo-process-helper.ps1');
     expect(nsisScript).toContain('-File "$PLUGINSDIR\\justdo-process-helper.ps1" -Action Find');
-    expect(processHelper).toContain('[IO.Path]::GetFullPath($executablePath).StartsWith(');
+    expect(processHelper).toContain('$fullPath.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)');
     expect(processHelper).toContain('Get-Process -ErrorAction Stop');
     expect(processHelper).not.toContain('Get-CimInstance');
     expect(nsisScript).toContain('$WINDIR\\Sysnative\\WindowsPowerShell');

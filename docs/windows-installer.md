@@ -417,11 +417,21 @@ details open; it does not write a new payload, register it, or launch the app.
 This applies to both the selected shell scope and an additional current-user
 installation removed by an all-users upgrade.
 
+Before each conventional removal attempt, setup checks the verified old
+directory and asks matching product processes to quit. It uses the existing
+bounded wait and force-close for installed executables still running there.
+This applies when the old and new installation directories differ. Setup
+leaves its inherited working directory before recovering pending upgrade
+files. The payload helper and the uninstaller start from the Windows directory
+so setup can release the old tree and PowerShell can resolve the framework DLLs.
+
 Setup makes an exclusive temporary copy for each scope and attempt. If that
 copy cannot be made or launched, setup tries the verified original in place.
 After a confirmed nonzero exit or an executable that could not start, assisted
 setup offers one **Retry / Cancel** for that same scope. It re-reads the
-registration and checks the directory and uninstaller identities before replay.
+registration and checks the directory and uninstaller identities before recovery
+or shutdown. Setup checks the identities again before launching the uninstaller.
+The directory identity is read without retaining a handle on either attempt.
 For a secondary current-user removal under an all-users installer, run the
 standalone current-user uninstall or retry setup after resolving the error;
 the elevated installer does not replay that secondary removal in place.
@@ -555,12 +565,15 @@ checks use the exact installation-directory paths.
   fixed delay and scoped helper took 2.17–2.62 s, versus 0.35–0.42 s for the
   scoped check alone. This is process-check timing, not an upgrade duration.
 - Process enumeration is advisory. If Windows cannot provide a trustworthy
-  inventory, setup falls back to probing the installed executable for an
-  exclusive file lock and then lets old-version removal/atomic copy make the
-  final decision. An inspection API failure by itself never blocks setup.
-- Matching remains scoped to the selected installation root. It must not kill
-  another installation, a portable copy, or an unrelated process with the same
-  name.
+  inventory, the file operations decide whether setup can proceed. Selective
+  removal acquires its deletion handles for the known top-level program files
+  before removing managed directories. A sharing error while opening those
+  handles leaves the old payload available for retry. Standalone removal
+  retains its existing executable lock probe when inspection fails.
+- Upgrade detection, waiting and force-close use the same set of exact paths
+  for the application and its bundled executables, resolved against the
+  installation being cleaned. Setup, unrelated executables stored in the
+  installation directory, and portable copies stay outside that set.
 - A healthy installed application still receives the graceful update shutdown
   request before the bounded force-close fallback. Setup connects to a PID-bound
   named pipe owned by an existing packaged Main inside the selected installation;

@@ -139,10 +139,33 @@ public static class InstallerPayloadFiles
         {
             if ((GetInformation(rootHandle).Attributes & (DirectoryAttribute | ReparseAttribute)) != DirectoryAttribute)
                 throw new IOException("The installation is no longer an ordinary directory: " + root);
-            foreach (var name in directories)
-                DeleteTree(Path.Combine(root, name));
-            foreach (var name in files)
-                DeleteReadOnlyFile(Path.Combine(root, name), true);
+
+            // Acquire the actual deletion handles before removing any managed tree.
+            // Deny rename of the held names while the managed trees are removed.
+            var fileHandles = new List<SafeFileHandle>(files.Length);
+            try
+            {
+                foreach (var name in files)
+                {
+                    var path = Path.Combine(root, name);
+                    var handle = OpenEntry(path, ShareReadWrite, DeleteAccess);
+                    fileHandles.Add(handle);
+                    if ((GetInformation(handle).Attributes & (DirectoryAttribute | ReparseAttribute)) != 0)
+                        throw new IOException("Expected an ordinary program file: " + path);
+                }
+                foreach (var name in directories)
+                    DeleteTree(Path.Combine(root, name));
+                for (var index = 0; index < files.Length; index++)
+                {
+                    DeleteFileByHandle(fileHandles[index], Path.Combine(root, files[index]));
+                    fileHandles[index].Dispose();
+                }
+            }
+            finally
+            {
+                foreach (var handle in fileHandles)
+                    handle.Dispose();
+            }
         }
     }
 
@@ -175,16 +198,17 @@ public static class InstallerPayloadFiles
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove " + path);
     }
 
-    private static void DeleteReadOnlyFile(string path, bool requireOrdinaryFile = false)
+    private static void DeleteReadOnlyFile(string path)
     {
         using (var handle = OpenEntry(path, ShareReadWrite | ShareDelete, DeleteAccess))
-        {
-            if (requireOrdinaryFile && (GetInformation(handle).Attributes & (DirectoryAttribute | ReparseAttribute)) != 0)
-                throw new IOException("Expected an ordinary program file: " + path);
-            uint flags = DeleteIgnoringReadOnly;
-            if (!SetFileInformationByHandle(handle, FileDispositionInfoEx, ref flags, sizeof(uint)))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove read-only backup file " + path);
-        }
+            DeleteFileByHandle(handle, path);
+    }
+
+    private static void DeleteFileByHandle(SafeFileHandle handle, string path)
+    {
+        uint flags = DeleteIgnoringReadOnly;
+        if (!SetFileInformationByHandle(handle, FileDispositionInfoEx, ref flags, sizeof(uint)))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove file " + path);
     }
 
     private const int DiagnosticTimeoutMs = 2500;

@@ -63,7 +63,7 @@ const start = async (executable: string, code: string, args: string[] = []) => {
 
 const helper = (installRoot: string, action: string, authenticationExecutable?: string, verifiedOnly = false) => new Promise<{ code: number | null; output: string }>((resolve, reject) => {
   const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', helperPath, '-Action', action, '-MaxAttempts', '1'];
+    '-File', helperPath, '-Action', action, '-MaxAttempts', '1', '-AgentCliExecutable', 'probe-cli.exe'];
   if (authenticationExecutable) args.push('-BrowserAuthenticationExecutable', authenticationExecutable);
   if (verifiedOnly) args.push('-VerifiedExecutablesOnly');
   const child = spawn('powershell.exe', args, {
@@ -91,11 +91,11 @@ test.runIf(process.platform === 'win32').each(['electron.exe', 'chrome.exe'])('s
     'setInterval(() => {}, 1000); const listener = require(process.argv[1]).createInstallerShutdownListener(() => process.exit(0)); listener.ready.then(() => console.log("ready"));',
     [f.listenerModule]);
   const mainExited = exited(main);
-  const request = await helper(f.installRoot, 'RequestQuit', authenticationExecutable);
+  const request = await helper(f.installRoot, 'RequestQuit', authenticationExecutable, true);
   expect(request.code, request.output).toBe(0);
   expect(await mainExited).toBe(0);
-  expect((await helper(f.installRoot, 'Wait', authenticationExecutable)).code).toBe(1);
-  const stopped = await helper(f.installRoot, 'Stop', authenticationExecutable);
+  expect((await helper(f.installRoot, 'Wait', authenticationExecutable, true)).code).toBe(1);
+  const stopped = await helper(f.installRoot, 'Stop', authenticationExecutable, true);
   expect(stopped.code, stopped.output).toBe(0);
   await exited(worker);
   expect(portable.exitCode).toBeNull();
@@ -104,19 +104,29 @@ test.runIf(process.platform === 'win32').each(['electron.exe', 'chrome.exe'])('s
 
 test.runIf(process.platform === 'win32')('reports legacy processes as unsupported and does not launch a new instance', async () => {
   const f = fixture();
-  const legacy = await start(f.executable, 'setInterval(() => {}, 1000); console.log("ready");');
+  const cliPath = path.join(f.installRoot, 'probe-cli.exe');
+  const portableCliPath = path.join(f.directory, 'probe-cli.exe');
+  copyFileSync(process.execPath, cliPath);
+  copyFileSync(process.execPath, portableCliPath);
+  const cli = await start(cliPath, 'setInterval(() => {}, 1000); console.log("ready");');
+  const portableCli = await start(portableCliPath, 'setInterval(() => {}, 1000); console.log("ready");');
   const unrelatedPath = path.join(f.installRoot, 'unrelated.exe');
   copyFileSync(process.execPath, unrelatedPath);
   const unrelated = await start(unrelatedPath, 'setInterval(() => {}, 1000); console.log("ready");');
-  const request = await helper(f.installRoot, 'RequestQuit');
+  const request = await helper(f.installRoot, 'RequestQuit', undefined, true);
   expect(request.code, request.output).toBe(3);
-  expect(legacy.exitCode).toBeNull();
-  expect((await helper(f.installRoot, 'Find')).code).toBe(0);
+  expect(cli.exitCode).toBeNull();
+  expect((await helper(f.installRoot, 'Find', undefined, true)).code).toBe(0);
   const stopped = await helper(f.installRoot, 'Stop', undefined, true);
   expect(stopped.code, stopped.output).toBe(0);
-  await exited(legacy);
+  await exited(cli);
+  expect(portableCli.exitCode).toBeNull();
   expect(unrelated.exitCode).toBeNull();
-}, 20_000);
+  expect((await helper(f.installRoot, 'Find', undefined, true)).code).toBe(1);
+  expect((await helper(f.installRoot, 'Wait', undefined, true)).code).toBe(0);
+  expect((await helper(f.installRoot, 'RequestQuit', undefined, true)).code).toBe(1);
+  expect((await helper(f.installRoot, 'Find')).code).toBe(0);
+}, 45_000);
 
 test.runIf(process.platform === 'win32')('requires a valid acknowledgement instead of treating a completed write as acceptance', async () => {
   const f = fixture();
@@ -153,7 +163,7 @@ test.runIf(process.platform === 'win32' && existsSync(compiler))('the native aut
     ...['JustDoProcessCheckComplete', 'JustDoPristineInstall', 'JustDoInstallTerminalState',
       'JustDoCoreInstallStartedTick', 'JustDoInstFilesPage', 'StopResult'].map(name => `Var ${name}`),
     '!macro JustDoLogInstallEvent TEXT', 'DetailPrint "${TEXT}"', '!macroend',
-    '!macro FindJustDoProcesses RESULT', 'StrCpy ${RESULT} 0', '!macroend',
+    '!macro FindJustDoProcesses RESULT FILTER', 'StrCpy ${RESULT} 0', '!macroend',
     '!macro RequestInstallerQuit RESULT', 'StrCpy ${RESULT} 3', '!macroend',
     '!macro WaitForJustDoProcesses RESULT ATTEMPTS', 'StrCpy ${RESULT} 1', '!macroend',
     extract('!macro', 'RequestAndWaitForInstallerQuit', '!macroend'),
