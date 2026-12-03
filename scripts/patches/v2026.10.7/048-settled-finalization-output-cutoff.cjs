@@ -142,7 +142,10 @@ function verifyAdmission(source) {
     assistantState.visibleText.length === 0)`;
   const gate = one(collect(owner, node => ts.isConditionalExpression(node) &&
     node.whenFalse.getText(tree) === '!emptyStopAfterSettledTools'), 'settled reply admission use');
-  if (!same(condition, expected) ||
+  // Include the declaration so canonicalization follows the actual attempt binding in the bundle.
+  const attemptBinding = owner.body.statements[0].getText(tree);
+  if (canonicalStatement(`${attemptBinding}\nreturn ${condition};`) !==
+      canonicalStatement(`const { attempt } = ${params};\nreturn ${expected};`) ||
       !same(gate.getText(tree), 'toolBatchAssistant?.stopReason === "toolUse" ? !allToolsProvenSettled : !emptyStopAfterSettledTools'))
     throw new Error('non-visible reply recovery must preserve native tool settlement');
 
@@ -150,10 +153,14 @@ function verifyAdmission(source) {
   const filter = one(collect(delivery, node => ts.isCallExpression(node) &&
     ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'filter'), 'settled reply payload filter');
   const predicate = filter.arguments[0];
-  const result = predicate?.body?.statements?.at(-1);
-  if (!result || !ts.isArrowFunction(predicate) || !ts.isReturnStatement(result) ||
-      !same(result.expression?.getText(delivery), payloadDelivery(
-        delivery.statements[0].parameters[0].name.getText(delivery), predicate.parameters[0].name.getText(delivery))))
+  if (!predicate || !ts.isArrowFunction(predicate) || !ts.isBlock(predicate.body))
+    throw new Error('settled reply payload filter must have a block body');
+  const payload = predicate.parameters[0].name.getText(delivery);
+  const deliveryParams = delivery.statements[0].parameters[0].name.getText(delivery);
+  const countPayload = predicate.body.statements.slice(-2).map(node => node.getText(delivery)).join('\n');
+  const expectedPayload = `const text = typeof ${payload}.text === "string" ? ${payload}.text.trim() : "";
+    return ${payloadDelivery(deliveryParams, payload)};`;
+  if (canonicalStatement(countPayload) !== canonicalStatement(expectedPayload))
     throw new Error('standalone reasoning must not count as settled reply delivery');
 }
 

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
-import { transformSync } from 'esbuild';
+import { buildSync, transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 
 import { replyRecoveryRuntime as runtime, replyRecoveryRuntimeRequired as required } from './reply-recovery-runtime';
@@ -232,5 +232,30 @@ describe.skipIf(!required && ![textOwner, displayOwner, admissionOwner, runnerOw
     const noAuthoredSummaryGuard = patched.replace('(!cutoffSummary || isSilentReplyText(cutoffSummary))', '!cutoffSummary');
     expect(noAuthoredSummaryGuard).not.toBe(patched);
     expect(() => transform(noAuthoredSummaryGuard, 'runner')).toThrow('does not preserve its failed outcome');
+  });
+
+  it('verifies bundled finalization admission when esbuild renames colliding local bindings', () => {
+    const patched = transform(fs.readFileSync(admissionOwner, 'utf8'), 'admission');
+    const owners = [OWNERS.admission, OWNERS.deliveryCount];
+    const bundled = buildSync({
+      stdin: { contents: [
+        'export const attempt = null, payload = null, text = null;',
+        ...owners.map(name => functionRange(patched, name).text),
+        `export { ${owners.join(', ')} };`,
+      ].join('\n') },
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      write: false,
+    }).outputFiles[0].text;
+
+    expect(bundled).toMatch(/\{ attempt: attempt\d+ \}/u);
+    expect(bundled).toMatch(/const text\d+ = typeof payload\d+\.text/u);
+    expect(() => verifyCurrent(bundled, 'admission', false)).not.toThrow();
+
+    const activeToolPasses = bundled.replace('activeCount === 0', 'activeCount >= 0');
+    expect(() => verifyCurrent(activeToolPasses, 'admission', false)).toThrow('must preserve native tool settlement');
+    const reasoningCountsAsReply = bundled.replace(/\bkey\d* !== "isReasoning" && /u, '');
+    expect(() => verifyCurrent(reasoningCountsAsReply, 'admission', false)).toThrow('standalone reasoning must not count');
   });
 });
