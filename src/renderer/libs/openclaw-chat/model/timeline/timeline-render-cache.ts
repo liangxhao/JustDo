@@ -22,7 +22,6 @@ export interface PersistedTimelineView {
   rowsWithSuppressedFooterWithoutLast: readonly VisibleTimelineRow[];
   minimapPrefix: readonly ChatMinimapEntry[];
   minimapTail: ChatMinimapEntry | null;
-  minimapKeySignature: string;
   assistantTurnOpen: boolean;
   assistantTurnOpenBeforeLast: boolean;
   activeRunId: string | null;
@@ -40,7 +39,6 @@ export interface IncrementalTimelineView {
   followingRows?: readonly VisibleTimelineRow[];
   minimapPrefix: readonly ChatMinimapEntry[];
   minimapTail: ChatMinimapEntry | null;
-  minimapKeySignature: string;
 }
 
 function historyMessageRole(
@@ -92,11 +90,6 @@ export class PersistedTimelineRenderCache {
   private activeRunId: string | null = null;
   private activeBeforeMessageId: string | null = null;
   private cached: PersistedTimelineView | null = null;
-  private buildRevision = 0;
-
-  get revision(): number {
-    return this.buildRevision;
-  }
 
   get(
     timeline: readonly PersistedTimelineItem[],
@@ -138,7 +131,6 @@ export class PersistedTimelineRenderCache {
       rowsWithSuppressedFooterWithoutLast: suppressedRows.slice(0, -1),
       minimapPrefix: minimapEntries.slice(0, -1),
       minimapTail,
-      minimapKeySignature: minimapEntries.map(entry => entry.key).join('|'),
       assistantTurnOpen: endsWithOpenAssistantTurn(coalesced),
       assistantTurnOpenBeforeLast: endsWithOpenAssistantTurn(coalesced.slice(0, -1)),
       activeRunId,
@@ -148,7 +140,6 @@ export class PersistedTimelineRenderCache {
         assistantTurnOpen: endsWithOpenAssistantTurn(precedingRows.map(row => row.item)),
       },
     };
-    this.buildRevision += 1;
     return this.cached;
   }
 
@@ -159,7 +150,6 @@ export class PersistedTimelineRenderCache {
     this.activeRunId = null;
     this.activeBeforeMessageId = null;
     this.cached = null;
-    this.buildRevision += 1;
   }
 }
 
@@ -188,7 +178,6 @@ export function projectIncrementalTimelineView(params: {
       followingRows,
       minimapPrefix: persisted.minimapPrefix,
       minimapTail: persisted.minimapTail,
-      minimapKeySignature: persisted.minimapKeySignature,
     };
   }
   const lastPersisted = persisted.timeline[persisted.timeline.length - 1];
@@ -234,7 +223,6 @@ export function projectIncrementalTimelineView(params: {
       activeRows: folded.slice(split),
       minimapPrefix: persisted.minimapPrefix,
       minimapTail,
-      minimapKeySignature: persisted.minimapKeySignature,
     };
   }
 
@@ -248,6 +236,5 @@ export function projectIncrementalTimelineView(params: {
     activeRows: foldCompletedProcessRows(activeRows, { protectTrailingTurn: true }),
     minimapPrefix: persisted.minimapPrefix,
     minimapTail,
-    minimapKeySignature: persisted.minimapKeySignature,
   };
 }

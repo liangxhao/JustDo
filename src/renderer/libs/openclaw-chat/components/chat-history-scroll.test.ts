@@ -26,6 +26,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function controlFrames() {
+  let nextId = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.mocked(window.requestAnimationFrame).mockImplementation(callback => {
+    nextId += 1;
+    frames.set(nextId, callback);
+    return nextId;
+  });
+  vi.mocked(window.cancelAnimationFrame).mockImplementation(id => { frames.delete(id); });
+  return () => {
+    const snapshot = [...frames.values()];
+    frames.clear();
+    snapshot.forEach(callback => callback(0));
+  };
+}
+
 function setup({ deferOlderPage = false, unresolvedTools = false } = {}) {
   const messages: GatewayMessage[] = Array.from({ length: 1_000 }, (_, index) => ({
     role: 'assistant',
@@ -76,6 +92,143 @@ function setup({ deferOlderPage = false, unresolvedTools = false } = {}) {
     },
   };
 }
+
+test('updates the minimap for mounted history without rendering the message timeline', async () => {
+  const runFrame = controlFrames();
+  const { chat, controller } = setup();
+  const messages: GatewayMessage[] = Array.from({ length: 500 }, (_, index) => ({
+    role: 'user',
+    content: `Question ${index + 1}`,
+    __openclaw: { id: `question-${index + 1}` },
+  }));
+  vi.spyOn(controller, 'getLoadedMessages').mockReturnValue(messages);
+  Object.defineProperty(chat, 'clientHeight', { value: 600 });
+  document.body.append(chat);
+  await chat.updateComplete;
+  runFrame();
+  await chat.updateComplete;
+
+  const root = chat.shadowRoot!;
+  const anchors = [...root.querySelectorAll<HTMLElement>('[data-minimap-anchor]')];
+  expect(anchors.length).toBeGreaterThan(2);
+  expect(anchors.length).toBeLessThan(messages.length);
+  Object.defineProperty(chat, 'scrollHeight', { value: 10_000 });
+  let visibleIndex = 0;
+  anchors.forEach((anchor, index) => {
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, (index - visibleIndex) * 128, 400, 128),
+    );
+  });
+  const render = vi.spyOn(chat as unknown as { render(): unknown }, 'render');
+  const activeLabel = () => root.querySelector('.chat-minimap [aria-current]')?.getAttribute('aria-label');
+
+  chat.dispatchEvent(new Event('scroll'));
+  runFrame();
+  await chat.updateComplete;
+  expect(anchors[0].textContent?.trim().split('\n')[0]).toBe(activeLabel());
+
+  visibleIndex = 1;
+  chat.dispatchEvent(new Event('scroll'));
+  runFrame();
+  await chat.updateComplete;
+  expect(anchors[1].textContent?.trim().split('\n')[0]).toBe(activeLabel());
+  expect(root.querySelectorAll('.chat-minimap__item')).toHaveLength(250);
+  const activeButton = root.querySelector<HTMLButtonElement>('.chat-minimap [aria-current]')!;
+  activeButton.focus();
+  expect(root.querySelector('.chat-minimap__preview')?.textContent).toContain(activeLabel());
+  activeButton.blur();
+  expect(root.querySelector('.chat-minimap__preview')).toBeNull();
+  expect(render).not.toHaveBeenCalled();
+});
+
+test('keeps the minimap in sync after standalone chat switches to streaming', async () => {
+  const runFrame = controlFrames();
+  const chat = document.createElement('justdo-chat') as JustDoChatElement;
+  chat.messages = ['First', 'Second', 'Third'].flatMap((content, index) => [
+    { role: 'user', content, timestamp: index * 2 + 1 },
+    { role: 'assistant', content: `Reply to ${content}`, timestamp: index * 2 + 2 },
+  ]);
+  Object.defineProperty(chat, 'clientHeight', { value: 240 });
+  document.body.append(chat);
+  await chat.updateComplete;
+  runFrame();
+
+  chat.stream = 'In progress';
+  await chat.updateComplete;
+  const root = chat.shadowRoot!;
+  const groups = [...root.querySelectorAll<HTMLElement>('.chat-container .chat-group--user')];
+  expect(groups).toHaveLength(3);
+  let visibleIndex = 0;
+  groups.forEach((group, index) => {
+    vi.spyOn(group, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, (index - visibleIndex) * 128, 400, 128),
+    );
+  });
+  Object.defineProperty(chat, 'scrollHeight', { value: 600 });
+  runFrame();
+  const activeLabel = () => root.querySelector('.chat-minimap [aria-current]')?.getAttribute('aria-label');
+  expect(activeLabel()).toBe('First');
+
+  visibleIndex = 1;
+  chat.dispatchEvent(new Event('scroll'));
+  runFrame();
+  expect(activeLabel()).toBe('Second');
+});
+
+test('refreshes a focused minimap preview and clears it on session replacement', async () => {
+  const runFrame = controlFrames();
+  const { chat, controller, request } = setup();
+  const history: GatewayMessage[] = [
+    { role: 'user', content: 'First question', __openclaw: { id: 'first', seq: 1 } },
+    { role: 'user', content: 'Second question', __openclaw: { id: 'second', seq: 2 } },
+    { role: 'assistant', content: 'Original answer', __openclaw: { id: 'answer', seq: 3 } },
+  ];
+  const page = (messages: GatewayMessage[], activeLeafEntryId: string) => ({
+    messages, sessionId, hasMore: false, nextOffset: messages.length,
+    sessionInfo: { sessionId, activeLeafEntryId, hasActiveRun: false, activeRunIds: [] },
+  });
+  request.mockResolvedValue(page(history, 'answer'));
+  expect(await controller.loadHistory()).toBe(true);
+  document.body.append(chat);
+  await chat.updateComplete;
+
+  const root = chat.shadowRoot!;
+  const preview = () => root.querySelector('.chat-minimap__preview');
+  const second = root.querySelector<HTMLButtonElement>('.chat-minimap [aria-label="Second question"]')!;
+  second.focus();
+  expect(preview()?.textContent).toContain('Original answer');
+
+  request.mockResolvedValue(page([
+    history[0],
+    history[1],
+    { ...history[2], content: 'Refreshed answer' },
+    { role: 'user', content: 'Third question', __openclaw: { id: 'third', seq: 4 } },
+  ], 'third'));
+  expect(await controller.loadHistory()).toBe(true);
+  await chat.historyRenderComplete;
+  expect(root.querySelector('[data-entry-id="answer"]')?.textContent).toContain('Refreshed answer');
+  expect(root.querySelector('.chat-minimap [aria-label="Third question"]')).not.toBeNull();
+  expect(root.activeElement).toBe(second);
+  expect(preview()?.textContent).toContain('Refreshed answer');
+
+  const replacement = setup();
+  replacement.controller.state.sessionKey = 'agent:main:forked-history-scroll';
+  replacement.request.mockResolvedValue(page([
+    history[0], history[1], { ...history[2], content: 'Answer in a different session' },
+  ], 'answer'));
+  expect(await replacement.controller.loadHistory()).toBe(true);
+  runFrame();
+  chat.dispatchEvent(new Event('scroll'));
+  chat.controller = replacement.controller;
+  await chat.historyRenderComplete;
+
+  const queryAnchors = vi.spyOn(root, 'querySelectorAll');
+  runFrame();
+  expect(queryAnchors.mock.calls.filter(([selector]) => selector === '[data-minimap-anchor]')).toHaveLength(1);
+  expect(root.querySelector('[data-entry-id="answer"]')?.textContent).toContain('Answer in a different session');
+  expect(root.querySelector('.chat-minimap [aria-label="Third question"]')).toBeNull();
+  expect(preview()).toBeNull();
+});
 
 test('keeps a long folded turn and its true final answer stable across native history pages', async () => {
   const { controller, chat, request } = setup();

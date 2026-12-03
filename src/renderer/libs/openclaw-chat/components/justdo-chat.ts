@@ -42,6 +42,7 @@ import {
   renderTerminalTimelineMessage,
   renderTimelineItem,
 } from '@/libs/openclaw-chat/components/timeline/active-turn-timeline';
+import { chatMinimap, type ChatMinimapHandle } from '@/libs/openclaw-chat/components/timeline/chat-minimap';
 import { renderCompactionDivider } from '@/libs/openclaw-chat/components/timeline/compaction-divider';
 import { renderCompletedProcess } from '@/libs/openclaw-chat/components/timeline/completed-process';
 import { CompletedProcessMotion } from '@/libs/openclaw-chat/components/timeline/completed-process-motion';
@@ -209,8 +210,6 @@ import { getWebpageEmbedPresentations } from './webpage-embed/presentations';
 const MERMAID_BUBBLE_MIN_WIDTH = 500;
 const MERMAID_BUBBLE_MAX_WIDTH = 820;
 const MERMAID_BUBBLE_HORIZONTAL_PADDING = 64;
-const MINIMAP_VISIBLE_ENTRY_THRESHOLD = 2;
-const MINIMAP_RENDER_LIMIT = 250;
 const FOLLOWING_HISTORY_VIEWPORT = 'following-history';
 const PROCESS_ROW_ESTIMATE_PX = 64;
 const MAX_SPEECH_AUDIO_BASE64_LENGTH = 64 * 1024 * 1024;
@@ -411,12 +410,6 @@ export class JustDoChatElement extends LitElement {
   declare private collapsedProcessSummaryKeys: ReadonlySet<string>;
 
   @state()
-  declare private currentMinimapKey: string | null;
-
-  @state()
-  declare private hoveredMinimapKey: string | null;
-
-  @state()
   declare private editDiffModes: ReadonlyMap<string, EditDiffMode>;
 
   @state()
@@ -523,16 +516,11 @@ export class JustDoChatElement extends LitElement {
   private processMotionScope: string | null = null;
   private lastSearchEnhancementKey = '';
   private lastMermaidEnhancementKey = '';
-  private lastMinimapSyncKey = '';
-  private latestMinimapPrefix: readonly ChatMinimapEntry[] = [];
-  private latestMinimapTail: ChatMinimapEntry | null = null;
-  private minimapEntriesSignature = '';
-  private minimapPreviewTop = 0;
+  private minimap: ChatMinimapHandle | null = null;
   private outputReadContext: unknown[] = [];
   private messageThemeObserver: MutationObserver | null = null;
   private richMessageControls: RichMessageControls | null = null;
   private mermaidScrollFrame: number | null = null;
-  private minimapScrollFrame: number | null = null;
   private editDiffMonacoFrame: number | null = null;
   private activeTurnClockTimer: ReturnType<typeof setInterval> | null = null;
   private retryCountdownAt?: number;
@@ -571,8 +559,6 @@ export class JustDoChatElement extends LitElement {
     this.userMessageEditor = null;
     this.openProcessSummaryKey = null;
     this.collapsedProcessSummaryKeys = new Set();
-    this.currentMinimapKey = null;
-    this.hoveredMinimapKey = null;
     this.editDiffModes = new Map();
     this.thinkingViewRevision = 0;
     this.localTtsAvailable = false;
@@ -1166,11 +1152,7 @@ export class JustDoChatElement extends LitElement {
       this.historyReadingHandoffKey = historyReadingHandoff?.key;
       return html`
         <div class="chat-shell">
-          ${this.renderMinimap(
-            timelineView.minimapPrefix,
-            timelineView.minimapTail,
-            timelineView.minimapKeySignature,
-          )}
+          ${this.renderMinimap(timelineView.minimapPrefix, timelineView.minimapTail)}
           <div
             class="chat-container"
             role="log"
@@ -1273,12 +1255,11 @@ export class JustDoChatElement extends LitElement {
 
     if (!isStreaming && !stream) {
       const historyTimeline = getHistoryTimeline();
-      const visibleRows = this.persistedTimelineRenderCache.get(
+      const { rows: visibleRows, minimapPrefix, minimapTail } = this.persistedTimelineRenderCache.get(
         historyTimeline,
         processFoldOptions,
-      ).rows;
+      );
       this.historyPresentationRows = visibleRows;
-      const minimapEntries = projectChatMinimapEntries(historyTimeline);
       this.resolveOpenProcessSummaryKey(
         visibleRows,
         [],
@@ -1286,7 +1267,7 @@ export class JustDoChatElement extends LitElement {
       );
       return html`
         <div class="chat-shell">
-          ${this.renderMinimap(minimapEntries)}
+          ${this.renderMinimap(minimapPrefix, minimapTail)}
           <div class="chat-container" role="log">
             ${this.renderPersistedRows(visibleRows)}
             ${checkingHydration
@@ -1419,9 +1400,6 @@ export class JustDoChatElement extends LitElement {
     if (this.mermaidScrollFrame !== null)
       this.animationWindow.cancelAnimationFrame(this.mermaidScrollFrame);
     this.mermaidScrollFrame = null;
-    if (this.minimapScrollFrame !== null)
-      this.animationWindow.cancelAnimationFrame(this.minimapScrollFrame);
-    this.minimapScrollFrame = null;
     if (this.editDiffMonacoFrame !== null)
       this.animationWindow.cancelAnimationFrame(this.editDiffMonacoFrame);
     this.editDiffMonacoFrame = null;
@@ -1431,7 +1409,6 @@ export class JustDoChatElement extends LitElement {
   }
 
   protected firstUpdated(): void {
-    this.scheduleMinimapSync();
     this.animationWindow.requestAnimationFrame(() => void this.renderMermaidDiagrams());
   }
 
@@ -1477,8 +1454,6 @@ export class JustDoChatElement extends LitElement {
             'stream',
             'streamStartedAt',
             'isStreaming',
-            'currentMinimapKey',
-            'hoveredMinimapKey',
             'openProcessSummaryKey',
             'collapsedProcessSummaryKeys',
             'processSummariesExpanded',
@@ -1596,11 +1571,6 @@ export class JustDoChatElement extends LitElement {
     if (mermaidEnhancementKey !== this.lastMermaidEnhancementKey) {
       this.lastMermaidEnhancementKey = mermaidEnhancementKey;
       this.animationWindow.requestAnimationFrame(() => void this.renderMermaidDiagrams());
-    }
-    const minimapSyncKey = `${this.persistedTimelineCache.revision}:${this.persistedTimelineRenderCache.revision}:${this.minimapEntriesSignature}`;
-    if (minimapSyncKey !== this.lastMinimapSyncKey) {
-      this.lastMinimapSyncKey = minimapSyncKey;
-      this.scheduleMinimapSync();
     }
     this.historyRenderScheduler.afterCommit(performance.now() - this.renderStartedAt);
     for (const resolve of this.scrollbarRenderWaiters.splice(0)) resolve();
@@ -2977,7 +2947,7 @@ export class JustDoChatElement extends LitElement {
         this.chatScrollController.afterRender(this._controller?.state.transcript.revision ?? 0);
         this.syncWidgetContexts();
         this.scheduleEditDiffMonacoSync();
-        this.scheduleMinimapSync();
+        this.minimap?.refresh();
         this.animationWindow.requestAnimationFrame(() => void this.renderMermaidDiagrams());
       },
       ref: viewport => {
@@ -3269,130 +3239,36 @@ export class JustDoChatElement extends LitElement {
     );
   }
 
-  private renderMinimap(
-    entries: readonly ChatMinimapEntry[],
-    tail: ChatMinimapEntry | null = null,
-    keySignature?: string,
-  ): TemplateResult | typeof nothing {
-    this.latestMinimapPrefix = entries;
-    this.latestMinimapTail = tail;
-    this.minimapEntriesSignature =
-      keySignature ?? [...entries.map(entry => entry.key), ...(tail ? [tail.key] : [])].join('|');
-    if (entries.length + (tail ? 1 : 0) < MINIMAP_VISIBLE_ENTRY_THRESHOLD) return nothing;
-
-    const hoveredEntry =
-      (tail?.key === this.hoveredMinimapKey ? tail : null) ??
-      entries.find(entry => entry.key === this.hoveredMinimapKey) ??
-      null;
-    const count = entries.length + (tail ? 1 : 0);
-    const activeIndex = this.currentMinimapKey === tail?.key
-      ? entries.length
-      : entries.findIndex(entry => entry.key === this.currentMinimapKey);
-    const center = activeIndex >= 0 ? activeIndex : count - 1;
-    const start = Math.max(0, Math.min(count - MINIMAP_RENDER_LIMIT,
-      center - Math.floor(MINIMAP_RENDER_LIMIT / 2)));
-    const end = start + MINIMAP_RENDER_LIMIT;
-    return html`
-      <div class="chat-minimap-overlay">
-        <nav
-          class="chat-minimap"
-          aria-label=${i18nService.t('coworkMinimapLabel')}
-          @mouseleave=${() => {
-            this.hoveredMinimapKey = null;
-          }}
-        >
-          <div class="chat-minimap__track">
-            ${repeat(
-              entries.slice(start, end),
-              entry => entry.key,
-              entry => this.renderMinimapEntry(entry),
-            )}
-            ${tail && entries.length < end ? this.renderMinimapEntry(tail) : nothing}
-          </div>
-          ${
-            hoveredEntry
-              ? html`
-                  <div
-                    class="chat-minimap__preview"
-                    style=${`top: ${this.minimapPreviewTop}px`}
-                    aria-hidden="true"
-                  >
-                    <div class="chat-minimap__preview-user">
-                      ${hoveredEntry.userText || i18nService.t('coworkMinimapUserMessage')}
-                    </div>
-                    ${
-                      hoveredEntry.assistantText
-                        ? html`
-                            <div class="chat-minimap__preview-assistant">
-                              ${hoveredEntry.assistantText}
-                            </div>
-                          `
-                        : nothing
-                    }
-                  </div>
-                `
-              : nothing
-          }
-        </nav>
-      </div>
-    `;
+  private renderMinimap(prefix: readonly ChatMinimapEntry[], tail: ChatMinimapEntry | null = null) {
+    // Removing the previous scope's child part disconnects its directive and cancels its frame.
+    return repeat([this.assistantReadingAnchorScope], scope => scope, () => html`${chatMinimap({
+      host: this,
+      prefix,
+      tail,
+      allowUnkeyedAnchors: !this._controller,
+      navigate: this.scrollToMinimapEntry,
+      bind: this.bindMinimap,
+    })}`);
   }
 
-  private renderMinimapEntry(entry: ChatMinimapEntry): TemplateResult {
-    const active = entry.key === this.currentMinimapKey;
-    const lineWidth = Math.min(
-      8,
-      3 + Math.ceil((entry.userText.length + entry.assistantText.length) / 96),
-    );
-    return html`
-      <button
-        type="button"
-        class=${`chat-minimap__item${active ? ' chat-minimap__item--active' : ''}`}
-        aria-current=${active ? 'true' : nothing}
-        aria-label=${entry.userText || i18nService.t('coworkMinimapUserMessage')}
-        @click=${() => this.scrollToMinimapEntry(entry)}
-        @mouseenter=${(event: MouseEvent) => this.showMinimapPreview(entry, event)}
-        @focus=${(event: FocusEvent) => this.showMinimapPreview(entry, event)}
-        @blur=${() => {
-          this.hoveredMinimapKey = null;
-        }}
-      >
-        <span
-          class="chat-minimap__line"
-          style=${`--minimap-line-width: ${lineWidth}px`}
-          aria-hidden="true"
-        ></span>
-      </button>
-    `;
-  }
+  private readonly bindMinimap = (minimap: ChatMinimapHandle, connected: boolean): void => {
+    // Lit can connect the replacement before disconnecting the previous part.
+    if (connected) this.minimap = minimap;
+    else if (this.minimap === minimap) this.minimap = null;
+  };
 
-  private minimapEntryCount(): number {
-    return this.latestMinimapPrefix.length + (this.latestMinimapTail ? 1 : 0);
-  }
-
-  private minimapEntryAt(index: number): ChatMinimapEntry | null {
-    if (index < this.latestMinimapPrefix.length) {
-      return this.latestMinimapPrefix[index] ?? null;
-    }
-    return index === this.latestMinimapPrefix.length ? this.latestMinimapTail : null;
-  }
-
-  private scrollToMinimapEntry(entry: ChatMinimapEntry): void {
+  private readonly scrollToMinimapEntry = (entry: ChatMinimapEntry, entryIndex: number): boolean => {
     this.flushHistoryRender();
     this.revealHistoryPresentation(item => item.key === entry.anchorKey);
-    let entryIndex = this.latestMinimapPrefix.findIndex(candidate => candidate.key === entry.key);
-    if (entryIndex < 0 && this.latestMinimapTail?.key === entry.key) {
-      entryIndex = this.latestMinimapPrefix.length;
-    }
     const target = this.resolveMinimapAnchor(entry, entryIndex);
-    if (!target) return;
+    if (!target) return false;
 
     const hostTop = this.getBoundingClientRect().top;
     const targetTop = target.getBoundingClientRect().top;
     const nextScrollTop = Math.max(0, this.scrollTop + targetTop - hostTop - 16);
-    this.currentMinimapKey = entry.key;
     this.chatScrollController.navigateTo(nextScrollTop, 'smooth');
-  }
+    return true;
+  };
 
   private flushHistoryRender(): void {
     if (!this.historyRenderScheduler.isPending) return;
@@ -3421,83 +3297,22 @@ export class JustDoChatElement extends LitElement {
   }
 
   private readonly handleMinimapScroll = (): void => {
-    this.scheduleMinimapSync();
+    this.minimap?.refresh();
   };
-
-  private scheduleMinimapSync(): void {
-    if (this.minimapScrollFrame !== null) return;
-    this.minimapScrollFrame = this.animationWindow.requestAnimationFrame(() => {
-      this.minimapScrollFrame = null;
-      this.updateCurrentMinimapEntry();
-    });
-  }
-
-  private updateCurrentMinimapEntry(): void {
-    const entryCount = this.minimapEntryCount();
-    if (entryCount < MINIMAP_VISIBLE_ENTRY_THRESHOLD) {
-      if (this.currentMinimapKey !== null) this.currentMinimapKey = null;
-      return;
-    }
-
-    const hostRect = this.getBoundingClientRect();
-    const activationTop = hostRect.top + Math.min(120, Math.max(48, this.clientHeight * 0.18));
-    const keyedAnchors = new Map<string, HTMLElement>();
-    this.renderRoot
-      .querySelectorAll<HTMLElement>('[data-minimap-anchor]')
-      .forEach(anchor => keyedAnchors.set(anchor.dataset.minimapAnchor ?? '', anchor));
-    const fallbackAnchors = this.renderRoot.querySelectorAll<HTMLElement>(
-      '.chat-container .chat-group--user',
-    );
-    const resolvedEntries: Array<{ entry: ChatMinimapEntry; anchor: HTMLElement }> = [];
-    for (let index = 0; index < entryCount; index += 1) {
-      const entry = this.minimapEntryAt(index);
-      if (!entry) continue;
-      const anchor = keyedAnchors.get(entry.anchorKey) ??
-        (!this._controller && keyedAnchors.size === 0 ? fallbackAnchors[index] : undefined);
-      if (anchor) resolvedEntries.push({ entry, anchor });
-    }
-    if (resolvedEntries.length === 0) return;
-
-    let low = 0;
-    let high = resolvedEntries.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (resolvedEntries[middle].anchor.getBoundingClientRect().top <= activationTop) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    let current = resolvedEntries[Math.max(0, low - 1)].entry;
-    if (this.scrollHeight - this.scrollTop - this.clientHeight <= 1) {
-      current = resolvedEntries[resolvedEntries.length - 1].entry;
-    }
-    const nextKey = current.key;
-    if (nextKey !== this.currentMinimapKey) this.currentMinimapKey = nextKey;
-  }
 
   private resolveMinimapAnchor(entry: ChatMinimapEntry, entryIndex: number): HTMLElement | null {
     const keyedAnchor = this.renderRoot.querySelector<HTMLElement>(
       `[data-minimap-anchor="${CSS.escape(entry.anchorKey)}"]`,
     );
     if (keyedAnchor) return keyedAnchor;
-    if (entryIndex < 0) return null;
+    if (entryIndex < 0 || this._controller || this.renderRoot.querySelector('[data-minimap-anchor]')) {
+      return null;
+    }
     return (
       this.renderRoot.querySelectorAll<HTMLElement>('.chat-container .chat-group--user')[
         entryIndex
       ] ?? null
     );
-  }
-
-  private showMinimapPreview(entry: ChatMinimapEntry, event: Event): void {
-    const target = event.currentTarget as HTMLElement;
-    const minimap = target.closest<HTMLElement>('.chat-minimap');
-    if (!minimap) return;
-    const targetRect = target.getBoundingClientRect();
-    const minimapRect = minimap.getBoundingClientRect();
-    const targetCenter = targetRect.top + targetRect.height / 2 - minimapRect.top;
-    this.minimapPreviewTop = Math.max(28, Math.min(minimapRect.height - 28, targetCenter));
-    this.hoveredMinimapKey = entry.key;
   }
 
   private projectHistoryWithAcpTools(

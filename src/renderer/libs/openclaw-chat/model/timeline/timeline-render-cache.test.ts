@@ -310,7 +310,6 @@ describe('PersistedTimelineRenderCache', () => {
     }));
     const cache = new PersistedTimelineRenderCache();
     const persisted = cache.get(timeline);
-    const revision = cache.revision;
     oldRoleReads = 0;
 
     for (let sequence = 0; sequence < 100; sequence += 1) {
@@ -320,11 +319,11 @@ describe('PersistedTimelineRenderCache', () => {
         suppressTrailingAssistantFooter: true,
       });
       expect(view.persistedRows).toBe(persisted.rowsWithSuppressedFooter);
+      expect(view.minimapPrefix).toBe(persisted.minimapPrefix);
       expect(view.activeRows).toHaveLength(1);
       expect(view.minimapTail?.assistantText).toContain(`stream ${sequence}`);
     }
 
-    expect(cache.revision).toBe(revision);
     expect(oldRoleReads).toBe(0);
   });
 
@@ -388,11 +387,8 @@ describe('PersistedTimelineRenderCache', () => {
     const cache = new PersistedTimelineRenderCache();
     const timeline = [summary('summary-1')];
 
-    cache.get(timeline);
-    const revision = cache.revision;
-    cache.get([...timeline]);
-
-    expect(cache.revision).toBe(revision + 1);
+    const original = cache.get(timeline);
+    expect(cache.get([...timeline])).not.toBe(original);
   });
 
   test('starts a new assistant avatar slot after a phase boundary', () => {
