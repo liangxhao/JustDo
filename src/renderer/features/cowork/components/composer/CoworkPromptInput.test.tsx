@@ -13,11 +13,13 @@ import { setAgents } from '@/features/agents/agentSlice';
 import {
   addDraftAttachment,
   addDraftMessageQuote,
+  clearDraftAttachments,
   removeDraftBrowserRecording,
   removeDraftMessageQuotes,
   setConfig,
   setCurrentSession,
   setDraftBrowserRecording,
+  setDraftPrompt,
 } from '@/features/cowork/coworkSlice';
 import { setAvailableModels, setSelectedModel } from '@/features/models/modelSlice';
 import type { AppMode } from '@/features/plugins/app/browserRegistry';
@@ -102,6 +104,9 @@ const originalCoworkConfig = store.getState().cowork.config;
 
 afterEach(() => {
   cleanup();
+  for (const sessionId of Object.keys(store.getState().cowork.draftPrompts)) {
+    store.dispatch(setDraftPrompt({ sessionId, draft: '' }));
+  }
   voice.instances.length = 0;
   desktop.modes = [];
   desktop.readiness = { ready: true, pending: false, failed: false };
@@ -803,6 +808,75 @@ function deferredSessionState() {
   });
   return { promise, resolve };
 }
+
+test.each([undefined, 'temp-draft-navigation'])('restores edits immediately after leaving draft %s', sessionId => {
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  const draft = '第一行\nSecond line';
+  const otherSession = 'temp-draft-navigation-other';
+  const onSubmit = vi.fn();
+  const page = (id?: string, showComposer = true) => (
+    <Provider store={store}>
+      {showComposer && <CoworkPromptInput sessionId={id} onSubmit={onSubmit} />}
+    </Provider>
+  );
+  const view = render(page(sessionId));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: draft } });
+
+  view.rerender(page(otherSession));
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Another conversation' } });
+  view.rerender(page(otherSession, false));
+  view.rerender(page(sessionId));
+  expect(screen.getByRole('textbox')).toHaveProperty('value', draft);
+  view.rerender(page(otherSession));
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'Another conversation');
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+test.each([false, true])('clears the accepted source draft after navigation only if unchanged (new attachment: %s)', async newAttachment => {
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  store.dispatch(setAvailableModels([{ id: 'draft-navigation-model', name: 'Model' }]));
+  const sourceId = 'temp-accepted-draft';
+  const otherId = 'temp-unsubmitted-draft';
+  onTestFinished(() => store.dispatch(clearDraftAttachments(sourceId)));
+  let accept!: (accepted: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { accept = resolve; });
+  const onSubmit = vi.fn().mockReturnValueOnce(pending);
+  const page = (sessionId: string) => (
+    <Provider store={store}>
+      <CoworkPromptInput key={sessionId} sessionId={sessionId} onSubmit={onSubmit} />
+    </Provider>
+  );
+  const view = render(page(sourceId));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Send this' } });
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+  await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toBe('Send this'));
+
+  view.rerender(page(otherId));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this' } });
+  if (newAttachment) {
+    act(() => {
+      store.dispatch(addDraftAttachment({
+        draftKey: sourceId,
+        attachment: { path: 'E:/new.txt', name: 'new.txt' },
+      }));
+    });
+  }
+  await act(async () => { accept(true); });
+
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'Keep this');
+  view.rerender(page(sourceId));
+  expect(screen.getByRole('textbox')).toHaveProperty('value', newAttachment ? 'Send this' : '');
+  if (newAttachment) expect(screen.getByText('new.txt')).toBeTruthy();
+});
 
 test('keeps a retyped draft when the cleared submission is accepted late', async () => {
   store.dispatch(setAvailableModels([{ id: 'draft-lifetime-model', name: 'Model' }]));

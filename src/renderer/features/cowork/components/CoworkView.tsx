@@ -3010,8 +3010,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           );
         if (store.getState().cowork.currentSession?.id === forked.session.id) {
           requestAnimationFrame(() => {
-            promptInputRef.current?.setValue(forked.draft.text);
-            promptInputRef.current?.focus();
+            if (currentSessionIdRef.current === forked.session.id) promptInputRef.current?.focus();
           });
         }
         return true;
@@ -3174,8 +3173,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             );
             dispatch(clearDraftBrowserAnnotations({ draftKey: sourceSessionId }));
             if (currentSessionIdRef.current === sourceSessionId) {
-              promptInputRef.current?.setValue(nextText);
-              requestAnimationFrame(() => promptInputRef.current?.focus());
+              requestAnimationFrame(() => {
+                if (currentSessionIdRef.current === sourceSessionId) promptInputRef.current?.focus();
+              });
             }
           }
           if ((sent === false || sendWithoutRecording) && preparedRecording)

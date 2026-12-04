@@ -168,7 +168,6 @@ import { ConversationAgentSelector } from './selection/ConversationAgentSelector
 import { isComposerSendShortcut } from './sendShortcut';
 import { createGoalReadRetry } from './submission/goalReadRetry';
 import { readGoalState } from './submission/goalReadState';
-import { canClearSubmittedDraft } from './submission/sessionSubmission';
 import { useGoalReadiness } from './submission/useGoalReadiness';
 import { usePlanModeComposerFeature } from './usePlanModeComposerFeature';
 
@@ -182,9 +181,7 @@ const isSlashMenuInput = (value: string): boolean =>
 export interface CoworkPromptInputRef {
   supportsImages: () => boolean;
   canQueueFollowup: (afterWithdrawal?: boolean) => boolean;
-  /** 设置输入框值 */
-  setValue: (value: string) => void;
-  /** 在当前可见草稿后追加文字，不依赖延迟持久化状态 */
+  /** 在当前草稿后追加文字 */
   appendValue: (value: string) => void;
   /** 聚焦输入框 */
   focus: () => void;
@@ -438,8 +435,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const supportsSlashCommands = !remoteManaged && !isSideChat && !externalExecution;
     const supportsAgentControls = !remoteManaged && !isSideChat;
     const supportsSpeechInput = !remoteManaged;
-    const draftPrompt = useSelector(
-      (state: RootState) => selectDraftPrompts(state)[draftKey] || '',
+    const value = useSelector((state: RootState) => selectDraftPrompts(state)[draftKey] ?? '');
+    const getValue = useCallback(
+      () => selectDraftPrompts(store.getState())[draftKey] ?? '',
+      [draftKey],
+    );
+    const setValue = useCallback(
+      (draft: string) => dispatch(setDraftPrompt({ sessionId: draftKey, draft })),
+      [dispatch, draftKey],
     );
     const attachments = useSelector((state: RootState) =>
       selectDraftAttachments(state, draftKey),
@@ -568,15 +571,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       ? toOpenClawModelRef(effectiveSelectedModel)
       : undefined;
     const modelSupportsImage = !!effectiveSelectedModel?.supportsImage;
-    const [value, setRenderedValue] = useState(draftPrompt);
-    const latestValueRef = useRef(value);
     const draftPresenceRef = useRef<{ key: string; hasContent: boolean } | null>(null);
-    // Every text update must be visible to imperative appends immediately,
-    // including draft restoration and edits before React renders again.
-    const setValue = useCallback((nextValue: string) => {
-      latestValueRef.current = nextValue;
-      setRenderedValue(nextValue);
-    }, []);
     const [showFolderMenu, setShowFolderMenu] = useState(false);
     const [pendingWorkingDirectory, setPendingWorkingDirectory] = useState<string | null>(null);
     const changingWorkingDirectory = pendingWorkingDirectory !== null;
@@ -679,8 +674,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const goalClearPendingRef = useRef(false);
     const goalClearTargetIdRef = useRef<string | null>(null);
     const submittedDraftsRef = useRef(new Set<string>());
-    const visibleDraftRef = useRef({ value, attachments });
-    visibleDraftRef.current = { value, attachments };
     const updateCompletionFeedback = useCallback((next: GoalCompletionFeedbackState | null) => {
       completionFeedbackRef.current = next;
       setCompletionFeedback(next);
@@ -896,6 +889,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
 
         const seq = ++slashCommandRefreshSeqRef.current;
+        const context = composerSendContext.current;
         slashCommandRefreshPendingRef.current = true;
         void window.electron.slashCommands
           .list({
@@ -903,11 +897,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             ...(slashCommandSessionKey ? { sessionKey: slashCommandSessionKey } : {}),
           })
           .then(result => {
-            if (seq !== slashCommandRefreshSeqRef.current) return;
+            if (seq !== slashCommandRefreshSeqRef.current || composerSendContext.current !== context || !context.active) return;
             if (!result.success || !result.commands?.length) return;
             const commands = mergeAppSlashCommands(result.commands);
             setSlashCommands(commands);
-            updateSlashMenu(latestValueRef.current, {
+            updateSlashMenu(getValue(), {
               commandsOverride: commands,
               keepExpanded: slashMenuExpanded,
             });
@@ -918,12 +912,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             }
           });
       },
-      [effectiveAgentId, slashCommandSessionKey, slashMenuExpanded, supportsSlashCommands, updateSlashMenu],
+      [effectiveAgentId, getValue, slashCommandSessionKey, slashMenuExpanded, supportsSlashCommands, updateSlashMenu],
     );
 
     const commitValue = useCallback(
       (nextValue: string) => {
-        latestValueRef.current = nextValue;
         setValue(nextValue);
         updateSlashMenu(nextValue);
       },
@@ -944,7 +937,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
     const insertSpeechTranscript = useCallback(
       (transcript: string) => {
-        const currentValue = latestValueRef.current;
+        const currentValue = getValue();
         const textarea = textareaRef.current;
         const start = textarea?.selectionStart ?? currentValue.length;
         const end = textarea?.selectionEnd ?? start;
@@ -962,7 +955,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
         });
       },
-      [commitValue, resetSlashMenuState, ownerWindow],
+      [commitValue, getValue, resetSlashMenuState, ownerWindow],
     );
 
     const canQueueFollowup = useCallback((afterWithdrawal = false) =>
@@ -974,23 +967,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     React.useImperativeHandle(ref, () => ({
       supportsImages: () => modelSupportsImage,
       canQueueFollowup,
-      setValue: (newValue: string) => {
-        latestValueRef.current = newValue;
-        setValue(newValue);
-        // 触发自动调整高度
-        ownerWindow.requestAnimationFrame(() => {
-          const textarea = textareaRef.current;
-          if (textarea) {
-            resizeTextarea(textarea);
-          }
-        });
-      },
       appendValue: (appendedValue: string) => {
         const clean = appendedValue.trim();
         if (!clean) return;
-        const currentValue = latestValueRef.current;
+        const currentValue = getValue();
         const nextValue = currentValue.trim() ? `${currentValue.trimEnd()}\n\n${clean}` : clean;
-        latestValueRef.current = nextValue;
         setValue(nextValue);
         ownerWindow.requestAnimationFrame(() => {
           const textarea = textareaRef.current;
@@ -1042,16 +1023,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       }
     }, [workingDirectory]);
 
-    // Sync value from draft when sessionId changes
-    useEffect(() => {
-      setValue(draftPrompt);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [draftKey, setValue]); // intentionally omit draftPrompt to only trigger on session switch
-
     useEffect(() => {
       const previous = draftPresenceRef.current;
       const hasContent = hasComposerContent(
-        latestValueRef.current,
+        value,
         attachments.length,
         browserAnnotations.length,
         Boolean(browserRecording),
@@ -1064,22 +1039,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       draftPresenceRef.current = { key: draftKey, hasContent };
     }, [draftKey, value, attachments.length, browserAnnotations.length, browserRecording, messageQuotes.length]);
 
-    useEffect(() => {
-      if (value !== draftPrompt) {
-        if (isSideChat) {
-          dispatch(setDraftPrompt({ sessionId: draftKey, draft: value }));
-          return;
-        }
-        const timer = setTimeout(() => {
-          dispatch(setDraftPrompt({ sessionId: draftKey, draft: value }));
-        }, 300);
-        return () => clearTimeout(timer);
-      }
-    }, [value, draftPrompt, dispatch, draftKey, isSideChat]);
-
     const submitPreparedPrompt = useCallback(
-      async (promptOverride?: string, submission?: ComposerSubmissionMetadata) => {
-        const promptValue = promptOverride ?? value;
+      async (promptValue: string, submission?: ComposerSubmissionMetadata) => {
         const trimmedValue = promptValue.trim();
         const { command } = resolveSlashInput(trimmedValue, { interpretSlashCommands: supportsSlashCommands });
         const rawSlashCommand = command !== null;
@@ -1111,15 +1072,15 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             return;
           }
           submittedDraftsRef.current.add(draftKey);
-          dispatch(setDraftPrompt({ sessionId: draftKey, draft: promptValue }));
           try {
             const result = await onSubmit(trimmedValue, undefined, undefined, false, submission);
-            if (result === false) return;
-            const currentDraft = selectDraftPrompts(store.getState())[draftKey] || '';
-            if (currentDraft !== promptValue || latestValueRef.current !== promptValue) return;
-            latestValueRef.current = '';
+            if (
+              result === false ||
+              submission?.isDraftCurrent?.() === false ||
+              getValue() !== promptValue
+            ) return;
+            clearComposerDraftLifetime(draftKey);
             setValue('');
-            dispatch(setDraftPrompt({ sessionId: draftKey, draft: '' }));
           } finally {
             submittedDraftsRef.current.delete(draftKey);
           }
@@ -1188,7 +1149,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           return;
         if (submittedDraftsRef.current.has(draftKey)) return;
         submittedDraftsRef.current.add(draftKey);
-        dispatch(setDraftPrompt({ sessionId: draftKey, draft: promptValue }));
         try {
           setShowFolderRequiredWarning(false);
 
@@ -1368,32 +1328,23 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             return;
           }
 
-          const clearSubmittedInput = (clearVisibleValue = true) => {
-            const current = store.getState();
-            const sourceText = selectDraftPrompts(current)[draftKey] || '';
-            const sourceAttachments = selectDraftAttachments(current, draftKey);
-            const isVisible = renderedSessionIdRef.current === sessionId;
+          const clearSubmittedInput = () => {
             if (
               submission?.isDraftCurrent?.() === false ||
-              !canClearSubmittedDraft({
-                submittedText: promptValue,
-                submittedAttachments: attachments,
-                sourceText,
-                sourceAttachments,
-                visible: isVisible,
-                visibleText: visibleDraftRef.current.value,
-                visibleAttachments: visibleDraftRef.current.attachments,
-              })
+              getValue() !== promptValue ||
+              selectDraftAttachments(store.getState(), draftKey) !== attachments
             )
               return;
             clearComposerDraftLifetime(draftKey);
-            if (clearVisibleValue && isVisible) {
-              latestValueRef.current = '';
-              setValue('');
+            setValue('');
+            dispatch(clearDraftAttachments(draftKey));
+            if (
+              composerSendContext.current.active &&
+              currentDraftKeyRef.current === draftKey &&
+              submissionIsCurrent()
+            ) {
               setImageVisionHint(false);
             }
-            dispatch(setDraftPrompt({ sessionId: draftKey, draft: '' }));
-            dispatch(clearDraftAttachments(draftKey));
           };
           const finalPrompt = appendMediaDirectiveLines(trimmedValue, mediaDirectivePaths);
           const browserGatewayPrompt = composeBrowserGatewayPrompt(
@@ -1473,7 +1424,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               return;
             }
             const submissionStillCurrent = submissionIsCurrent();
-            clearSubmittedInput(submissionStillCurrent);
+            clearSubmittedInput();
             if (submissionStillCurrent) {
               rendererPreferences.removeItem(goalFeedbackStorageKey(sessionId));
               updateCompletionFeedback(null);
@@ -1574,7 +1525,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
           if (!submissionIsCurrent()) {
             if (result !== false) {
-              if (!clearBeforeSubmit) clearSubmittedInput(false);
+              if (!clearBeforeSubmit) clearSubmittedInput();
               clearSubmittedBrowserAnnotations();
             }
             return;
@@ -1608,7 +1559,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
       },
       [
-        value,
+        getValue,
         setValue,
         isRunActive,
         canQueue,
@@ -1663,7 +1614,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         const modelContext = renderedModelContextRef.current;
         const sendContext = composerSendContext.current;
         const isCurrentSelection = appComposer.isCurrentSelection;
-        const prompt = promptOverride ?? latestValueRef.current;
+        const prompt = promptOverride ?? getValue();
         sendPreparationRef.current = owner;
         setSendPreparation(owner);
         try {
@@ -1709,7 +1660,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
         }
       },
-      [modelSelectionContextKey, sessionId, appComposer],
+      [modelSelectionContextKey, sessionId, appComposer, getValue],
     );
 
     const handleSlashCommandSelect = useCallback(
@@ -1782,7 +1733,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       const end = textarea.selectionEnd ?? value.length;
       const nextValue = `${value.slice(0, start)}/${value.slice(end)}`;
       const nextCaret = start + 1;
-      latestValueRef.current = nextValue;
       setValue(nextValue);
       if (value.length === 0) {
         updateSlashMenu(nextValue);
@@ -1808,7 +1758,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const handleInputChange = useCallback(
       (event: React.ChangeEvent<HTMLTextAreaElement>) => {
         const nextValue = event.target.value;
-        latestValueRef.current = nextValue;
         setValue(nextValue);
         if (supportsSlashCommands && !disabled) {
           updateSlashMenu(nextValue);
@@ -2181,7 +2130,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           appComposer.clear();
         };
         const draftIsCurrent = () =>
-          currentDraftKeyRef.current === draftKey && latestValueRef.current === value;
+          composerSendContext.current.active &&
+          currentDraftKeyRef.current === draftKey &&
+          getValue() === value;
 
         switch (action) {
           case 'cut':
@@ -2232,7 +2183,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             break;
         }
       },
-      [value, setValue, closeContextMenu, appComposer, draftKey, ownerWindow],
+      [value, getValue, setValue, closeContextMenu, appComposer, draftKey, ownerWindow],
     );
 
     const contextMenuItems = useMemo(() => {

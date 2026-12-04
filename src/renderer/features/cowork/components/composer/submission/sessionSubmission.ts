@@ -140,19 +140,3 @@ export const stopSessionSubmission = async (
     if (timeout !== undefined) clearTimeout(timeout);
   }
 };
-
-/** Compare the source draft even after navigation or home-session promotion. */
-export const canClearSubmittedDraft = <T>(input: {
-  submittedText: string;
-  submittedAttachments: T;
-  sourceText: string;
-  sourceAttachments: T;
-  visible: boolean;
-  visibleText: string;
-  visibleAttachments: T;
-}): boolean =>
-  input.sourceText === input.submittedText &&
-  input.sourceAttachments === input.submittedAttachments &&
-  (!input.visible ||
-    (input.visibleText === input.submittedText &&
-      input.visibleAttachments === input.submittedAttachments));

@@ -2,7 +2,6 @@ import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  canClearSubmittedDraft,
   createSessionSubmission,
   hasAcceptedSubmissionSuccessor,
   SESSION_STOP_WAIT_MS,
@@ -153,34 +152,6 @@ describe('session submission cancellation', () => {
     const stop = vi.fn().mockResolvedValue(true);
     expect(await stopSessionSubmission(undefined, stop)).toBe(true);
     expect(stop).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('submitted draft cleanup', () => {
-  const attachments: string[] = [];
-  const original = {
-    submittedText: 'sent',
-    submittedAttachments: attachments,
-    sourceText: 'sent',
-    sourceAttachments: attachments,
-    visible: false,
-    visibleText: 'new session draft',
-    visibleAttachments: [] as string[],
-  };
-  it.each(['home promoted to a persisted session', 'A switched to B'])(
-    'clears the unchanged source after %s without clearing visible input',
-    () => {
-      expect(canClearSubmittedDraft(original)).toBe(true);
-    },
-  );
-  it('preserves a source edited while admission was pending', () => {
-    expect(canClearSubmittedDraft({ ...original, sourceText: 'new draft' })).toBe(false);
-  });
-  it('preserves visible edits before they reach persisted draft state', () => {
-    expect(canClearSubmittedDraft({ ...original, visible: true })).toBe(false);
-  });
-  it('preserves attachments added after submission', () => {
-    expect(canClearSubmittedDraft({ ...original, sourceAttachments: ['new'] })).toBe(false);
   });
 });
 
