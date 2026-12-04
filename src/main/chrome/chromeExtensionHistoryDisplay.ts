@@ -74,10 +74,13 @@ export function readChromeExtensionHistoryDisplay(value: unknown): {
   if (!message || outer?.display === false || message.display === false) return {};
   const marker = record(message.__openclaw) ?? record(outer?.__openclaw);
   const display: ChromeExtensionMessageDisplay = {};
-  if (String(message.role ?? '').toLowerCase() === 'assistant') {
+  const role = String(message.role ?? '').toLowerCase();
+  if (role === 'assistant' || role === 'user') {
     const timestampMs = [message.timestamp, outer?.timestamp, marker?.recordTimestampMs]
       .map(messageTimestamp).find(timestamp => timestamp !== undefined);
     if (timestampMs !== undefined) display.timestampMs = timestampMs;
+  }
+  if (role === 'assistant') {
     const modelName = readModelRef(message);
     if (modelName && modelName.length <= MAX_MODEL_NAME_LENGTH && !isGatewayInjectedModelRef(modelName))
       display.modelName = modelName;

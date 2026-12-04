@@ -868,11 +868,14 @@ describe('side panel interactions', () => {
         } },
       ],
     };
-    expect(mock.renderMessages).toHaveBeenLastCalledWith([{ role: 'user', text: '', rawMessage }], '');
+    const timestampMs = mock.renderMessages.mock.lastCall?.[0][0].display?.timestampMs;
+    expect(timestampMs).toEqual(expect.any(Number));
+    const bubble = { role: 'user', text: '', rawMessage, display: { timestampMs } };
+    expect(mock.renderMessages).toHaveBeenLastCalledWith([bubble], '');
     expect(mock.startStream).not.toHaveBeenCalled();
     threadStart.resolve({ thread: { id: 'created' } });
-    await vi.waitFor(() => expect(mock.startStream).toHaveBeenCalledWith('', rawMessage, expect.any(String)));
-    expect(mock.renderMessages).toHaveBeenCalledWith([{ role: 'user', text: '', rawMessage }], 'created');
+    await vi.waitFor(() => expect(mock.startStream).toHaveBeenCalledWith('', rawMessage, expect.any(String), timestampMs));
+    expect(mock.renderMessages).toHaveBeenCalledWith([bubble], 'created');
   });
 
   it('collects visible main text and selection within the outgoing context limits', async () => {

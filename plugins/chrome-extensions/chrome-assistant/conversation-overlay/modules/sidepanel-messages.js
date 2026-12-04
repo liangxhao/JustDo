@@ -1,7 +1,7 @@
 import {
+  formatGroupTimestamp,
   isIncompleteFileLinkSource,
   messageCopyText,
-  pendingInputLabel,
   processDetailLabels,
   renderRichContent,
   renderThinkingMarkdown,
@@ -13,6 +13,12 @@ import { formatSidePanelValue, toolDisplayTitle, toolInputSummary } from './side
 
 const THINKING_PREVIEW_LINES = 10;
 let nextThinkingBodyId = 0;
+
+function readMessageDate(timestamp) {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) return null;
+  const date = new Date(timestamp);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
 
 function reconcileChildren(parent, nodes) {
   const retained = new Set(nodes);
@@ -628,30 +634,34 @@ export function createMessageRenderer(
       bubble.className = 'message user markdown-content';
       node.prepend(bubble);
     }
-    // Pending metadata changes independently of the native message content.
+    // Footer metadata changes independently of the native message content.
     // Keep text selection, image loading and rich-content nodes through those updates.
-    const { pendingInput, ...content } = entry;
+    const { pendingInput, display, ...content } = entry;
     const signature = JSON.stringify(content);
     if (signature !== node.renderSignature) {
       copyController.invalidate(bubble);
       bubble.replaceChildren();
-      renderContent(bubble, content);
-      bubble.hidden = !bubble.hasChildNodes();
+      renderContent(bubble, entry);
+      node.hidden = !bubble.hasChildNodes();
       node.renderSignature = signature;
     } else retryRichImages(bubble);
 
-    let label = node.querySelector(':scope > .pending-input-status');
-    if (pendingInput) {
-      if (!label) {
-        label = document.createElement('small');
-        label.className = 'pending-input-status';
-        node.append(label);
-      }
-      const status = pendingInputLabel(pendingInput.state, pendingInput.incomplete);
-      label.textContent = status.label;
-      label.title = status.description;
-      label.setAttribute('aria-label', status.description);
-    } else label?.remove();
+    const date = readMessageDate(display?.timestampMs);
+    let time = node.querySelector(':scope > time');
+    if (node.hidden || !date) {
+      time?.remove();
+      return;
+    }
+    if (!time) {
+      time = document.createElement('time');
+      time.className = 'message-time';
+      node.append(time);
+    }
+    const dateTime = date.toISOString();
+    if (time.dateTime === dateTime) return;
+    time.dateTime = dateTime;
+    const text = formatGroupTimestamp(date);
+    if (time.textContent !== text) time.textContent = text;
   }
 
   function patchAssistantMessage(node, entry, showAnswerCopy) {
@@ -714,12 +724,9 @@ export function createMessageRenderer(
     else model.removeAttribute('aria-label');
     model.hidden = !modelName;
     const time = metadata.querySelector('.message-time');
-    const timestamp = display?.timestampMs;
-    const date = typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0
-      ? new Date(timestamp) : null;
-    const validTime = Boolean(date && Number.isFinite(date.getTime()));
-    time.hidden = !validTime;
-    if (validTime) {
+    const date = readMessageDate(display?.timestampMs);
+    time.hidden = !date;
+    if (date) {
       const language = document.defaultView.navigator.language;
       time.dateTime = date.toISOString();
       time.textContent = date.toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit', hour12: false });

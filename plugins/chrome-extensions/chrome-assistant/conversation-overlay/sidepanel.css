@@ -577,8 +577,15 @@ main {
   min-width: 0;
   margin-bottom: 24px;
 }
+.user-message[hidden] { display: none; }
 #messages > .user-message:not(:first-child) { margin-top: var(--chat-turn-gap); }
 .user-message > .message.user { min-width: 0; margin: 0; }
+.user-message > .message-time {
+  margin: 4px 12px 0;
+  color: var(--chat-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
 .message.assistant {
   width: 100%;
   margin-bottom: 20px;
@@ -1523,16 +1530,6 @@ button.chrome-delivery-card[aria-busy='true'] {
 .message.markdown-content > div + div {
   margin-top: 8px;
 }
-.pending-input-status {
-  display: block;
-  max-width: 92%;
-  margin: 4px 12px 0;
-  font-size: 0.75rem;
-  color: var(--chat-muted);
-  text-align: right;
-  line-height: 1.45;
-}
-
 .decision-dialog {
   position: fixed;
   inset: 0;

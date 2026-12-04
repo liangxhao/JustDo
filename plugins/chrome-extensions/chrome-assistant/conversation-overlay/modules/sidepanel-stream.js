@@ -21934,7 +21934,7 @@ var ChromeExtensionStream = class {
     }
     return true;
   }
-  start(message, rawMessage, submissionId) {
+  start(message, rawMessage, submissionId, timestampMs = Date.now()) {
     if (submissionId && (this.optimisticInputs.has(submissionId) || this.activeInput?.submissionId === submissionId))
       return;
     this.finish();
@@ -21948,6 +21948,7 @@ var ChromeExtensionStream = class {
       item: {
         type: "userMessage",
         content: [{ type: "text", text: message }],
+        display: { timestampMs },
         ...rawMessage ? { rawMessage } : {}
       },
       turnIndex: this.history.turns.length

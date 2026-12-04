@@ -123,6 +123,7 @@ async function main() {
           type: 'userMessage',
           content: [{ type: 'text', text: 'Retained cancelled input' }],
           pendingInput: { id: 'pending-fixture', state: 'cancelled' },
+          display: { timestampMs: Date.parse('2026-11-10T10:30:45.000Z') },
         },
       ],
     },
@@ -426,8 +427,12 @@ async function main() {
     assert.ok(Math.abs(bubbleLayout.extraHeight) < 1, 'User bubble preserves extra paragraph spacing');
     assert.ok(bubbleLayout.width < bubbleLayout.rowWidth / 2, 'Short user bubble fills the message row');
     assert.equal(bubbleLayout.decoration, 'none');
-    await page.getByText('Retained cancelled input', { exact: true }).waitFor();
-    assert.match(await page.locator('.pending-input-status').innerText(), /cancelled|取消/i);
+    const cancelledRow = page.locator('.user-message').filter({ hasText: 'Retained cancelled input' });
+    const sendTime = cancelledRow.locator(':scope > .message.user + time:last-child');
+    await sendTime.waitFor();
+    assert.equal(await cancelledRow.locator(':scope > *').count(), 2);
+    assert.equal(await sendTime.getAttribute('datetime'), '2026-11-10T10:30:45.000Z');
+    assert.match(await sendTime.innerText(), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     const processDetails = page.locator('#processDetails');
     assert.equal(await processDetails.getAttribute('type'), 'button');
     assert.equal(await processDetails.getAttribute('aria-pressed'), 'false');

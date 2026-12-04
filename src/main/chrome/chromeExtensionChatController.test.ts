@@ -798,7 +798,7 @@ describe('ChromeExtensionChatController', () => {
       pendingInputs: [
         { id: 'internal-pending', acceptedAt: 150, state: 'queued', message: hiddenRichInput },
         { id: 'human-pending', acceptedAt: 200, state: 'queued', message: {
-          role: 'user', content: 'Real queued request', provenance: { kind: 'external_user' },
+          role: 'user', content: 'Real queued request', timestamp: 200, provenance: { kind: 'external_user' },
         } },
       ],
     };
@@ -817,7 +817,11 @@ describe('ChromeExtensionChatController', () => {
     expect(messages.map(message => message.text)).toEqual([
       content, 'Real queued request', 'Real result', 'Real failure',
     ]);
-    expect(messages[1].pendingInput).toEqual({ id: 'human-pending', state: 'queued' });
+    expect(messages[0].display).toEqual({ timestampMs: 100 });
+    expect(messages[1]).toMatchObject({
+      pendingInput: { id: 'human-pending', state: 'queued' },
+      display: { timestampMs: 200 },
+    });
     expect(messages[2].display).toMatchObject({ timestampMs: 300, modelName: 'internal/actual-model' });
     expect(JSON.stringify(messages)).not.toContain('PRIVATE_');
     expect(history.messages).toContain(hiddenRichInput);

@@ -6,8 +6,9 @@ export const ChromeExtensionCompactionKind = {
 
 /** Authenticated presentation facts; none of these fields establishes execution outcome. */
 export interface ChromeExtensionMessageDisplay {
-  /** Native assistant message metadata; never a run completion or model-selection receipt. */
+  /** Native message time in history; the browser may also display local send time while submitting. */
   timestampMs?: number;
+  /** Actual native assistant model. */
   modelName?: string;
   nativeFailure?: true;
   stopReason?: 'error' | 'aborted';

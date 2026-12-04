@@ -35,6 +35,7 @@ export const toChromeDisplay = (
         ...(message.rawMessage ? { rawMessage: message.rawMessage } : {}),
         ...(message.pendingInput ? { pendingInput: message.pendingInput } : {}),
         ...(message.inputRunId ? { inputRunId: message.inputRunId } : {}),
+        ...(message.display ? { display: message.display } : {}),
         id: nextItemId(),
         type: 'userMessage',
       });

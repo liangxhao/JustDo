@@ -395,38 +395,30 @@ describe('side panel process presentation matches the desktop', () => {
     );
   });
 
-  it('keeps pending states outside their user bubbles with accessible explanations', () => {
-    const languageGetter = vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-US');
-    try {
-      const inputs = [
-        { state: 'queued', label: 'Pending', description: 'Input received, waiting for processing' },
-        { state: 'cancelled', label: 'Cancelled', description: 'Input cancelled before submission to the model' },
-        { state: 'interrupted', label: 'Interrupted', description: 'Input processing interrupted' },
-        { state: 'queued', incomplete: true, label: 'Content incomplete', description: 'Some pending inputs could not be loaded. Refresh to retry.' },
-      ];
-      renderer.render(inputs.map((input, index) => ({
-        role: 'user', key: `pending:${index}`, text: `Prompt ${index}`,
-        pendingInput: { state: input.state, incomplete: input.incomplete },
-      })), 'pending-statuses');
-      const labels = messages.querySelectorAll<HTMLElement>('.user-message > .pending-input-status');
-      expect(labels).toHaveLength(inputs.length);
-      expect(messages.querySelector('.message.user .pending-input-status')).toBeNull();
-      inputs.forEach((input, index) => {
-        expect(labels[index].textContent).toBe(input.label);
-        expect(labels[index].title).toBe(input.description);
-        expect(labels[index].getAttribute('aria-label')).toBe(input.description);
-        expect(labels[index].parentElement?.textContent).toContain(`Prompt ${index}`);
-        expect(labels[index].previousElementSibling?.textContent?.trim()).toBe(`Prompt ${index}`);
-        expect(messages.textContent).not.toContain(input.description);
-      });
-    } finally {
-      languageGetter.mockRestore();
+  it('shows only the desktop-format send time below a user bubble, including pending inputs', () => {
+    const date = new Date(2026, 10, 10, 9, 5, 45);
+    const entries = messagesFromThread({ id: 'one', turns: [{ id: 'turn', items: [
+      { type: 'userMessage', id: 'sent', content: [{ type: 'text', text: 'Sent input' }],
+        display: { timestampMs: date.getTime() } },
+      { type: 'userMessage', id: 'pending', content: [{ type: 'text', text: 'Retained input' }],
+        display: { timestampMs: date.getTime() }, pendingInput: { state: 'cancelled', incomplete: true } },
+    ] }] });
+
+    renderer.render(entries, 'one');
+
+    const rows = messages.querySelectorAll('.user-message');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const time = row.querySelector('time')!;
+      expect([...row.children]).toEqual([row.querySelector('.message.user'), time]);
+      expect(time.dateTime).toBe(date.toISOString());
+      expect(time.textContent).toBe('2026-11-10 09:05');
     }
   });
 
-  it('retains the user content and selection when only the pending status changes or disappears', () => {
+  it('retains the user content and selection when the send time changes or disappears', () => {
     const entry = { role: 'user', key: 'input', text: 'Original user message' };
-    renderer.render([{ ...entry, pendingInput: { state: 'queued' } }], 'one');
+    renderer.render([{ ...entry, display: { timestampMs: 1794306600000 } }], 'one');
     const bubble = messages.querySelector('.message.user')!;
     const paragraph = bubble.querySelector('p')!;
     const selection = document.getSelection()!;
@@ -434,26 +426,32 @@ describe('side panel process presentation matches the desktop', () => {
     range.selectNodeContents(paragraph);
     selection.removeAllRanges();
     selection.addRange(range);
-    renderer.render([{ ...entry, pendingInput: { state: 'interrupted' } }], 'one');
+    renderer.render([{ ...entry, display: { timestampMs: 1794306660000 } }], 'one');
     expect(messages.querySelector('.message.user')).toBe(bubble);
     expect(bubble.querySelector('p')).toBe(paragraph);
     expect(selection.toString()).toBe(entry.text);
+    expect(messages.querySelector('time')?.dateTime).toBe('2026-11-10T10:31:00.000Z');
+    renderer.render([{ ...entry, display: { timestampMs: Infinity } }], 'one');
+    expect(messages.querySelector('time')).toBeNull();
     renderer.render([entry], 'one');
-    expect(messages.querySelector('.pending-input-status')).toBeNull();
+    expect(messages.querySelector('time')).toBeNull();
     expect(bubble.querySelector('p')).toBe(paragraph);
     expect(selection.toString()).toBe(entry.text);
     renderer.render([{ ...entry, text: 'Changed native content' }], 'one');
     expect(bubble.textContent?.trim()).toBe('Changed native content');
   });
 
-  it('shows incomplete input metadata without creating an empty visible bubble', () => {
-    renderer.render([{ role: 'user', key: 'incomplete', text: '',
-      pendingInput: { state: 'queued', incomplete: true } }], 'one');
-    expect(messages.querySelector<HTMLElement>('.message.user')!.hidden).toBe(true);
-    expect(messages.querySelector('.pending-input-status')?.textContent).toBeTruthy();
-    renderer.render([{ role: 'user', key: 'incomplete', text: 'Recovered content' }], 'one');
-    expect(messages.querySelector<HTMLElement>('.message.user')!.hidden).toBe(false);
+  it('shows the send time once an incomplete input has a visible bubble', () => {
+    const entry = { role: 'user', key: 'incomplete', text: '',
+      display: { timestampMs: 1794306600000 }, pendingInput: { state: 'queued', incomplete: true } };
+    renderer.render([entry], 'one');
+    const row = messages.querySelector<HTMLElement>('.user-message')!;
+    expect(row.hidden).toBe(true);
+    expect(row.querySelector('time')).toBeNull();
+    renderer.render([{ ...entry, text: 'Recovered content' }], 'one');
+    expect(row.hidden).toBe(false);
     expect(messages.querySelector('.message.user')!.textContent?.trim()).toBe('Recovered content');
+    expect(row.querySelector('time')?.dateTime).toBe('2026-11-10T10:30:00.000Z');
   });
 
   it('renders question answers inside the existing disclosure and updates the same Lit host after timeout', () => {

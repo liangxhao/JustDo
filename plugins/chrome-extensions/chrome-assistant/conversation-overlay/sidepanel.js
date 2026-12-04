@@ -506,10 +506,10 @@ function renderSelectedThread() {
   renderThreadMessages(view ? projectThreadMessages(view.project()) : [], threadId);
 }
 
-function showPendingUserMessage(threadId, text, rawMessage) {
+function showPendingUserMessage(threadId, text, rawMessage, timestampMs) {
   pendingUserMessage = {
     threadId,
-    entry: { role: 'user', text, rawMessage },
+    entry: { role: 'user', text, rawMessage, display: { timestampMs } },
   };
   renderThreadMessages(currentEntries, threadId);
 }
@@ -1058,7 +1058,7 @@ async function submit() {
   sendingStartedAt = Date.now();
   updateComposerDisabledState();
   clearError();
-  showPendingUserMessage(selectedThreadId, message, rawUserMessage);
+  showPendingUserMessage(selectedThreadId, message, rawUserMessage, sendingStartedAt);
   if (prompt.value.trim() === message) {
     prompt.value = '';
     if (sendDetachedDraft) detachedWebDraftId = undefined;
@@ -1096,7 +1096,7 @@ async function submit() {
       ? await pageContextForTurn(contextGeneration, pageSnapshot)
       : undefined;
     submissionScopeThreadId = threadId;
-    streamView(threadId).start(message, rawUserMessage, clientTurnId);
+    streamView(threadId).start(message, rawUserMessage, clientTurnId, sendingStartedAt);
     // Once the thread exists, its stream owns the optimistic user bubble.
     // The pre-thread placeholder must not be merged into that projection again.
     pendingUserMessage = null;

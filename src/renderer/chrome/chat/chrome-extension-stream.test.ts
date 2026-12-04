@@ -707,15 +707,21 @@ describe('extension live projection', () => {
 
   it('keeps an optimistic turn display identity after persistence and completion', () => {
     const view = new ChromeExtensionStream('one');
-    view.start('Question', undefined, 'input-1');
+    const sentAt = 1794306600000;
+    const recordedAt = sentAt + 1000;
+    view.start('Question', undefined, 'input-1', sentAt);
     view.bindRun('run-1');
     view.accept(agent(1, 'thinking', { thinking: 'Inspect' }));
     const turnId = view.project().turns[0].id;
-    view.setHistory(acceptedHistory([{ type: 'reasoning', content: ['Inspect'] }]));
+    expect(items(view)[0].display).toEqual({ timestampMs: sentAt });
+    const persisted = acceptedHistory([{ type: 'reasoning', content: ['Inspect'] }]);
+    persisted.turns[0].items[0] = { ...nativeUser, display: { timestampMs: recordedAt } };
+    view.setHistory(persisted);
     expect(view.project().turns[0].id).toBe(turnId);
+    expect(items(view)[0].display).toEqual({ timestampMs: recordedAt });
     view.finish();
     expect(view.project().turns[0].id).toBe(turnId);
-    view.setHistory(acceptedHistory([{ type: 'reasoning', content: ['Inspect'] }]));
+    view.setHistory(persisted);
     expect(view.project().turns[0].id).toBe(turnId);
   });
 

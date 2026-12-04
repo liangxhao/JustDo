@@ -6,12 +6,15 @@ import { toAppServerThread } from './chromeAppServerProjection';
 import type { ChromeExtensionMessage } from './chromeAppServerTypes';
 
 test('forwards native footer metadata without inventing a turn outcome or model selection', () => {
+  const inputDisplay = { timestampMs: 1794306600000 };
   const display = { timestampMs: 1794306645000, modelName: 'internal/actual-model' };
   const projected = toAppServerThread({
     id: 'one', title: 'Answer', status: 'idle', createdAt: 1, updatedAt: 1, cwd: '',
     modelRef: 'internal/selected-model', permissionMode: PermissionMode.Ask,
-  }, [{ role: 'assistant', text: 'Answer', display }]);
-  expect(projected).toMatchObject({ turns: [], chrome: { display: { turns: [{ items: [{ type: 'agentMessage', display }] }] } } });
+  }, [{ role: 'user', text: 'Question', display: inputDisplay }, { role: 'assistant', text: 'Answer', display }]);
+  expect(projected).toMatchObject({ turns: [], chrome: { display: { turns: [{ items: [
+    { type: 'userMessage', display: inputDisplay }, { type: 'agentMessage', display },
+  ] }] } } });
   const turn = (projected.chrome as { display: { turns: Array<Record<string, unknown>> } }).display.turns[0];
   expect(turn).not.toHaveProperty('status');
   expect(turn).not.toHaveProperty('completedAt');

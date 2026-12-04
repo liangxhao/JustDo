@@ -41,6 +41,8 @@ import {
 } from '../../../../plugins/extensions/ask-user-question/contracts/result';
 import { i18nService } from './chrome-extension-i18n';
 
+export { formatGroupTimestamp } from '@/libs/openclaw-chat/components/message/message-timestamp';
+
 const imageRetries = new WeakMap<HTMLImageElement, () => void>();
 const renderMessageMarkdown = createMarkdownRenderer(markdown =>
   installMessageFileLinks(markdown, { localHtmlRules: false }),
@@ -91,30 +93,6 @@ export function messageCopyText(entry: {
     .join('\n\n');
 }
 
-export function pendingInputLabel(
-  state: string,
-  incomplete = false,
-): { label: string; description: string } {
-  const description = i18nService.t(
-    incomplete
-      ? 'messagePendingInputReadFailed'
-      : state === 'cancelled'
-        ? 'messagePendingInputCancelled'
-        : state === 'interrupted'
-          ? 'messagePendingInputInterrupted'
-          : 'messagePendingInputQueued',
-  );
-  const label = i18nService.t(
-    incomplete
-      ? 'messagePendingInputIncompleteShort'
-      : state === 'cancelled'
-        ? 'messagePendingInputCancelledShort'
-        : state === 'interrupted'
-          ? 'messagePendingInputInterruptedShort'
-          : 'messagePendingInputQueuedShort',
-  );
-  return { label, description };
-}
 export function retryRichImages(host: HTMLElement) {
   host.querySelectorAll('img').forEach(img => imageRetries.get(img)?.());
 }

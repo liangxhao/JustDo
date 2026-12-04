@@ -471,7 +471,12 @@ export class ChromeExtensionStream {
     return true;
   }
 
-  start(message: string, rawMessage?: Record<string, unknown>, submissionId?: string): void {
+  start(
+    message: string,
+    rawMessage?: Record<string, unknown>,
+    submissionId?: string,
+    timestampMs = Date.now(),
+  ): void {
     if (
       submissionId &&
       (this.optimisticInputs.has(submissionId) || this.activeInput?.submissionId === submissionId)
@@ -488,6 +493,7 @@ export class ChromeExtensionStream {
       item: {
         type: 'userMessage',
         content: [{ type: 'text', text: message }],
+        display: { timestampMs },
         ...(rawMessage ? { rawMessage } : {}),
       },
       turnIndex: this.history.turns.length,

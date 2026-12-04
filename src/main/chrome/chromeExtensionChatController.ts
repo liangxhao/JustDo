@@ -352,7 +352,12 @@ const extractChromeExtensionHistoryEntries = (messages: unknown[]): ExtensionHis
       const originalDisplay = readChromeExtensionHistoryDisplay(message).display;
       const withSource = (entries: ExtensionHistoryEntry[], sourceIndex: number) =>
         entries.map(entry => {
-          if (!originalDisplay || !['assistant', 'system'].includes(entry.role)) return entry;
+          if (!originalDisplay) return entry;
+          if (entry.role === 'user') {
+            const { timestampMs } = originalDisplay;
+            return timestampMs === undefined ? entry : { ...entry, display: { timestampMs } };
+          }
+          if (entry.role !== 'assistant' && entry.role !== 'system') return entry;
           const display = {
             ...originalDisplay,
             ...entry.display,

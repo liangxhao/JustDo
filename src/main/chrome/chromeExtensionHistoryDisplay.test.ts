@@ -21,6 +21,14 @@ describe('authenticated browser history display metadata', () => {
     })).toEqual({});
   });
 
+  it('keeps a native user timestamp without exposing model metadata', () => {
+    expect(readChromeExtensionHistoryDisplay({
+      role: 'user', content: 'Question',
+      __openclaw: { recordTimestampMs: 100 }, model: 'native-model',
+    })).toEqual({ display: { timestampMs: 100 } });
+    expect(readChromeExtensionHistoryDisplay({ role: 'user', timestamp: '123' })).toEqual({});
+  });
+
   it('omits absent or untrusted footer metadata without inventing a time or model', () => {
     for (const timestamp of [undefined, null, 0, -1, Infinity, NaN, 9e15, '123', '11/10/2026', '2026-11-10T10:30:45', 'not a date']) {
       expect(readChromeExtensionHistoryDisplay({
@@ -28,7 +36,7 @@ describe('authenticated browser history display metadata', () => {
         updatedAt: 200, modelRef: 'selected-model', content: 'Answer',
       })).toEqual({});
     }
-    for (const role of ['user', 'toolResult', 'system'])
+    for (const role of ['toolResult', 'system'])
       expect(readChromeExtensionHistoryDisplay({ role, timestamp: 100, model: 'native-model' })).toEqual({});
     expect(readChromeExtensionHistoryDisplay({ role: 'assistant', timestamp: 100, display: false })).toEqual({});
     expect(readChromeExtensionHistoryDisplay({ role: 'assistant', model: 'x'.repeat(501) })).toEqual({});

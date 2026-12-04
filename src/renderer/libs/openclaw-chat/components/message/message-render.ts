@@ -51,7 +51,10 @@ import { readTranscriptIdentity } from '../../model/history/transcript-identity'
 import { renderBrowserAnnotation } from './browser-annotation-message';
 import { renderBrowserRecording } from './browser-recording-message';
 import { renderAttachmentActionIcon, renderMessageFileIcon } from './message-file-icon';
+import { formatGroupTimestamp } from './message-timestamp';
 import { renderThinkingContent } from './thinking-content';
+
+export { formatGroupTimestamp } from './message-timestamp';
 
 type AssistantCanvasItem = Extract<MessageContentItem, { type: 'canvas' }>;
 
@@ -1316,15 +1319,6 @@ export function getGroupFooterLabel(
     return group.senderLabel?.trim() || i18nService.t('coworkYouLabel');
   }
   return group.senderLabel?.trim() ?? '';
-}
-
-export function formatGroupTimestamp(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  const hour = String(date.getHours()).padStart(2, '0');
-  const minute = String(date.getMinutes()).padStart(2, '0');
-  return `${year}-${month}-${day} ${hour}:${minute}`;
 }
 
 export function shouldRenderGroupFooterByNextItem(
