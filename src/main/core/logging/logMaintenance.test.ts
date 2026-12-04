@@ -79,24 +79,27 @@ test('rotates before the file limit and repeatedly replaces only the previous Ga
   expect(fs.statSync(`${file}.old`).size).toBeLessThanOrEqual(128);
 });
 
-test('keeps the current Main recovery log active under shared capacity pressure and rotates it at the Main file limit', () => {
+test('keeps a current numbered Main log active under shared capacity pressure and rotates it at the Main file limit', () => {
   const beforeRotation = 'first recovery record'.padEnd(90, 'a');
-  const recovery = writeLog(root, 'main-2026-10-29.recovery.log', beforeRotation, Date.now() - 200);
-  const olderDay = writeLog(root, 'main-2026-10-28.log', 'p'.repeat(90), Date.now() - 100);
+  const numbered = writeLog(root, 'main-2026-10-29.3.log', beforeRotation, Date.now() - 200);
+  const legacy = writeLog(root, 'main-2026-10-29.recovery.log', 'p'.repeat(90), Date.now() - 100);
+  const unrelated = writeLog(root, 'main-2026-10-29.4.log', 'keep', Date.now() - 20_000);
   writeLog(root, 'gateway.log', 'g'.repeat(30));
   const manager = createManager({ maxTotalBytes: 220 });
   manager.registerDirectory(root, LogKind.Main);
   manager.registerDirectory(root, LogKind.Gateway);
   manager.start();
+  expect(getRetainedLogPaths(root, LogKind.Main)).toContain(legacy);
 
   const afterRotation = 'next recovery record'.padEnd(50, 'b');
-  manager.append(LogKind.Main, recovery, afterRotation);
+  manager.append(LogKind.Main, numbered, afterRotation);
 
-  const backup = path.join(root, 'main-2026-10-29.recovery.old.log');
-  expect(fs.existsSync(olderDay)).toBe(false);
-  expect(getRetainedLogPaths(root, LogKind.Main)).toEqual([recovery, backup].sort());
+  const backup = path.join(root, 'main-2026-10-29.3.old.log');
+  expect(fs.existsSync(legacy)).toBe(false);
+  expect(fs.readFileSync(unrelated, 'utf8')).toBe('keep');
+  expect(getRetainedLogPaths(root, LogKind.Main)).toEqual([numbered, backup].sort());
   expect(fs.readFileSync(backup, 'utf8')).toBe(beforeRotation);
-  expect(fs.readFileSync(recovery, 'utf8')).toBe(afterRotation);
+  expect(fs.readFileSync(numbered, 'utf8')).toBe(afterRotation);
 });
 
 test('normalizes pre-existing oversized current and backup files before accepting fresh logs', () => {
@@ -115,25 +118,25 @@ test('normalizes pre-existing oversized current and backup files before acceptin
   expect(fs.readFileSync(unrelated, 'utf8')).toBe('keep'.repeat(100));
 });
 
-test('shares the budget across primary, installation fallback and Gateway, reclaiming the oldest first', () => {
+test('shares the budget across Main, Cowork and Gateway, reclaiming the oldest first', () => {
   const primary = path.join(root, 'primary');
-  const fallback = path.join(root, 'fallback');
+  const cowork = path.join(root, 'cowork');
   const gateway = path.join(root, 'gateway');
   const mainOld = writeLog(primary, 'main-2026-10-28.log', 'm'.repeat(100), Date.now() - 100);
-  const fallbackOld = writeLog(fallback, 'main-2026-10-27.log', 'f'.repeat(100), Date.now() - 300);
+  const coworkOld = writeLog(cowork, 'cowork.log.old', 'f'.repeat(100), Date.now() - 300);
   const gatewayOld = writeLog(gateway, 'gateway.log.old', 'b'.repeat(100), Date.now() - 200);
   const gatewayActive = writeLog(gateway, 'gateway.log', 'g'.repeat(80));
   const manager = createManager({ maxTotalBytes: 400 });
   manager.registerDirectory(primary, LogKind.Main);
-  manager.registerDirectory(fallback, LogKind.Main);
+  manager.registerDirectory(cowork, LogKind.Cowork);
   manager.registerDirectory(gateway, LogKind.Gateway);
   manager.start();
-  expect(fs.existsSync(fallbackOld)).toBe(true);
+  expect(fs.existsSync(coworkOld)).toBe(true);
 
   const mainActive = path.join(primary, getCurrentLogFileName(LogKind.Main));
   manager.append(LogKind.Main, mainActive, 'n'.repeat(50));
 
-  expect(fs.existsSync(fallbackOld)).toBe(false);
+  expect(fs.existsSync(coworkOld)).toBe(false);
   const retained = [mainOld, mainActive, gatewayOld, gatewayActive];
   expect(retained.every(file => fs.existsSync(file))).toBe(true);
   expect(retained.reduce((bytes, file) => bytes + fs.statSync(file).size, 0)).toBe(330);

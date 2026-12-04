@@ -20,8 +20,10 @@ export const LOG_MAINTENANCE_POLICY = {
 };
 
 const rawWarning = console.warn.bind(console);
-const MAIN_LOG_PATTERN =
-  /^main-\d{4}-\d{2}-\d{2}(?:\.recovery(?:\.old)?\.log|(?:\.old)?\.log(?:\.old)?)$/;
+const MAIN_LOG_ALTERNATE_NUMBERS = [1, 2, 3] as const;
+const MAIN_LOG_PATTERN = new RegExp(
+  String.raw`^main-\d{4}-\d{2}-\d{2}(?:\.(?:recovery|${MAIN_LOG_ALTERNATE_NUMBERS.join('|')})(?:\.old)?\.log|(?:\.old)?\.log(?:\.old)?)$`,
+);
 const TRUNCATION_MARKER = '\n[LogMaintenance] Oversized log record truncated.\n';
 
 export function isManagedLogFile(kind: LogKind, name: string): boolean {
@@ -35,15 +37,16 @@ export function getCurrentLogFileName(kind: LogKind, now = Date.now()): string {
     : `${kind}.log`;
 }
 
-export function getCurrentMainRecoveryLogFileName(now = Date.now()): string {
-  return getCurrentLogFileName(LogKind.Main, now).replace(/\.log$/, '.recovery.log');
+export function getCurrentMainLogFileNames(now = Date.now()): [string, ...string[]] {
+  const dailyName = getCurrentLogFileName(LogKind.Main, now);
+  const stem = dailyName.slice(0, -'.log'.length);
+  return [dailyName, ...MAIN_LOG_ALTERNATE_NUMBERS.map(number => `${stem}.${number}.log`)];
 }
 
 function isCurrentLogFileName(kind: LogKind, name: string, now: number): boolean {
-  return (
-    name === getCurrentLogFileName(kind, now) ||
-    (kind === LogKind.Main && name === getCurrentMainRecoveryLogFileName(now))
-  );
+  return kind === LogKind.Main
+    ? getCurrentMainLogFileNames(now).includes(name)
+    : name === getCurrentLogFileName(kind, now);
 }
 
 function isMissing(error: unknown): boolean {

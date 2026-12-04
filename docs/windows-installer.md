@@ -960,21 +960,22 @@ Renderer uncaught errors and unhandled rejections keep stacks and source locatio
 Console messages from external browser/preview frames and normal chat output are
 not collected by this observer. The shared credential masker is applied before persistent log writes.
 
-Main attempts real appends. If the daily user log fails, Main first tries
-`main-YYYY-MM-DD.recovery.log` in the same directory. Main records the original
-error and keeps using the recovery file while it is writable, until the next UTC
-date. If the user files are unavailable, Main can use `<install>/logs`. All log
-files follow the existing per-file and shared capacity limits. Maintenance retries
+Main attempts real appends. If the daily user log fails, Main tries up to three
+numbered files in the same directory, from `main-YYYY-MM-DD.1.log` through
+`main-YYYY-MM-DD.3.log`. Main records the original error and keeps using the
+last writable file until the UTC date changes or that file fails. Main log
+writes, maintenance and export use the user log directory. All log files follow
+the existing per-file and shared capacity limits. Maintenance retries
 on its next interval. Rotation, pruning and export errors do not block startup.
 The shared budget requires a readable inventory. If a managed directory cannot be
 enumerated, further disk logging pauses until a later inventory succeeds, while
 console output remains available. Existing locked oversized logs cannot be
 forcibly reclaimed and are not allowed to grow further. The failure screen shows
-the active log path, and log export includes primary, recovery and installation
-fallback files with retained rotation backups. Main, Cowork and Gateway summary
-logs share the per-file, seven-day and 500 MiB maintenance policy in
-[development](development.md#日志与排障); native JSON log retention remains owned by
-OpenClaw. If both allowed locations are unwritable, the console remains
+the active log path. Export includes daily and numbered Main logs with retained
+rotation backups and legacy recovery files in the user log directory. Main,
+Cowork and Gateway summary logs share the per-file, seven-day and 500 MiB
+maintenance policy in [development](development.md#日志与排障). OpenClaw manages
+its native JSON logs. If the user log files are unwritable, the console remains
 available and later actual writes can recover. A process killed before JavaScript
 starts, or a completely unwritable disk, cannot be guaranteed a persisted log.
 
