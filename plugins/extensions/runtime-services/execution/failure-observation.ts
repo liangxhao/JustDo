@@ -4,7 +4,7 @@ import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { getSessionEntry, getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 import { readVisibleSessionTranscriptMessageEntries } from 'openclaw/plugin-sdk/session-transcript-runtime';
 
-import { normalizeExecutionFailureCopy } from '../contracts/execution-failure-copy';
+import { isPreflightCompactionFailureCopy, normalizeExecutionFailureCopy } from '../contracts/execution-failure-copy';
 
 const METHOD = 'runtimeServices.executionFailure';
 const TERMINAL_FAILURE_TTL_MS = 60_000;
@@ -37,7 +37,9 @@ function readTerminalFailureCode(data: Record<string, unknown>): TerminalFailure
   if (data.replyGenerationExhausted === true && data.stopReason === 'error' && data.executionStarted !== false) {
     return 'reply_generation_exhausted';
   }
-  if (data.livenessState === 'blocked' && record(data.errorObservation)?.failoverReason === 'context_overflow') {
+  const failoverReason = record(data.errorObservation)?.failoverReason;
+  if (data.livenessState === 'blocked' && (failoverReason === 'context_overflow' ||
+      (failoverReason == null && isPreflightCompactionFailureCopy(data.error)))) {
     return 'context_overflow';
   }
 }

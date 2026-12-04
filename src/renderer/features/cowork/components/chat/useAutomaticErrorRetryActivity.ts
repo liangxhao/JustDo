@@ -2,10 +2,13 @@ import {
   type AutomaticErrorRetryPresentation,
   isAutomaticErrorRetryActive,
 } from '@shared/cowork/automaticErrorRetry';
+import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { useEffect, useState } from 'react';
 
+import { hasExactFinalRetryTiming } from '@/libs/openclaw-chat/pipeline/automatic-error-retry-display';
+
 /** Product activity only: this never changes native execution or Goal state. */
-export function useAutomaticErrorRetryActivity(sessionId?: string): boolean {
+export function useAutomaticErrorRetryActivity(sessionId?: string, timings: readonly SessionRunTiming[] = []): boolean {
   const [value, setValue] = useState<AutomaticErrorRetryPresentation | null>(null);
   useEffect(() => {
     const api = window.electron?.cowork;
@@ -24,5 +27,7 @@ export function useAutomaticErrorRetryActivity(sessionId?: string): boolean {
     }).catch(() => {});
     return () => { active = false; remove(); };
   }, [sessionId]);
-  return Boolean(value && value.sessionId === sessionId && isAutomaticErrorRetryActive(value.phase));
+  if (!value || value.sessionId !== sessionId || !isAutomaticErrorRetryActive(value.phase)) return false;
+  const latest = value.runs[value.runs.length - 1];
+  return !latest || !hasExactFinalRetryTiming(value.sessionId, latest, timings);
 }

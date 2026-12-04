@@ -3,6 +3,7 @@ import {
   AutomaticErrorRetryPhase as Phase,
   type AutomaticErrorRetryPresentation,
 } from '@shared/cowork/automaticErrorRetry';
+import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { isKnownAutomaticRetryFailureCopy } from '@shared/openclaw/automaticErrorRetryDisplay';
 import { FAILED_RUN_MESSAGE_FLAG } from '@shared/openclaw/runFailureDisplay';
 import { describe, expect, it } from 'vitest';
@@ -10,7 +11,12 @@ import { describe, expect, it } from 'vitest';
 import type { AssistantTurn } from '../model/chat-transcript-state';
 import type { WaitingTimelineItem } from '../model/timeline/project-turn-items';
 import { createRunActivity } from '../model/turn/run-activity';
-import { projectRetryFailureMessages, projectRetryFailureTurn, projectRetryWaitingItem } from './automatic-error-retry-display';
+import {
+  hasExactFinalRetryTiming,
+  projectRetryFailureMessages,
+  projectRetryFailureTurn,
+  projectRetryWaitingItem,
+} from './automatic-error-retry-display';
 
 const failure = {
   role: 'assistant', content: [{ type: 'text', text: 'terminal failure' }],
@@ -18,6 +24,30 @@ const failure = {
 };
 
 describe('automatic error retry display projection', () => {
+  it('retires retry activity only for an exact durably finalized run', () => {
+    const run = {
+      chainId: 'chain', attempt: 20, maxContinuations: 20, runId: 'native-run', clientTurnId: 'turn',
+      sessionKey: 'agent:main:justdo:product', nativeSessionId: 'native-session', lifecycleRevision: 'revision',
+      disposition: Disposition.Pending,
+    };
+    const metadata = { ...run, sessionKey: 'justdo:product', disposition: Disposition.Final };
+    const timing: SessionRunTiming = {
+      id: 'id', sessionId: 'product', clientTurnId: 'turn', rootRunId: run.runId, startedAt: 1, endedAt: 2,
+      executionTiming: { startedAt: 1, endedAt: 2 }, state: 'failed', automaticErrorRetry: metadata,
+    };
+    expect(hasExactFinalRetryTiming('product', run, [timing])).toBe(true);
+    expect(hasExactFinalRetryTiming('product', run, [{ ...timing, state: 'running' }])).toBe(true);
+    for (const different of [
+      { ...timing, executionTiming: undefined },
+      { ...timing, sessionId: 'other-product' },
+      { ...timing, rootRunId: 'other-run' },
+      { ...timing, automaticErrorRetry: { ...metadata, chainId: 'other-chain' } },
+      { ...timing, automaticErrorRetry: { ...metadata, nativeSessionId: 'other-native' } },
+      { ...timing, automaticErrorRetry: { ...metadata, lifecycleRevision: 'other-revision' } },
+      { ...timing, automaticErrorRetry: { ...metadata, disposition: Disposition.Pending } },
+    ]) expect(hasExactFinalRetryTiming('product', run, [different])).toBe(false);
+  });
+
   it('hands the waiting row to the exact retry successor when its native progress starts', () => {
     const run = {
       chainId: 'chain', attempt: 0, maxContinuations: 2, runId: 'original', clientTurnId: 'original',
@@ -111,6 +141,8 @@ describe('automatic error retry display projection', () => {
     'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
     'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',
     '⚠️ Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
+    'Auto-compaction timed out before the next model request. Try again or run /compact.',
+    '⚠️ Auto-compaction timed out before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
     'Your request couldn\'t be completed: Auto-compaction could not recover this turn. I kept this conversation mapped to the current session. Please try again, use /compact, or use /new to start a fresh session.' +
       '\n\nTry starting a fresh session or using a model with a larger context window.',
     "⚠️ Agent couldn't generate a response. Please try again.",
@@ -156,8 +188,9 @@ describe('automatic error retry display projection', () => {
     expect(projected[0].content).toEqual([partial]);
   });
 
-  it('leaves timeout diagnostics and longer authored text outside fixed retry copy', () => {
-    expect(isKnownAutomaticRetryFailureCopy('Auto-compaction timed out before the next model request. Try again or run /compact.')).toBe(false);
+  it('leaves general timeout diagnostics and longer authored text outside fixed retry copy', () => {
+    expect(isKnownAutomaticRetryFailureCopy('Error: Auto-compaction timed out.')).toBe(false);
+    expect(isKnownAutomaticRetryFailureCopy('Your request timed out. Please try again.')).toBe(false);
     expect(isKnownAutomaticRetryFailureCopy("Agent couldn't generate a response. Please try again. This is an example.")).toBe(false);
   });
 

@@ -20,6 +20,7 @@ const LOOP = 'runPreparedEmbeddedLoop';
 const MARKER = 'settledToolContinuation';
 const STARTED = 'settledToolContinuationStarted';
 const FIRST_ATTEMPT = 'settledToolContinuationFromFirstAttempt';
+const EARLIER_FAILURES = 'earlierToolFailuresAreSettled';
 const BUILT_IN_IMPORT = 'import { n as isBuiltInOpenClawAgentHarness } from "./builtin-openclaw-Ci5YBsOb.mjs";';
 
 const runOptions = `resumedSettledToolTurn: terminalRetryState.${STARTED} === true,
@@ -27,6 +28,46 @@ const runOptions = `resumedSettledToolTurn: terminalRetryState.${STARTED} === tr
   attemptNumber: runRetryBudget.attemptsDispatched,
   canContinueSettledTools: !isRunRetryBudgetExhausted(runRetryBudget),
   delegatedSettledToolReply: terminalRetryState.delegatedSettledToolReply`;
+// Native settlement matches the last tool batch. An older failed result needs its own call/result proof.
+const proveEarlierToolFailures = `function ${EARLIER_FAILURES}(attempt) {
+  const failures = attempt.toolMetas.filter(meta => meta.isError === true);
+  if (failures.length === 0) return true;
+  if (failures.some(failure => failure.replaySafe !== true)) return false;
+  if (new Set(attempt.toolMetas.map(entry => entry.toolCallId)).size !== attempt.toolMetas.length) return false;
+  const history = attempt.messagesSnapshot ?? [];
+  const userIndex = history.findLastIndex(message => message.role === "user");
+  if (userIndex < 0) return false;
+  const calls = new Map();
+  for (let index = userIndex + 1; index < history.length; index++) {
+    const message = history[index];
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const callBlock of message.content) {
+        if (callBlock?.type !== "toolCall" || typeof callBlock.id !== "string" || !callBlock.id) continue;
+        const uniqueCall = !calls.has(callBlock.id) && typeof callBlock.name === "string" && callBlock.name;
+        calls.set(callBlock.id, uniqueCall ? { name: callBlock.name, start: index } : null);
+      }
+    } else if (message.role === "toolResult") {
+      const storedCall = calls.get(message.toolCallId);
+      if (!storedCall || storedCall.name !== message.toolName || storedCall.result !== void 0) {
+        calls.set(message.toolCallId, null);
+        continue;
+      }
+      storedCall.result = index;
+      storedCall.isError = message.isError;
+    }
+  }
+  const latestSuccessByName = new Map();
+  for (const candidate of attempt.toolMetas) {
+    const succeededCall = calls.get(candidate.toolCallId);
+    if (candidate.isError !== false || succeededCall?.isError !== false || succeededCall.name !== candidate.toolName) continue;
+    latestSuccessByName.set(succeededCall.name, Math.max(latestSuccessByName.get(succeededCall.name) ?? -1, succeededCall.start));
+  }
+  return failures.every(failedTool => {
+    const failedCall = calls.get(failedTool.toolCallId);
+    return failedCall?.isError === true && failedCall.name === failedTool.toolName &&
+      (latestSuccessByName.get(failedCall.name) ?? -1) > failedCall.result;
+  });
+}`;
 const selectContinuation = `const noCompactionInRun = initial.attemptCompactionCount === 0 && input.terminalBase.contextRecoveryState.autoCompactionCount === 0;
 const priorDelegatedToolReply = input.finalization.delegatedSettledToolReply;
 const sameDelegatedToolTurn = priorDelegatedToolReply &&
@@ -37,7 +78,7 @@ const sameDelegatedToolTurn = priorDelegatedToolReply &&
 const currentBatch = prompt && resolveSettledToolBatchEvidence(attempt);
 const toolsProvenSettled = currentBatch?.allToolsProvenSettled && currentBatch.failedToolNames.size === 0 &&
   !currentBatch.parkedCodeModeRun && !attempt.lastToolError &&
-  attempt.toolMetas.every(tool => tool.isError !== true && tool.asyncStarted !== true && tool.codeModeSuspended !== true);
+  attempt.toolMetas.every(tool => tool.asyncStarted !== true && tool.codeModeSuspended !== true) && ${EARLIER_FAILURES}(attempt);
 const emptyWithoutNewTools = attempt.toolMetas.length === 0 && attempt.itemLifecycle.startedCount === 0 &&
   attempt.itemLifecycle.activeCount === 0 && attempt.itemLifecycle.completedCount === 0 &&
   isCurrentAttemptReplaySafe(attempt) && !hasAttemptTerminalState(attempt) &&
@@ -111,6 +152,8 @@ function editOwner(source, owner, edit) {
 function verifyCurrent(source, raw = true) {
   if (raw && source.split(BUILT_IN_IMPORT).length !== 2)
     throw new Error('settled-tool continuation requires the built-in harness binding from patch 046');
+  if (canonicalHelper(functionRange(source, EARLIER_FAILURES).text) !== canonicalHelper(proveEarlierToolFailures))
+    throw new Error('settled-tool continuation must verify earlier failed and later successful tool results');
   const compare = value => canonicalHelper(`function seam(){${value}}`);
   const aliases = /\b(isBuiltInOpenClawAgentHarness|resolveReplyExpectation|isCurrentAttemptReplaySafe|hasAttemptTerminalState|countSettledTurnDeliveryPayloads|resolveSettledToolBatchEvidence|resolveReasoningOnlyRetryInstruction|resolveEmptyResponseRetryInstruction|isRunRetryBudgetExhausted|isDelegatedReplyRetryRun|resolveSourceReplyDelivery|isEmbeddedRunTerminalInterrupted|resolveCurrentAttemptAssistant|resolveFinalAssistantVisibleText|isTerminalAssistantError|CONTINUATION_PROMPT)\d+\b/g;
   const matches = (actual, expected) => compare(actual.replace(aliases, '$1')) === compare(expected);
@@ -191,7 +234,9 @@ function transform(source) {
     return replace(selected, /if \(!assertFinalizationActive\) throw new Error\("admitted run authority is no longer active"\);/u,
       `$&\n\t${admitContinuation}`);
   });
-  const terminal = editOwner(prepared, TERMINAL, text => {
+  const withEarlierFailureProof = replace(prepared, /async function prepareTerminalWithSettledTurnFinalization\(/u,
+    `${proveEarlierToolFailures}\n$&`);
+  const terminal = editOwner(withEarlierFailureProof, TERMINAL, text => {
     const facts = replace(text, /(const terminalFacts = \{\r?\n\t\t)payloadCount,/u,
       `$1payloadCount: ${replyPayloadCount('input')},`);
     const selected = replace(facts,

@@ -86,7 +86,7 @@
 | 当前规则 | 目标版本逐项复核 | 需确认不触发续跑的场景 |
 | --- | --- | --- |
 | 连续相同工具失败 `openclaw_repeated_tool_error` | 触发原生重复工具失败保护，检查同一 run 最后一条 assistant 的 `stopReason:error` 与该 `errorCode`，以及 `runtimeServices.executionFailure` 返回的精确身份与错误码。确认续跑沿用原会话但不原样重试失败调用。 | 原生在同一 run 通过改变方案恢复、单次工具失败、较早 attempt 的错误、旧 run，或用户和助手正文引用同一报错。 |
-| 上下文溢出 `context_overflow` | 分别以模型 HTTP 400 `context_length_exceeded` 和工具结果后的[本地预算预检](#工具轮预检后压缩摘要为空)触发。原生恢复后仍失败时，核对 `phase:error`、`executionSettled:true`、`livenessState:blocked`、`errorObservation.failoverReason:context_overflow`，以及同轮 `executionFailure` 的精确身份和错误码为 `null`、`context_overflow` 或 `context_length_exceeded` 时的映射。 | 只有 HTTP 状态、报错正文或 `agent.wait` 失败；普通压缩失败、原生压缩已恢复、取消、超时或压缩后会话身份变更。 |
+| 上下文溢出 `context_overflow` | 分别以模型 HTTP 400 `context_length_exceeded` 和工具结果后的[本地预算预检](#工具轮预检后压缩摘要为空)触发。核对整轮失败的 `phase:error`、`executionSettled:true`、`livenessState:blocked` 和结构化溢出原因。另测没有结构化原因且刚好匹配固定预检压缩提示的阻塞事件，核对同轮 `executionFailure` 的精确身份与错误码映射。 | 只有 HTTP 状态、报错正文或 `agent.wait` 失败。普通压缩失败、原生压缩已恢复、取消、超时或压缩后会话身份变更。 |
 | 会话读取许可失效 `session_reader_not_current` | 核对 `Session reader operation is no longer current` 及其已知前缀、包装。若只有 `chat.error`，以精确 `agent.wait` 已结束失败及 `sessions.describe` 的 SID、revision、`lastRunId` 补证；`executionFailure` 身份匹配且无结构化错误码时，核对当前分支最后的原始输入幂等键与其后同 run 的 `run-failed-before-reply` 精确回执。续跑仍关联原始输入。 | 只有错误气泡，缺原输入或原生自定义回执，历史正文伪装成回执，或较新输入、分支和 run 已接管。 |
 | 会话历史索引重建 `session_transcript_projection_rebuilding` | 核对本轮实时整轮失败的 `error` 精确为 `Session transcript projection is rebuilding: <sessionId>`，其中 SID 与本轮一致。若目标版增加原生恢复，分别验证原 run 恢复和原生仍以该错误结算。后者走共用额度，同一前驱只准入一个后继。 | 读取历史窗口变化 `Session transcript history window changed: <sessionId>`、其他 SID、普通历史查询失败、未结算、让出、超时或旧 run 被替换。 |
 | 原生补答耗尽 `reply_generation_exhausted` | 用普通桌面聊天重放 HTTP 200、可见内容为空且 `stopReason:stop` 的模型响应。隔离样例显式使用小额非零重试预算并按额度耗尽原生补答，核对同一 run 的已结算失败发布 `stopReason:error` 和结构化耗尽标记。用目标安装包的 Gateway 和 Main 联合验证同一物理会话的后继派发、成功后隐藏中间错误，以及原生诊断保留。 | 泛化失败文案、未联系模型的失败、尚未耗尽的空尝试、正常静默、取消和超时。 |
@@ -98,9 +98,20 @@
       沿用同一额度、未知 ACK 占用额度、Stop／新输入取消未派发后继及 Goal 单后继。
       成功仅隐藏匹配的中间报错和内部反馈，保留原失败回执及已有成果，额度耗尽展示
       最后一次实际失败。
+- [ ] 使用缺省设置在普通桌面聊天和普通原生子代理各重放 20 次。桌面启动实际 Electron 主进程、
+      preload 和聊天界面。在隔离用户目录用输入框发送一条正常任务，再从同一聊天发送触发工具后
+      空答的下一条，让回环模型端点按实际收到的续跑请求决定在第 20 次返回答复或保持空答。
+      同时核对界面显示的重试序号、模型端收到的请求和原生整轮回执，确认重开会话后仍只展示
+      对应的最终结果。另覆盖 Stop 确认后的新输入、前驱尚未释放执行槽及结束时间先于最终通知
+      的情况。记录原生运行数、实际聊天与压缩请求数、退避时间和已执行的工具次数。
+- [ ] 省略前端的最终重试通知并重放成功和耗尽。核对同一运行的整轮时间和 `Final` 决议
+      能结束重试进度，`Pending` 失败保持等待。用暂态失败产生结束时间的例子核对
+      `agent.wait` 的确切终态/Runtime Services 对证，原生排队输入若纳入则先核对
+      可读回的准入与出队归属。
 - [ ] 主会话续跑成功后分别检查实时通知、重读历史和仅收到后继已完成回执的界面。
       最后一种回放省略实时重试通知，使用后继回执自带的前驱 run ID 和原生整轮结算时间。
-      核对本地发送错误和原生失败回执均按对应 run 隐藏，其他运行的报错与最终失败仍可见。
+      原生两种补答耗尽提示分别放在相邻及分隔的历史位置，核对界面补读完整链后隐藏对应失败。
+      本地发送错误也按对应 run 隐藏，其他运行的报错、工具结果与最终失败仍可见。
 
 若以 `v2026.11.7` 为目标，优先核对两处源码差异。`reply-turn-admission-lifecycle.ts` 有
 `Session reader operation is no longer current. Retry the turn.` 分支，当前精确匹配不接受
@@ -123,7 +134,11 @@
 整段对话摘要返回有效文本，独立的工具轮前缀摘要连续三次返回 HTTP 200 空正文。原生取消
 压缩，未发起下一次聊天模型请求，并以相同物理 SID/revision 发布 `context_overflow` 的
 已结算终态。精确 `executionFailure` 返回 `identityMatched:true`、`errorCode:null`，匹配现有
-JustDo 续跑规则。这组隔离证据无法定位现场在错误读回、规则匹配或派发前复核的哪一步停止。
+JustDo 续跑规则。另一条原生结算路径会发布固定预检失败提示和 `livenessState:blocked`，
+并省略 `errorObservation`。升级时分别回放这两种已结算形态，覆盖普通 `chat.send`
+和后继 `agent`，核对 Main 能从实时终态或精确 wait 读回取得续跑依据。
+另测只有压缩阶段超时的固定提示，以及带原生整轮超时字段的对照。丢失实时终态时，部分
+阻塞运行的 `agent.wait` 只有失败和结束时间，须用 Runtime Services 的整轮观察补证。
 
 - [ ] 验证同一工具链的软、硬两种边界。锁定旧包用 30,000 token 模型窗口时，原生估算
       28,813 token、预留后水位 22,500 token，工具完成后仍拦截普通请求。卸掉 044 前，

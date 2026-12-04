@@ -880,11 +880,12 @@ export class JustDoChatElement extends LitElement {
       sessionKey: ctrl?.state.sessionKey ?? sourceActiveTurn?.sessionKey ?? '',
       nativeSessionId: ctrl?.state.currentSessionId ?? ctrl?.state.transcript.sessionId ?? sourceActiveTurn?.sessionId ?? null,
     };
+    this.automaticErrorRetry.refreshSettledChain(retryBinding, this.runTimings);
     const hiddenRetryRunIds = this.automaticErrorRetry.hiddenRuns(
       retryBinding, sourcePersistedMessages, sourceActiveTurn, this.runTimings,
     );
     const activeFailure = sourceActiveTurn !== null && isRetryFailureTurn(sourceActiveTurn);
-    const observedRetry = this.automaticErrorRetry.progress(retryBinding, hiddenRetryRunIds);
+    const observedRetry = this.automaticErrorRetry.progress(retryBinding, hiddenRetryRunIds, this.runTimings);
     const retryProgress = sourceActiveTurn && !activeFailure && observedRetry?.phase === AutomaticErrorRetryPhase.Eligible
       ? undefined : observedRetry;
     const retryUncertain = retryProgress?.phase === AutomaticErrorRetryPhase.Unknown ||
@@ -892,7 +893,7 @@ export class JustDoChatElement extends LitElement {
     const retryBusy = Boolean(retryProgress) && !retryUncertain;
     const holdCutoffNotice = this.waitForOutputCutoffReply(sourceActiveTurn);
     const checkingRuns = this.automaticErrorRetry.hydrating
-      ? this.automaticErrorRetry.checkingRuns(retryBinding, sourcePersistedMessages, sourceActiveTurn)
+      ? this.automaticErrorRetry.checkingRuns(retryBinding, sourcePersistedMessages, sourceActiveTurn, this.runTimings)
       : undefined;
     const checkingActiveFailure = sourceActiveTurn !== null && activeFailure &&
       !hiddenRetryRunIds.has(sourceActiveTurn.runId) && checkingRuns?.has(sourceActiveTurn.runId) === true;

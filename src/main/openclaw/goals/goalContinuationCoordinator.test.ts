@@ -385,6 +385,11 @@ describe('independent execution policy composition', () => {
     expect(harness.coordinator.adoptTechnicalRun(
       sessionId, 'pre-start-failure', 'technical-run', nativeIdentity.sessionId, nativeIdentity.lifecycleRevision, true,
     )).toBe(false);
+    harness.coordinator.confirmStop(sessionId);
+    expect(harness.coordinator.adoptTechnicalRun(
+      sessionId, 'pre-start-failure', 'technical-run', nativeIdentity.sessionId, nativeIdentity.lifecycleRevision, true,
+    )).toBe(true);
+    expect(harness.coordinator.getSnapshot(sessionId)?.phase).toBe(GoalExecutionPhase.Stopped);
   });
 
   it('returns a definitely unsent technical successor to the deferred predecessor', async () => {

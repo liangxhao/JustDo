@@ -69,6 +69,26 @@ describe('exact native retry error code reader', () => {
     expect(await readAutomaticErrorRetryFailureCode({ request }, binding, receipt)).toBeNull();
   });
 
+  it('recognizes a settled budget preflight failure after native strips the overflow observation', () => {
+    const error = "Your request couldn't be completed: Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.";
+    const data = { phase: 'error', executionSettled: true, livenessState: 'blocked', error };
+    const read = (overrides: Record<string, unknown> = {}) =>
+      readNativeRetryFailureCode({ ...data, ...overrides }, binding.nativeSessionId);
+
+    expect(read()).toBe(CONTEXT_OVERFLOW_ERROR_CODE);
+    expect(read({ stopReason: 'error', error: error.split(' Completed tool actions')[0] })).toBe(CONTEXT_OVERFLOW_ERROR_CODE);
+    const compactionTimeout = error.replace('failed before', 'timed out before');
+    expect(read({ error: compactionTimeout })).toBe(CONTEXT_OVERFLOW_ERROR_CODE);
+    expect(read({ error: compactionTimeout, timeoutPhase: 'execution' })).toBeUndefined();
+    expect(read({ error: compactionTimeout, stopReason: 'timeout' })).toBeUndefined();
+    for (const other of [
+      { phase: 'finishing' }, { executionSettled: false }, { livenessState: undefined },
+      { aborted: true }, { yielded: true }, { timeoutPhase: 'compaction' }, { stopReason: 'restart' },
+      { errorObservation: { failoverReason: 'auth' } }, { error: `${error} Other failure.` },
+      { error: 'The whole run timed out.' },
+    ]) expect(read(other)).toBeUndefined();
+  });
+
   it.each([CONTEXT_OVERFLOW_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE])(
     'recovers %s after a matching settled wait when Runtime Services observed the native terminal', async code => {
       const { agentSeq: _agentSeq, ...remaining } = receipt;

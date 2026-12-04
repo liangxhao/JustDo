@@ -16,10 +16,18 @@ const runner = path.join(runtime, TARGET);
 const harness = path.join(runtime, 'dist/builtin-openclaw-Ci5YBsOb.mjs');
 const continuationPrompt = 'Continue the current task from the existing transcript, preserving completed work. If an action was interrupted, inspect its state before deciding whether to retry it. Do not restart the task or repeat completed actions.';
 
+type PriorTool = {
+  toolCallId: string;
+  toolName: 'read' | 'write';
+  isError: boolean;
+  replaySafe: boolean;
+  resultMissing?: boolean;
+};
+
 function fixture(toolName: 'read' | 'write', options: {
   outerBudgetAvailable?: boolean; progress?: boolean; failedToolResult?: boolean;
   delegatedRetries?: number; stopDuringRetry?: boolean; stopDuringDeliveryCheck?: boolean;
-  unavailableReplyInput?: boolean; disableTools?: boolean;
+  unavailableReplyInput?: boolean; disableTools?: boolean; priorTools?: PriorTool[];
 } = {}) {
   const sourceWithExhaustion = transformReplyResolution(fs.readFileSync(runner, 'utf8'), 'replyResolution', runner);
   const runnerSource = transform(transformCutoff(transformRetry(sourceWithExhaustion, 'loop'), 'runner'));
@@ -27,8 +35,13 @@ function fixture(toolName: 'read' | 'write', options: {
   const terminalAssistant = { role: 'assistant', stopReason: 'stop', content: [] };
   const answeredAssistant = { ...terminalAssistant, content: [{ type: 'text', text: 'Summary.' }] };
   const progress = options.progress ? [{ type: 'text', text: 'I will check the next file.' }] : [];
+  const priorTools = options.priorTools ?? [];
   const messagesSnapshot = [
     { role: 'user', content: 'Read the index and then the files it lists.', idempotencyKey: 'delegated-input' },
+    ...priorTools.flatMap(({ toolCallId, toolName, isError, resultMissing }) => [
+      { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: toolCallId, name: toolName }] },
+      ...(resultMissing ? [] : [{ role: 'toolResult', toolCallId, toolName, isError, content: [] }]),
+    ]),
     { role: 'assistant', stopReason: 'toolUse', content: [...progress, { type: 'toolCall', id: 'index', name: toolName }] },
     { role: 'toolResult', toolCallId: 'index', toolName, isError: options.failedToolResult,
       content: [{ type: 'text', text: 'other.txt' }] },
@@ -40,8 +53,8 @@ function fixture(toolName: 'read' | 'write', options: {
     currentAttemptAssistant: terminalAssistant,
     currentAttemptCompletedAssistant: terminalAssistant,
     assistantTexts: progress.map(block => block.text),
-    itemLifecycle: { startedCount: 1, activeCount: 0, completedCount: 1 },
-    toolMetas: [{ toolCallId: 'index', toolName, replaySafe: replayMetadata.replaySafe }],
+    itemLifecycle: { startedCount: 1 + priorTools.length, activeCount: 0, completedCount: 1 + priorTools.length },
+    toolMetas: [...priorTools, { toolCallId: 'index', toolName, replaySafe: replayMetadata.replaySafe }],
     replayMetadata,
     messagesSnapshot,
   };
@@ -76,7 +89,8 @@ function fixture(toolName: 'read' | 'write', options: {
       'hasComposedVisibleAnswerAfterSettledTools', 'countSettledTurnDeliveryPayloads',
       'readDelegatedReplyUserEntryId',
     ].map(name => functionRange(harnessSource, name).text),
-    ...['resolveConfiguredReplyRetryLimit', 'isDelegatedReplyRetryRun'].map(name => functionRange(runnerSource, name).text),
+    ...['resolveConfiguredReplyRetryLimit', 'isDelegatedReplyRetryRun', 'earlierToolFailuresAreSettled']
+      .map(name => functionRange(runnerSource, name).text),
     functionRange(runnerSource, 'resolveSettledTurnFinalizationRequest').text,
     ...[PREPARE, TERMINAL].map(name => `async ${functionRange(runnerSource, name).text}`),
     `({ prepare: ${PREPARE}, terminal: ${TERMINAL}, readEntry: readDelegatedReplyUserEntryId })`,
@@ -358,6 +372,43 @@ describe.skipIf(!required && !fs.existsSync(runner))('native post-tool empty-sto
     const terminal = await run.terminal(await run.prepare({ ...second, newTool: false, toolUse: true }));
     expect(terminal).toMatchObject({ action: 'complete', replyGenerationExhausted: false });
     expect(run.installPrompt).toHaveBeenCalledOnce();
+  });
+
+  const failedRead: PriorTool = { toolCallId: 'failed', toolName: 'read', isError: true, replaySafe: true };
+  const laterRead: PriorTool = { toolCallId: 'later', toolName: 'read', isError: false, replaySafe: true };
+
+  it('continues a blank reply after a proven earlier read failure and later successful work', async () => {
+    const run = fixture('write', { priorTools: [failedRead, laterRead] });
+
+    expect(await run.terminal(await run.prepare())).toEqual({ action: 'retry' });
+    expect(run.installPrompt.mock.calls[0]).toContain(continuationPrompt);
+    expect(run.summarize).not.toHaveBeenCalled();
+    expect(await run.terminal(await run.prepare({ newTool: false })))
+      .toMatchObject({ action: 'complete', replyGenerationExhausted: true });
+  });
+
+  it('uses the delegated budget after a proven earlier read failure and later successful work', async () => {
+    const run = fixture('write', { priorTools: [failedRead, laterRead], delegatedRetries: 2 });
+
+    expect(await run.terminal(await run.prepare())).toEqual({ action: 'retry', subagentEmptyResponseRetry: true });
+    expect(await run.terminal(await run.prepare({ newTool: false }))).toEqual({ action: 'retry', subagentEmptyResponseRetry: true });
+    expect(await run.terminal(await run.prepare({ newTool: false, answered: true })))
+      .toMatchObject({ action: 'complete', payloadCount: 1 });
+    expect(run.installPrompt.mock.calls).toEqual([[continuationPrompt], [continuationPrompt]]);
+    expect(run.wait.mock.calls.map(([ms]) => ms)).toEqual([5_000, 10_000]);
+    expect(run.summarize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'a missing saved result', priorTools: [{ ...failedRead, resultMissing: true }, laterRead] },
+    { name: 'an earlier success', priorTools: [laterRead, failedRead] },
+    { name: 'a reused call identity', priorTools: [failedRead, { ...laterRead, toolCallId: failedRead.toolCallId }] },
+    { name: 'possible side effects', priorTools: [{ ...failedRead, replaySafe: false }, laterRead] },
+  ])('keeps native handling for an earlier tool failure with $name', async ({ priorTools }) => {
+    const run = fixture('write', { priorTools });
+
+    expect(await run.terminal(await run.prepare())).toMatchObject({ action: 'complete', replyGenerationExhausted: false });
+    expect(run.installPrompt).not.toHaveBeenCalled();
   });
 
   it('does not carry a failed saved tool result as proof of successful work', async () => {

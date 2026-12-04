@@ -1,3 +1,4 @@
+import { PREFLIGHT_COMPACTION_FAILURE_COPIES } from '../../../plugins/extensions/runtime-services/contracts/execution-failure-copy';
 import { FAILED_RUN_MESSAGE_FLAG, FAILED_RUN_MESSAGE_ID, isFailedRunMessage } from './runFailureDisplay';
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -9,14 +10,12 @@ const contextOverflowCopy =
   `${shortContextOverflowCopy}. Try /reset (or /new) to start a fresh session, or use a larger-context model.`;
 const readerErrorCopy = 'Session reader operation is no longer current';
 const missingReplyCopy = "Agent couldn't generate a response. Please try again.";
-const preflightCompactionCopy = 'Auto-compaction failed before the next model request. Try again or run /compact.';
 const sideEffectCaution = ' Completed tool actions were not replayed; verify their effects before retrying.';
 const nativeRetryFailureEnvelopes = [
   'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
   contextOverflowCopy,
   contextOverflowCopy + sideEffectCaution,
-  preflightCompactionCopy,
-  preflightCompactionCopy + sideEffectCaution,
+  ...PREFLIGHT_COMPACTION_FAILURE_COPIES,
   'Auto-compaction could not recover this turn. I kept this conversation mapped to the current session. Please try again, use /compact, or use /new to start a fresh session.' +
     '\n\nTry starting a fresh session or using a model with a larger context window.',
   'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',

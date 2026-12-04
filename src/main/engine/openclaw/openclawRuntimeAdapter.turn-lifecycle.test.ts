@@ -242,6 +242,39 @@ test('does not grant a trailing terminal receipt to a replacement Gateway client
   expect(adapter.getRunTerminalReceipt(turn.runId)).toBeNull();
 });
 
+test.each(['finished', 'stopping', 'different-input'] as const)(
+  'uses the new desktop receipt to retire only a finished previous Stop (%s)', async stop => {
+    const { store } = createEmptyStore();
+    const turn = createSessionTurn({ gatewaySessionId: 'native-1' });
+    const adapter = new OpenClawRuntimeAdapter({ ...store, getLatestSessionRun: () => ({
+      clientTurnId: stop === 'different-input' ? 'other' : turn.runId,
+      state: 'running',
+    }) }, {});
+    const internals = adapter as unknown as {
+      gatewayClient: GatewayClientLike;
+      preparedNativeSessions: Map<string, { gatewaySessionId: string }>;
+      stoppedSessions: Map<string, number>;
+      stopSessionPromises: Map<string, Promise<void>>;
+    };
+    const request = vi.fn(async () => ({ session: { key: turn.sessionKey,
+      sessionId: turn.gatewaySessionId, lifecycleRevision: 'revision', activeRunIds: [] } }));
+    internals.gatewayClient = { request } as unknown as GatewayClientLike;
+    internals.preparedNativeSessions.set(turn.sessionId, { gatewaySessionId: 'native-1' });
+    internals.stoppedSessions.set(turn.sessionId, Date.now());
+    if (stop === 'stopping') internals.stopSessionPromises.set(turn.sessionId, Promise.resolve());
+
+    await adapter.armAutomaticErrorRetry(turn.sessionId, turn.runId);
+
+    if (stop === 'finished') {
+      expect(adapter.getAutomaticErrorRetry(turn.sessionId)).toMatchObject({ phase: 'eligible', maxContinuations: 20 });
+      expect(request).toHaveBeenCalledOnce();
+    } else {
+      expect(adapter.getAutomaticErrorRetry(turn.sessionId)).toBeNull();
+      expect(request).not.toHaveBeenCalled();
+    }
+  },
+);
+
 test.each(['first-event', 'retired-turn', 'retired-pending', 'changed-revision', 'pending-wait', 'stopped', 'restarted', 'wait-failed'] as const)(
   'verifies a native chat dispatch failure before offering retry (%s)', async scenario => {
     if (scenario === 'retired-pending') vi.useFakeTimers();

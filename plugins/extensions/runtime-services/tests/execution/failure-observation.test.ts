@@ -17,6 +17,11 @@ const failed = { message: { role: 'assistant', stopReason: 'error', errorCode: '
 const endedAt = 2500;
 const settledError = { phase: 'error', executionSettled: true, stopReason: 'error', endedAt, error: 'secret provider body' };
 const contextOverflow = { livenessState: 'blocked', errorObservation: { failoverReason: 'context_overflow' } };
+const compactionFailure = {
+  livenessState: 'blocked',
+  stopReason: undefined,
+  error: 'Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
+};
 const { lifecycleRevision: _revision, ...eventIdentity } = identity;
 const nativeLifecycle = { ...eventIdentity, stream: 'lifecycle', seq: 2, lifecycleGeneration: 'native-generation' };
 const digest = (value: string) => createHash('sha256').update(normalizeExecutionFailureCopy(value) ?? '').digest('hex');
@@ -94,6 +99,8 @@ describe('narrow native execution failure observation', () => {
   it.each([
     ['reply_generation_exhausted', { replyGenerationExhausted: true }],
     ['context_overflow', contextOverflow],
+    ['context_overflow', compactionFailure],
+    ['context_overflow', { ...compactionFailure, error: compactionFailure.error.replace('failed before', 'timed out before') }],
   ] as const)('returns the exact %s terminal classification without depending on a readable transcript', async (code, fields) => {
     const observation = registeredObservation();
     vi.mocked(readVisibleSessionTranscriptMessageEntries).mockRejectedValue(new Error('Transcript unavailable'));
@@ -104,7 +111,8 @@ describe('narrow native execution failure observation', () => {
     expect(await observation.request({ ...identity, endedAt: endedAt + 1, stopReason: 'error' })).toHaveBeenCalledExactlyOnceWith(true, {
       ...identity, identityMatched: true, errorCode: null, terminalFailureCode: code,
     });
-    const errorFingerprint = digest(`Error: Your request couldn't be completed: ⚠️ ${settledError.error}`);
+    const failure = 'error' in fields ? fields.error : settledError.error;
+    const errorFingerprint = digest(`Error: Your request couldn't be completed: ⚠️ ${failure}`);
     expect(await observation.request({ ...identity, endedAt: endedAt + 1, errorFingerprint })).toHaveBeenCalledExactlyOnceWith(true, {
       ...identity, identityMatched: true, errorCode: null, terminalFailureCode: code,
     });

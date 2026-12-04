@@ -179,9 +179,9 @@ import type {
   GatewayRequestOptions,
 } from '../types';
 import type { AutomaticErrorRetryBinding, AutomaticErrorRetryWaitReceipt } from './automaticErrorRetry/coordinator';
-import { isPreflightCompactionFailureHint, isSessionReaderErrorHint, readNativeRetryFailureCode } from './automaticErrorRetry/failureCode';
+import { hasObservedRetryTerminalFailure, isSessionReaderErrorHint, readNativeRetryFailureCode } from './automaticErrorRetry/failureCode';
 import { AutomaticErrorRetryHost } from './automaticErrorRetry/host';
-import { AutomaticErrorRetryLifecycle } from './automaticErrorRetry/lifecycle';
+import { AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS, AutomaticErrorRetryLifecycle } from './automaticErrorRetry/lifecycle';
 import { logSessionReaderRecovery } from './automaticErrorRetry/sessionReaderRecoveryLog';
 import { ExecutionSuccessorClaims } from './executionSuccessorClaims';
 import { type GatewaySubagent, listGatewaySubagents, SUBAGENT_STATUSES } from './subagentGateway';
@@ -189,13 +189,16 @@ import { type GatewaySubagent, listGatewaySubagents, SUBAGENT_STATUSES } from '.
 type NativeWaitResult = {
   runId?: string;
   status?: string;
+  startedAt?: number;
   endedAt?: number;
+  providerStarted?: boolean;
   stopReason?: string;
   error?: string;
   pendingError?: boolean;
   yielded?: boolean;
   livenessState?: string;
   timeoutPhase?: string;
+  terminalReceipt?: unknown;
 };
 
 function isFinishedWait(result: NativeWaitResult | undefined, runId: string): result is NativeWaitResult & { endedAt: number } {
@@ -2976,18 +2979,23 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     const sessionId = this.resolveSessionIdBySessionKey(binding.sessionKey);
     const receipt = this.runTerminalReceipts.get(event.runId)!;
     if (sessionId && !admitted) this.confirmRetiredUnknownAdmission(sessionId, event.runId);
-    const executionTiming = readRunExecutionTiming(event.data.startedAt, event.data.endedAt);
-    if (sessionId && executionTiming) {
-      try {
-        this.store.recordSessionRunExecutionTiming(sessionId, event.runId, executionTiming);
-      } catch {
-        coworkLog('WARN', 'OpenClawRuntime', 'Failed to persist run execution timing', { sessionId, runId: event.runId });
-      }
-    }
+    if (sessionId) this.recordNativeExecutionTiming(sessionId, event.runId, event.data);
     if (sessionId) this.automaticErrorRetryHost.observeSettled(sessionId, receipt);
     else this.automaticErrorRetryHost.coordinator.observeSettled(receipt);
     while (this.runTerminalReceipts.size > 100) {
       this.runTerminalReceipts.delete(this.runTerminalReceipts.keys().next().value!);
+    }
+  }
+
+  private recordNativeExecutionTiming(
+    sessionId: string, runId: string, result: { startedAt?: unknown; endedAt?: unknown },
+  ): void {
+    const executionTiming = readRunExecutionTiming(result.startedAt, result.endedAt);
+    if (!executionTiming) return;
+    try {
+      this.store.recordSessionRunExecutionTiming(sessionId, runId, executionTiming);
+    } catch {
+      coworkLog('WARN', 'OpenClawRuntime', 'Failed to persist run execution timing', { sessionId, runId });
     }
   }
 
@@ -3495,6 +3503,16 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   // ─── Public API ─────────────────────────────────────────────────────────
 
   armAutomaticErrorRetry(sessionId: string, clientTurnId: string): Promise<void> {
+    if (this.stoppedSessions.has(sessionId) && !this.stopSessionPromises.has(sessionId) &&
+        !this.activeTurns.has(sessionId) && !this.pendingTurnStarts.has(sessionId) &&
+        !this.unknownSessionRuns.has(sessionId)) {
+      const timing = this.store.getLatestSessionRun(sessionId);
+      // The workspace has already registered this explicit input. Retire the
+      // previous Stop's display cooldown before the new input contacts Gateway.
+      if (timing?.clientTurnId === clientTurnId && timing.state === 'running' &&
+          timing.acceptedAt === undefined && (timing.rootRunId ?? clientTurnId) === clientTurnId &&
+          !this.isRecentTerminalRun(clientTurnId)) this.stoppedSessions.delete(sessionId);
+    }
     return this.automaticErrorRetryHost.arm(sessionId, clientTurnId,
       this.preparedNativeSessions.get(sessionId)?.gatewaySessionId);
   }
@@ -3573,8 +3591,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   private async verifyRetryChatFailure(sessionId: string, event: NormalizedChatEvent): Promise<void> {
     const readerFailure = isSessionReaderErrorHint(event.errorMessage);
     const failureCopy = normalizeExecutionFailureCopy(event.errorMessage);
-    if ((!readerFailure && !isKnownAutomaticRetryFailureCopy(failureCopy) &&
-        !isPreflightCompactionFailureHint(failureCopy)) || !event.runId) return;
+    if ((!readerFailure && !isKnownAutomaticRetryFailureCopy(failureCopy)) || !event.runId) return;
     const { runId } = event;
     const log = (check: Parameters<typeof logSessionReaderRecovery>[1]) => {
       if (readerFailure) logSessionReaderRecovery({ sessionId, runId }, check);
@@ -3605,8 +3622,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     if (!isCurrent()) return log({ stage, outcome: 'candidate_changed' });
 
     try {
-      const result = await this.readRetrySettlementHint<Record<string, unknown>>(client, runId, isCurrent, !readerFailure);
+      const result = await this.readRetrySettlementHint(client, runId, binding, isCurrent, !readerFailure, failureCopy);
       if (!isCurrent()) return log({ stage, outcome: 'candidate_changed' });
+      if (!result) return log({ stage, outcome: 'terminal_unconfirmed' });
       if (result.runId === runId && result.pendingError === true) return log({ stage, outcome: 'terminal_pending' });
       if (result.runId === runId && (result.yielded === true ||
           (result.stopReason !== undefined && result.stopReason !== 'error'))) {
@@ -3636,6 +3654,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       log({ stage, outcome: 'verified',
         providerStarted: typeof result.providerStarted === 'boolean' ? result.providerStarted : undefined,
       });
+      this.recordNativeExecutionTiming(sessionId, runId, result);
       await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({
         runId, sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
         lifecycleGeneration: turn?.lifecycleGeneration ?? event.lifecycleGeneration, executionSettled: true,
@@ -3649,16 +3668,36 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     }
   }
 
-  private async readRetrySettlementHint<T extends {
-    runId?: unknown; status?: unknown; pendingError?: unknown; endedAt?: unknown;
-  }>(client: GatewayClientLike, runId: string, isCurrent: () => boolean, allowPendingRead: boolean): Promise<T> {
-    const read = () => client.request<T>('agent.wait', { runId, timeoutMs: 0 }, { timeoutMs: allowPendingRead ? 3_000 : 4_000 });
-    const result = await read();
-    if (!allowPendingRead || result.runId !== runId || !isCurrent() ||
-      (result.pendingError !== true && result.status !== 'pending' &&
-        !(result.status === 'timeout' && result.endedAt === undefined))) return result;
-    await new Promise(resolve => setTimeout(resolve, 250));
-    return isCurrent() ? read() : result;
+  private async readRetrySettlementHint(
+    client: GatewayClientLike, runId: string,
+    binding: { sessionKey: string; nativeSessionId: string | null; lifecycleRevision?: string | null },
+    isCurrent: () => boolean, allowPendingRead: boolean, chatFailureCopy?: string,
+  ): Promise<NativeWaitResult | undefined> {
+    const result = await client.request<NativeWaitResult>('agent.wait', { runId, timeoutMs: 0 },
+      { timeoutMs: allowPendingRead ? 3_000 : 4_000 });
+    if (!allowPendingRead || result.runId !== runId || !isCurrent()) return result;
+    const pending = result.pendingError === true || result.status === 'pending' ||
+      (result.status === 'timeout' && result.endedAt === undefined);
+    const knownFailure = result.status === 'error' &&
+      (isKnownAutomaticRetryFailureCopy(chatFailureCopy) ||
+        isKnownAutomaticRetryFailureCopy(normalizeExecutionFailureCopy(result.error)));
+    if (!pending && !knownFailure) return result;
+    const waited = pending
+      ? await client.request<NativeWaitResult>('agent.wait', { runId, timeoutMs: AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS },
+        { timeoutMs: AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS + 2_000 })
+      : result;
+    const unconfirmed = pending ? result : undefined;
+    if (!isFinishedWait(waited, runId) || !binding.nativeSessionId) return unconfirmed;
+    // A provisional failure can acquire an end time without a whole-run
+    // terminal. A blocked run may instead be attested by Runtime Services.
+    const receipt = waited.terminalReceipt;
+    if (isRecord(receipt) && receipt.runId === runId && receipt.sessionId === binding.nativeSessionId) return waited;
+    if (!isCurrent() || waited.status !== 'error' || waited.timeoutPhase || binding.lifecycleRevision === undefined)
+      return unconfirmed;
+    const confirmed = await hasObservedRetryTerminalFailure(client, {
+      sessionKey: binding.sessionKey, nativeSessionId: binding.nativeSessionId, lifecycleRevision: binding.lifecycleRevision,
+    }, runId, waited);
+    return confirmed && isCurrent() ? waited : unconfirmed;
   }
 
   /** A display final may already have retired the turn while its lifecycle event was lost. */
@@ -3720,7 +3759,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     try {
       if (!isCurrent()) return;
       const result = isFinishedWait(previousWait, runId) ? previousWait
-        : await this.readRetrySettlementHint<NativeWaitResult>(client, runId, isCurrent, true);
+        : await this.readRetrySettlementHint(client, runId, binding, isCurrent, true);
       if (!isCurrent() || !isFinishedWait(result, runId) ||
           result.stopReason === 'restart' || result.stopReason === 'superseded' ||
           (result.yielded === true && !isVerifiedPausedWait(result))) return;
@@ -3749,6 +3788,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         (result.stopReason === 'stop' && result.status !== 'ok');
       const status = aborted ? 'interrupted' : result.status === 'ok' ? 'completed' : 'failed';
       const stopReason = !aborted && (result.status === 'timeout' || result.timeoutPhase) ? 'timeout' : result.stopReason;
+      this.recordNativeExecutionTiming(sessionId, runId, result);
       await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({
         runId, sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
         lifecycleGeneration, executionSettled: true,
@@ -3943,10 +3983,12 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         if (!isCurrent()) return;
       }
       const result = observedFinalRunId
-        ? await this.readRetrySettlementHint<NativeWaitResult>(client, capturedRunId, isCurrent, true)
+        ? await this.readRetrySettlementHint(client, capturedRunId, {
+            sessionKey: capturedSessionKey, nativeSessionId, lifecycleRevision: retryMetadata?.lifecycleRevision,
+          }, isCurrent, true)
         : await client.request<NativeWaitResult>('agent.wait', { runId: capturedRunId, timeoutMs: 0 });
       if (!isCurrent()) return reconcileIfRetired(result);
-      if (result.runId !== turn.runId || result.pendingError === true) return;
+      if (!result || result.runId !== turn.runId || result.pendingError === true) return;
       if (retryMetadata && ((result.yielded !== true && !Number.isFinite(result.endedAt)) ||
         result.stopReason === 'restart' || result.stopReason === 'superseded')) return;
       if (retryMetadata && (!await verifyRetryIdentity() || !isCurrent())) return reconcileIfRetired(result);
@@ -4004,6 +4046,8 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         (result.stopReason === 'stop' && result.status !== 'ok');
       const stopReason = !aborted && (result.status === 'timeout' || result.timeoutPhase) ? 'timeout' : result.stopReason;
       this.confirmUnknownSessionRunAdmission(sessionId, turn);
+      if (verifiedRetryIdentity && result.yielded !== true && isFinishedWait(result, turn.runId))
+        this.recordNativeExecutionTiming(sessionId, turn.runId, result);
       if (this.unknownSessionRuns.get(sessionId)?.runId === turn.runId) {
         this.unknownSessionRuns.delete(sessionId);
       }

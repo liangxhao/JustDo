@@ -254,6 +254,164 @@ test.each(['live event', 'history read', 'run timings', 'settled successor'] as 
   }
 });
 
+test.each([false, true])('recovers both retry diagnostics from durable history with only the final timing (separated=%s)', async separated => {
+  const short = "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Please try again.";
+  const withTools = "Your request couldn't be completed: ⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying.";
+  const initial = receipt(Disposition.Final, Phase.Failed, 0);
+  const first = { ...initial.runs[0], disposition: Disposition.Superseded };
+  const second = { ...first, runId: 'retry-1', clientTurnId: 'retry-1', attempt: 1, predecessorRunId: first.runId };
+  const final = { ...second, runId: 'retry-2', clientTurnId: 'retry-2', attempt: 2, predecessorRunId: second.runId,
+    disposition: Disposition.Final };
+  const latest = { ...initial, attempt: 2, runs: [first, second, final] };
+  const get = vi.fn()
+    .mockResolvedValueOnce({ success: true, presentations: [initial] })
+    .mockResolvedValue({ success: true, presentations: [latest] });
+  const original = window.electron;
+  Object.defineProperty(window, 'electron', { configurable: true, value: {
+    ...original,
+    cowork: { ...original?.cowork, getAutomaticErrorRetry: get, onAutomaticErrorRetryChanged: () => () => {} },
+  } });
+  const controller = new ChatController();
+  try {
+    const nativeError = (runId: string, content: string, seq: number) => ({
+      role: 'custom', customType: 'run-failed-before-reply', display: true, content, timestamp: seq,
+      __openclaw: { id: runId + '-error', runId, seq },
+    });
+    const firstError = nativeError(first.runId, short, 4);
+    const secondError = nativeError(second.runId, withTools, 6);
+    const messages = [
+      { role: 'user', content: 'A different task', timestamp: 1, __openclaw: { id: 'earlier', seq: 1 } },
+      nativeError('unrelated', short, 2),
+      { role: 'user', content: 'The current task', timestamp: 3, __openclaw: { id: 'current', seq: 3 } },
+      firstError,
+      ...(separated ? [{ role: 'assistant', content: 'The file was saved.', timestamp: 5,
+        __openclaw: { id: 'saved', seq: 5, runId: second.runId } }] : []),
+      secondError,
+      { role: 'assistant', content: 'Task complete.', timestamp: 7,
+        __openclaw: { id: 'answer', seq: 7, runId: final.runId } },
+    ];
+    controller.state.sessionKey = 'justdo:product';
+    controller.state.connected = true;
+    controller.state.client = { generation: 1, stop() {}, request: async () => ({
+      messages, sessionId: final.nativeSessionId, hasMore: false,
+      sessionInfo: { sessionId: final.nativeSessionId, activeLeafEntryId: 'answer', activeRunIds: [] },
+    }) } as never;
+    await controller.loadHistory();
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.productSessionId = 'product';
+    chat.controller = controller;
+    document.body.append(chat);
+    const text = () => chat.shadowRoot?.textContent ?? '';
+    await vi.waitFor(() => {
+      expect(text().split(short)).toHaveLength(3);
+      expect(text()).toContain(withTools);
+    });
+
+    const timing: SessionRunTiming = {
+      id: 'final-timing', sessionId: 'product', clientTurnId: final.clientTurnId, rootRunId: final.runId,
+      automaticErrorRetry: final, startedAt: 6, endedAt: 7, state: 'completed',
+    };
+    chat.runTimings = [timing];
+    await chat.updateComplete;
+    expect(get).toHaveBeenCalledExactlyOnceWith('product');
+    expect(text()).toContain(withTools);
+    chat.runTimings = [{ ...timing, executionTiming: { startedAt: 6, endedAt: 7 } }];
+    await vi.waitFor(() => {
+      expect(text().split(short)).toHaveLength(2);
+      expect(text()).not.toContain(withTools);
+      expect(text()).toContain('Task complete.');
+    });
+    await controller.loadHistory();
+    await chat.updateComplete;
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(text().split(short)).toHaveLength(2);
+    expect(text()).not.toContain(withTools);
+    if (separated) expect(text()).toContain('The file was saved.');
+    expect(controller.getLoadedMessages()).toEqual(expect.arrayContaining([firstError, secondError]));
+  } finally {
+    controller.disconnect();
+    Object.defineProperty(window, 'electron', { configurable: true, value: original });
+  }
+});
+
+test.each(['completed', 'failed', 'running'] as const)('releases stale retry progress after the exact receipt while aggregate state is %s', async state => {
+  const prior = receipt(Disposition.Superseded, Phase.Running);
+  const first = { ...prior.runs[0], maxContinuations: 20 };
+  const successor = {
+    ...first, runId: 'successor', clientTurnId: 'successor', attempt: 20,
+    predecessorRunId: first.runId, disposition: Disposition.Pending,
+  };
+  const final = { ...successor, disposition: Disposition.Final };
+  const active = { ...prior, attempt: 20, maxContinuations: 20, runs: [first, successor] };
+  const get = vi.fn()
+    .mockResolvedValueOnce({ success: true, presentations: [active] })
+    .mockResolvedValue({ success: true, presentations: [{
+      ...active, revision: 0, phase: Phase.Failed, runs: [first, final],
+    }] });
+  const original = window.electron;
+  Object.defineProperty(window, 'electron', { configurable: true, value: {
+    ...original,
+    cowork: { ...original?.cowork, getAutomaticErrorRetry: get, onAutomaticErrorRetryChanged: () => () => {} },
+  } });
+  const controller = new ChatController();
+  try {
+    const firstError = 'An earlier retry failed.';
+    const finalError = 'The final retry failed.';
+    const failure = (runId: string, text: string, timestamp: number) => ({
+      role: 'custom', customType: 'run-failed-before-reply', display: true, content: text, timestamp,
+      __openclaw: { id: `${runId}-failure`, runId, seq: timestamp },
+    });
+    const messages = [
+      { role: 'user', content: 'Run the task.', timestamp: 1, __openclaw: { id: 'input', seq: 1 } },
+      failure(first.runId, firstError, 2),
+      state === 'failed' ? failure(successor.runId, finalError, 3) : {
+        role: 'assistant', content: 'The task is complete.', timestamp: 3,
+        __openclaw: { id: 'answer', runId: successor.runId, seq: 3 },
+      },
+    ];
+    controller.state.sessionKey = 'justdo:product';
+    controller.state.connected = true;
+    controller.state.client = { generation: 1, stop() {}, request: async () => ({
+      messages, sessionId: first.nativeSessionId, hasMore: false,
+      sessionInfo: { sessionId: first.nativeSessionId, activeRunIds: [] },
+    }) } as never;
+    await controller.loadHistory();
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.productSessionId = 'product';
+    chat.controller = controller;
+    document.body.append(chat);
+    const progress = () => chat.shadowRoot?.querySelector('.chat-working-indicator__detail');
+    const text = () => chat.shadowRoot?.textContent ?? '';
+    const retryCount = i18nService.t('coworkProgressRetryCount').replace('{attempt}', '20').replace('{max}', '20');
+    await vi.waitFor(() => expect(progress()?.textContent).toContain(retryCount));
+    expect(text()).not.toContain(firstError);
+    expect(text()).not.toContain(finalError);
+
+    const timing: SessionRunTiming = {
+      id: 'successor-timing', sessionId: 'product', rootRunId: successor.runId, clientTurnId: successor.clientTurnId,
+      startedAt: 2, endedAt: 3, state: 'failed', executionTiming: { startedAt: 2, endedAt: 3 },
+      automaticErrorRetry: successor,
+    };
+    chat.runTimings = [timing];
+    await chat.updateComplete;
+    expect(get).toHaveBeenCalledOnce();
+    expect(progress()?.textContent).toContain(retryCount);
+    expect(text()).not.toContain(finalError);
+
+    chat.runTimings = [{ ...timing, state, automaticErrorRetry: final }];
+    await vi.waitFor(() => {
+      expect(progress()).toBeNull();
+      expect(text()).not.toContain(firstError);
+      if (state === 'failed') expect(text()).toContain(finalError);
+      else expect(text()).toContain('The task is complete.');
+    });
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    controller.disconnect();
+    Object.defineProperty(window, 'electron', { configurable: true, value: original });
+  }
+});
+
 test.each([false, true])('waits for exact output-cutoff reply evidence before drawing the warning (reply delivered=%s)', async delivered => {
   vi.useFakeTimers();
   const chat = document.createElement('justdo-chat') as JustDoChatElement;

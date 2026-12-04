@@ -7,8 +7,8 @@ import { AutomaticErrorRetryPhase } from '../../../shared/cowork/automaticErrorR
 import { CoworkSessionSource } from '../../../shared/cowork/sessionSource';
 import type { GatewayClientLike, NativeRunTerminalReceipt, SessionTurn } from '../gateway/types';
 import { AutomaticErrorRetryCoordinator } from './automaticErrorRetry/coordinator';
-import { AutomaticErrorRetryLifecycle } from './automaticErrorRetry/lifecycle';
-import { REPEATED_TOOL_ERROR_CODE } from './automaticErrorRetry/rules';
+import { AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS, AutomaticErrorRetryLifecycle } from './automaticErrorRetry/lifecycle';
+import { CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE } from './automaticErrorRetry/rules';
 import { OpenClawRuntimeAdapter } from './openclawRuntimeAdapter';
 
 const source = { sessionId: 'app', sessionKey: 'agent:main:justdo:app', nativeSessionId: 'native',
@@ -40,9 +40,10 @@ async function fixture(
     lifecycleGeneration: 'generation', lastAgentSeq: 2, status: 'running', turnToken: 1,
     stopRequested: false, knownRunIds: new Set([runId]),
   };
-  const request = vi.fn(async (method: string): Promise<Record<string, unknown>> => method === 'agent.wait'
+  const request = vi.fn(async (method: string, _params?: Record<string, unknown>): Promise<Record<string, unknown>> => method === 'agent.wait'
     ? { runId, ...result }
     : { session: { key: source.sessionKey, sessionId: 'native', lifecycleRevision: 'revision', lastRunId: runId } });
+  const recordTiming = vi.fn();
   const activeTurns = new Map([['app', turn]]);
   const unknownSessionRuns = new Map<string, { runId: string; cancelled: boolean }>();
   const displayFinal = vi.fn(() => { activeTurns.delete('app'); });
@@ -54,7 +55,7 @@ async function fixture(
     disconnectedSessionIds: new Set(['app']), unknownSessionRuns, disconnectedRecoveryPromises: new Map(),
     retiredRunBindings,
     runTerminalReceipts: new Map(), stoppedSessions: new Set(),
-    store: { getSession: () => ({ id: source.sessionId, source: sessionSource }) },
+    store: { getSession: () => ({ id: source.sessionId, source: sessionSource }), recordSessionRunExecutionTiming: recordTiming },
     automaticErrorRetryHost: { coordinator },
     goalContinuationCoordinator: { reconcileSettledRun: reconcile },
     confirmUnknownSessionRunAdmission: vi.fn(), handleChatEvent: displayFinal,
@@ -79,18 +80,20 @@ async function fixture(
     coordinator.observeSettled(rootReceipt);
     await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
   }
-  return { adapter, request, coordinator, release, launch, reconcile, displayFinal, turn, activeTurns, unknownSessionRuns, retiredRunBindings };
+  return { adapter, request, coordinator, release, launch, reconcile, displayFinal, turn, activeTurns, unknownSessionRuns, retiredRunBindings, recordTiming };
 }
 
 describe('exact agent.wait recovery through automatic error retry', () => {
   it.each([
     "Your request couldn't be completed: Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
     'Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
-  ])('uses the fixed native context failure only to read the exact terminal (%s)', async errorMessage => {
+    'Auto-compaction timed out before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
+  ])('waits for a late exact terminal after the fixed native context failure (%s)', async errorMessage => {
     const f = await fixture({}, undefined, 'root');
     f.request
       .mockResolvedValueOnce({ runId: source.runId, status: 'error', pendingError: true })
-      .mockResolvedValueOnce({ runId: source.runId, status: 'error', endedAt: 2 })
+      .mockResolvedValueOnce({ runId: source.runId, status: 'error', startedAt: 1, endedAt: 2,
+        terminalReceipt: { runId: source.runId, sessionId: source.nativeSessionId } })
       .mockResolvedValueOnce({ session: { key: source.sessionKey, sessionId: source.nativeSessionId,
         lifecycleRevision: source.lifecycleRevision, lastRunId: source.clientTurnId } });
 
@@ -101,7 +104,65 @@ describe('exact agent.wait recovery through automatic error retry', () => {
     });
 
     expect(f.request.mock.calls.map(([method]) => method)).toEqual(['agent.wait', 'agent.wait', 'sessions.describe']);
+    expect(f.request.mock.calls[1]?.[1]).toEqual({ runId: source.runId, timeoutMs: AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS });
     expect(f.coordinator.getSettledReceipt(source.runId)).toMatchObject({ source: 'agent.wait', endedAt: 2 });
+    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, { startedAt: 1, endedAt: 2 });
+  });
+
+  it.each([undefined, { runId: source.runId, sessionId: 'replaced' }])(
+    'does not use an expired attempt as a whole-run receipt (%s)', async terminalReceipt => {
+      const f = await fixture({}, undefined, 'root');
+      f.request
+        .mockResolvedValueOnce({ runId: source.runId, status: 'timeout', pendingError: true })
+        .mockResolvedValueOnce({ runId: source.runId, status: 'error', startedAt: 1, endedAt: 2, terminalReceipt });
+
+      await f.adapter.verifyRetryChatFailure('app', {
+        runId: source.runId, sessionKey: source.sessionKey,
+        errorMessage: "⚠️ Agent couldn't generate a response. Please try again.",
+      });
+
+      expect(f.request.mock.calls.map(([method]) => method)).toEqual(['agent.wait', 'agent.wait', 'runtimeServices.executionFailure']);
+      expect(f.coordinator.getSettledReceipt(source.runId)).toBeNull();
+      expect(f.recordTiming).not.toHaveBeenCalled();
+      expect(f.launch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts a late blocked run without a model-route receipt when Runtime Services observed its terminal', async () => {
+    const f = await fixture({}, undefined, 'root');
+    const error = 'Auto-compaction timed out before the next model request. Try again or run /compact.';
+    f.request
+      .mockResolvedValueOnce({ runId: source.runId, status: 'timeout', pendingError: true })
+      .mockResolvedValueOnce({ runId: source.runId, status: 'error', startedAt: 1, endedAt: 2, error })
+      .mockResolvedValueOnce({ runId: source.runId, sessionId: source.nativeSessionId,
+        sessionKey: source.sessionKey, lifecycleRevision: source.lifecycleRevision,
+        identityMatched: true, errorCode: null, terminalFailureCode: CONTEXT_OVERFLOW_ERROR_CODE })
+      .mockResolvedValueOnce({ session: { key: source.sessionKey, sessionId: source.nativeSessionId,
+        lifecycleRevision: source.lifecycleRevision, lastRunId: source.clientTurnId } });
+
+    await f.adapter.verifyRetryChatFailure('app', { runId: source.runId, sessionKey: source.sessionKey, errorMessage: error });
+
+    expect(f.request.mock.calls[2]).toEqual(['runtimeServices.executionFailure',
+      expect.objectContaining({ runId: source.runId, endedAt: 2, errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
+      expect.any(Object)]);
+    expect(f.coordinator.getSettledReceipt(source.runId)).toMatchObject({ source: 'agent.wait', endedAt: 2 });
+    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, { startedAt: 1, endedAt: 2 });
+  });
+
+  it('treats an already expired first error observation as unconfirmed without native terminal evidence', async () => {
+    const f = await fixture({}, undefined, 'root');
+    const error = "⚠️ Agent couldn't generate a response. Please try again.";
+    f.request
+      .mockResolvedValueOnce({ runId: source.runId, status: 'error', startedAt: 1, endedAt: 2, error })
+      .mockResolvedValueOnce({ runId: source.runId, sessionId: source.nativeSessionId,
+        sessionKey: source.sessionKey, lifecycleRevision: source.lifecycleRevision, identityMatched: true, errorCode: null });
+
+    await f.adapter.verifyRetryChatFailure('app', { runId: source.runId, sessionKey: source.sessionKey, errorMessage: error });
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['agent.wait', 'runtimeServices.executionFailure']);
+    expect(f.coordinator.getSettledReceipt(source.runId)).toBeNull();
+    expect(f.recordTiming).not.toHaveBeenCalled();
+    expect(f.launch).not.toHaveBeenCalled();
   });
 
   it('looks again after chat final retires a turn whose first wait was only provisional', async () => {

@@ -255,9 +255,13 @@ export class GoalContinuationCoordinator {
     currentPredecessorWithoutGoal = false,
   ): boolean {
     const sessionKey = this.sessionKeys.get(sessionId);
-    if (!runId || !nativeSessionId || this.stoppedSessionIds.has(sessionId) ||
-      this.processedTerminalRuns.has(runId)) return false;
+    if (!runId || !nativeSessionId || this.processedTerminalRuns.has(runId)) return false;
     const current = this.snapshots.get(sessionId);
+    // The caller checked the native head and absence of a Goal. An earlier
+    // Stop remains in force for Goals, while this ordinary turn needs no handoff.
+    if (this.stoppedSessionIds.has(sessionId))
+      return currentPredecessorWithoutGoal && current?.phase === GoalExecutionPhase.Stopped && !current.goalId &&
+        !this.snapshotsBeforeStop.has(sessionId);
     // A chat with no observed Goal execution needs no Goal owner handoff.
     if (!sessionKey || !this.latestRunIds.has(sessionId)) {
       return !current?.goalId;

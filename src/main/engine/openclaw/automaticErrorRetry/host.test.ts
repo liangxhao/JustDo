@@ -12,6 +12,7 @@ vi.mock('electron', () => ({
 vi.mock('../../../storage/relocationAdmission', () => ({
   assertStorageExecutionAdmission: assertStorageAdmission,
 }));
+vi.mock('../../../cowork/coworkLogger', () => ({ coworkLog: vi.fn() }));
 
 import { createDefaultAgentRuntimeSettings } from '../../../../shared/agents/agentRuntimeSettings';
 import {
@@ -450,6 +451,8 @@ describe('automatic error retry host transport', () => {
   it.each([
     { ruleId: 'transcript-projection-rebuilding', data: { error: `Session transcript projection is rebuilding: ${nativeSessionId}` } },
     { ruleId: 'reply-generation-exhausted', data: { stopReason: 'error', replyGenerationExhausted: true } },
+    { ruleId: 'context-overflow', data: { livenessState: 'blocked',
+      error: 'Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.' } },
   ])('keeps the saved limit of three for repeated $ruleId failures without reading history', async ({ ruleId, data }) => {
     const f = fixture(null, 3);
     await f.arm();
@@ -465,7 +468,9 @@ describe('automatic error retry host transport', () => {
       expect(params).toMatchObject({
         expectedExistingSessionId: nativeSessionId,
         expectedExistingSessionLifecycleRevision: lifecycleRevision,
-        message: expect.stringContaining('Continue the task requested in the saved user message'),
+        message: expect.stringContaining(ruleId === 'context-overflow'
+          ? 'Review completed work and existing results before acting.'
+          : 'Continue the task requested in the saved user message'),
         inputProvenance: { kind: 'internal_system', sourceTool: 'execution-error-retry' },
         suppressPromptPersistence: true,
       });
@@ -492,6 +497,47 @@ describe('automatic error retry host transport', () => {
     expect(f.rejected).toHaveBeenCalledWith(sessionId, expect.any(String), rootRunId);
     expect([...f.rows.values()].every(row => row.state === 'failed')).toBe(true);
   });
+
+  it('keeps scheduling even when storing and delivering an intermediate display update fails', async () => {
+    const f = fixture();
+    await f.arm();
+    f.setSessionRunAutomaticErrorRetry.mockImplementationOnce(() => { throw new Error('Database busy'); });
+    broadcast.mockImplementationOnce(() => { throw new Error('Frame was disposed'); });
+    f.onPresentation.mockImplementationOnce(() => { throw new Error('Observer was disconnected'); });
+
+    expect(f.host.coordinator.observeSettled(terminal())).toBe(true);
+    await vi.waitFor(() => expect(f.confirmed).toHaveBeenCalledOnce());
+    expect(f.agentCalls()).toHaveLength(1);
+    expect(f.rows.get(rootRunId)?.automaticErrorRetry?.disposition).toBe(AutomaticErrorRetryDisposition.Superseded);
+  });
+
+  it.each(['released', 'new native head', 'new active run', 'stopped'] as const)(
+    'waits for the exact settled predecessor to release its native slot (%s)', async outcome => {
+      const f = fixture(null);
+      await f.arm();
+      f.native.activeRunIds = [rootRunId];
+      f.host.observeSettled(sessionId, { ...terminal(), observedFailureCode: REPLY_GENERATION_EXHAUSTED_CODE });
+      await vi.waitFor(() => expect(f.request.mock.calls.filter(([method]) => method === 'sessions.describe')).toHaveLength(2));
+      expect(f.beginSessionRun).not.toHaveBeenCalled();
+      expect(f.agentCalls()).toHaveLength(0);
+
+      f.native.activeRunIds = outcome === 'new active run' ? ['competing-run'] : [];
+      if (outcome === 'new native head') f.native.lastRunId = 'competing-run';
+      if (outcome === 'stopped') f.host.cancel(sessionId);
+
+      if (outcome === 'released') {
+        await vi.waitFor(() => expect(f.confirmed).toHaveBeenCalledOnce(), { timeout: 2_000 });
+        expect(f.host.getPresentation(sessionId)?.attempt).toBe(1);
+        expect(f.agentCalls()).toHaveLength(1);
+        expect(f.beginSessionRun).toHaveBeenCalledOnce();
+      } else {
+        await vi.waitFor(() => expect(f.host.getPresentation(sessionId)?.phase).toBe(outcome === 'stopped'
+          ? AutomaticErrorRetryPhase.Cancelled : AutomaticErrorRetryPhase.Failed), { timeout: 2_000 });
+        expect(f.agentCalls()).toHaveLength(0);
+        expect(f.beginSessionRun).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each(['current without Goal', 'current with Goal', 'newer native run'] as const)(
     'passes pre-start handoff proof only for the exact Goal-free native head (%s)', async state => {

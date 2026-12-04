@@ -16,8 +16,10 @@ type SettledGoalEvent = GoalLifecycleEvent & { phase: 'end' | 'error'; execution
 type WaitIdentity = Pick<AutomaticErrorRetryBinding, 'sessionKey' | 'nativeSessionId' | 'lifecycleRevision'>;
 type Connection = { client: GatewayClientLike; generation: number };
 
-// Allow the two bounded native verification reads before ending an unconfirmed candidate.
-export const AUTOMATIC_ERROR_RETRY_SETTLEMENT_GRACE_MS = 10_000;
+// The locked Gateway can keep an attempt failure provisional for 15 seconds.
+export const AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS = 16_000;
+// Include transport, terminal corroboration and session identity reads.
+export const AUTOMATIC_ERROR_RETRY_SETTLEMENT_GRACE_MS = 28_000;
 
 interface LifecycleDependencies {
   coordinator: Pick<AutomaticErrorRetryCoordinator,

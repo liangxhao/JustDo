@@ -95,13 +95,13 @@ describe('automatic error retry coordinator', () => {
     }
   });
 
-  it('shares a budget of fifty continuations across registered failures and caps the delay at 15 seconds', async () => {
-    const f = fixture(50, null);
+  it.each([20, 50])('shares the %i continuations across registered failures and caps the delay at 15 seconds', async limit => {
+    const f = fixture(limit, null);
     f.read.mockResolvedValueOnce(CONTEXT_OVERFLOW_ERROR_CODE)
       .mockResolvedValueOnce(SESSION_READER_FAILURE_CODE)
       .mockResolvedValueOnce(TRANSCRIPT_PROJECTION_REBUILDING_CODE)
       .mockResolvedValueOnce(REPLY_GENERATION_EXHAUSTED_CODE);
-    const expectedDelays = [5_000, 10_000, ...Array<number>(48).fill(15_000)];
+    const expectedDelays = [5_000, 10_000, ...Array<number>(limit - 2).fill(15_000)];
     const waits = expectedDelays.map(() => deferred<void>());
     const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const scheduledDelay = vi.mocked(delay);
@@ -123,10 +123,10 @@ describe('automatic error retry coordinator', () => {
         await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(attempt + 1), { interval: 1 });
         expect(f.coordinator.getPresentation(arm.sessionId)).not.toHaveProperty('retryAt');
       }
-      expect(f.coordinator.observeSettled(receipt('technical-50'))).toBe(false);
-      expect(delay).toHaveBeenCalledTimes(50);
+      expect(f.coordinator.observeSettled(receipt(`technical-${limit}`))).toBe(false);
+      expect(delay).toHaveBeenCalledTimes(limit);
       expect(f.coordinator.getPresentation(arm.sessionId)).toMatchObject({
-        phase: AutomaticErrorRetryPhase.Failed, attempt: 50,
+        phase: AutomaticErrorRetryPhase.Failed, attempt: limit,
       });
     } finally {
       f.coordinator.clear();

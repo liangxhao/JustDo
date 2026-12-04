@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import { normalizeExecutionFailureCopy } from '../../../../../plugins/extensions/runtime-services/contracts/execution-failure-copy';
+import {
+  isPreflightCompactionFailureCopy, normalizeExecutionFailureCopy,
+} from '../../../../../plugins/extensions/runtime-services/contracts/execution-failure-copy';
 import { AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS } from '../../../../shared/cowork/automaticErrorRetry';
 import type { GatewayClientLike, NativeRunTerminalReceipt } from '../../gateway/types';
 import type { AutomaticErrorRetryBinding, AutomaticErrorRetrySettledReceipt } from './coordinator';
@@ -23,12 +25,46 @@ const SESSION_READER_CAUSES = [
 const SESSION_READER_REPORTS = SESSION_READER_CAUSES.map(cause => `Your request couldn't be completed: ${cause}`);
 const SESSION_READER_HISTORY_LIMIT = AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS + 8;
 const PROVIDER_CONTEXT_LENGTH_ERROR_CODE = 'context_length_exceeded';
-const PREFLIGHT_COMPACTION_FAILURE_COPY = 'Auto-compaction failed before the next model request. Try again or run /compact.';
-const PREFLIGHT_COMPACTION_FAILURE_WITH_TOOLS_COPY =
-  `${PREFLIGHT_COMPACTION_FAILURE_COPY} Completed tool actions were not replayed; verify their effects before retrying.`;
 
-export function isPreflightCompactionFailureHint(copy: string | undefined): boolean {
-  return copy === PREFLIGHT_COMPACTION_FAILURE_COPY || copy === PREFLIGHT_COMPACTION_FAILURE_WITH_TOOLS_COPY;
+type NativeFailureBinding = Pick<AutomaticErrorRetryBinding, 'sessionKey' | 'nativeSessionId' | 'lifecycleRevision'>;
+
+function failureIdentity(binding: NativeFailureBinding, runId: string) {
+  return { sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
+    lifecycleRevision: binding.lifecycleRevision, runId };
+}
+
+function matchesFailureIdentity(
+  response: Record<string, unknown> | null, identity: ReturnType<typeof failureIdentity>,
+): response is Record<string, unknown> {
+  return Boolean(response && response.sessionKey === identity.sessionKey && response.sessionId === identity.sessionId &&
+    response.lifecycleRevision === identity.lifecycleRevision && response.runId === identity.runId &&
+    response.identityMatched === true);
+}
+
+function terminalEvidence(endedAt: number | undefined, stopReason?: string, error?: string) {
+  if (endedAt === undefined) return {};
+  const copy = stopReason === undefined ? normalizeExecutionFailureCopy(error) : undefined;
+  return {
+    endedAt,
+    ...(stopReason === 'error' ? { stopReason } : {}),
+    ...(copy ? { errorFingerprint: createHash('sha256').update(copy).digest('hex') } : {}),
+  };
+}
+
+/** Corroborate a waited failure whose native reply has no model-route receipt. */
+export async function hasObservedRetryTerminalFailure(
+  client: Pick<GatewayClientLike, 'request'>, binding: NativeFailureBinding, runId: string,
+  waited: { endedAt: number; stopReason?: string; error?: string },
+): Promise<boolean> {
+  if (!Number.isFinite(waited.endedAt) || waited.endedAt <= 0 ||
+      (waited.stopReason !== undefined && waited.stopReason !== 'error')) return false;
+  const identity = failureIdentity(binding, runId);
+  const response = record(await client.request(AUTOMATIC_ERROR_RETRY_FAILURE_METHOD, {
+    ...identity, ...terminalEvidence(waited.endedAt, waited.stopReason, waited.error),
+  }, { timeoutMs: 3_000 }));
+  return matchesFailureIdentity(response, identity) &&
+    (response.terminalFailureCode === CONTEXT_OVERFLOW_ERROR_CODE ||
+      response.terminalFailureCode === REPLY_GENERATION_EXHAUSTED_CODE);
 }
 
 /** A native chat error can request verification, but does not establish a failure or authorize a send. */
@@ -55,9 +91,11 @@ export function readNativeRetryFailureCode(
   ) {
     return TRANSCRIPT_PROJECTION_REBUILDING_CODE;
   }
+  const failoverReason = record(data.errorObservation)?.failoverReason;
   if (
     data.livenessState === 'blocked' &&
-    record(data.errorObservation)?.failoverReason === CONTEXT_OVERFLOW_ERROR_CODE
+    (failoverReason === CONTEXT_OVERFLOW_ERROR_CODE ||
+      (failoverReason == null && isPreflightCompactionFailureCopy(data.error)))
   ) {
     return CONTEXT_OVERFLOW_ERROR_CODE;
   }
@@ -83,9 +121,6 @@ export async function readAutomaticErrorRetryFailureCode(
     (receipt.stopReason === undefined || receipt.stopReason === 'error') ? receipt.endedAt : undefined;
   const terminalEndedAt = !('source' in receipt) && receipt.observedFailureCode === CONTEXT_OVERFLOW_ERROR_CODE &&
     Number.isFinite(receipt.endedAt) && receipt.endedAt > 0 ? receipt.endedAt : waitEndedAt;
-  const waitErrorCopy = waitEndedAt !== undefined && 'source' in receipt && receipt.stopReason === undefined
-    ? normalizeExecutionFailureCopy(receipt.error)
-    : undefined;
   if (!('source' in receipt) && (receipt.observedFailureCode === TRANSCRIPT_PROJECTION_REBUILDING_CODE ||
       receipt.observedFailureCode === REPLY_GENERATION_EXHAUSTED_CODE)) {
     return receipt.observedFailureCode;
@@ -94,23 +129,21 @@ export async function readAutomaticErrorRetryFailureCode(
   const log = (check: Parameters<typeof logSessionReaderRecovery>[1]) => {
     if (sessionReaderError) logSessionReaderRecovery({ sessionId: binding.sessionId, runId: receipt.runId }, check);
   };
+  const identity = failureIdentity(binding, receipt.runId);
   let response: Record<string, unknown> | null;
   try {
     response = record(await client.request(AUTOMATIC_ERROR_RETRY_FAILURE_METHOD, {
-      sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
-      lifecycleRevision: binding.lifecycleRevision, runId: receipt.runId,
-      ...(terminalEndedAt === undefined ? {} : { endedAt: terminalEndedAt }),
-      ...(waitEndedAt !== undefined && 'source' in receipt && receipt.stopReason === 'error' ? { stopReason: 'error' } : {}),
-      ...(waitErrorCopy ? { errorFingerprint: createHash('sha256').update(waitErrorCopy).digest('hex') } : {}),
+      ...identity,
+      ...('source' in receipt
+        ? terminalEvidence(waitEndedAt, receipt.stopReason, receipt.error)
+        : terminalEvidence(terminalEndedAt)),
     }, { signal, timeoutMs: 10_000 }));
     signal?.throwIfAborted();
   } catch (error) {
     log({ stage: 'execution_failure', outcome: signal?.aborted ? 'cancelled' : 'request_failed' });
     throw error;
   }
-  if (!response || response.sessionKey !== binding.sessionKey || response.sessionId !== binding.nativeSessionId ||
-      response.lifecycleRevision !== binding.lifecycleRevision || response.runId !== receipt.runId ||
-      response.identityMatched !== true) {
+  if (!matchesFailureIdentity(response, identity)) {
     log({ stage: 'execution_failure', outcome: 'identity_unconfirmed' });
     return null;
   }

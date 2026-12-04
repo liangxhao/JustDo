@@ -809,6 +809,12 @@ native writer suppresses persistence of the internal prompt as a user turn.
 On app-owned runs, a second eligible blank stop publishes reply exhaustion.
 Progress before a tool call continues to use native delivery evidence.
 
+An earlier replay-safe tool failure can remain recorded after a later call
+succeeds. The runner requires unique call IDs and matching recorded results in
+the current user turn, including a successful call of the same tool in a later
+batch. The latest batch still requires successful settlement and no active,
+asynchronous or suspended work.
+
 All continuations for an eligible native delegated subagent use the same 046
 budget and backoff. Each retry verifies that the same native input receipt
 is current. A new tool batch must have its own successful settlement evidence.
@@ -842,7 +848,8 @@ outcome prepared by 048. When retaining 051, preserve those inputs or connect it
 to equivalent native evidence before retiring either dependency.
 [OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the
 read-only case. Remove 051 when the locked runtime also covers successful
-writes, repeated blank stops and the verified missing-call continuation.
+writes, recorded earlier replay-safe failures, repeated blank stops and the
+verified missing-call continuation.
 
 An isolated Windows app-server replay used the production retry coordinator and
 a loopback model. Six blank stops after the first write led to three linked

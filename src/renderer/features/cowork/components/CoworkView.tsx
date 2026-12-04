@@ -1033,7 +1033,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   });
   homeFileOpenerRef.current = homeApps.openFile;
   const currentSessionMainRunning = useSelector(selectCurrentSessionMainRuntimeRunning);
-  const automaticErrorRetryActive = useAutomaticErrorRetryActivity(currentSession?.id);
+  const automaticErrorRetryActive = useAutomaticErrorRetryActivity(
+    currentSession?.id, currentSession ? sessionRunTimings[currentSession.id] : undefined,
+  );
   const currentSessionRuntimeRunning = automaticErrorRetryActive || (currentSession
     ? currentSession.id.startsWith('temp-')
       ? currentSession.status === 'running'

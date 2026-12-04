@@ -3,6 +3,7 @@ import {
   AutomaticErrorRetryPhase as Phase,
   type AutomaticErrorRetryPresentation,
 } from '@shared/cowork/automaticErrorRetry';
+import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AutomaticErrorRetryPresentationController } from './automatic-error-retry-presentation';
@@ -33,12 +34,43 @@ async function fixture(initial = snapshot()) {
 afterEach(() => vi.useRealTimers());
 
 describe('automatic error retry presentation subscription', () => {
+  it('uses the newer selected chain after an older retry misses its final notification', async () => {
+    const initial = snapshot({ phase: Phase.Running });
+    initial.runs.unshift({ ...initial.runs[0], runId: 'previous-retry', disposition: Disposition.Superseded });
+    const f = await fixture(initial);
+    const before = f.controller.hiddenRuns(binding, [failure], null);
+    expect(before.has('run')).toBe(true);
+    expect(f.controller.progress(binding, before)?.phase).toBe(Phase.Running);
+
+    f.changed(snapshot({ chainId: 'new-chain', phase: Phase.Completed, revision: 2, runs: [
+      { ...initial.runs[1], chainId: 'new-chain', runId: 'second-request', disposition: Disposition.Final },
+    ] }));
+
+    const hidden = f.controller.hiddenRuns(binding, [failure], null);
+    expect([...hidden]).toEqual(['previous-retry']);
+    expect(f.controller.progress(binding, hidden)).toBeUndefined();
+    f.controller.dispose();
+  });
+
   it('selects hidden runs only for the exact native session binding', async () => {
     const f = await fixture();
     const input = [failure];
     const hidden = f.controller.hiddenRuns(binding, input, null);
     expect([...hidden]).toEqual(['run']);
     expect(f.controller.hiddenRuns({ ...binding, nativeSessionId: 'foreign' }, input, null).size).toBe(0);
+    f.controller.dispose();
+  });
+
+  it('hides the failed predecessor from the only finalized successor receipt', async () => {
+    const f = await fixture(snapshot({ runs: [] }));
+    const retry = { ...snapshot().runs[0], disposition: Disposition.Final, predecessorRunId: 'run' };
+    const rejected: SessionRunTiming = {
+      id: 'successor', sessionId: 'session', rootRunId: 'successor', clientTurnId: 'successor',
+      state: 'failed', startedAt: 1, endedAt: 2, automaticErrorRetry: retry,
+    };
+    expect(f.controller.hiddenRuns(binding, [failure], null, [rejected]).size).toBe(0);
+    const settled = { ...rejected, executionTiming: { startedAt: 1, endedAt: 2 } };
+    expect([...f.controller.hiddenRuns(binding, [failure], null, [settled])]).toEqual(['run']);
     f.controller.dispose();
   });
 
@@ -70,7 +102,7 @@ describe('automatic error retry presentation subscription', () => {
     expect(f.remove).toHaveBeenCalledOnce();
   });
 
-  it('releases provisional suppression on an exact live decision while the first read is pending', () => {
+  it('releases provisional suppression on an exact live or durable decision while the first read is pending', () => {
     let publish!: (value: AutomaticErrorRetryPresentation) => void;
     const controller = new AutomaticErrorRetryPresentationController(vi.fn(), () => ({
       getAutomaticErrorRetry: () => new Promise(() => {}),
@@ -81,6 +113,13 @@ describe('automatic error retry presentation subscription', () => {
 
     const final = snapshot({ phase: Phase.Failed });
     final.runs[0].disposition = Disposition.Final;
+    const timing: SessionRunTiming = {
+      id: 'receipt', sessionId: 'session', rootRunId: 'run', clientTurnId: 'turn', startedAt: 1, endedAt: 2,
+      state: 'failed', executionTiming: { startedAt: 1, endedAt: 2 }, automaticErrorRetry: final.runs[0],
+    };
+    expect(controller.checkingRuns(binding, [failure], null, [timing]).size).toBe(0);
+    expect(controller.checkingRuns(binding, [failure], null, [{ ...timing, executionTiming: undefined }]).has('run')).toBe(true);
+
     publish(final);
 
     expect(controller.hydrating).toBe(true);

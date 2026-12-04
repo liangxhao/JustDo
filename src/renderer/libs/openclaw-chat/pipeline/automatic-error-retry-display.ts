@@ -1,11 +1,38 @@
-import { AutomaticErrorRetryPhase as Phase, type AutomaticErrorRetryPresentation } from '@shared/cowork/automaticErrorRetry';
+import {
+  AutomaticErrorRetryDisposition as Disposition,
+  AutomaticErrorRetryPhase as Phase,
+  type AutomaticErrorRetryPresentation,
+  type AutomaticErrorRetryPresentedRun,
+} from '@shared/cowork/automaticErrorRetry';
+import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { isKnownAutomaticRetryFailureCopy } from '@shared/openclaw/automaticErrorRetryDisplay';
+import { normalizeMessageSessionKey } from '@shared/openclaw/messageDomain';
 
 import type { AssistantTurn, TurnItem } from '../model/chat-transcript-state';
 import type { ActiveTurnTimelineItem, WaitingTimelineItem } from '../model/timeline/project-turn-items';
 import { normalizeRunRetryProgress } from '../model/turn/run-activity';
 
 export { isRetryFailureMessage, projectRetryFailureMessages, retryMessageRunId } from '@shared/openclaw/automaticErrorRetryDisplay';
+
+export function isFinalRetryTiming(timing: SessionRunTiming): boolean {
+  // The aggregate product state can still be running after the exact native
+  // run settled and Main finalized its retry policy.
+  return Boolean(timing.executionTiming) && timing.automaticErrorRetry?.disposition === Disposition.Final;
+}
+
+export function hasExactFinalRetryTiming(
+  sessionId: string,
+  run: AutomaticErrorRetryPresentedRun,
+  timings: readonly SessionRunTiming[],
+): boolean {
+  return timings.some(timing => {
+    const retry = timing.automaticErrorRetry;
+    return timing.sessionId === sessionId && (timing.rootRunId ?? timing.clientTurnId) === run.runId &&
+      isFinalRetryTiming(timing) && retry?.chainId === run.chainId &&
+      retry.nativeSessionId === run.nativeSessionId && retry.lifecycleRevision === run.lifecycleRevision &&
+      normalizeMessageSessionKey(retry.sessionKey) === normalizeMessageSessionKey(run.sessionKey);
+  });
+}
 
 export function isRetryFailurePreview(item: TurnItem): boolean {
   return item.type === 'content' && item.preambleItemId === undefined && item.assistantTextScopeId === undefined &&

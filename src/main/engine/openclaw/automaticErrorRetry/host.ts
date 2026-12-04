@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import { randomUUID } from 'crypto';
 import { BrowserWindow } from 'electron';
 
@@ -8,6 +10,7 @@ import {
   isAutomaticErrorRetryActive,
 } from '../../../../shared/cowork/automaticErrorRetry';
 import { assertUnboundSessionExecution } from '../../../agents/sessionExecutionPreparation';
+import { coworkLog } from '../../../cowork/coworkLogger';
 import type { CoworkStore } from '../../../data/coworkStore';
 import { readPublishedRetryBudget } from '../../../openclaw/config/retryBudgetPublication';
 import { assertStorageExecutionAdmission } from '../../../storage/relocationAdmission';
@@ -26,6 +29,8 @@ import { CONTEXT_OVERFLOW_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE, SESSION_R
 import { logSessionReaderRecovery } from './sessionReaderRecoveryLog';
 
 const SUCCESSOR_ADMISSION_TIMEOUT_MS = 30_000;
+const PREDECESSOR_RELEASE_TIMEOUT_MS = 5_000;
+const PREDECESSOR_RELEASE_POLL_MS = 500;
 
 interface HostDependencies {
   store: CoworkStore;
@@ -246,17 +251,34 @@ export class AutomaticErrorRetryHost {
   publish(value: Omit<AutomaticErrorRetryPresentation, 'revision'>, notifyLifecycle = true): void {
     const presentation = { ...value, revision: ++this.revision };
     this.presentations.set(presentation.sessionId, presentation);
-    // Checking already committed the run metadata. The backoff update adds only its deadline.
+    const identity = JSON.stringify({ sessionId: presentation.sessionId, chainId: presentation.chainId });
+    // The backoff update changes only the deadline. Phase changes publish run metadata.
     const backoffUpdate = presentation.retryAt !== undefined;
     if (!backoffUpdate) {
+      let writeFailed = false;
       for (const { runId: _runId, clientTurnId, ...metadata } of presentation.runs) {
-        this.dependencies.store.setSessionRunAutomaticErrorRetry?.(clientTurnId, metadata);
+        try {
+          this.dependencies.store.setSessionRunAutomaticErrorRetry?.(clientTurnId, metadata);
+        } catch {
+          writeFailed = true;
+        }
       }
+      if (writeFailed) coworkLog('WARN', 'AutomaticErrorRetry', `Could not persist retry display metadata ${identity}`);
     }
     for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send(AutomaticErrorRetryIpc.Changed, presentation);
+      try {
+        if (!window.isDestroyed()) window.webContents.send(AutomaticErrorRetryIpc.Changed, presentation);
+      } catch {
+        coworkLog('WARN', 'AutomaticErrorRetry', `Could not deliver retry display update ${identity}`);
+      }
     }
-    if (notifyLifecycle && !backoffUpdate) this.dependencies.onPresentation?.(presentation);
+    if (notifyLifecycle && !backoffUpdate) {
+      try {
+        this.dependencies.onPresentation?.(presentation);
+      } catch {
+        coworkLog('WARN', 'AutomaticErrorRetry', `Could not deliver retry lifecycle display update ${identity}`);
+      }
+    }
   }
 
   private isCurrent(binding: AutomaticErrorRetryBinding): boolean {
@@ -292,11 +314,6 @@ export class AutomaticErrorRetryHost {
       request.assertCurrent();
       const client = this.dependencies.getClient();
       if (!client || !source) return { status: 'rejected' as const };
-      const result = await client.request<{ session?: Record<string, unknown> }>(
-        'sessions.describe', { key: binding.sessionKey },
-      );
-      request.assertCurrent();
-      const native = result.session;
       const predecessor = this.coordinator.getPresentation(sessionId)?.runs.find(run => run.runId === predecessorRunId);
       const predecessorClientTurnId = predecessor?.clientTurnId ?? predecessorRunId;
       const previousTerminal = this.coordinator.getSettledReceipt(predecessorRunId);
@@ -304,15 +321,39 @@ export class AutomaticErrorRetryHost {
         (previousTerminal && ('source' in previousTerminal ||
           previousTerminal.observedFailureCode === CONTEXT_OVERFLOW_ERROR_CODE ||
           previousTerminal.observedFailureCode === REPLY_GENERATION_EXHAUSTED_CODE));
-      if (native?.key !== binding.sessionKey || native.sessionId !== binding.nativeSessionId ||
-        native.lifecycleRevision !== binding.lifecycleRevision || native.spawnedBy ||
-        native.subagentRole || native.acp || native.inheritedToolAllow ||
-        native.inheritedToolDeny || native.toolsAllow ||
-        (requiresNativeHead && native.lastRunId !== predecessorClientTurnId) ||
-        !Array.isArray(native.activeRunIds) || native.activeRunIds.length > 0) {
-        return { status: 'rejected' as const };
+      let releaseDeadline: number | undefined;
+      let native: Record<string, unknown>;
+      for (;;) {
+        const remaining = releaseDeadline === undefined ? undefined : releaseDeadline - Date.now();
+        if (remaining !== undefined && remaining <= 0) return { status: 'rejected' as const };
+        const { session: entry } = await client.request<{ session?: Record<string, unknown> }>(
+          'sessions.describe', { key: binding.sessionKey },
+          { signal: request.signal, timeoutMs: remaining },
+        );
+        request.assertCurrent();
+        if (releaseDeadline !== undefined && Date.now() >= releaseDeadline) return { status: 'rejected' as const };
+        if (entry?.key !== binding.sessionKey || entry.sessionId !== binding.nativeSessionId ||
+            entry.lifecycleRevision !== binding.lifecycleRevision || entry.spawnedBy ||
+            entry.subagentRole || entry.acp || entry.inheritedToolAllow ||
+            entry.inheritedToolDeny || entry.toolsAllow ||
+            ((requiresNativeHead || releaseDeadline !== undefined) && entry.lastRunId !== predecessorClientTurnId) ||
+            !Array.isArray(entry.activeRunIds)) return { status: 'rejected' as const };
+        assertUnboundSessionExecution(entry);
+        if (entry.activeRunIds.length === 0) {
+          native = entry;
+          break;
+        }
+        // Whole-run settlement can arrive before Gateway releases the same
+        // execution slot. A competing owner or changed native head ends recovery.
+        if (!previousTerminal || entry.lastRunId !== predecessorClientTurnId ||
+            entry.activeRunIds.length !== 1 || entry.activeRunIds[0] !== predecessorRunId)
+          return { status: 'rejected' as const };
+        releaseDeadline ??= Date.now() + PREDECESSOR_RELEASE_TIMEOUT_MS;
+        const pause = Math.min(PREDECESSOR_RELEASE_POLL_MS, releaseDeadline - Date.now());
+        if (pause <= 0) return { status: 'rejected' as const };
+        await delay(pause, undefined, { signal: request.signal });
+        request.assertCurrent();
       }
-      assertUnboundSessionExecution(native);
       assertStorageExecutionAdmission();
       this.dependencies.beforeSuccessor(sessionId, predecessorRunId);
       const previous = store.getSessionRunByClientTurnId(predecessorClientTurnId);
