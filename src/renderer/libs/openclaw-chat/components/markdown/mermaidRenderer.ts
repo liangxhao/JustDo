@@ -2,11 +2,7 @@ import mermaid from 'mermaid';
 
 import { i18nService } from '@/services/i18n';
 
-export const renderMermaidSvg = async (
-  id: string,
-  source: string,
-  container?: HTMLElement,
-): Promise<string> => {
+export const renderMermaidSvg = async (id: string, source: string): Promise<string> => {
   const definition = source.trim();
   if (
     definition.length > 20_000 ||
@@ -19,7 +15,8 @@ export const renderMermaidSvg = async (
   await mermaid.parse(definition);
 
   try {
-    const { svg } = await mermaid.render(id, definition, container);
+    // Mermaid's layout code looks up temporary nodes in its own document.
+    const { svg } = await mermaid.render(id, definition);
     return svg;
   } catch (error) {
     if (typeof document !== 'undefined') {

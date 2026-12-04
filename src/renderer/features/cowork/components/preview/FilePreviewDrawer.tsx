@@ -40,7 +40,6 @@ import {
   runFilePreviewSingleFlight,
 } from '@/features/cowork/components/preview/filePreviewEditor';
 import PreviewMarkdown from '@/features/cowork/components/preview/PreviewMarkdown';
-import { toSanitizedMarkdownHtml } from '@/libs/openclaw-chat/components/markdown/markdown';
 import { i18nService } from '@/services/i18n';
 import Modal from '@/shared/components/ui/Modal';
 import { observeEditorLayout } from '@/shared/dom/observeEditorLayout';
@@ -52,6 +51,7 @@ import BrowserFilePreviewPanel from './BrowserFilePreviewPanel';
 import HtmlFilePreview from './HtmlFilePreview';
 import type { ImageFilePreview } from './imageFilePreview';
 import ImageFilePreviewPanel from './ImageFilePreviewPanel';
+import { renderMarkdownFilePreview } from './markdownFilePreview';
 import UnsupportedFilePreview from './UnsupportedFilePreview';
 
 export interface TextFilePreview {
@@ -92,7 +92,6 @@ interface ConfirmationRequest {
 const DRAWER_DEFAULT_WIDTH = 820;
 const DRAWER_MIN_WIDTH = 420;
 const DRAWER_WINDOW_MARGIN = 24;
-const MARKDOWN_DOCUMENT_PARSE_LIMIT = 140_000;
 const FILE_PREVIEW_DARK_THEME = 'justdo-monokai';
 const FILE_PREVIEW_LIGHT_THEME = 'justdo-monokai-light';
 const FILE_PREVIEW_UNICODE_HIGHLIGHT = {
@@ -245,14 +244,8 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
       }
     }, [draft, isJson, readOnly]);
     const markdownHtml = useMemo(
-      () =>
-        isPreformatted
-          ? ''
-          : toSanitizedMarkdownHtml(content, {
-              parseLimit: MARKDOWN_DOCUMENT_PARSE_LIMIT,
-              renderFrontmatter: true,
-            }),
-      [content, isPreformatted],
+      () => isMarkdown ? renderMarkdownFilePreview(content, preview.filePath) : '',
+      [content, isMarkdown, preview.filePath],
     );
 
     // Reserve the shared palette before Monaco mounts, including hidden file tabs.

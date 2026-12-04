@@ -875,9 +875,25 @@
   background: color-mix(in srgb, var(--justdo-surface) 65%, transparent);
 }
 
+.file-preview-markdown :is(th, td)[align='center' i] {
+  text-align: center;
+}
+
+.file-preview-markdown :is(th, td)[align='right' i] {
+  text-align: right;
+}
+
+.file-preview-markdown img {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.file-preview-markdown img[height] {
+  height: attr(height px, auto);
+}
+
 .file-preview-markdown img.markdown-inline-image {
   display: block;
-  max-width: 100%;
   height: auto;
   margin: 1.25rem auto;
   border-radius: 0.5rem;

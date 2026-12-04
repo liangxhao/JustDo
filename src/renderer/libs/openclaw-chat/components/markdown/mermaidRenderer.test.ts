@@ -22,37 +22,22 @@ describe('renderMermaidSvg', () => {
   });
 
   test('preserves the syntax error without rendering Mermaid error artwork', async () => {
-    const container = {} as HTMLElement;
     const syntaxError = new Error('Parse error on line 2');
     mermaidMocks.parse.mockRejectedValue(syntaxError);
 
-    await expect(renderMermaidSvg('diagram-id', ' invalid diagram ', container)).rejects.toBe(
-      syntaxError,
-    );
+    await expect(renderMermaidSvg('diagram-id', ' invalid diagram ')).rejects.toBe(syntaxError);
 
     expect(mermaidMocks.parse).toHaveBeenCalledWith('invalid diagram');
     expect(mermaidMocks.render).not.toHaveBeenCalled();
   });
 
-  test('renders valid diagrams inside the preview container', async () => {
-    const container = {} as HTMLElement;
-    mermaidMocks.parse.mockResolvedValue(true);
-    mermaidMocks.render.mockResolvedValue({ svg: '<svg />' });
-
-    await expect(renderMermaidSvg('diagram-id', ' graph TD\nA --> B ', container)).resolves.toBe(
-      '<svg />',
-    );
-
-    expect(mermaidMocks.render).toHaveBeenCalledWith('diagram-id', 'graph TD\nA --> B', container);
-  });
-
-  test('supports document-level rendering for previews inside a shadow root', async () => {
+  test('renders valid diagrams in the renderer document', async () => {
     mermaidMocks.parse.mockResolvedValue(true);
     mermaidMocks.render.mockResolvedValue({ svg: '<svg />' });
 
     await expect(renderMermaidSvg('diagram-id', 'graph TD\nA --> B')).resolves.toBe('<svg />');
 
-    expect(mermaidMocks.render).toHaveBeenCalledWith('diagram-id', 'graph TD\nA --> B', undefined);
+    expect(mermaidMocks.render).toHaveBeenCalledWith('diagram-id', 'graph TD\nA --> B');
   });
 
   test('removes Mermaid temporary nodes when rendering fails', async () => {

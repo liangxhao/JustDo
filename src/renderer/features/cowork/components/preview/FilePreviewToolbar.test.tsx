@@ -20,8 +20,8 @@ vi.mock('@monaco-editor/react', () => ({
     />
   ),
 }));
-vi.mock('@/libs/openclaw-chat/components/markdown/markdown', () => ({
-  toSanitizedMarkdownHtml: (content: string) => content,
+vi.mock('./markdownFilePreview', () => ({
+  renderMarkdownFilePreview: (content: string) => content,
 }));
 vi.mock('./PreviewMarkdown', () => ({
   default: ({ html }: { html: string }) => <div>{html}</div>,

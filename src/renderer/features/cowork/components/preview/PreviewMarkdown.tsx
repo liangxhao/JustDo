@@ -5,6 +5,8 @@ import { renderMermaidSvg } from '@/libs/openclaw-chat/components/markdown/merma
 import { i18nService } from '@/services/i18n';
 import { useOwnerDocument, useOwnerWindow } from '@/shared/dom/ownerDocument';
 
+import { FILE_PREVIEW_EVENT } from './filePreviewNavigation';
+
 interface PreviewMarkdownProps {
   html: string;
   mermaidIdPrefix: string;
@@ -57,8 +59,10 @@ const PreviewMarkdown = ({ html, mermaidIdPrefix }: PreviewMarkdownProps) => {
         if (!target || !source) continue;
         try {
           const id = `${mermaidIdPrefix}-${crypto.randomUUID()}`;
-          const svg = await renderMermaidSvg(id, source, target);
-          if (!cancelled) target.innerHTML = svg;
+          const svg = await renderMermaidSvg(id, source);
+          if (cancelled) return;
+          target.classList.remove('mermaid-error');
+          target.innerHTML = svg;
         } catch (error) {
           if (cancelled) return;
           target.classList.add('mermaid-error');
@@ -76,9 +80,8 @@ const PreviewMarkdown = ({ html, mermaidIdPrefix }: PreviewMarkdownProps) => {
 
   const handleClick = useCallback(
     async (event: MouseEvent<HTMLElement>) => {
-      const copyButton = (event.target as HTMLElement).closest<HTMLButtonElement>(
-        '.code-block-copy',
-      );
+      const clicked = event.target as Element;
+      const copyButton = clicked.closest<HTMLButtonElement>('.code-block-copy');
       if (copyButton) {
         const code = copyButton.dataset.code;
         if (code === undefined) return;
@@ -100,7 +103,30 @@ const PreviewMarkdown = ({ html, mermaidIdPrefix }: PreviewMarkdownProps) => {
         return;
       }
 
-      const target = (event.target as HTMLElement).closest<HTMLButtonElement>('.mermaid-toggle');
+      const link = clicked.closest<HTMLAnchorElement>('a[href^="#"]:not([target])');
+      if (link && rootRef.current?.contains(link)) {
+        event.preventDefault();
+        const filePath = link.dataset.markdownFile;
+        if (filePath) {
+          window.dispatchEvent(new CustomEvent(FILE_PREVIEW_EVENT, {
+            detail: { filePath, keepWorkspaceFilesOpen: true },
+          }));
+        } else {
+          const fragment = link.getAttribute('href')?.slice(1) ?? '';
+          try {
+            const name = decodeURIComponent(fragment);
+            const destination = Array.from(rootRef.current.querySelectorAll<HTMLElement>(
+              '[data-markdown-anchor]',
+            )).find(anchor => anchor.dataset.markdownAnchor === name);
+            destination?.scrollIntoView({ block: 'start' });
+          } catch {
+            // Leave a malformed fragment in the document without navigating the app.
+          }
+        }
+        return;
+      }
+
+      const target = clicked.closest<HTMLButtonElement>('.mermaid-toggle');
       if (!target) return;
       const block = target.closest<HTMLElement>('.mermaid-block');
       if (!block) return;

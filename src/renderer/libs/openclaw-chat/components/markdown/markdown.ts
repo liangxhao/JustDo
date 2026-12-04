@@ -23,6 +23,11 @@ import {
 
 import { constrainDetailsStreamingBoundary, installMarkdownDetails } from './markdown-details';
 import {
+  type ResolveMarkdownDocumentReference,
+  sanitizeMarkdownDocument,
+  stashMarkdownDocumentHtml,
+} from './markdown-document';
+import {
   installMessageFileLinks,
   type MessageFileLinkRegistry,
   sanitizeMessageFileLinkNode,
@@ -781,13 +786,17 @@ md.renderer.rules.box_drawing_diagram = (tokens, idx) =>
 function renderRawMarkdownHtml(
   tokens: Parameters<NonNullable<typeof md.renderer.rules.html_inline>>[0],
   index: number,
-  allowProgressElement: boolean,
   block: boolean,
-  styleHtmlComments: boolean,
+  env?: {
+    allowProgressElement?: boolean;
+    styleHtmlComments?: boolean;
+    rawDocumentHtml?: string[];
+  },
 ): string {
   const content = tokens[index]?.content ?? '';
-  if (allowProgressElement) return PROGRESS_HTML_RE.test(content.trim()) ? content : '';
-  if (styleHtmlComments && HTML_COMMENT_RE.test(content.trim())) {
+  if (env?.rawDocumentHtml) return stashMarkdownDocumentHtml(env.rawDocumentHtml, content);
+  if (env?.allowProgressElement) return PROGRESS_HTML_RE.test(content.trim()) ? content : '';
+  if (env?.styleHtmlComments && HTML_COMMENT_RE.test(content.trim())) {
     const tag = block ? 'div' : 'span';
     return `<${tag} class="markdown-html-comment">${escapeHtml(content.trim())}</${tag}>${block ? '\n' : ''}`;
   }
@@ -798,27 +807,20 @@ function renderRawMarkdownHtml(
 // admits only the protocol's <progress value max> extension; DOMPurify remains
 // the final attribute and tag boundary.
 md.renderer.rules.html_block = (tokens, idx, _options, env) =>
-  renderRawMarkdownHtml(
-    tokens,
-    idx,
-    env?.allowProgressElement === true,
-    true,
-    env?.styleHtmlComments === true,
-  );
+  renderRawMarkdownHtml(tokens, idx, true, env);
 md.renderer.rules.html_inline = (tokens, idx, _options, env) => {
   const token = tokens[idx];
   if (token.meta?.taskListPlugin === true) return token.content;
-  return renderRawMarkdownHtml(
-    tokens,
-    idx,
-    env?.allowProgressElement === true,
-    false,
-    env?.styleHtmlComments === true,
-  );
+  return renderRawMarkdownHtml(tokens, idx, false, env);
 };
 
-// Override image to only allow base64 data URIs
-md.renderer.rules.image = (tokens, idx) => {
+// Chat renders embedded images only. Document image URLs are resolved by its sanitizer.
+const renderDocumentImage = md.renderer.rules.image;
+md.renderer.rules.image = (tokens, idx, options, env, renderer) => {
+  if (env?.rawDocumentHtml && renderDocumentImage) {
+    tokens[idx].attrJoin('class', 'markdown-inline-image');
+    return renderDocumentImage(tokens, idx, options, env, renderer);
+  }
   const token = tokens[idx];
   const src = token.attrGet('src')?.trim() ?? '';
   const alt = token.content?.trim() || 'image';
@@ -961,10 +963,19 @@ export function toSanitizedMarkdownHtml(text: string, options: MarkdownRenderOpt
   return renderSanitizedMarkdownHtml(text, options, false);
 }
 
+export function toSanitizedMarkdownDocumentHtml(
+  text: string,
+  parseLimit: number,
+  resolveReference: ResolveMarkdownDocumentReference,
+): string {
+  return renderSanitizedMarkdownHtml(text, { parseLimit, renderFrontmatter: true }, false, resolveReference);
+}
+
 function renderSanitizedMarkdownHtml(
   text: string,
   options: MarkdownRenderOptions,
   streamingDetails: boolean,
+  resolveDocumentReference?: ResolveMarkdownDocumentReference,
 ): string {
   if (!text) return '';
   installHooks();
@@ -995,7 +1006,8 @@ function renderSanitizedMarkdownHtml(
     ? options.streaming ? 'files-streaming' : 'files'
     : options.fileLinks === false ? 'files-disabled' : 'no-files';
   const cacheKey = `${parseLimit}:${frontmatterMode}:${sanitizeMode}:${htmlCommentMode}:${detailsMode}:${fileLinkMode}:${i18nService.getLanguage()}:${normalizedInput}`;
-  if (input.length <= MARKDOWN_CACHE_MAX_CHARS) {
+  const cacheable = !resolveDocumentReference && input.length <= MARKDOWN_CACHE_MAX_CHARS;
+  if (cacheable) {
     const cached = getCachedMarkdown(cacheKey);
     if (cached !== null) return cached;
   }
@@ -1005,7 +1017,7 @@ function renderSanitizedMarkdownHtml(
     // unbounded markdown parsing work, but they are never shortened.
     const html = toEscapedPlainTextHtml(input);
     const sanitized = DOMPurify.sanitize(html, activeSanitizeOptions) as unknown as string;
-    if (input.length <= MARKDOWN_CACHE_MAX_CHARS) setCachedMarkdown(cacheKey, sanitized);
+    if (cacheable) setCachedMarkdown(cacheKey, sanitized);
     return sanitized;
   }
 
@@ -1016,6 +1028,7 @@ function renderSanitizedMarkdownHtml(
   const messageFileLinkRegistry: MessageFileLinkRegistry | undefined = options.fileLinks
     ? new Map()
     : undefined;
+  const rawDocumentHtml = resolveDocumentReference ? [] : undefined;
   try {
     rendered = md.render(renderInput, {
       allowProgressElement: options.allowProgressElement === true,
@@ -1027,6 +1040,7 @@ function renderSanitizedMarkdownHtml(
       messageFileLinksMode: options.fileLinks !== undefined,
       fileLinksStreaming: options.streaming === true,
       messageFileLinkRegistry,
+      rawDocumentHtml,
     });
   } catch {
     rendered = `<pre class="code-block">${escapeHtml(renderInput)}</pre>`;
@@ -1034,6 +1048,10 @@ function renderSanitizedMarkdownHtml(
 
   if (options.renderFrontmatter && frontmatterResult.frontmatter !== null) {
     rendered = `<pre class="markdown-frontmatter">${escapeHtml(frontmatterResult.frontmatter)}</pre>${rendered}`;
+  }
+
+  if (rawDocumentHtml && resolveDocumentReference) {
+    return sanitizeMarkdownDocument(rendered, rawDocumentHtml, sanitizeOptions, resolveDocumentReference);
   }
 
   const previousRegistry = activeMessageFileLinkRegistry;
@@ -1044,7 +1062,7 @@ function renderSanitizedMarkdownHtml(
   } finally {
     activeMessageFileLinkRegistry = previousRegistry;
   }
-  if (input.length <= MARKDOWN_CACHE_MAX_CHARS) setCachedMarkdown(cacheKey, sanitized);
+  if (cacheable) setCachedMarkdown(cacheKey, sanitized);
   return sanitized;
 }
 
