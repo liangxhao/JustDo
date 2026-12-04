@@ -6,10 +6,10 @@ import {
 import { useEffect, useRef, useState } from 'react';
 
 export const StorageCleanupView = {
-  Confirm: 'confirm', Working: 'working', Refreshing: 'refreshing', Result: 'result',
+  Confirm: 'confirm', Working: 'working', Result: 'result',
 } as const;
 type View = (typeof StorageCleanupView)[keyof typeof StorageCleanupView];
-type Outcome = { success: boolean; error?: string; scanFailed: boolean; unknown: boolean };
+type Outcome = { success: boolean; error?: string; unknown: boolean };
 const activePhases = new Set<string>([
   StorageCleanupPhase.Preparing, StorageCleanupPhase.Checking, StorageCleanupPhase.Clearing,
 ]);
@@ -24,7 +24,6 @@ export function useStorageCleanupFeedback(kind: StorageCleanupKind) {
   const [elapsed, setElapsed] = useState(0);
   const startedAt = useRef(0);
   const working = view === StorageCleanupView.Working;
-  const running = working || view === StorageCleanupView.Refreshing;
 
   useEffect(() => {
     if (!working || !window.electron.storageDirectory.cleanupStatus) return;
@@ -52,15 +51,15 @@ export function useStorageCleanupFeedback(kind: StorageCleanupKind) {
   }, [working, kind]);
 
   useEffect(() => {
-    if (!running) return;
+    if (!working) return;
     const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt.current) / 1000)));
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [running]);
+  }, [working]);
 
   return {
-    visible, view, progress, progressUnavailable, outcome, elapsed, running,
+    visible, view, progress, progressUnavailable, outcome, elapsed, running: working,
     confirm: () => { setOutcome(undefined); setView(StorageCleanupView.Confirm); setVisible(true); },
     begin: () => {
       startedAt.current = Date.now();
@@ -71,13 +70,12 @@ export function useStorageCleanupFeedback(kind: StorageCleanupKind) {
       setView(StorageCleanupView.Working);
       setVisible(true);
     },
-    refreshing: () => setView(StorageCleanupView.Refreshing),
-    finish: (success: boolean, error?: string, scanFailed = false, unknown = false) => {
-      setOutcome({ success, error, scanFailed, unknown });
+    finish: (success: boolean, error: string | undefined, unknown: boolean) => {
+      setOutcome({ success, error, unknown });
       setView(StorageCleanupView.Result);
     },
     reveal: () => setVisible(true),
-    close: () => { setVisible(false); if (!running) setView(undefined); },
+    close: () => { setVisible(false); if (!working) setView(undefined); },
   };
 }
 

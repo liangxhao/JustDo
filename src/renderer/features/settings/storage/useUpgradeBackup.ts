@@ -1,12 +1,13 @@
 import { StorageDirectoryError, type UpgradeBackupStatus } from '@shared/storage/storageDirectory';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-/** Keep the operation alive while its statistics row disappears during a refresh. */
+/** Keep the operation alive while its statistics row disappears after deletion. */
 export function useUpgradeBackup({ disabled, onSettled }: {
   disabled: boolean;
-  onSettled: (success: boolean) => Promise<boolean | void>;
+  onSettled: (success: boolean) => void;
 }) {
-  const [status, setStatus] = useState<UpgradeBackupStatus>();
+  const [observation, setObservation] = useState<{ status: UpgradeBackupStatus; checkedAt: number }>();
+  const status = observation?.status;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
@@ -18,19 +19,20 @@ export function useUpgradeBackup({ disabled, onSettled }: {
     const api = window.electron.storageDirectory;
     if (!alive.current || !api.upgradeBackupStatus) return;
     const revision = ++statusRevision.current;
+    const checkedAt = Date.now();
     try {
       const result = await api.upgradeBackupStatus();
       if (!alive.current || revision !== statusRevision.current) return;
       if (result.success) {
-        setStatus(result.value);
+        setObservation({ status: result.value, checkedAt });
         setStatusFailed(false);
       } else {
-        setStatus(current => current && { ...current, canDelete: false });
+        setObservation(current => current && { ...current, status: { ...current.status, canDelete: false } });
         setStatusFailed(true);
       }
     } catch {
       if (!alive.current || revision !== statusRevision.current) return;
-      setStatus(current => current && { ...current, canDelete: false });
+      setObservation(current => current && { ...current, status: { ...current.status, canDelete: false } });
       setStatusFailed(true);
     }
   }, []);
@@ -57,7 +59,7 @@ export function useUpgradeBackup({ disabled, onSettled }: {
         const result = await window.electron.storageDirectory.deleteUpgradeBackup();
         if (!alive.current) return;
         if (!result.success && result.code === StorageDirectoryError.Cancelled) {
-          await readStatus();
+          void readStatus();
           return;
         }
         success = result.success;
@@ -69,19 +71,19 @@ export function useUpgradeBackup({ disabled, onSettled }: {
       if (!alive.current) return;
       statusRevision.current += 1;
       if (success) {
-        setStatus({ exists: false, canDelete: false });
+        setObservation({ status: { exists: false, canDelete: false }, checkedAt: Date.now() });
       } else {
         setError(errorCode);
-        await readStatus();
+        void readStatus();
       }
       if (!alive.current) return;
-      await onSettled(success);
+      onSettled(success);
     } finally {
       inFlight.current = false;
       if (alive.current) setBusy(false);
     }
   };
-  return { status, busy, error, outcomeUnknown, statusFailed, remove, refreshStatus };
+  return { status, checkedAt: observation?.checkedAt, busy, error, outcomeUnknown, statusFailed, remove, refreshStatus };
 }
 
 export type UpgradeBackupController = ReturnType<typeof useUpgradeBackup>;

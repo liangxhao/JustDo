@@ -52,29 +52,35 @@ describe('data directory metadata scans', () => {
     const root = await fixture();
     await file(root, 'openclaw/state/agents/main/history.sqlite', 13);
     await file(root, 'openclaw/state/agents/main/history.sqlite-wal', 7);
+    await file(root, 'openclaw/state/media/inbound/received.png', 17);
+    await file(root, 'openclaw/state/media/outgoing/originals/generated.png', 33);
+    await file(root, 'openclaw/state/media-archive/previous.png', 9);
     await file(root, 'backups/prior/openclaw/history.sqlite', 23);
+    await file(root, 'backups/prior/openclaw/state/media/inbound/prior.png', 11);
     await file(root, 'openclaw/state/plugin-data/.host/artifacts/code.js', 5);
-    await file(root, 'openclaw/state/plugin-data/sample/model.bin', 8);
+    await file(root, 'openclaw/state/plugin-data/sample/media/model.bin', 8);
     await file(root, 'openclaw/state/extensions/sample/index.js', 4);
     await file(root, 'openclaw/state/skills/sample/SKILL.md', 6);
     await file(root, 'Code Cache/cache-entry', 3);
     await file(root, 'Partitions/default/Network/Cookies', 11);
     await file(root, 'justdo.sqlite', 17);
+    await file(root, 'media/local/example.png', 7);
     const readContents = vi.spyOn(fs, 'readFile');
 
     const result = await scanStorageDirectory(root);
 
     expect(result.complete).toBe(true);
-    expect(result.totalBytes).toBe(97);
-    expect(result.fileCount).toBe(10);
+    expect(result.totalBytes).toBe(174);
+    expect(result.fileCount).toBe(15);
     expect(result.skippedEntries).toBe(0);
     expect(result.categories).toEqual([
-      { id: StorageDirectoryCategory.Native, bytes: 20 },
-      { id: StorageDirectoryCategory.Backups, bytes: 23 },
+      { id: StorageDirectoryCategory.Native, bytes: 29 },
+      { id: StorageDirectoryCategory.Media, bytes: 50 },
+      { id: StorageDirectoryCategory.Backups, bytes: 34 },
       { id: StorageDirectoryCategory.Cache, bytes: 3 },
       { id: StorageDirectoryCategory.Plugins, bytes: 23 },
       { id: StorageDirectoryCategory.SpeechModels, bytes: 0 },
-      { id: StorageDirectoryCategory.Other, bytes: 28 },
+      { id: StorageDirectoryCategory.Other, bytes: 35 },
     ]);
     expect(readContents).not.toHaveBeenCalled();
   });
@@ -123,6 +129,7 @@ describe('data directory metadata scans', () => {
     expect(result.fileCount).toBe(9);
     expect(result.categories).toEqual([
       { id: StorageDirectoryCategory.Native, bytes: 41 },
+      { id: StorageDirectoryCategory.Media, bytes: 0 },
       { id: StorageDirectoryCategory.Backups, bytes: 29 },
       { id: StorageDirectoryCategory.Cache, bytes: 0 },
       { id: StorageDirectoryCategory.Plugins, bytes: 23 },
@@ -148,18 +155,20 @@ describe('data directory metadata scans', () => {
     expect(result.categories).toContainEqual({ id: StorageDirectoryCategory.Other, bytes: 11 });
   });
 
-  test('does not traverse a directory link outside the profile and reports incomplete coverage', async () => {
+  test('excludes directory links from the measured scope', async () => {
     const root = await fixture();
+    const bootstrap = await fixture();
     const outside = await fixture();
     await file(outside, 'outside.txt', 99);
     await fs.symlink(outside, path.join(root, 'linked'), 'junction');
+    await fs.symlink(outside, path.join(bootstrap, 'backups'), 'junction');
     await file(root, 'settings.json', 5);
 
-    const result = await scanStorageDirectory(root);
+    const result = await scanStorageDirectory(root, { backupRoot: bootstrap });
 
     expect(result.totalBytes).toBe(5);
-    expect(result.complete).toBe(false);
-    expect(result.skippedEntries).toBe(1);
+    expect(result.complete).toBe(true);
+    expect(result.skippedEntries).toBe(0);
   });
 
   test('reports partial coverage for a metadata error instead of treating it as an empty file', async () => {
@@ -178,22 +187,77 @@ describe('data directory metadata scans', () => {
     expect(result.skippedEntries).toBe(1);
   });
 
-  test('bounds traversal and never marks a truncated scan complete', async () => {
-    const root = await fixture();
-    await file(root, 'a', 3);
-    await file(root, 'b', 5);
+  test('reports active files before accessing a separate backup root and includes deeply nested files', async () => {
+    const active = await fixture();
+    const bootstrap = await fixture();
+    await file(active, `openclaw/${'d/'.repeat(55)}data`, 13);
+    await file(bootstrap, 'backups/backup.sqlite', 11);
+    const observedBytes: Array<number | 'bootstrap'> = [];
+    const realpath = fs.realpath;
+    vi.spyOn(fs, 'realpath').mockImplementation((...args) => {
+      if (args[0] === bootstrap) observedBytes.push('bootstrap');
+      return realpath(...args);
+    });
 
-    const result = await scanStorageDirectory(root, { limits: { maxEntries: 1 } });
+    const result = await scanStorageDirectory(active, {
+      backupRoot: bootstrap,
+      onProgress: progress => observedBytes.push(progress.totalBytes),
+    });
 
-    expect(result.complete).toBe(false);
-    expect(result.fileCount).toBe(1);
-    expect(result.skippedEntries).toBeGreaterThan(0);
+    expect(observedBytes).toEqual([13, 'bootstrap', 24]);
+    expect(result).toMatchObject({ complete: true, totalBytes: 24, fileCount: 2 });
   });
 
-  test('fails an unreadable root instead of returning a successful empty scan', async () => {
-    const root = await fixture();
+  test('reports an unreadable data root as incomplete and still counts independent backups', async () => {
+    const root = path.join(await fixture(), 'missing');
+    const bootstrap = await fixture();
+    await file(bootstrap, 'backups/upgrade/archive', 21);
 
-    await expect(scanStorageDirectory(path.join(root, 'missing'))).rejects.toThrow();
+    const result = await scanStorageDirectory(root, { backupRoot: bootstrap });
+
+    expect(result).toMatchObject({ complete: false, totalBytes: 21, fileCount: 1, skippedEntries: 1 });
+    expect(result.categories).toContainEqual({ id: StorageDirectoryCategory.Backups, bytes: 21 });
+  });
+
+  test('keeps active measurements when a discovered fixed backup disappears during scanning', async () => {
+    const active = await fixture();
+    const bootstrap = await fixture();
+    await file(active, 'settings.json', 5);
+    await file(bootstrap, 'backups/upgrade/archive', 21);
+    const backup = path.join(await fs.realpath(bootstrap), 'backups');
+    const realpath = fs.realpath;
+    vi.spyOn(fs, 'realpath').mockImplementation((...args) => {
+      if (args[0] === backup) return Promise.reject(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      return realpath(...args);
+    });
+
+    const result = await scanStorageDirectory(active, { backupRoot: bootstrap });
+
+    expect(result).toMatchObject({ complete: false, totalBytes: 5, fileCount: 1, skippedEntries: 1 });
+  });
+
+  test('preserves discovered files and directories if data root enumeration fails partway', async () => {
+    const root = await fixture();
+    await file(root, 'settings.json', 5);
+    await file(root, 'openclaw/state/media/inbound/image.png', 17);
+    const realRoot = await fs.realpath(root);
+    const opendir = fs.opendir;
+    vi.spyOn(fs, 'opendir').mockImplementation(async (...args) => {
+      const directory = await opendir(...args);
+      if (args[0] === realRoot) {
+        const iterate = directory[Symbol.asyncIterator].bind(directory);
+        vi.spyOn(directory, Symbol.asyncIterator).mockImplementation(async function* () {
+          yield* iterate();
+          throw new Error('directory read failed');
+        });
+      }
+      return directory;
+    });
+
+    const result = await scanStorageDirectory(root);
+
+    expect(result).toMatchObject({ complete: false, totalBytes: 22, fileCount: 2, skippedEntries: 1 });
+    expect(result.categories).toContainEqual({ id: StorageDirectoryCategory.Media, bytes: 17 });
   });
 });
 
@@ -242,6 +306,28 @@ describe('data directory service', () => {
     expect(await pending).toEqual({ success: false, code: 'unavailable' });
     expect(await service.scan()).toEqual({ success: false, code: 'unavailable' });
     expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  test('makes the last measured sample available after an unmeasurable rescan of the same directory', async () => {
+    const root = await fixture();
+    await file(root, 'profile/settings.json', 13);
+    let active = path.join(root, 'profile');
+    const service = new StorageDirectoryService({ getDirectory: () => active, openDirectory: vi.fn() });
+    const first = await service.scan();
+    expect(first.success).toBe(true);
+    await fs.rename(active, path.join(root, 'unavailable-profile'));
+
+    const result = await service.scan();
+
+    expect(result).toMatchObject({
+      success: true,
+      value: { complete: false, fileCount: 0 },
+      previousUsage: { complete: true, totalBytes: 13 },
+    });
+    expect(service.scanStatus()).toEqual({ success: true, value: { result } });
+
+    active = path.join(root, 'other-profile');
+    expect(await service.scan()).not.toHaveProperty('previousUsage');
   });
 
   test('resolves the current Main directory per operation and handles shell errors without exposing them', async () => {

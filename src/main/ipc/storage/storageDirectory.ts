@@ -140,6 +140,7 @@ export function registerStorageDirectoryHandlers(dependencies: {
   for (const [channel, operation] of [
     [StorageDirectoryIpc.Info, () => service.info()],
     [StorageDirectoryIpc.Scan, () => service.scan()],
+    [StorageDirectoryIpc.ScanStatus, () => service.scanStatus()],
     [StorageDirectoryIpc.Open, () => service.open()],
     [StorageDirectoryIpc.OpenConfig, () => service.openConfig()],
     [StorageDirectoryIpc.UpgradeBackupStatus, () => backup.status()],

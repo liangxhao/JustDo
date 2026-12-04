@@ -10,7 +10,7 @@ vi.mock('@/services/i18n', () => ({
   i18nService: { t: (key: string) => (sessionStorageTranslations.zh as Record<string, string>)[key] ?? (key === 'cancel' ? '取消' : key) },
 }));
 const api = {
-  info: vi.fn(), open: vi.fn(), scan: vi.fn(), clearBrowserCache: vi.fn(), cleanupStatus: vi.fn(),
+  info: vi.fn(), open: vi.fn(), scan: vi.fn(), scanStatus: vi.fn(), clearBrowserCache: vi.fn(), cleanupStatus: vi.fn(),
   upgradeBackupStatus: vi.fn(), deleteUpgradeBackup: vi.fn(),
 };
 const usage = {
@@ -28,6 +28,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electron', { configurable: true, value: { storageDirectory: api } });
   api.info.mockResolvedValue({ success: true, value: { path: 'D:\\data' } });
   api.scan.mockResolvedValue({ success: true, value: usage });
+  api.scanStatus.mockResolvedValue({ success: true, value: null });
   api.cleanupStatus.mockResolvedValue({ success: true, value: null });
   api.upgradeBackupStatus.mockResolvedValue({ success: true, value: { exists: false, canDelete: false } });
   api.clearBrowserCache.mockResolvedValue({ success: true, value: null });
@@ -69,15 +70,13 @@ test('opens one cache confirmation and cancellation performs no cleanup or resca
   expect(api.scan).not.toHaveBeenCalled();
 });
 
-test('confirms once and keeps the same dialog through actual rescan and success', async () => {
+test('shows the cleanup outcome and leaves recalculation to the statistics button', async () => {
   const pending = deferred<unknown>();
-  const rescan = deferred<unknown>();
   api.clearBrowserCache.mockReturnValue(pending.promise);
   api.cleanupStatus.mockResolvedValue({ success: true, value: {
     operationId: 'current', kind: 'cache', phase: 'clearing', sessionsCompleted: 1, sessionsTotal: 3,
   } });
   const { button } = await showCacheRow();
-  api.scan.mockReturnValueOnce(rescan.promise);
   const dialog = confirmCache(button);
   fireEvent.click(button);
   expect(api.clearBrowserCache).toHaveBeenCalledExactlyOnceWith();
@@ -87,20 +86,23 @@ test('confirms once and keeps the same dialog through actual rescan and success'
 
   await act(async () => pending.resolve({ success: true, value: null }));
   expect(screen.getByRole('dialog')).toBe(dialog);
-  expect(within(dialog).getByText('正在重新统计空间…')).toBeTruthy();
-  expect(screen.queryByText('缓存已清理，使用过程中可能重新生成。')).toBeNull();
-  await act(async () => rescan.resolve({ success: true, value: { ...usage, totalBytes: 0 } }));
-
-  expect(screen.getByRole('dialog')).toBe(dialog);
   expect(within(dialog).getByText('缓存已清理，使用过程中可能重新生成。')).toBeTruthy();
   expect(screen.queryByRole('progressbar')).toBeNull();
-  expect(api.scan).toHaveBeenCalledOnce();
+  expect(api.scan).not.toHaveBeenCalled();
 
   fireEvent.click(within(dialog).getByRole('button', { name: '完成' }));
   expect(screen.getByText('缓存已清理，使用过程中可能重新生成。')).toBeTruthy();
+  expect(screen.getByText(/清理前的统计/)).toBeTruthy();
+  const row = screen.getByText('浏览器缓存').closest('div')!;
+  expect(within(row).getByText('1.0 KiB')).toBeTruthy();
+  api.scan.mockResolvedValueOnce({ success: true, value: { ...usage, totalBytes: 0,
+    categories: [{ id: 'cache', bytes: 0 }, { id: 'backups', bytes: 0 }],
+  } });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重新统计' })); });
   expect(screen.queryByText('缓存已清理，使用过程中可能重新生成。')).toBeNull();
-  expect(api.scan).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(/清理前的统计/)).toBeNull();
+  expect(within(row).getByText('0 B')).toBeTruthy();
+  expect(api.scan).toHaveBeenCalledOnce();
 });
 
 test('does not interpret an old terminal snapshot as this invocation succeeding', async () => {
@@ -114,16 +116,15 @@ test('does not interpret an old terminal snapshot as this invocation succeeding'
   expect(screen.getByRole('progressbar')).toBeTruthy();
   expect(screen.queryByText('缓存已清理，使用过程中可能重新生成。')).toBeNull();
   expect(api.scan).not.toHaveBeenCalled();
-  api.scan.mockRejectedValueOnce(new Error('rescan failed'));
   await act(async () => pending.reject(new Error('Transport lost after dispatch.')));
 
   expect((await within(dialog).findByRole('alert')).textContent).toContain('部分缓存可能已清理');
   expect(screen.getByText(/暂时无法确认结果/)).toBeTruthy();
-  expect(screen.getByText('空间统计暂不可用。')).toBeTruthy();
+  expect(screen.getByText(/清理前的统计/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: /重试/ })).toBeNull();
   fireEvent(window, new Event('focus'));
   expect(api.clearBrowserCache).toHaveBeenCalledOnce();
-  expect(api.scan).toHaveBeenCalledOnce();
+  expect(api.scan).not.toHaveBeenCalled();
 });
 
 test('cache and backup mutations remain mutually excluded', async () => {

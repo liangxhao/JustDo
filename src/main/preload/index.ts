@@ -1408,6 +1408,7 @@ contextBridge.exposeInMainWorld('electron', {
   storageDirectory: {
     info: () => ipcRenderer.invoke(StorageDirectoryIpc.Info),
     scan: () => ipcRenderer.invoke(StorageDirectoryIpc.Scan),
+    scanStatus: () => ipcRenderer.invoke(StorageDirectoryIpc.ScanStatus),
     open: () => ipcRenderer.invoke(StorageDirectoryIpc.Open),
     openConfig: () => ipcRenderer.invoke(StorageDirectoryIpc.OpenConfig),
     clearBrowserCache: () => ipcRenderer.invoke(StorageDirectoryIpc.ClearBrowserCache),

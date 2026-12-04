@@ -3,6 +3,7 @@ export const UPGRADE_BACKUP_DIRECTORY = 'backups';
 export const StorageDirectoryIpc = {
   Info: 'storage:directory:info',
   Scan: 'storage:directory:scan',
+  ScanStatus: 'storage:directory:scanStatus',
   Open: 'storage:directory:open',
   OpenConfig: 'storage:directory:openConfig',
   ClearBrowserCache: 'storage:directory:clearBrowserCache',
@@ -13,6 +14,7 @@ export const StorageDirectoryIpc = {
 
 export const StorageDirectoryCategory = {
   Native: 'native',
+  Media: 'media',
   Backups: 'backups',
   Cache: 'cache',
   Plugins: 'plugins',
@@ -69,19 +71,28 @@ export type StorageDirectoryResult<T> =
 export type StorageDirectoryInfo = { path: string; bootstrapPath?: string };
 export type UpgradeBackupStatus = { exists: boolean; canDelete: boolean };
 
-/** File lengths from a bounded metadata scan, not allocated disk blocks or a snapshot. */
-export type StorageDirectoryUsage = {
+export type StorageDirectoryScanProgress = { fileCount: number; totalBytes: number };
+
+/** Logical file lengths sampled during the scan. */
+export type StorageDirectoryUsage = StorageDirectoryScanProgress & {
   scannedAt: number;
   complete: boolean;
-  totalBytes: number;
   categories: Array<{ id: StorageDirectoryCategoryId; bytes: number }>;
   skippedEntries: number;
-  fileCount: number;
 };
+
+export type StorageDirectoryScanResult = StorageDirectoryResult<StorageDirectoryUsage> & {
+  previousUsage?: StorageDirectoryUsage;
+};
+
+export type StorageDirectoryScanStatus =
+  | { progress: StorageDirectoryScanProgress; previousUsage?: StorageDirectoryUsage }
+  | { result: StorageDirectoryScanResult };
 
 export type StorageDirectoryApi = {
   info: () => Promise<StorageDirectoryResult<StorageDirectoryInfo>>;
-  scan: () => Promise<StorageDirectoryResult<StorageDirectoryUsage>>;
+  scan: () => Promise<StorageDirectoryScanResult>;
+  scanStatus: () => Promise<StorageDirectoryResult<StorageDirectoryScanStatus | null>>;
   open: () => Promise<StorageDirectoryResult<null>>;
   openConfig: () => Promise<StorageDirectoryResult<null>>;
   clearBrowserCache: () => Promise<StorageDirectoryResult<null>>;

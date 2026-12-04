@@ -140,9 +140,15 @@ test('the main frame can query, scan and open only the Main-owned data and confi
       bootstrapPath: path.join('app-data', USER_DATA_DIRECTORY_NAME),
     },
   });
-  expect(await handlers.get(StorageDirectoryIpc.Scan)!(event)).toEqual({
+  expect(await handlers.get(StorageDirectoryIpc.ScanStatus)!(event)).toEqual({ success: true, value: null });
+  const scanResult = await handlers.get(StorageDirectoryIpc.Scan)!(event);
+  expect(scanResult).toEqual({
     success: true,
     value: { complete: true },
+  });
+  expect(await handlers.get(StorageDirectoryIpc.ScanStatus)!(event)).toEqual({
+    success: true,
+    value: { result: scanResult },
   });
   expect(await handlers.get(StorageDirectoryIpc.Open)!(event)).toEqual({
     success: true,
@@ -153,7 +159,7 @@ test('the main frame can query, scan and open only the Main-owned data and confi
     value: null,
   });
   expect(getPath).toHaveBeenCalledWith('userData');
-  expect(scan).toHaveBeenCalledWith('current-profile', { backupRoot: undefined });
+  expect(scan).toHaveBeenCalledWith('current-profile', { backupRoot: undefined, onProgress: expect.any(Function) });
   expect(openPath).toHaveBeenCalledWith('current-profile');
   expect(openPath).toHaveBeenLastCalledWith(path.join('app-data', USER_DATA_DIRECTORY_NAME));
 });
@@ -169,7 +175,7 @@ test('only the shared profile owner supplies the fixed backup location to statis
   const event = setup();
   expect(mocks.backupRoot).toBe(bootstrapRoot);
   await handlers.get(StorageDirectoryIpc.Scan)!(event);
-  expect(scan).toHaveBeenCalledExactlyOnceWith('current-profile', { backupRoot: bootstrapRoot });
+  expect(scan).toHaveBeenCalledExactlyOnceWith('current-profile', { backupRoot: bootstrapRoot, onProgress: expect.any(Function) });
   expect(await handlers.get(StorageDirectoryIpc.UpgradeBackupStatus)!(event)).toEqual({
     success: true, value: { exists: true, canDelete: true },
   });

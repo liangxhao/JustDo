@@ -46,14 +46,18 @@ test('exposes CLI status without access switches or a client-specific configurat
   expect(electronMocks.invoke).toHaveBeenCalledExactlyOnceWith(AgentCliIntegrationIpc.GetStatus);
 });
 
-test('exposes cleanup observation as a parameter-free status read without subscribing or mutating', async () => {
+test('exposes scan and cleanup progress as parameter-free status reads', async () => {
   await import('./index');
   const bridge = electronMocks.expose.mock.calls[0][1];
   expect(electronMocks.invoke).not.toHaveBeenCalled();
 
+  await bridge.storageDirectory.scanStatus();
   await bridge.storageDirectory.cleanupStatus();
 
-  expect(electronMocks.invoke).toHaveBeenCalledExactlyOnceWith(StorageDirectoryIpc.CleanupStatus);
+  expect(electronMocks.invoke.mock.calls).toEqual([
+    [StorageDirectoryIpc.ScanStatus],
+    [StorageDirectoryIpc.CleanupStatus],
+  ]);
   expect(electronMocks.on).not.toHaveBeenCalled();
 });
 

@@ -9,7 +9,7 @@ import DataDirectoryCard from './DataDirectoryCard';
 vi.mock('@/services/i18n', () => ({
   i18nService: { t: (key: string) => (sessionStorageTranslations.zh as Record<string, string>)[key] ?? key },
 }));
-const api = { info: vi.fn(), open: vi.fn(), scan: vi.fn(), cleanupStatus: vi.fn(), upgradeBackupStatus: vi.fn(), deleteUpgradeBackup: vi.fn() };
+const api = { info: vi.fn(), open: vi.fn(), scan: vi.fn(), scanStatus: vi.fn(), cleanupStatus: vi.fn(), upgradeBackupStatus: vi.fn(), deleteUpgradeBackup: vi.fn() };
 const usage = { complete: true, scannedAt: 1, totalBytes: 1024, categories: [{ id: 'backups', bytes: 1024 }], skippedEntries: 0, fileCount: 1 };
 beforeEach(() => {
   vi.resetAllMocks();
@@ -18,6 +18,7 @@ beforeEach(() => {
   api.upgradeBackupStatus.mockResolvedValue({ success: true, value: { exists: true, canDelete: true } });
   api.deleteUpgradeBackup.mockResolvedValue({ success: true, value: null });
   api.scan.mockResolvedValue({ success: true, value: usage });
+  api.scanStatus.mockResolvedValue({ success: true, value: null });
   api.cleanupStatus.mockResolvedValue({ success: true, value: null });
 });
 afterEach(() => {
@@ -37,16 +38,14 @@ async function showBackupRow() {
   return { view, button };
 }
 
-test('removes the backup from the chart and dismisses the success notice after refreshing', async () => {
+test('removes the backup row and its bytes without starting another scan', async () => {
   let finish!: (result: unknown) => void;
-  let finishScan!: (result: unknown) => void;
   api.deleteUpgradeBackup.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   api.scan.mockResolvedValueOnce({ success: true, value: { ...usage, totalBytes: 2048,
     categories: [...usage.categories, { id: 'other', bytes: 1024 }],
   } });
   const { button } = await showBackupRow();
   expect(screen.getByRole('img').getAttribute('aria-label')).toContain('升级备份');
-  api.scan.mockReturnValueOnce(new Promise(resolve => { finishScan = resolve; }));
 
   fireEvent.click(button);
   fireEvent.click(button);
@@ -62,13 +61,7 @@ test('removes the backup from the chart and dismisses the success notice after r
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole('img').getAttribute('aria-label')).toBe('配置与其他数据: 1.0 KiB');
   expect((screen.getByRole('img').firstElementChild as HTMLElement).style.width).toBe('100%');
-  expect((screen.getByRole('button', { name: '正在统计…' }) as HTMLButtonElement).disabled).toBe(true);
-
-  await act(async () => { finishScan({ success: true, value: { ...usage,
-    categories: [{ id: 'backups', bytes: 0 }, { id: 'other', bytes: 1024 }],
-  } }); });
-
-  expect(api.scan).toHaveBeenCalledOnce();
+  expect(api.scan).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
   expect((screen.getByRole('button', { name: '重新统计' }) as HTMLButtonElement).disabled).toBe(false);
 
@@ -76,6 +69,14 @@ test('removes the backup from the chart and dismisses the success notice after r
   expect(screen.getByText('升级备份已删除。')).toBeTruthy();
   act(() => vi.advanceTimersByTime(1));
   expect(screen.queryByText('升级备份已删除。')).toBeNull();
+
+  api.scan.mockResolvedValueOnce({ success: true, value: { ...usage,
+    scannedAt: Date.now() + 1000, complete: false, skippedEntries: 1,
+    categories: [{ id: 'backups', bytes: 0 }, { id: 'other', bytes: 1024 }],
+  } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重新统计' })); });
+  expect(api.scan).toHaveBeenCalledOnce();
+  expect(screen.queryByText('升级备份')).toBeNull();
 });
 
 test('refreshes deletion readiness after startup even when the byte count is zero', async () => {
@@ -86,8 +87,8 @@ test('refreshes deletion readiness after startup even when the byte count is zer
   const { button } = await showBackupRow();
   expect((button as HTMLButtonElement).disabled).toBe(true);
   expect(button.title).toContain('该备份目录正在使用中');
-  expect(within(screen.getByText('升级备份').closest('div')!).queryByText('0 B')).toBeNull();
-  expect(screen.getByRole('img').getAttribute('aria-label')).not.toContain('升级备份');
+  expect(within(screen.getByText('升级备份').closest('div')!).getByText('未确认')).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
   fireEvent.click(button);
   api.upgradeBackupStatus.mockResolvedValue({ success: true, value: { exists: true, canDelete: true } });
 
@@ -121,7 +122,7 @@ test('reports a failure or unknown result without replaying deletion', async () 
   fireEvent(window, new Event('focus'));
 
   expect(api.deleteUpgradeBackup).toHaveBeenCalledOnce();
-  expect(api.scan).toHaveBeenCalledOnce();
+  expect(api.scan).not.toHaveBeenCalled();
   expect(screen.getByText(/暂时无法确认结果/)).toBeTruthy();
 });
 
@@ -143,28 +144,48 @@ test('uses only native confirmation and cancellation leaves the backup row avail
   expect((screen.getByRole('button', { name: '删除' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-test('explains a locked backup in the page', async () => {
+test('explains a locked backup and allows manual recalculation while readiness is pending', async () => {
   api.deleteUpgradeBackup.mockResolvedValue({ success: false, code: 'locked' });
   const { button } = await showBackupRow();
+  api.upgradeBackupStatus.mockReturnValue(new Promise(() => {}));
 
   fireEvent.click(button);
 
   expect((await screen.findByRole('alert')).textContent).toContain('文件正在被占用');
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(api.deleteUpgradeBackup).toHaveBeenCalledOnce();
-  expect(api.scan).toHaveBeenCalledOnce();
+  expect(api.scan).not.toHaveBeenCalled();
+  expect((screen.getByRole('button', { name: '重新统计' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-test('keeps deletion feedback visible when the following statistics scan fails', async () => {
+test('shows measured backup bytes while refreshing an older absence observation', async () => {
+  api.upgradeBackupStatus.mockReturnValue(new Promise(() => {}));
+  api.upgradeBackupStatus.mockResolvedValueOnce({ success: true, value: { exists: false, canDelete: false } });
+  render(<DataDirectoryCard />);
+  await waitFor(() => expect(api.upgradeBackupStatus).toHaveBeenCalledOnce());
+  expect(screen.queryByText('升级备份')).toBeNull();
+  api.scan.mockResolvedValueOnce({ success: true, value: { ...usage, scannedAt: Date.now() + 1000 } });
+
+  fireEvent.click(screen.getByRole('button', { name: '统计空间占用' }));
+
+  const row = (await screen.findByText('升级备份')).closest('div')!;
+  expect(within(row).getByText('1.0 KiB')).toBeTruthy();
+  expect((screen.getByRole('button', { name: '重新统计' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test('keeps the removed backup hidden if a later manual scan fails', async () => {
   const { button } = await showBackupRow();
   api.scan.mockRejectedValueOnce(new Error('scan failed'));
+  api.upgradeBackupStatus.mockResolvedValue({ success: true, value: { exists: false, canDelete: false } });
 
   fireEvent.click(button);
 
   expect(await screen.findByText('升级备份已删除。')).toBeTruthy();
+  expect(api.scan).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '重新统计' }));
   await screen.findByRole('alert');
   expect(screen.queryByText('升级备份')).toBeNull();
-  expect(screen.getByRole('img').getAttribute('aria-label')).not.toContain('升级备份');
+  expect(screen.queryByRole('img')).toBeNull();
   expect(api.deleteUpgradeBackup).toHaveBeenCalledOnce();
-  expect(api.upgradeBackupStatus).toHaveBeenCalledTimes(2);
+  expect(api.scan).toHaveBeenCalledOnce();
 });

@@ -5,7 +5,7 @@ import { useStorageCleanupFeedback } from './useStorageCleanupFeedback';
 
 export function useBrowserCacheCleanup({ disabled, onSettled }: {
   disabled: boolean;
-  onSettled: (success: boolean) => Promise<boolean | void>;
+  onSettled: (success: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -40,11 +40,8 @@ export function useBrowserCacheCleanup({ disabled, onSettled }: {
       } catch { errorCode = StorageDirectoryError.Unavailable; unknown = true; }
       if (!alive.current) return;
       if (!success) setError(errorCode);
-      feedback.refreshing();
-      let scanFailed = false;
-      try { scanFailed = await onSettled(success) === false; }
-      catch { scanFailed = true; }
-      if (alive.current) feedback.finish(success, errorCode, scanFailed, unknown);
+      onSettled(success);
+      feedback.finish(success, errorCode, unknown);
     } finally {
       inFlight.current = false;
       if (alive.current) setBusy(false);

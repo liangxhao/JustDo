@@ -22,7 +22,6 @@ export default function StorageCleanupDialog({ feedback, onConfirm }: {
   useDialogFocusTrap(dialog, initialFocus, feedback.view ?? '', true, feedback.visible);
   if (!feedback.visible || !feedback.view) return null;
   const confirming = feedback.view === StorageCleanupView.Confirm;
-  const refreshing = feedback.view === StorageCleanupView.Refreshing;
   const result = feedback.view === StorageCleanupView.Result;
   const success = result && feedback.outcome?.success;
   const phase = feedback.progress?.phase ?? StorageCleanupPhase.Preparing;
@@ -31,10 +30,10 @@ export default function StorageCleanupDialog({ feedback, onConfirm }: {
     ? feedback.outcome?.error : StorageDirectoryError.Unavailable;
   const message = confirming ? t('storageCleanupCacheConfirm')
     : result ? t(success ? 'storageDirectoryCacheCleared' : `storageDirectoryCacheError_${failureCode}`)
-      : refreshing ? t('storageCleanupRefreshing') : t(`storageCleanupPhase_${phase}`);
+      : t(`storageCleanupPhase_${phase}`);
   const Icon = confirming ? CacheBroomIcon : result ? success ? CheckCircleIcon : ExclamationTriangleIcon : ArrowPathIcon;
   const count = feedback.progress;
-  const details = feedback.running && !refreshing && count?.sessionsTotal !== undefined
+  const details = feedback.running && count?.sessionsTotal !== undefined
       ? t('storageCleanupSessions').replace('{done}', String(count.sessionsCompleted ?? 0)).replace('{total}', String(count.sessionsTotal))
       : undefined;
   return createPortal(
@@ -67,7 +66,6 @@ export default function StorageCleanupDialog({ feedback, onConfirm }: {
                 {feedback.progressUnavailable && ` · ${t('storageCleanupProgressUnavailable')}`}</p>
             </>
           )}
-          {result && feedback.outcome?.scanFailed && <p className="text-xs text-secondary">{t('storageCleanupScanFailed')}</p>}
           {result && feedback.outcome?.unknown && <p className="text-xs text-secondary">{t('storageCleanupUnknown')}</p>}
         </div>
         <div className="mt-6 flex justify-end gap-2">
