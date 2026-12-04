@@ -29,6 +29,7 @@ import {
   readStorageLocator,
   type RelocationJournal,
   RelocationStage,
+  STORAGE_RELOCATION_ACCESS_OPTIONS,
   writeRelocationJournal,
   writeStorageLocator,
 } from './relocationState';
@@ -204,7 +205,7 @@ export async function executeStorageRelocation(options: {
       );
       fs.mkdirSync(nativeScratch, { mode: 0o700 });
       options.onTemporaryDirectory?.(nativeScratch);
-      restrictCredentialDirectory(nativeScratch);
+      restrictCredentialDirectory(nativeScratch, STORAGE_RELOCATION_ACCESS_OPTIONS);
     }
     const child = spawn(
       command,
@@ -245,7 +246,7 @@ export async function executeStorageRelocation(options: {
   assertCanonicalParentDirectory(path.dirname(snapshotDir));
   fs.mkdirSync(snapshotDir, { mode: 0o700 });
   options.onTemporaryDirectory?.(snapshotDir);
-  restrictCredentialDirectory(snapshotDir);
+  restrictCredentialDirectory(snapshotDir, STORAGE_RELOCATION_ACCESS_OPTIONS);
   const source = (options.createSource ?? (settings => new NativeRelocationSource(settings)))({
     runtimeRoot: options.runtimeRoot,
     profileRoot: journal.sourceRoot,

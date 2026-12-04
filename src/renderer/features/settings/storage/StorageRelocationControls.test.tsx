@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import type { StorageRelocationPlan, StorageRelocationResult } from '@shared/storage/storageRelocation';
+import {
+  type StorageRelocationPlan,
+  StorageRelocationPlanState,
+  type StorageRelocationResult,
+} from '@shared/storage/storageRelocation';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -78,7 +82,7 @@ describe('storage relocation confirmation', () => {
     expect(api.commit).toHaveBeenCalledTimes(1);
   });
 
-  it('reports an unknown confirmation result without automatically replaying the mutation', async () => {
+  it('checks a lost confirmation reply by plan ID and allows another read-only check', async () => {
     const pending = deferred<StorageRelocationResult<null>>();
     api.commit.mockReturnValue(pending.promise);
     const view = render(<StorageRelocationControls />);
@@ -86,7 +90,9 @@ describe('storage relocation confirmation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'storageRelocationStart' }));
 
     await act(async () => pending.reject(new Error('Transport lost after request delivery.')));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'storageRelocationError_unavailable');
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'storageRelocationCheckFailed');
+    expect(api.status).toHaveBeenLastCalledWith(plan.planId);
+    expect((screen.getByRole('button', { name: 'storageRelocationChange' }) as HTMLButtonElement).disabled).toBe(true);
     view.rerender(<StorageRelocationControls />);
     fireEvent(window, new Event('focus'));
     await act(async () => Promise.resolve());
@@ -94,6 +100,45 @@ describe('storage relocation confirmation', () => {
     expect(api.commit).toHaveBeenCalledTimes(1);
     expect(api.prepare).toHaveBeenCalledTimes(1);
     expect(api.discard).not.toHaveBeenCalled();
+
+    api.status.mockResolvedValueOnce({ success: true, value: {
+      available: true, pending: false, planState: StorageRelocationPlanState.Prepared,
+    } });
+    fireEvent.click(screen.getByRole('button', { name: 'storageRelocationCheck' }));
+
+    expect(await screen.findByText('storageRelocationNotStarted')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'storageRelocationChange' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(api.commit).toHaveBeenCalledOnce();
+  });
+
+  it('offers the saved request recovery when the confirmation response is lost', async () => {
+    api.status.mockResolvedValueOnce({ success: true, value: { available: true, pending: false } });
+    api.status.mockResolvedValueOnce({ success: true, value: {
+      available: true, pending: true, restartRequired: true, planState: StorageRelocationPlanState.Accepted,
+    } });
+    api.commit.mockRejectedValueOnce(new Error('Transport lost after request delivery.'));
+    render(<StorageRelocationControls />);
+    await prepareDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: 'storageRelocationStart' }));
+
+    expect(await screen.findByText('storageRelocationError_restart-required')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.status).toHaveBeenLastCalledWith(plan.planId);
+    expect(api.commit).toHaveBeenCalledOnce();
+  });
+
+  it('explains a rejected destination and lets the user choose another folder', async () => {
+    api.prepare.mockResolvedValueOnce({ success: false, code: 'target-overlap' });
+    render(<StorageRelocationControls />);
+    const change = await screen.findByRole('button', { name: 'storageRelocationChange' });
+
+    fireEvent.click(change);
+
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'storageRelocationError_target-overlap');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((change as HTMLButtonElement).disabled).toBe(false);
+    expect(api.commit).not.toHaveBeenCalled();
   });
 
   it('retains the confirmation when discard fails so the user can see the failure', async () => {

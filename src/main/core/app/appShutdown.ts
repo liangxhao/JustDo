@@ -91,7 +91,10 @@ export const registerAppShutdown = ({
         try {
           afterCleanup();
         } catch (error) {
-          console.error('[Main] Failed to launch downloaded update:', error);
+          if (afterTimeout) {
+            console.error('[Main] Storage relocation shutdown handoff failed: ' +
+              JSON.stringify(error instanceof Error ? error.message.slice(0, 400) : 'Unknown error'));
+          } else console.error('[Main] Failed to launch downloaded update:', error);
           exit(1);
         }
       });

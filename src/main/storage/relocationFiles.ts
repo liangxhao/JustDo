@@ -10,6 +10,7 @@ import {
   isRelocationRootPath,
   pathsOverlap,
   readStorageRootIdentity,
+  STORAGE_RELOCATION_ACCESS_OPTIONS,
   StorageRelocationFile,
   type StorageRootIdentity,
 } from './relocationState';
@@ -233,7 +234,7 @@ export async function copyRelocationFiles(
         (actual.rootId !== expectedTarget.rootId || actual.profileId !== expectedTarget.profileId)))
       throw new Error('Target ownership changed.');
   }
-  restrictCredentialDirectory(targetRoot, { replaceWindowsAccess: true });
+  restrictCredentialDirectory(targetRoot, { ...STORAGE_RELOCATION_ACCESS_OPTIONS, replaceWindowsAccess: true });
   const sourcePhysical = await metadata(sourceRoot, 'directory');
   const targetPhysical = await metadata(targetRoot, 'directory');
   const replacements = new Map<string, string>();

@@ -21,6 +21,7 @@ const systemReasons: Record<string, readonly [string, string]> = {
   ENOSPC: ['磁盘空间不足。请释放空间后重试。', 'The drive is full. Free some space and retry.'],
   EROFS: ['磁盘为只读状态。请恢复写入权限后重试。', 'The drive is read-only. Restore write access and retry.'],
   EIO: ['磁盘读写失败。请检查磁盘连接及状态。', 'A disk read or write failed. Check the drive connection and condition.'],
+  ETIMEDOUT: ['系统处理此位置时超时。请检查磁盘连接及当前账户的权限，必要时联系技术支持。', 'Windows timed out while handling this location. Check the drive connection and your permissions, or contact support.'],
 };
 
 export class StorageStartupFailure extends Error {

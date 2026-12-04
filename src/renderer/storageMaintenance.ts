@@ -23,6 +23,11 @@ const copy = {
     },
     failed: '迁移尚未完成',
     targetNotEmpty: '目标目录已有文件。返回原位置后，可在设置中重新迁移。',
+    shutdownIncomplete: '上次退出时未写完迁移交接记录。',
+    shutdownWait: '请正常关闭旧应用或等列出的进程退出，再点击「检查退出状态」。',
+    shutdownReturn: '已确认旧进程退出。请选择「返回原位置」。重新打开应用后，可以在设置中发起新的迁移。',
+    shutdownSupport: '请保留数据目录、目标文件夹和迁移记录，联系技术支持。',
+    checkShutdown: '检查退出状态',
     unavailable: '数据目录暂不可用',
     retry: '重试',
     cancel: '取消迁移',
@@ -63,6 +68,11 @@ const copy = {
     },
     failed: 'Migration did not complete',
     targetNotEmpty: 'The destination already contains files. Return to the original location and start a new move in Settings.',
+    shutdownIncomplete: 'The app did not finish saving the move handoff record before it exited.',
+    shutdownWait: 'Quit the old app or wait for the listed processes to exit, then select Check exit status.',
+    shutdownReturn: 'The old processes have exited. Select Return to original location. After the app reopens, you can start a new move in Settings.',
+    shutdownSupport: 'Keep the data folder, destination and migration record, and contact support.',
+    checkShutdown: 'Check exit status',
     unavailable: 'The data folder is unavailable',
     retry: 'Retry',
     cancel: 'Cancel move',
@@ -160,6 +170,7 @@ function renderProgress(status: StorageMaintenanceStatus, text: typeof copy.en) 
 const render = (status: StorageMaintenanceStatus) => {
   const text = copy[status.language];
   const failed = Boolean(status.error);
+  const interruptedShutdown = status.error === 'shutdown-incomplete';
   const container = element('storage-maintenance');
   document.documentElement.lang = status.language;
   container.dataset.failed = String(failed);
@@ -178,12 +189,14 @@ const render = (status: StorageMaintenanceStatus) => {
   renderProgress(status, text);
   element('error-card').hidden = !failed;
   element('error-label').textContent = text.cause;
-  element('error').textContent = status.error === 'target-not-empty'
+  element('error').textContent = interruptedShutdown
+    ? [text.shutdownIncomplete, status.canCancel ? text.shutdownReturn : status.canRetry ? text.shutdownWait : text.shutdownSupport].join('\n')
+    : status.error === 'target-not-empty'
     ? text.targetNotEmpty
     : [status.errorDetail ?? text.error, status.canCancel ? text.retryFromSettings : undefined]
       .filter(Boolean).join('\n');
   renderBlocking(status, text);
-  element('retry').textContent = text.retry;
+  element('retry').textContent = interruptedShutdown ? text.checkShutdown : text.retry;
   element('cancel').textContent = failed ? text.returnToSource : text.cancel;
   element('retry').hidden = !status.canRetry;
   element('cancel').hidden = !status.canCancel;

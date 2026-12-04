@@ -40,10 +40,11 @@ test('accepts only fixed operations and opaque plan identities from the main fra
   const f = fixture();
   const planId = '5fbaab80-1046-4ab1-b018-3c94fe54778e';
   handlers.get(StorageRelocationIpc.Status)!(f.event);
+  handlers.get(StorageRelocationIpc.Status)!(f.event, planId);
   handlers.get(StorageRelocationIpc.Prepare)!(f.event);
   handlers.get(StorageRelocationIpc.Commit)!(f.event, planId);
   handlers.get(StorageRelocationIpc.Discard)!(f.event, planId);
-  expect(f.controller.status).toHaveBeenCalledWith();
+  expect(f.controller.status.mock.calls).toEqual([[undefined], [planId]]);
   expect(f.controller.prepare).toHaveBeenCalledWith();
   expect(f.controller.commit).toHaveBeenCalledWith(planId);
   expect(f.controller.discard).toHaveBeenCalledWith(planId);
@@ -76,6 +77,10 @@ test('rejects embedded senders, subframes and Renderer path payloads before reso
     code: 'unavailable',
   });
   expect(handlers.get(StorageRelocationIpc.Discard)!(f.event)).toEqual({
+    success: false,
+    code: 'unavailable',
+  });
+  expect(handlers.get(StorageRelocationIpc.Status)!(f.event, 'C:\\untrusted')).toEqual({
     success: false,
     code: 'unavailable',
   });

@@ -7,16 +7,18 @@ import { isDeepStrictEqual } from 'node:util';
 export const MANAGED_PROVIDER_SECRET_SOURCE = 'justdo-model-providers';
 const SECRET_FILE_NAME = 'model-provider-secrets.json';
 let windowsUserSid: string | undefined;
-export function restrictCredentialFile(filePath: string): void {
-  restrictCredentialPath(filePath, false);
+type CredentialAccessOptions = { windowsTimeoutMs?: number };
+
+export function restrictCredentialFile(filePath: string, options?: CredentialAccessOptions): void {
+  restrictCredentialPath(filePath, false, options?.windowsTimeoutMs);
 }
 
 export function restrictCredentialDirectory(
   directory: string,
-  options?: { replaceWindowsAccess?: boolean },
+  options?: CredentialAccessOptions & { replaceWindowsAccess?: boolean },
 ): void {
   if (process.platform !== 'win32' || !options?.replaceWindowsAccess) {
-    restrictCredentialPath(directory, true);
+    restrictCredentialPath(directory, true, options?.windowsTimeoutMs);
     return;
   }
 
@@ -35,17 +37,17 @@ export function restrictCredentialDirectory(
   `], {
     env: { ...process.env, PRIVATE_DIRECTORY_PATH: directory },
     windowsHide: true,
-    timeout: 5_000,
+    timeout: options.windowsTimeoutMs ?? 5_000,
   });
 }
 
-function restrictCredentialPath(filePath: string, directory: boolean): void {
+function restrictCredentialPath(filePath: string, directory: boolean, windowsTimeoutMs = 5_000): void {
   if (process.platform !== 'win32') {
     fs.chmodSync(filePath, directory ? 0o700 : 0o600);
     return;
   }
   const systemDirectory = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-  const options = { windowsHide: true, timeout: 5_000, encoding: 'utf8' as const };
+  const options = { windowsHide: true, timeout: windowsTimeoutMs, encoding: 'utf8' as const };
   if (!windowsUserSid) {
     const identity = execFileSync(path.join(systemDirectory, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], options);
     windowsUserSid = identity.match(/S-1-\d+(?:-\d+)+/)?.[0];

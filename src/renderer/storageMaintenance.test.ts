@@ -13,17 +13,18 @@ async function openMaintenance(status: Promise<StorageMaintenanceStatus>) {
   document.body.innerHTML = template.match(/<body>([\s\S]*)<\/body>/u)![1];
   let render!: (progress: StorageMaintenanceStatus) => void;
   const cancel = vi.fn(async () => {});
+  const retry = vi.fn(async () => {});
   Object.defineProperty(window, 'storageMaintenance', {
     configurable: true,
     value: {
       status: () => status,
       onChanged: (listener: typeof render) => { render = listener; },
-      retry: vi.fn(async () => {}),
+      retry,
       cancel,
     },
   });
   await import('./storageMaintenance');
-  return { render, cancel };
+  return { render, retry, cancel };
 }
 
 afterEach(() => {
@@ -91,4 +92,20 @@ test('gives wait guidance for an application process and reports an unidentified
   render({ ...failure, blocking: { kind: 'retirement', processes: [] } });
   expect(screen.getByText(/Could not identify the related processes/)).toBeTruthy();
   expect(screen.queryByRole('list')).toBeNull();
+});
+
+test('explains how to recover when the previous shutdown did not leave a handoff record', async () => {
+  const { render, retry } = await openMaintenance(Promise.resolve(waiting));
+  const interrupted = { ...waiting, error: 'shutdown-incomplete' as const };
+  render({ ...interrupted, canRetry: true });
+
+  expect(screen.getByText(/上次退出时未写完迁移交接记录/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '检查退出状态' }));
+  expect(retry).toHaveBeenCalledOnce();
+
+  render({ ...interrupted, canCancel: true });
+
+  expect(screen.getByText(/已确认旧进程退出/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: '返回原位置' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '检查退出状态' })).toBeNull();
 });

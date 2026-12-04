@@ -18,6 +18,7 @@ import { assertStorageProcessesRetired, StorageProcessesStillRunningError, waitF
 import { projectRelocatedProfilePaths, readRelocatedProfilePaths } from './relocationProfilePaths';
 import {
   assertCanonicalParentDirectory,
+  isCurrentRelocationSource,
   readRelocationJournal,
   readStorageLocator,
   removeRelocationJournal,
@@ -212,19 +213,37 @@ export async function runStorageMaintenance(options: {
       if (!journal) throw new Error('No migration is available.');
       publish({ sourcePath: journal.sourceRoot, targetPath: journal.targetRoot });
       const locator = readStorageLocator(options.bootstrapRoot);
-      if (locator) publish({
-        dataPath: locator.activeRoot,
-        canCancel: locator.activeRoot === journal.sourceRoot,
-      });
+      if (locator) publish({ dataPath: locator.activeRoot });
+      const shutdown = journal.cleanShutdown ?? journal.forcedShutdown;
+      if (!shutdown) {
+        const sourceProcesses = journal.sourceProcesses;
+        const canCheck = isCurrentRelocationSource(locator, journal) && !!sourceProcesses?.length;
+        let blocking: StorageRelocationBlockers | undefined;
+        if (canCheck) {
+          try {
+            await assertStorageProcessesRetired(sourceProcesses);
+            if (journal.maintenanceProcesses?.length)
+              await assertStorageProcessesRetired(journal.maintenanceProcesses);
+            processRetirementConfirmed = true;
+          } catch (error) {
+            blocking = retirementBlockers(error);
+          }
+        }
+        publish({
+          error: 'shutdown-incomplete', blocking, canCancel: processRetirementConfirmed,
+          canRetry: canCheck && !processRetirementConfirmed,
+        });
+        return;
+      }
       if (locator?.activeRoot === journal.sourceRoot) {
-        const shutdown = journal.cleanShutdown ?? journal.forcedShutdown;
-        if (!shutdown?.processes?.length)
+        if (!shutdown.processes?.length)
           throw new Error('Source process retirement is unconfirmed.');
         await (journal.forcedShutdown ? waitForForcedStorageRetirement : assertStorageProcessesRetired)(shutdown.processes);
       }
       const priorMaintenance = journal.maintenanceProcesses;
       if (priorMaintenance?.length) await assertStorageProcessesRetired(priorMaintenance);
       processRetirementConfirmed = true;
+      publish({ canCancel: locator?.activeRoot === journal.sourceRoot });
       if (priorMaintenance?.length) {
         writeRelocationJournal(options.bootstrapRoot, {
           ...journal,
@@ -283,7 +302,9 @@ export async function runStorageMaintenance(options: {
     return status;
   });
   ipcMain.handle(StorageRelocationIpc.MaintenanceRetry, async event => {
-    if (!trusted(event) || !status.canRetry || running) return;
+    if (!trusted(event) || !status.canRetry || exiting) return;
+    await running;
+    if (!status.canRetry || exiting) return;
     if (options.initialError) {
       relaunch();
       return;
@@ -329,25 +350,6 @@ export async function runStorageMaintenance(options: {
       canCancel: false,
     }, [options.bootstrapRoot]).finally(() => { running = undefined; });
     await running;
-    return;
-  }
-  const journal = readRelocationJournal(options.bootstrapRoot);
-  if (!journal?.cleanShutdown && !journal?.forcedShutdown) {
-    let canCancel = false;
-    let blocking: StorageRelocationBlockers | undefined;
-    try {
-      if (journal?.sourceProcesses?.length) {
-        await assertStorageProcessesRetired(journal.sourceProcesses);
-        if (journal.maintenanceProcesses?.length)
-          await assertStorageProcessesRetired(journal.maintenanceProcesses);
-        canCancel = true;
-      }
-    } catch (error) {
-      blocking = retirementBlockers(error);
-    }
-    publish({
-      sourcePath: journal?.sourceRoot, targetPath: journal?.targetRoot, error: 'failed', canCancel, blocking,
-    });
     return;
   }
   void execute();

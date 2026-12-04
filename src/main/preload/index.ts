@@ -1417,7 +1417,9 @@ contextBridge.exposeInMainWorld('electron', {
     cleanupStatus: () => ipcRenderer.invoke(StorageDirectoryIpc.CleanupStatus),
   },
   storageRelocation: {
-    status: () => ipcRenderer.invoke(StorageRelocationIpc.Status),
+    status: (planId?: string) => planId === undefined
+      ? ipcRenderer.invoke(StorageRelocationIpc.Status)
+      : ipcRenderer.invoke(StorageRelocationIpc.Status, planId),
     prepare: () => ipcRenderer.invoke(StorageRelocationIpc.Prepare),
     commit: (planId: string) => ipcRenderer.invoke(StorageRelocationIpc.Commit, planId),
     discard: (planId: string) => ipcRenderer.invoke(StorageRelocationIpc.Discard, planId),

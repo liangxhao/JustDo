@@ -178,22 +178,35 @@ test('starts offline copy after the forced handoff only once the old processes h
   await vi.waitFor(() => expect(mocks.relaunch).toHaveBeenCalledOnce());
 });
 
-test('shows the verified old process before copying, even without a clean exit record', async () => {
+test('checks interrupted shutdown again and restores the original folder only after retirement', async () => {
   mocks.journal.mockReturnValue({
-    sourceRoot, targetRoot, sourceProcesses: [{ pid: 45, creationTime: 1 }],
+    transactionId: 'request-id', sourceRoot, targetRoot, profileId: 'profile-id',
+    sourceRootId: 'root-id', sourceRevision: 1, sourceProcesses: [{ pid: 45, creationTime: 1 }],
   });
-  mocks.retire.mockRejectedValue(new StorageProcessesStillRunningError([{ pid: 45, name: 'JustDo' }]));
+  mocks.locator.mockReturnValue({
+    activeRoot: sourceRoot, profileId: 'profile-id', activeRootId: 'root-id', revision: 1,
+  });
+  mocks.retire.mockRejectedValueOnce(new StorageProcessesStillRunningError([{ pid: 45, name: 'JustDo' }]));
 
   await runStorageMaintenance({ bootstrapRoot: sourceRoot });
 
   expect(mocks.execute).not.toHaveBeenCalled();
   expect(mocks.findLockers).not.toHaveBeenCalled();
-  expect(lastStatus()).toMatchObject({
-    error: 'failed',
-    canRetry: false,
+  await vi.waitFor(() => expect(lastStatus()).toMatchObject({
+    error: 'shutdown-incomplete',
+    canRetry: true,
     canCancel: false,
     blocking: { kind: 'retirement', processes: [{ pid: 45, name: 'JustDo', appOwned: true }] },
-  });
+  }));
+  const handler = (channel: string) => mocks.handle.mock.calls.find(([name]) => name === channel)?.[1];
+  const event = { sender: contents, senderFrame: mocks.frame };
+  await handler(StorageRelocationIpc.MaintenanceRetry)(event);
+
+  expect(lastStatus()).toMatchObject({ error: 'shutdown-incomplete', canRetry: false, canCancel: true });
+  expect(mocks.execute).not.toHaveBeenCalled();
+  await handler(StorageRelocationIpc.MaintenanceCancel)(event);
+  expect(mocks.removeJournal).toHaveBeenCalledExactlyOnceWith(sourceRoot, 'request-id');
+  expect(mocks.relaunch).toHaveBeenCalledOnce();
 });
 
 test('does not query a busy path outside the migration roots', async () => {

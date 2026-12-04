@@ -1,6 +1,6 @@
 import { type BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
 
-import { StorageRelocationIpc } from '../../../shared/storage/storageRelocation';
+import { StorageRelocationError, StorageRelocationIpc } from '../../../shared/storage/storageRelocation';
 import type { StorageRelocationController } from '../../storage/storageRelocationController';
 
 export function registerStorageRelocationHandlers(deps: {
@@ -24,15 +24,15 @@ export function registerStorageRelocationHandlers(deps: {
     StorageRelocationIpc.Discard,
   ]) {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
-      if (
-        !allowed(event) ||
-        (channel === StorageRelocationIpc.Commit || channel === StorageRelocationIpc.Discard
-          ? args.length !== 1 || typeof args[0] !== 'string' || !/^[a-f0-9-]{36}$/.test(args[0])
-          : args.length !== 0)
-      )
-        return { success: false, code: 'unavailable' };
+      const [planId] = args;
+      const hasPlan = args.length === 1 && typeof planId === 'string' &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(planId);
+      const validArgs = channel === StorageRelocationIpc.Status ? args.length === 0 || hasPlan
+        : channel === StorageRelocationIpc.Prepare ? args.length === 0 : hasPlan;
+      if (!allowed(event) || !validArgs)
+        return { success: false, code: StorageRelocationError.Unavailable };
       const controller = deps.getController();
-      if (channel === StorageRelocationIpc.Status) return controller.status();
+      if (channel === StorageRelocationIpc.Status) return controller.status(planId as string | undefined);
       if (channel === StorageRelocationIpc.Prepare) return controller.prepare();
       if (channel === StorageRelocationIpc.Discard) return controller.discard(args[0] as string);
       return controller.commit(args[0] as string);

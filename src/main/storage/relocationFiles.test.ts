@@ -62,7 +62,7 @@ test('copies ordinary entries and skips protected top-level directories without 
   expect(fs.existsSync(path.join(target, 'storage-location.json'))).toBe(false);
   expect(fs.existsSync(path.join(target, 'outbound-header-proxy'))).toBe(false);
   expect(fs.existsSync(path.join(target, 'empty'))).toBe(true);
-  expect(restrictCredentialDirectory).toHaveBeenCalledWith(target, { replaceWindowsAccess: true });
+  expect(restrictCredentialDirectory).toHaveBeenCalledWith(target, expect.objectContaining({ replaceWindowsAccess: true }));
   // No per-file or per-child-directory ACL subprocesses are needed: all target
   // objects are new and inherit the restricted Windows root, never source ACLs.
   expect(restrictCredentialFile).not.toHaveBeenCalled();

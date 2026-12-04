@@ -3,12 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  StorageRelocationError,
   type StorageRelocationPlan,
+  StorageRelocationPlanState,
   type StorageRelocationResult,
   type StorageRelocationStatus,
 } from '../../shared/storage/storageRelocation';
 import {
+  assertCanonicalDirectory,
   bindInitialStorageRoot,
+  isRelocationRootPath,
   isTerminalRelocationStage,
   pathsOverlap,
   readRelocationJournal,
@@ -23,6 +27,7 @@ import {
   writeRelocationJournal,
   writeStorageRootIdentity,
 } from './relocationState';
+import { StorageStartupFailure } from './storageStartupFailure';
 
 type StorageProcessIdentity = { pid: number; creationTime: number };
 type PreparedPlan = StorageRelocationPlan & {
@@ -55,34 +60,54 @@ export class StorageRelocationController {
     },
   ) {}
 
-  status(): StorageRelocationResult<StorageRelocationStatus> {
+  status(planId?: string): StorageRelocationResult<StorageRelocationStatus> {
+    if (!this.deps.available()) return { success: true, value: { available: false, pending: false } };
     try {
       const journal = readRelocationJournal(this.deps.bootstrapRoot);
-      return {
-        success: true,
-        value: {
-          available: this.deps.available(),
-          pending: !!journal && !isTerminalRelocationStage(journal.stage),
-        },
+      const pending = !!journal && !isTerminalRelocationStage(journal.stage);
+      const value: StorageRelocationStatus = {
+        available: true, pending,
+        ...(pending && !this.deps.isQuitting() ? { restartRequired: true } : {}),
       };
-    } catch {
-      return { success: false, code: 'unavailable' };
+      if (planId) {
+        if (journal?.transactionId === planId) {
+          if (pending) value.planState = StorageRelocationPlanState.Accepted;
+          else {
+            const locator = readStorageLocator(this.deps.bootstrapRoot);
+            const activated = journal.stage === RelocationStage.Activated;
+            if (!locator || locator.profileId !== journal.profileId ||
+                locator.activeRoot !== (activated ? journal.targetRoot : journal.sourceRoot) ||
+                locator.activeRootId !== (activated ? journal.targetRootId : journal.sourceRootId) ||
+                locator.revision !== journal.sourceRevision + (activated ? 1 : 0)) {
+              return { success: false, code: StorageRelocationError.Unavailable };
+            }
+            value.planState = activated ? StorageRelocationPlanState.Completed : StorageRelocationPlanState.Cancelled;
+          }
+        } else {
+          value.planState = this.plan?.planId === planId
+            ? StorageRelocationPlanState.Prepared : StorageRelocationPlanState.Expired;
+        }
+      }
+      return { success: true, value };
+    } catch (error) {
+      return this.failure(StorageRelocationError.Unavailable, error);
     }
   }
 
   async prepare(): Promise<StorageRelocationResult<StorageRelocationPlan>> {
-    if (!this.deps.available()) return { success: false, code: 'unsupported' };
-    if (this.busy) return { success: false, code: 'busy' };
+    if (!this.deps.available()) return { success: false, code: StorageRelocationError.Unsupported };
+    if (this.busy || this.deps.isQuitting()) return { success: false, code: StorageRelocationError.Busy };
     this.busy = true;
     try {
       const targetPath = await this.deps.selectTargetDirectory();
-      if (!targetPath) return { success: false, code: 'cancelled' };
-      if (fs.readdirSync(targetPath).length) return { success: false, code: 'target-not-empty' };
+      if (!targetPath) return { success: false, code: StorageRelocationError.Cancelled };
       const currentRoot = fs.realpathSync.native(this.deps.getSourceRoot());
       const locator = readStorageLocatorMetadata(this.deps.bootstrapRoot);
       const sourcePath = locator?.activeRoot ?? currentRoot;
       if (sourcePath !== currentRoot && fs.realpathSync.native(sourcePath) !== currentRoot)
-        throw new Error('The active profile changed.');
+        return { success: false, code: StorageRelocationError.SourceChanged };
+      const target = this.validateTarget(sourcePath, targetPath);
+      if (target.success === false) return target;
       const initialDirectoryIdentity = locator ? undefined : readStorageDirectoryIdentity(sourcePath);
       const plan: PreparedPlan = {
         planId: randomUUID(),
@@ -100,8 +125,8 @@ export class StorageRelocationController {
       };
       this.plan = plan;
       return { success: true, value: { planId: plan.planId, sourcePath, targetPath } };
-    } catch {
-      return { success: false, code: 'unavailable' };
+    } catch (error) {
+      return this.failure(StorageRelocationError.Unavailable, error);
     } finally {
       this.busy = false;
     }
@@ -109,37 +134,43 @@ export class StorageRelocationController {
 
   async commit(planId: string): Promise<StorageRelocationResult<null>> {
     const plan = this.plan;
-    if (!this.deps.available()) return { success: false, code: 'unsupported' };
-    if (this.busy || this.deps.isQuitting()) return { success: false, code: 'busy' };
-    if (!plan || planId !== plan.planId) return { success: false, code: 'unavailable' };
+    if (!this.deps.available()) return { success: false, code: StorageRelocationError.Unsupported };
+    if (this.busy || this.deps.isQuitting()) return { success: false, code: StorageRelocationError.Busy };
+    if (!plan || planId !== plan.planId) return { success: false, code: StorageRelocationError.PlanExpired };
     this.busy = true;
     let unfreeze = () => {};
     let requested = false;
+    let failureCode: StorageRelocationError = StorageRelocationError.Unavailable;
     try {
+      const target = this.validateTarget(plan.sourcePath, plan.targetPath);
+      if (target.success === false) return target;
+      const targetPath = target.value;
+      failureCode = StorageRelocationError.Busy;
       unfreeze = this.deps.freezeAdmission();
+      failureCode = StorageRelocationError.Unavailable;
       recoverInitialStorageBinding(this.deps.bootstrapRoot);
       const locator = readStorageLocator(this.deps.bootstrapRoot);
-      const targetPath = fs.realpathSync.native(plan.targetPath);
-      if (fs.readdirSync(targetPath).length) return { success: false, code: 'target-not-empty' };
-      if (pathsOverlap(plan.sourcePath, targetPath) || pathsOverlap(this.deps.bootstrapRoot, targetPath))
-        throw new Error('The source and target folders overlap.');
       if (
         (locator
           ? locator.revision !== plan.locator.revision || locator.activeRoot !== plan.sourcePath ||
             locator.profileId !== plan.locator.profileId || locator.activeRootId !== plan.locator.activeRootId
-          : !plan.initialDirectoryIdentity)
+          : !plan.initialDirectoryIdentity ||
+            readStorageDirectoryIdentity(plan.sourcePath) !== plan.initialDirectoryIdentity)
       )
-        throw new Error('The profile changed.');
+        return { success: false, code: StorageRelocationError.SourceChanged };
       const previous = readRelocationJournal(this.deps.bootstrapRoot);
       if (previous && !isTerminalRelocationStage(previous.stage))
-        throw new Error('Another relocation is pending.');
+        return { success: false, code: StorageRelocationError.RestartRequired };
+      failureCode = StorageRelocationError.ProcessCheckFailed;
       const processes = uniqueProcesses(this.deps.getProcesses());
+      failureCode = StorageRelocationError.TargetWriteFailed;
       writeStorageRootIdentity(targetPath, {
         version: 1,
         profileId: plan.locator.profileId,
         rootId: plan.targetRootId,
       });
       plan.markedTarget = targetPath;
+      failureCode = StorageRelocationError.RequestWriteFailed;
       if (!locator) bindInitialStorageRoot(this.deps.bootstrapRoot, plan.locator, plan.initialDirectoryIdentity);
       const now = Date.now();
       const journal = {
@@ -178,8 +209,8 @@ export class StorageRelocationController {
         });
       };
       this.deps.beginShutdown(() => {
-        handoff();
-        this.deps.relaunch();
+        try { handoff(); }
+        finally { this.deps.relaunch(); }
       }, () => {
         try {
           const owned = this.deps.captureForceProcesses();
@@ -190,9 +221,7 @@ export class StorageRelocationController {
       });
       return { success: true, value: null };
     } catch (error) {
-      console.warn('[StorageRelocation] Could not start migration: ' +
-        JSON.stringify(error instanceof Error ? error.message.slice(0, 400) : 'Unknown error'));
-      return { success: false, code: 'unavailable' };
+      return this.failure(requested ? StorageRelocationError.RestartRequired : failureCode, error);
     } finally {
       // A persisted request may already own shutdown. The recovery path checks
       // real process retirement before opening the source if that handoff fails.
@@ -206,10 +235,33 @@ export class StorageRelocationController {
 
   discard(planId: string): StorageRelocationResult<null> {
     const plan = this.plan;
-    if (this.busy || !plan || plan.planId !== planId) return { success: false, code: 'busy' };
+    if (this.busy) return { success: false, code: StorageRelocationError.Busy };
+    if (!plan || plan.planId !== planId) return { success: false, code: StorageRelocationError.PlanExpired };
     this.plan = undefined;
     this.removeUnusedTargetMarker(plan);
     return { success: true, value: null };
+  }
+
+  private validateTarget(source: string, chosen: string): StorageRelocationResult<string> {
+    if (!isRelocationRootPath(chosen)) return { success: false, code: StorageRelocationError.TargetInvalid };
+    try {
+      const target = assertCanonicalDirectory(chosen);
+      if (pathsOverlap(source, target) || pathsOverlap(this.deps.bootstrapRoot, target))
+        return { success: false, code: StorageRelocationError.TargetOverlap };
+      if (fs.readdirSync(target).length) return { success: false, code: StorageRelocationError.TargetNotEmpty };
+      return { success: true, value: target };
+    } catch (error) {
+      const invalid = error instanceof StorageStartupFailure &&
+        (error.location === 'folderAlias' || error.location === 'notFolder');
+      return this.failure(invalid ? StorageRelocationError.TargetInvalid : StorageRelocationError.TargetUnavailable, error);
+    }
+  }
+
+  private failure(code: StorageRelocationError, error: unknown): { success: false; code: StorageRelocationError } {
+    console.warn('[StorageRelocation] ' + JSON.stringify({
+      code, detail: error instanceof Error ? error.message.slice(0, 400) : undefined,
+    }));
+    return { success: false, code };
   }
 
   private removeUnusedTargetMarker(plan: PreparedPlan): void {

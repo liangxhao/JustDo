@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { StorageRelocationError, StorageRelocationPlanState } from '../../shared/storage/storageRelocation';
 import { restrictCredentialDirectory } from '../openclaw/config/models/providerSecretFile';
 import {
   bindInitialStorageRoot,
@@ -118,6 +119,38 @@ test('refuses a nonempty folder without selecting a different path', async () =>
   expect(readStorageRootIdentity(f.target)).toBeNull();
 });
 
+test('rejects an empty child of the active data directory before confirmation, including after reopening', async () => {
+  const f = fixture();
+  const target = path.join(f.source, 'empty child');
+  fs.mkdirSync(target);
+  vi.mocked(f.deps.selectTargetDirectory).mockResolvedValue(target);
+
+  for (const controller of [f.controller, new StorageRelocationController(f.deps)]) {
+    expect(await controller.prepare()).toEqual({ success: false, code: StorageRelocationError.TargetOverlap });
+  }
+
+  expect(fs.readdirSync(target)).toEqual([]);
+  expect(readStorageLocator(f.source)).toBeNull();
+  expect(readRelocationJournal(f.source)).toBeNull();
+  expect(f.deps.beginShutdown).not.toHaveBeenCalled();
+});
+
+test('checks the selected path again when it is replaced with a directory junction', async () => {
+  const f = fixture();
+  const prepared = await f.controller.prepare();
+  if (!prepared.success) throw new Error('Expected plan.');
+  const destination = path.join(f.root, 'junction target');
+  fs.mkdirSync(destination);
+  fs.rmdirSync(f.target);
+  fs.symlinkSync(destination, f.target, 'junction');
+
+  expect(await f.controller.commit(prepared.value.planId)).toEqual({
+    success: false, code: StorageRelocationError.TargetInvalid,
+  });
+  expect(fs.readdirSync(destination)).toEqual([]);
+  expect(readRelocationJournal(f.source)).toBeNull();
+});
+
 test('discard releases the plan even if the chosen folder is unavailable', async () => {
   const f = fixture();
   const prepared = await f.controller.prepare();
@@ -125,7 +158,7 @@ test('discard releases the plan even if the chosen folder is unavailable', async
   fs.renameSync(f.target, `${f.target}-unavailable`);
 
   expect(f.controller.discard(prepared.value.planId)).toEqual({ success: true, value: null });
-  expect(await f.controller.commit(prepared.value.planId)).toEqual({ success: false, code: 'unavailable' });
+  expect(await f.controller.commit(prepared.value.planId)).toEqual({ success: false, code: StorageRelocationError.PlanExpired });
 });
 
 test('refuses files added to the chosen folder before confirmation', async () => {
@@ -160,6 +193,9 @@ test('confirmation starts shutdown directly and records the old processes before
   const f = fixture();
   const prepared = await f.controller.prepare();
   if (!prepared.success) throw new Error('Expected plan.');
+  expect(f.controller.status(prepared.value.planId)).toMatchObject({
+    success: true, value: { pending: false, planState: StorageRelocationPlanState.Prepared },
+  });
   vi.mocked(f.deps.beginShutdown).mockImplementation(callback => {
     f.events.push('shutdown');
     expect(readRelocationJournal(f.source)?.stage).toBe('requested');
@@ -175,6 +211,9 @@ test('confirmation starts shutdown directly and records the old processes before
   const requested = readRelocationJournal(f.source);
   expect(requested?.targetRoot).toBe(f.target);
   expect(readStorageRootIdentity(f.target)?.rootId).toBe(requested?.targetRootId);
+  expect(f.controller.status(prepared.value.planId)).toMatchObject({
+    success: true, value: { pending: true, planState: StorageRelocationPlanState.Accepted },
+  });
   expect(requested?.sourceProcesses).toEqual([...f.processes, f.gateway]);
   expect(requested?.cleanShutdown).toBeUndefined();
 
@@ -186,6 +225,38 @@ test('confirmation starts shutdown directly and records the old processes before
   expect(retired?.cleanShutdown?.transactionId).toBe(prepared.value.planId);
   expect(retired?.cleanShutdown).toMatchObject(f.deps.shutdownRuntime);
   expect(f.deps.relaunch).toHaveBeenCalledOnce();
+});
+
+test('preserves the request and still launches recovery if the clean handoff cannot be recorded', async () => {
+  const f = fixture();
+  const prepared = await f.controller.prepare();
+  if (!prepared.success) throw new Error('Expected plan.');
+  vi.mocked(f.deps.getProcesses)
+    .mockReturnValueOnce(f.processes)
+    .mockImplementationOnce(() => { throw new Error('Cannot read process metrics.'); });
+  expect(await f.controller.commit(prepared.value.planId)).toEqual({ success: true, value: null });
+
+  expect(f.cleanupSucceeded).toThrow('Cannot read process metrics.');
+  expect(f.deps.relaunch).toHaveBeenCalledOnce();
+  expect(readRelocationJournal(f.source)).toMatchObject({ stage: RelocationStage.Requested });
+  expect(readRelocationJournal(f.source)?.cleanShutdown).toBeUndefined();
+});
+
+test('reports an already saved request if the handoff cannot begin', async () => {
+  const f = fixture();
+  const prepared = await f.controller.prepare();
+  if (!prepared.success) throw new Error('Expected plan.');
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.mocked(f.deps.beginShutdown).mockImplementationOnce(() => { throw new Error('Cannot exit.'); });
+
+  expect(await f.controller.commit(prepared.value.planId)).toEqual({
+    success: false, code: StorageRelocationError.RestartRequired,
+  });
+  expect(f.controller.status(prepared.value.planId)).toMatchObject({ success: true, value: {
+    pending: true, restartRequired: true, planState: StorageRelocationPlanState.Accepted,
+  } });
+  expect(f.unfreeze).not.toHaveBeenCalled();
+  expect(readStorageRootIdentity(f.target)).not.toBeNull();
 });
 
 test('records a forced handoff and keeps the source active until offline retirement is verified', async () => {
@@ -227,7 +298,7 @@ test('rejects the first binding if the selected source directory has been replac
   fs.renameSync(f.source, previous);
   fs.mkdirSync(f.source);
 
-  expect(await f.controller.commit(prepared.value.planId)).toEqual({ success: false, code: 'unavailable' });
+  expect(await f.controller.commit(prepared.value.planId)).toEqual({ success: false, code: StorageRelocationError.SourceChanged });
 
   expect(readStorageLocator(f.source)).toBeNull();
   expect(f.deps.beginShutdown).not.toHaveBeenCalled();
@@ -260,7 +331,7 @@ test('rejects a plan when the active locator revision changed after confirmation
 
   expect(await f.controller.commit(prepared.value.planId)).toEqual({
     success: false,
-    code: 'unavailable',
+    code: StorageRelocationError.SourceChanged,
   });
   expect(f.unfreeze).toHaveBeenCalledOnce();
   expect(readRelocationJournal(f.source)).toBeNull();
@@ -307,7 +378,9 @@ test.skipIf(process.platform !== 'win32')('moves again from a saved Windows path
   vi.mocked(restrictCredentialDirectory).mockImplementationOnce(() => {
     throw new Error('Cannot write the selected folder.');
   });
-  await expect(controller.commit(prepared.value.planId)).resolves.toEqual({ success: false, code: 'unavailable' });
+  await expect(controller.commit(prepared.value.planId)).resolves.toEqual({
+    success: false, code: StorageRelocationError.TargetWriteFailed,
+  });
   expect(readRelocationJournal(f.source)?.stage).toBe(RelocationStage.Activated);
 
   await expect(controller.commit(prepared.value.planId)).resolves.toEqual({ success: true, value: null });

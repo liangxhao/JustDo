@@ -9,17 +9,38 @@ export const StorageRelocationIpc = {
   MaintenanceCancel: 'storage:maintenance:cancel',
 } as const;
 
-export type StorageRelocationError =
-  | 'unavailable'
-  | 'busy'
-  | 'unsupported'
-  | 'target-not-empty'
-  | 'cancelled';
+export const StorageRelocationError = {
+  Unavailable: 'unavailable',
+  Busy: 'busy',
+  Unsupported: 'unsupported',
+  Cancelled: 'cancelled',
+  TargetInvalid: 'target-invalid',
+  TargetOverlap: 'target-overlap',
+  TargetUnavailable: 'target-unavailable',
+  TargetNotEmpty: 'target-not-empty',
+  TargetWriteFailed: 'target-write-failed',
+  SourceChanged: 'source-changed',
+  PlanExpired: 'plan-expired',
+  ProcessCheckFailed: 'process-check-failed',
+  RequestWriteFailed: 'request-write-failed',
+  RestartRequired: 'restart-required',
+} as const;
+export type StorageRelocationError = typeof StorageRelocationError[keyof typeof StorageRelocationError];
 export type StorageRelocationResult<T> =
   { success: true; value: T } | { success: false; code: StorageRelocationError };
+export const StorageRelocationPlanState = {
+  Prepared: 'prepared',
+  Accepted: 'accepted',
+  Completed: 'completed',
+  Cancelled: 'cancelled',
+  Expired: 'expired',
+} as const;
+export type StorageRelocationPlanState = typeof StorageRelocationPlanState[keyof typeof StorageRelocationPlanState];
 export type StorageRelocationStatus = {
   available: boolean;
   pending: boolean;
+  restartRequired?: boolean;
+  planState?: StorageRelocationPlanState;
 };
 export type StorageRelocationPlan = { planId: string; sourcePath: string; targetPath: string };
 export type StorageRelocationBlockers = {
@@ -39,7 +60,7 @@ export type StorageMaintenanceStatus = {
   dataPath?: string;
   sourcePath?: string;
   targetPath?: string;
-  error?: 'unavailable' | 'failed' | 'cancelled' | 'target-not-empty';
+  error?: 'unavailable' | 'failed' | 'cancelled' | 'target-not-empty' | 'shutdown-incomplete';
   errorDetail?: string;
   errorPath?: string;
   blocking?: StorageRelocationBlockers;
@@ -49,7 +70,7 @@ export type StorageMaintenanceStatus = {
   language: 'zh' | 'en';
 };
 export type StorageRelocationApi = {
-  status: () => Promise<StorageRelocationResult<StorageRelocationStatus>>;
+  status: (planId?: string) => Promise<StorageRelocationResult<StorageRelocationStatus>>;
   prepare: () => Promise<StorageRelocationResult<StorageRelocationPlan>>;
   commit: (planId: string) => Promise<StorageRelocationResult<null>>;
   discard: (planId: string) => Promise<StorageRelocationResult<null>>;

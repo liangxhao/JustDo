@@ -18,6 +18,7 @@ import {
   assertCanonicalDirectory,
   readStorageRootIdentity,
   type RelocationJournal,
+  STORAGE_RELOCATION_ACCESS_OPTIONS,
   StorageRelocationFile,
 } from './relocationState';
 
@@ -149,7 +150,7 @@ export function writeRelocationCleanupReceipt(
   const directory = path.join(journal.targetRoot, StorageRelocationFile.ControlDirectory);
   if (!fs.lstatSync(directory, { throwIfNoEntry: false })) fs.mkdirSync(directory, { mode: 0o700 });
   assertCanonicalDirectory(directory);
-  restrictCredentialDirectory(directory);
+  restrictCredentialDirectory(directory, STORAGE_RELOCATION_ACCESS_OPTIONS);
   const filename = path.join(directory, `cleanup-${kind}.json`);
   if (fs.lstatSync(filename, { throwIfNoEntry: false })) throw invalid();
   const temporary = path.join(directory, `.cleanup-${randomUUID()}.tmp`);
@@ -158,7 +159,7 @@ export function writeRelocationCleanupReceipt(
   try {
     fd = fs.openSync(temporary, 'wx', 0o600);
     ownsTemporary = true;
-    restrictCredentialFile(temporary);
+    restrictCredentialFile(temporary, STORAGE_RELOCATION_ACCESS_OPTIONS);
     fs.writeFileSync(fd, serialized);
     fs.fsyncSync(fd);
     fs.closeSync(fd);

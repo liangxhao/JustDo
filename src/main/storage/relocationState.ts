@@ -79,6 +79,7 @@ export function getStorageBootstrapContext(): StorageBootstrapContext | undefine
 }
 
 const MAX_CONTROL_BYTES = 64 * 1024;
+export const STORAGE_RELOCATION_ACCESS_OPTIONS = { windowsTimeoutMs: 30_000 } as const;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -322,12 +323,12 @@ function writeControl<T>(file: string, value: T, valid: (value: unknown) => valu
   const serialized = `${JSON.stringify(value)}\n`;
   if (Buffer.byteLength(serialized, 'utf8') > MAX_CONTROL_BYTES) throw unavailable();
   const directory = assertCanonicalDirectory(path.dirname(file));
-  restrictCredentialDirectory(directory);
+  restrictCredentialDirectory(directory, STORAGE_RELOCATION_ACCESS_OPTIONS);
   const temporary = path.join(directory, `.storage-control-${randomUUID()}.tmp`);
   let fd: number | undefined;
   try {
     fd = fs.openSync(temporary, 'wx', 0o600);
-    restrictCredentialFile(temporary);
+    restrictCredentialFile(temporary, STORAGE_RELOCATION_ACCESS_OPTIONS);
     fs.writeFileSync(fd, serialized, 'utf8');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
@@ -457,7 +458,7 @@ export function readRelocationJournal(bootstrapRoot: string): RelocationJournal 
   return value;
 }
 
-function isCurrentRelocationSource(locator: StorageLocator | null, journal: RelocationJournal): boolean {
+export function isCurrentRelocationSource(locator: StorageLocator | null, journal: RelocationJournal): boolean {
   return locator?.profileId === journal.profileId &&
     locator.activeRoot === journal.sourceRoot &&
     locator.activeRootId === journal.sourceRootId &&
