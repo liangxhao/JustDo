@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
       transcript: { activeTurn: null; historyGeneration: number }; lastError: string | null;
     };
     notify: () => void; disconnect: ReturnType<typeof vi.fn>; loadHistory: ReturnType<typeof vi.fn>;
+    subscribe: (listener: () => void) => () => void;
   }>,
 }));
 vi.mock('../chat/JustDoChatWrapper', () => ({ connectToGateway: mocks.connect }));
@@ -37,11 +38,18 @@ vi.mock('../composer/CoworkPromptInput', () => ({
     </div>
   ),
 }));
-vi.mock('../chat/ChatMessageDisplay', () => ({
-  default: vi.fn(({ controller }: { controller: (typeof mocks.instances)[number] | null }) =>
-    <div>Native history {controller?.state.chatMessages.join('\n')}</div>,
-  ),
-}));
+vi.mock('../chat/ChatMessageDisplay', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    default: vi.fn(({ controller }: { controller: (typeof mocks.instances)[number] | null }) => {
+      const messages = useSyncExternalStore(
+        listener => controller?.subscribe(listener) ?? (() => undefined),
+        () => controller?.state.chatMessages,
+      );
+      return <div>Native history {messages?.join('\n')}</div>;
+    }),
+  };
+});
 vi.mock('@/libs/openclaw-chat/gateway/chat-controller', () => ({
   ChatController: class {
     state = {
@@ -165,6 +173,28 @@ it('hides painting of the retained detail when another workspace tab is selected
 });
 
 describe('subagent transcript initialization', () => {
+  it('clears the loading banner when history is visible before the opening task is confirmed', async () => {
+    render(<SubagentMessageDrawer parentSessionId="parent" subagent={task} onClose={vi.fn()} />);
+    expect(screen.getByRole('status').textContent).toBe(i18nService.t('loading'));
+
+    const [controller] = mocks.instances;
+    await act(async () => {
+      Object.assign(controller.state, {
+        connected: true,
+        client: { generation: 1 },
+        hello: {},
+        currentSessionId: 'native-child',
+        chatMessages: ['Context from the latest history page'],
+        historyHasMore: true,
+      });
+      controller.notify();
+    });
+
+    expect(screen.getByText(/Context from the latest history page/)).toBeTruthy();
+    expect(screen.queryByText(i18nService.t('loading'))).toBeNull();
+    expect(mocks.getSubagentConversation).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['delegated', 'subagent'],
     ['delegated', 'dashboard'],
@@ -302,7 +332,7 @@ describe('subagent transcript initialization', () => {
       controller.notify();
     });
     expect(controller.state.initialHistoryReady).toBe(false);
-    expect(screen.getByRole('status').textContent).toBe(i18nService.t('loading'));
+    expect(screen.queryByText(i18nService.t('loading'))).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     act(() => {
       controller.state.initialHistoryReady = becomesReady;

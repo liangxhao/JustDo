@@ -48,6 +48,9 @@ const clampDrawerWidth = (width: number, viewportWidth = window.innerWidth): num
   return Math.min(Math.max(width, DRAWER_MIN_WIDTH), viewportMax);
 };
 
+const hasVisibleTranscript = (state: ChatController['state']): boolean =>
+  state.chatMessages.length > 0 || state.transcript.activeTurn !== null;
+
 const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
   parentSessionId,
   subagent,
@@ -153,11 +156,8 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
           historyRemainsUnconfirmed = true;
           setRetryHistoryUnconfirmed(true);
         }
-        const hasTranscript =
-          nextController.state.chatMessages.length > 0 ||
-          nextController.state.transcript.activeTurn !== null;
         setIsLoading(false);
-        setHasError(afterPreparation || !hasTranscript);
+        setHasError(afterPreparation || !hasVisibleTranscript(nextController.state));
         setIsEmpty(false);
       }, SUBAGENT_INITIAL_HISTORY_TIMEOUT_MS);
     };
@@ -166,8 +166,7 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
     setRetryHistoryUnconfirmed(false);
     const unsubscribe = nextController.subscribe(state => {
       if (cancelled) return;
-      const hasVisibleTranscript =
-        state.chatMessages.length > 0 || state.transcript.activeTurn !== null;
+      const hasTranscript = hasVisibleTranscript(state);
       setHasActiveChildTurn(state.transcript.activeTurn !== null);
       setHistoryPreparationPending(state.historyPreparationPending === true);
       setHistoryPreparationTimedOut(state.historyPreparationTimedOut === true);
@@ -186,15 +185,15 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
         return;
       }
       if (state.historyReadFailed) {
-        setIsLoading(state.chatLoading);
+        setIsLoading(state.chatLoading && !hasTranscript);
         setHasError(!state.chatLoading);
         setIsEmpty(false);
         return;
       }
       if (!state.initialHistoryReady) {
-        setIsLoading(!initialHistoryTimedOut);
+        setIsLoading(!initialHistoryTimedOut && !hasTranscript);
         if (initialHistoryTimedOut) {
-          setHasError(historyRemainsUnconfirmed || !hasVisibleTranscript);
+          setHasError(historyRemainsUnconfirmed || !hasTranscript);
           setIsEmpty(false);
         }
         return;
@@ -202,8 +201,8 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
       historyRemainsUnconfirmed = false;
       setRetryHistoryUnconfirmed(false);
       setIsLoading(false);
-      setHasError(!hasVisibleTranscript && Boolean(state.lastError));
-      setIsEmpty(!hasVisibleTranscript && !state.lastError);
+      setHasError(!hasTranscript && Boolean(state.lastError));
+      setIsEmpty(!hasTranscript && !state.lastError);
     });
     const retryHistory = async () => {
       if (cancelled || manualRetryInFlight ||
@@ -213,7 +212,7 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
       initialHistoryTimedOut = false;
       historyRemainsUnconfirmed = false;
       setRetryHistoryUnconfirmed(false);
-      setIsLoading(true);
+      setIsLoading(!hasVisibleTranscript(nextController.state));
       setHasError(false);
       setIsEmpty(false);
       await nextController.loadHistory(true);
@@ -239,19 +238,13 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
       subscribeProgress: window.electron?.openclaw?.engine?.onProgress,
       onConnecting: () => {
         observeInitialHistory();
-        const hasVisibleTranscript =
-          nextController.state.chatMessages.length > 0 ||
-          nextController.state.transcript.activeTurn !== null;
-        setIsLoading(!hasVisibleTranscript);
+        setIsLoading(!hasVisibleTranscript(nextController.state));
         setIsEmpty(false);
         setHasError(false);
       },
       onFailure: () => {
         setIsLoading(false);
-        setHasError(
-          !nextController.state.chatMessages.length &&
-            nextController.state.transcript.activeTurn === null,
-        );
+        setHasError(!hasVisibleTranscript(nextController.state));
       },
     });
 
