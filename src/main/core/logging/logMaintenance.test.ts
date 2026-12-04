@@ -79,6 +79,26 @@ test('rotates before the file limit and repeatedly replaces only the previous Ga
   expect(fs.statSync(`${file}.old`).size).toBeLessThanOrEqual(128);
 });
 
+test('keeps the current Main recovery log active under shared capacity pressure and rotates it at the Main file limit', () => {
+  const beforeRotation = 'first recovery record'.padEnd(90, 'a');
+  const recovery = writeLog(root, 'main-2026-10-29.recovery.log', beforeRotation, Date.now() - 200);
+  const olderDay = writeLog(root, 'main-2026-10-28.log', 'p'.repeat(90), Date.now() - 100);
+  writeLog(root, 'gateway.log', 'g'.repeat(30));
+  const manager = createManager({ maxTotalBytes: 220 });
+  manager.registerDirectory(root, LogKind.Main);
+  manager.registerDirectory(root, LogKind.Gateway);
+  manager.start();
+
+  const afterRotation = 'next recovery record'.padEnd(50, 'b');
+  manager.append(LogKind.Main, recovery, afterRotation);
+
+  const backup = path.join(root, 'main-2026-10-29.recovery.old.log');
+  expect(fs.existsSync(olderDay)).toBe(false);
+  expect(getRetainedLogPaths(root, LogKind.Main)).toEqual([recovery, backup].sort());
+  expect(fs.readFileSync(backup, 'utf8')).toBe(beforeRotation);
+  expect(fs.readFileSync(recovery, 'utf8')).toBe(afterRotation);
+});
+
 test('normalizes pre-existing oversized current and backup files before accepting fresh logs', () => {
   const directory = path.join(root, 'gateway');
   const file = writeLog(directory, 'gateway.log', 'a'.repeat(300));

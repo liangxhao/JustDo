@@ -20,7 +20,8 @@ export const LOG_MAINTENANCE_POLICY = {
 };
 
 const rawWarning = console.warn.bind(console);
-const MAIN_LOG_PATTERN = /^main-\d{4}-\d{2}-\d{2}(?:\.old)?\.log(?:\.old)?$/;
+const MAIN_LOG_PATTERN =
+  /^main-\d{4}-\d{2}-\d{2}(?:\.recovery(?:\.old)?\.log|(?:\.old)?\.log(?:\.old)?)$/;
 const TRUNCATION_MARKER = '\n[LogMaintenance] Oversized log record truncated.\n';
 
 export function isManagedLogFile(kind: LogKind, name: string): boolean {
@@ -34,12 +35,23 @@ export function getCurrentLogFileName(kind: LogKind, now = Date.now()): string {
     : `${kind}.log`;
 }
 
+export function getCurrentMainRecoveryLogFileName(now = Date.now()): string {
+  return getCurrentLogFileName(LogKind.Main, now).replace(/\.log$/, '.recovery.log');
+}
+
+function isCurrentLogFileName(kind: LogKind, name: string, now: number): boolean {
+  return (
+    name === getCurrentLogFileName(kind, now) ||
+    (kind === LogKind.Main && name === getCurrentMainRecoveryLogFileName(now))
+  );
+}
+
 function isMissing(error: unknown): boolean {
   return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 }
 
 /** Never follow a managed directory, junction or ancestor redirected elsewhere. */
-function assertLogDirectory(directory: string): void {
+export function assertLogDirectory(directory: string): void {
   for (let current = path.resolve(directory); ; current = path.dirname(current)) {
     const stat = fs.lstatSync(current);
     if (stat.isSymbolicLink()) throw new Error(`Unsafe log directory: ${current}`);
@@ -168,8 +180,8 @@ export class LogMaintenance {
     this.timer = undefined;
   }
 
-  append(kind: LogKind, file: string, text: string): void {
-    if (path.basename(file) !== getCurrentLogFileName(kind))
+  append(kind: LogKind, file: string, text: string, now = Date.now()): void {
+    if (!isCurrentLogFileName(kind, path.basename(file), now))
       throw new Error(`Unexpected current log name: ${file}`);
     const directory = path.dirname(file);
     this.registerDirectory(directory, kind);
@@ -257,6 +269,7 @@ export class LogMaintenance {
   private inventory(): LogFile[] {
     this.complete = true;
     this.unavailableDirectories.clear();
+    const now = Date.now();
     for (const [directory, kinds] of this.directories) {
       try {
         assertLogDirectory(directory);
@@ -278,7 +291,7 @@ export class LogMaintenance {
             kind,
             size: stat.size,
             mtimeMs: stat.mtimeMs,
-            active: name === getCurrentLogFileName(kind),
+            active: isCurrentLogFileName(kind, name, now),
             dev: stat.dev,
             ino: stat.ino,
           });

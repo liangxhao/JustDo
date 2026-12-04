@@ -9,9 +9,9 @@
  *   Fallback: <installation directory>/logs/main-YYYY-MM-DD.log
  *
  * Rotation policy:
- *   - Daily log files (one file per calendar day)
+ *   - A normal UTC daily file and an optional same-day recovery file
  *   - Bounded files, startup/runtime retention and a shared app-owned log budget
- *   - See logMaintenance.ts for policy; failed rotation uses the fallback directory
+ *   - A failed write can use the same day's recovery file or the installation directory
  */
 
 import { app } from 'electron';
@@ -22,7 +22,9 @@ import { formatWithOptions } from 'util';
 
 import { PRODUCT_NAME } from '../../../shared/productMetadata';
 import {
+  assertLogDirectory,
   getCurrentLogFileName,
+  getCurrentMainRecoveryLogFileName,
   isManagedLogFile,
   LOG_MAINTENANCE_POLICY,
   LogKind,
@@ -38,19 +40,16 @@ const originalConsole = {
   debug: console.debug.bind(console),
 };
 
-/** The directory of the last successful real log append. */
-let _logDir: string | undefined;
+/** The destination of the last successful append. */
+let lastLogFile: string | undefined;
 let preferredLogDirectory: string | undefined;
 let fallbackLogDirectory: string | undefined;
 let initialized = false;
 let lastWriteFailure = '';
 
-function todayStr(): string {
-  return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-}
-
-function logDir(): string {
-  return _logDir ?? preferredLogDirectory ?? path.join(app.getPath('userData'), 'logs');
+function getLastLogPath(dailyName: string, recoveryName: string): string | undefined {
+  if (!lastLogFile || path.basename(lastLogFile) === recoveryName) return lastLogFile;
+  return path.join(path.dirname(lastLogFile), dailyName);
 }
 
 function formatTimestamp(date: Date): string {
@@ -64,35 +63,40 @@ function describe(error: unknown): string {
   );
 }
 
-function appendLogRecord(directory: string, line: string): void {
-  managedLogs.append(LogKind.Main, path.join(directory, getCurrentLogFileName(LogKind.Main)), line);
+function singleLine(text: string): string {
+  return text.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
 }
 
 function persistLogRecord(line: string): void {
-  const candidates = [...new Set([_logDir, preferredLogDirectory, fallbackLogDirectory])].filter(
-    (directory): directory is string => Boolean(directory),
-  );
+  const now = Date.now();
+  const dailyName = getCurrentLogFileName(LogKind.Main, now);
+  const recoveryName = getCurrentMainRecoveryLogFileName(now);
+  const candidates = new Set([
+    getLastLogPath(dailyName, recoveryName),
+    preferredLogDirectory && path.join(preferredLogDirectory, dailyName),
+    preferredLogDirectory && path.join(preferredLogDirectory, recoveryName),
+    fallbackLogDirectory && path.join(fallbackLogDirectory, dailyName),
+  ]);
   const failures: string[] = [];
-  for (const directory of candidates) {
+  for (const file of candidates) {
+    if (!file) continue;
+    const warning =
+      failures.length > 0
+        ? singleLine(`[Logger] Log write failed; continuing in ${file}: ${failures.join(' | ')}`)
+        : '';
     try {
-      const recovery =
-        failures.length > 0
-          ? `[${formatTimestamp(new Date())}] [warn] [Logger] Log write failed; continuing in ${directory}:\n${failures.join('\n')}\n`
-          : '';
-      appendLogRecord(directory, recovery + line);
-      if (failures.length > 0) {
-        originalConsole.warn(
-          `[Logger] Log write failed; continuing in ${directory}:\n${failures.join('\n')}`,
-        );
-      }
-      _logDir = directory;
-      lastWriteFailure = '';
-      return;
+      const recovery = warning ? `[${formatTimestamp(new Date(now))}] [warn] ${warning}\n` : '';
+      managedLogs.append(LogKind.Main, file, recovery + line, now);
     } catch (error) {
-      failures.push(`${directory}: ${describe(error)}`);
+      failures.push(`${file}: ${describe(error)}`);
+      continue;
     }
+    lastLogFile = file;
+    lastWriteFailure = '';
+    if (warning) originalConsole.warn(warning);
+    return;
   }
-  const failure = failures.join('\n');
+  const failure = singleLine(failures.join(' | '));
   if (failure !== lastWriteFailure) {
     originalConsole.error(
       '[Logger] Unable to persist logs in the user or installation directory:',
@@ -196,7 +200,12 @@ export const stopLogMaintenance = (): void => managedLogs.stop();
  * Get today's log file path (for display / open-in-folder).
  */
 export function getLogFilePath(): string {
-  return path.join(logDir(), `main-${todayStr()}.log`);
+  const now = Date.now();
+  const dailyName = getCurrentLogFileName(LogKind.Main, now);
+  return (
+    getLastLogPath(dailyName, getCurrentMainRecoveryLogFileName(now)) ??
+    path.join(preferredLogDirectory ?? path.join(app.getPath('userData'), 'logs'), dailyName)
+  );
 }
 
 /**
@@ -207,17 +216,18 @@ export function getRecentMainLogEntries(
   includeAllRetained = false,
 ): Array<{ archiveName: string; filePath: string }> {
   const cutoffMs = Date.now() - LOG_MAINTENANCE_POLICY.retentionMs;
-  const directories = [...new Set([preferredLogDirectory, fallbackLogDirectory, _logDir])].filter(
-    (directory): directory is string => Boolean(directory),
-  );
+  const directories = new Set([preferredLogDirectory, fallbackLogDirectory]);
   const entries: Array<{ archiveName: string; filePath: string }> = [];
   for (const directory of directories) {
+    if (!directory) continue;
     try {
+      assertLogDirectory(directory);
       for (const file of fs.readdirSync(directory)) {
         if (!isManagedLogFile(LogKind.Main, file)) continue;
         const filePath = path.join(directory, file);
         try {
-          if (!includeAllRetained && fs.statSync(filePath).mtimeMs < cutoffMs) continue;
+          const stat = fs.lstatSync(filePath);
+          if (!stat.isFile() || (!includeAllRetained && stat.mtimeMs < cutoffMs)) continue;
           const fallback =
             directory === fallbackLogDirectory && directory !== preferredLogDirectory;
           // Keep the existing main-YYYY-MM-DD prefix used to prioritize

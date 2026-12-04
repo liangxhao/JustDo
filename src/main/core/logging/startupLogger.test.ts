@@ -174,7 +174,7 @@ test('exports both successful primary and fallback records after a real primary 
   const actualAppend = fs.appendFileSync.bind(fs);
   vi.spyOn(fs, 'appendFileSync').mockImplementation(
     (...args: Parameters<typeof fs.appendFileSync>) => {
-      if (String(args[0]) === primaryFile) {
+      if (path.dirname(String(args[0])) === path.dirname(primaryFile)) {
         throw Object.assign(new Error('Disk became full'), { code: 'ENOSPC' });
       }
       return actualAppend(...args);
@@ -184,11 +184,73 @@ test('exports both successful primary and fallback records after a real primary 
   const fallbackFile = logger.getLogFilePath();
   const entries = logger.getRecentMainLogEntries();
 
+  expect(path.dirname(fallbackFile)).toBe(path.join(appState.installation, 'logs'));
   expect(entries.map(entry => entry.filePath)).toEqual(
     expect.arrayContaining([primaryFile, fallbackFile]),
   );
   expect(new Set(entries.map(entry => entry.archiveName)).size).toBe(entries.length);
   expect(fs.readFileSync(fallbackFile, 'utf8')).toContain('ENOSPC');
+});
+
+test('preserves records in the user recovery file until the next UTC day if only the daily file is locked', async () => {
+  const today = new Date();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(today.getTime());
+  const logger = await import('./logger');
+  logger.initLogger();
+  const primaryFile = logger.getLogFilePath();
+  const originalContents = fs.readFileSync(primaryFile, 'utf8');
+  const actualAppend = fs.appendFileSync.bind(fs);
+  vi.spyOn(fs, 'appendFileSync').mockImplementation(
+    (...args: Parameters<typeof fs.appendFileSync>) => {
+      if (String(args[0]) === primaryFile) {
+        throw Object.assign(new Error('Log is open in another application'), { code: 'EBUSY' });
+      }
+      return actualAppend(...args);
+    },
+  );
+
+  console.log('[OpenClaw stdout] First record after the lock');
+  console.log('[OpenClaw stdout] Next record while still locked');
+
+  const recoveryFile = primaryFile.replace(/\.log$/, '.recovery.log');
+  expect(logger.getLogFilePath()).toBe(recoveryFile);
+  expect(fs.readFileSync(primaryFile, 'utf8')).toBe(originalContents);
+  const recoveryContents = fs.readFileSync(recoveryFile, 'utf8');
+  expect(recoveryContents.match(/Log write failed/g)).toHaveLength(1);
+  expect(recoveryContents).toMatch(/Log write failed[^\r\n]+EBUSY/);
+  expect(recoveryContents).toContain('First record after the lock');
+  expect(recoveryContents).toContain('Next record while still locked');
+  expect(fs.existsSync(path.join(appState.installation, 'logs'))).toBe(false);
+  expect(logger.getRecentMainLogEntries()).toContainEqual({
+    archiveName: path.basename(recoveryFile),
+    filePath: recoveryFile,
+  });
+
+  const actualStat = fs.lstatSync.bind(fs);
+  const stat = vi.spyOn(fs, 'lstatSync').mockImplementation(
+    (...args: Parameters<typeof fs.lstatSync>) => {
+      if (String(args[0]) === primaryFile) {
+        throw Object.assign(new Error('Cannot read daily log metadata'), { code: 'EACCES' });
+      }
+      return actualStat(...args);
+    },
+  );
+  expect(logger.getRecentMainLogEntries(true).map(entry => entry.filePath)).toEqual([recoveryFile]);
+  stat.mockRestore();
+  const beforeRollover = fs.readFileSync(recoveryFile, 'utf8');
+
+  const tomorrow = new Date(today);
+  tomorrow.setUTCHours(24, 0, 0, 0);
+  now.mockReturnValue(tomorrow.getTime());
+  console.log('[OpenClaw stdout] First record on the next UTC day');
+
+  const nextFile = path.join(
+    path.dirname(primaryFile),
+    `main-${tomorrow.toISOString().slice(0, 10)}.log`,
+  );
+  expect(logger.getLogFilePath()).toBe(nextFile);
+  expect(fs.readFileSync(nextFile, 'utf8')).toContain('First record on the next UTC day');
+  expect(fs.readFileSync(recoveryFile, 'utf8')).toBe(beforeRollover);
 });
 
 test('masks credentials in persisted failures while retaining their diagnostic stack frames', async () => {
@@ -203,7 +265,7 @@ test('masks credentials in persisted failures while retaining their diagnostic s
   expect(content).toContain('startupLogger.test.ts');
 });
 
-test('preserves the original failure in fallback logs when rotation is locked, without growing the full file', async () => {
+test('preserves the original failure in the recovery log when rotation is locked, without growing the full file', async () => {
   const directory = path.join(appState.userData, 'logs');
   fs.mkdirSync(directory, { recursive: true });
   const primary = path.join(directory, `main-${new Date().toISOString().slice(0, 10)}.log`);
@@ -218,7 +280,7 @@ test('preserves the original failure in fallback logs when rotation is locked, w
   console.error('[AppInitialization] Startup failed:', error);
 
   const content = fs.readFileSync(logger.getLogFilePath(), 'utf8');
-  expect(path.dirname(logger.getLogFilePath())).toBe(path.join(appState.installation, 'logs'));
+  expect(logger.getLogFilePath()).toBe(primary.replace(/\.log$/, '.recovery.log'));
   expect(content).toContain('Log is open in another application');
   expect(content).toContain('EBUSY');
   expect(content).toContain(error.stack);
