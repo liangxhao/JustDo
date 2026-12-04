@@ -77,6 +77,7 @@ export class AppServerClient {
     this.serverRequests = new Map();
     this.serverRequestIds = new Set();
     this.initializedSocket = null;
+    this.literalTextInput = false;
     this.reconnectTimer = null;
     this.openAttempt = 0;
     this.cancelOpen = null;
@@ -181,7 +182,7 @@ export class AppServerClient {
       );
       ensureCurrent();
       stage = 'initialize';
-      await waitForConnection(
+      const initialized = await waitForConnection(
         this.sendRequest('initialize', {
           capabilities: {
             experimentalApi: true,
@@ -201,6 +202,7 @@ export class AppServerClient {
       ensureCurrent();
       socket.send(JSON.stringify({ method: 'initialized' }));
       this.initializedSocket = socket;
+      this.literalTextInput = initialized?.chrome?.literalTextInput === true;
     } catch (error) {
       if (socket && this.socket === socket) {
         closeSocket(socket);
@@ -220,6 +222,8 @@ export class AppServerClient {
 
   async request(method, params = {}) {
     await this.connect();
+    if (method === 'turn/start' && params?.chrome?.interpretSlashCommands === false && !this.literalTextInput)
+      throw connectionError('The desktop connection cannot send literal draft text.', 'INCOMPATIBLE_VERSION', 'initialize');
     return this.sendRequest(method, params);
   }
 
@@ -366,6 +370,7 @@ export class AppServerClient {
     if (this.socket !== socket) return;
     this.socket = null;
     this.initializedSocket = null;
+    this.literalTextInput = false;
     for (const pending of this.serverRequests.values())
       this.finishServerRequest(pending, undefined, false);
     this.serverRequestIds.clear();

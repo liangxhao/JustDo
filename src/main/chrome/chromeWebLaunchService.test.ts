@@ -515,7 +515,11 @@ describe('webpage launch admission and persistence', () => {
   it('does not silently extend the automatic/confirmation deadline on revisions', () => {
     const f = fixture(); const prepared = f.prepare();
     f.advance(1000);
-    const revised = f.service.revise({ launchId: prepared.receipt.launchId, expectedComposeRevision: 1, input: { prompt: 'changed', permissionMode: 'ask' } });
+    const edit = { launchId: prepared.receipt.launchId, expectedComposeRevision: 1, input: { prompt: 'changed', permissionMode: 'ask' } };
+    const revised = f.service.revise(edit);
+    expect(f.service.revise(edit)).toEqual(revised);
+    expect(() => f.service.revise({ ...edit, input: { ...edit.input, prompt: 'other edit' } }))
+      .toThrow('COMPOSE_CHANGED');
     f.advance(10_000);
     const again = f.service.revise({ launchId: prepared.receipt.launchId, expectedComposeRevision: 2, input: { prompt: 'changed again', permissionMode: 'ask' } });
     expect(again.internal.deadlineAt).toBe(revised.internal.deadlineAt);

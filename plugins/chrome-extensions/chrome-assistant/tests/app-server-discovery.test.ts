@@ -11,6 +11,7 @@ class FixtureSocket {
   static behavior = 'open';
   static instances: FixtureSocket[] = [];
   static failSend = false;
+  static initializeResult = {};
   readyState = 0;
   sent: Array<{ id?: string; method: string }> = [];
   listeners = new Map<string, Array<(event: { data?: string }) => void>>();
@@ -37,7 +38,7 @@ class FixtureSocket {
     if (FixtureSocket.failSend && request.method === 'turn/start') throw new Error('Closed');
     this.sent.push(request);
     if (request.method === 'initialize' && FixtureSocket.behavior !== 'no-initialize') {
-      queueMicrotask(() => this.emit('message', { id: request.id, result: {} }));
+      queueMicrotask(() => this.emit('message', { id: request.id, result: FixtureSocket.initializeResult }));
     }
   }
 
@@ -74,6 +75,7 @@ describe('Chrome extension discovers existing app instances', () => {
     discoveryResult = { localAppServerUrl, runtimeConfig: { protocolVersion: 4 } };
     FixtureSocket.behavior = 'open';
     FixtureSocket.failSend = false;
+    FixtureSocket.initializeResult = {};
     FixtureSocket.instances = [];
     requests = [];
     ports = [];
@@ -135,6 +137,31 @@ describe('Chrome extension discovers existing app instances', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('uses literal text only on the initialized connection that advertised it', async () => {
+    FixtureSocket.initializeResult = { chrome: { literalTextInput: true } };
+    client = new AppServerClient(vi.fn(), {
+      discover: async () => ({ ok: true, localAppServerUrl }),
+    });
+    const input = {
+      threadId: 'thread', input: [{ type: 'text', text: '/compact' }],
+      chrome: { interpretSlashCommands: false },
+    };
+    const sending = client.request('turn/start', input);
+    await vi.waitFor(() => expect(FixtureSocket.instances[0]?.sent.at(-1)?.method).toBe('turn/start'));
+    const socket = FixtureSocket.instances[0];
+    socket.emit('message', { id: socket.sent.at(-1)?.id, result: {} });
+    await sending;
+    socket.close();
+
+    FixtureSocket.initializeResult = {};
+    await expect(client.request('turn/start', input)).rejects.toMatchObject({
+      code: 'INCOMPATIBLE_VERSION', requestSent: false,
+    });
+    expect(FixtureSocket.instances[1].sent.map(request => request.method)).toEqual([
+      'initialize', 'initialized',
+    ]);
   });
 
   it('only requests discovery even if an older panel asks for a restart', async () => {

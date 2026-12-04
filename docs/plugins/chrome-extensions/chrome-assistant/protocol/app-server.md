@@ -91,6 +91,8 @@ ws://127.0.0.1:<dynamic-port>/app-server?token=<64 hex chars>
 
 `clientTurnId` 保留侧栏未知发送的精确身份，不是通用入口的自动重试令牌。
 权限值仍由宿主原有策略校验；页面与附件是受限输入，不授予系统操作权限。
+Chrome 的 `initialize` 结果以 `chrome.literalTextInput: true` 公告原文发送能力。
+已解除网页关联的草稿在支持该能力的连接上使用 `chrome.interpretSlashCommands: false` 提交。
 通用原生客户端入口不支持此 chrome 输入包，会明确拒绝。
 
 图片使用标准 `input: [{type:'image',url:'data:image/png;base64,...'}]`，

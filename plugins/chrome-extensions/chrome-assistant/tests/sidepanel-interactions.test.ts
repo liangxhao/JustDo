@@ -312,6 +312,118 @@ describe('side panel interactions', () => {
     expect(mock.questions.setQuestions.mock.calls.length).toBe(snapshots);
   });
 
+  it.each([
+    ['click', 'accepted'], ['Enter', 'accepted'], ['click', 'known-unsent'], ['click', 'unknown'],
+  ] as const)('sends edited text via %s after the website deadline (%s)', async (activation, outcome) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const threadId = 'website-draft';
+      const receipt = {
+        launchId: 'website-launch',
+        receiptRevision: 1,
+        request: { status: 'drafted' },
+        execution: { status: 'not-started', executionSettled: false },
+        output: { status: 'not-requested' },
+      };
+      const webRequest = vi.fn(async ({ type }: { type: string }) => {
+        if (type === 'web-launch:panel:register') return {
+          ok: true,
+          envelope: {
+            launchId: receipt.launchId, threadId,
+            origin: 'https://business.invalid',
+            prompt: 'Original text', mode: 'draft', result: 'none',
+            permissionMode: 'ask', composeRevision: 1, expiresAt: Date.now() + 60_000,
+            receipt,
+          },
+        };
+        if (type === 'web-launch:launch:revise') return {
+          ok: true, receipt: { ...receipt, receiptRevision: 2 }, internal: { composeRevision: 2 },
+        };
+        if (type === 'web-launch:launch:cancel') return {
+          ok: true,
+          receipt: { ...receipt, receiptRevision: 3, request: { status: 'expired' }, error: { code: 'EXPIRED' } },
+          internal: { notSent: true },
+        };
+        return { ok: true };
+      });
+      vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html?tabId=31'));
+      vi.stubGlobal('chrome', {
+        runtime: { getURL: extensionUrl, sendMessage: webRequest },
+        tabs: { get: async () => ({ id: 31, windowId: 4 }) },
+      });
+
+      await mount();
+      if (outcome !== 'accepted') {
+        const originalRequest = mock.request.getMockImplementation()!;
+        let rejectOnce = true;
+        mock.request.mockImplementation((method, params) => {
+          if (method === 'turn/start' && rejectOnce) {
+            rejectOnce = false;
+            return Promise.reject(Object.assign(new Error('Lost response'), {
+              requestSent: outcome === 'known-unsent' ? false : undefined,
+            }));
+          }
+          return originalRequest(method, params);
+        });
+      }
+      const prompt = element<HTMLTextAreaElement>('prompt');
+      const send = element<HTMLButtonElement>('send');
+      await vi.waitFor(() => {
+        expect(prompt.value).toBe('Original text');
+        expect(send.disabled).toBe(false);
+      });
+      prompt.value = '/compact edited text';
+      prompt.dispatchEvent(new Event('input'));
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      await vi.advanceTimersByTimeAsync(60_001);
+
+      expect(prompt.value).toBe('/compact edited text');
+      expect(send.getAttribute('aria-label')).toBe('Send');
+      expect(send.disabled).toBe(false);
+      expect(element('webLaunchControls').hidden).toBe(true);
+      expect(mock.request).not.toHaveBeenCalledWith('turn/start', expect.anything());
+
+      if (activation === 'click') send.click();
+      else prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
+        threadId, input: [{ type: 'text', text: '/compact edited text' }],
+        chrome: expect.objectContaining({ interpretSlashCommands: false }),
+      })));
+      expect(webRequest).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'web-launch:launch:cancel', reason: 'detached',
+      }));
+      expect(webRequest).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'web-launch:launch:submit' }));
+      const turns = () => mock.request.mock.calls.filter(([method]) => method === 'turn/start');
+      expect(turns()).toHaveLength(1);
+      if (outcome === 'known-unsent') {
+        await vi.waitFor(() => expect(prompt.value).toBe('/compact edited text'));
+        send.click();
+        await vi.waitFor(() => expect(turns()).toHaveLength(2));
+      }
+      for (const [, params] of turns()) {
+        expect(params.chrome.interpretSlashCommands).toBe(false);
+        expect(params.chrome).not.toHaveProperty('pageContext');
+      }
+      if (outcome === 'unknown') {
+        await vi.waitFor(() => expect(send.disabled).toBe(true));
+        const id = turns()[0][1].chrome.clientTurnId;
+        mock.notify('chrome/thread/updated', {
+          threadId,
+          activeTurn: { id, status: 'completed', executionSettled: true },
+        });
+        prompt.value = '/compact';
+        prompt.dispatchEvent(new Event('input'));
+        await vi.waitFor(() => expect(send.disabled).toBe(false));
+        send.click();
+        await vi.waitFor(() => expect(turns()).toHaveLength(2));
+        expect(turns()[1][1].chrome).not.toHaveProperty('interpretSlashCommands');
+      }
+    } finally {
+      window.dispatchEvent(new Event('unload'));
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['click', 'Enter'])('uses %s to send a website draft before Stop targets the exact launch', async activation => {
     const threadId = 'website-draft';
     const receipt = {

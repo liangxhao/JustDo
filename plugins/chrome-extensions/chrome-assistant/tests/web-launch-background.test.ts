@@ -1392,6 +1392,61 @@ describe('web launch background', () => {
     });
   });
 
+  it.each([true, false])('checks the exact receipt when detaching across an expired lease (notSent: %s)', async notSent => {
+    const controller = createWebLaunchBackground({ chromeApi: api, client });
+    await invoke(controller, launch);
+    const panel = panelSender(7);
+    await invoke(controller, { type: 'web-launch:panel:register', ...panelScope }, panel);
+    const original = client.request.getMockImplementation()!;
+    client.request.mockImplementation(async (method, params) => {
+      if (method === WebLaunchMethod.Cancel) throw { code: 'EXPIRED' };
+      if (method === WebLaunchMethod.Observations) return { observations: [{
+        receipt: { ...reply.receipt, receiptRevision: 2, request: { status: 'expired' } },
+        internal: { ...reply.internal, notSent },
+      }] };
+      return original(method, params);
+    });
+    const cancel = { type: 'web-launch:launch:cancel', ...panelScope, launchId: 'launch-1', reason: 'detached' };
+
+    const response = await invoke(controller, cancel, panel);
+
+    if (notSent) {
+      expect(response).toMatchObject({ ok: true, internal: { notSent: true, threadId: 'private-thread' } });
+      const count = client.request.mock.calls.filter(([method]) => method === WebLaunchMethod.Cancel).length;
+      expect(await invoke(controller, cancel, panel)).toMatchObject({ ok: true });
+      expect(client.request.mock.calls.filter(([method]) => method === WebLaunchMethod.Cancel)).toHaveLength(count);
+    } else {
+      expect(response).toEqual({ ok: false, code: 'EXPIRED' });
+    }
+  });
+
+  it('checks again on the same Send when the current observation predates lease revocation', async () => {
+    const controller = createWebLaunchBackground({ chromeApi: api, client });
+    await invoke(controller, launch);
+    const panel = panelSender(7);
+    await invoke(controller, { type: 'web-launch:panel:register', ...panelScope }, panel);
+    const original = client.request.getMockImplementation()!;
+    let completeEarlierRead!: (value: unknown) => void;
+    client.request.mockImplementation(async (method, params) => {
+      if (method === WebLaunchMethod.Cancel) throw { code: 'EXPIRED' };
+      if (method !== WebLaunchMethod.Observations) return original(method, params);
+      if (!completeEarlierRead) return new Promise(resolve => { completeEarlierRead = resolve; });
+      return { observations: [{
+        receipt: { ...reply.receipt, receiptRevision: 2, request: { status: 'expired' } },
+        internal: { ...reply.internal, notSent: true },
+      }] };
+    });
+    await invoke(controller, { type: 'web-launch:panel:state', ...panelScope }, panel);
+    await vi.waitFor(() => expect(completeEarlierRead).toBeDefined());
+    const cancelling = invoke(controller, {
+      type: 'web-launch:launch:cancel', ...panelScope, launchId: 'launch-1', reason: 'detached',
+    }, panel);
+    await vi.waitFor(() => expect(client.request).toHaveBeenCalledWith(WebLaunchMethod.Cancel, expect.anything()));
+    completeEarlierRead({ observations: [reply] });
+
+    await expect(cancelling).resolves.toMatchObject({ ok: true, internal: { notSent: true } });
+  });
+
   it('never presents an automatic-send envelope after cancellation races a prepare ACK', async () => {
     let release: (value: unknown) => void;
     const original = client.request.getMockImplementation()!;

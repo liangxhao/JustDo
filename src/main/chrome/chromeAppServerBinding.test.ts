@@ -110,6 +110,20 @@ const pendingOperation = async (
 };
 
 describe('browser app-server observation lifecycle', () => {
+  it('sends detached website draft text with slash command interpretation disabled', async () => {
+    const f = fixture();
+    const peer = f.connect();
+    await peer.binding.turns.start({
+      threadId: 'one',
+      input: [{ type: 'text', text: '/compact' }],
+      chrome: { clientTurnId: f.turn.id, interpretSlashCommands: false },
+    });
+    expect(f.api.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: '/compact' }),
+      expect.objectContaining({ interpretSlashCommands: false }),
+    );
+  });
+
   it('prepares standard image-only input and withdraws only its sender approval scope on unsubscribe', async () => {
     const f = fixture();
     Object.assign(f.api, { supportsClientApprovals: true });

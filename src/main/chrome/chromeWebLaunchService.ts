@@ -440,23 +440,33 @@ export class ChromeWebLaunchService {
     if (owner?.dispatched || old.dispatchAttempted && !old.notSent) return failWebLaunch('TOO_LATE');
     const result = this.store.mutate(state => {
       const receipt = this.get(state, id);
-      if (receipt.composeRevision !== expected) return failWebLaunch('COMPOSE_CHANGED');
       if (receipt.deliveryRevoked || this.now() >= receipt.deadlineAt) return failWebLaunch('EXPIRED');
       this.policy(state, receipt.source.origin);
+      const permissionMode = input.permissionMode ?? receipt.permissionMode ?? PermissionMode.Ask;
+      const digest = webLaunchActualDigest({ ...input, permissionMode });
+      const shareResult = value.shareResult === undefined
+        ? undefined : webLaunchBoolean(value.shareResult) && receipt.result === 'final';
+      if (receipt.composeRevision !== expected) {
+        if (receipt.composeRevision === expected + 1 && receipt.actualDigest === digest &&
+            (shareResult === undefined || receipt.shareResult === shareResult))
+          return { receipt, changed: false };
+        return failWebLaunch('COMPOSE_CHANGED');
+      }
       receipt.composeRevision += 1;
-      receipt.permissionMode = input.permissionMode ?? receipt.permissionMode ?? PermissionMode.Ask;
-      receipt.actualDigest = webLaunchActualDigest({ ...input, permissionMode: receipt.permissionMode });
-      if (value.shareResult !== undefined) {
-        receipt.shareResult = webLaunchBoolean(value.shareResult) && receipt.result === 'final';
+      receipt.permissionMode = permissionMode;
+      receipt.actualDigest = digest;
+      if (shareResult !== undefined) {
+        receipt.shareResult = shareResult;
         if (!receipt.shareResult && receipt.result === 'final') receipt.outputStatus = 'withheld';
       }
       this.confirmation(receipt);
       this.bump(receipt);
-      return receipt;
+      return { receipt, changed: true };
     });
+    if (!result.changed) return this.metadata(result.receipt);
     if (owner) this.closeUnsent(id, 'COMPOSE_CHANGED');
     this.changed();
-    return this.metadata(owner ? this.get(this.store.read(), id) : result);
+    return this.metadata(owner ? this.get(this.store.read(), id) : result.receipt);
   }
 
   submit(raw: unknown): WebLaunchResponse {

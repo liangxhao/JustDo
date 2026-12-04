@@ -81,6 +81,7 @@ async function openThreadFile(method, params) {
 
 let webLaunchPanel;
 let sending = false;
+let preparingWebSend = false;
 let transportReady = false;
 let sendingStartedAt = 0;
 let submissionScopeThreadId = '';
@@ -105,6 +106,7 @@ const streamViews = new Map();
 const pendingCompletions = new Map();
 let streamRenderTimer = null;
 let draftId = crypto.randomUUID();
+let detachedWebDraftId;
 let draftPermissionSelection = null;
 let draftWorkspaceSelection = null;
 let currentCwd = '';
@@ -452,6 +454,7 @@ function updateComposerDisabledState() {
   permissionSelect.disabled = !composerReady || inputLocked || pending;
   modelSelect.disabled = !composerReady || inputLocked || pending;
   send.disabled = scopeLocked || (webAction ? webAction.disabled : (
+    preparingWebSend ||
     choosingWorkspace ||
     sending ||
     !transportReady ||
@@ -983,10 +986,29 @@ async function pageContextForTurn(generation, snapshot) {
 }
 
 async function submit() {
-  if (decisionDialog.open || panelScopeLocked()) return;
+  if (decisionDialog.open || panelScopeLocked() || preparingWebSend) return;
   if (webLaunchPanel?.inputAssociated()) {
-    await webLaunchPanel.submit('confirmed');
-    return;
+    const threadId = sessionSelect.value;
+    const submittedDraftId = draftId;
+    const text = prompt.value;
+    const model = modelSelect.value;
+    const permission = permissionSelect.value;
+    preparingWebSend = true;
+    let detached;
+    try {
+      detached = await webLaunchPanel.submit('confirmed');
+    } finally {
+      preparingWebSend = false;
+      updateComposerDisabledState();
+    }
+    if (!detached || threadId !== sessionSelect.value || submittedDraftId !== draftId) return;
+    if (prompt.value.trim()) detachedWebDraftId = submittedDraftId;
+    if (
+      !detached.unchanged || webLaunchPanel.inputAssociated() ||
+      decisionDialog.open || approvalPending() || questionPending() || panelScopeLocked() ||
+      isCurrentThreadRunning(activeThreadId, sessionSelect.value) ||
+      text !== prompt.value || model !== modelSelect.value || permission !== permissionSelect.value
+    ) return;
   }
   const message = prompt.value.trim();
   if (
@@ -1025,7 +1047,8 @@ async function submit() {
   const explicitPermissionMode = selectedDraftPermission(selectedThreadId);
   const selectedWorkspace = draftWorkspaceSelection;
   const selectedDraftId = draftId;
-  const includePageContext = includePage.checked;
+  const sendDetachedDraft = detachedWebDraftId === selectedDraftId;
+  const includePageContext = !sendDetachedDraft && includePage.checked;
   const contextGeneration = pageContextGeneration;
   let createdThreadId = '';
   let preparedThreadId = '';
@@ -1036,7 +1059,10 @@ async function submit() {
   updateComposerDisabledState();
   clearError();
   showPendingUserMessage(selectedThreadId, message, rawUserMessage);
-  if (prompt.value.trim() === message) prompt.value = '';
+  if (prompt.value.trim() === message) {
+    prompt.value = '';
+    if (sendDetachedDraft) detachedWebDraftId = undefined;
+  }
   prompt.style.height = 'auto';
   try {
     const pageSnapshot = includePageContext ? await collectPageContext(contextGeneration) : undefined;
@@ -1088,6 +1114,7 @@ async function submit() {
         ...(attachments.some(attachment => !attachment.mimeType.startsWith('image/'))
           ? { attachments: attachments.filter(attachment => !attachment.mimeType.startsWith('image/')) } : {}),
         permissionMode,
+        ...(sendDetachedDraft ? { interpretSlashCommands: false } : {}),
         ...(pageContext && contextGeneration === pageContextGeneration ? { pageContext } : {}),
       },
     };
@@ -1125,6 +1152,8 @@ async function submit() {
         renderThreadMessages(projectThreadMessages(streamView(threadId).project()), threadId);
       if (!prompt.value) {
         prompt.value = message;
+        if (sendDetachedDraft && selectedDraftId === draftId && threadId === sessionSelect.value)
+          detachedWebDraftId = selectedDraftId;
         prompt.dispatchEvent(new Event('input'));
       }
       if (createdThreadId) await refreshAll(createdThreadId);
@@ -1225,12 +1254,11 @@ fileInput.addEventListener('change', () => {
     });
 });
 send.addEventListener('click', () => {
-  if (decisionDialog.open) return;
+  if (decisionDialog.open || panelScopeLocked()) return;
   const webAction = selectedWebAction();
   if (webAction?.type === 'stop')
     void webLaunchPanel.stop(activeThreadId === sessionSelect.value ? activeTurnId : '');
-  else if (webAction?.type === 'send') void webLaunchPanel.submit('confirmed');
-  else if (isCurrentThreadRunning(activeThreadId, sessionSelect.value)) void stopCurrentTurn();
+  else if (!webAction && isCurrentThreadRunning(activeThreadId, sessionSelect.value)) void stopCurrentTurn();
   else void submit();
 });
 prompt.addEventListener('keydown', event => {
@@ -1242,6 +1270,7 @@ prompt.addEventListener('keydown', event => {
   }
 });
 prompt.addEventListener('input', event => {
+  if (!prompt.value && detachedWebDraftId === draftId) detachedWebDraftId = undefined;
   webLaunchPanel?.edit(event.isComposing ? undefined : 'prompt');
   prompt.style.height = 'auto';
   prompt.style.height = `${Math.min(prompt.scrollHeight, 180)}px`;
@@ -1278,7 +1307,7 @@ function onPanelTabDetached(tabId) {
 }
 
 function composerWorkPending() {
-  return sending || Boolean(stoppingThreadId) || pendingSubmissions.size > 0 || choosingWorkspace ||
+  return sending || preparingWebSend || Boolean(stoppingThreadId) || pendingSubmissions.size > 0 || choosingWorkspace ||
     [...knownTurns.values()].some(turn => turn.uncertain);
 }
 

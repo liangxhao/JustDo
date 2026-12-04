@@ -111,12 +111,11 @@ export function createWebLaunchPanel({
     node.addEventListener('click', () => void action());
     return node;
   };
-  const ordinaryButton = button('webLaunchOrdinary', recoverDraft);
   const abandonButton = button('webLaunchAbandon', abandon);
   const inputAssociated = () => Boolean(current && !inputReleased);
   const canShareInput = () => current?.supportsInputSharing === true && current.result === 'final';
   const closed = () => CLOSED.has(receipt?.request?.status);
-  const draftUnavailable = () => closed() || Date.now() >= current.expiresAt;
+  const draftUnavailable = () => closed() || current.expired || Date.now() >= current.expiresAt;
   const ownsThread = threadId =>
     Boolean(
       current &&
@@ -129,6 +128,19 @@ export function createWebLaunchPanel({
   const submitted = () =>
     SENT.has(receipt?.request?.status) ||
     Boolean(receipt?.execution?.status && receipt.execution.status !== 'not-started');
+  const canDetachDraft = () =>
+    selected() && inputAssociated() && !submitted() && !current.submissionInput;
+  const closedWithoutSend = value =>
+    CLOSED.has(value?.request.status) && value.execution.status === 'not-started';
+  const editableDraftReady = () => {
+    if (!canDetachDraft() || busy || installing || actionPending) return false;
+    const composer = readComposer();
+    return composer.ready && !composer.busy && Boolean(composer.prompt.trim());
+  };
+  const canRecover = () =>
+    editableDraftReady() && draftUnavailable() && (!closed() || current.closedWithoutSend);
+  const canRetryRevision = () =>
+    dirty && revisionError && !revisePromise && editableDraftReady() && !draftUnavailable();
   const canSubmit = () => {
     const composer = readComposer();
     return Boolean(
@@ -150,7 +162,8 @@ export function createWebLaunchPanel({
     if (turnId && current.clientTurnId !== turnId) return null;
     if (ownsThread(threadId) && (busy || submitted()))
       return { type: 'stop', disabled: actionPending || stopPending === current.launchId };
-    if (inputAssociated()) return { type: 'send', disabled: !canSubmit() };
+    if (inputAssociated())
+      return { type: 'send', disabled: !canSubmit() && !canRecover() && !canRetryRevision() };
     return null;
   }
   function activity(threadId, turnId) {
@@ -198,7 +211,6 @@ export function createWebLaunchPanel({
     const show = selected();
     const draft = show && inputAssociated() && !submitted() && !busy;
     const editable = draft && !draftUnavailable();
-    const canRecover = draft && !editable;
     const canAbandon = show && receipt?.execution?.status === 'unknown';
     const showContext = editable && !installing && current.contextText !== undefined;
     const launch = show ? current.launchId : '';
@@ -207,11 +219,9 @@ export function createWebLaunchPanel({
     const notice = editable ? submissionNotice : '';
     waiting.textContent = notice || t('webLaunchWaitingComposer');
     waiting.hidden = !(deferredDraft || notice);
-    root.hidden = !(showContext || canRecover || canAbandon || deferredDraft || notice);
+    root.hidden = !(showContext || canAbandon || deferredDraft || notice);
     context.setAvailable(showContext);
-    actions.hidden = !(canRecover || canAbandon);
-    ordinaryButton.hidden = !canRecover;
-    ordinaryButton.disabled = actionPending;
+    actions.hidden = !canAbandon;
     abandonButton.hidden = !canAbandon;
     abandonButton.disabled = busy || actionPending;
   }
@@ -322,7 +332,6 @@ export function createWebLaunchPanel({
       const intentionalCancel = next.error?.code === 'EXECUTION_INTERRUPTED' ||
         (next.error?.code === 'CANCELLED' &&
           (cancellation?.launchId === next.launchId || stopPending === next.launchId));
-      if (next.error?.code && !intentionalCancel) fail(next.error.code);
       if (response.internal?.composeRevision !== undefined)
         current.composeRevision = response.internal.composeRevision;
       if (response.internal?.deadlineAt && response.internal.deadlineAt !== current.expiresAt) {
@@ -337,6 +346,7 @@ export function createWebLaunchPanel({
       }
       const attempt = current.submissionInput;
       const { clientTurnId, notSent } = response.internal ?? {};
+      current.closedWithoutSend = notSent === true && closedWithoutSend(next);
       const matchesSubmission = Boolean(
         attempt &&
         (attempt.clientTurnId
@@ -349,18 +359,24 @@ export function createWebLaunchPanel({
         if (notSent === true && next.execution.status === 'not-started') withdrawSubmissionInput();
         else attempt.clientTurnId = clientTurnId;
       }
+      const recoveredExpiry = next.error?.code === 'EXPIRED' && current.closedWithoutSend && canDetachDraft();
+      if (next.error?.code && !intentionalCancel && !recoveredExpiry)
+        fail(next.error.code);
       onReceipt({ ...response, threadId: current.threadId, matchesSubmission });
       refreshReceiptThread(response, intentionalCancel ? undefined : next.error?.code);
       const replacedDraft = hadInput && next.request.status === 'cancelled' &&
         response.internal?.replacedDraft === true;
       const localCancellation = cancellation?.launchId === next.launchId ? cancellation : null;
-      if (CLOSED.has(next.request.status) && (replacedDraft || localCancellation)) {
+      if (CLOSED.has(next.request.status) && (replacedDraft ||
+          (localCancellation && (!localCancellation.keepText || current.closedWithoutSend)))) {
         const clearInput = localCancellation
           ? localCancellation.hadInput && !localCancellation.keepText &&
             inputVersion === localCancellation.inputVersion &&
             readComposer().prompt === localCancellation.prompt
           : replacedDraft;
         if (selected() && clearInput) installComposer({ clearPrompt: true });
+        if (localCancellation)
+          localCancellation.notSent = current.closedWithoutSend;
         inputReleased = true;
         cancellation = null;
         current = null;
@@ -500,7 +516,7 @@ export function createWebLaunchPanel({
       edit();
     } else await submit('automatic');
   }
-  async function revise() {
+  async function revise(reportConnectionError = false) {
     if (revisePromise || !current || !inputAssociated()) return revisePromise;
     const launchId = current.launchId;
     revisePromise = (async () => {
@@ -508,7 +524,7 @@ export function createWebLaunchPanel({
         dirty &&
         current?.launchId === launchId &&
         selected() &&
-        !closed() &&
+        !draftUnavailable() &&
         !disposed &&
         !actionPending &&
         readComposer().prompt.trim()
@@ -529,8 +545,12 @@ export function createWebLaunchPanel({
           acceptReceipt(result);
         } catch (failure) {
           if (current?.launchId !== launchId || disposed || actionPending) return;
+          const code = failure.code ?? 'CONNECTION_UNAVAILABLE';
+          const connectionIssue = code === 'CONNECTION_UNAVAILABLE' || code === 'REQUEST_TIMEOUT';
           revisionError = true;
-          fail(failure.code === 'COMPOSE_CHANGED' ? 'COMPOSE_CONFLICT' : failure.code, launchId);
+          if (code === 'EXPIRED') current.expired = true;
+          else if (reportConnectionError || !connectionIssue)
+            fail(code === 'COMPOSE_CHANGED' ? 'COMPOSE_CONFLICT' : code, launchId);
           break;
         }
       }
@@ -562,6 +582,17 @@ export function createWebLaunchPanel({
     void revise();
   }
   async function submit(submission = 'confirmed') {
+    if (submission === 'confirmed') {
+      if (canRetryRevision()) {
+        const owner = current;
+        const version = inputVersion;
+        const updating = revise(true);
+        render();
+        await updating;
+        if (disposed || owner !== current || version !== inputVersion) return;
+      }
+      if (canRecover()) return recoverDraft();
+    }
     if (!canSubmit()) return;
     if (
       submission === 'automatic' &&
@@ -574,6 +605,7 @@ export function createWebLaunchPanel({
     )
       return;
     const { launchId, threadId } = current;
+    const owner = current;
     const input = actualInput();
     current.lastSubmittedPrompt = input.prompt;
     const newAttempt = !current.submissionInput;
@@ -606,7 +638,9 @@ export function createWebLaunchPanel({
           !attempt.clientTurnId
         )
           withdrawSubmissionInput();
-        if (SEND_CONFIRMATION.has(failure.code)) submissionNotice = t(`webLaunchAction_${failure.code}`);
+        if (failure.code === 'EXPIRED' && failure.requestSent === false && !current.submissionInput)
+          current.expired = true;
+        else if (SEND_CONFIRMATION.has(failure.code)) submissionNotice = t(`webLaunchAction_${failure.code}`);
         else fail(failure.code, launchId);
       }
     } finally {
@@ -614,27 +648,33 @@ export function createWebLaunchPanel({
       render();
       void publishState();
     }
+    if (submission === 'confirmed' && current === owner && canRecover()) return recoverDraft();
   }
-  function recoverDraft() {
-    if (selected() && inputAssociated() && !submitted() && !busy && draftUnavailable())
-      return cancel(true);
+  async function recoverDraft() {
+    const scope = tabScopeRevision;
+    const version = inputVersion;
+    if (await cancel(true) && !disposed && !current && scope === tabScopeRevision)
+      return { unchanged: version === inputVersion };
   }
   async function cancel(keepText) {
     if (!selected() || actionPending) return;
     if (closed()) {
       if (!inputAssociated()) return;
+      const notSent = current.closedWithoutSend;
       if (!keepText) installComposer({ clearPrompt: true });
       inputReleased = true;
       current = null;
       receipt = null;
+      cancellation = null;
       onClearError();
       render();
-      return;
+      return notSent;
     }
     const launchId = current.launchId;
     const cancellingPrompt = readComposer().prompt;
     const hadInput = inputAssociated();
-    cancellation = { launchId, keepText, hadInput, prompt: cancellingPrompt, inputVersion };
+    const operation = { launchId, keepText, hadInput, prompt: cancellingPrompt, inputVersion, notSent: false };
+    cancellation = operation;
     actionPending = true;
     automaticDisarmed = true;
     render();
@@ -643,23 +683,24 @@ export function createWebLaunchPanel({
         launchId,
         reason: keepText ? 'detached' : 'cancelled',
       });
-      if (disposed || current?.launchId !== launchId) return;
-      acceptReceipt(result);
-      if (
-        CLOSED.has(result.receipt?.request?.status) ||
-        result.receipt?.execution?.executionSettled === true
-      ) {
-        inputReleased = true;
-        current = null;
-        receipt = null;
+      if (!disposed && current?.launchId === launchId) {
+        acceptReceipt(result);
+        if (!keepText && current?.receipt === result.receipt && receipt?.execution.executionSettled === true) {
+          inputReleased = true;
+          current = null;
+          receipt = null;
+        }
       }
     } catch (failure) {
       fail(failure.code, launchId);
     } finally {
       actionPending = false;
+      if (keepText && cancellation === operation) cancellation = null;
+      if (!disposed && operation.notSent && keepText && !current) onClearError();
       render();
       void publishState();
     }
+    return operation.notSent;
   }
   async function stop(turnId) {
     const action = composerAction(readComposer().threadId, turnId);

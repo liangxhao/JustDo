@@ -66,7 +66,6 @@ const translations = {
     webLaunchContextEdit: 'Edit',
     webLaunchContextPreview: 'Preview',
     webLaunchContextClose: 'Close',
-    webLaunchOrdinary: 'Continue as ordinary chat',
     webLaunchAbandon: 'Unlink and stop observing',
     webLaunchSwitchConfirm:
       'Cancel this website request and switch conversations? Choose Cancel to keep its separate draft.',
@@ -86,9 +85,9 @@ const translations = {
     webLaunchError_EXECUTION_INTERRUPTED: 'This execution was stopped.',
     webLaunchError_COMPOSE_CONFLICT:
       'The input changed. Edit the draft to sync the latest version, then send it when ready.',
-    webLaunchError_EXPIRED: 'This website request expired. Use Continue as ordinary chat to keep its text.',
+    webLaunchError_EXPIRED: 'This website request is no longer available. Any draft text remains in the input box.',
     webLaunchMovedDraft: 'This tab moved to another window. The website message is now an ordinary draft.',
-    webLaunchError_CANCELLED: 'This website request was cancelled. Use Continue as ordinary chat to keep any draft text.',
+    webLaunchError_CANCELLED: 'This website request was cancelled. Any draft text remains in the input box.',
     webLaunchError_CONTEXT_TOO_LARGE: 'The context is too large. Shorten it before sending.',
     webLaunchError_NATIVE_UNAVAILABLE:
       'Check the desktop connection and working folder, then review the original request here.',
@@ -271,7 +270,6 @@ const translations = {
     webLaunchContextEdit: '编辑',
     webLaunchContextPreview: '预览',
     webLaunchContextClose: '关闭',
-    webLaunchOrdinary: '继续普通聊天',
     webLaunchAbandon: '解除关联并放弃观察',
     webLaunchSwitchConfirm: '取消此网页请求并切换会话？选择取消可保留独立草稿。',
     webLaunchAbandonConfirm:
@@ -286,9 +284,9 @@ const translations = {
     webLaunchError_EXECUTION_FAILED: '此次执行失败，请在会话中查看详情。',
     webLaunchError_EXECUTION_INTERRUPTED: '此次执行已停止。',
     webLaunchError_COMPOSE_CONFLICT: '输入已更改。请重新编辑草稿以同步最新版本，更新完成后再发送。',
-    webLaunchError_EXPIRED: '此网页请求已过期。选择「继续普通聊天」可保留文字。',
+    webLaunchError_EXPIRED: '此网页请求已失效，输入框中的草稿文字已保留。',
     webLaunchMovedDraft: '此标签页已移到另一个窗口，网页消息已保留为普通草稿。',
-    webLaunchError_CANCELLED: '此网页请求已取消。选择「继续普通聊天」可保留草稿文字。',
+    webLaunchError_CANCELLED: '此网页请求已取消，输入框中的草稿文字已保留。',
     webLaunchError_CONTEXT_TOO_LARGE: '上下文过长，请缩短后发送。',
     webLaunchError_NATIVE_UNAVAILABLE: '请检查桌面应用的连接和当前工作目录，然后在这里核对原请求。',
     webLaunchError_APP_NOT_RUNNING: '请打开桌面应用，然后在这里核对原请求。',

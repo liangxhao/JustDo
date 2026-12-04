@@ -1077,7 +1077,7 @@ describe('website launch panel', () => {
     expect(calls(sendMessage, Message.Stop)).toHaveLength(0);
   });
 
-  it('keeps expired website text out of ordinary send until explicitly detached', async () => {
+  it('releases an already closed website draft only on confirmed Send', async () => {
     const { panel, composer, sendMessage, input, emit } = await mount();
     composer.prompt = 'User-edited draft';
     emit({
@@ -1087,19 +1087,155 @@ describe('website launch panel', () => {
         request: { status: 'expired' },
         error: { code: 'EXPIRED' },
       },
+      internal: { notSent: true },
     });
     expect(panel.inputAssociated()).toBe(true);
-    expect(panel.composerAction('external-thread')).toMatchObject({ type: 'send', disabled: true });
-    await panel.submit('confirmed');
+    expect(panel.composerAction('external-thread')).toEqual({ type: 'send', disabled: false });
+    await expect(panel.submit('automatic')).resolves.toBeUndefined();
+    expect(panel.inputAssociated()).toBe(true);
+    await expect(panel.submit('confirmed')).resolves.toEqual({ unchanged: true });
     expect(calls(sendMessage, Message.Submit)).toHaveLength(0);
-    const detach = [...document.querySelectorAll('button')].find(
-      node => node.textContent === 'Continue as ordinary chat',
-    )!;
-    expect(detach.hidden).toBe(false);
-    detach.click();
     expect(panel.inputAssociated()).toBe(false);
     expect(composer.prompt).toBe('User-edited draft');
     expect(calls(sendMessage, Message.Cancel)).toHaveLength(0);
+  });
+
+  it('keeps recovery unavailable after the deadline while a previous send is unconfirmed', async () => {
+    const { panel, composer, sendMessage, input } = await mount();
+    const original = sendMessage.getMockImplementation()!;
+    sendMessage.mockImplementation(async message =>
+      message.type === Message.Submit
+        ? { ok: false, code: 'REQUEST_TIMEOUT' }
+        : original(message),
+    );
+    await panel.submit('confirmed');
+    vi.spyOn(Date, 'now').mockReturnValue(input.expiresAt + 1);
+
+    expect(panel.composerAction('external-thread')).toEqual({ type: 'send', disabled: true });
+    await expect(panel.submit('confirmed')).resolves.toBeUndefined();
+    expect(panel.inputAssociated()).toBe(true);
+    expect(composer.prompt).toBe(input.prompt);
+    expect(calls(sendMessage, Message.Cancel)).toHaveLength(0);
+  });
+
+  it('keeps Send available after the deadline even while a draft revision has no response', async () => {
+    const { panel, composer, sendMessage, input } = await mount();
+    const original = sendMessage.getMockImplementation()!;
+    let finishRevision!: (value: unknown) => void;
+    sendMessage.mockImplementation(async message => {
+      if (message.type === Message.Revise) return new Promise(resolve => { finishRevision = resolve; });
+      if (message.type === Message.Cancel) return {
+        ok: true,
+        receipt: { ...input.receipt, receiptRevision: 3, request: { status: 'expired' }, error: { code: 'EXPIRED' } },
+        internal: { notSent: true },
+      };
+      return original(message);
+    });
+    composer.prompt = 'Keep my edit';
+    panel.edit('prompt');
+    vi.spyOn(Date, 'now').mockReturnValue(input.expiresAt + 1);
+
+    expect(panel.composerAction(input.threadId)).toEqual({ type: 'send', disabled: false });
+    await expect(panel.submit('confirmed')).resolves.toEqual({ unchanged: true });
+    finishRevision({ ok: false, code: 'EXPIRED' });
+    expect(composer.prompt).toBe('Keep my edit');
+    expect(calls(sendMessage, Message.Submit)).toHaveLength(0);
+    expect(document.getElementById('error')?.textContent).toBe('');
+  });
+
+  it('synchronizes a failed edit on the next Send without requiring the user to edit again', async () => {
+    const { panel, composer, sendMessage, input } = await mount();
+    const original = sendMessage.getMockImplementation()!;
+    let failed = false;
+    sendMessage.mockImplementation(async message => {
+      if (message.type === Message.Revise && !failed) {
+        failed = true;
+        return { ok: false, code: 'REQUEST_TIMEOUT' };
+      }
+      return original(message);
+    });
+    composer.prompt = 'Final wording';
+    panel.edit('prompt');
+    await vi.waitFor(() => expect(calls(sendMessage, Message.Revise)).toHaveLength(1));
+    await vi.waitFor(() => expect(panel.composerAction(input.threadId)?.disabled).toBe(false));
+    expect(document.getElementById('error')?.textContent).toBe('');
+
+    await panel.submit('confirmed');
+
+    expect(calls(sendMessage, Message.Revise)).toHaveLength(2);
+    expect(calls(sendMessage, Message.Submit)).toEqual([expect.objectContaining({
+      composeRevision: 2,
+      input: expect.objectContaining({ prompt: 'Final wording' }),
+    })]);
+  });
+
+  it('continues the same confirmed send when the host closes the draft before admission', async () => {
+    const { panel, sendMessage, input, emit } = await mount();
+    const original = sendMessage.getMockImplementation()!;
+    sendMessage.mockImplementation(async message => {
+      if (message.type === Message.Submit)
+        return { ok: false, code: 'EXPIRED', requestSent: false };
+      if (message.type === Message.Cancel) {
+        const response = {
+          receipt: { ...input.receipt, receiptRevision: 2, request: { status: 'expired' } },
+          internal: { threadId: input.threadId, notSent: true },
+        };
+        emit(response);
+        return { ok: true, ...response };
+      }
+      return original(message);
+    });
+
+    await expect(panel.submit('confirmed')).resolves.toEqual({ unchanged: true });
+    expect(panel.inputAssociated()).toBe(false);
+    expect(calls(sendMessage, Message.Submit)).toHaveLength(1);
+    expect(calls(sendMessage, Message.Cancel)).toHaveLength(1);
+  });
+
+  it('ends the website association but retires a Send when the user edits during cancellation', async () => {
+    const { panel, composer, sendMessage, input } = await mount();
+    const original = sendMessage.getMockImplementation()!;
+    let acknowledge!: (value: unknown) => void;
+    sendMessage.mockImplementation(async message =>
+      message.type === Message.Cancel
+        ? new Promise(resolve => { acknowledge = resolve; })
+        : original(message),
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(input.expiresAt + 1);
+    const sending = panel.submit('confirmed');
+    composer.prompt = '/compact revised';
+    panel.edit('prompt');
+    await expect(panel.submit('confirmed')).resolves.toBeUndefined();
+    acknowledge({
+      ok: true,
+      receipt: { ...input.receipt, receiptRevision: 2, request: { status: 'expired' } },
+      internal: { notSent: true },
+    });
+
+    await expect(sending).resolves.toEqual({ unchanged: false });
+    expect(panel.inputAssociated()).toBe(false);
+    expect(composer.prompt).toBe('/compact revised');
+    expect(calls(sendMessage, Message.Cancel)).toHaveLength(1);
+  });
+
+  it('keeps the edited draft when the cancellation response is unknown until a later Send', async () => {
+    const { panel, composer, sendMessage, input, emit } = await mount();
+    const original = sendMessage.getMockImplementation()!;
+    sendMessage.mockImplementation(async message =>
+      message.type === Message.Cancel ? { ok: false, code: 'REQUEST_TIMEOUT' } : original(message),
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(input.expiresAt + 1);
+
+    await expect(panel.submit('confirmed')).resolves.toBeUndefined();
+    emit({
+      receipt: { ...input.receipt, receiptRevision: 2, request: { status: 'expired' } },
+      internal: { notSent: true },
+    });
+
+    expect(panel.inputAssociated()).toBe(true);
+    expect(composer.prompt).toBe(input.prompt);
+    await expect(panel.submit('confirmed')).resolves.toEqual({ unchanged: true });
+    expect(calls(sendMessage, Message.Cancel)).toHaveLength(1);
   });
 
   it('clears only its unchanged input when cancellation through a conversation switch is confirmed', async () => {

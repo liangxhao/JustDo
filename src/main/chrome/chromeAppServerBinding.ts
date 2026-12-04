@@ -126,7 +126,7 @@ export class ChromeAppServerHub {
     const webLaunchOperations = this.webLaunch?.getOperations();
     return {
       initialization: {
-        result: codexInitializeResult(this.home),
+        result: { ...codexInitializeResult(this.home), chrome: { literalTextInput: true } },
         requireInitializedNotification: true,
         executeNotifications: false,
         errorStyle: AppServerErrorStyle.Codex,
@@ -877,7 +877,8 @@ export class ChromeAppServerHub {
     this.rejectOverrides(params, ['effort', 'serviceTier', 'cwd', 'approvalPolicy', 'sandboxPolicy',
       'outputSchema', 'collaborationMode', 'personality', 'approvalsReviewer', 'toolOutput', 'disabledPluginIds',
       'serviceTierForTurn', 'parentTurnId', 'rootTurnId', 'clientUserMessageId', 'turnTrigger', 'summary',
-      'message', 'modelRef', 'clientTurnId', 'attachments', 'pageContext', 'permissionMode']);
+      'message', 'modelRef', 'clientTurnId', 'attachments', 'pageContext', 'permissionMode',
+      'interpretSlashCommands']);
     if (
       chrome.clientTurnId !== undefined &&
       (typeof chrome.clientTurnId !== 'string' ||
@@ -905,6 +906,8 @@ export class ChromeAppServerHub {
       invalidInput('Invalid permission mode.');
     }
     const permissionMode = chrome.permissionMode as PermissionMode | undefined;
+    if (chrome.interpretSlashCommands !== undefined && chrome.interpretSlashCommands !== false)
+      invalidInput('Invalid slash command option.');
     const modelRef = optionalString(params, 'model') ?? peer.models.get(threadId);
     const clientTurnId = typeof chrome.clientTurnId === 'string' ? chrome.clientTurnId : randomUUID();
     const sourceThread = await this.requireThread(threadId);
@@ -966,10 +969,14 @@ export class ChromeAppServerHub {
       turn = await this.api.sendMessage({
         clientTurnId, attachments, message, modelRef, pageContext, permissionMode, sessionId: threadId,
         expectedWorkspaceRoot: sourceThread.cwd,
-      }, { assertCurrent, ...(this.api.supportsClientApprovals === true && peer.context.request ? {
-        automaticErrorRetry: true,
-        approvals: { context: peer.context, signal: approval.controller.signal, scope: approval.scope },
-      } : {}) });
+      }, {
+        assertCurrent,
+        ...(chrome.interpretSlashCommands === false ? { interpretSlashCommands: false } : {}),
+        ...(this.api.supportsClientApprovals === true && peer.context.request ? {
+          automaticErrorRetry: true,
+          approvals: { context: peer.context, signal: approval.controller.signal, scope: approval.scope },
+        } : {}),
+      });
       if (turn.sessionId !== threadId || turn.runId !== clientTurnId)
         throw new Error('The accepted turn identity changed.');
     } catch (error) {

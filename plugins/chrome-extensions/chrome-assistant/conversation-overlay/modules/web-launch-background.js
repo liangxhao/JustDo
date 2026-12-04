@@ -55,6 +55,11 @@ const terminal = receipt =>
   receipt?.execution.executionSettled === true ||
   ['rejected', 'cancelled', 'expired'].includes(receipt?.request.status);
 const holdsComposer = receipt => !terminal(receipt) && receipt?.request.status !== 'submitted';
+const detachmentProof = response =>
+  response?.internal?.notSent === true &&
+  terminal(response.receipt) &&
+  response.receipt.execution.status === 'not-started' &&
+  response.receipt.execution.executionSettled === false;
 const samePanelTab = (left, right) =>
   left?.tabId === right.tabId && left?.windowId === right.windowId;
 
@@ -1071,16 +1076,19 @@ export function createWebLaunchBackground({
     const method = methods[message.type];
     if (!method) throw { code: 'INVALID_REQUEST' };
     const { type, panelInstanceId, tabId, windowId, reason, ...params } = message;
-    let record;
-    try {
-      const panel = registeredPanel(message, sender);
-      record = await transaction(() =>
-        structuredClone(
+    const detaching = method === WebLaunchMethod.Cancel && reason === 'detached';
+    const readPanelRequest = () =>
+      transaction(() => {
+        const panel = registeredPanel(message, sender);
+        return structuredClone(
           Object.values(state.requests).find(
             item => item.launchId === params.launchId && samePanelTab(panel, item.source),
           ),
-        ),
-      );
+        );
+      });
+    let record;
+    try {
+      record = await readPanelRequest();
       if (!record) throw { code: 'UNKNOWN_REQUEST' };
       if (method === WebLaunchMethod.Submit) {
         const document = await recoverDocument(record);
@@ -1094,7 +1102,8 @@ export function createWebLaunchBackground({
       if (method === WebLaunchMethod.Submit) throw { code: publicErrorCode(error), requestSent: false };
       throw error;
     }
-    if ([WebLaunchMethod.Cancel].includes(method))
+    if (detaching && detachmentProof(record.response)) return { ok: true, ...record.response };
+    if (method === WebLaunchMethod.Cancel)
       Object.assign(params, { source: record.source, documentLeaseId: record.documentLeaseId });
     const isRevise = method === WebLaunchMethod.Revise;
     if (isRevise) revising.set(record.requestId, (revising.get(record.requestId) ?? 0) + 1);
@@ -1105,6 +1114,18 @@ export function createWebLaunchBackground({
       saved = response?.receipt
         ? await accept(record, response, { revisedInput: isRevise ? params.input : undefined })
         : record;
+    } catch (error) {
+      const code = publicErrorCode(error);
+      if (!detaching || (code !== 'EXPIRED' && code !== 'SITE_NOT_ALLOWED')) throw error;
+      const reusedObservation = observing !== undefined;
+      await refreshObservations();
+      let latest = await readPanelRequest();
+      if (reusedObservation && !detachmentProof(latest?.response)) {
+        await refreshObservations();
+        latest = await readPanelRequest();
+      }
+      if (!detachmentProof(latest?.response)) throw error;
+      return { ok: true, ...latest.response };
     } finally {
       if (isRevise) {
         const remaining = revising.get(record.requestId) - 1;
