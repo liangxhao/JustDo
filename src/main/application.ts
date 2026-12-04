@@ -342,6 +342,7 @@ import { startAppDevelopmentAssets } from './plugins/app/developmentAssets';
 import { AppPluginManager, discoverAppCandidates } from './plugins/app/manager';
 import { ensureAppPluginRuntimeReady } from './plugins/app/runtimeReadiness';
 import { appPluginStoragePaths } from './plugins/app/storage';
+import { discoverPackageStdioMcpServers } from './plugins/mcp/extensionMcpDiscovery';
 import { managedMcpFileProvider, resolveManagedMcpFile } from './plugins/mcp/managedMcpFile';
 import { WorkspaceAppSessions } from './plugins/mcp/workspaceAppSession';
 import { SkillWorkshopService } from './plugins/skills/skillWorkshopService';
@@ -781,6 +782,8 @@ const getOpenClawEngineManager = (): OpenClawEngineManager => {
   if (!openClawEngineManager) {
     openClawEngineManager = new OpenClawEngineManager({
       canStartGateway: () => startupHistoryAdmissionReady,
+      withdrawPackageMcpSuspensionsBeforeLaunch: manager =>
+        getOpenClawConfigSyncService().withdrawPackageMcpSuspensionsBeforeLaunch(manager),
       beginNetworkGeneration: () => getOutboundHeaderProxy().rotateGatewayCapability(),
       prepareNetworkGeneration: prepareOutboundHeaderNetworkGeneration,
       buildNetworkEnvironment: baseEnv => getOutboundHeaderProxy().buildGatewayEnvironment(baseEnv),
@@ -986,6 +989,7 @@ const getOpenClawConfigSyncService = (): OpenClawConfigSyncService => {
       getOpenClawEngineManager,
       getMcpStore,
       getNativeMcpDataBindings: () => discoverNativeMcpDataBindings(getOpenClawEngineManager()),
+      discoverPackageStdioMcpServers,
       getExtensionMcpServerNames: () =>
         discoverExtensionMcpOverrideNames(
           getOpenClawEngineManager(),

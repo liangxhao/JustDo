@@ -130,6 +130,7 @@ interface OpenClawEngineManagerEvents {
 
 export type OpenClawEngineManagerOptions = {
   canStartGateway?: () => boolean;
+  withdrawPackageMcpSuspensionsBeforeLaunch?: (manager: OpenClawEngineManager) => void;
   beginNetworkGeneration?: () => void;
   prepareNetworkGeneration?: () => Promise<void>;
   buildNetworkEnvironment?: (baseEnv: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
@@ -360,6 +361,7 @@ export class OpenClawEngineManager extends EventEmitter {
   ) => NodeJS.ProcessEnv;
   private readonly beginNetworkGeneration: () => void;
   private readonly prepareNetworkGeneration: () => Promise<void>;
+  private readonly withdrawPackageMcpSuspensionsBeforeLaunch?: OpenClawEngineManagerOptions['withdrawPackageMcpSuspensionsBeforeLaunch'];
   private readonly isNetworkEnvironmentReusable: (env: Readonly<NodeJS.ProcessEnv>) => boolean;
 
   constructor(options: OpenClawEngineManagerOptions = {}) {
@@ -370,6 +372,7 @@ export class OpenClawEngineManager extends EventEmitter {
       options.buildNetworkEnvironment ?? (baseEnv => ({ ...baseEnv }));
     this.beginNetworkGeneration = options.beginNetworkGeneration ?? (() => undefined);
     this.prepareNetworkGeneration = options.prepareNetworkGeneration ?? (async () => undefined);
+    this.withdrawPackageMcpSuspensionsBeforeLaunch = options.withdrawPackageMcpSuspensionsBeforeLaunch;
     this.isNetworkEnvironmentReusable = options.isNetworkEnvironmentReusable ?? (() => false);
 
     const userDataPath = app.getPath('userData');
@@ -1082,6 +1085,9 @@ export class OpenClawEngineManager extends EventEmitter {
       return this.getStatus();
     }
     if (this.shutdownRequested) return this.getStatus();
+
+    try { this.withdrawPackageMcpSuspensionsBeforeLaunch?.(this); }
+    catch { console.warn('[OpenClawMcp] Could not withdraw expired package MCP suspensions'); }
 
     try {
       await this.prepareNetworkGeneration();

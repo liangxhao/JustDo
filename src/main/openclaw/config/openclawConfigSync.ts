@@ -29,7 +29,8 @@ import { t } from '../../core/i18n';
 import type { Agent, CoworkConfig } from '../../data/coworkStore';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import {
-  type NativeMcpDataBinding, projectNativeMcpData, publishNativeMcpDataReceipt, suspendNativeMcpDataServers,
+  type NativeMcpDataBinding, type PackageStdioMcpServer, planPackageMcpSuspensionWithdrawal,
+  projectNativeMcpData, publishNativeMcpDataReceipt, suspendNativeMcpDataServers,
 } from '../../plugins/data/nativeMcpData';
 import type { OpenClawHookRecord } from '../../plugins/hooks';
 import type { McpServerRecord } from '../../plugins/mcp';
@@ -206,8 +207,9 @@ type NativeMcpDataConfigPublication = {
 };
 
 export type NativeMcpDataConfigChange =
-  | { bindings: readonly NativeMcpDataBinding[]; restoreSuspendedOwners?: ReadonlySet<string> }
-  | { suspendOwners: ReadonlySet<string> };
+  | { bindings: readonly NativeMcpDataBinding[]; restoreSuspendedOwners?: ReadonlySet<string>; packageSuspensionId?: string }
+  | { suspendOwners: ReadonlySet<string>; packageServers: readonly PackageStdioMcpServer[];
+      packageSuspensionId?: string; packageOnly?: boolean };
 
 const configRecord = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
 const readConfigContent = (configPath: string): string | undefined => {
@@ -308,8 +310,8 @@ const mcpDataEntries = (config: unknown) => configRecord(configRecord(configReco
 const mcpDataDirectory = (entry: unknown) => configRecord(configRecord(entry).config).dataDirectory;
 const publicMcpLaunch = (value: unknown) => {
   if (!isRecord(value)) return undefined;
-  const { command, args, cwd, url, enabled } = value;
-  return { command, args, cwd, url, enabled: enabled !== false };
+  const { command, args, cwd, url, enabled, suspensionId } = value;
+  return { command, args, cwd, url, suspensionId, enabled: enabled !== false };
 };
 
 export class OpenClawConfigSync {
@@ -743,10 +745,13 @@ export class OpenClawConfigSync {
     const stateDirectory = this.engineManager.getStateDir();
     const userNames = new Set(this.getMcpServers?.().map(server => server.name));
     const suspension = 'suspendOwners' in change
-      ? suspendNativeMcpDataServers(next, change.suspendOwners, stateDirectory, configPath, userNames)
+      ? suspendNativeMcpDataServers(next, change.suspendOwners, stateDirectory, configPath,
+        userNames, change.packageServers, { packageSuspensionId: change.packageSuspensionId, packageOnly: change.packageOnly })
       : undefined;
     const receipt = 'bindings' in change
-      ? projectNativeMcpData(next, change.bindings, stateDirectory, configPath, userNames, change.restoreSuspendedOwners)
+      ? projectNativeMcpData(next, change.bindings, stateDirectory, configPath, userNames, {
+          restoreOwners: change.restoreSuspendedOwners, packageSuspensionId: change.packageSuspensionId,
+        })
       : suspension?.receipt;
     if (receipt === undefined) return;
 
@@ -798,6 +803,16 @@ export class OpenClawConfigSync {
     };
   }
 
+  withdrawPackageMcpSuspensionsBeforeLaunch(): void {
+    const configPath = this.engineManager.getConfigPath();
+    const withdrawal = planPackageMcpSuspensionWithdrawal(configPath, this.engineManager.getStateDir());
+    if (!withdrawal) return;
+    const { original, config } = withdrawal;
+    this.withStagedConfig(configPath, `${JSON.stringify(config, null, 2)}\n`, commit => {
+      if (fs.readFileSync(configPath, 'utf8') === original) commit();
+    });
+  }
+
   private applyManagedRuntimeConfiguration(
     config: Record<string, unknown>,
     configPath: string,
@@ -808,7 +823,10 @@ export class OpenClawConfigSync {
   ): void {
     this.nativeMcpDataReceipt = projectNativeMcpData(config, this.getNativeMcpDataBindings?.() ?? [],
       this.engineManager.getStateDir(), configPath,
-      new Set(this.getMcpServers?.().map(server => server.name)));
+      new Set(this.getMcpServers?.().map(server => server.name)), {
+        retirePackageSuspensions: this.engineManager.getGatewayProcessId?.() === null &&
+          !['starting', 'running'].includes(this.engineManager.getStatus().phase),
+      });
     const gateway = isRecord(config.gateway) ? config.gateway : {};
     config.gateway = {
       ...gateway,

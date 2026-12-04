@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import fs from 'fs';
 import JSON5 from 'json5';
 import os from 'os';
@@ -39,7 +41,7 @@ import { restrictCredentialFile } from '../../openclaw/config/models/providerSec
 import type { OpenClawConfigMutationContext } from '../../openclaw/config/openclawConfigSyncService';
 import { requireOpenClawCliExecutable } from '../../openclaw/runtime/launch/cliNodeRuntime';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
-import { hasNativeMcpDataProjection } from '../data/nativeMcpData';
+import { hasNativeMcpDataProjection, hasPackageMcpSuspension } from '../data/nativeMcpData';
 import {
   inspectPluginData,
   preparePluginDataRemoval,
@@ -104,6 +106,7 @@ const REMOVAL_BACKGROUND_CONFIRMATION_TIMEOUT_MS = 60_000;
 type RemovalUnconfirmedHandler = (
   confirm: () => Promise<boolean>,
   isCurrent: () => boolean,
+  reconcileMcp?: () => Promise<boolean>,
 ) => void;
 const appendRecoveryFailure = (primary: string, recovery?: string): string =>
   recovery && recovery !== primary
@@ -1916,7 +1919,7 @@ export class OpenClawExtensionImportService {
     onProgress?: OperationProgress,
     applyPackageMutation?: ApplyExtensionPackageMutation,
     options: { deleteData?: boolean; onRemovalUnconfirmed?: RemovalUnconfirmedHandler } = {},
-  ): Promise<ExtensionDeleteResult> {
+  ): Promise<ExtensionDeleteResult & { nativeMcpDataSyncAttempted?: true }> {
     onProgress?.(PluginOperationStage.QUEUED);
     return this.runMutationExclusive(async () => {
       onProgress?.(PluginOperationStage.VALIDATING);
@@ -1928,6 +1931,7 @@ export class OpenClawExtensionImportService {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
       const { installed, owner, nativePluginIds, dataPluginIds } = target;
+      const installPath = owner?.installPath ?? installed?.installPath;
       if (options.deleteData && (!applyPackageMutation || (!installed && !owner) || !dataPluginIds.length))
         return { success: false, error: t('extensionDataRemovalUnavailable') };
       let mode: ExtensionPackageLifecycleMode = ExtensionPackageLifecycleMode.HOT;
@@ -1942,20 +1946,35 @@ export class OpenClawExtensionImportService {
                 this.deps.getOpenClawEngineManager().getStateDir(), dataPluginIds, legacyNativeMcpDataOwner(target),
               )
             : undefined;
-          let restoreMcp: (() => Promise<boolean>) | undefined;
-          const result = await this.deleteExclusive(
+          let restoreMcp: ((confirmed: boolean) => Promise<boolean>) | undefined;
+          let result: ExtensionDeleteResult & { nativeMcpDataSyncAttempted?: true } = await this.deleteExclusive(
             extensionId, onProgress, installed, mode, !!applyPackageMutation,
-            options.onRemovalUnconfirmed,
+            !config ? options.onRemovalUnconfirmed : options.onRemovalUnconfirmed && ((confirm, isCurrent) =>
+              options.onRemovalUnconfirmed?.(confirm, isCurrent, async () =>
+                this.runConfigMutationExclusive(async context =>
+                  context ? context.restoreNativeMcpData(nativePluginIds, isCurrent) : false))),
             config && (async isCurrent => {
-              restoreMcp = () => config.restoreNativeMcpData(nativePluginIds, isCurrent);
-              if (!await config.suspendNativeMcpData(nativePluginIds, isCurrent)) restoreMcp = undefined;
+              const suspensionId = randomUUID();
+              restoreMcp = confirmed => config.restoreNativeMcpData(
+                nativePluginIds, isCurrent, confirmed ? undefined : suspensionId);
+              if (!await config.suspendNativeMcpData(nativePluginIds, isCurrent, { installPath, suspensionId }))
+                restoreMcp = undefined;
             }),
           );
-          if (restoreMcp && !result.success && !result.operationUnconfirmed) {
+          if (restoreMcp && !result.operationUnconfirmed) {
             // Native discovery decides which owners are still enabled. A failed
             // directory removal can already have durably disabled the plugin.
-            try { await restoreMcp(); }
-            catch { console.warn('[OpenClawExtensionImportService] Managed MCP configuration reconciliation failed'); }
+            onProgress?.(PluginOperationStage.APPLYING_CONFIGURATION);
+            try {
+              await restoreMcp(result.success);
+              result = { ...result, nativeMcpDataSyncAttempted: true };
+            } catch {
+              result = {
+                ...result, nativeMcpDataSyncAttempted: true, refreshWarning: true,
+                failedStage: result.failedStage ?? PluginOperationStage.APPLYING_CONFIGURATION,
+                error: [result.error, t('extensionNativeMcpServiceRestoreFailed')].filter(Boolean).join('\n'),
+              };
+            }
           }
           if (!removal || !result.success || result.operationUnconfirmed) return result;
           onProgress?.(PluginOperationStage.CLEANING_PLUGIN_DATA);
@@ -1978,9 +1997,7 @@ export class OpenClawExtensionImportService {
           ? operation => applyPackageMutation({
               nativePluginIds,
               ...(options.deleteData ? { requireStopped: true as const } : {}),
-              ...(owner?.installPath || installed?.installPath
-                ? { installPath: owner?.installPath ?? installed?.installPath }
-                : {}),
+              ...(installPath ? { installPath } : {}),
             }, selectedMode => {
               mode = selectedMode;
               return operation();
@@ -2360,9 +2377,67 @@ export class OpenClawExtensionImportService {
     onProgress?: OperationProgress,
   ): Promise<ExtensionToggleResult> {
     onProgress?.(PluginOperationStage.QUEUED);
-    return this.runMutationExclusive(() =>
-      this.setEnabledExclusive(extensionId, enabled, reviewToken, onProgress),
-    );
+    return this.runMutationExclusive(() => this.runConfigMutationExclusive(async config => {
+      const connected = config && process.platform === 'win32' &&
+        !this.deps.getManagedPluginIds?.().includes(extensionId)
+        ? this.captureConnectedGateway() : undefined;
+      if (!config || !connected)
+        return this.setEnabledExclusive(extensionId, enabled, reviewToken, onProgress);
+
+      const manager = this.deps.getOpenClawEngineManager();
+      let installed: InstalledOpenClawExtension | undefined;
+      let resumePending = false;
+      try {
+        if (enabled) resumePending = hasPackageMcpSuspension(manager.getConfigPath(), manager.getStateDir(), extensionId);
+        else installed = await this.resolveInstalledExtension(extensionId);
+      } catch {
+        // Optional package discovery must not gate the existing native toggle.
+      }
+      if (!installed && !resumePending)
+        return this.setEnabledExclusive(extensionId, enabled, reviewToken, onProgress);
+      const owners = [extensionId];
+      const suspensionId = randomUUID();
+      let suspended = false;
+      if (installed) {
+        try {
+          onProgress?.(PluginOperationStage.APPLYING_CONFIGURATION);
+          suspended = await config.suspendNativeMcpData(owners, connected.isCurrent, {
+            installPath: installed.installPath, suspensionId, packageOnly: true,
+          });
+        } catch {
+          // Publication may have happened before the Gateway acknowledged it.
+          const result = { success: false, failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+            error: t('extensionNativeMcpDisablePreparationFailed') };
+          try { await config.restoreNativeMcpData(owners, connected.isCurrent, suspensionId); }
+          catch { return { ...result, refreshWarning: true,
+            error: `${result.error}\n${t('extensionNativeMcpServiceRestoreFailed')}` }; }
+          return result;
+        }
+      }
+      let stage: PluginOperationStage = PluginOperationStage.VALIDATING;
+      let applied = false;
+      const result = await this.setEnabledExclusive(extensionId, enabled, reviewToken, next => {
+        stage = next;
+        onProgress?.(next);
+      }, suspended || resumePending ? {
+        connectedGatewayRequest: connected.request,
+        onNativeApplied: () => { applied = true; },
+      } : undefined);
+      if (result.operationUnconfirmed || (result.success && !applied) ||
+          (!suspended && !(resumePending && applied))) return result;
+      const outcome = result.success || result.failedStage ? result : { ...result, failedStage: stage };
+      onProgress?.(PluginOperationStage.APPLYING_CONFIGURATION);
+      try {
+        await config.restoreNativeMcpData(owners, connected.isCurrent, applied ? undefined : suspensionId);
+        return { ...outcome, skipNativeMcpDataSync: true };
+      } catch {
+        return {
+          ...outcome, refreshWarning: true, skipNativeMcpDataSync: true,
+          failedStage: outcome.failedStage ?? PluginOperationStage.APPLYING_CONFIGURATION,
+          error: [outcome.error, t('extensionNativeMcpServiceRestoreFailed')].filter(Boolean).join('\n'),
+        };
+      }
+    }), false);
   }
 
   private async readToggleState(extensionId: string): Promise<boolean | undefined> {
@@ -2384,6 +2459,7 @@ export class OpenClawExtensionImportService {
       stoppedPackageInstall?: true;
       connectedGatewayRequest?: NonNullable<OpenClawExtensionImportServiceDeps['requestGateway']>;
       deferRuntimeConvergence?: (receipt: { restartRequired: boolean }) => void;
+      onNativeApplied?: () => void;
     },
   ): Promise<ExtensionToggleResult> {
     let currentStage: PluginOperationStage = PluginOperationStage.VALIDATING;
@@ -2401,16 +2477,21 @@ export class OpenClawExtensionImportService {
     // Only the private activation after a verified plain-package install may use
     // this stopped lease. Public app-companion toggles remain hot-only.
     const hotToggle = !stoppedPackageInstall && this.deps.requiresHotToggle?.(extensionId) === true;
-    const requestGateway = hotToggle
+    const requestGateway = options?.connectedGatewayRequest ?? (hotToggle
       ? this.captureConnectedGateway()?.request
-      : stoppedPackageInstall ? undefined
-        : options?.connectedGatewayRequest ?? this.deps.requestGateway;
+      : stoppedPackageInstall ? undefined : this.deps.requestGateway);
     if (hotToggle && !requestGateway)
       return { success: false, error: t('extensionHotToggleUnavailable') };
     const initialPhase = manager.getStatus().phase;
     const wasRuntimeActive = initialPhase === 'running' || initialPhase === 'starting';
-    const nativeSkills = this.deps.getNativeSkillIds?.(extensionId) ?? [];
-    const policyDigestBefore = this.deps.outboundHeaderPolicy?.reconcile().digest;
+    let nativeSkills: string[];
+    let policyDigestBefore: string | undefined;
+    try {
+      nativeSkills = this.deps.getNativeSkillIds?.(extensionId) ?? [];
+      policyDigestBefore = this.deps.outboundHeaderPolicy?.reconcile().digest;
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
     let gatewayMayNeedRestore = false;
     const convergeColdState = async (
       forceRestart = false,
@@ -2464,14 +2545,15 @@ export class OpenClawExtensionImportService {
           },
           requestGateway,
         );
-        if ((hotToggle || options?.deferRuntimeConvergence) &&
+        if ((hotToggle || options?.connectedGatewayRequest || options?.deferRuntimeConvergence) &&
             (result?.ok !== true || typeof result.restartRequired !== 'boolean')) {
           return {
             success: false, operationUnconfirmed: true, error: t('extensionToggleUnconfirmed'),
           };
         }
         if (hotToggle && result.restartRequired)
-          return { success: false, error: t('extensionHotToggleRestartRequired') };
+          return { success: false, error: t('extensionHotToggleRestartRequired'),
+            ...(!enabled && options?.connectedGatewayRequest ? { operationUnconfirmed: true as const } : {}) };
         options?.deferRuntimeConvergence?.({ restartRequired: result.restartRequired });
         let skillSyncError: string | undefined;
         if ((this.deps.getNativeSkillIds?.(extensionId)?.length ?? 0) > 0) {
@@ -2514,6 +2596,7 @@ export class OpenClawExtensionImportService {
             };
           }
         }
+        if (!result.restartRequired) options?.onNativeApplied?.();
         return skillSyncError
           ? { success: false, error: skillSyncError }
           : {
@@ -2881,7 +2964,7 @@ export class OpenClawExtensionImportService {
         typeof manager.getConfigPath === 'function'
           ? manager.getConfigPath()
           : path.join(stateDir, 'openclaw.json');
-      let restoreManagedMcp: (() => Promise<boolean>) | undefined;
+      let restoreManagedMcp: ((confirmed: boolean) => Promise<boolean>) | undefined;
       let gatewayAppliedRuntime = false;
       const performInstall = async (
         mode: ExtensionPackageLifecycleMode,
@@ -2976,9 +3059,12 @@ export class OpenClawExtensionImportService {
           }
           if (config && hotGateway && onlineReplacement) {
             const { isCurrent } = hotGateway;
-            restoreManagedMcp = () => config.restoreNativeMcpData(previousPluginIds, isCurrent);
+            const suspensionId = randomUUID();
+            restoreManagedMcp = confirmed => config.restoreNativeMcpData(
+              previousPluginIds, isCurrent, confirmed ? undefined : suspensionId);
             try {
-              if (!await config.suspendNativeMcpData(previousPluginIds, isCurrent)) restoreManagedMcp = undefined;
+              if (!await config.suspendNativeMcpData(previousPluginIds, isCurrent, { installPath: installedPath, suspensionId }))
+                restoreManagedMcp = undefined;
             } catch {
               throw new Error(t('extensionNativeMcpUpdatePreparationFailed'));
             }
@@ -3315,7 +3401,7 @@ export class OpenClawExtensionImportService {
         // receipt can project the new definition, including native enablement.
         if (restore) {
           reportOperationProgress(PluginOperationStage.APPLYING_CONFIGURATION);
-          try { await restore(); }
+          try { await restore(gatewayAppliedRuntime); }
           catch (error) {
             const detail = sanitizeInstallationFailureReason(
               error instanceof Error ? error.message : undefined, [], { preserveLocalPaths: true },

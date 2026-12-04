@@ -10,6 +10,7 @@ import { ManagedDirectoryOperationCoordinator } from '../../core/filesystem/mana
 import { t } from '../../core/i18n';
 import type { OpenClawConfigMutationContext } from '../../openclaw/config/openclawConfigSyncService';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
+import { publishNativeMcpDataReceipt, suspendNativeMcpDataServers } from '../data/nativeMcpData';
 import {
   type ApplyExtensionPackageMutation,
   ExtensionPackageLifecycleMode,
@@ -349,6 +350,7 @@ function routedFixture(options: {
   policyChangedOnActivation?: boolean;
   activationUnknown?: boolean;
   reusableNetwork?: boolean;
+  nativeSkillIds?: string[];
   directoryOperations?: ManagedDirectoryOperationCoordinator;
   managedMcp?: Pick<OpenClawConfigMutationContext, 'suspendNativeMcpData' | 'restoreNativeMcpData'>;
 } = {}) {
@@ -450,6 +452,7 @@ function routedFixture(options: {
   const service = new OpenClawExtensionImportService({
     getOpenClawEngineManager: () => manager,
     getConnectedGatewayClient: () => connected ? client : null,
+    getNativeSkillIds: () => options.nativeSkillIds ?? [],
     requestGateway,
     runCommand,
     restartGatewayAfterMutation,
@@ -798,8 +801,9 @@ test('keeps a lost update reply unknown when its transport message includes file
 test.each([false, true])('retires the old managed launch during a live replacement (marketplace: %s)', async marketplace => {
   const order: string[] = [];
   const managedMcp = {
-    suspendNativeMcpData: vi.fn(async (ids: readonly string[], isCurrent: () => boolean) => {
+    suspendNativeMcpData: vi.fn<OpenClawConfigMutationContext['suspendNativeMcpData']>(async (ids, isCurrent, target) => {
       expect(ids).toEqual(['package-plugin']);
+      expect(target?.installPath).toBe(f.installed);
       expect(isCurrent()).toBe(true);
       expect(f.inConfigMutation()).toBe(true);
       expect(JSON.parse(fs.readFileSync(manifest, 'utf8')).version).toBe('1.0.0');
@@ -841,6 +845,66 @@ test.each([false, true])('retires the old managed launch during a live replaceme
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
 });
+
+test.skipIf(process.platform !== 'win32').each([true, false])(
+  'pauses extension MCP before disable and restores it only after a valid receipt (%s)',
+  async acknowledged => {
+    const order: string[] = [];
+    const managedMcp = {
+      suspendNativeMcpData: vi.fn<OpenClawConfigMutationContext['suspendNativeMcpData']>(async (ids, isCurrent, target) => {
+        expect(ids).toEqual(['package-plugin']);
+        expect(isCurrent()).toBe(true);
+        expect(target?.installPath).toBe(f.installed);
+        expect(f.inConfigMutation()).toBe(true);
+        order.push('suspend');
+        return true;
+      }),
+      restoreNativeMcpData: vi.fn(async () => {
+        order.push('restore');
+        return true;
+      }),
+    };
+    const f = routedFixture({ managedMcp });
+    fs.mkdirSync(f.installed, { recursive: true });
+    fs.writeFileSync(path.join(f.installed, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
+    f.connectedRequest.mockImplementationOnce(async () => {
+      order.push('disable');
+      return { ok: acknowledged, restartRequired: false };
+    });
+
+    await expect(f.service.setEnabled('package-plugin', false)).resolves.toMatchObject(acknowledged
+      ? { success: true } : { success: false, operationUnconfirmed: true });
+    expect(order).toEqual(acknowledged ? ['suspend', 'disable', 'restore'] : ['suspend', 'disable']);
+    expect(f.connectedRequest).toHaveBeenCalledWith(
+      'plugins.setEnabled', { pluginId: 'package-plugin', enabled: false }, { timeoutMs: 90_000 },
+    );
+    expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+  },
+);
+
+test.skipIf(process.platform !== 'win32').each([false, true])(
+  'a later confirmed enable resumes an earlier suspension even if skill sync fails (%s)',
+  async skillSyncFails => {
+    const managedMcp = {
+      suspendNativeMcpData: vi.fn(async () => false),
+      restoreNativeMcpData: vi.fn(async () => true),
+    };
+    const f = routedFixture({ managedMcp, nativeSkillIds: skillSyncFails ? ['fixture-skill'] : [] });
+    const config = { mcp: { servers: {} } };
+    const publication = suspendNativeMcpDataServers(config, new Set(['package-plugin']), path.dirname(f.configPath),
+      f.configPath, new Set(), [{ name: 'workbench', owner: 'package-plugin' }]);
+    publishNativeMcpDataReceipt(f.configPath, publication?.receipt, () =>
+      fs.writeFileSync(f.configPath, JSON.stringify(config)));
+    f.connectedRequest.mockResolvedValueOnce({ ok: true, restartRequired: false });
+    if (skillSyncFails) f.connectedRequest.mockResolvedValueOnce({ ok: false, restartRequired: false });
+
+    await expect(f.service.setEnabled('package-plugin', true)).resolves.toMatchObject(skillSyncFails
+      ? { success: false, error: t('extensionSkillSyncFailed') } : { success: true });
+    expect(managedMcp.suspendNativeMcpData).not.toHaveBeenCalled();
+    expect(managedMcp.restoreNativeMcpData).toHaveBeenCalledWith(['package-plugin'], expect.any(Function), undefined);
+    expect(f.connectedRequest).toHaveBeenCalledTimes(skillSyncFails ? 2 : 1);
+  },
+);
 
 test.each([false, true])('restores the old service after an unsent update (restore failure: %s)', async restoreFailed => {
   const managedMcp = {

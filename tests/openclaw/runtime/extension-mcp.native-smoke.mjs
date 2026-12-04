@@ -65,6 +65,10 @@ test('native extension MCP inventory, targeted connection, resources, and parent
       const mcpServers = { [`${format}-echo`]: { command: process.execPath, args: ['./server.mjs'], cwd: '.', env: { EXPECTED_CWD: pluginDir, MCP_TOKEN: 'private-fixture-token' } },
         [`${format}-untested`]: { command: 'must-never-be-launched-by-targeted-probe' } };
       if (format === 'native') {
+        mcpServers['outside-cwd'] = { command: process.execPath, cwd: stateDir };
+        mcpServers.remote = { url: 'https://mcp.example.invalid/' };
+      }
+      if (format === 'native') {
         writeFileSync(path.join(pluginDir, 'package.json'), JSON.stringify({ name: 'native-fixture', type: 'module', openclaw: { extensions: ['./index.js'] } }));
         writeFileSync(path.join(pluginDir, 'index.js'), 'throw new Error("Plugin code must not execute during MCP metadata or testing");');
         writeFileSync(path.join(pluginDir, 'openclaw.plugin.json'), JSON.stringify({ id: 'native-fixture', mcpServers, configSchema: { type: 'object', properties: {} } }));
@@ -76,6 +80,13 @@ test('native extension MCP inventory, targeted connection, resources, and parent
       config.plugins.load.paths.push(pluginDir);
     }
     writeFileSync(configPath, JSON.stringify(config));
+    const packageStdio = () => runExtensionMcpOperation(manager, 'package-stdio', JSON.stringify({
+      pluginIds: ['native-fixture'], installPath: path.join(stateDir, 'native-fixture'), workspaceDirs: [],
+    }));
+    assert.deepEqual(await packageStdio(), [
+      { name: 'native-echo', owner: 'native-fixture' },
+      { name: 'native-untested', owner: 'native-fixture' },
+    ]);
     const inventory = await runExtensionMcpOperation(manager, 'list');
     assert.deepEqual(inventory.filter(entry => ['bundle-fixture', 'native-fixture'].includes(entry.plugin.id))
       .map(entry => entry.plugin.id).sort(), ['bundle-fixture', 'native-fixture']);
@@ -128,6 +139,15 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     }
 
     const nativeDir = path.join(stateDir, 'native-fixture');
+    config.mcp.servers['native-echo'] = { enabled: false, suspensionId: '9d687742-1bbc-4194-a348-e76594aa104d' };
+    writeFileSync(configPath, JSON.stringify(config));
+    assert.deepEqual(await packageStdio(), [{ name: 'native-untested', owner: 'native-fixture' }]);
+    const suspendedInventory = await runExtensionMcpOperation(manager, 'list');
+    const suspended = suspendedInventory.find(entry => entry.plugin.id === 'native-fixture')
+      .mcpServers.find(server => server.name === 'native-echo');
+    assert.equal(suspended.enabled, false);
+    assert.equal(suspended.toggleable, false);
+
     config.mcp.servers['native-echo'] = { command: process.execPath,
       args: [path.join(nativeDir, 'server.mjs')], cwd: nativeDir,
       enabled: false, env: { EXPECTED_CWD: nativeDir, FIXTURE_TOOL_NAME: 'configured_echo' } };

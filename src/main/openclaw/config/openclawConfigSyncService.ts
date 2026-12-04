@@ -1,5 +1,8 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+
+import JSON5 from 'json5';
 
 import type { BrowserMode } from '../../../shared/browser/browser';
 import { EnginePhase } from '../../../shared/openclaw/engineStatus';
@@ -26,6 +29,7 @@ import { type NativeMcpDataBinding, nativeMcpDataDirectory, ownedNativeMcpDataSe
 import type { OpenClawHookStore } from '../../plugins/hooks';
 import type { McpStore } from '../../plugins/mcp';
 import { discoverOpenClawManagedMcpServers } from '../../plugins/mcp';
+import type { discoverPackageStdioMcpServers } from '../../plugins/mcp/extensionMcpDiscovery';
 import {
   BuiltinModelAuthDiagnosticEvent,
   BuiltinModelAuthDiagnosticReason,
@@ -37,6 +41,7 @@ import {
   GatewayConfigRestartOutcome,
   requestGatewayConfigRestart,
 } from '../runtime/gatewayConfigRestart';
+import { listKnownOpenClawWorkspaceDirs } from './agents/agentProjection';
 import type { LanguageModelCatalogAddition } from './appConfigSignature';
 import { isRecord } from './configShape';
 import type { OpenClawConfigPublication } from './configVerification';
@@ -66,6 +71,7 @@ type OpenClawConfigSyncServiceDeps = {
   getMcpStore: () => McpStore;
   getExtensionMcpServerNames?: () => Promise<ReadonlySet<string>>;
   getNativeMcpDataBindings?: () => Promise<readonly NativeMcpDataBinding[]>;
+  discoverPackageStdioMcpServers?: typeof discoverPackageStdioMcpServers;
   getHookStore: () => OpenClawHookStore;
   disconnectGatewayClient: () => void;
   connectGatewayClient: () => Promise<void>;
@@ -144,10 +150,12 @@ type ExecutionAdmissionOptions = {
   prepareComputerForSend?: boolean;
 };
 
+type PackageMcpSuspension = { installPath?: string; suspensionId: string; packageOnly?: true };
+
 export type OpenClawConfigMutationContext = {
   syncConfig: (options: SyncOpenClawConfigOptions) => Promise<SyncOpenClawConfigResult>;
-  suspendNativeMcpData: (pluginIds: readonly string[], isCurrent: () => boolean) => Promise<boolean>;
-  restoreNativeMcpData: (pluginIds: readonly string[], isCurrent: () => boolean) => Promise<boolean>;
+  suspendNativeMcpData: (pluginIds: readonly string[], isCurrent: () => boolean, target?: PackageMcpSuspension) => Promise<boolean>;
+  restoreNativeMcpData: (pluginIds: readonly string[], isCurrent: () => boolean, packageSuspensionId?: string) => Promise<boolean>;
 };
 
 type ExecApprovalsFile = {
@@ -404,7 +412,8 @@ export class OpenClawConfigSyncService {
 
   private async syncNativeMcpDataExclusive(
     isMutationCurrent: () => boolean,
-    operation: { suspend: readonly string[] } | { restore?: readonly string[] },
+    operation: { suspend: readonly string[]; target?: PackageMcpSuspension } |
+      { restore?: readonly string[]; packageSuspensionId?: string },
   ): Promise<boolean> {
     const suspending = 'suspend' in operation;
     const discover = this.deps.getNativeMcpDataBindings;
@@ -426,17 +435,48 @@ export class OpenClawConfigSyncService {
           manager.getGatewayLifecycleGeneration() !== lifecycleGeneration ||
           this.deps.getGatewayClient() !== client) throw unconfirmed();
     };
-    assertOwner();
-    const original = fs.readFileSync(configPath, 'utf8');
+    let original: string;
+    try {
+      assertOwner();
+      original = fs.readFileSync(configPath, 'utf8');
+    } catch (error) {
+      if (suspending) return false;
+      throw error;
+    }
     const assertSource = () => {
       assertOwner();
       if (fs.readFileSync(configPath, 'utf8') !== original) throw unconfirmed();
     };
     const bindings = !suspending && discover ? await discover() : [];
-    assertSource();
+    if (!suspending) assertSource();
     const online = phase === EnginePhase.Running && pid !== null && pid > 0 ? client : null;
     const offline = phase !== EnginePhase.Starting && phase !== EnginePhase.Running &&
       pid === null && client === null;
+    let packageServers: Awaited<ReturnType<typeof discoverPackageStdioMcpServers>> = [];
+    if (suspending && online && process.platform === 'win32' && operation.target?.installPath &&
+        this.deps.discoverPackageStdioMcpServers) {
+      try {
+        const store = this.deps.getCoworkStore();
+        const existingConfig = JSON5.parse(original);
+        const knownDirs = [
+          ...store.listReferencedWorkspaceDirectories(),
+          ...listKnownOpenClawWorkspaceDirs({
+            stateDir: stateDirectory,
+            mainWorkspaceDir: store.getConfig().workingDirectory || path.join(stateDirectory, 'workspace'),
+            agents: store.listAgents(),
+            existingConfig,
+          }),
+        ];
+        packageServers = await this.deps.discoverPackageStdioMcpServers(manager, {
+          pluginIds: operation.suspend, installPath: operation.target.installPath,
+          workspaceDirs: [...new Set(knownDirs.filter(directory => path.isAbsolute(directory)))],
+        });
+      } catch {
+        console.warn('[OpenClaw] Could not determine which MCP services use the extension directory');
+      }
+      try { assertSource(); }
+      catch { return false; }
+    }
     const missing = bindings.filter(binding => {
       try { nativeMcpDataDirectory(stateDirectory, binding.pluginId); return false; }
       catch { return true; }
@@ -449,8 +489,10 @@ export class OpenClawConfigSyncService {
     let publication;
     try {
       publication = this.getConfigSync().planNativeMcpDataPublication(configPath, original,
-        suspending ? { suspendOwners: new Set(operation.suspend) } :
-          { bindings, restoreSuspendedOwners: new Set(operation.restore) });
+        suspending
+          ? { suspendOwners: new Set(operation.suspend), packageServers,
+              packageSuspensionId: operation.target?.suspensionId, packageOnly: operation.target?.packageOnly }
+          : { bindings, restoreSuspendedOwners: new Set(operation.restore), packageSuspensionId: operation.packageSuspensionId });
     } catch (error) {
       if (!suspending) throw error;
       // Without a usable projection, let the native uninstall handle the package.
@@ -458,16 +500,26 @@ export class OpenClawConfigSyncService {
       return false;
     }
     if (!publication) return false;
-    if (!online && !offline) throw unconfirmed();
+    if (!online && !offline) {
+      if (suspending) return false;
+      throw unconfirmed();
+    }
     if (!online || (!suspending && !publication.changed)) {
       publication.publish(assertOwner);
       return publication.changed;
     }
     const observedGeneration = manager.getGatewayConfigReloadGeneration();
-    const before = await online.request<NativeMcpDataConfigSnapshot>('config.get', {}, { timeoutMs: 5_000 });
-    assertSource();
-    if (before.valid !== true || typeof before.configRevisionHash !== 'string' || !before.configRevisionHash)
-      throw unconfirmed();
+    let before: NativeMcpDataConfigSnapshot;
+    try {
+      before = await online.request<NativeMcpDataConfigSnapshot>('config.get', {}, { timeoutMs: 5_000 });
+      assertSource();
+      if (before.valid !== true || typeof before.configRevisionHash !== 'string' || !before.configRevisionHash)
+        throw unconfirmed();
+    } catch (error) {
+      // No suspension was published. The native package operation still owns admission.
+      if (suspending) return false;
+      throw error;
+    }
     if (suspending && !publication.changed && before.appliedConfigHash === before.configRevisionHash &&
         publication.matchesRuntimeConfig(before.sourceConfig ?? before.config)) return true;
     // A retry can encounter the same revision while its reload is already in progress.
@@ -492,10 +544,10 @@ export class OpenClawConfigSyncService {
     return this.enqueueSyncOperation(() =>
       operation({
         syncConfig: options => this.syncConfigExclusive(options),
-        suspendNativeMcpData: (pluginIds, isCurrent) =>
-          this.syncNativeMcpDataExclusive(isCurrent, { suspend: pluginIds }),
-        restoreNativeMcpData: (pluginIds, isCurrent) =>
-          this.syncNativeMcpDataExclusive(isCurrent, { restore: pluginIds }),
+        suspendNativeMcpData: (pluginIds, isCurrent, target) =>
+          this.syncNativeMcpDataExclusive(isCurrent, { suspend: pluginIds, target }),
+        restoreNativeMcpData: (pluginIds, isCurrent, packageSuspensionId) =>
+          this.syncNativeMcpDataExclusive(isCurrent, { restore: pluginIds, packageSuspensionId }),
       }),
     );
   }
@@ -858,22 +910,24 @@ export class OpenClawConfigSyncService {
         error: error instanceof Error ? error.message : 'Plugin data is unavailable.' };
     }
     if (isAuthRequestCurrent?.() === false) return unapplied();
-    if (options.discoverExternalMcpServers !== false) {
-      try {
+    try {
+      const ownedMcpNames = ownedNativeMcpDataServerNames(engineManager.getConfigPath(), engineManager.getStateDir());
+      extensionMcpNames = new Set([...extensionMcpNames, ...ownedMcpNames]);
+      if (options.discoverExternalMcpServers !== false) {
         const discovered = discoverOpenClawManagedMcpServers(
           engineManager.getConfigPath(),
           this.deps.getMcpStore(),
-          new Set([...extensionMcpNames, ...ownedNativeMcpDataServerNames(engineManager.getConfigPath(), engineManager.getStateDir())]),
+          extensionMcpNames,
         );
         if (discovered > 0) {
           console.log(`[OpenClawMcp] discovered ${discovered} externally installed server(s)`);
         }
-      } catch (error) {
-        console.warn(
-          '[OpenClawMcp] Failed to discover externally installed MCP servers:',
-          error instanceof Error ? error.message : String(error),
-        );
       }
+    } catch (error) {
+      console.warn(
+        '[OpenClawMcp] Failed to reconcile externally installed MCP servers:',
+        error instanceof Error ? error.message : String(error),
+      );
     }
     // Do not write into a startup snapshot and then unconditionally discard
     // the process that just finished loading. Once ready, its watcher can
@@ -1702,6 +1756,12 @@ export class OpenClawConfigSyncService {
         status: this.deps.getOpenClawEngineManager().getStatus(),
       }, { executionAdmission: true, ...options }),
     );
+  }
+
+  /** Called synchronously by the cold-launch owner, including starts within the config queue. */
+  withdrawPackageMcpSuspensionsBeforeLaunch(manager: OpenClawEngineManager): void {
+    if (this.deps.getOpenClawEngineManager() === manager)
+      this.getConfigSync().withdrawPackageMcpSuspensionsBeforeLaunch();
   }
 
   startGatewayWithExecutionPolicy(options: ExecutionAdmissionOptions = {}): Promise<OpenClawEngineStatus> {

@@ -82,3 +82,43 @@ test.each([false, true])('data discovery loads only the required native modules 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a workspace with a different active owner excludes a shared MCP name from package suspension', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-mcp-scope-'));
+  try {
+    const dist = path.join(root, 'dist');
+    const installPath = path.join(root, 'installed');
+    const workspace = path.join(root, 'project');
+    const alternate = path.join(workspace, '.openclaw', 'extensions', 'alternate');
+    for (const directory of [dist, installPath, alternate]) fs.mkdirSync(directory, { recursive: true });
+    const writeModule = (name: string, source: string) => fs.writeFileSync(path.join(dist, `${name}.mjs`), source);
+    writeModule('io.runtime-test', 'export const getRuntimeConfig = () => ({});');
+    writeModule('control-plane-workspace-test', 'export const resolvePluginControlPlaneWorkspace = () => ({});');
+    writeModule('manifest-registry-test', `
+      export function loadPluginManifestRegistryCore({ workspaceDir }) {
+        return { plugins: [{ id: 'provider', rootDir: workspaceDir ? ${JSON.stringify(alternate)} : ${JSON.stringify(installPath)} }] };
+      }
+    `);
+    writeModule('bundle-mcp-test', `
+      export function loadEnabledBundleMcpConfig({ manifestRegistry, workspaceDir }) {
+        const launch = { command: 'npx', cwd: manifestRegistry.plugins[0].rootDir };
+        return workspaceDir
+          ? { pluginIdsByServer: { shared: 'provider' }, config: { mcpServers: { shared: launch } } }
+          : { pluginIdsByServer: { shared: 'provider', distinct: 'provider' },
+              config: { mcpServers: { shared: launch, distinct: launch } } };
+      }
+    `);
+    writeModule('mcp-transport-config-test', 'export const resolveMcpTransportConfig = (_, raw) => ({ kind: "stdio", ...raw });');
+
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', EXTENSION_MCP_SCRIPT], {
+      cwd: root, encoding: 'utf8', windowsHide: true, env: {
+        ...process.env, JUSTDO_EXTENSION_MCP_MODE: 'package-stdio',
+        JUSTDO_EXTENSION_MCP_ID: JSON.stringify({ pluginIds: ['provider'], installPath, workspaceDirs: [workspace] }),
+      },
+    });
+
+    expect(output).toBe('JUSTDO_EXTENSION_MCP=[{"name":"distinct","owner":"provider"}]');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

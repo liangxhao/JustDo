@@ -18,6 +18,7 @@ function createManager() {
     setStatus: (status: OpenClawEngineStatus) => void;
     resolveRuntimeMetadata: () => { root: string; version: string };
     prepareNetworkGeneration: ReturnType<typeof vi.fn>;
+    withdrawPackageMcpSuspensionsBeforeLaunch: ReturnType<typeof vi.fn>;
     beginNetworkGeneration: ReturnType<typeof vi.fn>;
     resolveOpenClawGatewayEntry: () => null;
     isGatewayHealthy: () => Promise<boolean>;
@@ -33,6 +34,7 @@ function createManager() {
   };
   harness.resolveRuntimeMetadata = () => ({ root: 'fixture-runtime', version: 'test' });
   harness.prepareNetworkGeneration = vi.fn(async () => {});
+  harness.withdrawPackageMcpSuspensionsBeforeLaunch = vi.fn();
   harness.beginNetworkGeneration = vi.fn();
   harness.resolveOpenClawGatewayEntry = () => null;
   harness.isGatewayHealthy = async () => true;
@@ -104,6 +106,7 @@ describe('Gateway source extension preparation', () => {
       await manager.startGateway();
 
       expect(sync).not.toHaveBeenCalled();
+      expect(harness.withdrawPackageMcpSuspensionsBeforeLaunch).not.toHaveBeenCalled();
       expect(harness.status.phase).toBe('running');
     },
   );
@@ -127,8 +130,10 @@ describe('Gateway source extension preparation', () => {
     await Promise.all([first, second]);
     expect(sync).toHaveBeenCalledOnce();
     expect(manager.buildCliEnvironment).toHaveBeenCalledOnce();
+    expect(harness.withdrawPackageMcpSuspensionsBeforeLaunch).toHaveBeenCalledExactlyOnceWith(manager);
     await manager.restartGateway();
     expect(sync).toHaveBeenCalledTimes(2);
+    expect(harness.withdrawPackageMcpSuspensionsBeforeLaunch).toHaveBeenCalledTimes(2);
   });
 
   it.each(['resolve', 'reject'] as const)(

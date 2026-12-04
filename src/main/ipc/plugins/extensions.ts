@@ -374,11 +374,13 @@ export const registerExtensionHandlers = ({
         let pendingConfirmation: {
           confirm: () => Promise<boolean>;
           isCurrent: () => boolean;
+          reconcileMcp?: () => Promise<boolean>;
         } | undefined;
         const removalOptions = {
           ...(request.deleteData === true ? { deleteData: true } : {}),
-          onRemovalUnconfirmed: (confirm: () => Promise<boolean>, isCurrent: () => boolean) => {
-            pendingConfirmation = { confirm, isCurrent };
+          onRemovalUnconfirmed: (confirm: () => Promise<boolean>, isCurrent: () => boolean,
+            reconcileMcp?: () => Promise<boolean>) => {
+            pendingConfirmation = { confirm, isCurrent, reconcileMcp };
           },
         };
         let result;
@@ -391,7 +393,12 @@ export const registerExtensionHandlers = ({
             : await removeExtensionPackage(
               () => extensionImportService.delete(extensionId, reportProgress, undefined, removalOptions),
               mutateAppPackage);
-          result = await applyNativeMcpData(result, reportProgress);
+          if ('nativeMcpDataSyncAttempted' in result) {
+            const { nativeMcpDataSyncAttempted, ...receipt } = result;
+            result = nativeMcpDataSyncAttempted ? receipt : await applyNativeMcpData(receipt, reportProgress);
+          } else {
+            result = await applyNativeMcpData(result, reportProgress);
+          }
           progress.result(result);
         } catch (error) {
           progress.captureFailure();
@@ -409,10 +416,12 @@ export const registerExtensionHandlers = ({
             const deadline = Date.now() + REMOVAL_BACKGROUND_REFRESH_TIMEOUT_MS;
             if (!await confirmation.confirm() || !confirmation.isCurrent()) return;
             onMarketplacePluginDeleted?.(PluginKind.EXTENSION, extensionId);
-            if (syncNativeMcpData) {
+            const reconcileMcp = confirmation.reconcileMcp ?? (syncNativeMcpData &&
+              (() => syncNativeMcpData(confirmation.isCurrent)));
+            if (reconcileMcp) {
               // This reconciliation acquires a new config turn and cannot delay
               // publication of the already confirmed native removal.
-              void syncNativeMcpData(confirmation.isCurrent).then(changed => {
+              void reconcileMcp().then(changed => {
                 if (changed) return publishExtensionState(extensionId, confirmation.isCurrent);
               }).catch(() => {
                 console.warn('[Extensions] Managed MCP data could not be reconciled after confirmed removal');

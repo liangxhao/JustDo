@@ -35,7 +35,48 @@ const { workspaceDir } = resolveWorkspace({ config: cfg });
 const manifestRegistry = loadRegistry({ config: cfg, workspaceDir });
 const mode = process.env.JUSTDO_EXTENSION_MCP_MODE;
 
-if (mode === 'data') {
+if (mode === 'package-stdio') {
+  const { pluginIds, installPath, workspaceDirs } = JSON.parse(process.env.JUSTDO_EXTENSION_MCP_ID);
+  const canonical = value => {
+    if (typeof value !== 'string' || !path.isAbsolute(value)) return;
+    try { return fs.realpathSync.native(value); } catch {}
+  };
+  const root = canonical(installPath);
+  const targets = new Set(pluginIds);
+  const selected = new Map();
+  const otherNames = new Set();
+  if (root) {
+    const loadMcp = await load('bundle-mcp-', 'loadEnabledBundleMcpConfig');
+    const resolveTransport = await load('mcp-transport-config-', 'resolveMcpTransportConfig');
+    for (const directory of new Set([workspaceDir, undefined, ...workspaceDirs])) {
+      if (directory && directory !== workspaceDir && !fs.existsSync(path.join(directory, '.openclaw', 'extensions'))) continue;
+      const registry = directory === workspaceDir ? manifestRegistry
+        : loadRegistry({ config: cfg, workspaceDir: directory });
+      const bundle = loadMcp({ cfg, manifestRegistry: registry, workspaceDir: directory });
+      for (const [name, owner] of Object.entries(bundle.pluginIdsByServer)) {
+        if (Object.hasOwn(cfg.mcp?.servers ?? {}, name)) continue;
+        if (!targets.has(owner)) {
+          otherNames.add(name);
+          continue;
+        }
+        const plugin = registry.plugins.find(entry => entry.id === owner);
+        const pluginRoot = canonical(plugin?.rootDir);
+        if (!pluginRoot || path.relative(root, pluginRoot) !== '') {
+          otherNames.add(name);
+          continue;
+        }
+        const server = resolveTransport(name, bundle.config.mcpServers[name], { logWarnings: false });
+        const cwd = server?.kind === 'stdio' ? canonical(server.cwd) : undefined;
+        const relative = cwd === undefined ? undefined : path.relative(root, cwd);
+        if (relative !== undefined && relative !== '..' && !relative.startsWith('..' + path.sep)
+            && !path.isAbsolute(relative)) selected.set(name, owner);
+      }
+    }
+  }
+  process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(
+    Array.from(selected, ([name, owner]) => ({ name, owner })).filter(({ name }) => !otherNames.has(name)),
+  ));
+} else if (mode === 'data') {
   const candidates = manifestRegistry.plugins.flatMap(plugin => {
     if (plugin.format === 'bundle' || !plugin.mcpServers) return [];
     const names = Object.entries(plugin.mcpServers).filter(([, server]) =>
@@ -214,7 +255,7 @@ const runCommand: ExtensionMcpCommandRunner = async (executable, args, options) 
 
 export const runExtensionMcpOperation = async <T>(
   manager: OpenClawEngineManager,
-  mode: 'list' | 'probe' | 'read' | 'settings' | 'data',
+  mode: 'list' | 'probe' | 'read' | 'settings' | 'data' | 'package-stdio',
   id = '',
   uri = '',
   runner: ExtensionMcpCommandRunner = runCommand,

@@ -7,7 +7,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { EnginePhase } from '../../../shared/openclaw/engineStatus';
 import type { NativeMcpDataBinding } from '../../plugins/data/nativeMcpData';
-import { nativeMcpDataDirectory } from '../../plugins/data/nativeMcpData';
+import {
+  hasPackageMcpSuspension, nativeMcpDataDirectory, ownedNativeMcpDataServerNames, publishNativeMcpDataReceipt, suspendNativeMcpDataServers,
+} from '../../plugins/data/nativeMcpData';
 import { OpenClawConfigSyncService } from './openclawConfigSyncService';
 
 const roots: string[] = [];
@@ -52,6 +54,10 @@ function fixture({ offline = false, unavailable = false } = {}) {
   });
   const client = offline || unavailable ? null : { request };
   const discover = vi.fn<() => Promise<readonly NativeMcpDataBinding[]>>(async () => [binding]);
+  const discoverPackageServers = vi.fn(async () => [
+    { name: 'workbench', owner: 'plain-extension' },
+    { name: 'independent', owner: 'plain-extension' },
+  ]);
   const manager = {
     getConfigPath: () => configPath,
     getStateDir: () => state,
@@ -61,7 +67,7 @@ function fixture({ offline = false, unavailable = false } = {}) {
     getGatewayLifecycleGeneration: () => 2,
     getGatewayConfigReloadGeneration: () => 7,
     waitForGatewayConfigReload: waitForReload,
-    startGateway: vi.fn(),
+    startGateway: vi.fn(async () => ({ phase: EnginePhase.Ready })),
     stopGateway: vi.fn(),
     restartGateway: vi.fn(),
   };
@@ -70,6 +76,12 @@ function fixture({ offline = false, unavailable = false } = {}) {
     getOpenClawEngineManager: () => manager,
     getGatewayClient: () => client,
     getMcpStore: () => ({ listServers: () => [] }),
+    getCoworkStore: () => ({
+      listReferencedWorkspaceDirectories: () => [path.join(state, 'project')],
+      listAgents: () => [],
+      getConfig: () => ({ workingDirectory: '' }),
+    }),
+    discoverPackageStdioMcpServers: discoverPackageServers,
     getNativeMcpDataBindings: discover,
     connectGatewayClient,
   } as never);
@@ -80,11 +92,94 @@ function fixture({ offline = false, unavailable = false } = {}) {
     expect(connectGatewayClient).not.toHaveBeenCalled();
   };
   return {
-    service, state, configPath, original, read, write, discover, request, waitForReload,
+    service, manager, state, configPath, original, read, write, discover, discoverPackageServers, request, waitForReload,
     expectNoRuntimeMutation,
     replaceProcess: () => { processGeneration += 1; },
   };
 }
+
+it.skipIf(process.platform !== 'win32')('pauses a plain package launch and preserves the operator override', async () => {
+  const f = fixture();
+  f.discover.mockResolvedValue([]);
+  const installPath = path.join(f.state, 'extensions', 'plain-extension');
+  const owners = ['plain-extension'];
+  const first = { installPath, suspensionId: 'prior-attempt' };
+
+  await expect(f.service.runConfigMutationExclusive(({ suspendNativeMcpData }) =>
+    suspendNativeMcpData(owners, () => true, first))).resolves.toBe(true);
+  expect(f.discoverPackageServers).toHaveBeenCalledWith(expect.anything(), {
+    pluginIds: owners, installPath, workspaceDirs: expect.arrayContaining([path.join(f.state, 'project')]),
+  });
+  const suspended = f.read();
+  expect(suspended.mcp.servers).toEqual({
+    ...f.original.mcp.servers,
+    workbench: { enabled: false, suspensionId: first.suspensionId },
+  });
+  expect(f.waitForReload).toHaveBeenCalledOnce();
+  await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(false);
+  const second = { installPath, suspensionId: 'later-attempt' };
+  await f.service.runConfigMutationExclusive(async ({ suspendNativeMcpData, restoreNativeMcpData }) => {
+    await expect(suspendNativeMcpData(owners, () => true, second)).resolves.toBe(true);
+    await expect(restoreNativeMcpData(owners, () => true, second.suspensionId)).resolves.toBe(false);
+  });
+  expect(f.read()).toEqual(suspended);
+  await expect(f.service.runConfigMutationExclusive(({ restoreNativeMcpData }) =>
+    restoreNativeMcpData(owners, () => true))).resolves.toBe(true);
+  expect(f.read()).toEqual(f.original);
+
+  await f.service.runConfigMutationExclusive(({ suspendNativeMcpData }) =>
+    suspendNativeMcpData(owners, () => true, second));
+  f.write({ ...f.read(), mcp: { ...suspended.mcp,
+    servers: { ...suspended.mcp.servers, workbench: { enabled: false } } } });
+  await expect(f.service.runConfigMutationExclusive(({ restoreNativeMcpData }) =>
+    restoreNativeMcpData(owners, () => true))).resolves.toBe(false);
+  expect(f.read().mcp.servers.workbench).toEqual({ enabled: false });
+  f.expectNoRuntimeMutation();
+});
+
+it('withdraws a matching marker before starting a previously stopped Gateway', async () => {
+  const f = fixture({ offline: true });
+  const config = f.read();
+  const suspension = suspendNativeMcpDataServers(config, new Set(['plain-extension']), f.state, f.configPath,
+    new Set(), [{ name: 'workbench', owner: 'plain-extension' }]);
+  publishNativeMcpDataReceipt(f.configPath, suspension?.receipt, () => f.write(config));
+
+  const before = JSON.stringify(config);
+  fs.writeFileSync(f.configPath, `// User comment\n${before.slice(0, -1)},}\n`);
+  expect(ownedNativeMcpDataServerNames(f.configPath, f.state)).toEqual(new Set(['workbench']));
+
+  f.service.withdrawPackageMcpSuspensionsBeforeLaunch(f.manager as never);
+
+  expect(f.read()).toEqual(f.original);
+  expect(hasPackageMcpSuspension(f.configPath, f.state, 'plain-extension')).toBe(false);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(f.waitForReload).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform !== 'win32').each(['changed configuration', 'unavailable snapshot'])(
+  'lets Native handle the mutation when suspension could not begin (%s)',
+  async failure => {
+    const f = fixture();
+    const config = failure === 'changed configuration' ? { ...f.original, logging: { level: 'debug' } } : f.original;
+    if (failure === 'changed configuration') {
+      f.discoverPackageServers.mockImplementationOnce(async () => {
+        f.write(config);
+        return [{ name: 'workbench', owner: 'plain-extension' }];
+      });
+    } else {
+      f.request.mockRejectedValueOnce(new Error('Gateway snapshot unavailable'));
+    }
+
+    await expect(f.service.runConfigMutationExclusive(({ suspendNativeMcpData }) =>
+      suspendNativeMcpData(['plain-extension'], () => true, {
+        installPath: path.join(f.state, 'extensions', 'plain-extension'), suspensionId: 'attempt',
+      }))).resolves.toBe(false);
+
+    expect(f.read()).toEqual(config);
+    expect(fs.existsSync(`${f.configPath}.plugin-data.json`)).toBe(false);
+    expect(f.waitForReload).not.toHaveBeenCalled();
+  },
+);
 
 it('suspends only the package-owned launch and keeps it suspended across ordinary sync', async () => {
   const f = fixture();
@@ -111,6 +206,29 @@ it('suspends only the package-owned launch and keeps it suspended across ordinar
   expect(f.read()).toEqual(original);
   f.expectNoRuntimeMutation();
 });
+
+it.each([undefined, { suspensionId: 'prior-attempt' }])(
+  'keeps an older managed suspension when a later attempt fails (%j)',
+  async first => {
+    const f = fixture();
+    const owners = [binding.pluginId];
+    await f.service.syncNativeMcpDataAfterMutation();
+    const original = f.read();
+    const later = { suspensionId: 'later-attempt' };
+
+    await f.service.runConfigMutationExclusive(async ({ suspendNativeMcpData, restoreNativeMcpData }) => {
+      await expect(suspendNativeMcpData(owners, () => true, { ...later, packageOnly: true })).resolves.toBe(false);
+      await expect(suspendNativeMcpData(owners, () => true, first)).resolves.toBe(true);
+      const previous = f.read();
+      await expect(suspendNativeMcpData(owners, () => true, later)).resolves.toBe(true);
+      await expect(restoreNativeMcpData(owners, () => true, later.suspensionId)).resolves.toBe(false);
+      expect(f.read()).toEqual(previous);
+      await expect(restoreNativeMcpData(owners, () => true)).resolves.toBe(true);
+    });
+
+    expect(f.read()).toEqual(original);
+  },
+);
 
 it('preserves an edited connection and withdraws an owned suspension when its plugin is absent', async () => {
   const f = fixture();
