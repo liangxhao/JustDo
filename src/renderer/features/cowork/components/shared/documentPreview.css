@@ -536,10 +536,38 @@
   border-bottom: 1px solid var(--justdo-border-subtle);
 }
 
-.file-preview-editor-meta span:last-child {
+.file-preview-editor-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
   font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
+}
+
+.file-preview-editor-tools span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.file-preview-editor-tools button {
+  padding: 4px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.file-preview-editor-tools button:hover,
+.file-preview-editor-tools button[aria-pressed='true'] {
+  background: var(--justdo-surface-raised);
+  color: var(--justdo-foreground);
+}
+
+.file-preview-editor-tools svg {
+  width: 14px;
+  height: 14px;
 }
 
 .file-preview-editor-pane {

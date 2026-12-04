@@ -27,6 +27,85 @@ const waitFor = async predicate => {
   throw new Error('Workspace probe condition timed out');
 };
 
+async function checkFileEditorInput(owner, host, fileWrites, presentation) {
+  const inspect = script => owner.webContents.executeJavaScript(script);
+  const modifier = process.platform === 'darwin' ? 'meta' : 'control';
+  const pressKey = (keyCode, modifiers = []) => {
+    host.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    host.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  };
+  await inspect('probe.openFilePreview()');
+  const editButton = 'probe.document.querySelector("button[aria-label=编辑]")';
+  await waitFor(() => inspect(`!!${editButton}`));
+  await inspect(`${editButton}.click()`);
+  const { x, y } = await waitFor(() => inspect(`(() => {
+    const line = probe.fileEditor()?.getDomNode().querySelectorAll('.view-line')[1];
+    if (!line) return null;
+    const rect = line.getBoundingClientRect();
+    return { x: Math.round(rect.left + 3), y: Math.round(rect.top + rect.height / 2) };
+  })()`));
+  host.focus();
+  host.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  host.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  await waitFor(() => inspect('probe.fileEditor().getPosition().lineNumber === 2'));
+  assert.equal(
+    await inspect('probe.fileEditor().hasTextFocus()'),
+    true,
+    `${presentation}: editor focus after click`,
+  );
+  await waitFor(() => inspect(`(() => {
+    const caret = probe.fileEditor().getDomNode().querySelector('.cursors-layer .cursor');
+    return caret?.getBoundingClientRect().width > 0 &&
+      caret.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  })()`));
+
+  for (const [keyCode, lineNumber] of [['Down', 3], ['Up', 2]]) {
+    pressKey(keyCode);
+    await waitFor(() => inspect(`probe.fileEditor().getPosition().lineNumber === ${lineNumber}`));
+  }
+
+  host.sendInputEvent({ type: 'char', keyCode: 'X' });
+  await waitFor(() => inspect('probe.fileEditor().getModel().getLineContent(2).includes("X")'));
+  const editedContent = await inspect('probe.fileEditor().getValue()');
+  const writesBeforeSave = fileWrites.length;
+  pressKey('S', [modifier]);
+  await waitFor(() => fileWrites.length > writesBeforeSave);
+  assert.equal(fileWrites.at(-1).content, editedContent, `${presentation}: keyboard save`);
+
+  const findButton = 'probe.document.querySelector("button[aria-label=在文件中查找]")';
+  const findWidget = "probe.fileEditor().getDomNode().querySelector('.find-widget.visible')";
+  const findHasFocus = `${findWidget}?.contains(probe.fileEditor().getDomNode().getRootNode().activeElement)`;
+  await waitFor(() => inspect(`${findButton}?.disabled === false`));
+  await inspect(`${findButton}.click()`);
+  await waitFor(() => inspect(findHasFocus));
+  pressKey('Escape');
+  await waitFor(() => inspect(`!${findWidget}`));
+  pressKey('F', [modifier]);
+  await waitFor(() => inspect(findHasFocus));
+  if (process.platform === 'darwin') pressKey('F', [modifier, 'alt']);
+  else pressKey('H', [modifier]);
+  await waitFor(() => inspect(`${findWidget}?.classList.contains('replaceToggled')`));
+  pressKey('Escape');
+
+  const wrapButton = 'probe.document.querySelector("button[aria-label=自动换行]")';
+  assert.equal(await inspect(`${wrapButton}.getAttribute('aria-pressed')`), 'true');
+  await inspect(`${wrapButton}.click()`);
+  await waitFor(() => inspect('probe.fileEditor().getRawOptions().wordWrap === "off"'));
+
+  const goToLineButton = 'probe.document.querySelector("button[title=跳转到行或列]")';
+  await inspect(`${goToLineButton}.click()`);
+  const goToLineInput = "probe.fileEditor().getDomNode().querySelector('.quick-input-widget input')";
+  await waitFor(() => inspect(`${goToLineInput}?.value === ':'`));
+  host.sendInputEvent({ type: 'char', keyCode: '3' });
+  await waitFor(() => inspect(`${goToLineInput}.value === ':3'`));
+  pressKey('Enter');
+  await waitFor(() => inspect(`${goToLineButton}.textContent.includes('行 3') && probe.fileEditor().hasTextFocus()`));
+
+  await inspect('probe.closeFilePreview()');
+  await waitFor(() => inspect('!probe.fileEditor()'));
+  console.log(`${presentation}: file editor caret, arrows, typing, save, find, replace, wrap and line jump passed`);
+}
+
 app
   .whenReady()
   .then(async () => {
@@ -39,6 +118,11 @@ app
     registerWorkspaceWindowHandlers();
     const mainControls = [];
     ipcMain.on('probe:main:control', (_event, action) => mainControls.push(action));
+    const fileWrites = [];
+    ipcMain.handle('probe:file:write', (_event, payload) => {
+      fileWrites.push(payload);
+      return { success: true, version: 'v2' };
+    });
     const terminalCalls = { create: [], close: [], resize: [] };
     ipcMain.handle('probe:terminal:create', (event, value) => {
       terminalCalls.create.push({ owner: event.sender.id, ...value });
@@ -184,6 +268,7 @@ app
       assert.equal(before.childMarker, false);
       assert.equal(before.hasAllTabs, true);
       assert.ok(before.litStyles > 0);
+      await checkFileEditorInput(owner, host, fileWrites, `${mode} docked`);
       // Reference content belongs to the unified sidebar document and follows
       // the same native group without rebuilding its original runtime.
       await owner.webContents.executeJavaScript('probe.reference(true)');
@@ -215,6 +300,7 @@ app
       await owner.webContents.executeJavaScript('probe.move()');
       await waitFor(() => manager.prepare().detached);
       assert.ok(manager.presentationWindow().contentView.children.includes(manager.root));
+      await checkFileEditorInput(owner, host, fileWrites, `${mode} detached`);
       await waitFor(() => owner.webContents.executeJavaScript(`probe.referenceFrame.contentWindow.ticks>${referenceTicks}`));
       assert.equal(await owner.webContents.executeJavaScript('!!probe.document.querySelector("#reference-draft") && probe.referenceFrame.ownerDocument===probe.document && probe.referenceDocument===probe.referenceFrame.contentDocument && probe.referenceFrame.contentWindow.documentInstance===probe.referenceInstance && probe.referenceDocument.querySelector("input").value==="unsaved reference" && probe.referenceDocument.querySelector("input").selectionStart===2 && probe.referenceDocument.querySelector("input").selectionEnd===8'), true);
       manager.presentationWindow().close();

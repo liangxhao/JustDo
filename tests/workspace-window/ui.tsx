@@ -1,7 +1,10 @@
 import '@xterm/xterm/css/xterm.css';
+import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController.js';
+import 'monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess.js';
 import '@/libs/openclaw-chat/components/justdo-chat';
 import '@/theme/css/themes.css';
 
+import { loader } from '@monaco-editor/react';
 import { Terminal } from '@xterm/xterm';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 import React, { useEffect, useRef, useState } from 'react';
@@ -12,6 +15,8 @@ import { WorkspaceNotifications } from '@/app/shell/WorkspaceNotifications';
 import { MessageBrowserEvent } from '@/features/browser/messageBrowserLinks';
 import CoworkDisplayPanel from '@/features/cowork/components/display/CoworkDisplayPanel';
 import DisplayTabContextMenu from '@/features/cowork/components/display/tabs/DisplayTabContextMenu';
+import { fileDisplayTabId } from '@/features/cowork/components/display/tabs/displayTabIds';
+import FilePreviewDrawer from '@/features/cowork/components/preview/FilePreviewDrawer';
 import { CoworkPet } from '@/features/cowork/components/status/CoworkPet';
 import TerminalPanel from '@/features/cowork/components/terminal/TerminalPanel';
 import { ChatScrollController } from '@/libs/openclaw-chat/controllers/chat-scroll-controller';
@@ -19,6 +24,7 @@ import { observeEditorLayout } from '@/shared/dom/observeEditorLayout';
 import { useOwnerDocument } from '@/shared/dom/ownerDocument';
 import { useDraggableModal } from '@/shared/hooks/useDraggableModal';
 
+loader.config({ monaco });
 window.addEventListener('error', event => {
   if (event.error?.stack) console.error(event.error.stack);
 });
@@ -241,6 +247,14 @@ function Harness() {
   const [open, setOpen] = useState(true);
   const [activeTabId, setActiveTabId] = useState('Browser');
   const [reference, setReference] = useState(false);
+  const [filePreviewOpen, setFilePreviewOpen] = useState(false);
+  const filePath = 'E:/workspace/notes.md';
+  const fileTabId = fileDisplayTabId(filePath);
+  probe.openFilePreview = () => setFilePreviewOpen(true);
+  probe.closeFilePreview = () => setFilePreviewOpen(false);
+  probe.fileEditor = () => monaco.editor.getEditors().find(editor =>
+    editor.getModel()?.uri.toString() === monaco.Uri.parse(filePath).toString(),
+  );
   probe.reference = (value: boolean) => setReference(value);
   probe.remount = () => setEpoch(value => value + 1);
   probe.toggleOpen = () => setOpen(value => !value);
@@ -259,29 +273,46 @@ function Harness() {
       >
         <CoworkDisplayPanel
           key={epoch}
-          activeTabId={activeTabId}
+          activeTabId={filePreviewOpen ? fileTabId : activeTabId}
           isOpen={open}
           onClose={() => {}}
           referenceContent={
             reference ? <input id="reference-draft" defaultValue="reference" /> : undefined
           }
           tabs={[
-            'Browser',
-            'Terminal',
-            'agent-team',
-            'Swarm Workflow',
-            'Future plugin',
-            'Plugin 6',
-            'Plugin 7',
-            'Plugin 8',
-          ].map(label => ({
-            id: label,
-            label,
-            icon: null,
-            onSelect: () => setActiveTabId(label),
-          }))}
+            ...[
+              'Browser',
+              'Terminal',
+              'agent-team',
+              'Swarm Workflow',
+              'Future plugin',
+              'Plugin 6',
+              'Plugin 7',
+              'Plugin 8',
+            ].map(label => ({
+              id: label,
+              label,
+              icon: null,
+              onSelect: () => setActiveTabId(label),
+            })),
+            ...(filePreviewOpen
+              ? [{ id: fileTabId, label: 'notes.md', icon: null, onSelect: probe.openFilePreview }]
+              : []),
+          ]}
         >
           <Tools reference={reference} />
+          {filePreviewOpen && (
+            <FilePreviewDrawer
+              embedded
+              preview={{
+                filePath,
+                content: 'first line\nsecond line\nthird line',
+                editToken: 'file-preview',
+                version: 'v1',
+              }}
+              onClose={probe.closeFilePreview}
+            />
+          )}
         </CoworkDisplayPanel>
       </div>
     </>

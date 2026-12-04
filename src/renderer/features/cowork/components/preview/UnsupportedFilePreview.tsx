@@ -18,6 +18,7 @@ interface UnsupportedFilePreviewProps {
   isObscured?: boolean;
   onClose: () => void;
   readOnly?: boolean;
+  unsupportedEncoding?: boolean;
 }
 
 type PendingAction = 'default' | 'folder' | 'open-with' | null;
@@ -31,6 +32,7 @@ const UnsupportedFilePreview = ({
   isObscured = false,
   onClose,
   readOnly = false,
+  unsupportedEncoding = false,
 }: UnsupportedFilePreviewProps) => {
   const toolbarTarget = useContext(FilePreviewToolbarContext);
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
@@ -190,7 +192,9 @@ const UnsupportedFilePreview = ({
           </h2>
           {!readOnly && (
             <p className="mt-2 text-sm leading-6 text-secondary">
-              {i18nService.t('coworkUnsupportedFilePreviewDescription')}
+              {i18nService.t(unsupportedEncoding
+                ? 'coworkFilePreviewEncodingUnsupported'
+                : 'coworkUnsupportedFilePreviewDescription')}
             </p>
           )}
           {!readOnly &&

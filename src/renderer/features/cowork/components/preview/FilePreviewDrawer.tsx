@@ -4,20 +4,26 @@ import '../shared/documentPreview.css';
 import {
   ArrowDownTrayIcon,
   ArrowPathIcon,
+  ArrowTurnDownLeftIcon,
   ArrowUturnLeftIcon,
   DocumentTextIcon,
   ExclamationTriangleIcon,
   EyeIcon,
   FolderOpenIcon,
+  MagnifyingGlassIcon,
   PencilSquareIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
-import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react';
+import Editor, { type BeforeMount, type EditorProps, type OnMount } from '@monaco-editor/react';
+import { isLocalHtmlFilePath } from '@shared/browser/browserLinkOpening';
 import {
   type BrowserFilePreview,
   getPreviewableFileExtension,
   isBrowserFilePreview,
+  UNSUPPORTED_ENCODING_PREVIEW_KIND,
+  type UnsupportedEncodingFilePreview,
 } from '@shared/preview/filePreview';
+import type { IPosition } from 'monaco-editor';
 import {
   forwardRef,
   useCallback,
@@ -48,6 +54,7 @@ import { retainFileEditorMonacoTheme } from '@/shared/editor/file-editor-monaco-
 
 import { FilePreviewToolbarContext } from '../shared/FilePreviewToolbarContext';
 import BrowserFilePreviewPanel from './BrowserFilePreviewPanel';
+import FilePreviewEditorPane from './FilePreviewEditorPane';
 import HtmlFilePreview from './HtmlFilePreview';
 import type { ImageFilePreview } from './imageFilePreview';
 import ImageFilePreviewPanel from './ImageFilePreviewPanel';
@@ -63,7 +70,7 @@ export interface TextFilePreview {
   resourcePreviewId?: string;
 }
 
-export type FilePreview = (TextFilePreview | ImageFilePreview | BrowserFilePreview | {
+export type FilePreview = (TextFilePreview | ImageFilePreview | BrowserFilePreview | UnsupportedEncodingFilePreview | {
   kind: 'unsupported'; filePath: string;
 }) & { resourcePreviewId?: string };
 
@@ -78,11 +85,13 @@ interface FilePreviewDrawerProps {
   embedded?: boolean;
 }
 
-type TextPreviewProps = Omit<FilePreviewDrawerProps, 'preview'> & { preview: TextFilePreview };
+type TextPreviewProps = Omit<FilePreviewDrawerProps, 'preview'> & {
+  preview: (TextFilePreview | UnsupportedEncodingFilePreview) & { resourcePreviewId?: string };
+};
 
 type PreviewMode = 'preview' | 'edit';
-type ConfirmationKind = 'unsaved' | 'invalid-json';
-type ConfirmationChoice = 'save' | 'discard' | 'cancel' | 'overwrite';
+type ConfirmationKind = 'unsaved' | 'invalid-json' | 'reload';
+type ConfirmationChoice = 'save' | 'discard' | 'cancel' | 'overwrite' | 'reload';
 
 interface ConfirmationRequest {
   kind: ConfirmationKind;
@@ -200,17 +209,24 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
     const sharedToolbarTarget = useContext(FilePreviewToolbarContext);
     const toolbarTarget = embedded ? sharedToolbarTarget : null;
     const extension = getPreviewableFileExtension(preview.filePath) ?? '.txt';
-    const readOnly = Boolean(preview.resourcePreviewId);
-    const isMarkdown = !readOnly && (extension === '.md' || extension === '.markdown');
-    const isHtml = !readOnly && (extension === '.html' || extension === '.htm' || extension === '.xhtml');
+    const archived = Boolean(preview.resourcePreviewId);
+    const unsupportedEncoding = preview.kind === UNSUPPORTED_ENCODING_PREVIEW_KIND;
+    const { content: initialContent = '', editToken: initialEditToken = '', version: initialVersion = '' } =
+      unsupportedEncoding ? {} : preview;
+    const readOnly = archived || unsupportedEncoding;
+    const isMarkdown = !archived && (extension === '.md' || extension === '.markdown');
+    const isHtml = !archived && isLocalHtmlFilePath(preview.filePath);
     const hasRenderedPreview = isMarkdown || isHtml;
     const [drawerWidth, setDrawerWidth] = useState(() => clampDrawerWidth(DRAWER_DEFAULT_WIDTH));
     const [mode, setMode] = useState<PreviewMode>(() => (hasRenderedPreview || readOnly ? 'preview' : 'edit'));
-    const [savedContent, setSavedContent] = useState(preview.content);
-    const [draft, setDraft] = useState(preview.content);
+    const [savedContent, setSavedContent] = useState(initialContent);
+    const [draft, setDraft] = useState(initialContent);
     const [isAuthorizing, setIsAuthorizing] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [isShowingInFolder, setIsShowingInFolder] = useState(false);
+    const [sourceEditor, setSourceEditor] = useState<Parameters<OnMount>[0] | null>(null);
+    const [cursorPosition, setCursorPosition] = useState<IPosition | null>(null);
+    const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
     const [isDark, setIsDark] = useState(() =>
       ownerDocument.documentElement.classList.contains('dark'),
     );
@@ -220,11 +236,11 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
     const cancelDeferredRevokeRef = useRef<(() => void) | null>(null);
     const confirmationRef = useRef<ConfirmationRequest | null>(null);
     const authorizationPromiseRef = useRef<Promise<boolean> | null>(null);
-    const draftRef = useRef(preview.content);
-    const editTokenRef = useRef(preview.editToken);
+    const draftRef = useRef(initialContent);
+    const editTokenRef = useRef(initialEditToken);
     const isEditAuthorizedRef = useRef(false);
-    const savedContentRef = useRef(preview.content);
-    const versionRef = useRef(preview.version);
+    const savedContentRef = useRef(initialContent);
+    const versionRef = useRef(initialVersion);
     const savePromiseRef = useRef<Promise<boolean> | null>(null);
     const transitionPromiseRef = useRef<Promise<boolean> | null>(null);
     const saveActionRef = useRef<() => void>(() => undefined);
@@ -234,6 +250,25 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
     const usesMonacoEditor = mode === 'edit' || (!isHtml && isPreformatted);
     const isDirty = hasUnsavedFilePreviewChanges(draft, savedContent);
     const editorLanguage = getFilePreviewEditorLanguage(extension);
+    const wordWrap = wordWrapOverride ?? (editorLanguage === 'plaintext' || editorLanguage === 'markdown');
+    const sourceEditorOptions = useMemo<EditorProps['options']>(() => ({
+      automaticLayout: false,
+      bracketPairColorization: { enabled: true },
+      cursorBlinking: 'smooth',
+      fontFamily: "'SFMono-Regular', 'Cascadia Code', 'Fira Code', Consolas, monospace",
+      fontLigatures: true,
+      fontSize: 14,
+      guides: { bracketPairs: true, indentation: true },
+      lineHeight: 22,
+      minimap: { enabled: false },
+      padding: { top: 18, bottom: 24 },
+      renderLineHighlight: 'all',
+      roundedSelection: true,
+      scrollBeyondLastLine: false,
+      smoothScrolling: true,
+      unicodeHighlight: FILE_PREVIEW_UNICODE_HIGHLIGHT,
+      wordWrap: wordWrap ? 'on' : 'off',
+    }), [wordWrap]);
     const fileTypeLabel = extension.slice(1).toUpperCase();
     const content = useMemo(() => {
       if (readOnly || !isJson) return draft;
@@ -255,20 +290,20 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
 
     useEffect(() => {
       const previousEditToken = editTokenRef.current;
-      setSavedContent(preview.content);
-      setDraft(preview.content);
-      draftRef.current = preview.content;
-      editTokenRef.current = preview.editToken;
+      setSavedContent(initialContent);
+      setDraft(initialContent);
+      draftRef.current = initialContent;
+      editTokenRef.current = initialEditToken;
       isEditAuthorizedRef.current = false;
-      savedContentRef.current = preview.content;
-      versionRef.current = preview.version;
+      savedContentRef.current = initialContent;
+      versionRef.current = initialVersion;
       setMode(hasRenderedPreview || readOnly ? 'preview' : 'edit');
-      if (previousEditToken && previousEditToken !== preview.editToken) {
+      if (previousEditToken && previousEditToken !== initialEditToken) {
         void window.electron.shell
           .revokePreviewFileEdit(previousEditToken)
           .catch((): undefined => undefined);
       }
-    }, [hasRenderedPreview, preview.content, preview.editToken, preview.filePath, preview.version, readOnly]);
+    }, [hasRenderedPreview, initialContent, initialEditToken, initialVersion, preview.filePath, readOnly]);
 
     useEffect(() => {
       if (!drawerRef.current) return;
@@ -311,12 +346,14 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
     }, [ownerDocument]);
 
     const askForConfirmation = useCallback(
-      (kind: ConfirmationKind): Promise<ConfirmationChoice> =>
-        new Promise(resolve => {
+      (kind: ConfirmationKind): Promise<ConfirmationChoice> => {
+        if (confirmationRef.current) return Promise.resolve('cancel');
+        return new Promise(resolve => {
           const request = { kind, resolve };
           confirmationRef.current = request;
           setConfirmation(request);
-        }),
+        });
+      },
       [],
     );
 
@@ -340,9 +377,34 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
       }
     }, [preview.filePath]);
 
-    const reloadFromDisk = useCallback(async (): Promise<boolean> => {
+    const reloadFromDisk = useCallback(async (confirmedDraft?: string): Promise<boolean> => {
+      const previousEditToken = editTokenRef.current;
+      const draftToReload = draftRef.current;
+      const reloadIsCurrent = () =>
+        mountedRef.current && editTokenRef.current === previousEditToken &&
+        draftRef.current === draftToReload;
+
+      if (draftToReload !== savedContentRef.current && draftToReload !== confirmedDraft) {
+        if (drawerRef.current?.getAttribute('aria-hidden') === 'true') return false;
+        if ((await askForConfirmation('reload')) !== 'reload') return false;
+      }
+      if (!reloadIsCurrent()) return false;
+
       try {
         const result = await window.electron.shell.readPreviewFile(preview.filePath);
+        if (!reloadIsCurrent()) {
+          if (result.success && 'editToken' in result) {
+            void window.electron.shell.revokePreviewFileEdit(result.editToken).catch(() => undefined);
+          }
+          if (mountedRef.current && editTokenRef.current === previousEditToken) {
+            showToast(i18nService.t('coworkFilePreviewReloadDraftKept'));
+          }
+          return false;
+        }
+        if (result.success && result.kind === UNSUPPORTED_ENCODING_PREVIEW_KIND) {
+          showToast(i18nService.t('coworkFilePreviewEncodingChanged'));
+          return false;
+        }
         if (!result.success || isBrowserFilePreview(result)) {
           showToast(
             !result.success && result.tooLarge
@@ -351,11 +413,9 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
           );
           return false;
         }
-        if (!mountedRef.current) return false;
         setSavedContent(result.content);
         setDraft(result.content);
         draftRef.current = result.content;
-        const previousEditToken = editTokenRef.current;
         editTokenRef.current = result.editToken;
         isEditAuthorizedRef.current = false;
         savedContentRef.current = result.content;
@@ -366,26 +426,29 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
         showToast(i18nService.t('coworkFilePreviewReloaded'));
         return true;
       } catch {
-        showToast(i18nService.t('coworkFilePreviewReloadFailed'));
+        if (reloadIsCurrent()) showToast(i18nService.t('coworkFilePreviewReloadFailed'));
         return false;
       }
-    }, [preview.filePath]);
+    }, [askForConfirmation, preview.filePath]);
 
     const requestEditAuthorization = useCallback((): Promise<boolean> => {
       if (readOnly) return Promise.resolve(false);
       if (isEditAuthorizedRef.current) return Promise.resolve(true);
       return runFilePreviewSingleFlight(authorizationPromiseRef, async () => {
+        const editToken = editTokenRef.current;
         try {
           setIsAuthorizing(true);
           const result = await window.electron.shell.authorizePreviewFileEdit({
-            editToken: editTokenRef.current,
+            editToken,
             expectedVersion: versionRef.current,
           });
+          if (!mountedRef.current || editTokenRef.current !== editToken) return false;
           if (result.success) {
             isEditAuthorizedRef.current = true;
             return true;
           }
-          if (result.reload) await reloadFromDisk();
+          if (result.unsupportedEncoding) showToast(i18nService.t('coworkFilePreviewEncodingChanged'));
+          else if (result.reload) await reloadFromDisk();
           else if (result.error) {
             showToast(
               result.tooLarge
@@ -405,7 +468,7 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
 
     useEffect(() => {
       if (!hasRenderedPreview && !readOnly) void requestEditAuthorization();
-    }, [hasRenderedPreview, preview.editToken, readOnly, requestEditAuthorization]);
+    }, [hasRenderedPreview, initialEditToken, readOnly, requestEditAuthorization]);
 
     const performSaveDraft = useCallback(async (): Promise<boolean> => {
       if (!(await requestEditAuthorization())) return false;
@@ -417,21 +480,26 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
 
       try {
         setIsSaving(true);
+        const editToken = editTokenRef.current;
         const result = await window.electron.shell.writePreviewFile({
           content: contentToSave,
-          editToken: editTokenRef.current,
+          editToken,
           expectedVersion: versionRef.current,
         });
+        if (!mountedRef.current || editTokenRef.current !== editToken) return false;
 
         if (result.success) {
-          if (!mountedRef.current) return false;
           savedContentRef.current = contentToSave;
           setSavedContent(contentToSave);
           versionRef.current = result.version;
           showToast(i18nService.t('coworkFilePreviewSaved'));
           return draftRef.current === contentToSave;
         }
-        if (result.reload) return reloadFromDisk();
+        if (result.reload) return reloadFromDisk(contentToSave);
+        if (result.unsupportedEncoding) {
+          showToast(i18nService.t('coworkFilePreviewEncodingChanged'));
+          return false;
+        }
         if (result.unauthorized) {
           isEditAuthorizedRef.current = false;
           showToast(i18nService.t('coworkFilePreviewAuthorizationFailed'));
@@ -459,6 +527,12 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
     const discardDraft = useCallback(() => {
       draftRef.current = savedContentRef.current;
       setDraft(savedContentRef.current);
+    }, []);
+
+    const handleSourceChange = useCallback((value: string | undefined) => {
+      const nextDraft = value ?? '';
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
     }, []);
 
     saveActionRef.current = () => {
@@ -504,6 +578,10 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
     const handleEditorMount: OnMount = useCallback(
       (editor, monaco) => {
         applyEditorLanguage(editor, monaco);
+        setSourceEditor(editor);
+        setCursorPosition(editor.getPosition());
+        editor.onDidChangeCursorPosition(({ position }) => setCursorPosition(position));
+        editor.onDidDispose(() => setSourceEditor(current => current === editor ? null : current));
         editor.addAction({
           id: 'file-preview.save',
           label: i18nService.t('save'),
@@ -514,6 +592,14 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
       },
       [applyEditorLanguage],
     );
+
+    const runEditorAction = (action: string) => {
+      sourceEditor?.focus();
+      void sourceEditor?.getAction(action)?.run();
+    };
+    const cursorLabel = sourceEditor && cursorPosition && i18nService.t('coworkFilePreviewCursorPosition')
+      .replace('{line}', String(cursorPosition.lineNumber))
+      .replace('{column}', String(cursorPosition.column));
 
     useEffect(() => {
       const handleResize = () => setDrawerWidth(width => clampDrawerWidth(width));
@@ -553,6 +639,10 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
           'invalid-json': {
             title: i18nService.t('coworkFilePreviewInvalidJsonTitle'),
             description: i18nService.t('coworkFilePreviewInvalidJsonDescription'),
+          },
+          reload: {
+            title: i18nService.t('coworkFilePreviewReloadTitle'),
+            description: i18nService.t('coworkFilePreviewReloadDescription'),
           },
         }[confirmation.kind]
       : null;
@@ -606,6 +696,19 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
             </div>
           )}
 
+          {mode === 'edit' && (
+            <button
+              type="button"
+              className="file-preview-icon-button"
+              disabled={!sourceEditor}
+              aria-label={i18nService.t('coworkFilePreviewFind')}
+              title={i18nService.t('coworkFilePreviewFindShortcut')}
+              onClick={() => runEditorAction('actions.find')}
+            >
+              <MagnifyingGlassIcon />
+            </button>
+          )}
+
           {isDirty && (
             <>
               <button
@@ -632,7 +735,7 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
           )}
         </div>
         <div className="file-preview-title-actions">
-          {!readOnly && <button
+          {!archived && <button
             type="button"
             onClick={() => void showInFolder()}
             disabled={isShowingInFolder}
@@ -731,58 +834,57 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
             </header>
           )}
 
+          {unsupportedEncoding && (
+            <p role="status" className="shrink-0 px-3 py-2 text-xs text-secondary">
+              {i18nService.t('coworkFilePreviewHtmlEncodingUnsupported')}
+            </p>
+          )}
           <div className={`file-preview-workspace ${mode === 'edit' ? 'is-editing' : ''}`}>
             {mode === 'edit' ? (
               <div className="file-preview-editor-stage">
                 <div className="file-preview-editor-frame">
                   <div className="file-preview-editor-meta">
                     <span>{fileTypeLabel}</span>
-                    <span>{i18nService.t('coworkFilePreviewSaveShortcut')}</span>
+                    <div className="file-preview-editor-tools">
+                      <span>{i18nService.t('coworkFilePreviewSaveShortcut')}</span>
+                      {cursorLabel && (
+                        <button
+                          type="button"
+                          title={i18nService.t('coworkFilePreviewGoToLine')}
+                          aria-label={`${i18nService.t('coworkFilePreviewGoToLine')} · ${cursorLabel}`}
+                          onClick={() => runEditorAction('editor.action.gotoLine')}
+                        >
+                          {cursorLabel}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title={i18nService.t('coworkFilePreviewWordWrap')}
+                        aria-label={i18nService.t('coworkFilePreviewWordWrap')}
+                        aria-pressed={wordWrap}
+                        onClick={() => setWordWrapOverride(!wordWrap)}
+                      >
+                        <ArrowTurnDownLeftIcon />
+                      </button>
+                    </div>
                   </div>
-                  <div className="file-preview-editor-pane">
-                    <Editor
-                      height="100%"
-                      path={preview.filePath}
-                      language={editorLanguage}
-                      theme={isDark ? FILE_PREVIEW_DARK_THEME : FILE_PREVIEW_LIGHT_THEME}
-                      beforeMount={configureFilePreviewThemes}
-                      value={draft}
-                      onChange={value => {
-                        const nextDraft = value ?? '';
-                        draftRef.current = nextDraft;
-                        setDraft(nextDraft);
-                      }}
-                      onMount={handleEditorMount}
-                      loading={
-                        <div className="file-preview-editor-loading">
-                          <ArrowPathIcon className="animate-spin" />
-                          {i18nService.t('loading')}
-                        </div>
-                      }
-                      options={{
-                        automaticLayout: false,
-                        bracketPairColorization: { enabled: true },
-                        cursorBlinking: 'smooth',
-                        fontFamily:
-                          "'SFMono-Regular', 'Cascadia Code', 'Fira Code', Consolas, monospace",
-                        fontLigatures: true,
-                        fontSize: 14,
-                        guides: { bracketPairs: true, indentation: true },
-                        lineHeight: 22,
-                        minimap: { enabled: false },
-                        padding: { top: 18, bottom: 24 },
-                        renderLineHighlight: 'all',
-                        roundedSelection: true,
-                        scrollBeyondLastLine: false,
-                        smoothScrolling: true,
-                        unicodeHighlight: FILE_PREVIEW_UNICODE_HIGHLIGHT,
-                        wordWrap:
-                          editorLanguage === 'plaintext' || editorLanguage === 'markdown'
-                            ? 'on'
-                            : 'off',
-                      }}
-                    />
-                  </div>
+                  <FilePreviewEditorPane
+                    height="100%"
+                    path={preview.filePath}
+                    language={editorLanguage}
+                    theme={isDark ? FILE_PREVIEW_DARK_THEME : FILE_PREVIEW_LIGHT_THEME}
+                    beforeMount={configureFilePreviewThemes}
+                    value={draft}
+                    onChange={handleSourceChange}
+                    onMount={handleEditorMount}
+                    loading={
+                      <div className="file-preview-editor-loading">
+                        <ArrowPathIcon className="animate-spin" />
+                        {i18nService.t('loading')}
+                      </div>
+                    }
+                    options={sourceEditorOptions}
+                  />
                 </div>
               </div>
             ) : isHtml ? (
@@ -895,6 +997,15 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
                     {i18nService.t('coworkFilePreviewSaveAnyway')}
                   </button>
                 )}
+                {confirmation.kind === 'reload' && (
+                  <button
+                    type="button"
+                    onClick={() => settleConfirmation('reload')}
+                    className="is-destructive"
+                  >
+                    {i18nService.t('coworkFilePreviewReload')}
+                  </button>
+                )}
               </div>
             </div>
           </Modal>
@@ -915,12 +1026,15 @@ const FilePreviewDrawer = forwardRef<FilePreviewDrawerHandle, FilePreviewDrawerP
         isObscured={props.isObscured}
         embedded={props.embedded}
       />
-    ) : props.preview.kind === 'unsupported' ? (
+    ) : props.preview.kind === 'unsupported' || (
+      props.preview.kind === UNSUPPORTED_ENCODING_PREVIEW_KIND && !isLocalHtmlFilePath(props.preview.filePath)
+    ) ? (
       <UnsupportedFilePreview
         filePath={props.preview.filePath}
         onClose={props.onClose}
         isObscured={props.isObscured}
-        readOnly
+        readOnly={props.preview.kind === 'unsupported'}
+        unsupportedEncoding={props.preview.kind === UNSUPPORTED_ENCODING_PREVIEW_KIND}
       />
     ) : isBrowserFilePreview(props.preview) ? (
       <BrowserFilePreviewPanel

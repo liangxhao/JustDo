@@ -18,7 +18,17 @@ const output = fs.mkdtempSync(path.join(artifacts, 'integration-'));
     alias: { '@app-plugin/sdk/browser-runtime': path.join(fixture, 'appPluginRuntime.ts') },
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
     logOverride: { 'empty-import-meta': 'silent' },
-    loader: { '.ttf': 'file', '.woff': 'file', '.woff2': 'file', '.png': 'file', '.webp': 'file' },
+    loader: { '.ttf': 'file', '.woff': 'file', '.woff2': 'file', '.png': 'file', '.webp': 'file', '.md': 'text' },
+    plugins: [{
+      name: 'inline-monaco-css',
+      setup(builder) {
+        builder.onLoad({ filter: /[\\/]monaco-editor[\\/]min[\\/]vs[\\/]editor[\\/]editor\.main\.css$/ }, args => {
+          if (args.suffix === '?inline') {
+            return { contents: fs.readFileSync(args.path, 'utf8'), loader: 'text' };
+          }
+        });
+      },
+    }],
   });
   // Generate the production utilities, including tab sizing and focus styles;
   // an incomplete CSS fixture can change whether the overflow control exists.

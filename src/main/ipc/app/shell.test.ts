@@ -492,6 +492,81 @@ test('returns a structured unsupported result for a non-previewable file', async
   });
 });
 
+test('opens a legacy-encoded text file without decoding it or issuing an edit token', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-encoding-'));
+  temporaryDirectories.push(directory);
+  const filePath = path.join(directory, 'notes.txt');
+  const original = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+  fs.writeFileSync(filePath, original);
+
+  await expect(readPreviewFile(filePath)).resolves.toEqual({
+    success: true, kind: 'unsupported-encoding', filePath,
+  });
+  expect(fs.readFileSync(filePath)).toEqual(original);
+});
+
+test('preserves a UTF-8 BOM and hashes the saved bytes including the marker', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-encoding-'));
+  temporaryDirectories.push(directory);
+  const filePath = path.join(directory, 'notes.txt');
+  fs.writeFileSync(filePath, '\ufeff当前内容\ufffd');
+  const preview = await readPreviewFile(filePath);
+  if (!preview.success || !('editToken' in preview)) throw new Error('Expected a text preview');
+  expect(preview.content).toBe('当前内容\ufffd');
+
+  const result = await writePreviewFile({
+    content: '修改后', editToken: preview.editToken, expectedVersion: preview.version,
+  });
+
+  const saved = Buffer.from('\ufeff修改后');
+  expect(fs.readFileSync(filePath)).toEqual(saved);
+  expect(result).toEqual({ success: true, version: createPreviewFileVersion(saved) });
+});
+
+test('keeps a disk version that became non-UTF-8 after opening for editing', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-encoding-'));
+  temporaryDirectories.push(directory);
+  const filePath = path.join(directory, 'notes.txt');
+  fs.writeFileSync(filePath, 'original');
+  const ownerId = 11;
+  const preview = await readPreviewFile(filePath, undefined, ownerId);
+  if (!preview.success || !('editToken' in preview)) throw new Error('Expected a text preview');
+  const request = { editToken: preview.editToken, expectedVersion: preview.version };
+  await expect(authorizePreviewFileEdit(request, { ownerId })).resolves.toEqual({ success: true });
+  const external = Buffer.from([0xff, 0xfe, 0x41, 0x00]);
+  fs.writeFileSync(filePath, external);
+
+  await expect(authorizePreviewFileEdit(request, { ownerId })).resolves.toEqual({
+    success: false, unsupportedEncoding: true,
+  });
+  await expect(writePreviewFile({ ...request, content: 'draft' }, {
+    ownerId,
+    resolveConflict: async () => 'overwrite',
+  })).resolves.toEqual({ success: false, unsupportedEncoding: true });
+  expect(fs.readFileSync(filePath)).toEqual(external);
+});
+
+test('preserves a new disk version written during overwrite confirmation', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-conflict-'));
+  temporaryDirectories.push(directory);
+  const filePath = path.join(directory, 'notes.txt');
+  fs.writeFileSync(filePath, 'original');
+  const preview = await readPreviewFile(filePath);
+  if (!preview.success || !('editToken' in preview)) throw new Error('Expected a text preview');
+  fs.writeFileSync(filePath, 'first external change');
+
+  const request = { content: 'draft', editToken: preview.editToken, expectedVersion: preview.version };
+  const result = await writePreviewFile(request, {
+    resolveConflict: async () => {
+      fs.writeFileSync(filePath, 'second external change');
+      return 'overwrite';
+    },
+  });
+
+  expect(result).toEqual({ success: false, conflict: true });
+  expect(fs.readFileSync(filePath, 'utf8')).toBe('second external change');
+});
+
 test('prepares a PDF larger than the text limit as an original file URL without text or edit grants', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-preview-'));
   temporaryDirectories.push(directory);

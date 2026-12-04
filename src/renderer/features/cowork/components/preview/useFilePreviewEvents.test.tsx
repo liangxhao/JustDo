@@ -207,6 +207,24 @@ test('unavailable file apps preserve the ordinary unsupported-file preview', asy
   expect(result.current.unsupportedFilePreviews).toEqual(['E:/预算.xlsx']);
 });
 
+test('reuses the encoding notice tab and leaves system opening to the user', async () => {
+  const preview = { kind: 'unsupported-encoding', filePath: 'E:/legacy.txt' };
+  const readPreviewFile = vi.fn().mockResolvedValue({ success: true, ...preview });
+  const openPath = vi.fn();
+  vi.stubGlobal('electron', { shell: { readPreviewFile, openPath } });
+  const { result } = renderHook(() => usePreviewHarness());
+
+  for (const openUnsupportedInSystem of [true, false]) {
+    await act(async () => result.current.openFilePreview({
+      filePath: preview.filePath, openUnsupportedInSystem,
+    }));
+  }
+
+  expect(result.current.filePreviews).toEqual([preview]);
+  expect(readPreviewFile).toHaveBeenCalledOnce();
+  expect(openPath).not.toHaveBeenCalled();
+});
+
 test.each([
   ['tree', 'pdf'],
   ['message', 'pdf'],

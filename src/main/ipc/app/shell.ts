@@ -1,3 +1,5 @@
+import { isUtf8 } from 'node:buffer';
+
 import crypto from 'crypto';
 import { dialog, ipcMain, type IpcMainInvokeEvent, Menu, shell } from 'electron';
 import fs from 'fs';
@@ -14,6 +16,7 @@ import {
   getBrowserFilePreviewKind,
   getPreviewableFileExtension,
   MAX_PREVIEW_FILE_BYTES,
+  UNSUPPORTED_ENCODING_PREVIEW_KIND,
   type WorkspaceDirectoryListResult,
 } from '../../../shared/preview/filePreview';
 import {
@@ -101,6 +104,10 @@ export const createPreviewFileVersion = (content: Buffer | string): string =>
 
 const PREVIEW_EDIT_GRANT_TTL_MS = 30 * 60 * 1000;
 const MAX_PREVIEW_EDIT_GRANTS = 128;
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+const hasUtf8Bom = (content: Buffer): boolean =>
+  content.subarray(0, UTF8_BOM.length).equals(UTF8_BOM);
 
 interface PreviewFileIdentity {
   dev: number;
@@ -333,7 +340,7 @@ const inspectPreviewFile = async (filePath: string): Promise<InspectedPreviewFil
 
 const replacePreviewFileAtomically = async (
   filePath: string,
-  content: string,
+  content: Buffer,
   expected: InspectedPreviewFile,
 ): Promise<{ conflict: boolean; identity?: PreviewFileIdentity; version?: string }> => {
   const directory = path.dirname(filePath);
@@ -347,7 +354,7 @@ const replacePreviewFileAtomically = async (
     const temporaryHandle = await fs.promises.open(temporaryPath, 'wx', expected.mode & 0o777);
     temporaryCreated = true;
     try {
-      await temporaryHandle.writeFile(content, 'utf8');
+      await temporaryHandle.writeFile(content);
       await temporaryHandle.sync();
     } finally {
       await temporaryHandle.close();
@@ -411,6 +418,9 @@ export const readPreviewFile = async (
     if (!isFileIdentityEqual(toFileIdentity(requestedStats), inspected.identity)) {
       return { success: false, error: 'Preview file changed while opening' };
     }
+    if (!isUtf8(inspected.content)) {
+      return { success: true, kind: UNSUPPORTED_ENCODING_PREVIEW_KIND, filePath: canonicalPath };
+    }
     pruneExpiredPreviewEditGrants();
     if (previewEditGrants.size >= MAX_PREVIEW_EDIT_GRANTS) {
       const disposableGrant = [...previewEditGrants].find(([, grant]) => !grant.wasAuthorized);
@@ -431,7 +441,7 @@ export const readPreviewFile = async (
     });
     return {
       success: true,
-      content: inspected.content.toString('utf8'),
+      content: inspected.content.toString('utf8', hasUtf8Bom(inspected.content) ? UTF8_BOM.length : 0),
       editToken,
       filePath: canonicalPath,
       version: inspected.version,
@@ -476,6 +486,7 @@ export const authorizePreviewFileEdit = async (
     }
 
     const current = await inspectPreviewFile(grant.filePath);
+    if (!isUtf8(current.content)) return { success: false, unsupportedEncoding: true };
     if (
       !isFileIdentityEqual(current.identity, grant.identity) ||
       current.version !== grant.version
@@ -514,7 +525,8 @@ export const writePreviewFile = async (
     ) {
       return { success: false, error: 'Invalid preview file write request' };
     }
-    if (Buffer.byteLength(request.content, 'utf8') > MAX_PREVIEW_FILE_BYTES) {
+    const draftBytes = Buffer.byteLength(request.content, 'utf8');
+    if (draftBytes > MAX_PREVIEW_FILE_BYTES) {
       return { success: false, tooLarge: true, error: 'Preview file is too large' };
     }
 
@@ -534,7 +546,8 @@ export const writePreviewFile = async (
       return { success: false, conflict: true };
     }
 
-    let current = await inspectPreviewFile(grant.filePath);
+    const current = await inspectPreviewFile(grant.filePath);
+    if (!isUtf8(current.content)) return { success: false, unsupportedEncoding: true };
     const changedExternally =
       !isFileIdentityEqual(current.identity, grant.identity) || current.version !== grant.version;
     if (changedExternally) {
@@ -545,15 +558,20 @@ export const writePreviewFile = async (
         return { success: false, conflict: true, reload: true };
       }
       if (decision !== 'overwrite') return { success: false, conflict: true };
-      current = await inspectPreviewFile(grant.filePath);
     }
 
-    const replaced = await replacePreviewFileAtomically(grant.filePath, request.content, current);
+    const preserveBom = hasUtf8Bom(current.content);
+    if (preserveBom && draftBytes + UTF8_BOM.length > MAX_PREVIEW_FILE_BYTES) {
+      return { success: false, tooLarge: true, error: 'Preview file is too large' };
+    }
+    const draft = Buffer.from(request.content, 'utf8');
+    const output = preserveBom ? Buffer.concat([UTF8_BOM, draft]) : draft;
+    const replaced = await replacePreviewFileAtomically(grant.filePath, output, current);
     if (
       replaced.conflict ||
       !replaced.identity ||
       !replaced.version ||
-      replaced.version !== createPreviewFileVersion(request.content)
+      replaced.version !== createPreviewFileVersion(output)
     ) {
       return { success: false, conflict: true };
     }

@@ -46,6 +46,7 @@ const imagePath = 'E:/work/image.png';
 const unsupportedPath = 'E:/work/archive.zip';
 const shell = {
   authorizePreviewFileEdit: vi.fn(),
+  readPreviewFile: vi.fn(),
   revokePreviewFileEdit: vi.fn(),
   writePreviewFile: vi.fn(),
   showItemInFolder: vi.fn(),
@@ -134,6 +135,7 @@ beforeEach(() => {
   i18nService.setLanguage('en', { persist: false });
   vi.clearAllMocks();
   shell.authorizePreviewFileEdit.mockResolvedValue({ success: true });
+  shell.readPreviewFile.mockReset();
   shell.revokePreviewFileEdit.mockResolvedValue({ success: true });
   shell.writePreviewFile.mockResolvedValue({ success: true, version: 'v2' });
   shell.showItemInFolder.mockResolvedValue({ success: true });
@@ -203,6 +205,63 @@ it('keeps the HTML draft in the editor when saving before preview fails', async 
   expect((screen.getByRole('textbox', { name: 'File editor' }) as HTMLTextAreaElement).value).toBe(
     '<h1>Unsaved page</h1>',
   );
+});
+
+it('keeps the native preview available for HTML encoded outside UTF-8', () => {
+  render(<FilePreviewDrawer preview={{ kind: 'unsupported-encoding', filePath: 'E:/work/page.html' }} onClose={() => undefined} />);
+  expect(screen.getByTestId('html-rendered-preview')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toContain('Source editing requires UTF-8.');
+  expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+  expect(shell.authorizePreviewFileEdit).not.toHaveBeenCalled();
+});
+
+it.each([
+  { choice: 'Cancel', expectedDraft: '# My draft', diskReads: 0 },
+  { choice: 'Reload', expectedDraft: '# Disk version', diskReads: 1 },
+])('resolves a reauthorization reload with $choice', async ({ choice, expectedDraft, diskReads }) => {
+  shell.authorizePreviewFileEdit
+    .mockResolvedValueOnce({ success: true })
+    .mockResolvedValueOnce({ success: false, conflict: true, reload: true });
+  shell.writePreviewFile.mockResolvedValue({ success: false, unauthorized: true });
+  shell.readPreviewFile.mockResolvedValue({
+    success: true, filePath: textPath, content: '# Disk version', editToken: 'disk-grant', version: 'v2',
+  });
+  render(<PreviewHarness />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const editor = (await screen.findByRole('textbox', { name: 'File editor' })) as HTMLTextAreaElement;
+  fireEvent.change(editor, { target: { value: '# My draft' } });
+  const save = screen.getByRole('button', { name: 'Save (Ctrl/Cmd+S)' });
+  await act(async () => fireEvent.click(save));
+  fireEvent.click(save);
+
+  const dialog = await screen.findByRole('dialog', { name: 'Reload the version on disk?' });
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: choice })));
+
+  expect(editor.value).toBe(expectedDraft);
+  expect(shell.readPreviewFile).toHaveBeenCalledTimes(diskReads);
+});
+
+it('keeps edits made after the user chose to reload on a save conflict', async () => {
+  shell.writePreviewFile.mockResolvedValueOnce({ success: false, conflict: true, reload: true });
+  let finishRead!: (value: object) => void;
+  shell.readPreviewFile.mockReturnValue(new Promise(resolve => { finishRead = resolve; }));
+  render(<PreviewHarness />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const editor = (await screen.findByRole('textbox', { name: 'File editor' })) as HTMLTextAreaElement;
+  fireEvent.change(editor, { target: { value: '# My draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save (Ctrl/Cmd+S)' }));
+  await waitFor(() => expect(shell.readPreviewFile).toHaveBeenCalledWith(textPath));
+  fireEvent.change(editor, { target: { value: '# Edited during reload' } });
+  await act(async () => finishRead({
+    success: true, filePath: textPath, content: '# Disk content', editToken: 'new-grant', version: 'v2',
+  }));
+
+  expect(editor.value).toBe('# Edited during reload');
+  expect(shell.revokePreviewFileEdit).toHaveBeenCalledWith('new-grant');
+  fireEvent.click(screen.getByRole('button', { name: 'Save (Ctrl/Cmd+S)' }));
+  await waitFor(() => expect(shell.writePreviewFile).toHaveBeenLastCalledWith({
+    content: '# Edited during reload', editToken: 'text-grant', expectedVersion: 'v1',
+  }));
 });
 
 it('keeps the active file actions beside its path while retaining drafts across tabs and tree visibility', async () => {

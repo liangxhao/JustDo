@@ -174,6 +174,13 @@ export const getBrowserFilePreviewKind = (filePath: string): BrowserFilePreviewK
 export const isBrowserFilePreview = (value: { kind?: string }): value is BrowserFilePreview =>
   value.kind === 'pdf' || value.kind === 'audio' || value.kind === 'video';
 
+export const UNSUPPORTED_ENCODING_PREVIEW_KIND = 'unsupported-encoding';
+
+export interface UnsupportedEncodingFilePreview {
+  kind: typeof UNSUPPORTED_ENCODING_PREVIEW_KIND;
+  filePath: string;
+}
+
 export type FilePreviewReadResult =
   | {
       success: true;
@@ -184,6 +191,7 @@ export type FilePreviewReadResult =
       version: string;
     }
   | ({ success: true } & BrowserFilePreview)
+  | ({ success: true } & UnsupportedEncodingFilePreview)
   | {
       success: false;
       error?: string;
@@ -212,6 +220,7 @@ export type FilePreviewEditAuthorizationResult =
       notFound?: boolean;
       reload?: boolean;
       tooLarge?: boolean;
+      unsupportedEncoding?: boolean;
     };
 
 export type FilePreviewWriteResult =
@@ -227,6 +236,7 @@ export type FilePreviewWriteResult =
       reload?: boolean;
       tooLarge?: boolean;
       unauthorized?: boolean;
+      unsupportedEncoding?: boolean;
     };
 
 export function getPreviewableFileExtension(filePath: string): PreviewableFileExtension | null {

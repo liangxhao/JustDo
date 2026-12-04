@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld('electron', {
     onStatus: listener => listen('probe:terminal:status', listener),
     onExit: listener => listen('probe:terminal:exit', listener),
   },
+  shell: {
+    authorizePreviewFileEdit: () => Promise.resolve({ success: true }),
+    revokePreviewFileEdit: () => Promise.resolve({ success: true }),
+    writePreviewFile: value => ipcRenderer.invoke('probe:file:write', value),
+  },
   workspaceWindow: {
     getWindowState: generation => ipcRenderer.invoke(prefix + 'getWindowState', generation),
     control: (generation, action, position) =>

@@ -2,6 +2,7 @@ import {
   getBrowserFilePreviewKind,
   getPreviewableFileExtension,
   isBrowserFilePreview,
+  UNSUPPORTED_ENCODING_PREVIEW_KIND,
 } from '@shared/preview/filePreview';
 import {
   type Dispatch,
@@ -200,10 +201,11 @@ export function useFilePreviewEvents({
       }
       const mismatchedPath = detail.managed && result.success &&
         result.filePath !== detail.managed.filePath;
+      const editToken = result.success && 'editToken' in result ? result.editToken : null;
       if (!requestIsCurrent() || mismatchedPath) {
-        if (result.success && !isBrowserFilePreview(result)) {
+        if (editToken) {
           void window.electron.shell
-            .revokePreviewFileEdit(result.editToken)
+            .revokePreviewFileEdit(editToken)
             .catch((): undefined => undefined);
         }
         return false;
@@ -214,9 +216,9 @@ export function useFilePreviewEvents({
           preview => fileDisplayTabId(preview.filePath) === resolvedTabId,
         );
         if (duplicate) {
-          if (!isBrowserFilePreview(result)) {
+          if (editToken) {
             void window.electron.shell
-              .revokePreviewFileEdit(result.editToken)
+              .revokePreviewFileEdit(editToken)
               .catch((): undefined => undefined);
           }
           if (detail.keepWorkspaceFilesOpen === false) setIsWorkspaceFilesOpen(false);
@@ -230,12 +232,14 @@ export function useFilePreviewEvents({
               filePath: result.filePath,
               url: result.url,
             }
-          : {
-              content: result.content,
-              editToken: result.editToken,
-              filePath: result.filePath,
-              version: result.version,
-            };
+          : result.kind === UNSUPPORTED_ENCODING_PREVIEW_KIND
+            ? { kind: result.kind, filePath: result.filePath }
+            : {
+                content: result.content,
+                editToken: result.editToken,
+                filePath: result.filePath,
+                version: result.version,
+              };
         setFilePreviews(current => [...current, preview]);
         if (isBrowserFilePreview(result) || getPreviewableFileExtension(result.filePath)) {
           setUnsupportedFilePreviews(current =>
