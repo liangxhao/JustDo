@@ -527,6 +527,7 @@ async function createNativeRuntimeFixture({
       env: { ...env },
       openclawEntry: path.join(runtime, 'openclaw.mjs'),
     }),
+    buildOutboundProxyEnvironment: inherited => inherited,
     startGateway: () => lifecycle('start'),
     stopGateway: () => lifecycle('stop'),
     restartGateway: () => lifecycle('restart'),

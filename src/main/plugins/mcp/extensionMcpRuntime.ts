@@ -1,16 +1,22 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
+import { buildTrustedCertificatePreload } from '../../core/network/trustedCertificates';
 import { requireOpenClawCliExecutable } from '../../openclaw/runtime/launch/cliNodeRuntime';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 
 const OUTPUT_PREFIX = 'JUSTDO_EXTENSION_MCP=';
+const PROBE_PROXY_ENV = 'MCP_PROBE_PROXY_ENV';
+const PROBE_PROXY_KEYS = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'NODE_EXTRA_CA_CERTS'] as const;
 
 // Use native metadata, ownership and transports without loading plugin entry modules.
 export const EXTENSION_MCP_SCRIPT = String.raw`
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+const proxyEnvironment = process.env.${PROBE_PROXY_ENV};
+delete process.env.${PROBE_PROXY_ENV};
 const dist = path.join(process.cwd(), 'dist');
 const files = fs.readdirSync(dist);
 const load = async (prefix, name) => {
@@ -131,10 +137,17 @@ async function runServerOperation() {
       const redacted = definition ? redact(wrap(definition), hints).mcp.servers[name] : null;
       process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(redacted));
     } else {
-      if (!definition || !resolveTransport(name, definition, { logWarnings: false })) throw new Error('Extension MCP transport is unsupported');
+      const transport = definition && resolveTransport(name, definition, { logWarnings: false });
+      if (!transport) throw new Error('Extension MCP transport is unsupported');
       const preparation = loaded.prepareDataDirsByServer?.[name] ??
         (definition === bundle.config.mcpServers[name] ? bundle.prepareDataDirsByServer?.[name] : undefined);
       const { createSessionMcpRuntime } = await import(pathToFileURL(path.join(dist, 'agents/agent-bundle-mcp-runtime.js')).href);
+      // Native config is resolved above using inherited env. Only this HTTP test gets the proxy capability.
+      if (mode === 'probe' && transport.kind === 'http' && proxyEnvironment) {
+        Object.assign(process.env, JSON.parse(proxyEnvironment));
+        const require = createRequire(pathToFileURL(path.join(process.cwd(), 'package.json')));
+        ${buildTrustedCertificatePreload()}
+      }
       // Explicit diagnostics use an isolated native connection, without changing saved enablement.
       const runtime = createSessionMcpRuntime({ sessionId: 'justdo-extension-mcp-probe', workspaceDir, cfg,
         loaded: { mcpServers: { [name]: { ...definition, connectionTimeoutMs: 8000, requestTimeoutMs: 3000 } },
@@ -207,13 +220,20 @@ export const runExtensionMcpOperation = async <T>(
   runner: ExtensionMcpCommandRunner = runCommand,
 ): Promise<T> => {
   const cli = await manager.buildCliEnvironment();
+  const env = Object.fromEntries(Object.entries(cli.env).filter(([key]) => key.toUpperCase() !== PROBE_PROXY_ENV));
+  if (mode === 'probe') {
+    const network = manager.buildOutboundProxyEnvironment(cli.env);
+    if (network.HTTP_PROXY !== cli.env.HTTP_PROXY) {
+      env[PROBE_PROXY_ENV] = JSON.stringify(Object.fromEntries(PROBE_PROXY_KEYS.map(key => [key, network[key]])));
+    }
+  }
   const result = await runner(
     requireOpenClawCliExecutable(cli.env),
     ['--input-type=module', '-e', EXTENSION_MCP_SCRIPT],
     {
       cwd: cli.runtimeRoot,
       env: {
-        ...cli.env,
+        ...env,
         ELECTRON_RUN_AS_NODE: '1',
         JUSTDO_EXTENSION_MCP_MODE: mode,
         JUSTDO_EXTENSION_MCP_ID: id,

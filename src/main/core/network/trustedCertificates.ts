@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { isIP } from 'net';
 import path from 'path';
 import tls from 'tls';
 
@@ -23,6 +24,17 @@ const originalTrustEnv: TrustEnvSnapshot = TRUST_ENV_KEYS.reduce((acc, key) => {
   acc[key] = process.env[key];
   return acc;
 }, {} as TrustEnvSnapshot);
+
+/** Keeps the TLS identity tied to the HTTPS target when its proxy tunnel has no SNI. */
+export const getProxiedTlsIdentityOptions = (
+  target: URL,
+): Pick<tls.ConnectionOptions, 'checkServerIdentity'> => {
+  const hostname = target.hostname.replace(/^\[|\]$/g, '');
+  if (target.protocol !== 'https:' || !isIP(hostname)) return {};
+  return {
+    checkServerIdentity: (_hostname, certificate) => tls.checkServerIdentity(hostname, certificate),
+  };
+};
 
 const uniqueCertificates = (certs: readonly string[]): string[] => {
   const seen = new Set<string>();

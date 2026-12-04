@@ -1914,6 +1914,80 @@ test.skipIf(!NON_LOOPBACK_IPV4)(
   },
 );
 
+test('verifies the target IP certificate when forwarding HTTPS through a fixed upstream proxy', async () => {
+  const targetIp = '192.0.2.10';
+  const wrongIp = '192.0.2.11';
+  const port = 443;
+  const userInfoPath = writeUserInfo('{}');
+  const directory = path.dirname(userInfoPath);
+  const upstreamCaDir = path.join(directory, 'upstream-ca');
+  const upstreamCa = await new Promise<CA>((resolve, reject) => {
+    CA.create(upstreamCaDir, (error: Error | null, ca: CA) => error ? reject(error) : resolve(ca));
+  });
+  const serverCertificate = await new Promise<{ cert: string; key: string }>(resolve => {
+    upstreamCa.generateServerCertificateKeys(targetIp, (cert: string, key: string) => resolve({ cert, key }));
+  });
+  const upstreamRoot = fs.readFileSync(path.join(upstreamCaDir, 'certs', 'ca.pem'), 'utf8');
+  const originalTrust = tls.getCACertificates('default');
+  const receivedHeaders: Array<string | string[] | undefined> = [];
+  const captured = https.createServer(serverCertificate, (request, response) => {
+    receivedHeaders.push(request.headers['x-test-header']);
+    response.end('ok');
+  });
+  const upstream = http.createServer();
+  const sockets = new Set<net.Socket>();
+  upstream.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  upstream.on('connect', (_request, socket, head) => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head.length > 0) socket.unshift(head);
+    captured.emit('connection', socket);
+  });
+  const outboundProxy = new OutboundHeaderProxy({
+    enabled: true,
+    groups: [{
+      baseUrlWhitelist: [`https://${targetIp}/protected`, `https://${wrongIp}/protected`],
+      headerNames: [{ name: 'X-Test-Header', value: 'fixture' }],
+    }],
+  }, undefined, userInfoPath, path.join(directory, 'ca'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  try {
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const address = upstream.address() as net.AddressInfo;
+    setFixedProxyUrl(`http://127.0.0.1:${address.port}`);
+    tls.setDefaultCACertificates([...originalTrust, upstreamRoot]);
+    await outboundProxy.start();
+    const env = outboundProxy.buildGatewayEnvironment({});
+    const proxyUrl = new URL(env.HTTPS_PROXY!);
+    const authorization = `Basic ${Buffer.from(`${proxyUrl.username}:${proxyUrl.password}`).toString('base64')}`;
+    const ca = fs.readFileSync(env.NODE_EXTRA_CA_CERTS!, 'utf8');
+
+    expect(await requestThroughHttpsProxy(proxyUrl, targetIp, port, authorization, ca)).toBe(200);
+    expect(await requestThroughHttpsProxy(proxyUrl, wrongIp, port, authorization, ca)).toBe(504);
+    expect(receivedHeaders).toEqual(['fixture']);
+
+    const mainResponse = await mainProcessMcpProbeFetch(`https://${targetIp}/protected`);
+    expect(await mainResponse.text()).toBe('ok');
+    await expect(mainProcessMcpProbeFetch(`https://${wrongIp}/protected`)).rejects.toMatchObject({
+      code: 'ERR_TLS_CERT_ALTNAME_INVALID',
+    });
+    expect(receivedHeaders).toHaveLength(2);
+  } finally {
+    outboundProxy.stop();
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    tls.setDefaultCACertificates(originalTrust);
+    setFixedProxyUrl(null);
+    error.mockRestore();
+    warn.mockRestore();
+  }
+});
+
 test.skipIf(!NON_LOOPBACK_IPV4)(
   'injects headers into all three first concurrent HTTPS requests',
   async () => {

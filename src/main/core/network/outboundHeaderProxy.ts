@@ -8,6 +8,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import net from 'net';
 import path from 'path';
 import { type Duplex, PassThrough } from 'stream';
+import type { ConnectionOptions } from 'tls';
 import type WebSocket from 'ws';
 
 import { OutboundCookieRefreshStatus, type OutboundHeaderPolicyView } from '../../../shared/network/network';
@@ -42,7 +43,7 @@ import {
   resolveSystemProxyUrl,
   shouldBypassProxyForUrl,
 } from './systemProxy';
-import { buildOutboundHeaderTrustedCaBundle } from './trustedCertificates';
+import { buildOutboundHeaderTrustedCaBundle, getProxiedTlsIdentityOptions } from './trustedCertificates';
 
 const LOOPBACK_HOST = '127.0.0.1';
 const CA_DIRECTORY_NAME = 'outbound-header-proxy';
@@ -292,6 +293,7 @@ type ProxyRequestContext = {
     path?: string;
     headers?: Record<string, string | string[] | undefined>;
     agent?: unknown;
+    checkServerIdentity?: ConnectionOptions['checkServerIdentity'];
   };
 };
 
@@ -468,6 +470,7 @@ const applyUpstreamProxyForRequest = async (
     if (proxyProtocol !== 'http:' && proxyProtocol !== 'https:') {
       throw new Error(`Unsupported upstream proxy for HTTPS: ${proxyProtocol}`);
     }
+    Object.assign(context.proxyToServerRequestOptions, getProxiedTlsIdentityOptions(new URL(requestUrl)));
     context.proxyToServerRequestOptions.agent = new HttpsProxyAgent(upstreamProxyUrl);
     return;
   }

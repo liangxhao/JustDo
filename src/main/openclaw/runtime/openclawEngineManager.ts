@@ -766,6 +766,10 @@ export class OpenClawEngineManager extends EventEmitter {
     listener?.(this.gatewayPort ?? this.readGatewayPort());
   }
 
+  buildOutboundProxyEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    return this.buildNetworkEnvironment(env);
+  }
+
   async buildCliEnvironment(
     options: OpenClawCliEnvironmentOptions = {},
   ): Promise<OpenClawCliEnvironment> {
@@ -1110,7 +1114,7 @@ export class OpenClawEngineManager extends EventEmitter {
     );
     const token = cliEnvironment.token;
     const port = cliEnvironment.port;
-    const env = this.buildNetworkEnvironment(cliEnvironment.env);
+    const env = this.buildOutboundProxyEnvironment(cliEnvironment.env);
     const gatewayEnv = buildGatewayLaunchEnvironment(env, {
       stateDir: this.stateDir,
     });

@@ -17,6 +17,7 @@ import {
 } from './outboundHeaderProxy';
 import { ResponseLimitError } from './responseLimitError';
 import { getFixedProxyUrl, isSystemProxyEnabled, resolveSystemProxyUrl } from './systemProxy';
+import { getProxiedTlsIdentityOptions } from './trustedCertificates';
 
 const resolveConfiguredProxy = async (requestUrl: string): Promise<string | null> => {
   const fixedProxyUrl = getFixedProxyUrl();
@@ -208,6 +209,7 @@ export const mainProcessStreamingFetch = async (
         headers: Object.fromEntries(requestHeaders.entries()),
         agent,
         signal,
+        ...getProxiedTlsIdentityOptions(url),
       },
       response => {
         response.once('close', destroyAgent);

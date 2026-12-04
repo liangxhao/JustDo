@@ -215,7 +215,8 @@ HTTP 与 HTTPS 不互相授权。默认端口按协议规范化；例如 `http:/
 | 会话标题生成                                       | 是       | Main 进程按同一规则直接注入                  |
 | 设置页模型列表发现                                 | 是       | Main 校验用途、method 和 endpoint 后直接注入 |
 | 设置页模型连接测试                                 | 是       | Main 重建固定的 `Hi` 测试请求后直接注入      |
-| MCP 连接测试                                       | 是       | Main 的 MCP probe transport 直接注入         |
+| 产品管理的 MCP 连接测试                             | 是       | Main 的 MCP probe transport 直接注入         |
+| 扩展自带的 HTTP(S) MCP 连接测试                     | 是       | 选中的原生 HTTP(S) 探测经过 Gateway 出站代理  |
 | 普通 Renderer `api.fetch`                          | 否       | 通用 IPC 不具备注入能力                      |
 | 应用中其他未显式接入的 Main 请求                   | 否       | 不做全局 `fetch` 修改                        |
 | 浏览器、终端或其他外部程序                         | 否       | 不修改系统全局代理                           |
@@ -224,7 +225,7 @@ HTTP 与 HTTPS 不互相授权。默认端口按协议规范化；例如 `http:/
 是否注入最终仍取决于：全局 `enabled`、Extension 是否安装并启用、URL 是否命中、Header 名称是否合法，
 以及 `user_info.json` 是否包含对应值。
 
-上表中的“MCP 连接测试”是 Main 进程的测试入口。MCP 或其他能力在 Gateway 内实际运行后，如果其
+MCP 或其他能力在 Gateway 内实际运行后，如果其
 HTTP(S) 请求经过 Gateway 网络环境，仍按第一行的本地代理规则处理。
 
 ## 6. 本地代理是否生效
@@ -236,7 +237,7 @@ HTTP(S) 请求经过 Gateway 网络环境，仍按第一行的本地代理规则
 - HTTP 和 HTTPS 都经过该代理；HTTPS 由应用管理的本地 CA 完成代理所需的证书处理。
 - 如果用户配置了系统代理或应用上游代理，本地代理会继续按现有代理策略转发。
 - Gateway 发生重定向时，每个新请求都会重新按目标 URL 匹配；未命中的目标不会获得这些 Header。
-- 标题生成、模型测试和 MCP 测试不绕行本地代理，而是在 Main 进程使用相同 matcher 直接注入，避免代理递归。
+- 标题生成、模型测试和产品管理的 MCP 测试在 Main 进程使用相同 matcher 直接注入，避免代理递归。
 
 某个子进程如果主动忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 或证书环境变量，则不能保证它的
 请求经过本地代理。

@@ -50,7 +50,7 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     !['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE'].includes(key.toUpperCase())));
   Object.assign(env, { OPENCLAW_HOME: stateDir,
     OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath, JUSTDO_ELECTRON_PATH: executable });
-  const manager = { buildCliEnvironment: async () => ({ runtimeRoot, env }) };
+  const manager = { buildCliEnvironment: async () => ({ runtimeRoot, env }), buildOutboundProxyEnvironment: inherited => inherited };
   try {
     const adapterFile = path.join(stateDir, 'mcp-adapter.cjs');
     require('esbuild').buildSync({

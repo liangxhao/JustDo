@@ -21,13 +21,13 @@ OpenClaw Gateway、其支持的 tool 子进程，以及显式 opt-in 的 OpenCla
 - Gateway 进程树及显式 opt-in CLI 之外的其他程序；
 - 不匹配 URL 白名单的请求 Header 注入。
 
-Main 中少量确需相同 Header 的确定性调用（当前包括模型测试、会话标题生成与 MCP“测试”探测）应在调用点基于白名单显式注入，不得通过全局 `fetch` monkey patch。MCP 探测只为 probe transport 注入，普通 resource 读取不因此扩大策略范围；probe fetch 拒绝自动重定向，避免已注入 Header 被带到未重新匹配白名单的目标。
+Main 中少量确需相同 Header 的确定性调用（当前包括模型测试、会话标题生成与产品管理的 MCP“测试”）应在调用点基于白名单显式注入，不得通过全局 `fetch` monkey patch。Main 的 MCP 探测拒绝自动重定向，避免已注入 Header 被带到未重新匹配白名单的目标。扩展 MCP 的测试由隔离的原生运行时执行，解析出选中的 HTTP(S) 连接后才接入 Gateway 出站代理，由代理逐跳匹配。普通资源读取、列表和 stdio 测试保留原有网络环境。
 Renderer 的通用 fetch IPC 默认不注入；模型 discovery/test 必须携带受限 purpose，Main 校验 HTTP
 method、允许的模型 endpoint、header 与 body，并重建固定的连接测试请求后才应用策略。
 
 ### 必须保持的约束
 
-1. 只有 Gateway generation 和显式 opt-in 的受管 CLI 获得本地 proxy URL、CA 和 capability。
+1. Gateway generation、显式 opt-in 的受管 CLI 和已解析的扩展 HTTP(S) 测试 transport 可以获得本地 proxy URL、CA 和 capability。
 2. 未认证的 loopback 客户端不能使用代理。
 3. 未命中完整 URL 白名单时绝不注入业务 Header。
 4. `Proxy-Authorization` 只用于本地/上游代理，不转发给目标服务。
@@ -314,6 +314,10 @@ Gateway 到本地代理是第一跳；本地代理到目标或企业代理是第
 
 固定上游 HTTP/HTTPS proxy 可用于普通请求和 CONNECT。PAC 的有序多候选、显式 DIRECT fallback、SOCKS 与复杂认证不能被单个 URL 完整表达，当前不应宣称支持。固定代理失败时也不能静默直连，除非配置语义明确允许。
 
+启用出站请求头代理时，在「通用 → 开发者模式 → 代理设置」配置的自定义代理用于第二跳转发。
+第二跳继续遵守 `NO_PROXY`，因此第一跳可能成功注入 Header，同时直连目标。HTTPS 抓包需要抓包代理
+对目标启用 TLS 解密，并让应用信任其 CA。HTTPS 目标使用 IP 地址时，CONNECT 隧道内的证书必须匹配目标 IP。
+
 本地代理在拨号前拒绝将自己的监听端口用作回环目标或上游地址，覆盖本机 IPv4 监听地址及其常见别名。发往已选上游的原始 CONNECT 直接拨号，避免 Node 的全局代理再套一跳。
 
 ## 6. 策略变化、失败与关闭
@@ -350,7 +354,7 @@ Main 请求入口同时读取同一份已激活快照。
 
 ### 失败处理
 
-标题生成、模型探测和 MCP 探测都拒绝自动重定向，避免任何已注入 Header 被带到第二个目标。
+标题生成、模型探测和 Main 的 MCP 探测都拒绝自动重定向。扩展 MCP 测试沿用原生重定向语义，出站代理按每次经过的请求 URL 匹配策略。
 
 失败处理策略：
 

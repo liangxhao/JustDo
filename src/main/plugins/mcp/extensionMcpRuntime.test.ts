@@ -12,7 +12,16 @@ test('passes a server identity as data and projects only the native result', asy
   const manager = {
     buildCliEnvironment: vi.fn(async () => ({
       runtimeRoot: 'runtime',
-      env: { JUSTDO_ELECTRON_PATH: '/bundled/node.exe' },
+      env: {
+        JUSTDO_ELECTRON_PATH: '/bundled/node.exe',
+        HTTP_PROXY: 'http://upstream.test:3128',
+        mcp_probe_proxy_env: 'inherited value',
+      },
+    })),
+    buildOutboundProxyEnvironment: vi.fn(() => ({
+      HTTP_PROXY: 'http://local-proxy.test:8000',
+      NODE_EXTRA_CA_CERTS: '/bundle.pem',
+      UNRELATED_VALUE: 'ignored',
     })),
   } as unknown as OpenClawEngineManager;
   const runner = vi.fn(async () => ({
@@ -29,6 +38,11 @@ test('passes a server identity as data and projects only the native result', asy
       cwd: 'runtime',
       env: {
         JUSTDO_ELECTRON_PATH: '/bundled/node.exe',
+        HTTP_PROXY: 'http://upstream.test:3128',
+        MCP_PROBE_PROXY_ENV: JSON.stringify({
+          HTTP_PROXY: 'http://local-proxy.test:8000',
+          NODE_EXTRA_CA_CERTS: '/bundle.pem',
+        }),
         ELECTRON_RUN_AS_NODE: '1',
         JUSTDO_EXTENSION_MCP_MODE: 'probe',
         JUSTDO_EXTENSION_MCP_ID: id,
