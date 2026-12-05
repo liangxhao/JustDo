@@ -2559,6 +2559,39 @@ describe('OpenClaw auth logout config sync', () => {
     );
   });
 
+  test('withdraws the final application model while preserving native routes and fallbacks', () => {
+    const external = {
+      api: 'openai-completions', apiKey: 'fixture-native-key', baseUrl: 'https://native.example.test/v1',
+      models: [{ id: 'native-model' }],
+    };
+    const managed = {
+      ...external,
+      apiKey: { source: 'file', provider: providerSecretFile.MANAGED_PROVIDER_SECRET_SOURCE, id: '/internal' },
+    };
+    const { configPath, sync } = createConfigurationFixture(false, 'local', {
+      models: { providers: { internal: managed, native: external } },
+      agents: {
+        defaults: { model: { primary: 'internal/native-model' } },
+        entries: {
+          main: { model: 'internal/native-model' },
+          reviewer: { model: { primary: ' Internal /native-model ', fallbacks: ['native/native-model'] } },
+          acp: { runtime: { type: 'acp' }, model: 'internal/native-model' },
+        },
+      },
+    });
+
+    expect(sync.sync('app-config-change', undefined, undefined, {
+      retiredLanguageProviderIds: new Set(['internal', 'native']),
+    })).toMatchObject({ ok: true, configChanged: true });
+
+    const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    expect(saved.models.providers).toEqual({ native: external });
+    expect(saved.agents.defaults).not.toHaveProperty('model');
+    expect(saved.agents.entries.main).not.toHaveProperty('model');
+    expect(saved.agents.entries.reviewer.model.primary).toBe('native/native-model');
+    expect(saved.agents.entries.acp.model).toBe('internal/native-model');
+  });
+
   test('minimal config uses a restricted fallback before model setup', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-minimal-policy-'));
     temporaryDirectories.push(directory);

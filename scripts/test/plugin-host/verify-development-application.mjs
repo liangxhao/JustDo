@@ -30,10 +30,12 @@ const require = createRequire(import.meta.url);
 const electronShutdown = require('../../electron/electron-shutdown.cjs');
 const { mainRuntimeReply, mainRuntimeTurns } = require('../openclaw/fixtures/main-agent-runtime-ui.cjs');
 const args = process.argv.slice(2);
+const modelSettingsHotReload = args.at(-1) === '--model-settings-hot-reload';
+if (modelSettingsHotReload) args.pop();
 const mainOpenCode = args.length === 4 && args[2] === '--main-runtime-opencode' ? args[3] : undefined;
 assert.ok(args.length === 0 ||
-  ((args.length === 2 || mainOpenCode) && args[0] === '--runtime' && args[1]),
-  'Use --runtime <prepared-runtime> [--main-runtime-opencode <absolute path to opencode.exe>]');
+  ((args.length === 2 || (mainOpenCode && !modelSettingsHotReload)) && args[0] === '--runtime' && args[1]),
+  'Use [--runtime <prepared-runtime>] [--model-settings-hot-reload | --main-runtime-opencode <absolute path to opencode.exe>]');
 if (mainOpenCode) assert.ok(
   path.isAbsolute(mainOpenCode) && path.basename(mainOpenCode).toLowerCase() === 'opencode.exe' &&
     fs.statSync(mainOpenCode).isFile(),
@@ -52,8 +54,10 @@ const gatewayReservation = createNetServer();
 await new Promise(resolve => gatewayReservation.listen(0, '127.0.0.1', resolve));
 const gatewayPort = gatewayReservation.address().port;
 await new Promise(resolve => net.close(resolve));
-const runtimeProjection = args.length
-  ? await projectDevelopmentRuntime({ repo, root, runtime: args[1] }) : undefined;
+const runtime = args[1] ?? (modelSettingsHotReload
+  ? path.join(repo, 'vendor', 'openclaw-runtime', 'current') : undefined);
+const runtimeProjection = runtime
+  ? await projectDevelopmentRuntime({ repo, root, runtime }) : undefined;
 const appRoot = runtimeProjection?.appRoot ?? repo;
 if (!runtimeProjection) prepareDevelopmentAppPlugins();
 if (mainOpenCode) {
@@ -94,7 +98,7 @@ await writeFile(
     update: { checkOnStart: false, auto: { enabled: false } },
     discovery: { mdns: { mode: 'off' } },
     models: { catalogRefresh: { enabled: false } },
-    gateway: { mode: 'local', bind: 'loopback', port: gatewayPort },
+    gateway: { mode: 'local', bind: 'loopback', ...(modelSettingsHotReload ? {} : { port: gatewayPort }) },
     plugins: { entries: Object.fromEntries(pluginManifests.map(({ id }) => [id, { enabled: true }])) },
   }),
 );
@@ -103,6 +107,14 @@ await writeFile(path.join(profile, 'openclaw/state/gateway-port.json'),
   JSON.stringify({ port: gatewayPort, updatedAt: Date.now() }));
 let model;
 let mainAgentRuntime;
+let completedIdentity;
+if (mainOpenCode || modelSettingsHotReload) {
+  const manifest = await readFile(path.join(runtimeProjection.runtimeRoot, 'runtime-patch-manifest.json'));
+  const runtimeVersion = JSON.parse(manifest).openclawVersion;
+  assert.equal(runtimeVersion, `v${runtimeProjection.runtimeVersion}`);
+  const { version: appVersion } = JSON.parse(await readFile(path.join(appRoot, 'package.json'), 'utf8'));
+  completedIdentity = { appVersion, runtimeVersion, runtimeBuildId: createHash('sha256').update(manifest).digest('hex') };
+}
 const modelCalls = { application: 0, external: 0 };
 const expectedPrompts = {
   application: [mainRuntimeTurns.openClawFirst, mainRuntimeTurns.openClawFollowUp],
@@ -115,10 +127,6 @@ if (mainOpenCode) {
   await Promise.all([home, appData, localAppData].map(directory => mkdir(directory)));
   const modelId = 'main-runtime-fixture';
   const providerId = 'fixture-local';
-  const manifest = await readFile(path.join(runtimeProjection.runtimeRoot, 'runtime-patch-manifest.json'));
-  const runtimeVersion = JSON.parse(manifest).openclawVersion;
-  assert.equal(runtimeVersion, `v${runtimeProjection.runtimeVersion}`);
-  const { version: appVersion } = JSON.parse(await readFile(path.join(appRoot, 'package.json'), 'utf8'));
   model = createHttpServer((request, response) => {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
     const route = pathname.startsWith('/external/') ? 'external' : 'application';
@@ -161,7 +169,6 @@ if (mainOpenCode) {
   const endpoint = `http://127.0.0.1:${model.address().port}`;
   mainAgentRuntime = {
     phase: 'initial', runtimeId: 'acp-opencode', home, appData, localAppData,
-    completedIdentity: { appVersion, runtimeVersion, runtimeBuildId: createHash('sha256').update(manifest).digest('hex') },
     configuredModel: {
       model: { defaultModel: modelId, defaultModelProvider: providerId, availableModels: [] },
       providers: { [providerId]: { enabled: true, identity: randomUUID(), displayName: 'Fixture OpenClaw',
@@ -178,12 +185,12 @@ if (mainOpenCode) {
 }
 const origin = `http://127.0.0.1:${port}`;
 const context = path.join(root, 'context.json');
+let modelSettingsProxy;
 const writeContext = () => writeFile(context, JSON.stringify({
   repo, root, appRoot, profile, origin, gatewayPort, resultFile, profileStore,
   pluginManifests, projectBaseline, bodyCompleteSignal: DEVELOPMENT_APPLICATION_BODY_COMPLETE,
-  runtimeProjection, mainAgentRuntime,
+  runtimeProjection, mainAgentRuntime, completedIdentity, modelSettingsProxyPort: modelSettingsProxy?.address().port,
 }));
-await writeContext();
 const guard = path.join(import.meta.dirname, 'block-public-network.cjs');
 Object.assign(process.env, {
   NODE_ENV: 'development',
@@ -208,6 +215,16 @@ let server;
 let child;
 const output = fs.createWriteStream(path.join(root, 'console.log'));
 try {
+  if (modelSettingsHotReload) {
+    await Promise.all(['appdata', 'localappdata', 'home'].map(directory => mkdir(path.join(root, directory))));
+    // Keep the upstream local and never forward test or background requests.
+    modelSettingsProxy = createHttpServer((_request, response) => response.writeHead(502).end());
+    modelSettingsProxy.on('connect', (_request, socket) => {
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    });
+    await new Promise(resolve => modelSettingsProxy.listen(0, '127.0.0.1', resolve));
+  }
+  await writeContext();
   server = await createServer({
     configFile: path.join(repo, 'vite.config.mts'),
     // Use the production asset proxy against the private Main descriptor before
@@ -225,6 +242,13 @@ try {
         /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(\(X86\))?|PROGRAMW6432|OS|TEMP|TMP|NODE_ENV|NODE_OPTIONS|NODE_COMPILE_CACHE|JUSTDO_DEV_SERVER_PORT|JUSTDO_DEV_USER_DATA_DIR|ELECTRON_START_URL|OPENCLAW_SKIP_CHANNELS|OPENCLAW_SKIP_CRON|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH|OPENCLAW_PROFILE|APP_PLUGIN_OFFLINE_ATTEMPT_LOG|APP_PLUGIN_TEST_CONTEXT)$/iu.test(key))),
       ...mainAgentRuntime.env }
     : { ...process.env };
+  if (modelSettingsHotReload) {
+    Object.assign(env, {
+      APPDATA: path.join(root, 'appdata'),
+      LOCALAPPDATA: path.join(root, 'localappdata'),
+      USERPROFILE: path.join(root, 'home'),
+    });
+  }
   delete env.ELECTRON_RUN_AS_NODE;
   await new Promise(resolve => gatewayReservation.close(resolve));
   const runs = [];
@@ -279,6 +303,10 @@ try {
     if (model) {
       model.closeAllConnections();
       await new Promise(resolve => model.close(resolve));
+    }
+    if (modelSettingsProxy) {
+      modelSettingsProxy.closeAllConnections();
+      await new Promise(resolve => modelSettingsProxy.close(resolve));
     }
     output.end();
   }

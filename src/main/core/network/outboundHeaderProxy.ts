@@ -794,7 +794,7 @@ export class OutboundHeaderProxy {
 
   async start({ headerPolicyOnly = false } = {}): Promise<OutboundHeaderProxyInfo | null> {
     const config = this.configuredPolicy ?? resolveOutboundHeaderProxyConfig();
-    if (!isOutboundHeaderProxyActive(config) && (headerPolicyOnly || !this.shouldRouteLocalModels())) {
+    if (!isOutboundHeaderProxyActive(config) && (headerPolicyOnly || !this.isLoopbackModelRoutingEnabled())) {
       this.stop();
       return null;
     }
@@ -1070,8 +1070,9 @@ export class OutboundHeaderProxy {
     this.rawConnectTargets.clear();
   }
 
-  private shouldRouteLocalModels(): boolean {
-    return Boolean(getFixedProxyUrl() && this.getLoopbackLanguageModelBaseUrls?.().length);
+  private isLoopbackModelRoutingEnabled(): boolean {
+    // Keep the first hop stable while the catalog changes. Requests resolve current origins separately.
+    return Boolean(getFixedProxyUrl() && this.getLoopbackLanguageModelBaseUrls);
   }
 
   private getUpstreamProxyBypassEntries(policy: OutboundHeaderProxyConfig | null): readonly string[] {
@@ -1086,7 +1087,7 @@ export class OutboundHeaderProxy {
   }
 
   private getGatewayBypassEntries(policy: OutboundHeaderProxyConfig): readonly string[] {
-    if (!this.shouldRouteLocalModels() || isOutboundHeaderProxyActive(policy)) return this.bypassEntries;
+    if (!this.isLoopbackModelRoutingEnabled() || isOutboundHeaderProxyActive(policy)) return this.bypassEntries;
     // Preserve native direct routing and DNS pinning for unrelated parent bypasses.
     return [...excludeLoopbackOnlyNoProxyEntries(this.getUpstreamProxyBypassEntries(policy)), ...this.bypassEntries];
   }
@@ -1103,7 +1104,7 @@ export class OutboundHeaderProxy {
     proxyUrl.password = this.capability;
     const expected = buildGatewayNetworkEnvironment({}, {
       proxyUrl: proxyUrl.toString(), caBundlePath: this.info.caBundlePath,
-    }, this.getGatewayBypassEntries(policy), !this.shouldRouteLocalModels());
+    }, this.getGatewayBypassEntries(policy), !this.isLoopbackModelRoutingEnabled());
     return Object.entries(expected).every(([key, value]) => key === 'NODE_OPTIONS'
       ? env.NODE_OPTIONS?.split(/\s+/).includes('--use-system-ca')
       : env[key] === value);
@@ -1137,7 +1138,7 @@ export class OutboundHeaderProxy {
       gatewayBaseEnv,
       { proxyUrl: proxyUrl.toString(), caBundlePath: this.info.caBundlePath },
       this.getGatewayBypassEntries(activePolicy),
-      !this.shouldRouteLocalModels(),
+      !this.isLoopbackModelRoutingEnabled(),
     );
   }
 }

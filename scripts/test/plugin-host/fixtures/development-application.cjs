@@ -5,7 +5,7 @@ const childProcess = require('node:child_process');
 const { app, BrowserWindow } = require('electron');
 
 const context = JSON.parse(fs.readFileSync(process.env.APP_PLUGIN_TEST_CONTEXT, 'utf8'));
-const { repo, root, profile, origin, gatewayPort, resultFile, profileStore } = context;
+const { repo, root, profile, origin, gatewayPort, resultFile, profileStore, modelSettingsProxyPort } = context;
 const pluginManifests = context.pluginManifests;
 assert.ok(Array.isArray(pluginManifests), 'A complete plugin manifest inventory is required');
 const expectedIds = pluginManifests.map(manifest => manifest.id);
@@ -52,6 +52,10 @@ try {
     app.setPath('appData', context.mainAgentRuntime.appData);
     app.setPath('home', context.mainAgentRuntime.home);
   }
+  if (modelSettingsProxyPort) {
+    app.setPath('appData', path.join(root, 'appdata'));
+    app.setPath('home', path.join(root, 'home'));
+  }
   assert.equal(path.resolve(profileStore), path.join(root, 'profile-store.cjs'));
   const { SqliteStore, CoworkStore, classifyInstallation, newStartupJournal, STARTUP_STATE_FILE,
     writeStartupJson, StartupRoute, StartupStage } = require(profileStore);
@@ -60,14 +64,21 @@ try {
     try {
       // Seed connection details and the project only. The test edits Agent settings through the UI.
       seededStore.set('app_config', { language: 'zh', language_initialized: true,
-        ...context.mainAgentRuntime?.configuredModel });
-      if (context.mainAgentRuntime) {
+        ...context.mainAgentRuntime?.configuredModel,
+        ...(modelSettingsProxyPort ? {
+          providers: {},
+          proxy: { mode: 'custom', custom: {
+            protocol: 'http', host: '127.0.0.1', port: String(modelSettingsProxyPort),
+          } },
+        } : {}),
+      });
+      if (context.completedIdentity) {
         new CoworkStore(seededStore.getDatabase()).setConfig({ workingDirectory: context.projectBaseline.project });
         // This scenario starts with a current installation of the selected delivery.
         writeStartupJson(path.join(profile, STARTUP_STATE_FILE), {
           ...newStartupJournal(StartupRoute.Normal),
           stage: StartupStage.Complete,
-          completedIdentity: context.mainAgentRuntime.completedIdentity,
+          completedIdentity: context.completedIdentity,
         });
       }
     } finally { seededStore.close(); }
@@ -117,6 +128,8 @@ const assertGatewayOwner = async pid => {
             const bridge=window.electron;
             if(!bridge?.initialization?.getState)return {ready:false};
             const initialization=await bridge.initialization.getState();
+            if(${Boolean(modelSettingsProxyPort)})
+              return {ready:bridge.initialization.isTransientWindow===false&&initialization.phase==='ready',initialization};
             if(bridge.initialization.isTransientWindow!==false||!bridge.appPlugins)
               return {ready:false,initialization};
             if(initialization.phase!=='ready'||document.querySelector('.initialization-overlay')
@@ -143,6 +156,14 @@ const assertGatewayOwner = async pid => {
     }
     assert.ok(window, `Real ready application window: ${JSON.stringify(readiness)}`);
     const evaluate = code => window.webContents.executeJavaScript(code);
+    if (modelSettingsProxyPort) {
+      const { verifyModelSettingsHotReload } = require('../../openclaw/fixtures/model-settings-hot-reload.cjs');
+      const evidence = await verifyModelSettingsHotReload({
+        window, proxyPort: modelSettingsProxyPort, children, assertGatewayOwner, check,
+      });
+      fs.writeFileSync(resultFile, JSON.stringify({ success: true, checks, ...evidence }));
+      return;
+    }
     if (context.mainAgentRuntime) {
       assert.equal(readiness.engine.version, runtimeProjection.runtimeVersion);
       assert.equal(readiness.initialization.tasks.configuration, 'complete');

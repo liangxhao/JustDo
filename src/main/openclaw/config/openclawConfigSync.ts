@@ -76,7 +76,7 @@ import {
   type OpenClawConfigSyncResult,
   verifyOpenClawConfigMatches,
 } from './configVerification';
-import { buildLoginScopedOpenClawConfig, projectLoggedOutOpenClawConfig } from './models/authScopedProjection';
+import { buildLoginScopedOpenClawConfig, projectLoggedOutOpenClawConfig, projectRetiredLanguageProviders } from './models/authScopedProjection';
 import { BUILTIN_SECRET_SOURCE, revokeBuiltinCredentialFile, syncBuiltinCredentialFile } from './models/builtinCredentialFile';
 import { buildManagedOpenClawSecrets, containsBuiltinCredentialRef } from './models/builtinSecretProjection';
 import {
@@ -404,6 +404,7 @@ export class OpenClawConfigSync {
     retiredMcpNames: ReadonlySet<string> = new Set(),
     context?: {
       restoreDecisionModelSnapshot?: boolean;
+      retiredLanguageProviderIds?: ReadonlySet<string>;
       workspaceInventory?: WorkspaceExtensionInventory;
       allowExpiredBuiltinSnapshot?: true;
     },
@@ -446,7 +447,9 @@ export class OpenClawConfigSync {
       else if (this.decisionSelection) this.decisionSelectionToRelease = this.decisionSelection;
       this.restoreDecisionSnapshotRequested = context?.restoreDecisionModelSnapshot === true;
       this.decisionSelection = selection;
-      const result = this.syncConfiguration(reason, extensionMcpNames, retiredMcpNames, context?.workspaceInventory);
+      const result = this.syncConfiguration(
+        reason, extensionMcpNames, retiredMcpNames, context?.workspaceInventory, context?.retiredLanguageProviderIds,
+      );
       if (!result.ok) return result;
       if (!selection) this.restoreUnmanagedDecision = undefined;
       this.decisionSelectionToRelease = undefined;
@@ -929,6 +932,7 @@ export class OpenClawConfigSync {
     extensionMcpNames: ReadonlySet<string>,
     retiredMcpNames: ReadonlySet<string>,
     workspaceInventory: WorkspaceExtensionInventory | undefined,
+    retiredLanguageProviderIds: ReadonlySet<string> = new Set(),
   ): OpenClawConfigSyncResult {
     const configPath = this.engineManager.getConfigPath();
     const isAuthLogin = reason === BuiltinModelSyncReason.AuthLogin;
@@ -980,7 +984,9 @@ export class OpenClawConfigSync {
     }
 
     if (!apiResolution.config) {
-      return this.writeMinimalConfig(configPath, reason, extensionMcpNames, retiredMcpNames, workspaceInventory, memoryEmbedding);
+      return this.writeMinimalConfig(
+        configPath, reason, extensionMcpNames, retiredMcpNames, workspaceInventory, memoryEmbedding, retiredLanguageProviderIds,
+      );
     }
 
     const allProvidersMap: Record<string, OpenClawProviderSelection['providerConfig']> =
@@ -1555,6 +1561,7 @@ export class OpenClawConfigSync {
     memoryEmbedding: ReturnType<typeof resolveMemoryEmbeddingConfig> = {
       explicit: false, search: { enabled: false },
     },
+    retiredLanguageProviderIds: ReadonlySet<string> = new Set(),
   ): OpenClawConfigSyncResult {
     const coworkConfig = this.getCoworkConfig();
     const currentContent = readConfigContent(configPath);
@@ -1564,7 +1571,10 @@ export class OpenClawConfigSync {
     } catch {
       // Only malformed JSON follows the minimal-config recovery path.
     }
-    const nativeProviders = collectNativeLanguageProviders(previousConfig);
+    const existingForProjection = isRecord(previousConfig)
+      ? projectRetiredLanguageProviders(previousConfig, retiredLanguageProviderIds)
+      : previousConfig;
+    const nativeProviders = collectNativeLanguageProviders(existingForProjection);
     const availableModelRefs = new Set([...nativeProviders.values()].flatMap(provider =>
       provider.models.map(model => `${provider.providerId}/${model.id}`),
     ));
@@ -1751,7 +1761,7 @@ export class OpenClawConfigSync {
     const publish = (config: Record<string, unknown>): OpenClawConfigSyncResult => {
       const search = memoryEmbedding.search;
       const builtinMemoryConnection = buildBuiltinMemoryProviderConnection(search);
-      const withLanguageDefault = withNativeLanguageDefault(config, previousConfig, nativeProviders);
+      const withLanguageDefault = withNativeLanguageDefault(config, existingForProjection, nativeProviders);
       let memory: ReturnType<typeof applyExplicitMemoryEmbeddingConfig>;
       let credential: NonNullable<ReturnType<typeof syncBuiltinCredentialFile>>;
       try {
@@ -1814,9 +1824,9 @@ export class OpenClawConfigSync {
     // user configuration), don't downgrade it to the minimal version.
     // Check for models (API configured), plugin entries, or gateway.mode already set.
     // Authentication sync was sanitized above so unrelated user-owned config survives.
-    if (isRecord(previousConfig)) {
+    if (isRecord(existingForProjection)) {
       try {
-        const canonicalExisting = projectManagedOpenClawBrowserConfig(previousConfig);
+        const canonicalExisting = projectManagedOpenClawBrowserConfig(existingForProjection);
         const hasHookConfig = Object.keys(hookConfig).length > 0;
         const hasSubstantiveConfig =
           Boolean(isRecord(canonicalExisting.models) && canonicalExisting.models.providers) ||

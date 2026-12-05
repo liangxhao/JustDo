@@ -1024,6 +1024,9 @@ export class OpenClawConfigSyncService {
       : extensionMcpNames;
     let syncResult = configSync.sync(options.reason, preservedMcpNames, retiredMcpNames, {
       ...(options.restoreDecisionModelSnapshot === true ? { restoreDecisionModelSnapshot: true } : {}),
+      ...(options.retiredProviderIds?.length && {
+        retiredLanguageProviderIds: new Set(options.retiredProviderIds.map(id => id.trim().toLowerCase())),
+      }),
       workspaceInventory,
     });
     const currentAuthSessionId = () => this.deps.getModelAuthSessionId?.() ?? null;

@@ -1,5 +1,5 @@
 import { OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
-import { OpenClawProviderId } from '../../../../shared/providers';
+import { normalizeOpenClawProviderId, OpenClawProviderId } from '../../../../shared/providers';
 import {
   mergeAgentEntriesWithManagedMainSettings,
   mergeManagedOpenClawSubagentConfig,
@@ -49,16 +49,34 @@ export const projectLoggedOutOpenClawConfig = (
   if (isRecord(existing.memory) && containsBuiltinMemorySearchRef(existing.memory.search)) {
     result.memory = { ...existing.memory, search: { enabled: false } };
   }
+  const projected = withoutLanguageModelReferences(result, containsBuiltinModelRef, { resolveFallback });
+  const agents = isRecord(projected.agents) ? projected.agents : {};
+  const defaults = isRecord(agents.defaults) ? agents.defaults : {};
+  if (!isRecord(defaults.models) || !Object.keys(defaults.models).some(containsBuiltinModelRef)) return projected;
+  return { ...projected, agents: { ...agents, defaults: {
+    ...defaults,
+    models: Object.fromEntries(Object.entries(defaults.models).filter(([ref]) => !containsBuiltinModelRef(ref))),
+  } } };
+};
 
+const withoutLanguageModelReferences = (
+  config: Record<string, unknown>,
+  matchesModel: (model: unknown) => boolean,
+  options?: {
+    resolveFallback?: () => string | undefined;
+    ownsEntryModel?: (entry: Record<string, unknown>) => boolean;
+  },
+): Record<string, unknown> => {
+  if (!isRecord(config.agents)) return config;
   const removeModel = (settings: Record<string, unknown>, fallback?: () => string | undefined) => {
     const model = settings.model;
-    if (!containsBuiltinModelRef(model)) return settings;
+    if (!matchesModel(model)) return settings;
     const next = { ...settings };
     if (isRecord(model)) {
       const fallbacks = Array.isArray(model.fallbacks)
-        ? model.fallbacks.filter(value => typeof value === 'string' && !containsBuiltinModelRef(value))
+        ? model.fallbacks.filter(value => typeof value === 'string' && !matchesModel(value))
         : undefined;
-      if (!containsBuiltinModelRef(model.primary)) {
+      if (!matchesModel(model.primary)) {
         next.model = { ...model, ...(fallbacks && { fallbacks }) };
         return next;
       }
@@ -87,30 +105,43 @@ export const projectLoggedOutOpenClawConfig = (
     const subagents = removeModel(next.subagents);
     return subagents === next.subagents ? next : { ...next, subagents };
   };
-  if (isRecord(existing.agents)) {
-    const agents = { ...existing.agents };
-    if (isRecord(agents.defaults)) {
-      const defaults = removeAgentModels(agents.defaults, resolveFallback);
-      const modelAllowlist = defaults.models;
-      if (isRecord(modelAllowlist) && Object.keys(modelAllowlist).some(containsBuiltinModelRef)) {
-        agents.defaults = {
-          ...defaults,
-          models: Object.fromEntries(
-            Object.entries(modelAllowlist).filter(([ref]) => !containsBuiltinModelRef(ref)),
-          ),
-        };
-      } else {
-        agents.defaults = defaults;
-      }
-    }
-    if (isRecord(agents.entries)) {
-      agents.entries = Object.fromEntries(Object.entries(agents.entries).map(([id, entry]) =>
-        [id, isRecord(entry) ? removeAgentModels(entry) : entry],
-      ));
-    }
-    result.agents = agents;
+  const agents = { ...config.agents };
+  if (isRecord(agents.defaults)) {
+    agents.defaults = removeAgentModels(agents.defaults, options?.resolveFallback);
   }
-  return result;
+  if (isRecord(agents.entries)) {
+    agents.entries = Object.fromEntries(Object.entries(agents.entries).map(([id, entry]) =>
+      [id, isRecord(entry) && options?.ownsEntryModel?.(entry) !== false ? removeAgentModels(entry) : entry],
+    ));
+  }
+  return { ...config, agents };
+};
+
+export const projectRetiredLanguageProviders = (
+  config: Record<string, unknown>,
+  retiredIds: ReadonlySet<string>,
+): Record<string, unknown> => {
+  if (!retiredIds.size || !isRecord(config.models) || !isRecord(config.models.providers)) return config;
+  const removedIds = new Set<string>();
+  const providers = Object.fromEntries(Object.entries(config.models.providers).filter(([id, provider]) => {
+    const normalized = normalizeOpenClawProviderId(id);
+    if (normalized === OpenClawProviderId.BuiltinModels || !retiredIds.has(normalized) ||
+        !isRecord(provider) || !providerSecretIdentity(provider.apiKey).startsWith(`${MANAGED_PROVIDER_SECRET_SOURCE}:/`)) {
+      return true;
+    }
+    removedIds.add(normalized);
+    return false;
+  }));
+  if (!removedIds.size) return config;
+  const models: Record<string, unknown> = { ...config.models, providers };
+  if (!Object.keys(providers).length) delete models.providers;
+  const matchesModel = (model: unknown): boolean => typeof model === 'string'
+    ? removedIds.has(normalizeOpenClawProviderId(getModelProviderId({ primary: model.trim() })))
+    : isRecord(model) && (matchesModel(model.primary) ||
+      (Array.isArray(model.fallbacks) && model.fallbacks.some(matchesModel)));
+  return withoutLanguageModelReferences({ ...config, models }, matchesModel, {
+    ownsEntryModel: entry => !isRecord(entry.runtime) || entry.runtime.type === 'embedded',
+  });
 };
 
 export const buildLoginScopedOpenClawConfig = (

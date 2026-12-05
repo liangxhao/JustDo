@@ -1479,7 +1479,7 @@ test('ignores loopback whitelist entries without blocking application startup', 
   });
 });
 
-test('routes a saved loopback language model through the fixed proxy without a header policy', async () => {
+test('applies loopback model catalog edits with the same Gateway proxy environment and no header policy', async () => {
   const receivedConnects: string[] = [];
   let holdConnect = false;
   const upstream = http.createServer();
@@ -1513,10 +1513,10 @@ test('routes a saved loopback language model through the fixed proxy without a h
   outboundProxy.setProxyBypassEntries(['127.0.0.1:18789']);
 
   try {
-    setFixedProxyUrl(`http://127.0.0.1:${upstreamPort}`);
     await expect(outboundProxy.start()).resolves.toBeNull();
-    localModelBaseUrls = [`${modelUrl}/v1`];
-    await outboundProxy.start();
+    setFixedProxyUrl(`http://127.0.0.1:${upstreamPort}`);
+    const proxyInfo = await outboundProxy.start();
+    expect(proxyInfo).not.toBeNull();
     const env = outboundProxy.buildGatewayEnvironment({
       NO_PROXY: '*,127.0.0.1,127.0.0.0/8 internal.example 192.168.0.0/16',
     });
@@ -1529,6 +1529,10 @@ test('routes a saved loopback language model through the fixed proxy without a h
 
     const proxyUrl = new URL(env.HTTP_PROXY!);
     const authorization = `Basic ${Buffer.from(`${proxyUrl.username}:${proxyUrl.password}`).toString('base64')}`;
+    expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', localPort, authorization)).toBe(200);
+
+    localModelBaseUrls = [`${modelUrl}/v1`];
+    expect(outboundProxy.isGatewayEnvironmentReusable(env)).toBe(true);
     expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', modelPort, authorization)).toBe(204);
     expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', localPort, authorization)).toBe(200);
     expect(await requestHttpThroughConnectProxy(proxyUrl, 'model.example', 80, authorization)).toBe(204);
@@ -1591,14 +1595,22 @@ test('routes a saved loopback language model through the fixed proxy without a h
       receivingSocket?.destroy();
     }
 
+    holdConnect = false;
+    localModelBaseUrls = [`${localUrl}/v1`];
+    expect(outboundProxy.isGatewayEnvironmentReusable(env)).toBe(true);
+    expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', localPort, authorization)).toBe(204);
+    expect(receivedConnects.at(-1)).toBe(`127.0.0.1:${localPort}`);
+
+    localModelBaseUrls = [];
+    await expect(outboundProxy.start()).resolves.toBe(proxyInfo);
+    expect(outboundProxy.isGatewayEnvironmentReusable(env)).toBe(true);
+    expect(await requestHttpThroughConnectProxy(proxyUrl, '127.0.0.1', localPort, authorization)).toBe(200);
+
     const broadBypass = outboundProxy.buildGatewayEnvironment({ NO_PROXY: '0.0.0.0/0' });
     expect(shouldBypassProxyForUrl(broadBypass.NO_PROXY?.split(',') ?? [], modelUrl)).toBe(true);
     expect(outboundProxy.isGatewayEnvironmentReusable(broadBypass)).toBe(true);
 
     setFixedProxyUrl(null);
-    expect(outboundProxy.isGatewayEnvironmentReusable(broadBypass)).toBe(false);
-    setFixedProxyUrl(`http://127.0.0.1:${upstreamPort}`);
-    localModelBaseUrls = [];
     expect(outboundProxy.isGatewayEnvironmentReusable(broadBypass)).toBe(false);
     await expect(outboundProxy.start()).resolves.toBeNull();
   } finally {

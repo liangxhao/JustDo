@@ -154,7 +154,7 @@ import {
 } from './core/network/outboundHeaderPolicyConfig';
 import { OutboundHeaderPolicyService } from './core/network/outboundHeaderPolicyService';
 import { OutboundHeaderProxy } from './core/network/outboundHeaderProxy';
-import { getFixedProxyUrl, isLoopbackBaseUrl, setProcessProxyRouting } from './core/network/systemProxy';
+import { isLoopbackBaseUrl, setProcessProxyRouting } from './core/network/systemProxy';
 import {
   applyBrowserProxyPreference,
   applySystemProxyPreference,
@@ -1754,7 +1754,6 @@ if (agentBridgeArgv) {
   });
   process.once('exit', releaseRuntimeDevLease);
 
-  let hadLoopbackLanguageModel = false;
   const restartGatewayForProxyChange = (): void => {
     const manager = getOpenClawEngineManager();
     const phase = manager.getStatus().phase;
@@ -1794,11 +1793,6 @@ if (agentBridgeArgv) {
         );
         throw new Error(syncResult.error || 'Failed to apply OpenClaw configuration.');
       }
-      const hasLoopbackLanguageModel = getLoopbackLanguageModelBaseUrls().length > 0;
-      if (hadLoopbackLanguageModel !== hasLoopbackLanguageModel && getFixedProxyUrl()) {
-        restartGatewayForProxyChange();
-      }
-      hadLoopbackLanguageModel = hasLoopbackLanguageModel;
     },
     refreshBuiltinModels: async () => {
       const appConfig = getStore().get<{
@@ -3178,7 +3172,6 @@ if (agentBridgeArgv) {
     }
     // Inject store getter into providerApiConfig
     setStoreGetter(() => store);
-    hadLoopbackLanguageModel = getLoopbackLanguageModelBaseUrls().length > 0;
 
     initialization.reportActivity(AppInitializationActivity.Network);
     await applyBrowserProxyPreference(appConfig);
