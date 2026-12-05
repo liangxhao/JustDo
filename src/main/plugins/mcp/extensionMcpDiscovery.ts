@@ -94,18 +94,27 @@ export const parseExtensionMcpInventory = (value: unknown): ExtensionProvidedMcp
   });
 };
 
-export const discoverExtensionMcpServers = async (
+const readExtensionMcpInventory = async (
   manager: OpenClawEngineManager,
+  mode: 'list' | 'config-sync-list',
   commandRunner?: ExtensionMcpCommandRunner,
 ): Promise<ExtensionProvidedMcpServer[]> => {
   return parseExtensionMcpInventory(
-    await runExtensionMcpOperation(manager, 'list', '', '', commandRunner),
+    await runExtensionMcpOperation(manager, mode, '', '', commandRunner),
   );
 };
 
+export const discoverExtensionMcpServers = (
+  manager: OpenClawEngineManager,
+  commandRunner?: ExtensionMcpCommandRunner,
+): Promise<ExtensionProvidedMcpServer[]> => readExtensionMcpInventory(manager, 'list', commandRunner);
+
 /** Native metadata supplies selected identities and normalized launch paths, without loading extension code. */
-export const discoverNativeMcpDataBindings = (manager: OpenClawEngineManager): Promise<NativeMcpDataBinding[]> =>
-  runExtensionMcpOperation(manager, 'data');
+export const discoverNativeMcpDataBindings = (
+  manager: OpenClawEngineManager,
+  purpose?: 'config-sync',
+): Promise<NativeMcpDataBinding[]> =>
+  runExtensionMcpOperation(manager, purpose === 'config-sync' ? 'config-sync-data' : 'data');
 
 export const discoverPackageStdioMcpServers = (
   manager: OpenClawEngineManager,
@@ -147,3 +156,9 @@ export const discoverExtensionMcpOverrideNames = async (
   if (![...names].some(name => !userNames.has(name))) return new Set();
   return new Set((await discover(manager)).map(server => server.name));
 };
+
+export const discoverExtensionMcpOverrideNamesForConfigSync = (
+  manager: OpenClawEngineManager,
+  userNames: ReadonlySet<string>,
+): Promise<ReadonlySet<string>> => discoverExtensionMcpOverrideNames(manager, userNames,
+  manager => readExtensionMcpInventory(manager, 'config-sync-list'));

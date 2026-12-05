@@ -323,6 +323,7 @@ import { justDoSlashCommandPolicy } from './openclaw/slashCommands/slashCommandP
 import {
   createPluginMarketplaceService,
   discoverExtensionMcpOverrideNames,
+  discoverExtensionMcpOverrideNamesForConfigSync,
   discoverExtensionMcpServers,
   discoverNativeMcpDataBindings,
   discoverOpenClawManagedMcpServers,
@@ -988,10 +989,10 @@ const getOpenClawConfigSyncService = (): OpenClawConfigSyncService => {
       getAppPluginPolicy: () => getAppPlugins().registry.nativePolicy(),
       getOpenClawEngineManager,
       getMcpStore,
-      getNativeMcpDataBindings: () => discoverNativeMcpDataBindings(getOpenClawEngineManager()),
+      getNativeMcpDataBindings: purpose => discoverNativeMcpDataBindings(getOpenClawEngineManager(), purpose),
       discoverPackageStdioMcpServers,
       getExtensionMcpServerNames: () =>
-        discoverExtensionMcpOverrideNames(
+        discoverExtensionMcpOverrideNamesForConfigSync(
           getOpenClawEngineManager(),
           new Set(
             getMcpStore()

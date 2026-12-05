@@ -1,5 +1,6 @@
 export {
   discoverExtensionMcpOverrideNames,
+  discoverExtensionMcpOverrideNamesForConfigSync,
   discoverExtensionMcpServers,
   discoverNativeMcpDataBindings,
   readNativeMcpServerNames,

@@ -27,13 +27,23 @@ const load = async (prefix, name) => {
   }
   throw new Error('Native MCP export unavailable: ' + name);
 };
-const getConfig = await load('io.runtime-', 'getRuntimeConfig');
+const mode = process.env.JUSTDO_EXTENSION_MCP_MODE;
+const readConfig = async () => {
+  if (mode === 'config-sync-data' || mode === 'config-sync-list') {
+    // Managed plugin settings are projected after this metadata read.
+    const readSnapshot = await load('io.runtime-', 'readConfigFileSnapshot');
+    const snapshot = await readSnapshot({ pluginValidation: 'core-only', observe: false });
+    if (!snapshot.valid) throw new Error('Invalid core config for MCP metadata');
+    return snapshot.config;
+  }
+  const getRuntimeConfig = await load('io.runtime-', 'getRuntimeConfig');
+  return getRuntimeConfig();
+};
+const cfg = await readConfig();
 const resolveWorkspace = await load('control-plane-workspace-', 'resolvePluginControlPlaneWorkspace');
 const loadRegistry = await load('manifest-registry-', 'loadPluginManifestRegistryCore');
-const cfg = getConfig();
 const { workspaceDir } = resolveWorkspace({ config: cfg });
 const manifestRegistry = loadRegistry({ config: cfg, workspaceDir });
-const mode = process.env.JUSTDO_EXTENSION_MCP_MODE;
 
 if (mode === 'package-stdio') {
   const { pluginIds, installPath, workspaceDirs } = JSON.parse(process.env.JUSTDO_EXTENSION_MCP_ID);
@@ -76,7 +86,7 @@ if (mode === 'package-stdio') {
   process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(
     Array.from(selected, ([name, owner]) => ({ name, owner })).filter(({ name }) => !otherNames.has(name)),
   ));
-} else if (mode === 'data') {
+} else if (mode === 'data' || mode === 'config-sync-data') {
   const candidates = manifestRegistry.plugins.flatMap(plugin => {
     if (plugin.format === 'bundle' || !plugin.mcpServers) return [];
     const names = Object.entries(plugin.mcpServers).filter(([, server]) =>
@@ -137,7 +147,7 @@ async function runServerOperation() {
       override.enabled === false && Object.keys(override).length === 1;
     return !disableOnly && override ? override : bundle.config.mcpServers[name];
   };
-  if (mode === 'list') {
+  if (mode === 'list' || mode === 'config-sync-list') {
     const inventory = inspected.flatMap(({ plugin, support }) => {
       const stdio = new Set(support.stdioServerNames);
       return [{ plugin: { id: plugin.id, name: plugin.name, description: plugin.description,
@@ -237,13 +247,14 @@ export type ExtensionMcpCommandRunner = (
 
 const execFileAsync = promisify(execFile);
 const runCommand: ExtensionMcpCommandRunner = async (executable, args, options) => {
+  const mode = options.env.JUSTDO_EXTENSION_MCP_MODE;
   try {
     const result = await execFileAsync(executable, args, {
       ...options,
       encoding: 'utf8',
       maxBuffer: 4_000_000,
       // Startup data projection can load a cold native manifest inventory.
-      timeout: options.env.JUSTDO_EXTENSION_MCP_MODE === 'data' ? 120_000 : 30_000,
+      timeout: mode === 'data' || mode === 'config-sync-data' ? 120_000 : 30_000,
       windowsHide: true,
     });
     return { stdout: result.stdout };
@@ -255,7 +266,7 @@ const runCommand: ExtensionMcpCommandRunner = async (executable, args, options) 
 
 export const runExtensionMcpOperation = async <T>(
   manager: OpenClawEngineManager,
-  mode: 'list' | 'probe' | 'read' | 'settings' | 'data' | 'package-stdio',
+  mode: 'list' | 'probe' | 'read' | 'settings' | 'data' | 'package-stdio' | 'config-sync-data' | 'config-sync-list',
   id = '',
   uri = '',
   runner: ExtensionMcpCommandRunner = runCommand,

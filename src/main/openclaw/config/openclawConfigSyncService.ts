@@ -70,7 +70,7 @@ type OpenClawConfigSyncServiceDeps = {
   getOpenClawEngineManager: () => OpenClawEngineManager;
   getMcpStore: () => McpStore;
   getExtensionMcpServerNames?: () => Promise<ReadonlySet<string>>;
-  getNativeMcpDataBindings?: () => Promise<readonly NativeMcpDataBinding[]>;
+  getNativeMcpDataBindings?: (purpose?: 'config-sync') => Promise<readonly NativeMcpDataBinding[]>;
   discoverPackageStdioMcpServers?: typeof discoverPackageStdioMcpServers;
   getHookStore: () => OpenClawHookStore;
   disconnectGatewayClient: () => void;
@@ -897,7 +897,7 @@ export class OpenClawConfigSyncService {
     }
     if (isAuthRequestCurrent?.() === false) return unapplied();
     try {
-      const bindings = await this.deps.getNativeMcpDataBindings?.() ?? [];
+      const bindings = await this.deps.getNativeMcpDataBindings?.('config-sync') ?? [];
       if (isAuthRequestCurrent?.() === false) return unapplied();
       const missing = bindings.filter(binding => {
         try { nativeMcpDataDirectory(engineManager.getStateDir(), binding.pluginId); return false; }
