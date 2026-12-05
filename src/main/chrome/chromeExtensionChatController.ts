@@ -23,6 +23,7 @@ import type {
 } from '../../shared/openclaw/assistantMedia';
 import { parseManagedOutgoingMediaSource } from '../../shared/openclaw/assistantMedia';
 import { isKnownAutomaticRetryFailureCopy, projectRetryFailureMessages } from '../../shared/openclaw/automaticErrorRetryDisplay';
+import { readErrorDisplayMessage } from '../../shared/openclaw/errorDisplay';
 import { isGatewayRequestOutcomeUnknown } from '../../shared/openclaw/gatewayRequestOutcome';
 import { normalizeMessageSessionKey } from '../../shared/openclaw/messageDomain';
 import { isHiddenNativeMessage } from '../../shared/openclaw/messageVisibility';
@@ -782,7 +783,15 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
           frameSeq: frame.seq,
         }).event;
         if (!event) return;
-        value = { kind: 'agent', event };
+        const { data } = event;
+        if (event.stream === 'lifecycle' &&
+            (data.errorObservation !== undefined || data.fallbackStepFromFailureDetail !== undefined || typeof data.error === 'string')) {
+          const { errorObservation, fallbackStepFromFailureDetail: _detail, ...display } = data;
+          if (typeof display.error === 'string') display.error = readErrorDisplayMessage(display.error, errorObservation);
+          value = { kind: 'agent', event: { ...event, data: display } };
+        } else {
+          value = { kind: 'agent', event };
+        }
       } else if (frame.event === 'chat') {
         const event = normalizeChatEvent({ payload: frame.payload, frameSeq: frame.seq });
         if (!event) return;
@@ -1367,11 +1376,12 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
     }
     store.finishSessionRun(row.id, receipt.status === 'interrupted' ? 'aborted' : receipt.status, receipt.endedAt);
     const status = chain.presentation.runs[0]?.chainPhase === 'cancelled' ? 'interrupted' : receipt.status;
+    const error = status === 'failed' ? readErrorDisplayMessage(receipt.error) : undefined;
     this.clearActiveTurn(sessionId, timing.clientTurnId);
     return {
       id: timing.clientTurnId, nativeRunId: receipt.runId, retryAttempt: run.attempt,
       status, executionSettled: true, startedAt: timing.startedAt, completedAt: receipt.endedAt,
-      ...(status === 'failed' && receipt.error ? { error: { message: receipt.error } } : {}),
+      ...(error ? { error: { message: error } } : {}),
     };
   }
 
@@ -1567,7 +1577,8 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
       const interrupted = receipt.status === 'interrupted';
       const failed = receipt.status === 'failed';
       const message = failed
-        ? receipt.error?.trim() || (!retry ? this.activeTurns.get(sessionId)?.message?.trim() : undefined) || undefined
+        ? readErrorDisplayMessage(receipt.error?.trim() ||
+          (!retry ? this.activeTurns.get(sessionId)?.message?.trim() : undefined))
         : undefined;
       if (!retry) this.clearActiveTurn(sessionId, timing.clientTurnId);
       store.finishSessionRun(
@@ -1991,7 +2002,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
 
   private rememberTurnError(sessionId: string, runId: string, message: string): void {
     this.completedTurnErrors.delete(runId);
-    this.completedTurnErrors.set(runId, { sessionId, message });
+    this.completedTurnErrors.set(runId, { sessionId, message: readErrorDisplayMessage(message) ?? message });
     while (this.completedTurnErrors.size > MAX_TRACKED_TURN_ERRORS) {
       const oldestRunId = this.completedTurnErrors.keys().next().value;
       if (typeof oldestRunId !== 'string') break;

@@ -1,5 +1,4 @@
-import { appendErrorDisplayDetail, readErrorDisplayDetail } from './errorDisplay';
-import { isInternalManagedSubagentHandoffError } from './internalRunError';
+import { readErrorDisplayMessage } from './errorDisplay';
 
 export type AgentDeliveryEvent = 'agent' | 'session.tool';
 
@@ -177,10 +176,7 @@ export function normalizeChatEvent(params: {
   if (!sessionKey) return null;
   const sourceSeq = safeInteger(payload.seq);
   const errorMessage = typeof payload.errorMessage === 'string' ? payload.errorMessage : undefined;
-  const displayError =
-    state === 'error' && !isInternalManagedSubagentHandoffError(errorMessage)
-      ? appendErrorDisplayDetail(errorMessage ?? '', readErrorDisplayDetail(payload.errorDetail))
-      : errorMessage;
+  const displayError = state === 'error' ? readErrorDisplayMessage(errorMessage, payload.errorDetail) : errorMessage;
 
   return {
     runId: nonEmptyString(payload.runId),

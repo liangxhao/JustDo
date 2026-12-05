@@ -52,11 +52,8 @@ export function createRunActivityView(element) {
       parts.push(summary.length > 240 ? `${summary.slice(0, 239)}…` : summary);
     }
     if (activity?.stage === 'retrying') {
-      if (
-        Number.isSafeInteger(activity.retryAttempt) &&
-        Number.isSafeInteger(activity.maxRetries)
-      ) {
-        parts.push(t('retryCount', { attempt: activity.retryAttempt, total: activity.maxRetries }));
+      if (Number.isSafeInteger(activity.retryAttempt)) {
+        parts.push(t('retryCount', { attempt: activity.retryAttempt }));
       }
       if (Number.isFinite(activity.retryAt) && activity.retryAt > now) {
         parts.push(t('retryIn', { seconds: Math.ceil((activity.retryAt - now) / 1000) }));

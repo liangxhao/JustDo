@@ -1,4 +1,4 @@
-import retryPolicy from './automaticErrorRetryPolicy.json';
+import retryPolicy from '../../../plugins/extensions/runtime-services/contracts/automatic-error-retry-policy.json';
 
 /** Application-owned retry presentation; native history and terminals remain authoritative. */
 export const AutomaticErrorRetryPhase = {

@@ -1250,7 +1250,7 @@ describe('native run progress through the chat controller', () => {
     });
   });
 
-  test.each(['overloaded', 'settled_finalization'])('tracks %s retries until model progress resumes', reason => {
+  test.each(['overloaded', 'empty_response', 'tool_call_format', 'auth'])('tracks %s retries until model progress resumes', reason => {
     emit('run_status', {
       phase: 'retrying',
       reason,
@@ -1260,9 +1260,7 @@ describe('native run progress through the chat controller', () => {
     });
     expect(controller.state.runActivity).toMatchObject({
       stage: 'retrying',
-      retryReason: reason,
       retryAttempt: 2,
-      maxRetries: 3,
       retryAt: 9_000,
     });
     expect(runProgressDetail(controller.state.runActivity!, 5_000)).toContain('4');
@@ -1653,9 +1651,7 @@ describe('native run progress through the chat controller', () => {
 
     expect(controller.state.runActivity).toMatchObject({
       stage: 'retrying',
-      retryReason: 'tool_call_format',
       retryAttempt: 3,
-      maxRetries: 3,
     });
     expect(controller.state.runActivity).not.toHaveProperty('progress');
   });

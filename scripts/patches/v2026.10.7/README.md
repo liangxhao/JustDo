@@ -4,7 +4,9 @@ This inventory was audited against the unmodified `openclaw@2026.10.7` npm archi
 
 ## Disposition
 
-The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 50 patches, including context and finalization recovery (043–048), immediate skill discovery after manual import (049), exact workspace file access for host harnesses (050), continuation after a blank stop with settled tools (051) and repeated settlement context (052). [pristine-targets.json](pristine-targets.json) records 94 exact pristine patch target hashes bound to the locked npm archive.
+Patch 053 connects the required Runtime Services registration to model request preparation and guarded responses. Runtime Services owns request metadata, credential checks for resends, confirmed empty-stream retries, and correction of mislabeled Chat Completions tool endings. Patch 004 retired after native request metadata replay passed. Patches 046–048, 051 and 052 have also retired. Patch 031 retains nonempty failure evidence and its Goal admission. Patch 029 keeps its tool JSON correction path. The [upgrade checklist](../../../docs/upgrade-checklist/checklist.md#141-压缩与补答补丁退役) tracks removal of 043–045 after upgrade and the conditions for retiring 053.
+
+The initial rebase retained the 33 v2026.10.6 capability numbers. Later additions resolve cumulative commentary ownership (034), ordinary ACP completion lineage (036), project skill precedence (037), subagent model inventory admission (038), MCP App continuity after a model change (039), online plugin removal, disable or update without a target rollback copy (040), live MCP App view renewal (041) and duplicate subagent settlement (042). Capability 005 has since been removed because ordinary main sessions now use native automatic recovery across both application and Gateway restarts. The current set contains 45 patches. [pristine-targets.json](pristine-targets.json) records 93 exact pristine patch target hashes bound to the locked npm archive.
 
 The latest dev rebase refines existing capability 026 to preserve its live delivery policy through the native subscription parameter clone. The fresh C artifact was rebuilt from the locked pristine package and passed the historical C strict target matrix recorded below. Earlier B source/import/SQLite records are explicitly historical and do not establish C artifact acceptance.
 
@@ -35,8 +37,7 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | ------------------------------------------------------------------------------------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | [001-managed-pip-config-environment.cjs](001-managed-pip-config-environment.cjs)                 | 001    | pass only the application-proven pip config and Python user-base values to child tools.                                                                               | OpenClaw provides a trusted, value-bound allow-list for managed Python settings.                                                               |
 | [002-final-system-prompt-replacements.cjs](002-final-system-prompt-replacements.cjs)             | 002    | apply the application system-prompt replacements to the model-aware final prompt.                                                                                     | upstream offers a supported final system prompt hook with equivalent timing.                                                                   |
-| [003-agent-request-metadata.cjs](003-agent-request-metadata.cjs)                                 | 003    | attach stable agent session/parent metadata, one-shot human initiation evidence, and an internal chat.send user-turn visibility control.                              | upstream exposes equivalent request metadata and chat user-turn visibility controls.                                                           |
-| [004-request-purpose-metadata.cjs](004-request-purpose-metadata.cjs)                             | 004    | distinguish session compaction and model-backed exec review requests.                                                                                                 | upstream exposes equivalent provider request-purpose metadata.                                                                                 |
+| [003-agent-request-metadata.cjs](003-agent-request-metadata.cjs)                                 | 003    | pass admitted session facts and one-shot human initiation to Runtime Services, with native queue transfer and internal `chat.send` user-turn visibility. | upstream exposes equivalent admission, queue transfer and visibility controls with the same native identities. |
 | [006-goal-resume-after-pause.cjs](006-goal-resume-after-pause.cjs)                               | 006    | resume a paused Goal whose preceding run was intentionally aborted.                                                                                                   | upstream Goal resume admits an idle paused session after its run is aborted.                                                                   |
 | [007-assistant-display-block-replay.cjs](007-assistant-display-block-replay.cjs)                 | 007    | exclude assistant display-only blocks from provider transcript replay.                                                                                                | upstream provider replay excludes OpenClaw display blocks before AI conversion.                                                                |
 | [008-trusted-local-file-media.cjs](008-trusted-local-file-media.cjs)                             | 008    | deliver trusted local MEDIA files whose MIME type cannot be detected and keep the original MEDIA references in the chat display projection.                           | upstream safely downloads generic trusted local files and exposes original MEDIA references to authenticated local chat clients.               |
@@ -73,16 +74,12 @@ The old-ID column below refers to the pre-v2026.10.6 lineage. The remaining IDs 
 | [040-plugin-recovery-missing-source.cjs](040-plugin-recovery-missing-source.cjs) | — | skip exact uninstall/disable/update targets' extra old-runtime rollback copies while retaining native online replacement. | native online uninstall, disable and update can omit target rollback capture while preserving cleanup and explicit failure outcomes. |
 | [041-mcp-app-view-keepalive.cjs](041-mcp-app-view-keepalive.cjs) | — | renew the exact live MCP App view while its page remains open, without replaying tools. | native authenticated view retention or renewal supports equivalent lifetime and authorization checks. |
 | [042-subagent-settle-deduplication.cjs](042-subagent-settle-deduplication.cjs) | — | settle delivered batches before waiting for descendants and omit already-delivered ordinary results from a necessary continuation. | the locked native runtime passes both delivered-batch retirement and mixed/yielded result tests. |
-| [043-empty-split-summary-recovery.cjs](043-empty-split-summary-recovery.cjs) | — | recover an exhausted, empty turn-prefix summary using an audited artifact from the same compaction. | native safeguard supplies equivalent empty-prefix recovery. |
+| [043-empty-split-summary-recovery.cjs](043-empty-split-summary-recovery.cjs) | — | recover an exhausted, empty turn-prefix summary using an audited artifact from the same compaction. | retire on the next OpenClaw upgrade and verify normal summary compaction. |
 | [044-midturn-hard-context-limit.cjs](044-midturn-hard-context-limit.cjs) | — | let an estimated post-tool request inside the hard window proceed under soft compaction pressure. | upstream #200714 or equivalent hard-window handling is installed. |
 | [045-midturn-truncation-progress.cjs](045-midturn-truncation-progress.cjs) | — | route a hard overflow to native compaction when durable tool-result truncation made no change. | upstream #199636 or equivalent no-progress handling is installed. |
-| [046-settled-finalization-provider-retry.cjs](046-settled-finalization-provider-retry.cjs) | — | use the configured budget for built-in tool-free finalization and replay-safe empty replies from delegated subagents. | native finalization and delegated subagents supply equivalent bounded recovery. |
-| [047-settled-finalization-prepared-history.cjs](047-settled-finalization-prepared-history.cjs) | — | retain the source attempt's smaller prepared history in the tool-free finalizer. | upstream #186288 or equivalent prepared finalization history is installed. |
-| [048-settled-finalization-output-cutoff.cjs](048-settled-finalization-output-cutoff.cjs) | — | recognize a reasoning-only reply or bare tool opener after settled tools and preserve the output-limit failure when recovery is exhausted. | upstream #174376, #182231 and #194896 or equivalent behavior is installed. |
 | [049-manual-skill-status-refresh.cjs](049-manual-skill-status-refresh.cjs) | — | refresh native skill discovery after a committed manual import. | the locked upstream accepts `skills.status({ refresh: true })` and returns fresh native discovery. |
 | [050-harness-workspace-file-access.cjs](050-harness-workspace-file-access.cjs) | — | admit a host-only harness with exact enforcement of configured workspace file access. | native preparation and invocation recognize an equivalent typed file policy capability. |
-| [051-settled-tool-continuation.cjs](051-settled-tool-continuation.cjs) | — | use ordinary empty-reply recovery after a blank stop with proven settled tool results. | native recovery retains tools after settled reads and writes and publishes exhaustion on another blank stop. |
-| [052-subagent-settle-context.cjs](052-subagent-settle-context.cjs) | — | omit repeated result bodies from the exact settlement turn carrying their batch. | native runtime facts apply the equivalent exact-turn predicate. |
+| [053-model-transport-bridge.cjs](053-model-transport-bridge.cjs) | — | connect the trusted model transport registration to request preparation and guarded responses, with explicit compaction and Exec review facts. | native transport exposes equivalent hooks or each local consumer has moved to an equivalent interface. |
 
 ## Locked target source owners
 
@@ -93,7 +90,6 @@ The following paths were returned by a clean application on the pristine target.
 | 001 | `dist/host-env-security-DsfhifNr.mjs`<br>`dist/native-hook-relay/host-env-security-B3DKP9_D.mjs` |
 | 002 | `dist/attempt-system-prompt-prepare-77TR2SVS.mjs` |
 | 003 | `dist/sessions-DD7AJdsX.mjs`<br>`dist/chat-send-handler-DngLINTE.mjs`<br>`dist/builtin-openclaw-Ci5YBsOb.mjs`<br>`dist/agent-runner-run-Dma8wB1D.mjs` |
-| 004 | `dist/settings-manager-DipDVfMv.mjs`<br>`dist/simple-completion-execution-DJB-X6CQ.mjs`<br>`dist/exec-auto-reviewer-BZnNdjo5.mjs` |
 | 006 | `dist/chat-send-handler-DngLINTE.mjs` |
 | 007 | `dist/ai-transport-runtime-host-BMqXXSo0.mjs` |
 | 008 | `dist/managed-image-attachments-CJRLq6Or.mjs`<br>`dist/chat-display-projection.canvas-OCRpCKvQ.mjs` |
@@ -133,13 +129,9 @@ The following paths were returned by a clean application on the pristine target.
 | 043 | `dist/builtin-openclaw-Ci5YBsOb.mjs`, with `dist/types-CPdr3cVV.mjs` supplying the unchanged error type |
 | 044 | `dist/attempt-system-prompt-prepare-77TR2SVS.mjs` |
 | 045 | `dist/builtin-openclaw-Ci5YBsOb.mjs` |
-| 046 | `dist/settled-turn-finalization-result-36KdhcIS.mjs`, `dist/builtin-openclaw-Ci5YBsOb.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
-| 047 | `dist/builtin-openclaw-Ci5YBsOb.mjs` |
-| 048 | `dist/assistant-visible-text-BmBadD-q.mjs`, `dist/chat-display-projection.core-B4GjbqxA.mjs`, `dist/builtin-openclaw-Ci5YBsOb.mjs`, `dist/embedded-agent-DAqZgJpR.mjs` |
 | 049 | `dist/agents-models-skills-Bqpau12X.mjs`, `dist/skills-Y9xSqBdN.mjs` |
 | 050 | `dist/execution-environment-vhGltHa_.mjs`, `dist/config-contracts-Db6WHFol.d.ts` |
-| 051 | `dist/embedded-agent-DAqZgJpR.mjs` |
-| 052 | `dist/attempt-system-prompt-prepare-77TR2SVS.mjs` |
+| 053 | `dist/ai-transport-runtime-host-BMqXXSo0.mjs`<br>`dist/builtin-openclaw-Ci5YBsOb.mjs`<br>`dist/compact-Cn8Yr-Sj.mjs`<br>`dist/exec-auto-reviewer-BZnNdjo5.mjs`<br>`dist/host-prepared-isolated-completion-BLVAwsT8.mjs`<br>`dist/provider-transport-fetch-CFti4TPw.mjs`<br>`dist/session-boundary-prompt-cache-key-CdxPBg2h.mjs`<br>`dist/settings-manager-DipDVfMv.mjs` |
 
 ## Test ownership
 
@@ -152,7 +144,6 @@ Native restart recovery is covered by `tests/openclaw/runtime/main-session-resta
 | 001 | `compiled-metadata-verification.test.ts` |
 | 002 | `compiled-metadata-verification.test.ts` |
 | 003 | `compiled-metadata-verification.test.ts`, `credential-compaction-metadata.test.ts`, `request-metadata.test.ts`, `transport-authority-bundle.test.ts` |
-| 004 | `compiled-metadata-verification.test.ts`, `credential-compaction-metadata.test.ts`, `request-metadata.test.ts` |
 | 006 | `compiled-metadata-verification.test.ts`, `goal-resume.test.ts` |
 | 007 | `compiled-metadata-verification.test.ts` |
 | 008 | `compiled-metadata-verification.test.ts`, `trusted-media.test.ts` |
@@ -192,13 +183,9 @@ Native restart recovery is covered by `tests/openclaw/runtime/main-session-resta
 | 043 | `empty-split-summary-recovery.test.ts` |
 | 044 | `midturn-hard-context-limit.test.ts` |
 | 045 | `midturn-truncation-progress.test.ts` |
-| 046 | `settled-finalization-provider-retry.test.ts` |
-| 047 | `settled-finalization-prepared-history.test.ts` |
-| 048 | `settled-finalization-output-cutoff.test.ts` |
 | 049 | `manual-skill-status-refresh.test.ts`, `src/main/ipc/plugins/skills.test.ts` |
 | 050 | `harness-workspace-file-access.test.ts`, ACPX host tool bridge contracts and isolated Windows Gateway tests |
-| 051 | `settled-tool-continuation.test.ts` |
-| 052 | `subagent-settle-context.test.ts` |
+| 053 | `model-request-recovery.test.ts`, `credential-compaction-metadata.test.ts` and the native Windows request replay |
 
 ### 033: plugin directory publication and retained installed files
 
@@ -656,133 +643,6 @@ Public APIs cannot change the outcome of this in-flight preflight. This is the
 no-progress part of upstream #199636. Evaluate its other estimate and replay
 changes separately when upgrading.
 
-### 046 Tool-free finalization and delegated empty reply retry
-
-A loopback replay completed one tool, then returned HTTP 503 to the isolated
-summary request. The locked built-in finalizer reduced that response to an
-unsuccessful stop reason and immediately published its fallback reply. The
-empty-answer branch already permitted one more tool-free attempt. Eligible
-built-in runs share the configured retry count after their first attempt across
-empty answers, native classified transient HTTP failures and transport diagnostics
-emitted before output. The finalizer reads Runtime Services' `settledFinalizationMaxRetries`
-from the admitted config snapshot. The count defaults to twenty and accepts zero
-through fifty. The retry waits are 5 and 10 seconds, then 15 seconds from the third
-retry onward. The original run's signal cancels the wait. The minimum delay
-covers the existing five-second maximum for eligible provider Retry-After hints.
-The loop rechecks active authority and existing delivery after waiting, then uses
-a concise corrective prompt on the next request. Custom harnesses retain the
-native empty answer limit. The same budget applies when the original
-post-tool turn failed and the native built-in runner captured its isolated
-finalization transcript for a transient transport failure. Native tool
-settlement and reply admission still govern entry to the loop. Explicit
-provider refusal, auth, billing, rate limiting, timeouts, cancellation and
-partial output retain their existing paths.
-
-Ordinary native delegated subagents also reuse the admitted setting and schedule
-when the built-in runner approves an empty `stop` and the current attempt has no
-tool activity. Accumulated replay and delivery evidence still applies. The
-native run preserves its existing custody, task admission and timeout. Each
-approved retry reserves one attempt under its configured limit, leaving the same
-remaining native recovery allowance after that attempt begins. A limit of zero
-disables these extra empty reply attempts. Remove this part independently when
-the target runtime offers equivalent delegated recovery.
-An isolated Windows Gateway replay launched a child through `sessions_spawn`.
-The model endpoint received five requests after returning four empty stops.
-The same child run published four retry notices and settled with the final
-answer in native history.
-
-The isolated finalizer runs only for requests that already had tools disabled.
-Patch 051 uses the normal dispatcher for task recovery with tools.
-
-The isolated retry loop publishes the existing `run_status/retrying` event on
-its admitted run immediately before each real wait. It uses that run's
-identity, generation, configured attempt count and the delay passed to the
-cancellable timer. After the wait and delivery checks it publishes the
-same-run model startup phase immediately before dispatch. The built-in harness
-suppresses generic plugin hooks during isolated finalization. The retry event
-comes from the finalizer's own scheduling decision and carries only progress
-metadata. It uses the current Gateway progress snapshot and Renderer status row.
-
-Main's `agent` continuation does not inherit the original finalizer's
-tool-disable scope. Plugin and detached completion APIs own new admissions
-and cannot commit the original writer's reply. The built-in original run is
-the sole owner of this recovery. On upgrade, repeat a single-effect tool
-fixture with transient failure then valid text, an exhausted failure, and
-cancellation. Verify retry timing, wire tool schemas, original run identity and
-final output.
-
-The compiled Gateway replay reproduced the original fallback after one
-HTTP 503 summary request. With 046 it submitted a second tool-free request
-containing the saved tool result, retained the original session incarnation
-and run settlement, and returned the authored final answer. The transcript
-contained one tool result. The frozen candidate passed the same replay and
-the HTTP 401 control. The latter issued one summary request and preserved the
-failure.
-
-The rebuilt frozen runtime also passed a mixed replay with HTTP 503, an empty
-HTTP 200, HTTP 503, and a valid summary. The provider received four tool-free
-requests containing the original tool evidence. The tool executed once.
-
-A frozen Windows runtime replay applied the configured retry budget over the
-same Gateway connection. With four retries, the local model received the
-additional requests 5.44, 10.59, 15.48, and 15.50 seconds after the previous
-responses. The fifth request produced the final answer. With five empty
-responses, one fallback followed the last request. Both runs recorded one tool
-result and omitted tools from every summary request. A separate HTTP 503 case
-recovered after 5.39 seconds. The replay also covered the earlier default of ten, a zero
-budget with a single initial attempt, and cancellation in the first wait with
-a configured budget of fifty.
-
-With the earlier three-retry schedule, the compiled Gateway replayed a normal
-stop with two empty SSE deltas carrying different completion IDs. The model
-endpoint recorded the next three requests 10.6, 15.5 and 20.8 seconds after
-the preceding responses. All four summary
-requests carried the existing tool result and offered no tools. History retained
-one tool result and one fallback reply. Stopping during the first wait left the
-initial summary as the only summary request for that run.
-
-### 047 Prepared history in isolated finalization
-
-The built-in finalizer receives the source attempt but previously assembled
-its request from stored history again. This could restore older material the
-source context engine had already excluded. Carry the native prepared view
-into the existing history sanitizer when it contains the active visible user
-message and the native settled batch check corroborates the tool pairs.
-Unavailable or incomplete evidence retains the existing restricted preparation
-path. The native finalizer still owns its transcript writer and disables
-tools. Public hooks cannot replace this private same-run input.
-
-The focused fixture drives the locked built-in harness and history preparation
-against a byte-limited model boundary. The pristine path exceeds the limit.
-The patched path retains the active request and its tool result and leaves
-stored history intact. Upstream #186288 also introduced a separate suffix
-selector. Validate the target version's behavior for active tool evidence and
-request size before removing this contained backport.
-
-### 048 Output-limit finalization
-
-In the locked Gateway, one tool batch settled and the next model response ended
-with `length` and an isolated `<tool_call>` opener. The opener counted as a reply,
-so the existing finalizer never ran and the turn was reported as successful.
-Apply the Markdown-aware sole-opener cleanup from upstream #174376. The same
-rule filters a standalone cutoff opener from chat display before the native
-anchored delivery check can count it as an answer. The raw transcript, actual
-delivery, media and Markdown code retain their existing ownership. Finalizer
-admission still requires native tool settlement and current reply ownership.
-The required-reply alternative in #174376 accepts a completed assistant with
-only reasoning when the current assistant slot was lost during projection.
-It uses the native completed item counts and tool activity evidence to admit
-recovery after either a normal or length stop.
-The delivery count from upstream #194896 excludes standalone displayed
-reasoning and retains authored replies, media, speech and delivery metadata.
-
-Patch 051 resumes eligible tasks with their tools. An exhausted admitted cutoff
-retains `error` and `length`. For a request originally admitted with tools
-disabled, an isolated summary may report the established work and includes
-a cutoff notice. Its terminal retains `error` and `length` even when the summary
-is available. Cancellation and the existing receiver's delivery authority
-still govern publication.
-
 ### 049 Immediate discovery after manual skill import
 
 With the packaged Windows runtime's native polling enabled, an atomic import into the managed skill root followed by ordinary `skills.status` returned the previous inventory for about 29 seconds. A scoped native manual invalidation followed by the same status read found the new skill immediately and read updated metadata after a same-path replacement. The locked status schema has no explicit refresh argument, and the public plugin SDK does not expose native discovery invalidation. The native archive upload API writes to the selected agent workspace and also relies on discovery in this release. Manual imports use the shared managed skill root. Changing poll frequency, writing skill settings, and restarting Gateway would affect unrelated operations.
@@ -797,74 +657,23 @@ The locked `src/agents/harness/execution-environment.ts` uses one guard for sess
 
 The guard now accepts `workspaceOnlyFileAccessSupport: "exact"` alongside `conversationToolPolicySupport: "exact"` for the configured file policy. The same guard still checks the required workspace boundary, sandbox, remote placement, session permission and native tool restrictions. The harness must enforce the configured workspace scope through the Gateway tool factory. The patch adds the property to the published SDK, checks both source owners before writing and verifies the same branch in the new bundle. Remove it when the locked release provides equivalent admission in both native paths with a typed capability.
 
-### 051 Continue after a settled tool batch and a blank stop
+### 053 Model transport bridge
 
-The locked Gateway can receive a normal model stop with no answer after a successful tool batch. Its next request enters isolated finalization, supplies a synthetic instruction in the model's user-message slot and omits tool definitions. An unfinished task can then only receive a summary.
+The locked diagnostic stream scope owns one native model call for foreground chat, delegated execution and summary compaction. Host-prepared isolated completion has a dedicated admission point. Public provider wrappers are provider-specific, and the public response callback only exposes status and headers. It cannot distinguish an empty stop from reasoning or provider activity discarded by the decoder.
 
-The built-in runner uses ordinary dispatch when it owes a reply and native
-evidence admits a continuation after a completed tool batch. Each task request
-uses the current tool permissions and the native transcript. The original
-tool results stay available as the model completes the remaining work. The
-native writer suppresses persistence of the internal prompt as a user turn.
-On app-owned runs, a second eligible blank stop publishes reply exhaustion.
-Progress before a tool call continues to use native delivery evidence.
+The patch selects the bundled Runtime Services contribution from native plugin registration and binds it to one admitted call. It exposes the guarded HTTP response before decoding, a cancellable dispatch of the captured URL and body, and native activity and progress callbacks. A provider policy can edit a detached copy of the HTTP headers. Runtime Services owns the strategies, configuration and backoff. Local resends for built-in models reuse the admitted login and destination and re-read the credential before dispatch. The native guarded transport continues to enforce network policy and own the response lease.
 
-An earlier replay-safe tool failure can remain recorded after a later call
-succeeds. The runner requires unique call IDs and matching recorded results in
-the current user turn, including a successful call of the same tool in a later
-batch. The latest batch still requires successful settlement and no active,
-asynchronous or suspended work.
+The same registration prepares built-in model metadata before SDK serialization. Patch 003 supplies chat and queue evidence. Standalone compaction supplies the admitted session and operation scope, and the two branches of `AgentSessionCompaction.runCompactionWork` explicitly mark the summary stream. The direct Exec reviewer composes the callback with its native completion options. Failed reviews use the native human-approval disposition with a fixed category. Runtime Services owns field projection. The SDK continues to serialize the result and any existing payload callback.
 
-All continuations for an eligible native delegated subagent use the same 046
-budget and backoff. Each retry verifies that the same native input receipt
-is current. A new tool batch must have its own successful settlement evidence.
-Without new tool activity, an empty reply, a blank cutoff, a missing tool
-call, or a native-classified transient transport failure may use the same
-receipt. Structured calls, visible answers, and terminal provider errors keep
-their native handling. The current attempt retains the writer, authorization, delivery
-observation and terminal result. At exhaustion, the original terminal path
-reports the failure. Task recovery cannot enter isolated finalization unless
-the task originally had tools disabled.
+The `empty_response` strategy checks at most 32 KiB of raw SSE preamble and resends the already serialized POST for a verified blank stream on a recognized generation route without provider-owned actions or continuation. Verified HTTP-stream termini cover Completions `[DONE]` and Responses `response.completed` even while the socket remains open. Native Stop can cancel the preamble read or delay. Each wait and its final outcome has a content-free structured log, and the existing progress event carries the retry count and delay.
 
-A Windows Gateway loopback replay used a delegated child and a retry limit of
-four. The model endpoint received seven requests, all offering the write tool.
-Four empty stops preceded the second write. The final request included both
-tool results and produced a visible answer for the same native run. Gateway
-published all four backoff events with waits of 5, 10, 15 and 15 seconds.
+The `tool_finish_reason` strategy runs on the selected Chat Completions response after any preflight. Locked upstream promotes `stop` to `toolUse` for textless batches and strips tool calls when visible text is present. Verified mixed responses get the corrected finish reason after `[DONE]` or clean EOF. A terminal frame that also carries content, tools or usage is delivered immediately. A finish-only frame applies the confirmed correction. An explicitly completed malformed batch with known tools and ordinary pre-tool commentary can reach the native 029 batch validation and recovery. Ambiguous tails, refusals and transport failures keep their original bytes. Corrections work at retry budget zero and continue through native authorization and dispatch.
 
-The directly following attempt can also exhaust recovery on a blank `toolUse`
-with no structured call. This case requires successful tool results on the
-first outer attempt, no compaction in either attempt, and native confirmation
-that the continuation produced no new tool activity, pending delivery, or
-possible effects. The 031 marker uses that proof. Main resumes from the saved
-request and asks the model to verify the existing outcomes before acting.
-
-The decision uses the admitted run's settlement and delivery evidence, which
-public hooks cannot access at this point. Once the run settles with 031's
-reply-exhaustion marker, Main uses its existing continuation rule and budget.
-Patch 051 uses 046's built-in harness binding, delegated retry admission,
-current user entry ID and same-run budget. It also consumes the output-limit
-outcome prepared by 048. When retaining 051, preserve those inputs or connect it
-to equivalent native evidence before retiring either dependency.
-[OpenClaw #178192](https://github.com/openclaw/openclaw/pull/178192) covers the
-read-only case. Remove 051 when the locked runtime also covers successful
-writes, recorded earlier replay-safe failures, repeated blank stops and the
-verified missing-call continuation.
-
-An isolated Windows app-server replay used the production retry coordinator and
-a loopback model. Six blank stops after the first write led to three linked
-successors in the same native session. All nine requests offered the write
-tool. The final successor performed a second write and returned the answer
-with both results available. The app-server view kept one user turn and
-suppressed intermediate errors.
-
-### 052 Subagent settlement context
-
-The locked prompt builder adds the same child findings to each model request while the requester continues an active settlement turn whose input already carries that batch. The actual native projection reproduced this across three prompt builds with a fixed registry fixture and 042 present. The public Gateway and plugin APIs do not expose both the current model attempt identity and its scoped registry snapshot, which this decision needs.
-
-This backports [OpenClaw #171939](https://github.com/openclaw/openclaw/pull/171939) by carrying the admitted attempt's run ID into runtime facts. The native identity helper admits omission only for an exact dispatching wake with no scheduled retry. Results for other turns, other batches and scheduled retries remain visible. The active and recent lists retain their native metadata. This projection leaves transport, stored receipts and the classification of suspended deliveries to their existing owners. Remove 052 when the locked native prompt builder verifies the same admission condition.
+The retry policy is shared with the application setting. The last response returns to native handling when the per-call budget is spent. The outgoing tool-format policy and product continuations for registered execution failures keep their own exact eligibility. Before removing 053, verify equivalent response and pre-serialization hooks for the registered strategies and request metadata.
 
 ## Validation boundary
+
+The metadata migration was replayed through a freshly packaged Windows x64 Gateway and a loopback model endpoint. Manual compaction, overflow recovery and in-run threshold compaction sent history and turn-prefix summaries with explicit purpose and byte-identical request-level resends. Native Exec review, queued input, hidden input admission, isolated children and a native fork also passed. The fork carried the native physical parent ID on both ordinary and compaction requests. The final manifest contains 45 patches. The archived simple completion owner is byte-identical to the locked pristine source after 004 retirement.
 
 The 2026-11-05 retirement of 005 rebuilt the Windows x64 runtime from the locked pristine archive. The build passed **14 pristine native contracts**, rejection of **33 retained gaps**, source/final-bundle patching, resource preparation, extension precompilation and pruning. Final manifest verification accepted all **33 patches**. Both native restart-recovery source owners inside `gateway.asar` are byte-identical to the locked pristine package; the final Gateway bundle contains none of the retired host-boundary markers, environment key or settlement helper. The patch set is `a3334b30d7d2d556e5d4b278b9ecae97a769dc3a015a6d9a38ceea34d8b2fbdc`, recipe `e9e65d02265885d89f3455a628e7cb1f3bf4b2ade57c99974d00d6b9b172fc29`, and bundle `a228014fc1204c22b14beba897d27467f2d374ae40f1bcdd8caaff5d3d4ec63b`.
 

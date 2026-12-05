@@ -142,7 +142,7 @@ export class AutomaticErrorRetryHost {
         store.getLatestSessionRun(sessionId)?.clientTurnId !== clientTurnId ||
         native?.key !== sessionKey || native.sessionId !== expectedNativeSessionId ||
         typeof native.lifecycleRevision !== 'string' || !native.lifecycleRevision ||
-        native.spawnedBy || native.subagentRole || native.acp || native.inheritedToolAllow ||
+        native.spawnedBy || native.subagentRole || native.inheritedToolAllow ||
         native.inheritedToolDeny || native.toolsAllow) {
         if (this.sources.get(sessionId) === captured) this.sources.delete(sessionId);
         return;
@@ -334,7 +334,7 @@ export class AutomaticErrorRetryHost {
         if (releaseDeadline !== undefined && Date.now() >= releaseDeadline) return { status: 'rejected' as const };
         if (entry?.key !== binding.sessionKey || entry.sessionId !== binding.nativeSessionId ||
             entry.lifecycleRevision !== binding.lifecycleRevision || entry.spawnedBy ||
-            entry.subagentRole || entry.acp || entry.inheritedToolAllow ||
+            entry.subagentRole || entry.inheritedToolAllow ||
             entry.inheritedToolDeny || entry.toolsAllow ||
             ((requiresNativeHead || releaseDeadline !== undefined) && entry.lastRunId !== predecessorClientTurnId) ||
             !Array.isArray(entry.activeRunIds)) return { status: 'rejected' as const };

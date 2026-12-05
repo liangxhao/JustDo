@@ -1,11 +1,12 @@
 import vm from 'node:vm';
 
 import { build, transformSync } from 'esbuild';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 const {
   patchAgentStream,
 } = require('../../../../scripts/patches/v2026.10.7/003-agent-request-metadata.cjs');
+const { readModelMetadataSession } = require('../../../../src/main/openclaw/runtime/native-support/model-transport-bridge.mjs');
 
 const transport = `async function prepareEmbeddedAttemptTransport(input) {
   const attempt = input.attempt;
@@ -53,6 +54,30 @@ test('verifies current metadata after esbuild renames shared native authority im
   ).outputFiles[0].text;
   expect(bundle).toMatch(/= resolveAdmittedRunActiveAssertion\d+\(/);
   expect(patchAgentStream(bundle, 'unused-runtime', 'gateway-bundle.mjs')).toBe(bundle);
+  for (const invalid of [
+    bundle.replace('purpose: "agent"', 'purpose: "context_compaction"'),
+    bundle.replace('}, getModelMetadataRegistry);', '}, otherRegistry);'),
+    bundle.replace('await readModelMetadataSession(', 'readModelMetadataSession('),
+    bundle.replace(/(await readModelMetadataSession\(params, )\w+/u, '$1wrongReader'),
+    bundle.replace(/(readModelMetadataSession\(params, \w+), params\.assertCurrent\)/u, '$1)'),
+  ]) {
+    expect(invalid).not.toBe(bundle);
+    expect(() => patchAgentStream(invalid, 'unused-runtime', 'gateway-bundle.mjs')).toThrow(/partial model metadata delegate/);
+  }
+  for (const invalid of [
+    bundle.replace('assertCurrent: assertRunCurrent', 'assertCurrent: () => {}'),
+    bundle.replace('sessionId: attempt.sessionId', 'sessionId: "stale-session"'),
+  ]) {
+    expect(invalid).not.toBe(bundle);
+    expect(() => patchAgentStream(invalid, 'unused-runtime', 'gateway-bundle.mjs')).toThrow(
+      'installed model metadata lacks the admitted attempt bindings',
+    );
+  }
+  const wrongSignal = bundle.replace('input.abortSignal', 'input.signal');
+  expect(wrongSignal).not.toBe(bundle);
+  expect(() => patchAgentStream(wrongSignal, 'unused-runtime', 'gateway-bundle.mjs')).toThrow(
+    'transport authority is not bound to the admitted attempt and signal',
+  );
 
   let revoked = false;
   const assertCurrent = () => {
@@ -66,27 +91,24 @@ test('verifies current metadata after esbuild renames shared native authority im
     authority();
     return consume({ ok: true, value: { sessionId: 'child', parentSessionId: 'parent' } });
   };
+  const readRegistry = () => ({ native: true });
+  const wrapMetadata = vi.fn((stream: unknown, _facts: unknown, registry: typeof readRegistry) => {
+    expect(registry).toBe(readRegistry);
+    return stream;
+  });
   const context = vm.createContext({
     module: { exports: {} },
     require: () => ({ h: () => assertCurrent }),
     withSessionEntryReadOnlyInWorker: read,
     wrapApiKey: (stream: unknown) => stream,
-    streamWithPayloadPatch: (
-      _stream: unknown,
-      _model: unknown,
-      _context: unknown,
-      _options: unknown,
-      patch: (payload: unknown) => void,
-    ) => {
-      const payload = {};
-      patch(payload);
-      return payload;
-    },
+    getPluginRegistryForContext: readRegistry,
+    readModelMetadataSession,
+    wrapModelRequestMetadataStream: wrapMetadata,
   });
   vm.runInContext(transformSync(bundle, { format: 'cjs', target: 'node24' }).code, context);
   const input = {
     session: {
-      agent: { streamFn: (_model: unknown, _context: unknown, _options: unknown) => ({}) },
+      agent: { streamFn: (_model: unknown, _context: unknown, options: unknown) => options },
     },
     attempt: {
       sessionId: 'child',
@@ -97,9 +119,14 @@ test('verifies current metadata after esbuild renames shared native authority im
     sessionAgentId: 'main',
   };
   await context.module.exports.prepareEmbeddedAttemptTransport(input);
-  expect(input.session.agent.streamFn({}, {}, {})).toMatchObject({
-    metadata: { session_id: 'child', parent_session_id: 'parent', request_purpose: 'agent' },
-  });
+  const options = { onPayload: vi.fn() };
+  expect(input.session.agent.streamFn({}, {}, options)).toBe(options);
+  expect(wrapMetadata).toHaveBeenCalledWith(expect.any(Function), {
+    sessionId: 'child', parentSessionId: 'parent', purpose: 'agent',
+    modelProvider: 'builtin_models', modelApi: 'openai-completions',
+    assertCurrent, takeUserInitiation: expect.any(Function),
+  }, readRegistry);
+  expect(wrapMetadata).toHaveBeenCalledTimes(1);
   revoked = true;
   await expect(context.module.exports.prepareEmbeddedAttemptTransport(input)).rejects.toThrow(
     'revoked',

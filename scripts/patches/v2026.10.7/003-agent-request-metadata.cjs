@@ -1,6 +1,6 @@
 'use strict';
 
-// Capability: attach stable agent session/parent metadata, one-shot human initiation evidence,
+// Capability: bind admitted agent session/parent facts, one-shot human initiation evidence,
 // and an internal chat.send user-turn visibility control.
 // Target: pristine openclaw@2026.10.7, which does not publish these fields to provider payloads.
 // Scope: chat.send schema/admission, native followup source identity, and the
@@ -13,11 +13,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const { canonicalHelper } = require('../../openclaw/native-support-contract.cjs');
+const { functionRange } = require('./prepared-read-patch-shapes.js');
 const {
   assertCurrentPatchContract,
   findFilesContaining,
   findMatchingDelimiter,
   isGatewayBundlePath,
+  nativeSupportImport,
   replaceUniquePattern,
   writeIfChanged,
 } = require('./_patch-utils.js');
@@ -26,12 +29,15 @@ const CONTRACT = 'RUNTIME_AGENT_REQUEST_METADATA_AND_HIDDEN_TURNS_V2026_10_7';
 const SCHEMA_MARKER = `${CONTRACT}: queued-input revision chat send schema`;
 const ADMISSION_MARKER = `${CONTRACT}: queued-input revision human run admission`;
 const VISIBILITY_MARKER = `${CONTRACT}: queued-input revision hidden user turn`;
-const STREAM_MARKER = `${CONTRACT}: queued-input revision built-in model service payload only`;
+const STREAM_MARKER = `${CONTRACT}: delegate built-in model metadata with admitted facts`;
 const FOLLOWUP_MARKER = `${CONTRACT}: queued-input revision source initiation transfer`;
 const FOLLOWUP_TRANSFER = `// ${FOLLOWUP_MARKER}
 const justDoFollowupHumanRuns = globalThis[Symbol.for("justdo.builtin-models.human-runs")];
 if (justDoFollowupHumanRuns?.delete(sourceTurnId)) justDoFollowupHumanRuns.add(turn.runId);`;
 const ACCESSOR_ALIAS = 'loadJustDoSessionEntry';
+const METADATA_REGISTRY = 'getModelMetadataRegistry';
+const METADATA_BRIDGE = 'model-transport-bridge.mjs';
+const REGISTRY_IMPORT = `import { i as ${METADATA_REGISTRY} } from "./gateway-request-scope-DV3FHtde.mjs";`;
 const TRANSPORT_FUNCTION = 'prepareEmbeddedAttemptTransport';
 const SUPPORTED_APIS = 'new Set(["openai-completions"])';
 const SUPPORTED_PROVIDERS = 'new Set(["builtin_models"])';
@@ -49,44 +55,37 @@ async function wrapJustDoAgentRequestMetadata(streamFn, params) {
 \t\thumanRuns?.delete(params.runId);
 \t\treturn streamFn;
 \t}
-\tconst sessionId = typeof params.sessionId === "string" ? params.sessionId.trim() : "";
-\tif (!sessionId) {
+\tconst session = await readModelMetadataSession(params, ${ACCESSOR_ALIAS}, params.assertCurrent);
+\tif (!session) {
 \t\thumanRuns?.delete(params.runId);
 \t\treturn streamFn;
 \t}
-\tlet childEntry;
-\tif (params.sessionKey) try {
-\t\tchildEntry = await ${ACCESSOR_ALIAS}({
-\t\t\tagentId: params.agentId,
-\t\t\tsessionKey: params.sessionKey,
-\t\t\tstorePath: params.storePath,
-\t\t\treadConsistency: "latest"
-\t\t}, params.assertCurrent, async (read) => read.ok ? read.value : void 0);
-\t} catch {}
-\tparams.assertCurrent();
-\tconst storedSessionId = typeof childEntry?.sessionId === "string" ? childEntry.sessionId.trim() : "";
-\tconst persistedParentSessionId = storedSessionId === sessionId && typeof childEntry?.parentSessionId === "string"
-\t\t? childEntry.parentSessionId.trim()
-\t\t: "";
-\tconst parentSessionId = persistedParentSessionId && persistedParentSessionId !== sessionId
-\t\t? persistedParentSessionId
-\t\t: void 0;
 \tlet firstRequest = true;
-\tconst wrapped = (model, context, options) => streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
-\t\tconst existing = payload.metadata && typeof payload.metadata === "object" && !Array.isArray(payload.metadata)
-\t\t\t? payload.metadata
-\t\t\t: {};
-\t\tpayload.metadata = { ...existing, session_id: sessionId, request_purpose: "agent" };
-\t\tif (parentSessionId) payload.metadata.parent_session_id = parentSessionId;
-\t\telse delete payload.metadata.parent_session_id;
-\t\tif (firstRequest && humanRuns?.delete(params.runId)) payload.metadata.user_initiated = true;
-\t\telse delete payload.metadata.user_initiated;
-\t\tfirstRequest = false;
-\t});
-\tconst metadataStreams = globalThis[Symbol.for("justdo.builtin-models.metadata-streams")] ??= new WeakSet();
-\tmetadataStreams.add(wrapped);
-\treturn wrapped;
+\treturn wrapModelRequestMetadataStream(streamFn, {
+\t\t...session,
+\t\tpurpose: "agent",
+\t\tmodelProvider: params.modelProvider,
+\t\tmodelApi: params.modelApi,
+\t\tassertCurrent: params.assertCurrent,
+\t\ttakeUserInitiation: () => {
+\t\t\tif (!firstRequest) return false;
+\t\t\tfirstRequest = false;
+\t\t\treturn humanRuns?.delete(params.runId) === true;
+\t\t}
+\t}, ${METADATA_REGISTRY});
 }`;
+
+const canonicalMetadataWrapper = canonicalHelper(`async ${functionRange(WRAPPER, 'wrapJustDoAgentRequestMetadata').text}`);
+
+function verifyMetadataDelegate(content, filePath) {
+  let helper = functionRange(content, 'wrapJustDoAgentRequestMetadata').text;
+  if (isGatewayBundlePath(filePath)) {
+    helper = helper.replaceAll('withSessionEntryReadOnlyInWorker', ACCESSOR_ALIAS)
+      .replace(/,\s*getPluginRegistryForContext\)/g, `, ${METADATA_REGISTRY})`);
+  }
+  if (canonicalHelper(`async ${helper}`) !== canonicalMetadataWrapper)
+    throw new Error(`${filePath}: historical or partial model metadata delegate`);
+}
 
 function expectedCounts(runtimeDir) {
   const withBundle = fs.existsSync(path.join(runtimeDir, 'gateway-bundle.mjs'));
@@ -190,26 +189,26 @@ function resolveAccessorImport(runtimeDir) {
 
 function installAccessorAndWrapper(content, runtimeDir, filePath, functionIndex) {
   assertCurrentPatchContract(content, CONTRACT, filePath, false);
-  if (/function\s+wrapJustDoAgentRequestMetadata\(/.test(content)) {
-    if (!isGatewayBundlePath(filePath) && !content.includes(STREAM_MARKER))
-      throw new Error(`${filePath}: historical or partial agent metadata wrapper`);
-    return content;
-  }
-  let updated = content;
-  if (
-    path.basename(filePath) === 'gateway-bundle.mjs' ||
+  const monolith =
+    isGatewayBundlePath(filePath) ||
     ['worker.mjs', 'sqlite-store.worker.mjs', 'package-update-activation-recovery.mjs'].includes(
       path.basename(filePath),
-    )
-  ) {
-    updated = `${updated.slice(0, functionIndex)}const ${ACCESSOR_ALIAS} = withSessionEntryReadOnlyInWorker;\n${WRAPPER}\n${updated.slice(functionIndex)}`;
-  } else {
-    const accessor = resolveAccessorImport(runtimeDir);
-    updated = `import { ${accessor.exportAlias} as ${ACCESSOR_ALIAS} } from "./${accessor.fileName}";\n${updated}`;
-    const shiftedIndex = updated.indexOf(`async function ${TRANSPORT_FUNCTION}(`);
-    updated = `${updated.slice(0, shiftedIndex)}${WRAPPER}\n${updated.slice(shiftedIndex)}`;
+    );
+  const bridgeImport = `import { readModelMetadataSession, wrapModelRequestMetadataStream } from "${nativeSupportImport(filePath, METADATA_BRIDGE)}";`;
+  if (/function\s+wrapJustDoAgentRequestMetadata\(/.test(content)) {
+    if (!isGatewayBundlePath(filePath) && (!content.includes(STREAM_MARKER) ||
+        (!monolith && (!content.includes(REGISTRY_IMPORT) || !content.includes(bridgeImport)))))
+      throw new Error(`${filePath}: historical or partial agent metadata wrapper`);
+    verifyMetadataDelegate(content, filePath);
+    return content;
   }
-  return updated;
+  if (monolith) {
+    return `${content.slice(0, functionIndex)}const ${ACCESSOR_ALIAS} = withSessionEntryReadOnlyInWorker;\n` +
+      `const ${METADATA_REGISTRY} = getPluginRegistryForContext;\n${WRAPPER}\n${content.slice(functionIndex)}`;
+  }
+  const accessor = resolveAccessorImport(runtimeDir);
+  return `import { ${accessor.exportAlias} as ${ACCESSOR_ALIAS} } from "./${accessor.fileName}";\n` +
+    `${REGISTRY_IMPORT}\n${bridgeImport}\n${content.slice(0, functionIndex)}${WRAPPER}\n${content.slice(functionIndex)}`;
 }
 
 function patchAgentStream(content, runtimeDir, filePath) {
@@ -263,13 +262,18 @@ function patchAgentStream(content, runtimeDir, filePath) {
     throw new Error(
       `${filePath}: transport authority assertion is ${assertions.length ? 'ambiguous' : 'missing'}`,
     );
-  const assertionName = assertions[0][1];
+  const assertion = assertions[0];
+  const assertionName = assertion[1];
+  const assertionOpen = assertion.index + assertion[0].length - 1;
+  const assertionClose = findMatchingDelimiter(body, assertionOpen, '(', ')', `${filePath}: transport authority`);
+  if (body.slice(assertionOpen + 1, assertionClose).replace(/\s/g, '') !==
+      `${attemptName}.admittedRunContext,${inputName}.abortSignal`)
+    throw new Error(`${filePath}: transport authority is not bound to the admitted attempt and signal`);
   const installationNeedle = `${sessionName}.agent.streamFn = await wrapJustDoAgentRequestMetadata(`;
-  const installed = body.includes(installationNeedle);
-  if (hadWrapper !== installed)
+  const installationIndex = body.indexOf(installationNeedle);
+  if (hadWrapper !== (installationIndex >= 0))
     throw new Error(`${filePath}: partial agent metadata wrapper installation`);
-  if (installed) return updated;
-  const installation = `${sessionName}.agent.streamFn = await wrapJustDoAgentRequestMetadata(${sessionName}.agent.streamFn, {
+  const installation = `${installationNeedle}${sessionName}.agent.streamFn, {
 \t\tassertCurrent: ${assertionName},
 \t\tsessionId: ${attemptName}.sessionId,
 \t\trunId: ${attemptName}.runId,
@@ -279,8 +283,16 @@ function patchAgentStream(content, runtimeDir, filePath) {
 \t\tmodelApi: ${attemptName}.model.api,
 \t\tmodelProvider: ${attemptName}.model.provider
 \t});`;
-  // 10.4 appends provider service-tier policy after the API-key wrapper. Install
-  // after both, retaining the final stream's metadata identity for compaction.
+  if (installationIndex >= 0) {
+    const open = installationIndex + installationNeedle.length - 1;
+    const close = findMatchingDelimiter(body, open, '(', ')', `${filePath}: installed model metadata`);
+    if (canonicalHelper(body.slice(installationIndex, close + 1)) !== canonicalHelper(installation) ||
+        !/^\s*;\s*return\s*\{\s*serverToolClearingEnabled(?=[,:])/.test(body.slice(close + 1)))
+      throw new Error(`${filePath}: installed model metadata lacks the admitted attempt bindings`);
+    return updated;
+  }
+  // These facts belong to the admitted attempt after credential and provider
+  // preparation. Request policy runs later in the original onPayload chain.
   const patchedBody = replaceUniquePattern(
     body,
     /return\s*\{\s*serverToolClearingEnabled(?=[,:])/,
@@ -394,49 +406,13 @@ function applyPatch(runtimeDir) {
   );
 }
 
-function verifyAsyncSessionRead(content, filePath) {
-  const signature = 'async function wrapJustDoAgentRequestMetadata(';
-  const start = content.indexOf(signature);
-  if (start < 0) throw new Error(`${filePath}: async metadata helper is missing`);
-  const bodyStart = content.indexOf('{', start + signature.length);
-  const bodyEnd = findMatchingDelimiter(
-    content,
-    bodyStart,
-    '{',
-    '}',
-    `${filePath}: metadata helper`,
-  );
-  const helper = content.slice(start, bodyEnd + 1);
-  // esbuild resolves the imported alias in the final bundle. Source retains its
-  // explicit JustDo binding; never accept a matching read elsewhere in the file.
-  const accessor = isGatewayBundlePath(filePath)
-    ? 'withSessionEntryReadOnlyInWorker'
-    : 'loadJustDoSessionEntry';
-  if (!helper.includes(`await ${accessor}(`) || !helper.includes('readConsistency: "latest"'))
-    throw new Error(`${filePath}: async native metadata read is missing`);
-  if (helper.includes('sessions.json'))
-    throw new Error(`${filePath}: metadata helper reads legacy session files`);
-  const readStart = helper.indexOf(`await ${accessor}(`);
-  if (
-    !/\},\s*params\.assertCurrent,\s*async\s*\([A-Za-z_$][\w$]*\)/.test(helper) ||
-    helper.indexOf('params.assertCurrent()', readStart) < 0
-  )
-    throw new Error(`${filePath}: metadata read lacks current-run authority checks`);
-}
-
 function verifyPatch(runtimeDir) {
   const files = targetFiles(runtimeDir);
   assertTargetCounts(runtimeDir, files);
   for (const filePath of files.followup) {
     const content = fs.readFileSync(filePath, 'utf8');
-    if (!isGatewayBundlePath(filePath) && !content.includes(FOLLOWUP_MARKER))
-      throw new Error(`${filePath}: current queued human initiation transfer is missing`);
-    if (
-      !/justDoFollowupHumanRuns\w*\?\.delete\([A-Za-z_$][\w$]*\)/.test(content) ||
-      !/justDoFollowupHumanRuns\w*\.add\([A-Za-z_$][\w$]*\.runId\)/.test(content)
-    )
+    if (patchFollowupInitiation(content, filePath) !== content)
       throw new Error(`${filePath}: queued human initiation transfer is missing`);
-    patchFollowupInitiation(content, filePath);
   }
   for (const filePath of files.schema) {
     const content = fs.readFileSync(filePath, 'utf8');
@@ -470,35 +446,11 @@ function verifyPatch(runtimeDir) {
   }
   for (const filePath of files.stream) {
     const content = fs.readFileSync(filePath, 'utf8');
-    assertCurrentPatchContract(content, CONTRACT, filePath, !isGatewayBundlePath(filePath));
-    if (!isGatewayBundlePath(filePath) && !content.includes(STREAM_MARKER))
-      throw new Error(`${filePath}: current agent metadata wrapper marker is missing`);
-    for (const required of [
-      'new Set(["builtin_models"])',
-      'new Set(["openai-completions"])',
-      'session_id: sessionId',
-      'parent_session_id = parentSessionId',
-      'user_initiated = true',
-      'request_purpose: "agent"',
-      'metadataStreams.add(wrapped)',
-      '.sessionTarget?.storePath',
-      'readConsistency: "latest"',
-      'params.assertCurrent()',
-    ]) {
+    for (const required of [SUPPORTED_PROVIDERS, SUPPORTED_APIS]) {
       if (!content.includes(required)) throw new Error(`${filePath}: missing ${required}`);
     }
-    verifyAsyncSessionRead(content, filePath);
-    const helperStart = content.indexOf('function wrapJustDoAgentRequestMetadata(');
-    const transportStart = content.indexOf(`async function ${TRANSPORT_FUNCTION}(`, helperStart);
-    if (content.slice(helperStart, transportStart).includes('sessions.json'))
-      throw new Error(`${filePath}: metadata patch contains a legacy sessions.json dependency`);
-    const installIndex = content.indexOf('.agent.streamFn = await wrapJustDoAgentRequestMetadata(');
-    const nextTransportStepIndex = content.indexOf(
-      'compactionReplayEnabled: resolveCompactionReplayEligibility(',
-      installIndex,
-    );
-    if (installIndex < 0 || nextTransportStepIndex < installIndex)
-      throw new Error(`${filePath}: metadata wrapper is outside the final provider boundary`);
+    if (patchAgentStream(content, runtimeDir, filePath) !== content)
+      throw new Error(`${filePath}: current agent metadata delegate is missing`);
   }
 }
 
@@ -510,14 +462,8 @@ module.exports = {
   patchSchema,
   verifyPatch,
   __testing: {
-    verifyAsyncSessionRead,
     ADMISSION_MARKER,
     CONTRACT,
-    SCHEMA_MARKER,
-    STREAM_MARKER,
-    VISIBILITY_MARKER,
-    SUPPORTED_APIS,
-    SUPPORTED_PROVIDERS,
     WRAPPER,
     FOLLOWUP_TRANSFER,
   },

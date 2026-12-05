@@ -1,13 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
-import retryPolicy from '../../../../shared/cowork/automaticErrorRetryPolicy.json';
-import { type AutomaticErrorRetryRule, createAutomaticErrorRetryRuleIndex } from './rules';
-
-const defaultRules = createAutomaticErrorRetryRuleIndex();
+import retryPolicy from '../../../../../plugins/extensions/runtime-services/contracts/automatic-error-retry-policy.json';
+import { AUTOMATIC_ERROR_RETRY_RULES } from './rules';
 
 /** The transport owner supplies exact failure evidence and checks that it still owns the request. */
 export async function waitForAutomaticErrorRetry({
-  readFailureCode, isCurrent, attempt, signal, retryDelayMs, onBackoff, rules = defaultRules,
+  readFailureCode, isCurrent, attempt, signal, retryDelayMs, onBackoff,
 }: {
   readFailureCode: () => Promise<string | null>;
   isCurrent: () => boolean;
@@ -15,14 +13,14 @@ export async function waitForAutomaticErrorRetry({
   signal: AbortSignal;
   retryDelayMs?: number;
   onBackoff?: (retryAt: number) => void;
-  rules?: ReadonlyMap<string, AutomaticErrorRetryRule>;
-}): Promise<AutomaticErrorRetryRule | undefined> {
+}) {
   if (signal.aborted || !isCurrent()) return;
   const code = await readFailureCode();
   if (signal.aborted || !isCurrent() || !code) return;
-  const rule = rules.get(code);
+  const rule = AUTOMATIC_ERROR_RETRY_RULES.get(code);
   if (!rule) return;
-  const waitMs = retryDelayMs ?? Math.min((attempt + 1) * retryPolicy.delayStepMs, retryPolicy.maxDelayMs);
+  const { delayScheduleMs } = retryPolicy;
+  const waitMs = retryDelayMs ?? delayScheduleMs[Math.min(attempt, delayScheduleMs.length - 1)];
   if (waitMs > 0) {
     try { onBackoff?.(Date.now() + waitMs); } catch { /* Progress delivery is best effort. */ }
     await delay(waitMs, undefined, { signal });

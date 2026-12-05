@@ -8,6 +8,7 @@ import type { GatewayClientLike } from '../../engine/gateway/types';
 import { AUTOMATIC_ERROR_RETRY_FAILURE_METHOD } from '../../engine/openclaw/automaticErrorRetry/failureCode';
 import { CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE } from '../../engine/openclaw/automaticErrorRetry/rules';
 import type { OpenClawRuntimeAdapter } from '../../engine/openclaw/openclawRuntimeAdapter';
+import { holdPublishedRetryBudget } from '../../openclaw/config/retryBudgetPublication';
 import { AcpProgress } from '../cli/acpProgress';
 import { createExternalAgentExecution } from './externalAgentExecution';
 import {
@@ -94,14 +95,12 @@ function fixture(
       gatewaySessionId: 'native-id',
     })),
   };
-  const waitForConfigUpdates = vi.fn(async (): Promise<void> => {});
   const execute = createExternalAgentExecution(
     {
       getStore: () => store as unknown as CoworkStore,
       getRouter: () => router as unknown as CoworkEngineRouter,
       getRuntime: () => runtime as OpenClawRuntimeAdapter,
       ensureReady: async () => ({ phase: 'running' }),
-      waitForConfigUpdates,
     },
     timing,
   );
@@ -130,7 +129,6 @@ function fixture(
     request,
     patchSessionModel,
     execute,
-    waitForConfigUpdates,
     input,
     controller,
     onEvent,
@@ -282,46 +280,35 @@ describe('external execution ownership', () => {
     expect(f.store.beginSessionRun).not.toHaveBeenCalled();
     expect(f.cleanup).toHaveBeenCalledOnce();
   });
-  it('reads the retry budget after a staged configuration change is rolled back', async () => {
-    const f = fixture({ retryDelayMs: 0 }, 0);
-    const configuration = Promise.withResolvers<void>();
-    f.waitForConfigUpdates.mockReturnValueOnce(configuration.promise);
+  it.each([0, 1])('submits using the published retry budget %i while settings are staged', async maximum => {
+    const f = fixture({ retryDelayMs: 0 }, 1 - maximum);
+    const release = holdPublishedRetryBudget(f.store as unknown as CoworkStore, maximum);
     const outcome = f.execute({ ...f.input, isRetryCurrent: () => true });
     void outcome.catch(() => undefined);
     try {
-      expect(f.waitForConfigUpdates).toHaveBeenCalledOnce();
       expect(f.store.getAgentRuntimeSettings).not.toHaveBeenCalled();
-      expect(f.router.prepareSession).not.toHaveBeenCalled();
-
-      f.store.getAgentRuntimeSettings.mockReturnValue({ automaticErrorRetry: { maxContinuations: 1 } });
-      configuration.resolve();
       await vi.waitFor(() => expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1));
-      expect(f.publishAutomaticErrorRetry).toHaveBeenCalledWith(expect.objectContaining({ maxContinuations: 1 }));
+      if (maximum > 0) {
+        expect(f.publishAutomaticErrorRetry).toHaveBeenCalledWith(expect.objectContaining({ maxContinuations: maximum }));
+      } else {
+        expect(f.publishAutomaticErrorRetry).not.toHaveBeenCalled();
+      }
       emitTerminal(f);
       f.finishAgent(fullResponse());
       await expect(outcome).resolves.toBe(fullReply);
     } finally {
-      configuration.resolve();
+      release();
       f.controller.abort();
     }
   });
 
-  it('cancels before native preparation while a configuration update is pending', async () => {
+  it('skips native preparation for an already cancelled external submission', async () => {
     const f = fixture(undefined, 1);
-    const configuration = Promise.withResolvers<void>();
-    f.waitForConfigUpdates.mockReturnValueOnce(configuration.promise);
-    const outcome = f.execute({ ...f.input, isRetryCurrent: () => true });
-    const rejected = expect(outcome).rejects.toBeInstanceOf(ExternalAgentCancelledError);
     f.controller.abort();
-    try {
-      await rejected;
-      expect(f.waitForConfigUpdates).toHaveBeenCalledOnce();
-      expect(f.router.prepareSession).not.toHaveBeenCalled();
-      expect(f.store.beginSessionRun).not.toHaveBeenCalled();
-      expect(f.request).not.toHaveBeenCalled();
-    } finally {
-      configuration.resolve();
-    }
+    await expect(f.execute({ ...f.input, isRetryCurrent: () => true })).rejects.toBeInstanceOf(ExternalAgentCancelledError);
+    expect(f.router.prepareSession).not.toHaveBeenCalled();
+    expect(f.store.beginSessionRun).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
   });
 
   it.each([

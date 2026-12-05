@@ -18,6 +18,20 @@ import {
 const AUTH_FAILURE_EVENT = 'request_credentials_rejected';
 const SECRET_KEY = `exec:${BUILTIN_SECRET_SOURCE}:${BUILTIN_SECRET_ID}`;
 const AUTH_HEADERS = new Set(['authorization', BUILTIN_SECRET_ID.toLowerCase()]);
+const REPLAY_PREPARATION = Symbol('builtin model replay preparation');
+const CHAT_COMPLETIONS_API = 'openai-completions';
+
+export type BuiltinModelReplayPreparation = (
+  input: string | URL,
+  signal?: AbortSignal,
+) => Promise<{ token: string; jwt: boolean }>;
+
+interface BuiltinModelReplayBinding {
+  readonly modelId: string;
+  readonly baseRoute: string;
+  readonly prepare: BuiltinModelReplayPreparation;
+}
+
 const AuthFailureReason = {
   MissingProviderConfig: 'missing_provider_config',
   MissingSession: 'missing_auth_session',
@@ -209,6 +223,21 @@ export function captureBuiltinModelRequestAuth(
   };
 }
 
+export function readBuiltinModelReplayPreparation(model: object): BuiltinModelReplayPreparation | undefined {
+  const prepared = model as {
+    provider?: string;
+    api?: string;
+    id?: string;
+    baseUrl?: string;
+    [REPLAY_PREPARATION]?: BuiltinModelReplayBinding;
+  };
+  const binding = prepared[REPLAY_PREPARATION];
+  if (binding && prepared.provider === BUILTIN_MODEL_PROVIDER_ID && prepared.api === CHAT_COMPLETIONS_API &&
+      prepared.id === binding.modelId && builtinModelRouteKey(prepared.baseUrl) === binding.baseRoute) {
+    return binding.prepare;
+  }
+}
+
 export function wrapBuiltinModelAuth(ctx: ProviderWrapStreamFnContext) {
   if (ctx.provider !== BUILTIN_MODEL_PROVIDER_ID || !ctx.streamFn) return undefined;
   const inner = ctx.streamFn;
@@ -225,8 +254,27 @@ export function wrapBuiltinModelAuth(ctx: ProviderWrapStreamFnContext) {
     if (model.provider !== BUILTIN_MODEL_PROVIDER_ID) rejectAuth(AuthFailureReason.ProviderMismatch);
     const { token, jwt } = await readCredential(model.baseUrl, options?.signal);
     options?.signal?.throwIfAborted();
+    const authorizedModel = { ...model, headers: replaceBuiltinAuthHeaders(model.headers, token, jwt) };
+    const baseRoute = model.api === CHAT_COMPLETIONS_API ? builtinModelRouteKey(model.baseUrl) : undefined;
+    if (baseRoute) {
+      const base = new URL(baseRoute);
+      const pathname = `${base.pathname.replace(/\/$/, '')}/chat/completions`;
+      const binding: BuiltinModelReplayBinding = {
+        modelId: model.id,
+        baseRoute,
+        async prepare(input, signal) {
+          signal?.throwIfAborted();
+          const target = URL.parse(input);
+          if (!target || target.origin !== base.origin || target.pathname !== pathname ||
+              target.username || target.password || target.hash) rejectAuth(AuthFailureReason.RouteMismatch);
+          return readCredential(baseRoute, signal);
+        },
+      };
+      // Keep the private callback on native model copies without serializing it.
+      Object.defineProperty(authorizedModel, REPLAY_PREPARATION, { value: Object.freeze(binding), enumerable: true });
+    }
     return inner(
-      { ...model, headers: replaceBuiltinAuthHeaders(model.headers, token, jwt) },
+      authorizedModel,
       context,
       {
         ...options,

@@ -32,6 +32,11 @@ const sources: Record<string, string> = {
     return request;
   }`,
   replyResolution: `async function resolveEmbeddedRunTerminal(input) {
+    const { retryState } = input;
+    const reasoningOnlyRetriesExhausted = nextReasoningOnlyRetryInstruction && retryState.reasoningOnlyAttempts >= 2;
+    if (replyRecoveryAllowed && shouldRetryMissingAssistantTurn({ ...terminalFacts, promptError }) && retryState.missingAssistantAttempts < MAX_MISSING_ASSISTANT_RETRIES) {
+      return { action: "retry" };
+    }
     if (reasoningOnlyRetriesExhausted && !input.prepared.finalAssistantVisibleText) {
       return completeEmbeddedRun({ ...input, incompleteTurnText: incompletePayloadText });
     }
@@ -233,6 +238,20 @@ describe('native conditional Goal admission', () => {
     expect(h.entry().goal.continuationTurns).toBe(1);
   });
 
+  it('never counts a continuation again if its receipt appeared in the transaction entry', async () => {
+    const h = harness();
+    const original = structuredClone(h.entry());
+    await h.commit();
+    const accepted = structuredClone(h.entry());
+    h.publish.mockClear();
+    h.params.readEntry = () => original;
+    h.native.patchEntry.mockImplementationOnce(async (_scope, update) => update(accepted));
+
+    await expect(h.commit()).rejects.toMatchObject({ error: { details: { reason: 'stale-predecessor' } } });
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.entry().goal.continuationTurns).toBe(1);
+  });
+
   it.each([0, 1])('enforces native automatic limit %s, including zero', async limit => {
     const h = harness();
     h.params.request.goalContinuation.maxAutomaticContinuations = limit;
@@ -357,9 +376,9 @@ describe('native conditional Goal admission', () => {
     const entry = { requesterSessionKey: 'agent:a:main', requesterAgentId: 'a' };
     const pending = { entries: [entry], isCurrent: () => false, ownsRetirement: () => true };
     const controller = { pendingRequesterSettleWakeCommits: new Map([[{}, pending]]) };
-    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller, () => [])).toBe(true);
+    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller, () => [], true, () => true)).toBe(true);
     controller.pendingRequesterSettleWakeCommits.clear();
-    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map([['collector', { collect: true }]]), controller, () => [])).toBe(false);
+    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map([['collector', { collect: true }]]), controller, () => [], true, () => true)).toBe(false);
   });
 
   it('retains blocked initial transfers and unfinished wake commit owners before publication', () => {
@@ -367,13 +386,15 @@ describe('native conditional Goal admission', () => {
     const entry = { requesterSessionKey: 'agent:a:main', requesterAgentId: 'a' };
     const pending: any = { entries: [entry], isCurrent: () => false, ownsRetirement: () => false, initialTransfer: { blocked: true } };
     const controller = { pendingRequesterSettleWakeCommits: new Map([[{}, pending]]) };
-    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller, () => [])).toBe(true);
+    const blocked = (restored: boolean) => h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller,
+      () => [], restored, () => true);
+    expect(blocked(true)).toBe(true);
     pending.initialTransfer.blocked = false;
     pending.inFlight = Promise.resolve();
-    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller, () => [])).toBe(true);
+    expect(blocked(true)).toBe(true);
     delete pending.inFlight;
-    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller, () => [])).toBe(false);
-    expect(h.runtime.hasNativeHandoff('agent:a:main', 'a', new Map(), controller, () => [], false)).toBe(true);
+    expect(blocked(true)).toBe(false);
+    expect(blocked(false)).toBe(true);
   });
 
   it('records only exact lifecycle terminals and explicitly describes their current incarnation', () => {
@@ -501,24 +522,39 @@ describe('locked Goal runtime patch boundaries', () => {
     expect(prepare({ request: {} }, failed, failed).lastRunId).toBeUndefined();
   });
 
-  it('publishes exhaustion for safe empty toolUse after native retries', async () => {
+  it('publishes only nonempty reply failures after native retries', async () => {
     const root = fixture();
     patch.applyPatch(root);
     const source = fs.readFileSync(path.join(root, TARGETS.replyResolution), 'utf8');
     const resolve = functionRange(source, 'resolveEmbeddedRunTerminal').text;
     const run = (stopReason: string | undefined, facts: {
       exhausted?: boolean; safe?: boolean; toolPresentation?: boolean;
+      reasoning?: string; exhaustedMissing?: boolean;
     } = {}) => vm.runInNewContext(`${resolve}; resolveEmbeddedRunTerminal(input)`, {
-      input: { attemptAssistant: stopReason ? { stopReason } : undefined },
-      reasoningOnlyRetriesExhausted: false, incompleteTurnText: 'Incomplete reply',
+      input: {
+        attemptAssistant: stopReason ? { stopReason, content: facts.reasoning === undefined ? [] :
+          [{ type: 'thinking', thinking: facts.reasoning }] } : undefined,
+        prepared: {},
+        retryState: { emptyResponseAttempts: facts.exhausted === false ? 0 : 1, reasoningOnlyAttempts: 2,
+          missingAssistantAttempts: facts.exhaustedMissing === false ? 0 : 1 },
+      },
+      replyRecoveryAllowed: true, nextReasoningOnlyRetryInstruction: facts.reasoning !== undefined,
+      promptError: false, terminalFacts: {}, MAX_MISSING_ASSISTANT_RETRIES: 1,
+      shouldRetryMissingAssistantTurn: () => !stopReason,
+      incompletePayloadText: 'Incomplete reasoning reply',
+      incompleteTurnText: 'Incomplete reply',
       payloadCount: 0, incompleteTurnFallbackSafe: facts.safe ?? true,
       terminalToolPresentation: facts.toolPresentation,
       nextEmptyResponseRetryInstruction: stopReason !== undefined,
-      retryState: { emptyResponseAttempts: facts.exhausted === false ? 0 : 1 },
       completeEmbeddedRun: (result: { replyGenerationExhausted: boolean }) => result.replyGenerationExhausted,
     });
 
     expect(await run(undefined)).toBe(false);
+    expect(await run(undefined, { exhaustedMissing: false })).toEqual({ action: 'retry' });
+    expect(await run('stop')).toBe(false);
+    expect(await run('stop', { reasoning: '   ' })).toBe(false);
+    expect(await run('stop', { reasoning: 'Private reasoning' })).toBe(true);
+    expect(await run('length', { reasoning: 'Private reasoning' })).toBe(true);
     expect(await run('toolUse')).toBe(true);
     expect(await run('toolUse', { exhausted: false })).toBe(false);
     expect(await run('toolUse', { safe: false })).toBe(false);

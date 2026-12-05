@@ -119,7 +119,7 @@ test('releases an early committed operation when its successful end arrives', ()
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test('preserves a failure diagnostic when an extension fails after the transcript commit', () => {
+test('keeps a committed automatic compaction without an extra failure row', () => {
   const { controller, emit, project } = setupCompaction();
   emit('start', 'current-item');
   const marker = {
@@ -133,17 +133,7 @@ test('preserves a failure diagnostic when an extension fails after the transcrip
     reason: 'extension failed after commit',
   });
 
-  const expected = [
-    marker,
-    expect.objectContaining({
-      __openclaw: expect.objectContaining({
-        kind: 'compaction-status',
-        phase: 'failed',
-        reason: 'extension failed after commit',
-      }),
-    }),
-  ];
   expect(controller.state.compactionInFlight).toBe(false);
-  expect(controller.state.chatMessages).toEqual(expected);
-  expect(project([marker])).toEqual(expected);
+  expect(controller.state.chatMessages).toEqual([marker]);
+  expect(project([marker])).toEqual([marker]);
 });

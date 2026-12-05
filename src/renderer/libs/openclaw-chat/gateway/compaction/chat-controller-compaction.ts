@@ -1,5 +1,6 @@
 import { isDefinitiveSessionGoalGatewayError } from '@shared/cowork/sessionGoal';
 import { isBenignCompactionNoopReason, isCompactionAbortReason } from '@shared/openclaw/compaction';
+import { readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 
 import { ChunkedMessageHistory } from '@/libs/openclaw-chat/model/history/chunked-message-history';
 import {
@@ -101,6 +102,15 @@ export interface ChatControllerCompactionContext {
       backfillActiveSessionsYield?: boolean;
     },
   ) => Promise<boolean>;
+}
+
+function readCompactionFailureDisplay(value: unknown): string | undefined {
+  const reason = readNonBlankString(value);
+  if (!reason) return;
+  // Native summary errors keep their operation labels around the provider error.
+  const prefix = /^(?:(?:Compaction|Summarization|Turn prefix summarization) failed: )+/u.exec(reason)?.[0] ?? '';
+  const cause = readErrorDisplayMessage(reason.slice(prefix.length));
+  return cause ? `${prefix}${cause}` : reason;
 }
 
 export function settleCompactionRequest(
@@ -621,7 +631,8 @@ export function handleCompactionPhase(
   }
   // A late terminal/update from the preceding compaction must not settle its successor.
   // Its own native receipt still retires the original submission identity.
-  if (phase !== 'start' && eventId && existing?.eventId && existing.eventId !== eventId) {
+  if (phase !== 'start' && existing?.eventId && existing.eventId !== eventId &&
+      (eventId || existing.eventId.startsWith('operation:'))) {
     return;
   }
   if (phase === 'start' || phase === 'update') {
@@ -658,10 +669,15 @@ export function handleCompactionPhase(
             : isBenignCompactionNoopReason(data.reason)
               ? 'skipped'
               : 'failed';
-  const unsuccessful = outcome !== 'completed';
-  const wasInProgress =
-    this.localCompactionStatusBySession.get(sessionKey)?.message.__openclaw.phase === 'in-progress';
-  const inProgressStatus = this.localCompactionStatusBySession.get(sessionKey);
+  const failedAutomaticAttempt = outcome === 'failed' && typeof data.operationId !== 'string';
+  const committed = failedAutomaticAttempt && Boolean(existing && (existing.authoritativeMarkerSeen ||
+    findTurnCompaction(transcript?.activeTurn ?? null, existing.eventId)?.historyEntryId));
+  // Automatic compaction is only one attempt within the active turn. Its failure
+  // has no error row of its own, while an actual transcript commit stays visible.
+  if (failedAutomaticAttempt && !committed) clearLocalCompactionStatus.call(this, sessionKey);
+  const inProgressStatus = failedAutomaticAttempt && !committed ? undefined : existing;
+  const unsuccessful = outcome !== 'completed' && !committed;
+  const wasInProgress = inProgressStatus?.message.__openclaw.phase === 'in-progress';
   if (inProgressStatus && typeof data.markerExpected === 'boolean') {
     inProgressStatus.markerExpected = data.markerExpected;
   }
@@ -673,12 +689,13 @@ export function handleCompactionPhase(
         after: typeof data.tokensAfter === 'number' ? data.tokensAfter : undefined,
       });
   if (unsuccessful && status) {
+    const reason = readNonBlankString(data.reason) ?? readNonBlankString(data.error);
     status.message = {
       ...status.message,
       __openclaw: {
         ...status.message.__openclaw,
         phase: outcome,
-        reason: readNonBlankString(data.reason) ?? readNonBlankString(data.error),
+        reason: outcome === 'failed' ? readCompactionFailureDisplay(reason) : reason,
       },
     };
     this.updateLocalCompactionMessage(sessionKey, status.id, status.message);
@@ -938,16 +955,17 @@ export async function compactSession(
     operation.error = err;
     operation.settled = true;
     if (!requestStillCurrent()) return;
+    const message = (err as Error).message;
+    const errorMessage = readCompactionFailureDisplay(message) ?? message;
     if (!operation.nativeSettled && !isDefinitiveSessionGoalGatewayError(err)) {
       if (this.isSelectedSession(sessionKey)) {
-        this.state.lastError = (err as Error).message;
+        this.state.lastError = errorMessage;
         this.notify();
       }
       return;
     }
     this.localCompactionStatusBySession.delete(sessionKey);
     this.deferredHistoryReloadAttempts.delete(sessionKey);
-    const errorMessage = (err as Error).message;
     this.updateLocalCompactionMessage(sessionKey, statusId, {
       role: 'system',
       content: formatI18n('coworkCompactFailed', { error: errorMessage }),

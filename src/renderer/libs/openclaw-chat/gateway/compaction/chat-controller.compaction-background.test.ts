@@ -45,7 +45,7 @@ test.each(['completed', 'failed', 'skipped', 'aborted'] as const)(
     expect(controller.state.chatMessages).toEqual([]);
     await controller.switchSession(sessionKey);
     expect(controller.state.compactionInFlight).toBe(false);
-    expect(controller.state.chatMessages).toEqual([
+    expect(controller.state.chatMessages).toEqual(outcome === 'failed' ? [] : [
       expect.objectContaining({
         __openclaw: expect.objectContaining({ kind: 'compaction-status', phase: outcome }),
       }),

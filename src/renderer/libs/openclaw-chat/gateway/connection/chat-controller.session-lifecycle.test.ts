@@ -1126,7 +1126,9 @@ test('records the originating session error when chat.send rejects after switchi
   expect(controller.state.lastError).toBe('chat.send failed');
   expect(controller.state.chatMessages).toEqual([
     expect.objectContaining({ role: 'user', content: 'hello' }),
-    expect.objectContaining({ role: 'assistant', content: 'Error: chat.send failed' }),
+    expect.objectContaining({
+      role: 'system', isError: true, runId: 'justdo-client-turn-1', content: 'chat.send failed',
+    }),
   ]);
   expect([...values.values()].some(value => value.includes('"error":"chat.send failed"'))).toBe(
     true,

@@ -79,6 +79,30 @@ describe('diagnostic collection presentation', () => {
     });
   });
 
+  it('shows a recorded failure before the model request without attributing an empty reply to the model', () => {
+    i18nService.setLanguage('zh', { persist: false });
+    const event: DiagnosticEvent = {
+      id: 'end', runId: 'private-run-id', epoch: 'e', observedAt: 500,
+      kind: 'lifecycle', phase: 'error', stopReason: 'error', executionSettled: true,
+      errorCategory: 'network', providerStarted: false, responseIssue: 'empty_response',
+    };
+    const report = collectionReport({
+      events: [event],
+      conclusion: { reason: 'failed', confidence: 'confirmed', evidenceIds: ['end'], toolFailures: 0 },
+    });
+
+    const stop = presentDiagnosticStop(report);
+    expect(stop.title).toBe(i18nService.t('diagnosticsReason_failed'));
+    expect(stop.specifics).toContain('最后一次尝试在进入模型请求阶段前结束。');
+    expect(stop).not.toHaveProperty('outputIssue');
+
+    const evidence = summarizeDiagnosticFinding({
+      signal: 'network', association: 'event', eventIds: ['end'], logIds: [],
+    }, report);
+    expect(evidence).toContain(i18nService.t('diagnosticsCategory_network'));
+    expect(evidence).not.toContain(i18nService.t('diagnosticsResponseEvidence_empty_response'));
+  });
+
   it('separates complete reads from bounded preview and failure-excerpt sampling', () => {
     i18nService.setLanguage('en', { persist: false });
     const report = collectionReport();

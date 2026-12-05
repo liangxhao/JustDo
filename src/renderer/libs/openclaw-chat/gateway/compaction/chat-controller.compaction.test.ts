@@ -129,9 +129,18 @@ test.each([true, false])(
   },
 );
 
-test.each(['failed', 'skipped', 'aborted'] as const)(
-  'preserves the native automatic compaction %s outcome without claiming success',
-  outcome => {
+test.each([
+  ['skipped', 'native reason', 'native reason', undefined],
+  ['aborted', 'native reason', 'native reason', undefined],
+  [
+    'failed',
+    'Compaction failed: Summarization failed: 400 {"error":{"message":"private provider event detail"}}',
+    'Compaction failed: Summarization failed: HTTP 400',
+    'manual-operation',
+  ],
+] as const)(
+  'displays the native compaction %s outcome without claiming success',
+  (outcome, reason, display, operationId) => {
     vi.useFakeTimers();
     const controller = new ChatController();
     controller.state.sessionKey = 'agent:main:justdo:session-1';
@@ -145,8 +154,8 @@ test.each(['failed', 'skipped', 'aborted'] as const)(
         session: controller.state.sessionKey,
         data,
       });
-    emit({ phase: 'start', itemId: 'compact-1' });
-    emit({ phase: 'end', itemId: 'compact-1', completed: false, outcome, reason: 'native reason' });
+    emit({ phase: 'start', itemId: 'compact-1', operationId });
+    emit({ phase: 'end', itemId: 'compact-1', operationId, completed: false, outcome, reason });
 
     expect(controller.state.compactionInFlight).toBe(false);
     expect(controller.state.chatMessages).toEqual([
@@ -154,7 +163,7 @@ test.each(['failed', 'skipped', 'aborted'] as const)(
         __openclaw: expect.objectContaining({
           kind: 'compaction-status',
           phase: outcome,
-          reason: 'native reason',
+          reason: display,
         }),
       }),
     ]);
@@ -296,20 +305,23 @@ test('does not let a preceding history refresh erase a newer manual compaction',
   await second;
 });
 
-test('reports a manual compaction business failure even when the RPC transport succeeds', async () => {
+test.each([
+  ['model unavailable', 'model unavailable'],
+  ['Summarization failed: 400 {"error":{"message":"private provider receipt detail"}}', 'Summarization failed: HTTP 400'],
+] as const)('displays a safe manual compaction receipt reason for %s', async (reason, display) => {
   const request = vi
     .fn()
-    .mockResolvedValue({ ok: false, compacted: false, reason: 'model unavailable' });
+    .mockResolvedValue({ ok: false, compacted: false, outcome: 'failed', reason });
   const controller = new ChatController();
   controller.state.client = { request } as never;
   controller.state.connected = true;
   controller.state.sessionKey = 'agent:main:justdo:session-1';
   await controller.sendMessage('/compact');
-  expect(controller.state.lastError).toBe('model unavailable');
+  expect(controller.state.lastError).toBe(display);
   expect(controller.state.chatSending).toBe(false);
   expect(controller.state.compactionInFlight).toBe(false);
   expect(controller.state.chatMessages).toEqual([
-    expect.objectContaining({ content: '上下文压缩失败：model unavailable' }),
+    expect.objectContaining({ content: `上下文压缩失败：${display}` }),
   ]);
   expect(request).toHaveBeenCalledOnce();
 });
@@ -970,6 +982,36 @@ test('resumes the lifecycle end fallback when automatic compaction fails', async
 
   expect(controller.state.chatSending).toBe(false);
   expect(controller.state.compactionInFlight).toBe(false);
+});
+
+test('continues the same chat without a failure row when an automatic compaction attempt fails', () => {
+  const controller = new ChatController();
+  const sessionKey = 'agent:main:justdo:session-1';
+  const runId = 'run-1';
+  controller.state.sessionKey = sessionKey;
+  const handleEvent = (controller as unknown as {
+    handleEvent(event: { event: string; payload: unknown }): void;
+  }).handleEvent.bind(controller);
+  const emit = (seq: number, stream: string, data: unknown) => handleEvent({
+    event: 'agent', payload: { seq, runId, sessionKey, stream, data },
+  });
+
+  emit(1, 'lifecycle', { phase: 'start' });
+  emit(2, 'compaction', { phase: 'start', itemId: 'attempt' });
+  expect(controller.state.compactionInFlight).toBe(true);
+  emit(3, 'compaction', { phase: 'failed', itemId: 'attempt', error: 'Transient provider failure' });
+
+  expect(controller.state.compactionInFlight).toBe(false);
+  expect(controller.state.chatSending).toBe(true);
+  expect(controller.state.chatRunId).toBe(runId);
+  expect(controller.state.lastError).toBeNull();
+  expect(controller.getLoadedMessages()).toEqual([]);
+  expect(controller.state.transcript.activeTurn?.items.some(item => item.type === 'compaction' && item.message)).toBe(false);
+
+  emit(4, 'assistant', { text: 'The same run recovered' });
+  expect(controller.state.transcript.activeTurn?.items).toContainEqual(expect.objectContaining({
+    type: 'content', runId, text: 'The same run recovered',
+  }));
 });
 
 test('ignores a duplicate compaction start that arrives after completion', () => {

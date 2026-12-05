@@ -47,7 +47,7 @@ function setup() {
     event: 'chat',
     payload: { sessionKey, sessionId, runId, state: 'aborted', message },
   });
-  const abortLifecycle = () => emit('lifecycle', { phase: 'end', aborted: true });
+  const abortLifecycle = () => emit('lifecycle', { phase: 'end', aborted: true, executionSettled: true });
   return { controller, emit, abortChat, abortLifecycle, setItem };
 }
 

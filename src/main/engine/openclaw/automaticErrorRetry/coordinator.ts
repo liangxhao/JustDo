@@ -10,7 +10,6 @@ import {
 } from '../../../../shared/cowork/automaticErrorRetry';
 import type { NativeRunTerminalReceipt } from '../../gateway/types';
 import { waitForAutomaticErrorRetry } from './retryDecision';
-import { type AutomaticErrorRetryRule, createAutomaticErrorRetryRuleIndex } from './rules';
 
 export interface AutomaticErrorRetryBinding {
   sessionId: string;
@@ -60,7 +59,6 @@ export interface AutomaticErrorRetryDependencies {
   onChanged(presentation: AutomaticErrorRetryPresentation): void;
   onUnclaimedSettled(receipt: AutomaticErrorRetrySettledReceipt): void;
   createRunId?: () => string;
-  rules?: readonly AutomaticErrorRetryRule[];
   retryDelayMs?: number;
 }
 
@@ -83,12 +81,9 @@ type Chain = {
 export class AutomaticErrorRetryCoordinator {
   private readonly chains = new Map<string, Chain>();
   private readonly runs = new Map<string, Chain>();
-  private readonly rules: ReadonlyMap<string, AutomaticErrorRetryRule>;
   private revision = Date.now();
 
-  constructor(private readonly dependencies: AutomaticErrorRetryDependencies) {
-    this.rules = createAutomaticErrorRetryRuleIndex(dependencies.rules);
-  }
+  constructor(private readonly dependencies: AutomaticErrorRetryDependencies) {}
 
   arm(input: AutomaticErrorRetryArm): boolean {
     if (!Number.isInteger(input.maxContinuations) || input.maxContinuations < 1 ||
@@ -328,7 +323,6 @@ export class AutomaticErrorRetryCoordinator {
           chain.presentation.retryAt = retryAt;
           this.publish(chain);
         },
-        rules: this.rules,
       });
       if (!this.activeOperation(chain, operation)) return;
       if (!rule) {

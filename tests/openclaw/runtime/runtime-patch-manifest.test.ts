@@ -55,12 +55,8 @@ const { verifyPackagedOpenClawRuntime, isDeclaredBundledDependencyArchiveEntry }
 const { compressTarArchive } = require('../../../scripts/packaging/pack-runtime-resources.cjs') as {
   compressTarArchive: (sourceTar: string, outputArchive: string) => Promise<void>;
 };
-const { ensureOpenClawRuntimePatches, patchOpenClawRuntime } =
+const { patchOpenClawRuntime } =
   require('../../../scripts/openclaw/patch-openclaw-runtime.cjs') as {
-    ensureOpenClawRuntimePatches: (
-      runtimeRoot: string,
-      options: { repoRoot: string },
-    ) => { cached: boolean };
     patchOpenClawRuntime: (
       runtimeRoot: string,
       options: { repoRoot: string; pristineInstallPass?: boolean; freshBundlePass?: boolean },
@@ -503,7 +499,6 @@ describe('OpenClaw runtime patch manifest', () => {
     expect(skipExit).toBeGreaterThan(proofCheck);
     expect(staleRebuild).toBeGreaterThan(skipExit);
     expect(bundleStart).toBeGreaterThan(staleRebuild);
-    expect(bundleSource).not.toContain('ensureOpenClawRuntimePatches');
   });
 
   test('accepts dated npm revisions and rejects malformed OpenClaw versions', () => {
@@ -816,39 +811,6 @@ describe('OpenClaw runtime patch manifest', () => {
     const { repoRoot, runtimeRoot } = createFixture('v2026.10.7');
     fs.writeFileSync(path.join(runtimeRoot, FS_SAFE_PACKAGE_PATH), JSON.stringify({ name: '@openclaw/fs-safe', version: '0.24.1' }));
     expect(() => writeOpenClawPatchManifest(runtimeRoot, { repoRoot })).toThrow('@openclaw/fs-safe@0.26.0');
-  });
-
-  test('skips the patch pass when the recorded patch set and bundle are unchanged', () => {
-    const { patchRoot, repoRoot, runtimeRoot } = createFixture();
-    const counterPath = path.join(runtimeRoot, 'apply-count.txt').replace(/\\/g, '\\\\');
-    const countingPatch = `
-const fs = require('fs');
-const path = require('path');
-function applyPatch(runtimeRoot) {
-  const counterPath = '${counterPath}';
-  const count = fs.existsSync(counterPath) ? Number(fs.readFileSync(counterPath, 'utf8')) : 0;
-  fs.writeFileSync(counterPath, String(count + 1));
-  const bundlePath = path.join(runtimeRoot, 'gateway-bundle.mjs');
-  const content = fs.readFileSync(bundlePath, 'utf8');
-  if (!content.includes('const verified = true;')) {
-    fs.appendFileSync(bundlePath, 'const verified = true;\\n');
-  }
-}
-function verifyPatch(runtimeRoot) {
-  const content = fs.readFileSync(path.join(runtimeRoot, 'gateway-bundle.mjs'), 'utf8');
-  if (!content.includes('const verified = true;')) throw new Error('patch verification failed');
-}
-module.exports = { applyPatch, verifyPatch };
-`;
-    fs.writeFileSync(path.join(patchRoot, '001-example.cjs'), countingPatch);
-    fs.writeFileSync(path.join(patchRoot, '002-example.cjs'), countingPatch);
-    writeFixtureBuildInfo(repoRoot, runtimeRoot);
-    patchOpenClawRuntime(runtimeRoot, { repoRoot, freshBundlePass: true });
-
-    const result = ensureOpenClawRuntimePatches(runtimeRoot, { repoRoot });
-
-    expect(result.cached).toBe(true);
-    expect(fs.readFileSync(path.join(runtimeRoot, 'apply-count.txt'), 'utf8')).toBe('2');
   });
 
   test('does not write proof when any patch fails', () => {
@@ -1347,7 +1309,7 @@ module.exports = { applyPatch, verifyPatch };
     fs.appendFileSync(path.join(patchRoot, '002-example.cjs'), '// changed\n');
 
     expect(() => patchOpenClawRuntime(runtimeRoot, { repoRoot })).toThrow(
-      /Refusing to patch an unknown or stale OpenClaw runtime/,
+      /source proof is missing, incomplete, or stale/,
     );
   });
 
@@ -1357,7 +1319,7 @@ module.exports = { applyPatch, verifyPatch };
     fs.appendFileSync(path.join(runtimeRoot, 'gateway-bundle.mjs'), 'tampered\n');
 
     expect(() => patchOpenClawRuntime(runtimeRoot, { repoRoot })).toThrow(
-      /Refusing to patch an unproven OpenClaw bundle/,
+      /gateway-bundle\.mjs does not match the bundle recorded after patching/,
     );
   });
 

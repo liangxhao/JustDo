@@ -6,12 +6,9 @@ import { isAcpToolActivityMessage } from '../tools/acp-tool-activity';
 import { isTurnCompactionMessage, matchesCompactionHistory } from '../turn/compaction-item';
 import {
   isFailedRunMessage,
-  isNativeOutputCutoffNotice,
-  isPureOutputCutoffFailure,
   readFailedRunMessageText,
   readNativeFailureDetails,
   readNativeFailureSummary,
-  shouldRetainCutoffDisplay,
   withFailureDetailsForDisplay,
 } from '../turn/failed-run-message';
 import {
@@ -172,9 +169,6 @@ export function projectPersistedMessagesForActiveTurn<T>(
 ): T[] {
   if (!activeTurn) return messages;
   const displayTerminal = displayTurn?.items.find(item => item.type === 'terminal');
-  const displayedCutoffSummary = displayTurn?.runId === activeTurn.runId && !displayTerminal &&
-    activeTurn.items.some(item => item.type === 'terminal' && item.status === 'error' &&
-      isNativeOutputCutoffNotice(item.message));
   const displayed =
     displayTerminal?.type === 'terminal'
       ? cleanFailureDisplayText(displayTerminal.message)
@@ -195,7 +189,6 @@ export function projectPersistedMessagesForActiveTurn<T>(
     // Display-only observations complement the live reply and have independent call IDs.
     const outer = asRecord(message);
     if (isAcpToolActivityMessage(asRecord(outer?.message) ?? outer)) return true;
-    if (displayedCutoffSummary && isPureOutputCutoffFailure(message)) return false;
     // Persisted diagnostics can describe a model attempt rather than the
     // whole-run failure. Show the native diagnostic alongside the retained
     // terminal explanation without allowing it to replace that explanation.
@@ -259,7 +252,6 @@ export function retireSettledActiveTurn(
   const turn = state.activeTurn;
   if (!turn || turn.status === 'running') return false;
   if (isLocallyOptimisticHistoryTail(messages[messages.length - 1])) return false;
-  if (shouldRetainCutoffDisplay(turn, messages, Date.now())) return false;
   if (shouldRetainOwnedReply(turn, messages)) return false;
   // A durable final append can precede its compaction marker. Keep the live
   // position until that marker arrives or a reconciled full snapshot takes over.

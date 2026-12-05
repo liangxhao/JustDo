@@ -14,6 +14,7 @@ import {
 
 import { registerExecutionAdmission } from './admission';
 import { registerSessionPolicyOwner } from './session-policy-owner';
+import { formatProviderFailureForDisplay } from './contracts/execution-failure-copy';
 import {
   HISTORY_FAILURE_PARTIAL_BATCH_MAX_CHARS,
   type HistoryFailurePartial,
@@ -27,8 +28,9 @@ import { readPreparedManagedExecutionDescriptor } from './execution/prepared-pro
 import { registerExternalMcp } from './external-mcp';
 import { isEmptyFailureSourceContent, projectFailurePartialContent } from './history-failure';
 import { registerMcpAppHistory } from './mcp-app-history';
-import { buildBuiltinModelAuthProvider, captureBuiltinModelRequestAuth, replaceBuiltinAuthHeaders } from './model-auth';
+import { captureBuiltinModelRequestAuth, replaceBuiltinAuthHeaders } from './model-auth';
 import { registerModelCallObservations } from './model-call-observations';
+import { registerModelTransport } from './model-transport/register';
 import { registerReplayAdmissionObservations } from './replay-admission-observations';
 import { registerScheduledTaskHistory } from './scheduled-task-history';
 import { registerOwnerProvider } from './sdk/owner-provider';
@@ -256,11 +258,11 @@ const plugin = {
   name: 'Runtime Services',
   description: 'Provides runtime progress, history detail, and embedding capabilities.',
   reload: {
-    // The finalizer reads the admitted config snapshot, so this value only needs config publication.
-    noopPrefixes: [`plugins.entries.${PLUGIN_ID}.config.settledFinalizationMaxRetries`],
+    // Each native model call reads the admitted config snapshot.
+    noopPrefixes: [`plugins.entries.${PLUGIN_ID}.config.modelRequestMaxRetries`],
   },
   register(api: OpenClawPluginApi) {
-    api.registerProvider(buildBuiltinModelAuthProvider());
+    registerModelTransport(api);
     registerModelCallObservations(api);
     registerReplayAdmissionObservations(api);
     registerCommandResultPolicy(api);
@@ -382,9 +384,10 @@ const plugin = {
               continue;
             // Restore only bounded display text, never the raw provider body or
             // diagnostics. Force built-in redaction even if logging disables it.
-            const errorMessage = redactSensitiveText(message.errorMessage.trim(), {
+            const safeError = redactSensitiveText(message.errorMessage.trim(), {
               mode: 'tools',
-            }).slice(0, MAX_FAILURE_DETAIL_CHARS);
+            });
+            const errorMessage = formatProviderFailureForDisplay(safeError).slice(0, MAX_FAILURE_DETAIL_CHARS);
             // History replaces empty failures with generated assistant text.
             // Return the source shape so clients can distinguish that copy from
             // a real partial reply without guessing from provider error wording.

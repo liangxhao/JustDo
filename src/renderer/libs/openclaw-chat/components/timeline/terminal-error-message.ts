@@ -2,8 +2,6 @@ import { html, LitElement, type PropertyValues } from 'lit';
 
 import { i18nService } from '@/services/i18n';
 
-import { isNativeOutputCutoffNotice } from '../../model/turn/failed-run-message';
-
 export const TERMINAL_ERROR_PREVIEW_LINES = 3;
 const NATIVE_REJECTION_PREFIX = 'LLM request rejected: ';
 let nextTextId = 0;
@@ -11,7 +9,6 @@ let nextTextId = 0;
 /** Format native terminal copy for the chat error row. */
 export function formatTerminalErrorText(message: string): string {
   const text = message.trim();
-  if (isNativeOutputCutoffNotice(text)) return i18nService.t('coworkOutputCutoff');
   const [firstLine = '', ...remainingLines] = text.split(/\r?\n/);
   let summary = firstLine;
   if (summary.startsWith(NATIVE_REJECTION_PREFIX)) {

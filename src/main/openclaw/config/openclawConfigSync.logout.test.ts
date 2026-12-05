@@ -2678,7 +2678,7 @@ describe('OpenClaw auth logout config sync', () => {
     expect(writeMinimalConfig(configPath, 'startup').ok).toBe(true);
     const existing = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     const runtimeServices = existing.plugins.entries['runtime-services'];
-    expect(runtimeServices.config.settledFinalizationMaxRetries).toBe(20);
+    expect(runtimeServices.config.modelRequestMaxRetries).toBe(20);
     const replySpeech = { baseUrl: 'http://127.0.0.1:8800/v1', model: 'test-voice', speakerVoice: 'fixture' };
     runtimeServices.config.replySpeech = replySpeech;
     fs.writeFileSync(configPath, JSON.stringify(existing));
@@ -2691,7 +2691,7 @@ describe('OpenClaw auth logout config sync', () => {
     const updated = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     expect(updated.plugins.entries['runtime-services']).toEqual({
       ...runtimeServices,
-      config: { settledFinalizationMaxRetries: 50, replySpeech },
+      config: { modelRequestMaxRetries: 50, replySpeech },
     });
   });
 

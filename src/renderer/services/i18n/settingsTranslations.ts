@@ -578,10 +578,10 @@ export const settingsTranslations = {
     agentRuntimeRestoreDefaults: '恢复默认值',
     automaticErrorRetrySettingsSectionTitle: '错误自动重试',
     automaticErrorRetrySettingsSectionDescription:
-      '为支持的执行错误继续原任务，也会重试同一运行内缺失的工具结果总结。',
+      '遇到已支持的执行错误时继续原任务。确认模型返回空响应时，重发当前模型请求。',
     automaticErrorRetryMaxContinuationsTitle: '最多额外重试次数',
     automaticErrorRetryMaxContinuationsDescription:
-      '可设为 0–{max} 次。设为 0 关闭额外重试。前两次等待 5、10 秒，之后每次等待 15 秒。',
+      '可设为 0–{max} 次。设为 0 关闭额外重试。前两次各等待 5 秒，之后每次等待 10 秒。',
     agentRuntimeAgentSectionTitle: 'Agent',
     agentRuntimeAgentSectionDescription: '所有 Agent 默认继承的运行、会话访问与委派行为。',
     agentRuntimeCodeModeTitle: 'Code Mode（实验性）',
@@ -1811,10 +1811,10 @@ export const settingsTranslations = {
     agentRuntimeRestoreDefaults: 'Restore defaults',
     automaticErrorRetrySettingsSectionTitle: 'Automatic error retry',
     automaticErrorRetrySettingsSectionDescription:
-      'Resume the task after supported execution errors or retry a missing tool summary within the same run.',
+      'Resume the task after supported execution errors. Resend the current model request when its response is confirmed empty.',
     automaticErrorRetryMaxContinuationsTitle: 'Maximum additional retries',
     automaticErrorRetryMaxContinuationsDescription:
-      'Allow 0–{max} additional retries. Set 0 to disable retries. The first two waits are 5 and 10 seconds. Later waits are 15 seconds.',
+      'Allow 0–{max} additional retries. Set 0 to disable retries. The first two waits are 5 seconds each. Later waits are 10 seconds.',
     agentRuntimeAgentSectionTitle: 'Agent',
     agentRuntimeAgentSectionDescription:
       'Runtime, session access, and delegation defaults inherited by all Agents.',

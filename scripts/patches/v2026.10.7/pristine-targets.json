@@ -31,16 +31,6 @@
       ]
     },
     {
-      "file": "004-request-purpose-metadata.cjs",
-      "pristineRejected": true,
-      "sourceVerified": true,
-      "targets": [
-        "dist/settings-manager-DipDVfMv.mjs",
-        "dist/simple-completion-execution-DJB-X6CQ.mjs",
-        "dist/exec-auto-reviewer-BZnNdjo5.mjs"
-      ]
-    },
-    {
       "file": "006-goal-resume-after-pause.cjs",
       "pristineRejected": true,
       "sourceVerified": true,
@@ -422,35 +412,6 @@
       ]
     },
     {
-      "file": "046-settled-finalization-provider-retry.cjs",
-      "pristineRejected": true,
-      "sourceVerified": true,
-      "targets": [
-        "dist/settled-turn-finalization-result-36KdhcIS.mjs",
-        "dist/builtin-openclaw-Ci5YBsOb.mjs",
-        "dist/embedded-agent-DAqZgJpR.mjs"
-      ]
-    },
-    {
-      "file": "047-settled-finalization-prepared-history.cjs",
-      "pristineRejected": true,
-      "sourceVerified": true,
-      "targets": [
-        "dist/builtin-openclaw-Ci5YBsOb.mjs"
-      ]
-    },
-    {
-      "file": "048-settled-finalization-output-cutoff.cjs",
-      "pristineRejected": true,
-      "sourceVerified": true,
-      "targets": [
-        "dist/assistant-visible-text-BmBadD-q.mjs",
-        "dist/chat-display-projection.core-B4GjbqxA.mjs",
-        "dist/builtin-openclaw-Ci5YBsOb.mjs",
-        "dist/embedded-agent-DAqZgJpR.mjs"
-      ]
-    },
-    {
       "file": "049-manual-skill-status-refresh.cjs",
       "pristineRejected": true,
       "sourceVerified": true,
@@ -469,19 +430,18 @@
       ]
     },
     {
-      "file": "051-settled-tool-continuation.cjs",
+      "file": "053-model-transport-bridge.cjs",
       "pristineRejected": true,
       "sourceVerified": true,
       "targets": [
-        "dist/embedded-agent-DAqZgJpR.mjs"
-      ]
-    },
-    {
-      "file": "052-subagent-settle-context.cjs",
-      "pristineRejected": true,
-      "sourceVerified": true,
-      "targets": [
-        "dist/attempt-system-prompt-prepare-77TR2SVS.mjs"
+        "dist/ai-transport-runtime-host-BMqXXSo0.mjs",
+        "dist/builtin-openclaw-Ci5YBsOb.mjs",
+        "dist/compact-Cn8Yr-Sj.mjs",
+        "dist/exec-auto-reviewer-BZnNdjo5.mjs",
+        "dist/host-prepared-isolated-completion-BLVAwsT8.mjs",
+        "dist/provider-transport-fetch-CFti4TPw.mjs",
+        "dist/session-boundary-prompt-cache-key-CdxPBg2h.mjs",
+        "dist/settings-manager-DipDVfMv.mjs"
       ]
     }
   ],
@@ -515,16 +475,12 @@
       "sha256": "264045d32ea4bdbd4ddf3f84932d1ac9873fb8ca6df20fae86422f789bef3662"
     },
     {
-      "file": "dist/ai-transport-runtime-host-BMqXXSo0.mjs",
-      "sha256": "45b5b8bcdd7aa1811be8c5b3e3630fde18f6a2a5b72d0b2aad7bbf7790162735"
-    },
-    {
       "file": "dist/agents-models-skills-Bqpau12X.mjs",
       "sha256": "e984003e8a84caf478d39f93e085168706adeeed6d161e2eff2d89c0dcc3f605"
     },
     {
-      "file": "dist/assistant-visible-text-BmBadD-q.mjs",
-      "sha256": "e81a6635eecf0886ed3f8d9caddb8b7491e1e36e1c270ad142ee81e68a5c0b86"
+      "file": "dist/ai-transport-runtime-host-BMqXXSo0.mjs",
+      "sha256": "45b5b8bcdd7aa1811be8c5b3e3630fde18f6a2a5b72d0b2aad7bbf7790162735"
     },
     {
       "file": "dist/attempt-execution.runtime-D8n2qkby.mjs",
@@ -541,10 +497,6 @@
     {
       "file": "dist/chat-display-projection.canvas-OCRpCKvQ.mjs",
       "sha256": "605c178b0e2f81ee4382eaa72abad5a2f6344931550528cec9fac6f9b643c85c"
-    },
-    {
-      "file": "dist/chat-display-projection.core-B4GjbqxA.mjs",
-      "sha256": "1912d9ca8d3cff043ef7a52d72fb28b0d59f5009a1adcb0c60ae4618f698de49"
     },
     {
       "file": "dist/chat-history-handler-DIyNX568.mjs",
@@ -595,12 +547,20 @@
       "sha256": "c7b162d073ac1bba390026d5990ecb2edf5d55ef1800ffef17551570d3b69817"
     },
     {
+      "file": "dist/execution-environment-vhGltHa_.mjs",
+      "sha256": "9cf18569b4f426a6e24f6be3115155b3c477fb943730aff31c2220d4e08afd6f"
+    },
+    {
       "file": "dist/hooks-DJ64650m.mjs",
       "sha256": "8e16b646bc9fb21b03262f14fdee78f802f3db20ba6d3fb14d14c7ad849f600a"
     },
     {
       "file": "dist/host-env-security-DsfhifNr.mjs",
       "sha256": "fe5c8615c86a600f62f5c776f44b6fb5fb2654780c8713b355f840b547bdc318"
+    },
+    {
+      "file": "dist/host-prepared-isolated-completion-BLVAwsT8.mjs",
+      "sha256": "3abf263bbb4661ef5727a4173d94611ccfc17dc016b23cdfe9ccb57d8b8e0746"
     },
     {
       "file": "dist/infra/sqlite-readonly-location.worker.js",
@@ -633,6 +593,10 @@
     {
       "file": "dist/management-catalog-DhwpSUFl.mjs",
       "sha256": "29bb4a1afd31efaea9f05a4d314eaeea8f8ae1e332be37a50eda746883fc854f"
+    },
+    {
+      "file": "dist/mcp-app-DRRDUDxP.mjs",
+      "sha256": "fa254a637d0e13bbbf7f5d19130249253dd8abf9eeebc3afb91deb8c7dd275c5"
     },
     {
       "file": "dist/mcp-app-extensions-abaft4XG.mjs",
@@ -677,6 +641,10 @@
     {
       "file": "dist/provider-integrations-5RARYxQz.mjs",
       "sha256": "ec8b256c715df659243ac3d04a0311f55cbaeb0e6264eee9ee6f235171fb54ba"
+    },
+    {
+      "file": "dist/provider-transport-fetch-CFti4TPw.mjs",
+      "sha256": "7bae3e61469895df70811df939b6936c402e979111a406bfb1f16f12477aab51"
     },
     {
       "file": "dist/registry-BwDJiK-z.mjs",
@@ -743,6 +711,10 @@
       "sha256": "e68847f9628c537e91bc56ff909153c73c7f2293006b768091aa49d5caf76dfd"
     },
     {
+      "file": "dist/session-boundary-prompt-cache-key-CdxPBg2h.mjs",
+      "sha256": "e2f38267e4285ed00f3cf916423722757ec73cea5d8f514cb1651970b9d23db8"
+    },
+    {
       "file": "dist/session-canonical-key-BT9-Ydgk.mjs",
       "sha256": "8b0ddf6005decf9a188d52aae3a48ca724ad075c5fafe2f343f43e3025e70567"
     },
@@ -767,16 +739,16 @@
       "sha256": "e352776a2f8e05adb10ddd1da2a8f0bf5296ef7049b1829a4c41f96a38e35517"
     },
     {
-      "file": "dist/sessions-DD7AJdsX.mjs",
-      "sha256": "a2b27738969e6641f7556726ad6487ff52f2a2f36bd13b551a2426aa4d75bab6"
-    },
-    {
       "file": "dist/sessions-compact-CvSoNiGn.mjs",
       "sha256": "6a67a5e9e62a34bde066163afa1faca289ea5374764ea5bed9b2901818e8e0ac"
     },
     {
       "file": "dist/sessions-create-96JImPdd.mjs",
       "sha256": "541d00c8e2678e31961b80ad8e36fc1a43d7572d085b36368ced783de54f4fc9"
+    },
+    {
+      "file": "dist/sessions-DD7AJdsX.mjs",
+      "sha256": "a2b27738969e6641f7556726ad6487ff52f2a2f36bd13b551a2426aa4d75bab6"
     },
     {
       "file": "dist/sessions-read-BXwTspcX.mjs",
@@ -789,10 +761,6 @@
     {
       "file": "dist/settings-manager-DipDVfMv.mjs",
       "sha256": "d3666cc0db6f105fc1df9e8f41d573a3b1a89666b1ee817e89b392b672d0bd5a"
-    },
-    {
-      "file": "dist/simple-completion-execution-DJB-X6CQ.mjs",
-      "sha256": "4b3d9ecd221652ffda62793767983cc29fd1ea15021f3f63fd021ecdf4d593c5"
     },
     {
       "file": "dist/skills-Y9xSqBdN.mjs",
@@ -849,18 +817,6 @@
     {
       "file": "node_modules/@openclaw/fs-safe/dist/move-path.js",
       "sha256": "3fd1aacc3780465f4e92fda654297111fd35815a1220ec5db0199467948cf0e0"
-    },
-    {
-      "file": "dist/mcp-app-DRRDUDxP.mjs",
-      "sha256": "fa254a637d0e13bbbf7f5d19130249253dd8abf9eeebc3afb91deb8c7dd275c5"
-    },
-    {
-      "file": "dist/settled-turn-finalization-result-36KdhcIS.mjs",
-      "sha256": "f79771bb01f3a2492d8eb95224ba704ec384ffaf21e138938c32ebe3f87f6b95"
-    },
-    {
-      "file": "dist/execution-environment-vhGltHa_.mjs",
-      "sha256": "9cf18569b4f426a6e24f6be3115155b3c477fb943730aff31c2220d4e08afd6f"
     }
   ]
 }

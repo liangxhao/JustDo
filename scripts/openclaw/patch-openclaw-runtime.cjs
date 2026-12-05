@@ -137,27 +137,17 @@ function patchOpenClawRuntime(runtimeDir, options = {}) {
   // patch set, build recipe, target and immutable runtime artifacts before a
   // patch is allowed to inspect or modify it.
   if (options.pristineInstallPass !== true) {
+    const freshBundle = options.freshBundlePass === true;
+    const verifyProof = freshBundle ? buildOpenClawPatchManifest : verifyOpenClawPatchManifest;
     try {
-      runStep('Verifying runtime source proof', () =>
-        buildOpenClawPatchManifest(runtimeDir, { repoRoot, version }));
+      runStep(freshBundle ? 'Verifying runtime source proof' : 'Verifying existing patch manifest',
+        () => verifyProof(runtimeDir, { repoRoot, version }));
     } catch (error) {
       throw new Error(
-        `Refusing to patch an unknown or stale OpenClaw runtime: ${
+        `Refusing to patch an unproven OpenClaw runtime: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
-    }
-    if (options.freshBundlePass !== true) {
-      try {
-        runStep('Verifying existing patch manifest', () =>
-          verifyOpenClawPatchManifest(runtimeDir, { repoRoot, version }));
-      } catch (error) {
-        throw new Error(
-          `Refusing to patch an unproven OpenClaw bundle: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
     }
   }
 
@@ -253,37 +243,6 @@ function patchOpenClawRuntime(runtimeDir, options = {}) {
   }
 }
 
-function ensureOpenClawRuntimePatches(runtimeDir, options = {}) {
-  const repoRoot = options.repoRoot || resolveRepoRoot();
-  const version = (options.version || readOpenClawVersion(repoRoot)).replace(/^v?/, 'v');
-  const label = options.label || 'patch-openclaw-runtime';
-
-  try {
-    const manifest = verifyOpenClawPatchManifest(runtimeDir, { repoRoot, version });
-    if (options.verbose) {
-      console.log(
-        `[${label}] Patch manifest is current; skipped ${manifest.patches.length} patch(es).`,
-      );
-    }
-    return { cached: true, manifest, results: [] };
-  } catch (error) {
-    if (options.verbose) {
-      console.log(
-        `[${label}] Patch manifest is stale or missing; running patches. ` +
-          `${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-
-  const results = patchOpenClawRuntime(runtimeDir, {
-    ...options,
-    repoRoot,
-    version,
-  });
-  const manifest = verifyOpenClawPatchManifest(runtimeDir, { repoRoot, version });
-  return { cached: false, manifest, results };
-}
-
 if (require.main === module) {
   const repoRoot = resolveRepoRoot();
   const runtimeDir = process.argv[2]
@@ -301,4 +260,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ensureOpenClawRuntimePatches, patchOpenClawRuntime };
+module.exports = { patchOpenClawRuntime };

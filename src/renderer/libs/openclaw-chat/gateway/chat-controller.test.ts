@@ -625,21 +625,17 @@ test('projects native format recovery progress and clears it when model content 
   expect(controller.state.runActivity).toMatchObject({
     runId: 'run-format',
     stage: 'retrying',
-    retryReason: 'tool_call_format',
     retryAttempt: 1,
-    maxRetries: 2,
   });
   expect(
     projectWaitingStatus({ activity: controller.state.runActivity, transportStatus: 'connected' }),
-  ).toMatchObject({ kind: 'retry-tool-call-format', retryAttempt: 1, maxRetries: 2 });
+  ).toBeNull();
   expect(controller.state.chatSending).toBe(true);
 
   handleEvent(event(2, 'thinking', { text: 'new model activity' }));
 
   expect(controller.state.runActivity?.stage).toBe('thinking');
-  expect(controller.state.runActivity).not.toHaveProperty('retryReason');
   expect(controller.state.runActivity).not.toHaveProperty('retryAttempt');
-  expect(controller.state.runActivity).not.toHaveProperty('maxRetries');
 
   handleEvent(
     event(3, 'lifecycle', {
@@ -647,30 +643,20 @@ test('projects native format recovery progress and clears it when model content 
       stage: 'retrying',
       reason: 'tool_call_format',
       retryAttempt: 3,
-      maxRetries: 3,
     }),
   );
-  expect(controller.state.runActivity).toMatchObject({ retryAttempt: 3, maxRetries: 3 });
+  expect(controller.state.runActivity).toMatchObject({ retryAttempt: 3 });
   expect(
     projectWaitingStatus({ activity: controller.state.runActivity, transportStatus: 'connected' }),
-  ).toMatchObject({ kind: 'retry-tool-call-format', retryAttempt: 3, maxRetries: 3 });
+  ).toBeNull();
   handleEvent(
     event(4, 'lifecycle', { phase: 'progress', stage: 'retrying', reason: 'rate_limit' }),
   );
-  expect(controller.state.runActivity?.retryReason).toBe('rate_limit');
+  expect(controller.state.runActivity?.stage).toBe('retrying');
   expect(controller.state.runActivity).not.toHaveProperty('retryAttempt');
-  expect(controller.state.runActivity).not.toHaveProperty('maxRetries');
 });
 
-test.each([
-  ['1', 2],
-  [1, '2'],
-  [0, 2],
-  [3, 2],
-  [1.5, 2],
-  [1, 4],
-  [1, undefined],
-])('does not retain malformed native format counters %s/%s', (retryAttempt, maxRetries) => {
+test.each(['1', 0, -1, 1.5, Infinity, undefined])('does not retain an invalid native retry ordinal %s', retryAttempt => {
   vi.useFakeTimers();
   const controller = new ChatController();
   const sessionKey = 'agent:main:justdo:session-format';
@@ -681,7 +667,7 @@ test.each([
       handleEvent(event: { event: string; payload: unknown }): void;
     }
   ).handleEvent.bind(controller);
-  const progress = (seq: number, attempt: unknown, maximum: unknown) => ({
+  const progress = (seq: number, attempt: unknown) => ({
     event: 'agent',
     payload: {
       session: sessionKey,
@@ -693,18 +679,16 @@ test.each([
         stage: 'retrying',
         reason: 'tool_call_format',
         retryAttempt: attempt,
-        maxRetries: maximum,
       },
     },
   });
-  handleEvent(progress(1, 1, 2));
-  expect(controller.state.runActivity).toMatchObject({ retryAttempt: 1, maxRetries: 2 });
+  handleEvent(progress(1, 1));
+  expect(controller.state.runActivity).toMatchObject({ retryAttempt: 1 });
 
-  handleEvent(progress(2, retryAttempt, maxRetries));
+  handleEvent(progress(2, retryAttempt));
 
-  expect(controller.state.runActivity?.retryReason).toBe('tool_call_format');
+  expect(controller.state.runActivity?.stage).toBe('retrying');
   expect(controller.state.runActivity).not.toHaveProperty('retryAttempt');
-  expect(controller.state.runActivity).not.toHaveProperty('maxRetries');
 });
 
 test('shows model waiting before the Gateway assigns a run id', async () => {
@@ -2618,6 +2602,39 @@ test('keeps a possibly accepted run active when chat.send acknowledgement is los
   expect(controller.state.chatSending).toBe(true);
   expect(controller.state.chatRunId).toBe('pending-run');
   expect(controller.state.lastError).toBeNull();
+});
+
+test('keeps provider errors out of retry display and projects a terminal HTTP rejection without its raw message', () => {
+  const controller = new ChatController();
+  const sessionKey = 'agent:main:justdo:session-1';
+  controller.state.client = { request: vi.fn().mockResolvedValue({ messages: [], sessionId: 'native-1' }) } as never;
+  controller.state.connected = true;
+  controller.state.sessionKey = sessionKey;
+  controller.state.currentSessionId = 'native-1';
+  controller.state.chatSending = true;
+  controller.state.chatRunId = 'run-1';
+  controller.setPendingUserMessage('read the report');
+  const handleEvent = (
+    controller as unknown as { handleEvent(event: { event: string; payload: unknown }): void }
+  ).handleEvent.bind(controller);
+  const report = (seq: number, executionSettled: boolean) => handleEvent({
+    event: 'agent',
+    payload: {
+      sessionKey, sessionId: 'native-1', runId: 'run-1', seq, stream: 'lifecycle',
+      data: {
+        phase: 'error', executionSettled, error: 'LLM request rejected: private provider trace',
+        errorObservation: { httpCode: '400', providerErrorMessagePreview: 'private provider trace' },
+      },
+    },
+  });
+
+  report(1, false);
+  expect(controller.state.lastError).toBeNull();
+  expect(controller.state.chatSending).toBe(true);
+
+  report(2, true);
+  expect(controller.state.chatSending).toBe(false);
+  expect(controller.state.lastError).toBe('LLM request rejected\nHTTP 400');
 });
 
 test('propagates a definitive send rejection so the product can settle its receipt', async () => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import {
-  isPreflightCompactionFailureCopy, normalizeExecutionFailureCopy,
+  normalizeExecutionFailureCopy, readSettledRunFailureCode,
 } from '../../../../../plugins/extensions/runtime-services/contracts/execution-failure-copy';
 import { AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS } from '../../../../shared/cowork/automaticErrorRetry';
 import type { GatewayClientLike, NativeRunTerminalReceipt } from '../../gateway/types';
@@ -78,28 +78,7 @@ export function readNativeRetryFailureCode(
   data: Record<string, unknown>,
   nativeSessionId: string,
 ): NativeRunTerminalReceipt['observedFailureCode'] {
-  if (data.phase !== 'error' || data.executionSettled !== true || data.aborted === true ||
-    data.yielded === true || data.timeoutPhase || data.status === 'timeout' || data.status === 'timed_out' ||
-    (data.stopReason !== undefined && data.stopReason !== 'error')) return undefined;
-  if (
-    data.replyGenerationExhausted === true && data.stopReason === 'error' && data.executionStarted !== false
-  ) {
-    return REPLY_GENERATION_EXHAUSTED_CODE;
-  }
-  if (
-    data.error === `Session transcript projection is rebuilding: ${nativeSessionId}`
-  ) {
-    return TRANSCRIPT_PROJECTION_REBUILDING_CODE;
-  }
-  const failoverReason = record(data.errorObservation)?.failoverReason;
-  if (
-    data.livenessState === 'blocked' &&
-    (failoverReason === CONTEXT_OVERFLOW_ERROR_CODE ||
-      (failoverReason == null && isPreflightCompactionFailureCopy(data.error)))
-  ) {
-    return CONTEXT_OVERFLOW_ERROR_CODE;
-  }
-  return undefined;
+  return readSettledRunFailureCode(data, nativeSessionId);
 }
 
 /** Uses a settled run and native evidence; an error hint alone never selects a rule. */

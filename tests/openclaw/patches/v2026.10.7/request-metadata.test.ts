@@ -1,26 +1,48 @@
 import vm from 'node:vm';
 
 import { afterEach, expect, test, vi } from 'vitest';
+import { projectBuiltinModelRequestMetadata } from '../../../../plugins/extensions/runtime-services/model-transport/request-metadata';
 
 const { patchFollowupInitiation, patchChatRegistration, __testing: { WRAPPER, ADMISSION_MARKER, FOLLOWUP_TRANSFER } } = require('../../../../scripts/patches/v2026.10.7/003-agent-request-metadata.cjs');
-const { __testing: { REVIEWER_SESSION_BLOCK } } = require('../../../../scripts/patches/v2026.10.7/004-request-purpose-metadata.cjs');
+const { readModelMetadataSession, wrapModelRequestMetadataStream } = require('../../../../src/main/openclaw/runtime/native-support/model-transport-bridge.mjs');
+
+const managedModel = { provider: 'builtin_models', api: 'openai-completions' };
+const owner = { id: 'runtime-services', source: 'bundled-entry.js', rootDir: 'runtime-services' };
+const nativeRegistry = {
+  plugins: [{ ...owner, origin: 'bundled', enabled: true, status: 'loaded' }],
+  providers: [{ ...owner, pluginId: owner.id, provider: {
+    id: managedModel.provider,
+    modelTransport: { prepareMetadata: projectBuiltinModelRequestMetadata },
+  } }],
+};
+
+function serializeRequest(model: typeof managedModel, _context: unknown, options: {
+  onPayload?: (payload: object, model: typeof managedModel) => unknown;
+}) {
+  const payload = { metadata: { keep: 'value' } };
+  return options?.onPayload?.(payload, model) ?? payload;
+}
+
+function metadataContext(readSessionEntry: unknown) {
+  return vm.createContext({
+    readModelMetadataSession,
+    wrapModelRequestMetadataStream,
+    getModelMetadataRegistry: () => nativeRegistry,
+    loadJustDoSessionEntry: readSessionEntry,
+    serializeRequest,
+    replyRunRegistry: { bindSourceTurnId: vi.fn() },
+  });
+}
 
 afterEach(() => vi.restoreAllMocks());
 
 test.each([true, false])('queued execution preserves human initiation evidence only when admitted: %s', async human => {
-  const context = vm.createContext({
-    loadJustDoSessionEntry: async (_scope: unknown, _assert: unknown, consume: (value: object) => unknown) => consume({ ok: true, value: { sessionId: 'session' } }),
-    streamWithPayloadPatch: (_stream: unknown, _model: unknown, _context: unknown, _options: unknown, patch: (payload: object) => void) => {
-      const payload = {};
-      patch(payload);
-      return payload;
-    },
-    replyRunRegistry: { bindSourceTurnId: vi.fn() },
-  });
+  const context = metadataContext(async (_scope: unknown, _assert: unknown, consume: (value: object) => unknown) =>
+    consume({ ok: true, value: { sessionId: 'session' } }));
   vm.runInContext(`globalThis[Symbol.for("justdo.builtin-models.human-runs")] = new Set(${human ? '["queued-admission"]' : '[]'});`, context);
   const source = `async function executeFollowupTurn(turn, sourceTurnId) {
     replyRunRegistry.bindSourceTurnId(turn.operation, sourceTurnId);
-    return wrapJustDoAgentRequestMetadata(() => {}, {
+    return wrapJustDoAgentRequestMetadata(serializeRequest, {
       runId: turn.runId, sessionId: 'session', sessionKey: 'agent:main:session',
       modelProvider: 'builtin_models', modelApi: 'openai-completions', assertCurrent: () => {}
     });
@@ -30,8 +52,8 @@ test.each([true, false])('queued execution preserves human initiation evidence o
   const execute = vm.runInContext(`${WRAPPER}\n${patched}\nexecuteFollowupTurn`, context);
   const turn = { runId: 'native-execution', operation: {} };
   const stream = await execute(turn, 'queued-admission');
-  expect(stream().metadata.user_initiated).toBe(human ? true : undefined);
-  expect(stream().metadata).not.toHaveProperty('user_initiated');
+  expect(stream(managedModel, {}, {}).metadata.user_initiated).toBe(human ? true : undefined);
+  expect(stream(managedModel, {}, {}).metadata).not.toHaveProperty('user_initiated');
   expect(turn.runId).toBe('native-execution');
   expect(vm.runInContext('globalThis[Symbol.for("justdo.builtin-models.human-runs")].size', context)).toBe(0);
 });
@@ -59,56 +81,41 @@ test('reads parent metadata through the worker and consumes human initiation onc
     assertCurrent();
     return consume({ ok: true, value: { sessionId: 'child', parentSessionId: 'parent' } });
   });
-  const context = vm.createContext({
-    loadJustDoSessionEntry: read,
-    streamWithPayloadPatch: (_stream: unknown, _model: unknown, _context: unknown, _options: unknown, patch: (payload: object) => void) => {
-      const payload = { metadata: { keep: 'value' } };
-      patch(payload);
-      return payload;
-    },
-  });
+  const context = metadataContext(read);
   vm.runInContext('globalThis[Symbol.for("justdo.builtin-models.human-runs")] = new Set(["run"]);', context);
   const wrap = vm.runInContext(`${WRAPPER}\nwrapJustDoAgentRequestMetadata`, context);
   const assertCurrent = vi.fn();
-  const stream = await wrap(() => {}, {
+  const stream = await wrap(serializeRequest, {
     sessionId: 'child', sessionKey: 'agent:main:child', agentId: 'main', runId: 'run',
     modelProvider: 'builtin_models', modelApi: 'openai-completions', assertCurrent,
   });
   expect(read).toHaveBeenCalledOnce();
   expect(assertCurrent).toHaveBeenCalledTimes(2);
-  expect(stream().metadata).toEqual({ keep: 'value', session_id: 'child', parent_session_id: 'parent', request_purpose: 'agent', user_initiated: true });
-  expect(stream().metadata).toEqual({ keep: 'value', session_id: 'child', parent_session_id: 'parent', request_purpose: 'agent' });
+  expect(stream({ ...managedModel, provider: 'external' }, {}, {}).metadata).toEqual({ keep: 'value' });
+  expect(stream(managedModel, {}, {}).metadata).toEqual({ keep: 'value', session_id: 'child', parent_session_id: 'parent', request_purpose: 'agent', user_initiated: true });
+  expect(stream(managedModel, {}, {}).metadata).toEqual({ keep: 'value', session_id: 'child', parent_session_id: 'parent', request_purpose: 'agent' });
 });
 
 test('does not disclose a stale parent and rejects authority revoked during the worker read', async () => {
-  const context = vm.createContext({
-    loadJustDoSessionEntry: async (_scope: unknown, _assert: unknown, consume: (value: object) => unknown) => consume({ ok: true, value: { sessionId: 'old', parentSessionId: 'private-parent' } }),
-    streamWithPayloadPatch: (_stream: unknown, _model: unknown, _context: unknown, _options: unknown, patch: (payload: object) => void) => {
-      const payload = {};
-      patch(payload);
-      return payload;
-    },
-  });
+  const context = metadataContext(async (_scope: unknown, _assert: unknown, consume: (value: object) => unknown) =>
+    consume({ ok: true, value: { sessionId: 'old', parentSessionId: 'private-parent' } }));
   const wrap = vm.runInContext(`${WRAPPER}\nwrapJustDoAgentRequestMetadata`, context);
   const params = { sessionId: 'child', sessionKey: 'agent:main:child', modelProvider: 'builtin_models', modelApi: 'openai-completions', assertCurrent: () => {} };
-  const stream = await wrap(() => {}, params);
-  expect(stream().metadata).not.toHaveProperty('parent_session_id');
-  await expect(wrap(() => {}, { ...params, assertCurrent: () => { throw new Error('revoked'); } })).rejects.toThrow('revoked');
+  const stream = await wrap(serializeRequest, params);
+  expect(stream(managedModel, {}, {}).metadata).not.toHaveProperty('parent_session_id');
+  await expect(wrap(serializeRequest, { ...params, assertCurrent: () => { throw new Error('revoked'); } })).rejects.toThrow('revoked');
 });
 
-test('third-party model streams do not read or attach built-in metadata', async () => {
+test.each([
+  { modelProvider: 'external', sessionId: 'child' },
+  { modelProvider: 'builtin_models', sessionId: ' ' },
+])('discards unused admission evidence for $modelProvider and session "$sessionId"', async facts => {
   const read = vi.fn();
-  const context = vm.createContext({ loadJustDoSessionEntry: read });
+  const context = metadataContext(read);
+  vm.runInContext('globalThis[Symbol.for("justdo.builtin-models.human-runs")] = new Set(["run"]);', context);
   const wrap = vm.runInContext(`${WRAPPER}\nwrapJustDoAgentRequestMetadata`, context);
   const stream = () => {};
-  expect(await wrap(stream, { modelProvider: 'external', modelApi: 'openai-completions' })).toBe(stream);
+  expect(await wrap(stream, { ...facts, runId: 'run', modelApi: 'openai-completions' })).toBe(stream);
   expect(read).not.toHaveBeenCalled();
-});
-
-test('reviewer awaits the native read worker and tolerates missing session identities', async () => {
-  const read = vi.fn(async (_scope, _assert, consume) => consume({ ok: true, value: { sessionId: ' session ' } }));
-  const resolve = vm.runInNewContext(`${REVIEWER_SESSION_BLOCK}\nresolveJustDoReviewerSessionId`, { loadJustDoReviewerSessionEntry: read });
-  expect(await resolve({ agent: { sessionKey: 'agent:main:test' } }, 'main')).toBe('session');
-  expect(await resolve({}, 'main')).toBeUndefined();
-  expect(read).toHaveBeenCalledOnce();
+  expect(vm.runInContext('globalThis[Symbol.for("justdo.builtin-models.human-runs")].size', context)).toBe(0);
 });

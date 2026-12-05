@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { addAbortListener } from 'node:events';
 
 import { toGatewayAttachment } from '../../../shared/cowork/attachments';
 import {
@@ -41,7 +40,6 @@ interface Dependencies {
   getRouter: () => CoworkEngineRouter;
   getRuntime: () => OpenClawRuntimeAdapter | null;
   ensureReady: () => Promise<Pick<OpenClawEngineStatus, 'phase' | 'message'>>;
-  waitForConfigUpdates: () => Promise<void>;
 }
 
 interface ReconciliationTiming {
@@ -1025,16 +1023,6 @@ export function createExternalAgentExecution(
   return async input => {
     const isRetryCurrent = input.isRetryCurrent;
     if (!isRetryCurrent || input.hooks?.expectedGoal) return executeAttempt(input);
-    if (input.signal.aborted) throw cancelledBeforeSubmission(input.signal);
-    // The retry setting is staged in the store before the Gateway applies it.
-    const configurationCancelled = Promise.withResolvers<never>();
-    const listener = addAbortListener(input.signal, () =>
-      configurationCancelled.reject(cancelledBeforeSubmission(input.signal)));
-    try {
-      await Promise.race([deps.waitForConfigUpdates(), configurationCancelled.promise]);
-    } finally {
-      listener[Symbol.dispose]();
-    }
     if (input.signal.aborted) throw cancelledBeforeSubmission(input.signal);
     const store = deps.getStore();
     const maximum = readPublishedRetryBudget(store);

@@ -367,9 +367,31 @@ test('does not roll back a newer snapshot of the same progress owner or accept u
 test('does not revive a terminal run with delayed identified progress', () => {
   const { controller, emit } = setup();
   emit('agent', 1, 'lifecycle', { phase: 'start' });
-  emit('agent', 20, 'lifecycle', { phase: 'error', error: 'Stopped' });
+  emit('agent', 20, 'lifecycle', { phase: 'error', error: 'Stopped', executionSettled: true });
   const before = controller.state.transcript.activeTurn?.items.slice();
   emit('agent', 18, 'thinking', { text: 'Earlier reasoning', progressSegmentFirstSeq: 18 });
   expect(controller.state.transcript.activeTurn?.items).toEqual(before);
   expect(controller.state.chatSending).toBe(false);
+});
+
+test.each([
+  { background: false, executionSettled: false },
+  { background: true, executionSettled: undefined },
+])('keeps streaming after provisional lifecycle terminals (%j)', async ({ background, executionSettled }) => {
+  const { controller, emit } = setup();
+  emit('agent', 1, 'lifecycle', { phase: 'start' });
+  if (background) await controller.switchSession('agent:main:transport-other');
+
+  emit('agent', 2, 'lifecycle', { phase: 'error', error: 'Transient model failure', executionSettled });
+  emit('agent', 3, 'lifecycle', { phase: 'end', executionSettled });
+  emit('agent', 4, 'run_status', { phase: 'retrying', retryAttempt: 1, maxRetries: 20 });
+  emit('agent', 5, 'assistant', { itemId: 'reply-1', text: 'Recovered reply' });
+  if (background) await controller.switchSession(sessionKey);
+
+  expect(controller.state.chatSending).toBe(true);
+  expect(controller.state.lastError).toBeNull();
+  expect(controller.state.transcript.activeTurn?.items).toEqual([
+    expect.objectContaining({ type: 'content', text: 'Recovered reply' }),
+  ]);
+  expect(controller.getLoadedMessages()).toEqual([]);
 });

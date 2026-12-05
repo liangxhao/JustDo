@@ -100,6 +100,9 @@ export function buildDiagnosticSummary(
     ...(stop.timeoutPhase
       ? [`${strings.timeoutStage}: ${strings[`timeout_${stop.timeoutPhase}`] ?? strings.unknown}`]
       : []),
+    ...(stop.finalAttemptBeforeModelRequest && stop.timeoutPhase !== 'preflight'
+      ? [strings.finalAttemptBeforeModelRequest]
+      : []),
     ...(stop.outputIssue && stop.outputIssue !== stop.reason ? [strings[stop.outputIssue]] : []),
     ...(stop.outputLimited ? [strings.outputLimited] : []),
     ...(replayAdmissionObserved ? [strings.replayAdmission] : []),

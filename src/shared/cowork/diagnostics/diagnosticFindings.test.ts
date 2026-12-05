@@ -47,6 +47,27 @@ const report = (
 });
 
 describe('diagnostic problem findings', () => {
+  it('uses the exact lifecycle fact for its chat error mirror and preserves independent output observations', () => {
+    const terminal = event({
+      kind: 'lifecycle', phase: 'error', nativeRunId: 'native-run', sequence: 20,
+      generation: 'session-revision', executionSettled: true, providerStarted: false,
+      responseIssue: 'empty_response', errorCategory: 'context',
+    });
+    const mirror = event({
+      id: 'mirror', kind: 'chat', phase: 'error', nativeRunId: 'native-run', sequence: 20,
+      responseIssue: 'empty_response',
+    });
+    const earlier = { ...mirror, id: 'earlier', sequence: 12 };
+    const differentGeneration = { ...mirror, id: 'other-generation', generation: 'other-revision' };
+    const differentConnection = { ...mirror, id: 'other-connection', epoch: 'other-epoch' };
+
+    const findings = buildDiagnosticFindings(report([terminal, mirror, earlier, differentGeneration, differentConnection]));
+
+    expect(findings.find(finding => finding.signal === 'provider')?.eventIds)
+      .toEqual(['earlier', 'other-generation', 'other-connection']);
+    expect(findings.find(finding => finding.signal === 'context')?.eventIds).toEqual(['event']);
+  });
+
   it('combines native command failure detail with its tool observation and ignores successful commands', () => {
     const input = report([
       event({ id: 'tool', kind: 'tool', toolFailed: true }),

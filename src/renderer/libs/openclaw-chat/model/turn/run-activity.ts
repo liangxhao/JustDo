@@ -24,17 +24,6 @@ export type RunProgressStage =
   | 'running-tool'
   | 'retrying';
 
-export type RunRetryReason =
-  | 'rate_limit'
-  | 'timeout'
-  | 'overloaded'
-  | 'server_error'
-  | 'output_limit'
-  | 'auth'
-  | 'settled_finalization'
-  | 'tool_call_format'
-  | 'unknown';
-
 export type RunProgressDetail =
   | {
       kind: 'tool-input';
@@ -58,9 +47,7 @@ export interface RunActivityOptions {
   continuation?: RunContinuation;
   provider?: string;
   model?: string;
-  retryReason?: unknown;
   retryAttempt?: unknown;
-  maxRetries?: unknown;
   retryDelayMs?: number;
   progress?: RunProgressDetail;
   at?: number;
@@ -78,16 +65,14 @@ export interface RunActivity {
   continuation?: RunContinuation;
   provider?: string;
   model?: string;
-  retryReason?: RunRetryReason;
   retryAttempt?: number;
-  maxRetries?: number;
   retryAt?: number;
   progress?: RunProgressDetail;
   activeRunConfirmedAt: number | null;
   probeState: 'idle' | 'checking' | 'active' | 'inactive' | 'failed';
 }
 
-export type RunRetryProgress = Pick<RunActivity, 'retryAttempt' | 'maxRetries' | 'retryAt'>;
+export type RunRetryProgress = Pick<RunActivity, 'retryAttempt' | 'retryAt'>;
 
 export function createRunActivity(runId: string, startedAt: number): RunActivity {
   return {
@@ -107,12 +92,6 @@ export type WaitingStatusKind =
   | 'waiting-model'
   | 'slow-active'
   | 'long-wait'
-  | 'retrying'
-  | 'retry-timeout'
-  | 'retry-overloaded'
-  | 'retry-auth'
-  | 'retry-tool-call-format'
-  | 'rate-limited'
   | 'response-paused'
   | 'outcome-unconfirmed'
   | 'disconnected'
@@ -123,53 +102,10 @@ export interface WaitingStatusProjection {
   kind: WaitingStatusKind;
   tone: 'neutral' | 'warning';
   quietMs: number;
-  retryAttempt?: number;
-  maxRetries?: number;
 }
 
-export function normalizeRunRetryReason(value: unknown): RunRetryReason {
-  if (
-    value === 'rate_limit' ||
-    value === 'timeout' ||
-    value === 'overloaded' ||
-    value === 'server_error' ||
-    value === 'output_limit' ||
-    value === 'auth' ||
-    value === 'settled_finalization' ||
-    value === 'tool_call_format'
-  ) {
-    return value;
-  }
-  return 'unknown';
-}
-
-export function normalizeRunRetryProgress(
-  reason: unknown,
-  retryAttempt: unknown,
-  maxRetries: unknown,
-): { retryAttempt: number; maxRetries: number } | undefined {
-  if (
-    reason === 'tool_call_format' &&
-    typeof retryAttempt === 'number' &&
-    Number.isSafeInteger(retryAttempt) &&
-    (maxRetries === 2 || maxRetries === 3) &&
-    retryAttempt >= 1 &&
-    retryAttempt <= maxRetries
-  ) {
-    return { retryAttempt, maxRetries };
-  }
-  if (
-    reason !== 'tool_call_format' &&
-    Number.isSafeInteger(retryAttempt) &&
-    Number.isSafeInteger(maxRetries) &&
-    typeof retryAttempt === 'number' &&
-    typeof maxRetries === 'number' &&
-    retryAttempt >= 1 &&
-    retryAttempt <= maxRetries &&
-    maxRetries <= 100
-  )
-    return { retryAttempt, maxRetries };
-  return undefined;
+export function normalizeRunRetryAttempt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
 /** Shared display projection for the selected run and its in-memory background view. */
@@ -214,18 +150,12 @@ export function advanceRunActivity(
   if (options.provider) next.provider = options.provider;
   if (options.model) next.model = options.model;
   delete next.retryAttempt;
-  delete next.maxRetries;
   delete next.retryAt;
   if (stage === 'retrying') {
-    next.retryReason = normalizeRunRetryReason(options.retryReason);
-    const retry = normalizeRunRetryProgress(
-      next.retryReason,
-      options.retryAttempt,
-      options.maxRetries,
-    );
-    if (retry) Object.assign(next, retry);
+    const retryAttempt = normalizeRunRetryAttempt(options.retryAttempt);
+    if (retryAttempt !== undefined) next.retryAttempt = retryAttempt;
     if (options.retryDelayMs !== undefined) next.retryAt = at + options.retryDelayMs;
-  } else delete next.retryReason;
+  }
   if (options.modelActivity) next.lastModelActivityAt = at;
   if (options.modelActivity || stageChanged) {
     next.probeState = 'idle';
@@ -281,7 +211,7 @@ export function projectWaitingStatus(params: {
   if (activity.hasRunningTool) return null;
   // Preserve the native stages that have their own progress.
   if (
-    ['queued', 'preparing-workspace', 'memory-flushing', 'compacting', 'waiting-continuation'].includes(
+    ['queued', 'preparing-workspace', 'memory-flushing', 'compacting', 'waiting-continuation', 'retrying'].includes(
       activity.stage,
     )
   )
@@ -289,31 +219,6 @@ export function projectWaitingStatus(params: {
   const confirmationFresh =
     activity.activeRunConfirmedAt !== null &&
     now - activity.activeRunConfirmedAt <= RUN_CONFIRMATION_FRESH_MS;
-  if (activity.stage === 'retrying') {
-    if (activity.retryReason === 'settled_finalization') return null;
-    const retryKinds = {
-      rate_limit: 'rate-limited',
-      timeout: 'retry-timeout',
-      overloaded: 'retry-overloaded',
-      server_error: 'retry-overloaded',
-      output_limit: 'retrying',
-      auth: 'retry-auth',
-      tool_call_format: 'retry-tool-call-format',
-      unknown: 'retrying',
-    } as const;
-    return {
-      kind: retryKinds[activity.retryReason ?? 'unknown'],
-      tone: 'neutral',
-      quietMs,
-      ...(activity.retryReason === 'tool_call_format'
-        ? normalizeRunRetryProgress(
-            activity.retryReason,
-            activity.retryAttempt,
-            activity.maxRetries,
-          )
-        : {}),
-    };
-  }
   if (quietMs < RUN_STALL_NOTICE_MS) return null;
   if (activity.probeState === 'failed') {
     return { kind: 'probe-failed', tone: 'neutral', quietMs };

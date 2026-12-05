@@ -303,6 +303,7 @@ export function buildDiagnosticArchive(
   const safe = {
     stopAssessment: {
       modelReplyEnded: boolean(stop.modelReplyEnded),
+      finalAttemptBeforeModelRequest: boolean(stop.finalAttemptBeforeModelRequest),
       reason: member(stop.reason, [
         ...Object.values(DiagnosticReason),
         ...diagnosticResponseIssues,

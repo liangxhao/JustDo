@@ -63,7 +63,6 @@ const EXPECTED_PATCH_FILES = [
   '001-managed-pip-config-environment.cjs',
   '002-final-system-prompt-replacements.cjs',
   '003-agent-request-metadata.cjs',
-  '004-request-purpose-metadata.cjs',
   '006-goal-resume-after-pause.cjs',
   '007-assistant-display-block-replay.cjs',
   '008-trusted-local-file-media.cjs',
@@ -103,13 +102,9 @@ const EXPECTED_PATCH_FILES = [
   '043-empty-split-summary-recovery.cjs',
   '044-midturn-hard-context-limit.cjs',
   '045-midturn-truncation-progress.cjs',
-  '046-settled-finalization-provider-retry.cjs',
-  '047-settled-finalization-prepared-history.cjs',
-  '048-settled-finalization-output-cutoff.cjs',
   '049-manual-skill-status-refresh.cjs',
   '050-harness-workspace-file-access.cjs',
-  '051-settled-tool-continuation.cjs',
-  '052-subagent-settle-context.cjs',
+  '053-model-transport-bridge.cjs',
 ] as const;
 
 const UPSTREAM_CONTRACTS = [

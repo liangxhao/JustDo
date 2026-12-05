@@ -8,7 +8,7 @@ import {
   MODEL_AUTH_SESSION_ENV,
   MODEL_AUTH_TYPE_ENV,
 } from '../contracts/model-auth';
-import { buildBuiltinModelAuthProvider, wrapBuiltinModelAuth } from '../model-auth';
+import { buildBuiltinModelAuthProvider, readBuiltinModelReplayPreparation, wrapBuiltinModelAuth } from '../model-auth';
 
 const sdk = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/secret-ref-runtime', () => ({ resolveSecretRefValues: sdk.resolve }));
@@ -71,21 +71,20 @@ describe('managed model request authentication', () => {
     sdk.resolve.mockResolvedValueOnce(new Map([[key, 'renewed']]));
     await request(wrap, options);
     expect(sdk.resolve).toHaveBeenCalledTimes(2);
-    expect(inner.mock.calls[1]).toEqual([
-      {
-        ...model,
-        headers: { 'X-Keep': 'model', Authorization: 'Bearer renewed', 'X-ACCESS-JWT': 'renewed' },
+    const [prepared, context, preparedOptions] = inner.mock.calls[1];
+    expect(prepared).toMatchObject({
+      ...model,
+      headers: { 'X-Keep': 'model', Authorization: 'Bearer renewed', 'X-ACCESS-JWT': 'renewed' },
+    });
+    expect(context).toEqual({ messages: [] });
+    expect(preparedOptions).toEqual({
+      apiKey: 'renewed',
+      headers: {
+        'X-Keep': 'options',
+        Authorization: 'Bearer renewed',
+        'X-ACCESS-JWT': 'renewed',
       },
-      { messages: [] },
-      {
-        apiKey: 'renewed',
-        headers: {
-          'X-Keep': 'options',
-          Authorization: 'Bearer renewed',
-          'X-ACCESS-JWT': 'renewed',
-        },
-      },
-    ]);
+    });
     expect(model.headers['X-ACCESS-JWT']).toBe('old');
     expect(options.apiKey).toBe('old');
     expect(sdk.resolve.mock.calls[1][1]).not.toHaveProperty('cache');
@@ -159,6 +158,48 @@ describe('managed model request authentication', () => {
         MODEL_AUTH_SESSION_ENV
       ],
     ).toBe('a'.repeat(32));
+  });
+
+  it('re-resolves an admitted request after renewal through a native model copy', async () => {
+    const { wrap, inner } = fixture();
+    await request(wrap);
+    const prepared = inner.mock.calls[0][0];
+    const replay = readBuiltinModelReplayPreparation({ ...prepared, baseUrl: `${baseUrl}/` })!;
+    sdk.resolve.mockResolvedValueOnce(new Map([[key, 'renewed']]));
+
+    await expect(replay(`${baseUrl}/chat/completions?stream=true`)).resolves.toEqual({ token: 'renewed', jwt: true });
+    expect(sdk.resolve).toHaveBeenCalledTimes(2);
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(readBuiltinModelReplayPreparation(model)).toBeUndefined();
+    expect(readBuiltinModelReplayPreparation({ ...prepared, provider: 'custom' })).toBeUndefined();
+    expect(readBuiltinModelReplayPreparation({ ...prepared, api: 'openai-responses' })).toBeUndefined();
+    expect(readBuiltinModelReplayPreparation({ ...prepared, id: 'changed-model' })).toBeUndefined();
+    expect(readBuiltinModelReplayPreparation({ ...prepared, baseUrl: `${baseUrl}/changed` })).toBeUndefined();
+    expect(readBuiltinModelReplayPreparation(JSON.parse(JSON.stringify(prepared)))).toBeUndefined();
+  });
+
+  it('rejects a replay to a different endpoint or a replaced login session', async () => {
+    const cfg = config();
+    const { wrap, inner } = fixture(cfg);
+    await request(wrap);
+    const replay = readBuiltinModelReplayPreparation(inner.mock.calls[0][0])!;
+
+    await expect(replay(new URL('https://wrong.example.test/v1/chat/completions')))
+      .rejects.toThrow('Could not prepare the built-in model request.');
+    await expect(replay(`${baseUrl}/other/chat/completions`))
+      .rejects.toThrow('Could not prepare the built-in model request.');
+    expect(sdk.resolve).toHaveBeenCalledTimes(1);
+
+    cfg.secrets.providers[BUILTIN_SECRET_SOURCE].env[MODEL_AUTH_SESSION_ENV] = 'b'.repeat(32);
+    sdk.resolve.mockRejectedValueOnce(Object.assign(
+      new Error(`Exec provider "${BUILTIN_SECRET_SOURCE}" exited with code ${CredentialReaderExitCode.session_mismatch}.`),
+      { code: 'SECRET_PROVIDER_UNAVAILABLE', scope: 'provider', source: 'exec', provider: BUILTIN_SECRET_SOURCE },
+    ));
+    await expect(replay(`${baseUrl}/chat/completions`))
+      .rejects.toThrow('This task belongs to a different built-in model sign-in session.');
+    expect(sdk.resolve.mock.calls[1][1].config.secrets.providers[BUILTIN_SECRET_SOURCE].env[MODEL_AUTH_SESSION_ENV])
+      .toBe('a'.repeat(32));
+    expect(inner).toHaveBeenCalledTimes(1);
   });
 
   it('keeps development API keys in Bearer authentication only', async () => {

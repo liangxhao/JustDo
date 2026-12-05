@@ -36,10 +36,8 @@ const format = (key: string, value: number, field = 'count') =>
 
 export function retryProgressDetail(retry: RunRetryProgress, now: number): string | undefined {
   const parts: string[] = [];
-  if (retry.retryAttempt !== undefined && retry.maxRetries !== undefined) {
-    parts.push(i18nService.t('coworkProgressRetryCount')
-      .replace('{attempt}', String(retry.retryAttempt))
-      .replace('{max}', String(retry.maxRetries)));
+  if (retry.retryAttempt !== undefined) {
+    parts.push(format('coworkProgressRetryCount', retry.retryAttempt, 'attempt'));
   }
   if (retry.retryAt !== undefined && now < retry.retryAt)
     parts.push(format('coworkProgressRetryIn', Math.ceil((retry.retryAt - now) / 1_000), 'seconds'));
@@ -66,7 +64,7 @@ export function runProgressDetail(
   } else if (progress?.kind === 'model-stream' && progress.receivedChars > 0) {
     parts.push(format('coworkProgressReceivedChars', progress.receivedChars));
   }
-  if (activity.stage === 'retrying' && activity.retryReason !== 'tool_call_format') {
+  if (activity.stage === 'retrying') {
     const retry = retryProgressDetail(activity, now);
     if (retry) parts.push(retry);
   } else if (activity.lastModelActivityAt !== null && progress) {

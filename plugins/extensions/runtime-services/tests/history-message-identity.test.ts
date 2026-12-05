@@ -24,7 +24,7 @@ vi.mock('../execution/prepared-profile', () => ({ readPreparedManagedExecutionDe
 vi.mock('../session-namespaces', () => ({ registerSessionNamespaces: vi.fn() }));
 vi.mock('../external-mcp', () => ({ registerExternalMcp: vi.fn() }));
 vi.mock('../mcp-app-history', () => ({ registerMcpAppHistory: vi.fn() }));
-vi.mock('../model-auth', () => ({ buildBuiltinModelAuthProvider: vi.fn() }));
+vi.mock('../model-transport/register', () => ({ registerModelTransport: vi.fn() }));
 vi.mock('../replay-admission-observations', () => ({
   registerReplayAdmissionObservations: vi.fn(),
 }));

@@ -501,7 +501,7 @@ test('keeps streamed thinking as a truncated message when an aborted run has no 
       session: controller.state.sessionKey,
       seq: 3,
       stream: 'lifecycle',
-      data: { phase: 'end', aborted: true },
+      data: { phase: 'end', aborted: true, executionSettled: true },
     },
   });
 
@@ -555,7 +555,7 @@ test('keeps streamed assistant text as a truncated message when an aborted run h
       session: controller.state.sessionKey,
       seq: 3,
       stream: 'lifecycle',
-      data: { phase: 'end', aborted: true },
+      data: { phase: 'end', aborted: true, executionSettled: true },
     },
   });
 

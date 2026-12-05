@@ -11,6 +11,7 @@ vi.mock('../markdown/markdown', () => ({
 
 import { projectPersistedTimeline } from '../../model/timeline/project-history-timeline';
 import type { ProcessSummaryTimelineItem } from '../../model/timeline/project-turn-items';
+import { advanceRunActivity, createRunActivity } from '../../model/turn/run-activity';
 import { renderTerminalTimelineMessage, renderTimelineItem } from './active-turn-timeline';
 
 function flatten(value: unknown): string {
@@ -250,44 +251,40 @@ describe('active turn timeline', () => {
   });
 
   test.each([
-    ['zh', '工具调用格式异常，正在重新生成（3/3）'],
-    ['en', 'Tool call format error. Regenerating (3/3)…'],
-  ] as const)('renders format recovery counts in %s for both waiting layouts', (language, copy) => {
+    ['zh', '正在重试…', '第 3 次重试', '5 秒后重试'],
+    ['en', 'Retrying…', 'Retry 3', 'Retrying in 5s'],
+  ] as const)('renders one neutral retry row with an ordinal and countdown in %s', (language, label, count, delay) => {
     const previousLanguage = i18nService.getLanguage();
     i18nService.setLanguage(language, { persist: false });
     try {
-      const status = {
-        kind: 'retry-tool-call-format' as const,
-        tone: 'neutral' as const,
-        quietMs: 0,
+      const activity = advanceRunActivity(createRunActivity('run-1', 1_000), 'retrying', {
         retryAttempt: 3,
-        maxRetries: 3,
-      };
+        retryDelayMs: 5_000,
+        at: 1_000,
+      }, false);
       const waiting = flatten(
-        renderTimelineItem({ kind: 'waiting', key: 'waiting:format', notice: status }),
-      );
-      const notice = flatten(
-        renderTimelineItem({ kind: 'waiting-status', key: 'notice:format', status }),
+        renderTimelineItem({ kind: 'waiting', key: 'waiting:retry', stage: 'retrying', activity }, 1_000),
       );
 
-      expect(waiting).toContain(copy);
-      expect(notice).toContain(copy);
-      expect(notice).toContain('aria-live="polite"');
+      expect(waiting).toContain(label);
+      expect(waiting).toContain(`${count} · ${delay}`);
+      expect(waiting).not.toContain('3/20');
+      expect(waiting).not.toMatch(/异常|失败|error|failed/i);
     } finally {
       i18nService.setLanguage(previousLanguage, { persist: false });
     }
   });
 
-  test('renders format recovery without inventing missing counters', () => {
+  test('renders retry progress without inventing missing counters', () => {
     const rendered = flatten(
       renderTimelineItem({
-        kind: 'waiting-status',
-        key: 'notice:format',
-        status: { kind: 'retry-tool-call-format', tone: 'neutral', quietMs: 0 },
+        kind: 'waiting',
+        key: 'waiting:retry',
+        stage: 'retrying',
       }),
     );
 
-    expect(rendered).toContain(i18nService.t('coworkWaitingToolCallFormat'));
+    expect(rendered).toContain(i18nService.t('coworkWorkingRetrying'));
     expect(rendered).not.toContain('undefined');
     expect(rendered).not.toContain('{attempt}');
     expect(rendered).not.toContain('1/2');

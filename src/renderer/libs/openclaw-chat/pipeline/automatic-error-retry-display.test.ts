@@ -69,7 +69,7 @@ describe('automatic error retry display projection', () => {
     });
 
     expect(projectRetryWaitingItem(presentation, turn, [waiting('original')], false))
-      .toMatchObject({ labelKey: 'coworkErrorRetryPreparing', retry: { retryAttempt: 1, maxRetries: 2 } });
+      .toMatchObject({ labelKey: 'coworkErrorRetryPreparing', retry: { retryAttempt: 1 } });
     expect(projectRetryWaitingItem(presentation, turn, [waiting('successor')], false)).toBeUndefined();
     const uncertain = { ...presentation, phase: Phase.Unknown };
     expect(projectRetryWaitingItem(uncertain, turn, [waiting('successor')], false)).toBeUndefined();

@@ -158,9 +158,7 @@ export function readRunProgress(
           stage,
           provider: typeof data.provider === 'string' ? data.provider : undefined,
           model: typeof data.model === 'string' ? data.model : undefined,
-          retryReason: stage === 'retrying' ? data.reason : undefined,
           retryAttempt: stage === 'retrying' ? data.retryAttempt : undefined,
-          maxRetries: stage === 'retrying' ? data.maxRetries : undefined,
           at: count(data.at),
         }
       : null;
@@ -170,14 +168,12 @@ export function readRunProgress(
     phase === 'fallback_step' &&
     data.fallbackStepFinalOutcome === 'next_fallback'
   ) {
-    return { stage: 'retrying', retryReason: data.fallbackStepFromFailureReason };
+    return { stage: 'retrying' };
   }
   if (stream === 'run_status' && phase === 'retrying') {
     return {
       stage: 'retrying',
-      retryReason: data.reason,
       retryAttempt: data.retryAttempt,
-      maxRetries: data.maxRetries,
       retryDelayMs: count(data.delayMs),
     };
   }

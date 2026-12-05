@@ -4,14 +4,13 @@ import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { getSessionEntry, getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 import { readVisibleSessionTranscriptMessageEntries } from 'openclaw/plugin-sdk/session-transcript-runtime';
 
-import { isPreflightCompactionFailureCopy, normalizeExecutionFailureCopy } from '../contracts/execution-failure-copy';
+import { normalizeExecutionFailureCopy, readSettledRunFailureCode, type TerminalFailureCode } from '../contracts/execution-failure-copy';
 
 const METHOD = 'runtimeServices.executionFailure';
 const TERMINAL_FAILURE_TTL_MS = 60_000;
 const MAX_TERMINAL_FAILURES = 128;
 type Entry = { sessionId?: string; lifecycleRevision?: string };
 type Identity = { sessionKey: string; sessionId: string; lifecycleRevision: string | null; runId: string };
-type TerminalFailureCode = 'context_overflow' | 'reply_generation_exhausted';
 type TerminalFailureIdentity = Identity & { endedAt: number };
 type TerminalFailureReceipt = TerminalFailureIdentity & { stopReason?: 'error'; errorFingerprint?: string };
 type TerminalFailure = TerminalFailureIdentity & { code: TerminalFailureCode; observedAt: number; errorFingerprint?: string };
@@ -29,20 +28,6 @@ const timestamp = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;
 const fingerprint = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
-
-function readTerminalFailureCode(data: Record<string, unknown>): TerminalFailureCode | undefined {
-  if (data.phase !== 'error' || data.executionSettled !== true || data.aborted === true ||
-      data.yielded === true || data.timeoutPhase || data.status === 'timeout' || data.status === 'timed_out' ||
-      (data.stopReason !== undefined && data.stopReason !== 'error')) return;
-  if (data.replyGenerationExhausted === true && data.stopReason === 'error' && data.executionStarted !== false) {
-    return 'reply_generation_exhausted';
-  }
-  const failoverReason = record(data.errorObservation)?.failoverReason;
-  if (data.livenessState === 'blocked' && (failoverReason === 'context_overflow' ||
-      (failoverReason == null && isPreflightCompactionFailureCopy(data.error)))) {
-    return 'context_overflow';
-  }
-}
 
 /** Keeps raw errors and task content inside native storage. */
 export async function readExecutionFailureObservation(value: unknown, dependencies: Dependencies) {
@@ -110,7 +95,7 @@ export function registerExecutionFailureObservation(api: OpenClawPluginApi): voi
       return;
     }
     if (event.data.executionSettled !== true || (event.data.phase !== 'end' && event.data.phase !== 'error')) return;
-    const code = readTerminalFailureCode(event.data);
+    const code = readSettledRunFailureCode(event.data);
     const { endedAt } = event.data;
     terminalFailures.delete(event.runId);
     if (!code || !timestamp(endedAt) || !identifier(event.sessionId)) return;

@@ -255,7 +255,7 @@ describe('automatic error retry host transport', () => {
       expectedExistingSessionId: nativeSessionId,
       expectedExistingSessionLifecycleRevision: lifecycleRevision,
       agentId: 'main',
-      message: AUTOMATIC_ERROR_RETRY_RULES[0]!.fixedPrompt,
+      message: AUTOMATIC_ERROR_RETRY_RULES.get(REPEATED_TOOL_ERROR_CODE)!.fixedPrompt,
       inputProvenance: { kind: 'internal_system', sourceTool: 'execution-error-retry' },
       deliver: false, suppressPromptPersistence: true, idempotencyKey: expect.any(String),
     });

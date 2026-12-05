@@ -1,4 +1,5 @@
 import { createPropertyContext } from '@shared/app/propertyContext';
+import { readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 import { FAILED_RUN_MESSAGE_FLAG } from '@shared/openclaw/runFailureDisplay';
 import type { RealtimeVoiceTimelineUpdate } from '@shared/speech/realtimeVoice';
 
@@ -2040,9 +2041,7 @@ export class ChatController {
     if (phase === 'end') cached.terminalLifecycleSeen = true;
     if (phase === 'error') {
       const errorMessage =
-        typeof event.data.error === 'string' && event.data.error.trim()
-          ? event.data.error.trim()
-          : 'Unknown error';
+        readErrorDisplayMessage(readNonBlankString(event.data.error), event.data.errorObservation) ?? 'Unknown error';
       if (isInternalManagedSubagentHandoffError(errorMessage)) {
         this.applyBackgroundChatEvent(
           {

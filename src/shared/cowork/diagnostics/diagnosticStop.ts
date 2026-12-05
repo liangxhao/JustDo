@@ -1,4 +1,4 @@
-import { diagnosticResponseIssue } from './diagnosticResponse';
+import { diagnosticEventResponseIssue, diagnosticResponseIssue } from './diagnosticResponse';
 import type {
   DiagnosticLogRecord,
   DiagnosticReason,
@@ -19,6 +19,7 @@ export interface DiagnosticStopAssessment {
   outputLimited?: boolean;
   recoveryExhausted?: boolean;
   modelReplyEnded?: boolean;
+  finalAttemptBeforeModelRequest?: true;
 }
 
 /** Explain the stop without rewriting native settlement or treating earlier retries as its cause. */
@@ -31,6 +32,7 @@ export function assessDiagnosticStop(report: DiagnosticReport): DiagnosticStopAs
       event.executionSettled === true,
   );
   const settled = terminals.length > 0 && conclusion.confidence === 'confirmed';
+  const finalAttemptBeforeModelRequest = settled && terminals.every(event => event.providerStarted === false);
   const response = report.history?.status === 'scanned' ? report.history.lastResponse : undefined;
   // Display history may hide a final silent reply, leaving an earlier attempt last.
   const resolvedReply =
@@ -46,7 +48,9 @@ export function assessDiagnosticStop(report: DiagnosticReport): DiagnosticStopAs
       event => event.phase === 'error' || event.errorCategory || event.stopReason === 'error',
     );
   const outputIssue =
-    resolvedReply || nativeFailure ? undefined : diagnosticResponseIssue(response);
+    finalAttemptBeforeModelRequest || resolvedReply || nativeFailure
+      ? undefined
+      : diagnosticResponseIssue(response);
   const result: DiagnosticStopAssessment = {
     reason: conclusion.reason,
     basis: settled ? 'terminal' : 'unknown',
@@ -54,6 +58,7 @@ export function assessDiagnosticStop(report: DiagnosticReport): DiagnosticStopAs
     eventIds: conclusion.evidenceIds,
     logIds: [],
     ...(settled && terminals[0].timeoutPhase ? { timeoutPhase: terminals[0].timeoutPhase } : {}),
+    ...(finalAttemptBeforeModelRequest ? { finalAttemptBeforeModelRequest: true as const } : {}),
   };
   // Cancellation, timeout, replacement and yielding have known execution causes.
   // A thinking-only response can accompany a timeout, but must not replace it.
@@ -63,6 +68,7 @@ export function assessDiagnosticStop(report: DiagnosticReport): DiagnosticStopAs
       response?.stopReason === 'length' || response?.stopReason === 'max_tokens';
   }
   if (
+    finalAttemptBeforeModelRequest ||
     [
       'conflict',
       'waiting',
@@ -77,12 +83,14 @@ export function assessDiagnosticStop(report: DiagnosticReport): DiagnosticStopAs
     ].includes(conclusion.reason)
   )
     return result;
-  const terminalIssue = settled ? terminals.find(event => event.responseIssue) : undefined;
-  if (terminalIssue?.responseIssue)
+  const terminalIssue = settled && !resolvedReply
+    ? terminals.find(event => diagnosticEventResponseIssue(event))?.responseIssue
+    : undefined;
+  if (terminalIssue)
     return {
       ...result,
-      reason: terminalIssue.responseIssue,
-      outputIssue: terminalIssue.responseIssue,
+      reason: terminalIssue,
+      outputIssue: terminalIssue,
     };
   // Only an ended run can be described as stopping after an empty response.
   // A database state alone cannot confirm execution settlement.

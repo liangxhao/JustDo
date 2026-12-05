@@ -121,6 +121,31 @@ describe('why a run stopped', () => {
     });
     expect(value.conclusion.reason).toBe('completed');
   });
+  it('retains a pre-request failure when its native terminal also labels the output empty', () => {
+    const value = report();
+    value.conclusion.reason = 'failed';
+    Object.assign(value.events[0], {
+      phase: 'error',
+      stopReason: 'error',
+      providerStarted: false,
+      responseIssue: 'empty_response',
+    });
+
+    expect(assessDiagnosticStop(value)).toMatchObject({
+      reason: 'failed',
+      basis: 'terminal',
+      finalAttemptBeforeModelRequest: true,
+    });
+    expect(assessDiagnosticStop(value).outputIssue).toBeUndefined();
+
+    value.events[0].providerStarted = undefined;
+    expect(assessDiagnosticStop(value)).toMatchObject({ reason: 'empty_response', basis: 'terminal' });
+    expect(assessDiagnosticStop(value)).not.toHaveProperty('finalAttemptBeforeModelRequest');
+
+    Object.assign(value.events[0], { errorCategory: 'rate_limit', statusCode: 429 });
+    expect(assessDiagnosticStop(value)).toMatchObject({ reason: 'failed', basis: 'terminal' });
+    expect(assessDiagnosticStop(value)).not.toHaveProperty('outputIssue');
+  });
   it('keeps provider timeout as the cause and output shape as secondary evidence', () => {
     const value = report();
     value.conclusion.reason = 'timeout';
@@ -136,6 +161,7 @@ describe('why a run stopped', () => {
     replyDisposition => {
       const value = report();
       value.events[0].replyDisposition = replyDisposition;
+      value.events[0].responseIssue = 'empty_response';
       expect(assessDiagnosticStop(value).reason).toBe('completed');
       expect(assessDiagnosticStop(value).outputIssue).toBeUndefined();
     },

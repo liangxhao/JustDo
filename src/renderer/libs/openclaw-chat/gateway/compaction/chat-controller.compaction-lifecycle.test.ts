@@ -34,8 +34,11 @@ test.each(['Compaction cancelled', 'Error: Compaction cancelled', 'aborted'])(
 
 test('does not hide an actual failure behind an arbitrary cancellation substring', () => {
   const { controller, emit } = setup();
-  emit('start');
-  emit('end', { completed: false, reason: 'provider failed after compaction cancelled' });
+  emit('start', { operationId: 'manual-operation' });
+  emit('error', { reason: 'An automatic compaction attempt failed' });
+  expect(controller.state.compactionInFlight).toBe(true);
+  expect(controller.state.chatMessages[0]).toMatchObject({ __openclaw: { phase: 'in-progress' } });
+  emit('end', { operationId: 'manual-operation', completed: false, reason: 'provider failed after compaction cancelled' });
   expect(controller.state.chatMessages[0]).toMatchObject({ __openclaw: { phase: 'failed' } });
 });
 

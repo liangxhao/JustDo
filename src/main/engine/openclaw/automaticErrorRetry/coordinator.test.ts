@@ -15,7 +15,7 @@ import {
   type AutomaticErrorRetryWaitReceipt,
 } from './coordinator';
 import {
-  CONTEXT_OVERFLOW_ERROR_CODE, createAutomaticErrorRetryRuleIndex, REPEATED_TOOL_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
+  CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
   SESSION_READER_FAILURE_CODE, TRANSCRIPT_PROJECTION_REBUILDING_CODE,
 } from './rules';
 
@@ -95,13 +95,13 @@ describe('automatic error retry coordinator', () => {
     }
   });
 
-  it.each([20, 50])('shares the %i continuations across registered failures and caps the delay at 15 seconds', async limit => {
+  it.each([20, 50])('shares the %i continuations across registered failures and caps the delay at 10 seconds', async limit => {
     const f = fixture(limit, null);
     f.read.mockResolvedValueOnce(CONTEXT_OVERFLOW_ERROR_CODE)
       .mockResolvedValueOnce(SESSION_READER_FAILURE_CODE)
       .mockResolvedValueOnce(TRANSCRIPT_PROJECTION_REBUILDING_CODE)
       .mockResolvedValueOnce(REPLY_GENERATION_EXHAUSTED_CODE);
-    const expectedDelays = [5_000, 10_000, ...Array<number>(limit - 2).fill(15_000)];
+    const expectedDelays = [5_000, 5_000, ...Array<number>(limit - 2).fill(10_000)];
     const waits = expectedDelays.map(() => deferred<void>());
     const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const scheduledDelay = vi.mocked(delay);
@@ -218,31 +218,9 @@ describe('automatic error retry coordinator', () => {
     expect(f.release).toHaveBeenCalledTimes(2);
   });
 
-  it('uses a common counter when registered error A is followed by error B', async () => {
-    const launches: AutomaticErrorRetryLaunchRequest[] = [];
-    const unclaimed = vi.fn();
-    let sequence = 0;
-    const coordinator = new AutomaticErrorRetryCoordinator({
-      retryDelayMs: 0,
-      readFailureCode: async (_binding, value) => value.runId === arm.runId ? 'error_a' : 'error_b',
-      isCurrent: () => true, reserveSuccessor: () => true, releaseSuccessor() {},
-      launchSuccessor: async request => { launches.push(request); return { status: 'accepted' }; },
-      onChanged() {}, onUnclaimedSettled: unclaimed, createRunId: () => `retry-${++sequence}`,
-      rules: [{ id: 'a', errorCodes: ['error_a'], fixedPrompt: 'A' }, { id: 'b', errorCodes: ['error_b'], fixedPrompt: 'B' }],
-    });
-    coordinator.arm(arm);
-    coordinator.observeSettled(receipt());
-    await vi.waitFor(() => expect(launches).toHaveLength(1));
-    coordinator.observeSettled(receipt('retry-1'));
-    await vi.waitFor(() => expect(launches).toHaveLength(2));
-    expect(coordinator.observeSettled(receipt('retry-2'))).toBe(false);
-    expect(unclaimed).not.toHaveBeenCalled();
-    expect(launches.map(value => [value.attempt, value.fixedPrompt, value.chainId])).toEqual([[1, 'A', arm.clientTurnId], [2, 'B', arm.clientTurnId]]);
-  });
-
-  it('does not match error text or resume after an unregistered structured code', async () => {
+  it.each([null, 'unregistered_failure'])('does not match error text without a registered code (%s)', async code => {
     const f = fixture();
-    f.read.mockResolvedValue(null);
+    f.read.mockResolvedValue(code);
     const final = { ...receipt(), error: REPEATED_TOOL_ERROR_CODE };
     expect(f.coordinator.observeSettled(final)).toBe(true);
     await vi.waitFor(() => expect(f.unclaimed).toHaveBeenCalledExactlyOnceWith(final));
@@ -435,20 +413,5 @@ describe('automatic error retry coordinator', () => {
     expect(f.coordinator.observeSettled(receipt('business-retry'))).toBe(false);
     expect(f.launch).toHaveBeenCalledOnce();
     expect(() => f.launch.mock.calls[0][0].assertCurrent()).toThrow();
-  });
-});
-
-describe('automatic retry rule registry', () => {
-  it('registers the supported native codes and rejects duplicate codes and IDs', () => {
-    expect([...createAutomaticErrorRetryRuleIndex().keys()]).toEqual([
-      REPEATED_TOOL_ERROR_CODE, CONTEXT_OVERFLOW_ERROR_CODE, SESSION_READER_FAILURE_CODE,
-      TRANSCRIPT_PROJECTION_REBUILDING_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
-    ]);
-    expect(() => createAutomaticErrorRetryRuleIndex([
-      { id: 'a', errorCodes: ['same'], fixedPrompt: 'a' }, { id: 'b', errorCodes: ['same'], fixedPrompt: 'b' },
-    ])).toThrow();
-    expect(() => createAutomaticErrorRetryRuleIndex([
-      { id: 'a', errorCodes: ['a'], fixedPrompt: 'a' }, { id: 'a', errorCodes: ['b'], fixedPrompt: 'b' },
-    ])).toThrow();
   });
 });

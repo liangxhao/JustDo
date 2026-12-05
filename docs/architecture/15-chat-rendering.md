@@ -8,6 +8,8 @@
 的决议保持中间错误隐藏，发送结果未知时显示核对状态。没有可用续跑关联的错误和续跑结束
 后的最终失败正常展示。
 
+模型请求恢复和原生重试共用一条中性进度。退避时显示当前重试序号和倒计时，下一次模型请求发出前切回模型启动状态。聊天从同一运行接收最终流，期间可以沿用原来的 Stop。
+
 订阅、元数据修订与加载计时器归 `controllers/automatic-error-retry-presentation.ts`；
 纯消息和 Turn 显示变换归 `pipeline/automatic-error-retry-display.ts`。
 聊天组件组合两者，桌面活动 hook 仍由 Cowork 聊天功能持有，不复制执行状态。
@@ -101,7 +103,7 @@ ChatTranscriptState 包含 session key/id、persistedMessages、historySource、
 
 activeTurn 记录原生 run/session/lifecycle generation 与序列。最近 24 个 run 的详情保留 5 分钟，但 identity-only terminal fence 保留到当前 session projection reset；详情过期不能允许慢到 delta 重新创建已结束运行。
 
-Main 的 lifecycle 完成兜底仅接受 `executionSettled:true` 的 `end`／`error`，随后才启动延迟收敛。attempt finishing 或没有整轮执行确认的 terminal 不能结束产品运行状态；压缩阶段继续暂停兜底计时。`chat.final` 的显示收敛与原生整轮执行结论保持区分。
+Main 和 Renderer 只用带 `executionSettled:true` 的 lifecycle `end`／`error` 收敛整轮。单次尝试的结束继续等待同一运行。压缩期间暂停兜底计时；原生 `chat.final` 和 `chat.error` 继续负责各自的聊天展示。
 
 ### 主运行与后台活动投影
 

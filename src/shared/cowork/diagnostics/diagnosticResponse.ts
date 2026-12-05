@@ -1,4 +1,4 @@
-import type { DiagnosticResponseObservation } from './sessionDiagnostics';
+import type { DiagnosticEvent, DiagnosticResponseObservation } from './sessionDiagnostics';
 
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -85,4 +85,28 @@ export function diagnosticResponseIssue(response: DiagnosticResponseObservation 
   )
     return;
   return response.thinking ? ('reasoning_only' as const) : ('empty_response' as const);
+}
+
+function terminalRulesOutEmptyReply(event: DiagnosticEvent): boolean {
+  return event.kind === 'lifecycle' && event.executionSettled === true &&
+    (event.providerStarted === false || event.replyDisposition === 'visible' || event.replyDisposition === 'silent');
+}
+
+function hasSpecificFailure(event: DiagnosticEvent): boolean {
+  return event.runtimeFailure !== undefined ||
+    (event.errorCategory !== undefined && event.errorCategory !== 'unknown');
+}
+
+export function diagnosticEventResponseIssue(event: DiagnosticEvent, events: readonly DiagnosticEvent[] = []) {
+  if (!event.responseIssue || terminalRulesOutEmptyReply(event) || hasSpecificFailure(event)) return;
+  // Gateway mirrors a lifecycle error to chat with its native sequence, omitting providerStarted.
+  if (event.kind === 'chat' && event.phase === 'error' && event.nativeRunId && event.sequence !== undefined &&
+      events.some(terminal =>
+        terminal.kind === 'lifecycle' && terminal.phase === 'error' && terminal.executionSettled === true &&
+        (terminalRulesOutEmptyReply(terminal) || hasSpecificFailure(terminal)) &&
+        terminal.runId === event.runId && terminal.nativeRunId === event.nativeRunId &&
+        terminal.epoch === event.epoch && terminal.sequence === event.sequence &&
+        (!event.generation || !terminal.generation || terminal.generation === event.generation),
+      )) return;
+  return event.responseIssue;
 }

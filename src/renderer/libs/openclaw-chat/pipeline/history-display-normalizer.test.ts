@@ -27,6 +27,28 @@ afterEach(() => {
 });
 
 describe('projectGatewayHistoryForDisplay', () => {
+  test('cleans the native failure preview before display while preserving partial content and history identity', () => {
+    const content = [
+      { type: 'thinking', thinking: 'Retained reasoning' },
+      { type: 'text', text: 'LLM request rejected: private provider trace\n\nRetained partial response' },
+    ];
+    const failed = {
+      role: 'assistant', stopReason: 'error', content,
+      __openclaw: { id: 'native-message', runId: 'run-1' },
+    };
+    const ordinary = { ...failed, stopReason: 'stop' };
+    const hydrated = { ...failed, errorMessage: 'HTTP 400' };
+
+    const projected = projectGatewayHistoryForDisplay([failed, ordinary, hydrated]);
+
+    expect(projected).toEqual([
+      { ...failed, content: [content[0], { type: 'text', text: 'LLM request rejected\n\nRetained partial response' }] },
+      ordinary,
+      hydrated,
+    ]);
+    expect(failed.content).toBe(content);
+  });
+
   test.each([true, false])('hides internal plugin handoffs while preserving human text and results (ok=%s)', ok => {
     const content = `Plugin reload result: ${JSON.stringify({ ok })}\nContinue the original task in this conversation. Do not repeat a completed reload.`;
     const internal = {
@@ -968,7 +990,7 @@ describe('normalizeGatewayHistoryForDisplay', () => {
     expect(messages[2]).toMatchObject({ content: 'Second error', runId: 'run-2' });
   });
 
-  test('turns an empty persisted assistant error into a visible error', async () => {
+  test('turns an empty persisted assistant error into a visible status without exposing the provider text', async () => {
     const messages = await normalizeGatewayHistoryForDisplay(
       [
         {
@@ -987,9 +1009,9 @@ describe('normalizeGatewayHistoryForDisplay', () => {
     expect(messages).toEqual([
       {
         role: 'system',
-        content: '429 insufficient balance',
+        content: 'HTTP 429',
         stopReason: 'error',
-        errorMessage: '429 insufficient balance',
+        errorMessage: 'HTTP 429',
         isError: true,
         __justdoFailedRunMessage: true,
         __openclaw: { runId: 'run-1' },
@@ -1279,7 +1301,7 @@ describe('normalizeGatewayHistoryForDisplay', () => {
     expect(messages).toHaveLength(2);
     expect(messages[1]).toMatchObject({
       role: 'system',
-      content: '429 insufficient balance',
+      content: 'HTTP 429',
       __justdoFailedRunMessageId: 'run-1',
     });
   });

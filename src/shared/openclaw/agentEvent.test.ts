@@ -80,7 +80,7 @@ describe('normalizeChatEvent', () => {
       })?.errorMessage,
     ).toBe(errorMessage);
   });
-  test('preserves classified guidance while adding the public provider diagnostic', () => {
+  test('preserves classified guidance and projects only the HTTP status', () => {
     expect(
       normalizeChatEvent({
         payload: {
@@ -88,41 +88,41 @@ describe('normalizeChatEvent', () => {
           sessionKey: 'session-1',
           state: 'error',
           errorMessage: 'LLM request failed: provider rejected the request schema or tool payload.',
-          errorDetail: { providerErrorMessagePreview: '400 Unsupported response format' },
+          errorDetail: { providerErrorMessagePreview: 'Internal deployment detail', httpStatus: 400 },
         },
       })?.errorMessage,
     ).toBe(
-      'LLM request failed: provider rejected the request schema or tool payload.\n400 Unsupported response format',
+      'LLM request failed: provider rejected the request schema or tool payload.\nHTTP 400',
     );
   });
-  test('uses a public diagnostic without a summary only on failed chat events', () => {
+  test('uses the HTTP status without a summary only on failed chat events', () => {
     const payload = {
       runId: 'run-1',
       sessionKey: 'session-1',
-      errorDetail: { providerErrorMessagePreview: 'Deployment is paused' },
+      errorDetail: { providerErrorMessagePreview: 'Internal deployment detail', httpStatus: 503 },
     };
     expect(normalizeChatEvent({ payload: { ...payload, state: 'error' } })?.errorMessage).toBe(
-      'Deployment is paused',
+      'HTTP 503',
     );
     expect(normalizeChatEvent({ payload: { ...payload, state: 'final' } })).not.toHaveProperty(
       'errorMessage',
     );
   });
-  test('retains the public provider diagnostic in a generic chat error', () => {
+  test('withholds provider text in both the failure summary and its diagnostics', () => {
     expect(
       normalizeChatEvent({
         payload: {
           runId: 'run-1',
           sessionKey: 'session-1',
           state: 'error',
-          errorMessage: 'Provider request failed.',
+          errorMessage: 'LLM request rejected: private deployment detail',
           errorDetail: {
-            providerErrorMessagePreview: 'Selected deployment is paused',
+            providerErrorMessagePreview: 'private deployment detail',
             rawErrorPreview: 'PRIVATE',
           },
         },
       })?.errorMessage,
-    ).toBe('Provider request failed.\nSelected deployment is paused');
+    ).toBe('LLM request rejected');
   });
   test('keeps a native retraction sequence separate from its transport frame', () => {
     expect(

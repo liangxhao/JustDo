@@ -274,7 +274,7 @@ describe('readable diagnostic archive overview', () => {
     const summary = buildDiagnosticSummary(input, 'en', aliaser());
     expect(summary).toContain('Run logs record exhausted retries');
     expect(summary).toContain('Any later recovery is unconfirmed.');
-    expect(summary).not.toContain('The last eligible response');
+    expect(summary).not.toContain('The attempt ended without a usable reply.');
   });
 
   it('includes the native timeout stage when log text is unavailable', () => {

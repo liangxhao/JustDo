@@ -6,6 +6,7 @@ import {
   type NormalizedChatEvent,
   readTerminalGuardObservation,
 } from '@shared/openclaw/agentEvent';
+import { readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
 import { readModelRef } from '@shared/providers/modelRef';
 
@@ -42,7 +43,6 @@ import {
   reduceAgentEvent,
   reduceChatEvent,
 } from '@/libs/openclaw-chat/model/turn/agent-event-reducer';
-import { rememberOutputCutoffReply } from '@/libs/openclaw-chat/model/turn/failed-run-message';
 import { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
 import {
   retainYieldedActivity,
@@ -711,7 +711,7 @@ export function readRunWaitDisplayOutcome(
     return {
       state: 'failed',
       endedAt: receipt.endedAt,
-      error: readNonBlankString(receipt.error) ?? i18nService.t('coworkProgressCardFailed'),
+      error: readErrorDisplayMessage(readNonBlankString(receipt.error)) ?? i18nService.t('coworkProgressCardFailed'),
     };
   }
   return { state: 'completed', endedAt: receipt.endedAt };
@@ -1190,6 +1190,10 @@ export function handleTimelineEvent(
       });
       return;
     }
+    const { stream, data } = normalized.event;
+    // A provider attempt can end while its native run continues with a retry.
+    if (stream === 'lifecycle' && (data.phase === 'end' || data.phase === 'error') &&
+        data.executionSettled !== true) return;
     if (normalized.event.runId && this.localSideChatRunIds.has(normalized.event.runId)) {
       const pending = this.pendingSideChats.get(normalized.event.runId);
       const transcript = this.sideChatTranscripts.get(normalized.event.runId);
@@ -1268,10 +1272,6 @@ export function handleTimelineEvent(
     const eventActiveTurn = eventTargetsBackgroundSession
       ? (cachedEventSession?.[1].transcript.activeTurn ?? null)
       : this.state.transcript.activeTurn;
-    // The separate chat.error can already have closed the display turn when
-    // this same-run lifecycle snapshot arrives. Record it before that fence.
-    const cutoffReplyChanged = rememberOutputCutoffReply(eventActiveTurn, normalized.event);
-    if (cutoffReplyChanged && !eventTargetsBackgroundSession && eventActiveTurn?.status === 'error') this.notify();
     if (
       isDormantAnnounceRun(normalized.event.runId, eventActiveTurn) &&
       readRunProgress(normalized.event.stream, normalized.event.data)
@@ -2165,7 +2165,7 @@ export function handleAgentEvent(
     }
     if (phase === 'error') {
       const errorMessage =
-        typeof data.error === 'string' && data.error.trim() ? data.error.trim() : 'Unknown error';
+        readErrorDisplayMessage(readNonBlankString(data.error), data.errorObservation) ?? 'Unknown error';
       this.persistRunFailure(this.state.sessionKey, payload.sessionId, runId, errorMessage);
       if (isInternalManagedSubagentHandoffError(errorMessage)) {
         const finalEvent: NormalizedChatEvent = {

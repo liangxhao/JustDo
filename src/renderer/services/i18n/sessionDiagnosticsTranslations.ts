@@ -41,11 +41,12 @@ export const sessionDiagnosticsTranslations = {
       'The last model response contained thinking but no answer or tool call.',
     diagnosticsResponseEvidence_reasoning_only:
       'A model attempt returned thinking without an answer or tool call.',
-    diagnosticsResponseEvidence_empty_response: 'A model attempt returned an empty response.',
+    diagnosticsResponseEvidence_empty_response: 'An attempt ended without a usable reply.',
     diagnosticsResponseEvidence_incomplete_response:
-      'A model attempt did not produce a complete usable response.',
-    diagnosticsStop_empty_response: 'The model returned an empty response: no answer or tool call.',
-    diagnosticsStop_incomplete_response: 'The model did not produce a complete usable response.',
+      'An attempt ended without a complete, usable reply.',
+    diagnosticsStop_empty_response: 'This attempt ended without a usable reply.',
+    diagnosticsStop_incomplete_response: 'This attempt ended without a complete, usable reply.',
+    diagnosticsFinalAttemptBeforeModelRequest: 'The final attempt ended before the model request stage.',
     diagnosticsStopBasis_terminal: 'The system recorded that this turn has ended.',
     diagnosticsStopBasis_history:
       'This is what the last available model reply shows. Some history may be missing, so it does not identify the underlying fault.',
@@ -70,9 +71,9 @@ export const sessionDiagnosticsTranslations = {
     diagnosticsStopAdvice_reasoning_only:
       'Test this model with a short question and a simple tool request. If it still produces only thinking, check its output limit, chat template and tool-call support. Compare with another model to narrow down the cause.',
     diagnosticsStopAdvice_empty_response:
-      'Inspect the deployed model server’s finish reason and response body. Check its chat template, stop sequences, streaming adapter and tool-call support; compare with a known working model using the same task. An empty response alone does not identify the faulty setting.',
+      'Check whether the model endpoint received the request. If it did, inspect the finish reason, response body and tool-call support.',
     diagnosticsStopAdvice_incomplete_response:
-      'Inspect native response-recovery logs and the last model reply. Check whether the model can return a final answer and supported tool calls, then retry the smallest failing request.',
+      'Check the request and recovery logs first. If the endpoint received the request, inspect its last response for a visible answer or a supported tool call.',
     diagnosticsStopAdvice_timeout:
       'Use the reported timeout stage to locate the delay. For a provider timeout, inspect server latency and stream activity; thinking tokens are not a final answer. Increase the timeout only after confirming that the model is making useful progress.',
     diagnosticsStopAdvice_length:
@@ -257,7 +258,7 @@ export const sessionDiagnosticsTranslations = {
     diagnosticsProblem_timeout: 'Operation timed out',
     diagnosticsProblem_network: 'Network request failed',
     diagnosticsProblem_tls: 'Secure connection error recorded',
-    diagnosticsProblem_provider: 'Model service error recorded',
+    diagnosticsProblem_provider: 'Model service and reply observations',
     diagnosticsProblem_tool: 'Tool execution failed',
     diagnosticsProblem_permission: 'Access or execution was denied',
     diagnosticsProblem_storage: 'File or database error recorded',
@@ -549,10 +550,11 @@ export const sessionDiagnosticsTranslations = {
     diagnosticsStop_reasoning_only: '最后一次模型回复只有 thinking，没有正文或工具调用。',
     diagnosticsResponseEvidence_reasoning_only:
       '一次模型尝试只返回了 thinking，没有正文或工具调用。',
-    diagnosticsResponseEvidence_empty_response: '一次模型尝试返回了空响应。',
-    diagnosticsResponseEvidence_incomplete_response: '一次模型尝试没有产生完整、可用的回复。',
-    diagnosticsStop_empty_response: '模型返回了空响应，没有正文或工具调用。',
-    diagnosticsStop_incomplete_response: '模型没有产生完整、可用的回复。',
+    diagnosticsResponseEvidence_empty_response: '记录显示一次尝试结束时未取得可用答复。',
+    diagnosticsResponseEvidence_incomplete_response: '一次尝试结束时没有取得完整、可用的回复。',
+    diagnosticsStop_empty_response: '本次尝试结束时未取得可用答复。',
+    diagnosticsStop_incomplete_response: '本次尝试结束时没有取得完整、可用的回复。',
+    diagnosticsFinalAttemptBeforeModelRequest: '最后一次尝试在进入模型请求阶段前结束。',
     diagnosticsStopBasis_terminal: '系统已记录这一轮结束。',
     diagnosticsStopBasis_history:
       '这是目前能查到的最后一次模型回复的情况。部分历史可能缺失，还不能确定模型为什么会这样回复。',
@@ -573,9 +575,9 @@ export const sessionDiagnosticsTranslations = {
     diagnosticsStopAdvice_reasoning_only:
       '先用这个模型测试一句简短问答和一次简单工具调用。如果仍然只有思考内容，请检查输出上限、聊天模板和工具调用支持，也可换模型对比。',
     diagnosticsStopAdvice_empty_response:
-      '检查模型服务端的结束原因和响应体，核对聊天模板、停止词、流式适配与工具调用支持，再用已知正常的模型执行同一任务对比。空响应本身不能确定具体错误配置。',
+      '先核对模型服务是否收到请求。若已收到，检查结束原因、响应体和工具调用支持。',
     diagnosticsStopAdvice_incomplete_response:
-      '检查原生回复恢复日志和最后一次模型回复，确认模型能返回最终答案及受支持的工具调用，再用最小失败请求复现。',
+      '先核对模型请求与原生回复恢复日志。若模型服务已收到请求，再检查最后的回包是否包含可显示的答复或受支持的工具调用。',
     diagnosticsStopAdvice_timeout:
       '根据超时阶段定位延迟。若发生在模型服务阶段，检查服务端延迟和流式活动；持续输出 thinking 不代表已经产生最终答案。确认模型有有效进展后再考虑增加超时。',
     diagnosticsStopAdvice_length:
@@ -729,7 +731,7 @@ export const sessionDiagnosticsTranslations = {
     diagnosticsProblem_timeout: '操作等待超时',
     diagnosticsProblem_network: '网络请求失败',
     diagnosticsProblem_tls: '记录到安全连接错误',
-    diagnosticsProblem_provider: '记录到模型服务错误',
+    diagnosticsProblem_provider: '模型服务与回复记录',
     diagnosticsProblem_tool: '工具执行失败',
     diagnosticsProblem_permission: '访问或执行被拒绝',
     diagnosticsProblem_storage: '记录到文件或数据库错误',

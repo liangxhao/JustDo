@@ -59,7 +59,6 @@ export function createGoalContinuationRuntime(native) {
     const condition = request.goalContinuation;
     const receipt = entry?.goalContinuationAccepted;
     if (
-      !condition ||
       !receipt ||
       receipt.runId !== request.idempotencyKey ||
       entry.sessionId !== request.expectedExistingSessionId ||
@@ -110,13 +109,11 @@ export function createGoalContinuationRuntime(native) {
   function assertAdmission(params, entry) {
     const request = params.request;
     const condition = request.goalContinuation;
-    if (!condition) return;
     if (
       entry?.sessionId !== request.expectedExistingSessionId ||
       entry?.lifecycleRevision !== request.expectedExistingSessionLifecycleRevision
     )
       deferred('stale-predecessor');
-    if (replay(request, entry)) return;
     if (entry.goal?.id !== condition.goalId || entry.goal?.status !== 'active')
       deferred('goal-inactive');
     const accepted = entry.goalContinuationAccepted;
@@ -151,10 +148,6 @@ export function createGoalContinuationRuntime(native) {
   }
 
   async function commit(params, accepted, publish) {
-    if (!params.request.goalContinuation) {
-      publish();
-      return undefined;
-    }
     return await params.admission.run(() =>
       native.withLifecycleLock({
         scope: params.lifecycleStorePath,
@@ -176,7 +169,6 @@ export function createGoalContinuationRuntime(native) {
           const entry = params.readEntry();
           const previous = replay(params.request, entry);
           if (previous) return previous;
-          assertCurrent();
           assertAdmission(params, entry);
           let committed;
           await native.patchEntry(
@@ -249,7 +241,7 @@ export function createGoalContinuationRuntime(native) {
     };
   }
 
-  function hasNativeHandoff(sessionKey, agentId, runs, controller, unsettled, restored = true, currentCustody) {
+  function hasNativeHandoff(sessionKey, agentId, runs, controller, unsettled, restored, currentCustody) {
     if (!restored) return true;
     if (unsettled({ requesterSessionKey: sessionKey, requesterAgentId: agentId, runs }).length) return true;
     // The session presentation selects one latest child. Delivery custody is
@@ -267,7 +259,7 @@ export function createGoalContinuationRuntime(native) {
       const owesWake = wake?.status === 'pending' || wake?.status === 'dispatching';
       const owesDelivery = !entry.killIntent && !entry.killReconciliation &&
         (entry.delivery?.status === 'pending' || entry.delivery?.status === 'in_progress');
-      if ((owesWake || owesDelivery) && (!currentCustody || currentCustody(entry))) return true;
+      if ((owesWake || owesDelivery) && currentCustody(entry)) return true;
     }
     for (const pending of controller.pendingRequesterSettleWakeCommits.values()) {
       if (
@@ -286,5 +278,5 @@ export function createGoalContinuationRuntime(native) {
     return false;
   }
 
-  return { validate, terminal, shouldKeepGoalActive, replay, assertAdmission, commit, describe, publicReceipt, hasNativeHandoff };
+  return { validate, terminal, shouldKeepGoalActive, commit, describe, publicReceipt, hasNativeHandoff };
 }

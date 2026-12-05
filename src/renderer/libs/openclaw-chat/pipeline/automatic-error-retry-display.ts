@@ -10,7 +10,7 @@ import { normalizeMessageSessionKey } from '@shared/openclaw/messageDomain';
 
 import type { AssistantTurn, TurnItem } from '../model/chat-transcript-state';
 import type { ActiveTurnTimelineItem, WaitingTimelineItem } from '../model/timeline/project-turn-items';
-import { normalizeRunRetryProgress } from '../model/turn/run-activity';
+import { normalizeRunRetryAttempt } from '../model/turn/run-activity';
 
 export { isRetryFailureMessage, projectRetryFailureMessages, retryMessageRunId } from '@shared/openclaw/automaticErrorRetryDisplay';
 
@@ -86,11 +86,10 @@ export function projectRetryWaitingItem(
   const retryAt = presentation.phase === Phase.Checking && Number.isSafeInteger(presentation.retryAt)
     ? presentation.retryAt : undefined;
   if (!launching && retryAt === undefined) return checking;
-  const retry = normalizeRunRetryProgress('unknown',
-    presentation.attempt + (retryAt === undefined ? 0 : 1), presentation.maxContinuations);
-  return retry ? {
+  const retryAttempt = normalizeRunRetryAttempt(presentation.attempt + (retryAt === undefined ? 0 : 1));
+  return retryAttempt !== undefined ? {
     kind: 'waiting', key, stage: 'retrying',
     ...(retryAt === undefined ? { labelKey: 'coworkErrorRetryPreparing' } : {}),
-    retry: { ...retry, retryAt },
+    retry: { retryAttempt, retryAt },
   } : checking;
 }

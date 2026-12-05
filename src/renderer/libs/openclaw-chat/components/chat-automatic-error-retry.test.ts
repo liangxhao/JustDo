@@ -82,7 +82,8 @@ test('shows retry backoff below the conversation and holds errors until the fina
     expect(root.querySelector('.chat-group--user')).toBe(question);
     expect(question.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(root.textContent).not.toContain(error);
-    expect(retryDetail()?.textContent).toContain(i18nService.t('coworkProgressRetryCount').replace('{attempt}', '1').replace('{max}', '2'));
+    expect(retryDetail()?.textContent).toContain(i18nService.t('coworkProgressRetryCount').replace('{attempt}', '1'));
+    expect(retryDetail()?.textContent).not.toContain('1/2');
     expect(retryDetail()?.textContent).toContain(i18nService.t('coworkProgressRetryIn').replace('{seconds}', '5'));
     expect(retryDetail()?.getAttribute('aria-live')).toBe('off');
     await vi.advanceTimersByTimeAsync(1_000);
@@ -92,7 +93,7 @@ test('shows retry backoff below the conversation and holds errors until the fina
     await vi.advanceTimersByTimeAsync(4_000);
     await chat.updateComplete;
     expect(retryLabel()?.textContent?.trim()).toBe(i18nService.t('coworkErrorRetryPreparing'));
-    expect(retryDetail()?.textContent?.trim()).toBe(i18nService.t('coworkProgressRetryCount').replace('{attempt}', '1').replace('{max}', '2'));
+    expect(retryDetail()?.textContent?.trim()).toBe(i18nService.t('coworkProgressRetryCount').replace('{attempt}', '1'));
 
     const finalError = 'last retry failure';
     const pending = receipt(Disposition.Pending, Phase.Preparing, 2);
@@ -382,7 +383,7 @@ test.each(['completed', 'failed', 'running'] as const)('releases stale retry pro
     document.body.append(chat);
     const progress = () => chat.shadowRoot?.querySelector('.chat-working-indicator__detail');
     const text = () => chat.shadowRoot?.textContent ?? '';
-    const retryCount = i18nService.t('coworkProgressRetryCount').replace('{attempt}', '20').replace('{max}', '20');
+    const retryCount = i18nService.t('coworkProgressRetryCount').replace('{attempt}', '20');
     await vi.waitFor(() => expect(progress()?.textContent).toContain(retryCount));
     expect(text()).not.toContain(firstError);
     expect(text()).not.toContain(finalError);
@@ -410,35 +411,6 @@ test.each(['completed', 'failed', 'running'] as const)('releases stale retry pro
     controller.disconnect();
     Object.defineProperty(window, 'electron', { configurable: true, value: original });
   }
-});
-
-test.each([false, true])('waits for exact output-cutoff reply evidence before drawing the warning (reply delivered=%s)', async delivered => {
-  vi.useFakeTimers();
-  const chat = document.createElement('justdo-chat') as JustDoChatElement;
-  const warning = '⚠️ The model was cut off at its output token limit. Some work may be unfinished.';
-  const endedAt = Date.now();
-  const turn: AssistantTurn = {
-    runId: 'cutoff-run', sessionId: 'native-session', sessionKey: 'agent:main:justdo:product',
-    lifecycleGeneration: null, id: 'turn', status: 'error', lastAgentSeq: 2, startedAt: endedAt - 1,
-    endedAt, toolById: new Map(), items: [{ id: 'terminal', runId: 'cutoff-run',
-      firstSeq: 2, lastSeq: 2, startedAt: endedAt, updatedAt: endedAt, type: 'terminal', status: 'error', message: warning }],
-  };
-  chat.activeTurn = turn;
-  document.body.append(chat);
-  await chat.updateComplete;
-  expect(chat.shadowRoot!.querySelector('.process-terminal--error')).toBeNull();
-  expect(chat.shadowRoot!.querySelector('.chat-working-indicator__label')?.textContent?.trim())
-    .toBe(i18nService.t('coworkErrorRetryChecking'));
-
-  if (delivered) {
-    chat.activeTurn = { ...turn, outputCutoffReply: 'The report was saved.' };
-    await chat.updateComplete;
-    expect(chat.shadowRoot!.textContent).toContain('The report was saved.');
-  }
-  await vi.advanceTimersByTimeAsync(5_000);
-  await chat.updateComplete;
-  expect(chat.shadowRoot!.querySelector('.chat-working-indicator__label')).toBeNull();
-  expect(Boolean(chat.shadowRoot!.querySelector('.process-terminal--error'))).toBe(!delivered);
 });
 
 test('renders ordinary history immediately while retry metadata is still loading', async () => {

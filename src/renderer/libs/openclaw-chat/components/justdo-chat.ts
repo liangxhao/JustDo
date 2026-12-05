@@ -133,7 +133,6 @@ import {
 } from '@/libs/openclaw-chat/model/timeline/timeline-render-cache';
 import {
   isFailedRunMessage,
-  pendingOutputCutoffDeadline,
   readFailedRunMessageModelRef,
   readFailedRunMessageText,
   readFailedRunMessageTimestamp,
@@ -577,8 +576,6 @@ export class JustDoChatElement extends LitElement {
   private retryHistorySource: GatewayMessage[] | null = null;
   private retryHistoryKey = '';
   private retryHistoryMessages: GatewayMessage[] = [];
-  private outputCutoffNoticeDeadline?: number;
-  private outputCutoffNoticeTimer?: ReturnType<typeof setTimeout>;
   private readonly automaticErrorRetry = new AutomaticErrorRetryPresentationController(() => {
     this.persistedTimelineCache.clear();
     this.persistedTimelineRenderCache.clear();
@@ -854,17 +851,6 @@ export class JustDoChatElement extends LitElement {
     return projected;
   }
 
-  private waitForOutputCutoffReply(turn: AssistantTurn | null): boolean {
-    const now = Date.now();
-    const deadline = pendingOutputCutoffDeadline(turn, now);
-    if (deadline !== this.outputCutoffNoticeDeadline) {
-      clearTimeout(this.outputCutoffNoticeTimer);
-      this.outputCutoffNoticeDeadline = deadline;
-      this.outputCutoffNoticeTimer = deadline === undefined ? undefined : setTimeout(() => this.requestUpdate(), deadline - now);
-    }
-    return deadline !== undefined;
-  }
-
   render(): TemplateResult {
     this.historyPresentationRows = [];
     this.historyReadingHandoffKey = undefined;
@@ -891,7 +877,6 @@ export class JustDoChatElement extends LitElement {
     const retryUncertain = retryProgress?.phase === AutomaticErrorRetryPhase.Unknown ||
       retryProgress?.phase === AutomaticErrorRetryPhase.Cancelled;
     const retryBusy = Boolean(retryProgress) && !retryUncertain;
-    const holdCutoffNotice = this.waitForOutputCutoffReply(sourceActiveTurn);
     const checkingRuns = this.automaticErrorRetry.hydrating
       ? this.automaticErrorRetry.checkingRuns(retryBinding, sourcePersistedMessages, sourceActiveTurn, this.runTimings)
       : undefined;
@@ -910,7 +895,7 @@ export class JustDoChatElement extends LitElement {
     }
     const activePersistedMessages = this.retryHistoryMessages;
     const activeTurn = projectRetryFailureTurn(
-      withFailureDetailsForDisplay(sourceActiveTurn, sourcePersistedMessages, holdCutoffNotice), hiddenActiveFailureRuns,
+      withFailureDetailsForDisplay(sourceActiveTurn, sourcePersistedMessages), hiddenActiveFailureRuns,
     );
     const replyOwner = readReplyHistoryOwner(readLatestLiveAssistantReply(sourceActiveTurn));
     let pendingMessage = (ctrl?.state.pendingUserMessage as GatewayMessage | null) ?? null;
@@ -1041,8 +1026,8 @@ export class JustDoChatElement extends LitElement {
         ? runProgressLabelKey(waitingRow.stage, waitingRow.activity)
         : undefined);
       const retryWaiting = projectRetryWaitingItem(retryProgress, activeTurn, nativeTimeline,
-        holdCutoffNotice || (checkingHydration && (sourceActiveTurn !== null ||
-          !nativeTimeline.some(item => item.kind === 'waiting'))));
+        checkingHydration && (sourceActiveTurn !== null ||
+          !nativeTimeline.some(item => item.kind === 'waiting')));
       this.retryCountdownAt = retryWaiting?.retry?.retryAt;
       const activeTimeline = retryWaiting
         ? [...nativeTimeline.filter(item => item.kind !== 'waiting' && item.kind !== 'waiting-status'), retryWaiting]
@@ -1159,7 +1144,7 @@ export class JustDoChatElement extends LitElement {
             class="chat-container"
             role="log"
             ?data-following-history=${Boolean(timelineView.followingRows?.length)}
-            aria-busy=${activeTurn?.status === 'running' || isStreaming || retryBusy || holdCutoffNotice}
+            aria-busy=${activeTurn?.status === 'running' || isStreaming || retryBusy}
           >
             <div class="sr-only" role="status" aria-live="polite">
               ${retryWaiting ? nothing : waitingLabel
@@ -1351,9 +1336,6 @@ export class JustDoChatElement extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.automaticErrorRetry.dispose();
-    clearTimeout(this.outputCutoffNoticeTimer);
-    this.outputCutoffNoticeTimer = undefined;
-    this.outputCutoffNoticeDeadline = undefined;
     this.unsubscribeMessagePresentation?.();
     this.unsubscribeMessagePresentation = null;
     this.removeEventListener(NATIVE_WIDGET_CONTEXT_REQUEST, this.handleWidgetContext);

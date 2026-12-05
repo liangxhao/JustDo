@@ -3,6 +3,7 @@ import {
   buildDiagnosticFindings,
   type DiagnosticFinding,
 } from '@shared/cowork/diagnostics/diagnosticFindings';
+import { diagnosticEventResponseIssue } from '@shared/cowork/diagnostics/diagnosticResponse';
 import { DiagnosticRuntimeFailure } from '@shared/cowork/diagnostics/diagnosticRuntimeFailure';
 import { assessDiagnosticStop } from '@shared/cowork/diagnostics/diagnosticStop';
 import type {
@@ -49,6 +50,9 @@ export function presentDiagnosticStop(report: DiagnosticReport) {
         : t(`diagnosticsReason_${assessment.reason}`);
   const specifics = [
     ...(assessment.timeoutPhase ? [t(`diagnosticsTimeout_${assessment.timeoutPhase}`)] : []),
+    ...(assessment.finalAttemptBeforeModelRequest && assessment.timeoutPhase !== 'preflight'
+      ? [t('diagnosticsFinalAttemptBeforeModelRequest')]
+      : []),
     ...(assessment.outputIssue && assessment.outputIssue !== assessment.reason
       ? [t(`diagnosticsStop_${assessment.outputIssue}`)]
       : []),
@@ -177,8 +181,9 @@ export function presentDiagnosticFinding(finding: DiagnosticFinding, report: Dia
   for (const id of finding.eventIds) {
     const event = report.events.find(item => item.id === id)!;
     const runtimeFailure = presentDiagnosticRuntimeFailure(event);
-    let description = event.responseIssue
-      ? t(`diagnosticsResponseEvidence_${event.responseIssue}`)
+    const responseIssue = diagnosticEventResponseIssue(event, report.events);
+    let description = responseIssue
+      ? t(`diagnosticsResponseEvidence_${responseIssue}`)
       : event.toolValidationFailed
         ? t('diagnosticsInvalidToolArguments')
         : event.kind === 'command'

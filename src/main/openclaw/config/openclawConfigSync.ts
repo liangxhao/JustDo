@@ -867,6 +867,7 @@ export class OpenClawConfigSync {
     const entries = configRecord(plugins.entries);
     const runtimeServices = entries[OpenClawExtensionId.RUNTIME_SERVICES];
     if (isRecord(runtimeServices)) {
+      const { replySpeech } = configRecord(runtimeServices.config);
       config.plugins = {
         ...plugins,
         entries: {
@@ -874,8 +875,8 @@ export class OpenClawConfigSync {
           [OpenClawExtensionId.RUNTIME_SERVICES]: {
             ...runtimeServices,
             config: {
-              ...configRecord(runtimeServices.config),
-              settledFinalizationMaxRetries: maxContinuations,
+              ...(replySpeech !== undefined && { replySpeech }),
+              modelRequestMaxRetries: maxContinuations,
             },
           },
         },

@@ -689,12 +689,6 @@ const waitingStatusKeys = {
   'waiting-model': 'coworkWaitingModel',
   'slow-active': 'coworkWaitingSlowActive',
   'long-wait': 'coworkWaitingLong',
-  'rate-limited': 'coworkWaitingRateLimited',
-  retrying: 'coworkWaitingRetrying',
-  'retry-timeout': 'coworkWaitingRetryTimeout',
-  'retry-overloaded': 'coworkWaitingRetryOverloaded',
-  'retry-auth': 'coworkWaitingRetryAuth',
-  'retry-tool-call-format': 'coworkWaitingToolCallFormat',
   'response-paused': 'coworkWaitingResponsePaused',
   'outcome-unconfirmed': 'coworkWaitingOutcomeUnconfirmed',
   disconnected: 'coworkWaitingDisconnected',
@@ -703,16 +697,6 @@ const waitingStatusKeys = {
 } as const satisfies Record<WaitingStatusKind, string>;
 
 function waitingStatusLabel(status: WaitingStatusProjection): string {
-  if (
-    status.kind === 'retry-tool-call-format' &&
-    status.retryAttempt !== undefined &&
-    status.maxRetries !== undefined
-  ) {
-    return i18nService
-      .t('coworkWaitingToolCallFormatCount')
-      .replace('{attempt}', String(status.retryAttempt))
-      .replace('{max}', String(status.maxRetries));
-  }
   return i18nService.t(waitingStatusKeys[status.kind]);
 }
 
@@ -935,8 +919,7 @@ export function renderTimelineItem(
   }
   if (item.kind === 'waiting') {
     if (item.notice?.kind === 'outcome-unconfirmed') return renderWaitingStatus(item.notice);
-    const retryAt = item.retry?.retryAt ??
-      (item.activity?.retryReason === 'settled_finalization' ? item.activity.retryAt : undefined);
+    const retryAt = item.retry?.retryAt ?? item.activity?.retryAt;
     const labelKey = item.labelKey ?? (retryAt !== undefined && now >= retryAt
       ? 'coworkErrorRetryPreparing' : runProgressLabelKey(item.stage, item.activity));
     return renderReadingIndicatorGroup({

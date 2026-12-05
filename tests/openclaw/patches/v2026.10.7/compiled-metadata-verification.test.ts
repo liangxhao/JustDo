@@ -10,8 +10,6 @@ const { patchFollowupInitiation } =
   require('../../../../scripts/patches/v2026.10.7/003-agent-request-metadata.cjs');
 const agent =
   require('../../../../scripts/patches/v2026.10.7/003-agent-request-metadata.cjs').__testing;
-const reviewer =
-  require('../../../../scripts/patches/v2026.10.7/004-request-purpose-metadata.cjs').__testing;
 
 test('accepts only the complete current queued initiation transfer after esbuild', async () => {
   const source = `async function executeFollowupTurn(turn2, sourceTurnId) {
@@ -50,59 +48,8 @@ test('accepts only the complete current queued initiation transfer after esbuild
   }
 }, 30_000);
 
-test.each([
-  { owner: agent, source: agent.WRAPPER, alias: 'loadJustDoSessionEntry' },
-  {
-    owner: reviewer,
-    source: reviewer.REVIEWER_SESSION_BLOCK,
-    alias: 'loadJustDoReviewerSessionEntry',
-  },
-])('verifies the scoped async read after esbuild resolves $alias', ({ owner, source, alias }) => {
-  expect(() => owner.verifyAsyncSessionRead(source, 'source.mjs')).not.toThrow();
-  const bundle = source
-    .replaceAll(alias, 'withSessionEntryReadOnlyInWorker')
-    .replaceAll('read)', 'read6)')
-    .replaceAll('read.ok', 'read6.ok')
-    .replaceAll('read.value', 'read6.value');
-  expect(() => owner.verifyAsyncSessionRead(bundle, 'gateway-bundle.mjs')).not.toThrow();
-  expect(() => owner.verifyAsyncSessionRead(bundle, 'source.mjs')).toThrow();
-  expect(() =>
-    owner.verifyAsyncSessionRead(
-      bundle.replace(
-        'await withSessionEntryReadOnlyInWorker(',
-        'withSessionEntryReadOnlyInWorker(',
-      ),
-      'gateway-bundle.mjs',
-    ),
-  ).toThrow();
-  const unrelatedRead =
-    '\nasync function unrelated() { await withSessionEntryReadOnlyInWorker({ readConsistency: "latest" }); }';
-  expect(() =>
-    owner.verifyAsyncSessionRead(
-      bundle.replace('await withSessionEntryReadOnlyInWorker(', 'await wrongAccessor(') +
-        unrelatedRead,
-      'gateway-bundle.mjs',
-    ),
-  ).toThrow();
-});
-
-test('bundle metadata verification requires caller authority through and after the read', () => {
-  const source = agent.WRAPPER.replaceAll(
-    'loadJustDoSessionEntry',
-    'withSessionEntryReadOnlyInWorker',
-  );
-  for (const invalid of [
-    source.replace('params.assertCurrent,', '() => {},'),
-    source.replace('params.assertCurrent();', ''),
-  ]) {
-    expect(() => agent.verifyAsyncSessionRead(invalid, 'gateway-bundle.mjs')).toThrow(/authority/);
-  }
-});
-
 const accessorFixture = `async function withSessionEntryReadOnlyInWorker() {}
 export { withSessionEntryReadOnlyInWorker as a };`;
-const payloadFixture = `function streamWithPayloadPatch() {}
-export { streamWithPayloadPatch as s };`;
 const pythonFixture = `const blocked = [
   "PIP_CONFIG_FILE",
   "PYTHONUSERBASE",
@@ -130,31 +77,12 @@ systemProvenanceReceipt: Type.Optional(Type.String())
 async function prepareEmbeddedAttemptTransport(input) {
   const attempt = input.attempt;
   const session = input.session;
-  const current = resolveAdmittedRunActiveAssertion();
+  const current = resolveAdmittedRunActiveAssertion(attempt.admittedRunContext, input.abortSignal);
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
   return { serverToolClearingEnabled: false, compactionReplayEnabled: false };
 }`,
   'followup.mjs': `async function executeFollowupTurn(turn, sourceTurnId) {
   replyRunRegistry.bindSourceTurnId(turn.operation, sourceTurnId);
-}`,
-};
-const purposeFixtures = {
-  'compaction.mjs': `var AgentSessionCompaction = class extends Base {
-  first() { return this.agent.streamFn; }
-  second() { return this.agent.streamFn; }
-  compact() { session_before_compact(); }
-};`,
-  'simple.mjs': `function completeWithPreparedSimpleCompletionModel() {}
-async function completePreparedModel(params) {
-  let model = prepareModelForSimpleCompletion(params.model);
-  const { reasoning: level } = options;
-  return completeSimple();
-}`,
-  'reviewer.mjs': `const EXEC_REVIEWER_MAX_TOKENS = 10;
-function createModelExecAutoReviewer(params) {
-  const cfg = params.cfg;
-  const agentId = params.agentId ?? "main";
-  return async input => tracker.track(() => complete({ model: input.model, cfg, context: input.context }));
 }`,
 };
 const goalFixture = `function isRestartSafeChatSession(params) {
@@ -231,37 +159,6 @@ const targetCases = [
         make: (source: string, root: string, file: string) =>
           require('../../../../scripts/patches/v2026.10.7/003-agent-request-metadata.cjs').patchAgentStream(source, root, file)
             .replace(/session\.agent\.streamFn = await wrapJustDoAgentRequestMetadata\([\s\S]*?\}\);/, ''),
-      },
-    ],
-  },
-  {
-    name: '004-request-purpose-metadata.cjs',
-    owners: purposeFixtures,
-    dependencies: { 'accessor.mjs': accessorFixture, 'payload.mjs': payloadFixture },
-    corrupt: (source: string) => source.replace('.track(() =>', '.track(unsupported =>'),
-    partial: (source: string, root: string, file: string) =>
-      require('../../../../scripts/patches/v2026.10.7/004-request-purpose-metadata.cjs').patchCompaction(source, root, file),
-    internalPartials: [
-      {
-        name: 'compaction helper without both stream installations',
-        file: 'compaction.mjs',
-        make: (source: string, root: string, file: string) =>
-          require('../../../../scripts/patches/v2026.10.7/004-request-purpose-metadata.cjs').patchCompaction(source, root, file)
-            .replace('wrapJustDoCompactionRequestMetadata(this.agent.streamFn)', 'this.agent.streamFn'),
-      },
-      {
-        name: 'simple-completion helper without its model installation',
-        file: 'simple.mjs',
-        make: (source: string, root: string, file: string) =>
-          require('../../../../scripts/patches/v2026.10.7/004-request-purpose-metadata.cjs').patchSimpleCompletion(source, root, file)
-            .replace(/model = prepareJustDoPurposeSimpleCompletionModel\([^;]+;/, ''),
-      },
-      {
-        name: 'reviewer helper without its session lookup',
-        file: 'reviewer.mjs',
-        make: (source: string, root: string, file: string) =>
-          require('../../../../scripts/patches/v2026.10.7/004-request-purpose-metadata.cjs').patchExecReviewer(source, root, file)
-            .replace(/sessionId: await resolveJustDoReviewerSessionId\([^)]*\), requestPurpose: "exec_review", /, ''),
       },
     ],
   },

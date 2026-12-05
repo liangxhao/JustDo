@@ -4,7 +4,7 @@ import {
   createRunActivityView,
   formatElapsed,
 } from '../conversation-overlay/modules/sidepanel-activity.js';
-import { sidePanelText as t } from '../conversation-overlay/modules/sidepanel-i18n.js';
+import { sidePanelLanguage, sidePanelText as t } from '../conversation-overlay/modules/sidepanel-i18n.js';
 
 describe('side panel run activity', () => {
   afterEach(() => vi.useRealTimers());
@@ -47,7 +47,7 @@ describe('side panel run activity', () => {
     view.dispose();
   });
 
-  it('only shows retry counts and countdowns supplied by native activity', () => {
+  it('shows the current retry ordinal and countdown supplied by native activity', () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const element = document.createElement('div');
@@ -60,14 +60,12 @@ describe('side panel run activity', () => {
       startedAt: 1000,
       lastAgentEventAt: 9000,
       retryAttempt: 1,
-      maxRetries: 3,
+      maxRetries: 20,
       retryAt: 12_000,
     });
-    expect(element.querySelector('.run-activity-detail')?.textContent).toContain(
-      t('retryCount', { attempt: 1, total: 3 }),
-    );
-    expect(element.querySelector('.run-activity-detail')?.textContent).toContain(
-      t('retryIn', { seconds: 2 }),
+    const count = sidePanelLanguage === 'zh' ? '第 1 次重试' : 'Retry 1';
+    expect(element.querySelector('.run-activity-detail')?.textContent).toBe(
+      `${count} · ${t('retryIn', { seconds: 2 })}`,
     );
     view.dispose();
   });

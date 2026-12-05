@@ -74,7 +74,7 @@ describe('content-free model activity', () => {
 
   it('leaves a retry when the current model produces activity', () => {
     const previous = activity({
-      stage: 'retrying', retryReason: 'timeout', retryAttempt: 1, maxRetries: 2,
+      stage: 'retrying', retryAttempt: 1,
       retryAt: 8_000, progress: { kind: 'model-stream', receivedChars: 120 },
     });
     const next = advanceRunActivity(previous, 'receiving-model', {
@@ -83,7 +83,7 @@ describe('content-free model activity', () => {
     expect(next).toMatchObject({
       stage: 'receiving-model', progress: { kind: 'model-activity' }, stageChangedAt: 2_000,
     });
-    for (const field of ['retryReason', 'retryAttempt', 'maxRetries', 'retryAt']) {
+    for (const field of ['retryAttempt', 'retryAt']) {
       expect(next).not.toHaveProperty(field);
     }
   });
@@ -93,81 +93,21 @@ describe('projectWaitingStatus', () => {
   it('keeps connection preparation neutral even after a long wait', () => {
     expect(
       projectWaitingStatus({
-        activity: activity({ stage: 'retrying', retryReason: 'timeout', probeState: 'failed' }),
+        activity: activity({ stage: 'retrying', probeState: 'failed' }),
         transportStatus: 'connecting',
         now: 1_000 + RUN_LONG_NOTICE_MS,
       }),
     ).toBeNull();
   });
 
-  it('shows an explicit retry immediately without waiting for a stall', () => {
+  it('leaves an explicit retry to the normal progress row', () => {
     expect(
       projectWaitingStatus({
-        activity: activity({ stage: 'retrying', retryReason: 'rate_limit' }),
+        activity: activity({ stage: 'retrying' }),
         transportStatus: 'connected',
         now: 2_000,
       }),
-    ).toMatchObject({ kind: 'rate-limited' });
-  });
-
-  it.each([[1, 3], [2, 3], [3, 3], [1, 2], [2, 2]])('projects the admitted format recovery attempt %i/%i', (retryAttempt, maxRetries) => {
-    expect(
-      projectWaitingStatus({
-        activity: activity({
-          stage: 'retrying',
-          retryReason: 'tool_call_format',
-          retryAttempt,
-          maxRetries,
-        }),
-        transportStatus: 'connected',
-        now: 2_000,
-      }),
-    ).toEqual({
-      kind: 'retry-tool-call-format',
-      tone: 'neutral',
-      quietMs: 1_000,
-      retryAttempt,
-      maxRetries,
-    });
-  });
-
-  it.each([
-    [0, 2],
-    [3, 2],
-    [1.5, 2],
-    [Number.NaN, 2],
-    [4, 3],
-    [1, 4],
-    ['3', 3],
-    [1, undefined],
-  ])('omits unsupported format recovery progress %s/%s', (retryAttempt, maxRetries) => {
-    expect(
-      projectWaitingStatus({
-        activity: activity({
-          stage: 'retrying',
-          retryReason: 'tool_call_format',
-          retryAttempt,
-          maxRetries,
-        }),
-        transportStatus: 'connected',
-        now: 2_000,
-      }),
-    ).toEqual({ kind: 'retry-tool-call-format', tone: 'neutral', quietMs: 1_000 });
-  });
-
-  it('does not carry format counters into another retry reason', () => {
-    expect(
-      projectWaitingStatus({
-        activity: activity({
-          stage: 'retrying',
-          retryReason: 'rate_limit',
-          retryAttempt: 1,
-          maxRetries: 2,
-        }),
-        transportStatus: 'connected',
-        now: 2_000,
-      }),
-    ).toEqual({ kind: 'rate-limited', tone: 'neutral', quietMs: 1_000 });
+    ).toBeNull();
   });
 
   it('keeps the existing UI unchanged before the stall threshold', () => {
@@ -270,35 +210,19 @@ describe('projectWaitingStatus', () => {
     ).toMatchObject({ kind: 'probe-failed', tone: 'neutral' });
   });
 
-  it('preserves the specific retry reason even after four minutes', () => {
+  it('keeps a retry on its normal progress row even after four minutes', () => {
     const now = 1_000 + RUN_LONG_NOTICE_MS;
     expect(
       projectWaitingStatus({
         activity: activity({
           stage: 'retrying',
-          retryReason: 'rate_limit',
           activeRunConfirmedAt: now - 1_000,
           probeState: 'active',
         }),
         transportStatus: 'connected',
         now,
       }),
-    ).toMatchObject({ kind: 'rate-limited', tone: 'neutral' });
-  });
-
-  it.each([
-    ['timeout', 'retry-timeout'],
-    ['overloaded', 'retry-overloaded'],
-    ['auth', 'retry-auth'],
-    ['unknown', 'retrying'],
-  ] as const)('describes an explicit %s retry without guessing', (retryReason, kind) => {
-    expect(
-      projectWaitingStatus({
-        activity: activity({ stage: 'retrying', retryReason }),
-        transportStatus: 'connected',
-        now: 2_000,
-      }),
-    ).toMatchObject({ kind });
+    ).toBeNull();
   });
 
   it('distinguishes a pause in the reply and clears it when content resumes', () => {
@@ -330,21 +254,14 @@ describe('projectWaitingStatus', () => {
     ).toMatchObject({ kind: 'disconnected', tone: 'warning' });
   });
 
-  it('prioritizes reconnecting and rate-limit states', () => {
+  it('prioritizes reconnecting during a retry', () => {
     expect(
       projectWaitingStatus({
-        activity: activity(),
+        activity: activity({ stage: 'retrying' }),
         transportStatus: 'reconnecting',
         now: 2_000,
       }),
     ).toMatchObject({ kind: 'reconnecting', tone: 'warning' });
-    expect(
-      projectWaitingStatus({
-        activity: activity({ stage: 'retrying', retryReason: 'rate_limit' }),
-        transportStatus: 'connected',
-        now: 1_000 + RUN_STALL_NOTICE_MS,
-      }),
-    ).toMatchObject({ kind: 'rate-limited' });
   });
 
   it('does not show a model-stall notice while a tool is still running', () => {
