@@ -10,6 +10,7 @@ Main 的 GoalContinuationCoordinator 只协调续跑、等待和停止，不保�
 保护。见[应用插件宿主](../../plugins/sdk/app-plugin-runtime.md)。
 
 桌面输入框在内置 OpenClaw 会话中提供 `/goal` 命令补全，也支持手动输入命令。
+确认没有原生 Goal 的普通会话无需读取执行状态快照即可发送消息。
 固定为外部运行时的桌面会话直接按通用斜杠规则发送普通消息，包括 `/goal`，无需读取 Goal 状态。
 详见[斜杠输入](../../architecture/15-chat-rendering.md#斜杠输入)。
 
@@ -124,7 +125,8 @@ UTF-16 字符；结构检查最多深度 12、2,048 个节点。公开只读核�
 
 ### 原生最终接纳与累计额度
 
-自动请求还携带闭合的 `goalContinuation` 条件：goalId、精确 predecessorRunId、
+锁定运行时通过 `sessions.goal.update` 的 `action: 'resume'` 启动一轮显式聊天。
+自动续跑走后端 `agent` 请求，携带闭合的 `goalContinuation` 条件，包含 goalId、精确 predecessorRunId、
 automatic=true 和当前 maxAutomaticContinuations。补丁 031 在原生最后接纳位置重新核对
 相同前驱的整轮结算、Goal、原生实例、主运行、排队输入及原生子任务回交 owner。
 
@@ -212,7 +214,8 @@ error/aborted/cancelled/timed_out/timeoutPhase 不能借由残留 yielded 标记
 
 重连恢复和 sessions.changed 共用合并核对。同一连接代次可以再次检查后续变更，
 不会因为第一次只发现子任务而永远停住。sessions.describe 的 goalContinuation 观察只投影
-原生结算前驱和最后接纳回执；缺少精确前驱证据时保持 Waiting，idle/list 活动位不授权启动。
+累计次数、原生结算前驱和最后接纳回执。回交占用由最终准入返回明确延后。缺少精确前驱
+证据时保持 Waiting，idle/list 活动位不授权启动。
 
 列表首屏截断且缺少至少 32 个受管会话时，Main 在发出首个定点核对后按原生游标并行补读一页。
 后续尚未发起的定点读取可复用同一连接及目录代次的紧凑行。该行需精确匹配受管会话 key、
@@ -246,6 +249,9 @@ Main 拥有精确后继运行时才可替换记录；chat final 后只接受已�
 编辑、暂停、继续和清除使用原生结构化 Goal RPC，绑定 goalId、原生 sessionId、
 operationId 和原始 issuedAtMs。不明确的响应及失配回执保留原操作身份；另一操作必须
 先核对该操作，不能跳过未知提交。
+普通及历史会话的元数据更新直接作用于已定位的原生 Goal，显式恢复执行时准备工作区。
+原生子会话和工作树仍核对各自的归属。
+上一操作已被明确拒绝且连接仍有效时，等待中的其他操作重新读取原生 Goal 后独立提交。
 
 INVALID_REQUEST 结合结构化 details.reason 分类。receipt-invalid 和未知 Goal 原因保留
 未知语义；expired 将操作退役，不能重发过期请求。下一次显式操作只刷新原生现状并通知

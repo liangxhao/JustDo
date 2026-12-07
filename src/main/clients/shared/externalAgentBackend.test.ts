@@ -16,6 +16,7 @@ import { SqliteStore } from '../../data/sqliteStore';
 import type { CoworkEngineRouter } from '../../engine/cowork/coworkEngineRouter';
 import type { OpenClawRuntimeAdapter } from '../../engine/openclaw/openclawRuntimeAdapter';
 import { buildManagedSessionKey } from '../../openclaw/sessions/openclawSessionKeys';
+import { freezeStorageExecutionAdmission } from '../../storage/relocationAdmission';
 import {
   ExternalAgentBackendFactory,
   ExternalAgentBusyError,
@@ -125,6 +126,28 @@ it('requires an external mapping even when thread and application IDs use the sa
   expect(f.external.get(thread.id)).toBeNull();
   expect(f.external.wasDeleted(thread.id)).toBe(true);
   await expect(f.factory.connect().resume(thread.id, {})).rejects.toThrow('unavailable');
+});
+
+it('clears an absent Goal without preparing execution during storage maintenance', async () => {
+  const f = fixture();
+  const thread = await f.backend.start({ cwd: f.cwd });
+  const getRouter = vi.fn();
+  const getRuntime = vi.fn();
+  const ensureReady = vi.fn();
+  const onGoalChanged = vi.fn();
+  const goalOperations = createExternalAgentGoalOperations({ getRouter, getRuntime, ensureReady, onGoalChanged });
+  const goals = new ExternalAgentBackendFactory({ ...f.options, goalOperations }).connect().goals!;
+  const unfreeze = freezeStorageExecutionAdmission();
+  try {
+    await expect(goals.clear(thread.id, new AbortController().signal))
+      .resolves.toBe(false);
+    expect(getRouter).not.toHaveBeenCalled();
+    expect(getRuntime).not.toHaveBeenCalled();
+    expect(ensureReady).not.toHaveBeenCalled();
+    expect(onGoalChanged).not.toHaveBeenCalled();
+  } finally {
+    unfreeze();
+  }
 });
 
 it.each([false, true])('pins a confirmed Goal-first native identity across clients (requester closes: %s)', async closes => {

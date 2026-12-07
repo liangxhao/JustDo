@@ -96,6 +96,21 @@ function fixture(real = false, sourceRoot = pristine) {
   return root;
 }
 
+function verifyIncompleteAcceptance(source: string, verify: (changed: string) => void) {
+  const withoutDeferred = source.replace(
+    /if\s*\(replayedGoalAdmission\?\.deferred\)\s*return rejectPreaccept\(replayedGoalAdmission\.deferred\);/,
+    '',
+  );
+  const withoutReplayCleanup = source.replace(
+    /(if\s*\(replayedGoalAdmission\)\s*\{[^{}]*?)await cleanupPreaccept\(\)/,
+    '$1await 0',
+  );
+  for (const changed of [withoutDeferred, withoutReplayCleanup]) {
+    expect(changed).not.toBe(source);
+    expect(() => verify(changed)).toThrow('Goal final acceptance block changed');
+  }
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) {
     if (path.dirname(path.resolve(root)) !== artifactRoot) throw new Error('Invalid Goal fixture cleanup');
@@ -522,6 +537,17 @@ describe('locked Goal runtime patch boundaries', () => {
     expect(prepare({ request: {} }, failed, failed).lastRunId).toBeUndefined();
   });
 
+  it('rejects a patched source with incomplete deferred or replay handling', () => {
+    const root = fixture();
+    patch.applyPatch(root);
+    const file = path.join(root, TARGETS.turn);
+    const source = fs.readFileSync(file, 'utf8');
+    verifyIncompleteAcceptance(source, changed => {
+      fs.writeFileSync(file, changed);
+      patch.verifyPatch(root);
+    });
+  });
+
   it('publishes only nonempty reply failures after native retries', async () => {
     const root = fixture();
     patch.applyPatch(root);
@@ -589,6 +615,7 @@ describe('locked Goal runtime patch boundaries', () => {
     fs.writeFileSync(path.join(root, 'gateway-bundle.mjs'), `// ${CONTRACT}\n${bundled}`);
     expect(() => patch.verifyPatch(root)).not.toThrow();
     expect(patch.applyPatch(root)).toEqual([]);
+    verifyIncompleteAcceptance(bundled, patch.__testing.verifyBundle);
     const namespaceBundle = bundled.replace(/\bType\./g, 'typebox_exports.');
     expect(() => patch.__testing.verifyBundle(namespaceBundle)).not.toThrow();
     expect(() => patch.__testing.verifyBundle(namespaceBundle.replace('goalContinuation: typebox_exports.Optional', 'goalContinuation: untrustedType.Optional'))).toThrow('Goal schema changed');
@@ -652,7 +679,7 @@ describe('locked Goal runtime patch boundaries', () => {
 
   it.skipIf(!pristine)('records terminal evidence only after the actual native lifecycle owner checks and never in public projections', async () => {
     const source = fs.readFileSync(path.join(pristine!, TARGETS.terminal), 'utf8');
-    const transformed = patch.__testing.transform(source, ['terminal'], TARGETS.terminal);
+    const transformed = patch.__testing.transform(source, 'terminal');
     expect(functionRange(transformed, 'derivePersistedSessionLifecyclePatch').text).not.toContain('goalTerminal');
     expect(functionRange(transformed, 'deriveGatewaySessionLifecycleProjectionPatch').text).not.toContain('goalTerminal');
     const h = harness();
@@ -699,7 +726,7 @@ describe('locked Goal runtime patch boundaries', () => {
 
   it('projects the exact authorized lifecycle revision when the native presented row omits it', () => {
     const original = pristine ? fs.readFileSync(path.join(pristine, TARGETS.describe), 'utf8') : sources.describe;
-    const transformed = patch.__testing.transform(original, ['describe'], TARGETS.describe);
+    const transformed = patch.__testing.transform(original, 'describe');
     const ast = parse(transformed);
     const observation = collect(ast, (node: any) => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
       node.expression.expression.getText(ast) === 'goalObservation' && node.expression.name.text === 'describe')[0];
@@ -720,7 +747,7 @@ describe('locked Goal runtime patch boundaries', () => {
 
   it('executes the transformed final native accepted-writer seam through the real support implementation', async () => {
     const original = pristine ? fs.readFileSync(path.join(pristine, TARGETS.turn), 'utf8') : sources.turn;
-    const transformed = patch.__testing.transform(original, ['turn'], TARGETS.turn);
+    const transformed = patch.__testing.transform(original, 'turn');
     const range = functionRange(transformed, 'prepareAgentRunDispatch');
     const ast = parse(range.text);
     const declarations = collect(ast, (node: any) => ts.isVariableStatement(node) && node.declarationList.declarations.some((decl: any) => decl.name.getText(ast) === 'publishGoalAdmission'));

@@ -878,7 +878,7 @@ test('refreshes a replayed clear receipt and preserves a newer canonical goal', 
     goal: { id: 'goal-2', status: 'active' },
     execution: { goalId: 'goal-2' },
   });
-  expect(describeCalls).toBe(3);
+  expect(describeCalls).toBe(2);
 });
 
 test('clears a completed goal before returning its objective for combined feedback', async () => {
@@ -1478,6 +1478,120 @@ test.each(['receipt-invalid', 'expired'])('recovers a typed %s Goal failure with
     expect(updates[1][1]!.operationId).not.toBe(updates[0][1]!.operationId);
     expect(sendToRenderer).toHaveBeenCalledWith('cowork:session:goalChanged', { sessionId: 'session-1' });
   }
+});
+
+test.each(['invalid', 'receipt-invalid'])(
+  'handles a later Goal action after the pending action fails with %s',
+  async reason => {
+    const { store } = createEmptyStore();
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    const key = 'agent:main:justdo:session-1';
+    const sessionId = 'gateway-session-1';
+    const goal = { schemaVersion: 1, id: 'goal-1', objective: 'Ship the release', status: 'active',
+      createdAt: 1, updatedAt: 1, tokenStart: 0, tokensUsed: 0, continuationTurns: 0 };
+    const failure = Object.assign(new Error(reason), {
+      gatewayCode: 'INVALID_REQUEST', details: { code: 'GOAL_OPERATION_REJECTED', reason },
+    });
+    let rejectEdit!: (error: Error) => void;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'sessions.describe') return { session: { key, sessionId, goal } };
+      if (method === 'sessions.goal.update' && params?.action === 'edit') {
+        return new Promise((_resolve, reject) => { rejectEdit = reject; });
+      }
+      if (method === 'sessions.goal.update' && params?.action === 'pause') {
+        return { ...params, status: 'updated', goal: { ...goal, status: 'paused' } };
+      }
+      throw new Error(method);
+    });
+    adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+    const edit = adapter.mutateSessionGoal('session-1', {
+      action: 'edit', goalId: goal.id, objective: 'New objective',
+    });
+    const editRejected = expect(edit).rejects.toBe(failure);
+    await vi.waitFor(() => expect(rejectEdit).toBeDefined());
+    const pause = adapter.mutateSessionGoal('session-1', { action: 'pause', goalId: goal.id });
+    const pauseOutcome = reason === 'invalid'
+      ? expect(pause).resolves.toMatchObject({ mutation: { action: 'pause' }, goal: { status: 'paused' } })
+      : expect(pause).rejects.toBe(failure);
+    rejectEdit(failure);
+    await Promise.all([editRejected, pauseOutcome]);
+    const updates = request.mock.calls.filter(([method]) => method === 'sessions.goal.update');
+    expect(updates.map(([, params]) => params?.action)).toEqual(
+      reason === 'invalid' ? ['edit', 'pause'] : ['edit'],
+    );
+    if (reason === 'invalid') expect(updates[1][1]?.operationId).not.toBe(updates[0][1]?.operationId);
+  },
+);
+
+test('shares the same Goal update when two callers finish overlapping lookups', async () => {
+  const { store } = createEmptyStore();
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const key = 'agent:main:justdo:session-1';
+  const sessionId = 'gateway-session-1';
+  const goal = { schemaVersion: 1, id: 'goal-1', objective: 'Ship the release', status: 'active',
+    createdAt: 1, updatedAt: 1, tokenStart: 0, tokensUsed: 0, continuationTurns: 0 };
+  let finishWrite!: () => void;
+  const write = new Promise<void>(resolve => { finishWrite = resolve; });
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'sessions.describe') return { session: { key, sessionId, goal } };
+    if (method === 'sessions.goal.update') {
+      await write;
+      return { ...params, status: 'updated', goal: { ...goal, status: 'paused' } };
+    }
+    throw new Error(method);
+  });
+  adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+  const input = { action: 'pause', goalId: goal.id } as const;
+  const first = adapter.mutateSessionGoal('session-1', input);
+  const second = adapter.mutateSessionGoal('session-1', input);
+  await vi.waitFor(() => expect(request.mock.calls.some(([method]) => method === 'sessions.goal.update')).toBe(true));
+  finishWrite();
+  const outcomes = await Promise.all([first, second]);
+  expect(outcomes[0]).toEqual(outcomes[1]);
+  expect(request.mock.calls.filter(([method]) => method === 'sessions.goal.update')).toHaveLength(1);
+});
+
+test('updates Goal metadata in an unavailable workspace and still prepares before resuming', async () => {
+  const { store, session } = createEmptyStore();
+  session.cwd = '';
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const key = 'agent:main:justdo:session-1';
+  const sessionId = 'gateway-session-1';
+  Object.assign(session, { historyBinding: { sessionKey: key, nativeSessionId: sessionId } });
+  const goal = { schemaVersion: 1, id: 'goal-1', objective: 'Ship the release', status: 'paused',
+    createdAt: 1, updatedAt: 1, tokenStart: 0, tokensUsed: 0, continuationTurns: 0 };
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'sessions.describe') return { session: { key, sessionId, goal } };
+    if (method === 'sessions.goal.update' && params?.action === 'edit') {
+      return { ...params, status: 'updated', goal: { ...goal, objective: params.objective } };
+    }
+    throw new Error(method);
+  });
+  adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+
+  await expect(adapter.mutateSessionGoal('session-1', {
+    action: 'edit', goalId: goal.id, objective: 'Edited without the workspace',
+  })).resolves.toMatchObject({ goal: { objective: 'Edited without the workspace' } });
+  await expect(adapter.mutateSessionGoal('session-1', { action: 'resume', goalId: goal.id }))
+    .rejects.toThrow('The session workspace must be an absolute path.');
+  expect(request.mock.calls.filter(([method]) => method === 'sessions.goal.update')
+    .map(([, params]) => params?.action)).toEqual(['edit']);
+});
+
+test('does not update a historical Goal after its native session is replaced', async () => {
+  const { store, session } = createEmptyStore();
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const key = 'agent:main:justdo:session-1';
+  Object.assign(session, { historyBinding: { sessionKey: key, nativeSessionId: 'previous-session' } });
+  const goal = { schemaVersion: 1, id: 'goal-1', objective: 'Ship the release', status: 'paused',
+    createdAt: 1, updatedAt: 1, tokenStart: 0, tokensUsed: 0, continuationTurns: 0 };
+  const request = vi.fn().mockResolvedValue({ session: { key, sessionId: 'replacement-session', goal } });
+  adapter.gatewayClient = { request };
+
+  await expect(adapter.mutateSessionGoal('session-1', {
+    action: 'edit', goalId: goal.id, objective: 'New objective',
+  })).rejects.toThrow('The displayed goal is no longer current');
+  expect(request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key });
 });
 
 test('rejects stale Goal lifecycle and tool events before Main admission can filter them', async () => {

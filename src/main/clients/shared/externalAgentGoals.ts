@@ -143,10 +143,10 @@ export function createExternalAgentGoalOperations(deps: Dependencies) {
   ) => {
     signal.throwIfAborted();
     target.assertCurrent();
-    assertStorageExecutionAdmission();
     let identity = target.identity;
     if (!identity) {
       if (request.action === 'clear') return { goal: null, cleared: false };
+      assertStorageExecutionAdmission();
       if (!request.objective) throw new Error('An objective is required to create a Goal.');
       const readiness = await deps.ensureReady();
       signal.throwIfAborted();
@@ -175,6 +175,7 @@ export function createExternalAgentGoalOperations(deps: Dependencies) {
 
     const { client, context, assertCurrent, assertIdentityCurrent, describe } = gateway(target, signal);
     const session = await describe(identity);
+    assertStorageExecutionAdmission();
     if (!target.identity) target.pinIdentity(identity);
     const operationId = randomUUID();
     const active =
@@ -183,7 +184,6 @@ export function createExternalAgentGoalOperations(deps: Dependencies) {
       session.activeRunIds.length > 0 ||
       deps.getRouter().isSessionActive(target.session.id);
     const currentGoal = readGoal(session.goal);
-    assertStorageExecutionAdmission();
     assertCurrent();
     const unknown = () => {
       watches.get(identity.sessionKey)?.refresh();

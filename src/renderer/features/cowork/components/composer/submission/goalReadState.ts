@@ -4,9 +4,11 @@ export async function readGoalState(
   readGoal: () => Promise<{ success: boolean; goal?: SessionGoal | null }>,
   readExecution: () => Promise<{ success: boolean; execution?: GoalExecutionSnapshot | null }>,
 ) {
-  const [goal, execution] = await Promise.all([readGoal(), readExecution()]);
+  const goal = await readGoal();
+  if (!goal.success || goal.goal === null) return { success: goal.success, goal: goal.goal };
+  const execution = await readExecution();
   return {
-    success: goal.success && execution.success,
+    success: execution.success,
     goal: goal.goal,
     execution: execution.execution,
   };

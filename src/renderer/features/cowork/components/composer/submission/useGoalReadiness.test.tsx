@@ -2,20 +2,26 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { SessionGoalStatus, type SessionGoal } from '@shared/cowork/sessionGoal';
 
 import { readGoalState } from './goalReadState';
 import { useGoalReadiness } from './useGoalReadiness';
 
 afterEach(cleanup);
 
-it('requires execution state as well as Goal metadata before allowing submission', async () => {
+it('requires execution state when the session has a Goal', async () => {
   const { result } = renderHook(() => useGoalReadiness('A'));
   const execution = deferredRead();
+  const goal: SessionGoal = {
+    schemaVersion: 1, id: 'goal-1', objective: 'Check the release', status: SessionGoalStatus.Active,
+    createdAt: 1, updatedAt: 1, tokenStart: 0, tokensUsed: 0, continuationTurns: 0,
+  };
+  const readGoal = async () => ({ success: true, goal });
   let reading!: Promise<unknown>;
   await act(async () => {
     reading = result.current.readGoal(() =>
       readGoalState(
-        () => Promise.resolve({ success: true }),
+        readGoal,
         () => execution.promise,
       ),
     );
@@ -29,7 +35,7 @@ it('requires execution state as well as Goal metadata before allowing submission
   await act(async () => {
     await result.current.readGoal(() =>
       readGoalState(
-        () => Promise.resolve({ success: true }),
+        readGoal,
         () => Promise.resolve({ success: true }),
       ),
     );

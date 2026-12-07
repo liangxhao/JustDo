@@ -10,11 +10,13 @@ import {
   type SessionGoal,
   sessionGoalGatewayRejectionReason,
   SessionGoalIpc,
+  SessionGoalMutationAction,
   type SessionGoalMutationOutcome,
   type SessionGoalMutationRequest,
   type SessionGoalMutationResult,
   SessionGoalStatus,
 } from '../../../shared/cowork/sessionGoal';
+import { t } from '../../core/i18n';
 import { coworkLog } from '../../cowork/coworkLogger';
 import type { CoworkStore } from '../../data/coworkStore';
 import { GoalContinuationCoordinator } from '../../openclaw/goals/goalContinuationCoordinator';
@@ -145,6 +147,13 @@ export async function persistTerminalGoalSnapshot(
   }
 }
 
+function goalMutationBinding(session: ReturnType<CoworkStore['getSession']>): string | null {
+  return session ? JSON.stringify([
+    session.agentId, session.nativeSessionKey, session.historyBinding, session.external,
+    session.branchCreationPending,
+  ]) : null;
+}
+
 export async function mutateSessionGoal(
   this: RuntimeGoalOperationsContext,
   sessionId: string,
@@ -162,12 +171,7 @@ export async function mutateSessionGoal(
         : (request.note ?? null),
   ]);
   const retained = this.goalMutationOperations.get(sessionId);
-  if (retained?.promise) {
-    if (retained.signature === signature) return retained.promise;
-    await retained.promise;
-    return this.mutateSessionGoal(sessionId, request);
-  }
-  if (retained?.retired === 'expired') {
+  if (retained?.retired === 'expired' && !retained.promise) {
     // Expiry says nothing about the original commit. This explicit request only
     // refreshes the canonical Goal; a subsequent human decision gets a new ID.
     const client = this.requireGatewayClient();
@@ -184,17 +188,36 @@ export async function mutateSessionGoal(
     }
     throw new Error('Goal operation expired; review the refreshed Goal before trying again');
   }
-  if (retained && retained.signature === signature) {
-    return this.executeSessionGoalMutation(sessionId, retained);
-  }
   if (retained) {
-    // A prior transport failure may have happened after commit. Settle that exact
-    // operation first, then resolve the new action against fresh canonical state.
-    await this.executeSessionGoalMutation(sessionId, retained);
+    const client = this.gatewayClient;
+    const generation = this.gatewayClientGeneration;
+    const pending = this.executeSessionGoalMutation(sessionId, retained);
+    if (retained.signature === signature) return pending;
+    // Finish the exact prior operation before resolving the new user's action.
+    try {
+      await pending;
+    } catch (error) {
+      if (
+        !isDefinitiveSessionGoalGatewayError(error) ||
+        this.goalMutationOperations.get(sessionId) === retained ||
+        this.gatewayClient !== client || this.gatewayClientGeneration !== generation
+      ) throw error;
+    }
+    return this.mutateSessionGoal(sessionId, request);
   }
 
   const client = this.requireGatewayClient();
-  const candidateKeys = [
+  const generation = this.gatewayClientGeneration;
+  const sourceBinding = goalMutationBinding(session);
+  const assertSourceCurrent = () => {
+    if (
+      this.gatewayClient !== client || this.gatewayClientGeneration !== generation ||
+      goalMutationBinding(this.store.getSession(sessionId)) !== sourceBinding
+    ) throw new Error('Gateway session changed while locating the Goal');
+  };
+  const historyBinding = session.historyBinding;
+  const boundKey = historyBinding?.sessionKey || session.nativeSessionKey;
+  const candidateKeys = boundKey ? [boundKey] : [
     ...this.getSessionKeysForSession(sessionId),
     buildManagedSessionKey(sessionId, session.agentId || DEFAULT_MANAGED_AGENT_ID),
     buildManagedSessionKey(sessionId, DEFAULT_MANAGED_AGENT_ID),
@@ -215,6 +238,9 @@ export async function mutateSessionGoal(
     const gatewaySessionId = result.session.sessionId?.trim();
     if (!gatewaySessionId) throw new Error('Gateway session has no sessionId');
     const sessionKey = result.session.key?.trim() || candidateKey;
+    if (historyBinding
+      ? sessionKey !== historyBinding.sessionKey || gatewaySessionId !== historyBinding.nativeSessionId
+      : boundKey && sessionKey !== boundKey) continue;
     target = {
       sessionKey,
       gatewaySessionId,
@@ -223,7 +249,15 @@ export async function mutateSessionGoal(
     break;
   }
   if (!target) throw new Error('The displayed goal is no longer current');
-  await this.prepareSessionKey(sessionId, target.sessionKey);
+  assertSourceCurrent();
+  if (request.action === SessionGoalMutationAction.Resume || (session.nativeSessionKey && !session.historyBinding)) {
+    await this.prepareSessionKey(sessionId, target.sessionKey);
+    assertSourceCurrent();
+  } else if (session.branchCreationPending) {
+    throw new Error(t('coworkBranchCreationPending'));
+  }
+  // Target lookup or preparation can race with another user's mutation.
+  if (this.goalMutationOperations.has(sessionId)) return this.mutateSessionGoal(sessionId, request);
   this.rememberSessionKey(sessionId, target.sessionKey);
 
   const identity = {
@@ -276,11 +310,7 @@ export async function performSessionGoalMutation(
 ): Promise<SessionGoalMutationOutcome> {
   const client = this.requireGatewayClient();
   const generation = this.gatewayClientGeneration;
-  const sessionIdentity = () => {
-    const session = this.store.getSession(sessionId);
-    return session && JSON.stringify([session.agentId, session.nativeSessionKey, session.historyBinding, session.external]);
-  };
-  const capturedIdentity = sessionIdentity();
+  const capturedIdentity = goalMutationBinding(this.store.getSession(sessionId));
   const method = request.action === 'clear' ? 'sessions.goal.clear' : 'sessions.goal.update';
   let rawMutation: SessionGoalMutationResult;
   try {
@@ -338,7 +368,7 @@ export async function performSessionGoalMutation(
     activeRunIds = readActiveRunIds(described.session.activeRunIds);
   }
   if (this.gatewayClient !== client || this.gatewayClientGeneration !== generation ||
-    sessionIdentity() !== capturedIdentity) {
+    goalMutationBinding(this.store.getSession(sessionId)) !== capturedIdentity) {
     throw new Error('Gateway connection changed while reconciling the Goal operation');
   }
   const mutation: SessionGoalMutationResult = {
@@ -482,8 +512,6 @@ export async function performCompletedGoalReplacement(
     throw new Error('The completed goal changed before feedback could be submitted');
   }
   this.rememberSessionKey(sessionId, sessionKey);
-  const objective = completedGoal.objective.trim() ? completedGoal.objective : preparedObjective;
-  if (!objective?.trim()) throw new Error('The completed goal does not have an objective');
 
   const cleared = await this.mutateSessionGoal(sessionId, {
     action: 'clear',
@@ -492,7 +520,7 @@ export async function performCompletedGoalReplacement(
   if (cleared.goal) {
     throw new Error('The completed goal changed while it was being cleared');
   }
-  return { objective };
+  return { objective: completedGoal.objective };
 }
 
 const MIN_UNLISTED_SESSIONS_FOR_GOAL_RECOVERY_PAGE = 32;
@@ -660,24 +688,14 @@ export async function recoverActiveGoals(
           break;
         }
         const activeTurn = this.activeTurns.get(session.id);
-        if (activeTurn) {
-          this.goalIdsActivatedThisApp.add(`${session.id}:${goalId}`);
-          const current = this.goalContinuationCoordinator.getSnapshot(session.id);
-          if (current?.phase !== GoalExecutionPhase.Running || current.runId !== activeTurn.runId) {
-            this.goalContinuationCoordinator.restoreRunning(
-              session.id, goalId, activeTurn.runId, continuationTurns,
-            );
-          }
-          break;
-        }
         const runtimeRow = runtimeRowsByKey.get(sessionKey);
-        if (runtimeRow?.hasActiveRun === true) {
-          const runId = this.runtimeRowString(runtimeRow.runId);
+        if (activeTurn || runtimeRow?.hasActiveRun === true) {
+          const runId = activeTurn ? activeTurn.runId : this.runtimeRowString(runtimeRow?.runId);
           this.goalIdsActivatedThisApp.add(`${session.id}:${goalId}`);
           const current = this.goalContinuationCoordinator.getSnapshot(session.id);
           if (current?.phase !== GoalExecutionPhase.Running || current.runId !== runId) {
             this.goalContinuationCoordinator.restoreRunning(
-              session.id, goalId, runId || undefined, continuationTurns,
+              session.id, goalId, activeTurn ? runId : runId || undefined, continuationTurns,
             );
           }
           break;
@@ -723,7 +741,7 @@ export async function recoverActiveGoals(
       }
     }
     if (generation !== this.gatewayClientGeneration || !this.gatewayClient) return;
-    if (hadInspectionFailure && generation === this.gatewayClientGeneration) {
+    if (hadInspectionFailure) {
       this.goalRecoveryGeneration = null;
       this.scheduleGoalRecovery(generation, options);
     } else if (options.stopGoalsCreatedBeforeMs !== undefined) {

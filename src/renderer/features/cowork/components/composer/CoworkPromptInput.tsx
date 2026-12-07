@@ -27,6 +27,7 @@ import { resolveSendShortcut } from '@shared/app/shortcuts';
 import { composeBrowserGatewayPrompt } from '@shared/browser/browserMessageContext';
 import { recordingImagesInStepOrder } from '@shared/browser/browserRecording';
 import {
+  exceedsSessionGoalTextLimit,
   GoalExecutionPhase,
   type GoalExecutionSnapshot,
   SESSION_GOAL_MAX_NOTE_LENGTH,
@@ -1438,7 +1439,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               resumeQuotes,
               i18nService.t('messageQuoteContext'),
             );
-            if (resumeNote.length > SESSION_GOAL_MAX_NOTE_LENGTH) {
+            if (exceedsSessionGoalTextLimit(resumeNote, SESSION_GOAL_MAX_NOTE_LENGTH)) {
               window.dispatchEvent(
                 new CustomEvent('app:showToast', {
                   detail: i18nService
@@ -2432,7 +2433,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             stop: requestStop,
             pause: async goal => {
               if (
-                !goal ||
                 !(await mutateGoal({
                   action: SessionGoalMutationAction.Pause,
                   goalId: goal.id,

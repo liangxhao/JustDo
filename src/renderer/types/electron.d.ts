@@ -1235,7 +1235,7 @@ interface IElectronAPI {
     ) => Promise<import('@shared/cowork/sessionSearch').CoworkSessionMessageSearchResult>;
     getSessionGoal: (sessionId: string) => Promise<{
       success: boolean;
-      goal?: import('@shared/cowork/sessionGoal').SessionGoal;
+      goal?: import('@shared/cowork/sessionGoal').SessionGoal | null;
       error?: string;
     }>;
     getPlanMode: (

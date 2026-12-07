@@ -48,6 +48,20 @@ describe('isDefinitiveSessionGoalGatewayError', () => {
 });
 
 describe('normalizeSessionGoalMutationRequest', () => {
+  it('uses the Gateway Unicode character limit for objectives and notes', () => {
+    const goalId = 'goal-1';
+    const objective = '𠮷'.repeat(SESSION_GOAL_MAX_OBJECTIVE_LENGTH);
+    const note = '𠮷'.repeat(SESSION_GOAL_MAX_NOTE_LENGTH);
+    expect(normalizeSessionGoalMutationRequest({ action: 'edit', goalId, objective }))
+      .toEqual({ action: 'edit', goalId, objective });
+    expect(normalizeSessionGoalMutationRequest({ action: 'resume', goalId, note }))
+      .toEqual({ action: 'resume', goalId, note });
+    expect(normalizeSessionGoalMutationRequest({ action: 'edit', goalId, objective: objective + '字' }))
+      .toBeUndefined();
+    expect(normalizeSessionGoalMutationRequest({ action: 'resume', goalId, note: note + '字' }))
+      .toBeUndefined();
+  });
+
   it('preserves literal edit objectives and resume notes', () => {
     expect(
       normalizeSessionGoalMutationRequest({

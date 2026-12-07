@@ -753,7 +753,7 @@ test('explains an unavailable session state and retries without submitting or ch
     .fn()
     .mockResolvedValueOnce({ success: false })
     .mockImplementationOnce(() => retry.promise);
-  const getGoalExecution = vi.fn().mockResolvedValue({ success: true });
+  const getGoalExecution = vi.fn().mockRejectedValue(new Error('Execution snapshot unavailable'));
   vi.stubGlobal('electron', {
     extensions: {
       list: vi.fn().mockResolvedValue({ success: true, extensions: [] }),
@@ -796,9 +796,11 @@ test('explains an unavailable session state and retries without submitting or ch
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(screen.queryByText(i18nService.t('coworkSessionStateReadFailed'))).toBeNull();
   expect(getSessionGoal).toHaveBeenCalledTimes(2);
-  expect(getGoalExecution).toHaveBeenCalledTimes(2);
+  expect(getGoalExecution).not.toHaveBeenCalled();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(input.value).toBe('Keep this draft during recovery');
+  fireEvent.click(send);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
 });
 
 function deferredSessionState() {

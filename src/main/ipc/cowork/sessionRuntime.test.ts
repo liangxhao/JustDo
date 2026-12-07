@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { SessionGoalIpc } from '../../../shared/cowork/sessionGoal';
+import { normalizeSessionGoal, SessionGoalIpc } from '../../../shared/cowork/sessionGoal';
 
 const electronMocks = vi.hoisted(() => ({ handle: vi.fn() }));
 
@@ -15,7 +15,6 @@ import {
   queryGatewaySession,
   readAvailableUsage,
   readGatewaySessionId,
-  readSessionGoal,
   readUsage,
   registerCoworkSessionRuntimeHandlers,
 } from './sessionRuntime';
@@ -280,6 +279,26 @@ describe('queryGatewaySession', () => {
     });
   });
 
+  it.each([
+    { nativeGoal: undefined, expected: { success: true, goal: null } },
+    { nativeGoal: { id: 'invalid' }, expected: { success: false } },
+  ])('distinguishes absent native Goal metadata from invalid metadata: %o', async ({ nativeGoal, expected }) => {
+    const { dependencies, request } = fixture();
+    request.mockResolvedValue({ session: {
+      key: 'agent:main:justdo:session-1', sessionId: 'gateway-1', goal: nativeGoal,
+    } });
+    electronMocks.handle.mockClear();
+    registerCoworkSessionRuntimeHandlers({
+      ...dependencies,
+      getCoworkEngineRouter: vi.fn() as never,
+      getGatewaySessionUsage: vi.fn() as never,
+    });
+    const [, handler] = electronMocks.handle.mock.calls.find(([channel]) =>
+      channel === 'cowork:session:goal',
+    )!;
+    await expect(handler({}, 'session-1')).resolves.toMatchObject(expected);
+  });
+
   it.each(['key', 'sessionId'])('rejects a different native %s instead of borrowing its usage', async field => {
     const f = fixture();
     f.request.mockResolvedValue({ session: { key: 'agent:main:justdo:session-1', sessionId: 'gateway-1', [field]: 'other' } });
@@ -310,10 +329,10 @@ describe('readGatewaySessionId', () => {
   });
 });
 
-describe('readSessionGoal', () => {
+describe('normalizeSessionGoal', () => {
   it('normalizes a valid Gateway goal', () => {
     expect(
-      readSessionGoal({
+      normalizeSessionGoal({
         schemaVersion: 1,
         id: 'goal-1',
         objective: '  Ship the goal UI  ',
@@ -337,9 +356,9 @@ describe('readSessionGoal', () => {
   });
 
   it('rejects malformed or unknown goal states', () => {
-    expect(readSessionGoal({ id: 'goal-1', objective: '', status: 'active' })).toBeUndefined();
+    expect(normalizeSessionGoal({ id: 'goal-1', objective: '', status: 'active' })).toBeUndefined();
     expect(
-      readSessionGoal({
+      normalizeSessionGoal({
         schemaVersion: 1,
         id: 'goal-1',
         objective: 'Ship it',
@@ -350,7 +369,7 @@ describe('readSessionGoal', () => {
 
   it('does not expose invalid negative counters', () => {
     expect(
-      readSessionGoal({
+      normalizeSessionGoal({
         schemaVersion: 1,
         id: 'goal-1',
         objective: 'Ship it',
@@ -361,7 +380,7 @@ describe('readSessionGoal', () => {
       }),
     ).toMatchObject({ tokensUsed: 0 });
     expect(
-      readSessionGoal({
+      normalizeSessionGoal({
         schemaVersion: 1,
         id: 'goal-1',
         objective: 'Ship it',
@@ -730,7 +749,7 @@ describe('readUsage', () => {
     'preserves the native %s lifecycle state',
     status => {
       expect(
-        readSessionGoal({
+        normalizeSessionGoal({
           schemaVersion: 1,
           id: 'goal-1',
           objective: 'Ship it',

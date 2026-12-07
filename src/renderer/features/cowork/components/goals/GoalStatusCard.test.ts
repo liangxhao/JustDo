@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { GoalExecutionPhase, SessionGoalStatus } from '@shared/cowork/sessionGoal';
+import { GoalExecutionPhase, SESSION_GOAL_MAX_OBJECTIVE_LENGTH, SessionGoalStatus } from '@shared/cowork/sessionGoal';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -109,6 +109,18 @@ describe('GoalStatusCard', () => {
 
     expect(rendered).toContain(`title="${i18nService.t('coworkGoalActive')}"`);
     expect(rendered).toContain(`title="${statusNote}"`);
+  });
+
+  it('preserves and submits an objective at the native Unicode character limit', () => {
+    const onEdit = vi.fn().mockResolvedValue(false);
+    render(React.createElement(GoalStatusCard, { goal: activeGoal, onEdit }));
+    fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkGoalEdit') }));
+    const editor = screen.getByRole('textbox');
+    const objective = `开${'𠮷'.repeat(SESSION_GOAL_MAX_OBJECTIVE_LENGTH - 2)}尾`;
+    fireEvent.change(editor, { target: { value: objective } });
+    expect(editor).toHaveProperty('value', objective);
+    fireEvent.click(screen.getByRole('button', { name: i18nService.t('save') }));
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith(objective);
   });
 
   it('hides editing while the goal is running or complete', () => {

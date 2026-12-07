@@ -70,6 +70,17 @@ const ANCHORS = {
 };
 const CLEAR_TERMINAL_STATE = 'reuse.canReuseSession && reuse.recoverableTerminalSession && !hasMainSessionRecoveryClaim(params.freshEntry) && !freshSessionRotatedSinceLoad && patchSessionId === params.freshEntry?.sessionId';
 const PRESERVE_GOAL_PREDECESSOR = 'preserveGoalPredecessor: request.goalContinuation !== undefined';
+const GOAL_CONDITION = `Type.Optional(closedObject({
+        goalId: NonEmptyString,
+        predecessorRunId: NonEmptyString,
+        maxAutomaticContinuations: Type.Integer({ minimum: 0, maximum: 1000 }),
+        automatic: Type.Literal(true)
+      }))`;
+const NATIVE_HANDOFF = `function hasGoalContinuationNativeHandoff(sessionKey, agentId) {
+      return goalRegistry.hasNativeHandoff(sessionKey, agentId, subagentRuns,
+        subagentLifecycleController, listUnsettledRequesterChildrenInRuns, subagentRestorer.canResumeWakes(),
+        entry => isRequesterCompletionCohortCurrent(entry, getLatestLiveSubagentRunByChildSessionKey));
+    }`;
 
 const BINDINGS = {
   preflight: 'const goalPreflight = createGoalContinuationRuntime(null);',
@@ -86,8 +97,7 @@ const BINDINGS = {
   terminal:
     'const goalTerminal = createGoalContinuationRuntime({ generation: () => getAgentEventLifecycleGeneration() });',
   registry: 'const goalRegistry = createGoalContinuationRuntime(null);',
-  describe:
-    'const goalObservation = createGoalContinuationRuntime({ generation: () => getAgentEventLifecycleGeneration() });',
+  describe: 'const goalObservation = createGoalContinuationRuntime(null);',
 };
 const IMPORTS = {
   turn: [
@@ -95,9 +105,6 @@ const IMPORTS = {
     'import { l as hasPendingFollowupQueueWork } from "./state-DzLkMNS5.mjs";',
     'import { g as replyRunRegistry } from "./reply-run-registry.registry-CLWEwkqe.mjs";',
     'import { hasGoalContinuationNativeHandoff } from "./subagent-registry-ClP8932r.mjs";',
-  ],
-  describe: [
-    'import { d as getAgentEventLifecycleGeneration } from "./agent-events-DwWyqfWg.mjs";',
   ],
 };
 const NATIVE_ACCEPTED = `followupCompletion?.markAccepted(params.runId);
@@ -109,6 +116,36 @@ const NATIVE_ACCEPTED = `followupCompletion?.markAccepted(params.runId);
   assertInputAdmissionCurrent = undefined;
   params.io.emitAcceptance([true, accepted, undefined], { runId: params.runId });
   capturedOperator.armCancellation();`;
+const goalAcceptance = nativeAccepted => `const publishGoalAdmission = () => { ${nativeAccepted} };
+        const replayedGoalAdmission = params.request.goalContinuation ? await goalAdmission.commit({
+          ...params,
+          lifecycleStorePath,
+          admission: activeGatewayWorkAdmission,
+          signal: activeRunAbort.controller.signal,
+          readEntry: params.assertGatewayWorkAdmissionAllowed,
+          assertCurrent: () => {
+            assertInputOwnerCurrent();
+            capturedOperator.authority?.assertCurrent();
+            if (!activeGatewayWorkAdmission.isActive()) throw new Error("Goal admission lease ended");
+          }
+        }, accepted, publishGoalAdmission).catch(error => {
+          if (error instanceof SessionMutationAuthorizationChangedError) return { deferred: error.error };
+          throw error;
+        }) : (publishGoalAdmission(), undefined);
+        if (replayedGoalAdmission?.deferred) return rejectPreaccept(replayedGoalAdmission.deferred);
+        if (replayedGoalAdmission) {
+          await cleanupPreaccept();
+          params.markAgentRunAccepted(true);
+          params.io.emitAcceptance([true, {
+            runId: replayedGoalAdmission.runId,
+            sessionKey: replayedGoalAdmission.sessionKey,
+            agentId: replayedGoalAdmission.agentId,
+            status: "accepted",
+            acceptedAt: replayedGoalAdmission.acceptedAt,
+            goalContinuation: { ...goalAdmission.publicReceipt(replayedGoalAdmission), replayed: true }
+          }, undefined], { cached: true, runId: replayedGoalAdmission.runId });
+          return undefined;
+        }`;
 const NATIVE_EXPORTS = {
   lock: '{ runExclusiveSessionStoreWrite as C, consumeSessionWorkAdmissionHandoff as S, normalizeSessionIdentities as T, isSessionWorkAdmissionActive as _, collectActiveSessionLifecycleMutationIdentities as a, waitForSessionWorkAdmissionRelease as b, getActiveSessionWorkAdmissionCount as c, getSessionWorkAdmissionRelease as d, getTerminalSessionWorkAdmissionRelease as f, isSessionLifecycleMutationActive as g, isCompetingSessionWorkAdmissionActive as h, closeSessionWorkAdmissions as i, getCompetingSessionWorkAdmissionRelease as l, interruptSessionWorkAdmissions as m, beginSessionWorkAdmission as n, collectActiveSessionWorkAdmissions as o, hasOnlySessionLifecycleMutationKindActive as p, captureGatewaySessionWorkAdmissions as r, getActiveSessionLifecycleMutationCount as s, SESSION_WORK_ADMISSION_DRAIN_TIMEOUT_MS as t, getSessionWorkAdmissionOwnerRelease as u, runExclusiveSessionLifecycleMutation as v, clearSessionStoreCacheForTest as w, cancelSessionWorkAdmissionHandoff as x, startSessionWorkAdmissionInterruption as y }',
   registry:
@@ -137,6 +174,50 @@ function tokens(value) {
     );
   if (result.at(-1) === ';') result.pop();
   return result.join('\0');
+}
+
+function goalPublicationDeclarations(tree) {
+  return collect(tree, node => ts.isVariableDeclaration(node) &&
+    node.name.getText(tree) === 'publishGoalAdmission');
+}
+
+function verifyGoalAcceptance(tree, publish, bundled) {
+  const replay = one(collect(tree, node => ts.isIfStatement(node) &&
+    node.expression.getText(tree) === 'replayedGoalAdmission'), 'cached Goal receipt branch');
+  const start = publish.parent.parent;
+  if (!ts.isVariableStatement(start) || !ts.isBlock(start.parent) ||
+    replay.parent !== start.parent || replay.getStart(tree) <= start.end)
+    throw new Error('Goal final acceptance block changed');
+  const actual = tree.text.slice(start.getStart(tree), replay.end);
+  const expected = goalAcceptance(NATIVE_ACCEPTED);
+  const parameter = tree.statements[0].parameters[0].name.getText(tree);
+  const matches = bundled
+    ? canonicalHelper(`async function seam(${parameter}) { ${actual} }`) ===
+      canonicalHelper(`async function seam(params) { ${expected} }`)
+    : tokens(actual) === tokens(expected);
+  if (!matches) throw new Error('Goal final acceptance block changed');
+}
+
+function patchGoalAcceptance(source, state) {
+  const { start, text } = functionRange(source, 'prepareAgentRunDispatch');
+  const tree = parse(text);
+  const publications = goalPublicationDeclarations(tree);
+  state.push(publications.length > 0);
+  if (publications.length) {
+    verifyGoalAcceptance(tree, one(publications, 'Goal acceptance publication'), false);
+    return source;
+  }
+  const first = one(collect(tree, node => ts.isExpressionStatement(node) &&
+    tokens(node.getText(tree)) === tokens('followupCompletion?.markAccepted(params.runId);')),
+  'native final acceptance');
+  if (!ts.isBlock(first.parent)) throw new Error('Native acceptance block changed');
+  const arm = first.parent.statements.find(node => ts.isExpressionStatement(node) &&
+    tokens(node.getText(tree)) === tokens('capturedOperator.armCancellation();'));
+  const from = first.getStart(tree);
+  const original = arm && text.slice(from, arm.end);
+  if (!original || tokens(original) !== tokens(NATIVE_ACCEPTED))
+    throw new Error('Native accepted publication changed');
+  return source.slice(0, start + from) + goalAcceptance(original) + source.slice(start + arm.end);
 }
 
 function editNode(source, scope, original, replacement, state, label) {
@@ -271,12 +352,7 @@ function transformKind(input, kind, file) {
       'variable:AgentParamsSchema',
       'message: NonEmptyString',
       `message: NonEmptyString,
-      goalContinuation: Type.Optional(closedObject({
-        goalId: NonEmptyString,
-        predecessorRunId: NonEmptyString,
-        maxAutomaticContinuations: Type.Integer({ minimum: 0, maximum: 1000 }),
-        automatic: Type.Literal(true)
-      }))`,
+      goalContinuation: ${GOAL_CONDITION}`,
       'closed agent condition',
     );
     if (existingCondition.length && (existingCondition.length !== 1 || state[0] !== true))
@@ -312,102 +388,7 @@ function transformKind(input, kind, file) {
       `freshEntry, initialEntry: entry, ${PRESERVE_GOAL_PREDECESSOR}`, 'Goal predecessor custody during prepare');
     edit('buildAgentSessionPatch', CLEAR_TERMINAL_STATE,
       `!params.preserveGoalPredecessor && ${CLEAR_TERMINAL_STATE}`, 'predecessor survives terminal preparation');
-    const range = functionRange(source, 'prepareAgentRunDispatch');
-    const ast = parse(range.text);
-    const starts = collect(
-      ast,
-      node =>
-        ts.isExpressionStatement(node) &&
-        tokens(node.getText(ast)) === tokens('followupCompletion?.markAccepted(params.runId);'),
-    );
-    const first = one(starts, 'native final acceptance');
-    const block = first.parent;
-    if (!ts.isBlock(block)) throw new Error('Native acceptance block changed');
-    const statements = block.statements;
-    const from = statements.indexOf(first);
-    const arm = statements.findIndex(
-      node =>
-        ts.isExpressionStatement(node) &&
-        tokens(node.getText(ast)) === tokens('capturedOperator.armCancellation();'),
-    );
-    if (arm < from) throw new Error('Native accepted publication order changed');
-    const original = range.text.slice(first.getStart(ast), statements[arm].end);
-    if (tokens(original) !== tokens(NATIVE_ACCEPTED))
-      throw new Error('Native accepted publication changed');
-    const already = source.includes('const publishGoalAdmission =');
-    if (!already) {
-      const replacement = `const publishGoalAdmission = () => { ${original} };
-        const replayedGoalAdmission = params.request.goalContinuation ? await goalAdmission.commit({
-          ...params,
-          lifecycleStorePath,
-          admission: activeGatewayWorkAdmission,
-          signal: activeRunAbort.controller.signal,
-          readEntry: params.assertGatewayWorkAdmissionAllowed,
-          assertCurrent: () => {
-            assertInputOwnerCurrent();
-            capturedOperator.authority?.assertCurrent();
-            if (!activeGatewayWorkAdmission.isActive()) throw new Error("Goal admission lease ended");
-          }
-        }, accepted, publishGoalAdmission).catch(error => {
-          if (error instanceof SessionMutationAuthorizationChangedError) return { deferred: error.error };
-          throw error;
-        }) : (publishGoalAdmission(), undefined);
-        if (replayedGoalAdmission?.deferred) return rejectPreaccept(replayedGoalAdmission.deferred);
-        if (replayedGoalAdmission) {
-          await cleanupPreaccept();
-          params.markAgentRunAccepted(true);
-          params.io.emitAcceptance([true, {
-            runId: replayedGoalAdmission.runId,
-            sessionKey: replayedGoalAdmission.sessionKey,
-            agentId: replayedGoalAdmission.agentId,
-            status: "accepted",
-            acceptedAt: replayedGoalAdmission.acceptedAt,
-            goalContinuation: { ...goalAdmission.publicReceipt(replayedGoalAdmission), replayed: true }
-          }, undefined], { cached: true, runId: replayedGoalAdmission.runId });
-          return undefined;
-        }`;
-      const start = range.start + first.getStart(ast);
-      source =
-        source.slice(0, start) + replacement + source.slice(range.start + statements[arm].end);
-    } else {
-      // Verify the complete wrapper, not merely its marker, on current source and bundles.
-      const declaration = one(
-        collect(
-          ast,
-          node =>
-            ts.isVariableDeclaration(node) && node.name.getText(ast) === 'replayedGoalAdmission',
-        ),
-        'conditional commit',
-      );
-      if (
-        tokens(declaration.initializer.getText(ast)) !==
-        tokens(`params.request.goalContinuation ? await goalAdmission.commit({
-        ...params, lifecycleStorePath, admission: activeGatewayWorkAdmission,
-        signal: activeRunAbort.controller.signal,
-        readEntry: params.assertGatewayWorkAdmissionAllowed,
-        assertCurrent: () => {
-          assertInputOwnerCurrent(); capturedOperator.authority?.assertCurrent();
-          if (!activeGatewayWorkAdmission.isActive()) throw new Error("Goal admission lease ended");
-        }
-      }, accepted, publishGoalAdmission).catch(error => {
-        if (error instanceof SessionMutationAuthorizationChangedError) return { deferred: error.error };
-        throw error;
-      }) : (publishGoalAdmission(), undefined)`)
-      )
-        throw new Error('Partial Goal final admission guard');
-      const replayBranch = one(
-        collect(
-          ast,
-          node =>
-            ts.isIfStatement(node) &&
-            tokens(node.expression.getText(ast)) === tokens('replayedGoalAdmission'),
-        ),
-        'cached Goal receipt branch',
-      );
-      if (!tokens(replayBranch.getText(ast)).includes(tokens('return undefined;')))
-        throw new Error('Goal receipt replay must not dispatch');
-    }
-    state.push(already);
+    source = patchGoalAcceptance(source, state);
   } else if (kind === 'describe') {
     edit(
       null,
@@ -456,35 +437,17 @@ function transformKind(input, kind, file) {
     for (const { at, fields } of (state.privateEdits ?? []).sort((a, b) => b.at - a.at))
       source = source.slice(0, at) + fields + source.slice(at);
   } else if (kind === 'lock') {
-    if (!isGatewayBundlePath(file)) {
-      const exported = addExport(
-        source,
-        'goalContinuationLifecycle',
-        'runExclusiveSessionLifecycle',
-      );
-      source = exported.source;
-      state.push(exported.current);
-    }
+    const exported = addExport(source, 'goalContinuationLifecycle', 'runExclusiveSessionLifecycle');
+    source = exported.source;
+    state.push(exported.current);
   } else if (kind === 'registry') {
-    const implementation = `function hasGoalContinuationNativeHandoff(sessionKey, agentId) {
-      return goalRegistry.hasNativeHandoff(sessionKey, agentId, subagentRuns,
-        subagentLifecycleController, listUnsettledRequesterChildrenInRuns, subagentRestorer.canResumeWakes(),
-        entry => isRequesterCompletionCohortCurrent(entry, getLatestLiveSubagentRunByChildSessionKey));
-    }`;
     const current = source.includes('function hasGoalContinuationNativeHandoff(');
-    if (current) {
-      if (
-        canonical(functionRange(source, 'hasGoalContinuationNativeHandoff').text) !==
-        canonical(implementation)
-      )
-        throw new Error('Partial native handoff owner binding');
-    } else source = prepend(source, implementation + '\n');
-    state.push(current);
-    if (!isGatewayBundlePath(file)) {
-      const exported = addExport(source, 'hasGoalContinuationNativeHandoff');
-      source = exported.source;
-      state.push(exported.current);
-    }
+    if (!current) source = prepend(source, NATIVE_HANDOFF + '\n');
+    else if (canonical(functionRange(source, 'hasGoalContinuationNativeHandoff').text) !== canonical(NATIVE_HANDOFF))
+      throw new Error('Partial native handoff owner binding');
+    const exported = addExport(source, 'hasGoalContinuationNativeHandoff');
+    source = exported.source;
+    state.push(current, exported.current);
   }
   if (state.some(Boolean) && state.some(value => !value))
     throw new Error(`${kind}: partial Goal continuation seams`);
@@ -505,32 +468,22 @@ function transformKind(input, kind, file) {
         throw new Error(`${kind}: native Goal dependencies changed`);
     } else if (current) throw new Error(`${kind}: missing native Goal binding`);
     else source = prepend(source, binding + '\n');
-    if (!isGatewayBundlePath(file)) {
-      const imports = [
-        `import { createGoalContinuationRuntime } from "${nativeSupportImport(file, SUPPORT)}";`,
-        ...(IMPORTS[kind] ?? []),
-      ];
-      for (const value of imports) {
-        if (current && !source.includes(value))
-          throw new Error(`${kind}: native Goal import changed`);
-        if (!current) source = prepend(source, value + '\n');
-      }
+    for (const value of [
+      `import { createGoalContinuationRuntime } from "${nativeSupportImport(file, SUPPORT)}";`,
+      ...(IMPORTS[kind] ?? []),
+    ]) {
+      if (!current) source = prepend(source, value + '\n');
+      else if (!source.includes(value)) throw new Error(`${kind}: native Goal import changed`);
     }
   }
   return source;
 }
 
-function transform(source, kinds, file) {
-  if (isGatewayBundlePath(file)) {
-    verifyBundle(source);
-    return source;
-  }
+function transform(source, kind) {
   const current = source.includes(CONTRACT);
-  let next = source;
-  for (const kind of kinds) next = transformKind(next, kind, file);
-  if (current && next !== source) throw new Error(`${file}: partial Goal continuation capability`);
-  if (!current) next = prepend(next, `// ${CONTRACT}\n`);
-  return next;
+  const next = transformKind(source, kind, TARGETS[kind]);
+  if (current && next !== source) throw new Error(`${TARGETS[kind]}: partial Goal continuation capability`);
+  return current ? next : prepend(next, `// ${CONTRACT}\n`);
 }
 
 function verifyBundle(source) {
@@ -610,10 +563,7 @@ function verifyBundle(source) {
   if (
     !same(
       condition.initializer.getText(ast),
-      `Type.Optional(closedObject({
-    goalId: NonEmptyString, predecessorRunId: NonEmptyString,
-    maxAutomaticContinuations: Type.Integer({ minimum: 0, maximum: 1000 }), automatic: Type.Literal(true)
-  }))`.replace(/\bType\b/g, typeAlias),
+      GOAL_CONDITION.replace(/\bType\b/g, typeAlias),
     )
   )
     throw new Error('bundle Goal schema changed');
@@ -634,61 +584,8 @@ function verifyBundle(source) {
       `bundle ${owner} support edge`,
     );
   }
-  const turnText = functionRange(source, 'prepareAgentRunDispatch').text;
-  const turn = parse(turnText);
-  const fn = turn.statements[0];
-  const parameter = fn.parameters[0].name.getText(turn);
-  const publish = one(
-    collect(
-      turn,
-      node => ts.isVariableDeclaration(node) && node.name.getText(turn) === 'publishGoalAdmission',
-    ),
-    'bundle native publication',
-  );
-  if (
-    canonicalHelper(
-      `async function seam(${parameter}) ${publish.initializer.body.getText(turn)}`,
-    ) !== canonicalHelper(`async function seam(params) { ${NATIVE_ACCEPTED} }`)
-  )
-    throw new Error('bundle native accepted publication changed');
-  const commit = one(
-    collect(
-      turn,
-      node => ts.isVariableDeclaration(node) && node.name.getText(turn) === 'replayedGoalAdmission',
-    ),
-    'bundle conditional acceptance',
-  );
-  const currentCall = commit.initializer.getText(turn);
-  const expectedCall = `params.request.goalContinuation ? await goalAdmission.commit({
-    ...params, lifecycleStorePath, admission: activeGatewayWorkAdmission,
-    signal: activeRunAbort.controller.signal, readEntry: params.assertGatewayWorkAdmissionAllowed,
-    assertCurrent: () => { assertInputOwnerCurrent(); capturedOperator.authority?.assertCurrent();
-      if (!activeGatewayWorkAdmission.isActive()) throw new Error("Goal admission lease ended"); }
-  }, accepted, publishGoalAdmission).catch(error => {
-    if (error instanceof SessionMutationAuthorizationChangedError) return { deferred: error.error };
-    throw error;
-  }) : (publishGoalAdmission(), undefined)`;
-  if (
-    canonicalHelper(`async function seam(${parameter}) { return ${currentCall}; }`) !==
-    canonicalHelper(`async function seam(params) { return ${expectedCall}; }`)
-  )
-    throw new Error('bundle final Goal guard changed');
-  const replay = one(
-    collect(
-      turn,
-      node => ts.isIfStatement(node) && node.expression.getText(turn) === 'replayedGoalAdmission',
-    ),
-    'bundle receipt replay',
-  );
-  if (
-    !collect(
-      replay,
-      node =>
-        ts.isReturnStatement(node) &&
-        (!node.expression || tokens(node.expression.getText(turn)) === tokens('undefined')),
-    ).length
-  )
-    throw new Error('bundle receipt replay dispatches again');
+  const turn = parse(functionRange(source, 'prepareAgentRunDispatch').text);
+  verifyGoalAcceptance(turn, one(goalPublicationDeclarations(turn), 'bundle native publication'), true);
   const describe = value('sessionByKeyReadHandlers');
   const observation = one(
     collect(
@@ -714,14 +611,7 @@ function verifyBundle(source) {
   )
     throw new Error('bundle Goal observation lifecycle revision changed');
   const handoff = functionRange(source, 'hasGoalContinuationNativeHandoff').text;
-  if (
-    canonical(handoff) !==
-    canonical(`function hasGoalContinuationNativeHandoff(sessionKey, agentId) {
-    return goalRegistry.hasNativeHandoff(sessionKey, agentId, subagentRuns,
-      subagentLifecycleController, listUnsettledRequesterChildrenInRuns, subagentRestorer.canResumeWakes(),
-      entry => isRequesterCompletionCohortCurrent(entry, getLatestLiveSubagentRunByChildSessionKey));
-  }`)
-  )
+  if (canonical(handoff) !== canonical(NATIVE_HANDOFF))
     throw new Error('bundle native handoff owner changed');
   functionRange(source, 'runExclusiveSessionLifecycle');
   for (const name of ['SESSION_ENTRY_PRIVATE_CLEAR_PATCH', 'PRIVATE_SESSION_ENTRY_KEYS']) {
@@ -753,39 +643,27 @@ function verifyBundle(source) {
 }
 
 function processTargets(root, verify) {
-  const bundle = fs.existsSync(path.join(root, 'gateway-bundle.mjs'));
-  const plans = new Map();
-  for (const [kind, anchor] of Object.entries(ANCHORS)) {
-    const files = findFilesContaining(root, anchor).filter(file => !isGatewayBundlePath(file));
-    assertTargetPaths(root, files, [TARGETS[kind]], `Goal ${kind}`);
-    for (const file of files) {
-      let plan = plans.get(file);
-      if (!plan) {
-        const source = fs.readFileSync(file, 'utf8');
-        plans.set(file, (plan = { file, source, kinds: [] }));
-      }
-      plan.kinds.push(kind);
-    }
-  }
-  if (bundle) {
-    const file = path.join(root, 'gateway-bundle.mjs');
-    plans.set(file, { file, source: fs.readFileSync(file, 'utf8'), kinds: Object.keys(ANCHORS) });
-  }
-  for (const plan of plans.values()) plan.next = transform(plan.source, plan.kinds, plan.file);
+  const plans = Object.entries(TARGETS).map(([kind, target]) => {
+    const files = findFilesContaining(root, ANCHORS[kind], { includeBundle: false });
+    assertTargetPaths(root, files, [target], `Goal ${kind}`);
+    const [file] = files;
+    const source = fs.readFileSync(file, 'utf8');
+    return { file, source, next: transform(source, kind) };
+  });
   const support = path.join(root, 'dist/native-support', SUPPORT);
-  const states = [...plans.values()].map(plan => plan.source === plan.next);
-  states.push(fs.existsSync(support));
+  const bundle = path.join(root, 'gateway-bundle.mjs');
+  const states = [...plans.map(plan => plan.source === plan.next), fs.existsSync(support)];
+  if (fs.existsSync(bundle)) {
+    verifyBundle(fs.readFileSync(bundle, 'utf8'));
+    states.push(true);
+  }
   if (states.some(Boolean) && states.some(value => !value))
     throw new Error('Mixed Goal continuation capability; rebuild pristine runtime');
-  if (fs.existsSync(support)) nativeSupportModule(root, SUPPORT, SUPPORT_SOURCE, true);
-  if (verify && states.some(value => !value))
-    throw new Error('Native Goal continuation admission missing');
-  nativeSupportModule(root, SUPPORT, SUPPORT_SOURCE, verify);
-  return [...plans.values()].flatMap(plan =>
-    !verify && writeIfChanged(plan.file, plan.source, plan.next)
-      ? [path.relative(root, plan.file)]
-      : [],
-  );
+  if (verify && !states[0]) throw new Error('Native Goal continuation admission missing');
+  nativeSupportModule(root, SUPPORT, SUPPORT_SOURCE, states[0]);
+  if (states[0]) return [];
+  return plans.flatMap(plan => writeIfChanged(plan.file, plan.source, plan.next)
+    ? [path.relative(root, plan.file)] : []);
 }
 
 module.exports = {
@@ -793,12 +671,9 @@ module.exports = {
   verifyPatch: root => processTargets(root, true),
   __testing: {
     transform,
-    transformKind,
     verifyBundle,
     TARGETS,
     CONTRACT,
-    ANCHORS,
-    BINDINGS,
     NATIVE_ACCEPTED,
     NATIVE_EXPORTS,
     PLUGIN_EXECUTION_EXPORTS,

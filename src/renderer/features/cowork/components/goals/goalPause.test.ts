@@ -1,7 +1,7 @@
 import { SessionGoalStatus } from '@shared/cowork/sessionGoal';
 import { describe, expect, it, vi } from 'vitest';
 
-import { pauseGoalRun, shouldSendGoalPauseCommand } from './goalPause';
+import { pauseGoalRun } from './goalPause';
 
 const goal = {
   schemaVersion: 1 as const,
@@ -16,10 +16,15 @@ const goal = {
 };
 
 describe('goal pause', () => {
-  it('targets the exact displayed Goal generation', () => {
-    expect(shouldSendGoalPauseCommand('session-1', goal)).toBe(true);
-    expect(shouldSendGoalPauseCommand(undefined, goal)).toBe(false);
-    expect(shouldSendGoalPauseCommand('session-1', null)).toBe(false);
+  it.each([
+    { sessionId: undefined, goal },
+    { sessionId: 'session-1', goal: null },
+  ])('only stops when there is no exact pause target: %o', async target => {
+    const stop = vi.fn().mockReturnValue(true);
+    const pause = vi.fn();
+    await expect(pauseGoalRun({ ...target, stop, pause })).resolves.toBe('stopped');
+    expect(stop).toHaveBeenCalledOnce();
+    expect(pause).not.toHaveBeenCalled();
   });
 
   it('keeps the Goal unchanged when stopping fails', async () => {

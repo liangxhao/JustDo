@@ -410,14 +410,6 @@ export class GoalContinuationCoordinator {
     this.continuationTargets.set(sessionId, {
       sessionKey, runId: predecessorRunId as string, target, goalId: goal.id,
     });
-    if (observation?.blockedReason) {
-      if (observation.blockedReason === 'limit-reached' ||
-        observation.blockedReason === 'stale-predecessor') {
-        this.stop(sessionId);
-        this.confirmStop(sessionId);
-      }
-      return;
-    }
     await this.recheck(sessionId);
   }
 
@@ -785,7 +777,6 @@ export class GoalContinuationCoordinator {
     for (const key of this.pendingGoalUpdates.keys()) {
       if (key.startsWith(`${event.runId}:`)) this.pendingGoalUpdates.delete(key);
     }
-    if (this.processedTerminalRuns.has(event.runId)) return;
     this.rememberProcessedTerminalRun(event.runId);
     const latestRunId = this.latestRunIds.get(sessionId);
     if (latestRunId && latestRunId !== event.runId) return;
@@ -1165,21 +1156,9 @@ export class GoalContinuationCoordinator {
     this.retryTargets.set(sessionId, target);
     await this.dependencies.prepareSessionForContinuation?.(sessionId);
     if (!this.isCurrentDecision(sessionId, decision)) return;
-    if (generation !== this.generation) throw new Error('OpenClaw Gateway connection changed');
-    if (
-      (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration ||
-      this.stoppedSessionIds.has(sessionId)
-    ) {
-      throw new Error('Goal execution was stopped');
-    }
     const preparedGoal = await this.readGoal(sessionKey, decision);
-    if (
-      !this.isCurrentDecision(sessionId, decision) ||
-      generation !== this.generation ||
-      (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration ||
-      this.stoppedSessionIds.has(sessionId) ||
-      this.latestRunIds.get(sessionId) !== previousRunId
-    ) {
+    if (!this.isCurrentDecision(sessionId, decision) ||
+      this.latestRunIds.get(sessionId) !== previousRunId) {
       return;
     }
     const preparedTarget = this.sessionTargets.get(sessionKey);

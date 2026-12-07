@@ -26,6 +26,9 @@ export type SessionGoalStatus = (typeof SessionGoalStatus)[keyof typeof SessionG
 export const SESSION_GOAL_MAX_OBJECTIVE_LENGTH = 16_000;
 export const SESSION_GOAL_MAX_NOTE_LENGTH = 2_000;
 
+export const exceedsSessionGoalTextLimit = (text: string, limit: number): boolean =>
+  text.length > limit && (text.length > limit * 2 || Array.from(text).length > limit);
+
 export const SessionGoalMutationAction = {
   Edit: 'edit',
   Pause: 'pause',
@@ -61,7 +64,7 @@ export const normalizeSessionGoalMutationRequest = (
     if (
       typeof source.objective !== 'string' ||
       !source.objective.trim() ||
-      source.objective.length > SESSION_GOAL_MAX_OBJECTIVE_LENGTH
+      exceedsSessionGoalTextLimit(source.objective, SESSION_GOAL_MAX_OBJECTIVE_LENGTH)
     ) {
       return undefined;
     }
@@ -78,7 +81,7 @@ export const normalizeSessionGoalMutationRequest = (
   }
   if (
     source.note !== undefined &&
-    (typeof source.note !== 'string' || source.note.length > SESSION_GOAL_MAX_NOTE_LENGTH)
+    (typeof source.note !== 'string' || exceedsSessionGoalTextLimit(source.note, SESSION_GOAL_MAX_NOTE_LENGTH))
   ) {
     return undefined;
   }

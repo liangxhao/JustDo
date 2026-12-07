@@ -64,7 +64,6 @@ const nativeDeferred = (reason: string) => Object.assign(new Error('native conti
 
 const nativeObservation = (
   predecessorOverrides: Record<string, unknown> = {},
-  observationOverrides: Record<string, unknown> = {},
 ): Record<string, unknown> => ({
   key: sessionKey,
   ...nativeIdentity,
@@ -75,7 +74,6 @@ const nativeObservation = (
       goalId: 'goal-1', yielded: false, phase: 'end', ...predecessorOverrides,
     },
     continuationTurns: 0,
-    ...observationOverrides,
   },
 });
 
@@ -867,20 +865,30 @@ describe('Goal continuation ownership and native waiting', () => {
     harness.coordinator.clear();
   });
 
-  it('keeps restored native handoff waiting until the native observation changes', async () => {
+  it('rechecks a restored predecessor when native admission defers its handoff', async () => {
+    vi.useFakeTimers();
     const harness = createHarness();
-    await harness.coordinator.reconcileNativeObservation(
-      sessionId, sessionKey, goal(),
-      nativeObservation({ yielded: true }, { blockedReason: 'native-handoff' }),
-    );
-    expect(harness.request).not.toHaveBeenCalled();
-    expect(harness.coordinator.getSnapshot(sessionId)).toMatchObject({
-      phase: GoalExecutionPhase.Waiting, waitingReason: 'native-wake',
+    const normalRequest = harness.request.getMockImplementation()!;
+    let handoffPending = true;
+    harness.request.mockImplementation(async (method, params) => {
+      if (method === 'agent' && handoffPending) throw nativeDeferred('native-handoff');
+      return normalRequest(method, params);
     });
     await harness.coordinator.reconcileNativeObservation(
-      sessionId, sessionKey, goal(), nativeObservation({ yielded: true }),
+      sessionId, sessionKey, goal(),
+      nativeObservation({ yielded: true }),
     );
-    expect(harness.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
+    expect(harness.coordinator.getSnapshot(sessionId)).toMatchObject({
+      phase: GoalExecutionPhase.Waiting, waitingReason: 'native-guard', continuationCount: 0,
+    });
+    handoffPending = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    const sends = harness.request.mock.calls.filter(([method]) => method === 'agent');
+    expect(sends).toHaveLength(2);
+    expect(sends[1][1]).toMatchObject({ goalContinuation: { predecessorRunId: 'parent-run' } });
+    expect(harness.coordinator.getSnapshot(sessionId)).toMatchObject({
+      phase: GoalExecutionPhase.Running, continuationCount: 1,
+    });
     harness.coordinator.clear();
   });
 

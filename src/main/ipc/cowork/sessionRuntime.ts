@@ -8,7 +8,6 @@ import {
   GoalExecutionIpc,
   normalizeSessionGoal,
   normalizeSessionGoalMutationRequest,
-  type SessionGoal,
   SessionGoalIpc,
 } from '../../../shared/cowork/sessionGoal';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
@@ -79,9 +78,6 @@ export const createRevisionedSessionHistoryLoader = (
     return promise;
   };
 };
-
-export const readSessionGoal = (value: unknown): SessionGoal | undefined =>
-  normalizeSessionGoal(value);
 
 export const readUsage = (session: Record<string, unknown>) => {
   const budget =
@@ -368,7 +364,11 @@ export const registerCoworkSessionRuntimeHandlers = ({
       // Goal transitions are event-driven and must not be hidden by the usage lookup TTL.
       const result = await queryGatewaySession(sessionDependencies, sessionId);
       if (!result.session) return { success: false, error: result.error };
-      return { success: true, goal: readSessionGoal(result.session.goal) };
+      const nativeGoal = result.session.goal;
+      if (nativeGoal == null) return { success: true, goal: null };
+      const goal = normalizeSessionGoal(nativeGoal);
+      if (!goal) return { success: false, error: 'Gateway returned an invalid session Goal' };
+      return { success: true, goal };
     } catch (error) {
       return {
         success: false,

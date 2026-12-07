@@ -17,7 +17,6 @@ import { FlagIcon } from '@heroicons/react/24/solid';
 import {
   GoalExecutionPhase,
   type GoalExecutionSnapshot,
-  SESSION_GOAL_MAX_OBJECTIVE_LENGTH,
   type SessionGoal,
   SessionGoalStatus,
 } from '@shared/cowork/sessionGoal';
@@ -171,11 +170,10 @@ const GoalCardHeader = ({ objective, canEdit, children, onEdit }: GoalCardHeader
           ref={inputRef}
           rows={2}
           value={draft}
-          maxLength={SESSION_GOAL_MAX_OBJECTIVE_LENGTH}
           disabled={saving}
           aria-label={i18nService.t('coworkGoalEditPlaceholder')}
           placeholder={i18nService.t('coworkGoalEditPlaceholder')}
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => setDraft(event.currentTarget.value)}
           onKeyDown={event => {
             if (event.key === 'Escape') {
               event.preventDefault();
