@@ -97,6 +97,8 @@ export type SessionTurn = {
   lifecycleGeneration: string | null;
   /** Last admitted agent sequence for duplicate/out-of-order suppression. */
   lastAgentSeq: number;
+  /** First native lifecycle start for this run, physical session and Gateway lifetime. */
+  executionStart?: { runId: string; gatewaySessionId: string; gatewayLifecycleGeneration: number; startedAt: number };
   /** SessionTurn only exists while the Main-process run is active. */
   status: 'running';
   turnToken: number;

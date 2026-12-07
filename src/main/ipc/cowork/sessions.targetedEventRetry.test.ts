@@ -108,9 +108,10 @@ function fixture(options: { bound?: boolean; customAgent?: boolean; checkpoint?:
   store.finishSessionRun(old.id, options.checkpoint ? 'aborted' : 'completed', options.checkpoint ? 1 : 2);
   if (options.checkpoint)
     native.prepare('UPDATE cowork_session_runs SET accepted_at=1 WHERE id=?').run(old.id);
-  const adapter = new OpenClawRuntimeAdapter(store, {} as OpenClawEngineManager);
-  // Transport readiness is the only adapter collaborator replaced. All actual
-  // status contexts, custody and event handlers remain owned by this adapter.
+  const adapter = new OpenClawRuntimeAdapter(store, {
+    getGatewayLifecycleGeneration: () => 1,
+  } as OpenClawEngineManager);
+  // Status contexts, custody and event handlers remain owned by this adapter.
   const seam = adapter as unknown as TransportSeam;
   seam.ensureGatewayClientReady = vi.fn(async () => {});
   seam.gatewayClientGeneration = 1;

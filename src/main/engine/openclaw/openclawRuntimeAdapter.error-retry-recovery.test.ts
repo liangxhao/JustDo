@@ -53,6 +53,7 @@ async function fixture(
   const retiredRunBindings = new Map([[runId, { ...turn, clientGeneration: 7 }]]);
   const adapter = Object.assign(Object.create(OpenClawRuntimeAdapter.prototype), {
     gatewayClient: client, gatewayClientGeneration: 7, activeTurns, pendingTurnStarts: new Map(),
+    engineManager: { getGatewayLifecycleGeneration: () => 1 },
     disconnectedSessionIds: new Set(['app']), unknownSessionRuns, disconnectedRecoveryPromises: new Map(),
     retiredRunBindings,
     runTerminalReceipts: new Map(), stoppedSessions: new Set(),
@@ -131,10 +132,12 @@ describe('exact agent.wait recovery through automatic error retry', () => {
 
   it('accepts a late blocked run without a model-route receipt when Runtime Services observed its terminal', async () => {
     const f = await fixture({}, undefined, 'root');
+    f.turn.executionStart = { runId: source.runId, gatewaySessionId: source.nativeSessionId,
+      gatewayLifecycleGeneration: 1, startedAt: 1 };
     const error = 'Auto-compaction timed out before the next model request. Try again or run /compact.';
     f.request
       .mockResolvedValueOnce({ runId: source.runId, status: 'timeout', pendingError: true })
-      .mockResolvedValueOnce({ runId: source.runId, status: 'error', startedAt: 1, endedAt: 2, error })
+      .mockResolvedValueOnce({ runId: source.runId, status: 'error', startedAt: 2, endedAt: 3, error })
       .mockResolvedValueOnce({ runId: source.runId, sessionId: source.nativeSessionId,
         sessionKey: source.sessionKey, lifecycleRevision: source.lifecycleRevision,
         identityMatched: true, errorCode: null, terminalFailureCode: CONTEXT_OVERFLOW_ERROR_CODE })
@@ -144,10 +147,10 @@ describe('exact agent.wait recovery through automatic error retry', () => {
     await f.adapter.verifyRetryChatFailure('app', { runId: source.runId, sessionKey: source.sessionKey, errorMessage: error });
 
     expect(f.request.mock.calls[2]).toEqual(['runtimeServices.executionFailure',
-      expect.objectContaining({ runId: source.runId, endedAt: 2, errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
+      expect.objectContaining({ runId: source.runId, endedAt: 3, errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
       expect.any(Object)]);
-    expect(f.coordinator.getSettledReceipt(source.runId)).toMatchObject({ source: 'agent.wait', endedAt: 2 });
-    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, { startedAt: 1, endedAt: 2 });
+    expect(f.coordinator.getSettledReceipt(source.runId)).toMatchObject({ source: 'agent.wait', endedAt: 3 });
+    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, { startedAt: 1, endedAt: 3 });
   });
 
   it('treats an already expired first error observation as unconfirmed without native terminal evidence', async () => {

@@ -190,6 +190,49 @@ test('records only a matching whole-run terminal after chat final retires its bi
 });
 
 test.each([
+  { connectionChange: 'WebSocket reconnect', gatewayRestarted: false, startedAt: 1_000 },
+  { connectionChange: 'Gateway restart', gatewayRestarted: true, startedAt: 4_000 },
+])('counts native retry time after $connectionChange', ({ gatewayRestarted, startedAt }) => {
+  const { store } = createEmptyStore();
+  const recordSessionRunExecutionTiming = vi.fn();
+  const getGatewayLifecycleGeneration = vi.fn(() => 1);
+  const adapter = new OpenClawRuntimeAdapter({ ...store, recordSessionRunExecutionTiming }, { getGatewayLifecycleGeneration });
+  const internals = adapter as unknown as {
+    activeTurns: Map<string, SessionTurn>;
+    sessionIdBySessionKey: Map<string, string>;
+    gatewayClientGeneration: number;
+    handleGatewayEvent: (event: { event: string; payload: unknown }) => void;
+  };
+  internals.gatewayClientGeneration = 7;
+  const turn = createSessionTurn({ gatewaySessionId: 'native-1', lifecycleGeneration: 'epoch-1',
+    lastAgentSeq: 0, status: 'running' });
+  internals.activeTurns.set(turn.sessionId, turn);
+  internals.sessionIdBySessionKey.set(turn.sessionKey, turn.sessionId);
+  const identity = { sessionKey: turn.sessionKey, sessionId: 'native-1', runId: turn.runId };
+  const lifecycle = (seq: number, data: Record<string, unknown>, overrides = {}) => {
+    internals.handleGatewayEvent({ event: 'agent', payload: { ...identity, seq, stream: 'lifecycle', data, ...overrides } });
+  };
+
+  lifecycle(1, { phase: 'start', startedAt: 500 }, { sessionId: 'previous-native' });
+  lifecycle(2, { phase: 'start', startedAt: 600 }, { lifecycleGeneration: 'previous-epoch' });
+  lifecycle(3, { phase: 'start', startedAt: -1 });
+  lifecycle(4, { phase: 'start', startedAt: 1_000 });
+  lifecycle(5, { phase: 'finishing', startedAt: 1_000, endedAt: 2_000 });
+  internals.gatewayClientGeneration = 8;
+  lifecycle(6, { phase: 'start', startedAt: 4_000 });
+  if (gatewayRestarted) getGatewayLifecycleGeneration.mockReturnValue(2);
+  internals.handleGatewayEvent({ event: 'chat', payload: { ...identity, state: 'final' } });
+  expect(internals.activeTurns.has(turn.sessionId)).toBe(false);
+  expect(recordSessionRunExecutionTiming).not.toHaveBeenCalled();
+
+  lifecycle(7, { phase: 'end', executionSettled: true, startedAt: 4_000, endedAt: 7_000 });
+
+  expect(recordSessionRunExecutionTiming).toHaveBeenCalledExactlyOnceWith(turn.sessionId, turn.runId, {
+    startedAt, endedAt: 7_000,
+  });
+});
+
+test.each([
   ['blocked', 'error', 'context_overflow', 'context_overflow'],
   ['blocked', 'error', undefined, undefined],
   ['blocked', 'timeout', 'context_overflow', undefined],

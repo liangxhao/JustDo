@@ -244,7 +244,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     string,
     Pick<
       SessionTurn,
-      'sessionId' | 'runId' | 'sessionKey' | 'gatewaySessionId' | 'preparedIdentity' | 'lifecycleGeneration' | 'lastAgentSeq'
+      'sessionId' | 'runId' | 'sessionKey' | 'gatewaySessionId' | 'preparedIdentity' | 'lifecycleGeneration' | 'lastAgentSeq' | 'executionStart'
     > & {
       clientGeneration: number;
     }
@@ -2878,6 +2878,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       preparedIdentity: turn.preparedIdentity,
       lifecycleGeneration: turn.lifecycleGeneration,
       lastAgentSeq: turn.lastAgentSeq,
+      executionStart: turn.executionStart,
       clientGeneration: this.gatewayClientGeneration,
     });
     while (this.retiredRunBindings.size > 100) {
@@ -2908,11 +2909,12 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       const sessionId = this.resolveSessionIdBySessionKey(event.sessionKey);
       if (!sessionId || !this.isDirectVisibleChildTurn(sessionId, event)) return;
     }
-    const active = [...this.activeTurns.values()].find(turn => turn.runId === event.runId);
-    const binding =
-      admitted && active
-        ? { ...active, clientGeneration: this.gatewayClientGeneration }
-        : this.retiredRunBindings.get(event.runId);
+    const active = admitted
+      ? [...this.activeTurns.values()].find(turn => turn.runId === event.runId)
+      : undefined;
+    const binding = active
+      ? { ...active, clientGeneration: this.gatewayClientGeneration }
+      : this.retiredRunBindings.get(event.runId);
     if (
       !binding ||
       binding.clientGeneration !== this.gatewayClientGeneration ||
@@ -2979,7 +2981,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     const sessionId = this.resolveSessionIdBySessionKey(binding.sessionKey);
     const receipt = this.runTerminalReceipts.get(event.runId)!;
     if (sessionId && !admitted) this.confirmRetiredUnknownAdmission(sessionId, event.runId);
-    if (sessionId) this.recordNativeExecutionTiming(sessionId, event.runId, event.data);
+    if (sessionId) this.recordNativeExecutionTiming(sessionId, binding, event.data);
     if (sessionId) this.automaticErrorRetryHost.observeSettled(sessionId, receipt);
     else this.automaticErrorRetryHost.coordinator.observeSettled(receipt);
     while (this.runTerminalReceipts.size > 100) {
@@ -2988,9 +2990,19 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   }
 
   private recordNativeExecutionTiming(
-    sessionId: string, runId: string, result: { startedAt?: unknown; endedAt?: unknown },
+    sessionId: string,
+    binding: Pick<SessionTurn, 'runId' | 'gatewaySessionId' | 'executionStart'>,
+    result: { startedAt?: unknown; endedAt?: unknown },
   ): void {
-    const executionTiming = readRunExecutionTiming(result.startedAt, result.endedAt);
+    const { runId, gatewaySessionId, executionStart } = binding;
+    const terminalTiming = readRunExecutionTiming(result.startedAt, result.endedAt);
+    // The native terminal can carry the start of the last model attempt.
+    const observedTiming = executionStart?.runId === runId && executionStart.gatewaySessionId === gatewaySessionId &&
+      executionStart.gatewayLifecycleGeneration === this.engineManager.getGatewayLifecycleGeneration()
+      ? readRunExecutionTiming(executionStart.startedAt, result.endedAt)
+      : undefined;
+    const executionTiming = observedTiming && (!terminalTiming || observedTiming.startedAt < terminalTiming.startedAt)
+      ? observedTiming : terminalTiming;
     if (!executionTiming) return;
     try {
       this.store.recordSessionRunExecutionTiming(sessionId, runId, executionTiming);
@@ -3654,7 +3666,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       log({ stage, outcome: 'verified',
         providerStarted: typeof result.providerStarted === 'boolean' ? result.providerStarted : undefined,
       });
-      this.recordNativeExecutionTiming(sessionId, runId, result);
+      this.recordNativeExecutionTiming(sessionId, {
+        runId, gatewaySessionId: binding.nativeSessionId, executionStart: turn?.executionStart,
+      }, result);
       await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({
         runId, sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
         lifecycleGeneration: turn?.lifecycleGeneration ?? event.lifecycleGeneration, executionSettled: true,
@@ -3747,6 +3761,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       binding.lifecycleRevision === ordinaryBinding.lifecycleRevision && binding.clientTurnId === ordinaryBinding.clientTurnId;
     const isRetryRunCurrent = () => retryRun !== undefined && currentRetryRun()?.chainId === retryRun.chainId;
     const currentRetiredBinding = () => {
+      if (client !== this.gatewayClient || generation !== this.gatewayClientGeneration ||
+          this.activeTurns.has(sessionId) || this.unknownSessionRuns.get(sessionId) !== unknown ||
+          !(isRetryRunCurrent() || (ordinaryBindingMatches && canConfirmOrdinaryAdmission()))) return undefined;
       const current = this.retiredRunBindings.get(runId);
       // Later native progress can update the retained sequence without replacing the identity.
       return current?.clientGeneration === generation && current.sessionId === retired.sessionId &&
@@ -3755,10 +3772,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         (!retired.lifecycleGeneration || current.lifecycleGeneration === retired.lifecycleGeneration)
         ? current : undefined;
     };
-    const isCurrent = () => client === this.gatewayClient && generation === this.gatewayClientGeneration &&
-      !this.activeTurns.has(sessionId) && this.unknownSessionRuns.get(sessionId) === unknown &&
-      (isRetryRunCurrent() || (ordinaryBindingMatches && canConfirmOrdinaryAdmission())) &&
-      currentRetiredBinding() !== undefined;
+    const isCurrent = () => currentRetiredBinding() !== undefined;
     try {
       if (!isCurrent()) return;
       const result = isFinishedWait(previousWait, runId) ? previousWait
@@ -3769,9 +3783,10 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       const { session } = await client.request<{ session?: Record<string, unknown> }>(
         'sessions.describe', { key: binding.sessionKey }, { timeoutMs: 3_000 },
       );
-      if (!isCurrent() || session?.key !== binding.sessionKey || session.sessionId !== binding.nativeSessionId ||
+      const verifiedRetired = currentRetiredBinding();
+      if (!verifiedRetired || session?.key !== binding.sessionKey || session.sessionId !== binding.nativeSessionId ||
           session.lifecycleRevision !== binding.lifecycleRevision || session.lastRunId !== binding.clientTurnId) return;
-      const lifecycleGeneration = currentRetiredBinding()?.lifecycleGeneration;
+      const { lifecycleGeneration } = verifiedRetired;
       // Stop retains custody of a yielded run until its original descendants
       // have been handled by the native stop path.
       if (result.yielded === true && unknown?.cancelled) return;
@@ -3791,7 +3806,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         (result.stopReason === 'stop' && result.status !== 'ok');
       const status = aborted ? 'interrupted' : result.status === 'ok' ? 'completed' : 'failed';
       const stopReason = !aborted && (result.status === 'timeout' || result.timeoutPhase) ? 'timeout' : result.stopReason;
-      this.recordNativeExecutionTiming(sessionId, runId, result);
+      this.recordNativeExecutionTiming(sessionId, verifiedRetired, result);
       await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({
         runId, sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
         lifecycleGeneration, executionSettled: true,
@@ -4053,7 +4068,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       const stopReason = !aborted && (result.status === 'timeout' || result.timeoutPhase) ? 'timeout' : result.stopReason;
       this.confirmUnknownSessionRunAdmission(sessionId, turn);
       if (verifiedRetryIdentity && result.yielded !== true && isFinishedWait(result, turn.runId))
-        this.recordNativeExecutionTiming(sessionId, turn.runId, result);
+        this.recordNativeExecutionTiming(sessionId, turn, result);
       if (this.unknownSessionRuns.get(sessionId)?.runId === turn.runId) {
         this.unknownSessionRuns.delete(sessionId);
       }
@@ -4604,6 +4619,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       emit: { get: () => this.emit.bind(this) },
       gatewayClient: { get: () => this.gatewayClient },
       gatewayClientGeneration: { get: () => this.gatewayClientGeneration },
+      gatewayLifecycleGeneration: { get: () => this.engineManager.getGatewayLifecycleGeneration() },
       sessionActivityChecks: { get: () => this.sessionActivityChecks },
       targetedSessionStatusChecks: { get: () => this.targetedSessionStatusChecks },
       lastTickTimestamp: {

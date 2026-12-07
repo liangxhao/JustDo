@@ -37,6 +37,7 @@ export interface RuntimeGatewayEventsContext {
   readonly emit: (eventName: string | symbol, ...args: unknown[]) => boolean;
   readonly gatewayClient: GatewayClientLike | null;
   readonly gatewayClientGeneration: number;
+  readonly gatewayLifecycleGeneration: number;
   readonly sessionActivityChecks: Map<string, Set<symbol>>;
   readonly targetedSessionStatusChecks: Map<string, Set<symbol>>;
   lastTickTimestamp: number;
@@ -320,16 +321,14 @@ export function handleAgentEvent(
   payload: unknown,
   frameSeq?: number,
 ): void {
-  const normalized = normalizeAgentEvent({ deliveryEvent, payload, frameSeq });
-  const nativeAgentSeq = normalized.event?.agentSeq;
-  const event = normalized.event;
+  const { event } = normalizeAgentEvent({ deliveryEvent, payload, frameSeq });
   if (!event) return;
 
   // A chat final can retire the local turn before its whole-run terminal.
   // Only an exact retained native binding can admit that trailing receipt.
-  if (nativeAgentSeq !== undefined) this.observeRunTerminal(event);
+  this.observeRunTerminal(event);
 
-  const { runId, stream } = event;
+  const { runId, stream, agentSeq } = event;
   const sessionKey = event.sessionKey ?? '';
   const data = event.data;
   const forwardGoalEvent = () => {
@@ -340,7 +339,7 @@ export function handleAgentEvent(
         sessionKey,
         sessionId: event.sessionId,
         lifecycleGeneration: event.lifecycleGeneration,
-        agentSeq: nativeAgentSeq,
+        agentSeq,
         spawnedBy: event.spawnedBy,
         name: tool.name,
         toolCallId: tool.toolCallId,
@@ -358,7 +357,7 @@ export function handleAgentEvent(
           sessionKey,
           sessionId: event.sessionId,
           lifecycleGeneration: event.lifecycleGeneration,
-          agentSeq: nativeAgentSeq,
+          agentSeq,
           spawnedBy: event.spawnedBy,
           phase,
           executionSettled: data.executionSettled === true,
@@ -421,8 +420,19 @@ export function handleAgentEvent(
     turn.gatewaySessionId === event.sessionId && this.rootRunIdBySession.get(sessionId) !== runId) {
     this.rootRunIdBySession.set(sessionId, turn.runId);
   }
-  if (nativeAgentSeq !== undefined && stream === 'lifecycle' && data.executionSettled === true) {
-    this.observeRunTerminal(event, true);
+  if (event.deliveryEvent === 'agent' && stream === 'lifecycle') {
+    const { phase, startedAt } = data;
+    if (phase === 'start' && event.sessionKey && event.sessionId &&
+        typeof startedAt === 'number' && Number.isSafeInteger(startedAt) && startedAt > 0) {
+      const { executionStart } = turn;
+      const gatewayLifecycleGeneration = this.gatewayLifecycleGeneration;
+      if (executionStart?.runId !== runId || executionStart.gatewaySessionId !== event.sessionId ||
+          executionStart.gatewayLifecycleGeneration !== gatewayLifecycleGeneration) {
+        turn.executionStart = { runId, gatewaySessionId: event.sessionId, gatewayLifecycleGeneration, startedAt };
+      }
+    } else if (data.executionSettled === true) {
+      this.observeRunTerminal(event, true);
+    }
   }
   forwardGoalEvent();
   turn.lastAgentSeq = event.agentSeq;
@@ -451,9 +461,6 @@ export function handleAgentEvent(
   // Only the outer execution owner can establish completion. Attempt-level
   // terminals may be followed by retry/fallback work under the same run.
   if ((phase === 'end' || phase === 'error') && data.executionSettled !== true) return;
-  if (nativeAgentSeq !== undefined && (phase === 'end' || phase === 'error')) {
-    this.observeRunTerminal(event, true);
-  }
   const internalManagedHandoffError =
     phase === 'error' && isInternalManagedSubagentHandoffError(data.error);
   if (phase === 'end' || phase === 'error') {
