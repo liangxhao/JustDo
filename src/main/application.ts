@@ -3150,10 +3150,13 @@ if (agentBridgeArgv) {
     });
     if (appShutdown.isQuitting()) return;
 
-    // 注册 localfile:// 自定义协议，用于安全加载本地文件（图片等）
+    // 注册本地文件、媒体和 Markdown 图片的预览协议。
     registerLocalFileProtocol({
-      authorize: authorizeManagedMediaPlaybackRequest,
-      respond: handleManagedMediaPlaybackRequest,
+      gatewayMedia: {
+        authorize: authorizeManagedMediaPlaybackRequest,
+        respond: handleManagedMediaPlaybackRequest,
+      },
+      getMainWindow: () => mainWindow,
     });
 
     // Checkpoint previous desktop receipts; unresolved CLI executions keep

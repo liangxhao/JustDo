@@ -65,12 +65,19 @@ test('preserves UNC media hosts when streaming a file preview', async () => {
   expect(mocks.fetch).toHaveBeenCalledWith('file://server/share/sound%20%231.wav');
 });
 
-test('routes only the gateway media host through one frame-bound network guard', async () => {
+test('guards gateway media and Markdown images with one native request listener', async () => {
   const authorize = vi.fn(() => false);
   const respond = vi.fn(async () => new Response('managed media'));
-  registerLocalFileProtocol({ authorize, respond });
+  const frame = {};
+  const webContents = { id: 7, mainFrame: frame, isDestroyed: () => false };
+  registerLocalFileProtocol({
+    gatewayMedia: { authorize, respond },
+    getMainWindow: () => ({ webContents, isDestroyed: () => false }) as Electron.BrowserWindow,
+  });
   expect(mocks.beforeRequest).toHaveBeenCalledOnce();
-  expect(mocks.beforeRequest.mock.calls[0][0]).toEqual({ urls: ['localmedia://gateway/*'] });
+  expect(mocks.beforeRequest.mock.calls[0][0]).toEqual({
+    urls: ['localmedia://gateway/*', 'markdown-image://remote/*'],
+  });
   const guard = mocks.beforeRequest.mock.calls[0][1];
   const callback = vi.fn();
   guard({ url: 'localmedia://gateway/opaque', webContentsId: 7 }, callback);
@@ -78,6 +85,15 @@ test('routes only the gateway media host through one frame-bound network guard',
   authorize.mockReturnValue(true);
   guard({ url: 'localmedia://gateway/opaque', webContentsId: 7 }, callback);
   expect(callback).toHaveBeenLastCalledWith({ cancel: false });
+
+  const image = { url: 'markdown-image://remote/?url=test', method: 'GET', webContents, frame };
+  guard({ ...image, resourceType: 'image' }, callback);
+  expect(callback).toHaveBeenLastCalledWith({ cancel: false });
+  guard({ ...image, resourceType: 'xhr' }, callback);
+  expect(callback).toHaveBeenLastCalledWith({ cancel: true });
+  guard({ ...image, resourceType: 'image', frame: {} }, callback);
+  expect(callback).toHaveBeenLastCalledWith({ cancel: true });
+
   const handler = mocks.handle.mock.calls.find(call => call[0] === 'localmedia')![1];
   const request = new Request('localmedia://gateway/opaque');
   expect(await (await handler(request)).text()).toBe('managed media');

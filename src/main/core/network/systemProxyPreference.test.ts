@@ -275,6 +275,44 @@ describe('independent browser proxy preferences', () => {
     expect(widget.setProxy).toHaveBeenLastCalledWith({ mode: ProxyMode.DIRECT });
   });
 
+  test('waits for opted-in sessions to clear cached authentication after changing proxy credentials', async () => {
+    const makeSession = () => ({
+      setProxy: vi.fn().mockResolvedValue(undefined),
+      closeAllConnections: vi.fn().mockResolvedValue(undefined),
+      clearAuthCache: vi.fn().mockResolvedValue(undefined),
+    });
+    const imageSession = makeSession();
+    const profileSession = makeSession();
+    const image = imageSession as unknown as Electron.Session;
+    const profile = profileSession as unknown as Electron.Session;
+    const custom = { protocol: ProxyProtocol.HTTP, host: 'proxy.example', port: '8080' };
+    await applyBrowserProxyPreference({
+      browserProxy: { mode: ProxyMode.CUSTOM, custom: { ...custom, username: 'original' } },
+    });
+    await registerBrowserProxySession(image, { clearAuthCacheOnApply: true });
+    await registerBrowserProxySession(profile);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    imageSession.clearAuthCache.mockReturnValueOnce(promise);
+
+    const applied = applyBrowserProxyPreference({
+      browserProxy: { mode: ProxyMode.CUSTOM, custom: { ...custom, username: 'replacement' } },
+    });
+    try {
+      await vi.waitFor(() => expect(imageSession.clearAuthCache).toHaveBeenCalledTimes(2));
+      expect(getBrowserProxySessionState(image).status).toBe('pending');
+      expect(profileSession.clearAuthCache).not.toHaveBeenCalled();
+
+      resolve();
+      await expect(applied).resolves.toBe(true);
+      expect(getBrowserProxySessionState(image).status).toBe('ready');
+    } finally {
+      resolve();
+      await applied;
+      unregisterBrowserProxySession(image);
+      unregisterBrowserProxySession(profile);
+    }
+  });
+
   test('removes a retired widget session before proxy updates and unsubscribes its observer', async () => {
     const widget = {
       setProxy: vi.fn().mockResolvedValue(undefined),

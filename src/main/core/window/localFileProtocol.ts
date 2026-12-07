@@ -5,24 +5,42 @@ import { fileURLToPath } from 'node:url';
 
 import { net, protocol, session } from 'electron';
 
+import { MARKDOWN_IMAGE_ORIGIN, MARKDOWN_IMAGE_SCHEME } from '../../../shared/preview/markdownImage';
+import { authorizeMarkdownImageRequest, handleMarkdownImageRequest } from './markdownImageProtocol';
+
+const MANAGED_MEDIA_ORIGIN = 'localmedia://gateway';
+
 export const registerLocalFileScheme = (): void => {
   protocol.registerSchemesAsPrivileged([
     { scheme: 'localmedia', privileges: { stream: true, standard: true, secure: true } },
+    { scheme: MARKDOWN_IMAGE_SCHEME, privileges: { stream: true, standard: true, secure: true } },
   ]);
 };
 
-export const registerLocalFileProtocol = (gatewayMedia?: {
-  authorize: (details: Electron.OnBeforeRequestListenerDetails) => boolean;
-  respond: (request: Request) => Promise<Response>;
-}): void => {
-  if (gatewayMedia) {
-    // The default app session has no browser-profile WebRequest owner. Install
-    // once with this narrow filter; browser partitions keep their own policies.
+export const registerLocalFileProtocol = ({ gatewayMedia, getMainWindow }: {
+  gatewayMedia?: {
+    authorize: (details: Electron.OnBeforeRequestListenerDetails) => boolean;
+    respond: (request: Request) => Promise<Response>;
+  };
+  getMainWindow?: () => Electron.BrowserWindow | null;
+} = {}): void => {
+  const guardedUrls = [];
+  if (gatewayMedia) guardedUrls.push(`${MANAGED_MEDIA_ORIGIN}/*`);
+  if (getMainWindow) guardedUrls.push(`${MARKDOWN_IMAGE_ORIGIN}/*`);
+  if (guardedUrls.length) {
+    // Electron retains one WebRequest listener per event in the default session.
     session.defaultSession.webRequest.onBeforeRequest(
-      { urls: ['localmedia://gateway/*'] },
-      (details, callback) => callback({ cancel: !gatewayMedia.authorize(details) }),
+      { urls: guardedUrls },
+      (details, callback) => {
+        const allowed = details.url.startsWith(`${MARKDOWN_IMAGE_ORIGIN}/`)
+          ? authorizeMarkdownImageRequest(details, getMainWindow?.() ?? null)
+          : gatewayMedia?.authorize(details);
+        callback({ cancel: !allowed });
+      },
     );
   }
+  if (getMainWindow) protocol.handle(MARKDOWN_IMAGE_SCHEME, handleMarkdownImageRequest);
+
   // Three slashes needed: localfile:///C:/Users/... gives pathname /C:/Users/...
   protocol.handle('localfile', request => {
     const url = new URL(request.url);

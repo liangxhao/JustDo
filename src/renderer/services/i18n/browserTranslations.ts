@@ -328,7 +328,7 @@ export const browserTranslations = {
     browserMessagePage: 'page',
     browserProxySettings: '浏览器代理',
     browserProxyDescription:
-      '适用于侧边栏内置浏览器和聊天可视化卡片；Chrome 和浏览器扩展沿用各自的代理设置。',
+      '适用于侧边栏内置浏览器、Markdown 预览中的远程图片和聊天可视化卡片。Chrome 和浏览器扩展沿用各自的代理设置。',
   },
   en: {
     browserTabCapacityTitle: 'Browser tab limit reached',
@@ -669,6 +669,6 @@ export const browserTranslations = {
     browserMessagePage: 'page',
     browserProxySettings: 'Browser Proxy',
     browserProxyDescription:
-      'Applies to the embedded sidebar browser and chat visualization cards; Chrome and browser extensions use their own proxy settings.',
+      'Applies to the embedded browser, remote images in Markdown previews, and chat visualization cards. Chrome and browser extensions use their own proxy settings.',
   },
 };

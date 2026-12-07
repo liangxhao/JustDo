@@ -66,6 +66,8 @@ ask/auto/full 映射原生 guarded/workspace/full。权限期望先保存产品�
 
 `localfile://` 当前转换成 net.fetch(file://...)，保留文件名转义和 UNC host，只规范化 Windows 盘符分隔符；没有内建 allow-root/token。音视频使用独立 `localmedia://local/` 流式协议，支持单段 Range、MIME 与按范围读取，但没有增加会话根目录或 token 授权。两者都是敏感展示入口，不能描述成通用安全文件服务器；路径准入仍需由上层可信原生媒体/文件动作完成。
 
+`markdown-image://remote/` 只接受主窗口和其登记工作区主框架的图片 GET 请求。Main 校验 HTTP(S) 目标及每次重定向，通过独立浏览器代理会话流式返回图片。上游请求省略站点凭据，代理挑战仅使用匹配的浏览器代理凭据。
+
 ## 6. 插件包与代码信任
 
 解包拒绝 traversal、绝对/别名路径、symlink、特殊文件、重复项和过大展开。目标必须位于精确受管根；删除系统或父 Extension 托管项不能由 UI 任意构造 path 完成。

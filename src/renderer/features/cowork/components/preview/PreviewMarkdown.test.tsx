@@ -142,14 +142,15 @@ describe('PreviewMarkdown', () => {
     });
   });
 
-  test('keeps file-authored markup passive while preserving generated Markdown styles', () => {
+  test('renders remote images and generated styles with sanitized document markup', () => {
     const markdown = [
       '<div class="custom" style="color: red" data-code="plain">Text</div>',
       '<iframe title="Embedded page"></iframe>',
       '<input type="image" src="https://example.invalid/button.png" alt="Image button">',
-      '<img src="https://example.invalid/cover.png" alt="Remote">',
+      '<img src="https://example.invalid/cover.svg#view" onerror="return false" alt="Remote HTML">',
       '<img src="../cover.png" alt="Outside">',
-      '<img src="./assets/cover.png" onerror="return false" alt="Local">',
+      '',
+      '![Remote Markdown](http://images.example.invalid/chart.png?size=2&theme=dark)',
       '',
       '| Right |',
       '| ----: |',
@@ -169,9 +170,18 @@ describe('PreviewMarkdown', () => {
     expect(screen.getByText('Text').getAttributeNames()).toEqual([]);
     expect(container.querySelector('iframe')).toBeNull();
     expect(screen.queryByAltText('Image button')).toBeNull();
-    expect(screen.getByAltText('Remote').getAttribute('src')).toBeNull();
+    const remoteHtmlImage = screen.getByAltText('Remote HTML');
+    const htmlSource = new URL(remoteHtmlImage.getAttribute('src')!);
+    expect(htmlSource.href).toMatch(/^markdown-image:\/\/remote\/\?/u);
+    expect(htmlSource.searchParams.get('url')).toBe('https://example.invalid/cover.svg');
+    expect(htmlSource.hash).toBe('#view');
+    expect(remoteHtmlImage.getAttribute('onerror')).toBeNull();
+    const markdownSource = new URL(screen.getByAltText('Remote Markdown').getAttribute('src')!);
+    expect(markdownSource.href).toMatch(/^markdown-image:\/\/remote\/\?/u);
+    expect(markdownSource.searchParams.get('url')).toBe(
+      'http://images.example.invalid/chart.png?size=2&theme=dark',
+    );
     expect(screen.getByAltText('Outside').getAttribute('src')).toBeNull();
-    expect(screen.getByAltText('Local').getAttribute('onerror')).toBeNull();
     expect(screen.getByRole('columnheader').style.textAlign).toBe('right');
     expect(screen.getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
     expect(container.querySelector('.katex .strut[style]')).toBeTruthy();

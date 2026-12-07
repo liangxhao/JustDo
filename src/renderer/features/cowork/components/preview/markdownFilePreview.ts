@@ -1,4 +1,5 @@
 import { getBrowserLocalFilePath } from '@shared/browser/browserHistory';
+import { toMarkdownImageSource } from '@shared/preview/markdownImage';
 
 import { toSanitizedMarkdownDocumentHtml } from '@/libs/openclaw-chat/components/markdown/markdown';
 
@@ -7,6 +8,9 @@ import { isImageFilePath } from './imageFilePreview';
 const MARKDOWN_DOCUMENT_PARSE_LIMIT = 140_000;
 
 function resolveDocumentReference(filePath: string, reference: string, kind: 'image' | 'link') {
+  const remoteImage = kind === 'image' ? toMarkdownImageSource(reference) : null;
+  if (remoteImage) return remoteImage;
+
   const documentPath = filePath.replace(/\\/gu, '/');
   const windowsDrive = /^[a-z]:\//iu.test(documentPath);
   const unc = documentPath.startsWith('//');
@@ -41,7 +45,7 @@ function resolveDocumentReference(filePath: string, reference: string, kind: 'im
     if (!nativePath) return null;
     if (kind === 'link') return nativePath;
 
-    // Only document-relative image files are loaded automatically.
+    // Local images must resolve beneath the document directory.
     const directory = new URL('.', base);
     return target.pathname.startsWith(directory.pathname) && isImageFilePath(nativePath)
       ? target.href.replace(/^file:/u, 'localfile:')

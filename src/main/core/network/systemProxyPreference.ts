@@ -36,7 +36,10 @@ export interface BrowserProxySessionState {
   status: (typeof BrowserProxyStatus)[keyof typeof BrowserProxyStatus];
 }
 
-type BrowserSessionRegistration = { operation?: Promise<void> };
+type BrowserSessionRegistration = {
+  clearAuthCacheOnApply: boolean;
+  operation?: Promise<void>;
+};
 const dynamicBrowserSessions = new Map<Electron.Session, BrowserSessionRegistration>();
 const browserSessionStates = new WeakMap<Electron.Session, BrowserProxySessionState>();
 const browserSessionObservers = new WeakMap<
@@ -197,6 +200,7 @@ const applyBrowserSession = async (
     (!registration || dynamicBrowserSessions.get(targetSession) === registration);
   try {
     await applyProxyToSessions([targetSession], settings, true);
+    if (registration?.clearAuthCacheOnApply) await targetSession.clearAuthCache();
     if (current())
       updateBrowserSessionState(targetSession, { generation, status: BrowserProxyStatus.READY });
     return current();
@@ -210,11 +214,12 @@ const applyBrowserSession = async (
 
 export const registerBrowserProxySession = async (
   targetSession: Electron.Session,
+  { clearAuthCacheOnApply = false }: { clearAuthCacheOnApply?: boolean } = {},
 ): Promise<void> => {
   // Identity supports memory-only sessions without sharing browser profile storage.
   let registration = dynamicBrowserSessions.get(targetSession);
   if (!registration) {
-    registration = {};
+    registration = { clearAuthCacheOnApply };
     dynamicBrowserSessions.set(targetSession, registration);
   }
   const currentRegistration = registration;
@@ -336,7 +341,7 @@ export const getBrowserProxyPreferenceSignature = (config?: SystemProxySettings)
   });
 };
 
-/** Browser changes only touch guest sessions; they never change the Gateway environment. */
+/** Apply browser proxy changes to the registered browser and preview sessions. */
 export const applyBrowserProxyPreference = (config?: SystemProxySettings): Promise<boolean> => {
   const generation = ++browserProxyGeneration;
   const settings = normalizeProxySettings(config?.browserProxy, ProxyMode.SYSTEM);

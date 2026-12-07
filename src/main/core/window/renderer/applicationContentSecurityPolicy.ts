@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { MARKDOWN_IMAGE_ORIGIN } from '../../../../shared/preview/markdownImage';
+
 export const inlineApplicationScriptHashes = (html: string): string[] =>
   [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu)]
     .filter(match => !/\bsrc\s*=/iu.test(match[1]))
@@ -38,7 +40,7 @@ export const buildApplicationContentSecurityPolicy = ({
     "default-src 'self'",
     `script-src ${scripts.join(' ')}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' blob: data: https: http: localfile:",
+    `img-src 'self' blob: data: https: http: localfile: ${MARKDOWN_IMAGE_ORIGIN}`,
     // Connections use configured Gateway/model endpoints; their native policies apply.
     "connect-src 'self' *",
     "font-src 'self' data:",
