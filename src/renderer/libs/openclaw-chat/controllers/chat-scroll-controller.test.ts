@@ -34,7 +34,149 @@ function host(options: { asyncSmooth?: boolean } = {}) {
   return target;
 }
 
+function animationFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+  let time = performance.now();
+  return {
+    get pending() { return frames.size; },
+    tick(elapsed = 16) {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      time += elapsed;
+      callbacks.forEach(callback => callback(time));
+    },
+  };
+}
+
 describe('ChatScrollController', () => {
+  test('follows a growing answer over multiple frames and yields to scrolling immediately', () => {
+    const frames = animationFrames();
+    const target = host();
+    const controller = new ChatScrollController(vi.fn());
+    controller.connect(target as unknown as HTMLElement);
+
+    target.scrollHeight = 1600;
+    controller.afterRender(1, undefined, true);
+    expect(target.scrollTop).toBe(700);
+    frames.tick();
+    expect(target.scrollTop).toBeGreaterThan(700);
+    expect(target.scrollTop).toBeLessThan(1300);
+    const intermediate = target.scrollTop;
+
+    target.scrollHeight = 1900;
+    controller.afterRender(2); // Terminal layout commits while the answer is moving.
+    expect(target.scrollTop).toBe(intermediate);
+    for (let count = 0; count < 30 && frames.pending; count += 1) frames.tick();
+    expect(target.scrollTop).toBe(1600);
+    expect(controller.state.mode).toBe('follow');
+
+    target.scrollHeight = 2400;
+    controller.afterRender(3, undefined, true);
+    target.emit('wheel', new WheelEvent('wheel', { deltaY: 50 }));
+    frames.tick();
+    expect(target.scrollTop).toBe(1600);
+    expect(controller.state.mode).toBe('paused');
+    controller.disconnect();
+  });
+
+  test.each([[8, 75], [16, 150], [150, 150]])(
+    'bounds travel for consecutive large bursts when frames are %i ms apart', (interval, limit) => {
+      const frames = animationFrames();
+      const target = host();
+      const controller = new ChatScrollController(vi.fn());
+      controller.connect(target as unknown as HTMLElement);
+      target.scrollHeight = 16_000;
+      controller.afterRender(1, undefined, true);
+
+      for (let count = 0; count < 350 && frames.pending; count += 1) {
+        if (count === 4) {
+          target.scrollHeight = 23_000;
+          controller.afterRender(2, undefined, true);
+        }
+        const previous = target.scrollTop;
+        frames.tick(interval);
+        expect(target.scrollTop - previous).toBeLessThanOrEqual(limit);
+        expect(target.scrollTop).toBeGreaterThan(previous);
+      }
+      expect(target.scrollTop).toBe(22_700);
+      expect(frames.pending).toBe(0);
+      controller.disconnect();
+    },
+  );
+
+  test('keeps following when a render clamps the scroll position before growing again', () => {
+    const frames = animationFrames();
+    const target = host();
+    const controller = new ChatScrollController(vi.fn());
+    controller.connect(target as unknown as HTMLElement);
+    controller.beforeRender();
+    target.scrollTop = 674; // Chromium clamped to an intermediate layout in this commit.
+    target.scrollHeight = 1_600;
+    controller.afterRender(1, undefined, true);
+    target.emitScroll();
+
+    expect(controller.state.mode).toBe('follow');
+    frames.tick();
+    expect(target.scrollTop).toBeGreaterThan(674);
+
+    controller.disconnect();
+  });
+
+  test.each(['before starting', 'between frames'] as const)(
+    'honors native user movement with a scroll event still queued %s', timing => {
+      const frames = animationFrames();
+      const target = host();
+      const controller = new ChatScrollController(vi.fn());
+      controller.connect(target as unknown as HTMLElement);
+      if (timing === 'between frames') {
+        target.scrollHeight = 1_600;
+        controller.afterRender(1, undefined, true);
+        frames.tick();
+      }
+      target.scrollTop -= 45;
+      const manualPosition = target.scrollTop;
+      if (timing === 'before starting') {
+        controller.beforeRender();
+        target.scrollHeight = 1_600;
+        controller.afterRender(1, undefined, true);
+      }
+      frames.tick();
+      frames.tick();
+      expect(controller.state.mode).toBe('paused');
+      expect(target.scrollTop).toBe(manualPosition);
+      expect(frames.pending).toBe(0);
+      controller.disconnect();
+    },
+  );
+
+  test('keeps layout-owned scroll through a commit that retires follow motion', () => {
+    const frames = animationFrames();
+    const target = host();
+    const controller = new ChatScrollController(vi.fn());
+    controller.connect(target as unknown as HTMLElement);
+    target.scrollHeight = 1_600;
+    controller.afterRender(1, undefined, true);
+    frames.tick();
+
+    controller.beforeRender();
+    controller.cancelFollowMotion(); // The first authoritative history replaces the current layout.
+    target.scrollTop = 650;
+    target.scrollHeight = 2_000;
+    controller.afterRender(2);
+    target.emitScroll();
+
+    expect(controller.state.mode).toBe('follow');
+    expect(target.scrollTop).toBeGreaterThan(650);
+    expect(frames.pending).toBe(0);
+    controller.disconnect();
+  });
+
   function scrollbarHost(
     onNearTop?: () => boolean | void,
     onNearBottom?: () => boolean,
@@ -150,6 +292,49 @@ describe('ChatScrollController', () => {
 
       expect(target.scrollTop).toBe(match === 'exact' ? 575 : 400);
       expect(controller.state.mode).toBe('paused');
+      controller.disconnect();
+      target.remove();
+    },
+  );
+
+  test.each([
+    { approved: true, alreadyMoving: true },
+    { approved: true, alreadyMoving: false },
+    { approved: false, alreadyMoving: true },
+  ])(
+    'anchors exact history across subsequent batches (approved: $approved, already moving: $alreadyMoving)',
+    ({ approved, alreadyMoving }) => {
+      const { target, controller } = scrollbarHost(undefined, undefined, 400);
+      const content = document.createElement('div');
+      content.className = 'chat-container';
+      target.attachShadow({ mode: 'open' }).append(content);
+      document.body.append(target);
+      const live = document.createElement('div');
+      live.className = 'chat-group chat-group--assistant chat-group--content';
+      live.dataset.groupKey = 'live-answer';
+      live.dataset.readingAnchor = 'session:answer';
+      live.getBoundingClientRect = () => new DOMRect(0, 75, 500, 180);
+      content.append(live);
+      Object.defineProperty(target, 'scrollHeight', { value: 1600 });
+      if (alreadyMoving) controller.afterRender(1, undefined, true);
+      controller.beforeRender(!alreadyMoving);
+      expect(controller.liveReadingAnchors).toEqual([{ key: 'session:answer', displayKey: 'live-answer' }]);
+      expect(controller.followsHistoryTail).toBe(false);
+
+      const persisted = document.createElement('div');
+      persisted.dataset.historyKey = 'persisted-answer';
+      persisted.dataset.readingAnchor = 'session:answer';
+      let answerPosition = 650;
+      persisted.getBoundingClientRect = () => new DOMRect(0, answerPosition - target.scrollTop, 500, 180);
+      content.replaceChildren(persisted);
+      controller.afterRender(2, approved ? 'persisted-answer' : undefined, true);
+      expect(target.scrollTop).toBe(approved ? 575 : 400);
+
+      controller.beforeRender();
+      answerPosition += 180; // A later history batch is inserted above the answer.
+      controller.afterRender(3);
+      expect(target.scrollTop).toBe(approved ? 755 : 400);
+      expect(controller.state.mode).toBe('follow');
       controller.disconnect();
       target.remove();
     },
@@ -394,6 +579,48 @@ describe('ChatScrollController', () => {
     inner.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true, composed: true }),
     );
+    expect(controller.state.mode).toBe('paused');
+    controller.disconnect();
+  });
+
+  test('interrupts follow for keyboard scrolling but lets Space activate a disclosure', () => {
+    const frames = animationFrames();
+    const { target, controller } = scrollbarHost();
+    const button = document.createElement('button');
+    target.attachShadow({ mode: 'open' }).append(button);
+    Object.defineProperty(target, 'scrollHeight', { value: 1_800 });
+    controller.afterRender(1, undefined, true);
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, composed: true }));
+    expect(controller.state.mode).toBe('follow');
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', shiftKey: true }));
+    frames.tick();
+    expect(target.scrollTop).toBe(700);
+    expect(controller.state.mode).toBe('paused');
+    controller.disconnect();
+  });
+
+  test('takes over on a sequence of small touch movements and ignores a pinch', () => {
+    const frames = animationFrames();
+    const target = host();
+    const controller = new ChatScrollController(vi.fn());
+    controller.connect(target as unknown as HTMLElement);
+    const touch = (type: string, ...positions: number[]) =>
+      target.emit(type, Object.assign(new Event(type), {
+        touches: positions.map(clientY => ({ clientY })),
+      }));
+    target.scrollHeight = 1_800;
+    controller.afterRender(1, undefined, true);
+    touch('touchstart', 100, 140);
+    touch('touchmove', 103, 126);
+    expect(controller.state.mode).toBe('follow');
+    touch('touchend');
+    touch('touchstart', 100);
+    touch('touchmove', 103);
+    touch('touchmove', 106);
+    expect(controller.state.mode).toBe('follow');
+    touch('touchmove', 109);
+    frames.tick();
+    expect(target.scrollTop).toBe(700);
     expect(controller.state.mode).toBe('paused');
     controller.disconnect();
   });

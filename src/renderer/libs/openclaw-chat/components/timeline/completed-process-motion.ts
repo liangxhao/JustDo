@@ -314,6 +314,15 @@ export class CompletedProcessMotion {
         if (group.kind === 'completed-process') this.continueAnswerHandoff(group, details);
         continue;
       }
+      if (group.kind === 'completed-process' && !details.matches(':focus-within') &&
+          bounds.some(bound => bound.visible && !bound.element.isConnected &&
+            bound.element.matches('.chat-group--timeline'))) {
+        // The new trigger becomes readable in place while the old process box folds.
+        details.querySelector('.completed-process__trigger')?.animate?.(
+          [{ opacity: 0.45 }, { opacity: 1 }],
+          { duration: 180, easing: 'ease-out' },
+        );
+      }
       const extent = Math.max(...bounds.map(bound => bound.bottom)) -
         Math.min(...bounds.map(bound => bound.top));
       this.stop(group);

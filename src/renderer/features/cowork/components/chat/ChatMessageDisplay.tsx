@@ -3,7 +3,7 @@ import '@/libs/openclaw-chat/components/justdo-chat';
 import type { SessionExecutionStart, SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
 import { useEffect, useRef } from 'react';
 
-import type { JustDoChatElement } from '@/libs/openclaw-chat/components/justdo-chat';
+import type { DirectReplyIdentity, JustDoChatElement } from '@/libs/openclaw-chat/components/justdo-chat';
 import type { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
 import type { AssistantTurn } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import type { GatewayMessage, UserMessageHistoryAction } from '@/libs/openclaw-chat/types';
@@ -18,6 +18,7 @@ interface ChatMessageDisplayProps {
   gatewayMessages?: GatewayMessage[];
   isStreaming?: boolean;
   activeTurn?: AssistantTurn | null;
+  directReply?: DirectReplyIdentity;
   fullWidth?: boolean;
   assistantName?: string;
   assistantId?: string;
@@ -62,6 +63,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
   gatewayMessages,
   isStreaming = false,
   activeTurn = null,
+  directReply,
   fullWidth = false,
   assistantName,
   assistantId = '',
@@ -134,6 +136,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
     const chat = chatRef.current;
     if (!chat) return;
     chat.controller = controller;
+    chat.directReply = controller ? undefined : directReply;
     if (!controller) {
       chat.messages = gatewayMessages ?? [];
       chat.isStreaming = isStreaming;
@@ -171,6 +174,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
     gatewayMessages,
     isStreaming,
     activeTurn,
+    directReply,
     processSummariesExpanded,
     workingDirectory,
     openFile,

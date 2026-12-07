@@ -268,6 +268,16 @@ function gatewayMessageRunId(message: GatewayMessage | undefined): string | null
   return null;
 }
 
+/** A caller-owned live reply and its replacement row in a direct-property chat. */
+export interface DirectReplyIdentity {
+  runId: string;
+  messageId: string;
+}
+
+function directReplyReadingAnchor(reply: DirectReplyIdentity): string {
+  return JSON.stringify(['direct-reply', reply.runId, reply.messageId]);
+}
+
 function latestUserMessage(messages: readonly GatewayMessage[]): GatewayMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -307,6 +317,9 @@ export class JustDoChatElement extends LitElement {
 
   @property({ type: Boolean, attribute: false })
   declare isStreaming: boolean;
+
+  @property({ attribute: false })
+  declare directReply: DirectReplyIdentity | undefined;
 
   @property({ attribute: false })
   declare subagentActivity: SessionSubagentActivity | undefined;
@@ -444,6 +457,13 @@ export class JustDoChatElement extends LitElement {
   );
   private readonly historyViewports = new Map<string, HistoryViewportHandle>();
   private historyReadingHandoffKey?: string;
+  private directLiveReadingAnchor?: { rowKey: string; anchor: string };
+  private followPresentation?: {
+    scope: string | null;
+    historyReady: boolean;
+    hasLiveOutput: boolean;
+    smoothGrowth: boolean;
+  };
   private readonly processViewportLayouts = new Map<string, HistoryViewportWindow>();
   private historyPresentationRows: readonly VisibleTimelineRow[] = [];
   private readonly historyProcessIdentity = new HistoryProcessIdentity();
@@ -606,6 +626,8 @@ export class JustDoChatElement extends LitElement {
 
   set controller(ctrl: ChatController | null) {
     if (this._controller === ctrl) return;
+    this.chatScrollController.cancelFollowMotion();
+    this.followPresentation = undefined;
     this.toolImageReaderScope = undefined;
     this.historyOwnerRevision += 1;
     this.processViewportLayouts.clear();
@@ -861,6 +883,7 @@ export class JustDoChatElement extends LitElement {
   render(): TemplateResult {
     this.historyPresentationRows = [];
     this.historyReadingHandoffKey = undefined;
+    this.directLiveReadingAnchor = undefined;
     this.retryCountdownAt = undefined;
     // Use controller state if available, otherwise use direct properties
     const ctrl = this._controller;
@@ -1166,6 +1189,21 @@ export class JustDoChatElement extends LitElement {
           historyGeneration: ctrl?.state.transcript.historyGeneration ?? 0,
         }),
       );
+      this.syncFollowPresentation(ctrl ? this.processMotionScope : 'direct',
+        !timelineView.followingRows?.length &&
+        (isStreaming || activeTurn?.status === 'running' || timelineView.activeRows.some(({ item }) =>
+          item.kind === 'content' && item.item.preambleItemId === undefined)));
+      if (!ctrl && this.directReply) {
+        const bodies = timelineView.activeRows.flatMap(({ item }) =>
+          item.kind === 'content' && item.item.preambleItemId === undefined ? [item] : []);
+        // The direct host supplies one final body for this run. Only a
+        // single visible body has an unambiguous anchor in that projection.
+        if (bodies.length === 1 && bodies[0].nativeRunId === this.directReply.runId) {
+          this.directLiveReadingAnchor = {
+            rowKey: bodies[0].key, anchor: directReplyReadingAnchor(this.directReply),
+          };
+        }
+      }
       const historyReadingHandoff = this.resolveHistoryAnswerHandoffs(timelineView);
       this.historyReadingHandoffKey = historyReadingHandoff?.key;
       return html`
@@ -1270,6 +1308,7 @@ export class JustDoChatElement extends LitElement {
 
     // Direct-property mode remains for standalone consumers without a controller.
     const stream = this.stream;
+    this.syncFollowPresentation('direct', Boolean(isStreaming || stream));
 
     if (!isStreaming && !stream) {
       const historyTimeline = getHistoryTimeline();
@@ -1283,11 +1322,15 @@ export class JustDoChatElement extends LitElement {
         [],
         'direct',
       );
+      const historyHandoff = this.directReply
+        ? this.resolveHistoryAnswerHandoffs({ activeRows: [], persistedRows: visibleRows })
+        : undefined;
+      this.historyReadingHandoffKey = historyHandoff?.key;
       return html`
         <div class="chat-shell">
           ${this.renderMinimap(minimapPrefix, minimapTail)}
           <div class="chat-container" role="log">
-            ${this.renderPersistedRows(visibleRows)}
+            ${this.renderPersistedRows(visibleRows, 'history', historyHandoff)}
             ${checkingHydration
               ? renderReadingIndicatorGroup({ label: i18nService.t('coworkErrorRetryChecking') })
               : nothing}
@@ -1324,6 +1367,23 @@ export class JustDoChatElement extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  private syncFollowPresentation(scope: string | null, hasLiveOutput: boolean): void {
+    const previous = this.followPresentation?.scope === scope ? this.followPresentation : undefined;
+    const state = this._controller?.state;
+    const historyReady = state?.initialHistoryReady === true && !state.historyReadFailed &&
+      state.transcript.historySource === 'gateway';
+    const continuing = previous !== undefined && (!historyReady || previous.historyReady);
+    if (!continuing) this.chatScrollController.cancelFollowMotion();
+    // Follow the rendered height across the last live commit and its final
+    // replacement. Text lengths cannot tell whether the layout has grown.
+    this.followPresentation = {
+      scope,
+      historyReady: historyReady || previous?.historyReady === true,
+      hasLiveOutput,
+      smoothGrowth: continuing && (previous.hasLiveOutput || hasLiveOutput),
+    };
   }
 
   connectedCallback(): void {
@@ -1380,6 +1440,7 @@ export class JustDoChatElement extends LitElement {
     this.messageThemeObserver?.disconnect();
     this.messageThemeObserver = null;
     this.chatScrollController.disconnect();
+    this.followPresentation = undefined;
     this.scrollbarRenderDeferred = false;
     this.scrollbarDeferredProperties.clear();
     for (const resolve of this.scrollbarRenderWaiters.splice(0)) resolve();
@@ -1508,7 +1569,13 @@ export class JustDoChatElement extends LitElement {
       this.processSummaryTakeoverTracker.clear();
       this.collapsedProcessSummaryTakeoverTracker.clear();
     }
-    this.chatScrollController.beforeRender();
+    const ctrl = this._controller;
+    const historyMayTakeOver = this.followPresentation?.hasLiveOutput === true &&
+      this.chatScrollController.state.mode === 'follow' && (ctrl
+        ? ctrl.state.transcript.activeTurn?.status !== 'running' ||
+          this.messagesForPerspective(ctrl.getLoadedMessages() as GatewayMessage[]) !== this.retryHistorySource
+        : Boolean(this.directReply && !this.activeTurn && !this.isStreaming));
+    this.chatScrollController.beforeRender(historyMayTakeOver);
   }
 
   protected updated(changedProperties?: Map<string | number | symbol, unknown>): void {
@@ -1550,7 +1617,9 @@ export class JustDoChatElement extends LitElement {
     this.restoreCompletedProcessFocus();
     this.completedProcessMotion.afterRender();
     this.workingTailMotion.afterRender(this.renderRoot);
-    this.chatScrollController.afterRender(transcriptRevision, this.historyReadingHandoffKey);
+    this.chatScrollController.afterRender(
+      transcriptRevision, this.historyReadingHandoffKey, this.followPresentation?.smoothGrowth,
+    );
     this.syncScrollIndicator();
     this.scheduleEditDiffMonacoSync();
     if (changedProperties?.has('searchQuery') || changedProperties?.has('searchCaseSensitive')) {
@@ -2800,7 +2869,9 @@ export class JustDoChatElement extends LitElement {
     return read;
   }
 
-  private resolveHistoryAnswerHandoffs(view: IncrementalTimelineView): HistoryAnswerMatch | undefined {
+  private resolveHistoryAnswerHandoffs(
+    view: Pick<IncrementalTimelineView, 'activeRows' | 'persistedRows' | 'followingRows'>,
+  ): HistoryAnswerMatch | undefined {
     const reading = this.chatScrollController.liveReadingAnchors;
     const animating = this.completedProcessMotion.pendingAnswerHandoffs;
     const workingTail = this.workingTailMotion.pendingAnswerHandoff;
@@ -2847,20 +2918,21 @@ export class JustDoChatElement extends LitElement {
     }
     const isAvailable = (match: HistoryAnswerMatch): boolean =>
       !match.enclosingProcess || this.completedProcessExpanded(match.enclosingProcess);
+    let workingTailMatch: HistoryAnswerMatch | undefined;
+    if (workingTail && !liveKeys.has(workingTail.displayKey) && !view.followingRows?.length) {
+      const match = matches.get(workingTail.key);
+      if (match && !match.enclosingProcess) {
+        this.workingTailMotion.approveHistoryAnswer(match.key);
+        workingTailMatch = match;
+      }
+    }
     if (retainedMatch && isAvailable(retainedMatch)) return retainedMatch;
     for (const anchor of reading) {
       if (liveKeys.has(anchor.displayKey)) continue;
       const match = matches.get(anchor.key);
       if (match && isAvailable(match)) return match;
     }
-    if (workingTail && !liveKeys.has(workingTail.displayKey) && !view.followingRows?.length) {
-      const match = matches.get(workingTail.key);
-      if (match && !match.enclosingProcess) {
-        this.workingTailMotion.approveHistoryAnswer(match.key);
-        return match;
-      }
-    }
-    return undefined;
+    return workingTailMatch;
   }
 
   private renderPersistedRows(
@@ -2942,7 +3014,7 @@ export class JustDoChatElement extends LitElement {
       host: this,
       scope: JSON.stringify([this.processSummarySessionIdentity ?? 'direct',
         this._controller?.state.client?.generation ?? 0, this.historyOwnerRevision, name]),
-      follow: () => isMainHistory && this.chatScrollController.state.mode === 'follow',
+      follow: () => isMainHistory && this.chatScrollController.followsHistoryTail,
       readingAnchorKey,
       estimatedRowHeight: isMainHistory ? undefined : PROCESS_ROW_ESTIMATE_PX,
       retainedLayouts: isMainHistory ? undefined : this.processViewportLayouts,
@@ -3010,8 +3082,13 @@ export class JustDoChatElement extends LitElement {
   }
 
   private historyAnswerAnchor(message: GatewayMessage): string | undefined {
-    if (!openClawEntryId(message) || message.role !== 'assistant' || isFailedRunMessage(message) ||
+    if (message.role !== 'assistant' || isFailedRunMessage(message) ||
       message.phase === 'commentary' || message.channel === 'commentary') return;
+    if (!this._controller && this.directReply && message.id === this.directReply.messageId &&
+        gatewayMessageRunId(message) === this.directReply.runId) {
+      return directReplyReadingAnchor(this.directReply);
+    }
+    if (!openClawEntryId(message)) return;
     const delivery = message.openclawDelivery as { messageScopeId?: unknown } | undefined;
     return this.assistantReadingAnchor(message.__openclaw?.runId ?? message.runId, delivery?.messageScopeId);
   }
@@ -3238,7 +3315,9 @@ export class JustDoChatElement extends LitElement {
         readToolImage: this.readToolImages(),
         withinCompletedProcess,
         readingAnchor: item.kind === 'content' && item.item.preambleItemId === undefined
-          ? this.assistantReadingAnchor(item.nativeRunId, item.item.assistantTextScopeId)
+          ? this.directLiveReadingAnchor?.rowKey === item.key
+            ? this.directLiveReadingAnchor.anchor
+            : this.assistantReadingAnchor(item.nativeRunId, item.item.assistantTextScopeId)
           : undefined,
         onProcessSummaryRender: item.kind === 'process-summary' && !withinCompletedProcess
           ? this.completedProcessMotion.ref(item, expanded)

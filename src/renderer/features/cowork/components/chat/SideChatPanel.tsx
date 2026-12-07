@@ -36,6 +36,10 @@ interface SideChatPanelProps {
   workingDirectory?: string;
 }
 
+function sideReplyId(runId: string): string {
+  return `${runId}:assistant`;
+}
+
 const SideChatPanel = ({
   assistantName,
   disabled = false,
@@ -51,8 +55,14 @@ const SideChatPanel = ({
   const ownerWindow = useOwnerWindow();
   const inputRef = useRef<CoworkPromptInputRef>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const pending = messages.some(message => message.status === 'pending');
   const pendingMessage = messages.find(message => message.status === 'pending');
+  const pending = pendingMessage !== undefined;
+  const latestMessage = messages[messages.length - 1];
+  const replyRunId = pendingMessage?.runId ??
+    (latestMessage?.status === 'complete' ? latestMessage.runId : undefined);
+  const directReply = useMemo(() => replyRunId
+    ? { runId: replyRunId, messageId: sideReplyId(replyRunId) }
+    : undefined, [replyRunId]);
   const activeTurn = useMemo(() => {
     const turn = pendingMessage?.activeTurn;
     if (!turn) return null;
@@ -71,7 +81,7 @@ const SideChatPanel = ({
         };
         if (message.status === 'pending') return [userMessage];
         const assistantMessage: GatewayMessage = {
-          id: `${message.runId}:assistant`,
+          id: sideReplyId(message.runId),
           role: 'assistant',
           content: message.answer ?? '',
           timestamp: message.answeredAt ?? message.askedAt,
@@ -138,6 +148,7 @@ const SideChatPanel = ({
           gatewayMessages={gatewayMessages}
           isStreaming={pending}
           activeTurn={activeTurn}
+          directReply={directReply}
           assistantName={assistantName}
           runTimings={runTimings}
           workingDirectory={workingDirectory}

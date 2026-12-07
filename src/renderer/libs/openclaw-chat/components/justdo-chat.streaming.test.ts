@@ -41,7 +41,7 @@ function notifyController(controller: ChatController): void {
 
 function createAnimationFrameHarness(): {
   drain: (chat: JustDoChatElement, afterFrame?: () => void) => Promise<void>;
-  runNext: (chat: JustDoChatElement) => Promise<void>;
+  runNext: (chat: JustDoChatElement, timestamp?: number) => Promise<void>;
 } {
   const callbacks = new Map<number, FrameRequestCallback>();
   let nextId = 1;
@@ -52,12 +52,12 @@ function createAnimationFrameHarness(): {
   });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => callbacks.delete(id));
 
-  const runNext = async (chat: JustDoChatElement): Promise<void> => {
+  const runNext = async (chat: JustDoChatElement, timestamp = performance.now()): Promise<void> => {
     const next = callbacks.entries().next().value as [number, FrameRequestCallback] | undefined;
     expect(next).toBeDefined();
     if (!next) return;
     callbacks.delete(next[0]);
-    next[1](performance.now());
+    next[1](timestamp);
     await chat.updateComplete;
   };
 
@@ -77,6 +77,19 @@ function assistantText(chat: JustDoChatElement): string {
   return (
     chat.shadowRoot?.querySelector<HTMLElement>('.chat-bubble__text')?.textContent?.trim() ?? ''
   );
+}
+
+function mockScrollLayout(chat: JustDoChatElement, contentHeight: () => number): void {
+  const viewportHeight = 400;
+  let scrollTop = 0;
+  Object.defineProperties(chat, {
+    clientHeight: { value: viewportHeight },
+    scrollHeight: { get: () => viewportHeight + contentHeight() },
+    scrollTop: {
+      get: () => scrollTop,
+      set: (value: number) => { scrollTop = Math.max(0, Math.min(value, contentHeight())); },
+    },
+  });
 }
 
 function prepareController(sessionKey = 'agent:main:justdo:streaming-test'): ChatController {
@@ -1579,34 +1592,253 @@ describe('justdo-chat assistant stream rendering', () => {
     expect(footer?.textContent).not.toContain('previous-provider/previous-model');
   });
 
-  test.each(['agent', 'chat'] as const)(
-    'renders a large %s snapshot on the first frame before final',
-    async source => {
+  test.each([
+    { source: 'agent', finish: false },
+    { source: 'chat', finish: false },
+    { source: 'agent', finish: true },
+  ] as const)(
+    'renders a large $source snapshot on the first commit without jumping (same-frame final: $finish)',
+    async ({ source, finish }) => {
       const frames = createAnimationFrameHarness();
       const controller = prepareController();
       const handleEvent = gatewayEventHandler(controller);
       const chat = document.createElement('justdo-chat') as JustDoChatElement;
+      mockScrollLayout(chat, () => assistantText(chat).length > 50 ? 1000 : 0);
       chat.controller = controller;
       document.body.append(chat);
       await chat.updateComplete;
       await frames.drain(chat);
+      const payload = { sessionKey: controller.state.sessionKey, runId: 'run-1' };
+      if (finish) {
+        handleEvent({ event: 'agent', payload: {
+          ...payload, seq: 1, stream: 'assistant', data: { text: '及' },
+        } });
+        await frames.drain(chat);
+      }
+      const previousTop = chat.scrollTop;
       const text = '及时显示正文。'.repeat(600);
       handleEvent({
         event: source,
         payload: {
-          sessionKey: controller.state.sessionKey,
-          runId: 'run-1',
-          seq: 1,
+          ...payload,
+          seq: finish ? 2 : 1,
           ...(source === 'agent'
             ? { stream: 'assistant', data: { text } }
             : { state: 'delta', message: { role: 'assistant', content: text } }),
         },
       });
-      await frames.runNext(chat);
+      if (finish) {
+        handleEvent({ event: 'chat', payload: {
+          ...payload, state: 'final', message: { role: 'assistant', content: text },
+        } });
+        await chat.updateComplete;
+      } else {
+        await frames.runNext(chat);
+      }
       expect(assistantText(chat)).toBe(text);
-      expect(controller.state.transcript.activeTurn?.status).toBe('running');
+      expect(chat.scrollTop).toBe(previousTop);
+      expect(controller.state.transcript.activeTurn?.status).toBe(finish ? 'final' : 'running');
     },
   );
+
+  test('follows the layout growth of a same-length native Markdown replacement', async () => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    mockScrollLayout(chat, () => 24 * (chat.shadowRoot?.querySelectorAll('.chat-bubble__text p').length ?? 0));
+    chat.controller = controller;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const handleEvent = gatewayEventHandler(controller);
+    const before = '检查已完成。  '.repeat(100).trimEnd();
+    const after = before.replaceAll('  ', '\n\n');
+    const snapshot = (seq: number, text: string) => handleEvent({
+      event: 'agent',
+      payload: { sessionKey: controller.state.sessionKey, runId: 'replace-layout', seq,
+        stream: 'assistant', data: { itemId: 'report', text, replace: true } },
+    });
+    snapshot(1, before);
+    await frames.drain(chat);
+    const previousTop = chat.scrollTop;
+
+    snapshot(2, after);
+    await frames.runNext(chat);
+
+    expect(chat.shadowRoot?.querySelectorAll('.chat-bubble__text p').length).toBeGreaterThan(50);
+    expect(chat.scrollTop).toBe(previousTop);
+  });
+
+  test('eases a large reply first displayed by native history after final', async () => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    const sessionKey = controller.state.sessionKey;
+    const sessionId = 'native-session';
+    controller.state.currentSessionId = sessionId;
+    controller.state.transcript.sessionId = sessionId;
+    controller.state.transcript.historySource = 'gateway';
+    controller.state.initialHistoryReady = true;
+    const historyRequest = vi.fn();
+    controller.state.client = { request: historyRequest, stop: vi.fn() } as never;
+    controller.state.connected = true;
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    mockScrollLayout(chat, () => assistantText(chat).length > 50 ? 1000 : 0);
+    chat.controller = controller;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const handleEvent = gatewayEventHandler(controller);
+    const owner = { sessionKey, sessionId, runId: 'report-run' };
+    const scope = { id: 'answer-scope' };
+    handleEvent({ event: 'agent', payload: { ...owner, seq: 1, stream: 'assistant',
+      data: { itemId: 'report', assistantTextScope: scope, text: '检查' } } });
+    await frames.drain(chat);
+    expect(assistantText(chat)).toBe('检查');
+
+    const finalText = '检查已完成。'.repeat(600);
+    const message = { role: 'assistant', content: finalText, stopReason: 'stop',
+      openclawDelivery: { messageScopeId: scope.id },
+      __openclaw: { id: 'report-entry', seq: 1, runId: owner.runId } };
+    historyRequest.mockResolvedValue({ sessionId, messages: [message] });
+    handleEvent({ event: 'chat', payload: { ...owner, state: 'final' } });
+    await chat.updateComplete;
+    expect(chat.shadowRoot?.querySelector('[data-entry-id="report-entry"]')).toBeNull();
+    await controller.loadHistory(true);
+    await chat.updateComplete;
+
+    expect(chat.shadowRoot?.querySelector('[data-entry-id="report-entry"]')?.textContent)
+      .toContain(finalText);
+    expect(chat.shadowRoot?.querySelectorAll('.chat-bubble__text')).toHaveLength(1);
+    expect(chat.scrollTop).toBe(0);
+  });
+
+  test('opens the first authoritative history at the end of an already running session', async () => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    const sessionKey = controller.state.sessionKey;
+    const sessionId = 'native-running';
+    const runId = 'running-report';
+    const startedAt = Date.now();
+    controller.state.currentSessionId = sessionId;
+    controller.state.transcript.sessionId = sessionId;
+    controller.state.connected = true;
+    controller.state.chatSending = true;
+    controller.state.chatRunId = runId;
+    beginAssistantTurn(controller.state.transcript, { runId, sessionId, startedAt }, {
+      now: Date.now, createId: () => 'running',
+    });
+    const history = {
+      sessionId,
+      sessionInfo: { key: sessionKey, sessionId, hasActiveRun: true, activeRunIds: [runId] },
+      inFlightRun: { runId, startedAt, events: [] },
+      messages: [
+        { role: 'assistant', content: '已完成的上一轮历史。'.repeat(300), timestamp: startedAt - 1000,
+          __openclaw: { id: 'older-answer', seq: 1, runId: 'older-run' } },
+        { role: 'user', content: '继续整理', timestamp: startedAt,
+          __openclaw: { id: 'current-input', seq: 2, runId } },
+      ],
+    };
+    controller.state.client = { request: vi.fn(async () => history), stop: vi.fn() } as never;
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    mockScrollLayout(chat, () => chat.shadowRoot?.querySelector('[data-entry-id="older-answer"]') ? 1600 : 0);
+    chat.controller = controller;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+    const generation = controller.state.transcript.historyGeneration;
+
+    await controller.loadHistory();
+    await chat.updateComplete;
+
+    expect(controller.state.initialHistoryReady).toBe(true);
+    expect(controller.state.transcript.historyGeneration).toBe(generation);
+    expect(controller.state.transcript.activeTurn?.runId).toBe(runId);
+    expect(chat.shadowRoot?.querySelector('[data-entry-id="older-answer"]')).not.toBeNull();
+    expect(chat.scrollTop).toBe(1600);
+  });
+
+  test('smoothly follows a side reply first shown at completion', async () => {
+    const frames = createAnimationFrameHarness();
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    mockScrollLayout(chat, () => chat.shadowRoot?.textContent?.includes('唯一的结尾。') ? 1000 : 0);
+    const runId = 'side-report';
+    const prompt = { id: runId + ':user', role: 'user', content: '总结一下', __openclaw: { runId } };
+    chat.messages = [prompt];
+    chat.isStreaming = true;
+    document.body.append(chat);
+    await chat.updateComplete;
+    await frames.drain(chat);
+
+    const finalText = '这是一段很长的回复。'.repeat(100) + '唯一的结尾。';
+    chat.messages = [prompt, { id: runId + ':assistant', role: 'assistant', content: finalText,
+      __openclaw: { runId } }];
+    chat.isStreaming = false;
+    await chat.updateComplete;
+
+    expect(chat.shadowRoot?.querySelector('.chat-history-row .chat-group--assistant .chat-bubble__text')?.textContent)
+      .toContain(finalText);
+    expect(chat.scrollTop).toBe(0);
+  });
+
+  test('keeps the visible side reply in place as completion removes the live process rows', async () => {
+    const frames = createAnimationFrameHarness();
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    const runId = 'side-report';
+    const rowKey = 'live-side-answer';
+    const messageId = 'provided-by-the-side-host';
+    const prompt = { id: 'side-user', role: 'user', content: '总结一下', __openclaw: { runId } };
+    chat.messages = [prompt];
+    chat.directReply = { runId, messageId };
+    chat.isStreaming = true;
+    const text = '这是一段很长的回复。'.repeat(100) + '唯一的结尾。';
+    mockScrollLayout(chat, () => chat.shadowRoot?.textContent?.includes('唯一的结尾。') ? 1000 : 0);
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    const answerBounds = (position: number) => new DOMRect(0, position - chat.scrollTop, 500, 1000);
+    const checked = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.dataset.groupKey === rowKey) return answerBounds(160);
+        if (this.matches('.chat-history-row[data-reading-anchor]')) return answerBounds(48);
+        return measure.call(this);
+      },
+    );
+    try {
+      document.body.append(chat);
+      await chat.updateComplete;
+      await frames.drain(chat);
+      const turn = beginAssistantTurn(createChatTranscriptState('agent:main:side-chat', 'native-side'), {
+        runId, startedAt: 1,
+      }, { now: () => 1, createId: () => 'side-turn' });
+      turn.items.push(
+        { id: 'side-process', type: 'thinking', status: 'completed', runId, text: '核对报告',
+          firstSeq: 1, lastSeq: 1, startedAt: 1, updatedAt: 1 },
+        { id: rowKey, type: 'content', status: 'streaming', runId, text, sourceMode: 'delta',
+          firstSeq: 2, lastSeq: 2, startedAt: 1, updatedAt: 1 },
+      );
+      chat.activeTurn = turn;
+      await chat.updateComplete;
+      const live = chat.shadowRoot!.querySelector<HTMLElement>('[data-group-key="' + rowKey + '"]')!;
+      expect(live.textContent).toContain(text);
+      expect(chat.scrollTop).toBe(0);
+      const time = performance.now();
+      for (let step = 1; step < 20 && chat.scrollTop < 120; step += 1) {
+        await frames.runNext(chat, time + step * 16);
+      }
+      const offset = live.getBoundingClientRect().top;
+      expect(chat.scrollTop).toBeGreaterThanOrEqual(120);
+      expect(chat.scrollTop).toBeLessThan(1000);
+
+      chat.messages = [prompt, { id: messageId, role: 'assistant', content: text, __openclaw: { runId } }];
+      chat.activeTurn = null;
+      chat.isStreaming = false;
+      await chat.updateComplete;
+
+      const durable = chat.shadowRoot!.querySelector<HTMLElement>('.chat-history-row[data-reading-anchor]')!;
+      expect(durable.textContent).toContain(text);
+      expect(durable.getBoundingClientRect().top).toBeCloseTo(offset);
+    } finally {
+      checked.mockRestore();
+    }
+  });
 
   test('renders the latest burst snapshot on the first frame and avoids history duplication', async () => {
     const frames = createAnimationFrameHarness();

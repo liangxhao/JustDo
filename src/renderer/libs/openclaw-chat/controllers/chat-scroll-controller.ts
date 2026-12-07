@@ -7,9 +7,20 @@ interface ReadingAnchor {
   replacement?: { key: string; offset: number };
 }
 
+interface FollowMotion {
+  window: Window;
+  frameId: number;
+  historyAnswer?: HTMLElement;
+}
+
 export class ChatScrollController {
   private static readonly MIN_HISTORY_SHIFT_THRESHOLD_PX = 160;
   private static readonly HISTORY_SHIFT_THRESHOLD_VIEWPORTS = 2;
+  private static readonly SMOOTH_FOLLOW_THRESHOLD_PX = 64;
+  private static readonly SMOOTH_FOLLOW_TIME_CONSTANT_MS = 35;
+  private static readonly SMOOTH_FOLLOW_RAMP_MS = 80;
+  private static readonly FRAME_AT_60_HZ_MS = 1000 / 60;
+  private static readonly FOLLOW_SETTLE_DISTANCE_PX = 2;
   private host: HTMLElement | null = null;
   private mode: ChatScrollMode = 'follow';
   private hasContentBelow = false;
@@ -31,6 +42,9 @@ export class ChatScrollController {
   private scrollbarDirection = 0;
   private historyTouchY: number | null = null;
   private anchorScrollRemainder = 0;
+  private followMotion: FollowMotion | null = null;
+  private followAnswerAnchor?: ReadingAnchor;
+  private followCommitOwnsScroll = false;
 
   constructor(
     private readonly onStateChange: () => void,
@@ -51,10 +65,16 @@ export class ChatScrollController {
     return this.scrollbarPointerId !== null;
   }
 
+  get followsHistoryTail(): boolean {
+    return this.mode === 'follow' && !this.followMotion && !this.followAnswerAnchor;
+  }
+
   get liveReadingAnchors(): { key: string; displayKey: string }[] {
-    if (this.mode !== 'paused' || this.isDraggingScrollbar || this.navigationTargetTop !== null ||
-      this.interactionAnchor) return [];
-    return this.pausedAnchors.flatMap(anchor => {
+    if (this.isDraggingScrollbar || this.navigationTargetTop !== null || this.interactionAnchor)
+      return [];
+    const anchors = this.mode === 'paused' ? this.pausedAnchors
+      : this.followAnswerAnchor ? [this.followAnswerAnchor] : [];
+    return anchors.flatMap(anchor => {
       const displayKey = anchor.element.dataset.groupKey;
       if (displayKey && anchor.replacement && anchor.element.matches('.chat-group--content')) {
         return [{ key: anchor.replacement.key, displayKey }];
@@ -64,7 +84,7 @@ export class ChatScrollController {
   }
 
   get retainedHistoryAnchor(): { key: string; anchorKey: string } | undefined {
-    const element = this.retainedHistoryAnswer;
+    const element = this.retainedHistoryAnswer ?? this.followMotion?.historyAnswer;
     const key = element?.dataset.historyKey;
     const anchorKey = element?.dataset.readingAnchor;
     return key && anchorKey ? { key, anchorKey } : undefined;
@@ -103,18 +123,26 @@ export class ChatScrollController {
     }
   }
 
-  beforeRender(): void {
-    if (!this.host || this.isDraggingScrollbar) return;
+  beforeRender(captureLiveAnswer = false): void {
+    const host = this.host;
+    if (!host || this.isDraggingScrollbar) return;
+    this.reconcileFollowPosition(host);
+    if (this.host !== host) return;
+    this.followCommitOwnsScroll = this.mode === 'follow' && host.scrollTop === this.lastScrollTop;
+    this.followAnswerAnchor = this.mode === 'follow' && (this.followMotion || captureLiveAnswer)
+      ? this.captureFollowingAnswer(host) : undefined;
     if (this.navigationTargetTop !== null) {
       this.pausedAnchors = [];
     } else if (!this.interactionAnchor) {
-      this.pausedAnchors = this.mode === 'paused' ? this.captureVisibleAnchorsNow(this.host) : [];
+      this.pausedAnchors = this.mode === 'paused' ? this.captureVisibleAnchorsNow(host) : [];
     }
   }
 
-  afterRender(revision: number, historyHandoffKey?: string): void {
+  afterRender(revision: number, historyHandoffKey?: string, smoothGrowth = false): void {
     const host = this.host;
     if (!host) return;
+    const followCommitOwnsScroll = this.followCommitOwnsScroll;
+    this.followCommitOwnsScroll = false;
     if (this.isDraggingScrollbar) {
       this.observeContent();
       this.updateScrollAvailability();
@@ -123,7 +151,28 @@ export class ChatScrollController {
     const changed = revision !== this.previousRevision;
     this.previousRevision = revision;
     if (this.mode === 'follow') {
-      this.scrollToBottom();
+      // A synchronous layout change can clamp the position and then grow
+      // again before its native scroll event reaches us.
+      if (followCommitOwnsScroll) this.lastScrollTop = host.scrollTop;
+      let anchor = this.followAnswerAnchor;
+      this.followAnswerAnchor = undefined;
+      if (anchor && !this.canRestoreAnchor(anchor.element)) {
+        anchor = anchor.replacement
+          ? this.rebindReadingAnchor(
+              anchor, this.readingAnchorElements(anchor.replacement.key), historyHandoffKey,
+            )
+          : undefined;
+      }
+      if (anchor) {
+        const offset = anchor.element.getBoundingClientRect().top - host.getBoundingClientRect().top;
+        if (Math.abs(offset - anchor.offset) > 0.5) {
+          this.setScrollTop(Math.max(0, host.scrollTop + offset - anchor.offset), true);
+        }
+      }
+      this.followBottom(smoothGrowth);
+      if (this.followMotion && anchor?.element.dataset.historyKey) {
+        this.followMotion.historyAnswer = anchor.element;
+      }
       this.observeContent();
       return;
     }
@@ -150,6 +199,7 @@ export class ChatScrollController {
   }
 
   jumpToLatest(): void {
+    this.cancelFollowMotion();
     this.mode = 'follow';
     this.retainedHistoryAnswer = null;
     this.unseenRevisions = 0;
@@ -215,6 +265,7 @@ export class ChatScrollController {
   private performNavigation(top: number, scroll: () => void): void {
     const host = this.host;
     if (!host) return;
+    this.cancelFollowMotion();
     this.cancelScrollbarInteraction();
     this.anchorScrollRemainder = 0;
     const modeChanged = this.mode !== 'paused';
@@ -233,6 +284,7 @@ export class ChatScrollController {
 
   preserveAnchorForInteraction(element: HTMLElement): void {
     if (!this.host || !element.isConnected) return;
+    this.cancelFollowMotion();
     this.cancelScrollbarInteraction();
     this.anchorScrollRemainder = 0;
     this.retainedHistoryAnswer = null;
@@ -248,6 +300,8 @@ export class ChatScrollController {
   }
 
   reset(): void {
+    this.cancelFollowMotion();
+    this.followCommitOwnsScroll = false;
     this.anchorScrollRemainder = 0;
     this.mode = 'follow';
     this.retainedHistoryAnswer = null;
@@ -262,6 +316,8 @@ export class ChatScrollController {
   }
 
   disconnect(): void {
+    this.cancelFollowMotion();
+    this.followCommitOwnsScroll = false;
     this.anchorScrollRemainder = 0;
     this.retainedHistoryAnswer = null;
     this.host?.removeEventListener('scroll', this.handleScroll);
@@ -309,6 +365,7 @@ export class ChatScrollController {
       return;
     // Take ownership before the first native scroll event: a stream commit can
     // otherwise move the thumb while the user is still pressing it.
+    this.cancelFollowMotion();
     this.clearScrollbarPointer();
     this.scrollbarPointerId = event.pointerId;
     this.scrollbarDirection = 0;
@@ -424,34 +481,40 @@ export class ChatScrollController {
         (event as KeyboardEvent).altKey
       )
         return;
-      upward = ['ArrowUp', 'PageUp', 'Home'].includes((event as KeyboardEvent).key);
-      scrollIntent =
-        upward || ['ArrowDown', 'PageDown', 'End'].includes((event as KeyboardEvent).key);
+      const key = event as KeyboardEvent;
+      const spaceScroll = target === host && key.key === ' ';
+      upward = ['ArrowUp', 'PageUp', 'Home'].includes(key.key) || (spaceScroll && key.shiftKey);
+      scrollIntent = upward || spaceScroll || ['ArrowDown', 'PageDown', 'End'].includes(key.key);
     } else if (event.type.startsWith('touch')) {
-      const touchY = (event as TouchEvent).touches[0]?.clientY ?? null;
-      if (event.type === 'touchstart') {
+      const touches = (event as TouchEvent).touches;
+      const touchY = touches.length === 1 ? touches[0].clientY : null;
+      if (event.type === 'touchstart' || this.historyTouchY === null) {
         this.historyTouchY = touchY;
         return;
       }
-      if (event.type === 'touchend' || event.type === 'touchcancel') {
+      if (touchY === null || event.type === 'touchend' || event.type === 'touchcancel') {
         this.historyTouchY = null;
         return;
       }
-      const previousTouchY = this.historyTouchY;
-      upward = touchY !== null && previousTouchY !== null && touchY - previousTouchY >= 8;
-      scrollIntent =
-        touchY !== null && previousTouchY !== null && Math.abs(touchY - previousTouchY) >= 8;
-      if (touchY !== null) this.historyTouchY = touchY;
+      const movement = touchY - this.historyTouchY;
+      if (Math.abs(movement) < 8) return;
+      this.historyTouchY = touchY;
+      upward = movement > 0;
+      scrollIntent = true;
     }
     if (scrollIntent && this.nestedElementConsumesScroll(event, upward)) return;
     const hadRetainedAnswer = this.retainedHistoryAnswer !== null;
     if (scrollIntent) this.retainedHistoryAnswer = null;
+    const interruptsFollow = scrollIntent && this.followMotion !== null &&
+      (upward || host.scrollHeight - host.clientHeight - host.scrollTop >
+        ChatScrollController.FOLLOW_SETTLE_DISTANCE_PX);
+    if (interruptsFollow) this.cancelFollowMotion();
     if (scrollIntent && this.navigationTargetTop !== null) {
       // User input owns scrolling from this point, including interrupted smooth navigation.
       host.scrollTo({ top: host.scrollTop, behavior: 'instant' });
       this.finishNavigation();
     }
-    if (upward) {
+    if (upward || interruptsFollow) {
       this.anchorScrollRemainder = 0;
       const modeChanged = this.mode !== 'paused';
       this.mode = 'paused';
@@ -463,7 +526,7 @@ export class ChatScrollController {
         host.clientHeight * ChatScrollController.HISTORY_SHIFT_THRESHOLD_VIEWPORTS,
       );
       if (
-        host.scrollTop <= threshold &&
+        upward && host.scrollTop <= threshold &&
         !this.isDraggingScrollbar &&
         this.onNearTop &&
         this.pendingOlderHistoryRequest === null
@@ -514,6 +577,7 @@ export class ChatScrollController {
     const scrollDelta = scrollTop - Math.min(this.lastScrollTop, maxScrollTop);
     this.lastScrollTop = scrollTop;
     if (scrollDelta === 0) return;
+    this.cancelFollowMotion();
     this.anchorScrollRemainder = 0;
     const hadRetainedAnswer = this.retainedHistoryAnswer !== null;
     this.retainedHistoryAnswer = null;
@@ -583,7 +647,7 @@ export class ChatScrollController {
     this.updateScrollAvailability();
     if (this.navigationTargetTop !== null || this.isDraggingScrollbar) return;
     if (this.mode === 'follow') {
-      this.scrollToBottom();
+      this.followBottom();
       return;
     }
     const survivingAnchor = this.takeReadingAnchor();
@@ -607,27 +671,44 @@ export class ChatScrollController {
       if (this.canRestoreAnchor(anchor.element)) return anchor;
       if (!anchor.replacement) continue;
       replacements ??= this.readingAnchorElements();
-      const element = replacements.get(anchor.replacement.key);
-      const priorGroupKey = anchor.element.dataset.groupKey;
-      const historyKey = priorGroupKey ? historyHandoffKey : anchor.element.dataset.historyKey;
-      if (element && ((priorGroupKey && element.dataset.groupKey === priorGroupKey) ||
-        (historyKey && element.dataset.historyKey === historyKey))) {
-        if ((priorGroupKey && historyKey && historyKey === element.dataset.historyKey) ||
+      const rebound = this.rebindReadingAnchor(anchor, replacements, historyHandoffKey);
+      if (rebound) {
+        if ((anchor.element.dataset.groupKey && historyHandoffKey &&
+          historyHandoffKey === rebound.element.dataset.historyKey) ||
           anchor.element === this.retainedHistoryAnswer) {
-          this.retainedHistoryAnswer = element;
+          this.retainedHistoryAnswer = rebound.element;
         }
-        return { element, offset: anchor.replacement.offset };
+        return rebound;
       }
     }
     return undefined;
   }
 
-  private readingAnchorElements(): Map<string, HTMLElement | null> {
+  private rebindReadingAnchor(
+    anchor: ReadingAnchor,
+    replacements: Map<string, HTMLElement | null>,
+    historyHandoffKey?: string,
+  ): ReadingAnchor | undefined {
+    if (!anchor.replacement) return;
+    const element = replacements.get(anchor.replacement.key);
+    const groupKey = anchor.element.dataset.groupKey;
+    const historyKey = groupKey ? historyHandoffKey : anchor.element.dataset.historyKey;
+    if (element && ((groupKey && element.dataset.groupKey === groupKey) ||
+      (historyKey && element.dataset.historyKey === historyKey))) {
+      return { element, offset: anchor.replacement.offset };
+    }
+  }
+
+  private readingAnchorElements(anchorKey?: string): Map<string, HTMLElement | null> {
     const anchors = new Map<string, HTMLElement | null>();
-    const elements = this.host?.shadowRoot?.querySelectorAll<HTMLElement>('[data-reading-anchor]');
+    const css = this.host?.ownerDocument.defaultView?.CSS;
+    const selector = anchorKey && css?.escape
+      ? `[data-reading-anchor="${css.escape(anchorKey)}"]` : '[data-reading-anchor]';
+    const elements = this.host?.shadowRoot?.querySelectorAll<HTMLElement>(selector);
     for (const element of elements ?? []) {
       const key = element.dataset.readingAnchor;
-      if (key && this.canRestoreAnchor(element)) anchors.set(key, anchors.has(key) ? null : element);
+      if (key && (anchorKey === undefined || key === anchorKey) && this.canRestoreAnchor(element))
+        anchors.set(key, anchors.has(key) ? null : element);
     }
     return anchors;
   }
@@ -665,6 +746,103 @@ export class ChatScrollController {
     const host = this.host;
     if (!host) return;
     this.setScrollTop(host.scrollHeight);
+  }
+
+  private reconcileFollowPosition(host: HTMLElement): void {
+    // User input can move the native scroll position before its event is
+    // delivered. Let that movement take ownership before another write.
+    if (this.mode === 'follow' && host.scrollTop !== this.lastScrollTop) this.handleScroll();
+  }
+
+  cancelFollowMotion(): void {
+    const motion = this.followMotion;
+    this.followMotion = null;
+    this.followAnswerAnchor = undefined;
+    if (motion) motion.window.cancelAnimationFrame(motion.frameId);
+  }
+
+  private captureFollowingAnswer(host: HTMLElement): ReadingAnchor | undefined {
+    const viewportTop = host.getBoundingClientRect().top;
+    const viewportBottom = viewportTop + host.clientHeight;
+    const capture = (answer: HTMLElement): ReadingAnchor | undefined => {
+      const rect = answer.getBoundingClientRect();
+      if (rect.bottom <= viewportTop || rect.top >= viewportBottom) return;
+      const offset = rect.top - viewportTop;
+      const key = answer.dataset.readingAnchor;
+      const replacement = key && this.readingAnchorElements(key).get(key) === answer
+        ? { key, offset } : undefined;
+      return { element: answer, offset, replacement };
+    };
+    const motion = this.followMotion;
+    const historyAnswer = motion?.historyAnswer;
+    if (historyAnswer) {
+      const captured = this.canRestoreAnchor(historyAnswer) ? capture(historyAnswer) : undefined;
+      if (captured) return captured;
+      motion.historyAnswer = undefined;
+    }
+    const answers = host.shadowRoot?.querySelectorAll<HTMLElement>(
+      '.chat-container > .chat-group--assistant.chat-group--content[data-group-key]',
+    );
+    if (!answers?.length) return;
+    for (let index = answers.length - 1; index >= 0; index -= 1) {
+      const captured = capture(answers[index]);
+      if (captured) return captured;
+    }
+  }
+
+  private followBottom(smoothGrowth = false): void {
+    const host = this.host;
+    if (!host) return;
+    this.reconcileFollowPosition(host);
+    if (this.host !== host || this.mode !== 'follow') return;
+    const ownerWindow = host.ownerDocument.defaultView;
+    const bottom = Math.max(0, host.scrollHeight - host.clientHeight);
+    const distance = bottom - host.scrollTop;
+    if (this.followMotion) {
+      if (distance <= ChatScrollController.FOLLOW_SETTLE_DISTANCE_PX) {
+        this.cancelFollowMotion();
+        this.setScrollTop(bottom);
+      }
+      return;
+    }
+    if (!smoothGrowth || distance < ChatScrollController.SMOOTH_FOLLOW_THRESHOLD_PX ||
+        !ownerWindow?.requestAnimationFrame) {
+      this.scrollToBottom();
+      return;
+    }
+    const motion: FollowMotion = { window: ownerWindow, frameId: 0 };
+    this.followMotion = motion;
+    let previousTime = ownerWindow.performance.now();
+    let motionTime = 0;
+    const step = (time: number) => {
+      if (this.followMotion !== motion) return;
+      this.reconcileFollowPosition(host);
+      if (this.followMotion !== motion) return;
+      const bottom = Math.max(0, host.scrollHeight - host.clientHeight);
+      const position = host.scrollTop;
+      const remaining = bottom - position;
+      if (remaining <= ChatScrollController.FOLLOW_SETTLE_DISTANCE_PX) {
+        this.cancelFollowMotion();
+        this.setScrollTop(bottom);
+        return;
+      }
+      // Read the live bottom on every frame so later text, the footer and
+      // process folding share a single follow motion. Limit frame catch-up
+      // after a stalled render to keep it from looking like an instant jump.
+      const elapsed = Math.max(0, Math.min(32, time - previousTime));
+      previousTime = time;
+      motionTime += elapsed;
+      const ramp = Math.min(1, motionTime / ChatScrollController.SMOOTH_FOLLOW_RAMP_MS);
+      const fraction =
+        1 - Math.exp((-elapsed * ramp ** 2) / ChatScrollController.SMOOTH_FOLLOW_TIME_CONSTANT_MS);
+      // A new burst can change the destination by many screens. Bound the
+      // actual travel per frame as well as its time-based speed.
+      const frameShare = Math.min(1, elapsed / ChatScrollController.FRAME_AT_60_HZ_MS);
+      const maxStep = (host.clientHeight / 2) * frameShare * (0.25 + 0.75 * ramp);
+      this.setScrollTop(position + Math.max(1, Math.min(maxStep, remaining * fraction)));
+      if (this.followMotion === motion) motion.frameId = ownerWindow.requestAnimationFrame(step);
+    };
+    motion.frameId = ownerWindow.requestAnimationFrame(step);
   }
 
   private setScrollTop(value: number, preserveFraction = false): void {
