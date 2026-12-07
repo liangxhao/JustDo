@@ -248,19 +248,23 @@ test.each([
   });
 });
 
-test('restores the active clock when Main verifies a reconnect snapshot taken before the renderer reconnects', async () => {
+test('restores the active clock from current native evidence after reconnect', async () => {
   const { store } = createEmptyStore();
   const adapter = new OpenClawRuntimeAdapter(store, { getGatewayLifecycleGeneration: () => 1 });
   const internals = adapter as unknown as {
     activeTurns: Map<string, SessionTurn>;
     disconnectedSessionIds: Set<string>;
     gatewayClient: GatewayClientLike;
+    gatewayClientGeneration: number;
     sessionIdBySessionKey: Map<string, string>;
     runtimeSessionSnapshot: (RuntimeSessionSnapshot & { expiresAt: number }) | null;
     handleGatewayEvent: (event: { event: string; payload: unknown }) => void;
   };
   const turn = createSessionTurn({ gatewaySessionId: 'native-1' });
-  const request = vi.fn(async () => ({ runId: turn.runId, status: 'timeout' }));
+  const describe = vi.fn<() => Promise<{ session: Record<string, unknown> | null }>>()
+    .mockResolvedValue({ session: null });
+  const request = vi.fn(async (method: string, _params: unknown) => method === 'sessions.describe'
+    ? describe() : { runId: turn.runId, status: 'timeout' });
   internals.gatewayClient = { request } as unknown as GatewayClientLike;
   internals.activeTurns.set(turn.sessionId, turn);
   internals.sessionIdBySessionKey.set(turn.sessionKey, turn.sessionId);
@@ -293,7 +297,30 @@ test('restores the active clock when Main verifies a reconnect snapshot taken be
   expect(status.executionStart?.verifiedAt).toBeGreaterThan(rendererConnectedAt);
   expect(internals.runtimeSessionSnapshot?.observedAt).toBe(1_500);
   expect(internals.disconnectedSessionIds.has(turn.sessionId)).toBe(true);
-  expect(request.mock.calls).toEqual(Array.from({ length: 5 }, () => ['agent.wait', { runId: turn.runId, timeoutMs: 0 }]));
+
+  turn.preparedIdentity = { lifecycleRevision: 'current-revision', clientGeneration: internals.gatewayClientGeneration };
+  const describedRow = { ...row, lifecycleRevision: turn.preparedIdentity.lifecycleRevision };
+  setSnapshot({ ...row, key: 'different-session' }, 1_500);
+  describe.mockResolvedValueOnce({ session: { ...describedRow, lifecycleRevision: 'old-revision' } });
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
+  describe.mockResolvedValue({ session: describedRow });
+  for (const rosterRow of [{ ...row, key: 'different-session' }, { ...row, activeRunIds: undefined }]) {
+    setSnapshot(rosterRow, 1_500);
+    await expect(readStatus()).resolves.toMatchObject({
+      known: false, running: false, executionStart: { runId: turn.runId, startedAt: 1_000 },
+    });
+  }
+  expect(request.mock.calls.filter(([method]) => method === 'sessions.describe').map(([, params]) => params)).toEqual(
+    Array.from({ length: 5 }, () => ({ key: turn.sessionKey })),
+  );
+
+  let resolveRead!: (result: { session: typeof describedRow }) => void;
+  describe.mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve; }));
+  const pendingStatus = readStatus();
+  await vi.waitFor(() => expect(describe).toHaveBeenCalledTimes(6));
+  internals.gatewayClientGeneration += 1;
+  resolveRead({ session: describedRow });
+  await expect(pendingStatus).resolves.not.toHaveProperty('executionStart');
 });
 
 test.each([

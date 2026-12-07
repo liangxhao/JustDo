@@ -3904,23 +3904,39 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       sessionId,
       options,
     );
-    if (!this.gatewayClient || this.unknownSessionRuns.has(sessionId) ||
-        this.terminalLifecycleSessionIds.has(sessionId)) return status;
-
+    const client = this.gatewayClient;
     const turn = this.activeTurns.get(sessionId);
     const start = turn?.executionStart;
-    if (!start || start.runId !== turn.runId ||
-        start.gatewaySessionId !== turn.gatewaySessionId ||
-        start.gatewayLifecycleGeneration !== this.engineManager.getGatewayLifecycleGeneration()) return status;
+    if (!client || !start) return status;
+    const isCurrentStart = () => !this.unknownSessionRuns.has(sessionId) &&
+      !this.terminalLifecycleSessionIds.has(sessionId) && start.runId === turn.runId &&
+      start.gatewaySessionId === turn.gatewaySessionId &&
+      start.gatewayLifecycleGeneration === this.engineManager.getGatewayLifecycleGeneration();
+    if (!isCurrentStart()) return status;
 
     if (this.disconnectedSessionIds.has(sessionId)) {
-      // The current roster can prove a presentation clock while Main still retains
-      // disconnected custody for settlement. Connection changes retire the cached roster.
+      // Read-only evidence for the presentation clock while Main retains disconnected custody.
+      const key = turn.sessionKey;
       const snapshot = this.runtimeSessionSnapshot;
-      if (!snapshot?.known || snapshot.observedAt === undefined || snapshot.observedAt < start.startedAt ||
-          !snapshot.sessions.some(row => row.key === turn.sessionKey && row.sessionId === start.gatewaySessionId &&
-            row.hasActiveRun === true && Array.isArray(row.activeRunIds) && row.activeRunIds.includes(turn.runId)))
-        return status;
+      let row = snapshot?.known && snapshot.observedAt !== undefined && snapshot.observedAt >= start.startedAt
+        ? snapshot.sessions.find(row => row.key === key) : undefined;
+      const exactRunsMissing = row?.sessionId === start.gatewaySessionId && row.hasActiveRun === true &&
+        !Array.isArray(row.activeRunIds);
+      if ((!row || exactRunsMissing) && options?.reconcileDisconnected === true) {
+        const clientGeneration = this.gatewayClientGeneration;
+        const snapshotGeneration = this.runtimeSessionSnapshotGeneration;
+        const described = await client.request<{ session?: Record<string, unknown> | null }>(
+          'sessions.describe', { key }, { timeoutMs: 3_000 },
+        ).catch((): null => null);
+        if (this.gatewayClient !== client || this.gatewayClientGeneration !== clientGeneration ||
+            this.runtimeSessionSnapshotGeneration !== snapshotGeneration || this.activeTurns.get(sessionId) !== turn ||
+            turn.sessionKey !== key || turn.executionStart !== start || !isCurrentStart()) return status;
+        row = described?.session ?? undefined;
+        const expectedRevision = turn.preparedIdentity?.lifecycleRevision;
+        if (expectedRevision !== undefined && row?.lifecycleRevision !== expectedRevision) return status;
+      }
+      if (row?.key !== key || row.sessionId !== start.gatewaySessionId || row.hasActiveRun !== true ||
+          !Array.isArray(row.activeRunIds) || !row.activeRunIds.includes(start.runId)) return status;
     } else if (!status.known || !status.mainRunning || status.rootRunId !== turn.runId) {
       return status;
     }

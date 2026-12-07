@@ -1492,11 +1492,13 @@ export function renderReadingIndicatorGroup(opts?: {
   showAvatar?: boolean;
   assistantAvatar?: TemplateResult;
   label?: string;
+  announcement?: string;
   elapsed?: string;
   warning?: boolean;
   detail?: string;
 }): TemplateResult {
   const isContinuation = opts?.showAvatar === false;
+  const label = opts?.label ?? i18nService.t('coworkWorkingStarting');
   return html`
     <div
       class=${`chat-group chat-group--assistant chat-group--reading-indicator${
@@ -1515,9 +1517,9 @@ export function renderReadingIndicatorGroup(opts?: {
         <div
           class=${`chat-working-indicator${opts?.warning ? ' chat-working-indicator--warning' : ''}`}
         >
-          <span class="chat-working-indicator__label" role="status" aria-live="polite"
-            >${opts?.label ?? i18nService.t('coworkWorkingStarting')}</span
-          >
+          <span class="chat-working-indicator__label" role="status" aria-live="polite">${opts?.announcement
+            ? html`<span aria-hidden="true">${label}</span><span class="sr-only">${opts.announcement}</span>`
+            : label}</span>
           ${opts?.elapsed ? html`<span class="chat-working-indicator__elapsed" aria-live="off">${opts.elapsed}</span>` : nothing}
           ${opts?.detail ? html`<span class="chat-working-indicator__detail" aria-live="off">${opts.detail}</span>` : nothing}
         </div>

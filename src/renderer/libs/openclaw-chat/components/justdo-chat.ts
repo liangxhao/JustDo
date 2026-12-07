@@ -3354,24 +3354,27 @@ export class JustDoChatElement extends LitElement {
     const chat = this._controller?.state;
     const runId = turn ? (turn.status === 'running' ? turn.runId : null) : chat?.chatSending ? chat.chatRunId : null;
     const start = this.executionStart;
+    const connectedAt = start === undefined ? null : chat?.gatewayConnectedAt ?? null;
     const activity = chat?.runActivity ?? null;
     const currentActivity = start === undefined || activity?.runId === runId || (runId === null && activity?.yielded)
       ? activity : null;
     // Require Main's verification for this connection and the displayed native run.
     const verifiedStart = start && start.runId === runId && chat?.connected && chat.transportStatus === 'connected' &&
       start.nativeSessionId === chat.currentSessionId && (!turn || turn.sessionId === start.nativeSessionId) &&
-      chat.gatewayConnectedAt !== null && start.verifiedAt > chat.gatewayConnectedAt
+      connectedAt !== null && start.verifiedAt > connectedAt
       ? start.startedAt : undefined;
     const waitingStatus = chat
       ? projectWaitingStatus({
           activity: currentActivity,
           transportStatus: chat.transportStatus,
-          quietStartedAfter: start !== undefined && chat.gatewayConnectedAt !== null
-            ? Math.max(verifiedStart ?? 0, chat.gatewayConnectedAt) : undefined,
+          quietStartedAfter: connectedAt === null ? undefined : Math.max(verifiedStart ?? 0, connectedAt),
         })
       : null;
     const executionStartedAt = start === undefined ? undefined
       : isUnconfirmedWaitingStatus(waitingStatus) ? null : verifiedStart ?? null;
+    // Recovered counters remain visible while the update age waits for this connection's first progress.
+    const displayActivity = currentActivity?.lastModelActivityAt != null && connectedAt !== null &&
+      currentActivity.lastModelActivityAt < connectedAt ? { ...currentActivity, lastModelActivityAt: null } : currentActivity;
     const childActivity = this.subagentActivity;
     return {
       waitingStatus,
@@ -3380,7 +3383,7 @@ export class JustDoChatElement extends LitElement {
         turn,
         chat?.chatSending ?? this.isStreaming,
         waitingStatus,
-        currentActivity,
+        displayActivity,
         chat?.connected === true && chat.gatewayConnectedAt !== null && childActivity?.running === true &&
           childActivity.sessionKey === chat.sessionKey && childActivity.sessionId === chat.currentSessionId &&
           childActivity.observedAt > chat.gatewayConnectedAt,

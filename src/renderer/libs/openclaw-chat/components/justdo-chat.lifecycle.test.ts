@@ -127,6 +127,9 @@ test('shows desktop waiting times only for the verified run and restores its sta
   };
   const runtimeLabel = (duration: string) =>
     i18nService.t('coworkProgressRunElapsed').replace('{duration}', duration);
+  const received = i18nService.t('coworkProgressReceivedChars').replace('{count}', '240');
+  const noUpdates = (duration: string) =>
+    i18nService.t('coworkProgressNoUpdatesElapsed').replace('{duration}', duration);
 
   await expectClocks();
   for (const wrongIdentity of [{ runId: 'prior-run' }, { nativeSessionId: 'prior-session' }]) {
@@ -136,12 +139,13 @@ test('shows desktop waiting times only for the verified run and restores its sta
 
   chat.executionStart = executionStart;
   await expectClocks(runtimeLabel('2m10s'), i18nService.t('coworkProgressWaitElapsed').replace('{duration}', '25s'));
-  state.runActivity = advanceRunActivity(waiting, 'responding', { at: 106_000, modelActivity: true }, false);
+  const response = { modelActivity: true, progress: { kind: 'model-stream', receivedChars: 240 } } as const;
+  state.runActivity = advanceRunActivity(waiting, 'responding', { ...response, at: 106_000 }, false);
   chat.requestUpdate();
-  await expectClocks(runtimeLabel('2m10s'), i18nService.t('coworkProgressNoUpdatesElapsed').replace('{duration}', '25s'));
-  state.runActivity = advanceRunActivity(waiting, 'responding', { at: Date.now(), modelActivity: true }, false);
+  await expectClocks(runtimeLabel('2m10s'), `${received} · ${noUpdates('25s')}`);
+  state.runActivity = advanceRunActivity(waiting, 'responding', { ...response, at: Date.now() }, false);
   chat.requestUpdate();
-  await expectClocks(runtimeLabel('2m10s'));
+  await expectClocks(runtimeLabel('2m10s'), `${received} · ${i18nService.t('coworkProgressUpdatedNow')}`);
 
   state.connected = false;
   state.transportStatus = 'reconnecting';
@@ -155,15 +159,19 @@ test('shows desktop waiting times only for the verified run and restores its sta
   state.transportStatus = 'connected';
   state.gatewayConnectedAt = 195_000;
   chat.requestUpdate();
-  await expectClocks();
+  await expectClocks(undefined, received);
   chat.executionStart = { ...executionStart, verifiedAt: 195_500 };
-  await expectClocks(runtimeLabel('3m15s'));
+  await expectClocks(runtimeLabel('3m15s'), received);
   vi.setSystemTime(214_999);
   chat.requestUpdate();
-  await expectClocks(runtimeLabel('3m33s'));
+  await expectClocks(runtimeLabel('3m33s'), received);
   vi.setSystemTime(215_000);
   chat.requestUpdate();
-  await expectClocks(runtimeLabel('3m34s'), i18nService.t('coworkProgressNoUpdatesElapsed').replace('{duration}', '20s'));
+  await expectClocks(runtimeLabel('3m34s'), `${received} · ${noUpdates('20s')}`);
+
+  state.runActivity = advanceRunActivity(waiting, 'responding', { ...response, at: Date.now() }, false);
+  chat.requestUpdate();
+  await expectClocks(runtimeLabel('3m34s'), `${received} · ${i18nService.t('coworkProgressUpdatedNow')}`);
 });
 
 test.each([undefined, true, false])('restores one interruption notice and duration with endTurn %j', async endTurn => {

@@ -48,9 +48,9 @@ export function retryProgressDetail(retry: RunRetryProgress, now: number): strin
 export function runProgressDetail(
   activity: Readonly<RunActivity> | undefined,
   now: number,
-  includeUpdateAge = true,
+  waitingElapsed?: string,
 ): string | undefined {
-  if (!activity) return undefined;
+  if (!activity) return waitingElapsed;
   const parts: string[] = [];
   const progress = activity.progress;
   if (progress?.kind === 'tool-input' || progress?.kind === 'tool') {
@@ -68,7 +68,9 @@ export function runProgressDetail(
   if (activity.stage === 'retrying') {
     const retry = retryProgressDetail(activity, now);
     if (retry) parts.push(retry);
-  } else if (includeUpdateAge && activity.lastModelActivityAt !== null && progress) {
+  } else if (waitingElapsed) {
+    parts.push(waitingElapsed);
+  } else if (activity.lastModelActivityAt !== null && progress) {
     const seconds = Math.max(0, Math.floor((now - activity.lastModelActivityAt) / 1_000));
     parts.push(
       seconds < 1

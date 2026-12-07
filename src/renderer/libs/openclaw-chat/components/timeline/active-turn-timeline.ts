@@ -707,9 +707,8 @@ const compactWaitingStatusKeys: Partial<Record<WaitingStatusKind, string>> = {
   'response-paused': 'coworkWaitingResponsePausedCompact',
 };
 
-function waitingStatusLabel(status: WaitingStatusProjection, compact = false): string {
-  const key = compact ? compactWaitingStatusKeys[status.kind] : undefined;
-  return i18nService.t(key ?? waitingStatusKeys[status.kind]);
+function waitingStatusLabel(status: WaitingStatusProjection): string {
+  return i18nService.t(waitingStatusKeys[status.kind]);
 }
 
 function renderWaitingStatus(status: WaitingStatusProjection): TemplateResult {
@@ -945,12 +944,16 @@ export function renderTimelineItem(
     const retryAt = item.retry?.retryAt ?? item.activity?.retryAt;
     const labelKey = item.labelKey ?? (retryAt !== undefined && now >= retryAt
       ? 'coworkErrorRetryPreparing' : runProgressLabelKey(item.stage, item.activity));
+    const label = item.notice ? waitingStatusLabel(item.notice) : i18nService.t(labelKey);
+    const compactLabelKey = item.notice && waitingElapsed !== undefined
+      ? compactWaitingStatusKeys[item.notice.kind] : undefined;
     return renderReadingIndicatorGroup({
       showAvatar,
       assistantAvatar,
-      label: item.notice ? waitingStatusLabel(item.notice, waitingElapsed !== undefined) : i18nService.t(labelKey),
-      detail: unconfirmed ? undefined : waitingElapsed ?? (item.retry
-        ? retryProgressDetail(item.retry, now) : runProgressDetail(item.activity, now, !verifiedTiming)),
+      label: compactLabelKey ? i18nService.t(compactLabelKey) : label,
+      announcement: compactLabelKey ? label : undefined,
+      detail: unconfirmed ? undefined : item.retry
+        ? retryProgressDetail(item.retry, now) : runProgressDetail(item.activity, now, waitingElapsed),
       warning: item.notice?.tone === 'warning',
       elapsed: durationMs === undefined || (waitingElapsed && quietMs === durationMs)
         ? undefined

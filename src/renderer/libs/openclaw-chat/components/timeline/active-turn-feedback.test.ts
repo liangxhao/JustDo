@@ -147,6 +147,34 @@ test('updates the working stage and timer without announcing every elapsed tick'
   );
 });
 
+test('keeps the received count as the last update ages into a long wait', () => {
+  const activity = {
+    ...createRunActivity('native-run', 1_000),
+    stage: 'responding',
+    lastModelActivityAt: 5_000,
+    progress: { kind: 'model-stream', receivedChars: 240 },
+  } as const;
+  const item = { kind: 'waiting', key: 'stream', stage: 'responding', executionStartedAt: 1_000, activity } as const;
+  const received = i18nService.t('coworkProgressReceivedChars').replace('{count}', '240');
+
+  render(renderTimelineItem(item, 8_000), document.body);
+  const detail = document.querySelector('.chat-working-indicator__detail');
+  const elapsed = document.querySelector('.chat-working-indicator__elapsed');
+  expect(detail?.textContent).toBe(`${received} · ${i18nService.t('coworkProgressUpdatedAgo').replace('{seconds}', '3')}`);
+  expect(elapsed?.textContent).toBe(i18nService.t('coworkProgressRunElapsed').replace('{duration}', '7s'));
+
+  render(renderTimelineItem({
+    ...item,
+    notice: { kind: 'response-paused', tone: 'neutral', quietStartedAt: 5_000 },
+  }, 26_000), document.body);
+  expect(detail?.textContent).toBe(`${received} · ${i18nService.t('coworkProgressNoUpdatesElapsed').replace('{duration}', '21s')}`);
+  expect(elapsed?.textContent).toBe(i18nService.t('coworkProgressRunElapsed').replace('{duration}', '25s'));
+  const status = document.querySelector('[role="status"]');
+  expect(status?.querySelector('[aria-hidden="true"]')?.textContent)
+    .toBe(i18nService.t('coworkWaitingResponsePausedCompact'));
+  expect(status?.querySelector('.sr-only')?.textContent).toBe(i18nService.t('coworkWaitingResponsePaused'));
+});
+
 test('shows native retry countdown beside verified elapsed time until the deadline', () => {
   const activity = { ...createRunActivity('native-run', 1_000), stage: 'retrying',
     retryAttempt: 2, retryAt: 139_000 } as const;
