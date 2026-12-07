@@ -90,14 +90,14 @@ async function confirmInventory(page, validate, options, label) {
   throw new Error(`${label}: native inventory did not converge within 45 seconds: ${lastError?.message}`);
 }
 const importButton = page => page.getByTestId('extension-import-pane').getByRole('button', { name: /^(导入扩展|Import Extension|导入中|Importing)$/ });
-const reviewModal = page => page.locator('[data-workspace-overlay="true"]').filter({
-  has: page.getByText(/^(审查扩展能力|Review extension capabilities)$/, { exact: true }),
-});
 const extensionCard = (page, item) => page.locator('article').filter({
-  has: page.getByRole('heading', { name: item.name, exact: true }),
+  has: page.getByText(item.name, { exact: true }),
 });
 const entriesSince = (evidence, before, channel) => evidence.operationResults
   .slice(before.operationResults.length).filter(entry => entry.channel === channel);
+const successNotice = (page, zh, en) => page.getByRole('status').filter({
+  has: page.getByText(zh, { exact: true }).or(page.getByText(en, { exact: true })),
+});
 
 async function screenshot(page, output, name) {
   if (!output) return;
@@ -127,14 +127,6 @@ async function pickArchives(page, paths) {
   await page.evaluate(paths => window.marketplaceProbe.selectInputs(paths), paths);
   await importButton(page).click();
   await page.getByRole('button', { name: /^(选择压缩文件|Select archives)/ }).click();
-}
-
-async function waitForOutcome(page) {
-  return until(async () => {
-    if (await page.getByRole('alertdialog').count()) return 'result';
-    if (await reviewModal(page).count()) return 'review';
-    return undefined;
-  });
 }
 
 async function observeProgress(page) {
@@ -187,9 +179,8 @@ async function runNegativeBatch(page, options) {
   const before = await readEvidence(page);
   await observeProgress(page);
   await pickArchives(page, inputs);
-  assert.equal(await waitForOutcome(page), 'result', 'A malformed package must not ask for capability authorization');
   const modal = page.getByRole('alertdialog');
-  await modal.waitFor({ state: 'visible' });
+  await modal.waitFor({ state: 'visible', timeout: 300_000 });
   assert.equal(await modal.count(), 1, 'The batch must use a single aggregate failure dialog');
   await modal.getByText('成功 0 项，失败 16 项。', { exact: true }).waitFor({ state: 'visible' });
   await modal.getByText('详见下方各项', { exact: true }).waitFor({ state: 'visible' });
@@ -202,13 +193,11 @@ async function runNegativeBatch(page, options) {
   for (const [index, item] of items.entries()) {
     const entry = operations[index];
     assert.equal(path.resolve(entry.request.sourcePath), inputs[index]);
-    assert.equal(entry.request.reviewToken, undefined);
     assert.equal(entry.result.success, false, `${item.folder}: ${JSON.stringify(entry.result)}`);
     assert.equal(entry.result.failedStage, item.expectedStage, `${item.folder}: stage from real Main response`);
     assert.notEqual(entry.result.installationCommitted, true, `${item.folder}: rejection must not fabricate a commit`);
     assert.notEqual(entry.result.installSourceInUse, true);
     assert.notEqual(entry.result.operationUnconfirmed, true);
-    assert.equal(entry.result.capabilityReview, undefined);
     assert.ok(typeof entry.result.error === 'string' && entry.result.error.length > 0);
     const label = modal.getByText(path.basename(inputs[index]), { exact: true });
     await label.waitFor({ state: 'visible' });
@@ -236,49 +225,26 @@ async function runNegativeBatch(page, options) {
   return { outcomes, dialogText, observedProgress, progress, inventoryBefore, inventoryAfter, retryEnabled: true };
 }
 
-async function importValid(page, item, options, cancel = false) {
+async function importValid(page, item, options) {
   const input = fixturePath(options.fixturesRoot, item);
   const before = await readEvidence(page);
   await observeProgress(page);
   await pickArchives(page, [input]);
-  const firstOutcome = await waitForOutcome(page);
-  const review = reviewModal(page);
-  const initial = entriesSince(await readEvidence(page), before, IMPORT);
-  assert.equal(firstOutcome, 'review', `${item.folder}: initial response: ${JSON.stringify(initial)}`);
-  assert.equal(initial.length, 1);
-  assert.equal(initial[0].result.success, false);
-  assert.ok(initial[0].result.capabilityReview?.reviewToken, 'Native preflight must supply a concrete review token');
-  assert.equal(initial[0].request.reviewToken, undefined);
-  assert.notEqual(initial[0].result.installationCommitted, true);
-  await screenshot(page, options.output, `extension-import-${item.folder.replace(/[^\w-]/g, '_')}-${cancel ? 'cancel-review' : 'review'}`);
-  const reviewText = await review.innerText();
-  if (cancel) {
-    await review.getByRole('button', { name: /^(取消|Cancel)$/ }).click();
-    await review.waitFor({ state: 'detached' });
-    const inventory = await readInventory(page);
-    const state = capabilitySnapshot(inventory, item);
-    assert.deepEqual(state, { extensions: [], skills: [], mcp: [], hooks: [] }, 'Cancelling authorization must not install the extension or any child');
-    assert.equal(entriesSince(await readEvidence(page), before, IMPORT).length, 1, 'Cancellation must not submit a second import');
-    assert.equal(await page.getByRole('alertdialog').count(), 0, 'Review cancellation is not a failure');
-    return { fixture: item.folder, cancelled: true, reviewText, nativeState: state };
-  }
-  await review.getByRole('button', { name: /^(接受并继续|Accept and continue)$/ }).click();
-  assert.equal(await waitForOutcome(page), 'result');
   const modal = page.getByRole('alertdialog');
-  await modal.waitFor({ state: 'visible' });
+  const notice = successNotice(page, `扩展 ${item.id} 导入成功`, `Extension ${item.id} imported successfully`);
+  const feedback = modal.or(notice);
+  await feedback.waitFor({ state: 'visible', timeout: 300_000 });
+  const dialogText = await feedback.innerText();
   const after = await readEvidence(page);
   const operations = entriesSince(after, before, IMPORT);
-  assert.equal(operations.length, 2, 'A reviewed import has exactly one preflight and one confirmed attempt');
-  const final = operations[1];
-  assert.equal(final.request.sourcePath, initial[0].request.sourcePath);
-  assert.equal(final.request.requestId, initial[0].request.requestId);
-  assert.equal(final.request.reviewToken, initial[0].result.capabilityReview.reviewToken, 'Confirmation must use the exact native review token');
+  assert.equal(operations.length, 1, 'Selecting a valid archive submits one installation');
+  const final = operations[0];
+  assert.equal(path.resolve(final.request.sourcePath), input);
   const result = final.result;
-  const dialogText = await modal.innerText();
   await screenshot(page, options.output, `extension-import-${item.folder.replace(/[^\w-]/g, '_')}-result`);
   // A real native failure, including a busy Windows rename, is surfaced as-is;
   // this probe never repeats a mutation to turn an uncertain receipt into success.
-  const outcome = { fixture: item.folder, result, reviewText, dialogText, exactReviewToken: true,
+  const outcome = { fixture: item.folder, result, dialogText,
     observedProgress: await page.evaluate(() => window.__extensionImportObservedProgress),
     progress: after.operationProgress.slice(before.operationProgress.length) };
   options.outcomes.push(outcome);
@@ -296,8 +262,8 @@ async function importValid(page, item, options, cancel = false) {
   }
   assert.equal(result.success, true, `${item.folder}: actual native import failed: ${JSON.stringify(result)}`);
   assert.ok(dialogText.includes(`扩展 ${item.id} 导入成功`) || dialogText.includes(`Extension ${item.id} imported successfully`),
-    'A successful native receipt must also reach the production import success dialog');
-  assert.equal(await modal.getByRole('button', { name: /^(复制错误详情|Copy error details)$/ }).count(), 0,
+    'A successful native receipt must also reach the production import success notice');
+  assert.equal(await modal.count(), 0,
     'A refresh failure dialog must not be counted as a successful complete import');
   outcome.nativeState = assertInstalled(inventory, item);
   assert.ok(outcome.observedProgress.length > 0, 'Real import progress must be visible');
@@ -314,26 +280,13 @@ async function toggleParent(page, item, enabled, options) {
   assert.equal(await toggle.isEnabled(), true);
   assert.equal(await toggle.getAttribute('aria-checked'), String(!enabled));
   await toggle.click();
-  let entries;
-  let acceptedReview = false;
-  await until(async () => {
-    entries = entriesSince(await readEvidence(page), before, SET_ENABLED);
-    if (entries.length && entries[entries.length - 1].result.capabilityReview) {
-      if (acceptedReview) return false;
-      const review = reviewModal(page);
-      await review.waitFor({ state: 'visible' });
-      await review.getByRole('button', { name: /^(接受并继续|Accept and continue)$/ }).click();
-      acceptedReview = true;
-      return false;
-    }
-    return entries.length > 0;
+  const final = await until(async () => {
+    const entries = entriesSince(await readEvidence(page), before, SET_ENABLED);
+    assert.ok(entries.length <= 1, 'One click submits one enablement change');
+    return entries[0];
   });
-  const final = entries[entries.length - 1];
   assert.equal(final.request.extensionId, item.id);
   assert.equal(final.request.enabled, enabled);
-  if (entries.length > 1) {
-    assert.equal(final.request.reviewToken, entries[0].result.capabilityReview.reviewToken);
-  }
   const inventory = final.result.success
     ? await confirmInventory(page, inventory => {
       const state = capabilitySnapshot(inventory, item);
@@ -371,7 +324,7 @@ async function uninstallParent(page, item, options) {
   const installed = inventoryBefore.extensions.find(entry => entry.id === item.id);
   assert.ok(installed);
   const card = extensionCard(page, item);
-  await card.locator('button[aria-label]').first().click();
+  await card.getByText(item.name, { exact: true }).click();
   await page.getByRole('button', { name: /^(删除扩展|Delete extension)$/, exact: true }).click();
   const confirmation = page.locator('[data-workspace-overlay="true"]').filter({
     has: page.getByText(/^(确定删除扩展|Delete extension [“"])/),
@@ -384,22 +337,20 @@ async function uninstallParent(page, item, options) {
   const entries = entriesSince(await readEvidence(page), before, DELETE);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].request.extensionId, item.id);
+  const outcome = { fixture: item.folder, result: entries[0].result };
+  options.outcomes.push(outcome);
+  const notice = successNotice(page, `扩展 ${item.name} 已删除`, `Extension ${item.name} deleted`);
+  if (outcome.result.success) outcome.dialogText = await notice.innerText();
   const inventory = entries[0].result.success
     ? await confirmInventory(page, inventory => assert.deepEqual(capabilitySnapshot(inventory, item),
       { extensions: [], skills: [], mcp: [], hooks: [] }), options, `uninstall ${item.folder}`)
     : await readInventory(page);
-  const outcome = { fixture: item.folder, result: entries[0].result, nativeState: capabilitySnapshot(inventory, item) };
-  options.outcomes.push(outcome);
+  outcome.nativeState = capabilitySnapshot(inventory, item);
   assert.equal(entries[0].result.success, true, `Uninstall: ${JSON.stringify(entries[0].result)}`);
   assert.deepEqual(outcome.nativeState, { extensions: [], skills: [], mcp: [], hooks: [] });
   assert.equal(fs.existsSync(installed.installPath), false, 'Successful native uninstall removes its formal directory');
   await confirmation.waitFor({ state: 'detached' });
-  const modal = page.getByRole('alertdialog');
-  await modal.waitFor({ state: 'visible' });
-  outcome.dialogText = await modal.innerText();
-  assert.ok(outcome.dialogText.includes(`扩展 ${item.name} 已删除`) || outcome.dialogText.includes(`Extension ${item.name} deleted`),
-    'A successful native removal must also reach the production removal success dialog');
-  assert.equal(await modal.getByRole('button', { name: /^(复制错误详情|Copy error details)$/ }).count(), 0,
+  assert.equal(await page.getByRole('alertdialog').count(), 0,
     'A refresh failure dialog must not be counted as a successful complete removal');
   await closeOutcome(page);
   await card.waitFor({ state: 'detached' });
@@ -426,7 +377,7 @@ exports.run = async function run(page, options) {
     };
     if (suite === 'uninstall') {
       const all = item('07-all');
-      report.omittedBySuite = ['09 中文 空格', 'v1 → v2', '16 negative inputs', 'review cancellation', 'parent toggle'];
+      report.omittedBySuite = ['09 中文 空格', 'v1 → v2', '16 negative inputs', 'parent toggle'];
       console.log('[Extension import UI] Preparing one parent for the previously unexecuted uninstall path');
       await importValid(page, all, options);
       report.checks.push('07-all native setup for an isolated uninstall workflow');
@@ -439,12 +390,10 @@ exports.run = async function run(page, options) {
     const installedItems = [];
     if (suite !== 'update') {
       const all = item('07-all');
-      console.log('[Extension import UI] Reviewing, cancelling and confirming 07-all');
-      outcomes.push(await importValid(page, all, options, true));
-      report.checks.push('07-all native capability review cancellation leaves no installation');
+      console.log('[Extension import UI] Importing 07-all');
       await importValid(page, all, options);
       installedItems.push(all);
-      report.checks.push('07-all exact native reviewToken confirmation, enabled parent and three native child inventories');
+      report.checks.push('07-all installed directly, with an enabled parent and three native child inventories');
       await toggleParent(page, all, false, options);
       await toggleParent(page, all, true, options);
       report.checks.push('Parent disabled/enabled through the production UI and authoritative child discovery');
@@ -458,7 +407,7 @@ exports.run = async function run(page, options) {
     const v2 = item('11-update-v2');
     console.log('[Extension import UI] Importing v1 then replacing it with the original v2 package');
     await importValid(page, v1, options);
-    report.checks.push('Original v1 imported through its exact native capability review and exposes one Skill/MCP/Hook');
+    report.checks.push('Original v1 imported directly and exposes one Skill/MCP/Hook');
     await importValid(page, v2, options);
     installedItems.push(v2);
     assert.equal(await extensionCard(page, v2).count(), 1, 'Same-ID replacement must leave only one card');

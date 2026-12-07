@@ -321,7 +321,7 @@ Starting 使用未运行／仍在准备的受控说明，不能把正常停止�
 透传，不取旧诊断、不重复启动或重放包变更。SDK 的通用返回类型和准备 owner
 的代次、准入及返回合同保持不变。
 
-捆绑及已批准的外部应用插件统一调用原生 `plugins.setEnabled`，保留其能力审核与运行态回执；不使用 CLI 作为失败后的替代路径，不使用 9.8 的 Skill 发现重启规避。附属 Skill 经 `skills.update` 同步后，只读核对 `config.get` 中技能开关及 `configRevisionHash === appliedConfigHash`，等待配置实际应用，避免紧接着的插件操作与尚在执行的配置监听争用 lease。
+捆绑及已批准的外部应用插件统一调用原生 `plugins.setEnabled`，由 Main 完成原生能力声明确认，并使用原生运行态回执；不使用 CLI 作为失败后的替代路径，不使用 9.8 的 Skill 发现重启规避。附属 Skill 经 `skills.update` 同步后，只读核对 `config.get` 中技能开关及 `configRevisionHash === appliedConfigHash`，等待配置实际应用，避免紧接着的插件操作与尚在执行的配置监听争用 lease。
 
 在线变更使用已连接的 Gateway 客户端，发送前核对原连接、进程和代次；断线或身份变化不进入通用请求的自动恢复流程。未知操作不重发，只有已确认操作的原生重启要求及实际配置／环境变化才进入既有重启协调。Main/UI 只在当前 Native 注册握手通过后发布。
 

@@ -47,7 +47,6 @@ function completedRecoveryFeedback(
 ): Pick<PluginOperationFeedback, 'mutationCompleted' | 'runtimeRecoveryPending'> {
   if (!result.success || result.error || result.refreshWarning || result.failedStage ||
       result.operationUnconfirmed || result.installSourceInUse ||
-      ('capabilityReview' in result && result.capabilityReview) ||
       ('operationFailedStage' in result && result.operationFailedStage)) return {};
   return {
     mutationCompleted: true as const,
@@ -83,9 +82,6 @@ export function installExtensionPackage(
       : {
           ...result,
           refreshWarning: true,
-          ...(!result.operationFailedStage && !result.failedStage && result.capabilityReview
-            ? { operationFailedStage: PluginOperationStage.PREPARING_RUNTIME }
-            : {}),
           error: result.error ? `${result.error}\n${recovery}` : recovery,
         };
   });

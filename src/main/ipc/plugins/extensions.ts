@@ -24,15 +24,8 @@ import {
 import { t } from '../../core/i18n';
 import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
 import type { OpenClawExtensionImportService } from '../../plugins/extensions';
-import {
-  installExtensionPackage,
-  removeExtensionPackage,
-  setExtensionEnabled,
-} from '../../plugins/extensions/extensionMutation';
-import {
-  type ApplyExtensionPackageMutation,
-  type WithExtensionPackageMutation,
-} from '../../plugins/extensions/extensionPackageLifecycle';
+import { setExtensionEnabled } from '../../plugins/extensions/extensionMutation';
+import type { WithExtensionPackageMutation } from '../../plugins/extensions/extensionPackageLifecycle';
 import { type PluginInstallationService, PluginInstallOrigin } from '../../plugins/installation';
 import { sanitizeInstallationFailureReason } from '../../plugins/installation/installationFailureReason';
 import {
@@ -49,8 +42,7 @@ type ExtensionHandlerDependencies = {
   installationService: PluginInstallationService;
   onMarketplacePluginDeleted?: (kind: typeof PluginKind.EXTENSION, runtimeId: string) => void;
   mutateAppPlugin?: <T>(id: string, enabled: boolean, operation: () => Promise<T>) => Promise<T>;
-  mutateAppPackage?: <T>(operation: () => Promise<T>) => Promise<T>;
-  withExtensionPackageMutation?: WithExtensionPackageMutation;
+  withExtensionPackageMutation: WithExtensionPackageMutation;
   approveInstalledAppPackage?: (input: {
     nativePluginId: string;
     installPath: string;
@@ -63,7 +55,6 @@ export const registerExtensionHandlers = ({
   installationService,
   onMarketplacePluginDeleted,
   mutateAppPlugin,
-  mutateAppPackage,
   withExtensionPackageMutation,
   approveInstalledAppPackage,
   syncNativeMcpData,
@@ -144,7 +135,7 @@ export const registerExtensionHandlers = ({
         if (
           !approveInstalledAppPackage ||
           !result.success || result.error || result.failedStage || result.operationFailedStage ||
-          result.operationUnconfirmed || result.installSourceInUse || result.capabilityReview ||
+          result.operationUnconfirmed || result.installSourceInUse ||
           result.refreshWarning || result.runtimeRecoveryPending
         ) return result;
         if (
@@ -188,27 +179,21 @@ export const registerExtensionHandlers = ({
           };
         }
       };
-      const importPackage = (applyPackageMutation?: ApplyExtensionPackageMutation) =>
+      const installed = await withExtensionPackageMutation(applyPackageMutation =>
         extensionImportService.importPath(
           payload.sourcePath,
           request.onProgress,
-          payload.reviewToken,
           {
-            autoAcceptCapabilities: true,
-            trustMarketplaceSource: request.origin === PluginInstallOrigin.MARKETPLACE,
+            enableOnFirstInstall: request.origin === PluginInstallOrigin.MARKETPLACE,
             preserveActivation: request.operation === MarketplaceInstallOperation.UPDATE,
             ...(request.onProgress
               ? { onOperationProgress: (stage: PluginOperationStage) => request.onProgress?.({ stage, percent: 0 }) }
               : {}),
-            ...(applyPackageMutation
-              ? { applyPackageMutation, onInstalled: approveInstalled } : {}),
+            applyPackageMutation,
+            onInstalled: approveInstalled,
           },
-        );
-      const installed = withExtensionPackageMutation
-        ? await withExtensionPackageMutation(importPackage)
-        : await installExtensionPackage(async () => approveInstalled(
-          await importPackage(),
-        ), mutateAppPackage);
+        ),
+      );
       const result = installed.nativeMcpDataSyncAttempted
         ? installed
         : await applyNativeMcpData(installed, stage => request.onProgress?.({ stage, percent: 0 }));
@@ -246,7 +231,6 @@ export const registerExtensionHandlers = ({
         installPath,
         failedStage: result.operationFailedStage ?? result.failedStage,
         error: result.error,
-        capabilityReview: result.capabilityReview,
         ...(refreshWarning || result.refreshWarning ? { refreshWarning: true as const } : {}),
       };
     },
@@ -290,11 +274,7 @@ export const registerExtensionHandlers = ({
           typeof request.requestId !== 'string' ||
           !request.requestId.trim() ||
           typeof request.sourcePath !== 'string' ||
-          !request.sourcePath.trim() ||
-          (request.reviewToken !== undefined &&
-            (typeof request.reviewToken !== 'string' ||
-              !request.reviewToken.trim() ||
-              request.reviewToken.length > 256))
+          !request.sourcePath.trim()
         ) {
           return { success: false, error: 'Extension source path is required' };
         }
@@ -312,9 +292,6 @@ export const registerExtensionHandlers = ({
           payload: {
             kind: PluginKind.EXTENSION,
             sourcePath: request.sourcePath,
-            ...(typeof request.reviewToken === 'string' && request.reviewToken.trim()
-              ? { reviewToken: request.reviewToken.trim() }
-              : {}),
           },
           onProgress: progress => {
             const stage = toPluginOperationStage(progress.stage);
@@ -326,7 +303,6 @@ export const registerExtensionHandlers = ({
           extensionId: result.pluginId,
           failedStage: result.failedStage,
           error: result.error,
-          capabilityReview: result.capabilityReview,
           ...(result.installationCommitted ? { installationCommitted: true as const } : {}),
           ...(result.installSourceInUse ? { installSourceInUse: true as const } : {}),
           ...(result.operationUnconfirmed ? { operationUnconfirmed: true as const } : {}),
@@ -387,12 +363,8 @@ export const registerExtensionHandlers = ({
         let refreshWarning = false;
         try {
           const reportProgress = progress.report;
-          result = withExtensionPackageMutation
-            ? await withExtensionPackageMutation(apply =>
-              extensionImportService.delete(extensionId, reportProgress, apply, removalOptions))
-            : await removeExtensionPackage(
-              () => extensionImportService.delete(extensionId, reportProgress, undefined, removalOptions),
-              mutateAppPackage);
+          result = await withExtensionPackageMutation(apply =>
+            extensionImportService.delete(extensionId, reportProgress, apply, removalOptions));
           if ('nativeMcpDataSyncAttempted' in result) {
             const { nativeMcpDataSyncAttempted, ...receipt } = result;
             result = nativeMcpDataSyncAttempted ? receipt : await applyNativeMcpData(receipt, reportProgress);
@@ -493,9 +465,6 @@ export const registerExtensionHandlers = ({
             const { skipNativeMcpDataSync, ...toggleResult } = await extensionImportService.setEnabled(
               extensionId,
               request.enabled,
-              typeof request.reviewToken === 'string'
-                ? request.reviewToken.trim() || undefined
-                : undefined,
               progress?.report,
             );
             result = skipNativeMcpDataSync ? toggleResult : await applyNativeMcpData(toggleResult, progress?.report);

@@ -524,7 +524,7 @@ async function createNativeRuntimeFixture({
       monitor.waitForReloadAfter(generation, timeoutMs),
     buildCliEnvironment: async () => ({
       runtimeRoot: runtime,
-      env: { ...env },
+      env: { ...env, JUSTDO_ELECTRON_PATH: nodeExecutable },
       openclawEntry: path.join(runtime, 'openclaw.mjs'),
     }),
     buildOutboundProxyEnvironment: inherited => inherited,

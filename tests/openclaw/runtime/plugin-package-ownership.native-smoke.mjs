@@ -61,6 +61,7 @@ test('native multi-entry install, catalog and marketplace identity use the same 
       fs.writeFileSync(path.join(source, `${name}.js`), `export default { id: '${ownerId}/${name}', register() {} };`);
     const entry = [
       ['OpenClawExtensionImportService', 'src/main/plugins/extensions/openclawExtensionImportService.ts'],
+      ['ExtensionPackageLifecycleMode', 'src/main/plugins/extensions/extensionPackageLifecycle.ts'],
       ['EXTENSION_PACKAGE_OWNERSHIP_SCRIPT', 'src/main/plugins/extensions/extensionPackageOwnership.ts'],
       ['PluginInstallationService', 'src/main/plugins/installation/pluginInstallationService.ts'],
       ['PluginMarketplaceService', 'src/main/plugins/marketplace/pluginMarketplaceService.ts'],
@@ -81,7 +82,7 @@ test('native multi-entry install, catalog and marketplace identity use the same 
     const importer = new adapter.OpenClawExtensionImportService({ getOpenClawEngineManager: () => manager });
     const installers = new adapter.PluginInstallationService();
     installers.registerInstaller({ kind: 'extension', install: async () => {
-      const result = await importer.importPath(source, undefined, undefined, { trustMarketplaceSource: true });
+      const result = await importer.importPath(source, undefined, { enableOnFirstInstall: true });
       return { ...result, pluginId: result.extensionId };
     } });
     let stored;
@@ -120,17 +121,27 @@ process.stdout.write('\nFIXTURE_NATIVE_CATALOG=' + JSON.stringify(catalog));
       runtimeId: result.pluginId, sourceId: 'fixture-catalog', pluginId: 'catalog-item',
     }]);
 
-    const reviewed = new adapter.OpenClawExtensionImportService({
-      getOpenClawEngineManager: () => manager,
-      requestGateway: async method => {
+    const client = {
+      request: async method => {
         assert.equal(method, 'plugins.install');
         throw Object.assign(new Error('Synthetic failure after the native package persisted'), {
           details: { persistence: { operation: 'install', pluginId: ownerId } },
         });
       },
+    };
+    const runningManager = {
+      ...manager,
+      getStatus: () => ({ phase: 'running' }),
+      getGatewayProcessId: () => 4242,
+      getGatewayProcessGeneration: () => 1,
+    };
+    const replacement = new adapter.OpenClawExtensionImportService({
+      getOpenClawEngineManager: () => runningManager,
+      getConnectedGatewayClient: () => client,
     });
-    const review = await reviewed.importPath(source);
-    const partial = await reviewed.importPath(source, undefined, review.capabilityReview.reviewToken);
+    const partial = await replacement.importPath(source, undefined, {
+      applyPackageMutation: (_target, operation) => operation(adapter.ExtensionPackageLifecycleMode.HOT),
+    });
     assert.equal(partial.success, false);
     assert.equal(partial.installationCommitted, true);
     assert.equal(partial.extensionId, result.pluginId);

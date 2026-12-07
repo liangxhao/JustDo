@@ -11,7 +11,7 @@
 | 安装进度、提交与应用成功如何区分             | [变更调用链](#3-变更调用链与完成证据)                                  |
 | Skill 文件、同名来源及 Workshop 如何处理     | [Skill](#4-skill身份文件与状态确认)                                    |
 | MCP 和 Hook 如何发布配置、补偿失败           | [配置与文件事务](#5-mcp-与-hook配置及文件事务)                         |
-| Extension 热／冷安装、未知提交和凭据如何处理 | [Extension](#6-extension审核提交与未知结果)                            |
+| Extension 热／冷安装、未知提交和凭据如何处理 | [Extension](#6-extension安装启停与未知结果)                            |
 | 必需服务、可选业务与能力保护如何划分         | [受管扩展](#7-受管扩展与可选业务)                                      |
 | 出站 Header 和原生状态单例如何保持边界       | [出站请求头](#8-出站请求头与信任)、[构建单例](#9-构建与运行时状态单例) |
 | 应运行哪些回归，哪些真实环境仍未验收         | [失败与验证](#10-失败处理与验证)                                       |
@@ -23,7 +23,7 @@
 | Skill       | Gateway skills.status/update      | 用户文件导入删除、列表投影            | 文件存在不等于 eligible                    |
 | MCP         | 原生连接与工具调用                | 用户配置 Store、发现与配置同步、probe | 扩展默认定义只读，覆盖留在原生配置         |
 | Hook        | 原生 hook runtime                 | 本地包、产品开关和受管同步            | 与 Extension 的 hook capability 不混为一项 |
-| Extension   | plugins.list/setEnabled/uninstall | 审查、受控导入、产品保护规则          | 运行代码进入 Gateway 信任域                |
+| Extension   | plugins.list/setEnabled/uninstall | 受控导入、产品保护规则          | 运行代码进入 Gateway 信任域                |
 | Marketplace | 各类型安装器及 inventory          | 公司 SDK 适配、来源/版本身份          | 不是另一份运行态清单                       |
 
 Plugin Hub 有四类插件概念；市场当前只开放 extension、skill、mcp 三种 catalog kind。共享 PluginKind 中有 hook，不代表 Marketplace 也支持安装 Hook。仓库默认未注册业务市场 provider。
@@ -501,13 +501,13 @@ Hook 同步按请求逐次排队，每次读取执行该请求时的配置状态
 
 Main 的 Skill 文件夹复制同样为绝对目标目录链接保留 junction，不解引用目标内容；结构化 `errorSyscall` 参与错误分类，内层链接创建错误优先于外层通用 EPERM。Hook 包继续拒绝符号链接，复制与校验在独立 `.hook-stage-` 目录完成，核对相同 Hook 身份和 handler 后原子发布；复制失败不留下可被发现的半成品，也不会删除另一个已安装 Hook。新安装发布拒绝覆盖晚到的同名目录，不清理其他并行安装的暂存目录。
 
-## 6. Extension：审核、提交与未知结果
+## 6. Extension：安装、启停与未知结果
 
 ### 声明检查与安装
 
 列表、启停和卸载使用原生 plugins API。可删除能力由原生 inventory 与产品保护共同决定，不能由一个“用户安装”标签猜测。bundled plugin 目录固定到 runtime/dist/extensions。
 
-本地 path/archive 安装优先通过当前已连接 Gateway 的原生 `plugins.install`。选择安装包即发起实际安装，Main 自动接受该包的原生能力声明，UI 不再要求人工确认或携带 reviewToken 二次提交。原生仍负责来源、格式、声明与 staging 提交校验；本机 operator grants 和精确 App 产物校验保持各自权限边界。
+本地 path/archive 安装优先通过当前已连接 Gateway 的原生 `plugins.install`。选择安装包即发起实际安装，Main 自动接受该包的原生能力声明，安装和启用均由一次用户操作触发。在线启用收到同一插件的原生预提交确认要求时，Main 在原 Gateway 连接上用该回执的凭据提交一次确认；离线启用使用原生 CLI 的 `--accept-capabilities`。原生仍负责来源、格式、声明与 staging 提交校验；本机 operator grants 和精确 App 产物校验保持各自权限边界。
 
 ```mermaid
 flowchart LR
@@ -532,8 +532,7 @@ manifest 和运行入口，不再提示尚未实现的转换。文件名、显�
 runtime id。临时资源按来源与原生阶段清理：未提交或已确认结束才释放需要原生
 读取的隔离副本，原生安装已发起且结果不明时保留该副本，先查 inventory，不重放安装。
 
-本地 Extension 选择安装包后直接安装，不再弹出人工能力审核确认。Main 固定安装策略
-`autoAcceptCapabilities`，自定义来源和市场来源均优先在现有 Gateway 内完成一次原生安装。
+本地 Extension 选择安装包后直接安装，自定义来源和市场来源均优先在现有 Gateway 内完成一次原生安装。
 OpenClaw 官方接口负责包目录及 Native 的安装、更新、卸载和启停，决定运行时能否热应用。
 Main 在原生操作前围栏目标 Main/UI，并检查目标及其历史清理 owner；忙碌、未知资源或清理失败不能跳过。
 目录验证与 Native 更新资格由原生生命周期负责。损坏、未批准、
@@ -542,8 +541,7 @@ Main 在原生操作前围栏目标 Main/UI，并检查目标及其历史清理 
 离线安装不因安装启动引擎，存活进程的暂时断线不能冒充离线。
 此策略不能由 Renderer 设置，也不把自定义来源改称市场来源；格式、网络声明、原生 staging、
 提交和身份校验继续保留。
-安装流程不再携带人工确认令牌或通过确认窗口再次提交；意外返回的确认要求作为普通失败展示，
-不弹安装审核或自动重放。已确认安装完成后，Main 在同一包变更 owner 内校验并登记本次 App
+安装时意外返回的原生拒绝作为操作失败展示。已确认安装完成后，Main 在同一包变更 owner 内校验并登记本次 App
 代码 hash 的信任；没有伴随应用代码时不产生信任记录。信任登记失败保留安装已提交事实，
 原生结果未知时不登记信任。新 Main/UI 从不可变 hash 路径加载，经当前 Native 认证握手后发布业务，
 动态配置与策略贡献在提交后走既有配置同步。在线包操作不主动撤回无关 App 的业务 epoch；
@@ -611,7 +609,7 @@ PowerShell 模块初始化进度误报为诊断失败。
 Windows 原生扩展安装的最后一次目录发布支持五秒有界恢复：只有真实重命名调用
 被拒绝、确认是本地固定 NTFS、正式目标仍不存在且原生所有权未变时，才等待并
 再次移动同一个已复制临时目录。每次等待后核对原始源清单、已复制文件身份和内容，
-提交前仍执行原生父目录、权限和临时目录守卫；不重复下载、复制、能力审查或安装
+提交前仍执行原生父目录、权限和临时目录守卫；不重复下载、复制或安装
 RPC。正常发布不增加卷探测或全树比较。网络目录、未知结果、文件变化、守卫与
 提交后错误不重试；持续占用耗尽预算后沿原生失败与旧版恢复流程处理。
 

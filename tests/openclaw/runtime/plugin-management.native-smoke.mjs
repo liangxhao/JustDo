@@ -73,8 +73,8 @@ test('native extension install, policy-preserving update, toggles and uninstall'
       buildCliEnvironment: async () => ({ env, runtimeRoot, openclawEntry: path.join(runtimeRoot, 'openclaw.mjs') }),
     };
     const service = new OpenClawExtensionImportService({ getOpenClawEngineManager: () => manager });
-    const install = options => service.importPath(source, undefined, undefined,
-      { trustMarketplaceSource: true, ...options });
+    const install = options => service.importPath(source, undefined,
+      { enableOnFirstInstall: true, ...options });
     assert.deepEqual(await install(), { success: true, extensionId: id, installPath: path.join(state, 'extensions', id) });
     assert.equal(service.listInstalled().find(entry => entry.id === id)?.version, '1.0.0');
     assert.equal((await service.setEnabled(id, false)).success, true);

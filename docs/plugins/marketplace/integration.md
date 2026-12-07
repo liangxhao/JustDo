@@ -133,7 +133,7 @@ return {
 
 成功返回 `prepareInstall` 后，Main 在 `finally` 调用 `cleanup`，安装成功或失败都执行。如果 SDK 在返回之前下载失败，SDK 自己清理未交付的临时文件。清理函数只处理本次下载目录，不能删除正式安装文件。
 
-Extension 的市场来源目前进入既有 `trustMarketplaceSource` 安装分支，并使用原生能力接受参数。因此该接入点适用于产品认可的受信目录；不能把任意用户 URL 当作同等市场来源。自定义导入的能力审查与原生校验保持原有流程，Provider 不能改写这些策略。
+市场和本地 Extension 包安装都由原生生命周期校验包和能力声明。市场首次安装普通扩展时，如原生仍将它标为停用，Main 按安装意图提交启用。更新沿用原有启停状态。该接入点适用于产品认可的受信目录，Provider 无权改写原生校验策略。
 
 MCP 更新由应用按市场目录 ID 找到现有记录，忽略 Provider 提供的本地 `targetId`。更新配置只提供需要改变的字段；不要用空凭据覆盖用户配置。启用状态仍由本地管理操作决定。
 
@@ -254,7 +254,7 @@ directory handles and invalidate update results. After a successful mutation,
 read-only inventory confirmation allows up to 45 seconds for native discovery,
 with at least two seconds between completed reads. The report retains each
 snapshot and mismatch; a failed mutation is never repeated by this confirmation.
-It supplements the cold checks with capability review, actual progress and error
+It supplements the cold checks with direct installation, actual progress and error
 dialogs, parent/child inventory, and lifecycle controls. It
 needs the same local Playwright and Electron native ABI prerequisites as the
 marketplace probe. Neither suite demonstrates model-driven Skill execution;

@@ -2044,7 +2044,6 @@ if (agentBridgeArgv) {
   registerMarketplaceHandlers(pluginManager);
   registerExtensionHandlers({
     mutateAppPlugin: (id, enabled, operation) => getAppPlugins().mutate(id, enabled, operation),
-    mutateAppPackage: operation => getAppPlugins().mutatePackage(operation),
     withExtensionPackageMutation: operation =>
       getAppPlugins().withExtensionPackageMutation(operation),
     approveInstalledAppPackage: input => getAppPlugins().approveInstalledPackage(input),

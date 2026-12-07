@@ -13,6 +13,7 @@ import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
 import { EnginePreparationPendingCode, EnginePreparationPendingError } from '../../engine/enginePreparationError';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { OpenClawExtensionImportService } from '../../plugins/extensions';
+import { installExtensionPackage, removeExtensionPackage } from '../../plugins/extensions/extensionMutation';
 import {
   type ApplyExtensionPackageMutation,
   ExtensionPackageLifecycleMode,
@@ -45,7 +46,7 @@ afterEach(() => {
 
 function fixture(
   beforeAgentTeamDisable?: () => Promise<() => void>,
-  mutateAppPackage?: <T>(operation: () => Promise<T>) => Promise<T>,
+  runPackageLifecycle: <T>(operation: () => Promise<T>) => Promise<T> = operation => operation(),
   mutateAppPlugin?: <T>(id: string, enabled: boolean, operation: () => Promise<T>) => Promise<T>,
   approveInstalledAppPackage?: (input: { nativePluginId: string; installPath: string }) => Promise<void>,
   withExtensionPackageMutation?: WithExtensionPackageMutation,
@@ -74,11 +75,28 @@ function fixture(
   };
   const forgetMarketplace = vi.fn();
   const installation = { registerInstaller: vi.fn(), install: vi.fn() };
+  const apply: ApplyExtensionPackageMutation = (_target, operation) =>
+    runPackageLifecycle(() => operation(ExtensionPackageLifecycleMode.STOPPED));
+  // Mock the native package operation while keeping the service's recovery and
+  // app approval callbacks within the same package lifecycle as the real service.
+  const extensionService = withExtensionPackageMutation ? service : {
+    ...service,
+    importPath: (...args: Parameters<OpenClawExtensionImportService['importPath']>) => {
+      const options = args[2]!;
+      return installExtensionPackage(async () => {
+        const receipt = await service.importPath(...args);
+        return options.onInstalled!(receipt);
+      }, operation => options.applyPackageMutation!({ nativePluginIds: ['feature-plugin'] }, operation));
+    },
+    delete: (...args: Parameters<OpenClawExtensionImportService['delete']>) => removeExtensionPackage(
+      () => service.delete(...args),
+      operation => args[2]!({ nativePluginIds: [args[0]] }, operation),
+    ),
+  };
   registerExtensionHandlers({
-    extensionImportService: service as unknown as OpenClawExtensionImportService,
+    extensionImportService: extensionService as unknown as OpenClawExtensionImportService,
     installationService: installation as unknown as PluginInstallationService,
-    mutateAppPackage,
-    withExtensionPackageMutation,
+    withExtensionPackageMutation: withExtensionPackageMutation ?? (operation => operation(apply)),
     approveInstalledAppPackage,
     syncNativeMcpData,
     mutateAppPlugin: mutateAppPlugin ?? (() => {
@@ -186,6 +204,8 @@ function hotToggleIpcFixture(connectionLoss: 'before-toggle' | 'after-plugin-wri
     installationService: {
       registerInstaller: vi.fn(),
     } as unknown as PluginInstallationService,
+    withExtensionPackageMutation: operation => operation((_target, apply) =>
+      apply(ExtensionPackageLifecycleMode.HOT)),
   });
   return {
     sender,
@@ -249,7 +269,7 @@ test('publishes the actual disabled setting even if a saved toggle reports a res
 
 test('reports native stages to the requester while publishing observed state to all windows', async () => {
   const f = fixture();
-  f.service.setEnabled.mockImplementation(async (_id, _enabled, _reviewToken, report) => {
+  f.service.setEnabled.mockImplementation(async (_id, _enabled, report) => {
     report('enabling');
     report('restarting_gateway');
     return { success: true };
@@ -556,9 +576,9 @@ test('installations notify consumers through the shared installer used by custom
   });
 });
 
-test('installs a local extension without a review token once inside the package mutation owner', async () => {
+test('installs a local extension once inside the package mutation owner', async () => {
   let packageMutationActive = false;
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>): Promise<T> => {
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>): Promise<T> => {
     packageMutationActive = true;
     try {
       return await operation();
@@ -566,7 +586,7 @@ test('installs a local extension without a review token once inside the package 
       packageMutationActive = false;
     }
   });
-  const f = fixture(undefined, mutateAppPackage);
+  const f = fixture(undefined, runPackageLifecycle);
   f.service.importPath.mockImplementation(async () => {
     expect(packageMutationActive).toBe(true);
     return { success: true, extensionId: 'feature-plugin' };
@@ -580,15 +600,15 @@ test('installs a local extension without a review token once inside the package 
   });
 
   expect(result).toMatchObject({ success: true, pluginId: 'feature-plugin' });
-  expect(result.capabilityReview).toBeUndefined();
   expect(f.service.importPath).toHaveBeenCalledExactlyOnceWith(
-    'C:/source', undefined, undefined, {
-      autoAcceptCapabilities: true,
-      trustMarketplaceSource: false,
+    'C:/source', undefined, {
+      enableOnFirstInstall: false,
       preserveActivation: false,
+      applyPackageMutation: expect.any(Function),
+      onInstalled: expect.any(Function),
     },
   );
-  expect(mutateAppPackage).toHaveBeenCalledOnce();
+  expect(runPackageLifecycle).toHaveBeenCalledOnce();
   expect(packageMutationActive).toBe(false);
   expect(f.forgetMarketplace).toHaveBeenCalledExactlyOnceWith(PluginKind.EXTENSION, 'feature-plugin');
 });
@@ -608,21 +628,19 @@ test.each([ExtensionPackageLifecycleMode.HOT, ExtensionPackageLifecycleMode.STOP
       try { return await operation(apply); }
       finally { reserved = false; }
     });
-    const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>) => operation());
     const approveInstalledAppPackage = vi.fn(async () => {
       expect(reserved).toBe(true);
       expect(applying).toBe(true);
     });
-    const f = fixture(undefined, mutateAppPackage, undefined,
+    const f = fixture(undefined, undefined, undefined,
       approveInstalledAppPackage, withExtensionPackageMutation);
-    f.service.importPath.mockImplementation(async (_source, _progress, _review, options) => {
+    f.service.importPath.mockImplementation(async (_source, _progress, options) => {
       expect(reserved).toBe(true);
       expect(applying).toBe(false);
-      expect(options.autoAcceptCapabilities).toBe(true);
       return options.applyPackageMutation({ nativePluginIds: ['feature-plugin'] },
-        (selectedMode: ExtensionPackageLifecycleMode) => options.onInstalled({
+        () => options.onInstalled({
           success: true, extensionId: 'feature-plugin', installPath: 'C:/installed/feature-plugin',
-        }, selectedMode));
+        }));
     });
     const installer = f.installation.registerInstaller.mock.calls[0][0];
     const result = await installer.install({
@@ -633,7 +651,6 @@ test.each([ExtensionPackageLifecycleMode.HOT, ExtensionPackageLifecycleMode.STOP
     expect(withExtensionPackageMutation).toHaveBeenCalledOnce();
     expect(apply).toHaveBeenCalledOnce();
     expect(f.service.importPath).toHaveBeenCalledOnce();
-    expect(mutateAppPackage).not.toHaveBeenCalled();
     expect(approveInstalledAppPackage).toHaveBeenCalledOnce();
     expect(reserved).toBe(false);
   },
@@ -643,8 +660,7 @@ test('passes removal through the same outer reservation without an unconditional
   const apply: ApplyExtensionPackageMutation = vi.fn(async (_target, operation) =>
     operation(ExtensionPackageLifecycleMode.HOT));
   const withExtensionPackageMutation: WithExtensionPackageMutation = vi.fn(async operation => operation(apply));
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>) => operation());
-  const f = fixture(undefined, mutateAppPackage, undefined, undefined, withExtensionPackageMutation);
+  const f = fixture(undefined, undefined, undefined, undefined, withExtensionPackageMutation);
   f.service.delete.mockResolvedValue({ success: true });
   expect(await handlers.get(ExtensionIpc.Delete)!(f.event, { extensionId: 'feature-plugin' }))
     .toMatchObject({ success: true });
@@ -652,13 +668,12 @@ test('passes removal through the same outer reservation without an unconditional
   expect(f.service.delete).toHaveBeenCalledExactlyOnceWith(
     'feature-plugin', expect.any(Function), apply, { onRemovalUnconfirmed: expect.any(Function) },
   );
-  expect(mutateAppPackage).not.toHaveBeenCalled();
 });
 
-test('preserves an unknown local installation without requesting another review or repeating it', async () => {
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>) => operation());
+test('preserves an unknown local installation without repeating it', async () => {
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>) => operation());
   const approveInstalledAppPackage = vi.fn(async () => undefined);
-  const f = fixture(undefined, mutateAppPackage, undefined, approveInstalledAppPackage);
+  const f = fixture(undefined, runPackageLifecycle, undefined, approveInstalledAppPackage);
   f.service.importPath.mockResolvedValue({
     success: false,
     extensionId: 'feature-plugin',
@@ -682,9 +697,8 @@ test('preserves an unknown local installation without requesting another review 
     failedStage: PluginOperationStage.INSTALLING,
     error: 'Native installation outcome unknown',
   });
-  expect(result.capabilityReview).toBeUndefined();
   expect(result).not.toHaveProperty('installationCommitted');
-  expect(mutateAppPackage).toHaveBeenCalledOnce();
+  expect(runPackageLifecycle).toHaveBeenCalledOnce();
   expect(f.service.importPath).toHaveBeenCalledOnce();
   expect(approveInstalledAppPackage).not.toHaveBeenCalled();
   expect(f.forgetMarketplace).not.toHaveBeenCalled();
@@ -693,7 +707,7 @@ test('preserves an unknown local installation without requesting another review 
 test('approves only the committed app package inside the existing stopped-Gateway installation owner', async () => {
   const sequence: string[] = [];
   let packageMutationActive = false;
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>): Promise<T> => {
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>): Promise<T> => {
     sequence.push('stop');
     packageMutationActive = true;
     try {
@@ -707,7 +721,7 @@ test('approves only the committed app package inside the existing stopped-Gatewa
     expect(packageMutationActive).toBe(true);
     sequence.push('approve');
   });
-  const f = fixture(undefined, mutateAppPackage, undefined, approveInstalledAppPackage);
+  const f = fixture(undefined, runPackageLifecycle, undefined, approveInstalledAppPackage);
   const installPath = 'C:/installed/中文 app package';
   f.service.importPath.mockImplementation(async () => {
     expect(packageMutationActive).toBe(true);
@@ -726,7 +740,7 @@ test('approves only the committed app package inside the existing stopped-Gatewa
 
   expect(result).toMatchObject({ success: true, pluginId: 'feature-plugin', installPath });
   expect(sequence).toEqual(['stop', 'install', 'approve', 'reconnect']);
-  expect(mutateAppPackage).toHaveBeenCalledOnce();
+  expect(runPackageLifecycle).toHaveBeenCalledOnce();
   expect(approveInstalledAppPackage).toHaveBeenCalledExactlyOnceWith({
     nativePluginId: 'feature-plugin', installPath,
   });
@@ -741,9 +755,9 @@ test('approves only the committed app package inside the existing stopped-Gatewa
 });
 
 test('lets native-only app inspection finish without another package owner or enabling action', async () => {
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>) => operation());
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>) => operation());
   const approveInstalledAppPackage = vi.fn(async () => undefined);
-  const f = fixture(undefined, mutateAppPackage, undefined, approveInstalledAppPackage);
+  const f = fixture(undefined, runPackageLifecycle, undefined, approveInstalledAppPackage);
   f.service.importPath.mockResolvedValue({
     success: true, extensionId: 'native-only', installPath: 'C:/installed/native-only',
   });
@@ -756,7 +770,7 @@ test('lets native-only app inspection finish without another package owner or en
   });
 
   expect(result).toMatchObject({ success: true, pluginId: 'native-only' });
-  expect(mutateAppPackage).toHaveBeenCalledOnce();
+  expect(runPackageLifecycle).toHaveBeenCalledOnce();
   expect(approveInstalledAppPackage).toHaveBeenCalledExactlyOnceWith({
     nativePluginId: 'native-only', installPath: 'C:/installed/native-only',
   });
@@ -765,7 +779,7 @@ test('lets native-only app inspection finish without another package owner or en
 });
 
 test('keeps the committed installation and app-validation error when runtime recovery also fails', async () => {
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>): Promise<T> => {
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>): Promise<T> => {
     const receipt = await operation();
     expect(receipt).toMatchObject({
       success: false,
@@ -777,7 +791,7 @@ test('keeps the committed installation and app-validation error when runtime rec
   const approveInstalledAppPackage = vi.fn(async () => {
     throw new Error('App artifact hash mismatch at C:/installed/feature-plugin; accessCode=synthetic-secret');
   });
-  const f = fixture(undefined, mutateAppPackage, undefined, approveInstalledAppPackage);
+  const f = fixture(undefined, runPackageLifecycle, undefined, approveInstalledAppPackage);
   f.service.importPath.mockResolvedValue({
     success: true, extensionId: 'feature-plugin', installPath: 'C:/installed/feature-plugin',
   });
@@ -804,16 +818,16 @@ test('keeps the committed installation and app-validation error when runtime rec
   expect(result.error).not.toContain('synthetic-secret');
   expect(result).not.toHaveProperty('mutationCompleted');
   expect(result).not.toHaveProperty('runtimeRecoveryPending');
-  expect(mutateAppPackage).toHaveBeenCalledOnce();
+  expect(runPackageLifecycle).toHaveBeenCalledOnce();
   expect(approveInstalledAppPackage).toHaveBeenCalledOnce();
   expect(f.service.importPath).toHaveBeenCalledOnce();
   expect(f.forgetMarketplace).toHaveBeenCalledExactlyOnceWith(PluginKind.EXTENSION, 'feature-plugin');
 });
 
 test('does not authorize app code when the committed installation has no verified path', async () => {
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>) => operation());
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>) => operation());
   const approveInstalledAppPackage = vi.fn(async () => undefined);
-  const f = fixture(undefined, mutateAppPackage, undefined, approveInstalledAppPackage);
+  const f = fixture(undefined, runPackageLifecycle, undefined, approveInstalledAppPackage);
   f.service.importPath.mockResolvedValue({ success: true, extensionId: 'feature-plugin' });
   const installer = f.installation.registerInstaller.mock.calls[0][0];
 
@@ -874,10 +888,11 @@ test.each(['install', 'update'])(
       origin: 'marketplace',
       payload: { kind: PluginKind.EXTENSION, sourcePath: 'C:/source' },
     });
-    expect(f.service.importPath).toHaveBeenCalledWith('C:/source', undefined, undefined, {
-      autoAcceptCapabilities: true,
-      trustMarketplaceSource: true,
+    expect(f.service.importPath).toHaveBeenCalledWith('C:/source', undefined, {
+      enableOnFirstInstall: true,
       preserveActivation: operation === 'update',
+      applyPackageMutation: expect.any(Function),
+      onInstalled: expect.any(Function),
     });
   },
 );
@@ -1094,43 +1109,6 @@ test.each([
   expect(f.service.delete).toHaveBeenCalledOnce();
 });
 
-test('preserves capability review evidence when the package wrapper subsequently fails', async () => {
-  const f = fixture(undefined, async operation => {
-    await operation();
-    throw new Error('Synthetic runtime recovery failure');
-  });
-  const capabilityReview = { reviewToken: 'replacement-review' };
-  f.service.importPath.mockResolvedValue({ success: false, capabilityReview });
-  const installer = f.installation.registerInstaller.mock.calls[0][0];
-  const result = await installer.install({
-    payload: { kind: PluginKind.EXTENSION, sourcePath: 'C:/source', reviewToken: 'original-review' },
-    origin: 'custom',
-  });
-  expect(result).toMatchObject({
-    success: false, capabilityReview, refreshWarning: true,
-    failedStage: PluginOperationStage.PREPARING_RUNTIME,
-    error: expect.stringContaining('Synthetic runtime recovery failure'),
-  });
-  expect(result).not.toHaveProperty('installationCommitted');
-});
-
-test('does not label a capability-review catalog read failure as runtime recovery failure', async () => {
-  const f = fixture();
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const capabilityReview = { reviewToken: 'original-review' };
-  f.service.importPath.mockResolvedValue({ success: false, extensionId: 'feature-plugin', capabilityReview });
-  f.service.listCatalog.mockRejectedValue(new Error('Catalog unavailable'));
-  const installer = f.installation.registerInstaller.mock.calls[0][0];
-  const result = await installer.install({
-    payload: { kind: PluginKind.EXTENSION, sourcePath: 'C:/source' },
-    origin: 'custom',
-  });
-  expect(result).toMatchObject({ success: false, capabilityReview, refreshWarning: true });
-  expect(result.failedStage).toBeUndefined();
-  expect(result.error).toBeUndefined();
-  expect(result).not.toHaveProperty('installationCommitted');
-});
-
 test.each(['custom', 'marketplace'])(
   'does not install or invent a receipt when the package owner rejects before a %s import', async origin => {
   const f = fixture(undefined, async () => { throw new Error('Package preparation failed'); });
@@ -1204,7 +1182,7 @@ test('retains the first post-removal failure and cause when runtime recovery als
 
 test('preserves a native failure step while finally refreshing the catalog', async () => {
   const f = fixture();
-  f.service.setEnabled.mockImplementation(async (_id, _enabled, _token, report) => {
+  f.service.setEnabled.mockImplementation(async (_id, _enabled, report) => {
     report?.('applying_configuration');
     return { success: false, error: 'apply failed', operationUnconfirmed: true };
   });
@@ -1468,22 +1446,6 @@ test('keeps an unconfirmed toggle and its native failure ahead of a later lifecy
   expect(f.service.setEnabled).toHaveBeenCalledOnce();
 });
 
-test('keeps a toggle capability review and reports a separate lifecycle failure', async () => {
-  const f = fixture(undefined, undefined, async (_id, _enabled, operation) => {
-    await operation();
-    throw new Error('Companion status confirmation failed');
-  });
-  const capabilityReview = { reviewToken: 'new-toggle-review' };
-  f.service.setEnabled.mockResolvedValue({ success: false, capabilityReview });
-  const result = await handlers.get(ExtensionIpc.SetEnabled)!(f.event, { extensionId: 'feature-plugin', enabled: true });
-  expect(result).toMatchObject({
-    success: false, capabilityReview, refreshWarning: true,
-    failedStage: PluginOperationStage.CONFIRMING,
-    error: expect.stringContaining('Companion status confirmation failed'),
-  });
-  expect(result).not.toHaveProperty('installationCommitted');
-});
-
 test.each([true, false])('does not fabricate a toggle receipt after a rejected lifecycle (before callback: %s)', async beforeCallback => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const f = fixture(undefined, undefined, async (_id, _enabled, operation) => {
@@ -1609,8 +1571,8 @@ test.each([
 });
 
 test('saves native configuration without entering the companion package replacement flow', async () => {
-  const mutateAppPackage = vi.fn(async <T>(operation: () => Promise<T>) => operation());
-  const f = fixture(undefined, mutateAppPackage);
+  const runPackageLifecycle = vi.fn(async <T>(operation: () => Promise<T>) => operation());
+  const f = fixture(undefined, runPackageLifecycle);
   const values = { globalConcurrency: '2' };
   const context = { requestId: 'workflow-config-save' };
   f.service.updateConfiguration.mockResolvedValue({ success: true, pending: true });
@@ -1622,7 +1584,7 @@ test('saves native configuration without entering the companion package replacem
   expect(f.service.updateConfiguration).toHaveBeenCalledExactlyOnceWith(
     'swarm-workflow', values, expect.any(Function),
   );
-  expect(mutateAppPackage).not.toHaveBeenCalled();
+  expect(runPackageLifecycle).not.toHaveBeenCalled();
   expect(f.sender.send).toHaveBeenCalledWith(PluginOperationIpc.Progress,
     expect.objectContaining({
       ...context, kind: PluginKind.EXTENSION,

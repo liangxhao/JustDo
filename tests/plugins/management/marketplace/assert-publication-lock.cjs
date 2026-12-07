@@ -42,10 +42,7 @@ function assertPublicationLock(inputRun, expectation) {
 
     const imports = result.evidence.operationResults.filter(entry => entry.channel === 'extensions:import');
     const v2Imports = imports.filter(entry => path.basename(entry.request.sourcePath) === '11-update-v2.zip');
-    check('v2 used one preflight and one exact review-token confirmation', v2Imports.length === 2 &&
-      !v2Imports[0].request.reviewToken && Boolean(v2Imports[1].request.reviewToken) &&
-      v2Imports[0].request.requestId === v2Imports[1].request.requestId &&
-      JSON.stringify(v2Imports[1].request.reviewToken) === JSON.stringify(v2Imports[0].result.capabilityReview.reviewToken));
+    check('v2 used one import request', v2Imports.length === 1);
     const nativeInstallCount = result.evidence.native.requests.filter(method => method === 'plugins.install').length;
     report.nativeInstallCount = nativeInstallCount;
     check('Exactly two native install RPCs exist: one for v1, one for v2, with no RPC replay', nativeInstallCount === 2);

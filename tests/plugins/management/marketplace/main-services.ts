@@ -10,6 +10,7 @@ import { registerMarketplaceHandlers } from '../../../../src/main/ipc/plugins/ma
 import { registerMcpHandlers } from '../../../../src/main/ipc/plugins/mcp';
 import { registerSkillHandlers } from '../../../../src/main/ipc/plugins/skills';
 import { buildOpenClawMcpServers } from '../../../../src/main/openclaw/config/plugins/mcpProjection';
+import { ExtensionPackageLifecycleMode } from '../../../../src/main/plugins/extensions/extensionPackageLifecycle';
 import { OpenClawExtensionImportService } from '../../../../src/main/plugins/extensions/openclawExtensionImportService';
 import { PluginInstallationService } from '../../../../src/main/plugins/installation/pluginInstallationService';
 import { createPluginMarketplaceService } from '../../../../src/main/plugins/marketplace';
@@ -72,6 +73,7 @@ export async function createProbeServices(options: {
   const skillFileService = new OpenClawSkillFileService({ getOpenClawEngineManager: () => native.manager });
   const extensionService = new OpenClawExtensionImportService({
     getOpenClawEngineManager: () => native.manager,
+    getConnectedGatewayClient: () => native.connectedGateway,
     requestGateway: (method, params, options) => {
       // The fixture is already connected. Keep Main's admission guard local and
       // pass only the remaining native request deadline across the broker IPC.
@@ -145,6 +147,8 @@ export async function createProbeServices(options: {
     });
     registerExtensionHandlers({
       extensionImportService: extensionService, installationService,
+      withExtensionPackageMutation: operation => operation((_target, apply) =>
+        runExclusive(() => apply(ExtensionPackageLifecycleMode.HOT))),
       onMarketplacePluginDeleted: (kind, id) => manager.forgetMarketplaceInstallation(kind, id),
     });
     registerMcpHandlers({

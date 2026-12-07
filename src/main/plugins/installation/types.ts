@@ -12,7 +12,6 @@ export type PluginInstallPayload =
   | {
       kind: typeof PluginKind.EXTENSION | typeof PluginKind.SKILL | typeof PluginKind.HOOK;
       sourcePath: string;
-      reviewToken?: string;
     }
   | {
       kind: typeof PluginKind.MCP;
@@ -47,7 +46,6 @@ export interface PluginInstallResult {
   error?: string;
   /** Sanitized user-facing reason issued by the host installation service, not a Provider. */
   publicReason?: string;
-  capabilityReview?: import('../../../shared/plugins/extensions').OpenClawPluginCapabilityReview;
 }
 
 export interface PluginInstaller {

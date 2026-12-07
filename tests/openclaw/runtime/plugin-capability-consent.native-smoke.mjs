@@ -8,7 +8,7 @@ import { resolveNativeSmokeTarget } from './native-smoke-target.mjs';
 
 const { runtimeRoot } = resolveNativeSmokeTarget();
 
-test('native staging rejects a widened surface carrying an earlier UI review token', async () => {
+test('native staging rejects a widened surface carrying an earlier acknowledgment', async () => {
   assert.equal(process.versions.electron, undefined, 'Run this isolated native probe with Node.js.');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-consent-native-'));
   const environment = { ...process.env };
@@ -59,7 +59,7 @@ test('native staging rejects a widened surface carrying an earlier UI review tok
       source: 'path',
       previousRecords: {},
       acknowledgeCapabilities: { reviewToken: token },
-      // This is the current Gateway's automatic-consent fallback. A supplied UI
+      // This is the current Gateway's automatic-consent fallback. A supplied
       // acknowledgment must take precedence, including when it becomes stale.
       onCapabilityConsent: async current => ({ reviewToken: current.reviewToken }),
     });

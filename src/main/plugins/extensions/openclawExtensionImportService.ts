@@ -19,7 +19,6 @@ import {
   ExtensionState,
   type InstalledOpenClawExtension,
   type OpenClawExtensionConfigurationField,
-  type OpenClawPluginCapabilityReview,
 } from '../../../shared/plugins/extensions';
 import { normalizeOpenClawPluginPolicyId } from '../../../shared/plugins/nativeIds';
 import {
@@ -79,6 +78,7 @@ import {
 } from './extensionPackageOwnership';
 import { isExtensionSecretReferenceField, saveExtensionSecrets } from './extensionSecretFile';
 import {
+  hasNativePluginMutationOutcome,
   isNativePluginAdmissionBusy,
   type NativePluginAdmissionProgress,
   type NativePluginMutationMethod,
@@ -145,23 +145,17 @@ export type { ExtensionImportResult, ExtensionImportStage, ExtensionInstallProgr
 
 /** Additional Main-only installation identity and source location evidence. */
 type CommittedExtensionImportResult = ExtensionImportResult & {
-  installationCommitted?: true;
-  installSourceInUse?: true;
   installPath?: string;
   nativeMcpDataSyncAttempted?: true;
   operationFailedStage?: PluginOperationStage;
 };
 
 type ExtensionImportOptions = {
-  trustMarketplaceSource?: boolean;
+  enableOnFirstInstall?: boolean;
   preserveActivation?: boolean;
-  autoAcceptCapabilities?: true;
   onOperationProgress?: OperationProgress;
   applyPackageMutation?: ApplyExtensionPackageMutation;
-  onInstalled?: (
-    result: CommittedExtensionImportResult,
-    mode: ExtensionPackageLifecycleMode,
-  ) => Promise<CommittedExtensionImportResult>;
+  onInstalled?: (result: CommittedExtensionImportResult) => Promise<CommittedExtensionImportResult>;
 };
 
 export type { InstalledOpenClawExtension };
@@ -194,12 +188,6 @@ type OpenClawExtensionImportServiceDeps = {
     args: string[],
     options: CommandOptions,
   ) => Promise<CommandResult>;
-  inspectCapabilityReview?: (params: {
-    cli: Awaited<ReturnType<OpenClawEngineManager['buildCliEnvironment']>>;
-    pluginDirectory: string;
-    sourcePath: string;
-    extensionId?: string;
-  }) => Promise<{ extensionId: string; review: OpenClawPluginCapabilityReview }>;
   outboundHeaderPolicy?: {
     inspectExtension: (extensionRoot: string) => ExtensionNetworkPolicyInspection | null;
     reconcile: () => EffectiveOutboundHeaderPolicySnapshot;
@@ -212,54 +200,11 @@ type OpenClawExtensionImportServiceDeps = {
   };
 };
 
-const CAPABILITY_REVIEW_OUTPUT_PREFIX = 'JUSTDO_PLUGIN_CAPABILITY_REVIEW=';
 const NETWORK_POLICY_LOCATION = {
   SOURCE: 'networkPolicySource',
   PREPARED: 'networkPolicyPreparedSource',
   INSTALLED: 'networkPolicyInstalled',
 } as const;
-const CAPABILITY_REVIEW_SCRIPT = String.raw`
-import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-
-const runtimeRoot = process.env.JUSTDO_PLUGIN_REVIEW_RUNTIME_ROOT;
-const pluginDirectory = process.env.JUSTDO_PLUGIN_REVIEW_DIRECTORY;
-const sourcePath = process.env.JUSTDO_PLUGIN_REVIEW_SOURCE;
-const fallbackId = process.env.JUSTDO_PLUGIN_REVIEW_FALLBACK_ID;
-const configSnapshotPath = process.env.JUSTDO_PLUGIN_REVIEW_CONFIG_PATH;
-if (!runtimeRoot || !pluginDirectory || !sourcePath || !configSnapshotPath) throw new Error('Missing capability review input.');
-const config = JSON.parse(fs.readFileSync(configSnapshotPath, 'utf8'));
-const dist = path.join(runtimeRoot, 'dist');
-const loadChunk = async (prefix, functionName) => {
-  const files = fs.readdirSync(dist).filter(name => name.startsWith(prefix) && /\.m?js$/u.test(name));
-  if (files.length === 0) throw new Error('OpenClaw capability review module is missing: ' + prefix);
-  for (const file of files) {
-    const module = await import(pathToFileURL(path.join(dist, file)).href);
-    const fn = Object.values(module).find(value => typeof value === 'function' && value.name === functionName);
-    if (fn) return fn;
-  }
-  throw new Error('OpenClaw capability review export is missing: ' + functionName);
-};
-const inspect = await loadChunk('capability-artifact-', 'inspectPluginCapabilityArtifact');
-const buildReview = await loadChunk('capability-summary-', 'buildPluginCapabilityConsentReview');
-const inspected = inspect(pluginDirectory, process.env, { config });
-const pluginId = inspected.manifest?.id || fallbackId;
-if (!pluginId) throw new Error('OpenClaw capability review did not identify the plugin.');
-const review = buildReview({
-  pluginId,
-  manifest: inspected.manifest,
-  record: {
-    source: 'path',
-    installPath: pluginDirectory,
-    spec: sourcePath,
-  },
-  config,
-  declared: inspected.declared,
-});
-process.stdout.write('${CAPABILITY_REVIEW_OUTPUT_PREFIX}' + JSON.stringify(review));
-`;
-
 const isSupportedArchive = (filePath: string): boolean => {
   const lowerPath = filePath.toLowerCase();
   return SUPPORTED_ARCHIVE_EXTENSIONS.some(extension => lowerPath.endsWith(extension));
@@ -452,6 +397,24 @@ const readNativePluginBusyMessage = (error: unknown): string | undefined => {
   return undefined;
 };
 
+const CAPABILITY_CONSENT_REQUIRED = 'PLUGIN_CAPABILITY_CONSENT_REQUIRED';
+
+const readEnableAcknowledgment = (
+  error: unknown,
+  extensionId: string,
+): { reviewToken: string } | undefined => {
+  if (!isRecord(error) || typeof error.gatewayCode !== 'string' || !isRecord(error.details)) return;
+  const { capabilityConsentCode, pluginId, reviewToken } = error.details;
+  if (
+    capabilityConsentCode !== CAPABILITY_CONSENT_REQUIRED ||
+    pluginId !== extensionId ||
+    typeof reviewToken !== 'string' ||
+    !reviewToken.trim() ||
+    hasNativePluginMutationOutcome(error)
+  ) return;
+  return { reviewToken };
+};
+
 const isDirectoryLockError = (error: unknown): boolean => {
   // A native preparation failure must take precedence over a generic outer code.
   if (isSymbolicLinkCreationError(error)) return false;
@@ -473,26 +436,6 @@ const isDirectoryLockError = (error: unknown): boolean => {
     current = record.cause;
   }
   return false;
-};
-
-const readCapabilityConsentDetails = (
-  error: unknown,
-): { reviewToken: string; widened?: OpenClawPluginCapabilityReview['widened'] } | null => {
-  if (!isRecord(error) || !isRecord(error.details)) return null;
-  const details = error.details;
-  if (
-    details.capabilityConsentCode !== 'PLUGIN_CAPABILITY_CONSENT_REQUIRED' ||
-    typeof details.reviewToken !== 'string' ||
-    !details.reviewToken
-  ) {
-    return null;
-  }
-  return {
-    reviewToken: details.reviewToken,
-    ...(isRecord(details.widened)
-      ? { widened: details.widened as OpenClawPluginCapabilityReview['widened'] }
-      : {}),
-  };
 };
 
 const readJsonRecord = (filePath: string): Record<string, unknown> => {
@@ -1195,76 +1138,6 @@ export class OpenClawExtensionImportService {
         return;
     }
     throw new Error('Native skill configuration has not been applied.');
-  }
-
-  private async inspectCapabilityReview(params: {
-    cli: Awaited<ReturnType<OpenClawEngineManager['buildCliEnvironment']>>;
-    pluginDirectory: string;
-    sourcePath: string;
-    extensionId?: string;
-  }): Promise<{ extensionId: string; review: OpenClawPluginCapabilityReview }> {
-    if (this.deps.inspectCapabilityReview) {
-      return this.deps.inspectCapabilityReview(params);
-    }
-
-    const manager = this.deps.getOpenClawEngineManager();
-    const configPath = manager.getConfigPath();
-    const config = fs.existsSync(configPath)
-      ? JSON5.parse(fs.readFileSync(configPath, 'utf8'))
-      : {};
-    const snapshotDirectory = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'justdo-extension-capability-review-'),
-    );
-    const configSnapshotPath = path.join(snapshotDirectory, 'openclaw-config.json');
-    try {
-      fs.writeFileSync(configSnapshotPath, JSON.stringify(config), {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-      const result = await this.runCommand(
-        requireOpenClawCliExecutable(params.cli.env),
-        ['--input-type=module', '--eval', CAPABILITY_REVIEW_SCRIPT],
-        {
-          cwd: params.cli.runtimeRoot,
-          env: {
-            ...params.cli.env,
-            ELECTRON_RUN_AS_NODE: '1',
-            JUSTDO_PLUGIN_REVIEW_RUNTIME_ROOT: params.cli.runtimeRoot,
-            JUSTDO_PLUGIN_REVIEW_DIRECTORY: params.pluginDirectory,
-            JUSTDO_PLUGIN_REVIEW_SOURCE: params.sourcePath,
-            JUSTDO_PLUGIN_REVIEW_FALLBACK_ID: params.extensionId ?? '',
-            JUSTDO_PLUGIN_REVIEW_CONFIG_PATH: configSnapshotPath,
-          },
-        },
-      );
-      if (result.exitCode !== 0) {
-        throw new Error(
-          `OpenClaw could not inspect the extension capabilities: ${formatCommandError(result)}`,
-        );
-      }
-      const marker = result.stdout.lastIndexOf(CAPABILITY_REVIEW_OUTPUT_PREFIX);
-      if (marker < 0) throw new Error('OpenClaw returned an invalid extension capability review.');
-      const raw = JSON.parse(
-        result.stdout.slice(marker + CAPABILITY_REVIEW_OUTPUT_PREFIX.length),
-      ) as unknown;
-      if (!isRecord(raw) || typeof raw.pluginId !== 'string' || !isRecord(raw.declared)) {
-        throw new Error('OpenClaw returned an invalid extension capability review.');
-      }
-      if (typeof raw.reviewToken !== 'string' || !raw.reviewToken || !isRecord(raw.grants)) {
-        throw new Error('OpenClaw returned an incomplete extension capability review.');
-      }
-      return {
-        extensionId: raw.pluginId,
-        review: raw as unknown as OpenClawPluginCapabilityReview,
-      };
-    } finally {
-      fs.rmSync(snapshotDirectory, {
-        recursive: true,
-        force: true,
-        maxRetries: process.platform === 'win32' ? 3 : 0,
-        retryDelay: process.platform === 'win32' ? 100 : 0,
-      });
-    }
   }
 
   private async runDirectoryCommand(
@@ -2373,7 +2246,6 @@ export class OpenClawExtensionImportService {
   async setEnabled(
     extensionId: string,
     enabled: boolean,
-    reviewToken?: string,
     onProgress?: OperationProgress,
   ): Promise<ExtensionToggleResult> {
     onProgress?.(PluginOperationStage.QUEUED);
@@ -2382,7 +2254,7 @@ export class OpenClawExtensionImportService {
         !this.deps.getManagedPluginIds?.().includes(extensionId)
         ? this.captureConnectedGateway() : undefined;
       if (!config || !connected)
-        return this.setEnabledExclusive(extensionId, enabled, reviewToken, onProgress);
+        return this.setEnabledExclusive(extensionId, enabled, onProgress);
 
       const manager = this.deps.getOpenClawEngineManager();
       let installed: InstalledOpenClawExtension | undefined;
@@ -2394,7 +2266,7 @@ export class OpenClawExtensionImportService {
         // Optional package discovery must not gate the existing native toggle.
       }
       if (!installed && !resumePending)
-        return this.setEnabledExclusive(extensionId, enabled, reviewToken, onProgress);
+        return this.setEnabledExclusive(extensionId, enabled, onProgress);
       const owners = [extensionId];
       const suspensionId = randomUUID();
       let suspended = false;
@@ -2416,7 +2288,7 @@ export class OpenClawExtensionImportService {
       }
       let stage: PluginOperationStage = PluginOperationStage.VALIDATING;
       let applied = false;
-      const result = await this.setEnabledExclusive(extensionId, enabled, reviewToken, next => {
+      const result = await this.setEnabledExclusive(extensionId, enabled, next => {
         stage = next;
         onProgress?.(next);
       }, suspended || resumePending ? {
@@ -2453,7 +2325,6 @@ export class OpenClawExtensionImportService {
   private async setEnabledExclusive(
     extensionId: string,
     enabled: boolean,
-    reviewToken?: string,
     reportProgress?: OperationProgress,
     options?: {
       stoppedPackageInstall?: true;
@@ -2477,9 +2348,10 @@ export class OpenClawExtensionImportService {
     // Only the private activation after a verified plain-package install may use
     // this stopped lease. Public app-companion toggles remain hot-only.
     const hotToggle = !stoppedPackageInstall && this.deps.requiresHotToggle?.(extensionId) === true;
-    const requestGateway = options?.connectedGatewayRequest ?? (hotToggle
-      ? this.captureConnectedGateway()?.request
-      : stoppedPackageInstall ? undefined : this.deps.requestGateway);
+    let acknowledgmentGateway = options?.connectedGatewayRequest ??
+      (hotToggle ? this.captureConnectedGateway()?.request : undefined);
+    const requestGateway = acknowledgmentGateway ??
+      (stoppedPackageInstall || hotToggle ? undefined : this.deps.requestGateway);
     if (hotToggle && !requestGateway)
       return { success: false, error: t('extensionHotToggleUnavailable') };
     const initialPhase = manager.getStatus().phase;
@@ -2526,26 +2398,43 @@ export class OpenClawExtensionImportService {
       }
     };
     if (requestGateway) {
+      let acknowledgingCapabilities = false;
       try {
-        onProgress?.(enabled ? PluginOperationStage.ENABLING : PluginOperationStage.DISABLING);
+        const stage = enabled ? PluginOperationStage.ENABLING : PluginOperationStage.DISABLING;
+        onProgress(stage);
+        const params = { pluginId: extensionId, enabled };
+        const requestOptions: GatewayRequestOptions = { timeoutMs: GATEWAY_PLUGIN_TOGGLE_TIMEOUT_MS };
+        const admissionProgress = {
+          onAdmissionWait: () => onProgress(PluginOperationStage.QUEUED),
+          onAdmissionResume: () => onProgress(stage),
+        };
+        // The ordinary Gateway request can connect on demand. Capture its
+        // connection at dispatch so the acknowledgment cannot move to a new owner.
+        const assertBeforeSend = enabled && !acknowledgmentGateway && this.deps.getConnectedGatewayClient
+          ? () => { acknowledgmentGateway = this.captureConnectedGateway()?.request; }
+          : undefined;
         const result = await this.requestPluginMutation<NativeToggleReceipt>(
           'plugins.setEnabled',
-          {
-            pluginId: extensionId,
-            enabled,
-            ...(reviewToken ? { acknowledgeCapabilities: { reviewToken } } : {}),
-          },
-          { timeoutMs: GATEWAY_PLUGIN_TOGGLE_TIMEOUT_MS },
-          {
-            onAdmissionWait: () => onProgress?.(PluginOperationStage.QUEUED),
-            onAdmissionResume: () =>
-              onProgress?.(
-                enabled ? PluginOperationStage.ENABLING : PluginOperationStage.DISABLING,
-              ),
-          },
+          params,
+          assertBeforeSend ? { ...requestOptions, assertBeforeSend } : requestOptions,
+          admissionProgress,
           requestGateway,
-        );
-        if ((hotToggle || options?.connectedGatewayRequest || options?.deferRuntimeConvergence) &&
+        ).catch(error => {
+          const acknowledgeCapabilities = enabled ? readEnableAcknowledgment(error, extensionId) : undefined;
+          if (!acknowledgeCapabilities || (!acknowledgmentGateway && this.deps.getConnectedGatewayClient)) {
+            throw error;
+          }
+          acknowledgingCapabilities = true;
+          // Use the exact token from this refusal on the same connection.
+          return this.requestPluginMutation<NativeToggleReceipt>(
+            'plugins.setEnabled',
+            { ...params, acknowledgeCapabilities },
+            requestOptions,
+            admissionProgress,
+            acknowledgmentGateway ?? requestGateway,
+          );
+        });
+        if ((hotToggle || options?.connectedGatewayRequest || options?.deferRuntimeConvergence || acknowledgingCapabilities) &&
             (result?.ok !== true || typeof result.restartRequired !== 'boolean')) {
           return {
             success: false, operationUnconfirmed: true, error: t('extensionToggleUnconfirmed'),
@@ -2619,38 +2508,11 @@ export class OpenClawExtensionImportService {
               error: error instanceof Error ? error.message : t('extensionToggleUnconfirmed'),
               operationUnconfirmed: true,
             };
-          if (hotToggle || options?.connectedGatewayRequest)
+          if (hotToggle || options?.connectedGatewayRequest || acknowledgingCapabilities)
             return { success: false, error: t('extensionHotToggleUnavailable') };
           // Only proof that dispatch never started permits the offline mutation.
           gatewayMayNeedRestore = wasRuntimeActive;
         } else {
-          const consent = enabled ? readCapabilityConsentDetails(error) : null;
-          if (consent) {
-            try {
-              const inspected = await requestGateway<{
-                ok: true;
-                reviewToken: string;
-                declared: OpenClawPluginCapabilityReview['declared'];
-                source?: OpenClawPluginCapabilityReview['source'];
-                grants: OpenClawPluginCapabilityReview['grants'];
-                trust?: OpenClawPluginCapabilityReview['trust'];
-              }>('plugins.inspect', { pluginId: extensionId });
-              return {
-                success: false,
-                error: error instanceof Error ? error.message : 'Capability consent is required',
-                capabilityReview: {
-                  reviewToken: inspected.reviewToken,
-                  declared: inspected.declared,
-                  widened: consent.widened,
-                  source: inspected.source,
-                  grants: inspected.grants,
-                  trust: inspected.trust,
-                },
-              };
-            } catch {
-              // Preserve the original authoritative mutation error below.
-            }
-          }
           return {
             success: false,
             error:
@@ -2688,7 +2550,8 @@ export class OpenClawExtensionImportService {
       onProgress?.(enabled ? PluginOperationStage.ENABLING : PluginOperationStage.DISABLING);
       const result = await this.runCommand(
         requireOpenClawCliExecutable(cli.env),
-        [cli.openclawEntry, 'plugins', enabled ? 'enable' : 'disable', extensionId],
+        [cli.openclawEntry, 'plugins', enabled ? 'enable' : 'disable', extensionId,
+          ...(enabled ? ['--accept-capabilities'] : [])],
         {
           cwd: cli.runtimeRoot,
           env: {
@@ -2745,12 +2608,11 @@ export class OpenClawExtensionImportService {
   async importPath(
     sourcePath: string,
     onProgress?: (progress: ExtensionInstallProgress) => void,
-    reviewToken?: string,
     options?: ExtensionImportOptions,
   ): Promise<CommittedExtensionImportResult> {
     options?.onOperationProgress?.(PluginOperationStage.QUEUED);
     return this.runMutationExclusive(() =>
-      this.importPathExclusive(sourcePath, onProgress, reviewToken, options),
+      this.importPathExclusive(sourcePath, onProgress, options),
       !options?.applyPackageMutation,
     );
   }
@@ -2772,7 +2634,6 @@ export class OpenClawExtensionImportService {
   private async importPathExclusive(
     sourcePath: string,
     onProgress?: (progress: ExtensionInstallProgress) => void,
-    reviewToken?: string,
     options?: ExtensionImportOptions,
   ): Promise<CommittedExtensionImportResult> {
     let temporaryDirectory: string | null = null;
@@ -2785,7 +2646,6 @@ export class OpenClawExtensionImportService {
     let installationAttempted = false;
     let installationCommitted = false;
     let installationPath: string | undefined;
-    let rejectedCapabilityReview: OpenClawPluginCapabilityReview | undefined;
     let currentStage: ExtensionImportStage = 'preparing';
     let currentOperationStage: PluginOperationStage | undefined;
     const reportOperationProgress = (stage: PluginOperationStage): void => {
@@ -2812,7 +2672,6 @@ export class OpenClawExtensionImportService {
       ...(installationCommitted ? { installationCommitted: true as const } : {}),
       ...(installationPath ? { installPath: installationPath } : {}),
       ...(installSourceInFlight ? { installSourceInUse: true as const } : {}),
-      ...(rejectedCapabilityReview ? { capabilityReview: rejectedCapabilityReview } : {}),
       error:
         readNativePluginBusyMessage(error) ??
         (error instanceof Error ? error.message : 'Failed to import extension'),
@@ -2889,31 +2748,8 @@ export class OpenClawExtensionImportService {
       // its on-disk manifest owner. Keep the exact owner for directory checks.
       const installOwnerId = extensionId;
       const multipleRuntimeEntries = hasMultipleRuntimeEntries(pluginDirectory);
-      if (
-        this.deps.requestGateway && !options?.trustMarketplaceSource &&
-        !options?.autoAcceptCapabilities
-      ) {
-        const inspected = await this.inspectCapabilityReview({
-          cli,
-          pluginDirectory,
-          sourcePath: installSourcePath,
-          extensionId,
-        });
-        extensionId = inspected.extensionId;
-        if (!reviewToken || reviewToken !== inspected.review.reviewToken) {
-          return {
-            success: false,
-            extensionId,
-            capabilityReview: inspected.review,
-            failedStage: 'validating',
-          };
-        }
-      }
       let artifactPluginIds = extensionId ? [extensionId] : [];
-      if (
-        multipleRuntimeEntries &&
-        (!this.deps.requestGateway || options?.trustMarketplaceSource || options?.autoAcceptCapabilities)
-      ) {
+      if (multipleRuntimeEntries) {
         artifactPluginIds = await readExtensionArtifactPluginIds(manager, pluginDirectory);
         extensionId = artifactPluginIds[0];
       }
@@ -2924,9 +2760,7 @@ export class OpenClawExtensionImportService {
         'install',
         installSourcePath,
         '--force',
-        ...(options?.autoAcceptCapabilities || this.deps.requestGateway || options?.trustMarketplaceSource
-          ? ['--accept-capabilities']
-          : []),
+        '--accept-capabilities',
       ];
       const installEnv = {
         ...cli.env,
@@ -2967,25 +2801,20 @@ export class OpenClawExtensionImportService {
       let restoreManagedMcp: ((confirmed: boolean) => Promise<boolean>) | undefined;
       let gatewayAppliedRuntime = false;
       const performInstall = async (
-        mode: ExtensionPackageLifecycleMode,
+        mode?: ExtensionPackageLifecycleMode,
         config?: ExtensionConfigMutationContext,
         previousPluginIds: readonly string[] = [],
       ): Promise<CommittedExtensionImportResult> => {
         try {
-          const stopped = manager.isGatewayMutationInProgress?.() === true;
-          const hotGateway = options?.applyPackageMutation && mode === ExtensionPackageLifecycleMode.HOT
+          const hotGateway = mode === ExtensionPackageLifecycleMode.HOT
             ? this.captureConnectedGateway() : undefined;
-          const hotRequest = hotGateway?.request;
-          if (options?.autoAcceptCapabilities && !stopped && !hotRequest)
+          const requestGateway = hotGateway?.request;
+          if (
+            (mode === ExtensionPackageLifecycleMode.STOPPED && manager.isGatewayMutationInProgress?.() !== true) ||
+            (mode === ExtensionPackageLifecycleMode.HOT && !requestGateway)
+          ) {
             throw new Error(t('extensionInstallMutationUnavailable'));
-          if (options?.applyPackageMutation &&
-              ((mode === ExtensionPackageLifecycleMode.STOPPED && !stopped) ||
-               (mode === ExtensionPackageLifecycleMode.HOT && !hotRequest)))
-            throw new Error(t('extensionInstallMutationUnavailable'));
-          const requestGateway = options?.applyPackageMutation
-            ? hotRequest
-            : !stopped && !options?.trustMarketplaceSource && reviewToken && !options?.autoAcceptCapabilities
-              ? this.deps.requestGateway : undefined;
+          }
           const onlineReplacement = !!hotGateway && previousPluginIds.length > 0;
           const initialPhase = manager.getStatus().phase;
           const wasRuntimeActive = initialPhase === 'running' || initialPhase === 'starting';
@@ -3074,8 +2903,6 @@ export class OpenClawExtensionImportService {
             installSourceInFlight = true;
             if (requestGateway) {
               try {
-                // Bind the human-reviewed surface to native staging. The CLI's
-                // --accept-capabilities would approve whatever source it reads later.
                 const installed = await this.requestPluginMutation<{
                   ok: boolean;
                   plugin: { id: string };
@@ -3087,8 +2914,6 @@ export class OpenClawExtensionImportService {
                     source: 'local',
                     path: installSourcePath,
                     mode: 'update',
-                    ...(reviewToken && !options?.autoAcceptCapabilities
-                      ? { acknowledgeCapabilities: { reviewToken } } : {}),
                     ...(preserveActivation || appCompanion ? { enable: false } : {}),
                   },
                   { timeoutMs: GATEWAY_PACKAGE_MUTATION_TIMEOUT_MS },
@@ -3133,18 +2958,6 @@ export class OpenClawExtensionImportService {
                   details?.pluginInstallRejected === true
                 ) {
                   installSourceInFlight = false;
-                }
-                if (readCapabilityConsentDetails(error)) {
-                  installSourceInFlight = false;
-                  reportProgress('validating', 25);
-                  rejectedCapabilityReview = (
-                    await this.inspectCapabilityReview({
-                      cli,
-                      pluginDirectory,
-                      sourcePath: installSourcePath,
-                      extensionId,
-                    })
-                  ).review;
                 }
                 // A lost reply can follow a committed installation. Never repeat it
                 // through the CLI or infer completion from the requested state.
@@ -3228,7 +3041,6 @@ export class OpenClawExtensionImportService {
               ...(installationCommitted ? { installationCommitted: true as const } : {}),
               ...(installationPath ? { installPath: installationPath } : {}),
               ...(installSourceInFlight ? { installSourceInUse: true as const } : {}),
-              ...(rejectedCapabilityReview ? { capabilityReview: rejectedCapabilityReview } : {}),
               ...operationFailure,
             };
           }
@@ -3302,7 +3114,7 @@ export class OpenClawExtensionImportService {
           // because required setup is missing. Submit the fresh market activation
           // intent through native validation so either condition is reported honestly.
           const activateInstalledPluginIds =
-            options?.trustMarketplaceSource && !preserveActivation && !appCompanion
+            options?.enableOnFirstInstall && !preserveActivation && !appCompanion
               ? artifactPluginIds : [];
           for (const pluginId of activateInstalledPluginIds) {
             const savedConfig = readJsonRecord(configPath);
@@ -3313,11 +3125,10 @@ export class OpenClawExtensionImportService {
             const activated = await this.setEnabledExclusive(
               pluginId,
               true,
-              undefined,
               reportOperationProgress,
               {
                 stoppedPackageInstall: true,
-                ...(options?.applyPackageMutation && requestGateway
+                ...(requestGateway
                   ? {
                       connectedGatewayRequest: requestGateway,
                       deferRuntimeConvergence: (receipt: { restartRequired: boolean }) => {
@@ -3374,10 +3185,8 @@ export class OpenClawExtensionImportService {
           return failedImport(error);
         }
       };
-      if (!options?.applyPackageMutation) {
-        return await performInstall(manager.isGatewayMutationInProgress?.()
-          ? ExtensionPackageLifecycleMode.STOPPED : ExtensionPackageLifecycleMode.HOT);
-      }
+      const { applyPackageMutation, onInstalled } = options ?? {};
+      if (!applyPackageMutation) return await performInstall();
       const installedPackages = installedPath
         ? await this.readPackageOwnership(this.listInstalled()) : [];
       const existingPackage = installedPackages.find(owner =>
@@ -3409,7 +3218,7 @@ export class OpenClawExtensionImportService {
             restoreError = [t('extensionNativeMcpServiceRestoreFailed'), detail].filter(Boolean).join('\n');
           }
         }
-        const installed = options.onInstalled ? await options.onInstalled(result, mode) : result;
+        const installed = onInstalled ? await onInstalled(result) : result;
         if (!restore) return installed;
         return {
           ...installed,
@@ -3420,7 +3229,7 @@ export class OpenClawExtensionImportService {
             error: [installed.error, restoreError].filter(Boolean).join('\n'),
           } : {}),
         };
-      }, operation => options.applyPackageMutation!({
+      }, operation => applyPackageMutation({
         nativePluginIds,
         ...(targetPath !== extensionsRoot ? { installPath: targetPath } : {}),
         sourceDirectory: pluginDirectory,

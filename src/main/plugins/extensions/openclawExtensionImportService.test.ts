@@ -8,7 +8,10 @@ import { PluginOperationStage } from '../../../shared/plugins/pluginOperation';
 import { ManagedDirectoryOperationCoordinator } from '../../core/filesystem/managedDirectoryOperations';
 import { getLanguage, setLanguage, t } from '../../core/i18n';
 import { OutboundHeaderPolicyService } from '../../core/network/outboundHeaderPolicyService';
+import type { GatewayRequestOptions } from '../../engine/types';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
+import { ExtensionPackageLifecycleMode } from './extensionPackageLifecycle';
+import * as extensionPackageOwnership from './extensionPackageOwnership';
 import {
   __openClawExtensionImportTestUtils,
   OpenClawExtensionImportService,
@@ -204,8 +207,8 @@ describe('OpenClawExtensionImportService', () => {
       }),
     });
 
-    const result = await service.importPath(sourceDir, undefined, undefined, {
-      trustMarketplaceSource: true,
+    const result = await service.importPath(sourceDir, undefined, {
+      enableOnFirstInstall: true,
     });
 
     expect(result).toMatchObject({
@@ -279,8 +282,8 @@ describe('OpenClawExtensionImportService', () => {
       },
     });
 
-    const result = await service.importPath(sourceDir, undefined, undefined, {
-      trustMarketplaceSource: true,
+    const result = await service.importPath(sourceDir, undefined, {
+      enableOnFirstInstall: true,
     });
 
     expect(result).toMatchObject({
@@ -462,9 +465,8 @@ describe('OpenClawExtensionImportService', () => {
       });
 
       await expect(
-        service.importPath(sourceDir, undefined, undefined, {
-          trustMarketplaceSource: true,
-          autoAcceptCapabilities: true,
+        service.importPath(sourceDir, undefined, {
+          enableOnFirstInstall: true,
         }),
       ).resolves.toMatchObject({ success: true, extensionId: 'demo', installPath: installedDir });
 
@@ -1755,66 +1757,73 @@ describe('OpenClawExtensionImportService', () => {
     expect(runCommand).not.toHaveBeenCalled();
   });
 
-  it('returns the authoritative capability review and forwards its token on retry', async () => {
-    const reviewToken = 'review-token';
-    const consentError = Object.assign(new Error('Capability consent is required'), {
-      code: 'INVALID_REQUEST',
-      details: {
-        capabilityConsentCode: 'PLUGIN_CAPABILITY_CONSENT_REQUIRED',
-        pluginId: 'sample-extension',
-        reviewToken,
-        widened: { tools: ['sample.write'] },
-      },
-    });
-    const declared = {
-      channels: [],
-      providers: [],
-      tools: ['sample.read', 'sample.write'],
-      contracts: [],
-      hooks: [],
-      mcpServers: [],
-      cliCommands: [],
-      cliBackends: [],
-      skills: [],
-      dangerousConfigFlags: [],
-    };
-    const requestGateway = vi
-      .fn()
-      .mockRejectedValueOnce(consentError)
-      .mockResolvedValueOnce({
-        ok: true,
-        plugin: { id: 'sample-extension' },
-        declared,
-        reviewToken,
-        grants: {},
-        trust: { disposition: 'review-required', reasons: ['New write tool'] },
-      })
-      .mockResolvedValueOnce({ ok: true, restartRequired: false, warnings: ['Reviewed'] });
-    const service = new OpenClawExtensionImportService({
-      getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
-      getOpenClawEngineManager: () =>
-        ({ getStatus: () => ({ phase: 'ready' }) }) as OpenClawEngineManager,
-      requestGateway,
-    });
+  it.each(['accepted', 'changed again', 'owner changed', 'different plugin', 'already committed', 'incomplete reply'] as const)(
+    'settles one enable action using a pre-write native refusal (%s)',
+    async outcome => {
+      const extensionId = 'sample-extension';
+      const reviewToken = 'a'.repeat(64);
+      let generation = 1;
+      const refusal = Object.assign(new Error('Capability consent is required'), {
+        gatewayCode: 'UNAVAILABLE',
+        details: {
+          capabilityConsentCode: 'PLUGIN_CAPABILITY_CONSENT_REQUIRED',
+          pluginId: outcome === 'different plugin' ? 'other-extension' : extensionId,
+          reviewToken,
+          widened: { tools: ['sample.write'] },
+          diagnostic: 'Declared surface changed since installation',
+          ...(outcome === 'already committed' ? { persistence: { pluginId: extensionId } } : {}),
+        },
+      });
+      const client = {
+        request: vi.fn().mockImplementationOnce(async () => {
+          if (outcome === 'owner changed') generation += 1;
+          throw refusal;
+        }).mockImplementationOnce(async () => {
+          if (outcome === 'changed again') {
+            throw Object.assign(new Error('The capability declaration changed again'), {
+              gatewayCode: refusal.gatewayCode,
+              details: { ...refusal.details, reviewToken: 'b'.repeat(64) },
+            });
+          }
+          if (outcome === 'incomplete reply') return {};
+          return { ok: true, restartRequired: false };
+        }),
+      };
+      const runCommand = vi.fn();
+      const requestGateway = vi.fn(async (method: string, params: unknown, options?: GatewayRequestOptions) => {
+        options?.assertBeforeSend?.();
+        return client.request(method, params);
+      });
+      const service = new OpenClawExtensionImportService({
+        getOpenClawEngineManager: () => manager,
+        getConnectedGatewayClient: () => client,
+        requestGateway,
+        runCommand,
+      });
+      const manager = {
+        getStatus: () => ({ phase: 'running' }),
+        getGatewayProcessId: () => 4242,
+        getGatewayProcessGeneration: () => generation,
+      } as unknown as OpenClawEngineManager;
 
-    await expect(service.setEnabled('sample-extension', true)).resolves.toMatchObject({
-      success: false,
-      capabilityReview: {
-        reviewToken,
-        declared,
-        widened: { tools: ['sample.write'] },
-      },
-    });
-    await expect(service.setEnabled('sample-extension', true, reviewToken)).resolves.toEqual({
-      success: true,
-      warnings: ['Reviewed'],
-    });
-    expect(requestGateway).toHaveBeenLastCalledWith('plugins.setEnabled', {
-      pluginId: 'sample-extension',
-      enabled: true,
-      acknowledgeCapabilities: { reviewToken },
-    }, { timeoutMs: 90_000 });
-  });
+      const result = await service.setEnabled(extensionId, true);
+
+      const attemptedAcknowledgment = ['accepted', 'changed again', 'incomplete reply'].includes(outcome);
+      expect(result.success).toBe(outcome === 'accepted');
+      expect(requestGateway).toHaveBeenCalledOnce();
+      expect(client.request.mock.calls).toEqual([
+        ['plugins.setEnabled', { pluginId: extensionId, enabled: true }],
+        ...(attemptedAcknowledgment ? [[
+          'plugins.setEnabled',
+          { pluginId: extensionId, enabled: true, acknowledgeCapabilities: { reviewToken } },
+          { timeoutMs: 90_000 },
+        ]] : []),
+      ]);
+      if (outcome === 'changed again') expect(result.error).toBe('The capability declaration changed again');
+      if (outcome === 'incomplete reply') expect(result.operationUnconfirmed).toBe(true);
+      expect(runCommand).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([true, false])(
     'updates a network sidecar on enabled=%s without a second capability review',
@@ -1950,7 +1959,7 @@ describe('OpenClawExtensionImportService', () => {
       });
       const onProgress = vi.fn();
 
-      const result = await service.setEnabled('network-extension', enabled, undefined, onProgress);
+      const result = await service.setEnabled('network-extension', enabled, onProgress);
 
       expect(result).toMatchObject({
         success: false,
@@ -1971,6 +1980,7 @@ describe('OpenClawExtensionImportService', () => {
           'plugins',
           enabled ? 'enable' : 'disable',
           'network-extension',
+          ...(enabled ? ['--accept-capabilities'] : []),
         ],
         expect.any(Object),
       );
@@ -2320,7 +2330,7 @@ describe('OpenClawExtensionImportService', () => {
     );
 
     it.each([false, true])(
-      'waits for native admission with the same reviewed parameters (owner replaced: %s)',
+      'waits for native admission with the same parameters (owner replaced: %s)',
       async replaced => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
         try {
@@ -2348,7 +2358,7 @@ describe('OpenClawExtensionImportService', () => {
             restartGatewayAfterMutation,
           });
 
-          const pending = service.setEnabled('busy-extension', true, 'same-reviewed-surface');
+          const pending = service.setEnabled('busy-extension', true);
           await vi.advanceTimersByTimeAsync(0);
           expect(requestGateway).toHaveBeenCalledOnce();
           if (replaced) generation += 1;
@@ -2367,7 +2377,6 @@ describe('OpenClawExtensionImportService', () => {
               {
                 pluginId: 'busy-extension',
                 enabled: true,
-                acknowledgeCapabilities: { reviewToken: 'same-reviewed-surface' },
               },
               { timeoutMs: 89_000, assertBeforeSend: expect.any(Function) },
             ]);
@@ -2608,6 +2617,7 @@ describe('OpenClawExtensionImportService', () => {
           'install',
           sourcePath,
           '--force',
+          '--accept-capabilities',
         ],
         expect.objectContaining({
           cwd: path.join(fixtureRoot, 'runtime'),
@@ -2684,8 +2694,8 @@ describe('OpenClawExtensionImportService', () => {
       });
 
       await expect(
-        service.importPath(sourceDir, undefined, undefined, {
-          trustMarketplaceSource: true,
+        service.importPath(sourceDir, undefined, {
+          enableOnFirstInstall: true,
         }),
       ).resolves.toEqual({ success: true, extensionId: 'hot-extension' });
       if (runtimeApplied) {
@@ -2740,7 +2750,7 @@ describe('OpenClawExtensionImportService', () => {
       });
 
       await expect(
-        service.importPath(sourceDir, undefined, undefined, { trustMarketplaceSource: true }),
+        service.importPath(sourceDir, undefined, { enableOnFirstInstall: true }),
       ).resolves.toMatchObject({
         success: false,
         extensionId: 'partial-extension',
@@ -2820,270 +2830,6 @@ describe('OpenClawExtensionImportService', () => {
     expect(result.exitCode).toBe(1);
   });
 
-  it('requires an OpenClaw capability review token before accepting local capabilities', async () => {
-    const sourceDir = path.join(fixtureRoot, 'reviewed-extension');
-    fs.mkdirSync(sourceDir);
-    fs.writeFileSync(
-      path.join(sourceDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'reviewed-extension' }),
-    );
-    const manager = {
-      getStatus: vi.fn().mockReturnValue({ phase: 'ready' }),
-      getBaseDir: vi.fn().mockReturnValue(path.join(fixtureRoot, 'openclaw-home')),
-      buildCliEnvironment: vi.fn().mockResolvedValue({
-        env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: path.join(fixtureRoot, 'state') },
-        runtimeRoot: path.join(fixtureRoot, 'runtime'),
-        openclawEntry: path.join(fixtureRoot, 'runtime', 'openclaw.mjs'),
-      }),
-    } as unknown as OpenClawEngineManager;
-    const review: import('../../../shared/plugins/extensions').OpenClawPluginCapabilityReview = {
-      reviewToken: 'current-surface-token',
-      declared: {
-        channels: [],
-        providers: [],
-        tools: ['reviewed.write'],
-        contracts: [],
-        hooks: [],
-        mcpServers: [],
-        cliCommands: [],
-        cliBackends: [],
-        skills: [],
-        dangerousConfigFlags: [],
-      },
-      source: { kind: 'path', spec: sourceDir },
-      grants: {
-        hooks: {
-          allowPromptInjection: { effective: false },
-          allowConversationAccess: { effective: false },
-        },
-      },
-      trust: { disposition: 'review-required', reasons: ['Local source'] },
-    };
-    const inspectCapabilityReview = vi.fn().mockResolvedValue({
-      extensionId: 'reviewed-extension',
-      review,
-    });
-    const runCommand = vi.fn().mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
-    const requestGateway = vi.fn().mockResolvedValue({
-      ok: true,
-      plugin: { id: 'reviewed-extension' },
-      restartRequired: false,
-      runtime: { generation: 1, pluginIds: ['reviewed-extension'] },
-    });
-    const service = new OpenClawExtensionImportService({
-      getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
-      getOpenClawEngineManager: () => manager,
-      requestGateway,
-      inspectCapabilityReview,
-      runCommand,
-      directoryOperations: new ManagedDirectoryOperationCoordinator({
-        findLockingProcesses: vi.fn(async () => ({ available: true, processes: [] })),
-      }),
-    });
-
-    await expect(service.importPath(sourceDir)).resolves.toEqual({
-      success: false,
-      extensionId: 'reviewed-extension',
-      capabilityReview: review,
-      failedStage: 'validating',
-    });
-    expect(runCommand).not.toHaveBeenCalled();
-
-    await expect(
-      service.importPath(sourceDir, undefined, undefined, { trustMarketplaceSource: true }),
-    ).resolves.toEqual({ success: true, extensionId: 'reviewed-extension' });
-    expect(inspectCapabilityReview).toHaveBeenCalledTimes(1);
-
-    await expect(service.importPath(sourceDir, undefined, review.reviewToken)).resolves.toEqual({
-      success: true,
-      extensionId: 'reviewed-extension',
-    });
-    expect(inspectCapabilityReview).toHaveBeenCalledTimes(2);
-    expect(runCommand).toHaveBeenCalledTimes(1);
-    expect(runCommand).toHaveBeenCalledWith(
-      process.execPath,
-      [
-        path.join(fixtureRoot, 'runtime', 'openclaw.mjs'),
-        'plugins',
-        'install',
-        sourceDir,
-        '--force',
-        '--accept-capabilities',
-      ],
-      expect.any(Object),
-    );
-    expect(requestGateway).toHaveBeenCalledExactlyOnceWith(
-      'plugins.install',
-      {
-        source: 'local',
-        path: sourceDir,
-        mode: 'update',
-        acknowledgeCapabilities: { reviewToken: review.reviewToken },
-      },
-      { timeoutMs: 600_000 },
-    );
-  });
-
-  it.each(['applied', 'restart', 'persisted-error', 'unknown', 'changed-surface', 'incomplete'])(
-    'settles the reviewed Gateway installation after %s without replaying the CLI',
-    async outcome => {
-      const sourceDir = path.join(fixtureRoot, 'reviewed');
-      const stateDir = path.join(fixtureRoot, 'state');
-      fs.mkdirSync(sourceDir);
-      fs.mkdirSync(stateDir);
-      fs.writeFileSync(path.join(sourceDir, 'openclaw.plugin.json'), '{"id":"reviewed"}');
-      const review = {
-        reviewToken: 'reviewed-surface-token',
-        declared: { tools: ['read'] },
-      } as import('../../../shared/plugins/extensions').OpenClawPluginCapabilityReview;
-      const changedReview = { ...review, reviewToken: 'changed-surface-token' };
-      const inspectCapabilityReview = vi
-        .fn()
-        .mockResolvedValue({ extensionId: 'reviewed', review });
-      const requestGateway = vi.fn(async () => {
-        if (outcome === 'unknown') throw new Error('Gateway request timed out');
-        if (outcome === 'persisted-error')
-          throw Object.assign(new Error('Native runtime application failed'), {
-            details: { persistence: { operation: 'install', pluginId: 'reviewed' } },
-          });
-        if (outcome === 'changed-surface') {
-          fs.writeFileSync(
-            path.join(sourceDir, 'openclaw.plugin.json'),
-            '{"id":"reviewed","toolMetadata":{"write":{}}}',
-          );
-          inspectCapabilityReview.mockResolvedValue({
-            extensionId: 'reviewed',
-            review: changedReview,
-          });
-          throw Object.assign(new Error('The staged surface requires approval'), {
-            details: {
-              capabilityConsentCode: 'PLUGIN_CAPABILITY_CONSENT_REQUIRED',
-              reviewToken: changedReview.reviewToken,
-            },
-          });
-        }
-        return {
-          ok: true,
-          plugin: { id: 'reviewed' },
-          restartRequired: outcome === 'restart',
-          ...(outcome === 'incomplete'
-            ? {}
-            : { runtime: { generation: 7, pluginIds: ['reviewed'] } }),
-        };
-      });
-      const runCommand = vi.fn();
-      const restartGatewayAfterMutation = vi.fn().mockResolvedValue({ phase: 'running' });
-      const service = new OpenClawExtensionImportService({
-        getOpenClawEngineManager: () =>
-          ({
-            getStatus: () => ({ phase: 'running' }),
-            getBaseDir: () => stateDir,
-            getStateDir: () => stateDir,
-            getConfigPath: () => path.join(stateDir, 'openclaw.json'),
-            buildCliEnvironment: async () => ({
-              env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
-              runtimeRoot: fixtureRoot,
-              openclawEntry: path.join(fixtureRoot, 'openclaw.mjs'),
-            }),
-          }) as unknown as OpenClawEngineManager,
-        inspectCapabilityReview,
-        requestGateway,
-        runCommand,
-        restartGatewayAfterMutation,
-        directoryOperations: new ManagedDirectoryOperationCoordinator({
-          findLockingProcesses: vi.fn(async () => ({ available: true, processes: [] })),
-        }),
-      });
-
-      const result = await service.importPath(sourceDir, undefined, review.reviewToken, {
-        preserveActivation: outcome !== 'changed-surface',
-      });
-
-      expect(requestGateway).toHaveBeenCalledExactlyOnceWith(
-        'plugins.install',
-        {
-          source: 'local',
-          path: sourceDir,
-          mode: 'update',
-          acknowledgeCapabilities: { reviewToken: review.reviewToken },
-          ...(outcome !== 'changed-surface' ? { enable: false } : {}),
-        },
-        { timeoutMs: 600_000 },
-      );
-      expect(runCommand).not.toHaveBeenCalled();
-      expect(result.success).toBe(outcome === 'applied' || outcome === 'restart');
-      expect(result.installSourceInUse).toBe(outcome === 'unknown' ? true : undefined);
-      expect(result.installationCommitted).toBe(
-        outcome === 'persisted-error' || outcome === 'incomplete' ? true : undefined,
-      );
-      expect(restartGatewayAfterMutation).toHaveBeenCalledTimes(outcome === 'restart' ? 1 : 0);
-      if (outcome === 'changed-surface') {
-        expect(result.capabilityReview).toEqual(changedReview);
-        expect(inspectCapabilityReview).toHaveBeenCalledTimes(2);
-      }
-    },
-  );
-
-  it.each([false, true])(
-    'resolves a multi-entry Gateway receipt through its exact package owner (restart failure: %s)',
-    async restartFailure => {
-      const sourceDir = path.join(fixtureRoot, 'source');
-      const stateDir = path.join(fixtureRoot, 'state');
-      const installedDir = path.join(stateDir, 'extensions', 'package-directory');
-      fs.mkdirSync(sourceDir);
-      fs.mkdirSync(installedDir, { recursive: true });
-      for (const directory of [sourceDir, installedDir])
-        fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), '{"id":"multi-owner"}');
-      const review = {
-        reviewToken: 'package-surface',
-      } as import('../../../shared/plugins/extensions').OpenClawPluginCapabilityReview;
-      const inspectExtension = vi.fn().mockReturnValue(null);
-      const service = new OpenClawExtensionImportService({
-        getOpenClawEngineManager: () =>
-          ({
-            getStatus: () => ({ phase: 'running' }),
-            getBaseDir: () => stateDir,
-            getStateDir: () => stateDir,
-            getConfigPath: () => path.join(stateDir, 'openclaw.json'),
-            buildCliEnvironment: async () => ({
-              env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
-              runtimeRoot: fixtureRoot,
-              openclawEntry: path.join(fixtureRoot, 'openclaw.mjs'),
-            }),
-          }) as unknown as OpenClawEngineManager,
-        inspectCapabilityReview: vi
-          .fn()
-          .mockResolvedValue({ extensionId: 'multi-owner/alpha', review }),
-        requestGateway: vi.fn().mockResolvedValue({
-          ok: true,
-          plugin: { id: 'multi-owner/alpha' },
-          restartRequired: restartFailure,
-          runtime: { generation: 2, pluginIds: ['multi-owner/alpha', 'multi-owner/beta'] },
-        }),
-        restartGatewayAfterMutation: vi
-          .fn()
-          .mockResolvedValue({ phase: 'error', message: 'Synthetic restart failure' }),
-        outboundHeaderPolicy: {
-          inspectExtension,
-          reconcile: () => ({ overwrite: false, enabled: false, groups: [], digest: 'unchanged' }),
-        },
-        directoryOperations: new ManagedDirectoryOperationCoordinator({
-          findLockingProcesses: vi.fn(async () => ({ available: true, processes: [] })),
-        }),
-      });
-
-      const result = await service.importPath(sourceDir, undefined, review.reviewToken);
-
-      expect(result).toMatchObject({
-        success: !restartFailure,
-        extensionId: 'multi-owner/alpha',
-        installPath: installedDir,
-      });
-      expect(result.installationCommitted).toBe(restartFailure ? true : undefined);
-      expect(inspectExtension).toHaveBeenCalledWith(installedDir);
-    },
-  );
-
   it.each([
     'list-unconfirmed',
     'persisted-owner-unconfirmed',
@@ -3095,6 +2841,7 @@ describe('OpenClawExtensionImportService', () => {
     const sourceDir = path.join(fixtureRoot, 'source');
     const installedDir = path.join(stateDir, 'extensions', 'directory-alias');
     const childId = 'package-owner/alpha';
+    const replacing = outcome === 'persisted-owner-unconfirmed' || outcome === 'receipt-child-unconfirmed';
     fs.mkdirSync(sourceDir);
     fs.mkdirSync(installedDir, { recursive: true });
     for (const directory of [sourceDir, installedDir]) {
@@ -3111,6 +2858,8 @@ describe('OpenClawExtensionImportService', () => {
         '{"openclaw":{"extensions":["./alpha.js","./beta.js"]}}',
       );
     }
+    vi.spyOn(extensionPackageOwnership, 'readExtensionArtifactPluginIds')
+      .mockResolvedValue([childId, 'package-owner/beta']);
     const configPath = path.join(stateDir, 'openclaw.json');
     fs.writeFileSync(configPath, JSON.stringify({ plugins: { allow: [childId] } }));
     const runCommand = vi.fn().mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
@@ -3148,24 +2897,25 @@ describe('OpenClawExtensionImportService', () => {
           },
         ])
       : vi.fn().mockResolvedValue([]);
+    const client = { request: requestGateway };
+    const manager = {
+      getStatus: () => ({ phase: replacing ? 'running' : 'ready' }),
+      getGatewayProcessId: () => 4000,
+      getGatewayProcessGeneration: () => 1,
+      getBaseDir: () => stateDir,
+      getStateDir: () => stateDir,
+      getConfigPath: () => configPath,
+      buildCliEnvironment: async () => ({
+        env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
+        runtimeRoot: fixtureRoot,
+        openclawEntry: 'fixture.mjs',
+      }),
+    } as unknown as OpenClawEngineManager;
     const service = new OpenClawExtensionImportService({
-      getOpenClawEngineManager: () =>
-        ({
-          getStatus: () => ({ phase: 'ready' }),
-          getBaseDir: () => stateDir,
-          getStateDir: () => stateDir,
-          getConfigPath: () => configPath,
-          buildCliEnvironment: async () => ({
-            env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
-            runtimeRoot: fixtureRoot,
-            openclawEntry: 'fixture.mjs',
-          }),
-        }) as unknown as OpenClawEngineManager,
+      getOpenClawEngineManager: () => manager,
       requestGateway,
+      ...(replacing ? { getConnectedGatewayClient: () => client } : {}),
       readPackageOwnership,
-      inspectCapabilityReview: vi
-        .fn()
-        .mockResolvedValue({ extensionId: childId, review: { reviewToken: 'review-token' } }),
       runCommand,
     });
     if (outcome === 'list-unconfirmed') {
@@ -3191,11 +2941,15 @@ describe('OpenClawExtensionImportService', () => {
       expect(runCommand).toHaveBeenCalledOnce();
     } else {
       const onOperationProgress = vi.fn();
-      const result = await service.importPath(sourceDir, undefined, 'review-token', {
+      readPackageOwnership.mockResolvedValueOnce([{
+        ownerId: 'package-owner', installPath: installedDir, pluginIds: [childId, 'package-owner/beta'],
+      }]);
+      const result = await service.importPath(sourceDir, undefined, {
+        applyPackageMutation: (_target, operation) => operation(ExtensionPackageLifecycleMode.HOT),
         onOperationProgress,
       });
       expect(result.success).toBe(false);
-      expect(result.installationCommitted).toBe(true);
+      expect(result.installationCommitted, result.error).toBe(true);
       expect(result.operationFailedStage).toBe('confirming');
       expect(onOperationProgress).toHaveBeenCalledWith('confirming');
       expect(result.extensionId).toBe(
@@ -3230,7 +2984,7 @@ describe('OpenClawExtensionImportService', () => {
       },
     });
 
-    const result = await service.importPath(sourceDir, undefined, undefined, { applyPackageMutation });
+    const result = await service.importPath(sourceDir, undefined, { applyPackageMutation });
 
     expect(result.success).toBe(false);
     expect(result.error).toContain(t(location === 'source' ? 'networkPolicySource' : 'networkPolicyPreparedSource'));
@@ -3289,8 +3043,8 @@ describe('OpenClawExtensionImportService', () => {
         },
       });
 
-      const result = await service.importPath(sourceDir, undefined, undefined, {
-        trustMarketplaceSource: true,
+      const result = await service.importPath(sourceDir, undefined, {
+        enableOnFirstInstall: true,
         onOperationProgress,
       });
 
@@ -3308,111 +3062,6 @@ describe('OpenClawExtensionImportService', () => {
       }
     },
   );
-
-  it.each(['policy-change', 'unchanged', 'restart-required'])(
-    'converges the Gateway started by a reviewed installation: %s',
-    async outcome => {
-      const stateDir = path.join(fixtureRoot, 'state');
-      const sourceDir = path.join(fixtureRoot, 'source');
-      const installedDir = path.join(stateDir, 'extensions', 'ready-extension');
-      fs.mkdirSync(sourceDir);
-      fs.mkdirSync(installedDir, { recursive: true });
-      for (const directory of [sourceDir, installedDir])
-        fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), '{"id":"ready-extension"}');
-      let phase = 'ready';
-      let digest = 'before';
-      const restartGatewayAfterMutation = vi.fn().mockResolvedValue({ phase: 'running' });
-      const service = new OpenClawExtensionImportService({
-        getOpenClawEngineManager: () =>
-          ({
-            getStatus: () => ({ phase }),
-            getBaseDir: () => stateDir,
-            getStateDir: () => stateDir,
-            getConfigPath: () => path.join(stateDir, 'openclaw.json'),
-            buildCliEnvironment: async () => ({
-              env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
-              runtimeRoot: fixtureRoot,
-              openclawEntry: 'fixture.mjs',
-            }),
-          }) as unknown as OpenClawEngineManager,
-        requestGateway: vi.fn().mockImplementation(async () => {
-          phase = 'running';
-          if (outcome === 'policy-change') digest = 'after';
-          return {
-            ok: true,
-            plugin: { id: 'ready-extension' },
-            restartRequired: outcome === 'restart-required',
-            runtime: { generation: 2, pluginIds: ['ready-extension'] },
-          };
-        }),
-        inspectCapabilityReview: vi.fn().mockResolvedValue({
-          extensionId: 'ready-extension',
-          review: { reviewToken: 'review-token' },
-        }),
-        outboundHeaderPolicy: {
-          inspectExtension: vi.fn().mockReturnValue(null),
-          reconcile: () => ({ overwrite: false, enabled: false, groups: [], digest }),
-        },
-        restartGatewayAfterMutation,
-      });
-      expect((await service.importPath(sourceDir, undefined, 'review-token')).success).toBe(true);
-      expect(restartGatewayAfterMutation).toHaveBeenCalledTimes(outcome === 'unchanged' ? 0 : 1);
-    },
-  );
-
-  const nativeCapabilityRuntime = path.resolve(
-    process.env.OPENCLAW_TEST_NATIVE_RUNTIME_DIR ?? 'vendor/openclaw-runtime/current',
-  );
-  const nativeBrowserSource = path.join(
-    path.resolve(process.env.OPENCLAW_TEST_SOURCE_DIR ?? '../openclaw'), 'extensions/browser',
-  );
-  it.skipIf(
-    !fs.existsSync(path.join(nativeCapabilityRuntime, 'dist')) ||
-      !fs.existsSync(nativeBrowserSource),
-  )('reads capability reviews through the locked OpenClaw runtime scanner', async () => {
-    const runtimeRoot = fs.realpathSync(nativeCapabilityRuntime);
-    const sourceDir = nativeBrowserSource;
-    const stateDir = path.join(fixtureRoot, 'state');
-    const configPath = path.join(stateDir, 'openclaw.json');
-    fs.mkdirSync(stateDir, { recursive: true });
-    fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }));
-    const manager = {
-      getStatus: vi.fn().mockReturnValue({ phase: 'ready' }),
-      getBaseDir: vi.fn().mockReturnValue(stateDir),
-      getConfigPath: vi.fn().mockReturnValue(configPath),
-      buildCliEnvironment: vi.fn().mockResolvedValue({
-        env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
-        runtimeRoot,
-        openclawEntry: path.join(runtimeRoot, 'openclaw.mjs'),
-      }),
-    } as unknown as OpenClawEngineManager;
-    const service = new OpenClawExtensionImportService({
-      getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
-      getOpenClawEngineManager: () => manager,
-      requestGateway: vi.fn(),
-    });
-
-    const result = await service.importPath(sourceDir);
-
-    expect(result.error).toBeUndefined();
-    expect(result).toMatchObject({
-      success: false,
-      extensionId: 'browser',
-      capabilityReview: {
-        declared: { tools: ['browser'] },
-        grants: {
-          hooks: {
-            allowConversationAccess: { effective: false },
-          },
-        },
-      },
-      failedStage: 'validating',
-    });
-    expect(result.capabilityReview?.reviewToken).toMatch(/^[a-f0-9]{64}$/);
-    expect(result.capabilityReview?.grants.hooks.allowPromptInjection.effective).toEqual(
-      expect.any(Boolean),
-    );
-  });
 
   it('keeps the Gateway and network policy after a native install reports a directory lock', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -3672,7 +3321,7 @@ describe('OpenClawExtensionImportService', () => {
 
   it.each([false, true])(
     'stops a foreign bundle before installation (marketplace: %s)',
-    async trustMarketplaceSource => {
+    async enableOnFirstInstall => {
       const sourceDir = path.join(fixtureRoot, 'claude-extension');
       fs.mkdirSync(path.join(sourceDir, '.claude-plugin'), { recursive: true });
       fs.writeFileSync(
@@ -3699,8 +3348,8 @@ describe('OpenClawExtensionImportService', () => {
         runCommand,
       });
 
-      const result = await service.importPath(sourceDir, undefined, undefined, {
-        trustMarketplaceSource,
+      const result = await service.importPath(sourceDir, undefined, {
+        enableOnFirstInstall,
       });
 
       expect(result).toEqual({

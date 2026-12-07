@@ -118,7 +118,7 @@ test('explicit native failure classification takes precedence over a captured pr
   });
 });
 
-test('success and capability review do not acquire failure metadata', () => {
+test('successful results do not acquire failure metadata', () => {
   const reporter = createPluginOperationReporter(
     undefined,
     undefined,
@@ -127,8 +127,6 @@ test('success and capability review do not acquire failure metadata', () => {
   );
   reporter.report(PluginOperationStage.VALIDATING);
   expect(reporter.result({ success: true })).toEqual({ success: true });
-  const review = { success: false, capabilityReview: { id: 'review' } };
-  expect(reporter.result(review)).toBe(review);
 });
 
 test('freezes a returned failure before cleanup without inferring an operation outcome', () => {

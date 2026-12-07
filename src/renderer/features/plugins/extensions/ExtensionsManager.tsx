@@ -12,7 +12,6 @@ import {
   ExtensionState,
   type InstalledOpenClawExtension,
   type OpenClawExtensionConfigurationField,
-  type OpenClawPluginCapabilityReview,
 } from '@shared/plugins/extensions';
 import { PluginKind } from '@shared/plugins/marketplace';
 import { OpenClawExtensionId } from '@shared/plugins/nativeIds';
@@ -183,11 +182,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
   const [deletingExtensionId, setDeletingExtensionId] = useState<string | null>(null);
   const [togglingExtensionId, setTogglingExtensionId] = useState<string | null>(null);
   const toggleAwaitingMain = useRef(false);
-  const [pendingCapabilityReview, setPendingCapabilityReview] = useState<{
-    extension: InstalledOpenClawExtension;
-    review: OpenClawPluginCapabilityReview;
-  } | null>(null);
-  const cancelCapabilityReview = () => setPendingCapabilityReview(null);
   const [selectedExtension, setSelectedExtension] = useState<InstalledOpenClawExtension | null>(
     null,
   );
@@ -373,7 +367,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
     return [{ id: ExtensionGroupId.USER, extensions: [] }, ...groupedExtensions];
   }, [groupedExtensions, searchQuery]);
 
-  const importExtension = (request: Pick<ExtensionImportRequest, 'requestId' | 'sourcePath'>) => {
+  const importExtension = (request: ExtensionImportRequest) => {
     importOperation.current?.finish();
     const operation = startPluginOperation({
       kind: PluginKind.EXTENSION,
@@ -383,18 +377,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
     importOperation.current = operation;
     return window.electron.extensions
       .importPath(request, operation.context)
-      .then(result => {
-        if (!result.capabilityReview) return result;
-        // Installation has no review/resubmission flow. Preserve any real error
-        // and receipt evidence, and report an unexpected review as one failure.
-        return {
-          ...result,
-          success: false,
-          error: result.error?.trim()
-            ? result.error
-            : i18nService.t('extensionImportReviewUnexpected'),
-        };
-      })
       .catch((error): ExtensionImportResult => ({
         success: false,
         error: error instanceof Error ? error.message : i18nService.t('extensionImportFailed'),
@@ -540,7 +522,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
 
       const completedWithPendingRecovery = (item: ExtensionImportResult) =>
         item.mutationCompleted && item.runtimeRecoveryPending &&
-        !item.operationUnconfirmed && !item.installSourceInUse && !item.capabilityReview;
+        !item.operationUnconfirmed && !item.installSourceInUse;
       const succeeded = results.filter(item => item.success || completedWithPendingRecovery(item));
       const failed = results.filter(item => !item.success && !completedWithPendingRecovery(item));
       if (succeeded.length > 0 || results.some(item => item.installationCommitted)) {
@@ -652,10 +634,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
     }
   };
 
-  const handleToggleExtension = async (
-    extension: InstalledOpenClawExtension,
-    reviewToken?: string,
-  ) => {
+  const handleToggleExtension = async (extension: InstalledOpenClawExtension) => {
     if (extensionActionBusy) return;
     const operation = startPluginOperation({
       kind: PluginKind.EXTENSION,
@@ -672,23 +651,10 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
         {
           extensionId: extension.id,
           enabled: !extension.enabled,
-          reviewToken,
         },
         operation.context,
       );
       mutationResult = result;
-      if (result.capabilityReview) {
-        if (result.refreshWarning && hasPluginOperationFollowupIssue(result)) {
-          const failure = pluginOperationFailure(result, i18nService.t('pluginOperationFailureTitle.refresh'));
-          operation.fail({
-            ...failure,
-            failedStage: failure.failedStage ?? PluginOperationStage.REFRESHING_INVENTORY,
-          });
-        }
-        if (!inventoryMounted.current) return;
-        setPendingCapabilityReview({ extension, review: result.capabilityReview });
-        return;
-      }
       if (!result.success) {
         operation.fail(
           pluginOperationFailure(result, i18nService.t('extensionStatusUpdateFailed')),
@@ -1380,160 +1346,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-500 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {i18nService.t('delete')}
-              </button>
-            </div>
-          </Modal>,
-          document.body,
-        )}
-
-      {pendingCapabilityReview &&
-        createPortal(
-          <Modal
-            onClose={cancelCapabilityReview}
-            overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
-            className="mx-4 w-full max-w-lg rounded-2xl border border-border bg-surface p-5 shadow-2xl"
-          >
-            <div className="flex items-center gap-2 text-lg font-semibold text-foreground">
-              <ExclamationTriangleIcon className="h-5 w-5 text-amber-500" />
-              {i18nService.t('extensionCapabilityReviewTitle')}
-            </div>
-            <p className="mt-2 text-sm leading-5 text-secondary">
-              {i18nService
-                .t('extensionCapabilityReviewDescription')
-                .replace(
-                  '{name}',
-                  pendingCapabilityReview.extension.name,
-                )}
-            </p>
-            {pendingCapabilityReview.review.source && (
-              <div className="mt-4 rounded-xl border border-border bg-background p-3 text-xs">
-                <div className="font-semibold text-foreground">
-                  {i18nService.t('extensionCapabilitySource')}
-                </div>
-                <div className="mt-1 break-all text-secondary">
-                  {[
-                    pendingCapabilityReview.review.source.kind,
-                    pendingCapabilityReview.review.source.spec ||
-                      pendingCapabilityReview.review.source.packageName,
-                  ]
-                    .filter(Boolean)
-                    .join(': ')}
-                </div>
-                {pendingCapabilityReview.review.source.integrity && (
-                  <div className="mt-2 break-all text-secondary">
-                    {i18nService.t('extensionCapabilityIntegrity')}:{' '}
-                    <code>{pendingCapabilityReview.review.source.integrity}</code>
-                  </div>
-                )}
-              </div>
-            )}
-            {Object.values(pendingCapabilityReview.review.widened ?? {}).flat().length > 0 && (
-              <div className="mt-4">
-                <div className="text-xs font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
-                  {i18nService.t('extensionCapabilityWidened')}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {Object.values(pendingCapabilityReview.review.widened ?? {})
-                    .flat()
-                    .map((item, index) => (
-                      <code
-                        key={`${item}:${index}`}
-                        className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-foreground"
-                      >
-                        {item}
-                      </code>
-                    ))}
-                </div>
-              </div>
-            )}
-            <div className="mt-4">
-              <div className="text-xs font-semibold uppercase tracking-wide text-secondary">
-                {i18nService.t('extensionCapabilityDeclared')}
-              </div>
-              <div className="mt-2 max-h-40 overflow-y-auto rounded-xl border border-border bg-background p-3">
-                <div className="flex flex-wrap gap-1.5">
-                  {Object.values(pendingCapabilityReview.review.declared)
-                    .flat()
-                    .map((item, index) => (
-                      <code
-                        key={`${item}:${index}`}
-                        className="rounded-md bg-surface-raised px-2 py-1 text-xs text-foreground"
-                      >
-                        {item}
-                      </code>
-                    ))}
-                  {Object.values(pendingCapabilityReview.review.declared).flat().length === 0 && (
-                    <span className="text-xs text-secondary">
-                      {i18nService.t('extensionCapabilityNone')}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-            <div className="mt-4 rounded-xl border border-border bg-background p-3 text-xs text-secondary">
-              <div className="font-semibold text-foreground">
-                {i18nService.t('extensionCapabilityGrants')}
-              </div>
-              <div className="mt-2 space-y-1 break-all">
-                <div>
-                  {i18nService.t('extensionCapabilityPromptInjection')}:{' '}
-                  {i18nService.t(
-                    pendingCapabilityReview.review.grants.hooks.allowPromptInjection.effective
-                      ? 'extensionCapabilityAllowed'
-                      : 'extensionCapabilityDenied',
-                  )}
-                </div>
-                <div>
-                  {i18nService.t('extensionCapabilityConversationAccess')}:{' '}
-                  {i18nService.t(
-                    pendingCapabilityReview.review.grants.hooks.allowConversationAccess.effective
-                      ? 'extensionCapabilityAllowed'
-                      : 'extensionCapabilityDenied',
-                  )}
-                </div>
-                {pendingCapabilityReview.review.grants.llm && (
-                  <div>LLM: {JSON.stringify(pendingCapabilityReview.review.grants.llm)}</div>
-                )}
-                {pendingCapabilityReview.review.grants.subagent && (
-                  <div>
-                    Subagent: {JSON.stringify(pendingCapabilityReview.review.grants.subagent)}
-                  </div>
-                )}
-              </div>
-            </div>
-            {pendingCapabilityReview.review.trust && (
-              <div className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                <div>
-                  {i18nService.t('extensionCapabilityTrust')}:{' '}
-                  {pendingCapabilityReview.review.trust.disposition}
-                </div>
-                {pendingCapabilityReview.review.trust.reasons?.length
-                  ? pendingCapabilityReview.review.trust.reasons.map(reason => (
-                      <div key={reason} className="mt-1">
-                        {reason}
-                      </div>
-                    ))
-                  : null}
-              </div>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={cancelCapabilityReview}
-                className="rounded-lg px-3 py-2 text-sm text-secondary transition-colors hover:bg-surface-raised"
-              >
-                {i18nService.t('cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const pending = pendingCapabilityReview;
-                  setPendingCapabilityReview(null);
-                  void handleToggleExtension(pending.extension, pending.review.reviewToken);
-                }}
-                className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover"
-              >
-                {i18nService.t('extensionCapabilityAccept')}
               </button>
             </div>
           </Modal>,

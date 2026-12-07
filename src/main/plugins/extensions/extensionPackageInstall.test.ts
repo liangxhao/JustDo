@@ -4,7 +4,6 @@ import path from 'path';
 import * as tar from 'tar';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import type { OpenClawPluginCapabilityReview } from '../../../shared/plugins/extensions';
 import { PluginOperationStage } from '../../../shared/plugins/pluginOperation';
 import { ManagedDirectoryOperationCoordinator } from '../../core/filesystem/managedDirectoryOperations';
 import { t } from '../../core/i18n';
@@ -58,28 +57,6 @@ function fixture(
       plugins: { allow: ['package-plugin'], entries: { 'package-plugin': { enabled: false } } },
     }),
   );
-  const reviewToken = 'Reviewed-Token: exact fixture';
-  const review: OpenClawPluginCapabilityReview = {
-    reviewToken,
-    declared: {
-      channels: [],
-      providers: [],
-      tools: [],
-      contracts: [],
-      hooks: [],
-      mcpServers: [],
-      cliCommands: [],
-      cliBackends: [],
-      skills: [],
-      dangerousConfigFlags: [],
-    },
-    grants: {
-      hooks: {
-        allowPromptInjection: { effective: false },
-        allowConversationAccess: { effective: false },
-      },
-    },
-  };
   const manager = {
     getStatus: () => ({
       phase: 'ready',
@@ -114,14 +91,13 @@ function fixture(
         ...(options.cleanupFailure ? { nativeReceiptObserved: true as const } : {}),
       };
     }
-    expect(args.slice(1)).toEqual(['plugins', 'enable', 'package-plugin']);
+    expect(args.slice(1)).toEqual(['plugins', 'enable', 'package-plugin', '--accept-capabilities']);
     if (options.activationTimeout) return { exitCode: 124, timedOut: true, stdout: '', stderr: '' };
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     config.plugins.entries['package-plugin'].enabled = true;
     fs.writeFileSync(configPath, JSON.stringify(config));
     return { exitCode: 0, stdout: 'Enabled plugin "package-plugin"', stderr: '' };
   });
-  const inspectCapabilityReview = vi.fn(async () => ({ extensionId: 'package-plugin', review }));
   const reconcilePolicy = vi.fn(() => ({ enabled: false, groups: [], digest: 'stable' }));
   if (options.policyRecoveryFailure) {
     reconcilePolicy
@@ -135,7 +111,6 @@ function fixture(
     requestGateway,
     getConnectedGatewayClient: () => null,
     requiresHotToggle: () => options.companion === true,
-    inspectCapabilityReview,
     runCommand,
     ...(options.policyRecoveryFailure ? {
       outboundHeaderPolicy: {
@@ -150,10 +125,8 @@ function fixture(
     installed,
     configPath,
     manager,
-    reviewToken,
     runCommand,
     requestGateway,
-    inspectCapabilityReview,
     reconcilePolicy,
   };
 }
@@ -161,9 +134,7 @@ function fixture(
 test('installs once without manual review while holding the stopped package lease', async () => {
   const f = fixture();
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true,
-  });
+  const result = await f.service.importPath(f.source);
 
   expect(result).toMatchObject({
     success: true,
@@ -174,22 +145,18 @@ test('installs once without manual review while holding the stopped package leas
   expect(f.runCommand).toHaveBeenCalledOnce();
   const args = f.runCommand.mock.calls[0][1];
   expect(args).toContain('--accept-capabilities');
-  expect(args).not.toContain('--capability-review-token');
-  expect(args).not.toContain(f.reviewToken);
-  expect(f.inspectCapabilityReview).not.toHaveBeenCalled();
 });
 
 test('does not start an automatic install without the stopped package owner', async () => {
   const f = fixture({ leased: false });
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: (_target, operation) => operation(ExtensionPackageLifecycleMode.STOPPED),
   });
 
   expect(result).toMatchObject({ success: false, error: t('extensionInstallMutationUnavailable') });
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.requestGateway).not.toHaveBeenCalled();
-  expect(f.inspectCapabilityReview).not.toHaveBeenCalled();
   expect(fs.existsSync(f.installed)).toBe(false);
 });
 
@@ -223,9 +190,7 @@ test('matches a custom multi-entry install receipt by its native child while ret
     return { exitCode: 0, stdout: receipt, stderr: '', nativeReceiptObserved: true as const };
   });
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true,
-  });
+  const result = await f.service.importPath(f.source);
 
   expect(result).toMatchObject({
     success: true,
@@ -236,16 +201,13 @@ test('matches a custom multi-entry install receipt by its native child while ret
   expect(packageOwnership).toHaveBeenCalledExactlyOnceWith(f.manager);
   expect(f.runCommand).toHaveBeenCalledOnce();
   expect(f.requestGateway).not.toHaveBeenCalled();
-  expect(f.inspectCapabilityReview).not.toHaveBeenCalled();
 });
 
 test('retains acknowledged installation after the CLI exits with a later cleanup error', async () => {
   const f = fixture({ cleanupFailure: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true,
-  });
+  const result = await f.service.importPath(f.source);
 
   expect(result).toMatchObject({
     success: false,
@@ -262,9 +224,7 @@ test('keeps the native installation failure ahead of a later outbound policy rec
   const f = fixture({ cleanupFailure: true, policyRecoveryFailure: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true,
-  });
+  const result = await f.service.importPath(f.source);
 
   expect(result).toMatchObject({
     success: false,
@@ -287,8 +247,8 @@ test('keeps the native installation failure ahead of a later outbound policy rec
 test('finishes a trusted marketplace plain-plugin activation through one cold enable command', async () => {
   const f = fixture();
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    trustMarketplaceSource: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
   });
 
   expect(result).toMatchObject({ success: true, extensionId: 'package-plugin' });
@@ -302,8 +262,8 @@ test('finishes a trusted marketplace plain-plugin activation through one cold en
 test('keeps an app companion disabled for separate hash approval and preserves hot-only public toggles', async () => {
   const f = fixture({ companion: true });
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    trustMarketplaceSource: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
   });
 
   expect(result).toMatchObject({ success: true, extensionId: 'package-plugin' });
@@ -323,8 +283,8 @@ test('preserves the saved installation and unknown activation outcome after a co
   const f = fixture({ activationTimeout: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    trustMarketplaceSource: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
   });
 
   expect(result).toMatchObject({
@@ -493,13 +453,13 @@ function routedFixture(options: {
 }
 
 test.each([
-  { trustMarketplaceSource: false, preserveActivation: false },
-  { trustMarketplaceSource: true, preserveActivation: true },
+  { enableOnFirstInstall: false, preserveActivation: false },
+  { enableOnFirstInstall: true, preserveActivation: true },
 ])('installs a managed plain package through one live native request: %o', async intent => {
   const f = routedFixture();
   const onInstalled = vi.fn(async result => result);
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, ...intent,
+  const result = await f.service.importPath(f.source, undefined, {
+    ...intent,
     applyPackageMutation: f.applyPackageMutation, onInstalled,
   });
   expect(result).toMatchObject({ success: true, extensionId: 'package-plugin', installPath: f.installed });
@@ -511,7 +471,7 @@ test.each([
   expect(f.targets[0]).toMatchObject({
     nativePluginIds: ['package-plugin'], sourceDirectory: f.sources[0], installPath: f.installed,
   });
-  expect(onInstalled).toHaveBeenCalledWith(result, ExtensionPackageLifecycleMode.HOT);
+  expect(onInstalled).toHaveBeenCalledExactlyOnceWith(result);
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.requestGateway).not.toHaveBeenCalled();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
@@ -534,8 +494,8 @@ test.each([
     await tar.create({ cwd: fixtureRoot, file: selectedSource, gzip: true }, [path.basename(f.source)]);
   }
 
-  const result = await f.service.importPath(selectedSource, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  const result = await f.service.importPath(selectedSource, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   });
 
   expect(result).toMatchObject({ success: true, extensionId: 'package-plugin' });
@@ -558,8 +518,8 @@ test('does not retry an explicitly not-entered companion install on a retired co
     ), { code: 'UNAVAILABLE', gatewayCode: 'UNAVAILABLE', retryable: true, retryAfterMs: 1 });
   });
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   });
 
   expect(result).toMatchObject({ success: false, error: 'OpenClaw gateway client is unavailable.' });
@@ -572,8 +532,8 @@ test('does not retry an explicitly not-entered companion install on a retired co
 test.each([{ restartRequired: true }, { policyChanged: true }])(
   'uses the existing convergence when Native or the network requires a companion restart: %j', async outcome => {
     const f = routedFixture({ companion: true, ...outcome });
-    const result = await f.service.importPath(f.source, undefined, undefined, {
-      autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+    const result = await f.service.importPath(f.source, undefined, {
+      applyPackageMutation: f.applyPackageMutation,
     });
     expect(result).toMatchObject({ success: true, extensionId: 'package-plugin' });
     expect(f.connectedRequest).toHaveBeenCalledOnce();
@@ -584,8 +544,8 @@ test.each([{ restartRequired: true }, { policyChanged: true }])(
 
 test('retains the companion source after an unknown reply without a restart or replay', async () => {
   const f = routedFixture({ companion: true, outcome: 'unknown' });
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   });
   expect(result).toMatchObject({ success: false, installSourceInUse: true });
   expect(fs.existsSync(f.targets[0].sourceDirectory!)).toBe(true);
@@ -609,8 +569,8 @@ test('updates once despite an advisory Explorer handle and preserves the disable
     JSON.stringify({ id: 'package-plugin', version: '2.0.0' }));
   const originalConfig = fs.readFileSync(f.configPath, 'utf8');
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
     applyPackageMutation: f.applyPackageMutation,
   });
 
@@ -647,8 +607,8 @@ test('diagnoses an explicit native update rejection after dispatch and keeps its
   }));
   const originalConfig = fs.readFileSync(f.configPath, 'utf8');
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true, preserveActivation: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    preserveActivation: true,
     applyPackageMutation: f.applyPackageMutation,
   });
 
@@ -692,8 +652,8 @@ test('retains both ends of a long native update failure while redacting credenti
   }));
   const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true, preserveActivation: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    preserveActivation: true,
     applyPackageMutation: f.applyPackageMutation,
   });
 
@@ -733,8 +693,8 @@ test('redacts a JSON-encoded native credential before diagnostics and preserves 
   f.connectedRequest.mockRejectedValueOnce(Object.assign(new Error(message), { gatewayCode: 'UNAVAILABLE' }));
   const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true, preserveActivation: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    preserveActivation: true,
     applyPackageMutation: f.applyPackageMutation,
   });
 
@@ -774,8 +734,8 @@ test('keeps a lost update reply unknown when its transport message includes file
   ));
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true, preserveActivation: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    preserveActivation: true,
     applyPackageMutation: f.applyPackageMutation,
   });
 
@@ -831,8 +791,8 @@ test.each([false, true])('retires the old managed launch during a live replaceme
     return native(...args);
   });
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: marketplace, preserveActivation: marketplace,
+  const result = await f.service.importPath(f.source, undefined, {
+    preserveActivation: marketplace,
     applyPackageMutation: f.applyPackageMutation,
   });
 
@@ -918,8 +878,8 @@ test.each([false, true])('restores the old service after an unsent update (resto
   fs.mkdirSync(f.installed, { recursive: true });
   fs.writeFileSync(path.join(f.installed, 'openclaw.plugin.json'), '{"id":"package-plugin","version":"1.0.0"}');
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   });
 
   expect(result.success).toBe(false);
@@ -947,8 +907,8 @@ test('preserves the disabled state and reports a native restart requirement with
   fs.mkdirSync(f.installed, { recursive: true });
   fs.writeFileSync(path.join(f.installed, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   });
 
   expect(result).toMatchObject({
@@ -973,8 +933,8 @@ test('keeps the confirmed replacement and approval when background service resto
     return result;
   });
 
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation, onInstalled,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation, onInstalled,
   });
 
   expect(onInstalled).toHaveBeenCalledOnce();
@@ -992,8 +952,8 @@ test.each([
   { restartRequired: true, policyChanged: true, reason: 'extension-import' },
 ])('preserves the precise required restart reason: $reason', async scenario => {
   const f = routedFixture(scenario);
-  expect(await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  expect(await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   })).toMatchObject({ success: true });
   if (scenario.restartRequired && scenario.policyChanged) {
     expect(f.restartGatewayAfterMutation).toHaveBeenCalledExactlyOnceWith(scenario.reason, {
@@ -1010,8 +970,8 @@ test.each(['unknown', 'persisted-error', 'incomplete', 'not-sent'] as const)(
   'retains native evidence without replay after a managed %s outcome', async outcome => {
     const f = routedFixture({ outcome });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const result = await f.service.importPath(f.source, undefined, undefined, {
-      autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+    const result = await f.service.importPath(f.source, undefined, {
+      applyPackageMutation: f.applyPackageMutation,
     });
     expect(result.success).toBe(false);
     expect(result.installationCommitted).toBe(
@@ -1032,14 +992,13 @@ test.each(['unknown', 'persisted-error', 'incomplete', 'not-sent'] as const)(
 
 test('selects a stopped companion install before writes and approves before releasing the config lane', async () => {
   const f = routedFixture({ companion: true, stopped: true });
-  const onInstalled = vi.fn(async (result, mode) => {
-    expect(mode).toBe(ExtensionPackageLifecycleMode.STOPPED);
+  const onInstalled = vi.fn(async result => {
     expect(f.inConfigMutation()).toBe(true);
     expect(f.manager.isGatewayMutationInProgress()).toBe(true);
     return result;
   });
-  expect(await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation, onInstalled,
+  expect(await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation, onInstalled,
   })).toMatchObject({ success: true });
   expect(f.runCommand).toHaveBeenCalledOnce();
   expect(f.runCommand.mock.calls[0][1]).toContain('--no-enable');
@@ -1052,8 +1011,8 @@ test('passes the actual broken companion destination to the lifecycle owner befo
   fs.mkdirSync(path.join(f.installed, 'app'), { recursive: true });
   fs.writeFileSync(path.join(f.installed, 'openclaw.plugin.json'), '{broken');
   fs.writeFileSync(path.join(f.installed, 'app', 'app.artifact.json'), '{}');
-  expect(await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  expect(await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   })).toMatchObject({ success: true });
   expect(f.targets[0].installPath).toBe(f.installed);
   expect(f.runCommand).not.toHaveBeenCalled();
@@ -1069,8 +1028,8 @@ test('uses the frozen source when the original changes after lifecycle classific
     fs.writeFileSync(path.join(f.source, 'app', 'app.artifact.json'), '{}');
     return originalApply(target, operation);
   };
-  expect(await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation,
+  expect(await f.service.importPath(f.source, undefined, {
+    applyPackageMutation,
   })).toMatchObject({ success: true, extensionId: 'package-plugin' });
   expect(fs.readFileSync(path.join(f.installed, 'openclaw.plugin.json'), 'utf8'))
     .toBe('{"id":"package-plugin"}');
@@ -1083,8 +1042,8 @@ test('retains the frozen archive and its inspection tree after an unknown native
   const archive = path.join(fixtureRoot, 'managed-package.tgz');
   await tar.create({ file: archive, cwd: fixtureRoot }, [path.basename(f.source)]);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const result = await f.service.importPath(archive, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  const result = await f.service.importPath(archive, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   });
   expect(result).toMatchObject({ success: false, installSourceInUse: true });
   expect(f.sources[0]).not.toBe(archive);
@@ -1115,8 +1074,8 @@ test('installs the frozen archive when the user archive changes after inspection
     installedSourceBytes.push(fs.readFileSync(params.path));
     return nativeRequest(method, params);
   });
-  expect(await f.service.importPath(archive, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation,
+  expect(await f.service.importPath(archive, undefined, {
+    applyPackageMutation,
   })).toMatchObject({ success: true, extensionId: 'package-plugin' });
   expect(f.sources[0]).toMatch(/\.tgz$/);
   expect(installedSourceBytes).toEqual([frozenBytes]);
@@ -1138,26 +1097,21 @@ test('classifies the native package directory before a misleading archive root m
   fs.writeFileSync(path.join(packageRoot, 'app', 'app.artifact.json'), '{}');
   const archive = path.join(fixtureRoot, 'mixed-package.tgz');
   await tar.create({ file: archive, cwd: archiveRoot }, ['openclaw.plugin.json', 'package']);
-  const onInstalled = vi.fn(async (result, mode) => {
-    expect(mode).toBe(ExtensionPackageLifecycleMode.HOT);
-    return result;
-  });
-  expect(await f.service.importPath(archive, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation, onInstalled,
+  expect(await f.service.importPath(archive, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   })).toMatchObject({ success: true, extensionId: 'package-plugin' });
   expect(path.basename(f.targets[0].sourceDirectory!)).toBe('package');
   expect(f.targets[0].nativePluginIds).toEqual(['package-plugin']);
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.connectedRequest).toHaveBeenCalledOnce();
   expect(f.connectedRequest.mock.calls[0][1]).toMatchObject({ enable: false });
-  expect(onInstalled).toHaveBeenCalledOnce();
 });
 
 test('does not start a disconnected Gateway during a managed hot installation', async () => {
   const f = routedFixture();
   f.disconnect();
-  expect(await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation: f.applyPackageMutation,
+  expect(await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: f.applyPackageMutation,
   })).toMatchObject({ success: false, error: t('extensionInstallMutationUnavailable') });
   expect(f.connectedRequest).not.toHaveBeenCalled();
   expect(f.requestGateway).not.toHaveBeenCalled();
@@ -1166,8 +1120,8 @@ test('does not start a disconnected Gateway during a managed hot installation', 
 
 test.each([false, true])('keeps marketplace activation on the captured connection (disconnect: %s)', async disconnect => {
   const f = routedFixture({ marketplaceDisabled: true, disconnectAfterInstall: disconnect });
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
     applyPackageMutation: f.applyPackageMutation,
   });
   expect(result.success).toBe(!disconnect);
@@ -1186,8 +1140,8 @@ test.each([
   const f = routedFixture({
     ...native, marketplaceDisabled: true, policyChangedOnActivation: true,
   });
-  expect(await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true,
+  expect(await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
     applyPackageMutation: f.applyPackageMutation,
   })).toMatchObject({ success: true });
   expect(f.connectedRequest.mock.calls.map(([method]) => method))
@@ -1204,8 +1158,8 @@ test.each([
 
 test('preserves a committed install and unknown activation while honoring its required restart once', async () => {
   const f = routedFixture({ restartRequired: true, marketplaceDisabled: true, activationUnknown: true });
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, trustMarketplaceSource: true,
+  const result = await f.service.importPath(f.source, undefined, {
+    enableOnFirstInstall: true,
     applyPackageMutation: f.applyPackageMutation,
   });
   expect(result).toMatchObject({
@@ -1224,8 +1178,8 @@ test('keeps the committed receipt when selective lifecycle recovery fails after 
     await f.applyPackageMutation(target, operation);
     throw new Error('Synthetic reconnection failure');
   };
-  const result = await f.service.importPath(f.source, undefined, undefined, {
-    autoAcceptCapabilities: true, applyPackageMutation,
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation,
   });
   expect(result).toMatchObject({
     success: false, installationCommitted: true, installPath: f.installed,

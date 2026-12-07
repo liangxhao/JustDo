@@ -4,13 +4,13 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { OpenClawPluginCapabilityReview } from '../../../shared/plugins/extensions';
 import { ManagedDirectoryOperationCoordinator } from '../../core/filesystem/managedDirectoryOperations';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import {
   prepareExtensionInstallArchive,
   prepareExtensionInstallSource,
 } from './extensionInstallSource';
+import { ExtensionPackageLifecycleMode } from './extensionPackageLifecycle';
 import { OpenClawExtensionImportService } from './openclawExtensionImportService';
 
 describe('managed extension source snapshots', () => {
@@ -234,7 +234,7 @@ describe.skipIf(process.platform !== 'win32')('Windows extension import source',
     },
   );
 
-  it('reviews and installs the same disposable source and cleans confirmed success', async () => {
+  it('installs from a disposable source and cleans it after confirmed success', async () => {
     const runtimeRoot = fs.realpathSync(host);
     fs.writeFileSync(
       path.join(source, 'openclaw.plugin.json'),
@@ -247,19 +247,11 @@ describe.skipIf(process.platform !== 'win32')('Windows extension import source',
     fs.mkdirSync(stateDir);
     const configPath = path.join(stateDir, 'openclaw.json');
     fs.writeFileSync(configPath, '{"plugins":{}}');
-    const reviewedPaths: string[] = [];
     const installedPaths: string[] = [];
     const runCommand = vi.fn();
-    const inspectCapabilityReview = vi.fn(async (params: { pluginDirectory: string }) => {
-      reviewedPaths.push(params.pluginDirectory);
-      return {
-        extensionId: 'demo',
-        review: { reviewToken: 'fixture-reviewed-token' } as OpenClawPluginCapabilityReview,
-      };
-    });
     const requestGateway = vi.fn(async (_method: string, params: { path: string }) => {
       installedPaths.push(params.path);
-      expect(params.path).toBe(reviewedPaths.at(-1));
+      expect(params.path).not.toBe(source);
       expect(fs.existsSync(path.join(params.path, 'node_modules', 'openclaw'))).toBe(false);
       return {
         ok: true,
@@ -268,34 +260,31 @@ describe.skipIf(process.platform !== 'win32')('Windows extension import source',
         runtime: { generation: 1, pluginIds: ['demo'] },
       };
     });
+    const client = { request: requestGateway };
+    const manager = {
+      getStatus: () => ({ phase: 'running' }),
+      getGatewayProcessId: () => 4000,
+      getGatewayProcessGeneration: () => 1,
+      getBaseDir: () => stateDir,
+      getConfigPath: () => configPath,
+      buildCliEnvironment: async () => ({
+        runtimeRoot,
+        openclawEntry: path.join(runtimeRoot, 'openclaw.mjs'),
+        env: { ...process.env, JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
+      }),
+    } as unknown as OpenClawEngineManager;
     const service = new OpenClawExtensionImportService({
-      getOpenClawEngineManager: () =>
-        ({
-          getStatus: () => ({ phase: 'ready' }),
-          getBaseDir: () => stateDir,
-          getConfigPath: () => configPath,
-          buildCliEnvironment: async () => ({
-            runtimeRoot,
-            openclawEntry: path.join(runtimeRoot, 'openclaw.mjs'),
-            env: { ...process.env, JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
-          }),
-        }) as unknown as OpenClawEngineManager,
-      requestGateway,
-      inspectCapabilityReview,
+      getOpenClawEngineManager: () => manager,
+      getConnectedGatewayClient: () => client,
       runCommand,
       directoryOperations: new ManagedDirectoryOperationCoordinator({
         findLockingProcesses: vi.fn(async () => ({ available: true, processes: [] })),
       }),
     });
-    const first = await service.importPath(source);
-    expect(first.error).toBeUndefined();
-    expect(first.capabilityReview?.reviewToken).toBe('fixture-reviewed-token');
-    expect(fs.existsSync(reviewedPaths[0])).toBe(false);
-    expect(installedPaths).toHaveLength(0);
-    const second = await service.importPath(source, undefined, first.capabilityReview!.reviewToken);
-    expect(second).toMatchObject({ success: true, extensionId: 'demo' });
-    expect(reviewedPaths).toHaveLength(2);
-    expect(reviewedPaths[0]).not.toBe(reviewedPaths[1]);
+    const result = await service.importPath(source, undefined, {
+      applyPackageMutation: (_target, operation) => operation(ExtensionPackageLifecycleMode.HOT),
+    });
+    expect(result).toMatchObject({ success: true, extensionId: 'demo' });
     expect(installedPaths).toHaveLength(1);
     expect(fs.existsSync(installedPaths[0])).toBe(false);
     expect(fs.realpathSync(hostLink)).toBe(runtimeRoot);

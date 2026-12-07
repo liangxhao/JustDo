@@ -57,8 +57,6 @@ function inputHashes() {
   return hashes;
 }
 
-// Capability review tokens are compared in memory by the UI assertions. Preserve
-// equality evidence in reports without publishing a reusable authorization value.
 function reportValue(value, key = '') {
   if (/token/i.test(key) && typeof value === 'string') return { sha256: sha256(value) };
   if (Array.isArray(value)) return value.map(item => reportValue(item));
@@ -86,7 +84,7 @@ async function main() {
     outfile: path.join(output, 'bundle.js'), tsconfig: path.join(root, 'tsconfig.json'),
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
     logOverride: { 'empty-import-meta': 'silent' },
-    loader: { '.ttf': 'file', '.woff': 'file', '.woff2': 'file', '.png': 'file', '.webp': 'file' },
+    loader: { '.md': 'text', '.ttf': 'file', '.woff': 'file', '.woff2': 'file', '.png': 'file', '.webp': 'file' },
   });
   await build({
     entryPoints: [path.join(fixture, 'preload.ts')], bundle: true, platform: 'node', format: 'cjs',
@@ -94,7 +92,7 @@ async function main() {
   });
   await build({
     entryPoints: [path.join(fixture, 'main-services.ts')], bundle: true, platform: 'node', format: 'cjs',
-    external: ['electron', 'better-sqlite3'], outfile: path.join(output, 'services.cjs'),
+    external: ['electron', 'better-sqlite3', 'jsonc-parser'], outfile: path.join(output, 'services.cjs'),
   });
   const tailwind = require('tailwindcss/loadConfig')(path.join(root, 'tailwind.config.js'));
   const styles = await require('postcss')([require('tailwindcss')({

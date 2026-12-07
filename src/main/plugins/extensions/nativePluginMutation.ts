@@ -26,6 +26,21 @@ const notify = (callback?: () => void): void => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object';
 
+const outcomeKeys = [
+  'persistence',
+  'committed',
+  'installationCommitted',
+  'installSourceInUse',
+  'operationUnconfirmed',
+  'runtime',
+  'runtimeAttempt',
+];
+
+export const hasNativePluginMutationOutcome = (error: Record<string, unknown>): boolean =>
+  [error, error.details, error.cause].some(
+    record => isRecord(record) && outcomeKeys.some(key => key in record),
+  );
+
 /** The locked native lifecycle handler emits this refusal only before entering writes. */
 export const isNativePluginAdmissionBusy = (
   error: unknown,
@@ -41,18 +56,7 @@ export const isNativePluginAdmissionBusy = (
     error.retryAfterMs < 0
   )
     return false;
-  const outcomeKeys = [
-    'persistence',
-    'committed',
-    'installationCommitted',
-    'installSourceInUse',
-    'operationUnconfirmed',
-    'runtime',
-    'runtimeAttempt',
-  ];
-  return ![error, error.details, error.cause].some(
-    record => isRecord(record) && outcomeKeys.some(key => key in record),
-  );
+  return !hasNativePluginMutationOutcome(error);
 };
 
 /** Wait only after explicit not-entered admission; never repeat an uncertain mutation. */

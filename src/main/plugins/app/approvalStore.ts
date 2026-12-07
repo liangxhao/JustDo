@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-/** App code trust is deliberately separate from native capability review tokens. */
+/** App code trust is bound to immutable application artifacts. */
 export class AppApprovalStore {
   private lane: Promise<void> = Promise.resolve();
   constructor(private readonly filename: string) {}

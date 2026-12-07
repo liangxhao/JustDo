@@ -94,9 +94,8 @@ export const createPluginOperationReporter = (
     result: result => {
       const details = result as typeof result & {
         failedStage?: string;
-        capabilityReview?: unknown;
       };
-      if (result.success || details.capabilityReview) return result;
+      if (result.success) return result;
       const explicitStage = toPluginOperationStage(details.failedStage ?? '');
       failedStage = explicitStage ?? failedStage ?? currentStage;
       return failedStage ? { ...result, failedStage } : result;

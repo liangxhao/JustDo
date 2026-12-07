@@ -6,7 +6,6 @@ import type {
   ExtensionRemovalConfirmedEvent,
   ExtensionSetEnabledResult,
   InstalledOpenClawExtension,
-  OpenClawPluginCapabilityReview,
 } from '@shared/plugins/extensions';
 import { getExtensionManagement } from '@shared/plugins/management';
 import { PluginOperationStage } from '@shared/plugins/pluginOperation';
@@ -117,28 +116,6 @@ const extension: InstalledOpenClawExtension = {
   removable: true,
   missingRequirements: [],
   configurationFields: [],
-};
-
-const capabilityReview: OpenClawPluginCapabilityReview = {
-  reviewToken: 'review-token',
-  declared: {
-    channels: [],
-    providers: [],
-    tools: ['sample.read'],
-    contracts: [],
-    hooks: [],
-    mcpServers: [],
-    cliCommands: [],
-    cliBackends: [],
-    skills: [],
-    dangerousConfigFlags: [],
-  },
-  grants: {
-    hooks: {
-      allowPromptInjection: { effective: false },
-      allowConversationAccess: { effective: false },
-    },
-  },
 };
 
 const deferred = <T,>() => {
@@ -287,8 +264,6 @@ test.each(['folders', 'archives'] as const)(
       }),
     );
     await waitFor(() => expect(importPath).toHaveBeenCalledOnce());
-    expect(screen.queryByText('extensionCapabilityReviewTitle')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'extensionCapabilityAccept' })).toBeNull();
 
     await act(async () => reply.resolve({ success: true, extensionId: extension.id }));
 
@@ -345,7 +320,6 @@ test('finishes each selected source once and retains accumulated failures after 
   view.unmount();
   await act(async () => reply.resolve({
     success: false,
-    capabilityReview,
     error: 'Native activation outcome unknown',
     failedStage: PluginOperationStage.ENABLING,
     installationCommitted: true,
@@ -377,11 +351,9 @@ test('finishes each selected source once and retains accumulated failures after 
   expect(importPath.mock.calls.map(([request]) => request.sourcePath)).toEqual([
     'C:/imports/first', 'C:/imports/second', 'C:/imports/third',
   ]);
-  for (const [request] of importPath.mock.calls) expect(request).not.toHaveProperty('reviewToken');
   expect(getPluginOperationOwner().snapshot()).toEqual([]);
   render(<PluginOperationFeedback />);
   expect(screen.getByRole('alertdialog', { name: 'pluginOperationFailureTitle.batch' })).toBeTruthy();
-  expect(screen.queryByText('extensionCapabilityReviewTitle')).toBeNull();
   cleanup();
 });
 
@@ -514,40 +486,6 @@ describe('ExtensionsManager extension toggle', () => {
     expect(setEnabled).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
     expect(screen.queryByText('pluginOperationFailureTitle.unconfirmed')).toBeNull();
-  });
-
-  test('keeps capability review available without hiding a toggle follow-up error', async () => {
-    const setEnabled = vi.fn().mockResolvedValue({
-      success: false,
-      capabilityReview,
-      refreshWarning: true,
-      failedStage: PluginOperationStage.CONFIRMING,
-      error: 'Companion status confirmation failed while waiting for review.',
-    });
-    Object.defineProperty(window, 'electron', {
-      configurable: true,
-      value: {
-        extensions: {
-          list: vi.fn().mockResolvedValue({ success: true, extensions: [extension] }),
-          setEnabled,
-          onChanged: () => () => undefined,
-        },
-      },
-    });
-    render(<><ExtensionsManager /><PluginOperationFeedback /></>);
-    fireEvent.click(await screen.findByRole('switch', { name: 'extensionEnable' }));
-
-    await screen.findByText('extensionCapabilityReviewTitle');
-    await screen.findByRole('alertdialog', { name: 'pluginOperationFailureTitle.enable' });
-    expect(screen.getByText('Companion status confirmation failed while waiting for review.')).toBeTruthy();
-    expect(getPluginOperationOwner().failureSnapshot()[0].state).toBe('failed');
-    fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureDismiss' }));
-    fireEvent.click(screen.getByRole('button', { name: 'extensionCapabilityAccept' }));
-    await waitFor(() => expect(setEnabled).toHaveBeenCalledTimes(2));
-    expect(setEnabled).toHaveBeenLastCalledWith(
-      { extensionId: extension.id, enabled: true, reviewToken: capabilityReview.reviewToken },
-      { requestId: expect.any(String) },
-    );
   });
 
   test('recovers an unavailable catalog on Native readiness without clearing observed cards', async () => {
@@ -2107,7 +2045,6 @@ describe('ExtensionsManager extension toggle', () => {
       { requestId: expect.any(String) },
     );
     expect(getPluginOperationOwner().failureSnapshot()[0].message).toBe('1 succeeded and 1 failed.');
-    expect(screen.queryByText('extensionCapabilityReviewTitle')).toBeNull();
   });
 });
 
@@ -2152,7 +2089,7 @@ test.each([false, true])('keeps completed custom installations with pending reco
   cleanup();
 });
 
-test('drops a superseded catalog warning and reports the later unexpected import review', async () => {
+test('drops a superseded catalog warning and reports the later native install failure', async () => {
   const importPath = vi
     .fn()
     .mockResolvedValueOnce({
@@ -2160,7 +2097,7 @@ test('drops a superseded catalog warning and reports the later unexpected import
       extensionId: 'installed-first',
       refreshWarning: true,
     })
-    .mockResolvedValueOnce({ success: false, capabilityReview });
+    .mockResolvedValueOnce({ success: false, error: 'Native install failed' });
   Object.defineProperty(window, 'electron', {
     configurable: true,
     value: {
@@ -2192,63 +2129,12 @@ test('drops a superseded catalog warning and reports the later unexpected import
         expect.objectContaining({
           label: 'second',
           type: 'error',
-          message: 'extensionImportReviewUnexpected',
+          message: 'Native install failed',
         }),
       ],
     }),
   ]));
   expect(getPluginOperationOwner().failureSnapshot()[0].details).toBeUndefined();
   expect(importPath).toHaveBeenCalledTimes(2);
-  expect(screen.queryByText('extensionCapabilityReviewTitle')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'extensionCapabilityAccept' })).toBeNull();
-  cleanup();
-});
-
-test.each([true, false])('reports an unexpected installation review once without losing a follow-up error (runtime recovery: %s)', async recovery => {
-  const importPath = vi.fn().mockResolvedValue({
-    success: false,
-    capabilityReview,
-    refreshWarning: true,
-    ...(recovery ? {
-      failedStage: PluginOperationStage.PREPARING_RUNTIME,
-      error: 'Source surface changed. Runtime environment recovery failed.',
-    } : {}),
-  });
-  Object.defineProperty(window, 'electron', {
-    configurable: true,
-    value: {
-      extensions: {
-        list: vi.fn().mockResolvedValue({ success: true, extensions: [] }),
-        importPath,
-        onChanged: () => () => undefined,
-      },
-      dialog: {
-        selectFolders: vi.fn().mockResolvedValue({ success: true, paths: ['C:/imports/extension'] }),
-      },
-    },
-  });
-  render(<><ExtensionsManager /><PluginOperationFeedback /></>);
-  fireEvent.click(await screen.findByRole('button', { name: 'importExtension' }));
-  fireEvent.click(screen.getByRole('button', { name: /selectExtensionFolders selectExtensionFoldersDescription/ }));
-
-  await screen.findByRole('alertdialog', { name: 'pluginOperationFailureTitle.install' });
-  const reasons = screen.getAllByText(recovery
-    ? 'Source surface changed. Runtime environment recovery failed.'
-    : 'extensionImportReviewUnexpected');
-  for (const reason of reasons) expect(reason.closest('article, section')).toBeNull();
-  expect(screen.getAllByText(recovery
-    ? /pluginOperationStageLabel.preparing_runtime/
-    : 'pluginOperationFailureStageUnavailable').length).toBeGreaterThan(0);
-  const failure = getPluginOperationOwner().failureSnapshot()[0];
-  expect(failure.details).toBeUndefined();
-  expect(failure).not.toHaveProperty('installationCommitted', true);
-  expect(screen.queryByText('extensionCapabilityReviewTitle')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'extensionCapabilityAccept' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureDismiss' }));
-  expect(getPluginOperationOwner().failureSnapshot()).toEqual([]);
-  expect(importPath).toHaveBeenCalledExactlyOnceWith(
-    { sourcePath: 'C:/imports/extension', requestId: expect.any(String) },
-    { requestId: expect.any(String) },
-  );
   cleanup();
 });
