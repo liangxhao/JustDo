@@ -442,8 +442,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       isReviewOpen,
       reviewFocusPath,
       reviewFocusVersion,
-      filesRevealPath,
-      filesRevealVersion,
+      filesReveal,
       filePreviews,
       unsupportedFilePreviews,
     },
@@ -464,8 +463,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       setIsReviewOpen,
       setReviewFocusPath,
       setReviewFocusVersion,
-      setFilesRevealPath,
-      setFilesRevealVersion,
+      setFilesReveal,
       setFilePreviews,
       setUnsupportedFilePreviews,
     },
@@ -1001,6 +999,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       !currentSession?.external?.readOnly &&
       !currentSession?.branchCreationPending,
     enabled: !currentSessionId,
+    launcherVisible: !currentSessionId && isWorkspaceVisible && !activeDisplayTabId && !isWorkspaceFilesOpen,
     cwd: config.workingDirectory.trim(),
     agentId: currentAgentId,
     permissionMode: config.permissionMode,
@@ -2023,6 +2022,11 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     .join(String(sessionSearchMatchCount));
 
   const currentSessionFolderPath = currentSession?.cwd?.trim() || '';
+  useEffect(() => {
+    if (currentSession && filesReveal && filesReveal.cwd !== currentSessionFolderPath) {
+      setSessionField(displaySessionKey, 'filesReveal', null);
+    }
+  }, [currentSession, currentSessionFolderPath, displaySessionKey, filesReveal, setSessionField]);
   const currentSessionFolderName = currentSessionFolderPath
     ? getCompactFolderName(currentSessionFolderPath, 32)
     : '';
@@ -4045,8 +4049,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     key={`${currentSession.id}:${currentSessionFolderPath}`}
                     onBeforeMutation={prepareWorkspaceFileMutation}
                     isVisible={isWorkspaceVisible && isWorkspaceFilesOpen}
-                    revealPath={filesRevealPath}
-                    revealVersion={filesRevealVersion}
+                    reveal={filesReveal?.cwd === currentSessionFolderPath ? filesReveal : undefined}
                     activeFilePath={activeFilePreview?.filePath ?? activeUnsupportedFilePath}
                     sessionId={currentSession.id}
                     onOpenFile={(filePath, appHandlerId) => {
@@ -4093,8 +4096,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                   focusVersion={reviewFocusVersion}
                   onOpenFile={(filePath, relative, reveal) => {
                     if (reveal) {
-                      setFilesRevealPath(relative);
-                      setFilesRevealVersion(value => value + 1);
+                      setFilesReveal({ cwd: currentSessionFolderPath, relativePath: relative });
                       setIsWorkspaceFilesOpen(true);
                     } else
                       window.dispatchEvent(

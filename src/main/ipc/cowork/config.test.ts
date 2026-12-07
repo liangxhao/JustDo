@@ -66,6 +66,7 @@ const baseConfig: CoworkConfig = {
 
 describe('cowork config IPC', () => {
   const syncOpenClawConfig = vi.fn();
+  const updateWorkingDirectory = vi.fn();
   const handleEngineConfigChanged = vi.fn();
   const setConfig = vi.fn();
   const setAgentRuntimeSettings = vi.fn();
@@ -83,6 +84,11 @@ describe('cowork config IPC', () => {
     handlers.clear();
     syncOpenClawConfig.mockReset();
     syncOpenClawConfig.mockResolvedValue({ success: true, changed: true });
+    updateWorkingDirectory.mockReset();
+    updateWorkingDirectory.mockImplementation(async (_cwd: string, savePreference: () => void) => {
+      savePreference();
+      return true;
+    });
     handleEngineConfigChanged.mockReset();
     setConfig.mockReset();
     setAgentRuntimeSettings.mockReset();
@@ -122,6 +128,7 @@ describe('cowork config IPC', () => {
       getCoworkEngineRouter: () => ({ handleEngineConfigChanged }) as never,
       getEngineManager: () => ({ getStatus: getEngineStatus }) as never,
       syncOpenClawConfig,
+      updateWorkingDirectory,
       ensureEngineRunning,
       requestGateway,
       getWindowsSandboxService: () => ({ getStatus: getWindowsSandboxStatus }) as never,
@@ -132,11 +139,11 @@ describe('cowork config IPC', () => {
   it('persists assistant switching without changing Gateway configuration', async () => {
     await expect(
       handlers.get('cowork:config:set')?.({}, { allowMainAgentSwitch: true }),
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     expect(currentConfig.allowMainAgentSwitch).toBe(true);
     await expect(
       handlers.get('cowork:config:set')?.({}, { allowMainAgentSwitch: false }),
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     expect(currentConfig.allowMainAgentSwitch).toBe(false);
     expect(syncOpenClawConfig).not.toHaveBeenCalled();
   });
@@ -158,7 +165,7 @@ describe('cowork config IPC', () => {
   it('persists a permission change as the default for new sessions without reloading Gateway', async () => {
     const result = await handlers.get('cowork:config:set')?.({}, { permissionMode: 'ask' });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toEqual({ success: true, config: currentConfig });
     expect(setConfig).toHaveBeenCalledWith({
       workingDirectory: undefined,
       executionMode: undefined,
@@ -171,7 +178,7 @@ describe('cowork config IPC', () => {
   it('normalizes and persists the retained display tab limit without reloading Gateway', async () => {
     const result = await handlers.get('cowork:config:set')?.({}, { maxRetainedDisplayTabs: 999 });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(setConfig).toHaveBeenCalledWith(
       expect.objectContaining({ maxRetainedDisplayTabs: 200 }),
     );
@@ -183,8 +190,8 @@ describe('cowork config IPC', () => {
 
     const first = handler?.({}, { permissionMode: 'ask' });
     const second = handler?.({}, { permissionMode: 'auto' });
-    await expect(first).resolves.toEqual({ success: true });
-    await expect(second).resolves.toEqual({ success: true });
+    await expect(first).resolves.toMatchObject({ success: true });
+    await expect(second).resolves.toMatchObject({ success: true });
     await waitForCoworkConfigUpdates();
     expect(setConfig).toHaveBeenCalledTimes(2);
     expect(setConfig).toHaveBeenNthCalledWith(
@@ -200,18 +207,20 @@ describe('cowork config IPC', () => {
 
     const result = await handlers.get('cowork:config:set')?.({}, { permissionMode: 'auto' });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(syncOpenClawConfig).not.toHaveBeenCalled();
   });
 
-  it('preserves restart fallback for non-permission config changes', async () => {
+  it('uses the directory-only publication for a directory selection', async () => {
     const result = await handlers.get('cowork:config:set')?.(
       {},
       { workingDirectory: 'E:/workspace/other-project' },
     );
 
-    expect(result).toEqual({ success: true });
-    expect(syncOpenClawConfig).toHaveBeenCalledWith({ reason: 'cowork-config-change' });
+    expect(result).toEqual({ success: true, config: currentConfig });
+    expect(updateWorkingDirectory).toHaveBeenCalledWith('E:/workspace/other-project', expect.any(Function));
+    expect(currentConfig.workingDirectory).toBe('E:/workspace/other-project');
+    expect(syncOpenClawConfig).not.toHaveBeenCalled();
   });
 
   it('removes the selected project legacy setup file before synchronizing the new directory', async () => {
@@ -224,10 +233,11 @@ describe('cowork config IPC', () => {
       await removeMarker.promise;
       await unlink(file);
     });
-    syncOpenClawConfig.mockImplementation(async () => {
+    updateWorkingDirectory.mockImplementation(async (_cwd: string, savePreference: () => void) => {
       expect(fs.existsSync(selected.marker)).toBe(false);
-      expect(currentConfig.workingDirectory).toBe(selected.directory);
-      return { success: true, changed: true };
+      expect(currentConfig.workingDirectory).toBe(previous.directory);
+      savePreference();
+      return true;
     });
 
     const update = handlers.get('cowork:config:set')?.(
@@ -238,13 +248,13 @@ describe('cowork config IPC', () => {
     try {
       await vi.waitFor(() => expect(pendingUnlink).toHaveBeenCalledWith(selected.marker));
       expect(currentConfig.workingDirectory).toBe(previous.directory);
-      expect(syncOpenClawConfig).not.toHaveBeenCalled();
+      expect(updateWorkingDirectory).not.toHaveBeenCalled();
     } finally {
       removeMarker.resolve();
     }
-    await expect(update).resolves.toEqual({ success: true });
+    await expect(update).resolves.toMatchObject({ success: true });
     expect(fs.existsSync(previous.marker)).toBe(true);
-    expect(syncOpenClawConfig).toHaveBeenCalledOnce();
+    expect(updateWorkingDirectory).toHaveBeenCalledOnce();
   });
 
   it('keeps the previous directory and avoids Gateway changes when legacy cleanup is denied', async () => {
@@ -266,28 +276,27 @@ describe('cowork config IPC', () => {
     expect(currentConfig).toEqual(previous);
     expect(setConfig).not.toHaveBeenCalled();
     expect(fs.existsSync(selected.marker)).toBe(true);
+    expect(updateWorkingDirectory).not.toHaveBeenCalled();
     expect(syncOpenClawConfig).not.toHaveBeenCalled();
     expect(handleEngineConfigChanged).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])(
-    'restores the previous directory when synchronization throws (rollback confirmed: %s)',
-    async confirmed => {
+  it(
+    'keeps the saved directory without publishing another configuration when native application fails',
+    async () => {
       const selected = createWorkspaceFixture();
-      syncOpenClawConfig.mockRejectedValueOnce(new Error('workspace sync failed'));
-      if (!confirmed) syncOpenClawConfig.mockRejectedValueOnce(new Error('workspace rollback failed'));
+      updateWorkingDirectory.mockResolvedValueOnce(false);
 
       await expect(
         handlers.get('cowork:config:set')?.({}, { workingDirectory: selected.directory }),
       ).resolves.toMatchObject({
         success: false,
-        error: expect.stringContaining(
-          confirmed ? 'workspace sync failed' : 'workspace rollback failed',
-        ),
+        code: 'ENGINE_NOT_READY',
       });
 
       expect(currentConfig.workingDirectory).toBe(baseConfig.workingDirectory);
-      expect(syncOpenClawConfig).toHaveBeenLastCalledWith({ reason: 'cowork-config-change-rollback' });
+      expect(setConfig).not.toHaveBeenCalled();
+      expect(syncOpenClawConfig).not.toHaveBeenCalled();
     },
   );
 
@@ -301,10 +310,11 @@ describe('cowork config IPC', () => {
 
     const result = await handlers.get('cowork:config:set')?.({}, { workingDirectory: '' });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true, config: { workingDirectory: selected.directory } });
     expect(currentConfig.workingDirectory).toBe(selected.directory);
     expect(fs.existsSync(selected.marker)).toBe(false);
-    expect(syncOpenClawConfig).toHaveBeenCalledOnce();
+    expect(updateWorkingDirectory).toHaveBeenCalledWith(selected.directory, expect.any(Function));
+    expect(syncOpenClawConfig).not.toHaveBeenCalled();
   });
 
   it('does not add cleanup to unchanged directory saves or external Agent enablement', async () => {
@@ -313,7 +323,7 @@ describe('cowork config IPC', () => {
 
     await expect(
       handlers.get('cowork:config:set')?.({}, { workingDirectory: selected.directory }),
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     expect(syncOpenClawConfig).not.toHaveBeenCalled();
     const settings = createDefaultExternalAgentSettings();
     settings.agents.claude.enabled = true;
@@ -324,15 +334,15 @@ describe('cowork config IPC', () => {
     expect(fs.existsSync(selected.marker)).toBe(true);
   });
 
-  it('preserves restart fallback when permission and other config change together', async () => {
+  it('uses the full configuration path when the directory and execution mode change together', async () => {
     currentConfig = { ...baseConfig, permissionMode: 'ask' };
 
     const result = await handlers.get('cowork:config:set')?.(
       {},
-      { permissionMode: 'auto', executionMode: 'sandbox' },
+      { workingDirectory: 'E:/workspace/other-project', permissionMode: 'auto', executionMode: 'sandbox' },
     );
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(syncOpenClawConfig).toHaveBeenCalledWith({ reason: 'cowork-config-change' });
   });
 
@@ -363,7 +373,7 @@ describe('cowork config IPC', () => {
   it('persists explicit sandbox network access and synchronizes OpenClaw', async () => {
     const result = await handlers.get('cowork:config:set')?.({}, { sandboxNetworkEnabled: true });
 
-    expect(result).toEqual({ success: true });
+    expect(result).toMatchObject({ success: true });
     expect(setConfig).toHaveBeenCalledWith(
       expect.objectContaining({ sandboxNetworkEnabled: true }),
     );

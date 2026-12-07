@@ -27,6 +27,7 @@ import {
   type UnknownSessionFollowupResult,
 } from '../../../shared/cowork/sessionRun';
 import { CoworkSessionSearchIpc } from '../../../shared/cowork/sessionSearch';
+import type { SessionWorkspaceChange } from '../../../shared/cowork/sessionWorkspace';
 import type { CoworkSubagentConversationIdentity } from '../../../shared/cowork/subagentDetails';
 import { ExternalSessionSource } from '../../../shared/integrations/externalSession';
 import {
@@ -71,7 +72,7 @@ interface SessionHandlerDependencies {
     options?: { deferIfActive?: boolean },
   ) => Promise<PermissionModeOperationResult>;
   requestGateway?: <T>(method: string, params?: unknown) => Promise<T>;
-  onSessionsChanged?: () => void;
+  onSessionWorkspaceChanged?: (change: SessionWorkspaceChange) => void;
 }
 
 const isRestartCheckpoint = (timing: SessionRunTiming | undefined): boolean =>
@@ -89,7 +90,7 @@ export const registerCoworkSessionHandlers = ({
   setSessionPermissionMode,
   requestGateway,
   workspaceAppSessions,
-  onSessionsChanged,
+  onSessionWorkspaceChanged,
   getSessionPlugins,
 }: SessionHandlerDependencies) => {
   registerAutomaticErrorRetryHandlers({
@@ -128,7 +129,7 @@ export const registerCoworkSessionHandlers = ({
       getSessionPlugins?.().blocksWorkspaceChange(sessionId, cwd) === true,
     isBlocked: sessionId => stoppingSessions.has(sessionId) || unknownAdmissions.has(sessionId) ||
       getSessionPlugins?.().isDeleting(sessionId) === true,
-    onSessionsChanged,
+    onWorkspaceChanged: onSessionWorkspaceChanged,
   });
   const idleConfirmations = new Map<string, { count: number; observedAt: number }>();
   const revisions = new Map<string, number>();
@@ -1203,21 +1204,6 @@ export const registerCoworkSessionHandlers = ({
       return {
         success: false,
         error: error instanceof Error ? error.message : 'Failed to get session',
-      };
-    }
-  });
-
-  ipcMain.handle('cowork:session:list', async (_event, agentId?: string) => {
-    try {
-      await discoverNativeChildSessions();
-      return { success: true, sessions: getCoworkStore().listSessions(agentId, {
-        excludeNativeChildren: true,
-        excludePendingFirstSend: true,
-      }) };
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to list sessions',
       };
     }
   });

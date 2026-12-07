@@ -114,10 +114,15 @@ const catalog: McpAppDiscovery = {
   ],
 };
 
-function Fixture({ home = true }: { home?: boolean }) {
+function Fixture({ home = true, cwd = 'E:/workspace', launcherVisible = true }: {
+  home?: boolean;
+  cwd?: string;
+  launcherVisible?: boolean;
+}) {
   const apps = useHomeFileApps({
     enabled: home,
-    cwd: 'E:/workspace',
+    launcherVisible: home && launcherVisible,
+    cwd,
     agentId: 'main',
     permissionMode: 'auto',
     addDraft: async () => false,
@@ -127,11 +132,11 @@ function Fixture({ home = true }: { home?: boolean }) {
       {home ? (
         <>
           <CoworkPromptInput size="large" onSubmit={vi.fn()} />
-          <DisplayPanelLauncher
+          {launcherVisible && <DisplayPanelLauncher
             appItems={apps.menu.items}
             onCreateBrowser={vi.fn()}
             onCreateTerminal={vi.fn()}
-          />
+          />}
           <WorkspaceFileIconContext.Provider value={apps.menu.fileCatalog}>
             <WorkspaceFileIcon fileName="flow.drawio" />
           </WorkspaceFileIconContext.Provider>
@@ -281,6 +286,28 @@ test('updates home file icons from plugin discovery without launching an App', a
   await act(async () => pending.resolve({ servers: [] }));
   expect(container.querySelector('[data-file-icon-kind="file"] img')).toBeNull();
   expect(f.launch).not.toHaveBeenCalled();
+});
+
+test('reads a newly selected directory when the existing Apps area becomes visible', async () => {
+  const view = render(<Fixture />);
+  await appRegion().findByRole('button', { name: 'draw.io' });
+
+  view.rerender(<Fixture cwd="E:/other-project" launcherVisible={false} />);
+
+  expect(f.prepare).toHaveBeenCalledOnce();
+  expect(f.discover).toHaveBeenCalledOnce();
+
+  f.discover.mockRejectedValueOnce(new Error('App discovery failed'));
+  view.rerender(<Fixture cwd="E:/other-project" />);
+  const retry = i18nService.t('mcpAppsRetryDiscovery');
+  await appRegion().findByRole('button', { name: retry });
+  view.rerender(<Fixture cwd="E:/other-project" launcherVisible={false} />);
+  view.rerender(<Fixture cwd="E:/other-project" />);
+  expect(f.discover).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(appRegion().getByRole('button', { name: retry }));
+  await appRegion().findByRole('button', { name: 'draw.io' });
+  expect(f.discover).toHaveBeenCalledTimes(3);
 });
 
 test('returning home keeps its valid catalog without repeating preparation or discovery', async () => {

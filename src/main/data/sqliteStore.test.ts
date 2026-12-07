@@ -416,6 +416,47 @@ test('allows consecutive plans to use the same canonical implementation session'
   sqlite.close();
 });
 
+test('checks only plans that still block changing the session workspace', () => {
+  const dir = createTempDir();
+  const sqlite = SqliteStore.create(dir);
+  try {
+    const store = new CoworkStore(sqlite.getDatabase());
+    const session = store.createSession('Planning', dir);
+    const otherSession = store.createSession('Unrelated', dir);
+    const addPlan = (planId: string, presentedAt: number) => store.createPlanHandoff({
+      sessionId: session.id,
+      planId,
+      planningSessionKey: `agent:main:justdo:${session.id}`,
+      artifact: {
+        sessionId: session.id,
+        planId,
+        workspaceRoot: dir,
+        relativePath: path.join('plans', `${planId}.md`),
+        sha256: 'a'.repeat(64),
+        byteLength: 10,
+      },
+      presentedAt,
+    });
+    const finishPlan = (planId: string, nextState: 'failed' | 'resolved') => store.transitionPlanHandoff({
+      planId, expectedState: CoworkPlanHandoffState.Presented, nextState, transitionedAt: 10,
+    });
+
+    expect(store.hasRecoverableSessionPlan(session.id)).toBe(false);
+    addPlan('older', 1);
+    expect(store.hasRecoverableSessionPlan(session.id)).toBe(true);
+    expect(store.hasRecoverableSessionPlan(otherSession.id)).toBe(false);
+
+    finishPlan('older', 'failed');
+    expect(store.hasRecoverableSessionPlan(session.id)).toBe(true);
+
+    addPlan('recent', 1);
+    finishPlan('recent', 'resolved');
+    expect(store.hasRecoverableSessionPlan(session.id)).toBe(false);
+  } finally {
+    sqlite.close();
+  }
+});
+
 test('keeps handoff provenance readable after reopening current sessions', () => {
   const dir = createTempDir();
   const original = SqliteStore.create(dir);

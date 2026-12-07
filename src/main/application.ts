@@ -41,6 +41,7 @@ import {
 } from '../shared/browser/browser';
 import { EmbeddedBrowserGateway } from '../shared/browser/embeddedBrowser';
 import { buildCoworkSessionKey } from '../shared/cowork/sessionKey';
+import { SessionWorkspaceIpc } from '../shared/cowork/sessionWorkspace';
 import { CoworkSubagentDetailsIpc } from '../shared/cowork/subagentDetails';
 import {
   WORKSPACE_WINDOW_BOUNDS_KEY,
@@ -2263,7 +2264,11 @@ if (agentBridgeArgv) {
   const { setSessionWorkspace, discoverNativeChildSessions, disposeMcpAppResourcePreviews } = registerCoworkSessionHandlers({
     isAllowedWorkspaceSender: isAllowedCoworkWorkspaceSender,
     getStartupEngineNotReadyResponse,
-    onSessionsChanged: notifyCoworkSessionsChanged,
+    onSessionWorkspaceChanged: change => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send(SessionWorkspaceIpc.Changed, change);
+      }
+    },
     workspaceAppSessions,
     getSessionPlugins: () => getAppPlugins().sessions,
     getCoworkStore,
@@ -2361,6 +2366,8 @@ if (agentBridgeArgv) {
     getCoworkEngineRouter,
     getEngineManager: getOpenClawEngineManager,
     syncOpenClawConfig,
+    updateWorkingDirectory: (cwd, savePreference) =>
+      getOpenClawConfigSyncService().updateWorkingDirectory(cwd, savePreference),
     ensureEngineRunning: ensureOpenClawRunningForCowork,
     requestGateway: <T>(method: string, params?: unknown) =>
       getCoworkEngineService().requestGateway<T>(method, params),

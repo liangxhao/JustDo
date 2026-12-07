@@ -633,6 +633,25 @@ export class CoworkStore {
     ).map(mapPlanHandoff);
   }
 
+  hasRecoverableSessionPlan(sessionId: string): boolean {
+    // Match the active-plan partial index so completed history is never loaded.
+    const row = this.getOne<{ recoverable: number }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM cowork_plan_handoffs
+         WHERE session_id = ? AND state IN (
+           '${CoworkPlanHandoffState.Presented}',
+           '${CoworkPlanHandoffState.Dispatching}',
+           '${CoworkPlanHandoffState.Admitted}'
+         )
+       ) OR COALESCE((
+         SELECT state = ? FROM cowork_plan_handoffs WHERE session_id = ?
+         ORDER BY presented_at DESC, plan_id DESC LIMIT 1
+       ), 0) AS recoverable`,
+      [sessionId, CoworkPlanHandoffState.Failed, sessionId],
+    );
+    return row?.recoverable === 1;
+  }
+
   listRecoverablePlanHandoffs(): CoworkPlanHandoff[] {
     return this.getAll<PlanHandoffRow>(
       `SELECT handoff.* FROM cowork_plan_handoffs AS handoff
@@ -1465,6 +1484,10 @@ export class CoworkStore {
   }
 
   setConfig(config: CoworkConfigUpdate): void {
+    this.db.transaction(() => this.writeConfig(config))();
+  }
+
+  private writeConfig(config: CoworkConfigUpdate): void {
     const now = Date.now();
     if (config.showWorktreeCheckbox !== undefined) {
       if (typeof config.showWorktreeCheckbox !== 'boolean')

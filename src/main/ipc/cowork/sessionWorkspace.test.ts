@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { CoworkPlanHandoffState } from '../../../shared/cowork/interactions/planHandoff';
 import { SessionWorkspaceIpc } from '../../../shared/cowork/sessionWorkspace';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine';
@@ -43,13 +42,13 @@ function setup() {
   );
   const getLatestSessionRun = vi.fn<() => unknown>(() => undefined);
   const getActiveSessionRun = vi.fn<() => unknown>(() => undefined);
-  const listPlanHandoffs = vi.fn<() => unknown[]>(() => []);
+  const hasRecoverableSessionPlan = vi.fn(() => false);
   const store = {
     getSession: () => session,
     updateSession,
     getLatestSessionRun,
     getActiveSessionRun,
-    listPlanHandoffs,
+    hasRecoverableSessionPlan,
   } as unknown as CoworkStore;
   const status = { known: true, running: false, mainRunning: false, subagentRunning: false };
   const getSessionRuntimeStatus = vi.fn(async () => status);
@@ -65,7 +64,7 @@ function setup() {
   const isAllowedSender = vi.fn(() => true);
   const isManaged = vi.fn(() => false);
   const blocksWorkspaceChange = vi.fn<(id: string, cwd: string) => boolean>(() => false);
-  const onSessionsChanged = vi.fn();
+  const onWorkspaceChanged = vi.fn();
   registerSessionWorkspaceHandler({
     getCoworkStore: () => store,
     getCoworkEngineRouter: () => router,
@@ -73,7 +72,7 @@ function setup() {
     isManaged,
     blocksWorkspaceChange,
     isAllowedSender,
-    onSessionsChanged,
+    onWorkspaceChanged,
   });
   const input = { sessionId: session.id, expectedCwd: session.cwd, cwd };
   const set = (value: unknown = input) => handlers.get(SessionWorkspaceIpc.Set)!({}, value);
@@ -88,14 +87,14 @@ function setup() {
     getSessionRuntimeStatus,
     getLatestSessionRun,
     getActiveSessionRun,
-    listPlanHandoffs,
+    hasRecoverableSessionPlan,
     isBlocked,
     isAllowedSender,
     isManaged,
     blocksWorkspaceChange,
     isSessionPreparing,
     hasUnconfirmedSessionPreparation,
-    onSessionsChanged,
+    onWorkspaceChanged,
   };
 }
 
@@ -115,7 +114,9 @@ test('saves an existing Unicode folder without replacing native identity or movi
     targeted: true,
     includeSubagents: true,
   });
-  expect(f.onSessionsChanged).toHaveBeenCalledOnce();
+  expect(f.onWorkspaceChanged).toHaveBeenCalledExactlyOnceWith({
+    sessionId: 'session', cwd: fs.realpathSync.native(f.input.cwd),
+  });
 });
 
 test('rejects invalid payloads, nonexistent paths and files without creating folders', async () => {
@@ -186,10 +187,11 @@ test('blocks pending receipts, plans and plugin/Stop fences even if native statu
   f.getLatestSessionRun.mockReturnValue({ state: 'completed', startedAt: 200 });
   f.getActiveSessionRun.mockReturnValue({ state: 'running', startedAt: 100 });
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
+  expect(f.hasRecoverableSessionPlan).not.toHaveBeenCalled();
   f.getActiveSessionRun.mockReturnValue(undefined);
-  f.listPlanHandoffs.mockReturnValue([{ state: CoworkPlanHandoffState.Presented }]);
+  f.hasRecoverableSessionPlan.mockReturnValue(true);
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
-  f.listPlanHandoffs.mockReturnValue([]);
+  f.hasRecoverableSessionPlan.mockReturnValue(false);
   f.isBlocked.mockReturnValue(true);
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
   expect(f.getSessionRuntimeStatus).not.toHaveBeenCalled();
@@ -241,7 +243,7 @@ test('rejects a newly reserved run or plan while the native idle read is in flig
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'changed' });
   f.getLatestSessionRun.mockReturnValue(undefined);
   f.getSessionRuntimeStatus.mockImplementation(async () => {
-    f.listPlanHandoffs.mockReturnValue([{ state: CoworkPlanHandoffState.Dispatching }]);
+    f.hasRecoverableSessionPlan.mockReturnValue(true);
     return f.status;
   });
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
@@ -260,17 +262,6 @@ test('waits for existing terminal/permission preparation and rechecks new prepar
   });
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
   expect(f.updateSession).not.toHaveBeenCalled();
-});
-
-test('preserves the latest failed plan that can still be restored and approved', async () => {
-  const f = setup();
-  f.listPlanHandoffs.mockReturnValue([{ state: CoworkPlanHandoffState.Failed }]);
-  await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
-  f.listPlanHandoffs.mockReturnValue([
-    { state: CoworkPlanHandoffState.Failed },
-    { state: CoworkPlanHandoffState.Resolved },
-  ]);
-  await expect(f.set()).resolves.toMatchObject({ success: true });
 });
 
 test('reports plugin ownership as unsupported instead of inviting an idle-session retry', async () => {

@@ -14,6 +14,7 @@ import {
 } from '../../../shared/integrations/externalAgents';
 import { SessionStorageIpc } from '../../../shared/openclaw/sessionStorage';
 import { isPermissionMode, type PermissionMode } from '../../../shared/security/approvals';
+import { t } from '../../core/i18n';
 import { type CoworkStore, getDefaultWorkingDirectory } from '../../data/coworkStore';
 import type { CoworkAgentEngine, CoworkEngineRouter } from '../../engine';
 import { removeLegacyWorkspaceSetupFile } from '../../openclaw/config/agents/legacyWorkspaceSetupCleanup';
@@ -40,6 +41,7 @@ interface Dependencies {
     reason: string;
     restartGatewayIfRunning?: boolean;
   }) => Promise<SyncResult>;
+  updateWorkingDirectory: (cwd: string, savePreference: () => void) => Promise<boolean>;
   ensureEngineRunning: () => Promise<OpenClawEngineStatus>;
   requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
   getWindowsSandboxService: () => WindowsSandboxService;
@@ -65,6 +67,7 @@ export const registerCoworkConfigHandlers = ({
   getCoworkEngineRouter,
   getEngineManager,
   syncOpenClawConfig,
+  updateWorkingDirectory,
   ensureEngineRunning,
   requestGateway,
   getWindowsSandboxService,
@@ -396,24 +399,31 @@ export const registerCoworkConfigHandlers = ({
             ? previous.workingDirectory
             : normalized.workingDirectory || getDefaultWorkingDirectory();
           const workspaceChanged = workspace !== previous.workingDirectory;
+          const runtimeSettingsChanged =
+            (executionMode !== undefined && executionMode !== previous.executionMode) ||
+            (normalized.sandboxNetworkEnabled !== undefined &&
+              normalized.sandboxNetworkEnabled !== previous.sandboxNetworkEnabled) ||
+            (agentEngine !== undefined && agentEngine !== previous.agentEngine);
           if (workspaceChanged) {
             await removeLegacyWorkspaceSetupFile(workspace);
+            if (!runtimeSettingsChanged) {
+              const result = await updateWorkingDirectory(workspace, () => store.setConfig(normalized));
+              return result ? { success: true, config: store.getConfig() } : {
+                success: false,
+                code: engineNotReadyCode,
+                error: t('engineWorkingDirectoryUnconfirmed'),
+                engineStatus: getEngineManager().getStatus(),
+              };
+            }
           }
           store.setConfig(normalized);
-          const next = store.getConfig();
 
           if (agentEngine !== undefined && agentEngine !== previous.agentEngine) {
             getCoworkEngineRouter().handleEngineConfigChanged(agentEngine);
           }
           const switchedToOpenClaw =
             agentEngine === 'openclaw' && previous.agentEngine !== 'openclaw';
-          const shouldSync =
-            (executionMode !== undefined && executionMode !== previous.executionMode) ||
-            (normalized.sandboxNetworkEnabled !== undefined &&
-              normalized.sandboxNetworkEnabled !== previous.sandboxNetworkEnabled) ||
-            (agentEngine !== undefined && agentEngine !== previous.agentEngine) ||
-            workspaceChanged;
-          if (shouldSync) {
+          if (runtimeSettingsChanged) {
             const synchronize = async (reason: string): Promise<SyncResult> => {
               try {
                 return await syncOpenClawConfig({ reason });
@@ -429,7 +439,7 @@ export const registerCoworkConfigHandlers = ({
               }
             };
             const syncResult = await synchronize('cowork-config-change');
-            if (!syncResult.success && next.agentEngine === 'openclaw') {
+            if (!syncResult.success && (agentEngine ?? previous.agentEngine) === 'openclaw') {
               store.setConfig(previous);
               if (agentEngine !== undefined && agentEngine !== previous.agentEngine) {
                 getCoworkEngineRouter().handleEngineConfigChanged(previous.agentEngine);
@@ -452,7 +462,7 @@ export const registerCoworkConfigHandlers = ({
               console.error('[OpenClaw] Failed to auto-start gateway after engine switch:', error);
             });
           }
-          return { success: true };
+          return { success: true, config: store.getConfig() };
         } catch (error) {
           return {
             success: false,

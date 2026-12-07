@@ -300,6 +300,10 @@ export const resolveOpenClawConfigApplyMode = (options: {
     : 'none';
 };
 
+const isAppliedConfigSnapshot = (snapshot: ConfigSnapshot): boolean =>
+  snapshot.valid === true && typeof snapshot.configRevisionHash === 'string' &&
+  snapshot.configRevisionHash.trim() !== '' && snapshot.configRevisionHash === snapshot.appliedConfigHash;
+
 const isBuiltinModelAuthSync = (reason: string): reason is NonNullable<PendingCredentialReload['authReason']> =>
   reason === BuiltinModelSyncReason.AuthLogin || reason === BuiltinModelSyncReason.AuthLogout;
 
@@ -352,6 +356,10 @@ export class OpenClawConfigSyncService {
         this.syncConfigExclusive(options, () => (getAuthOwnerId?.() ?? null) === authOwnerId));
     }
     return this.enqueueSyncOperation(() => this.syncConfigExclusive(options));
+  }
+
+  updateWorkingDirectory(cwd: string, savePreference: () => void): Promise<boolean> {
+    return this.enqueueSyncOperation(() => this.applyWorkingDirectoryExclusive(cwd, savePreference));
   }
 
   reloadBuiltinModelCredential(): Promise<SyncOpenClawConfigResult> {
@@ -766,6 +774,73 @@ export class OpenClawConfigSyncService {
       this.pendingCredentialReload = null;
     }
     return result;
+  }
+
+  private async applyWorkingDirectoryExclusive(
+    cwd: string,
+    savePreference: () => void,
+  ): Promise<boolean> {
+    const manager = this.deps.getOpenClawEngineManager();
+    try {
+      if (manager.getStatus().phase === EnginePhase.Starting) await manager.waitForGatewayStartInProgress();
+      if (this.pendingCredentialReload) return false;
+      const phase = manager.getStatus().phase;
+      const offline = (phase === EnginePhase.Ready || phase === EnginePhase.Error) &&
+        manager.getGatewayProcessId() === null;
+      if (!offline && phase !== EnginePhase.Running) return false;
+      const processGeneration = manager.getGatewayProcessGeneration();
+      const lifecycleGeneration = manager.getGatewayLifecycleGeneration();
+      const authSessionId = this.deps.getModelAuthSessionId?.();
+      const getAuthOwnerId = this.deps.getModelAuthSessionOwnerId ?? this.deps.getModelAuthSessionId;
+      const authOwnerId = getAuthOwnerId?.();
+      const ownsLifecycle = () => this.deps.getOpenClawEngineManager() === manager &&
+        manager.getStatus().phase === phase && manager.getGatewayProcessGeneration() === processGeneration &&
+        manager.getGatewayLifecycleGeneration() === lifecycleGeneration &&
+        this.deps.getModelAuthSessionId?.() === authSessionId && getAuthOwnerId?.() === authOwnerId;
+      if (!offline && !this.deps.getGatewayClient()) await this.deps.connectGatewayClient();
+      const client = this.deps.getGatewayClient();
+      if (!ownsLifecycle() || (!offline && !client)) return false;
+
+      const plan = this.getConfigSync().planWorkingDirectoryPublication(cwd);
+      // An as-yet uninitialized, stopped runtime will project the saved directory at startup.
+      if (!plan) {
+        if (!offline) return false;
+        savePreference();
+        return true;
+      }
+      const builtin = this.builtinConfigPublication;
+      const preserveBuiltin = builtin && builtin.authSessionId === authSessionId && builtin.publication.isCurrent();
+      const reloadGeneration = manager.getGatewayConfigReloadGeneration();
+      if (!plan.publish()) return false;
+
+      const isCurrent = () => ownsLifecycle() && (offline || this.deps.getGatewayClient() === client);
+      const confirm = async (restored = false) => {
+        if (!client || !isCurrent() || !plan.isCurrent(restored)) return false;
+        const snapshot = await client.request<ConfigSnapshot>('config.get', {}, { timeoutMs: 5_000 });
+        return isCurrent() && plan.isCurrent(restored) && snapshot.path === plan.path &&
+          isAppliedConfigSnapshot(snapshot) && plan.matchesRuntimeConfig(snapshot.config, restored);
+      };
+      const waitForReload = (generation: number, restored?: boolean) =>
+        manager.waitForGatewayConfigReload(generation, undefined, () => confirm(restored), true);
+      const applied = offline || await (plan.changed ? waitForReload(reloadGeneration) : confirm()).catch(() => false);
+      if (applied && isCurrent() && plan.isCurrent()) {
+        // Keep the old preference visible to other projections until the native write is confirmed.
+        try {
+          savePreference();
+          if (preserveBuiltin) this.builtinConfigPublication = { ...builtin, publication: plan };
+          return true;
+        } catch {
+          // Restore the native write when the local transaction fails.
+        }
+      }
+      const rollbackGeneration = manager.getGatewayConfigReloadGeneration();
+      // Returning to the active configuration may produce no reload event if the forward change was missed.
+      if (plan.changed && this.deps.getOpenClawEngineManager() === manager && manager.getConfigPath() === plan.path &&
+        plan.restore() && !offline && isCurrent() && (applied || rollbackGeneration > reloadGeneration)) {
+        await waitForReload(rollbackGeneration, true);
+      }
+    } catch { /* A partial or superseded operation is unsuccessful. */ }
+    return false;
   }
 
   private async beginModelDefaultsSync(

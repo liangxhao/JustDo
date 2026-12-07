@@ -1,6 +1,12 @@
 export const SessionWorkspaceIpc = {
   Set: 'cowork:session:setWorkspace',
+  Changed: 'cowork:session:workspace-changed',
 } as const;
+
+export interface SessionWorkspaceChange {
+  sessionId: string;
+  cwd: string;
+}
 
 export const SessionWorkspaceFailure = {
   Invalid: 'invalid',

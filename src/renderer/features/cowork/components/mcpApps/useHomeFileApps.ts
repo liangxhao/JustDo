@@ -23,6 +23,7 @@ interface Options {
   sessionIds?: readonly string[];
   sessionInteractive?: boolean;
   enabled: boolean;
+  launcherVisible?: boolean;
   cwd: string;
   agentId: string;
   permissionMode: string;
@@ -72,6 +73,16 @@ export function useHomeFileApps(options: Options): {
   const pending = useRef<{ revision: number; task: Promise<void>; abort: AbortController }>();
   const discovery = useRef({ revision: 0 }).current;
   const navigation = useRef(0);
+  const automaticDiscovery = useRef({ cwd: '', deferred: false });
+  const { cwd: previousCwd, deferred } = automaticDiscovery.current;
+  const shouldReadCatalog = options.launcherVisible === true ||
+    (!deferred && (!previousCwd || previousCwd === options.cwd));
+  useLayoutEffect(() => {
+    const previous = automaticDiscovery.current.cwd;
+    if (options.cwd && previous !== options.cwd) {
+      automaticDiscovery.current = { cwd: options.cwd, deferred: previous !== '' };
+    }
+  }, [options.cwd]);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
@@ -192,6 +203,7 @@ export function useHomeFileApps(options: Options): {
   const discover = useCallback((): Promise<void> => {
     if (!active.current || !latest.current.nativeAvailable ||
       !latest.current.cwd || !latest.current.agentId) return Promise.resolve();
+    automaticDiscovery.current.deferred = false;
     const cached = catalogRef.current;
     if (
       cached &&
@@ -236,7 +248,7 @@ export function useHomeFileApps(options: Options): {
     return task;
   }, [owner, discovery]);
   useEffect(() => {
-    if (!runtimeReady || !options.cwd || !options.agentId) return;
+    if (!shouldReadCatalog || !runtimeReady || !options.cwd || !options.agentId) return;
     const scope = owner();
     let active = true;
     if (scope.session.connected) scope.hasAuthenticatedConnection = true;
@@ -295,6 +307,7 @@ export function useHomeFileApps(options: Options): {
     options.agentId,
     options.enabled,
     runtimeReady,
+    shouldReadCatalog,
     key,
     owner,
     discover,

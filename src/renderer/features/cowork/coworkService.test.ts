@@ -563,23 +563,14 @@ describe('cowork session permission selection', () => {
         permissionMode: 'ask',
       }),
     );
-    let finishSync: ((value: { success: true }) => void) | undefined;
-    const pendingSync = new Promise<{ success: true }>(resolve => {
-      finishSync = resolve;
-    });
+    const confirmed = { ...store.getState().cowork.config, permissionMode: 'auto' as const };
+    const pendingSync = Promise.withResolvers<{ success: true; config: typeof confirmed }>();
+    const getConfig = vi.fn();
     vi.stubGlobal('window', {
       electron: {
         cowork: {
-          setConfig: vi.fn(() => pendingSync),
-          getConfig: vi.fn().mockResolvedValue({
-            success: true,
-            config: {
-              workingDirectory: 'C:\\workspace',
-              executionMode: 'local',
-              agentEngine: 'openclaw',
-              permissionMode: 'auto',
-            },
-          }),
+          setConfig: vi.fn(() => pendingSync.promise),
+          getConfig,
         },
       },
     });
@@ -587,8 +578,10 @@ describe('cowork session permission selection', () => {
     const updating = coworkService.updatePermissionMode('auto');
 
     expect(store.getState().cowork.config.permissionMode).toBe('auto');
-    finishSync?.({ success: true });
-    await expect(updating).resolves.toEqual({ success: true });
+    pendingSync.resolve({ success: true, config: confirmed });
+    await expect(updating).resolves.toMatchObject({ success: true });
+    expect(store.getState().cowork.config).toEqual(confirmed);
+    expect(getConfig).not.toHaveBeenCalled();
   });
 
   test('rolls back an optimistic permission selection when synchronization fails', async () => {
@@ -1905,7 +1898,7 @@ describe('session list startup state', () => {
     store.dispatch(setSessionListStatus('loading'));
     vi.stubGlobal('window', {
       electron: {
-        cowork: { listSessions: vi.fn().mockResolvedValue({ success: true, sessions: [] }) },
+        cowork: { listSessionDirectory: vi.fn().mockResolvedValue({ success: true, entries: [] }) },
       },
     });
     await coworkService.loadSessions();
@@ -1913,11 +1906,11 @@ describe('session list startup state', () => {
   });
 
   test('reports a failed read instead of an empty list and recovers on refresh', async () => {
-    const listSessions = vi
+    const listSessionDirectory = vi
       .fn()
       .mockResolvedValueOnce({ success: false })
-      .mockResolvedValueOnce({ success: true, sessions: [] });
-    vi.stubGlobal('window', { electron: { cowork: { listSessions } } });
+      .mockResolvedValueOnce({ success: true, entries: [] });
+    vi.stubGlobal('window', { electron: { cowork: { listSessionDirectory } } });
     await coworkService.loadSessions();
     expect(store.getState().cowork.sessionListStatus).toBe('error');
     await coworkService.loadSessions();
@@ -1929,11 +1922,11 @@ describe('session list startup state', () => {
     const older = new Promise<never>((_resolve, reject) => {
       rejectOlder = reject;
     });
-    const listSessions = vi
+    const listSessionDirectory = vi
       .fn()
       .mockReturnValueOnce(older)
-      .mockResolvedValueOnce({ success: true, sessions: [] });
-    vi.stubGlobal('window', { electron: { cowork: { listSessions } } });
+      .mockResolvedValueOnce({ success: true, entries: [] });
+    vi.stubGlobal('window', { electron: { cowork: { listSessionDirectory } } });
     const pending = coworkService.loadSessions();
     await coworkService.loadSessions();
     rejectOlder(new Error('offline'));

@@ -191,6 +191,7 @@ describe('bounded row loading', () => {
       onStreamComplete: subscribe,
       onStreamError: subscribe,
       onSessionsChanged,
+      onSessionWorkspaceChanged: subscribe,
       replayPendingInteractions: vi.fn().mockResolvedValue({ success: true }),
       listSessionDirectory,
       readSessionSummaries: vi.fn(),

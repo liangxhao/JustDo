@@ -120,7 +120,7 @@ test.skipIf(!sourceRoot)('the complete native row materializer preserves omitted
     let calls = 0;
     const context = {
       store: { getSession: () => ({ id: productId, agentId: 'main', cwd: '/workspace', permissionMode: 'ask', status: 'idle' }),
-        getSessionRuns: () => [{ state: 'completed' }] },
+        getLatestSessionRun: () => ({ state: 'completed' }) },
       ensureGatewayClientReady: async () => {}, gatewayClientGeneration: 1,
       targetedSessionStatusChecks: new Map(), unknownSessionRuns: new Map(), disconnectedSessionIds: new Set(),
       targetedSessionStatusWarnings: new Map(),

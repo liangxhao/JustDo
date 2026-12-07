@@ -43,7 +43,6 @@ import {
   setSessionRuntimeActivity,
   setSessionRuntimeSnapshot,
   setSessionRunTimings,
-  setSessions,
   setSessionWorktreeBinding,
   setStreaming,
   touchSessionActivity,
@@ -122,6 +121,8 @@ export class CoworkService {
   private sessionListRefreshPending = false;
   private sessionListRefreshGeneration = 0;
   private latestLoadSessionRequestId = 0;
+  private directoryWorkspaceChanges?: Map<string, string>;
+  private sessionWorkspaceRead?: { sessionId: string; cwd?: string };
   private readonly sessionModelRevisions = new Map<string, number>();
   private readonly sessionModelReadVersions = new Map<string, number>();
   private readonly runtimeStatusRequestVersions = new Map<string, number>();
@@ -291,7 +292,14 @@ export class CoworkService {
     const sessionsChangedCleanup = cowork.onSessionsChanged(() => {
       this.scheduleSessionListRefresh();
     });
-    this.streamListenerCleanups.push(sessionsChangedCleanup);
+    const workspaceChangedCleanup = cowork.onSessionWorkspaceChanged(change => {
+      this.directoryWorkspaceChanges?.set(change.sessionId, change.cwd);
+      if (this.sessionWorkspaceRead?.sessionId === change.sessionId) {
+        this.sessionWorkspaceRead.cwd = change.cwd;
+      }
+      store.dispatch(updateCurrentSessionWorkspace(change));
+    });
+    this.streamListenerCleanups.push(sessionsChangedCleanup, workspaceChangedCleanup);
   }
 
   private setupOpenClawEngineListeners(): void {
@@ -356,36 +364,29 @@ export class CoworkService {
 
   async loadSessions(agentId?: string): Promise<void> {
     const requestId = ++this.latestLoadSessionsRequestId;
+    const workspaceChanges = new Map<string, string>();
+    this.directoryWorkspaceChanges = workspaceChanges;
     try {
-      if (window.electron?.cowork?.listSessionDirectory) {
-        const result = await window.electron.cowork.listSessionDirectory(agentId);
-        if (requestId !== this.latestLoadSessionsRequestId) return;
-        if (!result.success || !result.entries) {
-          store.dispatch(setSessionListStatus('error'));
-          return;
-        }
-        store.dispatch(setSessionDirectory(result.entries));
-        // Refresh only previously admitted row summaries. A cold directory read
-        // never hydrates hidden history; the mounted list requests its own rows.
-        await this.ensureSessionSummaries(
-          store.getState().cowork.sessions.map(session => session.id),
-          true,
-        );
-        return;
-      }
-      const result = await window.electron?.cowork?.listSessions(agentId);
+      const result = await window.electron?.cowork?.listSessionDirectory(agentId);
       // Only the latest request may update the list or its loading state.
       if (requestId !== this.latestLoadSessionsRequestId) return;
-      if (result?.success && result.sessions) {
-        store.dispatch(setSessions(result.sessions));
-      } else {
+      if (!result?.success || !result.entries) {
         store.dispatch(setSessionListStatus('error'));
+        return;
       }
+      store.dispatch(setSessionDirectory(workspaceChanges.size ? result.entries.map(entry => {
+        const cwd = workspaceChanges.get(entry.id);
+        return cwd === undefined ? entry : { ...entry, cwd };
+      }) : result.entries));
+      // A cold directory read leaves summary hydration to the mounted list.
+      await this.ensureSessionSummaries(store.getState().cowork.sessions.map(session => session.id), true);
     } catch (error) {
       if (requestId === this.latestLoadSessionsRequestId) {
         store.dispatch(setSessionListStatus('error'));
       }
       throw error;
+    } finally {
+      if (this.directoryWorkspaceChanges === workspaceChanges) this.directoryWorkspaceChanges = undefined;
     }
   }
 
@@ -1317,7 +1318,14 @@ export class CoworkService {
     const modelReadVersion = (this.sessionModelReadVersions.get(sessionId) ?? 0) + 1;
     this.sessionModelReadVersions.set(sessionId, modelReadVersion);
 
-    const result = await cowork.getSession(sessionId);
+    const workspaceRead: { sessionId: string; cwd?: string } = { sessionId };
+    this.sessionWorkspaceRead = workspaceRead;
+    let result: Awaited<ReturnType<typeof cowork.getSession>>;
+    try {
+      result = await cowork.getSession(sessionId);
+    } finally {
+      if (this.sessionWorkspaceRead === workspaceRead) this.sessionWorkspaceRead = undefined;
+    }
     if (options.canSelect?.() === false) return null;
     // A child conversation is opened from its parent's subagent details.
     // Selecting its product row here would add it back to the sidebar.
@@ -1326,12 +1334,19 @@ export class CoworkService {
     if (requestId !== this.latestLoadSessionRequestId)
       return result.success ? (result.session ?? null) : null;
     if (result.success && result.session) {
+      const loaded = workspaceRead.cwd === undefined ? result.session : {
+        ...result.session,
+        cwd: workspaceRead.cwd,
+        ...(result.session.historyBinding && {
+          historyBinding: { ...result.session.historyBinding, workspaceUnavailable: false },
+        }),
+      };
       const mainRuntimeRunning =
         store.getState().cowork.sessionMainRuntimeActivity[sessionId] === true ||
-        (!result.session.external?.readOnly && result.session.status === 'running');
+        (!loaded.external?.readOnly && loaded.status === 'running');
       let session = mainRuntimeRunning
-        ? { ...result.session, status: 'running' as const }
-        : result.session;
+        ? { ...loaded, status: 'running' as const }
+        : loaded;
       const modelChangedDuringRead =
         modelRevision !== (this.sessionModelRevisions.get(sessionId) ?? 0) ||
         modelReadVersion !== this.sessionModelReadVersions.get(sessionId) ||
@@ -1385,7 +1400,7 @@ export class CoworkService {
       }
       if (selectionFailure) throw selectionFailure.error;
 
-      return result.session;
+      return loaded;
     }
 
     console.error(
@@ -1580,10 +1595,7 @@ export class CoworkService {
 
   async setSessionWorkspace(input: SetSessionWorkspaceInput): Promise<SetSessionWorkspaceResult> {
     try {
-      const result = await window.electron.cowork.setSessionWorkspace(input);
-      if (result.success)
-        store.dispatch(updateCurrentSessionWorkspace({ sessionId: input.sessionId, cwd: result.cwd }));
-      return result;
+      return await window.electron.cowork.setSessionWorkspace(input);
     } catch {
       return { success: false, reason: SessionWorkspaceFailure.Unavailable };
     }
@@ -1639,14 +1651,7 @@ export class CoworkService {
       config.agentEngine !== undefined && config.agentEngine !== currentConfig.agentEngine;
     const result = await cowork.setConfig(config);
     if (result.success) {
-      const authoritative = await cowork.getConfig().catch(() => null);
-      store.dispatch(
-        setConfig(
-          authoritative?.success && authoritative.config
-            ? authoritative.config
-            : { ...store.getState().cowork.config, ...config },
-        ),
-      );
+      store.dispatch(setConfig(result.config));
       if (engineChanged) {
         store.dispatch(clearPendingInteractions());
         store.dispatch(setStreaming(false));

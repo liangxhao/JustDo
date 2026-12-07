@@ -293,6 +293,24 @@ test('uses folder, file-parent and blank-root paste targets with normalized Wind
   });
 });
 
+test('opens a lazily mounted file tree without reading it while hidden', async () => {
+  mockFileOperationTree();
+  const onOpenFile = vi.fn();
+  const reveal = { relativePath: 'target/file.txt' };
+  const view = render(<WorkspaceFilesPanel sessionId="session" onOpenFile={onOpenFile} isVisible={false} reveal={reveal} />);
+
+  expect(listWorkspaceDirectory).not.toHaveBeenCalled();
+  view.rerender(<WorkspaceFilesPanel sessionId="session" onOpenFile={onOpenFile} reveal={reveal} />);
+
+  await screen.findByRole('treeitem', { name: 'readme.md' });
+  expect(listWorkspaceDirectory.mock.calls).toEqual([['session', ''], ['session', 'target']]);
+
+  view.rerender(<WorkspaceFilesPanel sessionId="session" onOpenFile={onOpenFile} isVisible={false} reveal={reveal} />);
+  view.rerender(<WorkspaceFilesPanel sessionId="session" onOpenFile={onOpenFile} reveal={reveal} />);
+
+  expect(listWorkspaceDirectory).toHaveBeenCalledTimes(2);
+});
+
 test('writes copy and cut to the system clipboard and keeps it across sessions and Escape', async () => {
   mockFileOperationTree();
   const view = render(<WorkspaceFilesPanel sessionId="old" onOpenFile={vi.fn()} />);
@@ -1320,7 +1338,7 @@ test('reveals a nested review file by loading its parents without opening a prev
   }));
   const onOpenFile = vi.fn();
   render(
-    <WorkspaceFilesPanel sessionId="one" revealPath="src/中文 文件.ts" onOpenFile={onOpenFile} />,
+    <WorkspaceFilesPanel sessionId="one" reveal={{ relativePath: 'src/中文 文件.ts' }} onOpenFile={onOpenFile} />,
   );
   await screen.findByText('中文 文件.ts');
   await waitFor(() => expect(document.activeElement?.textContent).toContain('中文 文件.ts'));
@@ -1351,7 +1369,7 @@ test('does not steal focus back to the review file when another directory loads'
             },
           ],
   }));
-  render(<WorkspaceFilesPanel sessionId="one" revealPath="readme.md" onOpenFile={vi.fn()} />);
+  render(<WorkspaceFilesPanel sessionId="one" reveal={{ relativePath: 'readme.md' }} onOpenFile={vi.fn()} />);
   const file = await screen.findByRole('treeitem', { name: 'readme.md' });
   await waitFor(() => expect(document.activeElement).toBe(file));
   const directory = screen.getByRole('treeitem', { name: 'src' });
@@ -1372,8 +1390,7 @@ test('repeats a reveal for the same cached root file after it was filtered out',
   const view = render(
     <WorkspaceFilesPanel
       sessionId="one"
-      revealPath="main.ts"
-      revealVersion={1}
+      reveal={{ relativePath: 'main.ts' }}
       onOpenFile={vi.fn()}
     />,
   );
@@ -1387,8 +1404,7 @@ test('repeats a reveal for the same cached root file after it was filtered out',
   view.rerender(
     <WorkspaceFilesPanel
       sessionId="one"
-      revealPath="main.ts"
-      revealVersion={2}
+      reveal={{ relativePath: 'main.ts' }}
       onOpenFile={vi.fn()}
     />,
   );

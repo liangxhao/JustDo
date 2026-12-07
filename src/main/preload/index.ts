@@ -155,6 +155,7 @@ import {
 import { type CancelSessionStartInput, SessionStartIpc } from '../../shared/cowork/sessionStart';
 import { type GenerateSessionTitleRequest, type RenameSessionRequest, SessionTitleIpc } from '../../shared/cowork/sessionTitle';
 import {
+  type SessionWorkspaceChange,
   SessionWorkspaceIpc,
   type SetSessionWorkspaceInput,
 } from '../../shared/cowork/sessionWorkspace';
@@ -956,6 +957,11 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(SessionTitleIpc.Rename, options),
     setSessionWorkspace: (input: SetSessionWorkspaceInput) =>
       ipcRenderer.invoke(SessionWorkspaceIpc.Set, input),
+    onSessionWorkspaceChanged: (callback: (change: SessionWorkspaceChange) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, change: SessionWorkspaceChange) => callback(change);
+      ipcRenderer.on(SessionWorkspaceIpc.Changed, handler);
+      return () => ipcRenderer.removeListener(SessionWorkspaceIpc.Changed, handler);
+    },
     setSessionPermissionMode: (options: {
       sessionId: string;
       permissionMode: 'ask' | 'auto' | 'full';
@@ -1005,7 +1011,6 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('cowork:session:patchModel', options),
     getSessionModel: (options: { sessionId: string; agentId?: string }) =>
       ipcRenderer.invoke('cowork:session:model', options),
-    listSessions: (agentId?: string) => ipcRenderer.invoke('cowork:session:list', agentId),
     listSessionDirectory: (agentId?: string) =>
       ipcRenderer.invoke(SessionDirectoryIpc.List, agentId),
     readSessionSummaries: (sessionIds: string[]) =>

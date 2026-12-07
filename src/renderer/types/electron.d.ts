@@ -49,6 +49,7 @@ type CoworkAttachmentPayload = import('../../shared/cowork/attachments').CoworkA
 type BeginSessionRunInput = import('../../shared/cowork/sessionRun').BeginSessionRunInput;
 type SetSessionWorkspaceInput =
   import('../../shared/cowork/sessionWorkspace').SetSessionWorkspaceInput;
+type SessionWorkspaceChange = import('../../shared/cowork/sessionWorkspace').SessionWorkspaceChange;
 type SetSessionWorkspaceResult =
   import('../../shared/cowork/sessionWorkspace').SetSessionWorkspaceResult;
 type SessionRunBeginErrorCode = import('../../shared/cowork/sessionRun').SessionRunBeginErrorCode;
@@ -1136,6 +1137,7 @@ interface IElectronAPI {
       engineStatus?: OpenClawEngineStatus;
     }>;
     setSessionWorkspace: (input: SetSessionWorkspaceInput) => Promise<SetSessionWorkspaceResult>;
+    onSessionWorkspaceChanged: (callback: (change: SessionWorkspaceChange) => void) => () => void;
     getSession: (
       sessionId: string,
     ) => Promise<{ success: boolean; session?: CoworkSession; error?: string }>;
@@ -1213,9 +1215,6 @@ interface IElectronAPI {
       source?: 'gateway' | 'local-cache' | 'agent-default';
       error?: string;
     }>;
-    listSessions: (
-      agentId?: string,
-    ) => Promise<{ success: boolean; sessions?: CoworkSessionSummary[]; error?: string }>;
     listSessionDirectory: (agentId?: string) => Promise<{
       success: boolean;
       entries?: import('@shared/cowork/sessionDirectory').SessionDirectoryEntry[];
@@ -1294,7 +1293,10 @@ interface IElectronAPI {
     getConfig: () => Promise<{ success: boolean; config?: CoworkConfig; error?: string }>;
     setConfig: (
       config: CoworkConfigUpdate,
-    ) => Promise<{ success: boolean; error?: string; engineStatus?: OpenClawEngineStatus }>;
+    ) => Promise<
+      | { success: true; config: CoworkConfig }
+      | { success: false; error?: string; engineStatus?: OpenClawEngineStatus }
+    >;
     sessionStorage: SessionStorageApi;
     getAgentRuntimeSettings: () => Promise<{
       success: boolean;

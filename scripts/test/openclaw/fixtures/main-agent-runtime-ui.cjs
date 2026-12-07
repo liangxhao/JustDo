@@ -129,9 +129,9 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     return hasConfig;
   });
   const listSessions = async () => {
-    const result = await evaluate(() => window.electron.cowork.listSessions('main'));
+    const result = await evaluate(() => window.electron.cowork.listSessionDirectory('main'));
     assert.equal(result.success, true, 'Could not list main assistant conversations');
-    return result.sessions;
+    return result.entries;
   };
   const getSession = async (id) => {
     const result = await evaluate((sessionId) => window.electron.cowork.getSession(sessionId), id);
@@ -154,10 +154,10 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     return new Set(completed.map(turn => turn.rootRunId)).size === count;
   }, replyTimeoutMs);
   const openSession = (id) => waitFor('main conversation ' + id + ' in the sidebar', async () => {
-    const session = (await listSessions()).find((item) => item.id === id);
-    return session && await control({
+    const { title } = await getSession(id);
+    return control({
       selector: '[role="button"][aria-label]',
-      label: session.title,
+      label: title,
       match: 'aria',
       action: 'click',
     });

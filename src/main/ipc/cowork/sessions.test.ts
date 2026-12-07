@@ -481,17 +481,14 @@ test.each([
             },
           },
     );
-    registerCoworkSessionHandlers({
+    const { discoverNativeChildSessions } = registerCoworkSessionHandlers({
       getCoworkStore: () => store as unknown as CoworkStore,
       getCoworkEngineRouter: () => ({}) as CoworkEngineRouter,
       setSessionPermissionMode: vi.fn(),
       requestGateway: requestGateway as <T>(method: string, params?: unknown) => Promise<T>,
     });
-    const handler = mocks.handle.mock.calls.find(
-      ([name]) => name === 'cowork:session:list',
-    )![1] as IpcHandler;
-    await handler(null);
-    await handler(null);
+    await discoverNativeChildSessions();
+    await discoverNativeChildSessions();
     expect(requestGateway.mock.calls).toContainEqual(['sessions.describe', { key: childKey }]);
     expect(store.adoptNativeSession).toHaveBeenCalledOnce();
     expect(store.adoptNativeSession).toHaveBeenCalledWith(
@@ -532,16 +529,13 @@ test('does not broaden an unsupported native read-only worktree permission durin
           },
         },
   );
-  registerCoworkSessionHandlers({
+  const { discoverNativeChildSessions } = registerCoworkSessionHandlers({
     getCoworkStore: () => store as unknown as CoworkStore,
     getCoworkEngineRouter: () => ({}) as CoworkEngineRouter,
     setSessionPermissionMode: vi.fn(),
     requestGateway: requestGateway as <T>(method: string, params?: unknown) => Promise<T>,
   });
-  const handler = mocks.handle.mock.calls.find(
-    ([name]) => name === 'cowork:session:list',
-  )![1] as IpcHandler;
-  await handler(null);
+  await discoverNativeChildSessions();
   expect(adoptNativeSession).not.toHaveBeenCalled();
 });
 
@@ -562,16 +556,13 @@ test('does not import pending-input harness rows even when native metadata claim
       },
     ],
   });
-  registerCoworkSessionHandlers({
+  const { discoverNativeChildSessions } = registerCoworkSessionHandlers({
     getCoworkStore: () => store as unknown as CoworkStore,
     getCoworkEngineRouter: () => ({}) as CoworkEngineRouter,
     setSessionPermissionMode: vi.fn(),
     requestGateway,
   });
-  const handler = mocks.handle.mock.calls.find(
-    ([name]) => name === 'cowork:session:list',
-  )![1] as IpcHandler;
-  await handler(null);
+  await discoverNativeChildSessions();
   expect(store.adoptNativeSession).not.toHaveBeenCalled();
   expect(requestGateway).toHaveBeenCalledOnce();
 });
@@ -3651,7 +3642,7 @@ function registerCoworkSessionHandlers(
 ) {
   const collaboration = input.getCollaboration?.();
   const launch = input.getSubmissionParticipant?.();
-  registerGenericHandlers({
+  return registerGenericHandlers({
     ...input,
     ...(collaboration || launch
       ? { getSessionPlugins: () => behaviorSessionParticipants(collaboration, launch) }

@@ -368,7 +368,7 @@ async function getTargetedSessionRuntimeStatus(
         const fresh = !expectedSessionId && !observedIdentity && !source.nativeSessionKey && !source.historyBinding &&
           source.status === 'idle' && !source.forkSource && !source.handoffSource &&
           !source.nativeParentSessionId && !source.branchCreationPending &&
-          this.store.getSessionRuns(sessionId).length === 0 &&
+          !this.store.getLatestSessionRun(sessionId) &&
           /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(sessionId);
         return fresh ? activity(false) : unknown(TargetedStatusReason.NativeRowMissing);
       }

@@ -30,7 +30,7 @@ test('captures the workspace before asynchronous permission preparation', async 
   expect(store.getState().cowork.currentSession?.cwd).toBe('/new');
 });
 
-test('updates only confirmed workspace metadata and never selects a previously active session', async () => {
+test('leaves workspace presentation to the change event rather than a delayed picker response', async () => {
   store.dispatch(setCurrentSession(session));
   const setSessionWorkspace = vi.fn(async () => ({ success: false, reason: 'busy' }));
   vi.stubGlobal('window', { electron: { cowork: { setSessionWorkspace } } });
@@ -43,26 +43,4 @@ test('updates only confirmed workspace metadata and never selects a previously a
   });
   await coworkService.setSessionWorkspace(input);
   expect(store.getState().cowork.currentSession).toMatchObject({ id: 'another', cwd: '/old' });
-});
-
-test('refreshes the selected workspace and clears unavailable historical-folder presentation', async () => {
-  store.dispatch(
-    setCurrentSession({ ...session, historyBinding: { workspaceUnavailable: true } as never }),
-  );
-  vi.stubGlobal('window', {
-    electron: {
-      cowork: {
-        setSessionWorkspace: vi.fn().mockResolvedValue({ success: true, cwd: '/new' }),
-      },
-    },
-  });
-  await coworkService.setSessionWorkspace({
-    sessionId: session.id,
-    cwd: '/new',
-    expectedCwd: '/old',
-  });
-  expect(store.getState().cowork.currentSession).toMatchObject({
-    cwd: '/new',
-    historyBinding: { workspaceUnavailable: false },
-  });
 });

@@ -32,7 +32,7 @@ function fixture() {
   const request = vi.fn().mockResolvedValue({ session: native });
   const state = { active: false, activeRunId: undefined as string | undefined, goalPhase: undefined as string | undefined };
   const context = {
-    store: { getSession: () => source, getSessionRuns: vi.fn(() => []), getLatestSessionRun: () => undefined },
+    store: { getSession: () => source, getLatestSessionRun: () => undefined },
     ensureGatewayClientReady: vi.fn(async (): Promise<void> => {}),
     gatewayClient: { request }, gatewayClientGeneration: 1,
     targetedSessionStatusChecks: new Map(), unknownSessionRuns: new Map(),
@@ -64,7 +64,6 @@ describe('current conversation runtime activity', () => {
 
   it('reobserves an existing unbound conversation once after a delayed create publication retires its read', async () => {
     const f = fixture();
-    f.context.store.getSessionRuns = vi.fn().mockReturnValue([{ state: 'completed' }]);
     f.request.mockImplementationOnce(async () => {
       invalidateTargetedSessionStatusChecks(f.context.targetedSessionStatusChecks, {
         reason: 'create', session: { key, sessionId: f.native.sessionId, controlOwnerSessionKey: null },
@@ -254,7 +253,7 @@ describe('current conversation runtime activity', () => {
   it.each(['receipt', 'fork', 'handoff', 'parent', 'branch', 'running', 'failed'])(
     'does not treat an absent historical %s source as a fresh reservation', async kind => {
       const f = fixture(); f.request.mockResolvedValue({ session: null });
-      if (kind === 'receipt') f.context.store.getSessionRuns = vi.fn().mockReturnValue([{ state: 'failed' }]);
+      if (kind === 'receipt') f.context.store.getLatestSessionRun = vi.fn().mockReturnValue({ state: 'failed' });
       if (kind === 'fork') f.source().forkSource = { entryId: 'entry', title: 'fork' };
       if (kind === 'handoff') f.source().handoffSource = {} as CoworkSession['handoffSource'];
       if (kind === 'parent') f.source().nativeParentSessionId = 'parent';

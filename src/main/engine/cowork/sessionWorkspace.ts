@@ -1,5 +1,5 @@
-import { CoworkPlanHandoffState } from '../../../shared/cowork/interactions/planHandoff';
 import {
+  type SessionWorkspaceChange,
   SessionWorkspaceFailure,
   type SetSessionWorkspaceInput,
   type SetSessionWorkspaceResult,
@@ -19,7 +19,7 @@ export interface SessionWorkspaceDependencies {
   isBlocked: (sessionId: string) => boolean;
   isManaged: (sessionId: string) => boolean;
   blocksWorkspaceChange: (sessionId: string, cwd: string) => boolean;
-  onSessionsChanged?: () => void;
+  onWorkspaceChanged?: (change: SessionWorkspaceChange) => void;
 }
 
 const identity = (session: CoworkSession) =>
@@ -69,22 +69,12 @@ export function createSessionWorkspaceUpdater(
       return fail(SessionWorkspaceFailure.Unsupported);
     if (session.cwd !== input.expectedCwd) return fail(SessionWorkspaceFailure.Changed);
     const router = deps.getCoworkEngineRouter();
-    const blocked = () => {
-      const handoffs = store.listPlanHandoffs(session.id);
-      return (
-        deps.isBlocked(session.id) ||
-        router.isSessionActive(session.id) ||
-        router.isSessionPreparing(session.id) ||
-        !!store.getActiveSessionRun(session.id) ||
-        handoffs.some(
-          handoff =>
-            handoff.state === CoworkPlanHandoffState.Presented ||
-            handoff.state === CoworkPlanHandoffState.Dispatching ||
-            handoff.state === CoworkPlanHandoffState.Admitted,
-        ) ||
-        handoffs.at(-1)?.state === CoworkPlanHandoffState.Failed
-      );
-    };
+    const blocked = () =>
+      deps.isBlocked(session.id) ||
+      router.isSessionActive(session.id) ||
+      router.isSessionPreparing(session.id) ||
+      !!store.getActiveSessionRun(session.id) ||
+      store.hasRecoverableSessionPlan(session.id);
     try {
       if (router.hasUnconfirmedSessionPreparation(session.id))
         return fail(SessionWorkspaceFailure.PreparationUnknown);
@@ -123,7 +113,11 @@ export function createSessionWorkspaceUpdater(
       // Persist intent only. Existing preparation verifies native mode/root before
       // a subsequent message or new terminal; no uncertain native write is retried.
       store.updateSession(session.id, { cwd });
-      deps.onSessionsChanged?.();
+      try {
+        deps.onWorkspaceChanged?.({ sessionId: session.id, cwd });
+      } catch {
+        // A window can close after the directory has already been saved.
+      }
       return { success: true, cwd };
     } catch {
       return fail(SessionWorkspaceFailure.Unavailable);

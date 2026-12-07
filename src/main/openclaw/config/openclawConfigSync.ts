@@ -206,12 +206,25 @@ type NativeMcpDataConfigPublication = {
   matchesRuntimeConfig: (config: unknown) => boolean;
 };
 
+type WorkingDirectoryConfigPublication = {
+  path: string;
+  changed: boolean;
+  isCurrent: (restored?: boolean) => boolean;
+  matchesRuntimeConfig: (config: unknown, restored?: boolean) => boolean;
+  publish: () => boolean;
+  restore: () => boolean;
+};
+
 export type NativeMcpDataConfigChange =
   | { bindings: readonly NativeMcpDataBinding[]; restoreSuspendedOwners?: ReadonlySet<string>; packageSuspensionId?: string }
   | { suspendOwners: ReadonlySet<string>; packageServers: readonly PackageStdioMcpServer[];
       packageSuspensionId?: string; packageOnly?: boolean };
 
 const configRecord = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
+const resolveTaskWorkingDirectory = (configured: string, stateDir: string): string => {
+  const directory = configured.trim();
+  return directory ? path.resolve(directory) : path.join(stateDir, 'workspace');
+};
 const readConfigContent = (configPath: string): string | undefined => {
   try {
     return fs.readFileSync(configPath, 'utf8');
@@ -388,7 +401,7 @@ export class OpenClawConfigSync {
       agents: { defaults: { workspace: resolveManagedAgentWorkspaceRoot(stateDir) } },
     };
     const configured = this.getCoworkConfig().workingDirectory ?? '';
-    const resolved = configured.trim() ? path.resolve(configured.trim()) : path.join(stateDir, 'workspace');
+    const resolved = resolveTaskWorkingDirectory(configured, stateDir);
     const agents = this.getAgents?.() ?? [];
     const workspaceDirs = [...new Set([configured, resolved])].flatMap(mainWorkspaceDir =>
       [existingConfig, projectedConfig].flatMap(config =>
@@ -633,14 +646,8 @@ export class OpenClawConfigSync {
       const next = projectModelDefaults(current, primary, targets);
       const changed = hasOpenClawConfigChanged(content, next);
       const publishedContent = changed ? `${JSON.stringify(next, null, 2)}\n` : content;
-      if (changed) {
-        const published = this.withStagedConfig(configPath, publishedContent, commit => {
-          if (fs.readFileSync(configPath, 'utf8') !== content) return false;
-          commit();
-          return true;
-        });
-        if (!published) return failed('The native configuration changed before model publication.');
-      }
+      if (changed && !this.replaceConfigIfCurrent(configPath, content, publishedContent))
+        return failed('The native configuration changed before model publication.');
       const verification = verifyOpenClawConfigMatches(configPath, next);
       if (verification.ok === false) return failed(verification.error);
       return {
@@ -653,6 +660,69 @@ export class OpenClawConfigSync {
     } catch {
       return failed('The model defaults could not be published to the existing native configuration.');
     }
+  }
+
+  /** Change only the product-owned task directory fields in the existing source. */
+  planWorkingDirectoryPublication(workingDirectory: string): WorkingDirectoryConfigPublication | undefined {
+    const configPath = this.engineManager.getConfigPath();
+    const original = readConfigContent(configPath);
+    if (original === undefined) return;
+    const current: unknown = JSON5.parse(original);
+    if (isRecord(current) && current.agents === undefined && !ownsConfigInclude(current)) return;
+    const agents = configRecord(configRecord(current).agents);
+    const defaults = configRecord(agents.defaults);
+    if (!isRecord(current) || agents.ownership !== 'explicit' || typeof defaults.cwd !== 'string' ||
+      [current, agents, defaults].some(ownsConfigInclude)) {
+      throw new Error('The existing native working directory configuration is unavailable.');
+    }
+    const cwd = resolveTaskWorkingDirectory(workingDirectory, this.engineManager.getStateDir());
+    const entries = { ...configRecord(agents.entries) };
+    const managedEntries: string[] = [];
+    let entriesChanged = false;
+    for (const id of Object.keys(buildManagedExternalAgentEntries(cwd, this.getExternalAgentSettings()))) {
+      const entry = configRecord(entries[id]);
+      const runtime = configRecord(entry.runtime);
+      const acp = configRecord(runtime.acp);
+      if ([agents.entries, entry, runtime, acp].some(ownsConfigInclude)) {
+        throw new Error('The native working directory is owned by an included file.');
+      }
+      if (runtime.type !== 'acp' || acp.agent !== id || acp.backend !== OpenClawExtensionId.ACPX) continue;
+      managedEntries.push(id);
+      if (entry.workspace === cwd && acp.cwd === cwd) continue;
+      entries[id] = { ...entry, workspace: cwd, runtime: { ...runtime, acp: { ...acp, cwd } } };
+      entriesChanged = true;
+    }
+    const changed = defaults.cwd !== cwd || entriesChanged;
+    const next = {
+      ...current,
+      agents: { ...agents, defaults: { ...defaults, cwd }, ...(entriesChanged && { entries }) },
+    };
+    const content = changed ? `${JSON.stringify(next, null, 2)}\n` : original;
+    return {
+      path: configPath,
+      changed,
+      isCurrent: restored => {
+        try { return readConfigContent(configPath) === (restored ? original : content); }
+        catch { return false; }
+      },
+      matchesRuntimeConfig: (config, restored) => {
+        const runtimeAgents = configRecord(configRecord(config).agents);
+        if (configRecord(runtimeAgents.defaults).cwd !== (restored ? defaults.cwd : cwd)) return false;
+        const runtimeEntries = configRecord(runtimeAgents.entries);
+        const expectedEntries = restored ? configRecord(agents.entries) : entries;
+        return managedEntries.every(id => {
+          const entry = configRecord(runtimeEntries[id]);
+          const expectedEntry = configRecord(expectedEntries[id]);
+          const acp = configRecord(configRecord(entry.runtime).acp);
+          const expectedAcp = configRecord(configRecord(expectedEntry.runtime).acp);
+          return configRecord(entry.runtime).type === 'acp' && acp.agent === id &&
+            acp.backend === OpenClawExtensionId.ACPX && entry.workspace === expectedEntry.workspace &&
+            acp.cwd === expectedAcp.cwd;
+        });
+      },
+      publish: () => !changed || this.replaceConfigIfCurrent(configPath, original, content),
+      restore: () => this.replaceConfigIfCurrent(configPath, content, original),
+    };
   }
 
   /** Append model entries to verified managed routes without reprojecting other native settings. */
@@ -722,12 +792,7 @@ export class OpenClawConfigSync {
       if (!matchesProviderSecretFile(current, this.engineManager.getStateDir(), resolveAllProviderSecrets())) return;
 
       const next = { ...current, models: { ...models, providers: nextProviders } };
-      const published = this.withStagedConfig(configPath, `${JSON.stringify(next, null, 2)}\n`, commit => {
-        if (fs.readFileSync(configPath, 'utf8') !== content) return false;
-        commit();
-        return true;
-      });
-      if (!published) return;
+      if (!this.replaceConfigIfCurrent(configPath, content, `${JSON.stringify(next, null, 2)}\n`)) return;
       return buildVerifiedConfigSyncResult(configPath, next, true, true);
     } catch {
       return;
@@ -1111,10 +1176,10 @@ export class OpenClawConfigSync {
     const appPolicies = this.getAppPluginDefaults(
       configuredInventory.complete ? [...trustedInstalledExtensionIds, ...configuredInventory.ids] : null,
     );
-    const workspaceDir = (coworkConfig.workingDirectory || '').trim();
     // Default workspace to stateDir/workspace so skills are found in stateDir/skills
-    const defaultWorkspaceDir = path.join(this.engineManager.getStateDir(), 'workspace');
-    const resolvedWorkspaceDir = workspaceDir ? path.resolve(workspaceDir) : defaultWorkspaceDir;
+    const resolvedWorkspaceDir = resolveTaskWorkingDirectory(
+      coworkConfig.workingDirectory || '', this.engineManager.getStateDir(),
+    );
     seedMainRoleFiles(this.engineManager.getStateDir(), this.engineManager.getRuntimeRoot?.());
     const preinstalledPluginIds = readPreinstalledPluginIds().filter(
       id => !isUserToggleableBundledPlugin(id, appPolicies) && isBundledAvailable(id),
@@ -1479,6 +1544,14 @@ export class OpenClawConfigSync {
   }
 
   /** Stage private bytes next to the live file so the Gateway sees one atomic rename. */
+  private replaceConfigIfCurrent(configPath: string, expected: string, content: string): boolean {
+    return this.withStagedConfig(configPath, content, commit => {
+      if (readConfigContent(configPath) !== expected) return false;
+      commit();
+      return true;
+    });
+  }
+
   private withStagedConfig<T>(
     configPath: string,
     content: string,
@@ -1580,10 +1653,9 @@ export class OpenClawConfigSync {
     ));
     const extensionSources = inspectOpenClawExtensionSources(this.engineManager.getStateDir());
     const { isBundledAvailable, installed } = extensionSources;
-    const configuredWorkspaceDir = (coworkConfig.workingDirectory || '').trim();
-    const resolvedWorkspaceDir = configuredWorkspaceDir
-      ? path.resolve(configuredWorkspaceDir)
-      : path.join(this.engineManager.getStateDir(), 'workspace');
+    const resolvedWorkspaceDir = resolveTaskWorkingDirectory(
+      coworkConfig.workingDirectory || '', this.engineManager.getStateDir(),
+    );
     seedMainRoleFiles(this.engineManager.getStateDir(), this.engineManager.getRuntimeRoot?.());
     const agentRuntimeSettings = this.getAgentRuntimeSettings();
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());

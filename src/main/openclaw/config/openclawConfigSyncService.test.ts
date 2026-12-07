@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createDefaultExternalAgentSettings } from '../../../shared/integrations/externalAgents';
 import { EnginePhase } from '../../../shared/openclaw/engineStatus';
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
 import {
@@ -19,6 +20,7 @@ import { ensureExecutionReady } from '../runtime/executionReadiness';
 import { GatewayConfigReloadMonitor } from '../runtime/gatewayConfigReloadMonitor';
 import type { OpenClawConfigSyncResult } from './configVerification';
 import { resolveManagedCredentialReloadTimeoutMs } from './models/credentialTimeouts';
+import { OpenClawConfigSync } from './openclawConfigSync';
 import {
   MODEL_DEFAULTS_HOT_RELOAD_TIMEOUT_MS,
   OpenClawConfigSyncService,
@@ -499,6 +501,7 @@ describe('OpenClawConfigSyncService', () => {
         matchesRuntimeConfig: vi.fn(() => true),
       })),
       syncModelCatalogAdditions: vi.fn((): OpenClawConfigSyncResult | undefined => undefined),
+      planWorkingDirectoryPublication: vi.fn<OpenClawConfigSync['planWorkingDirectoryPublication']>(),
       sync: vi.fn(() =>
         options.syncError
           ? { ok: false, error: options.syncError }
@@ -2206,6 +2209,100 @@ describe('OpenClawConfigSyncService', () => {
     expect(harness.engineManager.waitForGatewayConfigReload).not.toHaveBeenCalled();
     expect(harness.stopGateway).not.toHaveBeenCalled();
   });
+
+  it.each([
+    'applied', 'unconfirmed', 'no reload detected', 'superseded', 'lifecycle replaced',
+    'preference write failed', 'included ACP entry', 'awaiting first projection',
+  ] as const)(
+    'publishes only directory fields without discovery, and restores only its own write (%s)',
+    async outcome => {
+      const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-config-')), 'openclaw.json');
+      const stateDir = path.dirname(configPath);
+      try {
+        const previousCwd = path.join(stateDir, 'previous');
+        const nextCwd = path.join(stateDir, 'selected');
+        const config = {
+          agents: {
+            ownership: 'explicit',
+            defaults: { cwd: previousCwd, workspace: path.join(stateDir, 'role-homes') },
+            entries: {
+              claude: outcome === 'included ACP entry'
+                ? { $include: 'claude.json' }
+                : { workspace: previousCwd, runtime: { type: 'acp', acp: { agent: 'claude', backend: 'acpx', cwd: previousCwd } } },
+              other: { workspace: previousCwd, runtime: { type: 'acp', acp: { agent: 'other', backend: 'acpx', cwd: previousCwd } } },
+            },
+          },
+          plugins: { entries: { 'agent-team': { enabled: false } } },
+          mcp: { servers: { fixture: { command: 'fixture' } } },
+        };
+        const uninitialized = outcome === 'awaiting first projection';
+        const original = `${JSON.stringify(uninitialized ? { gateway: { mode: 'local' } } : config)}\n`;
+        fs.writeFileSync(configPath, original);
+        const getNativeMcpDataBindings = vi.fn();
+        const getExtensionMcpServerNames = vi.fn();
+        const harness = createHarness({
+          configPath, stateDir, getNativeMcpDataBindings, getExtensionMcpServerNames,
+          phase: uninitialized ? 'ready' : 'running',
+        });
+        const settings = createDefaultExternalAgentSettings();
+        settings.agents.claude.enabled = true;
+        const projection = new OpenClawConfigSync({
+          engineManager: harness.engineManager,
+          getExternalAgentSettings: () => settings,
+        } as never);
+        harness.configSync.planWorkingDirectoryPublication.mockImplementation(cwd => projection.planWorkingDirectoryPublication(cwd));
+        const otherPublication = { ...config, diagnostics: { enabled: true } };
+        const rollbackConfirmed = outcome === 'unconfirmed' || outcome === 'preference write failed';
+        if (rollbackConfirmed) {
+          harness.engineManager.getGatewayConfigReloadGeneration.mockReturnValueOnce(7).mockReturnValue(8);
+        }
+        harness.engineManager.waitForGatewayConfigReload.mockImplementation(async (_generation, _timeout, verify) => {
+          if (outcome === 'superseded') fs.writeFileSync(configPath, JSON.stringify(otherPublication));
+          if (outcome === 'lifecycle replaced') harness.engineManager.getGatewayLifecycleGeneration.mockReturnValue(2);
+          if (outcome === 'no reload detected') return false;
+          return (await verify?.()) === true;
+        });
+        harness.requestGateway.mockImplementation(async () => {
+          const current = JSON.parse(fs.readFileSync(configPath, 'utf8')) as typeof config;
+          return {
+            path: configPath, valid: true, configRevisionHash: 'source',
+            appliedConfigHash: outcome === 'unconfirmed' && current.agents.defaults.cwd === nextCwd ? 'old' : 'source',
+            config: current,
+          };
+        });
+        const savePreference = vi.fn(() => {
+          if (outcome === 'preference write failed') throw new Error('preference unavailable');
+        });
+
+        const saved = await harness.service.updateWorkingDirectory(nextCwd, savePreference);
+        expect(saved).toBe(outcome === 'applied' || uninitialized);
+        expect(savePreference).toHaveBeenCalledTimes(saved || outcome === 'preference write failed' ? 1 : 0);
+        if (outcome === 'applied') {
+          expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({
+            ...config,
+            agents: { ...config.agents, defaults: { ...config.agents.defaults, cwd: nextCwd }, entries: {
+              ...config.agents.entries,
+              claude: { workspace: nextCwd, runtime: { type: 'acp', acp: { agent: 'claude', backend: 'acpx', cwd: nextCwd } } },
+            } },
+          });
+        } else {
+          expect(fs.readFileSync(configPath, 'utf8')).toBe(outcome === 'superseded' ? JSON.stringify(otherPublication) : original);
+        }
+        expect(harness.engineManager.waitForGatewayConfigReload.mock.calls.map(([generation]) => generation))
+          .toEqual(outcome === 'included ACP entry' || uninitialized ? [] : rollbackConfirmed ? [7, 8] : [7]);
+        expect(getNativeMcpDataBindings).not.toHaveBeenCalled();
+        expect(getExtensionMcpServerNames).not.toHaveBeenCalled();
+        expect(harness.configSync.prepareWorkspaceExtensionInventory).not.toHaveBeenCalled();
+        expect(harness.configSync.sync).not.toHaveBeenCalled();
+        expect(harness.requestGateway.mock.calls.every(([method]) => method === 'config.get')).toBe(true);
+        expect(harness.engineManager.restartGateway).not.toHaveBeenCalled();
+      } finally {
+        expect(path.dirname(stateDir)).toBe(path.resolve(os.tmpdir()));
+        expect(path.basename(stateDir)).toMatch(/^workspace-config-/);
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each(['preflight', 'publication', 'acknowledgement'] as const)('continues settings sync when the same login token expires during %s', async phase => {
     let sessionId: string | null = 'original-session';

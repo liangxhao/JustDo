@@ -70,8 +70,7 @@ export interface SessionDisplayState {
   isReviewOpen: boolean;
   reviewFocusPath: string;
   reviewFocusVersion: number;
-  filesRevealPath: string;
-  filesRevealVersion: number;
+  filesReveal: { cwd: string; relativePath: string } | null;
   filePreviews: FilePreview[];
   unsupportedFilePreviews: string[];
   tabRecency: Record<string, number>;
@@ -102,8 +101,7 @@ export const createSessionDisplayState = (browserPanelWidth: number): SessionDis
   isReviewOpen: false,
   reviewFocusPath: '',
   reviewFocusVersion: 0,
-  filesRevealPath: '',
-  filesRevealVersion: 0,
+  filesReveal: null,
   filePreviews: [],
   unsupportedFilePreviews: [],
   tabRecency: {},
@@ -378,8 +376,7 @@ export function useSessionDisplayState(
       setIsReviewOpen: setter('isReviewOpen'),
       setReviewFocusPath: setter('reviewFocusPath'),
       setReviewFocusVersion: setter('reviewFocusVersion'),
-      setFilesRevealPath: setter('filesRevealPath'),
-      setFilesRevealVersion: setter('filesRevealVersion'),
+      setFilesReveal: setter('filesReveal'),
       setFilePreviews: setter('filePreviews'),
       setUnsupportedFilePreviews: setter('unsupportedFilePreviews'),
     };

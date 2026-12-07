@@ -38,8 +38,7 @@ import WorkspaceFilesContextMenu, {
 interface WorkspaceFilesPanelProps {
   activeFilePath?: string;
   isVisible?: boolean;
-  revealPath?: string;
-  revealVersion?: number;
+  reveal?: { relativePath: string };
   onOpenFile: (filePath: string, appHandlerId?: string) => void;
   onBeforeMutation?: (affectedPaths: string[]) => Promise<boolean>;
   sessionId: string;
@@ -56,8 +55,7 @@ type NameDialogState = {
 const WorkspaceFilesPanel = ({
   activeFilePath,
   isVisible = true,
-  revealPath,
-  revealVersion,
+  reveal,
   onOpenFile,
   onBeforeMutation,
   sessionId,
@@ -84,10 +82,12 @@ const WorkspaceFilesPanel = ({
   const [query, setQuery] = useState('');
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const activeSessionIdRef = useRef(sessionId);
+  const rootRequested = useRef(false);
   const directoryRequestsRef = useRef(new Map<string, symbol>());
   const filterInputRef = useRef<HTMLInputElement>(null);
   const treeItemRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingRevealPath = useRef<string | null>(null);
+  const lastRevealRequest = useRef<typeof reveal>();
   activeSessionIdRef.current = sessionId;
 
   const loadDirectory = useCallback(
@@ -161,9 +161,16 @@ const WorkspaceFilesPanel = ({
     setTruncatedDirectories(new Set());
     setQuery('');
     setFocusedPath(null);
-    void loadDirectory('');
+    rootRequested.current = false;
+    lastRevealRequest.current = undefined;
     return () => directoryRequests.clear();
   }, [loadDirectory, sessionId]);
+
+  useEffect(() => {
+    if (rootRequested.current || !isVisible) return;
+    rootRequested.current = true;
+    void loadDirectory('');
+  }, [isVisible, loadDirectory]);
 
   useEffect(() => {
     if (isVisible) filterInputRef.current?.focus();
@@ -176,8 +183,12 @@ const WorkspaceFilesPanel = ({
   }, [sessionId, isVisible, ownerDocument]);
 
   useEffect(() => {
+    if (!isVisible) return;
+    if (lastRevealRequest.current === reveal) return;
+    lastRevealRequest.current = reveal;
     pendingRevealPath.current = null;
-    if (!revealPath) return;
+    if (!reveal) return;
+    const revealPath = reveal.relativePath;
     const parts = revealPath.split('/');
     if (parts.some(part => part === '..' || !part)) return;
     pendingRevealPath.current = revealPath;
@@ -186,7 +197,7 @@ const WorkspaceFilesPanel = ({
     setExpandedDirectories(new Set(parents));
     setFocusedPath(revealPath);
     for (const parent of parents) void loadDirectory(parent);
-  }, [revealPath, revealVersion, loadDirectory]);
+  }, [isVisible, reveal, loadDirectory]);
   useEffect(() => {
     if (!isVisible || !pendingRevealPath.current) return;
     const node = treeItemRefs.current.get(pendingRevealPath.current);
@@ -194,7 +205,7 @@ const WorkspaceFilesPanel = ({
     pendingRevealPath.current = null;
     node.scrollIntoView?.({ block: 'nearest' });
     node.focus();
-  }, [isVisible, revealPath, revealVersion, entriesByDirectory, query, expandedDirectories]);
+  }, [isVisible, reveal, entriesByDirectory, query, expandedDirectories]);
 
   const refreshDirectories = useCallback(() => {
     const directories = new Set(['', ...Object.keys(entriesByDirectory), ...expandedDirectories]);
