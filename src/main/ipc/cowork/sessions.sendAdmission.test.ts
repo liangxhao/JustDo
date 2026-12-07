@@ -49,6 +49,7 @@ function fixture(
   const requestGateway = vi.fn();
   const store = {
     getSession: () => source, getAgent: () => ({ enabled: true }),
+    getSessionRun: () => undefined,
     getSessionRuns: () => [checkpoint], getLatestSessionRun, beginSessionRun,
     reopenSessionRun, finishSessionRun, bindSessionRunRootRun,
   } as unknown as CoworkStore;
@@ -87,7 +88,7 @@ function fixture(
   return { context, request, native, source, state, beginSessionRun, key, unknownRuns,
     checkpoint, getLatestSessionRun, finishSessionRun, reopenSessionRun, registerUnknownSessionRun,
     requestGateway,
-    send: (pluginPrompt?: string) => handlers.get('cowork:session:run:begin')!({}, {
+    send: (pluginPrompt?: string, event = {}) => handlers.get('cowork:session:run:begin')!(event, {
       ...next, ...(pluginPrompt ? { pluginPrompt } : {}),
     }) };
 }
@@ -257,10 +258,28 @@ test.each(['accepted-run', 'replacement-checkpoint', 'removed'])(
   },
 );
 
-test.each(['hasActiveRun', 'hasActiveSubagentRun'])('refuses native queued/running activity: %s', async field => {
+test('admits a new turn in a restored workspace session while only its subagents are active', async () => {
   const f = fixture();
-  f.request.mockResolvedValue({ session: { ...f.native, [field]: true } });
-  await expect(f.send()).resolves.toMatchObject({ success: false, errorCode: SessionRunBeginErrorCode.RuntimeActive });
+  f.request.mockResolvedValue({ session: { ...f.native, hasActiveSubagentRun: true } });
+
+  await expect(f.send(undefined, workspaceEvent)).resolves.toMatchObject({
+    success: true, timing: { id: 'new-receipt', clientTurnId: 'new-input' },
+  });
+  expect(f.reopenSessionRun).not.toHaveBeenCalled();
+  expect(f.beginSessionRun).toHaveBeenCalledOnce();
+  expect(f.finishSessionRun).not.toHaveBeenCalled();
+});
+
+test.each([
+  { name: 'main still running', event: workspaceEvent, mainRunning: true },
+  { name: 'explicit plugin input', event: workspaceEvent, pluginPrompt: 'explicit-input' },
+  { name: 'non-workspace sender', event: {} },
+])('retains the restart admission fence for $name', async ({ event, mainRunning, pluginPrompt }) => {
+  const f = fixture();
+  f.request.mockResolvedValue({ session: { ...f.native, hasActiveRun: mainRunning ?? false, hasActiveSubagentRun: true } });
+  await expect(f.send(pluginPrompt, event)).resolves.toMatchObject({
+    success: false, errorCode: SessionRunBeginErrorCode.RuntimeActive,
+  });
   expect(f.beginSessionRun).not.toHaveBeenCalled();
 });
 

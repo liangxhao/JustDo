@@ -23,9 +23,10 @@ async function fixture(
   result: Record<string, unknown>,
   sessionSource?: CoworkSessionSource,
   retry: 'successor' | 'root' | 'disabled' = 'successor',
+  launchStatus: 'unknown' | 'accepted' = 'unknown',
 ) {
   let sequence = 0;
-  const launch = vi.fn(async () => ({ status: 'unknown' as const }));
+  const launch = vi.fn(async () => ({ status: launchStatus }));
   const release = vi.fn();
   const reconcile = vi.fn(async () => {});
   const coordinator = new AutomaticErrorRetryCoordinator({
@@ -177,6 +178,43 @@ describe('exact agent.wait recovery through automatic error retry', () => {
     expect(f.request.mock.calls.map(([method]) => method)).toEqual(['agent.wait', 'agent.wait', 'sessions.describe']);
     expect(f.coordinator.getSettledReceipt('technical-1')).toMatchObject({ status: 'completed' });
     expect(f.launch).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('releases a retry when the pending wait resolves to a paused yield (display retired=%s)', async retired => {
+    const f = await fixture({ ...yieldedWait, stopReason: undefined }, undefined, 'successor', 'accepted');
+    f.adapter.disconnectedSessionIds.clear();
+    if (retired) f.activeTurns.delete('app');
+    f.request.mockResolvedValueOnce({ runId: 'technical-1', status: 'timeout', pendingError: true });
+    expect(f.coordinator.getPresentation('app')?.phase).toBe(AutomaticErrorRetryPhase.Running);
+
+    await f.adapter.performDisconnectedTurnRecovery('app', 'technical-1');
+
+    expect(f.request.mock.calls.map(([method]) => method)).toEqual(['agent.wait', 'agent.wait', 'sessions.describe']);
+    expect(f.coordinator.getPresentation('app')?.phase).toBe(AutomaticErrorRetryPhase.Completed);
+    expect(f.adapter.isSessionActive('app')).toBe(false);
+    expect(f.reconcile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      runId: 'technical-1', executionSettled: true, yielded: true, livenessState: 'paused',
+    }));
+    expect(f.displayFinal).not.toHaveBeenCalled();
+    expect(f.launch).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a paused turn with Stop when cancellation starts during the bounded wait', async () => {
+    const f = await fixture(yieldedWait, undefined, 'successor', 'accepted');
+    f.adapter.disconnectedSessionIds.clear();
+    f.request
+      .mockResolvedValueOnce({ runId: 'technical-1', status: 'timeout', pendingError: true })
+      .mockImplementationOnce(async () => {
+        f.coordinator.cancel('app');
+        f.turn.stopRequested = true;
+        return { runId: 'technical-1', ...yieldedWait };
+      });
+
+    await f.adapter.performDisconnectedTurnRecovery('app', 'technical-1');
+
+    expect(f.activeTurns.get('app')).toBe(f.turn);
+    expect(f.coordinator.getSettledReceipt('technical-1')).toBeNull();
+    expect(f.reconcile).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('reconciles an accepted transport final on a connected session (chat final already delivered=%s)', async retired => {

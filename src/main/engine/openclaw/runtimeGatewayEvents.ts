@@ -650,9 +650,11 @@ export function handleSessionsChangedEvent(
   }
   if (!sessionId) return;
 
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) {
-      window.webContents.send(SessionGoalIpc.Changed, { sessionId });
+  if (reason !== 'activity-summary') {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send(SessionGoalIpc.Changed, { sessionId });
+      }
     }
   }
 

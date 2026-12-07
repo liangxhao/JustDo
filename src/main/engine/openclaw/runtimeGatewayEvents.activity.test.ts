@@ -12,6 +12,7 @@ vi.mock('../../providers/providerApiConfig', () => ({ resolveCurrentApiConfig: v
 
 import { groupSessionsByDate } from '../../../renderer/features/cowork/sessionPresentation';
 import { createDefaultAgentRuntimeSettings } from '../../../shared/agents/agentRuntimeSettings';
+import { SessionGoalIpc } from '../../../shared/cowork/sessionGoal';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 import { CoworkEngineRouter } from '../cowork/coworkEngineRouter';
 import { bindCoworkRuntimeForwarder } from '../cowork/coworkRuntimeForwarder';
@@ -88,6 +89,16 @@ function fixture(turnIdentity: 'bound' | 'unbound' | 'absent' = 'bound') {
     send.mock.calls.filter(([channel]) => channel === 'cowork:session:activity');
   return { session, store, getSession, internals, request, receive, settle, activityEvents };
 }
+
+test('keeps Goal readiness during activity summaries and still invalidates it for a Goal change', () => {
+  const f = fixture();
+
+  f.receive({ reason: 'activity-summary' });
+  expect(send).not.toHaveBeenCalledWith(SessionGoalIpc.Changed, expect.anything());
+
+  f.receive({ reason: 'goal' });
+  expect(send).toHaveBeenCalledWith(SessionGoalIpc.Changed, { sessionId: f.session.id });
+});
 
 test.each(['bound', 'unbound', 'absent'] as const)(
   'moves accepted queued input to Today with %s execution tracking, without starting a run',

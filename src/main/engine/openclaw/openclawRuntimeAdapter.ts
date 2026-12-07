@@ -3688,10 +3688,13 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       : result;
     const unconfirmed = pending ? result : undefined;
     if (!isFinishedWait(waited, runId) || !binding.nativeSessionId) return unconfirmed;
-    // A provisional failure can acquire an end time without a whole-run
-    // terminal. A blocked run may instead be attested by Runtime Services.
     const receipt = waited.terminalReceipt;
     if (isRecord(receipt) && receipt.runId === runId && receipt.sessionId === binding.nativeSessionId) return waited;
+    // Native wait can report a paused yield without the optional terminal receipt.
+    // The caller still verifies the current native session before releasing the retry.
+    if (receipt === undefined && isVerifiedPausedWait(waited)) return waited;
+    // A provisional failure can acquire an end time without a whole-run
+    // terminal. A blocked run may instead be attested by Runtime Services.
     if (!isCurrent() || waited.status !== 'error' || waited.timeoutPhase || binding.lifecycleRevision === undefined)
       return unconfirmed;
     const confirmed = await hasObservedRetryTerminalFailure(client, {
@@ -3999,6 +4002,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         result.stopReason !== 'aborted' &&
         result.stopReason !== 'rpc'
       ) {
+        // Stop still owns descendant cancellation for an admitted turn.
+        // The cancelled-unknown path below handles its own exact recovery.
+        if (turn.stopRequested && !unknownRun?.cancelled) return;
         // External clients keep their own logical-turn settlement and Stop contract.
         const retrySession = verifiedRetryIdentity && !unknownRun?.cancelled
           ? this.store.getSession(sessionId) : null;

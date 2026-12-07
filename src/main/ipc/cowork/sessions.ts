@@ -104,10 +104,11 @@ export const registerCoworkSessionHandlers = ({
     isManagedSession: sessionId => getSessionPlugins?.().isManaged(sessionId),
   };
   const deletingSessionSets = new Set<ReadonlySet<string>>();
+  const isProductSessionDeleting = (sessionId: string) => [...deletingSessionSets].some(ids => ids.has(sessionId));
   const discoverNativeChildSessions = createNativeChildSessionDiscovery({
     getCoworkStore,
     requestGateway,
-    isParentDeleting: sessionId => [...deletingSessionSets].some(ids => ids.has(sessionId)),
+    isParentDeleting: isProductSessionDeleting,
   });
   const disposeMcpAppResourcePreviews = registerMcpAppHandlers({
     isAllowedWorkspaceSender,
@@ -416,7 +417,8 @@ export const registerCoworkSessionHandlers = ({
         const sameRootRun =
           Boolean(timing && rootRunId) &&
           (timing.rootRunId === rootRunId || timing.clientTurnId === rootRunId);
-        if (timing && (sameRootRun || (!raw.rootRunId && isRestartCheckpoint(timing)))) {
+        const onlySubagents = raw.subagentRunning && !raw.mainRunning;
+        if (timing && (sameRootRun || (!onlySubagents && !raw.rootRunId && isRestartCheckpoint(timing)))) {
           const finalized = finalizedOutcomes.get(sessionId);
           if (finalized?.id === timing.id && finalized.state !== 'completed') {
             terminalOutcomes.set(sessionId, finalized.state);
@@ -557,6 +559,7 @@ export const registerCoworkSessionHandlers = ({
       const owner = session?.agentId;
       if (owner && !store.getAgent(owner)?.enabled)
         return { success: false, error: 'agentUnavailable' };
+      const isOrdinaryWorkspaceInput = isWorkspaceSender && session && !session.external?.readOnly && !input.pluginPrompt;
       const restartCheckpoint = store.getLatestSessionRun(input.sessionId);
       if (isRestartCheckpoint(restartCheckpoint)) {
         const checkpointIdentity = JSON.stringify(restartCheckpoint);
@@ -577,22 +580,20 @@ export const registerCoworkSessionHandlers = ({
           };
         }
         const snapshot = await reconcileRuntimeStatus(input.sessionId, raw);
-        if (snapshot.running) {
-          return {
-            success: false,
-            errorCode: SessionRunBeginErrorCode.RuntimeActive,
-            snapshot,
-          };
+        // An idle parent can accept a new ordinary turn while its children run.
+        const onlySubagents = snapshot.known && !snapshot.mainRunning && snapshot.subagentRunning;
+        if (snapshot.running && !(isOrdinaryWorkspaceInput && onlySubagents)) {
+          return { success: false, errorCode: SessionRunBeginErrorCode.RuntimeActive, snapshot };
         }
       }
-      if (stoppingSessions.has(input.sessionId)) {
-        return { success: false, errorCode: SessionRunBeginErrorCode.RuntimeActive };
-      }
-      if (getSessionPlugins?.().isDeleting(input.sessionId))
-        return { success: false, error: 'collaborationDeletePending' };
       // Receipt reconciliation gates explicit plugin launches.
       if (getSessionPlugins && input.pluginPrompt) {
+        if (stoppingSessions.has(input.sessionId)) {
+          return { success: false, errorCode: SessionRunBeginErrorCode.RuntimeActive };
+        }
         const launch = getSessionPlugins();
+        if (launch.isDeleting(input.sessionId))
+          return { success: false, error: 'collaborationDeletePending' };
         const released = await launch.releaseIfSettled(input.sessionId).catch(() => false);
         if (!released) throw new Error('appPluginLaunchUnconfirmed');
         await launch.register({
@@ -614,10 +615,10 @@ export const registerCoworkSessionHandlers = ({
             .catch((): void => undefined);
         return { success: false, errorCode: SessionRunBeginErrorCode.RuntimeUnknown };
       }
-      if (
-        stoppingSessions.has(input.sessionId) ||
-        getSessionPlugins?.().isDeleting(input.sessionId)
-      )
+      const stopping = stoppingSessions.has(input.sessionId);
+      if (stopping && !input.pluginPrompt)
+        return { success: false, errorCode: SessionRunBeginErrorCode.RuntimeActive };
+      if (stopping || isProductSessionDeleting(input.sessionId) || getSessionPlugins?.().isDeleting(input.sessionId))
         throw new Error('collaborationDeletePending');
       const startupBeforeAdmission = getStartupEngineNotReadyResponse?.();
       if (startupBeforeAdmission) {
@@ -638,10 +639,7 @@ export const registerCoworkSessionHandlers = ({
         timing = store.beginSessionRun(input);
       } catch (error) {
         // Only an admitted predecessor can hand an ordinary user input over to native followup.
-        if (
-          error instanceof ActiveSessionRunError && error.accepted && isWorkspaceSender &&
-          session && !session.external?.readOnly && !input.pluginPrompt
-        ) {
+        if (error instanceof ActiveSessionRunError && error.accepted && isOrdinaryWorkspaceInput) {
           return { success: false, errorCode: SessionRunBeginErrorCode.FollowupAvailable };
         }
         throw error;
@@ -800,7 +798,7 @@ export const registerCoworkSessionHandlers = ({
       if (
         (unknown && (unknown.id !== input.id || unknown.runId !== input.runId || unknown.cancelled)) ||
         stoppingSessions.has(sessionId) || terminalOutcomes.get(sessionId) === 'aborted' ||
-        [...deletingSessionSets].some(ids => ids.has(sessionId))
+        isProductSessionDeleting(sessionId)
       ) return { success: false };
 
       const plugins = getSessionPlugins?.();
