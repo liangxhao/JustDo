@@ -1,6 +1,7 @@
 import { GoalExecutionPhase } from '../../../shared/cowork/sessionGoal';
 import type { SessionWorktreeBinding } from '../../../shared/cowork/sessionRun';
 import { SubagentReadFailure } from '../../../shared/cowork/subagentDetails';
+import { redactLogText } from '../../core/logging/logRedaction';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 import { GoalContinuationCoordinator } from '../../openclaw/goals/goalContinuationCoordinator';
 import { buildManagedSessionKey, isCustodySessionKey } from '../../openclaw/sessions/openclawSessionKeys';
@@ -36,6 +37,7 @@ export interface RuntimeSessionStatusContext {
   readonly gatewayClientGeneration: number;
   readonly captureGatewayResponseContext: () => GatewayResponseContext | null;
   readonly targetedSessionStatusChecks: Map<string, Set<symbol>>;
+  readonly targetedSessionStatusWarnings: Map<string, Map<string, number>>;
   readonly unknownSessionRuns: ReadonlyMap<string, unknown>;
   readonly subagentStatusGenerations: Map<string, number>;
   readonly getSessionKeysForSession: (sessionId: string, session?: CoworkSession | null) => string[];
@@ -230,21 +232,36 @@ function readContinuationRoot(this: RuntimeSessionStatusContext, sessionId: stri
 }
 
 const TargetedStatusReason = {
-  SourceUnavailable: 'source-unavailable',
-  SourceChanged: 'source-changed',
-  ConnectionUnavailable: 'connection-unavailable',
-  ConnectionChanged: 'connection-changed',
-  UnknownCustody: 'unconfirmed-custody',
-  NativeReadFailed: 'native-read-failed',
-  NativeRowMissing: 'native-row-missing',
-  NativeRowInvalid: 'native-row-invalid',
-  NativeSessionMismatch: 'native-session-mismatch',
-  NativeRevisionMismatch: 'native-revision-mismatch',
-  NativeAgentMismatch: 'native-agent-mismatch',
-  EventRetired: 'event-retired',
-  EventReobserve: 'event-reobserve',
-  RetryIdentityMissing: 'retry-identity-missing',
+  SourceUnavailable: { code: 'source-unavailable', detail: 'the local managed session was unavailable' },
+  SourceChanged: { code: 'source-changed', detail: 'the local session changed during the lookup' },
+  ConnectionUnavailable: { code: 'connection-unavailable', detail: 'the Gateway connection was unavailable' },
+  ConnectionChanged: { code: 'connection-changed', detail: 'the Gateway connection changed during the lookup' },
+  UnknownCustody: { code: 'unconfirmed-custody', detail: 'Main still has a run to verify' },
+  NativeReadFailed: { code: 'native-read-failed', detail: 'the Gateway session lookup could not be completed' },
+  NativeRowMissing: { code: 'native-row-missing', detail: 'the Gateway lookup found no session for this key' },
+  NativeRowInvalid: { code: 'native-row-invalid', detail: 'the Gateway returned an invalid session status' },
+  NativeSessionMismatch: { code: 'native-session-mismatch', detail: 'the Gateway returned a different native session ID' },
+  NativeRevisionMismatch: { code: 'native-revision-mismatch', detail: 'the Gateway lifecycle revision did not match the expected revision' },
+  NativeAgentMismatch: { code: 'native-agent-mismatch', detail: 'the Gateway returned a session for a different agent' },
+  EventRetired: { code: 'event-retired', detail: 'a Gateway session update invalidated the retried result' },
+  RetryIdentityMissing: { code: 'retry-identity-missing', detail: 'a session update invalidated the result before the native session identity could be established for a retry' },
 } as const;
+
+type TargetedStatusReason = (typeof TargetedStatusReason)[keyof typeof TargetedStatusReason];
+type UnconfirmedCustody = {
+  reconciliationPending: boolean;
+  recoveryInFlight: boolean;
+  unresolvedRunTracked: boolean;
+};
+const MAX_TARGETED_STATUS_WARNING_SESSIONS = 256;
+
+function describeUnconfirmedCustody(custody: UnconfirmedCustody): string {
+  const details = [];
+  if (custody.recoveryInFlight) details.push('run reconciliation is in progress');
+  else if (custody.reconciliationPending) details.push('run reconciliation is pending');
+  if (custody.unresolvedRunTracked) details.push('Main is tracking an unresolved run');
+  return details.join(' and ');
+}
 
 /** A native current-row observation is independent of unrelated roster invalidations. */
 async function getTargetedSessionRuntimeStatus(
@@ -257,42 +274,65 @@ async function getTargetedSessionRuntimeStatus(
     ? source.nativeSessionKey || buildManagedSessionKey(sessionId, source.agentId) : undefined;
   const expectedSessionId = options.expectedSessionId ?? source?.historyBinding?.nativeSessionId;
   const expectedLifecycleRevision = options.expectedLifecycleRevision;
-  let attempt = 0;
+  let describeRequests = 0;
   let observedIdentity: { sessionId: string; lifecycleRevision: string | null | undefined } | undefined;
-  const diagnose = (reason: typeof TargetedStatusReason[keyof typeof TargetedStatusReason]) => {
-    console.warn('[OpenClawRuntime] Targeted session status observation', {
-      reason, sessionId, key, expectedSessionId: observedIdentity?.sessionId ?? expectedSessionId ?? null, attempt,
-    });
-  };
-  const unknown = (reason: typeof TargetedStatusReason[keyof typeof TargetedStatusReason]): SessionRuntimeStatus => {
-    diagnose(reason);
+  const unknown = (reason: TargetedStatusReason, custody?: UnconfirmedCustody): SessionRuntimeStatus => {
+    const warningsBySession = this.targetedSessionStatusWarnings;
+    let warnings = warningsBySession.get(sessionId);
+    if (!warnings) {
+      warnings = new Map();
+      warningsBySession.set(sessionId, warnings);
+      if (warningsBySession.size > MAX_TARGETED_STATUS_WARNING_SESSIONS) {
+        warningsBySession.delete(warningsBySession.keys().next().value!);
+      }
+    }
+    const warningKey = custody
+      ? `${reason.code}/${custody.reconciliationPending}/${custody.recoveryInFlight}/${custody.unresolvedRunTracked}`
+      : reason.code;
+    const now = performance.now();
+    const previous = warnings.get(warningKey);
+    if (previous === undefined || now - previous >= RUNTIME_STATUS_WARNING_INTERVAL_MS) {
+      warnings.set(warningKey, now);
+      const detail = custody ? describeUnconfirmedCustody(custody) : reason.detail;
+      console.warn(`[OpenClawRuntime] Session runtime status is unknown because ${detail} ${JSON.stringify({
+        reason: reason.code, sessionId, key, expectedSessionId: observedIdentity?.sessionId ?? expectedSessionId ?? null,
+        describeRequests, ...custody,
+      })}`);
+    }
     return { known: false, mainRunning: false, subagentRunning: false, running: false };
   };
   if (!source || source.external || !key) return unknown(TargetedStatusReason.SourceUnavailable);
-  const identityOf = (row: typeof source) => JSON.stringify([row.agentId, row.cwd, row.permissionMode,
-    row.nativeSessionKey, row.historyBinding, row.status, row.nativeParentSessionId,
-    row.forkSource, row.handoffSource, row.branchCreationPending]);
-  const identity = identityOf(source);
-  const blocked = () => this.disconnectedSessionIds.has(sessionId) ||
-    this.disconnectedRecoveryPromises.has(sessionId) || this.unknownSessionRuns.has(sessionId);
-  const local = () => {
-    const phase = this.goalContinuationCoordinator.getSnapshot(sessionId)?.phase;
-    return this.isSessionActive(sessionId) || this.compactionInFlightSessionIds.has(sessionId) ||
-      phase === GoalExecutionPhase.Continuing || phase === GoalExecutionPhase.Retrying;
-  };
   const activity = (
     mainRunning: boolean,
     subagentRunning = false,
     rootRunId?: string,
   ): SessionRuntimeStatus => {
+    this.targetedSessionStatusWarnings.delete(sessionId);
     const running = mainRunning || subagentRunning;
     return { known: true, mainRunning, subagentRunning, running, ...(rootRunId ? { rootRunId } : {}) };
   };
-  const localActivity = () => activity(true, false, this.isSessionActive(sessionId)
-    ? this.getActiveRunId(sessionId)
-    : readContinuationRoot.call(this, sessionId));
-  if (blocked()) return unknown(TargetedStatusReason.UnknownCustody);
-  if (local()) return localActivity();
+  const localStatus = (): SessionRuntimeStatus | undefined => {
+    const reconciliationPending = this.disconnectedSessionIds.has(sessionId);
+    const recoveryInFlight = this.disconnectedRecoveryPromises.has(sessionId);
+    const unresolvedRunTracked = this.unknownSessionRuns.has(sessionId);
+    if (reconciliationPending || recoveryInFlight || unresolvedRunTracked) {
+      return unknown(TargetedStatusReason.UnknownCustody, {
+        reconciliationPending, recoveryInFlight, unresolvedRunTracked,
+      });
+    }
+    if (this.isSessionActive(sessionId)) return activity(true, false, this.getActiveRunId(sessionId));
+    const phase = this.goalContinuationCoordinator.getSnapshot(sessionId)?.phase;
+    if (this.compactionInFlightSessionIds.has(sessionId) ||
+      phase === GoalExecutionPhase.Continuing || phase === GoalExecutionPhase.Retrying) {
+      return activity(true, false, readContinuationRoot.call(this, sessionId));
+    }
+  };
+  const initialStatus = localStatus();
+  if (initialStatus) return initialStatus;
+  const identityOf = (row: typeof source) => JSON.stringify([row.agentId, row.cwd, row.permissionMode,
+    row.nativeSessionKey, row.historyBinding, row.status, row.nativeParentSessionId,
+    row.forkSource, row.handoffSource, row.branchCreationPending]);
+  const identity = identityOf(source);
   try { await this.ensureGatewayClientReady(); } catch { return unknown(TargetedStatusReason.ConnectionUnavailable); }
   const client = this.gatewayClient;
   if (!client) return unknown(TargetedStatusReason.ConnectionUnavailable);
@@ -302,7 +342,7 @@ async function getTargetedSessionRuntimeStatus(
     return !!row && !row.external && identityOf(row) === identity;
   };
   const connectionCurrent = () => this.gatewayClient === client && this.gatewayClientGeneration === generation;
-  for (attempt = 1; attempt <= 2; attempt += 1) {
+  while (describeRequests < 2) {
     const checks = this.targetedSessionStatusChecks.get(key) ?? new Set<symbol>();
     const token = Symbol();
     checks.add(token);
@@ -311,16 +351,17 @@ async function getTargetedSessionRuntimeStatus(
     try {
       if (!sourceCurrent()) return unknown(TargetedStatusReason.SourceChanged);
       if (!connectionCurrent()) return unknown(TargetedStatusReason.ConnectionChanged);
-      if (blocked()) return unknown(TargetedStatusReason.UnknownCustody);
-      if (local()) return localActivity();
+      const statusBeforeRead = localStatus();
+      if (statusBeforeRead) return statusBeforeRead;
       const observedAt = Date.now();
+      describeRequests += 1;
       const described = await client.request<{ session?: Record<string, unknown> | null }>(
         'sessions.describe', { key, agentId: source.agentId },
       );
       if (!sourceCurrent()) return unknown(TargetedStatusReason.SourceChanged);
       if (!connectionCurrent()) return unknown(TargetedStatusReason.ConnectionChanged);
-      if (blocked()) return unknown(TargetedStatusReason.UnknownCustody);
-      if (local()) return localActivity();
+      const statusAfterRead = localStatus();
+      if (statusAfterRead) return statusAfterRead;
       const row = described?.session;
       if (row === null) {
         if (!eventCurrent()) return unknown(TargetedStatusReason.RetryIdentityMissing);
@@ -329,8 +370,7 @@ async function getTargetedSessionRuntimeStatus(
           !source.nativeParentSessionId && !source.branchCreationPending &&
           this.store.getSessionRuns(sessionId).length === 0 &&
           /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(sessionId);
-        return fresh ? { known: true, mainRunning: false, subagentRunning: false, running: false }
-          : unknown(TargetedStatusReason.NativeRowMissing);
+        return fresh ? activity(false) : unknown(TargetedStatusReason.NativeRowMissing);
       }
       if (!row || row.key !== key || typeof row.sessionId !== 'string' || !row.sessionId ||
         typeof row.hasActiveRun !== 'boolean' ||
@@ -345,7 +385,7 @@ async function getTargetedSessionRuntimeStatus(
       if (row.agentId !== undefined && row.agentId !== source.agentId)
         return unknown(TargetedStatusReason.NativeAgentMismatch);
       if (!eventCurrent()) {
-        if (attempt === 2) return unknown(TargetedStatusReason.EventRetired);
+        if (describeRequests === 2) return unknown(TargetedStatusReason.EventRetired);
         if (!(row.lifecycleRevision === undefined || row.lifecycleRevision === null ||
           (typeof row.lifecycleRevision === 'string' && row.lifecycleRevision.length > 0)))
           return unknown(TargetedStatusReason.RetryIdentityMissing);
@@ -353,7 +393,6 @@ async function getTargetedSessionRuntimeStatus(
         // Discard the retired response and observe once more, within the same
         // product, transport and native incarnation. No write is replayed.
         observedIdentity = { sessionId: row.sessionId, lifecycleRevision: row.lifecycleRevision as string | null | undefined };
-        diagnose(TargetedStatusReason.EventReobserve);
         continue;
       }
       // Native omits hasActiveSubagentRun when its complete descendant projection is inactive.
@@ -709,9 +748,9 @@ export async function getRuntimeSessionSnapshot(
     .catch((error): RuntimeSessionSnapshot => {
       if (now - this.lastRuntimeStatusWarningAt >= RUNTIME_STATUS_WARNING_INTERVAL_MS) {
         this.lastRuntimeStatusWarningAt = now;
-        console.warn('[OpenClawRuntime] Failed to query session runtime snapshot', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        console.warn(`[OpenClawRuntime] Failed to query session runtime snapshot ${JSON.stringify({
+          error: redactLogText(error instanceof Error ? error.message : String(error)),
+        })}`);
       }
       return { known: false, sessions: [], hasMore: false };
     })

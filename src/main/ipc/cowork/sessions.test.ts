@@ -2735,6 +2735,7 @@ test('reopens the matching receipt through the real targeted activity and IPC bo
   const context = {
     store,
     disconnectedSessionIds: new Set(), disconnectedRecoveryPromises: new Map(), unknownSessionRuns: new Map(),
+    targetedSessionStatusWarnings: new Map(),
     rootRunIdBySession: new Map([['session-1', completedTiming.rootRunId]]),
     isSessionActive: () => true, compactionInFlightSessionIds: new Set(),
     getActiveRunId: () => completedTiming.rootRunId,
@@ -2774,6 +2775,7 @@ test('keeps the acknowledged follow-up receipt bound during runtime status refre
   const context = {
     store,
     disconnectedSessionIds: new Set(), disconnectedRecoveryPromises: new Map(), unknownSessionRuns: new Map(),
+    targetedSessionStatusWarnings: new Map(),
     rootRunIdBySession: new Map([[timing.sessionId, 'previous-run']]),
     isSessionActive: () => true, compactionInFlightSessionIds: new Set(),
     getActiveRunId: () => timing.rootRunId,

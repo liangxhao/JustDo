@@ -25,6 +25,21 @@ function harness(request: ReturnType<typeof vi.fn>) {
 }
 
 describe('compact runtime session snapshots', () => {
+  it('redacts snapshot errors before console output and escapes line breaks in one argument', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const request = vi.fn().mockRejectedValue(new Error('Gateway unavailable\r\nBearer test-credential'));
+    try {
+      await expect(harness(request).getRuntimeSessionSnapshot()).resolves.toEqual({
+        known: false, sessions: [], hasMore: false,
+      });
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        '[OpenClawRuntime] Failed to query session runtime snapshot {"error":"Gateway unavailable\\r\\nBearer [REDACTED]"}',
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('requests compact rows while retaining native activity and exact identities', async () => {
     const row = { key: 'agent:main:session', sessionId: 'native-id', hasActiveRun: true };
     const request = vi.fn().mockResolvedValue({ sessions: [row], hasMore: false, ts: 1_200 });

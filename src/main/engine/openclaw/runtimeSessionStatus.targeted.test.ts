@@ -19,7 +19,10 @@ const nativeIdle = { ...idle, subagentActivity: nativeSubagentActivity };
 const unknown = { ...idle, known: false };
 
 beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 function fixture() {
   let source: CoworkSession | null = {
@@ -33,6 +36,7 @@ function fixture() {
     ensureGatewayClientReady: vi.fn(async (): Promise<void> => {}),
     gatewayClient: { request }, gatewayClientGeneration: 1,
     targetedSessionStatusChecks: new Map(), unknownSessionRuns: new Map(),
+    targetedSessionStatusWarnings: new Map(),
     disconnectedSessionIds: new Set(), disconnectedRecoveryPromises: new Map(),
     reconcileDisconnectedTurn: vi.fn(async (): Promise<void> => {}),
     rootRunIdBySession: new Map(),
@@ -72,9 +76,7 @@ describe('current conversation runtime activity', () => {
     for (const call of f.request.mock.calls)
       expect(call).toEqual(['sessions.describe', { key, agentId: 'main' }]);
     expect(f.context.targetedSessionStatusChecks.size).toBe(0);
-    expect(console.warn).toHaveBeenCalledWith('[OpenClawRuntime] Targeted session status observation', {
-      reason: 'event-reobserve', sessionId: productId, key, expectedSessionId: f.native.sessionId, attempt: 1,
-    });
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   it.each(['child', 'catalog'])('rechecks current activity after an ambiguous %s publication without ignoring it', async kind => {
@@ -98,7 +100,11 @@ describe('current conversation runtime activity', () => {
     await expect(f.read()).resolves.toEqual(unknown);
     expect(f.request).toHaveBeenCalledTimes(2);
     expect(f.context.targetedSessionStatusChecks.size).toBe(0);
-    expect(console.warn).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ reason: 'event-retired', attempt: 2 }));
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(
+      `[OpenClawRuntime] Session runtime status is unknown because a Gateway session update invalidated the retried result ${JSON.stringify({
+        reason: 'event-retired', sessionId: productId, key, expectedSessionId: f.native.sessionId, describeRequests: 2,
+      })}`,
+    );
   });
 
   it.each(['session', 'revision', 'missing-revision', 'absent'])('retains the first native incarnation if the reobservation changes %s', async kind => {
@@ -270,6 +276,47 @@ describe('current conversation runtime activity', () => {
     expect(f.context.ensureGatewayClientReady).not.toHaveBeenCalled();
   });
 
+  it('limits repeated warnings per cause and starts a new window after a confirmed status', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const f = fixture();
+    const unresolvedRuns = f.context.unknownSessionRuns as Map<string, unknown>;
+    const warning = (unresolvedRunTracked: boolean) => {
+      const detail = unresolvedRunTracked
+        ? 'run reconciliation is pending and Main is tracking an unresolved run'
+        : 'run reconciliation is pending';
+      return `[OpenClawRuntime] Session runtime status is unknown because ${detail} ${JSON.stringify({
+        reason: 'unconfirmed-custody', sessionId: productId, key, expectedSessionId: null, describeRequests: 0,
+        reconciliationPending: true, recoveryInFlight: false, unresolvedRunTracked,
+      })}`;
+    };
+
+    f.context.disconnectedSessionIds.add(productId);
+    await expect(f.read()).resolves.toEqual(unknown);
+    expect(console.warn).toHaveBeenNthCalledWith(1, warning(false));
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(f.read()).resolves.toEqual(unknown);
+    expect(console.warn).toHaveBeenCalledOnce();
+
+    unresolvedRuns.set(productId, { runId: 'unconfirmed-run' });
+    await expect(f.read()).resolves.toEqual(unknown);
+    expect(console.warn).toHaveBeenNthCalledWith(2, warning(true));
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(f.read()).resolves.toEqual(unknown);
+    expect(console.warn).toHaveBeenNthCalledWith(3, warning(true));
+    expect(f.request).not.toHaveBeenCalled();
+
+    f.context.disconnectedSessionIds.delete(productId);
+    unresolvedRuns.delete(productId);
+    await expect(f.read()).resolves.toEqual(nativeIdle);
+
+    f.context.disconnectedSessionIds.add(productId);
+    unresolvedRuns.set(productId, { runId: 'next-unconfirmed-run' });
+    await expect(f.read()).resolves.toEqual(unknown);
+    expect(console.warn).toHaveBeenNthCalledWith(4, warning(true));
+  });
+
   it('reconciles a disconnected run before observing current activity without settling it from idle', async () => {
     const f = fixture();
     f.context.disconnectedSessionIds.add(productId);
@@ -297,6 +344,9 @@ describe('current conversation runtime activity', () => {
     expect(f.context.reconcileDisconnectedTurn).toHaveBeenCalledExactlyOnceWith(productId);
     expect(f.context.unknownSessionRuns.has(productId)).toBe(true);
     expect(f.request).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(
+      /^\[OpenClawRuntime\] Session runtime status is unknown because run reconciliation is pending and Main is tracking an unresolved run .*"describeRequests":0/,
+    ));
   });
 
   it.each(['active', 'compaction', 'goal'])('retains local active admission: %s', async kind => {

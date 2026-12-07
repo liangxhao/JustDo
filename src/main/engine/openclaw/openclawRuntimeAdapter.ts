@@ -267,6 +267,8 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   private gatewayClientGeneration = 0;
   private readonly sessionActivityChecks = new Map<string, Set<symbol>>();
   private readonly targetedSessionStatusChecks = new Map<string, Set<symbol>>();
+  private readonly targetedSessionStatusWarnings: RuntimeSessionStatusContext['targetedSessionStatusWarnings'] =
+    new Map();
   private automationPermissionVerifiedGeneration = -1;
   private continuationPermissionPreparer: ((sessionId: string) => Promise<void>) | null = null;
   private gatewayStoppingIntentionally = false;
@@ -4558,6 +4560,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       gatewayClientGeneration: { get: () => this.gatewayClientGeneration },
       captureGatewayResponseContext: { get: () => this.captureGatewayResponseContext.bind(this) },
       targetedSessionStatusChecks: { get: () => this.targetedSessionStatusChecks },
+      targetedSessionStatusWarnings: { get: () => this.targetedSessionStatusWarnings },
       unknownSessionRuns: { get: () => this.unknownSessionRuns },
       subagentStatusGenerations: { get: () => this.subagentStatusGenerations },
       getSessionKeysForSession: { get: () => this.getSessionKeysForSession.bind(this) },

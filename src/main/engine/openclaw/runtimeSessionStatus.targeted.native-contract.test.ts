@@ -123,6 +123,7 @@ test.skipIf(!sourceRoot)('the complete native row materializer preserves omitted
         getSessionRuns: () => [{ state: 'completed' }] },
       ensureGatewayClientReady: async () => {}, gatewayClientGeneration: 1,
       targetedSessionStatusChecks: new Map(), unknownSessionRuns: new Map(), disconnectedSessionIds: new Set(),
+      targetedSessionStatusWarnings: new Map(),
       disconnectedRecoveryPromises: new Map(), compactionInFlightSessionIds: new Set(),
       isSessionActive: () => false, goalContinuationCoordinator: { getSnapshot: () => undefined },
       gatewayClient: { request: async (method: string, params: unknown) => {
@@ -136,7 +137,12 @@ test.skipIf(!sourceRoot)('the complete native row materializer preserves omitted
       } },
     } as unknown as RuntimeSessionStatusContext;
     const result = await getSessionRuntimeStatus.call(context, productId, { targeted: true, includeSubagents: true });
-    expect(result).toEqual({ known: !changed, mainRunning: false, subagentRunning: false, running: false });
+    expect(result).toEqual({
+      known: !changed, mainRunning: false, subagentRunning: false, running: false,
+      ...(!changed && {
+        subagentActivity: { sessionKey: key, sessionId: 'native-existing', observedAt: expect.any(Number), running: false },
+      }),
+    });
     expect(calls).toBe(2);
   }
 });

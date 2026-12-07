@@ -61,6 +61,7 @@ function fixture(
     store, ensureGatewayClientReady: async () => {}, gatewayClient: { request },
     get gatewayClientGeneration() { return state.generation; },
     targetedSessionStatusChecks: new Map(), unknownSessionRuns: unknownRuns,
+    targetedSessionStatusWarnings: new Map(),
     disconnectedSessionIds: new Set(), disconnectedRecoveryPromises: new Map(),
     reconcileDisconnectedTurn: vi.fn(async () => {}),
     compactionInFlightSessionIds: new Set(), isSessionActive: () => state.active,
