@@ -1,6 +1,6 @@
 import '@/libs/openclaw-chat/components/justdo-chat';
 
-import type { SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
+import type { SessionExecutionStart, SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
 import { useEffect, useRef } from 'react';
 
 import type { JustDoChatElement } from '@/libs/openclaw-chat/components/justdo-chat';
@@ -25,6 +25,7 @@ interface ChatMessageDisplayProps {
   peerNames?: Readonly<Record<string, string>>;
   peerPerspective?: boolean;
   subagentParentSessionKey?: string;
+  executionStart?: SessionExecutionStart | null;
   subagentActivity?: SessionSubagentActivity;
   subagentTaskEntryId?: string;
   workingDirectory?: string;
@@ -68,6 +69,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
   peerNames = EMPTY_PEER_NAMES,
   peerPerspective = false,
   subagentParentSessionKey = '',
+  executionStart,
   subagentActivity,
   subagentTaskEntryId = '',
   workingDirectory = '',
@@ -143,6 +145,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
     chat.peerNames = peerNames;
     chat.peerPerspective = peerPerspective;
     chat.subagentParentSessionKey = subagentParentSessionKey;
+    chat.executionStart = executionStart;
     chat.subagentActivity = subagentActivity;
     chat.subagentTaskEntryId = subagentTaskEntryId;
     chat.workingDirectory = workingDirectory;
@@ -161,6 +164,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
     peerNames,
     peerPerspective,
     subagentParentSessionKey,
+    executionStart,
     subagentActivity,
     subagentTaskEntryId,
     controller,

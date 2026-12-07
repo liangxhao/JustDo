@@ -4,13 +4,17 @@ import './justdo-chat';
 
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { i18nService } from '@/services/i18n';
+
 import { ChatController } from '../gateway/chat-controller';
 import { beginAssistantTurn, createChatTranscriptState } from '../model/chat-transcript-state';
+import { advanceRunActivity, createRunActivity } from '../model/turn/run-activity';
 import type { JustDoChatElement } from './justdo-chat';
 
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 test('does not resurrect rendering resources from a pending update after removal', async () => {
@@ -79,6 +83,87 @@ test('an external open receipt keeps its place in history without driving the li
   chat.useOpenRunTimingForActivity = true;
   await chat.updateComplete;
   expect(chat.shadowRoot?.querySelector('.active-turn__footer')).not.toBeNull();
+});
+
+test('shows desktop waiting times only for the verified run and restores its start after reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(131_000);
+  const controller = new ChatController();
+  const { state } = controller;
+  const sessionKey = 'agent:main:desktop-timing';
+  const runId = 'native-run';
+  const sessionId = 'physical-session';
+  state.sessionKey = sessionKey;
+  state.currentSessionId = sessionId;
+  state.transcript = createChatTranscriptState(sessionKey, sessionId);
+  beginAssistantTurn(state.transcript, { runId, startedAt: 100 }, { now: Date.now, createId: prefix => prefix });
+  state.chatRunId = runId;
+  state.chatSending = true;
+  state.connected = true;
+  state.transportStatus = 'connected';
+  state.gatewayConnectedAt = 500;
+  const waiting = {
+    ...createRunActivity(runId, 100),
+    stage: 'waiting-model' as const,
+    stageChangedAt: 106_000,
+  };
+  state.runActivity = waiting;
+  const executionStart = { runId, nativeSessionId: sessionId, startedAt: 1_000, verifiedAt: 1_200 };
+  const chat = document.createElement('justdo-chat') as JustDoChatElement;
+  chat.controller = controller;
+  chat.executionStart = null;
+  chat.runTimings = [{
+    id: 'receipt', sessionId: 'product-session', clientTurnId: 'input', rootRunId: runId,
+    startedAt: 100, state: 'running',
+  }];
+  document.body.append(chat);
+  const expectClocks = async (elapsed?: string, detail?: string) => {
+    await chat.updateComplete;
+    const root = chat.shadowRoot!;
+    expect([...root.querySelectorAll('.chat-working-indicator__elapsed')].map(node => node.textContent))
+      .toEqual(elapsed ? [elapsed] : []);
+    expect(root.querySelector('.chat-working-indicator__detail')?.textContent).toBe(detail);
+    expect(root.querySelector('.active-turn__footer')?.textContent?.trim() ?? '').toBe('');
+  };
+  const runtimeLabel = (duration: string) =>
+    i18nService.t('coworkProgressRunElapsed').replace('{duration}', duration);
+
+  await expectClocks();
+  for (const wrongIdentity of [{ runId: 'prior-run' }, { nativeSessionId: 'prior-session' }]) {
+    chat.executionStart = { ...executionStart, ...wrongIdentity };
+    await expectClocks();
+  }
+
+  chat.executionStart = executionStart;
+  await expectClocks(runtimeLabel('2m10s'), i18nService.t('coworkProgressWaitElapsed').replace('{duration}', '25s'));
+  state.runActivity = advanceRunActivity(waiting, 'responding', { at: 106_000, modelActivity: true }, false);
+  chat.requestUpdate();
+  await expectClocks(runtimeLabel('2m10s'), i18nService.t('coworkProgressNoUpdatesElapsed').replace('{duration}', '25s'));
+  state.runActivity = advanceRunActivity(waiting, 'responding', { at: Date.now(), modelActivity: true }, false);
+  chat.requestUpdate();
+  await expectClocks(runtimeLabel('2m10s'));
+
+  state.connected = false;
+  state.transportStatus = 'reconnecting';
+  chat.requestUpdate();
+  await expectClocks();
+  expect(chat.shadowRoot?.querySelector('.chat-working-indicator__label')?.textContent)
+    .toBe(i18nService.t('coworkWaitingReconnecting'));
+
+  vi.setSystemTime(196_000);
+  state.connected = true;
+  state.transportStatus = 'connected';
+  state.gatewayConnectedAt = 195_000;
+  chat.requestUpdate();
+  await expectClocks();
+  chat.executionStart = { ...executionStart, verifiedAt: 195_500 };
+  await expectClocks(runtimeLabel('3m15s'));
+  vi.setSystemTime(214_999);
+  chat.requestUpdate();
+  await expectClocks(runtimeLabel('3m33s'));
+  vi.setSystemTime(215_000);
+  chat.requestUpdate();
+  await expectClocks(runtimeLabel('3m34s'), i18nService.t('coworkProgressNoUpdatesElapsed').replace('{duration}', '20s'));
 });
 
 test.each([undefined, true, false])('restores one interruption notice and duration with endTurn %j', async endTurn => {

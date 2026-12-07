@@ -1,3 +1,4 @@
+import type { SessionExecutionStart } from '@shared/cowork/sessionRun';
 import { describe, expect, test } from 'vitest';
 
 import { removeSessionFromState, removeSessionsFromState } from './coworkDeleteState';
@@ -13,8 +14,11 @@ type TestState = {
   currentSession: TestSession | null;
   isStreaming: boolean;
   sessionMainRuntimeActivity?: Record<string, boolean>;
+  sessionExecutionStarts: Record<string, SessionExecutionStart>;
   sessionRuntimeActivity?: Record<string, boolean>;
 };
+
+const executionStart = { runId: 'native-run', nativeSessionId: 'physical-session', startedAt: 1, verifiedAt: 2 };
 
 describe('coworkDeleteState', () => {
   test('removeSessionFromState clears streaming when deleting the current session', () => {
@@ -25,6 +29,7 @@ describe('coworkDeleteState', () => {
       currentSession: { id: 's1' },
       isStreaming: true,
       sessionMainRuntimeActivity: { s1: true, s2: true },
+      sessionExecutionStarts: { s1: executionStart },
       sessionRuntimeActivity: { s1: true, s2: true },
     };
 
@@ -39,6 +44,7 @@ describe('coworkDeleteState', () => {
       sessionMainRuntimeActivity: { s2: true },
       sessionRuntimeActivity: { s2: true },
     });
+    expect(state.sessionExecutionStarts).toEqual({});
   });
 
   test('removeSessionFromState keeps streaming when deleting a non-current session', () => {
@@ -48,6 +54,7 @@ describe('coworkDeleteState', () => {
       currentSessionId: 's1',
       currentSession: { id: 's1' },
       isStreaming: true,
+      sessionExecutionStarts: {},
     };
 
     removeSessionFromState(state, 's2');
@@ -69,6 +76,7 @@ describe('coworkDeleteState', () => {
       currentSession: { id: 's2' },
       isStreaming: true,
       sessionMainRuntimeActivity: { s1: true, s2: true, s3: true },
+      sessionExecutionStarts: { s2: executionStart },
       sessionRuntimeActivity: { s1: true, s2: true, s3: true },
     };
 
@@ -83,5 +91,6 @@ describe('coworkDeleteState', () => {
       sessionMainRuntimeActivity: { s3: true },
       sessionRuntimeActivity: { s3: true },
     });
+    expect(state.sessionExecutionStarts).toEqual({});
   });
 });

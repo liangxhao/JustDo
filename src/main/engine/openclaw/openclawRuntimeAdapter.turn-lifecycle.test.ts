@@ -22,6 +22,7 @@ import { normalizeAgentEvent } from '../../../shared/openclaw/agentEvent';
 import type { GatewayClientLike, NativeRunTerminalReceipt, SessionTurn } from '../gateway/types';
 import { AUTOMATIC_ERROR_RETRY_SETTLEMENT_GRACE_MS, type AutomaticErrorRetryLifecycle } from './automaticErrorRetry/lifecycle';
 import { OpenClawRuntimeAdapter } from './openclawRuntimeAdapter';
+import type { RuntimeSessionSnapshot } from './runtimeAdapterSupport';
 
 const LONG_COMPACTION_DURATION_MS = 2 * 60 * 60 * 1000;
 
@@ -192,7 +193,7 @@ test('records only a matching whole-run terminal after chat final retires its bi
 test.each([
   { connectionChange: 'WebSocket reconnect', gatewayRestarted: false, startedAt: 1_000 },
   { connectionChange: 'Gateway restart', gatewayRestarted: true, startedAt: 4_000 },
-])('counts native retry time after $connectionChange', ({ gatewayRestarted, startedAt }) => {
+])('counts native retry time after $connectionChange', async ({ gatewayRestarted, startedAt }) => {
   const { store } = createEmptyStore();
   const recordSessionRunExecutionTiming = vi.fn();
   const getGatewayLifecycleGeneration = vi.fn(() => 1);
@@ -200,9 +201,13 @@ test.each([
   const internals = adapter as unknown as {
     activeTurns: Map<string, SessionTurn>;
     sessionIdBySessionKey: Map<string, string>;
+    gatewayClient: GatewayClientLike | null;
     gatewayClientGeneration: number;
     handleGatewayEvent: (event: { event: string; payload: unknown }) => void;
   };
+  const request = vi.fn();
+  const gatewayClient = { request } as unknown as GatewayClientLike;
+  internals.gatewayClient = gatewayClient;
   internals.gatewayClientGeneration = 7;
   const turn = createSessionTurn({ gatewaySessionId: 'native-1', lifecycleGeneration: 'epoch-1',
     lastAgentSeq: 0, status: 'running' });
@@ -216,11 +221,22 @@ test.each([
   lifecycle(1, { phase: 'start', startedAt: 500 }, { sessionId: 'previous-native' });
   lifecycle(2, { phase: 'start', startedAt: 600 }, { lifecycleGeneration: 'previous-epoch' });
   lifecycle(3, { phase: 'start', startedAt: -1 });
+  const readStatus = () => adapter.getSessionRuntimeStatus(turn.sessionId, { targeted: true });
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
   lifecycle(4, { phase: 'start', startedAt: 1_000 });
   lifecycle(5, { phase: 'finishing', startedAt: 1_000, endedAt: 2_000 });
+  internals.gatewayClient = null;
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
+  internals.gatewayClient = gatewayClient;
   internals.gatewayClientGeneration = 8;
   lifecycle(6, { phase: 'start', startedAt: 4_000 });
   if (gatewayRestarted) getGatewayLifecycleGeneration.mockReturnValue(2);
+  const status = await readStatus();
+  if (gatewayRestarted) expect(status).not.toHaveProperty('executionStart');
+  else expect(status.executionStart).toEqual({
+    runId: turn.runId, nativeSessionId: 'native-1', startedAt: 1_000, verifiedAt: expect.any(Number),
+  });
+  expect(request).not.toHaveBeenCalled();
   internals.handleGatewayEvent({ event: 'chat', payload: { ...identity, state: 'final' } });
   expect(internals.activeTurns.has(turn.sessionId)).toBe(false);
   expect(recordSessionRunExecutionTiming).not.toHaveBeenCalled();
@@ -230,6 +246,54 @@ test.each([
   expect(recordSessionRunExecutionTiming).toHaveBeenCalledExactlyOnceWith(turn.sessionId, turn.runId, {
     startedAt, endedAt: 7_000,
   });
+});
+
+test('restores the active clock when Main verifies a reconnect snapshot taken before the renderer reconnects', async () => {
+  const { store } = createEmptyStore();
+  const adapter = new OpenClawRuntimeAdapter(store, { getGatewayLifecycleGeneration: () => 1 });
+  const internals = adapter as unknown as {
+    activeTurns: Map<string, SessionTurn>;
+    disconnectedSessionIds: Set<string>;
+    gatewayClient: GatewayClientLike;
+    sessionIdBySessionKey: Map<string, string>;
+    runtimeSessionSnapshot: (RuntimeSessionSnapshot & { expiresAt: number }) | null;
+    handleGatewayEvent: (event: { event: string; payload: unknown }) => void;
+  };
+  const turn = createSessionTurn({ gatewaySessionId: 'native-1' });
+  const request = vi.fn(async () => ({ runId: turn.runId, status: 'timeout' }));
+  internals.gatewayClient = { request } as unknown as GatewayClientLike;
+  internals.activeTurns.set(turn.sessionId, turn);
+  internals.sessionIdBySessionKey.set(turn.sessionKey, turn.sessionId);
+  internals.handleGatewayEvent({ event: 'agent', payload: {
+    sessionKey: turn.sessionKey, sessionId: 'native-1', runId: turn.runId,
+    seq: 1, stream: 'lifecycle', data: { phase: 'start', startedAt: 1_000 },
+  } });
+  internals.disconnectedSessionIds.add(turn.sessionId);
+
+  const readStatus = () => adapter.getSessionRuntimeStatus(turn.sessionId, { targeted: true, reconcileDisconnected: true });
+  const row = { key: turn.sessionKey, sessionId: 'native-1', hasActiveRun: true, activeRunIds: [turn.runId] };
+  const setSnapshot = (nativeRow: Record<string, unknown>, observedAt: number) => {
+    internals.runtimeSessionSnapshot = { known: true, hasMore: false, sessions: [nativeRow], observedAt, expiresAt: Date.now() + 1_000 };
+  };
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
+  setSnapshot({ ...row, sessionId: 'native-other' }, 1_500);
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
+  setSnapshot({ ...row, activeRunIds: ['other-run'] }, 1_500);
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
+  setSnapshot(row, 999);
+  await expect(readStatus()).resolves.not.toHaveProperty('executionStart');
+
+  const rendererConnectedAt = 1_750;
+  setSnapshot(row, 1_500);
+  const status = await readStatus();
+  expect(status).toMatchObject({
+    known: false, mainRunning: false, running: false,
+    executionStart: { runId: turn.runId, nativeSessionId: 'native-1', startedAt: 1_000 },
+  });
+  expect(status.executionStart?.verifiedAt).toBeGreaterThan(rendererConnectedAt);
+  expect(internals.runtimeSessionSnapshot?.observedAt).toBe(1_500);
+  expect(internals.disconnectedSessionIds.has(turn.sessionId)).toBe(true);
+  expect(request.mock.calls).toEqual(Array.from({ length: 5 }, () => ['agent.wait', { runId: turn.runId, timeoutMs: 0 }]));
 });
 
 test.each([

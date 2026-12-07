@@ -71,7 +71,8 @@ export function projectRetryWaitingItem(
   const checking: WaitingTimelineItem = { kind: 'waiting', key, labelKey: 'coworkErrorRetryChecking' };
   const heldFailure = checkingFailure ? checking : undefined;
   if (!presentation) return heldFailure;
-  const activity = timeline.find(item => item.kind === 'waiting')?.activity;
+  const waiting = timeline.find(item => item.kind === 'waiting');
+  const activity = waiting?.activity;
   const liveRunId = turn?.status === 'running' ? turn.runId : activity?.runId;
   if (liveRunId && !presentation.runs.some(run => run.runId === liveRunId)) return heldFailure;
 
@@ -80,7 +81,8 @@ export function projectRetryWaitingItem(
     const successorId = presentation.runs[presentation.runs.length - 1]?.runId;
     const terminal = launching && turn && turn.runId === successorId && turn.status !== 'running';
     const hasNativeProgress = activity && activity.runId === successorId && activity.stage !== 'starting';
-    if (terminal || hasNativeProgress) return heldFailure;
+    const hasExecutionStart = liveRunId === successorId && waiting?.executionStartedAt != null;
+    if (terminal || hasNativeProgress || hasExecutionStart) return heldFailure;
   }
 
   const retryAt = presentation.phase === Phase.Checking && Number.isSafeInteger(presentation.retryAt)

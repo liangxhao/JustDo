@@ -29,7 +29,11 @@ import {
   type GoalRunProgress,
   goalRunProgressKey,
 } from '@/features/cowork/components/goals/goalRunProgress';
-import { selectCurrentSession, selectCurrentSessionSubagentActivity } from '@/features/cowork/coworkSelectors';
+import {
+  selectCurrentSession,
+  selectCurrentSessionExecutionStart,
+  selectCurrentSessionSubagentActivity,
+} from '@/features/cowork/coworkSelectors';
 import type { CoworkAttachmentPayload, CoworkSession } from '@/features/cowork/coworkTypes';
 import { subscribeRealtimeVoiceTimeline } from '@/features/speech/realtime/realtimeVoiceEvents';
 import type { JustDoChatElement } from '@/libs/openclaw-chat/components/justdo-chat';
@@ -286,6 +290,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     const engineReadyRef = useRef(engineReadiness.ready);
     engineReadyRef.current = engineReadiness.ready;
     const currentSession = useSelector(selectCurrentSession) as CoworkSession | null;
+    const executionStart = useSelector(selectCurrentSessionExecutionStart);
     const subagentActivity = useSelector(selectCurrentSessionSubagentActivity);
     const currentSessionId = currentSession?.id;
     const canOpenMcpApp = !currentSession?.external?.readOnly && !currentSession?.branchCreationPending;
@@ -1241,6 +1246,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           productSessionId={currentSessionId}
           className="flex-1 min-h-0"
           controller={controller}
+          executionStart={currentSession?.external?.readOnly ? undefined : executionStart ?? null}
           subagentActivity={subagentActivity?.sessionKey === canonicalSessionKey ? subagentActivity : undefined}
           assistantName={assistantName}
           workingDirectory={workingDirectory}

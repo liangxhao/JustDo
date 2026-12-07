@@ -53,6 +53,7 @@ test('shows retry backoff below the conversation and holds errors until the fina
   try {
     const chat = document.createElement('justdo-chat') as JustDoChatElement;
     chat.productSessionId = 'product';
+    chat.executionStart = null;
     chat.messages = [
       { role: 'user', content: 'Retry the saved task', __openclaw: { id: 'question' } },
       { role: 'assistant', content: error, errorMessage: error, stopReason: 'error',
@@ -85,6 +86,7 @@ test('shows retry backoff below the conversation and holds errors until the fina
     expect(retryDetail()?.textContent).toContain(i18nService.t('coworkProgressRetryCount').replace('{attempt}', '1'));
     expect(retryDetail()?.textContent).not.toContain('1/2');
     expect(retryDetail()?.textContent).toContain(i18nService.t('coworkProgressRetryIn').replace('{seconds}', '5'));
+    expect(root.querySelector('.chat-working-indicator__elapsed')).toBeNull();
     expect(retryDetail()?.getAttribute('aria-live')).toBe('off');
     await vi.advanceTimersByTimeAsync(1_000);
     await chat.updateComplete;

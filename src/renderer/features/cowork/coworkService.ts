@@ -30,6 +30,7 @@ import {
   dequeuePendingInteraction,
   enqueuePendingInteraction,
   moveSessionToGroup,
+  observeSessionExecutionStart,
   receiveSessionModelSelection,
   setConfig,
   setCurrentSession,
@@ -515,6 +516,7 @@ export class CoworkService {
       mainRunning: result.mainRunning,
       subagentRunning: result.subagentRunning,
       ...(result.subagentActivity ? { subagentActivity: result.subagentActivity } : {}),
+      ...(result.executionStart ? { executionStart: result.executionStart } : {}),
       running: result.running,
       revision: result.revision,
       ...(result.timing ? { timing: result.timing } : {}),
@@ -624,7 +626,12 @@ export class CoworkService {
         sessionId, binding: status.worktreeBinding, revision: status.revision,
       }));
     }
-    if (!status.known) return true;
+    if (!status.known) {
+      if (status.executionStart) {
+        store.dispatch(observeSessionExecutionStart({ sessionId, executionStart: status.executionStart }));
+      }
+      return true;
+    }
     this.advanceRuntimeActivityVersion(sessionId);
     store.dispatch(setSessionRuntimeSnapshot({ sessionId, snapshot: status }));
     return true;

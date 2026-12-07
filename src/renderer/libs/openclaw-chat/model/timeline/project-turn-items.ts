@@ -94,6 +94,8 @@ export interface WaitingTimelineItem {
   kind: 'waiting';
   key: string;
   startedAt?: number;
+  /** Null selects verified timing while no current native start is available. */
+  executionStartedAt?: number | null;
   stage?: RunProgressStage;
   labelKey?: 'coworkErrorRetryChecking' | 'coworkErrorRetryPreparing' | 'coworkWorkingSubtasksRunning';
   retry?: RunRetryProgress;
@@ -200,23 +202,24 @@ export function projectTurnItems(
   waitingStatus: WaitingStatusProjection | null = null,
   activity: RunActivity | null = null,
   subagentsRunning = false,
+  executionStartedAt?: number | null,
 ): ActiveTurnTimelineItem[] {
   const currentActivity = activity && (!turn || activity.runId === turn.runId) ? activity : null;
   const yieldedWaiting = currentActivity?.stage === 'waiting-continuation' && currentActivity.yielded === true;
   const subagentStatus: WaitingTimelineItem | undefined = subagentsRunning && !isAwaitingTurn && !yieldedWaiting
     ? { kind: 'waiting', key: 'waiting:subagents', labelKey: 'coworkWorkingSubtasksRunning' }
     : undefined;
-  const working: Omit<WaitingTimelineItem, 'kind' | 'key'> =
-    currentActivity
-      ? {
-          startedAt: currentActivity.startedAt,
-          stage: currentActivity.stage,
-          activity: currentActivity,
-          ...(subagentsRunning && currentActivity.stage === 'waiting-continuation' &&
-            !currentActivity.continuation?.waitingForSubtasks ? { labelKey: 'coworkWorkingSubtasksRunning' } : {}),
-          ...(waitingStatus ? { notice: waitingStatus } : {}),
-        }
-      : {};
+  const working: Omit<WaitingTimelineItem, 'kind' | 'key'> = {
+    ...(executionStartedAt !== undefined ? { executionStartedAt }
+      : currentActivity ? { startedAt: currentActivity.startedAt } : {}),
+    ...(currentActivity ? {
+      stage: currentActivity.stage,
+      activity: currentActivity,
+      ...(subagentsRunning && currentActivity.stage === 'waiting-continuation' &&
+        !currentActivity.continuation?.waitingForSubtasks ? { labelKey: 'coworkWorkingSubtasksRunning' } : {}),
+      ...(waitingStatus ? { notice: waitingStatus } : {}),
+    } : {}),
+  };
   if (!turn) {
     const pending = isAwaitingTurn || yieldedWaiting
       ? [{ kind: 'waiting' as const, key: 'waiting:pending-turn', ...working }]

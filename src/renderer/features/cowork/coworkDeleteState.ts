@@ -1,4 +1,4 @@
-import type { SessionSubagentActivity } from '@shared/cowork/sessionRun';
+import type { SessionExecutionStart, SessionSubagentActivity } from '@shared/cowork/sessionRun';
 
 type SessionLike = {
   id: string;
@@ -12,6 +12,7 @@ type CoworkDeleteStateShape = {
   currentSession: SessionLike | null;
   isStreaming: boolean;
   sessionMainRuntimeActivity?: Record<string, boolean>;
+  sessionExecutionStarts: Record<string, SessionExecutionStart>;
   sessionSubagentRuntimeActivity?: Record<string, SessionSubagentActivity>;
   sessionRuntimeActivity?: Record<string, boolean>;
   sessionRunTimings?: Record<string, unknown[]>;
@@ -24,6 +25,7 @@ export const removeSessionFromState = (state: CoworkDeleteStateShape, sessionId:
   if (state.sessionMainRuntimeActivity) {
     delete state.sessionMainRuntimeActivity[sessionId];
   }
+  delete state.sessionExecutionStarts[sessionId];
   if (state.sessionSubagentRuntimeActivity) delete state.sessionSubagentRuntimeActivity[sessionId];
   if (state.sessionRuntimeActivity) {
     delete state.sessionRuntimeActivity[sessionId];
@@ -49,6 +51,7 @@ export const removeSessionsFromState = (
     if (state.sessionMainRuntimeActivity) {
       delete state.sessionMainRuntimeActivity[sessionId];
     }
+    delete state.sessionExecutionStarts[sessionId];
     if (state.sessionSubagentRuntimeActivity) delete state.sessionSubagentRuntimeActivity[sessionId];
     if (state.sessionRuntimeActivity) {
       delete state.sessionRuntimeActivity[sessionId];

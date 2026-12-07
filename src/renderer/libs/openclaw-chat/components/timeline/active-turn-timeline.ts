@@ -54,7 +54,12 @@ import {
   toolOutcome,
   toolTarget,
 } from '../../model/tools/tool-presentation';
-import type { WaitingStatusKind, WaitingStatusProjection } from '../../model/turn/run-activity';
+import {
+  isUnconfirmedWaitingStatus,
+  RUN_STALL_NOTICE_MS,
+  type WaitingStatusKind,
+  type WaitingStatusProjection,
+} from '../../model/turn/run-activity';
 import { stripOpenClawLogHintText } from '../../pipeline/system-message-display';
 import { renderChatAvatar } from '../message/chat-avatar';
 import {
@@ -696,8 +701,15 @@ const waitingStatusKeys = {
   'probe-failed': 'coworkWaitingProbeFailed',
 } as const satisfies Record<WaitingStatusKind, string>;
 
-function waitingStatusLabel(status: WaitingStatusProjection): string {
-  return i18nService.t(waitingStatusKeys[status.kind]);
+const compactWaitingStatusKeys: Partial<Record<WaitingStatusKind, string>> = {
+  'slow-active': 'coworkWaitingSlowActiveCompact',
+  'long-wait': 'coworkWaitingLongCompact',
+  'response-paused': 'coworkWaitingResponsePausedCompact',
+};
+
+function waitingStatusLabel(status: WaitingStatusProjection, compact = false): string {
+  const key = compact ? compactWaitingStatusKeys[status.kind] : undefined;
+  return i18nService.t(key ?? waitingStatusKeys[status.kind]);
 }
 
 function renderWaitingStatus(status: WaitingStatusProjection): TemplateResult {
@@ -919,19 +931,32 @@ export function renderTimelineItem(
   }
   if (item.kind === 'waiting') {
     if (item.notice?.kind === 'outcome-unconfirmed') return renderWaitingStatus(item.notice);
+    const verifiedTiming = item.executionStartedAt !== undefined;
+    const unconfirmed = verifiedTiming && isUnconfirmedWaitingStatus(item.notice);
+    const startedAt = verifiedTiming ? item.executionStartedAt : item.startedAt;
+    const durationMs = startedAt == null || unconfirmed ? undefined : Math.max(0, now - startedAt);
+    const quietStartedAt = item.notice?.quietStartedAt;
+    const quietMs = verifiedTiming && durationMs !== undefined && quietStartedAt !== undefined
+      ? Math.max(0, now - quietStartedAt) : 0;
+    const waitingElapsed = quietMs >= RUN_STALL_NOTICE_MS
+      ? i18nService.t(item.notice?.kind === 'waiting-model' ? 'coworkProgressWaitElapsed' : 'coworkProgressNoUpdatesElapsed')
+          .replace('{duration}', formatActiveTurnDuration(quietMs, true))
+      : undefined;
     const retryAt = item.retry?.retryAt ?? item.activity?.retryAt;
     const labelKey = item.labelKey ?? (retryAt !== undefined && now >= retryAt
       ? 'coworkErrorRetryPreparing' : runProgressLabelKey(item.stage, item.activity));
     return renderReadingIndicatorGroup({
       showAvatar,
       assistantAvatar,
-      label: item.notice ? waitingStatusLabel(item.notice) : i18nService.t(labelKey),
-      detail: item.retry ? retryProgressDetail(item.retry, now) : runProgressDetail(item.activity, now),
+      label: item.notice ? waitingStatusLabel(item.notice, waitingElapsed !== undefined) : i18nService.t(labelKey),
+      detail: unconfirmed ? undefined : waitingElapsed ?? (item.retry
+        ? retryProgressDetail(item.retry, now) : runProgressDetail(item.activity, now, !verifiedTiming)),
       warning: item.notice?.tone === 'warning',
-      elapsed:
-        item.startedAt === undefined
-          ? undefined
-          : formatActiveTurnDuration(Math.max(0, now - item.startedAt)),
+      elapsed: durationMs === undefined || (waitingElapsed && quietMs === durationMs)
+        ? undefined
+        : verifiedTiming
+          ? i18nService.t('coworkProgressRunElapsed').replace('{duration}', formatActiveTurnDuration(durationMs, true))
+          : formatActiveTurnDuration(durationMs),
     });
   }
   if (item.kind === 'waiting-status') return renderWaitingStatus(item.status);

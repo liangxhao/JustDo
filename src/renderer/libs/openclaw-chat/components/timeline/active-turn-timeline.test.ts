@@ -239,7 +239,7 @@ describe('active turn timeline', () => {
       renderTimelineItem({
         kind: 'waiting-status',
         key: 'waiting-status:run-1:slow-active',
-        status: { kind: 'slow-active', tone: 'neutral', quietMs: 60_000 },
+        status: { kind: 'slow-active', tone: 'neutral', quietStartedAt: 1_000 },
       }),
     );
 
@@ -251,8 +251,8 @@ describe('active turn timeline', () => {
   });
 
   test.each([
-    ['zh', '正在重试…', '第 3 次重试', '5 秒后重试'],
-    ['en', 'Retrying…', 'Retry 3', 'Retrying in 5s'],
+    ['zh', '正在重试…', '第 3 次重试', '5s 后重试'],
+    ['en', 'Retrying…', 'Retry 3', 'Retry in 5s'],
   ] as const)('renders one neutral retry row with an ordinal and countdown in %s', (language, label, count, delay) => {
     const previousLanguage = i18nService.getLanguage();
     i18nService.setLanguage(language, { persist: false });

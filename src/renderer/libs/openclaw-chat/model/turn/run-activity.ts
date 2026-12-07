@@ -88,20 +88,17 @@ export function createRunActivity(runId: string, startedAt: number): RunActivity
   };
 }
 
-export type WaitingStatusKind =
-  | 'waiting-model'
-  | 'slow-active'
-  | 'long-wait'
-  | 'response-paused'
-  | 'outcome-unconfirmed'
-  | 'disconnected'
-  | 'reconnecting'
-  | 'probe-failed';
-
-export interface WaitingStatusProjection {
-  kind: WaitingStatusKind;
+export type WaitingStatusProjection = {
   tone: 'neutral' | 'warning';
-  quietMs: number;
+} & (
+  | { kind: 'waiting-model' | 'response-paused' | 'slow-active' | 'long-wait'; quietStartedAt: number }
+  | { kind: 'disconnected' | 'reconnecting' | 'probe-failed' | 'outcome-unconfirmed'; quietStartedAt?: never }
+);
+
+export type WaitingStatusKind = WaitingStatusProjection['kind'];
+
+export function isUnconfirmedWaitingStatus(status: WaitingStatusProjection | null | undefined): boolean {
+  return status != null && status.quietStartedAt === undefined;
 }
 
 export function normalizeRunRetryAttempt(value: unknown): number | undefined {
@@ -184,27 +181,21 @@ export function retainYieldedActivity(
 export function projectWaitingStatus(params: {
   activity: RunActivity | null;
   transportStatus: ChatTransportStatus;
+  quietStartedAfter?: number;
   now?: number;
 }): WaitingStatusProjection | null {
   const { activity, transportStatus } = params;
   // Initial preparation and the first handshake do not establish transport loss
   // or model silence. Keep the ordinary activity stage until connection evidence.
   if (!activity || transportStatus === 'connecting') return null;
-  const now = params.now ?? Date.now();
-  const quietSince = Math.max(
-    activity.lastModelActivityAt ?? activity.startedAt,
-    activity.stageChangedAt,
-  );
-  const quietMs = Math.max(0, now - quietSince);
-
   if (transportStatus === 'reconnecting') {
-    return { kind: 'reconnecting', tone: 'warning', quietMs };
+    return { kind: 'reconnecting', tone: 'warning' };
   }
   if (transportStatus === 'disconnected') {
-    return { kind: 'disconnected', tone: 'warning', quietMs };
+    return { kind: 'disconnected', tone: 'warning' };
   }
   if (activity.probeState === 'inactive') {
-    return { kind: 'outcome-unconfirmed', tone: 'neutral', quietMs };
+    return { kind: 'outcome-unconfirmed', tone: 'neutral' };
   }
   // A running tool is observable work, not evidence that the model is stalled.
   // Resume model-wait notices only after the last running tool settles.
@@ -216,23 +207,30 @@ export function projectWaitingStatus(params: {
     )
   )
     return null;
+  const now = params.now ?? Date.now();
+  const quietSince = Math.max(
+    activity.lastModelActivityAt ?? activity.startedAt,
+    activity.stageChangedAt,
+    params.quietStartedAfter ?? 0,
+  );
+  const quietMs = Math.max(0, now - quietSince);
   const confirmationFresh =
     activity.activeRunConfirmedAt !== null &&
     now - activity.activeRunConfirmedAt <= RUN_CONFIRMATION_FRESH_MS;
   if (quietMs < RUN_STALL_NOTICE_MS) return null;
   if (activity.probeState === 'failed') {
-    return { kind: 'probe-failed', tone: 'neutral', quietMs };
+    return { kind: 'probe-failed', tone: 'neutral' };
   }
   if (activity.stage === 'preparing') return null;
   if (quietMs >= RUN_LONG_NOTICE_MS && confirmationFresh) {
-    return { kind: 'long-wait', tone: 'warning', quietMs };
+    return { kind: 'long-wait', tone: 'warning', quietStartedAt: quietSince };
   }
   if (quietMs >= RUN_SLOW_NOTICE_MS && confirmationFresh) {
-    return { kind: 'slow-active', tone: 'neutral', quietMs };
+    return { kind: 'slow-active', tone: 'neutral', quietStartedAt: quietSince };
   }
   return {
     kind: activity.stage === 'responding' ? 'response-paused' : 'waiting-model',
     tone: 'neutral',
-    quietMs,
+    quietStartedAt: quietSince,
   };
 }

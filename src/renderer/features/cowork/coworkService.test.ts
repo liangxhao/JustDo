@@ -1076,6 +1076,42 @@ describe('cowork runtime activity reconciliation', () => {
     expect(store.getState().cowork.sessionRuntimeActivity[sessionId]).toBe(true);
   });
 
+  test('updates verified start evidence during reconnect without applying unconfirmed execution status', async () => {
+    const sessionId = 'runtime-execution-start-session';
+    const executionStart = { runId: 'native-run', nativeSessionId: 'physical-session', startedAt: 1_000, verifiedAt: 2_000 };
+    const reverifiedStart = { ...executionStart, verifiedAt: 3_000 };
+    const running = { success: true, known: true, mainRunning: true, subagentRunning: false, running: true };
+    const unconfirmed = { ...running, known: false, mainRunning: false, running: false };
+    const getSessionRuntimeStatus = vi.fn()
+      .mockResolvedValueOnce({ ...running, revision: 1, rootRunId: executionStart.runId, executionStart })
+      .mockResolvedValueOnce({
+        ...unconfirmed, revision: 2, executionStart: reverifiedStart,
+        timing: { id: 'unconfirmed-receipt', sessionId, clientTurnId: 'old-input', startedAt: 500, state: 'failed' },
+      })
+      .mockResolvedValueOnce({ ...unconfirmed, revision: 3, executionStart })
+      .mockResolvedValueOnce({ ...unconfirmed, revision: 4 })
+      .mockResolvedValueOnce({ ...running, revision: 5, rootRunId: 'successor-run' });
+    vi.stubGlobal('window', { electron: { cowork: { getSessionRuntimeStatus } } });
+
+    await coworkService.refreshSessionRuntimeActivity(sessionId);
+    expect(store.getState().cowork.sessionExecutionStarts[sessionId]).toEqual(executionStart);
+
+    await coworkService.refreshSessionRuntimeActivity(sessionId);
+    expect(store.getState().cowork.sessionExecutionStarts[sessionId]).toEqual(reverifiedStart);
+    expect(store.getState().cowork.sessionMainRuntimeActivity[sessionId]).toBe(true);
+    expect(store.getState().cowork.sessionRunTimings[sessionId]).toBeUndefined();
+
+    await coworkService.refreshSessionRuntimeActivity(sessionId);
+    expect(store.getState().cowork.sessionExecutionStarts[sessionId]).toEqual(reverifiedStart);
+
+    await coworkService.refreshSessionRuntimeActivity(sessionId);
+    expect(store.getState().cowork.sessionExecutionStarts[sessionId]).toEqual(reverifiedStart);
+
+    await coworkService.refreshSessionRuntimeActivity(sessionId);
+    expect(store.getState().cowork.sessionExecutionStarts[sessionId]).toBeUndefined();
+    expect(store.getState().cowork.sessionMainRuntimeActivity[sessionId]).toBe(true);
+  });
+
   test('ignores an idle response that started before a new user run', async () => {
     const sessionId = 'runtime-begin-race-session';
     let resolveStatus:

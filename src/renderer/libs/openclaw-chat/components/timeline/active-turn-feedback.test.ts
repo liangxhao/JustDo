@@ -3,6 +3,7 @@ import { PRODUCT_NAME } from '@shared/productMetadata';
 import { nothing, render } from 'lit';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { createRunActivity } from '@/libs/openclaw-chat/model/turn/run-activity';
 import { i18nService } from '@/services/i18n';
 
 import { chatStyles } from '../justdo-chat.styles';
@@ -98,7 +99,7 @@ test('updates the working stage and timer without announcing every elapsed tick'
       kind: 'waiting',
       key: 'waiting:run-1',
       stage: 'responding',
-      notice: { kind: 'reconnecting', tone: 'warning', quietMs: 30000 },
+      notice: { kind: 'reconnecting', tone: 'warning' },
     }),
     document.body,
   );
@@ -144,4 +145,35 @@ test('updates the working stage and timer without announcing every elapsed tick'
   expect(document.querySelector('[role="status"]')?.textContent).toBe(
     i18nService.t('coworkWorkingResponding'),
   );
+});
+
+test('shows native retry countdown beside verified elapsed time until the deadline', () => {
+  const activity = { ...createRunActivity('native-run', 1_000), stage: 'retrying',
+    retryAttempt: 2, retryAt: 139_000 } as const;
+  const timer = { kind: 'waiting', key: 'retry', stage: 'retrying', executionStartedAt: 1_000,
+    activity } as const;
+  render(renderTimelineItem(timer, 131_000), document.body);
+  const elapsed = document.querySelector('.chat-working-indicator__elapsed');
+  const detail = document.querySelector('.chat-working-indicator__detail');
+  expect(elapsed?.textContent).toBe(i18nService.t('coworkProgressRunElapsed').replace('{duration}', '2m10s'));
+  const ordinal = i18nService.t('coworkProgressRetryCount').replace('{attempt}', '2');
+  expect(detail?.textContent).toBe(`${ordinal} · ${i18nService.t('coworkProgressRetryIn').replace('{seconds}', '8')}`);
+  expect(elapsed?.getAttribute('aria-live')).toBe('off');
+  expect(detail?.getAttribute('aria-live')).toBe('off');
+
+  render(renderTimelineItem(timer, activity.retryAt), document.body);
+  expect(elapsed?.textContent).toBe(i18nService.t('coworkProgressRunElapsed').replace('{duration}', '2m18s'));
+  expect(detail?.textContent).toBe(ordinal);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(i18nService.t('coworkErrorRetryPreparing'));
+});
+
+test('combines waiting and elapsed when they use the same exact start', () => {
+  render(renderTimelineItem({
+    kind: 'waiting', key: 'same-start', executionStartedAt: 1_000, stage: 'waiting-model',
+    notice: { kind: 'waiting-model', tone: 'neutral', quietStartedAt: 1_000 },
+  }, 21_000), document.body);
+
+  expect(document.querySelector('.chat-working-indicator__elapsed')).toBeNull();
+  expect(document.querySelector('.chat-working-indicator__detail')?.textContent)
+    .toBe(i18nService.t('coworkProgressWaitElapsed').replace('{duration}', '20s'));
 });

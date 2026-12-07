@@ -54,6 +54,15 @@ export interface SessionSubagentActivity {
   running: boolean;
 }
 
+/** The native execution start projected from an exactly identified active run. */
+export interface SessionExecutionStart {
+  runId: string;
+  nativeSessionId: string;
+  startedAt: number;
+  /** Time when Main verified the start against the current native run. */
+  verifiedAt: number;
+}
+
 export interface SessionRuntimeActivity {
   known: boolean;
   mainRunning: boolean;
@@ -62,6 +71,8 @@ export interface SessionRuntimeActivity {
   subagentActivity?: SessionSubagentActivity;
   running: boolean;
   rootRunId?: string;
+  /** Presentation evidence can be available while Main still owns unresolved custody. */
+  executionStart?: SessionExecutionStart;
   worktreeBinding?: SessionWorktreeBinding;
 }
 

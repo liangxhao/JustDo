@@ -197,6 +197,9 @@ describe('ordinary submission while a prior receipt is open', () => {
       });
       await expect(readStatus({}, sessionId)).resolves.toMatchObject({
         success: true, rootRunId: 'next-input', timing: { id: followUp.id, rootRunId: 'next-input' },
+        executionStart: {
+          runId: 'next-input', nativeSessionId: f.physicalId, startedAt: 100, verifiedAt: expect.any(Number),
+        },
       });
       f.seam.handleGatewayEvent({
         event: 'agent',
@@ -204,6 +207,7 @@ describe('ordinary submission while a prior receipt is open', () => {
           phase: 'end', executionSettled: true, startedAt: 100, endedAt: 2_600,
         } },
       });
+      await expect(readStatus({}, sessionId)).resolves.not.toHaveProperty('executionStart');
       f.seam.handleGatewayEvent({
         event: 'chat', payload: { sessionKey: f.key, sessionId: f.physicalId, runId: 'next-input', state: 'final' },
       });

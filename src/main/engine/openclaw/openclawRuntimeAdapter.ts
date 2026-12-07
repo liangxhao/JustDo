@@ -3895,15 +3895,45 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     );
   }
 
-  getSessionRuntimeStatus(
+  async getSessionRuntimeStatus(
     sessionId: string,
     options?: CoworkRuntimeStatusOptions,
   ): Promise<SessionRuntimeStatus> {
-    return runtimeSessionStatus.getSessionRuntimeStatus.call(
+    const status = await runtimeSessionStatus.getSessionRuntimeStatus.call(
       this.runtimeSessionStatusContext,
       sessionId,
       options,
     );
+    if (!this.gatewayClient || this.unknownSessionRuns.has(sessionId) ||
+        this.terminalLifecycleSessionIds.has(sessionId)) return status;
+
+    const turn = this.activeTurns.get(sessionId);
+    const start = turn?.executionStart;
+    if (!start || start.runId !== turn.runId ||
+        start.gatewaySessionId !== turn.gatewaySessionId ||
+        start.gatewayLifecycleGeneration !== this.engineManager.getGatewayLifecycleGeneration()) return status;
+
+    if (this.disconnectedSessionIds.has(sessionId)) {
+      // The current roster can prove a presentation clock while Main still retains
+      // disconnected custody for settlement. Connection changes retire the cached roster.
+      const snapshot = this.runtimeSessionSnapshot;
+      if (!snapshot?.known || snapshot.observedAt === undefined || snapshot.observedAt < start.startedAt ||
+          !snapshot.sessions.some(row => row.key === turn.sessionKey && row.sessionId === start.gatewaySessionId &&
+            row.hasActiveRun === true && Array.isArray(row.activeRunIds) && row.activeRunIds.includes(turn.runId)))
+        return status;
+    } else if (!status.known || !status.mainRunning || status.rootRunId !== turn.runId) {
+      return status;
+    }
+
+    return {
+      ...status,
+      executionStart: {
+        runId: start.runId,
+        nativeSessionId: start.gatewaySessionId,
+        startedAt: start.startedAt,
+        verifiedAt: Date.now(),
+      },
+    };
   }
 
   getSessionRuntimeStatuses(

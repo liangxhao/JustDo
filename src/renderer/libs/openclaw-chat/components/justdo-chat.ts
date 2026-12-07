@@ -7,7 +7,7 @@
  * 2. Via a ChatController reference (controller property)
  */
 import { AutomaticErrorRetryPhase } from '@shared/cowork/automaticErrorRetry';
-import type { SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
+import type { SessionExecutionStart, SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
 import { ArtifactRpcMethod } from '@shared/openclaw/artifacts';
 import { EnginePhase, type OpenClawEngineStatus } from '@shared/openclaw/engineStatus';
 import { McpAppEvent } from '@shared/plugins/mcpApps';
@@ -140,7 +140,7 @@ import {
   readFailedRunMessageTimestamp,
   withFailureDetailsForDisplay,
 } from '@/libs/openclaw-chat/model/turn/failed-run-message';
-import { projectWaitingStatus } from '@/libs/openclaw-chat/model/turn/run-activity';
+import { isUnconfirmedWaitingStatus, projectWaitingStatus } from '@/libs/openclaw-chat/model/turn/run-activity';
 import {
   isRetryFailureTurn,
   projectRetryFailureMessages,
@@ -310,6 +310,10 @@ export class JustDoChatElement extends LitElement {
 
   @property({ attribute: false })
   declare subagentActivity: SessionSubagentActivity | undefined;
+
+  /** Null selects verified desktop timing while a current execution start is unavailable. */
+  @property({ attribute: false })
+  declare executionStart: SessionExecutionStart | null | undefined;
 
   @property({ type: String, attribute: false })
   declare assistantName: string;
@@ -1032,19 +1036,28 @@ export class JustDoChatElement extends LitElement {
 
     if (ctrl || activeTurn) {
       const historyTimeline = getHistoryTimeline();
-      const nativeTimeline = this.projectActiveTimeline(
+      const { items: nativeTimeline, executionStartedAt, waitingStatus } = this.projectActiveTimeline(
         projectLiveTurnAfterSteering(activeTurn, this.steeringHistoryOwners, historyTimeline),
       );
       const waitingRow = nativeTimeline.find(item => item.kind === 'waiting');
       const waitingLabel = waitingRow?.labelKey ?? (waitingRow?.stage === 'waiting-continuation'
         ? runProgressLabelKey(waitingRow.stage, waitingRow.activity)
         : undefined);
-      const retryWaiting = projectRetryWaitingItem(retryProgress, activeTurn, nativeTimeline,
-        checkingHydration && (sourceActiveTurn !== null ||
-          !nativeTimeline.some(item => item.kind === 'waiting')));
-      this.retryCountdownAt = retryWaiting?.retry?.retryAt;
-      const activeTimeline = retryWaiting
-        ? [...nativeTimeline.filter(item => item.kind !== 'waiting' && item.kind !== 'waiting-status'), retryWaiting]
+      const retryWaiting = executionStartedAt !== undefined && isUnconfirmedWaitingStatus(waitingStatus)
+        ? undefined
+        : projectRetryWaitingItem(retryProgress, activeTurn, nativeTimeline,
+            checkingHydration && (sourceActiveTurn !== null ||
+              !nativeTimeline.some(item => item.kind === 'waiting')));
+      const transportStatus = ctrl?.state.transportStatus;
+      const connectionWaiting: ActiveTurnTimelineItem | undefined = executionStartedAt !== undefined && !waitingStatus &&
+        (retryWaiting || ctrl?.state.chatSending || activeTurn?.status === 'running') &&
+        (transportStatus === 'disconnected' || transportStatus === 'reconnecting')
+        ? { kind: 'waiting-status', key: 'waiting-status:connection', status: { kind: transportStatus, tone: 'warning' } }
+        : undefined;
+      const replacingWaiting = connectionWaiting ?? retryWaiting;
+      this.retryCountdownAt = connectionWaiting ? undefined : retryWaiting?.retry?.retryAt;
+      const activeTimeline = replacingWaiting
+        ? [...nativeTimeline.filter(item => item.kind !== 'waiting' && item.kind !== 'waiting-status'), replacingWaiting]
         : nativeTimeline;
       traceTimelineProjection(
         ctrl?.state.sessionKey ?? activeTurn?.sessionKey ?? '',
@@ -1073,6 +1086,10 @@ export class JustDoChatElement extends LitElement {
             : readCommittedUserInputKey(receiptAnchor) === `${currentRunTiming.clientTurnId}:user`)))
         ? currentRunTiming : null;
       const activeFooterTiming = selectActiveTurnTiming(liveTiming, receipt) ?? trailingReceipt;
+      const footerRunId = activeFooterTiming && ('runId' in activeFooterTiming
+        ? activeFooterTiming.runId : activeFooterTiming.rootRunId ?? activeFooterTiming.clientTurnId);
+      const footerExecutionStartedAt = executionStartedAt === undefined ? undefined
+        : replacingWaiting || footerRunId !== this.executionStart?.runId ? null : executionStartedAt;
       const footerReceipt = receipt ?? trailingReceipt;
       const historyOwnsFooter = footerReceipt && footerReceipt.state !== 'running' && historyTimeline.some(item =>
         item.kind === 'history-message' && item.runReceiptId === footerReceipt.id,
@@ -1081,7 +1098,7 @@ export class JustDoChatElement extends LitElement {
         (!activeTurn || !hiddenActiveFailureRuns.has(activeTurn.runId)) &&
         (activeTimeline.length > 0 || trailingReceipt ||
           (liveTiming?.status === 'running' && pendingMessage !== null))
-          ? projectActiveTurnFooter(activeFooterTiming)
+          ? projectActiveTurnFooter(activeFooterTiming, Date.now(), footerExecutionStartedAt)
           : null;
       const activeTurnFooter = historyOwnsFooter ? null : projectedFooter;
       const acpProgress = suppressAlreadyPresentedAcpTools(
@@ -1215,7 +1232,7 @@ export class JustDoChatElement extends LitElement {
                           messages,
                           activeFooterTiming,
                           activeTimeline.some(
-                            item => item.kind === 'waiting' && item.startedAt !== undefined,
+                            item => item.kind === 'waiting' && (item.startedAt !== undefined || item.executionStartedAt != null),
                           ),
                         )}
                       </footer>
@@ -2705,8 +2722,9 @@ export class JustDoChatElement extends LitElement {
       completedDateCandidate && Number.isFinite(completedDateCandidate.getTime())
         ? completedDateCandidate
         : null;
+    const compact = details.running && this.executionStart !== undefined;
     const durationKey = details.running
-      ? 'coworkRunWorkingDuration'
+      ? (compact ? 'coworkProgressRunElapsed' : 'coworkRunWorkingDuration')
       : details.status === 'failed'
         ? 'coworkRunFailedDuration'
         : details.status === 'aborted'
@@ -2716,7 +2734,7 @@ export class JustDoChatElement extends LitElement {
       typeof details.durationMs === 'number' && Number.isFinite(details.durationMs)
         ? i18nService
             .t(durationKey)
-            .replace('{duration}', formatActiveTurnDuration(details.durationMs))
+            .replace('{duration}', formatActiveTurnDuration(details.durationMs, compact))
         : '';
     if (!model && !completedDate && !durationLabel) return nothing;
     return html`
@@ -3334,22 +3352,41 @@ export class JustDoChatElement extends LitElement {
 
   private projectActiveTimeline(turn: AssistantTurn | null) {
     const chat = this._controller?.state;
+    const runId = turn ? (turn.status === 'running' ? turn.runId : null) : chat?.chatSending ? chat.chatRunId : null;
+    const start = this.executionStart;
+    const activity = chat?.runActivity ?? null;
+    const currentActivity = start === undefined || activity?.runId === runId || (runId === null && activity?.yielded)
+      ? activity : null;
+    // Require Main's verification for this connection and the displayed native run.
+    const verifiedStart = start && start.runId === runId && chat?.connected && chat.transportStatus === 'connected' &&
+      start.nativeSessionId === chat.currentSessionId && (!turn || turn.sessionId === start.nativeSessionId) &&
+      chat.gatewayConnectedAt !== null && start.verifiedAt > chat.gatewayConnectedAt
+      ? start.startedAt : undefined;
     const waitingStatus = chat
       ? projectWaitingStatus({
-          activity: chat.runActivity,
+          activity: currentActivity,
           transportStatus: chat.transportStatus,
+          quietStartedAfter: start !== undefined && chat.gatewayConnectedAt !== null
+            ? Math.max(verifiedStart ?? 0, chat.gatewayConnectedAt) : undefined,
         })
       : null;
+    const executionStartedAt = start === undefined ? undefined
+      : isUnconfirmedWaitingStatus(waitingStatus) ? null : verifiedStart ?? null;
     const childActivity = this.subagentActivity;
-    return projectTurnItems(
-      turn,
-      chat?.chatSending ?? this.isStreaming,
+    return {
       waitingStatus,
-      chat?.runActivity ?? null,
-      chat?.connected === true && chat.gatewayConnectedAt !== null && childActivity?.running === true &&
-        childActivity.sessionKey === chat.sessionKey && childActivity.sessionId === chat.currentSessionId &&
-        childActivity.observedAt > chat.gatewayConnectedAt,
-    );
+      executionStartedAt,
+      items: projectTurnItems(
+        turn,
+        chat?.chatSending ?? this.isStreaming,
+        waitingStatus,
+        currentActivity,
+        chat?.connected === true && chat.gatewayConnectedAt !== null && childActivity?.running === true &&
+          childActivity.sessionKey === chat.sessionKey && childActivity.sessionId === chat.currentSessionId &&
+          childActivity.observedAt > chat.gatewayConnectedAt,
+        executionStartedAt,
+      ),
+    };
   }
 
   private renderItem(

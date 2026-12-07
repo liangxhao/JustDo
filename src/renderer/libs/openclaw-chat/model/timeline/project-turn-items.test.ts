@@ -152,7 +152,7 @@ describe('projectTurnItems', () => {
     const stalled = projectTurnItems(
       active,
       true,
-      { kind: 'slow-active', tone: 'neutral', quietMs: 60_000 },
+      { kind: 'slow-active', tone: 'neutral', quietStartedAt: 1_000 },
       activity,
     );
     expect(stalled.map(row => row.kind)).toEqual(['content', 'waiting']);
@@ -192,7 +192,7 @@ describe('projectTurnItems', () => {
     const result = projectTurnItems(null, true, {
       kind: 'waiting-model',
       tone: 'neutral',
-      quietMs: 20_000,
+      quietStartedAt: 1_000,
     });
 
     expect(result.map(entry => entry.kind)).toEqual(['waiting', 'waiting-status']);
@@ -202,7 +202,7 @@ describe('projectTurnItems', () => {
     const result = projectTurnItems(
       turn([item('content-1', 'content', 'running', { text: 'partial response' })]),
       true,
-      { kind: 'slow-active', tone: 'neutral', quietMs: 60_000 },
+      { kind: 'slow-active', tone: 'neutral', quietStartedAt: 1_000 },
     );
 
     expect(result.map(entry => entry.kind)).toEqual(['content', 'waiting-status']);

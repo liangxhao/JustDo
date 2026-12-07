@@ -76,6 +76,7 @@ export function resolveActiveTurnModel(
 export function projectActiveTurnFooter(
   turn: ActiveDisplayTiming | SessionRunTiming | null,
   now = Date.now(),
+  executionStartedAt?: number | null,
 ): ActiveTurnFooter | null {
   if (!turn) return null;
   const running = 'state' in turn ? turn.state === 'running' : turn.status === 'running';
@@ -89,7 +90,8 @@ export function projectActiveTurnFooter(
           : turn.status;
   const execution = turn.executionTiming;
   const completedAt = running ? null : execution?.endedAt ?? ('state' in turn ? null : turn.endedAt ?? null);
-  const durationMs = running ? Math.max(0, now - turn.startedAt)
+  const startedAt = executionStartedAt === undefined ? turn.startedAt : executionStartedAt;
+  const durationMs = running ? (startedAt === null ? undefined : Math.max(0, now - startedAt))
     : execution ? execution.endedAt - execution.startedAt : undefined;
   return {
     completedAt,
@@ -117,16 +119,16 @@ export function formatActiveTurnTimestamp(date: Date): string {
   return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
 }
 
-export function formatActiveTurnDuration(durationMs: number): string {
+export function formatActiveTurnDuration(durationMs: number, compact = false): string {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1_000));
   const hours = Math.floor(totalSeconds / 3_600);
   const minutes = Math.floor((totalSeconds % 3_600) / 60);
   const seconds = totalSeconds % 60;
   return [
     hours > 0 ? `${hours}h` : '',
-    minutes > 0 || hours > 0 ? `${minutes}m` : '',
-    `${seconds}s`,
+    minutes > 0 || hours > 0 ? `${compact && hours > 0 ? String(minutes).padStart(2, '0') : minutes}m` : '',
+    `${compact && totalSeconds >= 60 ? String(seconds).padStart(2, '0') : seconds}s`,
   ]
     .filter(Boolean)
-    .join(' ');
+    .join(compact ? '' : ' ');
 }

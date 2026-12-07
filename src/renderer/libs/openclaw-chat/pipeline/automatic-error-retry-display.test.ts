@@ -48,7 +48,7 @@ describe('automatic error retry display projection', () => {
     ]) expect(hasExactFinalRetryTiming('product', run, [different])).toBe(false);
   });
 
-  it('hands the waiting row to the exact retry successor when its native progress starts', () => {
+  it('hands the waiting row to the exact retry successor when its native execution starts or reports progress', () => {
     const run = {
       chainId: 'chain', attempt: 0, maxContinuations: 2, runId: 'original', clientTurnId: 'original',
       sessionKey: 'session-key', nativeSessionId: 'native-session', lifecycleRevision: 'revision',
@@ -70,6 +70,10 @@ describe('automatic error retry display projection', () => {
 
     expect(projectRetryWaitingItem(presentation, turn, [waiting('original')], false))
       .toMatchObject({ labelKey: 'coworkErrorRetryPreparing', retry: { retryAttempt: 1 } });
+    const starting = { ...waiting('successor'), activity: createRunActivity('successor', 1), executionStartedAt: null };
+    expect(projectRetryWaitingItem(presentation, turn, [starting], false))
+      .toMatchObject({ labelKey: 'coworkErrorRetryPreparing', retry: { retryAttempt: 1 } });
+    expect(projectRetryWaitingItem(presentation, turn, [{ ...starting, executionStartedAt: 2 }], false)).toBeUndefined();
     expect(projectRetryWaitingItem(presentation, turn, [waiting('successor')], false)).toBeUndefined();
     const uncertain = { ...presentation, phase: Phase.Unknown };
     expect(projectRetryWaitingItem(uncertain, turn, [waiting('successor')], false)).toBeUndefined();

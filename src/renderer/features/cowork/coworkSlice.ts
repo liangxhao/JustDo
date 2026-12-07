@@ -5,6 +5,7 @@ import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRete
 import type { SessionDirectoryEntry } from '@shared/cowork/sessionDirectory';
 import { DEFAULT_MAX_GOAL_CONTINUATION_TURNS } from '@shared/cowork/sessionGoal';
 import type {
+  SessionExecutionStart,
   SessionRuntimeSnapshot,
   SessionRunTiming,
   SessionSubagentActivity,
@@ -57,6 +58,7 @@ interface CoworkState {
   isCoworkActive: boolean;
   isStreaming: boolean;
   sessionMainRuntimeActivity: Record<string, boolean>;
+  sessionExecutionStarts: Record<string, SessionExecutionStart>;
   sessionSubagentRuntimeActivity: Record<string, SessionSubagentActivity>;
   sessionRuntimeActivity: Record<string, boolean>;
   sessionWorktreeBindings: Record<string, SessionWorktreeBinding & { revision: number }>;
@@ -93,6 +95,7 @@ const initialState: CoworkState = {
   isCoworkActive: false,
   isStreaming: false,
   sessionMainRuntimeActivity: {},
+  sessionExecutionStarts: {},
   sessionSubagentRuntimeActivity: {},
   sessionRuntimeActivity: {},
   sessionWorktreeBindings: {},
@@ -126,6 +129,17 @@ const markSessionUnread = (state: CoworkState, sessionId: string) => {
   if (state.currentSessionId === sessionId) return;
   if (state.unreadSessionIds.includes(sessionId)) return;
   state.unreadSessionIds.push(sessionId);
+};
+
+const recordSessionExecutionStart = (
+  state: CoworkState,
+  sessionId: string,
+  executionStart: SessionExecutionStart,
+) => {
+  const previous = state.sessionExecutionStarts[sessionId];
+  if (!previous || executionStart.verifiedAt > previous.verifiedAt) {
+    state.sessionExecutionStarts[sessionId] = executionStart;
+  }
 };
 
 const clearSessionModelSelectionState = (state: CoworkState, sessionId: string) => {
@@ -201,6 +215,9 @@ const coworkSlice = createSlice({
       }
       for (const id of Object.keys(state.sessionSubagentRuntimeActivity)) {
         if (!directory.has(id) && id !== state.currentSessionId) delete state.sessionSubagentRuntimeActivity[id];
+      }
+      for (const id of Object.keys(state.sessionExecutionStarts)) {
+        if (!directory.has(id) && id !== state.currentSessionId) delete state.sessionExecutionStarts[id];
       }
       state.sessions = state.sessions
         .filter(session => directory.has(session.id))
@@ -331,6 +348,7 @@ const coworkSlice = createSlice({
         state.sessionMainRuntimeActivity[sessionId] = true;
       } else {
         delete state.sessionMainRuntimeActivity[sessionId];
+        delete state.sessionExecutionStarts[sessionId];
       }
       if (state.currentSessionId === sessionId) {
         state.isStreaming = running;
@@ -650,11 +668,26 @@ const coworkSlice = createSlice({
       }
     },
 
+    observeSessionExecutionStart(
+      state,
+      action: PayloadAction<{ sessionId: string; executionStart: SessionExecutionStart }>,
+    ) {
+      const { sessionId, executionStart } = action.payload;
+      recordSessionExecutionStart(state, sessionId, executionStart);
+    },
+
     setSessionRuntimeSnapshot(
       state,
       action: PayloadAction<{ sessionId: string; snapshot: SessionRuntimeSnapshot }>,
     ) {
       const { sessionId, snapshot } = action.payload;
+      if (snapshot.known) {
+        if (snapshot.mainRunning && snapshot.executionStart) {
+          recordSessionExecutionStart(state, sessionId, snapshot.executionStart);
+        } else {
+          delete state.sessionExecutionStarts[sessionId];
+        }
+      }
       const childActivity = snapshot.subagentActivity;
       const previousChildActivity = state.sessionSubagentRuntimeActivity[sessionId];
       if (childActivity && (!previousChildActivity || childActivity.observedAt > previousChildActivity.observedAt)) {
@@ -1018,6 +1051,7 @@ export const {
   setCurrentSession,
   setSessionMainRuntimeActivity,
   setSessionRuntimeActivity,
+  observeSessionExecutionStart,
   setSessionRuntimeSnapshot,
   setSessionWorktreeBinding,
   setSessionRunTimings,
