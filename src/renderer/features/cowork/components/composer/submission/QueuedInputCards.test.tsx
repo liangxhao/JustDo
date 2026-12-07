@@ -73,6 +73,7 @@ test('shows steering before native confirmation and guides only the confirmed se
 
   expect(steer).toHaveBeenCalledExactlyOnceWith('selected', false);
   expect(withdraw).not.toHaveBeenCalled();
+  expect(screen.getByText(i18nService.t('coworkQueueSending'))).toBeTruthy();
   expect(selectedWithdraw.disabled).toBe(true);
   expect(otherWithdraw.disabled).toBe(false);
   finish();

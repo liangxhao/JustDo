@@ -84,8 +84,10 @@ import {
   readReplyHistoryOwner,
 } from '@/libs/openclaw-chat/model/history/assistant-history-handoff';
 import {
+  projectLiveTurnAfterSteering,
   projectPersistedMessagesForActiveTurn,
   readMessageFollowingActiveTurn,
+  readSteeringHistoryOwners,
 } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '@/libs/openclaw-chat/model/history/session-message-apply';
 import { planImplementationEntryIds } from '@/libs/openclaw-chat/model/history/transcript-identity';
@@ -464,6 +466,7 @@ export class JustDoChatElement extends LitElement {
   private projectedActiveHistorySource: GatewayMessage[] | null = null;
   private projectedActiveTurnKey = '';
   private projectedActiveMessages: GatewayMessage[] = [];
+  private steeringHistoryOwners: ReturnType<typeof readSteeringHistoryOwners> = null;
   private projectedFollowingMessageId: string | null = null;
   private peerFilteredHistory = new WeakMap<GatewayMessage[], GatewayMessage[]>();
   private peerPerspectiveHistory = new WeakMap<GatewayMessage[], GatewayMessage[]>();
@@ -897,14 +900,16 @@ export class JustDoChatElement extends LitElement {
     const activeTurn = projectRetryFailureTurn(
       withFailureDetailsForDisplay(sourceActiveTurn, sourcePersistedMessages), hiddenActiveFailureRuns,
     );
-    const replyOwner = readReplyHistoryOwner(readLatestLiveAssistantReply(sourceActiveTurn));
+    const latestLiveReply = readLatestLiveAssistantReply(sourceActiveTurn);
+    const replyOwner = readReplyHistoryOwner(latestLiveReply);
+    const fallbackReply = latestLiveReply?.chatFallback && !replyOwner;
     let pendingMessage = (ctrl?.state.pendingUserMessage as GatewayMessage | null) ?? null;
     const compactionOwners =
       activeTurn?.items
         .filter(item => item.type === 'compaction')
         .map(item => [item.eventId, item.historyEntryId, item.message?.__openclaw?.id]) ?? [];
     const activeTurnHistoryKey = activeTurn
-      ? `${activeTurn.runId}:${JSON.stringify(replyOwner ?? null)}:${activeTurn.status}:${[...activeTurn.toolById.keys()].join(
+      ? `${activeTurn.runId}:${JSON.stringify(replyOwner ?? null)}:${fallbackReply ? 'fallback' : ''}:${activeTurn.status}:${[...activeTurn.toolById.keys()].join(
           ',',
         )}:${pendingMessage === null ? 'settled' : 'pending'}:${JSON.stringify(compactionOwners)}:${JSON.stringify(
           sourceActiveTurn?.items.filter(item => item.type === 'terminal').map(item => item.message),
@@ -919,12 +924,16 @@ export class JustDoChatElement extends LitElement {
       this.projectedFollowingMessageId = sourceActiveTurn
         ? readMessageFollowingActiveTurn(activePersistedMessages, sourceActiveTurn.runId, replyOwner)
         : null;
+      this.steeringHistoryOwners = sourceActiveTurn
+        ? readSteeringHistoryOwners(activePersistedMessages, sourceActiveTurn.runId)
+        : null;
       this.projectedActiveMessages = projectPersistedMessagesForActiveTurn(
         activePersistedMessages,
         sourceActiveTurn,
         pendingMessage,
         activeTurn,
         replyOwner,
+        this.steeringHistoryOwners,
       );
     }
     let messages = this.projectedActiveMessages;
@@ -1011,7 +1020,10 @@ export class JustDoChatElement extends LitElement {
         },
         () => this.historyProcessIdentity.reconcile(
           coalesceAdjacentProcessSummaries(
-            projectPersistedTimeline(messages, persistedRunTimings, { groupLiveToolFamilies: true }),
+            projectPersistedTimeline(messages, persistedRunTimings, {
+              groupLiveToolFamilies: true,
+              liveSteeringTurn: this.steeringHistoryOwners ? activeTurn ?? undefined : undefined,
+            }),
           ),
           JSON.stringify([ctrl?.state.sessionKey ?? '', ctrl?.state.currentSessionId ?? null,
             ctrl?.state.transcript.historyGeneration ?? 0, ctrl?.state.client?.generation ?? 0]),
@@ -1020,7 +1032,9 @@ export class JustDoChatElement extends LitElement {
 
     if (ctrl || activeTurn) {
       const historyTimeline = getHistoryTimeline();
-      const nativeTimeline = this.projectActiveTimeline(activeTurn);
+      const nativeTimeline = this.projectActiveTimeline(
+        projectLiveTurnAfterSteering(activeTurn, this.steeringHistoryOwners, historyTimeline),
+      );
       const waitingRow = nativeTimeline.find(item => item.kind === 'waiting');
       const waitingLabel = waitingRow?.labelKey ?? (waitingRow?.stage === 'waiting-continuation'
         ? runProgressLabelKey(waitingRow.stage, waitingRow.activity)

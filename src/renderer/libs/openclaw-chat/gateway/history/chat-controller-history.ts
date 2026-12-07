@@ -20,7 +20,7 @@ import {
   type TranscriptReducerDependencies,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import { ChunkedMessageHistory } from '@/libs/openclaw-chat/model/history/chunked-message-history';
-import { reconcileHistory } from '@/libs/openclaw-chat/model/history/history-reconciler';
+import { mergeActiveSteeringHistory, reconcileHistory } from '@/libs/openclaw-chat/model/history/history-reconciler';
 import {
   HISTORY_RENDER_WINDOW_SIZE,
   latestHistoryWindow,
@@ -1514,7 +1514,10 @@ export async function loadHistory(
         this.state,
         result,
         () => this.notify(),
-        () => this.scheduleDeferredHistoryReload(sessionKey, 'pending-input-consumed'),
+        activeSteering => {
+          if (activeSteering) void this.loadHistory(true);
+          else this.scheduleDeferredHistoryReload(sessionKey, 'pending-input-consumed');
+        },
       );
     };
     let messages = this.projectLocalCompactionStatus(sessionKey, hydratedMessages);
@@ -1672,6 +1675,18 @@ export async function loadHistory(
         this.scheduleDeferredHistoryReload(sessionKey, reconciliation.reason ?? 'history-catch-up');
       }
       if (reconciliation.reason === 'active-run') {
+        const turn = this.state.transcript.activeTurn;
+        if (this.state.initialHistoryReady && !deferHistoryBranchReplacement &&
+            authoritativeSessionId !== null && result?.sessionId === authoritativeSessionId &&
+            turn?.status === 'running' && turn.sessionId === authoritativeSessionId) {
+          const steeringHistory = mergeActiveSteeringHistory(this.state.chatMessages, messages, turn.runId);
+          if (steeringHistory) {
+            this.state.transcript.historySource = 'gateway';
+            this.state.transcript.revision += 1;
+            this.setCurrentSessionMessages(steeringHistory, { preserveActiveTurn: true });
+            this.hydrateCurrentSessionImages(steeringHistory, sessionKey);
+          }
+        }
         // Persisted history must not replace a live turn, but the same RPC's
         // in-flight activity snapshot is designed to repair events missed
         // before reconnect. It has independent run/sequence ownership.

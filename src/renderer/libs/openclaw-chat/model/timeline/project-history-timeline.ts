@@ -26,7 +26,7 @@ import {
   readFailedNativeMcpAppHistoryDescriptor,
   readFailedNativeNestedMcpAppHistoryDescriptor,
 } from '../../pipeline/native-mcp-app';
-import { type ThinkingItem, type ToolItem } from '../chat-transcript-state';
+import { type AssistantTurn, type ThinkingItem, type ToolItem } from '../chat-transcript-state';
 import { deterministicHistoryKey } from '../history/history-reconciler';
 import { readCommittedSteerTargetRunId } from '../history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '../history/session-message-apply';
@@ -248,7 +248,7 @@ function withToolMessageContext(
 export function projectPersistedTimeline(
   messages: GatewayMessage[],
   runTimings: readonly SessionRunTiming[] = [],
-  options: { groupLiveToolFamilies?: boolean } = {},
+  options: { groupLiveToolFamilies?: boolean; liveSteeringTurn?: Pick<AssistantTurn, 'runId' | 'toolById'> } = {},
 ): PersistedTimelineItem[] {
   const projected: PersistedTimelineItem[] = [];
   let archived: Array<ThinkingItem | ToolItem> = [];
@@ -263,6 +263,7 @@ export function projectPersistedTimeline(
   const syntheticRunIds = new Set<string>();
   const toolEpochByItem = new WeakMap<ToolItem, number>();
   let toolEpoch = 0;
+  let activeSteeringToolEpoch: number | undefined;
   const claimableTimings = runTimings
     .slice()
     .sort((left, right) => left.startedAt - right.startedAt || left.id.localeCompare(right.id));
@@ -767,7 +768,8 @@ export function projectPersistedTimeline(
     const matchingToolTiming = toolTimingByRootRunId.get(runId);
     if (role === 'user') {
       const steerTarget = readCommittedSteerTargetRunId(outerMessage);
-      toolEpoch += 1;
+      if (!steerTarget) toolEpoch += 1;
+      else if (steerTarget === options.liveSteeringTurn?.runId) activeSteeringToolEpoch = toolEpoch;
       const inputKey = readCommittedUserInputKey(message);
       const inputTiming = inputKey ? timingByInputKey.get(inputKey) : undefined;
       // Steering has its own input key and preserves the target run's identity.
@@ -967,7 +969,14 @@ export function projectPersistedTimeline(
   // when a subagent announce is persisted behind a long sessions_yield call.
   // Keep the same invariant as the live projection: only settled Thinking and
   // Tool items belong in a collapsible summary.
+  const hasLiveTool = (process: ThinkingItem | ToolItem) => {
+    if (process.type !== 'tool' || process.status !== 'running' || activeSteeringToolEpoch === undefined ||
+        toolEpochByItem.get(process) !== activeSteeringToolEpoch) return false;
+    const live = options.liveSteeringTurn?.toolById.get(process.toolCallId);
+    return live !== undefined && (live.runId === process.runId || syntheticRunIds.has(process.runId));
+  };
   const visibleTimeline = projected.flatMap<PersistedTimelineItem>(item => {
+    if ((item.kind === 'plan-presentation' || item.kind === 'progress-receipt') && hasLiveTool(item.item)) return [];
     if (item.kind === 'history-message' && (nativeDocIds.size || appIds.size)) {
       const source = unwrapToolMessage(item.message);
       if (!source || roleOf(source) !== 'assistant') return [item];
@@ -1074,6 +1083,8 @@ export function projectPersistedTimeline(
     };
 
     for (const process of item.items) {
+      // An unresolved transcript call still uses its live Tool and progress.
+      if (hasLiveTool(process)) continue;
       if (process.status === 'running') {
         const latestRootTiming = toolTimingByRootRunId.get(process.runId);
         const terminalTiming =

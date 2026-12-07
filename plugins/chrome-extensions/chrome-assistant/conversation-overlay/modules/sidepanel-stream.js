@@ -5,6 +5,12 @@ var __export = (target, all) => {
     __defProp(target, name2, { get: all[name2], enumerable: true });
 };
 
+// plugins/extensions/runtime-services/contracts/execution-failure-copy.ts
+var PREFLIGHT_COMPACTION_FAILURE_COPIES = [
+  "Auto-compaction failed before the next model request. Try again or run /compact.",
+  "Auto-compaction timed out before the next model request. Try again or run /compact."
+].flatMap((copy) => [copy, `${copy} Completed tool actions were not replayed; verify their effects before retrying.`]);
+
 // src/shared/openclaw/agentEvent.ts
 var TERMINAL_GUARD_OBSERVATION_KEY = "justdoTerminalGuardObservation";
 var MESSAGE_COMMENTARY_SNAPSHOT = "message";
@@ -8557,6 +8563,51 @@ function stripOpenClawLogHintText(text3, hidePartial = false) {
   return result;
 }
 
+// src/renderer/libs/openclaw-chat/model/turn/plan-preview.ts
+function isPresentPlanToolName(toolName) {
+  return toolName.trim().toLowerCase() === OpenClawToolName.PRESENT_PLAN.toLowerCase();
+}
+
+// src/renderer/libs/openclaw-chat/model/history/transcript-identity.ts
+var LOCAL_OPTIMISTIC_MESSAGE_FLAG = "__justdoOptimisticHistoryTail";
+function isLocallyOptimisticHistoryTail(message) {
+  return asRecord5(message)?.[LOCAL_OPTIMISTIC_MESSAGE_FLAG] === true;
+}
+function isTruncatedHistoryMessage(message) {
+  const outer = asRecord5(message);
+  return asRecord5(outer?.__openclaw)?.truncated === true || asRecord5(asRecord5(outer?.message)?.__openclaw)?.truncated === true;
+}
+function asRecord5(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+function readScalar(value) {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  return null;
+}
+function readTranscriptIdentity(message) {
+  const record8 = asRecord5(message);
+  if (!record8) return null;
+  const interruptedOverlayId = readScalar(record8.__justdoInterruptedOverlayId);
+  if (interruptedOverlayId) {
+    return { kind: "durable-id", value: `interrupted:${interruptedOverlayId}` };
+  }
+  const failedRunMessageId = readScalar(record8[FAILED_RUN_MESSAGE_ID]);
+  if (failedRunMessageId) {
+    return { kind: "durable-id", value: `failed-run:${failedRunMessageId}` };
+  }
+  const marker = asRecord5(record8.__openclaw);
+  const openClawId = readScalar(marker?.id);
+  if (openClawId) return { kind: "openclaw-id", value: openClawId };
+  const openClawSeq = readScalar(marker?.seq);
+  if (openClawSeq) return { kind: "openclaw-seq", value: openClawSeq };
+  for (const key of ["entryId", "messageId", "id", "seq"]) {
+    const value = readScalar(record8[key]);
+    if (value) return { kind: "durable-id", value: `${key}:${value}` };
+  }
+  return null;
+}
+
 // src/shared/cowork/taskWorkspace.ts
 var TASK_WORKSPACE_DIRECTORY = ".agent-tasks";
 
@@ -9535,47 +9586,6 @@ function isHiddenNativeMessage(value) {
   if (role !== USER_ROLE) return false;
   const provenance = record5(message.provenance);
   return provenance?.kind === INTERNAL_SYSTEM_INPUT || provenance?.kind === INTER_SESSION_INPUT && provenance.sourceTool === EXEC_APPROVAL_FOLLOWUP;
-}
-
-// src/renderer/libs/openclaw-chat/model/turn/plan-preview.ts
-function isPresentPlanToolName(toolName) {
-  return toolName.trim().toLowerCase() === OpenClawToolName.PRESENT_PLAN.toLowerCase();
-}
-
-// src/renderer/libs/openclaw-chat/model/history/transcript-identity.ts
-var LOCAL_OPTIMISTIC_MESSAGE_FLAG = "__justdoOptimisticHistoryTail";
-function isLocallyOptimisticHistoryTail(message) {
-  return asRecord5(message)?.[LOCAL_OPTIMISTIC_MESSAGE_FLAG] === true;
-}
-function asRecord5(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
-function readScalar(value) {
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
-  return null;
-}
-function readTranscriptIdentity(message) {
-  const record8 = asRecord5(message);
-  if (!record8) return null;
-  const interruptedOverlayId = readScalar(record8.__justdoInterruptedOverlayId);
-  if (interruptedOverlayId) {
-    return { kind: "durable-id", value: `interrupted:${interruptedOverlayId}` };
-  }
-  const failedRunMessageId = readScalar(record8[FAILED_RUN_MESSAGE_ID]);
-  if (failedRunMessageId) {
-    return { kind: "durable-id", value: `failed-run:${failedRunMessageId}` };
-  }
-  const marker = asRecord5(record8.__openclaw);
-  const openClawId = readScalar(marker?.id);
-  if (openClawId) return { kind: "openclaw-id", value: openClawId };
-  const openClawSeq = readScalar(marker?.seq);
-  if (openClawSeq) return { kind: "openclaw-seq", value: openClawSeq };
-  for (const key of ["entryId", "messageId", "id", "seq"]) {
-    const value = readScalar(record8[key]);
-    if (value) return { kind: "durable-id", value: `${key}:${value}` };
-  }
-  return null;
 }
 
 // src/renderer/libs/openclaw-chat/pipeline/heartbeat-display.ts
@@ -22210,11 +22220,6 @@ function isPersistedFailedAssistantMessage(message) {
 
 // src/renderer/libs/openclaw-chat/gateway/history/chat-history-protocol.ts
 var HISTORY_MESSAGE_CHUNK_CHARS = 512 * 1024;
-var asRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
-var isTruncatedHistoryMessage = (message) => {
-  const metadata = asRecord8(asRecord8(message)?.__openclaw);
-  return metadata?.truncated === true;
-};
 
 // src/renderer/chrome/chat/chrome-extension-display.ts
 function isOmittedChromeDeliveryText(entry) {
@@ -22292,20 +22297,20 @@ function prepareChromeExtensionStreamEvent(value) {
 }
 
 // src/renderer/libs/openclaw-chat/model/history/optimistic-history-tail.ts
-function asRecord9(value) {
+function asRecord8(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
 function messageRole(message) {
-  const record8 = asRecord9(message);
-  const nested = asRecord9(record8?.message);
+  const record8 = asRecord8(message);
+  const nested = asRecord8(record8?.message);
   const role = nested?.role ?? record8?.role;
   return typeof role === "string" ? role.toLowerCase() : "";
 }
 function readActiveTurnMessageRunId(message) {
-  const record8 = asRecord9(message);
-  const nested = asRecord9(record8?.message);
-  const nestedOpenClaw = asRecord9(nested?.__openclaw);
-  const openClaw = asRecord9(record8?.__openclaw);
+  const record8 = asRecord8(message);
+  const nested = asRecord8(record8?.message);
+  const nestedOpenClaw = asRecord8(nested?.__openclaw);
+  const openClaw = asRecord8(record8?.__openclaw);
   for (const candidate of [
     nested?.runId,
     nested?.run_id,
@@ -22321,9 +22326,9 @@ function readActiveTurnMessageRunId(message) {
   return null;
 }
 function readCommittedSteerTargetRunId(message) {
-  const outer = asRecord9(message);
-  const record8 = asRecord9(outer?.message) ?? outer;
-  const marker = asRecord9(record8?.__openclaw) ?? asRecord9(outer?.__openclaw);
+  const outer = asRecord8(message);
+  const record8 = asRecord8(outer?.message) ?? outer;
+  const marker = asRecord8(record8?.__openclaw) ?? asRecord8(outer?.__openclaw);
   const key = marker?.idempotencyKey ?? record8?.idempotencyKey ?? outer?.idempotencyKey;
   if (messageRole(message) !== "user" || isLocallyOptimisticHistoryTail(message) || marker?.importedFrom || marker?.cliSessionId || marker?.externalId || typeof marker?.id !== "string" || !marker.id.trim() || typeof marker.seq !== "number" || !Number.isSafeInteger(marker.seq) || marker.seq <= 0 || typeof key !== "string" || !key.trim() || typeof marker.steerTargetRunId !== "string") return null;
   return marker.steerTargetRunId.trim() || null;

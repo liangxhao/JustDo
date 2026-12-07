@@ -1,15 +1,21 @@
 import { describe, expect, test } from 'vitest';
 
-import type { ContentItem } from '../chat-transcript-state';
-import { readMessageFollowingActiveTurn } from '../history/optimistic-history-tail';
+import { beginAssistantTurn, type ContentItem, createChatTranscriptState, type ToolItem } from '../chat-transcript-state';
+import {
+  projectLiveTurnAfterSteering, projectPersistedMessagesForActiveTurn,
+  readMessageFollowingActiveTurn, readSteeringHistoryOwners,
+} from '../history/optimistic-history-tail';
 import { type PersistedTimelineItem, projectPersistedTimeline } from './project-history-timeline';
-import type { ActiveTurnTimelineItem, ProcessSummaryTimelineItem, QuestionPresentationTimelineItem } from './project-turn-items';
+import {
+  type ActiveTurnTimelineItem, type ContentTimelineItem, type ProcessSummaryTimelineItem,
+  projectTurnItems, type QuestionPresentationTimelineItem,
+} from './project-turn-items';
 import {
   PersistedTimelineRenderCache,
   projectIncrementalTimelineView,
 } from './timeline-render-cache';
 
-function activeContent(text: string, sequence: number): ActiveTurnTimelineItem {
+function activeContent(text: string, sequence: number): ContentTimelineItem {
   const item: ContentItem = {
     type: 'content',
     id: `content-${sequence}`,
@@ -60,26 +66,64 @@ describe('PersistedTimelineRenderCache', () => {
     ]);
   });
 
-  test('shows a committed steer before the live reply and leaves a normal followup after it', () => {
-    const original = { role: 'user', content: 'Original request', __openclaw: { id: 'original', seq: 1 } };
-    const active = { role: 'assistant', content: 'Earlier output', __openclaw: { id: 'active', seq: 2, runId: 'run-live' } };
+  test.each(['before', 'after', 'unpublished', 'truncated'] as const)('keeps a single Tool when its result is %s', position => {
+    const original = { role: 'user', content: 'Original request', __openclaw: { id: 'original', seq: 1, runId: 'run-live' } };
+    const earlier = { role: 'assistant', content: 'Earlier output', __openclaw: {
+      id: 'earlier', seq: 2, runId: 'run-live', idempotencyKey: 'assistant-earlier',
+    } };
+    const call = { role: 'assistant', content: [
+      { type: 'thinking', thinking: 'Thinking before guide' }, { type: 'toolCall', id: 'call-id', name: 'read' },
+    ],
+      __openclaw: { id: 'call', seq: 3, runId: 'run-live' } };
+    const result = { role: 'toolResult', toolCallId: 'call-id', content: [{ type: 'text', text: 'Result' }],
+      __openclaw: { id: 'result', seq: position === 'after' ? 6 : 4, runId: 'run-live' } };
     const steer = { role: 'user', content: 'Guide the active task', __openclaw: {
-      id: 'steer', seq: 3, idempotencyKey: 'justdo-queue-steer:user', steerTargetRunId: 'run-live',
+      id: 'steer', seq: 5, idempotencyKey: 'justdo-queue-steer:user', steerTargetRunId: 'run-live',
     } };
     const following = { role: 'user', content: 'Queued followup',
-      __openclaw: { id: 'following', seq: 4, idempotencyKey: 'justdo-queue-next:user' } };
+      __openclaw: { id: 'following', seq: 7, idempotencyKey: 'justdo-queue-next:user' } };
+    const truncated = { ...result, content: 'Omitted', __openclaw: { ...result.__openclaw, truncated: true } };
+    const history = [original, earlier, call, ...(position === 'before' ? [result] : []),
+      ...(position === 'truncated' ? [truncated] : []), steer,
+      ...(position === 'after' ? [result] : []), following];
+    const turn = beginAssistantTurn(createChatTranscriptState('session'), { runId: 'run-live' }, {
+      now: () => 0, createId: prefix => `${prefix}-id`,
+    });
+    const tool: ToolItem = {
+      type: 'tool', id: 'live-tool', runId: turn.runId, toolCallId: 'call-id', name: 'read', status: 'completed',
+      firstSeq: 3, lastSeq: 4, startedAt: 3, updatedAt: 4, output: 'Result',
+    };
+    turn.items.push({
+      ...activeContent('Earlier output', 2).item, assistantItemId: 'assistant-earlier', replyHistoryRunId: turn.runId,
+    }, {
+      id: 'live-thinking', type: 'thinking', runId: turn.runId, status: 'completed', text: 'Thinking before guide',
+      firstSeq: 3, lastSeq: 3, startedAt: 3, updatedAt: 3, historyToolCallId: tool.toolCallId,
+    }, tool, activeContent('Guided result', 5).item);
+    turn.toolById.set(tool.toolCallId, tool);
+    const owners = readSteeringHistoryOwners(history, turn.runId);
+    const messages = projectPersistedMessagesForActiveTurn(history, turn);
+    const projectedHistory = projectPersistedTimeline(messages, [], { liveSteeringTurn: turn });
+    const live = projectLiveTurnAfterSteering(turn, owners, projectedHistory);
     const persisted = new PersistedTimelineRenderCache().get(
-      projectPersistedTimeline([original, steer, following]), {},
-      readMessageFollowingActiveTurn([original, active, steer, following], 'run-live'),
+      projectedHistory, { protectTrailingTurn: true, activeRunId: turn.runId },
+      readMessageFollowingActiveTurn(history, turn.runId),
     );
     const timeline = projectIncrementalTimelineView({
-      persisted, activeTimeline: [activeContent('Guided result', 5)], suppressTrailingAssistantFooter: true,
+      persisted, activeTimeline: projectTurnItems(live), suppressTrailingAssistantFooter: true,
     });
 
     const rows = [...timeline.persistedRows, ...timeline.activeRows, ...(timeline.followingRows ?? [])];
-    expect(rows.map(({ item }) => item.kind === 'history-message' ? item.message.content :
-      item.kind === 'content' ? item.item.text : null)).toEqual([
-      'Original request', 'Guide the active task', 'Guided result', 'Queued followup',
+    expect(rows.flatMap(({ item }) => {
+      if (item.kind === 'history-message') return [item.message.content];
+      if (item.kind === 'content') return [item.item.text];
+      const processes = item.kind === 'process-summary' ? item.items : item.kind === 'live-process' ? [item.item] : [];
+      return processes.flatMap(entry => entry.type === 'tool' ? [{ status: entry.status, output: entry.output }] : []);
+    })).toEqual([
+      'Original request', 'Earlier output',
+      ...(position === 'unpublished' || position === 'truncated'
+        ? ['Guide the active task', { status: 'completed', output: 'Result' }]
+        : [{ status: 'completed', output: 'Result' }, 'Guide the active task']),
+      'Guided result', 'Queued followup',
     ]);
   });
 
@@ -107,6 +151,23 @@ describe('PersistedTimelineRenderCache', () => {
     ]);
     expect(handedOff.minimapPrefix.map(entry => entry.userText)).toEqual(['Original']);
     expect(handedOff.minimapTail?.userText).toBe('Ordinary followup');
+  });
+
+  test('preserves one reply while an unowned Chat snapshot is still live across a guide', () => {
+    const turn = beginAssistantTurn(createChatTranscriptState('session'), { runId: 'run-live' }, {
+      now: () => 0, createId: prefix => `${prefix}-id`,
+    });
+    turn.items.push({ ...activeContent('Previous reply', 2).item, chatFallback: true });
+    const saved = {
+      role: 'assistant', content: [{ type: 'thinking', thinking: 'Reasoning' }, { type: 'text', text: 'Previous reply' }],
+      __openclaw: { id: 'saved', seq: 2, runId: turn.runId },
+    };
+    const guide = { role: 'user', content: 'Guide', __openclaw: {
+      id: 'guide', seq: 3, idempotencyKey: 'steer:user', steerTargetRunId: turn.runId,
+    } };
+
+    expect(projectPersistedMessagesForActiveTurn([saved, guide], turn)).toEqual([guide]);
+    expect(projectTurnItems(turn)).toMatchObject([{ kind: 'content', item: { text: 'Previous reply' } }]);
   });
 
   test.each([false, true])('replaces an unknown historical result with its real native receipt (failure: %s)', failed => {

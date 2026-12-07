@@ -3,6 +3,7 @@ import {
   readHistoryFailurePartial,
 } from '@shared/openclaw/historyIpc';
 
+import { isTruncatedHistoryMessage } from '../../model/history/transcript-identity';
 import { withNativeFailureSummary } from '../../model/turn/failed-run-message';
 import {
   isPersistedFailedAssistantMessage,
@@ -78,10 +79,7 @@ export const parseChatHistoryPage = (value: unknown): ChatHistoryPage => {
   };
 };
 
-export const isTruncatedHistoryMessage = (message: unknown): boolean => {
-  const metadata = asRecord(asRecord(message)?.__openclaw);
-  return metadata?.truncated === true;
-};
+export { isTruncatedHistoryMessage } from '../../model/history/transcript-identity';
 
 const readHistoryMessageId = (message: unknown): string | null => {
   const metadata = asRecord(asRecord(message)?.__openclaw);

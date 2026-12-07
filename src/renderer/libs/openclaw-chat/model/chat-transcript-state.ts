@@ -26,6 +26,8 @@ export interface ThinkingItem extends BaseTurnItem {
   observed?: true;
   /** Authoritative history text awaiting a matching delayed Agent snapshot. */
   recoveredSnapshotText?: string;
+  /** Native assistant history supplied this segment immediately before the call. */
+  historyToolCallId?: string;
 }
 
 export interface ToolItem extends BaseTurnItem {
@@ -82,6 +84,7 @@ export interface ContentItem extends BaseTurnItem {
   followingToolCallId?: string;
   /** Authoritative history text awaiting a matching delayed Agent snapshot. */
   recoveredSnapshotText?: string;
+  historyToolCallId?: string;
   /** Optimistic managed-terminal observation that can still be committed or rolled back. */
   terminalGuardObservationToken?: string;
 }

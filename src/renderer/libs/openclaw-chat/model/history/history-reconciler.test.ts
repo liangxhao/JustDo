@@ -3,16 +3,11 @@ import { describe, expect, test } from 'vitest';
 import { beginAssistantTurn, createChatTranscriptState } from '../chat-transcript-state';
 import {
   deterministicHistoryKey,
-  extractToolCallIds,
+  mergeActiveSteeringHistory,
   reconcileHistory,
 } from './history-reconciler';
 
 describe('history reconciliation', () => {
-  test('finds provider spelling variants for Tool references', () => {
-    expect([
-      ...extractToolCallIds([{ content: [{ tool_call_id: 'a' }, { tool_use_id: 'b' }] }]),
-    ]).toEqual(['a', 'b']);
-  });
 
   test('rejects a stale shorter Gateway tail', () => {
     const state = createChatTranscriptState('session-1', 'sid-1');
@@ -364,6 +359,31 @@ describe('history reconciliation', () => {
       bootstrapActiveRun: { runId: 'run-stale' },
     });
     expect(result).toMatchObject({ accepted: false, reason: 'active-run' });
+  });
+
+  test('recovers saved output and steer metadata without replacing a newer live append', () => {
+    const previous = [
+      { role: 'toolResult', __openclaw: { id: 'old-tool', seq: 3 } },
+      { role: 'assistant', content: 'Previous answer', __openclaw: { id: 'old-answer', seq: 2 } },
+    ];
+    const original = { role: 'user', content: 'Original', __openclaw: { id: 'original', seq: 4, runId: 'active' } };
+    const earlier = { role: 'toolResult', content: 'Nested activity', __openclaw: { id: 'earlier', seq: 8, runId: 'active' } };
+    const received = { role: 'user', content: 'Guide', __openclaw: { id: 'guide', seq: 6, idempotencyKey: 'input:user' } };
+    const guide = { ...received, __openclaw: { ...received.__openclaw, steerTargetRunId: 'active' } };
+    const newer = { role: 'assistant', content: 'Current', __openclaw: { id: 'newer', seq: 7, runId: 'active' } };
+    const snapshot = [original, earlier, guide];
+
+    expect(mergeActiveSteeringHistory([...previous, original, received, newer], snapshot, 'active'))
+      .toEqual([...previous, original, earlier, guide, newer]);
+
+    const commentary = { role: 'assistant', content: 'Earlier commentary', __openclaw: earlier.__openclaw,
+      openclawStreamFallback: { source: 'segment', itemId: 'earlier-commentary' } };
+    expect(mergeActiveSteeringHistory([...previous, original, newer, earlier], [original, commentary, earlier, guide], 'active'))
+      .toEqual([...previous, original, commentary, earlier, guide, newer]);
+
+    const renumberedGuide = { ...guide, __openclaw: { ...guide.__openclaw, seq: 5 } };
+    expect(mergeActiveSteeringHistory([original, guide, newer], [original, earlier, renumberedGuide], 'active'))
+      .toBeNull();
   });
 
   test('preserves current native run appends while rejecting another run concurrent update', () => {

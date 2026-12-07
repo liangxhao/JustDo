@@ -2717,7 +2717,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         if (operation.cancelled || operation.stopping || selected?.id !== sessionId ||
             currentSessionIdRef.current !== sessionId ||
             currentGatewaySessionKeyRef.current !== sessionKey || chatWrapperRef.current !== chat ||
-            sessionTranscriptMutationRef.current || pendingPlanSessionIdRef.current === sessionId ||
+            sessionTranscriptMutationRef.current?.sessionId === sessionId || pendingPlanSessionIdRef.current === sessionId ||
             selected.external?.readOnly || queuedInputBlockedRef.current ||
             !promptInputRef.current?.canQueueFollowup(phase === 'dispatch')) {
           throw new Error(i18nService.t('coworkQueueUnavailable'));

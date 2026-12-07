@@ -630,6 +630,10 @@ export function hydrateToolPrecedingSegments(
       }
       const item = existing[cursor++];
       if (item.type !== 'thinking' && item.type !== 'content') continue;
+      if (item.historyToolCallId !== tool.toolCallId) {
+        item.historyToolCallId = tool.toolCallId;
+        changed = true;
+      }
       if (item.text !== segment.text) {
         item.text = segment.text;
         item.recoveredSnapshotText = segment.text;
@@ -647,6 +651,7 @@ export function hydrateToolPrecedingSegments(
         status: 'completed' as const,
         text: segment.text,
         recoveredSnapshotText: segment.text,
+        historyToolCallId: tool.toolCallId,
       };
       recoveredItems.push(
         segment.type === 'thinking'

@@ -1,8 +1,14 @@
 import { QUEUED_INPUT_RUN_ID_PREFIX } from '@shared/openclaw/pendingInputs';
 
+import { getTranscriptMedia } from '../../attachments';
 import { cleanFailureDisplayText } from '../../pipeline/system-message-display';
 import type { AssistantTurn, ChatTranscriptState } from '../chat-transcript-state';
+import type { PersistedTimelineItem } from '../timeline/project-history-timeline';
 import { isAcpToolActivityMessage } from '../tools/acp-tool-activity';
+import {
+  isNativeToolResultMessage, isToolCallRecord, isToolResultType, readToolCallId as readNativeToolCallId,
+  unwrapToolMessage,
+} from '../tools/tool-message-adapter';
 import { isTurnCompactionMessage, matchesCompactionHistory } from '../turn/compaction-item';
 import {
   isFailedRunMessage,
@@ -13,12 +19,13 @@ import {
 } from '../turn/failed-run-message';
 import {
   hasReplyHistoryOwner,
+  readAssistantReplyKey,
   readLatestLiveAssistantReply,
   readReplyHistoryOwner,
   type ReplyHistoryOwner,
   shouldRetainOwnedReply,
 } from './assistant-history-handoff';
-import { isLocallyOptimisticHistoryTail, readTranscriptIdentity } from './transcript-identity';
+import { isLocallyOptimisticHistoryTail, isTruncatedHistoryMessage, readTranscriptIdentity } from './transcript-identity';
 
 export { isLocallyOptimisticHistoryTail, markOptimisticHistoryTail } from './transcript-identity';
 
@@ -91,6 +98,131 @@ export function readCommittedSteerTargetRunId(message: unknown): string | null {
   return marker.steerTargetRunId.trim() || null;
 }
 
+export function lastCommittedSteerIndex(messages: readonly unknown[], runId: string): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (readCommittedSteerTargetRunId(messages[index]) === runId) return index;
+  }
+  return -1;
+}
+
+function toolResultIds(message: unknown): string[] {
+  const row = unwrapToolMessage(message);
+  if (!row) return [];
+  const id = messageRole(message) !== 'custom' && isNativeToolResultMessage(row) ? readNativeToolCallId(row) : null;
+  if (id) return [id];
+  return Array.isArray(row.content) ? row.content.flatMap(value => {
+    const block = asRecord(value);
+    const id = block && isToolResultType(block.type) ? readNativeToolCallId(block) : null;
+    return id ? [id] : [];
+  }) : [];
+}
+
+export function readSteeringHistoryOwners(messages: readonly unknown[], runId: string) {
+  const end = lastCommittedSteerIndex(messages, runId);
+  if (end < 0) return null;
+
+  let start = end;
+  while (start > 0) {
+    const preceding = messages[start - 1];
+    if (messageRole(preceding) === 'user' && !readCommittedSteerTargetRunId(preceding)) break;
+    start -= 1;
+  }
+  const isNative = (message: unknown) =>
+    !isLocallyOptimisticHistoryTail(message) && !isTruncatedHistoryMessage(message) &&
+    readTranscriptIdentity(message)?.kind.startsWith('openclaw-');
+  const prefix = messages.slice(start, end).filter(isNative);
+  const replies = new Set<string>();
+  const toolCalls = new Set<string>();
+  const toolResults = new Map<string, boolean>();
+  const rememberToolResult = (id: string, owner: string | null) => {
+    toolResults.set(id, owner === null || toolResults.get(id) === true);
+  };
+  for (const message of prefix) {
+    const row = unwrapToolMessage(message);
+    const owner = readActiveTurnMessageRunId(message);
+    if (!row || (owner !== null && owner !== runId)) continue;
+    const role = messageRole(message);
+    if (role === 'assistant' && owner === runId) {
+      const key = readAssistantReplyKey(message) ?? readAssistantReplyKey(row);
+      if (key) replies.add(key);
+    }
+    toolResultIds(message).forEach(id => rememberToolResult(id, owner));
+    if (role === 'assistant' && Array.isArray(row.content)) {
+      for (const value of row.content) {
+        const block = asRecord(value);
+        const id = block && isToolCallRecord(block) ? readNativeToolCallId(block) : null;
+        if (id) toolCalls.add(id);
+      }
+    }
+  }
+  const lateToolResults = new Set<unknown>();
+  for (let index = end + 1; toolCalls.size > 0 && index < messages.length; index += 1) {
+    const message = messages[index];
+    const role = messageRole(message);
+    const owner = readActiveTurnMessageRunId(message);
+    if (role === 'user' || (role === 'assistant' && owner !== null && owner !== runId)) break;
+    if (!isNative(message) || (owner !== null && owner !== runId) || !isNativeToolResultMessage(message)) continue;
+    const ids = toolResultIds(message);
+    if (!ids.length || !ids.every(id => toolCalls.has(id))) continue;
+    lateToolResults.add(message);
+    ids.forEach(id => rememberToolResult(id, owner));
+  }
+  return { runId, prefix, replies, toolCalls, toolResults, lateToolResults, end };
+}
+
+/** Keep the unsaved tail live after the committed prefix has taken its native position. */
+export function projectLiveTurnAfterSteering(
+  turn: AssistantTurn | null,
+  owners: ReturnType<typeof readSteeringHistoryOwners>,
+  history: readonly PersistedTimelineItem[],
+): AssistantTurn | null {
+  if (!turn || owners?.runId !== turn.runId) return turn;
+  const publishedTools = new Set<string>();
+  if (owners.toolResults.size) {
+    // A later turn may reuse provider call IDs. Only inspect the displayed
+    // user turn containing this run's steer, including its durable later results.
+    let guideIndex = -1;
+    let end = history.length;
+    let start = 0;
+    for (let index = end - 1; index >= 0; index -= 1) {
+      const row = history[index];
+      if (row.kind !== 'history-message' || messageRole(row.message) !== 'user') continue;
+      const target = readCommittedSteerTargetRunId(row.message);
+      if (target === turn.runId) guideIndex = index;
+      else if (target === null && guideIndex < 0) end = index;
+      else if (target === null) {
+        start = index + 1;
+        break;
+      }
+    }
+    if (guideIndex >= 0) {
+      for (const row of history.slice(start, end)) {
+        const items = row.kind === 'process-summary' ? row.items :
+          row.kind === 'live-process' || row.kind === 'plan-presentation' || row.kind === 'progress-receipt' ||
+          row.kind === 'question-presentation' ? [row.item] : [];
+        for (const item of items) {
+          if (item.type === 'tool' && owners.toolResults.has(item.toolCallId) && item.status !== 'running' &&
+              (item.runId === turn.runId || owners.toolResults.get(item.toolCallId))) {
+            publishedTools.add(item.toolCallId);
+          }
+        }
+      }
+    }
+  }
+  const items = turn.items.filter(item => {
+    if (item.type === 'tool') return !publishedTools.has(item.toolCallId);
+    if ((item.type === 'thinking' || item.type === 'content') && item.historyToolCallId &&
+        owners.toolCalls.has(item.historyToolCallId)) return false;
+    if (item.type === 'content') {
+      const owner = readReplyHistoryOwner(item);
+      return !owner || owner.runId !== turn.runId || !owners.replies.has(owner.idempotencyKey);
+    }
+    if (item.type === 'compaction') return !owners.prefix.some(message => matchesCompactionHistory(item, message));
+    return true;
+  });
+  return items.length === turn.items.length ? turn : { ...turn, items };
+}
+
 /** Anchor live output above a later committed input or successor response. */
 export function readMessageFollowingActiveTurn(
   messages: readonly unknown[],
@@ -125,21 +257,19 @@ export function readMessageFollowingActiveTurn(
   return followingId;
 }
 
-/** Bootstrap the durable prefix without taking ownership of a live run's output. */
+/** Bootstrap the saved prefix while leaving the unsaved output live. */
 export function projectInitialHistoryForActiveTurn(
   messages: unknown[],
   turn: AssistantTurn,
   startedAt = turn.startedAt,
 ): unknown[] | null {
-  const withCommittedSteers = (end: number) => [
-    ...messages.slice(0, end),
-    ...messages.slice(end).filter(message => readCommittedSteerTargetRunId(message) === turn.runId),
-  ];
+  const steerIndex = lastCommittedSteerIndex(messages, turn.runId);
+  if (steerIndex >= 0) return messages.slice(0, steerIndex + 1);
   const runIndex = messages.findIndex(
     message => readActiveTurnMessageRunId(message) === turn.runId,
   );
   if (runIndex >= 0) {
-    return withCommittedSteers(runIndex + (messageRole(messages[runIndex]) === 'user' ? 1 : 0));
+    return messages.slice(0, runIndex + (messageRole(messages[runIndex]) === 'user' ? 1 : 0));
   }
   const timestamp = (message: unknown): number | null => {
     const outer = asRecord(message);
@@ -150,7 +280,7 @@ export function projectInitialHistoryForActiveTurn(
   };
   const activeIndex = messages.findIndex(message => (timestamp(message) ?? -1) >= startedAt);
   if (activeIndex >= 0) {
-    return withCommittedSteers(activeIndex + (messageRole(messages[activeIndex]) === 'user' ? 1 : 0));
+    return messages.slice(0, activeIndex + (messageRole(messages[activeIndex]) === 'user' ? 1 : 0));
   }
   // An unscoped, undated row cannot be proven older than the executing turn.
   return messages.every(message => timestamp(message) !== null) ? messages : null;
@@ -166,6 +296,7 @@ export function projectPersistedMessagesForActiveTurn<T>(
   pendingUserMessage: unknown = null,
   displayTurn = withFailureDetailsForDisplay(activeTurn, messages),
   replyOwner = readReplyHistoryOwner(readLatestLiveAssistantReply(activeTurn)),
+  steering = activeTurn ? readSteeringHistoryOwners(messages, activeTurn.runId) : null,
 ): T[] {
   if (!activeTurn) return messages;
   const displayTerminal = displayTurn?.items.find(item => item.type === 'terminal');
@@ -173,17 +304,31 @@ export function projectPersistedMessagesForActiveTurn<T>(
     displayTerminal?.type === 'terminal'
       ? cleanFailureDisplayText(displayTerminal.message)
       : '';
+  const steerIndex = steering?.end ?? -1;
+  const latestLiveReply = steerIndex >= 0 ? readLatestLiveAssistantReply(activeTurn) : undefined;
+  const chatFallback = !replyOwner && latestLiveReply?.chatFallback;
+  const ownedReplyKeys = chatFallback ? new Set(activeTurn.items.flatMap(item => {
+    const owner = item.type === 'content' ? readReplyHistoryOwner(item) : undefined;
+    return owner?.runId === activeTurn.runId ? [owner.idempotencyKey] : [];
+  })) : null;
   // session.message can publish the producer-owned durable assistant row
   // before its Agent stream ends. Keep it in the authoritative transcript,
   // but leave the active turn as the sole visible owner until that projection
   // retires so Content/Tool output is never rendered twice.
-  let projected = messages.filter(message => {
+  let projected = messages.filter((message, index) => {
     const role = messageRole(message);
-    if (role === 'user') return true;
+    if (role === 'user' || steering?.lateToolResults.has(message)) return true;
+    const owner = readActiveTurnMessageRunId(message);
+    if (steerIndex >= 0 && isTruncatedHistoryMessage(message) && (owner === null || owner === activeTurn.runId) &&
+        (toolResultIds(message).some(id => activeTurn.toolById.has(id)) ||
+          (role === 'assistant' && owner === activeTurn.runId && latestLiveReply))) return false;
+    const beforeSteer = index < steerIndex && !isLocallyOptimisticHistoryTail(message) &&
+      readTranscriptIdentity(message)?.kind.startsWith('openclaw-');
+    if (beforeSteer && isTurnCompactionMessage(activeTurn, message)) return true;
     // Followup inputs can be persisted while this run still owns its output.
     // Exact run ownership must survive a later user row in the same transcript.
     if (isTurnCompactionMessage(activeTurn, message)) return false;
-    if (readActiveTurnMessageRunId(message) !== activeTurn.runId) {
+    if (owner !== activeTurn.runId) {
       return !replyOwner || !hasReplyHistoryOwner(message, replyOwner);
     }
     // Display-only observations complement the live reply and have independent call IDs.
@@ -209,6 +354,17 @@ export function projectPersistedMessagesForActiveTurn<T>(
       displayed.includes(cleanFailureDisplayText(detail))
     )
       return false;
+    if (beforeSteer) {
+      const assistant = unwrapToolMessage(message);
+      const content = assistant?.content;
+      // Chat snapshots without a producer key still own their live text lane.
+      // Tool and rich rows have independent native presentation.
+      const plainReply = role === 'assistant' && assistant?.phase !== 'commentary' &&
+        !getTranscriptMedia(assistant).length && (typeof content === 'string' || (Array.isArray(content) &&
+          content.every(block => ['text', 'thinking', 'reasoning'].includes(String(asRecord(block)?.type)))));
+      const key = readAssistantReplyKey(message) ?? readAssistantReplyKey(assistant);
+      if (!(chatFallback && plainReply && !(key && ownedReplyKeys?.has(key)))) return true;
+    }
     return (
       activeTurn.status === 'error' &&
       identity?.kind.startsWith('openclaw-') === true &&
@@ -224,7 +380,7 @@ export function projectPersistedMessagesForActiveTurn<T>(
       if (messageRole(message) === 'user') lastUserIndex = index;
     });
     projected = projected.filter((message, index) => {
-      if (index <= lastUserIndex || !referencesActiveToolCall(message, activeToolCallIds)) {
+      if (index <= lastUserIndex || steering?.lateToolResults.has(message) || !referencesActiveToolCall(message, activeToolCallIds)) {
         return true;
       }
       const persistedRunId = readActiveTurnMessageRunId(message);

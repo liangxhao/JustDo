@@ -12,6 +12,7 @@ import {
   prepareBrowserRecordingForSend,
   withoutRecordingFilesForSend,
 } from '@/features/browser/recording/prepareBrowserRecordingForSend';
+import { readCommittedSteerTargetRunId } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '@/libs/openclaw-chat/model/history/session-message-apply';
 import { i18nService } from '@/services/i18n';
 
@@ -62,7 +63,7 @@ type Source = {
   editable?: { start: number; text: string };
   edit?: { draft: string };
   status: 'queued' | 'withdrawal-unknown' | 'withdrawn' | 'send-unknown' | 'edit-stale';
-  replacement?: { request: QueuedInputRequest; editableText?: string; acknowledged?: true };
+  replacement?: { request: QueuedInputRequest; editableText?: string; acknowledged?: true; consumed?: true };
   busy?: boolean;
 };
 
@@ -131,22 +132,54 @@ export function unconfirmedQueuedSteeringRunIds(state: ChatState): string[] {
   ).map(source => source.replacement?.request.idempotencyKey ?? source.request.idempotencyKey);
 }
 
+export function queuedReplacementRunIds(state: ChatState): Set<string> {
+  return new Set(scopedSources(state).flatMap(({ replacement }) =>
+    replacement ? [replacement.request.idempotencyKey] : [],
+  ));
+}
+
+export function finishConsumedSteeringChecks(state: ChatState, runIds: ReadonlySet<string>): void {
+  const inputs = sources.get(owners.get(state) ?? state);
+  for (const source of scopedSources(state)) {
+    if (source.replacement?.consumed && runIds.has(source.replacement.request.idempotencyKey)) {
+      inputs?.delete(source.request.idempotencyKey);
+    }
+  }
+}
+
 export function reconcileQueuedSteering(
   state: ChatState,
   receipts: readonly unknown[],
   requestedIds: readonly string[],
   pending: readonly NativePendingInput[],
-): void {
+  committed: readonly unknown[],
+): boolean {
   const inputs = sources.get(owners.get(state) ?? state);
   const queried = new Set(requestedIds);
   const byId = new Map(receipts.map(asRecord).map(receipt => [receipt?.runId, receipt]));
+  const turn = state.transcript.activeTurn;
+  const activeRun = turn?.status === 'running' ? turn.runId : null;
+  let activeSteering = false;
   for (const source of scopedSources(state)) {
     if (source.busy) continue;
     const replacement = source.replacement;
     const id = replacement?.request.idempotencyKey ?? source.request.idempotencyKey;
     if (!queried.has(id)) continue;
     const receipt = byId.get(id);
+    const awaitsSteerTarget = replacement?.request.queueMode === 'steer' && activeRun !== null;
+    if (awaitsSteerTarget) {
+      const ownsGuide = (message: unknown) => readCommittedUserInputKey(message) === `${id}:user` &&
+        readCommittedSteerTargetRunId(message) === activeRun;
+      activeSteering ||= committed.some(ownsGuide) && !state.chatMessages.some(ownsGuide);
+    }
     if (source.status === 'send-unknown' && receipt) {
+      if (replacement && awaitsSteerTarget && receipt.state === 'consumed') {
+        // The next native write can annotate the already durable input with its target.
+        activeSteering ||= replacement.consumed !== true;
+        replacement.consumed = true;
+        source.dismissed = true;
+        continue;
+      }
       if (replacement?.request.queueMode === 'steer' && receipt.state === 'pending' &&
           !receipt.cancelled && (receipt.queued !== true || !pending.some(input =>
             input.runId === id && input.state === 'queued' && input.queued === true))) continue;
@@ -168,15 +201,22 @@ export function reconcileQueuedSteering(
       else inputs?.delete(id);
     }
   }
+  return activeSteering;
 }
 
 export function observeCommittedQueuedSteering(state: ChatState, messages: readonly unknown[]): void {
   const inputs = sources.get(owners.get(state) ?? state);
   if (!inputs?.size) return;
-  const keys = new Set(messages.map(readCommittedUserInputKey));
+  const committed = new Map(messages.map(message => [readCommittedUserInputKey(message), message]));
   for (const source of scopedSources(state)) {
     const id = source.replacement?.request.idempotencyKey ?? source.request.idempotencyKey;
-    if (keys.has(`${id}:user`)) {
+    const message = committed.get(`${id}:user`);
+    if (message) {
+      if (source.replacement?.request.queueMode === 'steer' && state.transcript.activeTurn?.status === 'running' &&
+          !readCommittedSteerTargetRunId(message)) {
+        source.dismissed = true;
+        continue;
+      }
       if (source.edit && !source.replacement) source.status = 'edit-stale';
       else inputs.delete(source.request.idempotencyKey);
     }

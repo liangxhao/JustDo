@@ -2,6 +2,7 @@ import { composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt } from '@shar
 import { legacyBrowserRecordingPrompt } from '@shared/browser/browserRecordingTestFixtures';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import { beginAssistantTurn } from '../../model/chat-transcript-state';
 import { projectPersistedMessagesForActiveTurn } from '../../model/history/optimistic-history-tail';
 import { projectTurnItems } from '../../model/timeline/project-turn-items';
 import type { GatewayMessage } from '../../types';
@@ -116,19 +117,35 @@ describe('guiding a queued input', () => {
       { id: 'input', text: 'Display-only projection', canWithdraw: true, canSteer: true },
     ]);
     f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
-    await f.steer();
+    let finishSend!: (response: unknown) => void;
+    const acknowledgement = new Promise(resolve => { finishSend = resolve; });
+    f.request.mockImplementationOnce(() => acknowledgement);
+    const steering = f.steer();
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledTimes(2));
     expect(f.request.mock.calls).toEqual([
       ['chat.abort', { sessionKey, runId: f.runId, discardPendingInput: true }],
       ['chat.send', { ...f.original, queueMode: 'steer', idempotencyKey: expect.any(String) }],
     ]);
-    expect(f.request.mock.calls[1][1]?.idempotencyKey).not.toBe(f.runId);
+    const replacementId = f.request.mock.calls[1][1]?.idempotencyKey;
+    expect(replacementId).not.toBe(f.runId);
+    f.request.mockResolvedValueOnce({
+      sessionId: 'native-one', inputReceipts: [{ runId: replacementId, state: 'pending' }],
+    });
+    await refreshNativePendingInputs(f.controller.state, {
+      sessionId: 'native-one', pendingInputs: { total: 1, items: [{
+        id: 'staged', runId: replacementId, acceptedAt: 2, state: 'queued',
+        message: { role: 'user', content: 'Display-only projection' },
+      }] },
+    }, vi.fn(), vi.fn());
+    expect(queuedInputSnapshot(f.controller.state, []).items.map(row => row.id)).toEqual(['input']);
+    finishSend({ runId: replacementId, status: 'started' });
+    await steering;
     expect(f.controller.state.chatRunId).toBe('justdo-active');
     expect(f.controller.state.chatSending).toBe(true);
     expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
       { id: 'input', steeringAcknowledged: true },
     ]);
 
-    const replacementId = f.request.mock.calls[1][1]?.idempotencyKey;
     const append = {
       sessionKey, sessionId: 'native-one', messageId: 'guide', messageSeq: 1, hasActiveRun: true,
       message: { role: 'user', content: 'Guidance', idempotencyKey: replacementId + ':user' },
@@ -142,7 +159,7 @@ describe('guiding a queued input', () => {
     expect(f.controller.state.chatMessages).toMatchObject([
       { role: 'user', content: 'Guidance', __openclaw: { steerTargetRunId: 'justdo-active' } },
     ]);
-    expect(queuedInputSnapshot(f.controller.state, []).items).toEqual([]);
+    expect(queuedInputSnapshot(f.controller.state, f.controller.getLoadedMessages() as GatewayMessage[]).items).toEqual([]);
   });
 
   test('leaves the original input in queue when its steer target changed before withdrawal', async () => {
@@ -292,11 +309,15 @@ describe('guiding a queued input', () => {
       const runId = f.request.mock.calls[1][1]?.idempotencyKey as string;
       const receipts = { sessionId: 'native-one', inputReceipts: [...neighbors, receipt(runId)] };
       const fallback = entry('fallback', runId, 4, 'Original');
-      f.request.mockResolvedValueOnce(receipts).mockResolvedValueOnce({
+      f.request.mockResolvedValueOnce({
+        ...receipts, inputReceipts: [...neighbors, { runId, state: 'pending' }],
+      }).mockResolvedValueOnce({
         sessionId: 'native-one', inputReceipts: [receipt(runId)], pendingInputs: { total: 1, items: [fallback] },
       });
       await refreshNativePendingInputs(f.controller.state, {
-        sessionId: 'native-one', pendingInputs: { total: 2, items: [first, last] },
+        sessionId: 'native-one', pendingInputs: {
+          total: 3, items: [first, last, { ...fallback, queued: undefined }],
+        },
       }, vi.fn(), vi.fn());
       expect(queuedInputSnapshot(f.controller.state, []).items).toMatchObject([
         { id: 'first' }, { id: 'input', steeringAcknowledged: true }, { id: 'last' },
@@ -356,6 +377,50 @@ describe('guiding a queued input', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test.each([false, true])('recovers a steer without the annotated append event (bare append: %s)', async bareAppend => {
+    const f = await queuedSteeringFixture();
+    const { controller } = f;
+    const { transcript, currentSessionId } = controller.state;
+    transcript.sessionKey = sessionKey;
+    transcript.sessionId = currentSessionId;
+    const turn = beginAssistantTurn(transcript, { runId: 'justdo-active', sessionId: currentSessionId }, {
+      now: () => 1, createId: prefix => `${prefix}-id`,
+    });
+    f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+    await f.steer();
+    const replacement = f.request.mock.calls[1][1]?.idempotencyKey;
+    f.refresh.mockRestore();
+    const original = { role: 'user', content: 'Original', __openclaw: { id: 'original', seq: 1, runId: turn.runId } };
+    const bareGuide = { role: 'user', content: 'Guidance', __openclaw: {
+      id: 'guide', seq: 2, idempotencyKey: `${replacement}:user`,
+    } };
+    const guide = { ...bareGuide, __openclaw: { ...bareGuide.__openclaw, steerTargetRunId: turn.runId } };
+    if (bareAppend) f.event('session.message', {
+      sessionKey, sessionId: currentSessionId, message: bareGuide, messageSeq: 2,
+    });
+    let historyReads = 0;
+    f.request.mockImplementation(async (method, params) => {
+      if (method !== 'chat.history') return {};
+      if (params.inputRunIds) return {
+        sessionId: currentSessionId, inputReceipts: [{ runId: replacement, state: 'consumed', consumedByEventId: 'guide' }],
+        ...(bareAppend && historyReads >= 2 ? { messages: [guide] } : {}),
+      };
+      historyReads += 1;
+      return {
+        sessionId: currentSessionId,
+        messages: historyReads > (bareAppend ? 2 : 1) ? [original, guide] : bareAppend ? [original, bareGuide] : [original],
+        pendingInputs: { total: 0, items: [] },
+      };
+    });
+
+    await controller.loadHistory();
+
+    await vi.waitFor(() => expect(controller.state.chatMessages).toContainEqual(guide));
+    expect(controller.state.transcript.activeTurn).toBe(turn);
+    expect(controller.state.chatSending).toBe(true);
+    expect(historyReads).toBe(bareAppend ? 3 : 2);
   });
 
   test.each([

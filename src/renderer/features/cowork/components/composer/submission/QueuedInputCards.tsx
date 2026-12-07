@@ -28,8 +28,8 @@ export function QueuedInputCards({
   workingDirectory?: string;
   getDetail?: (id: string) => QueuedInputDetail | null;
 }) {
-  const pendingActions = useRef(new Set<string>());
-  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const pendingActions = useRef(new Map<string, 'steer' | 'other'>());
+  const [busy, setBusy] = useState(new Map(pendingActions.current));
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const detailId = useId();
   const expanded = items.find(item => item.id === expandedId && !item.steeringStatus && !item.editing);
@@ -38,10 +38,10 @@ export function QueuedInputCards({
   const isEditing = items.some(item => item.editing);
   if (!items.length) return null;
 
-  const runAction = async (id: string, action: () => Promise<void>) => {
+  const runAction = async (id: string, action: () => Promise<void>, kind: 'steer' | 'other' = 'other') => {
     if (pendingActions.current.has(id)) return;
-    pendingActions.current.add(id);
-    setBusy(new Set(pendingActions.current));
+    pendingActions.current.set(id, kind);
+    setBusy(new Map(pendingActions.current));
     try {
       await action();
     } catch (error) {
@@ -53,7 +53,7 @@ export function QueuedInputCards({
       );
     } finally {
       pendingActions.current.delete(id);
-      setBusy(new Set(pendingActions.current));
+      setBusy(new Map(pendingActions.current));
     }
   };
 
@@ -96,7 +96,7 @@ export function QueuedInputCards({
                 {item.text || i18nService.t('coworkQueuedAttachment')}
               </button>
             )}
-            {(item.steeringAcknowledged || (item.steeringStatus === 'withdrawn' && busy.has(item.id))) && (
+            {(item.steeringAcknowledged || busy.get(item.id) === 'steer') && (
               <span role="status" className="shrink-0 text-xs text-muted">
                 {i18nService.t(item.steeringAcknowledged ? 'coworkQueueSteering' : 'coworkQueueSending')}
               </span>
@@ -104,7 +104,7 @@ export function QueuedInputCards({
             {onSteer && (((item.canSteer || item.awaitingSteer) && hasActiveRun) || item.steeringStatus === 'withdrawn') && (
               <button
                 type="button"
-                onClick={() => void runAction(item.id, () => onSteer(item.id, item.steeringStatus === 'withdrawn'))}
+                onClick={() => void runAction(item.id, () => onSteer(item.id, item.steeringStatus === 'withdrawn'), 'steer')}
                 disabled={busy.has(item.id) || item.awaitingSteer}
                 title={i18nService.t(item.awaitingSteer ? 'coworkQueueSteerConfirming' : item.steeringStatus === 'withdrawn'
                   ? 'coworkQueueSteerRestore' : 'coworkQueueSteerTitle')}

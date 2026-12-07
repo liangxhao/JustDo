@@ -96,19 +96,22 @@ describe('optimistic history tail ownership', () => {
     ).toBeNull();
   });
 
-  test('restores committed guides for the active run without adopting its output or a queued successor', () => {
+  test('restores the native prefix through a committed guide while leaving the later tail live', () => {
     const state = createChatTranscriptState('session-1', 'sid-1');
     const turn = beginAssistantTurn(state, { runId: 'run-current', startedAt: 1000 }, dependencies);
     const original = { role: 'user', content: 'Original', __openclaw: { runId: turn.runId } };
+    const earlier = { role: 'assistant', content: 'Earlier saved reply', __openclaw: {
+      id: 'earlier', seq: 2, runId: turn.runId,
+    } };
     const guide = { role: 'user', content: 'Change direction', __openclaw: {
       id: 'guide', seq: 3, idempotencyKey: 'steer-input:user', steerTargetRunId: turn.runId,
     } };
     const later = { role: 'user', content: 'Queued next', __openclaw: {
-      id: 'queued', seq: 4, idempotencyKey: 'justdo-queue-next:user',
+      id: 'queued', seq: 5, idempotencyKey: 'justdo-queue-next:user',
     } };
-    const history = [original, { role: 'assistant', content: 'Live output', runId: turn.runId }, guide, later];
+    const history = [original, earlier, guide, { role: 'assistant', content: 'Live output', runId: turn.runId }, later];
 
-    expect(projectInitialHistoryForActiveTurn(history, turn)).toEqual([original, guide]);
+    expect(projectInitialHistoryForActiveTurn(history, turn)).toEqual([original, earlier, guide]);
   });
 
   test('retains a failure until native history has the same run error', () => {

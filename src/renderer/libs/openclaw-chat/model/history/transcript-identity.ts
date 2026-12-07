@@ -54,6 +54,12 @@ export function isLocallyOptimisticHistoryTail(message: unknown): boolean {
   return asRecord(message)?.[LOCAL_OPTIMISTIC_MESSAGE_FLAG] === true;
 }
 
+export function isTruncatedHistoryMessage(message: unknown): boolean {
+  const outer = asRecord(message);
+  return asRecord(outer?.__openclaw)?.truncated === true ||
+    asRecord(asRecord(outer?.message)?.__openclaw)?.truncated === true;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)

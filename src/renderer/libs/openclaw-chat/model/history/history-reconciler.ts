@@ -3,10 +3,13 @@ import type { ChatTranscriptState, HistorySource } from '../chat-transcript-stat
 import { isPendingUserMessageMatch } from '../input/optimistic-user-message';
 import {
   isLocallyOptimisticHistoryTail,
+  lastCommittedSteerIndex,
   projectInitialHistoryForActiveTurn,
   readActiveTurnMessageRunId,
+  readCommittedSteerTargetRunId,
   retireSettledActiveTurn,
 } from './optimistic-history-tail';
+import { readCommittedUserInputKey } from './session-message-apply';
 import { readTranscriptIdentity } from './transcript-identity';
 
 export interface HistoryRequestIdentity {
@@ -18,7 +21,6 @@ export interface HistoryRequestIdentity {
 export interface HistoryReconciliationResult {
   accepted: boolean;
   messages: unknown[];
-  persistedToolCallIds: Set<string>;
   preservedOptimisticTailCount: number;
   activeTurnTakeover: 'retained' | 'retired';
   catchUp: 'none' | 'deferred';
@@ -374,24 +376,82 @@ export function deterministicHistoryKey(message: unknown, index: number): string
   return `history:fallback:${(hash >>> 0).toString(36)}:${index}`;
 }
 
-export function extractToolCallIds(messages: unknown[]): Set<string> {
-  const ids = new Set<string>();
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
+function nativeHistorySlot(message: unknown) {
+  const record = asRecord(message);
+  const marker = asRecord(record?.__openclaw) ?? asRecord(asRecord(record?.message)?.__openclaw);
+  const id = marker?.id;
+  const seq = marker?.seq;
+  return typeof id === 'string' && id && typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 &&
+    !isLocallyOptimisticHistoryTail(message) ? { id, seq } : null;
+}
+
+/** Fill the committed prefix without replacing newer live appends or changing live ownership. */
+export function mergeActiveSteeringHistory(current: unknown[], incoming: unknown[], runId: string): unknown[] | null {
+  const end = lastCommittedSteerIndex(incoming, runId);
+  if (end < 0) return null;
+  const guideSlot = nativeHistorySlot(incoming[end]);
+  if (!guideSlot) return null;
+  const start = incoming.findIndex(message =>
+    !isLocallyOptimisticHistoryTail(message) &&
+    (readActiveTurnMessageRunId(message) === runId || readCommittedSteerTargetRunId(message) === runId),
+  );
+  const groups = new Map<string, { seq: number; messages: unknown[] }>();
+  const idsBySequence = new Map<number, string>();
+  for (const message of incoming.slice(start, end + 1)) {
+    const identity = nativeHistorySlot(message);
+    if (!identity) continue;
+    const group = groups.get(identity.id);
+    const idAtSequence = idsBySequence.get(identity.seq);
+    if ((group && group.seq !== identity.seq) || (idAtSequence && idAtSequence !== identity.id)) return null;
+    idsBySequence.set(identity.seq, identity.id);
+    if (group) group.messages.push(message);
+    else groups.set(identity.id, { seq: identity.seq, messages: [message] });
+  }
+  const currentSlots = current.map(nativeHistorySlot);
+  const anchors = new Map<string, number[]>();
+  for (const [index, identity] of currentSlots.entries()) {
+    if (!identity) continue;
+    const group = groups.get(identity.id);
+    const idAtSequence = idsBySequence.get(identity.seq);
+    if ((group && group.seq !== identity.seq) || (idAtSequence && idAtSequence !== identity.id)) return null;
+    if (!group) continue;
+    const indices = anchors.get(identity.id) ?? [];
+    indices.push(index);
+    anchors.set(identity.id, indices);
+  }
+  const firstAnchor = anchors.values().next().value?.[0] ?? -1;
+  const following = currentSlots.findIndex((slot, index) => index > firstAnchor &&
+    (slot ? slot.seq > guideSlot.seq && !groups.has(slot.id) : isLocallyOptimisticHistoryTail(current[index])));
+  let insertBefore = following < 0 ? current.length : following;
+  const additions = new Map<number, unknown[][]>();
+  const updates = new Map<number, unknown[]>();
+  // Native history may position tool activity independently of its sequence.
+  // Insert each batch in the returned order, before the next shared message.
+  for (const [id, group] of [...groups].reverse()) {
+    const indices = anchors.get(id) ?? [];
+    const anchor = indices[0];
+    const existing = current[anchor];
+    const guide = group.messages.find(message => readCommittedSteerTargetRunId(message) === runId);
+    const acceptGuide = guide && !readCommittedSteerTargetRunId(existing) &&
+      readCommittedUserInputKey(guide) === readCommittedUserInputKey(existing);
+    const rows = acceptGuide || group.messages.length > indices.length ? group.messages : indices.map(index => current[index]);
+    if (anchor === undefined || (following >= 0 && anchor >= following)) {
+      const before = additions.get(insertBefore) ?? [];
+      before.push(rows);
+      additions.set(insertBefore, before);
+      for (const index of indices) updates.set(index, []);
+      continue;
     }
-    const record = asRecord(value);
-    if (!record) return;
-    for (const key of ['toolCallId', 'tool_call_id', 'tool_use_id']) {
-      const id = record[key];
-      if (typeof id === 'string' && id) ids.add(id);
+    if (anchor > insertBefore) return null;
+    insertBefore = anchor;
+    if (acceptGuide || group.messages.length > indices.length) {
+      for (const index of indices) updates.set(index, []);
+      updates.set(anchor, rows);
     }
-    if (record.content !== value) visit(record.content);
-    if (record.tool_calls !== value) visit(record.tool_calls);
-  };
-  messages.forEach(visit);
-  return ids;
+  }
+  if (!additions.size && !updates.size) return null;
+  const before = (index: number) => additions.get(index)?.reverse().flat() ?? [];
+  return [...current.flatMap((message, index) => [...before(index), ...(updates.get(index) ?? [message])]), ...before(current.length)];
 }
 
 function isRegressive(
@@ -441,7 +501,6 @@ export function reconcileHistory(
   ): HistoryReconciliationResult => ({
     accepted: false,
     messages: currentMessages,
-    persistedToolCallIds: extractToolCallIds(currentMessages),
     preservedOptimisticTailCount: 0,
     activeTurnTakeover: 'retained',
     catchUp,
@@ -480,7 +539,7 @@ export function reconcileHistory(
     for (const message of currentMessages) {
       const identity = readTranscriptIdentity(message);
       if (
-        readActiveTurnMessageRunId(message) !== turn?.runId ||
+        (readCommittedSteerTargetRunId(message) ?? readActiveTurnMessageRunId(message)) !== turn?.runId ||
         !identity?.kind.startsWith('openclaw-') ||
         isLocallyOptimisticHistoryTail(message)
       )
@@ -490,15 +549,26 @@ export function reconcileHistory(
       if (group) group.messages.push(message);
       else activeGroups.set(key, { ...identity, messages: [message] });
     }
+    const steerIndex = turn ? lastCommittedSteerIndex(incomingMessages, turn.runId) : -1;
+    const guideSeq = nativeHistorySlot(incomingMessages[steerIndex])?.seq;
     for (const group of activeGroups.values()) {
       const matchesGroup = (candidate: unknown): boolean => {
         const candidateIdentity = readTranscriptIdentity(candidate);
         return candidateIdentity?.kind === group.kind && candidateIdentity.value === group.value;
       };
       const index = incomingMessages.findIndex(matchesGroup);
+      if (guideSeq !== undefined && index >= 0 && incomingMessages.filter(matchesGroup).length > group.messages.length) continue;
+      const groupSeq = nativeHistorySlot(group.messages[0])?.seq;
+      const insertionIndex = index < 0 && groupSeq !== undefined && guideSeq !== undefined &&
+        groupSeq < guideSeq ? incomingMessages.findIndex(message => {
+          const slot = nativeHistorySlot(message);
+          return slot !== null && slot.seq > groupSeq;
+        }) : -1;
       incomingMessages =
         index < 0
-          ? [...incomingMessages, ...group.messages]
+          ? insertionIndex < 0
+            ? [...incomingMessages, ...group.messages]
+            : [...incomingMessages.slice(0, insertionIndex), ...group.messages, ...incomingMessages.slice(insertionIndex)]
           : incomingMessages.flatMap((candidate, candidateIndex) =>
               candidateIndex === index
                 ? group.messages
@@ -553,7 +623,6 @@ export function reconcileHistory(
   return {
     accepted: true,
     messages,
-    persistedToolCallIds: extractToolCallIds(messages),
     preservedOptimisticTailCount: messages.length - incomingMessages.length,
     activeTurnTakeover,
     catchUp: 'none',
