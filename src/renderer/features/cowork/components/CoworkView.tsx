@@ -3862,6 +3862,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               }
               onAssistantMessageFork={
                 sessionTranscriptMutation === null &&
+                !currentSession.executionSelection &&
                 (!currentSession.nativeSessionKey || !!currentSession.historyBinding) &&
                 !currentSessionRuntimeRunning &&
                 !currentSession.id.startsWith('temp-')

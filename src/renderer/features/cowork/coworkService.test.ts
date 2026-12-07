@@ -1739,7 +1739,7 @@ test('does not select a copied session after the user navigates away', async () 
   vi.unstubAllGlobals();
 });
 
-test('forks after an assistant response with an empty composer', async () => {
+test('opens a fork with an empty composer and loads inherited run timings', async () => {
   const source: CoworkSession = {
     id: 'fork-source',
     title: 'Source session',
@@ -1763,7 +1763,20 @@ test('forks after an assistant response with an empty composer', async () => {
     success: true,
     session: forked,
   });
-  vi.stubGlobal('window', { electron: { cowork: { forkSession } } });
+  const timing = {
+    id: 'inherited-run',
+    sessionId: forked.id,
+    clientTurnId: 'inherited-turn',
+    rootRunId: 'run-1',
+    startedAt: 1,
+    endedAt: 2,
+    state: 'completed',
+  };
+  let finishRunRead!: (value: { success: true; timings: (typeof timing)[] }) => void;
+  const listSessionRuns = vi.fn(() => new Promise(resolve => {
+    finishRunRead = resolve;
+  }));
+  vi.stubGlobal('window', { electron: { cowork: { forkSession, listSessionRuns } } });
   store.dispatch(setCurrentSession(source));
 
   await expect(coworkService.forkSession(source, 'assistant-1')).resolves.toEqual({
@@ -1780,6 +1793,9 @@ test('forks after an assistant response with an empty composer', async () => {
     entryId: 'assistant-1',
   });
   expect(store.getState().cowork.currentSession).toEqual(forked);
+  expect(listSessionRuns).toHaveBeenCalledExactlyOnceWith(forked.id);
+  finishRunRead({ success: true, timings: [timing] });
+  await vi.waitFor(() => expect(store.getState().cowork.sessionRunTimings[forked.id]).toEqual([timing]));
 
   store.dispatch(deleteSession(forked.id));
   store.dispatch(deleteSession(source.id));

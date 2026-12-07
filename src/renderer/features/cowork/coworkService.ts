@@ -1222,6 +1222,7 @@ export class CoworkService {
         if (select) this.latestLoadSessionRequestId += 1;
         store.dispatch(addSession({ session: result.session, select }));
         store.dispatch(setPlanModeState({ sessionId: result.session.id, enabled: false }));
+        if (select) void this.loadSessionRuns(result.session.id).catch(() => undefined);
         return {
           session: result.session,
           draft: parseEditorDraftPayload(undefined, undefined),

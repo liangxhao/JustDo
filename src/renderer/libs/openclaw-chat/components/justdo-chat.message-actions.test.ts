@@ -311,7 +311,7 @@ describe('justdo-chat last user message actions', () => {
     expect(chat.shadowRoot?.querySelector('.user-message-action--withdraw')).toBeNull();
   });
 
-  test('offers fork after every completed assistant response in a normal session', async () => {
+  test('offers fork for a completed receipt and for a persisted reply without a receipt', async () => {
     const controller = new ChatController();
     controller.state.sessionKey = 'agent:main:justdo:session-1';
     controller.state.connected = true;
@@ -337,12 +337,23 @@ describe('justdo-chat last user message actions', () => {
         {
           role: 'user',
           content: 'second',
-          __openclaw: { id: 'user-2', runId: 'run-2' },
+          __openclaw: { id: 'user-2' },
         },
         {
           role: 'assistant',
           content: 'second reply',
-          __openclaw: { id: 'assistant-2', runId: 'run-2' },
+          stopReason: 'stop',
+          __openclaw: { id: 'assistant-2' },
+        },
+        {
+          role: 'user',
+          content: 'third',
+          __openclaw: { id: 'user-3', runId: 'run-3' },
+        },
+        {
+          role: 'assistant',
+          content: 'partial output preserved during recovery',
+          __openclaw: { id: 'assistant-3', runId: 'run-3' },
         },
       ],
       { resetLoadedHistory: true },
@@ -358,15 +369,6 @@ describe('justdo-chat last user message actions', () => {
         rootRunId: 'run-1',
         startedAt: 1,
         endedAt: 2,
-        state: 'completed',
-      },
-      {
-        id: 'timing-2',
-        sessionId: 'session-1',
-        clientTurnId: 'run-2',
-        rootRunId: 'run-2',
-        startedAt: 3,
-        endedAt: 4,
         state: 'completed',
       },
     ];
@@ -403,6 +405,7 @@ describe('justdo-chat last user message actions', () => {
           {
             role: 'assistant',
             content: 'partial result',
+            stopReason: 'stop',
             runId: 'run-1',
             __openclaw: { id: 'assistant-1' },
           },

@@ -2649,29 +2649,24 @@ export class JustDoChatElement extends LitElement {
     hasWorkingTimer = false,
   ): TemplateResult | typeof nothing {
     const model = resolveActiveTurnModel(persistedMessages, footer.modelRef);
-    const timingRunIds = new Set(
-      timing
-        ? [
-            'runId' in timing ? timing.runId : undefined,
-            'rootRunId' in timing ? timing.rootRunId : undefined,
-            'clientTurnId' in timing ? timing.clientTurnId : undefined,
-          ].filter((value): value is string => typeof value === 'string' && value.length > 0)
-        : [],
-    );
-    const matchingAssistant = [...this.forkEligibilityMessages]
-      .reverse()
-      .find(
-        message =>
+    let forkPoint: { entryId: string } | null = null;
+    if (this.assistantForkAvailable && footer.status === 'completed' && !footer.running && timing) {
+      const timingRunIds = new Set([
+        'runId' in timing ? timing.runId : undefined,
+        'rootRunId' in timing ? timing.rootRunId : undefined,
+        'clientTurnId' in timing ? timing.clientTurnId : undefined,
+      ].filter((value): value is string => typeof value === 'string' && value.length > 0));
+      for (let index = this.forkEligibilityMessages.length - 1; index >= 0; index -= 1) {
+        const message = this.forkEligibilityMessages[index];
+        if (
           message.role?.toLowerCase() === 'assistant' &&
-          timingRunIds.has(gatewayMessageRunId(message) ?? ''),
-      );
-    const forkPoint =
-      footer.status === 'completed' &&
-      !footer.running &&
-      this.userMessageHistoryActionsAvailable &&
-      this.onAssistantMessageFork
-        ? this.assistantForkPoint(openClawEntryId(matchingAssistant))
-        : null;
+          timingRunIds.has(gatewayMessageRunId(message) ?? '')
+        ) {
+          forkPoint = this.assistantForkPoint(openClawEntryId(message));
+          break;
+        }
+      }
+    }
     return this.renderRunFooter({
       status: footer.status,
       running: footer.running,
@@ -2692,6 +2687,10 @@ export class JustDoChatElement extends LitElement {
       completedAt: item.completedAt ?? readFailedRunMessageTimestamp(item.message),
       durationMs: item.durationMs,
     });
+  }
+
+  private get assistantForkAvailable(): boolean {
+    return this.userMessageHistoryActionsAvailable && Boolean(this.onAssistantMessageFork);
   }
 
   /**
@@ -2977,15 +2976,23 @@ export class JustDoChatElement extends LitElement {
     item: Extract<VisibleTimelineItem, { kind: 'history-message' }>,
     showFooter: boolean,
   ): boolean {
+    if (item.message.role?.toLowerCase() !== 'user') {
+      return Boolean(this.historyAssistantForkPoint(item, showFooter));
+    }
     if (!this.userMessageHistoryActionsAvailable) return false;
     const entryId = openClawEntryId(item.message);
     if (!entryId || !this.actionEligibilityIds.has(entryId)) return false;
-    return item.message.role?.toLowerCase() === 'user'
-      ? entryId === this.actionableUserEntryId && Boolean(this.onLastUserMessageAction)
-      : item.message.role?.toLowerCase() === 'assistant' &&
-          showFooter &&
-          item.runState === 'completed' &&
-          Boolean(this.onAssistantMessageFork);
+    return entryId === this.actionableUserEntryId && Boolean(this.onLastUserMessageAction);
+  }
+
+  private historyAssistantForkPoint(
+    item: Extract<VisibleTimelineItem, { kind: 'history-message' }>,
+    showFooter: boolean,
+  ): { entryId: string } | null {
+    return this.assistantForkAvailable && showFooter && item.message.role?.toLowerCase() === 'assistant' &&
+      (item.runState === 'completed' || item.canForkWithoutReceipt)
+      ? this.assistantForkPoint(openClawEntryId(item.message))
+      : null;
   }
 
   private get assistantReadingAnchorScope(): string | undefined {
@@ -3170,14 +3177,7 @@ export class JustDoChatElement extends LitElement {
                 : {}),
             }
           : undefined;
-      const assistantForkPoint =
-        item.message.role?.toLowerCase() === 'assistant' &&
-        showFooter &&
-        item.runState === 'completed' &&
-        this.userMessageHistoryActionsAvailable &&
-        this.onAssistantMessageFork
-          ? this.assistantForkPoint(entryId)
-          : null;
+      const assistantForkPoint = this.historyAssistantForkPoint(item, showFooter);
       const assistantMessageFork = assistantForkPoint
         ? {
             ...assistantForkPoint,

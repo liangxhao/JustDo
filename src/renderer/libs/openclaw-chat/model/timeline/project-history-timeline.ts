@@ -30,6 +30,7 @@ import { type AssistantTurn, type ThinkingItem, type ToolItem } from '../chat-tr
 import { deterministicHistoryKey } from '../history/history-reconciler';
 import { readCommittedSteerTargetRunId } from '../history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '../history/session-message-apply';
+import { isLocallyOptimisticHistoryTail, readTranscriptIdentity } from '../history/transcript-identity';
 import {
   hasToolResultPayload,
   inferSessionsYieldInput,
@@ -78,6 +79,7 @@ export type PersistedTimelineItem =
       modelRef?: string;
       runState?: SessionRunTiming['state'];
       runReceiptId?: string;
+      canForkWithoutReceipt?: true;
       steerTargetSettled?: true;
     }
   | {
@@ -428,6 +430,7 @@ export function projectPersistedTimeline(
     message: GatewayMessage,
     key: string,
     timing?: SessionRunTiming | null,
+    canForkWithoutReceipt = false,
   ) => {
     flushSummary();
     const item: Extract<PersistedTimelineItem, { kind: 'history-message' }> = {
@@ -435,6 +438,7 @@ export function projectPersistedTimeline(
       key,
       message,
     };
+    if (canForkWithoutReceipt) item.canForkWithoutReceipt = true;
     const steerTarget = readCommittedSteerTargetRunId(message);
     const targetTiming = steerTarget ? timingByRunId.get(steerTarget) : null;
     if (steerTarget && targetTiming?.rootRunId === steerTarget &&
@@ -792,16 +796,22 @@ export function projectPersistedTimeline(
     const stopReason = message.stopReason ?? message.stop_reason;
     const content = Array.isArray(message.content) ? message.content : null;
     const replyTiming = runIds.length > 0 ? matchingTiming : turnTiming;
-    const displayTiming = failedRunMessage ? matchingTiming
-      : replyTiming && role === 'assistant' && !isGatewayInjectedAssistant(outer, message) &&
-        replyPhase !== 'commentary' && fallback?.source !== 'segment' &&
-        message.endTurn !== false && stopReason !== 'toolUse' &&
-        !content?.some(value => {
-          const block = asToolRecord(value);
-          return block !== null && isToolCallRecord(withToolMessageContext(message, block));
-        })
-      ? replyTiming
-      : null;
+    const hasFinalStopReason = stopReason === 'stop' || stopReason === 'length';
+    const isAssistantReply = (replyTiming || hasFinalStopReason) && !failedRunMessage && role === 'assistant' &&
+      !isGatewayInjectedAssistant(outer, message) && replyPhase !== 'commentary' &&
+      fallback?.source !== 'segment' && message.endTurn !== false && stopReason !== 'toolUse' &&
+      !content?.some(value => {
+        const block = asToolRecord(value);
+        return block !== null && isToolCallRecord(withToolMessageContext(message, block));
+      });
+    const displayTiming = failedRunMessage ? matchingTiming : isAssistantReply ? replyTiming : null;
+    // A persisted final reply can identify a cut while the run outcome remains unknown.
+    const canForkWithoutReceipt = isAssistantReply && hasFinalStopReason &&
+      (message.channel ?? outer.channel) !== 'commentary' &&
+      !isLocallyOptimisticHistoryTail(outerMessage) && readTranscriptIdentity(outerMessage)?.kind === 'openclaw-id' &&
+      (runIds.length ? !runIds.some(id => timingByRunId.has(id)) : !turnTiming);
+    const emitVisibleMessage = (visible: GatewayMessage, key: string) =>
+      emitMessage(visible, key, displayTiming, canForkWithoutReceipt);
     const attachments = [
       ...attachedToolMessages(message),
       ...(message === outer ? [] : attachedToolMessages(outer)),
@@ -856,7 +866,7 @@ export function projectPersistedTimeline(
         (attachments.length === 0 && !hasBlankAssistantControlContent) ||
         (typeof message.content === 'string' && message.content.trim().length > 0)
       ) {
-        emitMessage(outerMessage, messageKey, displayTiming);
+        emitVisibleMessage(outerMessage, messageKey);
       }
       for (const [index, attached] of attachments.entries()) {
         applyToolOnlyMessage(
@@ -876,10 +886,9 @@ export function projectPersistedTimeline(
     let emittedContent = false;
     const flushVisibleBlocks = () => {
       if (visibleBlocks.length === 0) return;
-      emitMessage(
+      emitVisibleMessage(
         visibleMessageWithContent(outerMessage, message, visibleBlocks),
         `${messageKey}:content:${visibleBlockStart}`,
-        displayTiming,
       );
       emittedContent = true;
       visibleBlocks = [];
@@ -943,7 +952,7 @@ export function projectPersistedTimeline(
     // A redacted diagnostic can leave only tools or transcript-level media.
     if (!emittedContent && hasTranscriptMedia()) {
       flushSummary();
-      emitMessage(visibleMessageWithContent(outerMessage, message, []), `${messageKey}:content:0`, displayTiming);
+      emitVisibleMessage(visibleMessageWithContent(outerMessage, message, []), `${messageKey}:content:0`);
     }
 
     for (const [index, attached] of attachments.entries()) {
