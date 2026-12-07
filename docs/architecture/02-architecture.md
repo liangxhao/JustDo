@@ -134,6 +134,9 @@ display 管理标签组合与选择：tabs 组织标签状态、菜单和浏览�
 
 跨功能复用的弹窗焦点与拖动 hooks 位于 `renderer/shared/hooks/`，按所属 OwnerDocument 工作；各功能直接消费它们，避免通过 Cowork 反向引用通用 UI 能力。离线 Monaco 初始化集中在 `renderer/shared/editor/monaco.ts`，主启动继续在原位置等待初始化，差异视图继续按需加载同一模块。子任务图样式随 `subagents/` 维护。模型导入导出的密码加密只服务设置中的 provider 转移流程，归 `settings/models/providerTransferCrypto.ts`，数据格式和加密参数保持原契约。
 
+Monaco 初始化通过 `MonacoEnvironment.getWorker` 按标签加载基础编辑器或对应语言服务的 Worker。
+Vite 将它们构建为同源静态资源，安装版由现有 loopback 宿主提供，用于离线文件编辑和差异计算。
+
 浏览器操作演示的可复用文字投影和公共展示样式归聊天库
 `components/message/browser-recording-presentation.*`，消息卡片继续由同目录渲染；桌面录制编辑器、草稿控制及其专属
 样式继续归 `features/browser/recording/`。图片预览请求事件由聊天库 `message-actions.ts`

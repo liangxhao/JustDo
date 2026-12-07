@@ -20,12 +20,39 @@ const output = fs.mkdtempSync(path.join(artifacts, 'integration-'));
     logOverride: { 'empty-import-meta': 'silent' },
     loader: { '.ttf': 'file', '.woff': 'file', '.woff2': 'file', '.png': 'file', '.webp': 'file', '.md': 'text' },
     plugins: [{
-      name: 'inline-monaco-css',
+      name: 'monaco-probe-assets',
       setup(builder) {
+        // Keep the fixture's existing editor contributions while exercising the shared setup.
+        builder.onResolve({ filter: /^monaco-editor$/ }, () => ({
+          path: require.resolve('monaco-editor/esm/vs/editor/editor.api.js'),
+        }));
         builder.onLoad({ filter: /[\\/]monaco-editor[\\/]min[\\/]vs[\\/]editor[\\/]editor\.main\.css$/ }, args => {
           if (args.suffix === '?inline') {
             return { contents: fs.readFileSync(args.path, 'utf8'), loader: 'text' };
           }
+        });
+        builder.onLoad({ filter: /[\\/]monaco-editor[\\/].+\.worker\.js$/ }, async args => {
+          if (args.suffix !== '?worker') return;
+          const { outputFiles: [worker] } = await build({
+            entryPoints: [args.path],
+            bundle: true,
+            format: 'iife',
+            minify: true,
+            write: false,
+          });
+          // Keep the same Monaco worker entry points usable in the probe's file URL mode.
+          return {
+            contents: `
+              export default function createWorker() {
+                const url = URL.createObjectURL(new Blob([${JSON.stringify(worker.text)}], { type: 'text/javascript' }));
+                try {
+                  return new Worker(url);
+                } finally {
+                  URL.revokeObjectURL(url);
+                }
+              }
+            `,
+          };
         });
       },
     }],

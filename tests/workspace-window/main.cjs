@@ -202,10 +202,10 @@ app
       owner.webContents.on('console-message', details => {
         // Monaco's automatic-layout observer may defer a notification to the next
         // paint during native resize. Preserve all other renderer errors as failures.
-        if (
+        const unexpectedError =
           details.level === 'error' &&
-          details.message !== 'ResizeObserver loop completed with undelivered notifications.'
-        ) {
+          details.message !== 'ResizeObserver loop completed with undelivered notifications.';
+        if (unexpectedError || details.message.includes('Could not create web worker')) {
           errors.push(details.message);
           console.error(details.message);
         }
@@ -253,6 +253,9 @@ app
       );
       console.log(`${mode}: starting workspace`);
       await waitFor(() => owner.webContents.executeJavaScript('!!window.probe?.editor'));
+      await waitFor(() =>
+        owner.webContents.executeJavaScript('probe.diffEditor.getLineChanges()?.length === 1'),
+      );
       await waitFor(() => guest && !guest.isLoading() && guest.getURL() === `${base}guest.html`);
       await waitFor(() =>
         owner.webContents.executeJavaScript(

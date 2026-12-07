@@ -4,9 +4,7 @@ import 'monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneGot
 import '@/libs/openclaw-chat/components/justdo-chat';
 import '@/theme/css/themes.css';
 
-import { loader } from '@monaco-editor/react';
 import { Terminal } from '@xterm/xterm';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -22,9 +20,9 @@ import TerminalPanel from '@/features/cowork/components/terminal/TerminalPanel';
 import { ChatScrollController } from '@/libs/openclaw-chat/controllers/chat-scroll-controller';
 import { observeEditorLayout } from '@/shared/dom/observeEditorLayout';
 import { useOwnerDocument } from '@/shared/dom/ownerDocument';
+import { monaco } from '@/shared/editor/monaco';
 import { useDraggableModal } from '@/shared/hooks/useDraggableModal';
 
-loader.config({ monaco });
 window.addEventListener('error', event => {
   if (event.error?.stack) console.error(event.error.stack);
 });
