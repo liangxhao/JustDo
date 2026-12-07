@@ -68,20 +68,22 @@ import type {
 } from './project-turn-items';
 import { isQuestionPresentationTool } from './project-turn-items';
 
+export interface HistoryMessageTimelineItem {
+  kind: 'history-message';
+  key: string;
+  message: GatewayMessage;
+  durationMs?: number;
+  completedAt?: number;
+  modelRef?: string;
+  runState?: SessionRunTiming['state'];
+  runReceiptId?: string;
+  canForkWithoutReceipt?: true;
+  steerTargetSettled?: true;
+}
+
 export type PersistedTimelineItem =
   | AppReferenceTimelineItem
-  | {
-      kind: 'history-message';
-      key: string;
-      message: GatewayMessage;
-      durationMs?: number;
-      completedAt?: number;
-      modelRef?: string;
-      runState?: SessionRunTiming['state'];
-      runReceiptId?: string;
-      canForkWithoutReceipt?: true;
-      steerTargetSettled?: true;
-    }
+  | HistoryMessageTimelineItem
   | {
       kind: 'phase-boundary';
       key: string;

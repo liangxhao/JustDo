@@ -877,8 +877,10 @@ function renderProcessItem(
   `;
 }
 
+type StandaloneTurnTimelineItem = Exclude<ActiveTurnTimelineItem, { kind: 'history-message' }>;
+
 export function renderTimelineItem(
-  item: ActiveTurnTimelineItem,
+  item: StandaloneTurnTimelineItem,
   now = Date.now(),
   expanded = false,
   showAvatar = true,
@@ -1105,7 +1107,7 @@ export function renderTimelineItem(
 }
 
 export function renderActiveTurnTimeline(
-  items: ActiveTurnTimelineItem[],
+  items: StandaloneTurnTimelineItem[],
   now = Date.now(),
   expandedSummaryKeys: ReadonlySet<string> = new Set(),
   editDiffModes: ReadonlyMap<string, EditDiffMode> = new Map(),

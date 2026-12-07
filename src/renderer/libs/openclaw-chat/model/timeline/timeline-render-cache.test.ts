@@ -5,6 +5,7 @@ import {
   projectLiveTurnAfterSteering, projectPersistedMessagesForActiveTurn,
   readMessageFollowingActiveTurn, readSteeringHistoryOwners,
 } from '../history/optimistic-history-tail';
+import { projectLiveSteeringPlacement, rememberLiveSteeringDispatch } from './live-steering-placement';
 import { type PersistedTimelineItem, projectPersistedTimeline } from './project-history-timeline';
 import {
   type ActiveTurnTimelineItem, type ContentTimelineItem, type ProcessSummaryTimelineItem,
@@ -98,18 +99,24 @@ describe('PersistedTimelineRenderCache', () => {
     }, {
       id: 'live-thinking', type: 'thinking', runId: turn.runId, status: 'completed', text: 'Thinking before guide',
       firstSeq: 3, lastSeq: 3, startedAt: 3, updatedAt: 3, historyToolCallId: tool.toolCallId,
-    }, tool, activeContent('Guided result', 5).item);
+    }, tool);
+    const scope = { sessionId: turn.sessionId, historyGeneration: 0, client: {}, clientGeneration: 1 };
+    rememberLiveSteeringDispatch(turn, scope, turn.runId, 'justdo-queue-steer');
+    turn.items.push(activeContent('Guided result', 5).item);
     turn.toolById.set(tool.toolCallId, tool);
     const owners = readSteeringHistoryOwners(history, turn.runId);
     const messages = projectPersistedMessagesForActiveTurn(history, turn);
     const projectedHistory = projectPersistedTimeline(messages, [], { liveSteeringTurn: turn });
     const live = projectLiveTurnAfterSteering(turn, owners, projectedHistory);
+    const placement = owners && projectLiveSteeringPlacement(turn, live, scope, projectedHistory, owners);
     const persisted = new PersistedTimelineRenderCache().get(
       projectedHistory, { protectTrailingTurn: true, activeRunId: turn.runId },
       readMessageFollowingActiveTurn(history, turn.runId),
     );
     const timeline = projectIncrementalTimelineView({
-      persisted, activeTimeline: projectTurnItems(live), suppressTrailingAssistantFooter: true,
+      persisted,
+      activeTimeline: projectTurnItems(placement?.turn ?? live, false, null, null, false, undefined, placement?.boundaries),
+      suppressTrailingAssistantFooter: true,
     });
 
     const rows = [...timeline.persistedRows, ...timeline.activeRows, ...(timeline.followingRows ?? [])];
@@ -120,11 +127,81 @@ describe('PersistedTimelineRenderCache', () => {
       return processes.flatMap(entry => entry.type === 'tool' ? [{ status: entry.status, output: entry.output }] : []);
     })).toEqual([
       'Original request', 'Earlier output',
-      ...(position === 'unpublished' || position === 'truncated'
-        ? ['Guide the active task', { status: 'completed', output: 'Result' }]
-        : [{ status: 'completed', output: 'Result' }, 'Guide the active task']),
-      'Guided result', 'Queued followup',
+      { status: 'completed', output: 'Result' }, 'Guide the active task', 'Guided result', 'Queued followup',
     ]);
+  });
+
+  test('keeps durable process between two guides and leaves a separate followup after the live tail', () => {
+    const turn = beginAssistantTurn(createChatTranscriptState('session'), { runId: 'run-live', sessionId: 'native' }, {
+      now: () => 0, createId: prefix => `${prefix}-id`,
+    });
+    const scope = { sessionId: turn.sessionId, historyGeneration: 0, client: {}, clientGeneration: 1 };
+    const user = (id: string, seq: number, owner: Record<string, string> = {}) => ({
+      role: 'user', content: id, __openclaw: { id, seq, ...owner },
+    });
+    const guide = (id: string, seq: number) => user(id, seq, { idempotencyKey: `${id}:user`, steerTargetRunId: turn.runId });
+    turn.items.push({ ...activeContent('First live tool commentary', 2).item, preambleItemId: 'first' });
+    rememberLiveSteeringDispatch(turn, scope, turn.runId, 'guide-one');
+    turn.items.push({ ...activeContent('Second live tool commentary', 5).item, preambleItemId: 'second' });
+    rememberLiveSteeringDispatch(turn, scope, turn.runId, 'guide-two');
+    turn.items.push(activeContent('Current reply', 7).item);
+    const messages = [user('original', 1, { runId: turn.runId }), guide('guide-one', 3), {
+      role: 'assistant', content: 'Saved tool commentary', __openclaw: { id: 'saved', seq: 4, runId: turn.runId },
+    }, guide('guide-two', 6), user('followup', 8, { idempotencyKey: 'justdo-queue-next:user' })];
+    const history = projectPersistedTimeline(messages);
+    const persisted = new PersistedTimelineRenderCache().get(history, { protectTrailingTurn: true, activeRunId: turn.runId },
+      readMessageFollowingActiveTurn(messages, turn.runId));
+    const owners = readSteeringHistoryOwners(messages, turn.runId)!;
+    const placement = projectLiveSteeringPlacement(turn, turn, scope, history, owners);
+    const view = projectIncrementalTimelineView({ persisted, suppressTrailingAssistantFooter: true,
+      activeTimeline: projectTurnItems(placement?.turn ?? turn, false, null, null, false, undefined, placement?.boundaries) });
+
+    expect([...view.persistedRows, ...view.activeRows, ...(view.followingRows ?? [])].map(({ item }) =>
+      item.kind === 'history-message' ? item.message.content : item.kind === 'content' ? item.item.text : item.kind,
+    )).toEqual([
+      'original', 'First live tool commentary', 'guide-one', 'Saved tool commentary',
+      'Second live tool commentary', 'guide-two', 'Current reply', 'followup',
+    ]);
+    expect(projectLiveSteeringPlacement(turn, turn, { ...scope, clientGeneration: 2 }, history, owners)).toBeUndefined();
+  });
+
+  test('places an earlier recovered Tool without taking later live output with it', () => {
+    const turn = beginAssistantTurn(createChatTranscriptState('session'), { runId: 'run-live', sessionId: 'native' }, {
+      now: () => 0, createId: prefix => `${prefix}-id`,
+    });
+    const scope = { sessionId: turn.sessionId, historyGeneration: 0, client: {}, clientGeneration: 1 };
+    turn.items.push({ ...activeContent('Before dispatch', 2).item, preambleItemId: 'earlier' });
+    rememberLiveSteeringDispatch(turn, scope, turn.runId, 'guide');
+    const tool: ToolItem = {
+      type: 'tool', id: 'live-tool', toolCallId: 'recovered', name: 'read', runId: turn.runId,
+      status: 'running', firstSeq: 4, lastSeq: 4, startedAt: 4, updatedAt: 4,
+    };
+    turn.items.push({ ...activeContent('After injection', 3).item, assistantItemId: 'later' }, tool);
+    turn.toolById.set(tool.toolCallId, tool);
+    const call = { role: 'assistant', content: [{ type: 'toolCall', id: 'recovered', name: 'read' }],
+      __openclaw: { id: 'tool-call', seq: 2, runId: turn.runId } };
+    const commentary = { role: 'assistant', phase: 'commentary', content: 'Saved after the call', __openclaw: {
+      id: 'commentary', seq: 3, runId: turn.runId,
+    } };
+    const guide = { role: 'user', content: 'Guide', __openclaw: {
+      id: 'guide', seq: 4, idempotencyKey: 'guide:user', steerTargetRunId: turn.runId,
+    } };
+    const display = (messages: unknown[]) => {
+      const owners = readSteeringHistoryOwners(messages, turn.runId)!;
+      const history = projectPersistedTimeline(messages, [], { liveSteeringTurn: turn });
+      const placement = projectLiveSteeringPlacement(turn, turn, scope, history, owners);
+      const view = projectIncrementalTimelineView({
+        persisted: new PersistedTimelineRenderCache().get(history, { protectTrailingTurn: true, activeRunId: turn.runId }),
+        suppressTrailingAssistantFooter: true,
+        activeTimeline: projectTurnItems(placement?.turn ?? turn, false, null, null, false, undefined, placement?.boundaries),
+      });
+      return [...view.persistedRows, ...view.activeRows].map(({ item }) =>
+        item.kind === 'history-message' ? item.message.content : item.kind === 'content' ? item.item.text : item.kind,
+      );
+    };
+    expect(display([call, commentary, guide])).toEqual(['Before dispatch', 'live-process', 'Saved after the call', 'Guide', 'After injection']);
+    const reused = { ...call, __openclaw: { ...call.__openclaw, id: 'different-call', seq: 5 } };
+    expect(display([call, commentary, guide, reused])).toEqual(['Saved after the call', 'Before dispatch', 'Guide', 'After injection', 'live-process']);
   });
 
   test('rebuilds the disclosure when native history remains stable and a queued successor becomes active', () => {
@@ -158,6 +235,9 @@ describe('PersistedTimelineRenderCache', () => {
       now: () => 0, createId: prefix => `${prefix}-id`,
     });
     turn.items.push({ ...activeContent('Previous reply', 2).item, chatFallback: true });
+    turn.items.push({ ...activeContent('Preamble', 3).item, preambleItemId: 'preamble' });
+    const scope = { sessionId: turn.sessionId, historyGeneration: 0, client: {}, clientGeneration: 1 };
+    rememberLiveSteeringDispatch(turn, scope, turn.runId, 'steer');
     const saved = {
       role: 'assistant', content: [{ type: 'thinking', thinking: 'Reasoning' }, { type: 'text', text: 'Previous reply' }],
       __openclaw: { id: 'saved', seq: 2, runId: turn.runId },
@@ -167,7 +247,21 @@ describe('PersistedTimelineRenderCache', () => {
     } };
 
     expect(projectPersistedMessagesForActiveTurn([saved, guide], turn)).toEqual([guide]);
-    expect(projectTurnItems(turn)).toMatchObject([{ kind: 'content', item: { text: 'Previous reply' } }]);
+    expect(projectTurnItems(turn)).toMatchObject([
+      { kind: 'content', item: { text: 'Previous reply' } }, { kind: 'content', item: { text: 'Preamble' } },
+    ]);
+    const history = projectPersistedTimeline([guide]);
+    const owners = readSteeringHistoryOwners([guide], turn.runId)!;
+    turn.items.push({ ...activeContent('Later preamble', 4).item, preambleItemId: 'later' });
+    const display = () => {
+      const placement = projectLiveSteeringPlacement(turn, turn, scope, history, owners);
+      return projectTurnItems(placement?.turn ?? turn, false, null, null, false, undefined, placement?.boundaries)
+        .map(item => item.kind === 'content' ? item.item.text : item.kind === 'history-message' ? item.message.content : item.kind);
+    };
+    expect(display()).toEqual(['Preamble', 'Guide', 'Previous reply', 'Later preamble']);
+    turn.items[0] = { ...activeContent('Previous reply and ongoing text', 2).item, chatFallback: true };
+    turn.items[1] = { ...activeContent('Corrected preamble', 3).item, preambleItemId: 'preamble' };
+    expect(display()).toEqual(['Corrected preamble', 'Guide', 'Previous reply and ongoing text', 'Later preamble']);
   });
 
   test.each([false, true])('replaces an unknown historical result with its real native receipt (failure: %s)', failed => {

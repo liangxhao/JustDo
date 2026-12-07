@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import { markOptimisticHistoryTail } from './optimistic-history-tail';
-import { applySessionMessagePayload } from './session-message-apply';
+import { applySessionMessagePayload, readCommittedSteerTargetRunId } from './session-message-apply';
 
 const options = {
   activeRunId: null,
@@ -59,6 +59,24 @@ describe('applySessionMessagePayload', () => {
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]).toMatchObject({ content: 'authoritative' });
   });
+
+  test.each([
+    ['exact entry', 2, 'queued:user', 'running'],
+    ['different sequence', 3, 'queued:user', null],
+    ['different input', 2, 'other:user', null],
+  ] as const)('retains a confirmed target on a delayed bare publication only for the exact input (%s)',
+    (_, seq, idempotencyKey, target) => {
+      const bare = message('user', 'guide', 'committed-guide', 2);
+      const confirmed = { ...bare, __openclaw: { ...bare.__openclaw, idempotencyKey: 'queued:user', steerTargetRunId: 'running' } };
+      const result = applySessionMessagePayload([confirmed], {
+        message: { ...bare, __openclaw: { ...bare.__openclaw, seq, idempotencyKey } },
+      }, options);
+
+      expect(result.kind).toBe('applied');
+      if (result.kind !== 'applied') return;
+      expect(result.messages).toEqual([result.message]);
+      expect(readCommittedSteerTargetRunId(result.message)).toBe(target);
+    });
 
   test('does not collapse equal text with different durable IDs', () => {
     const result = applySessionMessagePayload(

@@ -14,6 +14,7 @@ import {
 } from '@/features/browser/recording/prepareBrowserRecordingForSend';
 import { readCommittedSteerTargetRunId } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '@/libs/openclaw-chat/model/history/session-message-apply';
+import { rememberLiveSteeringDispatch } from '@/libs/openclaw-chat/model/timeline/live-steering-placement';
 import { i18nService } from '@/services/i18n';
 
 import { asRecord, type ChatState } from '../chat-controller-support';
@@ -262,7 +263,7 @@ export async function steerQueuedInput(
   input: QueuedInputTarget,
   position: QueuedInputPosition,
   assertCurrent: QueuedInputActionGuard,
-  target: { isCurrent: () => boolean; selectMode: () => QueuedInputMode | Promise<QueuedInputMode> },
+  target: { runId: string; isCurrent: () => boolean; selectMode: () => QueuedInputMode | Promise<QueuedInputMode> },
   onWithdrawal: (runId: string) => void,
   workspaceSessionId?: string,
 ): Promise<void> {
@@ -276,7 +277,7 @@ export async function steerQueuedInput(
   if (!target.isCurrent()) return;
   source.position = position;
   await submitReplacement(state, source, assertCurrent, target.selectMode, {
-    withdraw: input, onWithdrawal, canWithdraw: target.isCurrent, workspaceSessionId,
+    withdraw: input, onWithdrawal, canWithdraw: target.isCurrent, workspaceSessionId, steerTargetRunId: target.runId,
   });
 }
 
@@ -400,6 +401,7 @@ async function submitReplacement(
     onRequest?: () => void;
     onWithdrawal?: (runId: string) => void;
     canWithdraw?: () => boolean;
+    steerTargetRunId?: string;
     workspaceSessionId?: string;
   } = {},
 ): Promise<void> {
@@ -450,6 +452,14 @@ async function submitReplacement(
     let result;
     try {
       input.onRequest?.();
+      if (queueMode === 'steer' && input.steerTargetRunId) {
+        rememberLiveSteeringDispatch(state.transcript.activeTurn, {
+          sessionId: request.sessionId,
+          historyGeneration: state.transcript.historyGeneration,
+          client,
+          clientGeneration: client.generation,
+        }, input.steerTargetRunId, idempotencyKey);
+      }
       result = asRecord(await client.request('chat.send', replacement));
     } catch (error) {
       const failure = asRecord(error);

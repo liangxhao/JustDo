@@ -64,6 +64,24 @@ describe('history reconciliation', () => {
     expect(deterministicHistoryKey({ ...message, content: 'updated' }, 19)).toBe(key);
   });
 
+  test('keeps an annotation received while a settled history page was in flight', () => {
+    const state = createChatTranscriptState('session-1', 'sid-1');
+    state.historySource = 'gateway';
+    const guide = { role: 'user', content: 'Guide', __openclaw: { id: 'guide', seq: 2, idempotencyKey: 'guide:user' } };
+    const confirmed = { ...guide, __openclaw: { ...guide.__openclaw, steerTargetRunId: 'running' } };
+    const answer = { role: 'assistant', content: 'Final', __openclaw: { id: 'answer', seq: 3, runId: 'running' } };
+    const result = reconcileHistory(state, {
+      request: { sessionKey: 'session-1', sessionId: 'sid-1', historyGeneration: 0 },
+      source: 'gateway',
+      requestStartMessages: [guide, answer],
+      currentMessages: [confirmed, answer],
+      messages: [guide, answer],
+    });
+
+    expect(result).toMatchObject({ accepted: true, messages: [confirmed, answer] });
+    expect(state.persistedMessages).toEqual([confirmed, answer]);
+  });
+
   test('rejects a shorter prefix by OpenClaw transcript identity even when text changed', () => {
     const state = createChatTranscriptState('session-1', 'sid-1');
     state.historySource = 'gateway';

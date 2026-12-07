@@ -37,8 +37,81 @@ export interface IncrementalTimelineView {
   seamRow: VisibleTimelineRow | null;
   activeRows: readonly VisibleTimelineRow[];
   followingRows?: readonly VisibleTimelineRow[];
+  activeHistoryKeys?: ReadonlySet<string>;
   minimapPrefix: readonly ChatMinimapEntry[];
   minimapTail: ChatMinimapEntry | null;
+}
+
+const steeringHistory = new WeakMap<readonly VisibleTimelineRow[], {
+  messageIndices: ReadonlyMap<string, number>;
+  prefix?: {
+    end: number;
+    rows: readonly VisibleTimelineRow[];
+    assistantTurnOpen: boolean;
+  };
+}>();
+
+function projectSteeringTimeline(
+  persistedRows: readonly VisibleTimelineRow[],
+  activeTimeline: readonly ActiveTurnTimelineItem[],
+  options: ProcessFoldOptions,
+) {
+  let history = steeringHistory.get(persistedRows);
+  if (!history) {
+    const messageIndices = new Map<string, number>();
+    for (const [index, { item }] of persistedRows.entries()) {
+      if (item.kind === 'history-message') messageIndices.set(item.key, index);
+    }
+    history = { messageIndices };
+    steeringHistory.set(persistedRows, history);
+  }
+  const placements = new Map<number, number>();
+  let historyEnd = persistedRows.length;
+  for (let index = activeTimeline.length - 1; index >= 0; index -= 1) {
+    const marker = activeTimeline[index];
+    if (marker.kind !== 'history-message') continue;
+    const position = history.messageIndices.get(marker.key);
+    if (position === undefined || position >= historyEnd) continue;
+    placements.set(index, position);
+    historyEnd = position;
+  }
+  if (!placements.size) return null;
+
+  let prefix = history.prefix;
+  if (!prefix || prefix.end !== historyEnd) {
+    const rows = persistedRows.slice(0, historyEnd);
+    prefix = { end: historyEnd, rows, assistantTurnOpen: endsWithOpenAssistantTurn(rows) };
+    history.prefix = prefix;
+  }
+
+  // Keep the native rows in their original order and interleave only the
+  // pending live items. A later guide can have committed process rows before it.
+  const activeRows: VisibleTimelineRow[] = [];
+  const activeHistoryKeys = new Set<string>();
+  let historyStart = historyEnd;
+  let nextActive = 0;
+  const appendHistory = (end: number) => {
+    for (; historyStart < end; historyStart += 1) {
+      const row = persistedRows[historyStart];
+      activeRows.push(row);
+      activeHistoryKeys.add(row.item.key);
+    }
+  };
+  const appendLive = (end: number, position: number) => {
+    const segment = activeTimeline.slice(nextActive, end).filter(item => item.kind !== 'history-message');
+    const initialAssistantTurnOpen = position === historyEnd
+      ? prefix.assistantTurnOpen : endsWithOpenAssistantTurn(persistedRows, position);
+    activeRows.push(...foldCompletedProcessRows(prepareVisibleTimelineRows(segment, { initialAssistantTurnOpen }), options));
+    nextActive = end + 1;
+  };
+  for (const [activeIndex, historyIndex] of [...placements].reverse()) {
+    appendHistory(historyIndex);
+    appendLive(activeIndex, historyIndex);
+    appendHistory(historyIndex + 1);
+  }
+  appendHistory(persistedRows.length);
+  appendLive(activeTimeline.length, persistedRows.length);
+  return { persistedRows: prefix.rows, activeRows, activeHistoryKeys };
 }
 
 function historyMessageRole(
@@ -52,22 +125,17 @@ function historyMessageRole(
   return String(nested.role ?? outer.role ?? '').toLowerCase();
 }
 
-function endsWithOpenAssistantTurn(items: readonly VisibleTimelineItem[]): boolean {
-  let assistantTurnOpen = false;
-  for (const item of items) {
-    if (item.kind === 'phase-boundary') {
-      assistantTurnOpen = false;
-      continue;
-    }
-    if (item.kind !== 'history-message') {
-      assistantTurnOpen = true;
-      continue;
-    }
+function endsWithOpenAssistantTurn(rows: readonly (VisibleTimelineItem | VisibleTimelineRow)[], end = rows.length): boolean {
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    const item = 'showAvatar' in row ? row.item : row;
+    if (item.kind === 'phase-boundary') return false;
+    if (item.kind !== 'history-message') return true;
     const role = historyMessageRole(item);
-    if (role === 'user') assistantTurnOpen = false;
-    else if (role === 'assistant') assistantTurnOpen = true;
+    if (role === 'user') return false;
+    if (role === 'assistant') return true;
   }
-  return assistantTurnOpen;
+  return false;
 }
 
 function mergeProcessSummaries(
@@ -132,12 +200,12 @@ export class PersistedTimelineRenderCache {
       minimapPrefix: minimapEntries.slice(0, -1),
       minimapTail,
       assistantTurnOpen: endsWithOpenAssistantTurn(coalesced),
-      assistantTurnOpenBeforeLast: endsWithOpenAssistantTurn(coalesced.slice(0, -1)),
+      assistantTurnOpenBeforeLast: endsWithOpenAssistantTurn(coalesced, coalesced.length - 1),
       activeRunId,
       activeInsertion: precedingRows && {
         precedingRows,
         followingRows: rows.slice(followingIndex),
-        assistantTurnOpen: endsWithOpenAssistantTurn(precedingRows.map(row => row.item)),
+        assistantTurnOpen: endsWithOpenAssistantTurn(precedingRows),
       },
     };
     return this.cached;
@@ -161,10 +229,28 @@ export function projectIncrementalTimelineView(params: {
   foldUnresolvedTools?: boolean;
 }): IncrementalTimelineView {
   const { persisted, suppressTrailingAssistantFooter } = params;
-  const activeTimeline = coalesceAdjacentProcessSummaries(params.activeTimeline);
+  let activeTimeline = coalesceAdjacentProcessSummaries(params.activeTimeline);
   const persistedRows = suppressTrailingAssistantFooter
     ? persisted.rowsWithSuppressedFooter
     : persisted.rows;
+  if (activeTimeline.some(item => item.kind === 'history-message')) {
+    const followingRows = persisted.activeInsertion?.followingRows;
+    const steering = projectSteeringTimeline(persisted.activeInsertion?.precedingRows ?? persistedRows, activeTimeline, {
+      activeRunId: persisted.activeRunId,
+      protectTrailingTurn: !params.foldSettledTurn,
+      foldUnresolvedTools: params.foldSettledTurn ? params.foldUnresolvedTools : undefined,
+    });
+    if (steering) {
+      return {
+        ...steering,
+        seamRow: null,
+        followingRows,
+        minimapPrefix: persisted.minimapPrefix,
+        minimapTail: followingRows ? persisted.minimapTail : projectChatMinimapTailEntry(persisted.minimapTail, activeTimeline),
+      };
+    }
+    activeTimeline = activeTimeline.filter(item => item.kind !== 'history-message');
+  }
   if (persisted.activeInsertion && activeTimeline.length > 0) {
     const { precedingRows, followingRows, assistantTurnOpen } = persisted.activeInsertion;
     const activeRows = prepareVisibleTimelineRows(activeTimeline, { initialAssistantTurnOpen: assistantTurnOpen });

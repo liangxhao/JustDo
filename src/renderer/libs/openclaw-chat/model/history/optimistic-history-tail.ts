@@ -25,8 +25,10 @@ import {
   type ReplyHistoryOwner,
   shouldRetainOwnedReply,
 } from './assistant-history-handoff';
-import { isLocallyOptimisticHistoryTail, isTruncatedHistoryMessage, readTranscriptIdentity } from './transcript-identity';
+import { readCommittedSteerTargetRunId, readCommittedUserInputKey } from './session-message-apply';
+import { isLocallyOptimisticHistoryTail, isTruncatedHistoryMessage, readNativeHistorySlot, readTranscriptIdentity } from './transcript-identity';
 
+export { readCommittedSteerTargetRunId } from './session-message-apply';
 export { isLocallyOptimisticHistoryTail, markOptimisticHistoryTail } from './transcript-identity';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -84,20 +86,6 @@ export function readActiveTurnMessageRunId(message: unknown): string | null {
   return null;
 }
 
-/** An input becomes a steer only after OpenClaw stamps its durable user entry. */
-export function readCommittedSteerTargetRunId(message: unknown): string | null {
-  const outer = asRecord(message);
-  const record = asRecord(outer?.message) ?? outer;
-  const marker = asRecord(record?.__openclaw) ?? asRecord(outer?.__openclaw);
-  const key = marker?.idempotencyKey ?? record?.idempotencyKey ?? outer?.idempotencyKey;
-  if (messageRole(message) !== 'user' || isLocallyOptimisticHistoryTail(message) ||
-      marker?.importedFrom || marker?.cliSessionId || marker?.externalId ||
-      typeof marker?.id !== 'string' || !marker.id.trim() ||
-      typeof marker.seq !== 'number' || !Number.isSafeInteger(marker.seq) || marker.seq <= 0 ||
-      typeof key !== 'string' || !key.trim() || typeof marker.steerTargetRunId !== 'string') return null;
-  return marker.steerTargetRunId.trim() || null;
-}
-
 export function lastCommittedSteerIndex(messages: readonly unknown[], runId: string): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (readCommittedSteerTargetRunId(messages[index]) === runId) return index;
@@ -130,44 +118,112 @@ export function readSteeringHistoryOwners(messages: readonly unknown[], runId: s
   const isNative = (message: unknown) =>
     !isLocallyOptimisticHistoryTail(message) && !isTruncatedHistoryMessage(message) &&
     readTranscriptIdentity(message)?.kind.startsWith('openclaw-');
-  const prefix = messages.slice(start, end).filter(isNative);
+  const compactions: unknown[] = [];
+  const guidePositions = new Map<string, number>();
+  const assistantPositions = new Map<string, { seq: number; index: number }>();
+  const toolCallPositions = new Map<string, { id: string; seq: number; index: number } | null>();
   const replies = new Set<string>();
   const toolCalls = new Set<string>();
   const toolResults = new Map<string, boolean>();
   const rememberToolResult = (id: string, owner: string | null) => {
     toolResults.set(id, owner === null || toolResults.get(id) === true);
   };
-  for (const message of prefix) {
-    const row = unwrapToolMessage(message);
-    const owner = readActiveTurnMessageRunId(message);
-    if (!row || (owner !== null && owner !== runId)) continue;
+  const lateToolResults = new Set<unknown>();
+  for (let index = start; index < messages.length; index += 1) {
+    const message = messages[index];
     const role = messageRole(message);
-    if (role === 'assistant' && owner === runId) {
+    const owner = readActiveTurnMessageRunId(message);
+    if (index > end && (!toolCalls.size || role === 'user' ||
+        (role === 'assistant' && owner !== null && owner !== runId))) break;
+    if (role === 'user' && readCommittedSteerTargetRunId(message) === runId) {
+      const inputKey = readCommittedUserInputKey(message);
+      if (inputKey) guidePositions.set(inputKey, index);
+    }
+    if (index === end || !isNative(message)) continue;
+    if (index < end && asRecord(asRecord(message)?.__openclaw)?.kind === 'compaction') compactions.push(message);
+    const row = unwrapToolMessage(message);
+    if (!row || (owner !== null && owner !== runId)) continue;
+    const slot = role === 'assistant' && owner === runId ? readNativeHistorySlot(message) : null;
+    if (index < end && role === 'assistant' && owner === runId) {
+      if (slot) assistantPositions.set(slot.id, { seq: slot.seq, index });
       const key = readAssistantReplyKey(message) ?? readAssistantReplyKey(row);
       if (key) replies.add(key);
     }
-    toolResultIds(message).forEach(id => rememberToolResult(id, owner));
+    if (index < end) {
+      toolResultIds(message).forEach(id => rememberToolResult(id, owner));
+    } else if (isNativeToolResultMessage(message)) {
+      const ids = toolResultIds(message);
+      if (ids.length && ids.every(id => toolCalls.has(id))) {
+        lateToolResults.add(message);
+        ids.forEach(id => rememberToolResult(id, owner));
+      }
+    }
     if (role === 'assistant' && Array.isArray(row.content)) {
       for (const value of row.content) {
         const block = asRecord(value);
         const id = block && isToolCallRecord(block) ? readNativeToolCallId(block) : null;
-        if (id) toolCalls.add(id);
+        if (!id) continue;
+        if (index < end) toolCalls.add(id);
+        if (slot && (index < end || toolCallPositions.has(id))) {
+          const previous = toolCallPositions.get(id);
+          if (previous === undefined) toolCallPositions.set(id, { ...slot, index });
+          else if (previous && (previous.id !== slot.id || previous.seq !== slot.seq)) toolCallPositions.set(id, null);
+        }
       }
     }
   }
-  const lateToolResults = new Set<unknown>();
-  for (let index = end + 1; toolCalls.size > 0 && index < messages.length; index += 1) {
-    const message = messages[index];
-    const role = messageRole(message);
-    const owner = readActiveTurnMessageRunId(message);
-    if (role === 'user' || (role === 'assistant' && owner !== null && owner !== runId)) break;
-    if (!isNative(message) || (owner !== null && owner !== runId) || !isNativeToolResultMessage(message)) continue;
-    const ids = toolResultIds(message);
-    if (!ids.length || !ids.every(id => toolCalls.has(id))) continue;
-    lateToolResults.add(message);
-    ids.forEach(id => rememberToolResult(id, owner));
+  return {
+    runId, compactions, replies, toolCalls, toolResults, lateToolResults, end,
+    guidePositions, assistantPositions, toolCallPositions,
+  };
+}
+
+type SteeringHistoryOwners = NonNullable<ReturnType<typeof readSteeringHistoryOwners>>;
+const publishedSteeringTools = new WeakMap<readonly PersistedTimelineItem[], {
+  owners: SteeringHistoryOwners;
+  ids: ReadonlySet<string>;
+}>();
+
+function readPublishedSteeringTools(
+  history: readonly PersistedTimelineItem[],
+  owners: SteeringHistoryOwners,
+): ReadonlySet<string> {
+  const cached = publishedSteeringTools.get(history);
+  if (cached?.owners === owners) return cached.ids;
+  const publishedTools = new Set<string>();
+  // A later turn may reuse provider call IDs. Only inspect the displayed
+  // user turn containing this run's steer, including its durable later results.
+  let foundGuide = false;
+  let end = history.length;
+  let start = 0;
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const row = history[index];
+    if (row.kind !== 'history-message' || messageRole(row.message) !== 'user') continue;
+    const target = readCommittedSteerTargetRunId(row.message);
+    if (target === owners.runId) foundGuide = true;
+    else if (target === null && !foundGuide) end = index;
+    else if (target === null) {
+      start = index + 1;
+      break;
+    }
   }
-  return { runId, prefix, replies, toolCalls, toolResults, lateToolResults, end };
+  if (foundGuide) {
+    for (let index = start; index < end; index += 1) {
+      const row = history[index];
+      const items = row.kind === 'process-summary' ? row.items :
+        row.kind === 'live-process' || row.kind === 'plan-presentation' || row.kind === 'progress-receipt' ||
+        row.kind === 'question-presentation' ? [row.item] : [];
+      for (const item of items) {
+        const ownerlessResult = item.type === 'tool' ? owners.toolResults.get(item.toolCallId) : undefined;
+        if (item.type === 'tool' && ownerlessResult !== undefined && item.status !== 'running' &&
+            (item.runId === owners.runId || ownerlessResult)) {
+          publishedTools.add(item.toolCallId);
+        }
+      }
+    }
+  }
+  publishedSteeringTools.set(history, { owners, ids: publishedTools });
+  return publishedTools;
 }
 
 /** Keep the unsaved tail live after the committed prefix has taken its native position. */
@@ -177,47 +233,16 @@ export function projectLiveTurnAfterSteering(
   history: readonly PersistedTimelineItem[],
 ): AssistantTurn | null {
   if (!turn || owners?.runId !== turn.runId) return turn;
-  const publishedTools = new Set<string>();
-  if (owners.toolResults.size) {
-    // A later turn may reuse provider call IDs. Only inspect the displayed
-    // user turn containing this run's steer, including its durable later results.
-    let guideIndex = -1;
-    let end = history.length;
-    let start = 0;
-    for (let index = end - 1; index >= 0; index -= 1) {
-      const row = history[index];
-      if (row.kind !== 'history-message' || messageRole(row.message) !== 'user') continue;
-      const target = readCommittedSteerTargetRunId(row.message);
-      if (target === turn.runId) guideIndex = index;
-      else if (target === null && guideIndex < 0) end = index;
-      else if (target === null) {
-        start = index + 1;
-        break;
-      }
-    }
-    if (guideIndex >= 0) {
-      for (const row of history.slice(start, end)) {
-        const items = row.kind === 'process-summary' ? row.items :
-          row.kind === 'live-process' || row.kind === 'plan-presentation' || row.kind === 'progress-receipt' ||
-          row.kind === 'question-presentation' ? [row.item] : [];
-        for (const item of items) {
-          if (item.type === 'tool' && owners.toolResults.has(item.toolCallId) && item.status !== 'running' &&
-              (item.runId === turn.runId || owners.toolResults.get(item.toolCallId))) {
-            publishedTools.add(item.toolCallId);
-          }
-        }
-      }
-    }
-  }
+  const publishedTools = owners.toolResults.size ? readPublishedSteeringTools(history, owners) : null;
   const items = turn.items.filter(item => {
-    if (item.type === 'tool') return !publishedTools.has(item.toolCallId);
+    if (item.type === 'tool') return !publishedTools?.has(item.toolCallId);
     if ((item.type === 'thinking' || item.type === 'content') && item.historyToolCallId &&
         owners.toolCalls.has(item.historyToolCallId)) return false;
     if (item.type === 'content') {
       const owner = readReplyHistoryOwner(item);
       return !owner || owner.runId !== turn.runId || !owners.replies.has(owner.idempotencyKey);
     }
-    if (item.type === 'compaction') return !owners.prefix.some(message => matchesCompactionHistory(item, message));
+    if (item.type === 'compaction') return !owners.compactions.some(message => matchesCompactionHistory(item, message));
     return true;
   });
   return items.length === turn.items.length ? turn : { ...turn, items };

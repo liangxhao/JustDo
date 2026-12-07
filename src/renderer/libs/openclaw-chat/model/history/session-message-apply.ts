@@ -1,6 +1,6 @@
 import { QUEUED_INPUT_RUN_ID_PREFIX } from '@shared/openclaw/pendingInputs';
 
-import { isLocallyOptimisticHistoryTail } from './optimistic-history-tail';
+import { isLocallyOptimisticHistoryTail, readNativeHistorySlot } from './transcript-identity';
 
 type SessionMessageEnvelope = Record<string, unknown>;
 
@@ -107,6 +107,34 @@ export function readCommittedUserInputKey(message: unknown): string | null {
     ? identity.idempotencyKey : null;
 }
 
+/** An input becomes a steer only after OpenClaw stamps its durable user entry. */
+export function readCommittedSteerTargetRunId(message: unknown): string | null {
+  const outer = asRecord(message);
+  const record = asRecord(outer?.message) ?? outer;
+  const marker = asRecord(record?.__openclaw) ?? asRecord(outer?.__openclaw);
+  const role = record?.role ?? outer?.role;
+  const key = marker?.idempotencyKey ?? record?.idempotencyKey ?? outer?.idempotencyKey;
+  if (typeof role !== 'string' || role.toLowerCase() !== 'user' || isLocallyOptimisticHistoryTail(message) ||
+      marker?.importedFrom || marker?.cliSessionId || marker?.externalId ||
+      !readString(marker?.id) || !readPositiveSafeInteger(marker?.seq) || !readString(key)) return null;
+  return readString(marker?.steerTargetRunId);
+}
+
+/** A bare publication cannot undo the exact input's confirmed annotation. */
+export function preserveCommittedSteerTarget(existing: unknown, incoming: Record<string, unknown>): Record<string, unknown> {
+  const metadata = asRecord(incoming.__openclaw);
+  if (!metadata || metadata.steerTargetRunId !== undefined) return incoming;
+  const target = readCommittedSteerTargetRunId(existing);
+  if (!target) return incoming;
+  const previous = readNativeHistorySlot(existing);
+  const current = readNativeHistorySlot(incoming);
+  const input = readCommittedUserInputKey(incoming);
+  return previous && current && previous.id === current.id && previous.seq === current.seq &&
+    input && readCommittedUserInputKey(existing) === input
+    ? { ...incoming, __openclaw: { ...metadata, steerTargetRunId: target } }
+    : incoming;
+}
+
 function sameIdentity(left: SessionMessageIdentity | null, right: SessionMessageIdentity): boolean {
   if (!left || left.role !== right.role) return false;
   if (left.isImported || right.isImported) {
@@ -129,7 +157,7 @@ function mergeMessage(
   messages: readonly unknown[],
   incoming: Record<string, unknown>,
   identity: SessionMessageIdentity,
-): unknown[] {
+): { messages: unknown[]; message: Record<string, unknown> } {
   const existingIndex = messages.findIndex(message => {
     const existingIdentity = readIdentity(message, {});
     if (sameIdentity(existingIdentity, identity)) return true;
@@ -143,13 +171,13 @@ function mergeMessage(
   });
   if (existingIndex >= 0) {
     const existing = asRecord(messages[existingIndex]);
-    const replacement =
-      identity.role === 'user' &&
-      isLocallyOptimisticHistoryTail(existing) &&
-      Array.isArray(existing?.content)
+    let replacement = incoming;
+    if (identity.role === 'user') {
+      replacement = isLocallyOptimisticHistoryTail(existing) && Array.isArray(existing?.content)
         ? { ...incoming, content: existing.content }
-        : incoming;
-    return messages.map((message, index) => (index === existingIndex ? replacement : message));
+        : preserveCommittedSteerTarget(existing, incoming);
+    }
+    return { messages: messages.map((message, index) => index === existingIndex ? replacement : message), message: replacement };
   }
 
   if (identity.sequence !== null) {
@@ -158,10 +186,10 @@ function mergeMessage(
       return sequence !== null && sequence !== undefined && sequence > identity.sequence!;
     });
     if (insertionIndex >= 0) {
-      return [...messages.slice(0, insertionIndex), incoming, ...messages.slice(insertionIndex)];
+      return { messages: [...messages.slice(0, insertionIndex), incoming, ...messages.slice(insertionIndex)], message: incoming };
     }
   }
-  return [...messages, incoming];
+  return { messages: [...messages, incoming], message: incoming };
 }
 
 /**
@@ -290,8 +318,7 @@ export function applySessionMessagePayload(
   };
   return {
     kind: 'applied',
-    messages: mergeMessage(messages, message, identity),
-    message,
+    ...mergeMessage(messages, message, identity),
     role: identity.role,
     sequence: identity.sequence,
   };

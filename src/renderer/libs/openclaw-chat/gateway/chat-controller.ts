@@ -2754,6 +2754,7 @@ export class ChatController {
         await steerQueuedInput(
           this.state, input, position, assertReady,
           {
+            runId: expectedRunId,
             isCurrent: () => this.getActiveNativeChatRunId() === expectedRunId,
             selectMode: () => {
               const activeRunId = this.getActiveNativeChatRunId();

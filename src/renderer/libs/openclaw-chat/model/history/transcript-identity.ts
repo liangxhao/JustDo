@@ -100,6 +100,15 @@ export function readTranscriptIdentity(message: unknown): TranscriptIdentity | n
   return null;
 }
 
+export function readNativeHistorySlot(message: unknown): { id: string; seq: number } | null {
+  const record = asRecord(message);
+  const marker = asRecord(record?.__openclaw) ?? asRecord(asRecord(record?.message)?.__openclaw);
+  const id = marker?.id;
+  const seq = marker?.seq;
+  return typeof id === 'string' && id && typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 &&
+    !isLocallyOptimisticHistoryTail(message) ? { id, seq } : null;
+}
+
 /**
  * Editing or withdrawing a message rewinds the active transcript branch. Once
  * Plan implementation has started, that rewind must stay on the implementation

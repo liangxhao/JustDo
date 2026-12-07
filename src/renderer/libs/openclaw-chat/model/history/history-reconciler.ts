@@ -9,8 +9,8 @@ import {
   readCommittedSteerTargetRunId,
   retireSettledActiveTurn,
 } from './optimistic-history-tail';
-import { readCommittedUserInputKey } from './session-message-apply';
-import { readTranscriptIdentity } from './transcript-identity';
+import { preserveCommittedSteerTarget, readCommittedUserInputKey } from './session-message-apply';
+import { readNativeHistorySlot as nativeHistorySlot, readTranscriptIdentity } from './transcript-identity';
 
 export interface HistoryRequestIdentity {
   sessionKey: string;
@@ -376,15 +376,6 @@ export function deterministicHistoryKey(message: unknown, index: number): string
   return `history:fallback:${(hash >>> 0).toString(36)}:${index}`;
 }
 
-function nativeHistorySlot(message: unknown) {
-  const record = asRecord(message);
-  const marker = asRecord(record?.__openclaw) ?? asRecord(asRecord(record?.message)?.__openclaw);
-  const id = marker?.id;
-  const seq = marker?.seq;
-  return typeof id === 'string' && id && typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 &&
-    !isLocallyOptimisticHistoryTail(message) ? { id, seq } : null;
-}
-
 /** Fill the committed prefix without replacing newer live appends or changing live ownership. */
 export function mergeActiveSteeringHistory(current: unknown[], incoming: unknown[], runId: string): unknown[] | null {
   const end = lastCommittedSteerIndex(incoming, runId);
@@ -518,6 +509,24 @@ export function reconcileHistory(
     return rejected('lower-authority');
   }
   let incomingMessages = params.messages;
+  if (params.source === 'gateway' && currentMessages !== requestStartMessages) {
+    // A snapshot can predate the annotation without losing any transcript rows.
+    let atRequest: Set<unknown> | undefined;
+    const newSteers = new Map<string, unknown>();
+    for (const [index, message] of currentMessages.entries()) {
+      if (message === requestStartMessages[index] || !readCommittedSteerTargetRunId(message)) continue;
+      atRequest ??= new Set(requestStartMessages);
+      if (atRequest.has(message)) continue;
+      const slot = nativeHistorySlot(message);
+      if (slot) newSteers.set(slot.id, message);
+    }
+    if (newSteers.size) incomingMessages = incomingMessages.map(message => {
+      const slot = nativeHistorySlot(message);
+      const confirmed = slot && newSteers.get(slot.id);
+      const record = confirmed ? asRecord(message) : null;
+      return record ? preserveCommittedSteerTarget(confirmed, record) : message;
+    });
+  }
   if (params.activeRun) {
     const turn = state.activeTurn;
     const prefix =

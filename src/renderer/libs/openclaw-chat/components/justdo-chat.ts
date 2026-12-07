@@ -108,6 +108,7 @@ import {
 import { coalesceAdjacentProcessSummaries } from '@/libs/openclaw-chat/model/timeline/coalesce-process-summaries';
 import { unfoldProcessItems } from '@/libs/openclaw-chat/model/timeline/completed-process';
 import { HistoryProcessIdentity } from '@/libs/openclaw-chat/model/timeline/history-process-identity';
+import { type LiveSteeringBoundaries, projectLiveSteeringPlacement } from '@/libs/openclaw-chat/model/timeline/live-steering-placement';
 import { PersistedTimelineCache } from '@/libs/openclaw-chat/model/timeline/persisted-timeline-cache';
 import {
   createProcessSummarySessionIdentity,
@@ -199,6 +200,7 @@ import {
   projectAcpRunProgress,
   suppressAlreadyPresentedAcpTools,
 } from './timeline/acp-run-progress';
+import { captureSteeringRowMotion } from './timeline/steering-row-motion';
 import type { TerminalErrorMessage } from './timeline/terminal-error-message';
 import { EditDiffMonacoController } from './tools/edit-diff-monaco';
 import { isRawOnlyTerminalMatch, terminalSourceOmissions } from './tools/terminal-output';
@@ -220,7 +222,7 @@ const EDIT_PATH_SEARCH_SELECTOR = '[data-tool-search-source="edit-path"]';
 type HistoryViewportName = 'history' | typeof FOLLOWING_HISTORY_VIEWPORT;
 
 interface HistoryAnswerMatch {
-  viewport: HistoryViewportName;
+  viewport: HistoryViewportName | 'active';
   key: string;
   enclosingProcess?: CompletedProcessTimelineItem;
   precedingProcessKey?: string;
@@ -466,6 +468,10 @@ export class JustDoChatElement extends LitElement {
   };
   private readonly processViewportLayouts = new Map<string, HistoryViewportWindow>();
   private historyPresentationRows: readonly VisibleTimelineRow[] = [];
+  private activeHistoryRowKeys?: ReadonlySet<string>;
+  private followingHistoryRows?: readonly VisibleTimelineRow[];
+  private steeringMotionKeys?: readonly string[];
+  private restoreSteeringMotion?: () => void;
   private readonly historyProcessIdentity = new HistoryProcessIdentity();
   private readonly historySearchIndex = new HistorySearchIndex();
   private historyOwnerRevision = 0;
@@ -882,15 +888,16 @@ export class JustDoChatElement extends LitElement {
 
   render(): TemplateResult {
     this.historyPresentationRows = [];
+    this.activeHistoryRowKeys = undefined;
+    this.followingHistoryRows = undefined;
     this.historyReadingHandoffKey = undefined;
     this.directLiveReadingAnchor = undefined;
     this.retryCountdownAt = undefined;
     // Use controller state if available, otherwise use direct properties
     const ctrl = this._controller;
     const sourceActiveTurn = this.activeTurnForDisplay(ctrl);
-    const sourcePersistedMessages = this.messagesForPerspective(
-      ctrl ? (ctrl.getLoadedMessages() as GatewayMessage[]) : this.messages,
-    );
+    const loadedHistory = ctrl ? ctrl.getLoadedMessages() as GatewayMessage[] : this.messages;
+    const sourcePersistedMessages = this.messagesForPerspective(loadedHistory);
     this.automaticErrorRetry.selectSession(this.productSessionId || null);
     const retryBinding = {
       sessionKey: ctrl?.state.sessionKey ?? sourceActiveTurn?.sessionKey ?? '',
@@ -968,7 +975,7 @@ export class JustDoChatElement extends LitElement {
       const pending = projectNativePendingInputs(
         ctrl.state,
         messages,
-        ctrl.getLoadedMessages() as GatewayMessage[],
+        loadedHistory,
         false,
       );
       messages = pending.messages;
@@ -976,7 +983,7 @@ export class JustDoChatElement extends LitElement {
     }
     const persistedMessages = messages;
     this.forkEligibilityMessages = ctrl
-      ? this.messagesForPerspective(ctrl.getLoadedMessages() as GatewayMessage[])
+      ? sourcePersistedMessages
       : persistedMessages;
     if (this.actionEligibilitySource !== this.forkEligibilityMessages) {
       this.actionEligibilitySource = this.forkEligibilityMessages;
@@ -1059,8 +1066,16 @@ export class JustDoChatElement extends LitElement {
 
     if (ctrl || activeTurn) {
       const historyTimeline = getHistoryTimeline();
+      const liveTurn = projectLiveTurnAfterSteering(activeTurn, this.steeringHistoryOwners, historyTimeline);
+      const placement = ctrl && this.steeringHistoryOwners
+        ? projectLiveSteeringPlacement(sourceActiveTurn, liveTurn, {
+          sessionId: ctrl.state.currentSessionId,
+          historyGeneration: ctrl.state.transcript.historyGeneration,
+          client: ctrl.state.client,
+          clientGeneration: ctrl.state.client?.generation,
+        }, historyTimeline, this.steeringHistoryOwners) : undefined;
       const { items: nativeTimeline, executionStartedAt, waitingStatus } = this.projectActiveTimeline(
-        projectLiveTurnAfterSteering(activeTurn, this.steeringHistoryOwners, historyTimeline),
+        placement?.turn ?? liveTurn, placement?.boundaries,
       );
       const waitingRow = nativeTimeline.find(item => item.kind === 'waiting');
       const waitingLabel = waitingRow?.labelKey ?? (waitingRow?.stage === 'waiting-continuation'
@@ -1147,6 +1162,16 @@ export class JustDoChatElement extends LitElement {
           activeTurn?.status === 'final' && !isStreaming && currentRunTiming?.state !== 'running',
         foldUnresolvedTools: true,
       });
+      const motionRows = timelineView.activeHistoryKeys ? timelineView.activeRows : undefined;
+      const previousMotionKeys = this.steeringMotionKeys;
+      const motionRowsChanged = motionRows
+        ? previousMotionKeys?.length !== motionRows.length ||
+          motionRows.some(({ item }, index) => item.key !== previousMotionKeys[index])
+        : previousMotionKeys !== undefined;
+      if (motionRowsChanged) {
+        this.steeringMotionKeys = motionRows?.map(({ item }) => item.key);
+        this.restoreSteeringMotion = this.shadowRoot ? captureSteeringRowMotion(this.shadowRoot) : undefined;
+      }
       const hasVisibleInterruptedTerminal = [
         ...timelineView.persistedRows,
         ...(timelineView.seamRow ? [timelineView.seamRow] : []),
@@ -1172,12 +1197,15 @@ export class JustDoChatElement extends LitElement {
             },
           } satisfies ActiveTurnTimelineItem)
         : null;
-      this.historyPresentationRows = timelineView.followingRows ? persistedView.rows : timelineView.persistedRows;
+      this.activeHistoryRowKeys = timelineView.activeHistoryKeys;
+      this.followingHistoryRows = timelineView.followingRows;
+      this.historyPresentationRows = timelineView.followingRows || this.activeHistoryRowKeys
+        ? persistedView.rows : timelineView.persistedRows;
       this.resolveOpenProcessSummaryKey(
         this.historyPresentationRows,
         [
           ...(timelineView.seamRow ? [timelineView.seamRow.item] : []),
-          ...timelineView.activeRows.map(row => row.item),
+          ...timelineView.activeRows.flatMap(({ item }) => this.activeHistoryRowKeys?.has(item.key) ? [] : [item]),
         ],
         createProcessSummarySessionIdentity({
           sessionKey: ctrl?.state.sessionKey ?? activeTurn?.sessionKey ?? '',
@@ -1235,7 +1263,14 @@ export class JustDoChatElement extends LitElement {
             ${repeat(
               timelineView.activeRows,
               row => row.item.key,
-              row => this.renderVisibleTimelineItem(row.item, row.showAvatar, row.showFooter),
+              row => {
+                const childAnchor = historyReadingHandoff?.viewport === 'active' &&
+                  historyReadingHandoff.enclosingProcess?.key === row.item.key ? historyReadingHandoff.key : undefined;
+                const content = this.renderVisibleTimelineItem(row.item, row.showAvatar, row.showFooter, false, childAnchor);
+                return timelineView.activeHistoryKeys?.has(row.item.key)
+                  ? html`<div class="history-viewport-row" data-history-key=${row.item.key}>${content}</div>`
+                  : content;
+              },
             )}
             ${repeat(
               ctrl?.getLiveVoiceTranscripts() ?? [],
@@ -1307,6 +1342,7 @@ export class JustDoChatElement extends LitElement {
     }
 
     // Direct-property mode remains for standalone consumers without a controller.
+    this.steeringMotionKeys = undefined;
     const stream = this.stream;
     this.syncFollowPresentation('direct', Boolean(isStreaming || stream));
 
@@ -1579,6 +1615,8 @@ export class JustDoChatElement extends LitElement {
   }
 
   protected updated(changedProperties?: Map<string | number | symbol, unknown>): void {
+    this.restoreSteeringMotion?.();
+    this.restoreSteeringMotion = undefined;
     this.syncWidgetContexts();
     this.syncPendingInputReadFailure();
     traceTimelineDom(this._controller?.state.sessionKey ?? '', this.shadowRoot);
@@ -2323,8 +2361,10 @@ export class JustDoChatElement extends LitElement {
           : total - 1
         : (this.activeSearchIndex + direction + total) % total;
 
-    const match = history[this.activeSearchIndex];
-    if (match) {
+    const match = this.activeHistoryRowKeys && history.length && live.length
+      ? this.orderSteeringSearchMatches(history, live)[this.activeSearchIndex]
+      : history[this.activeSearchIndex] ?? live[this.activeSearchIndex - history.length];
+    if (match && 'path' in match) {
       const target = this.revealHistorySearchMatch(match);
       const matches = target
         ? match.editDiff ? this.collectEditDiffSearchMatches(target.element) : this.collectSearchMatches(target.element)
@@ -2332,9 +2372,35 @@ export class JustDoChatElement extends LitElement {
       this.highlightSearchMatch(target ? matches[target.occurrence] : undefined);
       if (target && !matches[target.occurrence]) this.chatScrollController.navigateToElement(target.element, 'smooth');
     } else {
-      this.highlightSearchMatch(live[this.activeSearchIndex - history.length]);
+      this.highlightSearchMatch(match);
     }
     return { index: this.activeSearchIndex, total };
+  }
+
+  private orderSteeringSearchMatches(
+    history: readonly HistorySearchMatch[], live: readonly SearchDomMatch[],
+  ): Array<HistorySearchMatch | SearchDomMatch> {
+    const activeHistoryElements = new Map<string, HTMLElement>();
+    for (const element of this.renderRoot.querySelectorAll<HTMLElement>('.chat-container > .history-viewport-row')) {
+      const key = element.dataset.historyKey;
+      if (key && this.activeHistoryRowKeys?.has(key)) activeHistoryElements.set(key, element);
+    }
+    const followingKeys = new Set(this.followingHistoryRows?.map(({ item }) => item.key));
+    const earlier: HistorySearchMatch[] = [];
+    const later: HistorySearchMatch[] = [];
+    const mixed: Array<{ node: Node; match: HistorySearchMatch | SearchDomMatch }> = live.map(match => ({ node: match.node, match }));
+    for (const match of history) {
+      const key = match.path[0];
+      const node = activeHistoryElements.get(key);
+      if (node) mixed.push({ node, match });
+      else if (followingKeys.has(key)) later.push(match);
+      else earlier.push(match);
+    }
+    mixed.sort((left, right) => {
+      const order = left.node.compareDocumentPosition(right.node);
+      return order & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : order & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
+    return [...earlier, ...mixed.map(({ match }) => match), ...later];
   }
 
   public revealMessage(entryId: string): boolean {
@@ -2870,15 +2936,17 @@ export class JustDoChatElement extends LitElement {
   }
 
   private resolveHistoryAnswerHandoffs(
-    view: Pick<IncrementalTimelineView, 'activeRows' | 'persistedRows' | 'followingRows'>,
+    view: Pick<IncrementalTimelineView, 'activeRows' | 'persistedRows' | 'followingRows' | 'activeHistoryKeys'>,
   ): HistoryAnswerMatch | undefined {
     const reading = this.chatScrollController.liveReadingAnchors;
     const animating = this.completedProcessMotion.pendingAnswerHandoffs;
     const workingTail = this.workingTailMotion.pendingAnswerHandoff;
     const retained = this.historyRenderScheduler.isPending ? this.chatScrollController.retainedHistoryAnchor : undefined;
     if (!reading.length && !animating.length && !workingTail && !retained) return;
-    const liveKeys = new Set(view.activeRows.flatMap(({ item }) => item.kind === 'completed-process'
-      ? item.items.map(child => child.key) : [item.key]));
+    const liveKeys = new Set(view.activeRows.flatMap(({ item }) => {
+      if (view.activeHistoryKeys?.has(item.key)) return [];
+      return item.kind === 'completed-process' ? item.items.map(child => child.key) : [item.key];
+    }));
     const wanted = new Set([...reading, ...animating]
       .filter(anchor => !liveKeys.has(anchor.displayKey)).map(anchor => anchor.key));
     if (workingTail && !liveKeys.has(workingTail.displayKey)) wanted.add(workingTail.key);
@@ -2887,7 +2955,7 @@ export class JustDoChatElement extends LitElement {
 
     const matches = new Map<string, HistoryAnswerMatch | null>();
     let retainedMatch: HistoryAnswerMatch | null | undefined;
-    const matchItem = (item: VisibleTimelineItem, viewport: HistoryViewportName,
+    const matchItem = (item: VisibleTimelineItem, viewport: HistoryAnswerMatch['viewport'],
       enclosingProcess?: CompletedProcessTimelineItem, precedingProcessKey?: string) => {
       if (item.kind !== 'history-message') return;
       const anchor = this.historyAnswerAnchor(item.message);
@@ -2899,10 +2967,12 @@ export class JustDoChatElement extends LitElement {
       }
     };
     const history = [
-      ['history', view.persistedRows], [FOLLOWING_HISTORY_VIEWPORT, view.followingRows ?? []],
+      ['history', view.persistedRows], ['active', view.activeHistoryKeys ? view.activeRows : []],
+      [FOLLOWING_HISTORY_VIEWPORT, view.followingRows ?? []],
     ] as const;
     for (const [viewport, rows] of history) {
       for (const [index, { item }] of rows.entries()) {
+        if (viewport === 'active' && !view.activeHistoryKeys?.has(item.key)) continue;
         if (item.kind === 'completed-process') {
           for (const child of item.items) matchItem(child, viewport, item);
         } else {
@@ -3176,7 +3246,6 @@ export class JustDoChatElement extends LitElement {
           : historyItem,
       );
       const entryId = openClawEntryId(item.message);
-      const readingAnchor = this.historyAnswerAnchor(item.message);
       const pendingInputState = nativePendingInputState(item.message);
       const userMessageStatus: UserMessageStatus | undefined =
         pendingInputState === 'cancelled' || pendingInputState === 'interrupted'
@@ -3194,6 +3263,8 @@ export class JustDoChatElement extends LitElement {
           : undefined;
       const isPersistedUserMessage =
         !pendingInputState && item.message.role?.toLowerCase() === 'user' && entryId;
+      const readingAnchor = this.historyAnswerAnchor(item.message) ??
+        (isPersistedUserMessage && readCommittedUserInputKey(item.message) ? `user-entry:${entryId}` : undefined);
       const canEditOrWithdraw =
         isPersistedUserMessage &&
         entryId === this.actionableUserEntryId &&
@@ -3388,7 +3459,8 @@ export class JustDoChatElement extends LitElement {
 
   private revealPersistedHistoryRow(key: string): boolean {
     return this.historyViewports.get('history')?.reveal(key) === true ||
-      this.historyViewports.get(FOLLOWING_HISTORY_VIEWPORT)?.reveal(key) === true;
+      this.historyViewports.get(FOLLOWING_HISTORY_VIEWPORT)?.reveal(key) === true ||
+      this.activeHistoryRowKeys?.has(key) === true;
   }
 
   private readonly handleMinimapScroll = (): void => {
@@ -3429,7 +3501,7 @@ export class JustDoChatElement extends LitElement {
     return ctrl ? ctrl.state.transcript.activeTurn : this.activeTurn;
   }
 
-  private projectActiveTimeline(turn: AssistantTurn | null) {
+  private projectActiveTimeline(turn: AssistantTurn | null, steeringBoundaries?: LiveSteeringBoundaries) {
     const chat = this._controller?.state;
     const runId = turn ? (turn.status === 'running' ? turn.runId : null) : chat?.chatSending ? chat.chatRunId : null;
     const start = this.executionStart;
@@ -3467,6 +3539,7 @@ export class JustDoChatElement extends LitElement {
           childActivity.sessionKey === chat.sessionKey && childActivity.sessionId === chat.currentSessionId &&
           childActivity.observedAt > chat.gatewayConnectedAt,
         executionStartedAt,
+        steeringBoundaries,
       ),
     };
   }

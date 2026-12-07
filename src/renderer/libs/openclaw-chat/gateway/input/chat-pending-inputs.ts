@@ -416,24 +416,6 @@ export function projectNativePendingInputs(
   const view = views.get(state);
   if (!view || !isScopeCurrent(state, view))
     return { messages: visibleHistory, suppressOptimistic: false };
-  const persistedRunIds = new Set(
-    loadedHistory
-      .filter(message => message.role === 'user')
-      .flatMap(message => {
-        const id = readExplicitMessageRunId(message) ?? asRecord(message)?.idempotencyKey;
-        return typeof id === 'string' ? [id] : [];
-      }),
-  );
-  const persistedInputKeys = new Set(
-    loadedHistory
-      .filter(message => message.role === 'user')
-      .flatMap(message => {
-        const metadata = asRecord(message.__openclaw);
-        return [asRecord(message)?.idempotencyKey, metadata?.idempotencyKey].filter(
-          (key): key is string => typeof key === 'string',
-        );
-      }),
-  );
   const consumed = view.consumedOptimistic;
   let suppressOptimistic = !!state.pendingUserMessage && (
     view.suppressedOptimistic === state.pendingUserMessage ||
@@ -443,13 +425,30 @@ export function projectNativePendingInputs(
       !isHiddenNativeMessage(message),
     ))
   );
-  const messages = [...visibleHistory];
+  if (!view.items.length) return { messages: visibleHistory, suppressOptimistic };
   const replacements = includeQueued ? queuedReplacementRunIds(state) : undefined;
-  for (const input of [...view.items].sort((a, b) => a.acceptedAt - b.acceptedAt)) {
-    if (input.message.display === false || (!includeQueued && isFollowupInput(input))) continue;
+  const inputs = view.items.filter(input => input.message.display !== false &&
+    (includeQueued || !isFollowupInput(input)) &&
+    // The replacement remains represented by its source row until native custody takes over.
+    !(input.state === 'queued' && input.runId && replacements?.has(input.runId)));
+  if (!inputs.length) return { messages: visibleHistory, suppressOptimistic };
+
+  const persistedRunIds = new Set<string>();
+  const persistedInputKeys = new Set<string>();
+  if (inputs.some(input => input.runId)) {
+    for (const message of loadedHistory) {
+      if (message.role !== 'user') continue;
+      const key = message.idempotencyKey;
+      const nativeKey = message.__openclaw?.idempotencyKey;
+      const runId = readExplicitMessageRunId(message) ?? key;
+      if (typeof runId === 'string') persistedRunIds.add(runId);
+      if (typeof key === 'string') persistedInputKeys.add(key);
+      if (typeof nativeKey === 'string') persistedInputKeys.add(nativeKey);
+    }
+  }
+  let messages = visibleHistory;
+  for (const input of inputs.sort((a, b) => a.acceptedAt - b.acceptedAt)) {
     const runId = input.runId;
-    // Keep the source row as the only presentation until native custody takes over.
-    if (input.state === 'queued' && runId && replacements?.has(runId)) continue;
     const replacesOptimistic = Boolean(state.pendingUserMessage && runId && runId === state.chatRunId);
     const inputKey = `${runId}:user`;
     if (runId && (persistedRunIds.has(runId) || persistedInputKeys.has(inputKey))) {
@@ -464,6 +463,7 @@ export function projectNativePendingInputs(
     const projected = asRecord(projectGatewayHistoryForDisplay([input.message])[0]);
     if (!projected) continue;
     suppressOptimistic ||= replacesOptimistic;
+    if (messages === visibleHistory) messages = [...visibleHistory];
     const message = {
       ...projected,
       role: 'user',
@@ -480,7 +480,7 @@ export function projectNativePendingInputs(
     });
     messages.splice(index < 0 ? messages.length : index, 0, message);
   }
-  return { messages: view.items.length ? messages : visibleHistory, suppressOptimistic };
+  return { messages, suppressOptimistic };
 }
 
 export type QueuedInputCard = {

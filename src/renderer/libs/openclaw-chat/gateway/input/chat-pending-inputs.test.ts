@@ -150,6 +150,17 @@ describe('native accepted input recovery', () => {
     expect(projectNativePendingInputs(f.state, [], [], false).messages)
       .toEqual([expect.objectContaining({ justdoPendingInputId: '1' })]);
   });
+
+  test('reuses history without reading its rows when pending inputs are queue cards only', async () => {
+    const f = fixture();
+    await f.refresh(page([input(1)]));
+    const read = vi.fn(() => ({ role: 'user', content: 'Earlier user message' }));
+    const history: GatewayMessage[] = [];
+    Object.defineProperty(history, '0', { get: read });
+
+    expect(projectNativePendingInputs(f.state, history, history, false).messages).toBe(history);
+    expect(read).not.toHaveBeenCalled();
+  });
   test('displays queued cards when the Gateway enforces native history selector rules', async () => {
     const f = fixture();
     f.request.mockImplementation(async (_method, params) => {

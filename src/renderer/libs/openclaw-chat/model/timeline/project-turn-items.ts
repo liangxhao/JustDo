@@ -29,7 +29,9 @@ import type {
   ToolItem,
 } from '../chat-transcript-state';
 import type { RunActivity, RunProgressStage, RunRetryProgress, WaitingStatusProjection } from '../turn/run-activity';
+import type { LiveSteeringBoundaries } from './live-steering-placement';
 import { projectProcessVisibility } from './process-visibility';
+import type { HistoryMessageTimelineItem } from './project-history-timeline';
 
 export interface ProcessSummaryTimelineItem {
   kind: 'process-summary';
@@ -129,6 +131,7 @@ export interface AppReferenceTimelineItem {
 
 export type ActiveTurnTimelineItem =
   | AppReferenceTimelineItem
+  | HistoryMessageTimelineItem
   | NativeWidgetTimelineItem
   | NativeMcpAppTimelineItem
   | ProcessSummaryTimelineItem
@@ -203,6 +206,7 @@ export function projectTurnItems(
   activity: RunActivity | null = null,
   subagentsRunning = false,
   executionStartedAt?: number | null,
+  steeringBoundaries?: LiveSteeringBoundaries,
 ): ActiveTurnTimelineItem[] {
   const currentActivity = activity && (!turn || activity.runId === turn.runId) ? activity : null;
   const yieldedWaiting = currentActivity?.stage === 'waiting-continuation' && currentActivity.yielded === true;
@@ -377,7 +381,16 @@ export function projectTurnItems(
     flushSummary();
   };
 
+  const insertSteering = (index: number) => {
+    const messages = steeringBoundaries?.get(index);
+    if (!messages) return;
+    flushProcesses();
+    flushSummary();
+    if (projected.length) projected.push(...messages);
+  };
+
   for (const [index, item] of turn.items.entries()) {
+    insertSteering(index);
     if (item.type === 'content') {
       const content = visibleContent.get(index);
       if (!content) continue;
@@ -455,6 +468,7 @@ export function projectTurnItems(
       summarySegment += 1;
     }
   }
+  insertSteering(turn.items.length);
   flushProcesses();
   flushSummary();
   if ((turn.status === 'running' || yieldedWaiting) && currentActivity) {

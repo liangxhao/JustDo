@@ -7,12 +7,14 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
 import type { GatewayClient } from '@/libs/openclaw-chat/gateway/client';
 import type { AcpRunProgressSnapshot } from '@/libs/openclaw-chat/gateway/execution/acp-run-progress';
+import { refreshNativePendingInputs } from '@/libs/openclaw-chat/gateway/input/chat-pending-inputs';
 import {
   beginAssistantTurn,
   createChatTranscriptState,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import { i18nService } from '@/services/i18n';
 
+import { ChatScrollController } from '../controllers/chat-scroll-controller';
 import type { JustDoChatElement } from './justdo-chat';
 import { materializeDisclosureContents } from './timeline/disclosure-content';
 import type { ToolOutput } from './tools/tool-output';
@@ -1211,6 +1213,124 @@ describe('justdo-chat assistant stream rendering', () => {
       expect(domOrder()).toEqual(['thinking', 'tool']);
     },
   );
+
+  test.each([false, true])('keeps a guide between live tools despite delayed or replayed publication (first append annotated: %s)', async annotated => {
+    const frames = createAnimationFrameHarness();
+    const controller = prepareController();
+    const { sessionKey } = controller.state;
+    const sessionId = 'steering-session';
+    const runId = 'steered-run';
+    const original = { role: 'user', content: 'Initial input', __openclaw: { id: 'initial', seq: 1, runId } };
+    const request = vi.fn(async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
+      if (method === 'chat.send') return { runId: params.idempotencyKey, status: 'started' };
+      if (method === 'chat.abort') return { ok: true, aborted: true, runIds: [params.runId] };
+      return { sessionId, messages: [original] };
+    });
+    controller.state.client = { request, stop: vi.fn(), generation: 1 } as unknown as GatewayClient;
+    controller.state.connected = true;
+    await controller.loadHistory();
+    vi.spyOn(controller, 'loadHistory').mockResolvedValue(true);
+    const historyRequests = () => request.mock.calls.filter(([method]) => method === 'chat.history').length;
+    const initialHistoryReads = historyRequests();
+    vi.spyOn(controller, 'getActiveNativeChatRunId').mockReturnValue(runId);
+    const event = gatewayEventHandler(controller);
+    event({ event: 'agent', payload: {
+      sessionKey, runId, seq: 1, ts: 1000, stream: 'lifecycle', data: { phase: 'start' },
+    } });
+    const tool = (seq: number, toolCallId: string) => event({ event: 'agent', payload: {
+      sessionKey, runId, seq, ts: 1000 + seq, stream: 'tool',
+      data: { phase: 'start', toolCallId, name: 'read', args: { path: `${toolCallId}.txt` } },
+    } });
+    await controller.queueMessage('Guidance', [], 'Guidance', sessionKey, 'ask');
+    const pendingId = request.mock.calls.find(([method]) => method === 'chat.send')?.[1]?.idempotencyKey;
+    expect(pendingId).toEqual(expect.any(String));
+    request.mockResolvedValueOnce({ sessionId, inputReceipts: [{ runId: pendingId, state: 'pending', queued: true }] });
+    await refreshNativePendingInputs(controller.state, { sessionId, pendingInputs: { total: 1, items: [{
+      id: 'queued', runId: pendingId, state: 'queued', acceptedAt: 1001, message: { role: 'user', content: 'Guidance' },
+    }] } }, () => notifyController(controller), vi.fn());
+
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.controller = controller;
+    document.body.append(chat);
+    event({ event: 'agent', payload: {
+      sessionKey, runId, seq: 2, ts: 1002, stream: 'item', data: {
+        kind: 'preamble', phase: 'end', itemId: 'before-guide', progressText: 'Guidance preparation',
+      },
+    } });
+    tool(3, 'before-click');
+    await frames.drain(chat);
+    const selector = '[data-entry-id], [data-live-process-id]';
+    const rows = () => [...chat.shadowRoot!.querySelectorAll<HTMLElement>(selector)];
+    const order = () => rows().map(node => node.dataset.entryId ?? node.textContent?.match(/\b[\w-]+\.txt\b/)?.[0]);
+    expect(order()).toEqual(['initial', 'before-click.txt']);
+    const firstTool = rows()[1];
+    await controller.steerQueuedInput('queued', sessionKey, runId, false, vi.fn());
+    const replacement = request.mock.calls.filter(([method]) => method === 'chat.send').at(-1)?.[1];
+    expect(replacement).toMatchObject({ queueMode: 'steer', idempotencyKey: expect.any(String) });
+    expect(replacement?.idempotencyKey).not.toBe(pendingId);
+    tool(4, 'before-injection');
+    tool(5, 'after-injection');
+    const append = (stamped: boolean) => event({ event: 'session.message', payload: {
+      sessionKey, sessionId, messageId: 'guide', messageSeq: 3, hasActiveRun: true,
+      message: {
+        role: 'user', content: 'Guidance', idempotencyKey: `${replacement?.idempotencyKey}:user`,
+        ...(stamped ? { __openclaw: { steerTargetRunId: runId } } : {}),
+      },
+    } });
+    append(annotated);
+    await frames.drain(chat);
+    const confirmedOrder = ['initial', 'before-click.txt', 'guide', 'before-injection.txt', 'after-injection.txt'];
+    expect(order()).toEqual(annotated ? confirmedOrder : [
+      'initial', 'before-click.txt', 'before-injection.txt', 'after-injection.txt', 'guide',
+    ]);
+    if (!annotated) {
+      append(true);
+      await frames.drain(chat);
+      expect(order()).toEqual(confirmedOrder);
+    }
+    const movingTool = rows().find(row => row.textContent?.includes('before-injection.txt'))!;
+    const indicator = movingTool.querySelector('.process-summary__tool-status--running')!;
+    const pulse = { animationName: 'process-pulse', currentTime: 800, playState: 'running', effect: { target: indicator } };
+    const restartedPulse = { ...pulse, currentTime: 0 };
+    const readToolMotion = vi.fn(() => [pulse]);
+    Object.defineProperty(movingTool.closest('.chat-group')!, 'getAnimations', { value: readToolMotion });
+    Object.defineProperty(indicator, 'getAnimations', { value: () => [restartedPulse] });
+    // This exact call was committed before the guide, but published later.
+    event({ event: 'session.message', payload: {
+      sessionKey, sessionId, runId, messageId: 'prior-call', messageSeq: 2, hasActiveRun: true,
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'before-injection', name: 'read' }] },
+    } });
+    const actualOrder = ['initial', 'before-click.txt', 'before-injection.txt', 'guide', 'after-injection.txt'];
+    await frames.drain(chat);
+    expect(order()).toEqual(actualOrder);
+    expect(rows()[2]).toBe(movingTool);
+    expect(restartedPulse.currentTime).toBe(800);
+    readToolMotion.mockClear();
+    chat.requestUpdate();
+    await frames.drain(chat);
+    expect(readToolMotion).not.toHaveBeenCalled();
+    const guide = rows()[3];
+    append(false);
+    await frames.drain(chat);
+    expect(order()).toEqual(actualOrder);
+    expect(rows()[3]).toBe(guide);
+    expect(rows()[1]).toBe(firstTool);
+    expect(chat.shadowRoot!.querySelector('[data-following-history]')).toBeNull();
+    expect(historyRequests()).toBe(initialHistoryReads + 1); // The pending input receipt only.
+    expect([...chat.shadowRoot!.querySelectorAll('[data-entry-id="guide"]')]).toHaveLength(1);
+    chat.searchQuery = 'Guidance';
+    await frames.drain(chat);
+    expect(chat.getSearchMatchCount()).toBe(2);
+    const navigate = vi.spyOn(ChatScrollController.prototype, 'navigateToElement').mockImplementation(() => undefined);
+    try {
+      expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 2 });
+      expect(chat.shadowRoot!.querySelector('.chat-search-mark')?.parentElement?.textContent).toContain('Guidance preparation');
+      expect(chat.navigateSearch(1)).toEqual({ index: 1, total: 2 });
+      expect(chat.shadowRoot!.querySelector('.chat-search-mark')?.closest('[data-entry-id="guide"]')).toBe(guide);
+    } finally {
+      navigate.mockRestore();
+    }
+  });
 
   test('preserves a visible preamble across the native text-stripped session message and full history takeover', async () => {
     const frames = createAnimationFrameHarness();
