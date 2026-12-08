@@ -56,8 +56,8 @@
       `ELECTRON_RUN_AS_NODE` 或浏览器启动演练替代。
 - [ ] 升级验收/CI 必须执行上游敏感测试 gate，传入目标冻结产物与源码：
       `node scripts/test/openclaw/run-openclaw-module-contracts.cjs --runtime-dir <产物绝对目录> --source-root <目标源码绝对目录>`。
-      当前 gate 包含原生请求、13 个本地扩展实际 SDK 注册、maintenance receipt、STT WebSocket、Workshop 文件/版本/SQLite owner、
-      管理 source/退役 handler、完整配置 schema/legacy 双检、正常升级的真实原生维护与负控，
+      当前 gate 包含原生请求、本地扩展实际 SDK 注册、maintenance receipt、STT WebSocket、Workshop 文件/版本/SQLite owner、
+      管理来源校验、完整配置 schema/legacy 双检、正常升级的真实原生维护与负控，
       Workboard 实际 handler/SQLite adapter，以及真实 Electron Main 的 ASAR/省略 ASAR 准入；
       source 必须精确检出目标 tag 且无 tracked 改动。
       另验证目标原生关闭预算与各监督层关系、创建会话前的只读 readiness 等待、
@@ -107,7 +107,8 @@
 - [ ] cron 定时任务 CRUD、运行、delivery、owner、分页和结果。
 - [ ] Workboard 卡片/评论/派发、memory/search、artifacts/progressCard。
 - [ ] Skill inventory/启停/导入、Workshop 版本/变更/归档/恢复。
-- [ ] Extension inventory/安装/启停/卸载/审查、required/optional 插件状态。
+- [ ] Extension inventory/安装/启停/卸载、原生 staging 与预提交确认、App 代码信任及
+      required/optional 插件状态。
 - [ ] 所有内置扩展的 SDK exports、注册、hooks、worker、工具和异步返回。
 - [ ] 模型目录、provider/auth、登录/内置模型、凭据轮换和配置生效。
 - [ ] 使用统计、可选活动上报与 `sessions.usage`。验证日期、物理会话身份、模型与来源
@@ -115,8 +116,8 @@
       不额外启动引擎或阻塞登录及发送。
 - [ ] 图片/视频/语音/STT/TTS/embedding/decision 的实际原生 provider 接缝。
 - [ ] MCP、MCP Apps、交互问题、Widget、draw.io 与认证 HTTP 资源。
-- [ ] 浏览器模式、profile、配对/relay、介入、录制、扩展 side chat 和网页按钮发起的
-      实际扩展 → Main → Gateway 组合验收。见[宿主专题](host-and-release.md#cliacp-与-chrome)。
+- [ ] 浏览器模式、profile、配对/relay、介入、录制及[原生 `web_fetch` 逐跳代理](checklist.md#10-浏览器模式chrome-扩展与人工介入)。
+      扩展侧聊和网页按钮发起另验扩展 → Main → Gateway。见[宿主专题](host-and-release.md#cliacp-与-chrome)。
 - [ ] Worktree 列表/删除/恢复/清理与异步任务；终端 open/attach/input/resize/close。
 - [ ] Config get/patch/hash、secrets/reload、suspend/restart 和可选状态保留。
 - [ ] 启动路由、历史 import/inspect/原生身份校验、数据存储及诊断。

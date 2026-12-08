@@ -5,7 +5,7 @@
 
 ## 重试缺口验收
 
-当前已复现的行为及剩余覆盖范围见[待补齐的重试入口](../features/execution/automatic-error-retry.md#待补齐的重试入口)。
+当前已复现的行为及剩余覆盖范围见[已知验证边界](../features/execution/automatic-error-retry.md#已知验证边界)。
 确证空响应通过[模型请求级恢复](../features/execution/automatic-error-retry.md#模型请求级响应恢复)处理。
 升级时从真实入口逐一对照，并记录实际发出的普通模型请求、压缩请求、终态和重试次数。
 
@@ -84,9 +84,10 @@
 - [ ] 验收原生子任务结算的全部已交付、部分未交付、仍有同级运行、显式 yield 及准备
       派发期间送达。只转交仍应回报的结果，检查重复唤醒和重启后的结算证据；子任务列表
       读取失败保留上次权威结果，独立验证成功空列表和旧父会话/连接响应失效。模型校验
-      回归父运行的插件清单已退役，读取当前有效模型清单，实际启动仍保留父运行权限。
+      读取当前有效模型清单，实际启动保留父运行权限。
       用同轮原生证据区分让出后等待子任务和一般等待，迟到历史只补文案。主轮结算后若原生
-      仍报告子任务活动，单独展示该状态，父会话仍可按原生准入发送。
+      仍报告子任务活动，单独展示该状态。完整重启后若原生确认主会话空闲且子任务仍活动，
+      从主会话提交普通新消息，核对新 run 与既有子任务的归属，以及活动摘要刷新时输入仍可提交。
 
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[自动重试](../features/execution/automatic-error-retry.md)、
 [助手与子任务](../features/assistants/profiles-and-subagents.md)、[补丁总账](../../scripts/patches/v2026.10.7/README.md)。
@@ -129,32 +130,16 @@
       原生两种补答耗尽提示分别放在相邻及分隔的历史位置，核对界面补读完整链后隐藏对应失败。
       本地发送错误也按对应 run 隐藏，其他运行的报错、工具结果与最终失败仍可见。
 
-若以 `v2026.11.7` 为目标，优先核对两处源码差异。`reply-turn-admission-lifecycle.ts` 有
-`Session reader operation is no longer current. Retry the turn.` 分支，当前精确匹配不接受
-该变体。用目标 Gateway 分别确认 WS、wait 与历史回执实际输出。历史索引重建仍有同名异常，
-`attempt-session-projection-recovery.ts` 已有原生等待后再打开的路径，分别验证原生成功接管
-和失败终态仍可由应用接续。这两处的实际产物行为待验收。
+用目标 Gateway 的 WS、wait 与历史回执核对读取许可失效的实际错误形态。历史索引重建
+分别验证原生等待后成功接管，以及原生仍以该错误结算时应用接续。
 
 ### 工具轮预检后压缩摘要为空
 
-2026-11-27 的脱敏现场日志记录了同一会话的三个运行，时间为 UTC+8。
-
-| 运行 | 已确认的顺序 |
-| --- | --- |
-| 原运行 | 11:20 已收到聊天模型响应。11:26 工具结果后的 `mid-turn precheck` 拦下下一次聊天请求，`trigger=budget` 进入恢复压缩。压缩期间有 HTTP 200。11:27 原生报告 `Turn prefix summarization failed: model returned no summary text`，以 `guard_blocked` 取消提交并以 `compaction_failure` 结束。日志记录了 `runtimeServices.executionFailure` 调用成功，其响应内容和 Main 的续跑判定缺失。下一次手动输入前未见后继 `agent` 派发。 |
-| 第一次「继续」 | 11:31:26、11:31:29 都收到聊天模型 HTTP 200。第一次空回复触发一次原生补答，第二次仍是 `stopReason=stop`、`payloads=0`、`tools=0`，随后耗尽并报告无回复。迁移前的 Main 续跑支持在 `59280cb3c` 合入。此现场未确认产物中的应用后继行为。 |
-| 第二次「继续」 | 11:31:53 收到聊天模型 HTTP 200。随后执行工具，并在 11:32 再次触发预算恢复压缩。现场日志到下一条模型 HTTP 200 为止，该轮最终结算未采集。 |
-
-锁定的 OpenClaw v2026.10.7 已用隔离 Gateway 和本地合成模型复现。先用普通聊天建立可压缩
-历史，再让短输入调用工具，把结果加入模型上下文。预算预检拦下工具后的聊天请求后，第一份
-整段对话摘要返回有效文本，独立的工具轮前缀摘要连续三次返回 HTTP 200 空正文。原生取消
-压缩，未发起下一次聊天模型请求，并以相同物理 SID/revision 发布 `context_overflow` 的
-已结算终态。精确 `executionFailure` 返回 `identityMatched:true`、`errorCode:null`，匹配现有
-JustDo 续跑规则。另一条原生结算路径会发布固定预检失败提示和 `livenessState:blocked`，
-并省略 `errorObservation`。升级时分别回放这两种已结算形态，覆盖普通 `chat.send`
-和后继 `agent`，核对 Main 能从实时终态或精确 wait 读回取得续跑依据。
-另测只有压缩阶段超时的固定提示，以及带原生整轮超时字段的对照。丢失实时终态时，部分
-阻塞运行的 `agent.wait` 只有失败和结束时间，须用 Runtime Services 的整轮观察补证。
+- [ ] 在隔离 Gateway 用本地合成模型建立可压缩历史，触发工具结果后的原生预算预检。
+      让整段摘要返回有效文本，工具轮前缀摘要持续返回 HTTP 200 空正文直至额度耗尽。
+      分别回放带结构化溢出原因和省略 `errorObservation`、仅有固定预检失败提示的原生
+      结算，记录普通 `chat.send` 和后继 `agent` 的模型请求、精确 `executionFailure` 和
+      `agent.wait`。对照仅压缩阶段超时与原生整轮超时，验证实际续跑判定。
 
 - [ ] 验证同一工具链的软、硬两种边界。锁定旧包用 30,000 token 模型窗口时，原生估算
       28,813 token、预留后水位 22,500 token，工具完成后仍拦截普通请求。卸掉 044 前，

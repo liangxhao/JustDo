@@ -21,7 +21,7 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
 
 版本对应的产物身份、验证范围与未验收项见[升级记录](../openclaw-upgrades/README.md)。
 
-本文中的勾选项是升级时需要执行的检查。每个领域应记录「通过 / 需适配 / 未验证 /
+勾选项覆盖当前交付功能、仍受支持的数据兼容路径和现行运行时补丁。每个领域应记录「通过 / 需适配 / 未验证 /
 不适用」，附目标版本、测试或人工场景及证据；不适用必须说明原因。即使判断无需
 修改代码，也应说明对照了哪些原生契约、运行了什么回归。已知限制仍以
 [功能文档](../features/README.md)及对应架构说明为准。
@@ -36,7 +36,9 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
       版本、目标平台、Node/Electron 约束以及本地插件版本，避免混入无关修改。
 - [ ] 以 `dev` 上次实际修改 `package.json.openclaw.version` 的提交为起点，回看之后的
       故障、性能排查及验证，含跨越起点仍在处理的会话。用当前提交、功能契约和复现证据
-      核对已交付行为、待验证问题与仅在分支试验的方案，将影响升级的场景纳入本版验收。
+      核对已交付行为、待验证问题与仅在分支试验的方案。续做已有升级 worktree 时，
+      对照上次验收的应用提交与本次基线，复测期间新增或变更的受影响链路。沿用的证据
+      标明原应用提交、运行时和验证入口。
 - [ ] 阅读旧版到目标版之间的 release notes、breaking changes 与实际代码差异。
       若使用上游 checkout，核对 tag/commit 与目标 npm 包；同时比较发布包的 dist、
       worker、CLI、SDK exports 和 manifest，不能只依据源码或发布说明。
@@ -52,7 +54,7 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
       未知插件应使构建失败，不能自动进入发行版或默认启用。
 - [ ] 使用独立测试 profile，按各自边界备份产品数据库、Gateway state、插件状态及
       必要配置；凭据和原生日志不进入 Git。存储变更必须单独说明上游支持范围及恢复方法。
-      不恢复已撤回的 9.6→9.8 原生 SQLite 迁移桥、启动门禁或构建资产，也不自动删库重建。
+      数据准入失败时保留原库。
 - [ ] 分别验证迁移升级安装、正常升级安装、首次安装和正常启动。正常升级必须覆盖
       跳过原生版本、实际 schema 待更新、失败/取消后恢复及全部现有数据保留。
       已有完成记录、OpenClaw 版本相同、版本顺序校验通过且无未完成事务时直接正常启动，
@@ -114,7 +116,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       请求取消、可确认的最终视图释放和多窗口隔离。优先使用等价的公开能力，按补丁总账
       核对 041 的删除条件，续租和视图恢复按[宿主专题](host-and-release.md#appswidget-与跨轮资源)验收。
 - [ ] 核对 TTL、授权范围、原生过期和后台收尾语义；分别测试本地 AbortSignal、已发出操作、等待审批/提问、断线、迟到响应，不把取消 ACK 当成副作用回滚。
-- [ ] 验证原生 view/launch/history/formResource 返回形态，普通工具 descriptor 与问题预览引用各从认证来源准入，不要求已删除的 `appIdentity` / `hostLeaseId`。
+- [ ] 验证原生 view/launch/history/formResource 返回形态，普通工具 descriptor 与问题预览引用各从认证来源准入。
 - [ ] 回归精确 `updateId` 清理、文件 ETag/订阅、旧 session/incarnation/generation 拒绝、跨窗口影响及未知结果不重试；核对冷启动 draw.io 三种导出仍不依赖公网资源。
 
 ## 3. Thinking / Tool / Content 消息流与历史展示
@@ -151,8 +153,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       `inFlightRun.text` 与 `inFlightRun.events`。无正文的进度事件不能抹掉独立 text；
       迟到历史补入旧消息，但不能覆盖已接受的更新实时尾部。
 - [ ] 比较刷新前后 Thinking/Tool/Content 的原生显示投影、原生 entry ID 与 commentary。
-      当前不使用已删除的 017/018 恢复/顺序补丁，不承诺重现未持久 Thinking 的全部交错；
-      不因历史块顺序与 live 不完全相同而重排原生历史。
+      回读按原生历史顺序展示已持久化内容。实时与回读的 Thinking 交错差异按各自证据记录。
 - [ ] 验证初始历史、旧页、增量页、message get 和分块补全的 cursor、offset、字符预算、
       truncated 标记及取消。缺失一页不是消息被删除；完整消息读取不能吞掉独立 commentary。
 - [ ] 覆盖分页期间追加消息、分支 leaf 变化、reset/fork、冷归档读取和读失败重试。
@@ -170,7 +171,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       `suppressCommandInterpretation` 和精确撤回。接收 run 与后继执行 run 不混淆；
       普通尚未持久化输入不误入排队卡片，消费后正式用户消息及时出现。
 - [ ] 排队编辑与引导在精确撤回成功后才提交新输入身份，沿用已批准的附件、引用和权限。
-      运行切走时检查原生 followup 接管，引导成功按 `steerTargetRunId` 对齐历史。
+      运行切走时检查原生 followup 接管。引导从排队卡片交接到实时消息只显示一次，按
+      `steerTargetRunId` 与迟到的工具、正文及回读历史对齐。结束后同轮引导进入处理过程，
+      搜索按可见顺序定位。显示位置未确认时，提交仍沿用原生准入。
       消费与撤回竞争、回执不明时保留输入并后台核对；只有确认原输入已撤回且替换未发出时
       才提供手动恢复排队。见[待处理输入](../architecture/15-chat-rendering.md#原生待处理输入与排队发送)。
 - [ ] 覆盖首条输入已接收但 transcript 尚未创建、发送与停止竞争、结果不明、重连及
@@ -183,11 +186,14 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] 用真实流验证未闭合代码/公式/Mermaid、长工具输出、图片加载、音视频播放和本地
       HTML 链接。Markdown/错误/工具输出继续清洗，媒体与路径经受控打开通路。
 - [ ] 验证向上阅读暂停跟随、历史窗口锚点、搜索定位、选择/引用、窄窗口、主题与
-      独立工作区。不能让流更新强拉到底部、跳到其他消息或反复重建工具详情。
+      独立工作区。用长流、完成快照和迟到历史检验跟随平滑及阅读位置。工具行换位保留
+      展开状态和键盘焦点。开启系统「减少动态效果」后仍验证既有动画。
 - [ ] 模型和用量以实际原生 run/history 为准；fallback 后显示实际模型，最近请求的
       上下文占用与累计 Token 分开，过期或未知预算不得显示为准确值。桌面整轮耗时用
       同一原生 run 的可信终态起止时间，只显示在该轮最后一条可见回复或失败行。缺少
       时间或归属证据时省略，迟到终态在下次权威刷新后补齐，覆盖停止、刷新和旧历史。
+      运行中区分整轮耗时与静默等待，同轮原生重试保留已确认的起点。重连保留已接收的
+      参数字符数，收到当前连接的新进度后恢复显示最近更新时间。
 
 实现与回归入口：`src/renderer/libs/openclaw-chat/{gateway,model,pipeline,components}/`
 及 Cowork chat/composer；完整契约见[聊天渲染](../architecture/15-chat-rendering.md)。
@@ -272,8 +278,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       required-child join、工具 scope 清理、插件 custody/cleanup 各自核对；停止 ACK、
       idle、owner 更换或某 attempt 结束不能替代结算。
 - [ ] 完整应用重启与同一应用内 Gateway 重启分别验收，普通主会话均按原生 durable
-      recovery 核对自动续跑、精确身份与并发 owner，不加宿主启动时间退休策略；不恢复已删除的
-      generic durable task registry 接线，也不连接后补发 abort 冒充恢复准入。
+      recovery 核对自动续跑、精确身份与并发 owner。重启后的恢复由原生持久记录和 owner
+      裁决，覆盖重启前已有的可恢复运行。Main 不重放输入，也不补发 abort。
 - [ ] 覆盖权限应用失败、模型不可用、首事件前取消、断线后迟到接收、后台会话停止、
       自动重连和退出期间的排队重启。旧 generation 的通知不能更新新运行或重启已退出应用。
 - [ ] 逐项验证原生重启恢复、登记错误的自动重试和 Goal 后继轮，含同一前驱的竞争、
@@ -299,6 +305,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       不退化为任意文件编辑器，重启不重放已经批准的工具。
 - [ ] 编辑、撤回、fork 绑定合法持久 entry，在 Goal、Plan reset、sending、压缩、
       历史未就绪和身份缺失时保持门禁；不能只在界面禁用而让后台路径绕过。
+      有原生 entry ID 和正式回复结束原因的旧回复，缺少本地运行回执时仍可分支。新分支
+      在选中的完整回复处截止，自动打开并在后台加载运行记录。ACP 与 Worktree 按各自能力限制。
 
 ### 6.3 助手、原生 SubAgent 与用量
 
@@ -307,12 +315,11 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       仍按原生规则加载；切换助手创建新会话，不搬历史、不改项目规则。
 - [ ] 助手软删除保留历史身份与角色文件，不调用会清除原生会话索引的 `agents.delete`。
       同名新助手获得新身份；配置同步、cron 归属与历史团队引用不被重新绑定。
-- [ ] 当前子任务查询使用 `sessions.list/describe` 与 `sessions.changed`，不再使用
-      已移除的 `tasks.*` 账本。历史发现分页读取原生会话并按返回的 `spawnedBy` 精确
-      筛选，不能依赖已过期的运行控制索引；`parentSessionKey` 不代替取消授权。
+- [ ] 子任务查询使用 `sessions.list/describe` 与 `sessions.changed`。发现历史子任务时
+      分页读取原生会话，按返回的 `spawnedBy` 精确筛选。取消权限按所属原生控制关系核对，
+      单独的 `parentSessionKey` 不授予取消权限。
 - [ ] 子会话 queued/running/done/failed/interrupted/killed/timeout、嵌套导航、取消、
-      完整快照替换及旧响应隔离正确；不恢复旧结果重投递/忽略按钮，不伪造当前接口
-      不再暴露的 deliveryStatus、等待原因和 diffStat。
+      完整快照替换及旧响应隔离正确。界面状态来自当前原生投影。
 - [ ] `sessions_spawn(visible:true)` 的可见子会话按实际助手、工作目录和权限核对
       继续对话，输入仅进入该子会话。回归隐藏或身份不匹配的拒绝、首条任务归属，以及
       Stop 仅作用于该子会话及其受管后代，父会话可继续使用。
@@ -346,6 +353,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] 无提交分支只在原生明确拒绝且回读确认会话不存在时，提供用户确认的初始提交。
       取消保留草稿、附件和 Worktree 选择，确认后保护无关暂存项，提交成功才重走原生
       创建；已有本地 HEAD 无远程分支仍可创建。加入未知创建和提交失败的负例。
+- [ ] Gateway 运行时，从首页切换默认工作目录，在同一进程回读应用的任务根和已配置的
+      受管 ACP 目录后保存偏好，失败保留原偏好。Gateway 未启动时，核对保存后在启动时应用。
+      随后首条任务使用新根，切换完成无需等待历史会话、插件全量发现或关闭的应用面板。
 - [ ] 已有普通会话更改 cwd 必须确认当前会话及后代空闲，提交前复核原目录、原生绑定
       和最新回执。覆盖忙碌、未知提交、待审计划、Worktree 及外部会话的拒绝。新发送或
       新终端应用新 cwd 与原生 mode/root，旧 PTY、角色和历史保留原身份，迟到发送意图
@@ -358,6 +368,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] 共享终端绑定已准备原生会话，由 Gateway 拥有 PTY/buffer。创建、shell/args/cwd、
       输出 offset、输入、取消/关闭及助手发现实际有效；断线只 attach 原 PTY，不 reopen
       或重放未知输入。关闭/隐藏 Tab 和终止执行的含义分开。
+      Windows 分别验证显式关闭终端、shell `exit` 和终端仍打开时关闭 Gateway。核对尾部
+      输出、PTY 清理及 Gateway 进程实际退出。
 - [ ] 验证多终端、Windows 输入法、独立窗口与后台会话归属。不把 UI 选中终端推断为
       助手可识别的「当前终端」；terminal banner 变化仅作展示验收，不当作启动证据。
 - [ ] 记忆浏览、搜索、索引诊断和用户触发重建对照原生 memory 能力、助手归属、
@@ -391,8 +403,6 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       与丢失响应后的幂等正常。部分清理失败保留可恢复记录，不能删除后又被同步复活。
 - [ ] 用原生 `declarationKey` 验收长期记忆整理的系统归类与保护，既有旧版原生心跳仍归系统。
       用户、助手和模板创建的任务即使有声明标识也归自定义；纠正已有结果分类时保留 `readAt`。
-      定时任务页只管理现行系统任务，退役的每周技能整理和 `skills.workshop.autonomous.mode`
-      写入入口继续关闭。技能自动学习配置由其所属功能管理。
 - [ ] 原生结果已清理、Gateway 离线、历史单页失败和助手软删除分别显示真实状态，
       不创建空 transcript 或用空列表认定全部任务已删。
 - [ ] 运行中重启 Gateway，核对原生 job/run 回执与实例更换，确保记录明确中断、同一
@@ -420,12 +430,10 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       显示错误，`unloaded` 不推断失败；`needs-setup` 即使没有缺失环境变量也显示
       配置警告。清单成功后能清除旧错误，不为展示错误修改开关或管理权限。
 - [ ] 测试本地目录/压缩包导入、换包/文件变化、取消选择和部分安装失败。选择安装包后直接提交，
-      原生校验声明、来源、包身份和
-      staging。未知格式拒绝，不把上游 bundle 识别能力当作产品已实现转换。
-- [ ] 验证在线启用只确认原连接上同一插件的原生预提交拒绝，声明变化使旧凭据失效。
-      验证离线启用与 operator grants。App 代码 hash 信任
-      仍由独立包生命周期核验。安装等待覆盖依赖准备与运行时应用，普通 RPC 超时不证明
-      安装未提交，不能自动改走另一条安装路径。
+      原生校验声明、来源、包身份和 staging。未知格式拒绝，不把上游 bundle 识别能力当作产品已实现转换。
+- [ ] 已安装扩展一次点击即可启用。原生要求确认时，Main 只处理原连接上同一插件的
+      预提交响应。声明变化使旧确认失效。另验离线启用、operator grants 和独立的 App
+      代码 hash 信任。安装等待覆盖依赖准备与运行时应用。普通 RPC 超时后先核对结果。
 - [ ] 多入口包分别核对 manifest owner、原生子条目 ID、精确安装路径和市场身份。
       以原生 metadata/ownership 为准，不按 ID 前缀猜归属；CLI 最终回执匹配实际
       子条目，列表、配置、更新和卸载使用同一已核验目录。验证无预授权子条目的新安装，
@@ -442,10 +450,11 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       `.agents/skills/` 与其他同名来源、删除后的回落及 Windows 沙箱读取配套文件。
       管理页的主助手清单与真实模型运行分别检查，区分 `eligible` 和 `enabled`，测新扫描、
       watcher 延迟和启停后的迟到响应。关闭赢家不自动改用下一份。手动导入后的即时发现按
-      [宿主专题](host-and-release.md#插件发布技能与离线资产)复验 049，9.8 的旧刷新补丁保持退役。
+      [宿主专题](host-and-release.md#插件发布技能与离线资产)复验 049。
 - [ ] 验证 `skills_search/skills_read` 按需发现已安装技能：即使提示词目录因预算省略，
       仍可搜索并读取完整说明；覆盖元数据/有界正文搜索、完整读取超出搜索前缀的正文、
       禁用及禁止模型调用的技能过滤。用与产品导入相同的 `stateDir/skills` 位置验证。
+      配置同步保留明确设置的原生技能自动学习模式 `skills.workshop.autonomous.mode`。
 - [ ] 撤销读取权限后仅保留元数据搜索，正文搜索与完整读取不能绕过权限；Code Mode
       的 `skills.search/skills.read` 使用同一原生目录和权限。读取技能不授予执行权限，
       Main 不建立第二份技能索引；工具可用性与真实模型会否主动选用分别记录。
@@ -554,7 +563,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       运行隔离，Stop 只撤销所属资源。团队投递仍未确认时不借用来源会话代为建页。
 - [ ] 浏览器代理与非浏览器/Gateway 代理分别检查 system/direct/custom、认证挑战、
       新旧 partition、生效和 Cookie/profile 隔离。browserProxy 变化不重启 Gateway，
-      浏览器网页不进入模型 outbound-header 注入通路。
+      浏览器网页不进入模型 outbound-header 注入通路。用真实 `web_fetch` 核对首跳、跨域
+      重定向和设置热切换，每跳仍执行原生目标校验。核对代理认证、DIRECT、缓存命中、
+      已配置的备用抓取及普通模型选路。抓取、Widget 和 Markdown 远程图片各用独立会话。
 - [ ] Windows 企业认证使用安装版配置的同版本别名及当前 Chromium 进程，覆盖整页、
       跨源 iframe 和普通 URL 内嵌。托管 ref 保持独立。回归配置地址、HTTPS 来源及
       POST/预检约束，首屏不等认证进程，超时清理后由新连接恢复，失败时人工登录仍可用。
@@ -606,20 +617,23 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       即时保存与页底统一保存的既有语义不被改成仅本地成功。
 - [ ] null、0、缺字段、空字符串和显式 false 按各字段含义处理，不依据新上游默认
       重置旧用户选择。重点验证 timeout=0、thinking/model 继承、visibility、可选插件
-      disable、`skills.workshop.autonomous.mode` 与 `automaticErrorRetry.maxContinuations`。
+      停用状态与 `automaticErrorRetry.maxContinuations`。
       自动重试次数保存在应用设置，并通过 Runtime Services 提供给原生模型请求层。
       Main 后继链和每个模型调用分别计次。缺值用当前默认，0 关闭各自额外尝试，首次请求按原生准入发出。
 - [ ] 完整配置、无模型最小配置、正常保存、登录、Token 轮换与退出同步分别验证。
       保留非受管权限、原生 `meta.migrations`、env、Worktree 设置与用户可选开关；
       受管 OpenAI/QuickJS/浏览器/TypeSafe 等按各自契约投影，不删除其他 deny/allowlist。
+      用旧版本保存的受管配置验收启动。完整同步先读取扩展 MCP 元数据，再发布当前投影并完成
+      原生全量校验。无效配置的诊断按[宿主专题](host-and-release.md#启动与首响基线)记录。
 - [ ] 配置 mutation 串行，区分变更检测、应用完成与受控重启；schema 校验、热应用
       失败和保存冲突不可用最小配置静默掩盖。不可确认写入不自动重放。
 - [ ] builtin 模型发现/mtoken→JWT/SecretRef、轮换/过期/退出与用户 provider 独立；
       未解析 SecretRef 拒绝，敏感字段不进入 Renderer 清单或日志。登录 SDK 与内置
       模型换证仍使用统一 MAC 获取契约，无 UUID/device-ID 回退。
-- [ ] 增加首个、删除最后一个及重新添加自定义语言模型时，核对同 Gateway 的配置生效与
-      进程身份，实际新任务使用所选模型。Gateway 离线时已保存的视频目录仍可首屏读取，
-      本地设置可读不等于原生视频运行可用。
+- [ ] 通过真实设置入口新增首个自定义回环语言模型、修改模型和地址、删除最后一个并重新添加。
+      自定义非浏览器代理下核对同一 Gateway 进程、原生模型目录和新任务选路。删除模型
+      后清理对应的应用管理引用，保留有效的原生 provider 与 fallback。Gateway 离线时，
+      分别检查已保存的视频目录能否首屏读取，以及运行状态是否如实显示。
 - [ ] 通用 Extension 凭据只接受当前 manifest 声明字段/env，分别检查替代变量组、
       系统环境来源、保存应用和冲突；不向空 schema 写虚构 apiKey。
 - [ ] UI 使用匹配的 zh/en 文案，设置搜索/导航仍执行离开保护。持久 UI 偏好经
@@ -693,38 +707,37 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 
 | 本地约定            | 必须比较和验证的文件/行为                                                                                                                                                                                                                                                                                  |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 无官网账号引导      | `provider-contract-api.ts`、`setup-api.ts`、`openclaw.plugin.json` 的 auth、wizard、CLI flags、credential import、usage/env 声明。注册与 setup 均无浏览器登录、device code、SIWC 或官网 API Key 向导。                                                                                                     |
+| 内网配置入口        | `provider-contract-api.ts`、`setup-api.ts`、`openclaw.plugin.json` 的注册、配置入口和凭据声明均符合显式内网配置契约。 |
 | 显式内网模型        | `openai-provider.ts`、`provider-policy-api.ts`、`model-auth-policy.ts`、`shared.ts`。保留原生 stream/replay/tool 语义；模型与地址由设置提供，无官网 catalog/自动发现/默认地址。检查模型级 API/baseUrl 优先于 provider 配置，未知模型不能被厂商 preset 重写。                                               |
 | 图像隔离            | `image-generation-provider.ts`、`intranet-config.ts`、`contracts/media-config.ts`。只使用 `models.providers.image-openai` 的地址/凭据；不借聊天 openai 或环境 Key。覆盖 generations、multipart edits、响应上限、私网显式允许和拒绝越界。                                                                   |
 | TTS                 | `speech-provider.ts`、`tts.ts`。显式地址、模型、音色、响应格式与能力专属凭据；无环境 Key/公网地址回退。覆盖内网任意模型/音色、额外参数、匿名服务、响应上限和释放。                                                                                                                                         |
 | 实时 STT            | `realtime-transcription-provider-factory.ts`。按 `openai-transcription-realtime` 派生 WebSocket 端点，验证 HTTP(S) 与直接 WS(S) 配置、并发端点、committed 顺序、停止后的 final 和溢出关闭。transport 与 header policy 绑定同一地址。 |
 | 文件 STT            | `audio-transcription.ts`、`media-understanding-provider.ts`。原生 multipart `/audio/transcriptions`、模型、文件名/MIME、响应与释放；使用配置域凭据，显式账号 profile 在上传前拒绝；配置缺失在上传前拒绝，上传开始后的失败不能改服务重试。                                                                  |
-| Embedding           | `embedding-provider.ts`、`memory-embedding-adapter.ts`、`embedding-batch.ts`。显式 remote/provider 地址、原生凭据/目标绑定、模型前缀、cache identity、批次与总超时，不恢复官网默认地址。                                                                                                                   |
+| Embedding           | `embedding-provider.ts`、`memory-embedding-adapter.ts`、`embedding-batch.ts`。核对显式 remote/provider 地址、原生凭据/目标绑定、模型前缀、cache identity、批次与总超时。 |
 | 视频合并            | `video-provider.ts` 注册仍叫 `video-openai` 的 provider，但所属插件是 `openai`。保留 `models.providers.video-openai`、模型 primary 和凭据域；单独关闭视频不得关闭 chat/image/TTS/STT。检查异步 Videos 提交/轮询/下载，未知提交不重试。                                                                     |
-| 实时语音对话        | 独立 `openai-voice-realtime` 受管 provider 经 Gateway relay 使用明确 WebSocket 服务。验证配置 hash、独立凭据、模型与音色、`inputTranscriptionModel`、VAD 双向音频和字幕、打断、原生助手委托及 session/call/run 归属。关闭或换代撤销旧结果，专用官网认证、RTC、私有 Worker 不恢复。 |
+| 实时语音对话        | 独立 `openai-voice-realtime` 受管 provider 经 Gateway relay 使用明确 WebSocket 服务。验证配置 hash、独立凭据、模型与音色、`inputTranscriptionModel`、VAD 双向音频和字幕、打断、原生助手委托及 session/call/run 归属。关闭或换代撤销旧结果。 |
 
-API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是官网认证流程，
-不是内网鉴权。未解析 SecretRef 必须拒绝，不能转为字符串或泄露到日志。
+用户显式选择的内网服务可使用 API Key/SecretRef。未解析 SecretRef 必须拒绝，不能转为字符串或泄露到日志。
 插件不导入应用 `src`；纯配置 ID 由插件 `contracts/` 拥有，应用 shared 只做门面。
 
 - [ ] 对照[语音协议验证](../features/speech/speech-protocols.md#5-验证与当前限制)，逐项用
       本机 HTTP/WS 服务验证文件转录、合成、实时听写、实时对话的独立传输、凭据隔离及
       各自的停止、超时、结果失效和目标 SDK 注册；指定目标运行包，记录条件跳过。另验收
       图像 generations/edits、embedding 和视频请求，以及实际内网模型、麦克风、扬声器和设备权限。
-- [ ] 视频设置、配置保存和导入仍仅支持 `video-openai`（所属插件 `openai`）；不恢复
-      Kie、Z.AI、Novita 选项、固定厂商目录或已退役的自定义视频配置迁移。
+- [ ] 视频设置、配置保存和导入统一使用 `openai` 插件注册的 `video-openai`。
 
 ## 14. 运行时补丁与宿主接缝复核
 
 逐项读取[当前版本总账](../../scripts/patches/v2026.10.7/README.md)和 transformer，
 升级后将链接更新为目标版本总账。下表按集成风险组织验证，不替代逐补丁删除条件。
 
-应用插件另外核对公开 `registerGatewayMethod`、lifecycle、`gateway-method-runtime` 和配置管理 API。注册收据与源码摘要只关联已批准代码、受管进程及当前注册，不能称为 ESM 执行字节证明；保留原生 caller、instance、session incarnation/generation 与提交围栏。同包热启停不得重启 Gateway，Native 改包仍须先确认旧进程退出；不恢复历史应用插件专用补丁。
+应用插件另外核对公开 `registerGatewayMethod`、lifecycle、`gateway-method-runtime` 和配置管理 API。用注册收据与源码摘要核对已批准代码、受管进程及当前注册，执行字节需要独立证据。保留原生 caller、instance、session incarnation/generation 与提交围栏。同包热启停复用原 Gateway，Native 改包先确认旧进程退出。
 
 | 接缝（当前编号）                                   | 目标版本必须验证的重点                                                                                                                                                           |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 环境/提示/请求（001/002/003/014/053）              | 真实 pip 安装后 import；最终 system prompt transform 不改用户/历史/工具参数；用户发起标记经原生队列归属到实际运行；用途与会话元数据按 053 的入口回放核对 |
-| 会话/恢复/显示（006/007/008/011/012/015/018）      | 原生主会话自动恢复（005 已移除）、paused Goal 显式继续、provider-safe replay、授权媒体、reset 显示历史、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份         |
+| 网页抓取代理（054）                                | 目标原包提供等价的异步逐跳选路和原生目标校验后，按[浏览器场景](#10-浏览器模式chrome-扩展与人工介入)验证并退役 |
+| 会话/恢复/显示（006/007/008/011/012/015/018）      | 原生主会话自动恢复、paused Goal 显式继续、provider-safe replay、授权媒体、reset 显示历史、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份         |
 | 离线插件（009/010）                                | 断网 catalog 与配置同步不偷偷安装/下载缺失插件，显式安装仍走原生流程；新 inventory/capture 生命周期不破坏保护                                                                    |
 | 沙盒/凭据/定时任务（013/016/017）                  | MXC external skills 只读物化及越界拒绝，cron 权限/工作区持久映射，Windows servicing launcher 的身份、ACL、凭据与清理                                                             |
 | owned execution（019）                             | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
@@ -738,13 +751,10 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
 | MCP Apps（030/039/041）                           | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，039 下次升级删除，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                              |
 | 插件发布（033/040）                               | 同一事务、stage 与精确字节的有界 rename 恢复；在线卸载、停用和更新核对目标 rollback capture、其他 owner 与失败语义，详见[宿主专题](host-and-release.md)                          |
 | ACP、技能与子任务模型（036/037/038/049/050）       | ACP 完成后保留来源工具权利，按会话 cwd 解析技能，子任务模型校验使用有效插件清单；049/050 按[宿主专题](host-and-release.md)用目标原包核对等价能力 |
-| 子任务结算（042/052）                              | 按[子任务结算补丁退役](#142-子任务结算补丁退役)分别验收结算派发与模型上下文 |
+| 子任务结算（042）                                  | 按[子任务结算补丁退役](#142-子任务结算补丁退役)验收结算派发 |
 
-- [ ] 以下均指 9.8 旧编号：删除的 002/003 由 Main MCP/Chrome 启动器及配置投影承载，
-      真实连接回归仍必需；020/021 由完整本地 OpenAI 源码替换承载，027 由构建时共享 SDK 模块承载。
-- [ ] 9.8 旧编号 033 私有 loop-exit 诊断、035 私有 prompt-budget 接线、041 发现刷新与
-      历史拟议的 043 替代安装接线不恢复。Workflow 结果预算用公开 `model_call_started` 的有效预算及
-      精确 run/trace/attempt span；缺观察保守回退，不能采用旧 attempt 的大额度。
+- [ ] Workflow 结果预算按公开 `model_call_started` 的有效预算及精确 run/trace/attempt span
+      核对。缺少本次观察时回归保守回退。
 - [ ] 核对单独锁定的 MXC package、二进制 hash 与 product build patch，probe 实际
       selected executor 和真实隔离进程，不以无关 broker readiness 判定准入。
 - [ ] 补丁核验覆盖发布包全部相关 native copies、worker、recovery monolith 和最终
@@ -753,8 +763,8 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
 
 ### 14.1 压缩与补答补丁退役
 
-本节记录[模型请求级响应恢复](../features/execution/automatic-error-retry.md#模型请求级响应恢复)上线后的补丁状态。
-升级时先回放目标原包，再按删减后的补丁集重建并复验，将逐项结论记录在目标版本补丁总账。
+按[模型请求级响应恢复](../features/execution/automatic-error-retry.md#模型请求级响应恢复)核对现行链路。
+升级时先回放目标原包，再按目标补丁集重建并复验，将逐项结论记录在目标版本补丁总账。
 从真实入口分别计数普通聊天、压缩摘要及隔离总结请求，并按精确运行身份核对原生整轮结果。
 
 - [ ] **043 升级后移除。** 前缀摘要空答沿用请求级重试，耗尽时接受原生压缩结果。
@@ -764,13 +774,11 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
       模型端实际返回上下文超限 HTTP 400，以及已有工具结果保留。
 - [ ] **045 升级后移除。** `v2026.12.1` 已包含 #199636（`55fec79d1ec`）。验证已裁剪的持久分支
       再次遇到瞬时估算超限时，零条变化转入有界压缩；真实裁剪后沿用当前结果正常继续。
-- [x] **004 已移除。** 压缩与 Exec 审查的用途由 053 接到统一注册器。冻结运行包已核对手动、溢出和阈值压缩，以及原生 Exec 审查的请求元数据。003 继续交付原生准入和队列证据。
-- [x] **046–048、051 已移除。** 原生补答、隔离总结和输出截断沿用上游行为。047、048 的历史核对点为
-      `v2026.12.1` #186288、#174376、#182231、#194896。旧补丁调用、配置、显示和专用测试已随迁移移除。
-- [x] **031 已去除 Main 的纯空答续跑接线、HTTP 接纳推断及未使用的 Goal 分支。** 它继续提供有实际推理、
-      未形成结构化调用的安全 `toolUse` 的失败证据，并保留 Goal 的原子准入和接收凭据。029 保留原工具 JSON 纠错路径。
+- [ ] **029/031 格式纠正与准入。** 验证工具 JSON 纠错，以及仅生成推理或 `toolUse` 未形成
+      结构化调用且满足原生安全判据时的整轮失败证据。核对 Goal 的原子准入和接收凭据，
+      复验 Main 的[续跑规则](streaming-and-execution.md#已登记错误的自动续跑)。
 - [ ] **053 模型传输接线。** 若目标运行时提供等价的请求准备和响应接口，验证后迁移 Runtime Services 注册。模型服务接手响应恢复后，仍须验证序列化前的元数据有等价来源，方可移除相应原生接线。
-      用设置 0、2、20 重放确证空流，检查一次调用的 1、3、21 个 POST、真实 5/10/15 秒退避、主会话和
+      用设置 0、2、20 重放确证空流，检查一次调用的 1、3、21 个 POST、[实际退避](streaming-and-execution.md#已登记错误的自动续跑)、主会话和
       子代理工具只执行一次、已保存工具结果随请求重发、Stop 和实时进度。按调用区分原生后来发起的请求。
       验证正文帧跨数据块仍在流结束前显示，并回放终止帧后连接仍开着、正常断流前省略最后一个空行的空响应。
       回放正文与分片工具同流、结束原因误标 `stop` 的请求，核对只有首发 POST，工具按原有权限只执行一次，正常正文与真正的拒绝保留其原生行为。
@@ -779,18 +787,15 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
       在真实 Gateway 用正常摘要回放手动压缩、溢出后自动压缩和运行内阈值压缩。核对扩展与原生摘要、历史与前缀请求的 `context_compaction`、物理会话及有效父会话，以及随后的普通请求仍能消费用户发起标记。
       回放 Exec 模型审查的 `exec_review`、会话 ID 和原生取消。普通对话、延后出队和子代理应带各自的 `agent` 会话身份，内部隐藏输入继续受 003 的权限控制。比较空答后的两次完整 POST，检查元数据与其他请求字段原样重发。
       让普通模型与 Exec 审查端点返回带可识别诊断的错误。核对聊天、回读、审批和工具历史的展示只包含必要的分类信息，审查失败继续请求人工确认。
-      在新运行包确认 046–048、051、052 的接线与配置已清除，复验 029 和 Main 其余[续跑规则](streaming-and-execution.md#已登记错误的自动续跑)。
 
 ### 14.2 子任务结算补丁退役
 
-在未经修改的目标 npm 包上验证 042 的等价行为，再从目标版本补丁集中移除。052 已独立退役。
+在未经修改的目标 npm 包上验证 042 的等价行为，再从目标版本补丁集中移除。
 按删减后的补丁集重建 Gateway 并在最终产物复验，将结论及证据分别记入目标版本补丁总账。
 
 - [ ] **042 回报去重。** 验证已交付且无需续跑的批次及时结清，即使同级任务仍在运行也不会多派发一轮。
       混合批次只补送仍应回报的结果，显式 `sessions_yield`、重启中断后的结果及派发准备期间的投递变化仍正确处理。
       [补丁 042 与上游证据](../../scripts/patches/v2026.10.7/README.md#042-subagent-settlement-deduplication)
-- [x] **052 上下文去重已移除。** 结果沿用 OpenClaw 原生提示投影。这里允许旧运行时重复附加已交付结果，并按
-      042 独立验证实际结算派发和回报。
 
 ## 15. 重建、构建产物与自动化回归
 
@@ -816,16 +821,16 @@ API Key/SecretRef 仍可用于用户显式选择的内网服务；删除的是�
 - [ ] 本地替换预编译覆盖 main、setup、provider-policy/provider-contract、manifest
       capability catalog 及实际声明的 `openclaw.build.workerEntries`。辅助入口先在源码位置
       编译，再验证冻结运行包能加载相对 URL、`.js` exports、SDK aliases 和第三方依赖。
-      语音协议 SDK 随各消费产物内联，保留法律文件，已退役的专用 Worker 不进入产物。
+      核对各消费产物内联的语音协议 SDK 和随包法律文件。
       上游已编译插件的 build 字段可能指向未发布 TS，不误套本地源码重编译要求。
 - [ ] CLI `plugins list --json` 与实际 Gateway inventory 只有一个已加载 openai，
       source 指向运行时外层 `dist/extensions/openai/index.js`，providerIds 含 openai 和
-      video-openai，无旧 native-* 或独立 video-openai 目录。普通应用 build 或重启
-      旧 Gateway 不能证明运行时更新。
+      video-openai。用冻结后的 runtime 和实际启动的 Gateway 核对加载来源。
 - [ ] 验证目标平台的 Node/Electron/native ABI、MinGit/Python/MXC/QuickJS、worker、
       WASM、法律文件、ASAR 内外路径与最终安装资源；中文/空格安装目录和首次启动可用。
 - [ ] 安装版验证只读 loopback Renderer hosting、immutable asset 校验、CSP、导航
       guards、Widget/工作区 HTTP origin 和无继承 preload。开发 Vite 成功不能替代安装包。
+      断公网核对 Monaco 从本地加载 worker，运行差异计算、语言诊断和格式化各一例。
 - [ ] 复用构建缓存时用同一目标源码、配方与 Node 身份验证缓存命中；输入变化或缓存
       损坏必须重建受影响产物，再执行最终 freeze。Windows 安装器使用仓库校验的时钟
       资源，常规离线打包验证该资源可用，由源码重新生成属于独立维护操作。
@@ -872,7 +877,7 @@ Code Mode 或通过 MXC 实机准入；本版专项证据见[升级记录](../op
 
 插件还需按目标版本适配并运行 `tests/openclaw/runtime/` 下的实际原生验证：
 `plugin-management.native-smoke.mjs`（安装/更新/启停/卸载）、
-`plugin-capability-consent.native-smoke.mjs`（staging 能力令牌）、
+`plugin-capability-consent.native-smoke.mjs`（原生 staging 契约，声明变化后旧确认失效）、
 `plugin-package-ownership.native-smoke.mjs`（多入口包、清单与市场身份）及
 `extension-mcp.native-smoke.mjs`（扩展连接发现与测试）。使用独立配置、端口和凭据，
 不触碰用户运行中的 Gateway；原生 fixture 通过仍不能替代下节真实界面与企业服务验收。
