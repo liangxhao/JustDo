@@ -13,7 +13,6 @@ import {
 } from 'openclaw/plugin-sdk/ssrf-runtime';
 
 import { registerExecutionAdmission } from './admission';
-import { registerSessionPolicyOwner } from './session-policy-owner';
 import { formatProviderFailureForDisplay } from './contracts/execution-failure-copy';
 import {
   HISTORY_FAILURE_PARTIAL_BATCH_MAX_CHARS,
@@ -25,6 +24,7 @@ import { registerCommandResultPolicy } from './execution/command-result-policy';
 import { registerExecutionFailureObservation } from './execution/failure-observation';
 import { registerGoalResultPolicy } from './execution/goal-result-policy';
 import { readPreparedManagedExecutionDescriptor } from './execution/prepared-profile';
+import { registerToolSearchResultPolicy } from './execution/tool-search-result-policy';
 import { registerExternalMcp } from './external-mcp';
 import { isEmptyFailureSourceContent, projectFailurePartialContent } from './history-failure';
 import { registerMcpAppHistory } from './mcp-app-history';
@@ -38,6 +38,7 @@ import { registerRuntimeServicesProvider } from './sdk/provider';
 import { registerSessionDisplayName } from './session-display-name';
 import { registerSessionGoal } from './session-goal';
 import { registerSessionNamespaces } from './session-namespaces';
+import { registerSessionPolicyOwner } from './session-policy-owner';
 import { registerSpeechSynthesis } from './speech';
 
 const PLUGIN_ID = 'runtime-services';
@@ -267,6 +268,7 @@ const plugin = {
     registerReplayAdmissionObservations(api);
     registerCommandResultPolicy(api);
     registerGoalResultPolicy(api);
+    registerToolSearchResultPolicy(api);
     const ownerProvider = registerOwnerProvider(api);
     const admission = registerExecutionAdmission(api, ownerProvider);
     registerSessionPolicyOwner(api, ownerProvider);

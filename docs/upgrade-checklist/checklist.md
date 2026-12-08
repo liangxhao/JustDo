@@ -524,6 +524,28 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 [批次](../plugins/extensions/swarm-workflow/batches.md)、[Workboard](../plugins/extensions/workboard/integration.md)、
 [交互式回答](../features/chat/interactive-answers.md)。
 
+### 9.4 Tool Search 结果交付
+
+- [ ] 每次升级都核对 `tool_search` 的单次结果、批量结果、外部内容封装和截断标记，
+      确认候选 `details` 的字段、原生顺序、裁剪行为及 `tool_describe` / `tool_call` 对精确 ID 的解析。
+      对照目标 SDK 的 `registerAgentToolResultMiddleware` 和两道原生工具结果预算。
+      用 `model_call_started` 和 `before_tool_call` 验证会话、运行、尝试 span、工具调用 ID 的关联。
+      同一运行回退到其他模型时，旧尝试的预算不能影响当前结果。缺少当前预算时，完整结果最多做无损重排。
+- [ ] 用本次冻结运行包执行下方原生回归，确认用例实际执行。覆盖中文服务名和普通工具混排、
+      原生排名和精确 ID、描述按预算截短、候选明细丢失或仅部分 ID 可保留时的重试提示。
+      同时核对正常短结果、纯内置工具、空结果、错误和批量查询仍按原生返回。
+- [ ] 用隔离 Gateway、本机模型测试服务和扩展声明的 stdio MCP 实跑会话。用约 200 个工具和
+      `limit: 40` 复现原生文本截断，核对模型下一次请求里的完整封装、候选 ID 和原生排名。
+      按 ID 查询描述和参数，并成功调用原本被截掉的末尾工具。分别用原生完整的长结果触发单条
+      加权字符上限，以及通过单条上限后触发上下文裁剪，再在大窗口确认原文逐字节保留。
+      当前可用 32,768、24,576 和 200,000 token 分别复验，升级后按目标版本的阈值调整样例并记录结果。
+- [ ] 在交付应用中用真实模型执行一项需要扩展 MCP 的任务，分别记录候选可见、模型选择和实际调用结果。
+
+```powershell
+$env:OPENCLAW_NATIVE_PACKAGE_ROOT = (Resolve-Path '<本次冻结运行包目录>').Path
+npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/tests/execution/tool-search-result-policy.native.test.ts
+```
+
 ## 10. 浏览器模式、Chrome 扩展与人工介入
 
 - [ ] isolated/user/extension/embedded 四种模式分别检查原生配置、工具发现与实际
@@ -859,6 +881,7 @@ git diff --check
 | 流/历史/过程         | chat `agent-event-reducer*`、`history-reconciler`、`chat-history-protocol`、`chunked-message-history`、`process-summary-takeover`、`chrome-extension-stream` 与 components streaming tests                                                                                                           |
 | 压缩/摘要            | chat `chat-controller.compaction*`、`chat-summary-resources`、`session-summary-resources`、`SessionSummaryPanel` / 资源列表 / `openSummaryResource`，当前补丁 `native-compaction-lifecycle`                                                                                                          |
 | 配置/执行/身份       | Main adapter、wire validator、permissions、Goal/Plan、config sync/logout、worktree/sandbox 领域测试及当前版本补丁测试                                                                                                                                                                                |
+| Tool Search 结果     | 按 [Tool Search 结果交付](#94-tool-search-结果交付) 指定最终运行包，验证原生预算、模型实际收到的候选和精确调用 |
 | 技能发现/Code Mode   | `node scripts/test/openclaw/verify-native-skill-state-runtime.mjs <runtime-directory>` 验证真实隔离 Gateway 的技能发现、读取权限与 JSON 跨轮/重启保存；`node scripts/test/openclaw/verify-code-mode-runtime.mjs <runtime-directory>` 验证 QuickJS 资产及执行/等待/取消；开发 Node/随包 Node 分别运行 |
 | SQLite 关闭/恢复     | 先按目标版本适配 `scripts/test/openclaw/probe-sqlite-retirement.mjs`、`tests/openclaw/runtime/sqlite-retirement-lifecycle.native-smoke.mjs`；覆盖备份、回滚拒绝与成功、删除排他、退出租约及重启恢复；开发 Node/随包 Node 分别验证                                                                    |
 | 启动/历史升级        | `src/main/startup/routing/startupCoordinator.test.ts`、`src/main/startup/history/` 的 `historyRecovery`、`nativeHistoryRuntime`、`nativeHistoryFailure` 等测试；覆盖四类启动、备份完整性、导入身份和阶段恢复                                                                                         |
