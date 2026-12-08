@@ -1064,6 +1064,43 @@ describe('ChromeExtensionChatController', () => {
     expect(messages[2]).toEqual({ role: 'system', text: 'Take a break' });
   });
 
+  it('projects a textless Gateway copy beside the original with both exact actions', async () => {
+    const path = './out/report.pdf';
+    const url = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
+    const separateUrl = '/api/chat/media/outgoing/agent%3Amain/22222222-2222-4222-8222-222222222222/full';
+    const audioUrl = '/api/chat/media/outgoing/agent%3Amain/33333333-3333-4333-8333-333333333333/full';
+    const text = `Report complete.\nMEDIA:${path}`;
+    const companion = {
+      role: 'assistant', provider: 'openclaw', model: 'gateway-injected', idempotencyKey: 'run:assistant-media:1',
+      content: [{ type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url } }],
+    };
+    const controller = new ChromeExtensionChatController({
+      ensureEngineRunning: vi.fn(), getRouter: vi.fn(),
+      getRuntime: () => ({
+        ensureReady: vi.fn(), getSessionKeysForSession: () => ['agent:main'],
+        fetchSessionHistoryByKey: vi.fn(async () => ({ messages: [
+          { role: 'assistant', __openclaw: { id: 'producer' }, content: text }, companion,
+          { ...companion, content: [{ type: 'attachment', attachment: { kind: 'document', label: 'other.pdf', url: separateUrl } }] },
+          { ...companion, content: [{ type: 'audio', fileName: 'voice.wav', mimeType: 'audio/wav', url: audioUrl }] },
+        ] })),
+      }) as never,
+      getStore: () => ({ getSession: () => ({ id: 'session-1', source: CoworkSessionSource.ChromeExtension }) }) as never,
+    });
+
+    const messages = await controller.getMessages('session-1');
+
+    expect(messages).toHaveLength(4);
+    expect(messages[0]).toMatchObject({ text, rawMessage: { __chromeExtensionOmitDeliveryMedia: true } });
+    expect(messages[1]).toMatchObject({
+      display: { sourceId: 'producer' },
+      rawMessage: { openclawDelivery: { mediaUrls: [path, url] } },
+    });
+    expect(messages[2]).toMatchObject({ rawMessage: { openclawDelivery: { mediaUrls: [separateUrl] } } });
+    expect(messages[3]).toMatchObject({
+      rawMessage: { content: [{ type: 'attachment', attachment: { kind: 'audio', url: audioUrl, label: 'voice.wav' } }] },
+    });
+  });
+
   it.each([false, true])(
     'keeps one delivery of the original files after content blocks (fallback text: %s)',
     async fallbackText => {

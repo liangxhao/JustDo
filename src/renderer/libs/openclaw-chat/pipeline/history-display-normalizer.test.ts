@@ -223,6 +223,41 @@ describe('projectGatewayHistoryForDisplay', () => {
     expect(projectGatewayHistoryForDisplay([source, distinct])).toEqual([source, distinct]);
   });
 
+  test('retains a textless Gateway copy as an action on the original delivery', () => {
+    const path = 'C:/workspace/report.pdf';
+    const url = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
+    const producer = {
+      role: 'assistant', content: `Report complete.\nMEDIA:${path}`,
+      __openclaw: { id: 'producer', seq: 10, runId: 'run' },
+    };
+    const companion = {
+      role: 'assistant', provider: 'openclaw', model: 'gateway-injected', idempotencyKey: 'run:assistant-media:1',
+      __openclaw: { id: 'copy', seq: 11 },
+      content: [{ type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url } }],
+    };
+
+    const projected = projectGatewayHistoryForDisplay([producer, companion]);
+
+    expect(projected).toHaveLength(1);
+    expect(readTranscriptIdentity(projected[0])).toEqual(readTranscriptIdentity(producer));
+    expect(readCollapsedDeliveryArtifacts(projected[0])).toMatchObject([{ path, managedSource: url, messageSeq: 11 }]);
+    expect(projectGatewayHistoryForDisplay([projected[0]])).toEqual(projected);
+
+    const otherRun = { ...companion, __openclaw: { ...companion.__openclaw, runId: 'other' } };
+    const realNotice = { ...companion, content: [{ type: 'text', text: 'A real notice.' }, ...companion.content] };
+    const scheduled = { ...companion, provenance: { kind: 'internal_system', sourceTool: 'cron' } };
+    const extraFile = { ...companion, MediaPath: './appendix.pdf' };
+    const fallbackText = { ...companion, text: 'Additional result.' };
+    for (const unrelated of [otherRun, realNotice, scheduled, extraFile, fallbackText]) {
+      expect(projectGatewayHistoryForDisplay([producer, unrelated])).toEqual([producer, unrelated]);
+    }
+    const competing = { ...producer, content: 'MEDIA:C:/draft/report.pdf', __openclaw: { id: 'draft', seq: 9, runId: 'run' } };
+    expect(projectGatewayHistoryForDisplay([competing, producer, companion])).toEqual([competing, producer, companion]);
+    const fenced = { ...producer, content: `Example\n\`\`\`\nMEDIA:${path}\n\`\`\`` };
+    expect(projectGatewayHistoryForDisplay([fenced, companion])).toEqual([fenced, companion]);
+    expect(projectGatewayHistoryForDisplay([companion])).toEqual([companion]);
+  });
+
   test.each([
     [true, 'file-not-found'],
     [false, 'file-not-found'],
@@ -303,18 +338,20 @@ describe('projectGatewayHistoryForDisplay', () => {
     ]);
   });
 
-  test('collapses a flat native audio companion only when its producer owns that same delivery', () => {
+  test.each(['Done.', ''])('collapses an indexed native audio companion for an exact existing delivery (prose=%j)', text => {
     const source = {
       role: 'assistant',
-      content: 'Done.',
+      content: text,
       openclawDelivery: { mediaUrls: ['E:/output/voice.wav'] },
     };
     const companion = {
       role: 'assistant',
+      provider: 'openclaw',
       model: 'gateway-injected',
+      idempotencyKey: 'run:assistant-media:1',
       __openclaw: { seq: 7 },
       content: [
-        { type: 'text', text: 'Done.' },
+        ...(text ? [{ type: 'text', text }] : []),
         {
           type: 'audio',
           artifactId: 'audio-id',
@@ -325,7 +362,7 @@ describe('projectGatewayHistoryForDisplay', () => {
       ],
     };
     expect(projectGatewayHistoryForDisplay([source, companion])).toHaveLength(1);
-    const textOnly = { role: 'assistant', content: 'Done.' };
+    const textOnly = { role: 'assistant', content: text || 'Done.' };
     expect(projectGatewayHistoryForDisplay([textOnly, companion])).toEqual([textOnly, companion]);
   });
 

@@ -2567,6 +2567,48 @@ test('applies an identity-bearing session.message row without waiting for histor
   expect(request).not.toHaveBeenCalled();
 });
 
+test.each([
+  { label: 'report.pdf', expectedRows: 1 },
+  { label: 'appendix.pdf', expectedRows: 2 },
+])('handles a committed document supplement for $label without appending a duplicate', async ({ label, expectedRows }) => {
+  const sessionKey = 'agent:main:justdo:session-1';
+  const producer = {
+    role: 'assistant', content: 'Report complete.\nMEDIA:./report.pdf',
+    __openclaw: { id: 'message-10', seq: 10, runId: 'run' },
+  };
+  const supplement = {
+    role: 'assistant', provider: 'openclaw', model: 'gateway-injected', idempotencyKey: 'run:assistant-media:1',
+    __openclaw: { id: 'message-11', seq: 11 },
+    content: [{ type: 'attachment', attachment: {
+      kind: 'document', label,
+      url: '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full',
+    } }],
+  };
+  const controller = new ChatController();
+  const request = vi.fn(async () => ({ messages: [producer, supplement] }));
+  controller.state.client = { request } as never;
+  controller.state.connected = true;
+  controller.state.sessionKey = sessionKey;
+  controller.state.chatMessages = [producer];
+  controller.state.transcript.persistedMessages = [producer];
+  controller.state.chatRunId = 'run';
+  controller.state.chatSending = true;
+
+  (controller as unknown as { handleEvent(event: { event: string; payload: unknown }): void }).handleEvent({
+    event: 'session.message',
+    payload: { sessionKey, messageId: 'message-11', messageSeq: 11, message: supplement },
+  });
+  expect(controller.state.chatMessages).toHaveLength(expectedRows);
+  expect(controller.state.chatMessages[0]).toMatchObject(producer);
+  expect(request).not.toHaveBeenCalled();
+
+  controller.state.chatSending = false;
+  controller.state.chatRunId = null;
+  await controller.loadHistory(true);
+  expect(controller.state.chatMessages).toHaveLength(expectedRows);
+  expect(controller.state.chatMessages[0]).toMatchObject(producer);
+});
+
 test('rejects a send captured for another session before making a Gateway request', async () => {
   const request = vi.fn();
   const controller = new ChatController();

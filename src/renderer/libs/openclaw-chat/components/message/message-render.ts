@@ -33,6 +33,7 @@ import {
 import { renderChatAvatar } from '@/libs/openclaw-chat/components/message/chat-avatar';
 import type { OpenMessageFileLink } from '@/libs/openclaw-chat/message-actions';
 import { formatActiveTurnDuration } from '@/libs/openclaw-chat/model/timeline/active-turn-footer';
+import { readCollapsedDeliveryArtifacts } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import { extractTextCached } from '@/libs/openclaw-chat/pipeline/message-extract';
 import { normalizeMessage } from '@/libs/openclaw-chat/pipeline/message-normalizer';
 import { normalizeRoleForGrouping } from '@/libs/openclaw-chat/pipeline/role-normalizer';
@@ -731,11 +732,13 @@ type BubbleContentItem =
   | { type: 'text'; text?: string; name?: string; args?: unknown }
   | Extract<MessageContentItem, { type: 'browser_annotation' }>
   | Extract<MessageContentItem, { type: 'browser_recording' }>
-  | Extract<MessageContentItem, { type: 'attachment' }>;
+  | Extract<MessageContentItem, { type: 'attachment' }>
+  | AttachmentAlternatives;
 
 type AttachmentAlternatives = {
   type: 'attachment-alternatives';
   attachments: RenderableAttachment[];
+  listMarker?: string;
 };
 type AttachmentItem = Extract<BubbleContentItem, { type: 'attachment' }>;
 
@@ -792,7 +795,7 @@ function renderOrderedBubble(
     .filter(Boolean)
     .join('\n');
   const dir = detectTextDirection(text);
-  const groupedItems: (BubbleContentItem | RenderableAttachment[] | AttachmentAlternatives)[] = [];
+  const groupedItems: (BubbleContentItem | RenderableAttachment[])[] = [];
   let documentCards: AttachmentItem[] = [];
   const flushDocumentCards = () => {
     if (!documentCards.length) return;
@@ -833,14 +836,14 @@ function renderOrderedBubble(
             const paired = item.attachments.length === 2 && item.attachments.every(attachment => !attachment.listMarker);
             const attachments = paired && documentSource(item.attachments[0]) === 'managed'
               ? [...item.attachments].reverse() : item.attachments;
-            return html`<div class=${paired
+            return renderListedAttachment(item, html`<div class=${paired
               ? 'message-attachments message-attachments--alternatives message-attachments--paired'
               : 'message-attachments message-attachments--alternatives'}>
               ${attachments.map((attachment, position) => renderListedAttachment(
                 attachment,
                 renderAttachmentButton(attachment.label, attachment.url.trim(), workingDirectory, sessionKey, paired && position === 1),
               ))}
-            </div>`;
+            </div>`);
           }
           if (item.type === 'text') {
             if (!item.text) return nothing;
@@ -1122,6 +1125,7 @@ function renderAssistantMessage(
   ];
   const byReference = new Map<string, RenderableAttachment>();
   const listedReferences = new Set<string>();
+  const supplements = readCollapsedDeliveryArtifacts(rawMessage);
   const sourceKey = (url: string) => unwrapAssistantDeliverableSource(url.trim());
   for (const item of content) {
     if (item.type !== 'attachment') continue;
@@ -1145,7 +1149,20 @@ function renderAssistantMessage(
       const listMarker = item.attachment.listMarker;
       if (attachment && key && !isInvalidManagedAssistantDelivery(key) && (listMarker || !listedReferences.has(key))) {
         if (!listMarker) byReference.delete(key);
-        bubbleItems.push({ ...item, attachment: { ...attachment, url: key, listMarker } });
+        const supplement = attachment.kind === 'document' ? supplements.find(delivery =>
+          delivery.path === key && delivery.managedSource && !existingUrls.has(delivery.managedSource)) : undefined;
+        if (supplement?.managedSource) {
+          bubbleItems.push({
+            type: 'attachment-alternatives',
+            listMarker,
+            attachments: [
+              { ...attachment, url: key, listMarker: undefined },
+              { kind: 'document', url: supplement.managedSource, label: supplement.title },
+            ],
+          });
+        } else {
+          bubbleItems.push({ ...item, attachment: { ...attachment, url: key, listMarker } });
+        }
       }
       continue;
     }

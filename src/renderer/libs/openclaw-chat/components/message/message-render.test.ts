@@ -21,6 +21,7 @@ import {
 } from '@/libs/openclaw-chat/components/message/message-render';
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
 import { parseEditorDraftPayload } from '@/libs/openclaw-chat/model/input/editor-draft';
+import { projectGatewayHistoryForDisplay } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import type { MessageGroup } from '@/libs/openclaw-chat/types';
 import { configService } from '@/services/config';
 import { i18nService } from '@/services/i18n';
@@ -1279,6 +1280,45 @@ describe('renderMessageBlock', () => {
       source, sessionKey, filename: 'result.pdf',
     });
     expect(dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  test('shows the original and textless Gateway copy in one numbered attachment card', () => {
+    const path = 'C:/workspace/report.pdf';
+    const url = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
+    const group = createGroup('assistant');
+    const history = projectGatewayHistoryForDisplay([
+      { role: 'assistant', content: `Report complete.\n1. MEDIA:${path}` },
+      {
+        role: 'assistant', provider: 'openclaw', model: 'gateway-injected', idempotencyKey: 'run:assistant-media:1',
+        content: [{ type: 'attachment', attachment: { kind: 'document', label: 'report.pdf', url } }],
+      },
+    ]);
+    group.messages = history.map((message, index) => ({ key: `entry-${index}`, message }));
+
+    const rendered = stringifyTemplate(renderMessageBlock(group, { sessionKey: 'agent:main' }));
+
+    expect(history).toHaveLength(1);
+    expect(rendered).toContain('message-attachments--paired');
+    expect(rendered.match(/class="message-attachment__name"/g)).toHaveLength(1);
+    expect(rendered.match(/class="message-attachment-list-item__marker"/g)).toHaveLength(1);
+    expect(rendered).toContain('另存附件');
+  });
+
+  test('renders a standalone native audio delivery inline without an attachment action', () => {
+    const url = '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full';
+    const group = createGroup('assistant');
+    const [message] = projectGatewayHistoryForDisplay([{
+      role: 'assistant', provider: 'openclaw', model: 'gateway-injected', idempotencyKey: 'run:assistant-media:1',
+      content: [{ type: 'audio', fileName: 'voice.wav', mimeType: 'audio/wav', url }],
+    }]);
+    group.messages[0].message = message;
+
+    const rendered = stringifyTemplate(renderMessageBlock(group, { sessionKey: 'agent:main' }));
+
+    expect(rendered.match(/<justdo-message-media\b/g)).toHaveLength(1);
+    expect(rendered).toContain(`.src=${url}`);
+    expect(rendered).toContain('.kind=audio');
+    expect(rendered).not.toContain('class="message-attachment"');
   });
 
   test('shows one filename for same-name local and managed documents while keeping both actions', async () => {

@@ -56,6 +56,7 @@ import {
   readRunProgress,
 } from '@/libs/openclaw-chat/model/turn/run-progress';
 import {
+  matchDisplayedDocumentSupplement,
   persistInterruptedMessage,
   projectGatewayHistoryForDisplay,
   shouldHideMessage,
@@ -1589,7 +1590,10 @@ export function handleTimelineEvent(
       !appendIsTruncated &&
       this.observeCompactionHistoryMessage(projectedAppend[0]);
     const directApply =
-      sessionIdentityMatches && projectedAppend.length === 1 && !appendIsTruncated
+      // Coalesce a matched document supplement through authoritative history
+      // before showing its copy in a separate row.
+      sessionIdentityMatches && projectedAppend.length === 1 && !appendIsTruncated &&
+      !matchDisplayedDocumentSupplement(payload?.message, this.state.chatMessages)?.documents.length
         ? applySessionMessagePayload(
             this.state.chatMessages,
             { ...payload, message: projectedAppend[0] },

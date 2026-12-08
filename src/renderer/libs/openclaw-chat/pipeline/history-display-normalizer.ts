@@ -1,4 +1,6 @@
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
+import { unwrapAssistantDeliverableSource } from '@shared/openclaw/assistantDeliverables';
+import { matchAssistantDocumentSupplement } from '@shared/openclaw/assistantMediaSupplement';
 import { appendErrorDisplayDetail, readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 import { OPENCLAW_HISTORY_DETAIL_MAX_IDS } from '@shared/openclaw/historyIpc';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
@@ -54,6 +56,8 @@ type CollapsedDeliveryArtifact = {
   path: string;
   title: string;
   mimeType?: string;
+  /** Exact managed action for an adjacent native document supplement. */
+  managedSource?: string;
 };
 
 /** Display-only identities survive hydration spreads but never serialize into history. */
@@ -405,6 +409,16 @@ function canonicalCompanionText(message: unknown): string {
   return displayTextWithoutMediaDirectives(message).replace(/\s+/gu, ' ').trim();
 }
 
+export function matchDisplayedDocumentSupplement(message: unknown, preceding: readonly unknown[], end = preceding.length) {
+  const supplement = matchAssistantDocumentSupplement(message, preceding, end);
+  if (!supplement?.documents.length) return supplement;
+  const visiblePaths = new Set(normalizeMessage(messageRecord(preceding[end - 1])).content.flatMap(item =>
+    item.type === 'attachment' && item.attachment.kind === 'document'
+      ? [unwrapAssistantDeliverableSource(item.attachment.url.trim())] : [],
+  ));
+  return supplement.documents.every(document => visiblePaths.has(document.path)) ? supplement : { documents: [] };
+}
+
 /**
  * OpenClaw persists a gateway-injected managed-media projection after the
  * producer assistant row. Keep the producer's original references and carry
@@ -412,7 +426,7 @@ function canonicalCompanionText(message: unknown): string {
  */
 function collapseAssistantMediaDeliveryCompanions<T>(messages: T[]): T[] {
   const retained: T[] = [];
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     const previous = retained[retained.length - 1];
     const previousRecord = messageRecord(previous);
     const previousOuter = asRecord(previous);
@@ -424,6 +438,21 @@ function collapseAssistantMediaDeliveryCompanions<T>(messages: T[]): T[] {
       !isGatewayInjectedAssistantMessage(companionRecord)
     ) {
       retained.push(message);
+      continue;
+    }
+    const supplement = matchDisplayedDocumentSupplement(message, messages, index);
+    if (supplement) {
+      if (!supplement.documents.length) {
+        retained.push(message);
+      } else {
+        retained[retained.length - 1] = {
+          ...previousOuter,
+          [collapsedDeliveryArtifacts]: [
+            ...readCollapsedDeliveryArtifacts(previous),
+            ...supplement.documents.map(document => ({ ...document, messageSeq: supplement.messageSeq })),
+          ],
+        } as T;
+      }
       continue;
     }
     const outcomes = managedAttachmentOutcomes(message);

@@ -22,6 +22,7 @@ import type {
   OpenClawAssistantMediaResult,
 } from '../../shared/openclaw/assistantMedia';
 import { parseManagedOutgoingMediaSource } from '../../shared/openclaw/assistantMedia';
+import { matchAssistantDocumentSupplement } from '../../shared/openclaw/assistantMediaSupplement';
 import { isKnownAutomaticRetryFailureCopy, projectRetryFailureMessages } from '../../shared/openclaw/automaticErrorRetryDisplay';
 import { readErrorDisplayMessage } from '../../shared/openclaw/errorDisplay';
 import { isGatewayRequestOutcomeUnknown } from '../../shared/openclaw/gatewayRequestOutcome';
@@ -345,6 +346,32 @@ const projectRichHistory = (
   };
   return entries;
 };
+
+function projectChromeDocumentSupplement(messages: readonly unknown[], index: number) {
+  const producer = messages[index];
+  const companion = messages[index + 1];
+  const documents = matchAssistantDocumentSupplement(companion, messages, index + 1)?.documents;
+  if (!documents?.length || !isRecord(producer)) return undefined;
+  const originals = getChromeAssistantDeliverables(producer);
+  const copies = getChromeAssistantDeliverables(companion);
+  const paths = new Set(documents.map(document => document.path));
+  const urls = new Set(documents.map(document => document.managedSource));
+  if (originals.length !== paths.size || copies.length !== urls.size ||
+      originals.some(item => item.kind !== 'document' || !paths.has(unwrapAssistantDeliverableSource(item.source))) ||
+      copies.some(item => item.kind !== 'document' || !urls.has(item.source))) return undefined;
+
+  // This is display projection only. Open requests still resolve each exact
+  // source through the original native rows in readHistory.
+  const content = Array.isArray(producer.content) ? producer.content
+    : typeof producer.content === 'string' ? [{ type: 'text', text: producer.content }] : [];
+  return {
+    ...producer,
+    openclawDelivery: { mediaUrls: [...originals, ...copies].map(item => item.source) },
+    content: [...content, ...copies.map(item => ({
+      type: 'attachment', attachment: { kind: item.kind, url: item.source, label: item.name, mimeType: item.mimeType },
+    }))],
+  };
+}
 
 const extractChromeExtensionHistoryEntries = (messages: unknown[]): ExtensionHistoryEntry[] =>
   messages
@@ -1141,8 +1168,14 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
 
   async getMessages(sessionId: string, options: { forceFullSnapshot?: boolean } = {}) {
     const projected = await this.readHistory(sessionId, options);
-    return projected.flatMap(({ message, pendingInput }) =>
-      extractChromeExtensionHistoryEntries([message]).map(entry => {
+    const history = projected.map(entry => entry.message);
+    let pairedIndex = -1;
+    return projected.flatMap(({ message: raw, pendingInput }, index) => {
+      if (index === pairedIndex) return [];
+      const combined = projectChromeDocumentSupplement(history, index);
+      if (combined) pairedIndex = index + 1;
+      const message = combined ?? raw;
+      return extractChromeExtensionHistoryEntries([message]).map(entry => {
         const metadata = entry.metadata;
         const toolName = typeof metadata?.toolName === 'string' ? metadata.toolName : undefined;
         const toolUseId = typeof metadata?.toolUseId === 'string' ? metadata.toolUseId : undefined;
@@ -1164,8 +1197,8 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
           ...(metadata && 'toolInput' in metadata ? { toolInput: metadata.toolInput } : {}),
           ...(typeof metadata?.isError === 'boolean' ? { isError: metadata.isError } : {}),
         };
-      }),
-    );
+      });
+    });
   }
 
   async startThread(title?: string, options: {
