@@ -149,7 +149,7 @@ function verifyBundleSupport(bundle) {
     throw new Error('Native web fetch browser route ID producer changed.');
   }
   const expected = fs.readFileSync(SUPPORT_SOURCE, 'utf8')
-    .replace("import { randomUUID as makeRouteId } from 'node:crypto';\n", '')
+    .replace(/import \{ randomUUID as makeRouteId \} from 'node:crypto';\r?\n/u, '')
     .replace(/\bmakeRouteId\b/g, current);
   verifyNativeSupportBindings(bundle, expected, undefined, { module: SUPPORT, owner: path.basename(TOOL) });
 }
