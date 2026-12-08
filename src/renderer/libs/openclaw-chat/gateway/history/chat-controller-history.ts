@@ -82,6 +82,7 @@ import {
   mergeRefreshedHistoryWindow,
   messageTimestampMs,
   normalizeSessionId,
+  OlderHistoryStatus,
   precedingSegmentsByToolCallId,
   readExplicitMessageRunId,
   readLatestOpenClawMessageSeq,
@@ -680,6 +681,7 @@ export function resetHistoryPagination(
   sessionKey: string,
 ): void {
   this.historyPaginationAdvanced = false;
+  this.state.olderHistory = { status: OlderHistoryStatus.Idle };
   this.state.historyHasMore = false;
   this.state.historyNextCursor = null;
   if (sessionKey) this.historyPaginationBySession.delete(sessionKey);
@@ -1022,14 +1024,23 @@ export async function loadOlderHistoryPage(
 ): Promise<ChatHistoryPage> {
   const client = this.state.client;
   if (!client) throw new Error('OpenClaw Gateway is not connected');
-  return parseChatHistoryPage(
-    await client.request('chat.history', {
-      sessionKey,
-      limit: CHAT_HISTORY_OLDER_PAGE_LIMIT,
-      maxChars: CHAT_HISTORY_MAX_CHARS,
-      offset: decodeHistoryOffsetCursor(cursor),
-    }),
-  );
+  const sessionId = this.state.transcript.sessionId;
+  const offset = decodeHistoryOffsetCursor(cursor);
+  const result = await client.request<ChatHistorySnapshot>('chat.history', {
+    sessionKey,
+    limit: CHAT_HISTORY_OLDER_PAGE_LIMIT,
+    maxChars: CHAT_HISTORY_MAX_CHARS,
+    offset,
+  });
+  const returnedSessionId = normalizeSessionId(result?.sessionId ?? result?.sessionInfo?.sessionId);
+  if (sessionId && returnedSessionId && returnedSessionId !== sessionId) {
+    throw new Error('OpenClaw chat.history returned an older page for a different session');
+  }
+  const page = parseChatHistoryPage(result);
+  if (page.nextCursor && decodeHistoryOffsetCursor(page.nextCursor) <= offset) {
+    throw new Error('OpenClaw chat.history returned a non-advancing cursor');
+  }
+  return page;
 }
 
 export async function normalizeHistoryPage(
@@ -1070,7 +1081,7 @@ export async function normalizeHistoryPage(
 export async function loadOlderHistory(this: ChatControllerHistoryContext): Promise<boolean> {
   const sessionKey = this.state.sessionKey;
   const initialCursor = this.state.historyNextCursor;
-  if (this.state.localPlaceholder || !sessionKey || !initialCursor || this.state.historyLoadingOlder) {
+  if (!initialCursor || this.state.localPlaceholder || !sessionKey || !this.state.connected || this.state.historyLoadingOlder) {
     return false;
   }
 
@@ -1082,32 +1093,22 @@ export async function loadOlderHistory(this: ChatControllerHistoryContext): Prom
     end: this.state.historyWindowEnd,
   };
   const requestedNewerNavigationRevision = this.newerHistoryNavigationRevision;
-  const seenCursors = new Set<string>();
-  let cursor: string | null = initialCursor;
-  this.state.historyLoadingOlder = true;
+  let cursor = initialCursor;
+  let outcome: OlderHistoryStatus = OlderHistoryStatus.Idle;
+  const request = { status: OlderHistoryStatus.Loading };
+  const isCurrent = () => this.state.olderHistory === request &&
+    this.state.sessionKey === sessionKey &&
+    this.state.transcript.historyGeneration === historyGeneration &&
+    this.state.transcript.sessionId === sessionId &&
+    this.historyPagingGeneration === pagingGeneration;
+  this.state.olderHistory = request;
   this.notify();
   try {
-    while (cursor && !seenCursors.has(cursor)) {
-      seenCursors.add(cursor);
+    while (true) {
       const page = await this.loadOlderHistoryPage(sessionKey, cursor);
-      if (
-        !page ||
-        this.state.sessionKey !== sessionKey ||
-        this.state.transcript.historyGeneration !== historyGeneration ||
-        this.state.transcript.sessionId !== sessionId ||
-        this.historyPagingGeneration !== pagingGeneration
-      ) {
-        return false;
-      }
+      if (!isCurrent()) return false;
       const normalized = await this.normalizeHistoryPage(page.messages, sessionKey);
-      if (
-        this.state.sessionKey !== sessionKey ||
-        this.state.transcript.historyGeneration !== historyGeneration ||
-        this.state.transcript.sessionId !== sessionId ||
-        this.historyPagingGeneration !== pagingGeneration
-      ) {
-        return false;
-      }
+      if (!isCurrent()) return false;
       this.historyPaginationAdvanced = true;
       const subagentTaskPageIndex = this.findExpectedInitialHistoryIndex(normalized);
       if (this.expectInitialHistory && subagentTaskPageIndex >= 0) {
@@ -1124,15 +1125,11 @@ export async function loadOlderHistory(this: ChatControllerHistoryContext): Prom
         this.setCurrentSessionMessages(messages, { resetLoadedHistory: true });
         this.state.initialHistoryReady = true;
         this.state.transcript.revision += 1;
-        this.notify();
         return true;
       }
       const { addedCount, hydratedExisting } = this.currentMessageHistory.prepend(normalized);
-      const repeatedCursor: boolean =
-        page.nextCursor === cursor ||
-        (page.nextCursor !== null && seenCursors.has(page.nextCursor));
-      this.state.historyHasMore = page.hasMore && !repeatedCursor;
-      this.state.historyNextCursor = this.state.historyHasMore ? page.nextCursor : null;
+      this.state.historyHasMore = page.hasMore;
+      this.state.historyNextCursor = page.nextCursor;
       this.rememberHistoryPagination(sessionKey);
       if (hydratedExisting) {
         const recent = this.currentMessageHistory.recentMessages;
@@ -1151,11 +1148,8 @@ export async function loadOlderHistory(this: ChatControllerHistoryContext): Prom
         }
       }
       if (addedCount === 0) {
-        if (!this.state.historyHasMore || !this.state.historyNextCursor) {
-          this.notify();
-          return false;
-        }
-        cursor = this.state.historyNextCursor;
+        if (!page.nextCursor) return false;
+        cursor = page.nextCursor;
         continue;
       }
 
@@ -1176,15 +1170,12 @@ export async function loadOlderHistory(this: ChatControllerHistoryContext): Prom
           : preservedWindow,
       );
       this.state.transcript.revision += 1;
-      this.notify();
+      outcome = OlderHistoryStatus.Loaded;
       return true;
     }
-    this.state.historyHasMore = false;
-    this.state.historyNextCursor = null;
-    this.rememberHistoryPagination(sessionKey);
-    this.notify();
-    return false;
   } catch (error) {
+    if (!isCurrent()) return false;
+    outcome = OlderHistoryStatus.Failed;
     debugLog('[ChatCtrl] older history page unavailable', {
       sessionKey,
       cursor,
@@ -1192,8 +1183,8 @@ export async function loadOlderHistory(this: ChatControllerHistoryContext): Prom
     });
     return false;
   } finally {
-    if (this.state.sessionKey === sessionKey) {
-      this.state.historyLoadingOlder = false;
+    if (this.state.olderHistory === request) {
+      this.state.olderHistory = { status: outcome };
       this.notify();
     }
   }

@@ -404,7 +404,7 @@ export class ChatScrollController {
       host.clientHeight * ChatScrollController.HISTORY_SHIFT_THRESHOLD_VIEWPORTS,
     );
     if (event.type === 'pointerup') {
-      if (direction < 0 && host.scrollTop <= threshold && !this.pendingOlderHistoryRequest) {
+      if (direction < 0 && host.scrollTop <= threshold) {
         this.requestOlderHistory();
       } else if (
         direction > 0 &&
@@ -525,12 +525,7 @@ export class ChatScrollController {
         ChatScrollController.MIN_HISTORY_SHIFT_THRESHOLD_PX,
         host.clientHeight * ChatScrollController.HISTORY_SHIFT_THRESHOLD_VIEWPORTS,
       );
-      if (
-        upward && host.scrollTop <= threshold &&
-        !this.isDraggingScrollbar &&
-        this.onNearTop &&
-        this.pendingOlderHistoryRequest === null
-      ) {
+      if (upward && host.scrollTop <= threshold && !this.isDraggingScrollbar) {
         this.requestOlderHistory();
       }
     } else if (scrollIntent && hadRetainedAnswer) {
@@ -625,12 +620,7 @@ export class ChatScrollController {
       this.onStateChange();
     }
     if (this.mode === 'paused') this.scheduleVisibleAnchorCapture(host);
-    if (
-      scrollDelta < 0 &&
-      host.scrollTop <= historyShiftThreshold &&
-      this.pendingOlderHistoryRequest === null &&
-      this.onNearTop
-    ) {
+    if (scrollDelta < 0 && host.scrollTop <= historyShiftThreshold) {
       this.requestOlderHistory();
     }
   };
@@ -879,7 +869,7 @@ export class ChatScrollController {
 
   private requestOlderHistory(): void {
     const request = this.onNearTop;
-    if (!request) return;
+    if (!request || this.pendingOlderHistoryRequest) return;
     const token = {};
     this.pendingOlderHistoryRequest = token;
     try {
@@ -920,12 +910,16 @@ export class ChatScrollController {
     if (this.pendingOlderHistoryRequest === token) this.pendingOlderHistoryRequest = null;
   }
 
+  cancelOlderHistoryWait(): void {
+    this.pendingOlderHistoryRequest = null;
+  }
+
   private releaseNewerHistoryShift(token: object): void {
     if (this.pendingNewerHistoryShift === token) this.pendingNewerHistoryShift = null;
   }
 
   private clearPendingHistoryShifts(): void {
-    this.pendingOlderHistoryRequest = null;
+    this.cancelOlderHistoryWait();
     this.pendingNewerHistoryShift = null;
   }
 

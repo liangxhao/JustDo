@@ -46,6 +46,15 @@ import { i18nService } from '@/services/i18n';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+export const OlderHistoryStatus = {
+  Idle: 'idle',
+  Loading: 'loading',
+  Loaded: 'loaded',
+  Failed: 'failed',
+} as const;
+
+export type OlderHistoryStatus = (typeof OlderHistoryStatus)[keyof typeof OlderHistoryStatus];
+
 export interface ChatState {
   client: GatewayClient | null;
   connected: boolean;
@@ -66,7 +75,9 @@ export interface ChatState {
   /** The bounded read wait ended while native preparation remained unconfirmed. */
   historyPreparationTimedOut?: boolean;
   chatLoading: boolean;
-  historyLoadingOlder: boolean;
+  /** While loading, this object also identifies the request that owns pagination feedback. */
+  olderHistory: { status: OlderHistoryStatus };
+  readonly historyLoadingOlder: boolean;
   historyHasMore: boolean;
   historyNextCursor: string | null;
   /** Total messages reachable through the chunked loaded-history store. */

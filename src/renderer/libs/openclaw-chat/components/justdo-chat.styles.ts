@@ -418,6 +418,76 @@ export const chatStyles = [
       container-type: inline-size;
     }
 
+    .history-page-loading {
+      position: sticky;
+      top: 8px;
+      z-index: 12;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      height: 0;
+      pointer-events: none;
+    }
+
+    .history-page-loading__label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px;
+      border: 1px solid var(--justdo-chat-border, #d1d5db);
+      border-radius: 999px;
+      background: var(--justdo-chat-bg, #fff);
+      color: var(--justdo-chat-text-secondary, #475569);
+      font-size: 12px;
+    }
+
+    .history-page-loading__label[data-loaded] {
+      animation: history-page-loaded-fade 180ms ease-out 3s forwards;
+    }
+
+    @keyframes history-page-loaded-fade {
+      to { opacity: 0; visibility: hidden; }
+    }
+
+    .history-page-loading__spinner {
+      box-sizing: border-box;
+      flex: none;
+      width: 14px;
+      height: 14px;
+      border: 2px solid currentColor;
+      border-inline-end-color: transparent;
+      border-radius: 50%;
+      animation: history-page-loading-spin 800ms linear infinite;
+    }
+
+    @keyframes history-page-loading-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .history-empty {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      align-content: center;
+      justify-items: center;
+      gap: 8px;
+      padding-inline: 16px;
+      color: var(--justdo-chat-text-secondary, #475569);
+      text-align: center;
+      pointer-events: none;
+    }
+
+    .history-empty button {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--justdo-chat-accent, #3b82f6);
+      font: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+
     .chat-container {
       /* Match .cowork-content-width so the composer aligns with message text. */
       --chat-content-available-width: calc(

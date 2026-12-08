@@ -1030,20 +1030,20 @@ test('does not truncate loaded history or hide an older cursor', async () => {
     __openclaw: { id: `message-${index}` },
   }));
   const request = vi.fn().mockImplementation((_method: string, params: { offset?: number }) => {
-    if (params.offset === 2_000) {
+    if (params.offset === 105) {
       return Promise.resolve({
         messages: messages.slice(1_000, 2_000),
         hasMore: true,
-        nextOffset: 1_000,
+        nextOffset: 1_105,
       });
     }
-    if (params.offset === 1_000) {
+    if (params.offset === 1_105) {
       return Promise.resolve({ messages: messages.slice(0, 1_000), hasMore: false });
     }
     return Promise.resolve({
       messages: messages.slice(2_000),
       hasMore: true,
-      nextOffset: 2_000,
+      nextOffset: 105,
     });
   });
 
@@ -1055,7 +1055,7 @@ test('does not truncate loaded history or hide an older cursor', async () => {
 
   expect(controller.state.chatMessages).toHaveLength(105);
   expect(controller.state.historyHasMore).toBe(true);
-  expect(controller.state.historyNextCursor).toBe('offset:2000');
+  expect(controller.state.historyNextCursor).toBe('offset:105');
 
   await controller.loadOlderHistory();
   await controller.loadOlderHistory();
@@ -1085,12 +1085,12 @@ test('deduplicates an RPC fallback snapshot against already loaded older pages',
         hasMore: false,
       });
     }
-    const end = params.offset ?? messages.length;
+    const end = messages.length - (params.offset ?? 0);
     const start = Math.max(0, end - 250);
     return Promise.resolve({
       messages: messages.slice(start, end),
       hasMore: start > 0,
-      ...(start > 0 ? { nextOffset: start } : {}),
+      ...(start > 0 ? { nextOffset: messages.length - start } : {}),
     });
   });
   const controller = new ChatController();

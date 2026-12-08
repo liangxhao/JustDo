@@ -28,6 +28,7 @@ import {
   LocalCompactionStatus,
   LocalPlaceholderDraft,
   messageTimestampMs,
+  OlderHistoryStatus,
   type PostFinalHistoryRequest,
   PROGRESS_CARD_GET_METHOD,
   SessionLiveState,
@@ -608,11 +609,10 @@ export async function loadInitialHistory(
     // page. Follow the native offset chain before treating the missing row
     // as a persistence race and retrying the tail snapshot.
     while (this.state.historyHasMore && this.state.historyNextCursor) {
-      const cursor = this.state.historyNextCursor;
-      await this.loadOlderHistory();
+      const advanced = await this.loadOlderHistory();
       if (!this.isConnectionInitializationCurrent(params)) return;
       if (!this.expectInitialHistory || this.state.initialHistoryReady) return;
-      if (this.state.historyNextCursor === cursor) break;
+      if (!advanced) break;
     }
 
     for (const delayMs of this.initialHistoryRetryDelaysMs) {
@@ -840,7 +840,7 @@ export async function connect(
   this.state.currentSessionId = null;
   this.state.initialHistoryReady = false;
   this.state.historyReadFailed = false;
-  this.state.historyLoadingOlder = false;
+  this.state.olderHistory = { status: OlderHistoryStatus.Idle };
   this.restoreHistoryPagination(sessionKey);
   this.resetTranscriptForSession(sessionKey, null);
   this.state.chatLoading = !localPlaceholder;
@@ -929,7 +929,7 @@ export async function switchSession(
   this.state.progressCardError = null;
   this.state.initialHistoryReady = false;
   this.state.historyReadFailed = false;
-  this.state.historyLoadingOlder = false;
+  this.state.olderHistory = { status: OlderHistoryStatus.Idle };
   this.restoreHistoryPagination(sessionKey);
   this.restoreLiveState(sessionKey);
   if (draft && !this.state.chatSending && this.state.transcript.activeTurn?.status !== 'running') {
@@ -979,6 +979,7 @@ export function disconnect(this: ChatControllerSessionContext): void {
   this.state.client?.stop();
   this.state.client = null;
   this.state.connected = false;
+  this.state.olderHistory = { status: OlderHistoryStatus.Idle };
   this.state.transportStatus = 'disconnected';
   this.state.chatSending = false;
   this.clearRunActivity();
@@ -1046,6 +1047,7 @@ export function handleClose(this: ChatControllerSessionContext): void {
   this.state.historyReadFailed = false;
   this.connectionInitializationSeq += 1;
   this.historyPagingGeneration += 1;
+  this.state.olderHistory = { status: OlderHistoryStatus.Idle };
   if (!this.state.chatSending && this.state.runActivity?.yielded) this.clearRunActivity();
   for (const cached of this.liveStateBySession.values()) {
     if (!cached.chatSending && cached.runActivity?.yielded) cached.runActivity = null;

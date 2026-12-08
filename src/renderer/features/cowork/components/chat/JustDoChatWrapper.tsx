@@ -1260,6 +1260,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           productSessionId={currentSessionId}
           className="flex-1 min-h-0"
           controller={controller}
+          showHistoryEmptyState={Boolean(currentSessionId)}
           executionStart={currentSession?.external?.readOnly ? undefined : executionStart ?? null}
           subagentActivity={subagentActivity?.sessionKey === canonicalSessionKey ? subagentActivity : undefined}
           assistantName={assistantName}

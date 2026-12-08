@@ -63,7 +63,7 @@ import type { HistoryViewportWindow } from '@/libs/openclaw-chat/controllers/his
 import { MessageDisclosureState } from '@/libs/openclaw-chat/controllers/message-disclosure-state';
 import { StreamRenderScheduler } from '@/libs/openclaw-chat/controllers/stream-render-scheduler';
 import type { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
-import { isSubagentTaskHistoryMessage } from '@/libs/openclaw-chat/gateway/chat-controller-support';
+import { isSubagentTaskHistoryMessage, OlderHistoryStatus } from '@/libs/openclaw-chat/gateway/chat-controller-support';
 import type { AcpRunProgressSnapshot } from '@/libs/openclaw-chat/gateway/execution/acp-run-progress';
 import {
   nativePendingInputReadFailed,
@@ -357,6 +357,9 @@ export class JustDoChatElement extends LitElement {
   @property({ type: Boolean, attribute: false })
   declare peerPerspective: boolean;
 
+  @property({ type: Boolean, attribute: false })
+  declare showHistoryEmptyState: boolean;
+
   /** Native parent from the selected child session's ancestry. */
   @property({ type: String, attribute: false })
   declare subagentParentSessionKey: string;
@@ -447,8 +450,10 @@ export class JustDoChatElement extends LitElement {
   private readonly chatScrollController = new ChatScrollController(
     () => this.syncScrollIndicator(),
     async () => {
-      const shifted = await (this._controller?.loadOlderHistory() ?? false);
-      await this.historyRenderComplete;
+      const ctrl = this._controller;
+      if (!ctrl?.state.connected || !ctrl.state.initialHistoryReady || ctrl.state.historyReadFailed) return false;
+      const shifted = await ctrl.loadOlderHistory();
+      if (shifted) await this.historyRenderComplete;
       return shifted;
     },
     undefined,
@@ -574,6 +579,7 @@ export class JustDoChatElement extends LitElement {
     this.peerColors = {};
     this.peerNames = {};
     this.peerPerspective = false;
+    this.showHistoryEmptyState = false;
     this.subagentParentSessionKey = '';
     this.subagentTaskEntryId = '';
     this.workingDirectory = '';
@@ -632,6 +638,8 @@ export class JustDoChatElement extends LitElement {
 
   set controller(ctrl: ChatController | null) {
     if (this._controller === ctrl) return;
+    if (ctrl && !this.hasAttribute('tabindex')) this.tabIndex = 0;
+    this.chatScrollController.cancelOlderHistoryWait();
     this.chatScrollController.cancelFollowMotion();
     this.followPresentation = undefined;
     this.toolImageReaderScope = undefined;
@@ -1234,9 +1242,41 @@ export class JustDoChatElement extends LitElement {
       }
       const historyReadingHandoff = this.resolveHistoryAnswerHandoffs(timelineView);
       this.historyReadingHandoffKey = historyReadingHandoff?.key;
+      const voiceTranscripts = ctrl?.getLiveVoiceTranscripts() ?? [];
+      const state = ctrl?.state;
+      const historyReady = state?.connected && state.initialHistoryReady && !state.historyReadFailed;
+      const hasOlder = state?.historyHasMore === true;
+      const olderStatus = historyReady ? state.olderHistory.status : undefined;
+      const loadingOlder = olderStatus === OlderHistoryStatus.Loading;
+      const olderFailed = olderStatus === OlderHistoryStatus.Failed && hasOlder;
+      const emptyHistory = this.showHistoryEmptyState && historyReady && !state.localPlaceholder &&
+        !isStreaming && !pendingMessage && !activeTurnFooter && !interruptedTerminalFallback && !voiceTranscripts.length &&
+        !persistedView.rows.length && !timelineView.activeRows.length && !timelineView.seamRow;
+      const showLoaded = !emptyHistory && olderStatus === OlderHistoryStatus.Loaded;
+      const emptyReadUnconfirmed = emptyHistory && !hasOlder && state.transcript.historySource !== 'gateway';
       return html`
         <div class="chat-shell">
           ${this.renderMinimap(timelineView.minimapPrefix, timelineView.minimapTail)}
+          <div class="history-page-loading" role="status" tabindex="-1">
+            ${loadingOlder || olderFailed || showLoaded
+              ? html`<div class="history-page-loading__label" ?data-loaded=${showLoaded}>
+                  ${loadingOlder ? html`<span class="history-page-loading__spinner" aria-hidden="true"></span>` : nothing}
+                  <span>${i18nService.t(loadingOlder ? 'coworkLoadingOlderMessages'
+                    : olderFailed ? 'coworkOlderMessagesFailed' : 'coworkOlderMessagesLoaded')}</span>
+                </div>`
+              : nothing}
+          </div>
+          ${emptyHistory && !loadingOlder ? html`<div class="history-empty">
+            <span role="status">${i18nService.t(emptyReadUnconfirmed
+              ? state.chatLoading ? 'storageHistoryLoading' : 'coworkHistoryUnconfirmed'
+              : hasOlder ? 'coworkNoVisibleRecentMessages' : 'coworkNoHistoryMessages')}</span>
+            ${emptyReadUnconfirmed && !state.chatLoading
+              ? html`<button type="button" @click=${(event: Event) => {
+                    this.focusHistoryStatus(event);
+                    void ctrl?.loadHistory(true);
+                  }}>${i18nService.t('storageHistoryRetry')}</button>`
+              : nothing}
+          </div>` : nothing}
           <div
             class="chat-container"
             role="log"
@@ -1273,7 +1313,7 @@ export class JustDoChatElement extends LitElement {
               },
             )}
             ${repeat(
-              ctrl?.getLiveVoiceTranscripts() ?? [],
+              voiceTranscripts,
               entry => entry.key,
               entry => renderMessageBlock({
                 kind: 'group', key: entry.key, role: entry.role,
@@ -2300,7 +2340,18 @@ export class JustDoChatElement extends LitElement {
   }
 
   private subscribeController(ctrl: ChatController): void {
+    let transcript = ctrl.state.transcript;
+    let historyGeneration = transcript.historyGeneration;
+    let ready = ctrl.state.connected && ctrl.state.initialHistoryReady;
     this._controllerUnsubscribe = ctrl.subscribe(() => {
+      const nextReady = ctrl.state.connected && ctrl.state.initialHistoryReady;
+      if (ctrl.state.transcript !== transcript || ctrl.state.transcript.historyGeneration !== historyGeneration ||
+          (ready && !nextReady)) {
+        this.chatScrollController.cancelOlderHistoryWait();
+      }
+      transcript = ctrl.state.transcript;
+      historyGeneration = transcript.historyGeneration;
+      ready = nextReady;
       this.syncWidgetContexts();
       this.requestUpdate();
     });
@@ -2313,6 +2364,12 @@ export class JustDoChatElement extends LitElement {
         this.streamRenderScheduler.schedule();
       }
     });
+  }
+
+  private focusHistoryStatus(event: Event): void {
+    if (event.currentTarget === this.shadowRoot?.activeElement) {
+      this.renderRoot.querySelector<HTMLElement>('.history-page-loading')?.focus({ preventScroll: true });
+    }
   }
 
   private observeAcpRunProgress(): void {

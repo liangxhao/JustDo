@@ -366,15 +366,18 @@ test('preserves the paused reading position when wheel input fetches a short fol
   const root = chat.shadowRoot!;
   const final = root.querySelector<HTMLElement>('[data-entry-id="entry-999"]')!;
   const process = root.querySelector<HTMLDetailsElement>('.completed-process')!;
+  const loadingStatus = root.querySelector<HTMLElement>('.history-page-loading[role="status"]')!;
   process.getBoundingClientRect = () => new DOMRect(0, -scrollTop, 800, 40);
   final.getBoundingClientRect = () => new DOMRect(0, 40 - scrollTop, 800, 760);
 
   // The native history is long, but the collapsed presentation is only two rows.
   expect(scrollTop).toBe(200);
+  expect(loadingStatus.textContent?.trim()).toBe('');
   chat.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
-  expect(controller.state.historyLoadingOlder).toBe(true);
   await chat.updateComplete;
+  expect(loadingStatus.textContent).toContain('正在加载更早的消息…');
   expect(final.isConnected).toBe(true);
+  expect(scrollTop).toBe(200);
 
   // Model the browser applying the user's continued wheel movement during I/O.
   scrollTop = 160;
@@ -385,10 +388,167 @@ test('preserves the paused reading position when wheel input fetches a short fol
   await chat.updateComplete;
   await chat.historyRenderComplete;
 
+  expect(loadingStatus.textContent).toContain('已加载更早的消息');
+  expect(loadingStatus.querySelector('.history-page-loading__spinner')).toBeNull();
   expect(root.querySelector('[data-entry-id="entry-999"]')).toBe(final);
   expect(root.querySelector('.completed-process')).toBe(process);
   expect(scrollTop).toBe(160);
   expect(final.getBoundingClientRect().top).toBe(readingOffset);
+});
+
+test.each(['request failure', 'repeated cursor', 'backward cursor', 'different physical session'])(
+  'explains an older page %s and keeps scrolling as the way to request the same cursor',
+  async failure => {
+    const { controller, chat, request } = setup();
+    await controller.loadHistory();
+    const recent = controller.state.chatMessages.at(-1) as GatewayMessage;
+    const duplicatePage = {
+      sessionId, messages: [recent], hasMore: true, nextOffset: 250,
+      sessionInfo: { sessionId, activeLeafEntryId: 'entry-999', hasActiveRun: false, activeRunIds: [] },
+    };
+    if (failure === 'request failure') {
+      request.mockRejectedValueOnce(new Error('Page unavailable'));
+    } else {
+      const responseSessionId = failure === 'different physical session' ? 'other-history-session' : sessionId;
+      const nextOffset = failure === 'backward cursor' ? 125 : failure === 'repeated cursor' ? 250 : 500;
+      request.mockResolvedValueOnce({
+        ...duplicatePage,
+        messages: [{ role: 'user', content: 'Inadmissible page', __openclaw: { id: 'inadmissible-entry' } }],
+        sessionId: responseSessionId,
+        sessionInfo: { ...duplicatePage.sessionInfo, sessionId: responseSessionId },
+        nextOffset,
+      });
+    }
+    document.body.append(chat);
+    await chat.updateComplete;
+    const root = chat.shadowRoot!;
+    const status = root.querySelector<HTMLElement>('.history-page-loading')!;
+    const final = root.querySelector('[data-entry-id="entry-999"]');
+    const wheelUp = () => chat.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+
+    wheelUp();
+    await vi.waitFor(() => expect(status.textContent).toContain('未能加载更早的消息'));
+    expect(status.querySelector('button')).toBeNull();
+    expect(controller.getLoadedMessages()).toHaveLength(250);
+    expect(request.mock.calls.filter(([, params]) => params.offset).map(([, params]) => params.offset)).toEqual([250]);
+
+    request.mockResolvedValueOnce({ ...duplicatePage, hasMore: false });
+    wheelUp();
+    await vi.waitFor(() => expect(status.textContent?.trim()).toBe(''));
+    wheelUp();
+    await chat.updateComplete;
+    expect(request.mock.calls.filter(([, params]) => params.offset).map(([, params]) => params.offset)).toEqual([250, 250]);
+    expect(root.querySelector('[data-entry-id="entry-999"]')).toBe(final);
+  },
+);
+
+test.each([
+  { hasMore: false, input: 'wheel' },
+  { hasMore: true, input: 'wheel' },
+  { hasMore: true, input: 'keyboard' },
+])('explains an empty first page with earlier records available = $hasMore ($input)', async ({ hasMore, input }) => {
+  const { controller, chat, request } = setup();
+  request.mockResolvedValueOnce({
+    sessionId, messages: [], hasMore, nextOffset: 250,
+    sessionInfo: { sessionId, activeLeafEntryId: 'entry-999', hasActiveRun: false, activeRunIds: [] },
+  });
+  chat.showHistoryEmptyState = true;
+  await controller.loadHistory();
+  document.body.append(chat);
+  await chat.updateComplete;
+
+  const root = chat.shadowRoot!;
+  const empty = root.querySelector('.history-empty')!;
+  expect(empty.textContent).toContain(hasMore ? '向上滚动可加载更早的记录' : '这段对话暂无消息');
+  expect(request.mock.calls.filter(([method]) => method === 'chat.history')).toHaveLength(1);
+  expect(empty.querySelector('button')).toBeNull();
+  if (input === 'keyboard') {
+    expect(chat.tabIndex).toBe(0);
+    chat.focus();
+    expect(document.activeElement).toBe(chat);
+    chat.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp' }));
+  } else {
+    chat.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+  }
+  if (hasMore) {
+    await vi.waitFor(() => expect(controller.getLoadedMessages()).toHaveLength(250));
+    await chat.updateComplete;
+    expect(root.querySelector('.history-empty')).toBeNull();
+  } else {
+    await chat.updateComplete;
+  }
+  expect(request.mock.calls.filter(([method]) => method === 'chat.history')).toHaveLength(hasMore ? 2 : 1);
+});
+
+test.each([
+  'reselecting the same session',
+  'switching away and back',
+])('lets a new wheel request proceed after %s with the old page pending', async selection => {
+  const { controller, chat, request } = setup();
+  const read = request.getMockImplementation()!;
+  type Page = Awaited<ReturnType<typeof read>>;
+  const previous = Promise.withResolvers<Page>();
+  const current = Promise.withResolvers<Page>();
+  const returningTail = Promise.withResolvers<Page>();
+  let delayTail = false;
+  let olderRequests = 0;
+  request.mockImplementation((method, params) => {
+    if (method !== 'chat.history') return read(method, params);
+    if (params.offset === undefined) return delayTail ? returningTail.promise : read(method, params);
+    olderRequests += 1;
+    return olderRequests === 1 ? previous.promise : current.promise;
+  });
+  await controller.loadHistory();
+  document.body.append(chat);
+  await chat.updateComplete;
+  const status = chat.shadowRoot!.querySelector<HTMLElement>('.history-page-loading')!;
+  const wheelUp = () => chat.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+
+  wheelUp();
+  await chat.updateComplete;
+  expect(status.textContent).toContain('正在加载更早的消息');
+  if (selection === 'switching away and back') await controller.switchSession('agent:main:another-history');
+  delayTail = true;
+  const returning = controller.switchSession(sessionKey);
+  await chat.updateComplete;
+  wheelUp();
+  await chat.updateComplete;
+  expect(olderRequests).toBe(1);
+
+  returningTail.resolve(await read('chat.history', { limit: 250 }));
+  await returning;
+  await chat.updateComplete;
+  wheelUp();
+  await chat.updateComplete;
+  expect(olderRequests).toBe(2);
+  expect(status.textContent).toContain('正在加载更早的消息');
+
+  previous.reject(new Error('The prior page is no longer available'));
+  await previous.promise.catch(() => {});
+  await chat.updateComplete;
+  expect(status.textContent).toContain('正在加载更早的消息');
+
+  current.resolve(await read('chat.history', { offset: 250, limit: 250 }));
+  await vi.waitFor(() => expect(status.textContent).toContain('已加载更早的消息'));
+  expect(controller.getLoadedMessages()).toHaveLength(500);
+});
+
+test('clears the older page indicator without an error when a newer history snapshot supersedes it', async () => {
+  const { controller, chat, releaseOlderPage } = setup({ deferOlderPage: true });
+  await controller.loadHistory();
+  document.body.append(chat);
+  await chat.updateComplete;
+  const status = chat.shadowRoot!.querySelector<HTMLElement>('.history-page-loading')!;
+
+  chat.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+  await chat.updateComplete;
+  expect(status.textContent).toContain('正在加载更早的消息');
+  expect(await controller.loadHistory()).toBe(true);
+  releaseOlderPage();
+
+  await vi.waitFor(() => expect(status.textContent?.trim()).toBe(''));
+  expect(controller.getLoadedMessages()).toHaveLength(250);
+  expect(controller.state.historyNextCursor).toBe('offset:250');
 });
 
 test('searches a loaded offscreen entry inside a long folded turn without mounting its whole body', async () => {
