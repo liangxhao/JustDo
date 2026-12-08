@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const nord: ThemeDefinition = {
   meta: {
     id: 'nord',
     name: 'Nord 极光',
+    nameEn: 'Nord',
     description: '受 Nord 配色启发的极光暗色主题',
     appearance: 'dark',
     preview: ['#2e3440', '#88c0d0', '#81a1c1', '#5e81ac'],

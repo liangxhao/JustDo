@@ -1,7 +1,6 @@
+import { selectMcpAppIcon } from '@shared/plugins/mcpAppIcons';
 import type { McpAppIcon as AppIcon } from '@shared/plugins/mcpApps';
 import { type ReactNode, useState } from 'react';
-
-import { selectMcpAppIcon } from '@/libs/openclaw-chat/components/mcp-app/icons';
 
 export function McpAppIcon({
   icons,

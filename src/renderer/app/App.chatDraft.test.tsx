@@ -37,6 +37,7 @@ vi.mock('@/features/cowork/components', () => ({
     const sessionId = useSelector(selectCurrentSessionId);
     const composer = useRef<CoworkPromptInputRef>(null);
     useImperativeHandle(ref, () => ({
+      readSessionExportBranding: () => undefined,
       focusComposer: () => composer.current?.focus(),
       requestFilePreviewTransition: async () => true,
       runWorkspaceShortcut: () => undefined,

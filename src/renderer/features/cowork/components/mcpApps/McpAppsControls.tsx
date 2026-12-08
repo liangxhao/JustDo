@@ -10,6 +10,7 @@ import {
   PlusIcon,
   Squares2X2Icon,
 } from '@heroicons/react/24/outline';
+import { resolveMcpAppIcons } from '@shared/plugins/mcpAppIcons';
 import {
   type McpAppDiscoveredServer,
   type McpAppDiscovery,
@@ -21,7 +22,6 @@ import {
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { resolveMcpAppIcons } from '@/libs/openclaw-chat/components/mcp-app/icons';
 import type { McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
 import type { McpAppSession } from '@/libs/openclaw-chat/gateway/mcp-app/mcp-app-session';
 import { decodeMcpAppLaunch } from '@/libs/openclaw-chat/pipeline/native-mcp-app';

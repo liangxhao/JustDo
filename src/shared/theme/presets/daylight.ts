@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const daylight: ThemeDefinition = {
   meta: {
     id: 'daylight',
     name: '日光暖白',
+    nameEn: 'Daylight',
     description: '温暖柔和的暖白色主题，轻松自然',
     appearance: 'light',
     preview: ['#fffbeb', '#f59e0b', '#fbbf24', '#f97316'],

@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const sakura: ThemeDefinition = {
   meta: {
     id: 'sakura',
     name: '樱花粉白',
+    nameEn: 'Sakura',
     description: '柔和粉色主题，优雅浪漫',
     appearance: 'light',
     preview: ['#fdf2f8', '#ec4899', '#f472b6', '#a855f7'],

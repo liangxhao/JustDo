@@ -2326,6 +2326,7 @@ if (agentBridgeArgv) {
     getSession: sessionId => getCoworkStore().getSession(sessionId),
     getRuntime: getOpenClawRuntimeAdapter,
     getAppPluginSnapshots: () => getAppPlugins().snapshot(),
+    getHostedCanvas: () => captureWebpageEmbedConnection(getOpenClawRuntimeAdapter, getOpenClawEngineManager()),
     readAttachment: createSessionExportGatewayAttachmentReader({
       readManagedDelivery: request => readManagedAssistantDelivery(getOpenClawEngineManager(), request),
       readAssistantMedia: (request, signal) => readOpenClawAssistantMedia(getOpenClawEngineManager(), request, signal),

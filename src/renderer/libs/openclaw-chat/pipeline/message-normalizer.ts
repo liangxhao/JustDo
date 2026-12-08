@@ -37,7 +37,7 @@ import type { GatewayMessage, MessageContentItem, NormalizedMessage } from '@/li
 import { i18nService } from '@/services/i18n';
 
 import { stripAppInput } from '../../../../../plugins/extensions/runtime-services/contracts/app-input';
-import { normalizeEmbedHeight, previewFromEmbedShortcode } from './embed-presentation';
+import { previewFromEmbedShortcode, readWebpageEmbedPreview } from './embed-presentation';
 import { scanEmbedShortcodes } from './embed-shortcodes';
 import { isNativeCanvasPreview } from './native-canvas';
 import { partitionTaggedReasoning } from './tagged-reasoning';
@@ -186,35 +186,7 @@ function coerceCanvasPreview(
 ):
   Extract<NonNullable<NormalizedMessage['content'][number]>, { type: 'canvas' }>['preview'] | null {
   if (isNativeCanvasPreview(value)) return value;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  const preview = value as Record<string, unknown>;
-  if (preview.kind !== 'canvas' || preview.surface === 'tool_card') {
-    return null;
-  }
-  const render = preview.render === 'url' ? 'url' : null;
-  if (!render) {
-    return null;
-  }
-  return {
-    kind: 'canvas',
-    surface: 'assistant_message',
-    render,
-    ...(typeof preview.title === 'string' ? { title: preview.title.slice(0, 200) } : {}),
-    ...(normalizeEmbedHeight(preview.preferredHeight) !== undefined
-      ? { preferredHeight: normalizeEmbedHeight(preview.preferredHeight) }
-      : {}),
-    ...(typeof preview.url === 'string' ? { url: preview.url } : {}),
-    ...(typeof preview.ref === 'string' ? { ref: preview.ref } : {}),
-    ...(typeof preview.viewId === 'string' ? { viewId: preview.viewId } : {}),
-    ...(typeof preview.fallbackText === 'string'
-      ? { fallbackText: preview.fallbackText.slice(0, 32_768) }
-      : {}),
-    ...(Object.prototype.hasOwnProperty.call(preview, 'mcpApp')
-      ? { mcpApp: preview.mcpApp ?? null }
-      : {}),
-  };
+  return readWebpageEmbedPreview(value) ?? null;
 }
 
 const MIME_BY_EXT: Record<string, string> = {

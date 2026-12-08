@@ -13,7 +13,9 @@ import {
   type CoworkSessionExportResult,
   CoworkSessionExportStage,
 } from '../../../shared/cowork/sessionExport';
+import { readSessionExportMcpAppBranding } from '../../../shared/cowork/sessionExportMcpAppBranding';
 import { buildCoworkSessionKey } from '../../../shared/cowork/sessionKey';
+import type { WebpageEmbedConnection } from '../../chat/embed/webpageEmbedMounts';
 import { t } from '../../core/i18n';
 import { getWorkspaceDialogOwner } from '../../core/window/workspaceWindowManager';
 import {
@@ -30,6 +32,7 @@ type Dependencies = {
   getSession: (sessionId: string) => CoworkSession | undefined | null;
   getRuntime: () => Pick<OpenClawRuntimeAdapter, 'getGatewayClient' | 'getGatewayClientGeneration' | 'getAutomaticErrorRetryActivity'> | null;
   getAppPluginSnapshots: () => readonly AppPluginSnapshot[];
+  getHostedCanvas?: () => WebpageEmbedConnection | null;
   readAttachment?: SessionExportAttachmentReader;
   isExternalSessionExecuting: (sessionId: string) => boolean;
 };
@@ -66,6 +69,7 @@ export function registerCoworkSessionExport({
   getSession,
   getRuntime,
   getAppPluginSnapshots,
+  getHostedCanvas,
   readAttachment,
   isExternalSessionExecuting,
 }: Dependencies): void {
@@ -140,17 +144,37 @@ export function registerCoworkSessionExport({
         return { success: true, canceled: true };
 
       const { signal } = controller;
+      let hostedCanvas: WebpageEmbedConnection | undefined;
+      if (html) {
+        try {
+          const candidate = getHostedCanvas?.();
+          if (candidate?.client === client && candidate.canvas?.generation === generation && candidate.isCurrent()) {
+            hostedCanvas = candidate;
+          }
+        } catch {
+          // Hosted pages are optional, even when the Canvas lease is unavailable.
+        }
+      }
+      const suppliedBranding = html ? (value as Record<string, unknown>).mcpAppBranding : undefined;
+      const iconCatalog = suppliedBranding === undefined ? undefined
+        : readSessionExportMcpAppBranding(
+          suppliedBranding, (await import('../../cowork/sessionExport/mcpAppBranding')).isSessionExportMcpAppIcon,
+        );
+      const mcpAppBranding = iconCatalog?.sessionKey === binding.sessionKey &&
+        (!binding.nativeSessionId || iconCatalog.nativeSessionId === binding.nativeSessionId) ? iconCatalog : undefined;
       reportProgress?.({ stage: CoworkSessionExportStage.ReadingHistory });
       await exportSessionToFile({
         destination: result.filePath,
         session,
         input,
         binding,
+        mcpAppBranding,
         request: (method, params) => client.request<unknown>(method, params, { timeoutMs: 30_000, signal }),
         assertCurrent,
         signal,
         applicationUrl: html ? event.senderFrame?.url : undefined,
         getAppPluginSnapshots,
+        hostedCanvas,
         readAttachment,
         onProgress: reportProgress,
         isWorkspaceCurrent: () => getSession(input.sessionId)?.cwd === workspaceCwd,

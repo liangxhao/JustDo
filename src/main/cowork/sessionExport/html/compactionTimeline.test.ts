@@ -21,10 +21,11 @@ test('leaves compaction visible while the only following assistant rows are sile
   const filters = [
     'NO_REPLY', 'HEARTBEAT_OK', '<think>Working privately</think>',
     '[[audio_as_voice]]\nMEDIA:voice.wav', '1. MEDIA:report.pdf\nNO_REPLY',
+    '[embed ref="report" /]', '[embed url="https://example.test/report"]Fallback inside card[/embed]\nNO_REPLY',
   ].map(content => ({ role: 'assistant', content }));
   const rows = [native, ...filters, { ...answer, phase: 'commentary' },
     { ...answer, openclawStreamFallback: { source: 'segment' } }, { ...answer, stopReason: 'toolUse' },
-    { ...answer, display: false }, { ...answer, model: 'gateway-injected' },
+    { ...answer, display: false },
     { ...answer, provenance: { kind: 'inter_session', sourceTool: 'sessions_send' } },
     { role: 'assistant', content: [
       { type: 'text', text: 'NO_REPLY' }, { type: 'thinking', thinking: 'Working privately' },
@@ -35,7 +36,7 @@ test('leaves compaction visible while the only following assistant rows are sile
   rows.forEach(index.add);
   expect(index.folds(0)).toBe(false);
 
-  index.add({ role: 'assistant', content: [{ type: 'output_text', text: 'Delivered' }] }, rows.length);
+  index.add({ role: 'assistant', content: [{ type: 'output_text', text: 'Delivered [embed ref="report" /]' }] }, rows.length);
   expect(index.folds(0)).toBe(true);
 });
 

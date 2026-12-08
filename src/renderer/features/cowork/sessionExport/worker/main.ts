@@ -1,13 +1,26 @@
 import type { AppHistoryPresentation } from '@app-plugin/sdk/history-presentation';
+import type { SessionExportHtmlResource } from '@shared/cowork/sessionExportHtmlPreview';
 
 import { isAppHistoryNativeInput, readAppHistoryPresentation } from './historyPresentationContract';
 
 type MermaidRenderer = typeof import('./mermaidSvg');
+type AppReferenceProjection = typeof import('./appReference');
+type HtmlPreview = typeof import('./htmlPreview');
 
 let mermaid: Promise<MermaidRenderer> | undefined;
 let presentations: Promise<readonly AppHistoryPresentation[]> | undefined;
+let appReference: Promise<AppReferenceProjection> | undefined;
+let htmlPreview: Promise<HtmlPreview> | undefined;
 
 const entrypoints = {
+  async collectSessionExportHtmlResources(source: string, styles: readonly SessionExportHtmlResource[]) {
+    const { collectSessionExportHtmlResources } = await (htmlPreview ??= import('./htmlPreview'));
+    return collectSessionExportHtmlResources(source, styles);
+  },
+  async prepareSessionExportHtmlPreview(source: string, resources: readonly SessionExportHtmlResource[]) {
+    const { prepareSessionExportHtmlPreview } = await (htmlPreview ??= import('./htmlPreview'));
+    return prepareSessionExportHtmlPreview(source, resources);
+  },
   async renderSessionExportDiagram(source: string): Promise<string> {
     mermaid ??= import('./mermaidSvg').then(module => {
       module.initializeMermaidRendering();
@@ -38,6 +51,18 @@ const entrypoints = {
       if (!isAppHistoryNativeInput(value)) throw new Error('Invalid history presentation result');
       return true;
     }));
+  },
+  async projectSessionExportAppReferences(serializedMessages: string, sessionKey: string, sessionId: string) {
+    if (!presentations || !sessionKey || !sessionId) throw new Error('History presentation unavailable');
+    const messages: unknown = JSON.parse(serializedMessages);
+    if (!Array.isArray(messages)) throw new Error('Invalid history presentation messages');
+    await presentations;
+    appReference ??= Promise.all([
+      import('@/app/bundledMcpAppAdapters'),
+      import('./appReference'),
+    ]).then(([, projection]) => projection);
+    const { projectSessionExportAppReference } = await appReference;
+    return messages.map(message => projectSessionExportAppReference(message, { sessionKey, sessionId }));
   },
 };
 

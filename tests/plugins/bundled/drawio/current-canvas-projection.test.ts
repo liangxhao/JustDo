@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { projectSessionExportAppReference } from '@/features/cowork/sessionExport/worker/appReference';
 import type { AssistantTurn } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/project-history-timeline';
 import { projectTurnItems } from '@/libs/openclaw-chat/model/timeline/project-turn-items';
@@ -12,6 +13,7 @@ import {
 import { mcpAppAdapter } from '../../../../plugins/extensions/drawio/browser/mcp-app-adapter';
 import { DRAWIO_EDIT_TOOL, DRAWIO_UPDATE_KIND } from '../../../../plugins/extensions/drawio/contracts';
 import { diagramUpdateReference } from '../../../../plugins/extensions/drawio/update-result';
+import { isSessionExportAppReferenceCandidate } from '../../../../src/main/cowork/sessionExport/html/appReference';
 
 let releaseAdapter: () => void;
 beforeEach(() => {
@@ -140,5 +142,30 @@ describe('confirmed current diagram projection', () => {
     expect(
       decodeNativeAppReference(history, DRAWIO_EDIT_TOOL, 'call', 'other-run'),
     ).toBeUndefined();
+  });
+
+  it('projects only shareable fields of an exact native App update from the exported transcript source', () => {
+    const source = result();
+    const receipt = source.details.diagramUpdate;
+    const row = {
+      ...source,
+      details: undefined,
+      content: [{ type: 'text', text: JSON.stringify(diagramUpdateReference(receipt as never)) }],
+    };
+    const scope = { sessionKey: receipt.source.sessionKey, sessionId: receipt.source.sessionId };
+    expect(isSessionExportAppReferenceCandidate(row)).toBe(true);
+    expect(projectSessionExportAppReference(row, scope)).toEqual({
+      title: 'Current diagram', status: 'updated',
+      appIdentity: { serverName: 'drawio', toolName: DRAWIO_EDIT_TOOL, uiResourceUri: 'ui://drawio/editor' },
+    });
+    expect(projectSessionExportAppReference(row, { ...scope, sessionId: 'old-incarnation' })).toBeNull();
+    expect(projectSessionExportAppReference(row, { ...scope, sessionKey: 'agent:main:other' })).toBeNull();
+    for (const unconfirmed of [
+      { ...row, role: 'assistant' },
+      { ...row, id: 'call', toolCallId: undefined },
+      { ...row, display: false },
+      { ...row, status: 'cancelled' },
+      { ...row, metadata: { runId: 'another-run' } },
+    ]) expect(projectSessionExportAppReference(unconfirmed, scope)).toBeNull();
   });
 });

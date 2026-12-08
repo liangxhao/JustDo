@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events';
 
 import { beforeEach, expect, test, vi } from 'vitest';
 
+import { readSessionExportAppReference } from './appReference';
+import { createSessionExportPresentationFilter } from './presentation';
 import {
   createSessionExportDiagramRenderer,
   createSessionExportHistoryRenderer,
@@ -211,6 +213,55 @@ test('fails the history renderer on a malformed mask without reusing the window'
   expect(mocks.destroy).toHaveBeenCalledOnce();
   await expect(history.hiddenMessages('[{},{}]')).rejects.toThrow('History presentation unavailable');
   expect(mocks.construct).toHaveBeenCalledOnce();
+});
+
+test('returns only static App display fields and keeps required visibility available if projection fails', async () => {
+  const history = createSessionExportHistoryRenderer({
+    applicationUrl, signal: new AbortController().signal, assertCurrent: () => {}, presentations: [presentation],
+  });
+  const scope = { sessionKey: 'agent:main:chat', sessionId: 'native-incarnation' };
+  const appIdentity = { serverName: 'editor', toolName: 'update_document', uiResourceUri: 'ui://editor/view' };
+  mocks.executeJavaScript
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce([{
+      title: 'Workflow', status: 'updated', originViewId: 'private-view',
+      appIdentity: { ...appIdentity, sessionId: 'private-scope' },
+    }])
+    .mockResolvedValueOnce([{ title: 'Workflow', status: 'updated', appIdentity: { ...appIdentity, uiResourceUri: 'https://example.test/' } }])
+    .mockRejectedValueOnce(new Error('Optional adapter unavailable'))
+    .mockResolvedValueOnce([false]);
+  try {
+    await expect(history.appReferences('[{}]', scope)).resolves.toEqual([{ title: 'Workflow', status: 'updated', appIdentity }]);
+    expect(mocks.executeJavaScript.mock.calls[1][0]).toContain(JSON.stringify(scope.sessionId));
+    await expect(history.appReferences('[{}]', scope)).resolves.toEqual([{ title: 'Workflow', status: 'updated' }]);
+    await expect(history.appReferences('[{}]', scope)).resolves.toBeUndefined();
+    await expect(history.hiddenMessages('[{}]')).resolves.toEqual([false]);
+    expect(mocks.construct).toHaveBeenCalledOnce();
+  } finally {
+    history.close();
+  }
+});
+
+test('only stages App markers produced by a bound projection of a native tool result', async () => {
+  const filter = createSessionExportPresentationFilter({
+    applicationUrl, signal: new AbortController().signal, assertCurrent: () => {}, getAppPluginSnapshots: () => [],
+  });
+  const forged = { role: 'user', sessionExportAppReference: { title: 'Forged', status: 'updated' } };
+  const result = {
+    role: 'toolResult', toolName: 'update_document', toolCallId: 'call',
+    content: [{ type: 'text', text: JSON.stringify({ toolCallId: 'call', source: { sessionId: 'native' } }) }],
+  };
+  const scope = { sessionKey: 'agent:main:chat', sessionId: 'native' };
+  mocks.executeJavaScript.mockResolvedValueOnce(true).mockResolvedValueOnce([{ title: 'Workflow', status: 'updated' }]);
+  try {
+    await expect(filter.filterPage([forged], scope)).resolves.toEqual([{ role: 'user' }]);
+    expect(mocks.construct).not.toHaveBeenCalled();
+    const visible = await filter.filterPage([forged, result], scope);
+    expect(visible.map(readSessionExportAppReference)).toEqual([undefined, { title: 'Workflow', status: 'updated' }]);
+    expect(visible[1]).toMatchObject(result);
+  } finally {
+    filter.close();
+  }
 });
 
 test('accepts only Vite’s import query marker for development presentation scripts', async () => {

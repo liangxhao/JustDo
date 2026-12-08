@@ -26,7 +26,7 @@ Renderer 使用 React、Redux Toolkit、Lit、Tailwind、自有主题、Markdown
 | Vite                   | Renderer HTML、应用 bundle 和开发入口                           | 根目录在 src/renderer，环境配置仍从仓库读取 |
 | Electron Builder       | 应用 bundle + 原生依赖 + 平台资源                               | 目标架构与资源预备必须匹配                  |
 
-Shared 同时参与两套编译，不能靠某个 tsconfig 恰好提供的全局隐藏跨进程依赖。主题生成脚本在 scripts/theme，浏览器主题数据与运行时留在 Renderer。
+Shared 同时参与两套编译，不能靠某个 tsconfig 恰好提供的全局隐藏跨进程依赖。内置主题配色、预览色和 token 定义由 `src/shared/theme/` 维护，供桌面主题与 HTML 会话导出复用。浏览器主题运行时留在 Renderer，主题 CSS 生成脚本位于 `scripts/theme/`。
 
 仓库脚本按准备、打包、诊断和验证职责组织，入口及前置条件集中在 [脚本索引](../../scripts/README.md)。`scripts/openclaw/` 拥有原生运行包组装，`runtime/` 准备工具依赖，`plugins/` 组装宿主插件和技能；多资源归档归 `packaging/`，只读会话取证归 `diagnostics/`。显式验证入口按 `test/browser/`、`test/openclaw/`、`test/plugin-management/` 和 `test/plugin-host/` 分类。版本补丁目录保留来源及锁定关系，可选插件业务验证继续随插件维护，Core 模块检查不依赖可选插件的发送验收。
 

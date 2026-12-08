@@ -54,6 +54,7 @@ const app = {
   },
 };
 const business = [{ type: 'text', text: 'Project plan ready.' }];
+const appIdentity = { serverName: 'Planner', toolName: 'show', uiResourceUri: 'ui://planner/private' };
 const modelTool = 'Planner__show';
 const call = {
   type: 'toolCall', id: 'nested', name: modelTool, runId: 'run', parentToolCallId: 'outer', arguments: { quarter: 1 },
@@ -71,7 +72,7 @@ test('correlates the real nested App result and leaves view authority out of its
   expect(readNativeNestedInteractiveToolPairs(carrier)).toEqual([{
     call, result,
     interactive: {
-      kind: 'mcp-app', title: 'Project planner',
+      kind: 'mcp-app', title: 'Project planner', appIdentity,
       businessContent: business,
     },
   }]);
@@ -179,7 +180,7 @@ test('recognizes failed native interactive transports without suppressing ordina
   expect(readNativeInteractiveHistoryResult({ role: 'toolResult', isError: true }, widgetTool, 'direct'))
     .toEqual({ kind: 'widget', failed: true });
   expect(readNativeInteractiveHistoryResult({ ...result, isError: true }, modelTool, 'nested'))
-    .toEqual({ kind: 'mcp-app', title: 'Project planner', failed: true });
+    .toEqual({ kind: 'mcp-app', title: 'Project planner', failed: true, appIdentity });
   expect(readNativeInteractiveHistoryResult({ ...result, details: undefined, isError: true }, modelTool, 'nested'))
     .toBeUndefined();
 });

@@ -1,4 +1,5 @@
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
+import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
 import { useSelector } from 'react-redux';
@@ -32,6 +33,7 @@ import { SidebarView } from './sidebarNavigation';
 import { useSessionListResize } from './useSessionListResize';
 
 interface SidebarProps {
+  readSessionExportBranding?: (sessionId: string) => SessionExportMcpAppBranding | undefined;
   onShowSettings: () => void;
   activeView: SidebarView;
   onShowCowork: () => void;
@@ -49,6 +51,7 @@ interface SidebarProps {
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
+  readSessionExportBranding,
   onShowSettings,
   activeView,
   onShowCowork,
@@ -144,7 +147,9 @@ const Sidebar: React.FC<SidebarProps> = ({
   const visibleDirectory = directory.filter(isShellSessionVisible);
   const visibleDirectoryIds = new Set(visibleDirectory.map(session => session.id));
   const visibleSessions = sessions.filter(session => visibleDirectoryIds.has(session.id));
-  const { openExport, modalProps: exportModalProps } = useSessionExport(visibleSessions, visibleDirectory);
+  const { openExport, modalProps: exportModalProps } = useSessionExport(
+    visibleSessions, visibleDirectory, readSessionExportBranding,
+  );
   const handleCopySession = async (sessionId: string) => {
     const requestId = ++sessionNavigationRequestRef.current;
     await runGuardedFilePreviewNavigation(

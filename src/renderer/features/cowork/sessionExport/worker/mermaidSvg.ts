@@ -8,6 +8,9 @@ export function initializeMermaidRendering(): void {
     securityLevel: 'strict',
     theme: 'default',
     flowchart: { htmlLabels: false },
+    journey: { textPlacement: 'tspan' },
+    // Journey's SVG labels share classes with the colored boxes behind them.
+    themeCSS: 'text:is(.journey-section,.task):is(svg[aria-roledescription=journey] *) { fill: #333; }',
     arrowMarkerAbsolute: false,
     maxEdges: 500,
     maxTextSize: 20_000,

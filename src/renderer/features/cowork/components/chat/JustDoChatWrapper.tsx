@@ -7,6 +7,10 @@
  * This replaces the Redux → CoworkMessage → gateway conversion approach
  * with a direct gateway connection, identical to OpenClaw's webchat.
  */
+import {
+  readSessionExportMcpAppBranding,
+  type SessionExportMcpAppBranding,
+} from '@shared/cowork/sessionExportMcpAppBranding';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { isChatSendStopReceipt } from '@shared/openclaw/chatSendReceipt';
 import type { ProgressCardViewState } from '@shared/openclaw/progressCard';
@@ -128,6 +132,7 @@ interface JustDoChatWrapperProps {
 }
 
 export interface JustDoChatWrapperRef {
+  readSessionExportBranding: (sessionId: string) => SessionExportMcpAppBranding | undefined;
   refreshSummaryResources: () => void;
   readSummaryAttachment: (
     target: Extract<SummaryResourceTarget, { kind: 'attachment' }>,
@@ -641,6 +646,15 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     useImperativeHandle(
       ref,
       () => ({
+        readSessionExportBranding: sessionId => {
+          const controller = controllerRef.current;
+          if (!controller || activeProductSessionId.current !== sessionId) return;
+          const { sessionKey, currentSessionId: nativeSessionId } = controller.state;
+          if (sessionKey !== canonicalSessionKeyRef.current || !nativeSessionId) return;
+          return readSessionExportMcpAppBranding({
+            sessionKey, nativeSessionId, servers: controller.mcpApps.iconCatalog?.servers,
+          });
+        },
         refreshSummaryResources: () => summaryObserverRef.current?.retry(),
         readSummaryAttachment: (target, expectedSessionKey) => {
           const controller = controllerRef.current;

@@ -8,6 +8,19 @@ function render(source: string): HTMLElement {
   return new DOMParser().parseFromString(output, 'text/html').body;
 }
 
+test('recognizes bare web addresses with the same boundaries as desktop messages', () => {
+  const nested = 'http://example.com/a(b(c)d)e?q=(x(y))#section';
+  const query = 'https://example.com/guide?mode=plain&lang=zh';
+  const source = `查看（${nested}）后续正文，参考 ${query}；另有 example.com/ref。`;
+  const html = render(source);
+
+  expect([...html.querySelectorAll('a')].map(link => [link.getAttribute('href'), link.textContent])).toEqual([
+    [nested, nested],
+    [query, query],
+  ]);
+  expect(html.textContent?.trim()).toBe(source);
+});
+
 test('renders nested Markdown disclosures with native open state and a localized fallback', () => {
   const html = render([
     '<details>',

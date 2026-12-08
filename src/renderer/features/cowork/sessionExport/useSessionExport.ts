@@ -1,9 +1,11 @@
 import type { SessionDirectoryEntry } from '@shared/cowork/sessionDirectory';
 import {
   CoworkSessionExportFailure,
+  CoworkSessionExportFormat,
   type CoworkSessionExportOptions,
   type CoworkSessionExportProgress,
 } from '@shared/cowork/sessionExport';
+import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
 import { useState } from 'react';
 
 import { useAutomaticErrorRetryActivity } from '@/features/cowork/components/chat/useAutomaticErrorRetryActivity';
@@ -30,6 +32,7 @@ function showExportToast(key: string) {
 export function useSessionExport(
   visibleSessions: readonly ExportTarget[],
   visibleDirectory: readonly SessionDirectoryEntry[],
+  readSessionExportBranding?: (sessionId: string) => SessionExportMcpAppBranding | undefined,
 ) {
   const [target, setTarget] = useState<ExportTarget | null>(null);
   const targetRetrying = useAutomaticErrorRetryActivity(target?.id);
@@ -59,7 +62,12 @@ export function useSessionExport(
   ): Promise<boolean> => {
     if (!target || !canExport(target.id)) return false;
     try {
-      const result = await window.electron.cowork.exportSession({ sessionId: target.id, ...options }, onProgress);
+      const mcpAppBranding = options.format === CoworkSessionExportFormat.Html
+        ? readSessionExportBranding?.(target.id)
+        : undefined;
+      const result = await window.electron.cowork.exportSession({
+        sessionId: target.id, ...options, ...(mcpAppBranding ? { mcpAppBranding } : {}),
+      }, onProgress);
       if (result.success && result.canceled) return false;
       showExportToast(result.success ? 'coworkExportSuccess' : exportFailureTranslation[result.reason]);
       return result.success;

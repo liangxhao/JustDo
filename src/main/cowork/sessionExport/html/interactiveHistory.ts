@@ -15,6 +15,8 @@ type InteractiveSurface = {
   kind: 'widget' | 'mcp-app';
   title?: string;
   catalogId?: string;
+  appIdentity?: Pick<McpAppDescriptor, 'serverName' | 'toolName' | 'uiResourceUri'>;
+  reference?: true;
 };
 
 export type NativeInteractiveHistoryResult = InteractiveSurface & (
@@ -241,8 +243,10 @@ function mcpHistoryResult(
   content?: readonly unknown[],
   failed = false,
 ): NativeInteractiveHistoryResult {
+  const { serverName, toolName, uiResourceUri } = app.descriptor;
   const surface = {
     kind: 'mcp-app' as const, title: readMcpAppCanvasTitle(app.preview, app.descriptor), catalogId: app.catalogId,
+    appIdentity: { serverName, toolName, uiResourceUri },
   };
   return failed ? { ...surface, failed: true } : { ...surface, businessContent: content };
 }

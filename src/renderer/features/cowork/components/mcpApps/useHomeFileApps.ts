@@ -1,9 +1,9 @@
 import { ArrowPathIcon } from '@heroicons/react/24/outline';
+import { resolveMcpAppIcons } from '@shared/plugins/mcpAppIcons';
 import type { McpAppDiscovery, McpAppLaunchInput } from '@shared/plugins/mcpApps';
 import { createElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useEngineReadiness } from '@/app/shell/startup/routing/useEngineReadiness';
-import { resolveMcpAppIcons } from '@/libs/openclaw-chat/components/mcp-app/icons';
 import type { McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
 import { McpWorkspaceSession } from '@/libs/openclaw-chat/gateway/mcp-app/mcp-workspace-session';
 import { decodeMcpAppLaunch } from '@/libs/openclaw-chat/pipeline/native-mcp-app';

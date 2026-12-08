@@ -1,4 +1,6 @@
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,13 +12,16 @@ import {
   CoworkSessionExportIpc,
   CoworkSessionExportStage,
 } from '../../../shared/cowork/sessionExport';
+import type { SessionExportHtmlResource } from '../../../shared/cowork/sessionExportHtmlPreview';
 import { ArtifactRpcMethod } from '../../../shared/openclaw/artifacts';
+import type { WebpageEmbedConnection } from '../../chat/embed/webpageEmbedMounts';
 import { createSessionExportGatewayAttachmentReader } from '../../cowork/sessionExport/html/readGatewayAttachment';
 import type { CoworkSession } from '../../data/coworkStore';
 import { MAX_MANAGED_DOCUMENT_BYTES } from '../../openclaw/media/readManagedAssistantDelivery';
 
 const mocks = vi.hoisted(() => ({
   handle: vi.fn(), save: vi.fn(), hiddenMessages: vi.fn(), startPresentation: vi.fn(), closePresentation: vi.fn(),
+  collectHtmlResources: vi.fn(), prepareHtmlPreview: vi.fn(),
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'C:/downloads' },
@@ -26,7 +31,9 @@ vi.mock('electron', () => ({
 vi.mock('../../core/i18n', () => ({ t: (key: string) => key, getLanguage: () => 'en' }));
 vi.mock('../../core/window/workspaceWindowManager', () => ({ getWorkspaceDialogOwner: () => undefined }));
 vi.mock('../../cowork/sessionExport/html/renderer', () => ({
-  createSessionExportDiagramRenderer: () => ({ close: () => {} }),
+  createSessionExportDiagramRenderer: () => ({
+    close: () => {}, collectHtmlResources: mocks.collectHtmlResources, prepareHtmlPreview: mocks.prepareHtmlPreview,
+  }),
   createSessionExportHistoryRenderer: mocks.startPresentation,
 }));
 
@@ -54,6 +61,8 @@ beforeEach(async () => {
   mocks.handle.mockClear();
   mocks.save.mockReset();
   mocks.hiddenMessages.mockReset();
+  mocks.collectHtmlResources.mockReset();
+  mocks.prepareHtmlPreview.mockReset();
   mocks.closePresentation.mockClear();
   mocks.startPresentation.mockReset().mockReturnValue({
     hiddenMessages: mocks.hiddenMessages, close: mocks.closePresentation,
@@ -69,6 +78,7 @@ function register(
   visibleHistory?: unknown[][],
   readAttachment?: Parameters<typeof registerCoworkSessionExport>[0]['readAttachment'],
   downloadArtifact?: (params: Record<string, unknown>) => unknown,
+  hostedCanvas?: (client: WebpageEmbedConnection['client']) => WebpageEmbedConnection,
 ) {
   let generation = 1;
   const getAppPluginSnapshots = vi.fn<() => readonly AppPluginSnapshot[]>(() => []);
@@ -105,6 +115,7 @@ function register(
     getRuntime: (() => runtime) as Parameters<typeof registerCoworkSessionExport>[0]['getRuntime'],
     getAppPluginSnapshots,
     readAttachment,
+    getHostedCanvas: hostedCanvas && (() => hostedCanvas(client as unknown as WebpageEmbedConnection['client'])),
     isExternalSessionExecuting: () => false,
   });
   expect(mocks.handle).toHaveBeenCalledWith(CoworkSessionExportIpc.Export, expect.any(Function));
@@ -126,6 +137,43 @@ const disabledPresentation: AppPluginSnapshot = {
   id: 'sample', version: '1.0.0', hash, epoch: 'inactive', state: 'prepared', installed: true,
   presentationEntry: `/assets/app-plugins/${hash}/presentation/presentation.js`,
 };
+
+test.each(['physical-id', 'another-incarnation'])('exports branding only for the native history incarnation (%s)', async nativeSessionId => {
+  const title = 'Saved planner result';
+  const resourceUri = 'ui://planner/report';
+  const icon = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#f08705"/></svg>',
+  );
+  const app = {
+    role: 'toolResult', toolName: 'planner__show', toolCallId: 'call', content: [{ type: 'text', text: 'Ready' }],
+    details: {
+      mcpServer: 'planner', mcpTool: 'show',
+      mcpAppPreview: {
+        kind: 'canvas', view: { id: 'mcp-app-view', title },
+        presentation: { target: 'assistant_message', sandbox: 'scripts' },
+        mcpApp: { viewId: 'mcp-app-view', serverName: 'planner', toolName: 'show', toolCallId: 'call',
+          uiResourceUri: resourceUri, originSessionKey: session.nativeSessionKey },
+      },
+    },
+  };
+  destination = path.join(directory, 'conversation.html');
+  mocks.save.mockResolvedValue({ canceled: false, filePath: destination });
+  const { invoke, request, getSession } = register([[app], [{ role: 'user', content: 'Show the report.' }]]);
+  getSession.mockReturnValue({ ...session, historyBinding: undefined });
+
+  expect(await invoke({
+    sessionId: session.id, format: CoworkSessionExportFormat.Html,
+    mcpAppBranding: {
+      sessionKey: session.nativeSessionKey, nativeSessionId,
+      servers: [{ serverName: 'planner', entrypoints: [{ toolName: 'show', resourceUri, icons: [{ src: icon }] }] }],
+    },
+  })).toEqual({ success: true, canceled: false });
+  const exported = await fs.readFile(destination, 'utf8');
+  expect(exported).toContain(title);
+  expect(exported.includes(icon)).toBe(nativeSessionId === 'physical-id');
+  expect(exported).not.toContain(resourceUri);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(['chat.history', 'chat.history', 'chat.history']);
+}, 15_000);
 
 test('uses the saved native identity and publishes both pages from a single IPC request', async () => {
   const { invoke, request, sendProgress } = register();
@@ -207,7 +255,22 @@ test('losing the progress event target does not fail publication', async () => {
 });
 
 test('offers an HTML filename and saves a standalone document through the same IPC', async () => {
-  const { invoke, request, sendProgress } = register();
+  const widgetCode = '<h2>Saved report</h2><script>secret()</script>';
+  const widgetReceipt = {
+    kind: 'canvas', view: { id: 'internal-report' }, presentation: { target: 'assistant_message', sandbox: 'scripts' },
+  };
+  const { invoke, request, sendProgress } = register([
+    [
+      { role: 'toolResult', toolCallId: 'widget-call', toolName: 'show_widget',
+        content: [{ type: 'text', text: JSON.stringify(widgetReceipt) }] },
+      { role: 'assistant', content: 'latest page' },
+    ],
+    [
+      { role: 'user', content: 'older page' },
+      { role: 'toolUse', id: 'widget-call', name: 'show_widget', arguments: { title: 'Report', widget_code: widgetCode } },
+    ],
+  ]);
+  mocks.prepareHtmlPreview.mockResolvedValue({ htmlOpen: '<html>', head: '', body: '<body><h2>Saved report</h2></body>' });
   destination = path.join(directory, 'conversation.html');
   mocks.save.mockResolvedValue({ canceled: false, filePath: destination });
 
@@ -227,14 +290,91 @@ test('offers an HTML filename and saves a standalone document through the same I
   expect(exported).toContain(session.title);
   expect(exported).toContain('older page');
   expect(exported).toContain('latest page');
+  expect(mocks.prepareHtmlPreview).toHaveBeenCalledExactlyOnceWith(widgetCode);
+  expect(exported).toContain('<iframe class="surface-card-html" title="Report" sandbox=""');
+  expect(exported).toContain('Saved report');
+  expect(exported).not.toMatch(/secret\(\)|internal-report/u);
   expect(exported).not.toContain(session.historyBinding!.nativeSessionId);
   expect(mocks.startPresentation).not.toHaveBeenCalled();
   expect(sendProgress).toHaveBeenCalledWith(CoworkSessionExportIpc.Progress, {
-    requestId, stage: CoworkSessionExportStage.WritingFile, completed: 0, total: 2,
+    requestId, stage: CoworkSessionExportStage.WritingFile, completed: 0, total: 4,
   });
   expect(sendProgress).toHaveBeenLastCalledWith(CoworkSessionExportIpc.Progress, {
-    requestId, stage: CoworkSessionExportStage.WritingFile, completed: 2, total: 2,
+    requestId, stage: CoworkSessionExportStage.WritingFile, completed: 4, total: 4,
   });
+});
+
+test('embeds a published Canvas page and its local assets through the normal HTML export only', async () => {
+  const capability = '/__openclaw__/cap/synthetic_lease_capability';
+  const root = '/__openclaw__/canvas/documents/weekly';
+  const entry = root + '/index.html';
+  const css = '.report { background-image: url("../chart.png"); }';
+  const source = '<link rel="stylesheet" href="styles/site.css"><main class="report">Weekly report</main>';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXbUAAAAASUVORK5CYII=', 'base64');
+  const resources = new Map<string, [string, string | Buffer]>([
+    [entry, ['text/html', source]],
+    [root + '/styles/site.css', ['text/css', css]],
+    [root + '/chart.png', ['image/png', png]],
+  ]);
+  const requests: string[] = [];
+  const server = http.createServer((request, response) => {
+    const route = request.url ?? '';
+    requests.push(route);
+    const item = route.startsWith(capability) ? resources.get(route.slice(capability.length)) : undefined;
+    if (item) response.writeHead(200, { 'content-type': item[0] }).end(item[1]);
+    else response.writeHead(404).end();
+  }).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind an HTTP port.');
+    const gatewayOrigin = `http://127.0.0.1:${address.port}`;
+    const getHostedCanvas = vi.fn((client: WebpageEmbedConnection['client']): WebpageEmbedConnection => ({
+      client, gatewayOrigin, isCurrent: () => true,
+      canvas: {
+        gatewayOrigin, generation: 1, profileId: 'test-profile', isCurrent: () => true,
+        onRetired: () => () => {},
+        getResourceUrl: async resource => new URL(capability + resource, gatewayOrigin),
+      },
+    }));
+    const { invoke } = register([[
+      { role: 'assistant', content: `[embed url="${gatewayOrigin}${entry}" title="Online report" height="480" /]\n\n` +
+        '[embed ref="missing" title="Missing report"]Saved description[/embed]\n\n' +
+        '[embed url="https://example.test/report" /]' },
+    ], [{ role: 'user', content: 'Show the report.' }]], undefined, undefined, getHostedCanvas);
+    mocks.collectHtmlResources.mockImplementation((_html: string, styles: readonly SessionExportHtmlResource[] = []) =>
+      styles.length ? [{ kind: 'asset', reference: '../chart.png', stylesheet: 'styles/site.css' }]
+        : [{ kind: 'stylesheet', reference: 'styles/site.css' }],
+    );
+    mocks.prepareHtmlPreview.mockResolvedValue({
+      htmlOpen: '<html>', head: '', body: '<body><main>Saved hosted report</main></body>',
+    });
+
+    expect(await invoke()).toEqual({ success: true, canceled: false });
+    expect(getHostedCanvas).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+
+    destination = path.join(directory, 'conversation.html');
+    mocks.save.mockResolvedValue({ canceled: false, filePath: destination });
+    expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html })).toEqual({ success: true, canceled: false });
+    expect(requests).toEqual([
+      capability + entry, capability + root + '/styles/site.css', capability + root + '/chart.png',
+      capability + '/__openclaw__/canvas/documents/missing/index.html',
+    ]);
+    expect(mocks.prepareHtmlPreview).toHaveBeenCalledExactlyOnceWith(source, [
+      { kind: 'stylesheet', reference: 'styles/site.css', value: css },
+      { kind: 'asset', reference: '../chart.png', stylesheet: 'styles/site.css', value: `data:image/png;base64,${png.toString("base64")}` },
+    ]);
+    const exported = await fs.readFile(destination, 'utf8');
+    expect(exported).toContain('loading="lazy" height="480" srcdoc=');
+    expect(exported).toContain('Saved hosted report');
+    expect(exported).toContain('Saved description');
+    expect(exported).toContain('href="https://example.test/report"');
+    expect(exported).not.toContain(capability);
+    expect(exported).not.toContain(gatewayOrigin);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
 
 test.each(['unavailable', 'workspace changed', 'Gateway changed'] as const)('handles a managed HTML attachment when %s', async situation => {

@@ -4,6 +4,7 @@ import type Token from 'markdown-it/lib/token.mjs';
 import taskLists from 'markdown-it-task-lists';
 import texmath from 'markdown-it-texmath';
 
+import { installChatAutolinks } from '../../../../shared/markdown/chatAutolinks';
 import { highlightCode } from '../../../../shared/markdown/codeHighlighting';
 import { escapeHtml } from '../../../../shared/markdown/escapeHtml';
 import { sessionExportDownloadAttributes } from './attachmentCards';
@@ -32,6 +33,7 @@ type MarkdownEnvironment = {
   attachments?: { presentation: AttachmentPresentation; sources: ReadonlyMap<Token, ResolvedExportAttachment> };
 };
 
+installChatAutolinks(markdown.linkify);
 installMarkdownDetails(markdown, {
   fallbackLabel: (env: MarkdownEnvironment) => env.detailsLabel,
 });

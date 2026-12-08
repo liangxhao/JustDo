@@ -1,3 +1,5 @@
+import type { SessionExportMcpAppBranding } from './sessionExportMcpAppBranding';
+
 export const CoworkSessionExportIpc = {
   Export: 'cowork:session:export',
   Progress: 'cowork:session:export-progress',
@@ -11,7 +13,10 @@ export type CoworkSessionExportOptions =
   | { format: typeof CoworkSessionExportFormat.Html }
   | { format?: typeof CoworkSessionExportFormat.Json; includeRawData: boolean };
 
-export type CoworkSessionExportInput = { sessionId: string } & CoworkSessionExportOptions;
+export type CoworkSessionExportInput = { sessionId: string } & (
+  | (Extract<CoworkSessionExportOptions, { format: 'html' }> & { mcpAppBranding?: SessionExportMcpAppBranding })
+  | Extract<CoworkSessionExportOptions, { includeRawData: boolean }>
+);
 
 export const CoworkSessionExportStage = {
   ReadingHistory: 'reading-history',

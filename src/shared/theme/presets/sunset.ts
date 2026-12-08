@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const sunset: ThemeDefinition = {
   meta: {
     id: 'sunset',
     name: '落日橙黑',
+    nameEn: 'Sunset',
     description: '绚烂夺目的日落橙暗色主题',
     appearance: 'dark',
     preview: ['#1a0e0a', '#f97316', '#fb923c', '#fb7185'],

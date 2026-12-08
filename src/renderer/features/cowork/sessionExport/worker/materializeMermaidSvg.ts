@@ -20,22 +20,25 @@ const maxSvgChars = 2 * 1024 * 1024;
 const xlinkNamespace = 'http://www.w3.org/1999/xlink';
 const xmlNamespace = 'http://www.w3.org/XML/1998/namespace';
 
+type OriginalIds = ReadonlyMap<string, string | null>;
+
 function originalIdMap(
   source: Element,
   elements: readonly Element[],
   diagramId: string,
-): ReadonlyMap<string, string> | undefined {
-  const ids = new Map<string, string>();
+): OriginalIds {
+  const ids = new Map<string, string | null>();
   for (const element of elements) {
     const original = element.getAttribute('id');
     if (!original) continue;
-    if (ids.has(original)) return;
-    ids.set(original, element === source ? diagramId : `${diagramId}-${ids.size}`);
+    // A repeated decorative ID can be omitted when nothing references it.
+    if (ids.has(original)) ids.set(original, null);
+    else ids.set(original, element === source ? diagramId : `${diagramId}-${ids.size}`);
   }
   return ids;
 }
 
-function presentationValue(name: string, value: string, ids: ReadonlyMap<string, string>): string | undefined {
+function presentationValue(name: string, value: string, ids: OriginalIds): string | undefined {
   if (isInlineSvgAttribute(name, value) && !readInlineSvgAttributeReference(name, value)) return value;
 
   // Chromium serializes a local SVG paint reference as url("#name"), or
@@ -50,7 +53,7 @@ function presentationValue(name: string, value: string, ids: ReadonlyMap<string,
   if (mapped) return `url(#${mapped})`;
 }
 
-function copyStructure(source: Element, destination: Element, ids: ReadonlyMap<string, string>): boolean {
+function copyStructure(source: Element, destination: Element, ids: OriginalIds): boolean {
   const id = ids.get(source.getAttribute('id') ?? '');
   if (id) destination.setAttribute('id', id);
   for (const attribute of source.attributes) {
@@ -65,6 +68,7 @@ function copyStructure(source: Element, destination: Element, ids: ReadonlyMap<s
     if (namespaceURI !== null || !svgAttributeNames.has(localName)) continue;
     if (localName === 'aria-describedby' || localName === 'aria-labelledby') {
       const mapped = value.trim().split(/\s+/u).map(id => ids.get(id));
+      if (mapped.includes(null)) return false;
       if (mapped.every(Boolean)) destination.setAttribute(localName, mapped.join(' '));
     } else if (isInlineSvgAttribute(localName, value)) {
       destination.setAttribute(localName, value);
@@ -76,7 +80,7 @@ function copyStructure(source: Element, destination: Element, ids: ReadonlyMap<s
 function copyPresentation(
   source: Element,
   destination: Element,
-  ids: ReadonlyMap<string, string>,
+  ids: OriginalIds,
   style: CSSStyleDeclaration,
   defaults: CSSStyleDeclaration,
   parentStyle?: CSSStyleDeclaration,
@@ -118,7 +122,6 @@ export function materializeMermaidSvg(markup: string, diagramId: string): string
   if ([...parsed.childNodes].some(node => node.nodeType === Node.PROCESSING_INSTRUCTION_NODE)) return;
   const elements = [source, ...source.querySelectorAll('*')];
   const ids = originalIdMap(source, elements, diagramId);
-  if (!ids) return;
   for (const element of elements) {
     if (element.namespaceURI !== INLINE_SVG_NAMESPACE ||
       (element.localName !== 'style' && !INLINE_SVG_ELEMENTS.has(element.localName))) return;
@@ -129,7 +132,7 @@ export function materializeMermaidSvg(markup: string, diagramId: string): string
         (attribute.localName === 'base' && attribute.namespaceURI === xmlNamespace)) return;
       if (attribute.localName === 'href') {
         const target = readInlineSvgAttributeReference('href', attribute.value);
-        if (!target || !ids.has(target)) return;
+        if (!target || !ids.get(target)) return;
       }
     }
   }

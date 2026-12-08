@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const cyber: ThemeDefinition = {
   meta: {
     id: 'cyber',
     name: '赛博霓虹',
+    nameEn: 'Cyber Neon',
     description: '充满未来感的赛博朋克霓虹暗色主题',
     appearance: 'dark',
     preview: ['#0a0a1a', '#a855f7', '#c084fc', '#22d3ee'],

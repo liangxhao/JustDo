@@ -35,9 +35,13 @@ export type PairedToolPart = {
   result?: SessionExportToolPart;
 };
 
-type GroupedProcessPart = ProcessPart | { kind: 'summary'; items: Array<PairedToolPart | ThinkingPart> };
+type GroupedProcessPart = ProcessPart | { kind: 'summary'; items: Array<PairedToolPart | ThinkingPart> }
+  | { kind: 'surface'; item: PairedToolPart };
 
 function matchingToolResult(call: SessionExportToolPart, result: SessionExportToolPart): boolean {
+  if (result.surfaceResult?.reference) {
+    return Boolean(call.runId && call.runId === result.runId && call.toolName === result.toolName);
+  }
   return (!call.runId || !result.runId || call.runId === result.runId) &&
     (!result.surfaceResult || matchesSurfaceResult(call.surfaceCall, result.surfaceResult, result.toolName));
 }
@@ -56,7 +60,7 @@ export function completesBufferedToolPair(
 export function pairSessionExportProcessParts(
   parts: readonly SessionExportProcessPart[],
 ): Array<ProcessPart | ThinkingPart | PairedToolPart> {
-  const output: Array<ProcessPart | ThinkingPart | PairedToolPart> = [];
+  const output: Array<ProcessPart | ThinkingPart | PairedToolPart | undefined> = [];
   const pending = new Map<string, Array<{ call: SessionExportToolPart; index: number }>>();
 
   for (const part of parts) {
@@ -80,23 +84,31 @@ export function pairSessionExportProcessParts(
     const matching = calls?.filter(({ call }) => matchingToolResult(call, part));
     if (calls && matching?.length === 1) {
       const candidate = matching[0];
-      output[candidate.index] = { kind: 'tool', title: candidate.call.title, call: candidate.call, result: part };
+      const paired: PairedToolPart = { kind: 'tool', title: candidate.call.title, call: candidate.call, result: part };
+      if (part.surfaceResult) {
+        // Keep the card at the native result position, after preceding process rows.
+        output[candidate.index] = undefined;
+        output.push(paired);
+      } else {
+        output[candidate.index] = paired;
+      }
       calls.splice(calls.indexOf(candidate), 1);
     } else {
       output.push({ kind: 'tool', title: part.title, result: part });
     }
   }
 
-  return output;
+  return output.filter(part => part !== undefined);
 }
 
-/** Summary groups end at visible commentary, while pairing remains scoped to the batch. */
+/** Summary groups end at visible commentary or a static surface card. */
 export function* groupSessionExportProcessParts(
   parts: readonly SessionExportProcessPart[],
 ): Generator<GroupedProcessPart> {
   let items: Array<PairedToolPart | ThinkingPart> = [];
   for (const part of pairSessionExportProcessParts(parts)) {
-    if (part.kind !== 'process') {
+    const surface = part.kind === 'tool' && part.result?.surfaceResult ? part : undefined;
+    if (part.kind !== 'process' && !surface) {
       items.push(part);
       continue;
     }
@@ -104,7 +116,8 @@ export function* groupSessionExportProcessParts(
       yield { kind: 'summary', items };
       items = [];
     }
-    yield part;
+    if (surface) yield { kind: 'surface', item: surface };
+    else if (part.kind === 'process') yield part;
   }
   if (items.length) yield { kind: 'summary', items };
 }

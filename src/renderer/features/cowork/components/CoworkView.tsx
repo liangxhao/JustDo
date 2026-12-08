@@ -23,6 +23,7 @@ import { type BrowserRecordingDraft, recordingImagesInStepOrder } from '@shared/
 import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRetention';
 import { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
 import { getMessageTitleInput } from '@shared/cowork/messageInput';
+import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { isGoalEditCommand, resolveSlashInput } from '@shared/cowork/slashCommands';
 import type { SubagentReadFailure } from '@shared/cowork/subagentDetails';
@@ -327,6 +328,7 @@ export interface CoworkViewProps {
 export type WorkspaceShortcutAction = Exclude<AppShortcutAction, 'newChat' | 'search' | 'settings'>;
 
 export interface CoworkViewHandle {
+  readSessionExportBranding: (sessionId: string) => SessionExportMcpAppBranding | undefined;
   focusComposer: () => void;
   runWorkspaceShortcut: (action: WorkspaceShortcutAction) => void;
   requestFilePreviewTransition: (options?: FilePreviewNavigationOptions) => Promise<boolean>;
@@ -2289,6 +2291,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   useImperativeHandle(
     ref,
     () => ({
+      readSessionExportBranding: sessionId => chatWrapperRef.current?.readSessionExportBranding(sessionId),
       focusComposer: () => promptInputRef.current?.focus(),
       requestFilePreviewTransition,
       runWorkspaceShortcut,

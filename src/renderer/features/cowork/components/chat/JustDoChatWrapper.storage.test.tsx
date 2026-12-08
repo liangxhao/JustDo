@@ -64,6 +64,35 @@ beforeEach(() => {
   });
 });
 
+it('reads existing App icons only for the selected export chat', async () => {
+  const sessionKey = 'agent:main:justdo:old';
+  const connect = vi.spyOn(ChatController.prototype, 'connect').mockImplementation(async function (
+    this: ChatController,
+  ) {
+    this.state.connected = true;
+    this.state.initialHistoryReady = true;
+    this.state.sessionKey = sessionKey;
+    this.state.currentSessionId = 'native-old';
+  });
+  const ref = createRef<JustDoChatWrapperRef>();
+  render(<JustDoChatWrapper ref={ref} />);
+  await waitFor(() => expect(connect).toHaveBeenCalledOnce());
+  const controller = connect.mock.instances[0] as ChatController;
+  const discover = vi.spyOn(controller.mcpApps, 'discover');
+  const catalog = vi.spyOn(controller.mcpApps, 'iconCatalog', 'get').mockReturnValue({
+    servers: [{ serverName: 'planner', label: 'Planner',
+      icons: [{ src: 'data:image/png;base64,aWNvbg==' }], entrypoints: [] }],
+  });
+
+  expect(ref.current?.readSessionExportBranding('elsewhere')).toBeUndefined();
+  expect(catalog).not.toHaveBeenCalled();
+  expect(ref.current?.readSessionExportBranding('old')).toEqual({
+    sessionKey, nativeSessionId: 'native-old',
+    servers: [{ serverName: 'planner', icons: [{ src: 'data:image/png;base64,aWNvbg==' }], entrypoints: [] }],
+  });
+  expect(discover).not.toHaveBeenCalled();
+});
+
 it('waits for execution admission before connecting history and uses the latest selected session', async () => {
   fixture.readiness = { ready: false, pending: true, failed: false };
   const connect = vi.spyOn(ChatController.prototype, 'connect').mockImplementation(async function (

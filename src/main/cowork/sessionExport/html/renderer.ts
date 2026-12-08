@@ -1,9 +1,23 @@
 import { app, BrowserWindow, session } from 'electron';
 
 import {
+  SESSION_EXPORT_HTML_PREVIEW_ASSET_LIMIT,
+  SESSION_EXPORT_HTML_PREVIEW_OUTPUT_LIMIT,
+  SESSION_EXPORT_HTML_PREVIEW_SOURCE_LIMIT,
+  type SessionExportHtmlResource,
+  type SessionExportHtmlResourceReference,
+} from '../../../../shared/cowork/sessionExportHtmlPreview';
+import {
   SESSION_DIAGRAM_CSP,
   SESSION_DIAGRAM_DOCUMENT,
 } from '../../../core/window/renderer/applicationRendererHost';
+import { isRecord } from '../messages';
+import {
+  readSessionExportAppReferenceDisplay,
+  type SessionExportAppReference,
+  type SessionExportAppReferenceScope,
+} from './appReference';
+import type { SessionExportHtmlPreviewRender } from './htmlPreview';
 
 const TIMEOUT_MS = 8_000;
 const MAX_CONSECUTIVE_FAILURES = 2;
@@ -171,6 +185,10 @@ async function rendererRequest<T>(signal: AbortSignal, run: () => Promise<T>): P
 
 export function createSessionExportDiagramRenderer(options: RendererOptions): {
   renderDiagram: (source: string) => Promise<string | undefined>;
+  collectHtmlResources: (
+    source: string, styles?: readonly SessionExportHtmlResource[],
+  ) => Promise<SessionExportHtmlResourceReference[]>;
+  prepareHtmlPreview: SessionExportHtmlPreviewRender;
   close: () => void;
 } {
   const { signal, assertCurrent } = options;
@@ -198,32 +216,55 @@ export function createSessionExportDiagramRenderer(options: RendererOptions): {
     if (current) retire(current);
   };
 
+  const evaluate = async (expression: string | undefined): Promise<unknown> => {
+    assertCurrent();
+    if (closed || signal.aborted || consecutiveFailures >= MAX_CONSECUTIVE_FAILURES || !binding || !expression) return;
+    const attempt = current ??= {};
+    signal.addEventListener('abort', close, { once: true });
+    const isCurrent = () => current === attempt;
+    const result = await rendererRequest(signal, async () => {
+      const child = await (attempt.loading ??= loadRenderer(binding, attempt, isCurrent, () => fail(attempt)));
+      assertRendererWindow(child, binding, isCurrent);
+      const value: unknown = await child.webContents.executeJavaScript(expression);
+      assertRendererWindow(child, binding, isCurrent);
+      consecutiveFailures = 0;
+      return value;
+    }).catch((): undefined => {
+      fail(attempt);
+      return undefined;
+    });
+    assertCurrent();
+    return result;
+  };
   return {
     close,
     async renderDiagram(source) {
-      assertCurrent();
-      if (closed || signal.aborted || consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
-        !binding || !source.trim() || source.length > MAX_SOURCE_CHARS) return;
-      const attempt = current ??= {};
-      signal.addEventListener('abort', close, { once: true });
-      const isCurrent = () => current === attempt;
-      const result = await rendererRequest(signal, async () => {
-        const child = await (attempt.loading ??= loadRenderer(binding, attempt, isCurrent, () => fail(attempt)));
-        assertRendererWindow(child, binding, isCurrent);
-        const value: unknown = await child.webContents.executeJavaScript(
-          `window.renderSessionExportDiagram(${JSON.stringify(source)}).catch(() => undefined)`,
-        );
-        assertRendererWindow(child, binding, isCurrent);
-        consecutiveFailures = 0;
-        if (typeof value === 'string' && value.length <= MAX_SVG_CHARS && /^\s*<svg(?:\s|>)/u.test(value)) {
-          return value;
-        }
-      }).catch((): undefined => {
-        fail(attempt);
-        return undefined;
-      });
-      assertCurrent();
-      return result;
+      const value = await evaluate(source.trim() && source.length <= MAX_SOURCE_CHARS
+        ? `window.renderSessionExportDiagram(${JSON.stringify(source)}).catch(() => undefined)` : undefined);
+      if (typeof value === 'string' && value.length <= MAX_SVG_CHARS && /^\s*<svg(?:\s|>)/u.test(value)) return value;
+    },
+    async collectHtmlResources(source, styles = []) {
+      const value = await evaluate(source.length <= SESSION_EXPORT_HTML_PREVIEW_SOURCE_LIMIT
+        ? `window.collectSessionExportHtmlResources(${JSON.stringify(source)}, ${JSON.stringify(styles)}).catch(() => undefined)`
+        : undefined);
+      return Array.isArray(value) ? value.slice(0, SESSION_EXPORT_HTML_PREVIEW_ASSET_LIMIT).flatMap(resource => {
+        if (!isRecord(resource)) return [];
+        const { kind, reference, stylesheet } = resource;
+        if ((kind !== 'asset' && kind !== 'stylesheet') || typeof reference !== 'string') return [];
+        if (typeof stylesheet === 'string') return [{ kind, reference, stylesheet }];
+        return stylesheet === undefined ? [{ kind, reference }] : [];
+      }) : [];
+    },
+    async prepareHtmlPreview(source, resources = []) {
+      const value = await evaluate(source.length <= SESSION_EXPORT_HTML_PREVIEW_SOURCE_LIMIT
+        ? `window.prepareSessionExportHtmlPreview(${JSON.stringify(source)}, ${JSON.stringify(resources)}).catch(() => undefined)`
+        : undefined);
+      if (!isRecord(value)) return;
+      const { htmlOpen, head, body } = value;
+      if (typeof htmlOpen !== 'string' || typeof head !== 'string' || typeof body !== 'string' ||
+        !/^<html(?:\s|>)/u.test(htmlOpen) || !/^<body(?:\s|>)/u.test(body) || !body.endsWith('</body>') ||
+        htmlOpen.length + head.length + body.length > SESSION_EXPORT_HTML_PREVIEW_OUTPUT_LIMIT) return;
+      return { htmlOpen, head, body };
     },
   };
 }
@@ -232,6 +273,10 @@ export function createSessionExportHistoryRenderer(options: RendererOptions & {
   presentations: readonly HistoryPresentationEntry[];
 }): {
   hiddenMessages: (serializedMessages: string) => Promise<readonly boolean[]>;
+  appReferences: (
+    serializedMessages: string,
+    scope: SessionExportAppReferenceScope,
+  ) => Promise<readonly (SessionExportAppReference | null)[] | undefined>;
   close: () => void;
 } {
   const { signal, assertCurrent, presentations } = options;
@@ -244,6 +289,7 @@ export function createSessionExportHistoryRenderer(options: RendererOptions & {
   });
   const binding = describeRenderer(options.applicationUrl, 'history', roots);
   const attempt: RendererAttempt = {};
+  let canProjectAppReferences = true;
   let closed = false;
   const isCurrent = () => !closed && !signal.aborted;
   const close = () => {
@@ -266,6 +312,36 @@ export function createSessionExportHistoryRenderer(options: RendererOptions & {
 
   return {
     close,
+    async appReferences(serializedMessages, { sessionKey, sessionId }) {
+      assertCurrent();
+      signal.throwIfAborted();
+      if (!isCurrent() || !binding || !canProjectAppReferences) return;
+      signal.addEventListener('abort', close, { once: true });
+      try {
+        return await rendererRequest(signal, async () => {
+          const child = await (attempt.loading ??= loadHistory(binding));
+          assertRendererWindow(child, binding, isCurrent);
+          const args = [serializedMessages, sessionKey, sessionId].map(value => JSON.stringify(value)).join(',');
+          const result: unknown = await child.webContents.executeJavaScript(
+            `window.projectSessionExportAppReferences(${args})`,
+          );
+          assertRendererWindow(child, binding, isCurrent);
+          if (!Array.isArray(result)) throw new Error('Invalid history App reference outcome');
+          return Array.from(result, value => {
+            if (value === null) return null;
+            const reference = readSessionExportAppReferenceDisplay(value);
+            if (!reference) throw new Error('Invalid history App reference');
+            return reference;
+          });
+        });
+      } catch {
+        // App reference enrichment is optional. Keep mandatory visibility available for other pages.
+        canProjectAppReferences = false;
+      } finally {
+        assertCurrent();
+        signal.throwIfAborted();
+      }
+    },
     async hiddenMessages(serializedMessages) {
       assertCurrent();
       if (!isCurrent() || !binding) throw new Error('History presentation unavailable');

@@ -5,13 +5,13 @@ import {
 import { stripOpenClawLogHintText } from '../../../../shared/openclaw/errorDisplay';
 import { isHiddenNativeMessage } from '../../../../shared/openclaw/messageVisibility';
 import { isNativeFailedRunMessage } from '../../../../shared/openclaw/runFailureDisplay';
-import { isGatewayInjectedModelRef, readModelRef } from '../../../../shared/providers/modelRef';
 import { isRecord } from '../messages';
 import { readSessionExportFailure } from './historyFailures';
 import { readSessionExportHtmlMedia } from './media';
 import { readSessionExportReset } from './reset';
 import { isTrustedPeerInput, partitionAssistantDisplayText, stripAssistantControlReply, stripInternalRuntimeContext } from './text';
 import { splitExportMedia } from './transcriptMedia';
+import { splitSessionExportWebEmbeds } from './webEmbeds';
 
 type Row = Record<string, unknown>;
 
@@ -51,36 +51,28 @@ function* assistantTextSlices(row: Row): Generator<string> {
   if (pending.length) yield pending.join('\n');
 }
 
-function containsProse(raw: string): boolean {
+function containsProse(raw: string, restoredPartial: boolean): boolean {
   const visible = stripOpenClawLogHintText(partitionAssistantDisplayText(raw).text).replaceAll('[[audio_as_voice]]', '');
-  const prose = splitExportMedia(visible).flatMap(segment => segment.type === 'text' ? [segment.text] : []);
+  const prose = restoredPartial ? [visible] : splitSessionExportWebEmbeds(visible).flatMap(segment =>
+    segment.type !== 'text' ? [] : splitExportMedia(segment.text).flatMap(part => part.type === 'text' ? [part.text] : []),
+  );
   return prose.length > 1 || Boolean(stripAssistantControlReply(prose[0] ?? '', true).trim());
 }
 
-function hasVisibleAnswer(row: Row): boolean {
+function hasVisibleAnswer(row: Row, restoredPartial: boolean): boolean {
   if (row.role !== 'assistant') return false;
   const stopReason = text(row.stopReason ?? row.stop_reason).replace(/[_-]/gu, '').toLowerCase();
   const phase = typeof row.phase === 'string' ? row.phase.replace(/[_-]/gu, '').toLowerCase() : '';
   const streamFallback = isRecord(row.openclawStreamFallback) && row.openclawStreamFallback.source === 'segment';
   if (phase !== 'finalanswer' && (phase === 'commentary' || streamFallback || stopReason === 'tooluse')) return false;
 
-  const marker = isRecord(row.__openclaw) ? row.__openclaw : undefined;
-  const metadata = isRecord(row.metadata) ? row.metadata : undefined;
-  if ([row, marker, metadata].some(source => {
-    if (!source) return false;
-    const model = readModelRef(source);
-    return source.openclawDeliveryMirror !== undefined || isGatewayInjectedModelRef(model) ||
-      Boolean(model && /(?:^|\/)delivery-mirror$/iu.test(model)) ||
-      [source.runId, source.run_id].some(id => typeof id === 'string' && id.startsWith('announce:v1:'));
-  })) return false;
-
   for (const raw of assistantTextSlices(row)) {
-    if (containsProse(raw)) return true;
+    if (containsProse(raw, restoredPartial)) return true;
   }
   return false;
 }
 
-/** Index physical marker positions without keeping the displayed turn in memory. */
+/** Index physical marker positions before visible replies, including delivery mirrors. */
 export function createSessionExportCompactionIndex() {
   const pending: number[] = [];
   const foldable = new Set<number>();
@@ -97,7 +89,7 @@ export function createSessionExportCompactionIndex() {
       if (row.role === 'user' || row.role === 'system' || readSessionExportReset(row) ||
         isNativeFailedRunMessage(row) || failure?.emptyContent) {
         pending.length = 0;
-      } else if (hasVisibleAnswer(row)) {
+      } else if (hasVisibleAnswer(row, failure?.restoredPartial === true)) {
         for (const candidate of pending) foldable.add(candidate);
         pending.length = 0;
       } else if (failure) {

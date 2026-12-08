@@ -5,11 +5,13 @@ import {
   type CoworkSessionExportProgress,
   CoworkSessionExportStage,
 } from '../../../shared/cowork/sessionExport';
+import type { SessionExportMcpAppBranding } from '../../../shared/cowork/sessionExportMcpAppBranding';
 import {
   ArtifactRpcMethod,
   readTranscriptImageArtifactDownload,
   readTranscriptImageArtifactId,
 } from '../../../shared/openclaw/artifacts';
+import type { WebpageEmbedConnection } from '../../chat/embed/webpageEmbedMounts';
 import {
   readSessionExportHistory,
   type SessionExportHistoryPage,
@@ -34,11 +36,13 @@ export async function exportSessionToFile(options: {
   input: CoworkSessionExportOptions;
   session: JsonExportOptions['session'] & { modelRef?: string };
   binding: { sessionKey: string; nativeSessionId?: string };
+  mcpAppBranding?: SessionExportMcpAppBranding;
   request: SessionExportHistoryRequest;
   assertCurrent: () => void;
   signal: AbortSignal;
   applicationUrl: string | undefined;
   getAppPluginSnapshots: () => readonly AppPluginSnapshot[];
+  hostedCanvas?: WebpageEmbedConnection;
   readAttachment?: SessionExportAttachmentReader;
   onProgress?: (progress: CoworkSessionExportProgress) => void;
   isWorkspaceCurrent?: () => boolean;
@@ -74,16 +78,20 @@ export async function exportSessionToFile(options: {
 
   if (input.format === CoworkSessionExportFormat.Html) {
     const { exportSessionHtml } = await import('./html/exportHtml');
+    const readHostedPage = options.hostedCanvas && (await import('./html/readHostedPage'))
+      .createSessionExportHostedPageReader(options.hostedCanvas, assertCurrent);
     assertCurrent();
     await exportSessionHtml({
       destination,
       session: { title: session.title, createdAt: session.createdAt, cwd: session.cwd },
       sessionKey: binding.sessionKey,
+      mcpAppBranding: options.mcpAppBranding,
       readHistory,
       assertCurrent,
       signal,
       applicationUrl: options.applicationUrl,
       getAppPluginSnapshots: options.getAppPluginSnapshots,
+      readHostedPage,
       isWorkspaceCurrent: options.isWorkspaceCurrent,
       onWritingProgress: onProgress && ((completed, total) => {
         onProgress({ stage: CoworkSessionExportStage.WritingFile, completed, total });

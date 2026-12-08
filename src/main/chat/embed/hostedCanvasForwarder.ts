@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream';
 
 import { canonicalHostedCanvasResource, hostedCanvasEntryResource } from './hostedCanvasPaths';
 import type { HostedCanvasBinding } from './hostedCanvasSurface';
+import { resolveHostedCanvasUpstream } from './hostedCanvasUpstream';
 
 const MOUNT_HEADER = 'x-canvas-mount';
 const STATIC_TIMEOUT_MS = 30_000;
@@ -129,18 +130,7 @@ export async function createHostedCanvasForwarder(
     method: 'GET' | 'HEAD',
     response?: ServerResponse,
   ): Promise<void> => {
-    const upstream = await options.binding.getResourceUrl(resource);
-    const nativePrefix = /^\/__openclaw__\/cap\/[A-Za-z0-9_-]{16,256}/.exec(upstream.pathname)?.[0];
-    if (
-      !isCurrent() ||
-      upstream.origin !== options.binding.gatewayOrigin ||
-      !nativePrefix ||
-      `${upstream.pathname.slice(nativePrefix.length)}${upstream.search}` !== resource ||
-      upstream.username ||
-      upstream.password ||
-      upstream.hash
-    )
-      throw new Error('Hosted document is unavailable.');
+    const upstream = await resolveHostedCanvasUpstream(options.binding, resource, isCurrent);
     await new Promise<void>((resolve, reject) => {
       let complete = false;
       const finish = (error?: Error) => {

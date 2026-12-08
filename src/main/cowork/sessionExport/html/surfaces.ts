@@ -1,5 +1,11 @@
+import {
+  SESSION_EXPORT_HTML_PREVIEW_SOURCE_LIMIT,
+  type SessionExportHtmlPreview,
+} from '../../../../shared/cowork/sessionExportHtmlPreview';
 import { escapeHtml } from '../../../../shared/markdown/escapeHtml';
 import { readMcpAppDescriptor } from '../../../../shared/plugins/mcpApps';
+import { prepareSessionExportDiagram } from './diagram';
+import { renderSessionExportHtmlFrame } from './htmlPreview';
 import {
   type NativeInteractiveHistoryResult,
   readNativeWidgetHistoryInvocation,
@@ -13,12 +19,19 @@ export type SurfaceCall = {
   toolName: string;
   catalogId?: string;
   parameters: SurfaceValue | undefined;
+  svgPreview?: string;
+  htmlSource?: string;
 };
-export type SurfaceResult = Pick<NativeInteractiveHistoryResult, 'kind' | 'title' | 'catalogId'>;
+export type SurfaceResult = Pick<
+  NativeInteractiveHistoryResult, 'kind' | 'title' | 'catalogId' | 'appIdentity' | 'reference'
+>;
+
+type SurfaceKind = SurfaceCall['kind'] | 'webpage' | 'preview';
 
 type SurfaceCardLabels = {
   widget: string;
   mcpApp: string;
+  webpage: string;
   preview: string;
   parameters: string;
   output: string;
@@ -45,7 +58,7 @@ function asRecord(value: unknown): RecordValue | undefined {
 }
 
 function cleanText(value: string): string {
-  return value.replace(NATIVE_REFERENCE, '$1…');
+  return value.replace(NATIVE_REFERENCE, '$1…').replace(/openclaw-file:\/\/[^\s"'<>]+/giu, '…');
 }
 
 export function surfaceTitle(value: string): string {
@@ -91,7 +104,18 @@ export function readSurfaceCall(toolName: string, input: unknown): SurfaceCall |
   const dispatcher = toolName === 'tool_call' ? asRecord(input) : undefined;
   const catalogId = typeof dispatcher?.id === 'string' ? dispatcher.id : undefined;
   const widget = readNativeWidgetHistoryInvocation(toolName, input);
-  if (widget) return { kind: 'widget', toolName, catalogId, parameters: publicValue(widgetParameters(widget)) };
+  if (widget) {
+    const source = typeof widget.widget_code === 'string' &&
+      widget.widget_code.length <= SESSION_EXPORT_HTML_PREVIEW_SOURCE_LIMIT ? widget.widget_code : undefined;
+    const svg = prepareSessionExportDiagram(source, 64 * 1024);
+    // Only a complete passive SVG can be reused. Keep its IDs inside the image.
+    const svgPreview = svg && 'svg' in svg
+      ? `data:image/svg+xml;base64,${Buffer.from(svg.svg, 'utf8').toString('base64')}` : undefined;
+    return {
+      kind: 'widget', toolName, catalogId, parameters: publicValue(widgetParameters(widget)),
+      svgPreview, htmlSource: source,
+    };
+  }
   if (catalogId?.startsWith('mcp:')) {
     return { kind: 'mcp-app', toolName, catalogId, parameters: publicValue(dispatcher?.args) };
   }
@@ -204,25 +228,64 @@ export function projectSurfaceOutput(content: readonly unknown[] | undefined): s
 
 export function renderSurfaceCard(
   options: {
-    kind: 'widget' | 'mcp-app';
+    kind: SurfaceKind;
+    title?: string;
+    icons?: { light?: string; dark?: string };
+    status?: { kind: 'failed' | 'cancelled' | 'completed'; label: string };
     parameters?: SurfaceValue;
     output?: string;
+    media?: string;
+    svgPreview?: string;
+    htmlPreview?: SessionExportHtmlPreview;
+    previewHeight?: number;
+    fallback?: string;
+    notice?: string;
+    link?: { href: string; label: string };
   },
   labels: SurfaceCardLabels,
 ): string {
-  const type = options.kind === 'widget' ? labels.widget : labels.mcpApp;
-  const { parameters } = options;
-  const parameterBody = parameters && typeof parameters === 'object' &&
+  const { kind, icons, status, parameters, output, media, svgPreview, fallback, notice, link } = options;
+  const type = labels[kind === 'mcp-app' ? 'mcpApp' : kind];
+  const title = surfaceTitle(options.title ?? '') || type;
+  const htmlFrame = options.htmlPreview
+    ? renderSessionExportHtmlFrame(options.htmlPreview, title, { widget: kind === 'widget', height: options.previewHeight })
+    : '';
+  const params = parameters && typeof parameters === 'object' &&
     !Array.isArray(parameters) && Object.keys(parameters).length
     ? parameterList(parameters, labels, 0)
-    : parameters === undefined ? `<p class="surface-card-note">${labels.unavailable}</p>`
-      : renderValue(parameters, labels, 0);
-  const output = options.output;
-  return `<section class="surface-card" aria-label="${type}"><div class="surface-card-heading">` +
-    `<strong>${type}</strong></div>` +
-    `<h3>${labels.parameters}</h3>${parameterBody}` +
-    (output ? `<h3>${labels.output}</h3><pre><code>${escapeHtml(output)}</code></pre>` : '') +
-    '</section>';
+    : parameters === undefined ? '' : renderValue(parameters, labels, 0);
+  const outputSection = output || media || svgPreview
+    ? `<div class="surface-card-section"><h3>${labels.output}</h3>${media ?? ''}` +
+      (svgPreview ? `<img class="surface-card-preview" src="${escapeHtml(svgPreview)}" alt="${escapeHtml(title)}" loading="lazy">` : '') +
+      (output ? `<pre><code>${escapeHtml(output)}</code></pre>` : '') + '</div>' : '';
+  const missingParameters = (kind === 'widget' || kind === 'mcp-app') && parameters === undefined;
+  const copy = notice ?? (missingParameters || (!params && !outputSection && !fallback && !link && !htmlFrame)
+    ? labels.unavailable : undefined);
+  return `<section class="surface-card" aria-label="${type}"><header class="surface-card-heading">` +
+    `<span class="surface-card-icon" aria-hidden="true">${renderSurfaceIcon(kind, icons)}</span>` +
+    `<div class="surface-card-title"><strong>${escapeHtml(title)}</strong>` +
+    (title === type ? '' : `<span>${type}</span>`) + '</div>' +
+    (status ? `<span class="surface-card-status ${status.kind}">${status.label}</span>` : '') +
+    (link ? `<a class="surface-card-link" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${link.label}</a>` : '') +
+    '</header>' + htmlFrame +
+    (copy ? `<p class="surface-card-note">${copy}</p>` : '') + (fallback ?? '') +
+    (params ? `<div class="surface-card-section"><h3>${labels.parameters}</h3>${params}</div>` : '') +
+    outputSection + '</section>';
+}
+
+function renderSurfaceIcon(kind: SurfaceKind, icons?: { light?: string; dark?: string }): string {
+  const light = icons?.light;
+  const dark = icons?.dark;
+  const image = (src: string, css = '') => `<img${css ? ` class="${css}"` : ''} src="${escapeHtml(src)}" alt="" width="20" height="20">`;
+  if (light && dark && light !== dark) return image(light, 'surface-icon-light') + image(dark, 'surface-icon-dark');
+  const src = light ?? dark;
+  if (src) return image(src);
+  const art = kind === 'webpage' ? '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z"/>'
+    : kind === 'mcp-app' ? '<rect x="4" y="4" width="6" height="6" rx="1.4"/><rect x="14" y="4" width="6" height="6" rx="1.4"/>' +
+      '<rect x="4" y="14" width="6" height="6" rx="1.4"/><rect x="14" y="14" width="6" height="6" rx="1.4"/>'
+      : '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-13 6h3m3 0h2"/>';
+  return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" ' +
+    `stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${art}</svg>`;
 }
 
 export function renderSurfacePlaceholder(
@@ -230,9 +293,5 @@ export function renderSurfacePlaceholder(
   labels: SurfaceCardLabels,
   kind?: SurfaceCall['kind'],
 ): string {
-  const type = kind === 'widget' ? labels.widget : kind === 'mcp-app' ? labels.mcpApp : labels.preview;
-  const safeTitle = surfaceTitle(title);
-  return `<section class="surface-card" aria-label="${type}"><div class="surface-card-heading">` +
-    `<strong>${type}</strong>${safeTitle && safeTitle !== type ? `<span>${escapeHtml(safeTitle)}</span>` : ''}</div>` +
-    `<p class="surface-card-note">${labels.unavailable}</p></section>`;
+  return renderSurfaceCard({ kind: kind ?? 'preview', title }, labels);
 }

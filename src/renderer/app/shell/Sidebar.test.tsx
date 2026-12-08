@@ -79,7 +79,7 @@ const createProps = () => ({
 describe('Sidebar', () => {
   it('exports the selected row without opening its conversation and passes the raw data choice', async () => {
     exportSession.mockResolvedValue({ success: true, canceled: false });
-    const props = createProps();
+    const props = { ...createProps(), readSessionExportBranding: vi.fn() };
     render(<Sidebar {...props} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Export target' }));
@@ -95,6 +95,7 @@ describe('Sidebar', () => {
     expect(exportSession).toHaveBeenCalledExactlyOnceWith(
       { sessionId: exportSource.id, includeRawData: false }, expect.any(Function),
     );
+    expect(props.readSessionExportBranding).not.toHaveBeenCalled();
     expect(props.onShowCowork).not.toHaveBeenCalled();
     expect(props.onBeforeCoworkNavigation).not.toHaveBeenCalled();
   });
@@ -103,7 +104,11 @@ describe('Sidebar', () => {
     exportSession
       .mockResolvedValueOnce({ success: true, canceled: true })
       .mockResolvedValueOnce({ success: true, canceled: false });
-    const props = createProps();
+    const mcpAppBranding = {
+      sessionKey: 'agent:main:target-chat', nativeSessionId: 'physical',
+      servers: [{ serverName: 'planner', icons: [{ src: 'data:image/png;base64,aWNvbg==' }], entrypoints: [] }],
+    };
+    const props = { ...createProps(), readSessionExportBranding: vi.fn(() => mcpAppBranding) };
     render(<Sidebar {...props} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Export target' }));
@@ -124,8 +129,9 @@ describe('Sidebar', () => {
     await waitFor(() => expect(document.activeElement).toBe(save));
     expect(html.checked).toBe(true);
     expect(exportSession).toHaveBeenCalledExactlyOnceWith(
-      { sessionId: exportSource.id, format: 'html' }, expect.any(Function),
+      { sessionId: exportSource.id, format: 'html', mcpAppBranding }, expect.any(Function),
     );
+    expect(props.readSessionExportBranding).toHaveBeenCalledExactlyOnceWith(exportSource.id);
     fireEvent.keyDown(save, { key: 'Tab' });
     expect(document.activeElement).toBe(options.getByRole('button', { name: translations.zh.close }));
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });

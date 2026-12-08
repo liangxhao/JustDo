@@ -963,6 +963,7 @@ const InitializedApp: React.FC = () => {
         )}
         {!showSettings && (
           <Sidebar
+            readSessionExportBranding={sessionId => coworkViewRef.current?.readSessionExportBranding(sessionId)}
             onShowSettings={handleShowSettings}
             activeView={mainView}
             onShowCowork={handleShowCowork}

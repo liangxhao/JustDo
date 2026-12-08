@@ -1,3 +1,8 @@
+import type { SessionExportHtmlPreview } from '../../../../shared/cowork/sessionExportHtmlPreview';
+import {
+  resolveSessionExportMcpAppIcons,
+  type SessionExportMcpAppBranding,
+} from '../../../../shared/cowork/sessionExportMcpAppBranding';
 import { escapeHtml } from '../../../../shared/markdown/escapeHtml';
 import { readCompactionDisplay } from '../../../../shared/openclaw/compactionDisplay';
 import { stripOpenClawLogHintText } from '../../../../shared/openclaw/errorDisplay';
@@ -12,6 +17,7 @@ import { isExecToolCall } from '../../../../shared/openclaw/toolResultDisplay';
 import { OpenClawToolName } from '../../../../shared/plugins/nativeIds';
 import { isGatewayInjectedModelRef, readModelRef } from '../../../../shared/providers/modelRef';
 import { resolveToolArguments } from '../messages';
+import { readSessionExportAppReference } from './appReference';
 import { readSessionExportAttachmentCompanions } from './attachmentCompanions';
 import {
   mediaSourceKey,
@@ -30,6 +36,8 @@ import {
 import { sessionExportHtmlStyles } from './document.styles';
 import { createSessionExportErrorIndex, readSessionExportErrorText } from './errorRows';
 import { readSessionExportFailure } from './historyFailures';
+import type { SessionExportHostedPreviewRender } from './hostedPagePreview';
+import type { SessionExportHtmlPreviewRender } from './htmlPreview';
 import {
   isInteractiveHistoryToolName,
   isNativeMcpDispatcherTransport,
@@ -73,8 +81,15 @@ import {
   renderSessionExportThinking,
   renderSessionExportToolOutput,
 } from './textPreview';
+import { renderSessionExportThemePicker } from './theme';
 import { readSessionExportToolResult } from './toolResult';
 import { assistantMediaUrls, getTranscriptMedia, splitExportMedia } from './transcriptMedia';
+import {
+  readSessionExportCanvasEmbed,
+  type SessionExportWebEmbed,
+  shareableSessionExportEmbedLink,
+  splitSessionExportWebEmbeds,
+} from './webEmbeds';
 
 const copy = {
   zh: {
@@ -82,6 +97,7 @@ const copy = {
     messageSender: { user: 'You', assistant: 'Assistant' },
     expandProcess: '展开处理过程', collapseProcess: '收起处理过程', details: '查看详情',
     expandAllProcessDetails: '展开所有过程详情', collapseAllProcessDetails: '折叠所有过程详情',
+    themePicker: { label: '页面配色', light: '浅色主题', dark: '深色主题' },
     diagram: { image: 'Mermaid 图', source: '查看 Mermaid 源码' },
     thinking: 'Thinking', thinkingExpand: '展开思考内容', thinkingCollapse: '收起思考内容',
     errorDetails: '错误详情', errorCollapse: '收起详情',
@@ -92,7 +108,9 @@ const copy = {
     image: '图片', video: '视频', audio: '音频', file: '附件',
     downloadAttachment: '下载附件', unavailableAttachment: '附件不可用', downloadAlternateAttachment: '下载交付副本',
     preview: '交互内容', empty: '没有可分享的消息',
-    widget: 'Widget', mcpApp: 'MCP App', parameters: '参数',
+    widget: 'Widget', mcpApp: 'MCP App', webpage: '内嵌网页', parameters: '参数',
+    openWebpage: '打开网页', hostedWebpage: '此网页由原会话托管。', unavailableWebpage: '此网页没有可分享的链接。',
+    appUpdated: '已保存的应用更新。',
     unavailable: '此历史记录没有可显示的参数。', viewValue: '参数值',
   },
   en: {
@@ -100,6 +118,7 @@ const copy = {
     messageSender: { user: 'You', assistant: 'Assistant' },
     expandProcess: 'Expand process history', collapseProcess: 'Collapse process history', details: 'View details',
     expandAllProcessDetails: 'Expand all process details', collapseAllProcessDetails: 'Collapse all process details',
+    themePicker: { label: 'Page theme', light: 'Light themes', dark: 'Dark themes' },
     diagram: { image: 'Mermaid diagram', source: 'View Mermaid source' },
     thinking: 'Thinking', thinkingExpand: 'Expand thinking', thinkingCollapse: 'Collapse thinking',
     errorDetails: 'Error details', errorCollapse: 'Show less',
@@ -110,7 +129,9 @@ const copy = {
     image: 'Image', video: 'Video', audio: 'Audio', file: 'Attachment',
     downloadAttachment: 'Download attachment', unavailableAttachment: 'Attachment unavailable', downloadAlternateAttachment: 'Download delivered copy',
     preview: 'Interactive content', empty: 'No messages to share',
-    widget: 'Widget', mcpApp: 'MCP App', parameters: 'Parameters',
+    widget: 'Widget', mcpApp: 'MCP App', webpage: 'Embedded webpage', parameters: 'Parameters',
+    openWebpage: 'Open webpage', hostedWebpage: 'This page is hosted by the original session.',
+    unavailableWebpage: 'This webpage has no shareable link.', appUpdated: 'Saved app update.',
     unavailable: 'No parameters are available in this history.', viewValue: 'Value',
   },
 };
@@ -118,6 +139,7 @@ const copy = {
 type Labels = (typeof copy)[keyof typeof copy];
 type RecordValue = Record<string, unknown>;
 type HtmlPart = { kind: 'message' | 'divider' | 'error'; html: string } | SessionExportProcessPart;
+type MessageSegment = ReturnType<typeof splitExportMedia>[number] | { type: 'embed'; embed: SessionExportWebEmbed };
 export type SessionExportDiagramRender = (source: string) => Promise<string | undefined>;
 
 const record = (value: unknown): RecordValue | undefined =>
@@ -206,6 +228,25 @@ async function renderMarkdown(
   return `<div class="markdown" dir="auto">${content}</div>`;
 }
 
+async function renderWebEmbed(
+  embed: SessionExportWebEmbed, labels: Labels, renderHostedPreview?: SessionExportHostedPreviewRender,
+): Promise<string> {
+  const href = embed.kind === 'webpage' ? shareableSessionExportEmbedLink(embed.url) : undefined;
+  const fallback = embed.fallbackText?.trim();
+  const htmlPreview = embed.kind === 'hosted' ? await renderHostedPreview?.(embed.target) : undefined;
+  return renderSurfaceCard({
+    kind: 'webpage',
+    title: embed.title || (href ? new URL(href).hostname : undefined),
+    link: href ? { href, label: labels.openWebpage } : undefined,
+    notice: htmlPreview || href ? undefined : embed.kind === 'hosted' ? labels.hostedWebpage : labels.unavailableWebpage,
+    htmlPreview,
+    previewHeight: embed.kind === 'hosted' ? embed.preferredHeight : undefined,
+    fallback: fallback && !htmlPreview
+      ? `<div class="surface-card-fallback markdown" dir="auto">${renderSessionExportMarkdown(fallback, labels.image, labels.details)}</div>`
+      : undefined,
+  }, labels);
+}
+
 function toolText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value == null) return '';
@@ -260,7 +301,8 @@ async function renderTool(
     const surfaceCall = readSurfaceCall(name, inputValue);
     if (surfaceCall?.kind === 'widget') return {
       kind: 'tool', phase: 'call', id, runId, title, body: '', surfaceCall,
-      parameterChars: toolText(surfaceCall.parameters).length,
+      parameterChars: toolText(surfaceCall.parameters).length + (surfaceCall.svgPreview?.length ?? 0) +
+        (surfaceCall.htmlSource?.length ?? 0),
     };
     const displayInput = surfaceCall
       ? (surfaceCall.catalogId
@@ -286,11 +328,17 @@ async function renderTool(
   const normalized = !recordedSurface && id && isInteractiveHistoryToolName(name)
     ? normalizeToolEvent(value, name) : undefined;
   const surface = recordedSurface ?? readNativeInteractiveHistoryResult(value, name, id, normalized);
-  const content = surface ? [] : records(value.content ?? record(value.result)?.content);
+  const content = surface
+    ? surface.failed || surface.reference ? [] : [...records(surface.businessContent), ...records(value.content)]
+    : records(value.content ?? record(value.result)?.content);
   const messageSeq = record(value.__openclaw)?.seq;
   const media = content.flatMap(block => {
     const item = readSessionExportHtmlMedia(block, true);
-    return item ? [{ media: item, toolImage: readToolImageReference(block, messageSeq) }] : [];
+    if (!item) return [];
+    const toolImage = readToolImageReference(block, messageSeq);
+    // A surface can carry saved media, but an App's own paths are not attachment references.
+    if (surface && !item.dataUrl && !toolImage) return [];
+    return [{ media: surface ? { ...item, source: item.dataUrl, inlineSource: item.dataUrl } : item, toolImage }];
   });
   const hideTransport = !surface && isNativeMcpDispatcherTransport(value, name, id, normalized);
   const phase = normalizeToolTerminalStatus(value.phase ?? value.status, false);
@@ -300,13 +348,6 @@ async function renderTool(
     return name === 'sessions_yield' && !hasText ? undefined : 'completed';
   };
   const tool = { kind: 'tool', phase: 'result', id, runId, title, toolName: name } as const;
-  if (surface) {
-    const { kind, title, catalogId, businessContent } = surface;
-    return {
-      ...tool, body: '', status: statusFor(normalized?.failed || surface.failed), surfaceResult: { kind, title, catalogId },
-      surfaceOutput: projectSurfaceOutput(businessContent),
-    };
-  }
   const renderedMedia: RenderedMedia[] = [];
   const attachments = attachmentPresentation(resolveAttachment);
   for (const item of media) {
@@ -314,6 +355,13 @@ async function renderTool(
     if (rendered) renderedMedia.push(rendered);
   }
   const mediaRows = renderSessionExportMediaRows(renderedMedia);
+  if (surface) {
+    const { businessContent, failed, ...surfaceResult } = surface;
+    return {
+      ...tool, body: mediaRows, status: statusFor(normalized?.failed || failed),
+      surfaceResult, surfaceOutput: projectSurfaceOutput(businessContent),
+    };
+  }
   const projectResult = (pairedExec = false): SessionExportToolResultView => {
     if (hideTransport) return { body: mediaRows, status: statusFor(normalized?.failed) };
     const output = readSessionExportToolResult(value, {
@@ -338,24 +386,36 @@ async function renderTool(
   };
 }
 
+function renderInteractiveTool(
+  { title, call, result }: PairedToolPart, labels: Labels, branding?: SessionExportMcpAppBranding,
+  htmlPreview?: SessionExportHtmlPreview,
+): string {
+  const surface = result?.surfaceResult;
+  const status = result?.status;
+  return renderSurfaceCard({
+    kind: surface?.kind ?? 'widget',
+    title: text(surface?.title, title !== call?.surfaceCall?.toolName ? title : ''),
+    icons: surface?.appIdentity ? resolveSessionExportMcpAppIcons(branding, surface.appIdentity) : undefined,
+    status: status ? { kind: status, label: labels[status] } : undefined,
+    parameters: call?.surfaceCall?.parameters,
+    output: result?.surfaceOutput,
+    media: surface ? result?.body : undefined,
+    svgPreview: !htmlPreview && surface?.kind === 'widget' && status === 'completed' ? call?.surfaceCall?.svgPreview : undefined,
+    htmlPreview,
+    notice: surface?.reference ? labels.appUpdated : undefined,
+  }, labels);
+}
+
 function renderProcessTool(
   { title, call, result }: PairedToolPart, labels: Labels, markTextPreview: () => void,
 ): string {
   const resultView = call?.nativeExec && result?.pairedExecView ? result.pairedExecView() : result;
   const resultStatus = resultView?.status;
-  const surface = result?.surfaceResult;
-  const surfaceKind = surface?.kind ?? (call?.surfaceCall?.kind === 'widget' ? 'widget' : undefined);
-  if (surfaceKind) {
-    const typeLabel = surfaceKind === 'widget' ? labels.widget : labels.mcpApp;
-    const cardTitle = surfaceTitle(text(surface?.title, title !== call?.surfaceCall?.toolName ? title : ''));
+  if (call?.surfaceCall?.kind === 'widget') {
     return processCard(
-      cardTitle || typeLabel,
+      surfaceTitle(text(title !== call.surfaceCall.toolName ? title : '')) || labels.widget,
       resultStatus ? labels[resultStatus] : '',
-      renderSurfaceCard({
-        kind: surfaceKind,
-        parameters: call?.surfaceCall?.parameters,
-        output: result?.surfaceOutput,
-      }, labels),
+      renderInteractiveTool({ kind: 'tool', title, call, result }, labels),
       resultStatus,
     );
   }
@@ -373,8 +433,12 @@ function renderProcessTool(
 
 function* renderProcessItems(
   parts: readonly SessionExportProcessPart[], labels: Labels, markTextPreview: () => void,
-): Generator<string> {
+): Generator<string | PairedToolPart> {
   for (const group of groupSessionExportProcessParts(parts)) {
+    if (group.kind === 'surface') {
+      yield group.item;
+      continue;
+    }
     if (group.kind === 'process') {
       yield group.html;
       continue;
@@ -407,6 +471,7 @@ async function* renderMessage(
   includeError: (diagnostic: string) => boolean,
   renderDiagram?: SessionExportDiagramRender,
   resolveAttachment?: SessionExportAttachmentResolver,
+  renderHostedPreview?: SessionExportHostedPreviewRender,
 ): AsyncGenerator<HtmlPart> {
   const marker = record(value.__openclaw);
   if (readSessionExportReset(value)) {
@@ -444,7 +509,12 @@ async function* renderMessage(
     return;
   }
   if (toolResults.has(roleName) || toolCalls.has(roleName)) {
-    yield await renderTool(value, toolResults.has(roleName), labels, resolveAttachment, runId);
+    const isResult = toolResults.has(roleName);
+    const reference = isResult ? readSessionExportAppReference(value) : undefined;
+    const surface: NativeInteractiveHistoryResult | undefined = reference && {
+      kind: 'mcp-app', title: reference.title, appIdentity: reference.appIdentity, reference: true,
+    };
+    yield await renderTool(value, isResult, labels, resolveAttachment, runId, surface);
     return;
   }
   if (roleName !== 'user' && roleName !== 'assistant' && roleName !== 'system') return;
@@ -509,9 +579,13 @@ async function* renderMessage(
     const visible = role === 'assistant' ? stripOpenClawLogHintText(projection.text) : projection.text;
     const displayText = visible.replaceAll('[[audio_as_voice]]', '');
     // The optional recovery is a public text/Thinking projection, without file access.
-    const segments = failure?.restoredPartial
+    const segments: MessageSegment[] = failure?.restoredPartial
       ? [{ type: 'text' as const, text: displayText }]
-      : splitExportMedia(displayText);
+      : role === 'assistant'
+        ? splitSessionExportWebEmbeds(displayText).flatMap<MessageSegment>(segment =>
+            segment.type === 'embed' ? [segment] : splitExportMedia(segment.text),
+          )
+        : splitExportMedia(displayText);
     return { thinking: projection.thinking, segments };
   };
   const readBlockText = (block: RecordValue) => ['text', 'inputtext', 'outputtext'].includes(kind(block.type))
@@ -592,6 +666,10 @@ async function* renderMessage(
           ...media, label: preferred.label ?? media.label, filename: preferred.filename,
           mimeType: preferred.mimeType, kind: preferred.kind,
         } : media, undefined, segment.listMarker);
+      } else if (segment.type === 'embed') {
+        flushMedia();
+        hasMedia = true;
+        body.push(await renderWebEmbed(segment.embed, labels, renderHostedPreview));
       } else if (segment.text.trim()) {
         flushMedia();
         body.push(await renderMarkdown(segment.text, labels, renderDiagram, failure?.restoredPartial ? undefined : attachments));
@@ -648,7 +726,9 @@ async function* renderMessage(
       flushMedia();
       hasMedia = true;
       const surfaceKind = type === 'widget' ? 'widget' : type === 'mcpapp' ? 'mcp-app' : undefined;
-      body.push(renderSurfacePlaceholder(text(block.title, block.name), labels, surfaceKind));
+      const webpage = role === 'assistant' ? readSessionExportCanvasEmbed(block) : undefined;
+      body.push(webpage ? await renderWebEmbed(webpage, labels, renderHostedPreview)
+        : renderSurfacePlaceholder(text(block.title, block.name), labels, surfaceKind));
     }
   }
   await flushText();
@@ -662,13 +742,16 @@ async function* renderMessage(
 }
 
 export async function* renderSessionExportHtml(
-  { title, createdAt, language, renderDiagram, resolveAttachment, presentation }: {
+  { title, createdAt, language, renderDiagram, resolveAttachment, presentation, mcpAppBranding, renderHtmlPreview, renderHostedPreview }: {
     title: string;
     createdAt: number;
     language: 'zh' | 'en';
     renderDiagram?: SessionExportDiagramRender;
+    renderHtmlPreview?: SessionExportHtmlPreviewRender;
+    renderHostedPreview?: SessionExportHostedPreviewRender;
     resolveAttachment?: SessionExportAttachmentResolver;
     presentation?: Awaited<ReturnType<typeof inspectSessionExportHtml>>;
+    mcpAppBranding?: SessionExportMcpAppBranding;
   },
   messages: AsyncIterable<unknown>,
 ): AsyncGenerator<string> {
@@ -678,22 +761,47 @@ export async function* renderSessionExportHtml(
   const headerTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const messageTime = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' });
   const csp = `default-src 'none'; script-src '${sessionExportDisclosureScriptHash}'; style-src 'unsafe-inline'; ` +
-    "img-src data: file:; media-src data: file:; base-uri 'none'; form-action 'none'";
+    "img-src data: file:; media-src data: file:; font-src data:; base-uri 'none'; form-action 'none'";
   yield `<!doctype html>\n<html lang="${locale}"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer">` +
     `<title>${heading}</title><style>${sessionExportHtmlStyles}</style></head><body>\n` +
     `<header class="titlebar"><div class="titlebar-inner"><div class="titlebar-info"><h1>${heading}</h1>` +
-    `${timeTag(createdAt, headerTime)}</div>${renderSessionExportProcessToggle(labels)}` +
-    `</div></header><main class="chat" id="chat-content">\n`;
+    `${timeTag(createdAt, headerTime)}</div><div class="titlebar-actions">` +
+    renderSessionExportThemePicker(labels.themePicker, language) + renderSessionExportProcessToggle(labels) +
+    `</div></div></header><main class="chat" id="chat-content">\n`;
   const processParts: SessionExportProcessPart[] = [];
   let processChars = 0;
   let openProcess = false;
   let hasContent = false;
   let hasDisclosureControls = false;
   const markTextPreview = () => { hasDisclosureControls = true; };
-  function* flushProcessItems() {
-    yield* renderProcessItems(processParts, labels, markTextPreview);
+  function* closeProcess() {
+    if (!openProcess) return;
+    openProcess = false;
+    yield '</div></div></details>\n';
+  }
+  async function* flushProcessItems() {
+    for (const item of renderProcessItems(processParts, labels, markTextPreview)) {
+      if (typeof item !== 'string') {
+        yield* closeProcess();
+        const source = item.result?.surfaceResult?.kind === 'widget' && item.result.status === 'completed' &&
+          !item.result.body ? item.call?.surfaceCall?.htmlSource : undefined;
+        const preview = source ? await renderHtmlPreview?.(source) : undefined;
+        yield `<div class="timeline-surface">${renderInteractiveTool(item, labels, mcpAppBranding, preview)}</div>\n`;
+        continue;
+      }
+      if (!openProcess) {
+        hasDisclosureControls = true;
+        yield '<details class="process"><summary class="process-toggle">' +
+          `<span class="avatar process-avatar" aria-hidden="true">${assistantIcon}</span>` +
+          `<span class="process-trigger">${processIcon}<span class="process-label-closed">${labels.expandProcess}</span>` +
+          `<span class="process-label-open">${labels.collapseProcess}</span>${chevron}</span></summary>` +
+          '<div class="disclosure-content"><div class="process-items">\n';
+        openProcess = true;
+      }
+      yield item;
+    }
     processParts.length = 0;
     processChars = 0;
   }
@@ -706,20 +814,11 @@ export async function* renderSessionExportHtml(
     const compaction = readCompactionDisplay(row.__openclaw);
     const parts: AsyncIterable<HtmlPart> | readonly HtmlPart[] = compaction
       ? [{ kind: presentation?.compactions?.folds(index) ? 'process' : 'divider', html: renderSessionExportCompaction(compaction, language) }]
-      : renderMessage(row, labels, messageTime, includeError, renderDiagram, resolveAttachment);
+      : renderMessage(row, labels, messageTime, includeError, renderDiagram, resolveAttachment, renderHostedPreview);
     for await (const part of parts) {
       hasContent = true;
       if (part.kind === 'error') markTextPreview();
       if (part.kind === 'process' || part.kind === 'thinking' || part.kind === 'tool') {
-        if (!openProcess) {
-          hasDisclosureControls = true;
-          yield '<details class="process"><summary class="process-toggle">' +
-            `<span class="avatar process-avatar" aria-hidden="true">${assistantIcon}</span>` +
-            `<span class="process-trigger">${processIcon}<span class="process-label-closed">${labels.expandProcess}</span>` +
-            `<span class="process-label-open">${labels.collapseProcess}</span>${chevron}</span></summary>` +
-            '<div class="disclosure-content"><div class="process-items">\n';
-          openProcess = true;
-        }
         const size = part.kind === 'tool'
           ? part.body.length + (part.surfaceOutput?.length ?? 0) + (part.parameterChars ?? 0)
           : part.html.length;
@@ -733,18 +832,13 @@ export async function* renderSessionExportHtml(
         if (completesPair) yield* flushProcessItems();
         continue;
       }
-      if (openProcess) {
-        yield* flushProcessItems();
-        yield '</div></div></details>\n';
-        openProcess = false;
-      }
+      yield* flushProcessItems();
+      yield* closeProcess();
       yield part.html;
     }
   }
-  if (openProcess) {
-    yield* flushProcessItems();
-    yield '</div></div></details>\n';
-  }
+  yield* flushProcessItems();
+  yield* closeProcess();
   if (!hasContent) yield `<p class="empty">${labels.empty}</p>\n`;
   yield '</main>';
   if (hasDisclosureControls) yield `<script>${sessionExportDisclosureScript}</script>`;

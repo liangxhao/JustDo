@@ -1,6 +1,7 @@
+import type { SessionExportMcpAppBranding } from '../../../../shared/cowork/sessionExportMcpAppBranding';
 import type { LanguageType } from '../../../core/i18n';
 import type { SessionExportHistoryPage } from '../history';
-import { projectSessionExportMessage } from '../messages';
+import { isRecord, projectSessionExportMessage } from '../messages';
 import { type ExportRange, type ExportSpool, writeStagedExportFile } from '../spool';
 import { projectSessionExportAttachmentCompanions } from './attachmentCompanions';
 import {
@@ -11,6 +12,8 @@ import {
 import { hasSessionExportCompaction } from './compactionTimeline';
 import { inspectSessionExportHtml, renderSessionExportHtml, type SessionExportDiagramRender } from './document';
 import { hasIndexedSessionExportError } from './errorRows';
+import type { SessionExportHostedPreviewRender } from './hostedPagePreview';
+import type { SessionExportHtmlPreviewRender } from './htmlPreview';
 import { readSessionExportReset } from './reset';
 
 /** Read oldest pages first, holding only one serialized message across chunks. */
@@ -58,9 +61,12 @@ export async function writeSessionExportHtmlFile(options: {
   beforePublish?: () => Promise<void>;
   signal: AbortSignal;
   renderDiagram?: SessionExportDiagramRender;
+  renderHtmlPreview?: SessionExportHtmlPreviewRender;
+  renderHostedPreview?: SessionExportHostedPreviewRender;
   readAttachment?: SessionExportManagedMediaReader;
   readToolImage?: SessionExportToolImageReader;
   isWorkspaceCurrent?: () => boolean;
+  mcpAppBranding?: SessionExportMcpAppBranding;
   onWritingProgress?: (completed: number, total: number) => void;
 }): Promise<void> {
   const {
@@ -86,7 +92,7 @@ export async function writeSessionExportHtmlFile(options: {
       let indexErrors = false;
       let indexCompactions = false;
       let stagedRows = 0;
-      await readHistory(async messages => {
+      const history = await readHistory(async messages => {
         const offset = spool.offset;
         for (const message of messages) {
           signal.throwIfAborted();
@@ -99,6 +105,9 @@ export async function writeSessionExportHtmlFile(options: {
         if (spool.offset !== offset) pages.push({ offset, bytes: spool.offset - offset });
         stagedRows += messages.length;
       });
+      const branding = options.mcpAppBranding;
+      const mcpAppBranding = branding && branding.sessionKey === options.sessionKey &&
+        isRecord(history) && branding.nativeSessionId === history.runtimeSessionId ? branding : undefined;
       async function* renderStagedHtml() {
         const presentation = hasReset || indexErrors || indexCompactions
           ? await inspectSessionExportHtml(readHtmlMessages(spool, pages, signal), { indexErrors, indexCompactions })
@@ -108,7 +117,11 @@ export async function writeSessionExportHtmlFile(options: {
           readHtmlMessages(spool, pages, signal, skip), options.sessionKey,
         );
         yield* renderSessionExportHtml(
-          { ...session, language, renderDiagram, resolveAttachment: attachments.resolve, presentation },
+          {
+            ...session, language, renderDiagram, renderHtmlPreview: options.renderHtmlPreview,
+            renderHostedPreview: options.renderHostedPreview,
+            resolveAttachment: attachments.resolve, presentation, mcpAppBranding,
+          },
           onWritingProgress ? reportRenderedRows(messages, stagedRows - skip, onWritingProgress) : messages,
         );
       }

@@ -1,7 +1,7 @@
 import type { McpAppDiscovery } from '@shared/plugins/mcpApps';
 import { expect, test } from 'vitest';
 
-import { resolveMcpAppIcons, selectMcpAppIcon } from './icons';
+import { resolveMcpAppIcons, selectMcpAppIcon } from './mcpAppIcons';
 
 const serverIcons = [{ src: 'data:image/png;base64,c2VydmVy' }];
 const entryIcons = [{ src: 'data:image/png;base64,ZW50cnk=' }];

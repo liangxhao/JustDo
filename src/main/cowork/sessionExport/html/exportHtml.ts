@@ -1,10 +1,13 @@
 import type { AppPluginSnapshot } from '../../../../../plugins/sdk/app-plugin-sdk/contracts';
+import type { SessionExportMcpAppBranding } from '../../../../shared/cowork/sessionExportMcpAppBranding';
 import { getLanguage } from '../../../core/i18n';
 import type { SessionExportHistoryPage, SessionExportHistoryPageProjection, SessionExportSnapshotCheck } from '../history';
 import type { SessionExportManagedMediaReader, SessionExportToolImageReader } from './attachments';
 import { enrichSessionExportCompactions } from './historyCompactions';
 import { enrichSessionExportFailures } from './historyFailures';
+import { createSessionExportHostedPreview } from './hostedPagePreview';
 import { createSessionExportPresentationFilter } from './presentation';
+import type { SessionExportHostedPageReader } from './readHostedPage';
 import { createSessionExportDiagramRenderer } from './renderer';
 import { writeSessionExportHtmlFile } from './writeHtml';
 
@@ -24,12 +27,14 @@ export async function exportSessionHtml(options: {
   getAppPluginSnapshots: () => readonly AppPluginSnapshot[];
   readAttachment?: SessionExportManagedMediaReader;
   readToolImage: SessionExportToolImageReader;
+  readHostedPage?: SessionExportHostedPageReader;
   isWorkspaceCurrent?: () => boolean;
+  mcpAppBranding?: SessionExportMcpAppBranding;
   onWritingProgress?: (completed: number, total: number) => void;
 }): Promise<void> {
   const {
     destination, session, readHistory, assertCurrent, signal, applicationUrl,
-    getAppPluginSnapshots, readAttachment, readToolImage,
+    getAppPluginSnapshots, readAttachment, readToolImage, readHostedPage,
   } = options;
   const rendererOptions = { applicationUrl, signal, assertCurrent };
   const presentation = createSessionExportPresentationFilter({ ...rendererOptions, getAppPluginSnapshots });
@@ -48,7 +53,7 @@ export async function exportSessionHtml(options: {
         assertHtmlCurrent();
       }
     };
-  const diagrams = createSessionExportDiagramRenderer({ ...rendererOptions, assertCurrent: assertHtmlCurrent });
+  const renderer = createSessionExportDiagramRenderer({ ...rendererOptions, assertCurrent: assertHtmlCurrent });
   let verifySnapshot: SessionExportSnapshotCheck;
   try {
     await writeSessionExportHtmlFile({
@@ -60,7 +65,9 @@ export async function exportSessionHtml(options: {
         onPage,
         assertHtmlCurrent,
         async (messages, source) => {
-          const visible = await presentation.filterPage(messages);
+          const visible = await presentation.filterPage(messages, {
+            sessionKey: options.sessionKey, sessionId: source.sessionId,
+          });
           const withFailures = await enrichSessionExportFailures(visible, source);
           return enrichSessionExportCompactions(withFailures, source);
         },
@@ -69,14 +76,17 @@ export async function exportSessionHtml(options: {
       assertCurrent: assertHtmlCurrent,
       beforePublish: () => verifySnapshot(),
       signal,
-      renderDiagram: diagrams.renderDiagram,
+      renderDiagram: renderer.renderDiagram,
+      renderHtmlPreview: renderer.prepareHtmlPreview,
+      renderHostedPreview: readHostedPage && createSessionExportHostedPreview(readHostedPage, renderer, signal, assertHtmlCurrent),
       readAttachment: readAttachment && guardRead(readAttachment),
       readToolImage: guardRead(readToolImage),
       isWorkspaceCurrent: options.isWorkspaceCurrent,
+      mcpAppBranding: options.mcpAppBranding,
       onWritingProgress: options.onWritingProgress,
     });
   } finally {
     presentation.close();
-    diagrams.close();
+    renderer.close();
   }
 }

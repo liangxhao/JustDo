@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const midnight: ThemeDefinition = {
   meta: {
     id: 'midnight',
     name: '午夜深蓝',
+    nameEn: 'Midnight',
     description: '深邃冷调的默认暗色主题',
     appearance: 'dark',
     preview: ['#0f172a', '#3b82f6', '#60a5fa', '#14b8a6'],

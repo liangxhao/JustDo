@@ -2,6 +2,7 @@ import {
   type McpUiHostContext,
   McpUiHostContextSchema,
 } from '@modelcontextprotocol/ext-apps/app-bridge';
+import { resolveMcpAppIcons } from '@shared/plugins/mcpAppIcons';
 import type {
   McpAppContentIdentity,
   McpAppContentReference,
@@ -31,7 +32,6 @@ import { presentationTargetVisible } from '../presentation-documents';
 import { createMcpAppBridge } from './bridge';
 import { prepareMcpAppDownload } from './download';
 import { MCP_APP_ICON_STYLE, renderMcpAppIcon } from './icon';
-import { resolveMcpAppIcons } from './icons';
 import { MCP_APP_LOADING_STYLE, renderMcpAppLoading } from './loading';
 import { connectAppContent, isRecoveredAppPreview, readRecoveredAppContent } from './plugin-content';
 import { McpAppFrameTransport } from './transport';

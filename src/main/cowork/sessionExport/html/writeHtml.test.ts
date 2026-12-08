@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { enrichSessionExportFailures } from './historyFailures';
@@ -113,6 +114,53 @@ test('groups commentary and one tool disclosure across two HTML history pages', 
   expect(exported.match(/<details class="process-item">/gu)).toHaveLength(1);
   expect(exported).toMatch(/class="process-commentary"[\s\S]*先检查输入[\s\S]*匹配的工具参数[\s\S]*匹配的工具结果[\s\S]*最终答复/u);
   expect(exported).toContain('aria-label="错误"');
+});
+
+test('folds the compaction before a visible delivery mirror across HTML history pages', async () => {
+  const compacted = {
+    role: 'system',
+    __openclaw: { kind: 'compaction', tokensBefore: 12_000, tokensAfter: 4_000, summary: 'Preserved decisions' },
+  };
+  const reply = {
+    role: 'assistant', content: 'Final answer', provider: 'openclaw', model: 'delivery-mirror',
+    openclawDeliveryMirror: { kind: 'channel-final', sourceMessageId: 'source-reply' },
+  };
+  await writeSessionExportHtmlFile({
+    destination, session, language: 'en', signal, assertCurrent: () => {},
+    readHistory: async onPage => {
+      await onPage([reply, { role: 'system', __openclaw: { kind: 'compaction' } }]);
+      await onPage([
+        earlier,
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'Checking the result' }] },
+        compacted,
+      ]);
+    },
+  });
+
+  const { window } = new JSDOM(await fs.readFile(destination, 'utf8'));
+  try {
+    const { document } = window;
+    const process = document.querySelector<HTMLDetailsElement>('main > details.process')!;
+    const [beforeReply, afterReply] = document.querySelectorAll('.compaction-divider');
+    expect(beforeReply.closest('details.process')).toBe(process);
+    expect(afterReply.closest('details.process')).toBeNull();
+    expect(process.textContent).toContain('Checking the result');
+    expect(document.querySelector('main > .message.assistant .bubble')?.textContent).toContain(reply.content);
+
+    const summary = beforeReply.querySelector<HTMLDetailsElement>('details.compaction-details')!;
+    const toggle = process.querySelector('summary')!;
+    expect(process.open).toBe(false);
+    toggle.click();
+    expect(process.open).toBe(true);
+    expect(summary.open).toBe(false);
+    summary.querySelector('summary')!.click();
+    expect(summary.open).toBe(true);
+    expect(summary.querySelector('.compaction-summary')?.textContent).toBe('Preserved decisions');
+    toggle.click();
+    expect(process.open).toBe(false);
+  } finally {
+    window.close();
+  }
 });
 
 test('places a diagnostic after its last staged source and only reuses a covering receipt from the same run', async () => {

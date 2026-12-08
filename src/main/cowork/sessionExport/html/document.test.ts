@@ -2,6 +2,7 @@
 import { expect, test, vi } from 'vitest';
 
 import { PRODUCT_NAME } from '../../../../shared/productMetadata';
+import { allThemes } from '../../../../shared/theme/presets';
 import type { SessionExportAttachmentResolver } from './attachments';
 import { sessionExportDisclosureScript, sessionExportDisclosureScriptHash } from './disclosure';
 import { renderSessionExportHtml } from './document';
@@ -14,6 +15,16 @@ async function exportDocument(rows: readonly unknown[], resolveAttachment?: Sess
   }, messages()));
   return new DOMParser().parseFromString(output.join(''), 'text/html');
 }
+
+test('defaults to Classic Light and offers all desktop palettes without disclosure scripts', async () => {
+  const doc = await exportDocument([]);
+
+  const picker = doc.querySelector<HTMLSelectElement>('header #export-theme')!;
+  expect(picker.value).toBe('classic-light');
+  expect(new Map([...picker.options].map(option => [option.value, option.text])))
+    .toEqual(new Map(allThemes.map(({ meta }) => [meta.id, meta.name])));
+  expect(doc.querySelector('script')).toBeNull();
+});
 
 test('uses the desktop message footer labels for users and recorded assistant models', async () => {
   const timestamp = 1_736_218_400_000;

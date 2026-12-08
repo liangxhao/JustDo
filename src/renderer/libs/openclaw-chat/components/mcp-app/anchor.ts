@@ -1,3 +1,4 @@
+import { resolveMcpAppIcons } from '@shared/plugins/mcpAppIcons';
 import type { McpAppContentReference } from '@shared/plugins/mcpAppReferences';
 import { McpAppEvent, type McpAppPreview } from '@shared/plugins/mcpApps';
 import { html, LitElement, nothing, type PropertyValues, svg } from 'lit';
@@ -9,7 +10,6 @@ import type { McpAppSession } from '../../gateway/mcp-app/mcp-app-session';
 import { isNativeAppReference } from '../../pipeline/native-app-reference';
 import { isNativeMcpAppPreview, readNativeMcpAppIdentity } from '../../pipeline/native-mcp-app';
 import { MCP_APP_ICON_STYLE, renderMcpAppIcon } from './icon';
-import { resolveMcpAppIcons } from './icons';
 import { MCP_APP_LOADING_STYLE, renderMcpAppLoading } from './loading';
 import { restoreAppReference } from './plugin-content';
 import { getMcpAppPresentations, type McpAppPresentation } from './presentations';

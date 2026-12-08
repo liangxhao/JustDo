@@ -18,9 +18,11 @@ import {
   registerBrowserProxySession,
   unregisterBrowserProxySession,
 } from '../network/systemProxyPreference';
-import { isBlockedBrowserMetadataHost } from './browserPanelSecurity';
+import { isBlockedWebpageEmbedHost } from './browserPanelSecurity';
 import { buildApplicationContentSecurityPolicy } from './renderer/applicationContentSecurityPolicy';
 import { createBrowserSessionWebpageGuests } from './webpageBrowserGuest';
+
+export { isBlockedWebpageEmbedHost } from './browserPanelSecurity';
 
 type ProxyCredentials = ReturnType<typeof getBrowserProxyCredentials>;
 
@@ -65,41 +67,6 @@ const FORBIDDEN_HOSTED_HEADERS = new Set([
   'origin',
   'referer',
 ]);
-
-/** DNS results are checked with the same rule as literal URLs, including mapped IPv4. */
-export function isBlockedWebpageEmbedHost(value: string): boolean {
-  let hostname = value
-    .toLowerCase()
-    .replace(/^\[|\]$/gu, '')
-    .replace(/\.$/u, '');
-  if (isIP(hostname) === 6) hostname = new URL(`http://[${hostname}]/`).hostname.slice(1, -1);
-  if (
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    hostname === 'localhost.localdomain' ||
-    hostname === '::' ||
-    hostname === '::1' ||
-    isBlockedBrowserMetadataHost(hostname)
-  )
-    return true;
-  if (isIP(hostname) === 4) {
-    const first = Number(hostname.split('.')[0]);
-    return first === 0 || first === 127;
-  }
-  if (hostname.startsWith('::ffff:')) {
-    const suffix = hostname.slice('::ffff:'.length);
-    if (isIP(suffix) === 4) return isBlockedWebpageEmbedHost(suffix);
-    const halves = suffix.split(':');
-    if (halves.length === 2 && halves.every(part => /^[\da-f]{1,4}$/u.test(part))) {
-      const address =
-        ((Number.parseInt(halves[0], 16) << 16) | Number.parseInt(halves[1], 16)) >>> 0;
-      return isBlockedWebpageEmbedHost(
-        [address >>> 24, (address >>> 16) & 255, (address >>> 8) & 255, address & 255].join('.'),
-      );
-    }
-  }
-  return false;
-}
 
 /** Remote DNS is usable only when Chromium has no direct/fallback route. */
 export function hasProxyOnlyWebpageRoute(value: string): boolean {

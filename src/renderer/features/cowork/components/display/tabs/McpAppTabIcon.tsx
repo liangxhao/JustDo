@@ -1,4 +1,5 @@
 import { Squares2X2Icon } from '@heroicons/react/24/outline';
+import { resolveMcpAppIcons } from '@shared/plugins/mcpAppIcons';
 import type {
   McpAppDiscovery,
   McpAppIcon as AppIcon,
@@ -6,7 +7,6 @@ import type {
 } from '@shared/plugins/mcpApps';
 import { useCallback, useContext, useSyncExternalStore } from 'react';
 
-import { resolveMcpAppIcons } from '@/libs/openclaw-chat/components/mcp-app/icons';
 import type { McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
 import { readNativeMcpAppIdentity } from '@/libs/openclaw-chat/pipeline/native-mcp-app';
 

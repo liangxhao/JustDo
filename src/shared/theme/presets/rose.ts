@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const rose: ThemeDefinition = {
   meta: {
     id: 'rose',
     name: '玫瑰暗红',
+    nameEn: 'Rose',
     description: '温暖深沉的玫瑰红暗色主题',
     appearance: 'dark',
     preview: ['#1a0a10', '#f43f5e', '#fb7185', '#f0abfc'],

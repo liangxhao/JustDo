@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const paper: ThemeDefinition = {
   meta: {
     id: 'paper',
     name: '纸墨素白',
+    nameEn: 'Paper',
     description: '极简纸质感主题，专注阅读与书写',
     appearance: 'light',
     preview: ['#fafaf9', '#18181b', '#71717a', '#a1a1aa'],

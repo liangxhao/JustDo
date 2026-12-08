@@ -150,7 +150,7 @@ Main 的 `core/i18n.ts` 保留同一个语言状态与翻译、跨语言匹配�
 网页授权、外部协议、浏览器资料导入与页面菜单的文案归 `main/core/translations/browserTranslations.ts`，
 浏览器消费者仍通过原翻译服务读取，不另建语言状态。
 
-主题生命周期服务位于 `renderer/theme/themeService.ts`，与主题定义、解析和 CSS 引擎同域。入口直接导入该模块，不经主题聚合入口反向导出；`rendererPreferences` 完成水合后再加载 App 和主题消费者，保持每个 Renderer 的单例与原有初始化时序。
+主题生命周期服务位于 `renderer/theme/themeService.ts`，与浏览器主题解析和 CSS 引擎同域。内置配色数据位于 `shared/theme/`，供桌面与 HTML 会话导出共用。入口直接导入主题服务，不经主题聚合入口反向导出；`rendererPreferences` 完成水合后再加载 App 和主题消费者，保持每个 Renderer 的单例与原有初始化时序。
 
 定时任务字典仅包含调度、任务表单和结果收件箱，插件管理文案归 `pluginsTranslations`；文件树与文件编辑归 `filePreviewTranslations`，侧栏与标签组合归 `workspaceDisplayTranslations`，终端归 `terminalTranslations`。聊天、侧聊和审批文案归 `chatTranslations`，通用设置、执行配置、沙箱与引擎端口归 `settingsTranslations`。
 

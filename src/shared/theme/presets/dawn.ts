@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const dawn: ThemeDefinition = {
   meta: {
     id: 'dawn',
     name: '晨光蓝白',
+    nameEn: 'Dawn',
     description: '明亮通透的蓝白色默认主题，清爽舒适',
     appearance: 'light',
     preview: ['#f8fafc', '#3b82f6', '#60a5fa', '#14b8a6'],

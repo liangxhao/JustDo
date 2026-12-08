@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const mocha: ThemeDefinition = {
   meta: {
     id: 'mocha',
     name: '摩卡棕黑',
+    nameEn: 'Mocha',
     description: '醇厚温暖的咖啡色暗色主题',
     appearance: 'dark',
     preview: ['#1a1210', '#d97706', '#f59e0b', '#a78bfa'],

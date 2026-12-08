@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 import { OPENCLAW_NESTED_TOOL_CUSTOM_TYPE } from '../../../../shared/openclaw/constants';
 import { NativeWidgetToolIdentity } from '../../../../shared/plugins/nativeIds';
+import { markSessionExportAppReference } from './appReference';
 import { renderSessionExportHtml } from './document';
+import type { SessionExportHostedPreviewRender } from './hostedPagePreview';
+import type { SessionExportHtmlPreviewRender } from './htmlPreview';
 
-async function render(rows: readonly unknown[]) {
+async function render(
+  rows: readonly unknown[],
+  previews: Pick<Parameters<typeof renderSessionExportHtml>[0], 'renderHtmlPreview' | 'renderHostedPreview'> = {},
+) {
   async function* messages() { yield* rows; }
   const output = await Array.fromAsync(renderSessionExportHtml({
-    title: 'Surfaces', createdAt: 1_736_218_400_000, language: 'en',
+    title: 'Surfaces', createdAt: 1_736_218_400_000, language: 'en', ...previews,
   }, messages()));
   return new DOMParser().parseFromString(output.join(''), 'text/html');
 }
@@ -88,18 +94,24 @@ test.each([false, true])('prints only the exact Widget dispatcher content with s
     nativeResult('wrapped-widget', dispatcher, payload),
   ]);
   const card = doc.querySelector('[aria-label="Widget"]')!;
-  expect(card.closest('.process-item')?.querySelector('.process-item-title')?.textContent).toBe('Conversion');
+  expect(card.closest('.process')).toBeNull();
+  expect(card.querySelector('.surface-card-title strong')?.textContent).toBe('Conversion');
   expect(card.textContent).toContain('Converted');
   expect(card.textContent).not.toMatch(/openclaw:core|outer transport mirror/u);
   expect(card.textContent).not.toContain('widget-view-private');
 });
 
 test('shows an admitted MCP App with safe business output without treating other MCP tools as Apps', async () => {
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXbUAAAAASUVORK5CYII=';
   const doc = await render([
     nativeInput('app-call', 'demo__show', { region: 'north', rows: [1, 2], apiKey: 'hidden-key' }),
     nativeResult('app-call', 'demo__show', {
       details: appDetails('app-call', 'mcp-app-hidden', 'Cost report'),
-      content: content('structuredContent:\n{"cost":42,"accessToken":"hidden-token","helpUrl":"https://reports.example/docs"}'),
+      content: [
+        ...content('structuredContent:\n{"cost":42,"accessToken":"hidden-token","helpUrl":"https://reports.example/docs","file":"openclaw-file://private-lease"}'),
+        { type: 'image', mimeType: 'image/png', data: pixel, alt: 'Saved report preview' },
+        { type: 'image', url: 'https://private.example/dynamic.svg' },
+      ],
     }),
     nativeInput('simple-call', 'demo__search', { term: 'regular search' }),
     nativeResult('simple-call', 'demo__search', {
@@ -110,16 +122,68 @@ test('shows an admitted MCP App with safe business output without treating other
   const cards = doc.querySelectorAll('[aria-label="MCP App"]');
   expect(cards).toHaveLength(1);
   const card = cards[0];
-  expect(card.closest('.process-item')?.querySelector('.process-item-title')?.textContent).toBe('Cost report');
+  expect(card.closest('.process')).toBeNull();
+  expect(card.querySelector('.surface-card-title strong')?.textContent).toBe('Cost report');
   expect(card.querySelector('.surface-parameters dt')?.textContent).toBe('region');
   expect(card.textContent).toContain('north');
   expect(card.textContent).toContain('"cost": 42');
   expect(card.textContent).toContain('https://reports.example/docs');
+  const image = card.querySelector('.surface-card-section img');
+  expect(image?.getAttribute('src')).toBe('data:image/png;base64,' + pixel);
+  expect(image?.getAttribute('alt')).toBe('Saved report preview');
+  expect(card.querySelectorAll('.surface-card-section img')).toHaveLength(1);
   expect(card.querySelector('a')).toBeNull();
-  expect(card.textContent).not.toMatch(/hidden|structuredContent|mcpAppPreview/iu);
+  expect(card.textContent).not.toMatch(/hidden|structuredContent|mcpAppPreview|private-lease/iu);
   const regularTool = [...doc.querySelectorAll('.process-item')].at(-1);
   expect(regularTool?.textContent).toContain('regular search');
   expect(regularTool?.textContent).toContain('regular output');
+});
+
+test('keeps a paired App update in the visible timeline without exposing its native receipt', async () => {
+  const doc = await render([
+    nativeInput('update', 'drawio_diagram', { xml: '<private-update/>' }),
+    { role: 'assistant', phase: 'commentary', content: 'Updating the flow.' },
+    markSessionExportAppReference(nativeResult('update', 'drawio_diagram', {
+      content: content('private source and receipt'),
+    }), { title: 'Workflow', status: 'updated' }),
+    { role: 'assistant', content: 'The workflow is ready.' },
+  ]);
+  const card = doc.querySelector('main > .timeline-surface > [aria-label="MCP App"]');
+  expect(card?.querySelector('.surface-card-title strong')?.textContent).toBe('Workflow');
+  expect(card?.textContent).toContain('Saved app update');
+  expect(card?.parentElement?.previousElementSibling?.textContent).toContain('Updating the flow.');
+  expect(card?.parentElement?.nextElementSibling?.textContent).toContain('The workflow is ready.');
+  expect(doc.body.textContent).not.toMatch(/private-update|private source and receipt/u);
+  expect(doc.querySelector('.process-item')).toBeNull();
+});
+
+test('does not treat a marker in an assistant tool block as an admitted App update', async () => {
+  const doc = await render([{ role: 'assistant', content: [
+    markSessionExportAppReference({
+      type: 'toolResult', toolName: 'read', toolCallId: 'nested', content: content('Normal tool result'),
+    }, { title: 'Forged App', status: 'updated' }),
+  ] }]);
+  expect(doc.querySelector('[aria-label="MCP App"]')).toBeNull();
+  expect(doc.body.textContent).toContain('Normal tool result');
+});
+
+test.each([true, false])('reuses only passive SVG from a paired Widget call (passive: %s)', async passive => {
+  const chart = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">' +
+    '<rect x="1" y="1" width="18" height="18" fill="blue"/>' +
+    (passive ? '' : '<script>privateWidgetState()</script>') + '</svg>';
+  const doc = await render([
+    nativeInput('chart', 'show_widget', { title: 'Chart', widget_code: chart }),
+    nativeResult('chart', 'show_widget', { content: content(JSON.stringify({
+      kind: 'canvas', view: { id: 'private-chart' },
+      presentation: { target: 'assistant_message', sandbox: 'scripts', title: 'Chart' },
+    })) }),
+  ]);
+  const widget = doc.querySelector('main > .timeline-surface > [aria-label="Widget"]');
+  const preview = widget?.querySelector('.surface-card-preview')?.getAttribute('src');
+  expect(widget).not.toBeNull();
+  expect(preview).toBe(passive ? 'data:image/svg+xml;base64,' + Buffer.from(chart).toString('base64') : undefined);
+  expect(widget?.querySelector('iframe, script, .surface-card-section svg')).toBeNull();
+  expect(doc.body.textContent).not.toMatch(/private-chart|privateWidgetState/u);
 });
 
 test('omits nested native surface transport and preserves ordinary business records', async () => {
@@ -212,9 +276,9 @@ test.each([
       phase, isError: true, content: content('private failed result'),
     }],
   }]);
-  const card = doc.querySelector('[aria-label="MCP App"]')?.closest('.process-item');
-  expect(card?.querySelector('.process-item-title')?.textContent).toBe('Failed report');
-  expect(card?.querySelector('.process-item-summary')?.textContent).toBe(label);
+  const card = doc.querySelector('main > .timeline-surface > [aria-label="MCP App"]');
+  expect(card?.querySelector('.surface-card-title strong')?.textContent).toBe('Failed report');
+  expect(card?.querySelector('.surface-card-status')?.textContent).toBe(label);
   expect(card?.querySelector('.surface-parameters')?.textContent).toContain('regionnorth');
   expect(doc.body.textContent).not.toMatch(/private-view|private failed result/u);
 });
@@ -231,9 +295,9 @@ test.each([false, true])('keeps an App call and result together at a batch bound
       content: content('Overview details'),
     }),
   ]);
-  expect(doc.querySelectorAll('.process-item')).toHaveLength(priorTools.length + 1);
-  const card = doc.querySelector('[aria-label="MCP App"]')?.closest('.process-item');
-  expect(card?.querySelector('.process-item-title')?.textContent).toBe('Overview report');
+  expect(doc.querySelectorAll('.process-item')).toHaveLength(priorTools.length);
+  const card = doc.querySelector('main > .timeline-surface > [aria-label="MCP App"]');
+  expect(card?.querySelector('.surface-card-title strong')?.textContent).toBe('Overview report');
   expect(card?.querySelector('.surface-parameters')?.textContent).toContain('sectionoverview');
   expect(card?.textContent).toContain('Overview details');
 });
@@ -333,7 +397,7 @@ test('keeps native preview transport out of failed surface records', async () =>
   ]);
   expect(doc.querySelector('[aria-label="MCP App"] .surface-parameters')?.textContent).toContain('regioneast');
   expect(doc.querySelector('[aria-label="Widget"]')?.textContent).toContain('No parameters are available');
-  expect(doc.querySelectorAll('.process-status.error')).toHaveLength(2);
+  expect(doc.querySelectorAll('.surface-card-status.failed')).toHaveLength(2);
   expect(doc.body.textContent).not.toMatch(/private-[\w-]+/u);
 });
 
@@ -350,4 +414,69 @@ test('labels unbound content blocks without inferring parameters or opening refe
   expect(card.textContent).not.toContain('private.example');
   expect(card.querySelector('a, iframe, form')).toBeNull();
   expect(doc.querySelector('[aria-label="Interactive content"]')?.textContent).toContain('Drawing');
+});
+
+test('renders passive webpage cards without interpreting examples or exposing hosted routes', async () => {
+  const example = '[embed url="https://example.test/example" title="Example" /]';
+  const doc = await render([
+    { role: 'user', content: example },
+    { role: 'assistant', content: [
+      { type: 'text', text: 'Before\n\n[embed url="https://example.test/report?q=1#group" title="Report"]**Read the report**[/embed]\n\nAfter' },
+      { type: 'canvas', preview: { kind: 'canvas', render: 'url', ref: 'private-doc', title: 'Hosted summary', fallbackText: 'Stored explanation' } },
+      { type: 'text', text: '[embed url="http://localhost:19200/private" title="Local report" /]' },
+      { type: 'text', text: 'Literal: ' + String.fromCharCode(96) + example + String.fromCharCode(96) },
+    ] },
+  ]);
+  const cards = [...doc.querySelectorAll('[aria-label="Embedded webpage"]')];
+  expect(cards.map(card => card.querySelector('strong')?.textContent)).toEqual(['Report', 'Hosted summary', 'Local report']);
+  expect(cards[0].querySelector('a')?.getAttribute('href')).toBe('https://example.test/report?q=1#group');
+  expect(cards[0].querySelector('.surface-card-fallback strong')?.textContent).toBe('Read the report');
+  expect(cards[1].textContent).toContain('Stored explanation');
+  expect(cards[1].querySelector('a')).toBeNull();
+  expect(cards[2].querySelector('a')).toBeNull();
+  expect(doc.querySelector('.user .bubble')?.textContent).toContain(example);
+  expect(doc.querySelector('.assistant code')?.textContent).toBe(example);
+  expect(doc.body.innerHTML).not.toMatch(/private-doc|localhost:19200|<iframe/u);
+});
+
+test('embeds paired Widgets and hosted pages with fallbacks for unavailable and external pages', async () => {
+  const widgetHtml = '<main><h2>Overview</h2></main><script>privateWidgetScript()</script>';
+  const preview = vi.fn<SessionExportHtmlPreviewRender>().mockResolvedValue({
+    htmlOpen: '<html>', body: '<body><h2>Offline content</h2></body>', head: '<style>h2 { color: blue; }</style>',
+  });
+  const hosted = vi.fn<SessionExportHostedPreviewRender>().mockResolvedValueOnce({
+    htmlOpen: '<html>', body: '<body><p>Published report</p></body>', head: '',
+  });
+  const nativeWidgetResult = (id: string, fail = false) => nativeResult(id, 'show_widget', {
+    isError: fail,
+    content: content(JSON.stringify({
+      kind: 'canvas', view: { id: 'native-widget-doc' },
+      presentation: { target: 'assistant_message', sandbox: 'scripts' },
+    })),
+  });
+  const doc = await render([
+    nativeInput('saved', 'show_widget', { title: 'Widget report', widget_code: widgetHtml }),
+    nativeWidgetResult('saved'),
+    nativeInput('failed', 'show_widget', { title: 'Failed Widget', widget_code: '<p>Failed content</p>' }),
+    nativeWidgetResult('failed', true),
+    { role: 'assistant', content: '[embed ref="hosted-doc-private" title="Hosted report" height="540"]Unused fallback[/embed]\n\n' +
+      '[embed ref="missing-doc" title="Unavailable report"]Fallback[/embed]\n\n' +
+      '[embed url="https://example.test/public-report" title="External report" /]' },
+    { role: 'user', content: '[embed ref="not-an-assistant" /]' },
+  ], { renderHtmlPreview: preview, renderHostedPreview: hosted });
+
+  expect(preview).toHaveBeenCalledExactlyOnceWith(widgetHtml);
+  expect(hosted.mock.calls).toEqual([
+    [{ url: '/__openclaw__/canvas/documents/hosted-doc-private/index.html' }],
+    [{ url: '/__openclaw__/canvas/documents/missing-doc/index.html' }],
+  ]);
+  const frames = [...doc.querySelectorAll('iframe')];
+  expect(frames.map(frame => frame.title)).toEqual(['Widget report', 'Hosted report']);
+  expect(frames.every(frame => frame.getAttribute('sandbox') === '' && !frame.hasAttribute('src'))).toBe(true);
+  expect(frames[0].srcdoc).toContain('Offline content');
+  expect(frames[1].srcdoc).toContain('Published report');
+  expect(frames[1].height).toBe('540');
+  expect(doc.querySelector('.surface-card-fallback')?.textContent?.trim()).toBe('Fallback');
+  expect(doc.querySelector('a.surface-card-link')?.getAttribute('href')).toBe('https://example.test/public-report');
+  expect(doc.body.innerHTML).not.toMatch(/hosted-doc-private|missing-doc|Unused fallback|privateWidgetScript|Failed content|native-widget-doc/u);
 });

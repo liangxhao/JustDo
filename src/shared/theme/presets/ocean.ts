@@ -1,10 +1,11 @@
-import type { ThemeDefinition } from '@/theme/themes/types';
-import { SHARED_TOKENS } from '@/theme/tokens/shared';
+import { SHARED_TOKENS } from '../tokens/defaults';
+import type { ThemeDefinition } from './types';
 
 export const ocean: ThemeDefinition = {
   meta: {
     id: 'ocean',
     name: '深海蓝黑',
+    nameEn: 'Ocean',
     description: '深海般沉稳的蓝黑暗色主题',
     appearance: 'dark',
     preview: ['#0c1222', '#0ea5e9', '#38bdf8', '#2dd4bf'],

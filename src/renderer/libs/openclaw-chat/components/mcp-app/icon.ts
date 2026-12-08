@@ -1,7 +1,6 @@
+import { selectMcpAppIcon } from '@shared/plugins/mcpAppIcons';
 import type { McpAppIcon } from '@shared/plugins/mcpApps';
 import { html, svg } from 'lit';
-
-import { selectMcpAppIcon } from './icons';
 
 export const MCP_APP_ICON_STYLE = `
   .icon-variant{display:flex;width:var(--app-icon-size,16px);height:var(--app-icon-size,16px)}
