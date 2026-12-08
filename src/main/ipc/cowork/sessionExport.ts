@@ -2,21 +2,26 @@ import path from 'node:path';
 
 import { app, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 
+import type { AppPluginSnapshot } from '../../../../plugins/sdk/app-plugin-sdk/contracts';
 import {
-  buildSessionExportFileName,
   CoworkSessionExportFailure,
+  CoworkSessionExportFormat,
   type CoworkSessionExportInput,
   CoworkSessionExportIpc,
+  type CoworkSessionExportProgress,
+  type CoworkSessionExportProgressEvent,
   type CoworkSessionExportResult,
+  CoworkSessionExportStage,
 } from '../../../shared/cowork/sessionExport';
 import { buildCoworkSessionKey } from '../../../shared/cowork/sessionKey';
 import { t } from '../../core/i18n';
 import { getWorkspaceDialogOwner } from '../../core/window/workspaceWindowManager';
-import { writeSessionExportFile } from '../../cowork/sessions/sessionExportFile';
 import {
-  readSessionExportHistory,
+  exportSessionToFile,
+  type SessionExportAttachmentReader,
   SessionExportHistoryError,
-} from '../../cowork/sessions/sessionExportHistory';
+} from '../../cowork/sessionExport/exportSession';
+import { buildSessionExportFileName } from '../../cowork/sessionExport/fileName';
 import type { CoworkSession } from '../../data/coworkStore';
 import type { OpenClawRuntimeAdapter } from '../../engine';
 
@@ -24,16 +29,21 @@ type Dependencies = {
   isAllowedSender: (event: IpcMainInvokeEvent) => boolean;
   getSession: (sessionId: string) => CoworkSession | undefined | null;
   getRuntime: () => Pick<OpenClawRuntimeAdapter, 'getGatewayClient' | 'getGatewayClientGeneration' | 'getAutomaticErrorRetryActivity'> | null;
+  getAppPluginSnapshots: () => readonly AppPluginSnapshot[];
+  readAttachment?: SessionExportAttachmentReader;
   isExternalSessionExecuting: (sessionId: string) => boolean;
 };
 
+const PROGRESS_INTERVAL_MS = 100;
+
 function parseInput(value: unknown): CoworkSessionExportInput | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const { sessionId, includeRawData } = value as Partial<CoworkSessionExportInput>;
-  if (
-    typeof sessionId === 'string' && sessionId && sessionId.length <= 512 &&
-    sessionId === sessionId.trim() && typeof includeRawData === 'boolean'
-  ) {
+  const { sessionId, format, includeRawData } = value as Record<string, unknown>;
+  if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512 ||
+    sessionId !== sessionId.trim()) return;
+  if (format === CoworkSessionExportFormat.Html) return { sessionId, format };
+  if ((format === undefined || format === CoworkSessionExportFormat.Json) &&
+    typeof includeRawData === 'boolean') {
     return { sessionId, includeRawData };
   }
 }
@@ -55,17 +65,41 @@ export function registerCoworkSessionExport({
   isAllowedSender,
   getSession,
   getRuntime,
+  getAppPluginSnapshots,
+  readAttachment,
   isExternalSessionExecuting,
 }: Dependencies): void {
   const exporting = new Set<number>();
   ipcMain.handle(CoworkSessionExportIpc.Export, async (event, value: unknown): Promise<CoworkSessionExportResult> => {
     const input = parseInput(value);
-    const { sender } = event;
+    const { sender, senderFrame } = event;
     if (!input || !isAllowedSender(event) || exporting.has(sender.id))
       return { success: false, reason: CoworkSessionExportFailure.Unavailable };
 
     const controller = new AbortController();
     const destroyed = () => controller.abort();
+    const progressId = (value as Record<string, unknown>).requestId;
+    let lastProgress: CoworkSessionExportProgress | undefined;
+    let lastProgressTime = 0;
+    const reportProgress = typeof progressId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/u.test(progressId)
+      ? (progress: CoworkSessionExportProgress) => {
+        try {
+          if (controller.signal.aborted || !senderFrame || sender.isDestroyed() ||
+            event.senderFrame !== senderFrame || !isAllowedSender(event)) return;
+          const now = Date.now();
+          if (lastProgress?.stage === progress.stage && lastProgress.total === progress.total) {
+            if (lastProgress.completed === progress.completed) return;
+            if (progress.completed !== progress.total && now - lastProgressTime < PROGRESS_INTERVAL_MS) return;
+          }
+          const payload: CoworkSessionExportProgressEvent = { requestId: progressId, ...progress };
+          senderFrame.send(CoworkSessionExportIpc.Progress, payload);
+          lastProgress = progress;
+          lastProgressTime = now;
+        } catch {
+          // Progress is advisory and can lose its target while a file operation is ending.
+        }
+      }
+      : undefined;
     exporting.add(sender.id);
     sender.once('destroyed', destroyed);
     try {
@@ -76,6 +110,8 @@ export function registerCoworkSessionExport({
       if (!session || !binding || !runtime || !client)
         return { success: false, reason: CoworkSessionExportFailure.Unavailable };
       const generation = runtime.getGatewayClientGeneration();
+      const html = input.format === CoworkSessionExportFormat.Html;
+      const workspaceCwd = session.cwd;
       const assertCurrent = () => {
         controller.signal.throwIfAborted();
         const current = getSession(input.sessionId);
@@ -92,8 +128,10 @@ export function registerCoworkSessionExport({
       const owner = getWorkspaceDialogOwner(sender);
       const options = {
         title: t('sessionExportMain'),
-        defaultPath: path.join(app.getPath('downloads'), buildSessionExportFileName(session.title)),
-        filters: [{ name: 'JSON', extensions: ['json'] }],
+        defaultPath: path.join(app.getPath('downloads'), html
+          ? buildSessionExportFileName(session.title, CoworkSessionExportFormat.Html)
+          : buildSessionExportFileName(session.title)),
+        filters: html ? [{ name: 'HTML', extensions: ['html'] }] : [{ name: 'JSON', extensions: ['json'] }],
       };
       const result = owner
         ? await dialog.showSaveDialog(owner, options)
@@ -101,36 +139,21 @@ export function registerCoworkSessionExport({
       if (result.canceled || !result.filePath || controller.signal.aborted)
         return { success: true, canceled: true };
 
-      await writeSessionExportFile({
+      const { signal } = controller;
+      reportProgress?.({ stage: CoworkSessionExportStage.ReadingHistory });
+      await exportSessionToFile({
         destination: result.filePath,
-        document: {
-          session,
-          sessionKey: binding.sessionKey,
-          includeRawData: input.includeRawData,
-          model: session.modelRef,
-        },
-        readHistory: onPage => readSessionExportHistory({
-          ...binding,
-          signal: controller.signal,
-          onPage,
-          request: async (method, params) => {
-            assertCurrent();
-            let response;
-            try {
-              response = await client.request<unknown>(method, params, {
-                timeoutMs: 30_000,
-                signal: controller.signal,
-              });
-            } catch (error) {
-              assertCurrent();
-              throw error;
-            }
-            assertCurrent();
-            return response;
-          },
-        }),
+        session,
+        input,
+        binding,
+        request: (method, params) => client.request<unknown>(method, params, { timeoutMs: 30_000, signal }),
         assertCurrent,
-        signal: controller.signal,
+        signal,
+        applicationUrl: html ? event.senderFrame?.url : undefined,
+        getAppPluginSnapshots,
+        readAttachment,
+        onProgress: reportProgress,
+        isWorkspaceCurrent: () => getSession(input.sessionId)?.cwd === workspaceCwd,
       });
       return { success: true, canceled: false };
     } catch (error) {

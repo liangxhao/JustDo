@@ -49,3 +49,26 @@ export interface ArtifactDownloadResult {
   encoding?: 'base64';
   data?: string;
 }
+
+/** Read bytes for the requested transcript image from an authenticated Gateway response. */
+export function readTranscriptImageArtifactDownload(
+  value: unknown,
+  sessionKey: string,
+  image: TranscriptImageArtifact,
+): { data: string; mimeType: string } | undefined {
+  const { artifact, encoding, data } = (value as ArtifactDownloadResult | null | undefined) ?? {};
+  const mimeType = readArtifactImageMime(artifact?.mimeType);
+  if (
+    artifact?.id !== image.id ||
+    artifact?.sessionKey !== sessionKey ||
+    artifact?.type !== 'image' ||
+    (image.messageSeq !== undefined && artifact.messageSeq !== image.messageSeq) ||
+    !mimeType ||
+    (image.mimeType && image.mimeType !== mimeType) ||
+    encoding !== 'base64' ||
+    typeof data !== 'string' ||
+    data.length % 4 !== 0 ||
+    !/^[a-zA-Z0-9+/]+={0,2}$/u.test(data)
+  ) return;
+  return { data, mimeType };
+}

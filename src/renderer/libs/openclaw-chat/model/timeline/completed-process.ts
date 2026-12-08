@@ -1,3 +1,4 @@
+import { isSettledCompactionMarker, readCompactionMarker } from '@shared/openclaw/compactionDisplay';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
 import { getTranscriptMedia } from '../../attachments';
@@ -16,16 +17,10 @@ import type {
   VisibleTimelineRow,
 } from './timeline-avatar-state';
 
-const COMPACTION_MARKER_KINDS = new Set(['compaction', 'compaction-status', 'compaction-skipped']);
-const SETTLED_COMPACTION_PHASES = new Set(['completed', 'failed', 'aborted', 'skipped']);
-
 function compactionMarker(item: VisibleTimelineItem) {
   if (item.kind !== 'history-message') return null;
   const message = unwrapToolMessage(item.message);
-  const marker = asToolRecord(message?.__openclaw) ?? asToolRecord(item.message.__openclaw);
-  return marker && typeof marker.kind === 'string' && COMPACTION_MARKER_KINDS.has(marker.kind)
-    ? marker
-    : null;
+  return readCompactionMarker(asToolRecord(message?.__openclaw) ?? asToolRecord(item.message.__openclaw));
 }
 
 function assistantMessage(item: VisibleTimelineItem) {
@@ -129,12 +124,7 @@ function canFold(item: VisibleTimelineItem, foldUnresolvedTools = false): item i
   }
   if (item.kind === 'progress-receipt') return item.item.status !== 'running';
   const compaction = compactionMarker(item);
-  if (compaction) {
-    return (
-      compaction.kind !== 'compaction-status' ||
-      (typeof compaction.phase === 'string' && SETTLED_COMPACTION_PHASES.has(compaction.phase))
-    );
-  }
+  if (compaction) return isSettledCompactionMarker(compaction);
   const message = assistantMessage(item);
   if (item.kind !== 'history-message' || !message || isFailedRunMessage(item.message)) return false;
   // A settled run receipt can annotate ordinary commentary as well as its last reply.

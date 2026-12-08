@@ -1033,6 +1033,7 @@ interface IElectronAPI {
   cowork: {
     exportSession: (
       input: import('../../shared/cowork/sessionExport').CoworkSessionExportInput,
+      onProgress?: (progress: import('../../shared/cowork/sessionExport').CoworkSessionExportProgress) => void,
     ) => Promise<import('../../shared/cowork/sessionExport').CoworkSessionExportResult>;
     diagnostics: {
       list: (query: { sessionId: string; cursor?: string }) => Promise<DiagnosticListResult>;

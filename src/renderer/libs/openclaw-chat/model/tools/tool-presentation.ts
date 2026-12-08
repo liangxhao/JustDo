@@ -3,11 +3,14 @@ import {
   readTranscriptImageArtifactId,
   type TranscriptImageArtifact,
 } from '@shared/openclaw/artifacts';
+import { toolDisplayTarget } from '@shared/openclaw/toolDisplay';
 
 import {
   type QuestionResult,
   readQuestionResult,
 } from '../../../../../../plugins/extensions/ask-user-question/contracts/result';
+export { patchOperations } from '@shared/openclaw/toolDisplay';
+
 import { getTranscriptMedia, type TranscriptMedia } from '../../attachments';
 import type { ThinkingItem, ToolItem } from '../chat-transcript-state';
 import { isAcpToolActivityMessage } from './acp-tool-activity';
@@ -215,55 +218,7 @@ export function toolOutcome(tool: ToolItem): string {
   return tool.status;
 }
 export function toolTarget(tool: ToolItem): string {
-  const input = record(tool.input);
-  // Native titles often repeat the tool name and must not hide its arguments.
-  // Only select a concrete target; otherwise the timeline previews the full input.
-  const preview = (value: string) => {
-    const compact = value.trim().replace(/\s+/g, ' ');
-    return compact.length <= 160 ? compact : `${compact.slice(0, 159)}…`;
-  };
-  const name = tool.name.toLowerCase();
-  if (name === 'browser') {
-    const request = Object.keys(record(input.request)).length ? record(input.request) : input;
-    const parts = [
-      request.kind ?? input.action,
-      request.ref,
-      request.text,
-      request.url ?? input.targetUrl ?? input.url,
-    ];
-    const values = parts.filter(
-      (value): value is string => typeof value === 'string' && Boolean(value.trim()),
-    );
-    if (values.length > 1) return preview(values.join(' · '));
-  }
-  if (name === 'tool_call') {
-    const target = input.tool ?? input.name ?? input.toolName;
-    const args = input.arguments ?? input.args ?? input.input;
-    if (typeof target === 'string' && target !== 'tool_call' && args !== undefined) {
-      const nested = toolTarget({ ...tool, name: target, input: args });
-      return preview(`${target} · ${nested || JSON.stringify(args)}`);
-    }
-  }
-  const candidates = [
-    input.command,
-    input.cmd,
-    input.path,
-    input.file_path,
-    input.filePath,
-    patchOperations(tool.input)[0]?.path,
-    input.query,
-    input.pattern,
-    input.url,
-    input.code,
-  ];
-  const value = candidates.find(value => typeof value === 'string' && value.trim());
-  if (typeof value !== 'string') return '';
-  const range = ['read', 'read_file'].includes(name)
-    ? ['offset', 'limit'].flatMap(key =>
-        typeof input[key] === 'number' ? [`${key} ${input[key]}`] : [],
-      )
-    : [];
-  return preview([value, ...range].join(' · '));
+  return toolDisplayTarget(tool.name, tool.input);
 }
 export function summarizeTools(tools: readonly ToolItem[]): Record<string, number> {
   const unique = new Map(tools.map(tool => [JSON.stringify([tool.runId, tool.toolCallId]), tool]));
@@ -372,26 +327,6 @@ export function resolveFullToolOutput(
   if (matches.length !== 1 || readToolPresentation(matches[0]).partial === true) return null;
   const [result] = matches;
   return readToolOutput(result, isExecToolCall(readToolName(result), readToolInput(result)));
-}
-
-export function patchOperations(
-  input: unknown,
-): Array<{ path: string; added: number; removed: number }> {
-  const args = record(input);
-  const patch = typeof input === 'string' ? input : (args.patch ?? args.input);
-  if (typeof patch !== 'string' || patch.length > 120_000 || !patch.startsWith('*** Begin Patch'))
-    return [];
-  const operations: Array<{ path: string; added: number; removed: number }> = [];
-  let current: (typeof operations)[number] | undefined;
-  for (const line of patch.split('\n')) {
-    const match = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/.exec(line);
-    if (match) {
-      current = { path: match[1], added: 0, removed: 0 };
-      operations.push(current);
-    } else if (current && line.startsWith('+')) current.added++;
-    else if (current && line.startsWith('-')) current.removed++;
-  }
-  return operations;
 }
 
 export function toolSources(

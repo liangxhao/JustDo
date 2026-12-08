@@ -14,6 +14,17 @@ export type SessionExportHistoryRequest = (
   method: string,
   params: Record<string, unknown>,
 ) => Promise<unknown>;
+export type SessionExportHistoryPage = (messages: readonly unknown[]) => Promise<void>;
+export type SessionExportSnapshotCheck = () => Promise<void>;
+export type SessionExportHistoryPageProjection = (
+  messages: readonly unknown[],
+  source: {
+    sessionId: string;
+    request: SessionExportHistoryRequest;
+    signal?: AbortSignal;
+  },
+) => Promise<readonly unknown[]>;
+export type SessionExportHistoryInfo = { runtimeSessionId: string | null; model?: string };
 
 export class SessionExportHistoryError extends Error {
   constructor(readonly reason: 'history_changed' | 'history_unavailable' | 'running') {
@@ -385,14 +396,20 @@ export async function readSessionExportHistory({
   sessionKey,
   nativeSessionId,
   onPage,
+  onProgress,
+  projectPage,
+  deferSnapshotCheck,
   signal,
 }: {
   request: SessionExportHistoryRequest;
   sessionKey: string;
   nativeSessionId?: string;
-  onPage: (messages: readonly unknown[]) => Promise<void>;
+  onPage: SessionExportHistoryPage;
+  onProgress?: (completed: number, total: number) => void;
+  projectPage?: SessionExportHistoryPageProjection;
+  deferSnapshotCheck?: (verify: SessionExportSnapshotCheck) => void;
   signal?: AbortSignal;
-}): Promise<{ runtimeSessionId: string | null; messageCount: number; model?: string }> {
+}): Promise<SessionExportHistoryInfo> {
   const scopedRequest: SessionExportHistoryRequest = async (method, params) => {
     signal?.throwIfAborted();
     const result = await request(method, { sessionKey, ...params });
@@ -418,9 +435,11 @@ export async function readSessionExportHistory({
     recordId(asRecord(first.raw.defaults)?.model);
   if (nativeSessionId !== undefined && sessionId !== nativeSessionId)
     throw new SessionExportHistoryError('history_changed');
+  const total = first.totalMessages!;
+  onProgress?.(0, total);
   const initialFingerprint = deltaCursor ? undefined : pageFingerprint(first);
+  const initial = asRecord(first.raw.sessionInfo);
   if (sessionId) await recoverInitialBoundary(scopedRequest, sessionKey, sessionId, first);
-  let messageCount = 0;
   const deliver = async (messages: HistoryRecord[], activity?: unknown[]) => {
     const visible = messages.filter(message => !isHiddenNativeMessage(message));
     if (!visible.length || !sessionId) return;
@@ -453,42 +472,51 @@ export async function readSessionExportHistory({
       }
     }
     const hydrated = await hydrateToolInputs(scopedRequest, sessionKey, sessionId, full);
+    if (!hydrated.length) return;
+    const projected = projectPage
+      ? await projectPage(hydrated, { sessionId, request: scopedRequest, signal })
+      : hydrated;
     signal?.throwIfAborted();
-    if (hydrated.length) await onPage(hydrated);
-    messageCount += hydrated.length;
+    if (projected.length) await onPage(projected);
   };
   let page = first;
   while (page.hasMore) {
-    const older = await requestPage(page.nextOffset!);
+    const nextOffset = page.nextOffset!;
+    const older = await requestPage(nextOffset);
     verifyPageIdentity(older, first);
     await deliver(removeReplayedBoundary(older.messages, page.messages), page.activity);
+    onProgress?.(nextOffset, total);
     page = older;
   }
   await deliver(page.messages, page.activity);
-  if (deltaCursor && sessionId) {
-    const raw = asRecord(await scopedRequest('chat.history', { cursor: deltaCursor }));
-    const delta = parseChatHistoryCursorResultV2026_10_6(raw);
-    if (!raw || delta.kind === 'reset') throw new SessionExportHistoryError('history_changed');
-    verifySessionInfo(raw, sessionKey, sessionId);
-    const current = asRecord(raw.sessionInfo);
-    const initial = asRecord(first.raw.sessionInfo);
-    if (
-      current?.sessionId !== sessionId ||
-      delta.messages.length ||
-      delta.activity?.length ||
-      (initial?.lifecycleRevision != null &&
-        current.lifecycleRevision !== initial.lifecycleRevision) ||
-      (Object.hasOwn(initial ?? {}, 'activeLeafEntryId') &&
-        current.activeLeafEntryId !== initial?.activeLeafEntryId)
-    )
-      throw new SessionExportHistoryError('history_changed');
-  } else {
-    // Archived or newly created empty conversations can omit the live cursor.
-    // Recheck the exact head, its visible messages and the available revision.
-    const current = await requestPage(0);
-    if (pageFingerprint(current) !== initialFingerprint)
-      throw new SessionExportHistoryError('history_changed');
-  }
+  onProgress?.(total, total);
+  const verifySnapshot = async () => {
+    if (deltaCursor && sessionId) {
+      const raw = asRecord(await scopedRequest('chat.history', { cursor: deltaCursor }));
+      const delta = parseChatHistoryCursorResultV2026_10_6(raw);
+      if (!raw || delta.kind === 'reset') throw new SessionExportHistoryError('history_changed');
+      verifySessionInfo(raw, sessionKey, sessionId);
+      const current = asRecord(raw.sessionInfo);
+      if (
+        current?.sessionId !== sessionId ||
+        delta.messages.length ||
+        delta.activity?.length ||
+        (initial?.lifecycleRevision != null &&
+          current.lifecycleRevision !== initial.lifecycleRevision) ||
+        (Object.hasOwn(initial ?? {}, 'activeLeafEntryId') &&
+          current.activeLeafEntryId !== initial?.activeLeafEntryId)
+      )
+        throw new SessionExportHistoryError('history_changed');
+    } else {
+      // Archived or newly created empty conversations can omit the live cursor.
+      // Recheck the exact head, its visible messages and the available revision.
+      const current = await requestPage(0);
+      if (pageFingerprint(current) !== initialFingerprint)
+        throw new SessionExportHistoryError('history_changed');
+    }
+  };
+  if (deferSnapshotCheck) deferSnapshotCheck(verifySnapshot);
+  else await verifySnapshot();
   signal?.throwIfAborted();
-  return { runtimeSessionId: sessionId, messageCount, model };
+  return { runtimeSessionId: sessionId, model };
 }

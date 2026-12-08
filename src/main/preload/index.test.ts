@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { AppInitializationIpc, INITIALIZATION_WINDOW_ARGUMENT } from '../../shared/app/initialization';
 import { BrowserIpc, BrowserTabPresentation } from '../../shared/browser/browser';
 import { SessionDirectoryIpc } from '../../shared/cowork/sessionDirectory';
+import { CoworkSessionExportIpc, CoworkSessionExportStage } from '../../shared/cowork/sessionExport';
 import { AgentCliIntegrationIpc } from '../../shared/integrations/agentCliIntegration';
 import { type ExtensionChangedEvent, ExtensionIpc } from '../../shared/plugins/extensions';
 import { StorageDirectoryIpc } from '../../shared/storage/storageDirectory';
@@ -107,6 +108,41 @@ async function preloadEvents() {
   await import('./index');
   return { emitter, bridge: electronMocks.expose.mock.calls[0][1] };
 }
+
+test('isolates each export progress callback and releases it even if export fails', async () => {
+  const { emitter, bridge } = await preloadEvents();
+  const input = { sessionId: 'chat-1', includeRawData: false };
+  const reading = { stage: CoworkSessionExportStage.ReadingHistory, completed: 2, total: 5 };
+  const writing = { stage: CoworkSessionExportStage.WritingFile };
+  let firstId: string;
+  const emitProgress = (requestId: string, progress: typeof reading | typeof writing) =>
+    emitter.emit(CoworkSessionExportIpc.Progress, { sender: 'private IPC event' }, { requestId, ...progress });
+  electronMocks.invoke.mockImplementationOnce((_channel, payload: { requestId: string }) => {
+    firstId = payload.requestId;
+    emitProgress('unrelated', writing);
+    emitProgress(firstId, reading);
+    return Promise.resolve({ success: true, canceled: true });
+  });
+  const first = vi.fn();
+  await bridge.cowork.exportSession(input, first);
+  expect(first).toHaveBeenCalledExactlyOnceWith(reading);
+  expect(emitter.listenerCount(CoworkSessionExportIpc.Progress)).toBe(0);
+
+  electronMocks.invoke.mockImplementationOnce((_channel, payload: { requestId: string }) => {
+    expect(payload.requestId).not.toBe(firstId);
+    emitProgress(firstId, reading);
+    emitProgress(payload.requestId, writing);
+    return Promise.reject(new Error('export transport closed'));
+  });
+  const next = vi.fn();
+  await expect(bridge.cowork.exportSession(input, next)).rejects.toThrow('export transport closed');
+  expect(next).toHaveBeenCalledExactlyOnceWith(writing);
+  expect(emitter.listenerCount(CoworkSessionExportIpc.Progress)).toBe(0);
+
+  await bridge.cowork.exportSession(input);
+  expect(electronMocks.invoke).toHaveBeenLastCalledWith(CoworkSessionExportIpc.Export, input);
+  expect(emitter.listenerCount(CoworkSessionExportIpc.Progress)).toBe(0);
+});
 
 async function extensionSubscriptions() {
   const { emitter, bridge } = await preloadEvents();

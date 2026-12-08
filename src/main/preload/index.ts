@@ -129,7 +129,12 @@ import {
 import { type CopyCoworkSessionInput, CoworkSessionCopyIpc } from '../../shared/cowork/sessionCopy';
 import { CoworkSessionDetailsIpc } from '../../shared/cowork/sessionDetails';
 import { SessionDirectoryIpc } from '../../shared/cowork/sessionDirectory';
-import { type CoworkSessionExportInput, CoworkSessionExportIpc } from '../../shared/cowork/sessionExport';
+import {
+  type CoworkSessionExportInput,
+  CoworkSessionExportIpc,
+  type CoworkSessionExportProgress,
+  type CoworkSessionExportProgressEvent,
+} from '../../shared/cowork/sessionExport';
 import { CoworkSessionForkIpc, type ForkCoworkSessionInput } from '../../shared/cowork/sessionFork';
 import {
   GoalExecutionIpc,
@@ -355,6 +360,11 @@ import { createIpcSubscription } from './ipcSubscription';
 import { createMcpAppPreloadApi } from './mcpApps';
 import { createPluginOperationSubscription } from './pluginOperations';
 import { createWebpageEmbedApi } from './webpageEmbed';
+
+const subscribeSessionExportProgress = createIpcSubscription(
+  CoworkSessionExportIpc.Progress,
+  (update: CoworkSessionExportProgressEvent) => update,
+);
 
 // 暴露安全的 API 到渲染进程
 contextBridge.exposeInMainWorld('electron', {
@@ -880,7 +890,21 @@ contextBridge.exposeInMainWorld('electron', {
     },
   },
   cowork: {
-    exportSession: (input: CoworkSessionExportInput) => ipcRenderer.invoke(CoworkSessionExportIpc.Export, input),
+    async exportSession(
+      input: CoworkSessionExportInput,
+      onProgress?: (progress: CoworkSessionExportProgress) => void,
+    ) {
+      if (!onProgress) return ipcRenderer.invoke(CoworkSessionExportIpc.Export, input);
+      const requestId = crypto.randomUUID();
+      const release = subscribeSessionExportProgress(({ requestId: progressId, ...progress }) => {
+        if (progressId === requestId) onProgress(progress);
+      });
+      try {
+        return await ipcRenderer.invoke(CoworkSessionExportIpc.Export, { ...input, requestId });
+      } finally {
+        release();
+      }
+    },
     diagnostics: {
       list: (query: { sessionId: string; cursor?: string }) =>
         ipcRenderer.invoke(SessionDiagnosticsIpc.List, query),

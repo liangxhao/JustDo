@@ -1,4 +1,6 @@
 // Control UI chat module implements build chat items behavior.
+import { CompactionMarkerKind, formatCompactionLabel, readCompactionDisplay } from '@shared/openclaw/compactionDisplay';
+import { stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
 
 import { hasRenderableTranscriptMedia } from '@/libs/openclaw-chat/attachments';
@@ -37,8 +39,6 @@ import type {
 } from '@/libs/openclaw-chat/types';
 import type { ChatQueueItem } from '@/libs/openclaw-chat/types';
 import { i18nService } from '@/services/i18n';
-
-import { stripOpenClawLogHintText } from './system-message-display';
 
 export type BuildChatItemsProps = {
   sessionKey: string;
@@ -1028,80 +1028,21 @@ export function buildChatItems(props: BuildChatItemsProps): Array<ChatItem | Mes
       continue;
     }
     const raw = asRecord(msg) ?? {};
-    const marker = raw['__openclaw'] as Record<string, unknown> | undefined;
-    if (marker && marker.kind === 'compaction-status') {
-      const tokensBefore =
-        typeof marker.tokensBefore === 'number' ? marker.tokensBefore : undefined;
-      const tokensAfter = typeof marker.tokensAfter === 'number' ? marker.tokensAfter : undefined;
-      const summary = typeof marker.summary === 'string' ? marker.summary.trim() : '';
-      const completed = marker.phase === 'completed';
-      const inProgress = marker.phase === 'in-progress';
-      const terminalLabel =
-        marker.phase === 'failed'
-          ? i18nService.t('coworkCompactFailure')
-          : marker.phase === 'aborted'
-            ? i18nService.t('coworkCompactAborted')
-            : marker.phase === 'skipped'
-              ? i18nService.t('coworkCompactSkipped')
-              : i18nService.t(completed ? 'coworkCompacted' : 'coworkCompactionInProgress');
+    const marker = asRecord(raw.__openclaw);
+    const compaction = readCompactionDisplay(marker);
+    if (compaction) {
+      const { kind, description, summary, inProgress } = compaction;
+      const status = kind === CompactionMarkerKind.Status;
+      const identity = kind !== CompactionMarkerKind.Skipped && typeof marker?.id === 'string'
+        ? marker.id : `${normalized.timestamp}:${i}`;
       items.push({
         kind: 'divider',
-        key:
-          typeof marker.id === 'string'
-            ? `divider:compaction-status:${marker.id}`
-            : `divider:compaction-status:${normalized.timestamp}:${i}`,
-        label:
-          completed && tokensBefore !== undefined && tokensAfter !== undefined
-            ? `${tokensBefore.toLocaleString()} → ${tokensAfter.toLocaleString()} tokens`
-            : terminalLabel,
-        description: typeof marker.reason === 'string' ? marker.reason : undefined,
-        summary: completed || inProgress ? summary || undefined : undefined,
-        expandable: (completed || inProgress) && summary.length > 0,
-        inProgress,
-        timestamp: normalized.timestamp ?? Date.now(),
-      });
-      continue;
-    }
-    if (marker && marker.kind === 'compaction-skipped') {
-      items.push({
-        kind: 'divider',
-        key: `divider:compaction-skipped:${normalized.timestamp}:${i}`,
-        label: i18nService.t('coworkCompactNotNeeded'),
-        description: typeof marker.reason === 'string' ? marker.reason : undefined,
-        expandable: false,
-        timestamp: normalized.timestamp ?? Date.now(),
-      });
-      continue;
-    }
-    if (marker && marker.kind === 'compaction') {
-      const tokensBefore =
-        typeof marker.tokensBefore === 'number' ? marker.tokensBefore : undefined;
-      const tokensAfter = typeof marker.tokensAfter === 'number' ? marker.tokensAfter : undefined;
-      const summary = typeof marker.summary === 'string' ? marker.summary : undefined;
-      const emptyConversationSummary = isEmptyCompactionSummary(summary);
-      const hasSummary = Boolean(summary?.trim());
-      const hasTokenCounts = tokensBefore !== undefined && tokensAfter !== undefined;
-      const key =
-        typeof marker.id === 'string'
-          ? `divider:compaction:${marker.id}`
-          : `divider:compaction:${normalized.timestamp}:${i}`;
-      if (emptyConversationSummary) {
-        items.push({
-          kind: 'divider',
-          key,
-          label: i18nService.t('coworkCompactNotNeeded'),
-          expandable: false,
-          timestamp: normalized.timestamp ?? Date.now(),
-        });
-        continue;
-      }
-      items.push({
-        kind: 'divider',
-        key,
-        label: hasTokenCounts
-          ? `${tokensBefore.toLocaleString()} → ${tokensAfter.toLocaleString()} tokens`
-          : i18nService.t('coworkCompacted'),
-        ...(hasSummary ? { summary, expandable: true } : { expandable: false }),
+        key: `divider:${kind}:${identity}`,
+        label: formatCompactionLabel(compaction, key => i18nService.t(key)),
+        ...(kind !== CompactionMarkerKind.Native ? { description } : {}),
+        ...(status || summary ? { summary } : {}),
+        ...(status ? { inProgress } : {}),
+        expandable: Boolean(summary),
         timestamp: normalized.timestamp ?? Date.now(),
       });
       continue;
@@ -1234,16 +1175,6 @@ export function buildChatItems(props: BuildChatItemsProps): Array<ChatItem | Mes
   const result = groupMessages(collapsed, props.peerPerspective);
 
   return result;
-}
-
-function isEmptyCompactionSummary(summary: string | undefined): boolean {
-  if (!summary) return false;
-  const normalized = summary.replace(/\r\n/g, '\n').trim().toLowerCase();
-  return (
-    normalized.includes('no conversation provided') &&
-    normalized.includes('unable to determine user goal') &&
-    normalized.includes('no conversation to summarize')
-  );
 }
 
 function resolveAssistantGroupingBlockKind(

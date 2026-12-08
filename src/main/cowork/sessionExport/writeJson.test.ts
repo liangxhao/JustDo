@@ -4,8 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, test } from 'vitest';
 
-import { createSessionExportDocument } from '../../../shared/cowork/sessionExport';
-import { writeSessionExportFile } from './sessionExportFile';
+import { writeSessionExportFile } from './writeJson';
 
 let directory: string;
 let destination: string;
@@ -45,14 +44,40 @@ test.each([true, false])('writes an indented single JSON in chat order (raw mess
     },
   });
 
-  const expected = createSessionExportDocument({
-    ...document,
-    messages: [earlier, later],
-    runtimeSessionId: 'physical-id',
+  const expected = {
+    schema: 'justdo.openai-chat-export',
+    version: 1,
+    exported_at: '2026-11-15T08:00:00.000Z',
     model: 'model-id',
-  });
+    messages: [
+      { role: 'user', content: '较早一页' },
+      { role: 'assistant', content: 'later' },
+    ],
+    metadata: {
+      session_id: 'product-session',
+      title: '对话示例',
+      agent_id: 'main',
+      created_at: '1970-01-01T00:00:00.001Z',
+      updated_at: '1970-01-01T00:00:00.002Z',
+      working_directory: 'C:\\workspace',
+    },
+    ...(includeRawData ? {
+      extensions: {
+        justdo: {
+          session_key: 'exact-key',
+          runtime_session_id: 'physical-id',
+          messages: [
+            { role: 'user', content: '较早一页', __justdo_runtime: { id: 'earlier' } },
+            { role: 'assistant', content: 'later', __justdo_runtime: { id: 'later' } },
+          ],
+        },
+      },
+    } : {}),
+    scope: 'main',
+    exportedAt: '2026-11-15T08:00:00.000Z',
+  };
   expect(await fs.readFile(destination, 'utf8')).toBe(
-    `${JSON.stringify({ ...expected, scope: 'main', exportedAt: exportedAt.toISOString() }, null, 2)}\n`,
+    `${JSON.stringify(expected, null, 2)}\n`,
   );
 });
 

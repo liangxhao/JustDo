@@ -63,6 +63,7 @@ describe('packaged application renderer host', () => {
     await writeFile(path.join(dist, 'assets', 'main.js'), 'globalThis.ready = true;');
     await writeFile(path.join(dist, 'widget-viewer.html'), '<html>Widget viewer</html>');
     await writeFile(path.join(dist, 'embed-viewer.html'), '<html>Webpage viewer</html>');
+    await writeFile(path.join(dist, 'session-diagram.html'), '<html>Session diagram renderer</html>');
     await writeFile(path.join(dist, 'assets', 'theme.css'), ':root { color: black; }');
     await writeFile(path.join(dist, 'pdfjs', 'wasm', 'decoder.wasm'), 'fixture');
     await writeFile(path.join(directory, 'secret.js'), 'SECRET');
@@ -144,6 +145,23 @@ describe('packaged application renderer host', () => {
       expect((await read(host, `/embed-viewer.html?${query}`)).status).toBe(404);
     await writeFile(path.join(dist, 'embed-viewer.html'), '<html>modified</html>');
     expect((await read(host, `/embed-viewer.html?mount=${mount}`)).status).toBe(404);
+  });
+
+  it('serves the immutable diagram renderer with a separate offline policy and no query', async () => {
+    host = await startApplicationRendererHost(dist);
+    const page = await read(host, '/session-diagram.html');
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('Session diagram renderer');
+    const policy = String(page.headers['content-security-policy']);
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain("script-src 'self'");
+    expect(policy).toContain("connect-src 'none'");
+    expect(policy).toContain("worker-src 'none'");
+    expect(policy).toContain("frame-src 'none'");
+    expect((await read(host)).headers['content-security-policy']).toContain("connect-src 'self' *");
+    expect((await read(host, '/session-diagram.html?source=diagram')).status).toBe(404);
+    await writeFile(path.join(dist, 'session-diagram.html'), '<html>changed</html>');
+    expect((await read(host, '/session-diagram.html')).status).toBe(404);
   });
 
   it.each(['\r\n', '\r'])(

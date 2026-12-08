@@ -188,6 +188,7 @@ import { readDiagnosticNativeExtensions } from './cowork/diagnostics/exportPlugi
 import { orderDiagnosticMainLogs } from './cowork/diagnostics/logSources';
 import { readDiagnosticRuntimeArtifact } from './cowork/diagnostics/runtimeInfo';
 import { SessionDiagnosticsService } from './cowork/diagnostics/service';
+import { createSessionExportGatewayAttachmentReader } from './cowork/sessionExport/html/readGatewayAttachment';
 import { CoworkStore, getDefaultWorkingDirectory } from './data/coworkStore';
 import { GroupStore } from './data/groupStore';
 import { SessionDiagnosticsStore } from './data/sessionDiagnosticsStore';
@@ -2324,6 +2325,11 @@ if (agentBridgeArgv) {
       event.senderFrame === event.sender.mainFrame,
     getSession: sessionId => getCoworkStore().getSession(sessionId),
     getRuntime: getOpenClawRuntimeAdapter,
+    getAppPluginSnapshots: () => getAppPlugins().snapshot(),
+    readAttachment: createSessionExportGatewayAttachmentReader({
+      readManagedDelivery: request => readManagedAssistantDelivery(getOpenClawEngineManager(), request),
+      readAssistantMedia: (request, signal) => readOpenClawAssistantMedia(getOpenClawEngineManager(), request, signal),
+    }),
     isExternalSessionExecuting: sessionId => externalClientBackend?.isExecuting(sessionId) === true,
   });
 

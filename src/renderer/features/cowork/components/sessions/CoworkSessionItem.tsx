@@ -20,6 +20,7 @@ import type {
   CoworkSessionSummary,
   SessionGroup,
 } from '@/features/cowork/coworkTypes';
+import { isSessionExportRuntimeActive } from '@/features/cowork/sessionExport/exportEligibility';
 import { appBrowserRegistry } from '@/features/plugins/app/runtime';
 import { i18nService } from '@/services/i18n';
 import ListChecksIcon from '@/shared/components/icons/ListChecksIcon';
@@ -202,6 +203,7 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
     (e: React.MouseEvent) => {
       e.stopPropagation();
       closeMenu();
+      sessionItemRef.current?.focus({ preventScroll: true });
       onExport();
     },
     [closeMenu, onExport],
@@ -400,10 +402,10 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
   const renameLabel = i18nService.t('renameConversation');
   const deleteLabel = i18nService.t('deleteSession');
   const showRunningIndicator = isRuntimeRunning || isAutomaticRetryActive;
-  const confirmedInactive = useSelector(
-    (state: RootState) => state.cowork?.sessionRuntimeActivity[session.id] === false,
+  const runtimeActivity = useSelector(
+    (state: RootState) => state.cowork?.sessionRuntimeActivity[session.id],
   );
-  const externalRunEnded = !showRunningIndicator && confirmedInactive &&
+  const externalRunEnded = !showRunningIndicator && runtimeActivity === false &&
     session.external?.status === ExternalSessionStatus.Running;
   const externalActivity = session.external?.readOnly
     ? showRunningIndicator ? 'running' : externalRunEnded ? 'ended' : 'unknown'
@@ -429,6 +431,8 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
 
   useSyncExternalStore(appBrowserRegistry.subscribe, appBrowserRegistry.getContextRevision);
   const pluginPresentation = appBrowserRegistry.sessionPresentation(session.id);
+  const exportRunning = isSessionExportRuntimeActive(runtimeActivity ?? (isRuntimeRunning ? true : undefined), session) ||
+    isAutomaticRetryActive || pluginPresentation.status === 'running';
   const menuItems = useMemo(() => {
     const items: MenuItem[] = [
       {
@@ -461,8 +465,8 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
         label: i18nService.t('exportSession'),
         onClick: handleExportClick,
         tone: 'neutral' as const,
-        disabled: showRunningIndicator || pluginPresentation.exportAllowed === false,
-        title: showRunningIndicator ? i18nService.t('coworkExportWaitForCompletion') : undefined,
+        disabled: exportRunning || pluginPresentation.exportAllowed === false,
+        title: exportRunning ? i18nService.t('coworkExportWaitForCompletion') : undefined,
       },
       ...(pluginPresentation.copyAllowed !== false
         ? [
@@ -534,7 +538,7 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
     sessionDetailsLabel,
     togglePinnedLabel,
     isRuntimeRunning,
-    showRunningIndicator,
+    exportRunning,
   ]);
 
   const handleMoveToGroup = (groupId: string | null) => {

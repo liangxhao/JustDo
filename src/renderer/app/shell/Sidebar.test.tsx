@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { CoworkSessionExportStage } from '@shared/cowork/sessionExport';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +47,7 @@ beforeEach(() => {
   config.developerMode = false;
   config.controlUiEnabled = false;
   state.cowork.sessionRuntimeActivity = {};
+  exportSource.status = 'idle';
   exportSession.mockReset();
   Object.defineProperty(window, 'electron', {
     configurable: true,
@@ -83,15 +85,88 @@ describe('Sidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Export target' }));
     const options = within(screen.getByRole('dialog', { name: translations.zh.sessionExportMain }));
     expect(options.getByText('Target chat')).toBeTruthy();
+    expect((options.getByRole('radio', { name: translations.zh.coworkExportOpenAiFormat }) as HTMLInputElement).checked).toBe(true);
     const includeRaw = options.getByRole('checkbox', { name: translations.zh.coworkExportIncludeRaw });
     expect((includeRaw as HTMLInputElement).checked).toBe(true);
     fireEvent.click(includeRaw);
     fireEvent.click(options.getByRole('button', { name: translations.zh.coworkExportSave }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(exportSession).toHaveBeenCalledExactlyOnceWith({ sessionId: exportSource.id, includeRawData: false });
+    expect(exportSession).toHaveBeenCalledExactlyOnceWith(
+      { sessionId: exportSource.id, includeRawData: false }, expect.any(Function),
+    );
     expect(props.onShowCowork).not.toHaveBeenCalled();
     expect(props.onBeforeCoworkNavigation).not.toHaveBeenCalled();
+  });
+
+  it('selects HTML from the same dialog and keeps the choice if the save is canceled', async () => {
+    exportSession
+      .mockResolvedValueOnce({ success: true, canceled: true })
+      .mockResolvedValueOnce({ success: true, canceled: false });
+    const props = createProps();
+    render(<Sidebar {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export target' }));
+    const dialog = screen.getByRole('dialog', { name: translations.zh.sessionExportMain });
+    const options = within(dialog);
+    await waitFor(() => expect(document.activeElement).toBe(options.getByRole('radio', {
+      name: translations.zh.coworkExportOpenAiFormat,
+    })));
+    const html = options.getByRole('radio', { name: translations.zh.coworkExportHtmlFormat }) as HTMLInputElement;
+    fireEvent.click(html);
+
+    expect(html.checked).toBe(true);
+    expect(options.queryByRole('checkbox', { name: translations.zh.coworkExportIncludeRaw })).toBeNull();
+    const save = options.getByRole('button', { name: translations.zh.coworkExportSaveHtml });
+    save.focus();
+    fireEvent.click(save);
+
+    await waitFor(() => expect(document.activeElement).toBe(save));
+    expect(html.checked).toBe(true);
+    expect(exportSession).toHaveBeenCalledExactlyOnceWith(
+      { sessionId: exportSource.id, format: 'html' }, expect.any(Function),
+    );
+    fireEvent.keyDown(save, { key: 'Tab' });
+    expect(document.activeElement).toBe(options.getByRole('button', { name: translations.zh.close }));
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(save);
+    dialog.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(save);
+    fireEvent.click(save);
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(exportSession).toHaveBeenCalledTimes(2);
+    expect(props.onShowCowork).not.toHaveBeenCalled();
+    expect(props.onBeforeCoworkNavigation).not.toHaveBeenCalled();
+  });
+
+  it('exports a confirmed idle session and shows actual progress from the export request', async () => {
+    exportSource.status = 'running';
+    state.cowork.sessionRuntimeActivity[exportSource.id] = false;
+    let finishExport!: (result: { success: true; canceled: boolean }) => void;
+    exportSession.mockImplementation(() => new Promise(resolve => { finishExport = resolve; }));
+    render(<Sidebar {...createProps()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export target' }));
+    const dialog = within(screen.getByRole('dialog', { name: translations.zh.sessionExportMain }));
+    fireEvent.click(dialog.getByRole('radio', { name: translations.zh.coworkExportHtmlFormat }));
+    fireEvent.click(dialog.getByRole('button', { name: translations.zh.coworkExportSaveHtml }));
+
+    expect(dialog.getByRole('status').textContent).toBe(translations.zh.coworkExportChoosingLocation);
+    const onProgress = exportSession.mock.calls[0][1];
+    act(() => onProgress({ stage: CoworkSessionExportStage.ReadingHistory }));
+    let bar = dialog.getByRole('progressbar', { name: translations.zh.coworkExportReadingHistory });
+    expect(bar.hasAttribute('value')).toBe(false);
+    act(() => onProgress({ stage: CoworkSessionExportStage.ReadingHistory, completed: 120, total: 360 }));
+    expect(bar.getAttribute('value')).toBe('120');
+    expect(bar.getAttribute('max')).toBe('360');
+
+    act(() => onProgress({ stage: CoworkSessionExportStage.WritingFile }));
+    bar = dialog.getByRole('progressbar', { name: translations.zh.coworkExportWritingFile });
+    expect(bar.hasAttribute('value')).toBe(false);
+    await act(async () => finishExport({ success: true, canceled: false }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it.each(['plugin', 'runtime'] as const)('rechecks %s restrictions before sending the export', restriction => {

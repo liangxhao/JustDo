@@ -14,4 +14,9 @@ describe('resolveToolDisplay', () => {
     expect(resolveToolDisplay('API')).toEqual({ title: 'API' });
     expect(resolveToolDisplay('')).toEqual({ title: 'Tool' });
   });
+
+  test('treats object prototype names as ordinary custom tools', () => {
+    expect(resolveToolDisplay('constructor')).toEqual({ title: 'Constructor' });
+    expect(resolveToolDisplay('__proto__')).toEqual({ title: 'Proto' });
+  });
 });

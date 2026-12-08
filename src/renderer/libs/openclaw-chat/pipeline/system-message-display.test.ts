@@ -1,8 +1,8 @@
 import { isSessionDetailModelVisible } from '@shared/cowork/sessionDetails';
+import { stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import { describe, expect, test } from 'vitest';
 
 import { normalizeMessage } from './message-normalizer';
-import { stripOpenClawLogHintText } from './system-message-display';
 
 const hint =
   'For details, open Settings → Logs in the Control UI or run `openclaw logs --follow` in your terminal.';

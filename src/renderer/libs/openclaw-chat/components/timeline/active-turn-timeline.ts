@@ -4,7 +4,7 @@ import '../native-widget/anchor';
 import '../mcp-app/view';
 import './terminal-error-message';
 
-import { PRODUCT_NAME } from '@shared/productMetadata';
+import { readTerminalErrorDiagnostic, stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import { html, nothing, type TemplateResult } from 'lit';
 import { ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -60,7 +60,6 @@ import {
   type WaitingStatusKind,
   type WaitingStatusProjection,
 } from '../../model/turn/run-activity';
-import { stripOpenClawLogHintText } from '../../pipeline/system-message-display';
 import { renderChatAvatar } from '../message/chat-avatar';
 import {
   renderAssistantAttachments,
@@ -663,19 +662,17 @@ export function renderTerminalTimelineMessage(
   footer: TemplateResult | typeof nothing = nothing,
   assistantAvatar?: TemplateResult,
 ): TemplateResult {
-  const filteredMessage = stripOpenClawLogHintText(message).trim();
-  const diagnosticMessage =
-    status === 'error' ? filteredMessage.replace(/\bOpenClaw\b/g, PRODUCT_NAME) : filteredMessage;
-  const displayMessage =
-    status === 'error' ? diagnosticMessage.replace(/^⚠[\uFE0E\uFE0F]?\s*/u, '') : diagnosticMessage;
+  const diagnosticMessage = status === 'error'
+    ? readTerminalErrorDiagnostic(message)
+    : stripOpenClawLogHintText(message).trim();
   return renderAssistantTimelineRow(
     html`
       <div class="process-terminal process-terminal--${status}" role="status">
         ${status === 'aborted' ? html`<span aria-hidden="true">!</span>` : nothing}
         ${
           status === 'error'
-            ? html`<chat-terminal-error .message=${displayMessage}></chat-terminal-error>`
-            : html`<span class="process-terminal__text">${displayMessage}</span>`
+            ? html`<chat-terminal-error .message=${diagnosticMessage}></chat-terminal-error>`
+            : html`<span class="process-terminal__text">${diagnosticMessage}</span>`
         }
         ${status === 'error' ? renderCopyButton(diagnosticMessage, i18nService.t('coworkCopyError')) : nothing}
       </div>

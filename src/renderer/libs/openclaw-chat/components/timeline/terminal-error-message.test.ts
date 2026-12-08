@@ -1,9 +1,12 @@
 /** @vitest-environment jsdom */
+import './terminal-error-message';
+
+import { formatTerminalErrorText } from '@shared/openclaw/errorDisplay';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
 
-import { formatTerminalErrorText, TerminalErrorMessage } from './terminal-error-message';
+import type { TerminalErrorMessage } from './terminal-error-message';
 
 const originalLanguage = i18nService.getLanguage();
 

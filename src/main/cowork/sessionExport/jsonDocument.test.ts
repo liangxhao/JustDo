@@ -1,14 +1,14 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, test } from 'vitest';
 
-import { appendAppInput } from '../../../plugins/extensions/runtime-services/contracts/app-input';
-import {
-  buildSessionExportFileName,
-  createSessionExportDocument,
-  type CreateSessionExportOptions,
-  SESSION_EXPORT_SCHEMA,
-} from './sessionExport';
+import { appendAppInput } from '../../../../plugins/extensions/runtime-services/contracts/app-input';
+import type { JsonExportOptions } from './jsonDocument';
+import { writeSessionExportFile } from './writeJson';
 
-const session: CreateSessionExportOptions['session'] = {
+const session: JsonExportOptions['session'] = {
   id: 'session-1',
   title: 'Export example',
   cwd: 'C:\\workspace',
@@ -17,8 +17,29 @@ const session: CreateSessionExportOptions['session'] = {
   updatedAt: Date.parse('2026-07-20T02:00:00.000Z'),
 };
 
-describe('createSessionExportDocument', () => {
-  test('converts text and tool messages to OpenAI-compatible messages', () => {
+async function exportDocument(options: JsonExportOptions & { messages: readonly unknown[] }) {
+  const { messages, runtimeSessionId = null, model, ...document } = options;
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'session-export-document-test-'));
+  const destination = path.join(directory, 'conversation.json');
+  try {
+    await writeSessionExportFile({
+      destination,
+      document,
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      async readHistory(onPage) {
+        await onPage(messages);
+        return { runtimeSessionId, model };
+      },
+    });
+    return JSON.parse(await fs.readFile(destination, 'utf8'));
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
+describe('session export JSON projection', () => {
+  test('converts text and tool messages to OpenAI-compatible messages', async () => {
     const rawMessages = [
       { role: 'user', content: 'Read the file' },
       {
@@ -38,7 +59,7 @@ describe('createSessionExportDocument', () => {
       { role: 'assistant', content: [{ type: 'text', text: 'The file says hello.' }] },
     ];
 
-    const result = createSessionExportDocument({
+    const result = await exportDocument({
       session,
       messages: rawMessages,
       model: 'gpt-test',
@@ -47,7 +68,7 @@ describe('createSessionExportDocument', () => {
       exportedAt: new Date('2026-07-21T00:00:00.000Z'),
     });
 
-    expect(result.schema).toBe(SESSION_EXPORT_SCHEMA);
+    expect(result.schema).toBe('justdo.openai-chat-export');
     expect(result.model).toBe('gpt-test');
     expect(result.messages).toEqual([
       { role: 'user', content: 'Read the file' },
@@ -69,29 +90,19 @@ describe('createSessionExportDocument', () => {
     expect(result.extensions?.justdo.runtime_session_id).toBe('runtime-1');
   });
 
-  test('omits raw runtime history when the option is disabled', () => {
-    const result = createSessionExportDocument({
-      session,
-      messages: [{ role: 'user', content: 'Hello' }],
-      includeRawData: false,
-    });
-
-    expect(result.extensions).toBeUndefined();
-  });
-
-  test('preserves the displayed user prompt without exposing its app plugin input trailer', () => {
+  test('preserves the displayed user prompt without exposing its app plugin input trailer', async () => {
     const content = appendAppInput('User prompt', {
       v: 1, pluginId: 'test-plugin', epoch: 'epoch', mode: 'chat', prompt: 'Private plugin input',
     });
-    const result = createSessionExportDocument({
+    const result = await exportDocument({
       session, includeRawData: true, messages: [{ role: 'user', content }],
     });
     expect(result.messages).toEqual([{ role: 'user', content: 'User prompt' }]);
     expect(result.extensions?.justdo.messages).toEqual([{ role: 'user', content: 'User prompt' }]);
   });
 
-  test('extracts an inline tool result as a separate tool message', () => {
-    const result = createSessionExportDocument({
+  test('extracts an inline tool result as a separate tool message', async () => {
+    const result = await exportDocument({
       session,
       messages: [
         {
@@ -121,8 +132,8 @@ describe('createSessionExportDocument', () => {
     ]);
   });
 
-  test('keeps attached tool results without duplicating the assistant tool call', () => {
-    const result = createSessionExportDocument({
+  test('keeps attached tool results without duplicating the assistant tool call', async () => {
+    const result = await exportDocument({
       session,
       messages: [
         {
@@ -151,8 +162,8 @@ describe('createSessionExportDocument', () => {
     });
   });
 
-  test('uses complete partial arguments when the normalized tool arguments are empty', () => {
-    const result = createSessionExportDocument({
+  test('uses complete partial arguments when the normalized tool arguments are empty', async () => {
+    const result = await exportDocument({
       session,
       messages: [
         {
@@ -176,8 +187,8 @@ describe('createSessionExportDocument', () => {
     );
   });
 
-  test('renames internal runtime metadata in included raw messages', () => {
-    const result = createSessionExportDocument({
+  test('renames internal runtime metadata in included raw messages', async () => {
+    const result = await exportDocument({
       session,
       messages: [
         {
@@ -200,8 +211,4 @@ describe('createSessionExportDocument', () => {
     ]);
     expect(JSON.stringify(result.extensions)).not.toMatch(/openclaw/i);
   });
-});
-
-test('buildSessionExportFileName removes invalid file-name characters', () => {
-  expect(buildSessionExportFileName(' Roadmap: Q3 / Q4? ')).toBe('Roadmap Q3 Q4.json');
 });

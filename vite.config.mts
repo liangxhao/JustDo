@@ -245,6 +245,7 @@ export default defineConfig({
         storageMaintenance: path.join(rendererRoot, 'storage-maintenance.html'),
         startupBootstrap: path.join(rendererRoot, 'startup-bootstrap.html'),
         imagePreview: path.join(rendererRoot, 'image-preview.html'),
+        sessionDiagram: path.join(rendererRoot, 'session-diagram.html'),
         workspace: path.join(rendererRoot, 'workspace.html'),
         widgetViewer: path.join(rendererRoot, 'widget-viewer.html'),
         webpageEmbed: path.join(rendererRoot, 'embed-viewer.html'),

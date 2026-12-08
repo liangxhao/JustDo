@@ -1,5 +1,7 @@
 // Tool cards logic extracted from OpenClaw's tool-cards.ts.
 // Only data extraction functions - no Lit/web component rendering.
+import { isToolErrorOutput, readToolErrorFlag } from '@shared/openclaw/toolResultDisplay';
+
 import { extractTextCached } from '@/libs/openclaw-chat/pipeline/message-extract';
 import { isToolResultMessage } from '@/libs/openclaw-chat/pipeline/role-normalizer';
 import { formatToolOutputForSidebar } from '@/libs/openclaw-chat/pipeline/tool-helpers';
@@ -77,64 +79,7 @@ function extractToolText(item: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-function readToolErrorFlag(value: Record<string, unknown>): boolean | undefined {
-  const raw = value.isError ?? value.is_error;
-  return typeof raw === 'boolean' ? raw : undefined;
-}
-
-const TOOL_NOT_FOUND_PATTERN = /^tool not found\.?$/i;
-const MAX_ERROR_DETECT_CHARS = 20_000;
-const TOOL_ERROR_STATUSES = new Set(['error', 'failed', 'timeout']);
-
-function hasToolErrorStatus(value: unknown): boolean {
-  return typeof value === 'string' && TOOL_ERROR_STATUSES.has(value.trim().toLowerCase());
-}
-
-export function isToolErrorOutput(outputText: string | undefined): boolean {
-  if (!outputText) {
-    return false;
-  }
-  const trimmed = outputText.trim();
-  if (!trimmed) {
-    return false;
-  }
-  if (TOOL_NOT_FOUND_PATTERN.test(trimmed)) {
-    return true;
-  }
-  if (trimmed.length > MAX_ERROR_DETECT_CHARS) {
-    return false;
-  }
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
-    return false;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return false;
-  }
-  const obj = parsed as Record<string, unknown>;
-  const explicitErrorFlag = readToolErrorFlag(obj);
-  if (explicitErrorFlag !== undefined) {
-    return explicitErrorFlag;
-  }
-  if ('error' in obj) {
-    const value = obj.error;
-    if (typeof value === 'string') {
-      return value.trim().length > 0;
-    }
-    if (typeof value === 'boolean') {
-      return value;
-    }
-    if (value && typeof value === 'object') {
-      return true;
-    }
-  }
-  return hasToolErrorStatus(obj.status);
-}
+export { isToolErrorOutput } from '@shared/openclaw/toolResultDisplay';
 
 export function isToolCardError(card: ToolCard): boolean {
   if (card.isError !== undefined) {

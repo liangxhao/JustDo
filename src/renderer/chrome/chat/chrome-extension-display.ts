@@ -1,6 +1,7 @@
 import { getChromeDeliveryMediaUrls } from '@shared/chrome/chromeExtensionDeliverables';
 import type { ChromeExtensionStreamEvent } from '@shared/chrome/chromeExtensionStream';
 import { unwrapAssistantDeliverableSource } from '@shared/openclaw/assistantDeliverables';
+import { stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import { filterMediaDirectiveLines } from '@shared/openclaw/mediaDirectives';
 
 import { getTranscriptMedia, isTranscriptImage } from '@/libs/openclaw-chat/attachments';
@@ -11,7 +12,6 @@ import {
   stripSilentReplySuffixFromText,
 } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import { normalizeMessage } from '@/libs/openclaw-chat/pipeline/message-normalizer';
-import { stripOpenClawLogHintText } from '@/libs/openclaw-chat/pipeline/system-message-display';
 
 /** The original text still participates in stream reconciliation. */
 export function isOmittedChromeDeliveryText(entry: {

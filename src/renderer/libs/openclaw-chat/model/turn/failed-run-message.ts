@@ -1,19 +1,18 @@
-import { appendErrorDisplayDetail } from '@shared/openclaw/errorDisplay';
-import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
+import { appendErrorDisplayDetail, cleanFailureDisplayText } from '@shared/openclaw/errorDisplay';
 import {
-  FAILED_RUN_MESSAGE_FLAG,
   isFailedRunMessage,
+  readAssistantFailureDetail,
   readFailedRunMessageText,
 } from '@shared/openclaw/runFailureDisplay';
 import { isGatewayInjectedModelRef, readModelRef } from '@shared/providers/modelRef';
 
-import { cleanFailureDisplayText } from '../../pipeline/system-message-display';
 import type { AssistantTurn } from '../chat-transcript-state';
 
 export {
   FAILED_RUN_MESSAGE_FLAG,
   FAILED_RUN_MESSAGE_ID,
   isFailedRunMessage,
+  readAssistantFailureDetail,
   readFailedRunMessageText,
 } from '@shared/openclaw/runFailureDisplay';
 
@@ -49,22 +48,6 @@ function nativeFailureRunId(value: unknown): string | null {
   const marker = asRecord(message?.__openclaw) ?? asRecord(outer?.__openclaw);
   const runId = marker?.runId ?? message?.runId ?? outer?.runId;
   return typeof runId === 'string' && runId.trim() ? runId.trim() : null;
-}
-
-export function readAssistantFailureDetail(value: unknown): string {
-  const { message } = unwrapFailedRunMessage(value);
-  const modelFailure =
-    message?.role === 'assistant' ||
-    (message?.role === 'system' && message[FAILED_RUN_MESSAGE_FLAG] === true);
-  if (!(
-    message &&
-    modelFailure &&
-    (message.stopReason ?? message.stop_reason) === 'error' &&
-    typeof message.errorMessage === 'string' &&
-    !isInternalManagedSubagentHandoffError(message.errorMessage)
-  ))
-    return '';
-  return appendErrorDisplayDetail('', message.errorMessage);
 }
 
 export function readNativeFailureDetails(messages: readonly unknown[], runId: string): string {

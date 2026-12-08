@@ -13,12 +13,8 @@ import {
 } from '../../../shared/openclaw/assistantMedia';
 import { isWorkspaceFileName } from '../../../shared/preview/workspaceFiles';
 import { getWorkspaceDialogOwner } from '../../core/window/workspaceWindowManager';
-import { readManagedAssistantDelivery } from '../../openclaw/media/readManagedAssistantDelivery';
+import { MAX_MANAGED_DOCUMENT_BYTES, readManagedAssistantDelivery } from '../../openclaw/media/readManagedAssistantDelivery';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
-
-// Match the native managed document limit. Other managed delivery readers use
-// their own limits, including the Chrome default for opening files.
-const MAX_MANAGED_DOCUMENT_BYTES = 100 * 1024 * 1024;
 
 export function registerManagedMediaDownloadHandler(deps: {
   getMainWindow: () => Electron.BrowserWindow | null;

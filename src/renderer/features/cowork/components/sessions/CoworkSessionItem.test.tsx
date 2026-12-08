@@ -11,7 +11,7 @@ import type { CoworkSessionSummary } from '@/features/cowork/coworkTypes';
 import { i18nService } from '@/services/i18n';
 
 import CoworkSessionItem from './CoworkSessionItem';
-const fixture = vi.hoisted(() => ({ presentation: {} as { copyAllowed?: boolean } }));
+const fixture = vi.hoisted(() => ({ presentation: {} as { copyAllowed?: boolean; exportAllowed?: boolean } }));
 vi.mock('@/features/plugins/app/runtime', () => ({
   appBrowserRegistry: {
     sessionPresentation: () => fixture.presentation,
@@ -22,17 +22,27 @@ vi.mock('@/features/plugins/app/runtime', () => ({
 
 const renderSessionItem = (options?: {
   isRuntimeRunning?: boolean;
+  runtimeActivity?: boolean;
+  isAutomaticRetryActive?: boolean;
+  status?: CoworkSessionSummary['status'];
+  exportAllowed?: boolean;
   collaboration?: boolean;
   worktree?: boolean;
   metadata?: Pick<CoworkSessionSummary, 'source' | 'external'>;
   withGroups?: boolean;
 }) => {
-  fixture.presentation = options?.collaboration ? { copyAllowed: false } : {};
+  fixture.presentation = {
+    ...(options?.collaboration ? { copyAllowed: false } : {}),
+    exportAllowed: options?.exportAllowed,
+  };
   const onSelect = vi.fn();
   const onExport = vi.fn();
   const onCopy = vi.fn();
   const onMoveToGroup = vi.fn();
-  const store = configureStore({ reducer: { agent: () => ({ agents: [] }) } });
+  const store = configureStore({ reducer: {
+    agent: () => ({ agents: [] }),
+    cowork: () => ({ sessionRuntimeActivity: { 'session-1': options?.runtimeActivity } }),
+  } });
   render(
     <Provider store={store}>
       <DndContext>
@@ -40,7 +50,7 @@ const renderSessionItem = (options?: {
           session={{
             id: 'session-1',
             title: 'Planning',
-            status: 'idle',
+            status: options?.status ?? 'idle',
             pinned: false,
             createdAt: 1,
             updatedAt: 2,
@@ -50,6 +60,7 @@ const renderSessionItem = (options?: {
           hasUnread={false}
           isActive
           isRuntimeRunning={options?.isRuntimeRunning}
+          isAutomaticRetryActive={options?.isAutomaticRetryActive}
           isBatchMode={false}
           isSelected={false}
           onSelect={onSelect}
@@ -153,8 +164,10 @@ describe('CoworkSessionItem context menu session actions', () => {
     i18nService.setLanguage('en', { persist: false });
     const { onExport, onCopy } = renderSessionItem();
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Export conversation' }));
+    expect(screen.getAllByRole('menuitem', { name: /^Export\b/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Export' }));
     expect(onExport).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Planning' }));
     expect(onCopy).not.toHaveBeenCalled();
 
     fireEvent.contextMenu(screen.getByText('Planning'));
@@ -166,7 +179,7 @@ describe('CoworkSessionItem context menu session actions', () => {
     i18nService.setLanguage('en', { persist: false });
     renderSessionItem({ isRuntimeRunning: true });
 
-    const exportItem = screen.getByRole('menuitem', { name: 'Export conversation' });
+    const exportItem = screen.getByRole('menuitem', { name: 'Export' });
     const copyItem = screen.getByRole('menuitem', { name: 'Copy current session' });
     expect(exportItem.hasAttribute('disabled')).toBe(true);
     expect(exportItem.getAttribute('title')).toBe(
@@ -178,6 +191,26 @@ describe('CoworkSessionItem context menu session actions', () => {
     );
   });
 
+  it('offers export when realtime inactivity supersedes a saved running status', () => {
+    i18nService.setLanguage('en', { persist: false });
+    const { onExport } = renderSessionItem({ status: 'running', isRuntimeRunning: true, runtimeActivity: false });
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Export' }));
+
+    expect(onExport).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { runtimeActivity: true },
+    { runtimeActivity: false, isAutomaticRetryActive: true },
+    { runtimeActivity: false, exportAllowed: false },
+  ])('keeps export disabled while a current restriction applies (%j)', options => {
+    i18nService.setLanguage('en', { persist: false });
+    renderSessionItem(options);
+
+    expect(screen.getByRole('menuitem', { name: 'Export' }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('disables copy for a managed worktree while retaining export', () => {
     i18nService.setLanguage('en', { persist: false });
     const { onCopy } = renderSessionItem({ worktree: true });
@@ -185,7 +218,7 @@ describe('CoworkSessionItem context menu session actions', () => {
     expect(copyItem.hasAttribute('disabled')).toBe(true);
     expect(copyItem.getAttribute('title')).toBe(i18nService.t('nativeBoundSessionCopyUnavailable'));
     expect(
-      screen.getByRole('menuitem', { name: 'Export conversation' }).hasAttribute('disabled'),
+      screen.getByRole('menuitem', { name: 'Export' }).hasAttribute('disabled'),
     ).toBe(false);
     fireEvent.click(copyItem);
     expect(onCopy).not.toHaveBeenCalled();
@@ -212,5 +245,5 @@ it('keeps task menus focused and does not offer an incomplete collaboration copy
   i18nService.setLanguage('en', { persist: false });
   renderSessionItem({ collaboration: true });
   expect(screen.queryByRole('menuitem', { name: 'Copy current session' })).toBeNull();
-  expect(screen.getByRole('menuitem', { name: 'Export conversation' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'Export' })).toBeTruthy();
 });

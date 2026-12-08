@@ -1,28 +1,9 @@
+import { formatTerminalErrorText, TERMINAL_ERROR_PREVIEW_LINES } from '@shared/openclaw/errorDisplay';
 import { html, LitElement, type PropertyValues } from 'lit';
 
 import { i18nService } from '@/services/i18n';
 
-export const TERMINAL_ERROR_PREVIEW_LINES = 3;
-const NATIVE_REJECTION_PREFIX = 'LLM request rejected: ';
 let nextTextId = 0;
-
-/** Format native terminal copy for the chat error row. */
-export function formatTerminalErrorText(message: string): string {
-  const text = message.trim();
-  const [firstLine = '', ...remainingLines] = text.split(/\r?\n/);
-  let summary = firstLine;
-  if (summary.startsWith(NATIVE_REJECTION_PREFIX)) {
-    const payload = summary.slice(NATIVE_REJECTION_PREFIX.length);
-    const decoded = payload.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-    if (decoded.replace(/[!-/:-@[-`{-~]/g, '\\$&') === payload) {
-      summary = `${NATIVE_REJECTION_PREFIX}${decoded}`;
-    }
-  }
-  const detail = remainingLines.join('\n').trim();
-  if (!detail) return summary;
-  summary = summary.replace(/[.。]$/u, '');
-  return `${summary}${/[:：]$/u.test(summary) ? ' ' : ': '}${detail}`;
-}
 
 /** Keep failure disclosure local to the rendered row and its actual text layout. */
 export class TerminalErrorMessage extends LitElement {

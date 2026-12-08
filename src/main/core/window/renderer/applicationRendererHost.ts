@@ -7,6 +7,21 @@ import { readAppAsset } from '../../../plugins/app/assets';
 import { buildApplicationContentSecurityPolicy, inlineApplicationScriptHashes } from './applicationContentSecurityPolicy';
 
 const LOOPBACK_HOST = '127.0.0.1';
+export const SESSION_DIAGRAM_DOCUMENT = 'session-diagram.html';
+export const SESSION_DIAGRAM_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src data: blob:",
+  "font-src 'self'",
+  "connect-src 'none'",
+  "worker-src 'none'",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
 const MAX_ASSET_BYTES = 64 * 1024 * 1024;
 const MAX_ASSETS = 4096;
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -75,7 +90,7 @@ const allowedPackagedAsset = (relative: string): boolean => {
   )
     return false;
   if (
-    ['index.html', 'storage-maintenance.html', 'image-preview.html', 'workspace.html', 'widget-viewer.html', 'embed-viewer.html'].includes(relative)
+    ['index.html', 'storage-maintenance.html', 'image-preview.html', 'workspace.html', 'widget-viewer.html', 'embed-viewer.html', SESSION_DIAGRAM_DOCUMENT].includes(relative)
   )
     return true;
   const extension = path.extname(relative).toLowerCase();
@@ -281,7 +296,7 @@ export const startApplicationRendererHost = async (
         'Content-Type': CONTENT_TYPES[path.extname(asset.absolutePath).toLowerCase()],
         'Content-Length': bytes.byteLength,
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': policy,
+        'Content-Security-Policy': relative === SESSION_DIAGRAM_DOCUMENT ? SESSION_DIAGRAM_CSP : policy,
         'Referrer-Policy': 'origin',
         'X-Content-Type-Options': 'nosniff',
         'Cross-Origin-Resource-Policy': 'same-origin',

@@ -4,17 +4,31 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { CoworkSessionExportIpc } from '../../../shared/cowork/sessionExport';
+import type { AppPluginSnapshot } from '../../../../plugins/sdk/app-plugin-sdk/contracts';
+import {
+  CoworkSessionExportFormat,
+  CoworkSessionExportIpc,
+  CoworkSessionExportStage,
+} from '../../../shared/cowork/sessionExport';
+import { ArtifactRpcMethod } from '../../../shared/openclaw/artifacts';
+import { createSessionExportGatewayAttachmentReader } from '../../cowork/sessionExport/html/readGatewayAttachment';
 import type { CoworkSession } from '../../data/coworkStore';
+import { MAX_MANAGED_DOCUMENT_BYTES } from '../../openclaw/media/readManagedAssistantDelivery';
 
-const mocks = vi.hoisted(() => ({ handle: vi.fn(), save: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  handle: vi.fn(), save: vi.fn(), hiddenMessages: vi.fn(), startPresentation: vi.fn(), closePresentation: vi.fn(),
+}));
 vi.mock('electron', () => ({
   app: { getPath: () => 'C:/downloads' },
   dialog: { showSaveDialog: mocks.save },
   ipcMain: { handle: mocks.handle },
 }));
-vi.mock('../../core/i18n', () => ({ t: (key: string) => key }));
+vi.mock('../../core/i18n', () => ({ t: (key: string) => key, getLanguage: () => 'en' }));
 vi.mock('../../core/window/workspaceWindowManager', () => ({ getWorkspaceDialogOwner: () => undefined }));
+vi.mock('../../cowork/sessionExport/html/renderer', () => ({
+  createSessionExportDiagramRenderer: () => ({ close: () => {} }),
+  createSessionExportHistoryRenderer: mocks.startPresentation,
+}));
 
 import { registerCoworkSessionExport } from './sessionExport';
 
@@ -39,6 +53,11 @@ let destination: string;
 beforeEach(async () => {
   mocks.handle.mockClear();
   mocks.save.mockReset();
+  mocks.hiddenMessages.mockReset();
+  mocks.closePresentation.mockClear();
+  mocks.startPresentation.mockReset().mockReturnValue({
+    hiddenMessages: mocks.hiddenMessages, close: mocks.closePresentation,
+  });
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'session-export-ipc-test-'));
   destination = path.join(directory, 'conversation.json');
   mocks.save.mockResolvedValue({ canceled: false, filePath: destination });
@@ -46,10 +65,16 @@ beforeEach(async () => {
 
 afterEach(async () => fs.rm(directory, { recursive: true, force: true }));
 
-function register() {
+function register(
+  visibleHistory?: unknown[][],
+  readAttachment?: Parameters<typeof registerCoworkSessionExport>[0]['readAttachment'],
+  downloadArtifact?: (params: Record<string, unknown>) => unknown,
+) {
   let generation = 1;
+  const getAppPluginSnapshots = vi.fn<() => readonly AppPluginSnapshot[]>(() => []);
   const getSession = vi.fn(() => session);
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (method === ArtifactRpcMethod.DOWNLOAD && downloadArtifact) return downloadArtifact(params);
     if (method !== 'chat.history') throw new Error('Unexpected method');
     if (params.cursor) return {
       kind: 'delta', deltaCursor: 'verified', messages: [],
@@ -59,10 +84,12 @@ function register() {
     return {
       sessionKey: session.nativeSessionKey,
       sessionId: 'physical-id',
-      totalMessages: 2,
+      totalMessages: visibleHistory?.reduce((count, page) => count + page.length, 0) ?? 2,
       hasMore: first,
-      ...(first ? { nextOffset: 1, deltaCursor: 'snapshot' } : {}),
-      messages: [first ? { role: 'assistant', content: 'latest page' } : { role: 'user', content: 'older page' }],
+      ...(first ? { nextOffset: visibleHistory?.[0].length ?? 1, deltaCursor: 'snapshot' } : {}),
+      messages: visibleHistory?.[first ? 0 : 1] ?? [
+        first ? { role: 'assistant', content: 'latest page' } : { role: 'user', content: 'older page' },
+      ],
     };
   });
   const client = { start: vi.fn(), stop: vi.fn(), request };
@@ -76,20 +103,40 @@ function register() {
     getSession,
     isAllowedSender,
     getRuntime: (() => runtime) as Parameters<typeof registerCoworkSessionExport>[0]['getRuntime'],
+    getAppPluginSnapshots,
+    readAttachment,
     isExternalSessionExecuting: () => false,
   });
   expect(mocks.handle).toHaveBeenCalledWith(CoworkSessionExportIpc.Export, expect.any(Function));
-  const event = { sender: { id: 1, once: vi.fn(), removeListener: vi.fn() } };
+  const sendProgress = vi.fn();
+  const event = {
+    sender: { id: 1, once: vi.fn(), removeListener: vi.fn(), isDestroyed: () => false },
+    senderFrame: { url: 'http://127.0.0.1:24127/', send: sendProgress },
+  };
   const invoke = (input: unknown = { sessionId: session.id, includeRawData: true }) =>
     mocks.handle.mock.calls[0][1](event, input);
-  return { invoke, isAllowedSender, getSession, request, changeGeneration: () => generation++ };
+  return {
+    invoke, isAllowedSender, getSession, getAppPluginSnapshots, request, sendProgress,
+    changeGeneration: () => generation++,
+  };
 }
 
+const hash = 'a'.repeat(64);
+const disabledPresentation: AppPluginSnapshot = {
+  id: 'sample', version: '1.0.0', hash, epoch: 'inactive', state: 'prepared', installed: true,
+  presentationEntry: `/assets/app-plugins/${hash}/presentation/presentation.js`,
+};
+
 test('uses the saved native identity and publishes both pages from a single IPC request', async () => {
-  const { invoke, request } = register();
+  const { invoke, request, sendProgress } = register();
 
   expect(await invoke()).toEqual({ success: true, canceled: false });
 
+  expect(mocks.save).toHaveBeenCalledExactlyOnceWith({
+    title: 'sessionExportMain',
+    defaultPath: path.join('C:/downloads', `${session.title}.json`),
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
   expect(request.mock.calls.map(([, params]) => [params.sessionKey, params.offset, params.cursor])).toEqual([
     [session.nativeSessionKey, 0, undefined],
     [session.nativeSessionKey, 1, undefined],
@@ -100,6 +147,260 @@ test('uses the saved native identity and publishes both pages from a single IPC 
     'older page', 'latest page',
   ]);
   expect(exported.extensions.justdo.session_key).toBe(session.nativeSessionKey);
+  expect(sendProgress).not.toHaveBeenCalled();
+});
+
+test('reports actual history progress and writing on the invoking frame', async () => {
+  const { invoke, request, sendProgress } = register();
+  const read = request.getMockImplementation()!;
+  let releaseFirst!: () => void;
+  const waitForFirstPage = new Promise<void>(resolve => { releaseFirst = resolve; });
+  request.mockImplementationOnce(async (method, params) => {
+    await waitForFirstPage;
+    return read(method, params);
+  });
+  const requestId = 'observed-export';
+  const pending = invoke({ sessionId: session.id, includeRawData: false, requestId });
+  await vi.waitFor(() => {
+    expect(sendProgress).toHaveBeenCalledExactlyOnceWith(CoworkSessionExportIpc.Progress, {
+      requestId, stage: CoworkSessionExportStage.ReadingHistory,
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+  releaseFirst();
+  expect(await pending).toEqual({ success: true, canceled: false });
+
+  const updates = sendProgress.mock.calls.map(([channel, progress]) => ({ channel, ...progress }));
+  expect(updates).toEqual(expect.arrayContaining([
+    {
+      channel: CoworkSessionExportIpc.Progress, requestId, stage: CoworkSessionExportStage.ReadingHistory,
+      completed: 0, total: 2,
+    },
+    {
+      channel: CoworkSessionExportIpc.Progress, requestId, stage: CoworkSessionExportStage.ReadingHistory,
+      completed: 2, total: 2,
+    },
+  ]));
+  expect(updates.at(-1)).toEqual({
+    channel: CoworkSessionExportIpc.Progress, requestId, stage: CoworkSessionExportStage.WritingFile,
+  });
+});
+
+test('canceling the save dialog starts no progress, and an invalid observer does not block export', async () => {
+  const { invoke, request, sendProgress } = register();
+  mocks.save.mockResolvedValueOnce({ canceled: true });
+  expect(await invoke({ sessionId: session.id, includeRawData: true, requestId: 'valid-request' }))
+    .toEqual({ success: true, canceled: true });
+  expect(request).not.toHaveBeenCalled();
+  expect(await invoke({ sessionId: session.id, includeRawData: true, requestId: ['not a request ID'] }))
+    .toEqual({ success: true, canceled: false });
+  expect(sendProgress).not.toHaveBeenCalled();
+});
+
+test('losing the progress event target does not fail publication', async () => {
+  const { invoke, sendProgress } = register();
+  sendProgress.mockImplementation(() => { throw new Error('Progress target closed'); });
+  expect(await invoke({ sessionId: session.id, includeRawData: true, requestId: 'valid-request' }))
+    .toEqual({ success: true, canceled: false });
+  expect(sendProgress).toHaveBeenCalled();
+  expect(JSON.parse(await fs.readFile(destination, 'utf8')).messages).toHaveLength(2);
+});
+
+test('offers an HTML filename and saves a standalone document through the same IPC', async () => {
+  const { invoke, request, sendProgress } = register();
+  destination = path.join(directory, 'conversation.html');
+  mocks.save.mockResolvedValue({ canceled: false, filePath: destination });
+
+  const requestId = 'sample-html-export';
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html, requestId }))
+    .toEqual({ success: true, canceled: false });
+
+  expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({
+    defaultPath: path.join('C:/downloads', `${session.title}.html`),
+    filters: [{ name: 'HTML', extensions: ['html'] }],
+  }));
+  expect(request).toHaveBeenCalledWith('chat.history', expect.objectContaining({
+    sessionKey: session.nativeSessionKey,
+  }), expect.anything());
+  const exported = await fs.readFile(destination, 'utf8');
+  expect(exported).toMatch(/^<!doctype html>/i);
+  expect(exported).toContain(session.title);
+  expect(exported).toContain('older page');
+  expect(exported).toContain('latest page');
+  expect(exported).not.toContain(session.historyBinding!.nativeSessionId);
+  expect(mocks.startPresentation).not.toHaveBeenCalled();
+  expect(sendProgress).toHaveBeenCalledWith(CoworkSessionExportIpc.Progress, {
+    requestId, stage: CoworkSessionExportStage.WritingFile, completed: 0, total: 2,
+  });
+  expect(sendProgress).toHaveBeenLastCalledWith(CoworkSessionExportIpc.Progress, {
+    requestId, stage: CoworkSessionExportStage.WritingFile, completed: 2, total: 2,
+  });
+});
+
+test.each(['unavailable', 'workspace changed', 'Gateway changed'] as const)('handles a managed HTML attachment when %s', async situation => {
+  const source = `/api/chat/media/outgoing/${encodeURIComponent(session.nativeSessionKey!)}/12345678-1234-4abc-8abc-123456789abc/full`;
+  const answer = {
+    role: 'assistant',
+    content: [{ type: 'attachment', attachment: { url: source, kind: 'document', label: 'report.pdf' } }],
+  };
+  const readManagedDelivery = vi.fn(async () => {
+    if (situation === 'unavailable') throw new Error('Gateway media is unavailable');
+    if (situation === 'workspace changed') updateSession();
+    if (situation === 'Gateway changed') changeGeneration();
+    return {
+      bytes: Buffer.from('managed document'),
+      mimeType: 'application/pdf',
+      filename: 'report.pdf',
+      assertCurrent: () => {},
+    };
+  });
+  const readAttachment = createSessionExportGatewayAttachmentReader({
+    readManagedDelivery,
+    readAssistantMedia: async () => ({ success: false, error: 'Gateway media is unavailable' }),
+  });
+  const { invoke, getSession, changeGeneration } = register(
+    [[answer], [{ role: 'user', content: 'hello' }]], readAttachment,
+  );
+  const updateSession = () => getSession.mockReturnValue({ ...session, cwd: 'C:/another-workspace' });
+  const htmlDestination = path.join(directory, 'conversation.html');
+  mocks.save.mockResolvedValueOnce({ canceled: false, filePath: htmlDestination });
+
+  const result = await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html });
+  if (situation === 'Gateway changed') {
+    expect(result).toEqual({ success: false, reason: 'changed' });
+    await expect(fs.access(htmlDestination)).rejects.toMatchObject({ code: 'ENOENT' });
+  } else {
+    expect(result).toEqual({ success: true, canceled: false });
+    const html = await fs.readFile(htmlDestination, 'utf8');
+    expect(html).toContain('report.pdf');
+    expect(html).not.toContain(source);
+    if (situation === 'workspace changed') {
+      const href = /href="([^"]+\/attachments\/report\.pdf)"/u.exec(html)?.[1];
+      expect(href).toBeTruthy();
+      expect(await fs.readFile(path.join(directory, decodeURIComponent(href!)), 'utf8')).toBe('managed document');
+    }
+  }
+  expect(readManagedDelivery).toHaveBeenCalledExactlyOnceWith({
+    source,
+    sessionKey: session.nativeSessionKey,
+    signal: expect.any(AbortSignal),
+    maxBytes: MAX_MANAGED_DOCUMENT_BYTES,
+  });
+  expect(await invoke()).toEqual({ success: true, canceled: false });
+  expect(readManagedDelivery).toHaveBeenCalledOnce();
+});
+
+test('includes only tool images with exact native identity in HTML and never downloads them for JSON', async () => {
+  const chart = 'artifact_transcript_image_chart';
+  const stale = 'artifact_transcript_image_stale';
+  const noSeq = 'artifact_transcript_image_no_seq';
+  const mimeType = 'image/png';
+  const bytes = Buffer.from('verified image bytes');
+  const blocks = [chart, stale].map(artifactId => ({
+    type: 'image', artifactId, mimeType, fileName: artifactId === chart ? 'chart.png' : 'stale.png',
+  }));
+  const download = vi.fn(({ artifactId }: Record<string, unknown>) => ({
+    artifact: {
+      id: artifactId,
+      sessionKey: session.nativeSessionKey,
+      messageSeq: artifactId === chart ? 7 : 8,
+      type: 'image',
+      mimeType,
+    },
+    encoding: 'base64',
+    data: bytes.toString('base64'),
+  }));
+  const { invoke } = register([[
+    { role: 'toolResult', toolName: 'read', content: blocks, __openclaw: { seq: 7 } },
+    { role: 'toolResult', toolName: 'read', content: [{ type: 'image', artifactId: noSeq, mimeType }] },
+  ], [{ role: 'user', content: 'hello' }]], undefined, download);
+  const htmlDestination = path.join(directory, 'conversation.html');
+  mocks.save.mockResolvedValueOnce({ canceled: false, filePath: htmlDestination });
+
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html }))
+    .toEqual({ success: true, canceled: false });
+  expect(download.mock.calls.map(([params]) => params)).toEqual([
+    { sessionKey: session.nativeSessionKey, artifactId: chart },
+    { sessionKey: session.nativeSessionKey, artifactId: stale },
+  ]);
+  const html = await fs.readFile(htmlDestination, 'utf8');
+  const href = /<a\b[^>]*\bhref="([^"]+\/attachments\/chart\.png)"[^>]*\sdownload(?=[\s>])/u.exec(html)?.[1];
+  expect(href).toBeTruthy();
+  const pathToChart = path.join(directory, decodeURIComponent(href!));
+  expect(await fs.readFile(pathToChart)).toEqual(bytes);
+  expect(await fs.readdir(path.dirname(pathToChart))).toEqual(['chart.png']);
+  expect(html).not.toContain('artifact_transcript_image_');
+
+  expect(await invoke()).toEqual({ success: true, canceled: false });
+  expect(download).toHaveBeenCalledTimes(2);
+});
+
+test('applies installed presentation rules before HTML staging and preserves the same JSON history', async () => {
+  const hiddenInput = { role: 'user', content: 'Internal handoff', __openclaw: { kind: 'reset' } };
+  const answer = { role: 'assistant', content: 'Public follow-up' };
+  const question = { role: 'user', content: 'Public question' };
+  const { invoke, getAppPluginSnapshots } = register([[hiddenInput, answer], [question]]);
+  getAppPluginSnapshots.mockReturnValue([disabledPresentation]);
+  mocks.hiddenMessages.mockResolvedValueOnce([true, false]).mockResolvedValueOnce([false]);
+  const htmlDestination = path.join(directory, 'conversation.html');
+  mocks.save.mockResolvedValueOnce({ canceled: false, filePath: htmlDestination });
+
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html }))
+    .toEqual({ success: true, canceled: false });
+
+  const html = await fs.readFile(htmlDestination, 'utf8');
+  expect(html).not.toContain('Internal handoff');
+  expect(html).toMatch(/Public question[\s\S]*Public follow-up/);
+  expect(mocks.startPresentation).toHaveBeenCalledWith(expect.objectContaining({
+    presentations: [{ hash, entry: disabledPresentation.presentationEntry }],
+  }));
+  expect(mocks.hiddenMessages.mock.calls.map(([page]) => JSON.parse(page)))
+    .toEqual([[hiddenInput, answer], [question]]);
+  expect(mocks.closePresentation).toHaveBeenCalledOnce();
+
+  getAppPluginSnapshots.mockClear();
+  expect(await invoke()).toEqual({ success: true, canceled: false });
+
+  const json = JSON.parse(await fs.readFile(destination, 'utf8'));
+  expect(json.messages.map((message: { content: string }) => message.content)).toEqual([
+    question.content, hiddenInput.content, answer.content,
+  ]);
+  expect(json.extensions.justdo.messages).toEqual([
+    question,
+    { role: 'user', content: hiddenInput.content, __justdo_runtime: hiddenInput.__openclaw },
+    answer,
+  ]);
+  expect(getAppPluginSnapshots).not.toHaveBeenCalled();
+  expect(mocks.startPresentation).toHaveBeenCalledOnce();
+});
+
+test('does not replace HTML when a previously admitted presentation is removed during export', async () => {
+  const { invoke, getAppPluginSnapshots } = register();
+  getAppPluginSnapshots.mockReturnValue([disabledPresentation]);
+  mocks.hiddenMessages.mockResolvedValueOnce([false]).mockImplementationOnce(async () => {
+    getAppPluginSnapshots.mockReturnValue([]);
+    return [false];
+  });
+  await fs.writeFile(destination, 'existing export');
+
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html }))
+    .toEqual({ success: false, reason: 'changed' });
+  expect(await fs.readFile(destination, 'utf8')).toBe('existing export');
+  expect(mocks.closePresentation).toHaveBeenCalledOnce();
+});
+
+test('refuses an incomplete visibility result without affecting the normal JSON export', async () => {
+  const { invoke, getAppPluginSnapshots } = register();
+  getAppPluginSnapshots.mockReturnValue([disabledPresentation]);
+  mocks.hiddenMessages.mockResolvedValue([]);
+
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html }))
+    .toEqual({ success: false, reason: 'failed' });
+  await expect(fs.stat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await invoke()).toEqual({ success: true, canceled: false });
+  const exported = JSON.parse(await fs.readFile(destination, 'utf8'));
+  expect(exported.messages).toHaveLength(2);
+  expect(mocks.startPresentation).toHaveBeenCalledTimes(1);
 });
 
 test('rejects a non-owning sender or invalid options before resolving the session', async () => {
@@ -108,6 +409,7 @@ test('rejects a non-owning sender or invalid options before resolving the sessio
 
   expect(await invoke()).toMatchObject({ success: false });
   expect(await invoke({ sessionId: session.id, includeRawData: 'true' })).toMatchObject({ success: false });
+  expect(await invoke({ sessionId: session.id, format: 'txt', includeRawData: true })).toMatchObject({ success: false });
   expect(getSession).not.toHaveBeenCalled();
   expect(mocks.save).not.toHaveBeenCalled();
 });
@@ -124,4 +426,33 @@ test('leaves an existing file untouched when the selected connection changes', a
 
   expect(await invoke()).toEqual({ success: false, reason: 'changed' });
   expect(await fs.readFile(destination, 'utf8')).toBe('existing export');
+});
+
+test('keeps the existing HTML and discards its staged attachments if the native revision changes during rendering', async () => {
+  const source = `/api/chat/media/outgoing/${encodeURIComponent(session.nativeSessionKey!)}/12345678-1234-4abc-8abc-123456789abc/full`;
+  const answer = {
+    role: 'assistant',
+    content: [{ type: 'attachment', attachment: { url: source, kind: 'document', label: 'report.pdf' } }],
+  };
+  let lifecycleRevision = 1;
+  const readAttachment = vi.fn(async () => {
+    lifecycleRevision = 2;
+    return { bytes: Buffer.from('managed document'), filename: 'report.pdf', mimeType: 'application/pdf' };
+  });
+  const { invoke, request } = register([[answer], [{ role: 'user', content: 'hello' }]], readAttachment);
+  const reply = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => ({
+    ...await reply(method, params) as Record<string, unknown>,
+    sessionInfo: { key: session.nativeSessionKey, sessionId: 'physical-id', lifecycleRevision },
+  }));
+  const htmlDestination = path.join(directory, 'conversation.html');
+  mocks.save.mockResolvedValueOnce({ canceled: false, filePath: htmlDestination });
+  await fs.writeFile(htmlDestination, 'existing export');
+
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html }))
+    .toEqual({ success: false, reason: 'changed' });
+  expect(readAttachment).toHaveBeenCalledOnce();
+  expect(request.mock.calls.filter(([, params]) => params.cursor === 'snapshot')).toHaveLength(1);
+  expect(await fs.readFile(htmlDestination, 'utf8')).toBe('existing export');
+  expect(await fs.readdir(directory)).toEqual(['conversation.html']);
 });

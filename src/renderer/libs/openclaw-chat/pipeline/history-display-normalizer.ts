@@ -1,10 +1,11 @@
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
 import { unwrapAssistantDeliverableSource } from '@shared/openclaw/assistantDeliverables';
 import { matchAssistantDocumentSupplement } from '@shared/openclaw/assistantMediaSupplement';
-import { appendErrorDisplayDetail, readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
+import { appendErrorDisplayDetail } from '@shared/openclaw/errorDisplay';
 import { OPENCLAW_HISTORY_DETAIL_MAX_IDS } from '@shared/openclaw/historyIpc';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
+import { projectProviderFailureSummary } from '@shared/openclaw/runFailureDisplay';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
 import { normalizeTranscriptSessionKey } from '@/libs/openclaw-chat/model/chat-transcript-state';
@@ -306,35 +307,6 @@ export function shouldHideMessage(message: unknown): boolean {
     Boolean(text && isPersistedSilentReplyArtifactText(text)) ||
     isAssistantHeartbeatAckForDisplay(message)
   );
-}
-
-function projectProviderFailureSummary(message: unknown): unknown {
-  const outer = asRecord(message);
-  const record = asRecord(outer?.message) ?? outer;
-  if (record?.role !== 'assistant' || (record.stopReason ?? record.stop_reason) !== 'error' ||
-      (typeof record.errorMessage === 'string' && record.errorMessage.trim())) return message;
-
-  const content = record.content;
-  const blocks = Array.isArray(content) ? content : undefined;
-  const firstText = blocks?.findIndex(block => {
-    const entry = asRecord(block);
-    return entry?.type === 'text' && typeof entry.text === 'string' && entry.text.trim();
-  }) ?? -1;
-  const block = asRecord(blocks?.[firstText]);
-  const text = typeof content === 'string' ? content : block?.text;
-  if (typeof text !== 'string') return message;
-
-  // The native projection prepends its failure copy to any retained partial text.
-  const boundary = /\r?\n\r?\n/u.exec(text)?.index ?? text.length;
-  const summary = text.slice(0, boundary);
-  const display = readErrorDisplayMessage(summary);
-  if (!display || display === summary) return message;
-  const replacement = display + text.slice(boundary);
-  const projected = {
-    ...record,
-    content: blocks ? blocks.map((entry, index) => index === firstText ? { ...block, text: replacement } : entry) : replacement,
-  };
-  return record === outer ? projected : { ...outer, message: projected };
 }
 
 export function projectGatewayHistoryForDisplay(messages: unknown[]): unknown[] {

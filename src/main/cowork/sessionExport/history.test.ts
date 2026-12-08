@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { readSessionExportHistory, type SessionExportHistoryRequest } from './sessionExportHistory';
+import { readSessionExportHistory, type SessionExportHistoryRequest } from './history';
 
 const sessionKey = 'agent:main:justdo:export-source';
 const nativeSessionId = 'native-source';
@@ -81,7 +81,6 @@ describe('session export history', () => {
     ).toEqual([0, 3, 5, 'initial'].map(offset => ['chat.history', sessionKey, offset]));
     expect(result).toEqual({
       runtimeSessionId: nativeSessionId,
-      messageCount: 5,
       model: 'native/model',
     });
   });
@@ -116,7 +115,7 @@ describe('session export history', () => {
       .mockResolvedValueOnce(delta());
     const { pages, read } = fixture(request);
 
-    await expect(read()).resolves.toMatchObject({ messageCount: 252 });
+    await read();
 
     expect(pages.flat()).toEqual([oldest, commentary, reply, ...newer]);
     expect(request).toHaveBeenNthCalledWith(
@@ -189,7 +188,7 @@ describe('session export history', () => {
       const { pages, read } = fixture(request);
 
       if (scenario === 'stable') {
-        await expect(read()).resolves.toMatchObject({ messageCount: 1 });
+        await read();
         expect(pages.flat()).toEqual(source.messages);
       } else {
         await expect(read()).rejects.toMatchObject({ reason: 'history_changed' });
@@ -206,7 +205,6 @@ describe('session export history', () => {
 
     await expect(readSessionExportHistory({ request, sessionKey, onPage })).resolves.toMatchObject({
       runtimeSessionId: null,
-      messageCount: 0,
     });
     expect(onPage).not.toHaveBeenCalled();
   });
@@ -237,7 +235,7 @@ describe('session export history', () => {
     });
     const { pages, read } = fixture(request);
 
-    await expect(read()).resolves.toMatchObject({ messageCount: 2 });
+    await read();
 
     expect(request).toHaveBeenCalledWith(
       'chat.message.get',
@@ -311,7 +309,7 @@ describe('session export history', () => {
       .mockResolvedValueOnce(delta());
     const { pages, read } = fixture(request);
 
-    await expect(read()).resolves.toMatchObject({ messageCount: 1 });
+    await read();
     expect(pages.flat()).toEqual([source]);
     expect(request).toHaveBeenNthCalledWith(
       4,

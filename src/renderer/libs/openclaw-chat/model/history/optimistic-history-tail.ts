@@ -1,7 +1,7 @@
+import { cleanFailureDisplayText } from '@shared/openclaw/errorDisplay';
 import { QUEUED_INPUT_RUN_ID_PREFIX } from '@shared/openclaw/pendingInputs';
 
 import { getTranscriptMedia } from '../../attachments';
-import { cleanFailureDisplayText } from '../../pipeline/system-message-display';
 import type { AssistantTurn, ChatTranscriptState } from '../chat-transcript-state';
 import type { PersistedTimelineItem } from '../timeline/project-history-timeline';
 import { isAcpToolActivityMessage } from '../tools/acp-tool-activity';

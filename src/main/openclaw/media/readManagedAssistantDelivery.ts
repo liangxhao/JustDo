@@ -4,12 +4,16 @@ import type { OpenClawEngineManager } from '../runtime/openclawEngineManager';
 const MAX_DELIVERY_BYTES = 64 * 1024 * 1024;
 const DELIVERY_TIMEOUT_MS = 30_000;
 
+/** Native managed document limit for deliveries explicitly saved or exported. */
+export const MAX_MANAGED_DOCUMENT_BYTES = 100 * 1024 * 1024;
+
 export interface ManagedAssistantDeliveryRequest {
   source: string;
   sessionKey: string;
   /** Omit only when saving opaque bytes to a user-selected destination. */
   acceptedMimeTypes?: readonly string[];
   maxBytes?: number;
+  signal?: AbortSignal;
 }
 
 export interface ManagedAssistantDelivery {
@@ -36,12 +40,13 @@ export async function readManagedAssistantDelivery(
   manager: OpenClawEngineManager,
   request: ManagedAssistantDeliveryRequest,
 ): Promise<ManagedAssistantDelivery> {
-  const { source, sessionKey, acceptedMimeTypes, maxBytes = MAX_DELIVERY_BYTES } = request;
+  const { source, sessionKey, acceptedMimeTypes, maxBytes = MAX_DELIVERY_BYTES, signal } = request;
   if (!parseManagedOutgoingMediaSource(source, sessionKey)) {
     throw new Error('Delivery does not match the native conversation.');
   }
   const generation = manager.getGatewayLifecycleGeneration();
   const assertCurrent = () => {
+    signal?.throwIfAborted();
     if (manager.getStatus().phase !== 'running' ||
         manager.getGatewayLifecycleGeneration() !== generation) {
       throw new Error('Gateway changed during the delivery read.');
@@ -52,6 +57,7 @@ export async function readManagedAssistantDelivery(
   if (!Number.isInteger(port) || port < 1 || port > 65_535 || !token) {
     throw new Error('Gateway connection is unavailable.');
   }
+  const timeout = AbortSignal.timeout(DELIVERY_TIMEOUT_MS);
   const response = await fetch(new URL(source, 'http://127.0.0.1:' + port), {
     headers: {
       Accept: acceptedMimeTypes?.join(', ') ?? '*/*',
@@ -59,7 +65,7 @@ export async function readManagedAssistantDelivery(
       'x-openclaw-requester-session-key': sessionKey,
     },
     redirect: 'error',
-    signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   const mimeType =
     response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';

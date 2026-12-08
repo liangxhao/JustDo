@@ -1,3 +1,4 @@
+import { stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import type { McpAppContentReference } from '@shared/plugins/mcpAppReferences';
 import type { McpAppPreview } from '@shared/plugins/mcpApps';
 
@@ -19,7 +20,6 @@ import {
   decodeNativeMcpAppResult,
   stripNativeMcpAppFallbacks,
 } from '../../pipeline/native-mcp-app';
-import { stripOpenClawLogHintText } from '../../pipeline/system-message-display';
 import type {
   AssistantTurn,
   CompactionItem,

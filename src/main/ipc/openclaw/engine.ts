@@ -134,6 +134,7 @@ const isCanonicalManagedOutgoingMediaSource = (source: string, sessionKey: strin
 export async function readOpenClawAssistantMedia(
   manager: OpenClawEngineManager,
   request: OpenClawAssistantMediaRequest,
+  signal?: AbortSignal,
 ): Promise<OpenClawAssistantMediaResult> {
   const source = typeof request?.source === 'string' ? request.source.trim() : '';
   const sessionKey = typeof request?.sessionKey === 'string' ? request.sessionKey.trim() : '';
@@ -153,6 +154,7 @@ export async function readOpenClawAssistantMedia(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), ASSISTANT_MEDIA_TIMEOUT_MS);
   try {
+    signal?.throwIfAborted();
     if (manager.getStatus().phase !== 'running') {
       return { success: false, error: 'Gateway is not running' };
     }
@@ -184,7 +186,7 @@ export async function readOpenClawAssistantMedia(
     const response = await fetch(`http://127.0.0.1:${port}${gatewayPath}`, {
       headers,
       redirect: 'error',
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
     if (!response.ok) {
       await cancelResponseBody(response);

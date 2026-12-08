@@ -1,7 +1,6 @@
 import {
-  type ArtifactDownloadResult,
   ArtifactRpcMethod,
-  readArtifactImageMime,
+  readTranscriptImageArtifactDownload,
   type TranscriptImageArtifact,
 } from '@shared/openclaw/artifacts';
 
@@ -30,28 +29,16 @@ export function createToolImageArtifactReader(
     nextLane = (nextLane + 1) % lanes.length;
     const pending = lanes[lane].then(async () => {
       if (signal.aborted || !isCurrent()) return null;
-      const result = await client.request<ArtifactDownloadResult>(
+      const result = await client.request<unknown>(
         ArtifactRpcMethod.DOWNLOAD,
         { sessionKey, artifactId: image.id },
         { signal, timeoutMs: 30_000 },
       );
       if (signal.aborted || !isCurrent()) return null;
-      const { artifact, encoding, data } = result ?? {};
-      const mimeType = readArtifactImageMime(artifact?.mimeType);
-      if (
-        artifact?.id !== image.id ||
-        artifact?.sessionKey !== sessionKey ||
-        artifact?.type !== 'image' ||
-        (image.messageSeq !== undefined && artifact.messageSeq !== image.messageSeq) ||
-        !mimeType ||
-        (image.mimeType && image.mimeType !== mimeType) ||
-        encoding !== 'base64' ||
-        typeof data !== 'string' ||
-        data.length % 4 !== 0 ||
-        !/^[a-zA-Z0-9+/]+={0,2}$/u.test(data)
-      ) return null;
+      const downloaded = readTranscriptImageArtifactDownload(result, sessionKey, image);
+      if (!downloaded) return null;
       return {
-        url: `data:${mimeType};base64,${data}`,
+        url: `data:${downloaded.mimeType};base64,${downloaded.data}`,
         label: image.label,
       };
     });

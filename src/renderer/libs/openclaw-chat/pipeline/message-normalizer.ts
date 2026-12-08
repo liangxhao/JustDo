@@ -15,6 +15,7 @@ import {
   isLocalAssistantDeliverableSource,
   unwrapAssistantDeliverableSource,
 } from '@shared/openclaw/assistantDeliverables';
+import { stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import { modelRefFromIdentity, normalizeModelRef } from '@shared/providers/modelRef';
 
 import {
@@ -23,7 +24,6 @@ import {
   pluginReplyMirror,
 } from '@/features/plugins/app/messagePresentation';
 import { assistantMediaUrls, getTranscriptMedia } from '@/libs/openclaw-chat/attachments';
-import { stripOpenClawLogHintText } from '@/libs/openclaw-chat/pipeline/system-message-display';
 import { stripInboundMetadata } from '@/libs/openclaw-chat/shims/backend-helpers';
 import {
   isToolCallContentType,

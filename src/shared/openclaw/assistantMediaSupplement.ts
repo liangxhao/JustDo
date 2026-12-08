@@ -56,6 +56,7 @@ function originalPathsByName(value: unknown): ReadonlyMap<string, string> | unde
       const block = record(value);
       return block?.type === 'text' && typeof block.text === 'string' ? [block.text] : [];
     }).join('\n') : typeof content === 'string' ? content : '';
+    if (!/MEDIA[\t ]*:/iu.test(text)) return undefined;
     filterMediaDirectiveLines(text, source => {
       sources.push(source);
       return false;
@@ -73,11 +74,22 @@ function originalPathsByName(value: unknown): ReadonlyMap<string, string> | unde
   return pathsByName;
 }
 
+function documentNamesSignature(names: Iterable<string>): string {
+  return JSON.stringify([...names].sort());
+}
+
+/** Only the exact name set is needed to recognize an earlier competing producer. */
+export function readAssistantDocumentProducerSignature(value: unknown): string | undefined {
+  const paths = originalPathsByName(value);
+  return paths?.size ? documentNamesSignature(paths.keys()) : undefined;
+}
+
 /** An empty documents list leaves the indexed document supplement independent. */
 export function matchAssistantDocumentSupplement(
   value: unknown,
   preceding: readonly unknown[],
   end = preceding.length,
+  hasEarlierProducer?: (signature: string) => boolean,
 ): DocumentSupplement | undefined {
   const outer = record(value);
   const message = messageRecord(outer);
@@ -136,13 +148,17 @@ export function matchAssistantDocumentSupplement(
 
   // A delayed native supplement can belong to an earlier reply in the same turn.
   let boundary = producerMeta?.turnBoundary === true;
-  for (let index = end - 2; index >= 0 && !boundary; index--) {
-    const candidate = record(preceding[index]);
-    const row = messageRecord(candidate);
-    if (row?.role === 'user') break;
-    const paths = originalPathsByName(candidate);
-    if (paths?.size === usedNames.size && [...usedNames].every(name => paths.has(name))) return separateSupplement;
-    boundary = (record(row?.__openclaw) ?? record(candidate?.__openclaw))?.turnBoundary === true;
+  if (hasEarlierProducer) {
+    if (!boundary && hasEarlierProducer(documentNamesSignature(usedNames))) return separateSupplement;
+  } else {
+    for (let index = end - 2; index >= 0 && !boundary; index--) {
+      const candidate = record(preceding[index]);
+      const row = messageRecord(candidate);
+      if (row?.role === 'user') break;
+      const paths = originalPathsByName(candidate);
+      if (paths?.size === usedNames.size && [...usedNames].every(name => paths.has(name))) return separateSupplement;
+      boundary = (record(row?.__openclaw) ?? record(candidate?.__openclaw))?.turnBoundary === true;
+    }
   }
   const seq = outerMarker?.seq ?? marker?.seq;
   return { documents: [...documents.values()], messageSeq: typeof seq === 'number' ? seq : undefined };
