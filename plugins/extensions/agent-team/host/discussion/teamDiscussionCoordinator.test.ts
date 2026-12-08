@@ -337,10 +337,13 @@ it('stores pending input in the native holding session without starting another 
   ).not.toContain(send.message);
   expect((await coordinator.read('room')).room.pendingInputs?.[0].message).toBe(send.message);
 });
-it('dispatches a saved FIFO input only after the prior native receipt settles', async () => {
+it('continues checking an interrupted discussion with queued input until it can dispatch', async () => {
   mockHolding();
   const active = await coordinator.send({ ...send, requestId: 'active' });
   await coordinator.enqueue(send);
+  coordinator.metadata.markUncertain('room', active.activeDiscussionId!, active.generation);
+  await coordinator.reconcile();
+  expect(coordinator.metadata.queue.get('room', 'request')?.state).toBe('queued');
   const implementation = request.getMockImplementation()!;
   request.mockImplementation(async (method: string, params: Record<string, unknown>) =>
     method === Gateway.Status
@@ -810,6 +813,81 @@ it('reconciles completion without any panel or transcript read', async () => {
   expect(changed).toHaveBeenCalledOnce();
   expect(request).not.toHaveBeenCalled();
   expect(connectedRequest.mock.calls.every(([method]) => method === Gateway.Status)).toBe(true);
+});
+
+it('slows checks for an interrupted discussion while continuing to settle active work', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+  try {
+    coordinator.metadata.create({ ...coordinator.metadata.get('room')!, id: 'live' });
+    const interrupted = coordinator.metadata.reserve(send);
+    coordinator.metadata.markUncertain('room', interrupted.discussionId, interrupted.generation);
+    const active = coordinator.metadata.reserve({ ...send, roomId: 'live' });
+    coordinator.metadata.transition('live', active.discussionId, active.generation, 'running');
+    let activeState = 'running';
+    let interruptedState = 'unknown';
+    const status = vi.fn(async (params: { roomId: string; discussionId: string }) => ({
+      ...params,
+      state: params.roomId === 'live' ? activeState : interruptedState,
+    }));
+    connectedRequest.mockImplementation((method, params) => {
+      expect(method).toBe(Gateway.Status);
+      return status(params);
+    });
+    const checksFor = (roomId: string) => status.mock.calls.filter(([params]) => params.roomId === roomId);
+
+    coordinator.startReconciliation();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checksFor('room')).toHaveLength(1);
+    expect(checksFor('live')).toHaveLength(1);
+
+    activeState = 'completed';
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(checksFor('room')).toHaveLength(1);
+    expect(checksFor('live')).toHaveLength(2);
+    expect(coordinator.metadata.get('live')?.latestRun?.state).toBe('completed');
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(checksFor('room')).toHaveLength(2);
+    expect(coordinator.metadata.get('room')).toMatchObject({
+      activeDiscussionId: interrupted.discussionId,
+      state: 'interrupted',
+    });
+
+    interruptedState = 'completed';
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(checksFor('room')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(checksFor('room')).toHaveLength(3);
+    expect(coordinator.metadata.get('room')?.latestRun?.state).toBe('completed');
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    coordinator.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('checks an interrupted discussion immediately on open or Gateway rebind', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+  try {
+    const run = coordinator.metadata.reserve(send);
+    coordinator.metadata.markUncertain('room', run.discussionId, run.generation);
+    connectedRequest.mockResolvedValue({ state: 'unknown' });
+    coordinator.startReconciliation();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(connectedRequest).toHaveBeenCalledOnce();
+
+    const view = await coordinator.read('room');
+    expect(request).toHaveBeenCalledWith(Gateway.Status, { roomId: 'room', discussionId: run.discussionId });
+    expect(view.room.state).toBe('interrupted');
+
+    coordinator.dispose();
+    coordinator.startReconciliation();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connectedRequest).toHaveBeenCalledTimes(2);
+  } finally {
+    coordinator.dispose();
+    vi.useRealTimers();
+  }
 });
 
 it('does not let a late completion override a newer stop generation', async () => {

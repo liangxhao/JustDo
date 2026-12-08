@@ -72,6 +72,8 @@ export interface TeamDiscussionDependencies {
 const DISCUSSION_RUNTIME_PREPARATION_BASE_MS = 60_000;
 const DISCUSSION_RUNTIME_PREPARATION_MEMBER_MS = 30_000;
 const DISCUSSION_RUNTIME_PREPARATION_MAX_MS = 240_000;
+const DISCUSSION_RECONCILE_INTERVAL_MS = 3_000;
+const INTERRUPTED_STATUS_MAX_INTERVAL_MS = 60_000;
 interface NativeMember {
   agentId: string;
   sessionId: string;
@@ -87,6 +89,12 @@ interface NativeStatus {
   executions?: TeamDiscussionExecution[];
   /** Required custody reconciliation cannot enqueue fresh business summaries. */
   suppressSummary?: boolean;
+}
+interface InterruptedStatusRecheck {
+  discussionId: string;
+  generation: number;
+  intervalMs: number;
+  dueAt: number;
 }
 interface OrganizerPreparation {
   assertActive(): void;
@@ -110,6 +118,7 @@ export class TeamDiscussionCoordinator {
   private reconcileTimer?: ReturnType<typeof setInterval>;
   private reconciling = false;
   private reconcileOffset = 0;
+  private interruptedStatusRechecks = new Map<string, InterruptedStatusRecheck>();
   private preparationTimeout(externalMembers: number): number | undefined {
     if (!externalMembers) return;
     const timeoutMs = Math.min(DISCUSSION_RUNTIME_PREPARATION_MAX_MS,
@@ -178,13 +187,18 @@ export class TeamDiscussionCoordinator {
   }
   startReconciliation(): void {
     if (this.reconcileTimer || !this.deps.requestConnectedGateway) return;
-    this.reconcileTimer = setInterval(() => void this.reconcile().catch(() => {}), 3000);
+    this.reconcileTimer = setInterval(
+      () => void this.reconcile().catch(() => {}),
+      DISCUSSION_RECONCILE_INTERVAL_MS,
+    );
     this.reconcileTimer.unref();
     void this.reconcile().catch(() => {});
   }
   dispose(): void {
     clearInterval(this.reconcileTimer);
     this.reconcileTimer = undefined;
+    // Keep in-flight reconciliation isolated from the next Gateway binding.
+    this.interruptedStatusRechecks = new Map();
   }
   /** Explicit product disable revokes pending inputs before configuration mutation. */
   async cancelPendingForDisable(): Promise<() => void> {
@@ -223,8 +237,25 @@ export class TeamDiscussionCoordinator {
     this.reconciling = true;
     try {
       const active = this.metadata.list().filter(room => room.activeDiscussionId);
-      const offset = active.length ? this.reconcileOffset % active.length : 0;
-      const batch = [...active.slice(offset), ...active.slice(0, offset)].slice(0, 16);
+      const rechecks = options.cleanupOnly ? undefined : this.interruptedStatusRechecks;
+      let due = active;
+      if (rechecks?.size) {
+        const now = performance.now();
+        const retained = new Set<string>();
+        due = active.filter(room => {
+          const recheck = rechecks.get(room.id);
+          if (!recheck || room.state !== TeamDiscussionState.INTERRUPTED ||
+              recheck.discussionId !== room.activeDiscussionId || recheck.generation !== room.generation)
+            return true;
+          retained.add(room.id);
+          return now >= recheck.dueAt || this.metadata.queue.hasActive(room.id);
+        });
+        for (const id of rechecks.keys()) {
+          if (!retained.has(id)) rechecks.delete(id);
+        }
+      }
+      const offset = due.length ? this.reconcileOffset % due.length : 0;
+      const batch = [...due.slice(offset), ...due.slice(0, offset)].slice(0, 16);
       this.reconcileOffset = offset + batch.length;
       for (const room of batch) {
         try {
@@ -248,6 +279,23 @@ export class TeamDiscussionCoordinator {
           )
             continue;
           this.applyStatus(current, status);
+          if (rechecks) {
+            // An exact status request can also return a bare unknown for a missing receipt.
+            if (current.state === TeamDiscussionState.INTERRUPTED && status.state === 'unknown' &&
+                ((status.roomId === current.id && status.discussionId === current.activeDiscussionId) ||
+                  (status.roomId === undefined && status.discussionId === undefined))) {
+              const lastIntervalMs = rechecks.get(room.id)?.intervalMs ?? DISCUSSION_RECONCILE_INTERVAL_MS;
+              const intervalMs = Math.min(lastIntervalMs * 2, INTERRUPTED_STATUS_MAX_INTERVAL_MS);
+              rechecks.set(room.id, {
+                discussionId: room.activeDiscussionId!,
+                generation: room.generation,
+                intervalMs,
+                dueAt: performance.now() + intervalMs,
+              });
+            } else {
+              rechecks.delete(room.id);
+            }
+          }
           if (this.metadata.get(room.id)?.state !== current.state) this.deps.onChanged();
         } catch {
           // Unknown/disconnected is not a terminal. Reconcile again without resending work.
