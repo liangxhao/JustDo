@@ -44,12 +44,12 @@ export function coworkLog(
     const parts = [`[${formatTimestamp()}] [${level}] [${tag}] ${message}`];
     if (extra) {
       for (const [key, value] of Object.entries(extra)) {
-        const serialized = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+        const serialized = typeof value === 'string' ? value : JSON.stringify(value);
         parts.push(`  ${key}: ${serialized}`);
       }
     }
-    parts.push('');
-    managedLogs.append(LogKind.Cowork, getLogFilePath(), redactLogText(parts.join('\n')));
+    const line = redactLogText(parts.join('\n')).replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+    managedLogs.append(LogKind.Cowork, getLogFilePath(), `${line}\n`);
   } catch {
     // Logging should never throw
   }

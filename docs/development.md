@@ -116,6 +116,9 @@ npm test
 
 `productName` 来自 `package.json`；隔离开发会话使用独立数据目录。Gateway 摘要会省略部分事件，缺少记录不能证明事件未发生；终端重定向文件只是控制台捕获。
 
+`cowork.log` 的新记录每条占一行，消息和附加字段中的换行写为 `\r`、`\n`，
+可用 `rg` 按标签或字段查找整条记录。
+
 收到用户日志后，需要分享小体积认证证据时，可运行
 [`collect-model-auth-evidence.ps1`](../scripts/diagnostics/collect-model-auth-evidence.ps1)：
 

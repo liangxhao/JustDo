@@ -24,7 +24,7 @@ const MAIN_LOG_ALTERNATE_NUMBERS = [1, 2, 3] as const;
 const MAIN_LOG_PATTERN = new RegExp(
   String.raw`^main-\d{4}-\d{2}-\d{2}(?:\.(?:recovery|${MAIN_LOG_ALTERNATE_NUMBERS.join('|')})(?:\.old)?\.log|(?:\.old)?\.log(?:\.old)?)$`,
 );
-const TRUNCATION_MARKER = '\n[LogMaintenance] Oversized log record truncated.\n';
+const TRUNCATION_MARKER = '[LogMaintenance] Oversized log record truncated.\n';
 
 export function isManagedLogFile(kind: LogKind, name: string): boolean {
   if (kind === LogKind.Main) return MAIN_LOG_PATTERN.test(name);
@@ -110,10 +110,10 @@ export function getRetainedLogPaths(directory: string, kind: LogKind): string[] 
   }
 }
 
-function boundedRecord(text: string, maximum: number): Buffer {
+function boundedRecord(text: string, maximum: number, kind: LogKind): Buffer {
   const data = Buffer.from(text);
   if (data.length <= maximum) return data;
-  const marker = Buffer.from(TRUNCATION_MARKER);
+  const marker = Buffer.from(`${kind === LogKind.Cowork ? ' ' : '\n'}${TRUNCATION_MARKER}`);
   // Policy limits are always larger than the marker, including injected test limits.
   if (maximum <= marker.length) return marker.subarray(0, maximum);
   let end = maximum - marker.length;
@@ -192,7 +192,7 @@ export class LogMaintenance {
     const recovery = previousFailure
       ? `[LogMaintenance] ${previousFailure.records} records could not be written to this file.\n`
       : '';
-    const data = boundedRecord(recovery + text, this.policy.maxFileBytes[kind]);
+    const data = boundedRecord(recovery + text, this.policy.maxFileBytes[kind], kind);
     let appendAttempted = false;
     try {
       if (previousFailure && Date.now() < previousFailure.until && fs.existsSync(file)) {

@@ -49,17 +49,21 @@ function writeLog(directory: string, name: string, text: string, modified = Date
   return file;
 }
 
-test('bounds an oversized UTF-8 record, preserves its prefix and marks omitted content', () => {
+test.each([
+  [LogKind.Main, '\n', 2],
+  [LogKind.Cowork, ' ', 1],
+])('truncates oversized %s UTF-8 logs', (kind, separator, lineBreaks) => {
   const manager = createManager();
-  const file = path.join(root, getCurrentLogFileName(LogKind.Main));
+  const file = path.join(root, getCurrentLogFileName(kind));
 
-  manager.append(LogKind.Main, file, '错误细节'.repeat(100));
+  manager.append(kind, file, `${'错误细节'.repeat(100)}\n`);
 
   const data = fs.readFileSync(file);
   const text = data.toString('utf8');
   expect(data.length).toBeLessThanOrEqual(128);
   expect(text).toMatch(/^错误细节/);
-  expect(text).toContain('Oversized log record truncated.');
+  expect(text.match(/\n/g)).toHaveLength(lineBreaks);
+  expect(text).toContain(`${separator}[LogMaintenance] Oversized log record truncated.\n`);
   expect(text).not.toContain('\ufffd');
 });
 
