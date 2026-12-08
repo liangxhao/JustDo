@@ -86,7 +86,7 @@ test.skipIf(
 );
 
 test.skipIf(process.platform !== 'win32' || !stdioModule || !fs.existsSync(electronPath))(
-  'application and native package runners preserve the trusted preload without batch diagnostics',
+  'application and Gateway MCP launches preserve managed npm settings and direct Node arguments',
   () => {
     const output = execFileSync(
       process.execPath,
@@ -106,17 +106,21 @@ test.skipIf(process.platform !== 'win32' || !stdioModule || !fs.existsSync(elect
       .trim()
       .split(/\r?\n/)
       .map(line => JSON.parse(line));
-    expect(results).toHaveLength(8);
+    expect(results).toHaveLength(9);
     for (const result of results) {
       expect(result.connected).toBe(true);
       expect(result.tools).toEqual(['ping']);
       const runtimeInfo = JSON.parse(result.call[0].text);
-      expect(runtimeInfo).toMatchObject({
-        nodeMode: '1',
-        preload: 'hiddenWindowsSpawn',
-      });
-      if (result.mode === 'batch') {
-        expect(runtimeInfo.npmrc).toBe(result.command === 'npx' ? 'managed.npmrc' : 'explicit.npmrc');
+      if (result.command === 'node') {
+        expect(runtimeInfo.args).toEqual(['A&B%']);
+      } else {
+        expect(runtimeInfo).toMatchObject({
+          nodeMode: '1',
+          preload: 'hiddenWindowsSpawn',
+        });
+        if (result.mode === 'batch') {
+          expect(runtimeInfo.npmrc).toBe(result.command === 'npx' ? 'managed.npmrc' : 'explicit.npmrc');
+        }
       }
       expect(result.errors).toEqual([]);
       expect(result.stderr).toBe('');

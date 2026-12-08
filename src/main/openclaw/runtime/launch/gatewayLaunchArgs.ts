@@ -10,10 +10,11 @@ export type GatewayLaunchArgsOptions = {
 
 export const buildGatewayLaunchEnvironment = (
   env: NodeJS.ProcessEnv,
-  options: { stateDir: string; platform?: NodeJS.Platform },
+  options: { stateDir: string; platform?: NodeJS.Platform; windowsRuntimePath?: string },
 ): NodeJS.ProcessEnv => {
   const inherited = { ...env };
-  const useWindowsPolling = (options.platform ?? process.platform) === 'win32';
+  const isWindows = (options.platform ?? process.platform) === 'win32';
+  const runtimePath = isWindows ? options.windowsRuntimePath : undefined;
   for (const key of Object.keys(inherited)) {
     const normalizedKey = key.toUpperCase();
     if (
@@ -21,19 +22,23 @@ export const buildGatewayLaunchEnvironment = (
       normalizedKey === 'JUSTDO_APP_STARTED_AT_MS' ||
       normalizedKey === 'OPENCLAW_TTS_PREFS' ||
       normalizedKey === WEB_FETCH_BROWSER_PROXY_ENV ||
-      (useWindowsPolling &&
-        (normalizedKey === 'CHOKIDAR_USEPOLLING' || normalizedKey === 'CHOKIDAR_INTERVAL'))
+      (isWindows &&
+        (normalizedKey === 'CHOKIDAR_USEPOLLING' || normalizedKey === 'CHOKIDAR_INTERVAL' ||
+          normalizedKey === 'OPENCLAW_PATH_BOOTSTRAPPED')) ||
+      (runtimePath && normalizedKey === 'PATH')
     ) {
       delete inherited[key];
     }
   }
   return {
     ...inherited,
+    // Native PATH bootstrap would put stock npm and npx ahead of the managed shims.
+    ...(runtimePath ? { PATH: runtimePath, Path: runtimePath, OPENCLAW_PATH_BOOTSTRAPPED: '1' } : {}),
     // Polling avoids Windows directory handles that block skill changes. Let
     // native owners choose their intervals: skills scan trees every 30 seconds,
     // while configuration files need faster observation. A shared short interval
     // keeps all skill roots scanning and starves interactive Gateway requests.
-    ...(useWindowsPolling ? { CHOKIDAR_USEPOLLING: 'true' } : {}),
+    ...(isWindows ? { CHOKIDAR_USEPOLLING: 'true' } : {}),
     // JustDo owns discovery, process supervision, and the WebChat-only channel
     // lifecycle for its embedded Gateway.
     OPENCLAW_DISABLE_BONJOUR: '1',

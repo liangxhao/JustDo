@@ -41,6 +41,7 @@ const lifecycle = moduleSource('mcp-client-lifecycle', 'OpenClawStdioClientTrans
 if (lifecycle.source.includes('prepareJustDoWindowsMcpSpawn'))
   throw new Error('This test requires a pristine rebuild without 002');
 const resolver = moduleSource('mcp-transport', 'resolveMcpTransport');
+const pathBootstrap = moduleSource('path-env', 'ensureOpenClawCliOnPath');
 
 const loadSource = (relative, imports) => {
   const code = transformSync(fs.readFileSync(path.join(repo, relative), 'utf8'), {
@@ -56,7 +57,7 @@ const loadSource = (relative, imports) => {
   return compiled.exports;
 };
 const nodeRuntime = loadSource('src/main/openclaw/runtime/launch/electronNodeRuntime.ts', {
-  electron: { app: {} },
+  electron: { app: { getPath: () => root } },
   '../../../core/network/trustedCertificates': loadSource(
     'src/main/core/network/trustedCertificates.ts',
     {},
@@ -70,8 +71,13 @@ const { projectMcpPackageRunner } = loadSource('src/main/openclaw/runtime/mcpPac
   electron: { app: {} },
   './launch/electronNodeRuntime': nodeRuntime,
 });
-const { buildElectronNodeShimScripts, buildWindowsChildProcessPreload } = nodeRuntime;
+const { buildGatewayLaunchEnvironment } = loadSource(
+  'src/main/openclaw/runtime/launch/gatewayLaunchArgs.ts', {},
+);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-package 中文 '));
+const relative = path.relative(os.tmpdir(), root);
+if (!relative || relative.startsWith('..') || path.isAbsolute(relative))
+  throw new Error('Invalid fixture cleanup path');
 try {
   const npm = path.join(root, 'npm');
   fs.mkdirSync(npm);
@@ -94,26 +100,39 @@ try {
         nodeMode:process.env.ELECTRON_RUN_AS_NODE,
         preload:require('node:child_process').spawn.name,
         npmrc:require('node:path').basename(process.env.NPM_CONFIG_USERCONFIG ?? ''),
+        args:process.argv.slice(2),
       })}]};
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n');
     });`;
   const serverPath = path.join(root, 'server.cjs');
   fs.writeFileSync(serverPath, server);
   for (const name of ['npm', 'npx']) fs.writeFileSync(path.join(npm, `${name}-cli.js`), server);
-  const preloadPath = path.join(root, 'hide-child-process-windows.cjs');
-  fs.writeFileSync(preloadPath, buildWindowsChildProcessPreload());
   const sdkURL = pathToFileURL(
     path.join(runtime, 'node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js'),
   ).href;
   for (const runner of ['fixture', 'real']) {
     const npmBinDir = runner === 'fixture' ? npm : runtimeNpmBin;
-    const shims = buildElectronNodeShimScripts(electron, root, npmBinDir, undefined, managedNpmrc);
-    fs.writeFileSync(path.join(root, 'node.cmd'), shims.nodeCmd);
-    for (const name of ['npm', 'npx'])
-      fs.writeFileSync(path.join(root, `${name}.cmd`), shims.packageCmd(name));
+    const { binDir, windowsPackageBinDir } = nodeRuntime.ensureElectronNodeShim(
+      electron, npmBinDir, undefined, managedNpmrc,
+    );
+    const preloadPath = path.join(binDir, 'hide-child-process-windows.cjs');
+    const inheritedPath = process.env.PATH ?? process.env.Path;
+    const cliPath = [windowsPackageBinDir, binDir, inheritedPath].join(path.delimiter);
+    const windowsRuntimePath = [windowsPackageBinDir, path.dirname(electron), binDir, inheritedPath]
+      .join(path.delimiter);
+    const stateDir = path.join(root, 'state');
+    const env = {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      PATH: cliPath,
+      Path: cliPath,
+      NPM_CONFIG_USERCONFIG: managedNpmrc,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(root, 'config.json'),
+    };
     for (const mode of ['application', 'batch']) {
       const configs = ['npm', 'npx'].map(command => {
-        const call = 'node.cmd server.cjs';
+        const call = 'node server.cjs';
         const args =
           runner === 'fixture'
             ? []
@@ -139,7 +158,14 @@ try {
               : config,
         };
       });
+      if (runner === 'real' && mode === 'batch') {
+        configs.push({ command: 'node', launch: { command: 'node', args: [serverPath, 'A&B%'] } });
+      }
       const script = `
+        ${mode === 'batch' ? `
+          const { ${pathBootstrap.alias}:bootstrapPath } = await import(${JSON.stringify(pathBootstrap.url)});
+          bootstrapPath();
+        ` : ''}
         const { ${resolver.alias}:resolve } = await import(${JSON.stringify(resolver.url)});
         const { Client } = await import(${JSON.stringify(sdkURL)});
         for (const {command,launch} of ${JSON.stringify(configs)}) {
@@ -168,15 +194,7 @@ try {
           console.log(JSON.stringify(outcome));
         }`;
       const output = execFileSync(electron, ['--input-type=module', '-e', script], {
-        env: {
-          ...process.env,
-          ELECTRON_RUN_AS_NODE: '1',
-          PATH: root + path.delimiter + process.env.PATH,
-          Path: root + path.delimiter + process.env.PATH,
-          NPM_CONFIG_USERCONFIG: managedNpmrc,
-          OPENCLAW_STATE_DIR: path.join(root, 'state'),
-          OPENCLAW_CONFIG_PATH: path.join(root, 'config.json'),
-        },
+        env: mode === 'batch' ? buildGatewayLaunchEnvironment(env, { stateDir, windowsRuntimePath }) : env,
         windowsHide: true,
         encoding: 'utf8',
         timeout: 50_000,
@@ -185,8 +203,5 @@ try {
     }
   }
 } finally {
-  const relative = path.relative(os.tmpdir(), root);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative))
-    throw new Error('Invalid fixture cleanup path');
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

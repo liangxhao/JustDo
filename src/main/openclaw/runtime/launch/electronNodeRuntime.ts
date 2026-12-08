@@ -8,6 +8,7 @@ import { resolveBundledNodeRuntimePaths } from './bundledNodeRuntime';
 import type { CredentialNodeRuntimeSource } from './credentialNodeRuntime';
 
 let cachedNodeRuntimePaths: ReturnType<typeof resolveBundledNodeRuntimePaths> | null = null;
+const WINDOWS_PACKAGE_SHIM_DIR = 'package-runners';
 
 const assertSafeShimPath = (value: string): string => {
   if (/\r|\n/.test(value)) throw new Error('Runtime shim paths cannot contain line breaks.');
@@ -22,10 +23,25 @@ const quoteWindowsBatchArgument = (value: string): string => {
   return `"${assertSafeShimPath(value).replace(/%/g, '%%').replace(/"/g, '""')}"`;
 };
 
-export const buildWindowsChildProcessPreload = (): string =>
+export const buildWindowsChildProcessPreload = (npmBinDir?: string): string =>
   [
     "'use strict';",
     buildTrustedCertificatePreload(),
+    // npm package bins can invoke bare node. Keep the trusted Node shim first
+    // for those subprocesses without changing Gateway's own Node resolution.
+    ...(npmBinDir ? [
+      'if (process.argv[1]) {',
+      '  const { delimiter, join, normalize } = require("node:path").win32;',
+      `  const npmEntries = ${JSON.stringify(['npm-cli.js', 'npx-cli.js'].map(name => win32.join(npmBinDir, name).toLowerCase()))};`,
+      '  if (npmEntries.includes(normalize(process.argv[1]).toLowerCase())) {',
+      `    const shimDirs = [join(__dirname, '${WINDOWS_PACKAGE_SHIM_DIR}'), __dirname];`,
+      '    const managed = shimDirs.map(dir => dir.toLowerCase());',
+      '    const inherited = process.env.PATH?.split(delimiter) ?? [];',
+      '    const remaining = inherited.filter(dir => !managed.includes(dir.toLowerCase()));',
+      '    process.env.PATH = [...shimDirs, ...remaining].join(delimiter);',
+      '  }',
+      '}',
+    ] : []),
     '// TLS default CA stores are per thread; native MCP can clear NODE_OPTIONS',
     '// and workers can pass execArgv: []. Retain this trusted preload explicitly.',
     "if (typeof __filename === 'string' && require('node:path').isAbsolute(__filename)) {",
@@ -258,7 +274,7 @@ export function ensureElectronNodeShim(
   npmBinDir?: string,
   chromeMcpServerPath?: string,
   npmUserConfigPath?: string,
-): string | null {
+): { binDir: string; windowsPackageBinDir?: string } | null {
   try {
     const shimDir = join(app.getPath('userData'), 'cowork', 'bin');
     mkdirSync(shimDir, { recursive: true });
@@ -280,7 +296,7 @@ export function ensureElectronNodeShim(
 
     if (process.platform === 'win32') {
       const hideChildProcessPreload = join(shimDir, 'hide-child-process-windows.cjs');
-      writeFileSync(hideChildProcessPreload, buildWindowsChildProcessPreload(), 'utf8');
+      writeFileSync(hideChildProcessPreload, buildWindowsChildProcessPreload(npmBinDir), 'utf8');
 
       writeFileSync(join(shimDir, 'node.cmd'), shimScripts.nodeCmd, 'utf8');
       if (shimScripts.chromeMcpCmd) {
@@ -288,7 +304,13 @@ export function ensureElectronNodeShim(
       }
     }
 
+    let windowsPackageBinDir: string | undefined;
     if (npmBinDir && existsSync(npmBinDir)) {
+      if (process.platform === 'win32') {
+        // Let Gateway prioritize npm and npx while retaining direct node.exe launches.
+        windowsPackageBinDir = join(shimDir, WINDOWS_PACKAGE_SHIM_DIR);
+        mkdirSync(windowsPackageBinDir, { recursive: true });
+      }
       for (const command of ['npm', 'npx'] as const) {
         const cliPath = join(npmBinDir, `${command}-cli.js`);
         if (!existsSync(cliPath)) continue;
@@ -301,8 +323,8 @@ export function ensureElectronNodeShim(
           // Some file systems do not support POSIX modes.
         }
 
-        if (process.platform === 'win32') {
-          writeFileSync(join(shimDir, `${command}.cmd`), shimScripts.packageCmd(command), 'utf8');
+        if (windowsPackageBinDir) {
+          writeFileSync(join(windowsPackageBinDir, `${command}.cmd`), shimScripts.packageCmd(command), 'utf8');
         }
       }
     }
@@ -314,7 +336,7 @@ export function ensureElectronNodeShim(
         coworkLog('INFO', 'resolveNodeShim', `Prepared ${name} shim (${stat.size} bytes)`);
       }
     }
-    return shimDir;
+    return { binDir: shimDir, windowsPackageBinDir };
   } catch (error) {
     coworkLog(
       'WARN',

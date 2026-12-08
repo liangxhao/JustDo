@@ -102,6 +102,7 @@ export interface OpenClawGatewayConnectionInfo {
 
 export interface OpenClawCliEnvironment {
   env: NodeJS.ProcessEnv;
+  windowsRuntimePath?: string;
   runtimeRoot: string;
   openclawEntry: string;
   port: number;
@@ -873,7 +874,7 @@ export class OpenClawEngineManager extends EventEmitter {
     await applyRuntimeTrustEnvironment(env, runtime.root, app.getPath('userData'));
 
     const npmBinDir = resolveElectronNpmBinDir();
-    const nodeShimDir = ensureElectronNodeShim(
+    const nodeShims = ensureElectronNodeShim(
       electronNodeRuntimePath,
       npmBinDir,
       path.join(
@@ -887,13 +888,19 @@ export class OpenClawEngineManager extends EventEmitter {
       ),
       npmUserConfigPath,
     );
-    if (nodeShimDir) {
+    let windowsRuntimePath: string | undefined;
+    if (nodeShims) {
+      const { binDir, windowsPackageBinDir } = nodeShims;
       const curPath = env.PATH || env.Path || '';
-      env.PATH = [nodeShimDir, curPath].filter(Boolean).join(path.delimiter);
+      env.PATH = [windowsPackageBinDir, binDir, curPath].filter(Boolean).join(path.delimiter);
       if (process.platform === 'win32') {
         env.Path = env.PATH;
+        if (cliShimDir && windowsPackageBinDir) {
+          windowsRuntimePath = [windowsPackageBinDir, path.dirname(electronNodeRuntimePath), binDir, curPath]
+            .filter(Boolean).join(path.delimiter);
+        }
         const windowsHidePreload = path
-          .join(nodeShimDir, 'hide-child-process-windows.cjs')
+          .join(binDir, 'hide-child-process-windows.cjs')
           .replace(/\\/g, '/');
         // Load this before OpenClaw imports child_process so direct Gateway
         // launches are covered. Child package-runner shims load it through
@@ -915,6 +922,7 @@ export class OpenClawEngineManager extends EventEmitter {
 
     return {
       env: buildOpenClawCompileCacheEnvironment(resolvedEnv, compileCacheDir),
+      windowsRuntimePath,
       runtimeRoot: runtime.root,
       openclawEntry,
       port,
@@ -1129,6 +1137,7 @@ export class OpenClawEngineManager extends EventEmitter {
     const env = this.buildOutboundProxyEnvironment(cliEnvironment.env);
     const gatewayEnv = buildGatewayLaunchEnvironment(env, {
       stateDir: this.stateDir,
+      windowsRuntimePath: cliEnvironment.windowsRuntimePath,
     });
     console.log(`[OpenClaw] startGateway: pre-fork setup done (${elapsed()})`);
 
