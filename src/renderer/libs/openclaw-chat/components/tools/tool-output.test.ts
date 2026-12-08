@@ -45,13 +45,14 @@ test('shows an empty Exec result without offering to copy the placeholder', asyn
   expect(output.resultText).toBe('');
 });
 
-test('retains a pending output read across equivalent identities and cancels on a changed result', async () => {
+test.each([false, true])('retains a pending read with collapsible=%s and cancels on a changed result', async collapsible => {
   const output = document.createElement('justdo-tool-output') as ToolOutput;
   const identity = { runId: 'run', toolCallId: 'call', messageId: 'original' };
   const render = vi.spyOn(output, 'render');
   const onRead = vi.fn();
   output.identity = identity;
-  output.terminal = true;
+  output.terminal = !collapsible;
+  output.collapsible = collapsible ? 'result' : false;
   output.paginate = false;
   output.text = 'partial output';
   output.partial = true;
@@ -59,6 +60,7 @@ test('retains a pending output read across equivalent identities and cancels on 
   document.body.append(output);
   await output.updateComplete;
 
+  expect(output.querySelector('pre')?.hasAttribute('data-preview-collapsed')).toBe(collapsible);
   const actions = output.querySelectorAll<HTMLButtonElement>('.message-reader-actions button');
   expect(actions).toHaveLength(1);
   expect(actions[0].textContent?.trim()).toBe(i18nService.t('messageFullOutput'));
@@ -116,6 +118,41 @@ test('shows long Exec commands and results in full without download or paginatio
   }
 });
 
+test('preserves terminal text when per-character formatting exceeds the markup budget', async () => {
+  const output = document.createElement('justdo-tool-output') as ToolOutput;
+  output.terminal = true;
+  output.paginate = false;
+  output.text = '\x1b[31m<\x1b[32m>'.repeat(10_000) + '\x1b[0m\nlast line';
+  document.body.append(output);
+  await output.updateComplete;
+
+  const result = output.querySelector('.tool-output-terminal')!;
+  expect(result.textContent).toBe('<>'.repeat(10_000) + '\nlast line');
+  expect(result.querySelector('span')?.textContent).toBe('<');
+  expect(result.querySelectorAll('span').length).toBeLessThanOrEqual(4_096);
+});
+
+test('keeps an expanded result open through progress updates and folds a new invocation', async () => {
+  const output = document.createElement('justdo-tool-output') as ToolOutput;
+  output.collapsible = 'result';
+  output.paginate = false;
+  output.identity = { runId: 'run', toolCallId: 'first' };
+  output.text = 'Reading first batch\n'.repeat(12);
+  document.body.append(output);
+  await output.updateComplete;
+  await output.revealSearchPreview();
+  const pre = output.querySelector('pre')!;
+
+  output.text = 'Reading second batch\n'.repeat(12);
+  await output.updateComplete;
+  expect(pre.hasAttribute('data-preview-collapsed')).toBe(false);
+  expect(pre.textContent).toContain('second batch');
+
+  output.identity = { runId: 'run', toolCallId: 'next' };
+  await output.updateComplete;
+  expect(pre.hasAttribute('data-preview-collapsed')).toBe(true);
+});
+
 test('Write text can be clipped, independently revealed from search, and collapsed again', async () => {
   let resize: () => void = () => undefined;
   vi.stubGlobal('ResizeObserver', class {
@@ -126,7 +163,7 @@ test('Write text can be clipped, independently revealed from search, and collaps
   const text = 'export default config;\n'.repeat(11) + 'uniqueTail';
   const output = document.createElement('justdo-tool-output') as ToolOutput;
   output.text = text;
-  output.collapsible = true;
+  output.collapsible = 'write';
   document.body.append(output);
   await output.updateComplete;
   const preview = output.querySelector('pre')!;
@@ -162,7 +199,7 @@ test('Write editor highlights its page and continues line numbering without addi
   const output = document.createElement('justdo-tool-output') as ToolOutput;
   output.text = line.repeat(200) + tail;
   output.language = 'typescript';
-  output.collapsible = true;
+  output.collapsible = 'write';
   output.editorStyle = true;
   document.body.append(output);
   await output.updateComplete;
@@ -189,7 +226,7 @@ test('Write editor keeps the disclosure when its horizontal scrollbar clips a pr
   });
   const output = document.createElement('justdo-tool-output') as ToolOutput;
   output.text = ('x'.repeat(80) + '\n').repeat(10);
-  output.collapsible = true;
+  output.collapsible = 'write';
   output.editorStyle = true;
   document.body.append(output);
   await output.updateComplete;

@@ -1,4 +1,6 @@
 .tool-output-bubble--preview {
+  --tool-output-preview-padding: 14px;
+  --tool-output-preview-fade: var(--justdo-chat-thinking-bg, #f5f6f8);
   background: var(--justdo-chat-thinking-bg, rgba(0, 0, 0, 0.05));
   border-radius: 0 8px 8px 8px;
 }
@@ -18,10 +20,16 @@
   overflow-wrap: anywhere;
 }
 
-.tool-output-bubble--preview > .tool-output-preview-text[data-preview-collapsed] {
-  max-height: calc(var(--tool-output-preview-lines) * 1lh + 14px);
-  overflow: hidden;
+.tool-output-bubble > pre.tool-output-preview-text[data-preview-collapsed] {
+  box-sizing: border-box;
+  max-height: calc(var(--tool-output-preview-lines) * 1lh + var(--tool-output-preview-padding, 16px));
+  overflow-y: hidden;
   overflow-anchor: none;
+}
+
+.tool-output-bubble--terminal {
+  --tool-output-preview-padding: 22px;
+  --tool-output-preview-fade: var(--justdo-chat-bg);
 }
 
 .thinking-content__disclosure.tool-output-preview-disclosure {
@@ -33,7 +41,7 @@
 .tool-output-preview-disclosure:has(.tool-output-preview-toggle[aria-expanded='false'])::before {
   position: absolute;
   inset: -0.7em 0 100%;
-  background: linear-gradient(transparent, var(--justdo-chat-thinking-bg, #f5f6f8));
+  background: linear-gradient(transparent, var(--tool-output-preview-fade, var(--justdo-chat-code-bg, #f5f6f8)));
   content: '';
   pointer-events: none;
 }

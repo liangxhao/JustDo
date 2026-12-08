@@ -2535,8 +2535,7 @@ export class JustDoChatElement extends LitElement {
         const result = preview.querySelector<ToolOutput>('justdo-tool-output[data-tool-search-source="exec-result"]');
         if (result?.paginate !== false || result.resultText !== reader.resultText ||
             !result.querySelector('pre.tool-output-terminal')) continue;
-        // The full terminal mirrors every raw page, except characters removed
-        // from its display. Check the original offsets even across page breaks.
+        // The terminal mirrors the raw result except for characters removed from its display.
         const terminalOmissions = terminalSourceOmissions(reader.resultText);
         readers.set(reader, terminalOmissions.length ? { terminalOmissions } : true);
         continue;
@@ -2680,7 +2679,7 @@ export class JustDoChatElement extends LitElement {
     range.insertNode(mark);
     this.expandSearchMatchContainers(mark);
     const preview = mark.closest('[data-preview-collapsed]')
-      ?.closest<ToolOutput>('justdo-tool-output[data-tool-search-source="write"]');
+      ?.closest<ToolOutput>('justdo-tool-output');
     if (preview) {
       void preview.revealSearchPreview().then(() => {
         if (mark.isConnected) this.chatScrollController.navigateToElement(mark, 'smooth');

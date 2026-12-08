@@ -21,6 +21,7 @@ const COLORS = [
 ];
 
 type TerminalSegment = { text: string; color: string; bold: boolean };
+const MAX_TERMINAL_STYLE_SPANS = 4_096;
 
 // Consume OSC (including hyperlink/title payloads) and CSI sequences.
 const TERMINAL_CONTROLS = /\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -137,13 +138,15 @@ export function renderTerminalPage(
   end: number,
 ) {
   let offset = 0;
+  let styledSpans = 0;
   const visible: Array<string | TemplateResult> = [];
   for (const segment of segments) {
     const from = Math.max(0, start - offset);
     const to = Math.min(segment.text.length, end - offset);
     if (to > from) {
       const text = segment.text.slice(from, to);
-      if (segment.color || segment.bold) {
+      if ((segment.color || segment.bold) && styledSpans < MAX_TERMINAL_STYLE_SPANS) {
+        styledSpans++;
         visible.push(html`<span
           style=${`color: ${segment.color || 'inherit'}; font-weight: ${segment.bold ? '600' : 'inherit'}`}
           >${text}</span

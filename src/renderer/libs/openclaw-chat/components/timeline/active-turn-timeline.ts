@@ -482,6 +482,8 @@ function renderToolDetail(
                 <justdo-tool-output
                   data-tool-search-source=${raw ? 'raw-result' : nothing}
                   .text=${result ?? (displayOnly ? toolStateLabel(tool) : raw ? '' : i18nService.t('coworkToolNoOutput'))}
+                  .paginate=${false}
+                  .collapsible=${'result'}
                   .showEmptyResult=${raw && result === undefined}
                   .language=${outputCode ? resolveFileCodeLanguage(outputCode.path) : ''}
                   .terminal=${!displayOnly && !raw && toolOperation(tool) === 'commands'}
@@ -515,7 +517,7 @@ function renderToolPreview(
         data-tool-search-source="write"
         .text=${preview.text}
         .language=${codeLanguage ?? resolveFileCodeLanguage(path)}
-        .collapsible=${true}
+        .collapsible=${'write'}
         .editorStyle=${codeLanguage !== undefined}
         .identity=${{ runId: tool.runId, toolCallId: tool.toolCallId }}
       ></justdo-tool-output>

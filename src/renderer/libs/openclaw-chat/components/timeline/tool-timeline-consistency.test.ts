@@ -413,7 +413,8 @@ describe('Tool timeline consistency', () => {
     const view = document.createElement('div');
     document.body.append(view);
     try {
-      const fullOutput = '\u001b[32mcomplete output\u001b[0m\n';
+      const visibleOutput = 'line of recovered output\n'.repeat(800);
+      const fullOutput = `\u001b[32m${visibleOutput}\u001b[0m`;
       const requests: Array<(text: string) => void> = [];
       view.addEventListener(TOOL_OUTPUT_REQUEST, event => {
         requests.push((event as CustomEvent<{ complete(text: string): void }>).detail.complete);
@@ -441,7 +442,7 @@ describe('Tool timeline consistency', () => {
       await raw.updateComplete;
       expect(raw.querySelector('pre')?.textContent).toBe(fullOutput);
       expect(raw.querySelector('.message-reader-actions')).toBeNull();
-      expect(terminal.querySelector('.tool-output-terminal')?.textContent).toBe('complete output\n');
+      expect(terminal.querySelector('.tool-output-terminal')?.textContent).toBe(visibleOutput);
     } finally {
       view.remove();
     }

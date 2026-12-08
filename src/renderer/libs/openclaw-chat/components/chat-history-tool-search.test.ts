@@ -252,11 +252,8 @@ test('locates late Exec output in the continuous terminal and counts mirrored ra
   details.querySelector<HTMLElement>('summary')!.click();
   const raw = details.querySelector<ToolOutput>('[data-tool-search-source="raw-result"]')!;
   await raw.updateComplete;
-  const next = [...raw.querySelectorAll<HTMLButtonElement>('.message-reader-actions button')]
-    .find(button => button.textContent?.trim() === i18nService.t('messageNext'))!;
-  next.click();
-  await raw.updateComplete;
-  expect(raw.querySelector('pre')?.textContent).toContain('later output hit');
+  expect(raw.querySelector('pre')?.textContent).toBe(output);
+  expect(raw.querySelector('.message-reader-actions')).toBeNull();
 
   chat.searchQuery = 'later output hit';
   await chat.updateComplete;
@@ -381,53 +378,53 @@ test('highlights an offscreen tool output on the first navigation after its read
   expect(highlightedSource(chat)).toMatchObject({ output: true, text: 'Unique output token 0.' });
 });
 
-test('selects the bounded output page containing a later search hit', async () => {
-  const output = `${'x'.repeat(17_000)}needle on a later page`;
-  const chat = await toolHistory({ path: 'file.txt' }, output);
+test.each(['history', 'live'])('expands the folded long tool result before scrolling to a %s search hit', async scope => {
+  const output = `${'x'.repeat(17_000)}needle at the end`;
+  const input = { path: 'file.txt' };
+  const chat = scope === 'history'
+    ? await toolHistory(input, output)
+    : await liveTool('read', input, { output, status: 'completed' });
+  chat.processSummariesExpanded = true;
+  await chat.updateComplete;
+  const root = chat.shadowRoot!;
+  root.querySelector<HTMLElement>('details[data-tool-identity] > summary')!.click();
+  const reader = root.querySelector<ToolOutput>('.process-summary__tool-result justdo-tool-output')!;
+  await reader.updateComplete;
+  const body = reader.querySelector('pre')!;
+  expect(body.hasAttribute('data-preview-collapsed')).toBe(true);
+
+  const navigation = new Promise<{ text: string | null; collapsed: boolean }>(resolve => {
+    vi.mocked(ChatScrollController.prototype.navigateToElement).mockImplementation(mark => {
+      resolve({ text: mark.textContent, collapsed: body.hasAttribute('data-preview-collapsed') });
+    });
+  });
   chat.searchQuery = 'needle';
   await chat.updateComplete;
   expect(chat.getSearchMatchCount()).toBe(1);
   expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 1 });
+  await expect(navigation).resolves.toEqual({ text: 'needle', collapsed: false });
   expect(highlightedSource(chat)).toMatchObject({ output: true, text: output });
-  const pre = chat.shadowRoot!.querySelector('.chat-search-mark')!.closest('pre')!;
-  expect(pre.textContent!.length).toBeLessThanOrEqual(16_001);
-  expect(pre.textContent).not.toContain('x'.repeat(16_000));
+  expect(body.textContent?.trimStart()).toBe(output);
+  expect(reader.querySelector('.message-reader-actions')).toBeNull();
 });
 
-test('keeps a search hit spanning an output page boundary in one bounded view', async () => {
-  const query = 'needle-boundary';
-  const chat = await toolHistory({ path: 'file.txt' }, `${'x'.repeat(15_995)}${query}${'y'.repeat(1_000)}`);
-  chat.searchQuery = query;
-  await chat.updateComplete;
-  expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 1 });
-  const mark = chat.shadowRoot!.querySelector('.chat-search-mark')!;
-  expect(mark.textContent).toBe(query);
-  expect(mark.closest('pre')!.textContent!.length).toBeLessThanOrEqual(16_001 + query.length);
-});
-
-test('keeps global non-overlapping occurrence order when a previous hit crosses the page edge', async () => {
-  const chat = await toolHistory({ path: 'file.txt' }, `${'x'.repeat(15_999)}ababababa`);
+test('navigates non-overlapping hits at the end of a long tool result in source order', async () => {
+  const output = `${'x'.repeat(15_999)}ababababa`;
+  const chat = await toolHistory({ path: 'file.txt' }, output);
   chat.searchQuery = 'aba';
   await chat.updateComplete;
   expect(chat.getSearchMatchCount()).toBe(2);
   expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 2 });
-  const first = chat.shadowRoot!.querySelector('.chat-search-mark')!;
-  expect(first.textContent).toBe('aba');
-  const firstText = first.closest('pre')!.textContent!.trimStart();
-  expect(firstText.length).toBe(16_002);
-  expect(firstText.endsWith('aba')).toBe(true);
+  const firstOffset = highlightedSource(chat).offset;
 
   expect(chat.navigateSearch(1)).toEqual({ index: 1, total: 2 });
   const second = chat.shadowRoot!.querySelector('.chat-search-mark')!;
   expect(second.textContent).toBe('aba');
-  // The previous full-source hit consumes the first two page characters.
-  // The second hit is the first "aba" in this remaining, bounded snippet.
-  expect(second.closest('pre')!.textContent!.trimStart()).toBe('bababa');
-  expect(highlightedSource(chat).offset).toBe(1);
+  expect(highlightedSource(chat).offset).toBe(firstOffset + 4);
   const reader = second.closest<ToolOutput>('justdo-tool-output')!;
   chat.searchQuery = '';
   await chat.updateComplete;
-  expect(reader.querySelector('pre')!.textContent!.trimStart()).toBe('babababa');
+  expect(reader.querySelector('pre')!.textContent!.trimStart()).toBe(output);
   expect(reader.querySelector('.chat-search-mark')).toBeNull();
 });
 
@@ -537,10 +534,10 @@ test.each(['history', 'live'])('finds Edit path and raw metadata without searchi
   expect(chat.getSearchMatchCount()).toBe(0);
 });
 
-test('manual reader paging unwraps a marked boundary before replacing plain source text', async () => {
+test('manual tool-input paging unwraps a marked boundary before replacing plain source text', async () => {
   const query = 'needle-boundary';
-  const output = `${'x'.repeat(15_995)}${query}${'y'.repeat(1_000)}`;
-  const chat = await toolHistory({}, output, 'custom');
+  const input = { source: `${'x'.repeat(15_980)}${query}${'y'.repeat(1_000)}` };
+  const chat = await toolHistory(input, 'Done', 'custom');
   chat.searchQuery = query;
   await chat.updateComplete;
   chat.navigateSearch(1);
@@ -551,7 +548,7 @@ test('manual reader paging unwraps a marked boundary before replacing plain sour
   next.click();
   await reader.updateComplete;
   expect(reader.querySelector('.chat-search-mark')).toBeNull();
-  expect(reader.querySelector('pre')!.textContent!.trimStart()).toBe(output.slice(16_000));
+  expect(reader.querySelector('pre')!.textContent!.trimStart()).toBe(JSON.stringify(input, null, 2).slice(16_000));
 });
 
 test('replacing marked plain reader source does not leave an old mark or suffix', async () => {

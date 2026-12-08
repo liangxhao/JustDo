@@ -125,7 +125,7 @@ export class ToolOutput extends LitElement {
     terminalCommandLanguage: { attribute: false },
     paginate: { attribute: false },
     showEmptyResult: { type: Boolean },
-    collapsible: { type: Boolean },
+    collapsible: { attribute: false },
     editorStyle: { attribute: false },
     partial: { type: Boolean },
     identity: {
@@ -148,7 +148,7 @@ export class ToolOutput extends LitElement {
   declare terminalCommandLanguage: string;
   declare paginate: boolean;
   declare showEmptyResult: boolean;
-  declare collapsible: boolean;
+  declare collapsible: 'write' | 'result' | false;
   declare editorStyle: boolean;
   declare partial: boolean;
   declare identity: ToolOutputIdentity | undefined;
@@ -298,6 +298,13 @@ export class ToolOutput extends LitElement {
     this.preview = undefined;
   }
 
+  private collapsePreview(): void {
+    this.previewExpanded = false;
+    this.page = 0;
+    this.searchBounds = null;
+    if (this.preview) this.preview.scrollTop = 0;
+  }
+
   private readonly measurePreview = (): void => {
     const preview = this.preview;
     const owner = preview?.ownerDocument.defaultView;
@@ -307,7 +314,7 @@ export class ToolOutput extends LitElement {
     if (!(lineHeight > 0)) return;
     const padding = (Number.parseFloat(style.paddingBlockStart) || 0) +
       (Number.parseFloat(style.paddingBlockEnd) || 0);
-    const scrollbarHeight = this.editorStyle ? Math.max(0, preview.offsetHeight - preview.clientHeight) : 0;
+    const scrollbarHeight = Math.max(0, preview.offsetHeight - preview.clientHeight);
     const visibleHeight = lineHeight * THINKING_PREVIEW_LINES + padding - scrollbarHeight;
     this.previewOverflow = preview.scrollHeight > visibleHeight + 1;
   };
@@ -341,16 +348,14 @@ export class ToolOutput extends LitElement {
     if (
       replaced ||
       changed.has('collapsible') ||
-      (this.collapsible && typeof previousText === 'string' && !this.text.startsWith(previousText))
+      (this.collapsible === 'write' && typeof previousText === 'string' && !this.text.startsWith(previousText))
     ) {
-      this.previewExpanded = false;
+      this.collapsePreview();
       this.previewOverflow = false;
-      this.page = 0;
     }
     if (replaced) {
       this.generation++;
       this.busy = false;
-      this.searchBounds = null;
       this.feedback = '';
     }
   }
@@ -396,8 +401,9 @@ export class ToolOutput extends LitElement {
     const emptyResult = this.showEmptyResult && !text && !partial;
     const hasResult = command === undefined || text.length > 0 || partial || emptyResult;
     const copyCommand = Boolean(this.terminalCommandLanguage && command?.length);
-    const preview = this.collapsible && !this.terminal;
-    const editor = preview && this.editorStyle;
+    const preview = this.collapsible && hasResult;
+    const writePreview = this.collapsible === 'write';
+    const editor = writePreview && this.editorStyle;
     const segments = this.terminal ? terminalSegments(text) : null;
     const displayText = segments ? segments.map(segment => segment.text).join('') : text;
     const ranges = this.paginate ? outputPageRanges(displayText) : [[0, displayText.length]];
@@ -406,13 +412,19 @@ export class ToolOutput extends LitElement {
     const [pageStart, pageEnd] = ranges[page];
     const start = this.searchBounds?.page === page ? this.searchBounds.start : pageStart;
     const end = this.searchBounds?.page === page ? Math.max(pageEnd, this.searchBounds.end) : pageEnd;
+    const highlightResult = this.language && (this.paginate || end - start <= OUTPUT_PAGE_CHARS);
+    const resultClasses = [
+      this.terminal && 'tool-output-terminal',
+      preview && 'tool-output-preview-text',
+      editor && 'monokai-code__source',
+    ].filter(Boolean).join(' ');
     const disclosureLabel = preview
-      ? i18nService.t(this.previewExpanded ? 'thinkingCollapse' : 'thinkingExpand')
+      ? i18nService.t(this.previewExpanded ? 'collapse' : 'expand')
       : '';
     return html`<div
         class=${this.terminal
           ? 'tool-output-bubble tool-output-bubble--terminal'
-          : preview
+          : writePreview
             ? `tool-output-bubble tool-output-bubble--preview${editor ? ' tool-output-bubble--editor monokai-code' : ''}`
             : this.language ? 'tool-output-bubble tool-output-bubble--code' : 'tool-output-bubble'}
       >
@@ -448,9 +460,7 @@ export class ToolOutput extends LitElement {
         `}
         ${hasResult ? html`<pre
           id=${preview ? this.previewId : nothing}
-          class=${this.terminal ? 'tool-output-terminal' : preview
-            ? `tool-output-preview-text${editor ? ' monokai-code__source' : ''}`
-            : ''}
+          class=${resultClasses}
           style=${preview ? `--tool-output-preview-lines: ${THINKING_PREVIEW_LINES}` : nothing}
           data-tool-search-start=${start}
           ?data-tool-search-placeholder=${emptyResult}
@@ -466,7 +476,7 @@ export class ToolOutput extends LitElement {
         ></span>` : nothing}${
           emptyResult ? i18nService.t('coworkToolNoOutput')
             : segments ? renderTerminalPage(segments, start, end)
-              : this.language ? unsafeHTML(highlightCode(displayText.slice(start, end), this.language))
+              : highlightResult ? unsafeHTML(highlightCode(displayText.slice(start, end), this.language))
                 : displayText.slice(start, end)
         }</pre>` : nothing}
         ${preview && (this.previewOverflow || pages > 1) ? html`
@@ -479,18 +489,15 @@ export class ToolOutput extends LitElement {
               aria-label=${disclosureLabel}
               title=${disclosureLabel}
               @click=${() => {
-                this.previewExpanded = !this.previewExpanded;
-                if (!this.previewExpanded) {
-                  this.page = 0;
-                  this.searchBounds = null;
-                }
+                if (this.previewExpanded) this.collapsePreview();
+                else this.previewExpanded = true;
               }}
             ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button>
           </div>
         ` : nothing}
       </div>
       ${
-        (pages > 1 || partial) && (!preview || this.previewExpanded)
+        partial || (pages > 1 && (!preview || this.previewExpanded))
           ? html`<div class="message-reader-actions">
               ${this.paginate ? html`<button
                 type="button"

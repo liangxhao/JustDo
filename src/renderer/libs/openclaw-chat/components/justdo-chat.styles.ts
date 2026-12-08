@@ -2272,7 +2272,8 @@ export const chatStyles = [
 
     :host(.dark) .tool-output-bubble--code,
     :host([data-theme='dark']) .tool-output-bubble--code {
-      background: #161b22;
+      --tool-output-preview-fade: #161b22;
+      background: var(--tool-output-preview-fade);
     }
     :host(.dark) .tool-output-bubble--code > pre,
     :host([data-theme='dark']) .tool-output-bubble--code > pre {
