@@ -59,6 +59,8 @@ export interface ExecApprovalRequestPayload {
   turnSourceTo?: string | null;
   turnSourceAccountId?: string | null;
   turnSourceThreadId?: string | number | null;
+  cronExecutionSource?: { jobId: string; jobConfigRevision: string } | null;
+  scope?: { kind: string; automation?: string } | null;
 }
 
 export interface ExecApprovalRequest {

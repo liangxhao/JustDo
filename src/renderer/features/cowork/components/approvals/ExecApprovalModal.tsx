@@ -1,6 +1,7 @@
 import './execApprovalModal.css';
 
 import { FolderIcon, ShieldCheckIcon } from '@heroicons/react/24/outline';
+import { OpenClawExtensionId } from '@shared/plugins/nativeIds';
 import {
   ApprovalDecision,
   type ApprovalDecision as ApprovalDecisionValue,
@@ -77,6 +78,17 @@ export const resolveApprovalSource = (approval: ApprovalRequest): string =>
     .filter(value => typeof value === 'string' && value.trim())
     .join(' · ');
 
+const resolveScheduledTaskApprovalSource = (approval: ApprovalRequest): string | undefined => {
+  // The Gateway supplies the task name for confirmed cron requests. Other scopes can be caller-supplied.
+  if (approval.kind !== ApprovalKind.Exec || !approval.request.cronExecutionSource) {
+    return undefined;
+  }
+  const name = approval.request.scope?.automation?.trim();
+  return name
+    ? i18nService.t('execApprovalScheduledTaskNamed').replace('{name}', () => name)
+    : i18nService.t('execApprovalScheduledTask');
+};
+
 export const resolveApprovalDeadline = (
   expiresAtMs: number,
   now: number,
@@ -111,11 +123,20 @@ const ExecApprovalModal: React.FC<ExecApprovalModalProps> = ({ approval, onExpir
   const allowed = useMemo(() => resolveAllowedDecisions(approval), [approval]);
   const { remainingSeconds, expired } = resolveApprovalDeadline(approval.expiresAtMs, now);
   const isPluginApproval = approval.kind === ApprovalKind.Plugin;
-  const heading = isPluginApproval
-    ? approval.request.title?.trim() || i18nService.t('pluginApprovalHeading')
-    : i18nService.t('execApprovalHeading');
+  const heading = !isPluginApproval
+    ? i18nService.t('execApprovalHeading')
+    : approval.request.pluginId === OpenClawExtensionId.AUTOMATION_PERMISSION
+      ? i18nService.t('scheduledTaskChangeApprovalHeading')
+      : approval.request.title?.trim() || i18nService.t('pluginApprovalHeading');
   const summary = resolveApprovalSummary(approval);
   const source = resolveApprovalSource(approval);
+  const scheduledTaskSource = resolveScheduledTaskApprovalSource(approval);
+  const descriptionIds = [
+    scheduledTaskSource && 'exec-approval-scheduled-task',
+    summary && 'exec-approval-content',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const cwd = approval.kind === ApprovalKind.Exec ? approval.request.cwd?.trim() : undefined;
 
   useEffect(() => {
@@ -181,7 +202,7 @@ const ExecApprovalModal: React.FC<ExecApprovalModalProps> = ({ approval, onExpir
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="exec-approval-title"
-        aria-describedby={summary ? 'exec-approval-content' : undefined}
+        aria-describedby={descriptionIds || undefined}
         onKeyDown={handleDialogKeyDown}
         onKeyUp={event => event.stopPropagation()}
         className="exec-approval-panel flex max-h-[calc(100dvh-2rem)] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-[0_24px_70px_rgba(0,0,0,0.24)]"
@@ -195,6 +216,14 @@ const ExecApprovalModal: React.FC<ExecApprovalModalProps> = ({ approval, onExpir
               <h2 id="exec-approval-title" className="text-[15px] font-semibold text-foreground">
                 {heading}
               </h2>
+              {scheduledTaskSource && (
+                <p
+                  id="exec-approval-scheduled-task"
+                  className="mt-1 break-words text-sm font-medium text-secondary"
+                >
+                  {scheduledTaskSource}
+                </p>
+              )}
             </div>
             {remainingSeconds !== null && (
               <span className="shrink-0 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-warning">

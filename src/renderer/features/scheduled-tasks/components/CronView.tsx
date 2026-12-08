@@ -540,7 +540,6 @@ function TaskExecutionPermissionForm({
         <select
           id="task-execution-permission"
           className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-          aria-describedby="task-execution-permission-hint"
           value={mode ?? ''}
           onChange={event => {
             setDraft({
@@ -553,7 +552,7 @@ function TaskExecutionPermissionForm({
           }}
           disabled={saving}
         >
-          <option value="">{t('cronDetailsExecutionPermissionDefault')}</option>
+          <option value="">{t('permissionModeAsk')}</option>
           <option value={ScheduledTaskPermission.Full}>{t('cronDialogPermissionFull')}</option>
         </select>
         <button
@@ -565,9 +564,6 @@ function TaskExecutionPermissionForm({
           {t('cronDetailsSaveExecutionPermission')}
         </button>
       </div>
-      <p id="task-execution-permission-hint" className="mt-2 text-xs text-secondary">
-        {t('cronDetailsExecutionPermissionHint')}
-      </p>
       {saveFailed && (
         <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
           {t('cronDetailsExecutionPermissionError')}

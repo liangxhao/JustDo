@@ -1,12 +1,18 @@
+// @vitest-environment jsdom
+
 import {
   ApprovalDecision,
   ApprovalKind,
   type ApprovalRequest,
   ExecApprovalDecision,
 } from '@shared/security/approvals';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
+import { i18nService } from '@/services/i18n';
+
+import ExecApprovalModal, {
   resolveAllowedDecisions,
   resolveApprovalDeadline,
   resolveApprovalSource,
@@ -24,6 +30,61 @@ const approval = (request: Record<string, unknown>): ApprovalRequest => ({
   },
   createdAtMs: 1,
   expiresAtMs: Date.now() + 60_000,
+});
+
+describe('scheduled task approval presentation', () => {
+  const originalLanguage = i18nService.getLanguage();
+  const cronExecutionSource = { jobId: 'report', jobConfigRevision: 'revision-1' };
+  const scope = { kind: 'standing-grant', automation: '日报' };
+
+  function showApproval(request: ApprovalRequest) {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    render(
+      createElement(ExecApprovalModal, { approval: request, onExpire: () => {}, onResolve }),
+    );
+    return onResolve;
+  }
+
+  beforeEach(() => i18nService.setLanguage('zh', { persist: false }));
+  afterEach(() => {
+    cleanup();
+    i18nService.setLanguage(originalLanguage, { persist: false });
+  });
+
+  it.each([
+    { scope, description: '来自定时任务「日报」 git status' },
+    { scope: null, description: '来自定时任务 git status' },
+  ])('shows the scheduled run source and lets the user approve once', ({ scope, description }) => {
+    const onResolve = showApproval(approval({ cronExecutionSource, scope }));
+
+    expect(screen.getByRole('alertdialog', { name: '需要批准', description })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '仅本次允许' }));
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith(ApprovalDecision.AllowOnce);
+  });
+
+  it('keeps the ordinary command dialog when only the requested scope names an automation', () => {
+    showApproval(approval({ scope }));
+
+    expect(screen.getByRole('alertdialog', { name: '需要批准', description: 'git status' })).toBeTruthy();
+    expect(screen.queryByText(/来自定时任务/)).toBeNull();
+  });
+
+  it('identifies a conversation request to change a scheduled task', () => {
+    showApproval({
+      id: 'task-change',
+      kind: ApprovalKind.Plugin,
+      createdAtMs: 1,
+      expiresAtMs: Date.now() + 60_000,
+      request: {
+        pluginId: 'automation-permission',
+        title: 'Allow scheduled task change?',
+        description: 'Scheduled task action: add.',
+      },
+    });
+
+    expect(screen.getByRole('alertdialog', { name: '批准定时任务操作？' })).toBeTruthy();
+    expect(screen.queryByText(/来自定时任务/)).toBeNull();
+  });
 });
 
 describe('resolveAllowedDecisions', () => {

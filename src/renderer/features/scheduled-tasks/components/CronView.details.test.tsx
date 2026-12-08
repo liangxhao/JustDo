@@ -91,7 +91,7 @@ test('saves an explicit Full selection against the revision displayed in the tas
     name: i18nService.t('cronDetailsSaveExecutionPermission'),
   }) as HTMLButtonElement;
 
-  expect(mode.value).toBe('');
+  expect(mode.selectedOptions[0]?.textContent).toBe('请求批准');
   expect(save.disabled).toBe(true);
   fireEvent.change(mode, { target: { value: 'full' } });
   expect(onSave).not.toHaveBeenCalled();
