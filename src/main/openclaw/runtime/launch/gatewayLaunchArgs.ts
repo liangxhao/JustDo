@@ -1,5 +1,7 @@
 import path from 'node:path';
 
+export const WEB_FETCH_BROWSER_PROXY_ENV = 'OPENCLAW_WEB_FETCH_BROWSER_PROXY';
+
 export type GatewayLaunchArgsOptions = {
   port: number;
   token: string;
@@ -18,6 +20,7 @@ export const buildGatewayLaunchEnvironment = (
       normalizedKey === 'JUSTDO_APIKEY_BUILTIN_MODELS' ||
       normalizedKey === 'JUSTDO_APP_STARTED_AT_MS' ||
       normalizedKey === 'OPENCLAW_TTS_PREFS' ||
+      normalizedKey === WEB_FETCH_BROWSER_PROXY_ENV ||
       (useWindowsPolling &&
         (normalizedKey === 'CHOKIDAR_USEPOLLING' || normalizedKey === 'CHOKIDAR_INTERVAL'))
     ) {
@@ -37,6 +40,7 @@ export const buildGatewayLaunchEnvironment = (
     OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
     OPENCLAW_NO_RESPAWN: '1',
     OPENCLAW_SKIP_CHANNELS: '1',
+    [WEB_FETCH_BROWSER_PROXY_ENV]: '1',
     // The persistent top-level tts schema has no prefsPath field. This native
     // override keeps tool preferences inside this Gateway's managed state.
     OPENCLAW_TTS_PREFS: path.join(options.stateDir, 'speech-tools', 'preferences.json'),

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import http from 'http';
 import https from 'https';
+import type { LookupFunction } from 'net';
 import { ProxyAgent } from 'proxy-agent';
 import { Duplex, pipeline, Readable } from 'stream';
 import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw, createZstdDecompress } from 'zlib';
@@ -43,6 +44,7 @@ export const MainProcessOutboundHeaderSource = {
   ModelProbe: 'model-probe',
   SessionTitle: 'session-title',
   McpProbe: 'mcp-probe',
+  WebFetch: 'web-fetch',
 } as const;
 
 export type MainProcessOutboundHeaderSource =
@@ -175,10 +177,10 @@ const decodeProxyResponse = (response: http.IncomingMessage, headers: Headers): 
 export const mainProcessStreamingFetch = async (
   requestUrl: string,
   init?: RequestInit,
-  fixedProxyUrl?: string,
+  route?: string | { lookup: LookupFunction },
 ): Promise<Response> => {
-  const proxyUrl = fixedProxyUrl ?? await resolveConfiguredProxy(requestUrl);
-  if (!proxyUrl) return globalThis.fetch(requestUrl, init);
+  const destination = route ?? await resolveConfiguredProxy(requestUrl);
+  if (!destination) return globalThis.fetch(requestUrl, init);
 
   const url = new URL(requestUrl);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
@@ -197,8 +199,10 @@ export const mainProcessStreamingFetch = async (
     requestHeaders.set('content-length', String(bodyLength));
   }
   const signal = init?.signal ?? undefined;
-  const agent = new ProxyAgent({ getProxyForUrl: () => proxyUrl, signal });
   const transport = url.protocol === 'https:' ? https : http;
+  const agent = typeof destination === 'string'
+    ? new ProxyAgent({ getProxyForUrl: () => destination, signal })
+    : new transport.Agent({ lookup: destination.lookup });
   return new Promise<Response>((resolve, reject) => {
     let settled = false;
     const destroyAgent = (): void => agent.destroy();

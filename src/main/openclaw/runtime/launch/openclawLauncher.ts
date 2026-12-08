@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 
+import { WEB_FETCH_BROWSER_PROXY_ENV } from './gatewayLaunchArgs';
+
 export const OPENCLAW_GATEWAY_SHUTDOWN_MESSAGE = 'justdo:gateway:shutdown';
 
 export const OPENCLAW_LAUNCHER_KEEP_ALIVE_SOURCE =
@@ -9,6 +11,11 @@ export const OPENCLAW_LAUNCHER_KEEP_ALIVE_SOURCE =
   `  : undefined;\n`;
 
 const OPENCLAW_GATEWAY_SHUTDOWN_SOURCE =
+  `const _browserWebFetch = process.env.${WEB_FETCH_BROWSER_PROXY_ENV} === '1';\n` +
+  `delete process.env.${WEB_FETCH_BROWSER_PROXY_ENV};\n` +
+  `if (process.argv[2] === 'gateway' && _browserWebFetch) {\n` +
+  `  Object.defineProperty(process, Symbol.for('app.web-fetch-browser-proxy'), { value: true });\n` +
+  `}\n` +
   `if (process.argv[2] === 'gateway' && process.channel) {\n` +
   `  let stopping = false;\n` +
   `  const shutdown = () => {\n` +

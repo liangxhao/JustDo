@@ -88,7 +88,7 @@ Main 的媒体 owner 持有原生会话、
 无法归属页面的 worker 遵循 profile 基线政策，不获得 mount、转发、工具或工作区权限。
 网页代理准备可独立重试而不重建文档，详见[独立网页契约](../features/chat/webpage-embeds.md)。
 
-产品配置为两类请求保留独立代理偏好。`proxy`（以及既有 `useSystemProxy` 标志）用于 Main、默认 Electron session 与 Gateway 进程环境，默认直连。`browserProxy` 用于应用持有的浏览器 guest sessions，以及原生 Widget 和侧栏 Markdown 远程图片各自的专用内存 session，默认系统代理。专用会话不共享浏览器 profile 存储。浏览器模式与用户 Chrome 自身的网络配置独立于该偏好。
+产品配置为两类请求保留独立代理偏好。`proxy`（以及既有 `useSystemProxy` 标志）用于 Main、默认 Electron session 与 Gateway 进程环境，默认直连。`browserProxy` 用于应用持有的浏览器 guest sessions、桌面管理的原生 `web_fetch`，以及原生 Widget 和侧栏 Markdown 远程图片各自的专用内存 session，默认系统代理。专用会话不共享浏览器 profile 存储。浏览器模式与用户 Chrome 自身的网络配置独立于该偏好。
 
 ```mermaid
 flowchart LR
@@ -101,6 +101,8 @@ flowchart LR
 ```
 
 非浏览器代理变化先更新 Main、默认 session 与动态上游选择；当前 Gateway 子进程仍使用匹配的受控本地代理环境时无需重启，只有不可复用该启动环境时才走空闲完整重启。浏览器代理变化在独立队列中更新已登记的浏览器代理会话并关闭旧连接。新会话注册也使用该队列，避免快速切换时旧偏好覆盖新配置。默认 session、Main 代理状态和 Gateway 环境遵循非浏览器代理设置。自定义浏览器代理认证只取 `browserProxy` 中与挑战匹配的凭据。详见[浏览器设置](../features/browser/browser-settings-design.md)。
+
+桌面 Gateway 的 `web_fetch` 通过现有父子进程私有 IPC 向 Main 查询每个 HTTP(S) 跳转的路由。Main 的专用内存 session 仅解析路由，目标校验、重定向、正文处理仍由 Gateway 持有。需要自定义代理认证或命中出站请求头策略的跳转，以及对应的受限直连，使用 Main 的单跳 GET 转发。转发不自动处理重定向，响应受原生抓取的大小和取消边界约束。
 
 普通 Widget 的专用内存 session 继续通过浏览器代理队列装载原生 sandbox，不共享浏览器
 存储或提供业务下载 IPC。非联网 pinned HTML 的当前身份与 ticket 由 Renderer 的认证

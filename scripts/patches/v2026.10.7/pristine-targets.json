@@ -443,6 +443,15 @@
         "dist/session-boundary-prompt-cache-key-CdxPBg2h.mjs",
         "dist/settings-manager-DipDVfMv.mjs"
       ]
+    },
+    {
+      "file": "054-browser-web-fetch-route.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/fetch-guard-DcwRZd0a.mjs",
+        "dist/openclaw-tools-QaFYBVQi.mjs"
+      ]
     }
   ],
   "targets": [
@@ -551,6 +560,10 @@
       "sha256": "9cf18569b4f426a6e24f6be3115155b3c477fb943730aff31c2220d4e08afd6f"
     },
     {
+      "file": "dist/fetch-guard-DcwRZd0a.mjs",
+      "sha256": "26aa309cb76f046f6e40e6de9084320fae611bdbbeae70397bef07e7ea5a2e2d"
+    },
+    {
       "file": "dist/hooks-DJ64650m.mjs",
       "sha256": "8e16b646bc9fb21b03262f14fdee78f802f3db20ba6d3fb14d14c7ad849f600a"
     },
@@ -629,6 +642,10 @@
     {
       "file": "dist/npm-managed-root-C6KnxuJp.mjs",
       "sha256": "bfe0e77ffed38891e8df5c014a0fde28ead92a22972928a52493af63bb1af538"
+    },
+    {
+      "file": "dist/openclaw-tools-QaFYBVQi.mjs",
+      "sha256": "c861739b8a93a88e5b1cff19dc1de0cd65b3bd239af0031a38d4d01b8dee548c"
     },
     {
       "file": "dist/package-update-activation-recovery.mjs",

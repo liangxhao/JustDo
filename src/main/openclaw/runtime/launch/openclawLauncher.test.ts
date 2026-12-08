@@ -79,6 +79,30 @@ describe('OpenClaw launcher keep-alive', () => {
     expect(output).toBe('completed');
   });
 
+  it.each([
+    ['gateway', true],
+    ['memory', false],
+  ] as const)('consumes the browser-proxy launch flag for %s', (command, enabled) => {
+    const launcherPath = createLauncher();
+    fs.appendFileSync(
+      launcherPath,
+      `process.stdout.write(JSON.stringify({\n` +
+        `  enabled: process[Symbol.for('app.web-fetch-browser-proxy')] === true,\n` +
+        `  inherited: process.env.OPENCLAW_WEB_FETCH_BROWSER_PROXY === '1',\n` +
+        `}));\nprocess.exit(0);\n`,
+    );
+
+    const output = execFileSync(process.execPath, [
+      '--require', ensureGatewayShutdownPreload(path.dirname(launcherPath)), launcherPath, command,
+    ], {
+      env: { ...process.env, OPENCLAW_WEB_FETCH_BROWSER_PROXY: '1' },
+      encoding: 'utf8',
+      timeout: 2_000,
+    });
+
+    expect(output).toBe(`completed${JSON.stringify({ enabled, inherited: false })}`);
+  });
+
   it('keeps the gateway command alive', async () => {
     const launcherPath = createLauncher();
     const child = spawn(process.execPath, [launcherPath, 'gateway'], { stdio: 'ignore' });

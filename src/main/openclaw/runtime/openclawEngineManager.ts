@@ -39,7 +39,11 @@ import {
   getElectronNodeRuntimePath,
   resolveElectronNpmBinDir,
 } from './launch/electronNodeRuntime';
-import { buildGatewayLaunchArgs, buildGatewayLaunchEnvironment } from './launch/gatewayLaunchArgs';
+import {
+  buildGatewayLaunchArgs,
+  buildGatewayLaunchEnvironment,
+  WEB_FETCH_BROWSER_PROXY_ENV,
+} from './launch/gatewayLaunchArgs';
 import { GatewayStdoutLogFilter } from './launch/gatewayLogFilter';
 import {
   createGatewayMemoryLogger,
@@ -60,6 +64,7 @@ import {
   resolvePreparedWindowsGatewayLauncher,
 } from './launch/preparedGatewayRuntime';
 import { applyRuntimeTrustEnvironment } from './launch/runtimeTrustEnvironment';
+import { attachWebFetchRouteBridge } from './launch/webFetchRouteBridge';
 import {
   buildOpenClawCompileCacheEnvironment,
   buildOpenClawCompileCacheSetupSource,
@@ -842,7 +847,8 @@ export class OpenClawEngineManager extends EventEmitter {
     };
     // Also strip legacy values inherited from a parent process or old launcher.
     for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === 'JUSTDO_APIKEY_BUILTIN_MODELS') delete env[key];
+      const name = key.toUpperCase();
+      if (name === 'JUSTDO_APIKEY_BUILTIN_MODELS' || name === WEB_FETCH_BROWSER_PROXY_ENV) delete env[key];
     }
 
     if (!env.TZ) {
@@ -1192,6 +1198,8 @@ export class OpenClawEngineManager extends EventEmitter {
     this.gatewayProcess = child;
     this.gatewayNetworkEnvironments.set(child, Object.freeze({ ...gatewayEnv }));
     const processGeneration = ++this.gatewayProcessGeneration;
+    attachWebFetchRouteBridge(child, () => this.gatewayProcess === child &&
+      this.gatewayProcessGeneration === processGeneration && !this.shutdownRequested && !this.applicationShuttingDown);
     this.coldStartingGateway = { child, processGeneration };
     this.launchedGatewayEnvironmentGeneration = launchEnvironmentGeneration;
     const logMemory: GatewayMemoryLogger = (event, exit) =>

@@ -95,6 +95,7 @@ const BUILD_RECIPE_FILES = [
   'src/main/openclaw/runtime/native-support/run-progress.mjs',
   'src/main/openclaw/runtime/native-support/model-transport-bridge.mjs',
   'src/main/openclaw/runtime/native-support/plugin-directory-publication.mjs',
+  'src/main/openclaw/runtime/native-support/web-fetch-browser-route.mjs',
   'plugins/extensions/runtime-services/tool-call-recovery/policy.mjs',
   'plugins/extensions/runtime-services/tool-call-recovery/facts.mjs',
   'plugins/extensions/runtime-services/index.ts',

@@ -37,6 +37,7 @@ describe('buildGatewayLaunchEnvironment', () => {
       OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
       OPENCLAW_NO_RESPAWN: '1',
       OPENCLAW_SKIP_CHANNELS: '1',
+      OPENCLAW_WEB_FETCH_BROWSER_PROXY: '1',
       OPENCLAW_TTS_PREFS: preferencesPath,
       NO_COLOR: '1',
       FORCE_COLOR: '0',
@@ -59,6 +60,7 @@ describe('buildGatewayLaunchEnvironment', () => {
       OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
       OPENCLAW_NO_RESPAWN: '1',
       OPENCLAW_SKIP_CHANNELS: '1',
+      OPENCLAW_WEB_FETCH_BROWSER_PROXY: '1',
       OPENCLAW_TTS_PREFS: preferencesPath,
       NO_COLOR: '1',
       FORCE_COLOR: '0',
@@ -76,6 +78,15 @@ describe('buildGatewayLaunchEnvironment', () => {
     expect(env).not.toHaveProperty('openclaw_tts_prefs');
     expect(inherited.OPENCLAW_TTS_PREFS).toBe('/another-profile/preferences.json');
     expect(env.PATH).toBe('runtime-bin');
+  });
+
+  it('sets one browser-proxy protocol flag for the managed process', () => {
+    const env = buildGatewayLaunchEnvironment({
+      OPENCLAW_WEB_FETCH_BROWSER_PROXY: '0',
+      openclaw_web_fetch_browser_proxy: '0',
+    }, { stateDir });
+    expect(env.OPENCLAW_WEB_FETCH_BROWSER_PROXY).toBe('1');
+    expect(env).not.toHaveProperty('openclaw_web_fetch_browser_proxy');
   });
 });
 

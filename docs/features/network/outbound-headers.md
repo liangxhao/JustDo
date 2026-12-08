@@ -22,6 +22,8 @@ OpenClaw Gateway、其支持的 tool 子进程，以及显式 opt-in 的 OpenCla
 - 不匹配 URL 白名单的请求 Header 注入。
 
 Main 中少量确需相同 Header 的确定性调用（当前包括模型测试、会话标题生成与产品管理的 MCP“测试”）应在调用点基于白名单显式注入，不得通过全局 `fetch` monkey patch。Main 的 MCP 探测拒绝自动重定向，避免已注入 Header 被带到未重新匹配白名单的目标。扩展 MCP 的测试由隔离的原生运行时执行，解析出选中的 HTTP(S) 连接后才接入 Gateway 出站代理，由代理逐跳匹配。普通资源读取、列表和 stdio 测试保留原有网络环境。
+
+桌面原生 `web_fetch` 使用浏览器代理偏好。命中 URL 白名单的当跳由 Main 按原策略注入 Header，并按该工具解析出的代理或已固定地址发出单次 GET。直连时 Main 仅使用与自己解析结果相符的原生固定地址。策略值及代理凭据由 Main 持有。跳转由 Gateway 检查后重新解析并匹配，已注入的值只进入这一跳的出站请求。
 Renderer 的通用 fetch IPC 默认不注入；模型 discovery/test 必须携带受限 purpose，Main 校验 HTTP
 method、允许的模型 endpoint、header 与 body，并重建固定的连接测试请求后才应用策略。
 

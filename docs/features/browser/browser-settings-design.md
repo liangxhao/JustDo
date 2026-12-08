@@ -573,7 +573,7 @@ Widget Cookie 继续独立。它在代理切换 pending/failed 时暂停新的�
 
 ### 代理偏好与保存
 
-“设置 → 浏览器 → 浏览器代理”保存 `app_config.browserProxy`，默认使用系统代理。可独立选择不使用代理或自定义 HTTP/HTTPS 代理。该偏好作用于应用持有的 Electron 浏览器 guest session（默认、导入和任务隔离 profile）、聊天 `show_widget` 的专用 guest session，以及侧栏 Markdown 预览远程图片的专用会话。Widget 和远程图片各用独立内存会话，不共享浏览器 Cookie、登录或历史。用户 Chrome、扩展及 OpenClaw 管理的独立 Chrome 使用各自浏览器的代理配置。
+“设置 → 浏览器 → 浏览器代理”保存 `app_config.browserProxy`，默认使用系统代理。可独立选择不使用代理或自定义 HTTP/HTTPS 代理。该偏好作用于应用持有的 Electron 浏览器 guest session（默认、导入和任务隔离 profile）、桌面 Gateway 的原生网页抓取 `web_fetch`、聊天 `show_widget` 的专用 guest session，以及侧栏 Markdown 预览远程图片的专用会话。抓取、Widget 和远程图片各用独立内存会话，不共享浏览器 Cookie、登录或历史。用户 Chrome、扩展及 OpenClaw 管理的独立 Chrome 使用各自浏览器的代理配置。
 
 Widget 卡片专用会话先完成代理配置，再装载原生 sandbox。代理切换可关闭卡片中的现有网络连接，但不触及主 Renderer、其他嵌入内容或聊天 Gateway 连接。代理不扩大原生 CSP、资源 allowlist 或网络授权；被原生策略禁止的请求仍失败。普通浏览器中的 WebChat 没有 Electron session 控制，继续使用浏览器自身网络配置。
 
@@ -585,7 +585,11 @@ session 中，点击只交出 URL，不共享卡片 Cookie、存储或沙箱权�
 
 ### 浏览器代理与模型代理的区别
 
-原有“设置 → 通用 → 代理设置”继续保存 `app_config.proxy` / `useSystemProxy`，默认不使用代理，仅用于 Main、默认 Electron session、Gateway 和继承其代理配置的非浏览器客户端。两类设置不互相继承；已有配置没有 `browserProxy` 时也使用新的浏览器系统代理默认值，不复制已有模型抓包配置。
+原有“设置 → 通用 → 代理设置”继续保存 `app_config.proxy` / `useSystemProxy`，默认不使用代理，用于 Main、默认 Electron session、Gateway 进程级网络配置及继承该配置的客户端。已有配置没有 `browserProxy` 时使用浏览器系统代理默认值。
+
+桌面原生 `web_fetch` 的 HTTP 请求按初始 URL 和每次重定向读取当前浏览器代理路由。保存设置后后续请求使用新路由，无需重启 Gateway。系统代理候选保持原顺序，确认目标请求尚未发出的连接故障才尝试下一项。`DIRECT` 沿用原生 DNS 固定，代理负责目标 DNS 时 Gateway 仍执行每跳目标校验。HTTP、HTTPS 和 SOCKS5 可用于抓取，自定义 HTTP/HTTPS 代理复用该页的端点和凭据。遇到无法使用的候选时报告错误。
+
+结果缓存、正文提取和已配置的抓取服务回退沿用 OpenClaw 原有行为。缓存命中时没有新的网络请求，备用服务仍采用其自身的配置。
 
 ### 生效、重试与认证
 
