@@ -114,7 +114,9 @@ const InitializedApp: React.FC = () => {
   const [searchSuspended, setSearchSuspended] = useState(false);
   const searchGeneration = useRef(0);
   const shortcutBlockedRef = useRef(false);
-  const [workspaceShortcut, setWorkspaceShortcut] = useState<{ action: WorkspaceShortcutAction } | null>(null);
+  const [pendingWorkspaceAction, setPendingWorkspaceAction] = useState<{
+    action: WorkspaceShortcutAction | 'newChat';
+  } | null>(null);
   const [settingsOptions, setSettingsOptions] = useState<SettingsOpenOptions>({});
   const [mainView, setMainView] = useState<SidebarView>(SidebarView.Home);
   const [appPageVisible, setAppPageVisible] = useState(false);
@@ -509,24 +511,17 @@ const InitializedApp: React.FC = () => {
       return runGuardedFilePreviewNavigation(
         requestCoworkNavigation,
         () => {
-          const shouldClearInput = mainView === 'cowork' || !!currentSessionId;
           coworkService.clearSession();
           appBrowserRegistry.dismissPages();
           if (leaveSettings) setShowSettings(false);
-          setMainView('cowork');
-          window.setTimeout(() => {
-            window.dispatchEvent(
-              new CustomEvent('cowork:focus-input', {
-                detail: { clear: shouldClearInput },
-              }),
-            );
-          }, 0);
+          setMainView(SidebarView.Home);
+          setPendingWorkspaceAction({ action: 'newChat' });
         },
         { preserveTabs: true, canCommit },
         canCommit && (() => Promise.resolve(canCommit())),
       );
     },
-    [mainView, currentSessionId, requestCoworkNavigation],
+    [requestCoworkNavigation],
   );
   const handleNewChat = useCallback(() => handlePreparedNewChat(), [handlePreparedNewChat]);
 
@@ -772,13 +767,17 @@ const InitializedApp: React.FC = () => {
   shortcutBlockedRef.current = shortcutBlocked;
 
   useEffect(() => {
-    if (!workspaceShortcut) return;
-    if (appPageVisible && !showSettings && mainView === SidebarView.Home && !shortcutBlocked) return;
-    setWorkspaceShortcut(null);
-    if (!showSettings && mainView === SidebarView.Home && !shortcutBlocked) {
-      coworkViewRef.current?.runWorkspaceShortcut(workspaceShortcut.action);
+    if (!pendingWorkspaceAction) return;
+    const workspaceAvailable = !showSettings && mainView === SidebarView.Home && !shortcutBlocked;
+    if (workspaceAvailable && appPageVisible) return;
+    setPendingWorkspaceAction(null);
+    if (!workspaceAvailable) return;
+    if (pendingWorkspaceAction.action === 'newChat') {
+      if (!currentSessionId) coworkViewRef.current?.focusComposer();
+    } else {
+      coworkViewRef.current?.runWorkspaceShortcut(pendingWorkspaceAction.action);
     }
-  }, [appPageVisible, mainView, shortcutBlocked, showSettings, workspaceShortcut]);
+  }, [appPageVisible, currentSessionId, mainView, pendingWorkspaceAction, shortcutBlocked, showSettings]);
   const routeShortcut = useCallback((action: AppShortcutAction) => {
     if (shortcutBlocked || searchOpen) return;
 
@@ -807,7 +806,7 @@ const InitializedApp: React.FC = () => {
         setShowSettings(false);
         setMainView(SidebarView.Home);
       }
-      setWorkspaceShortcut({ action });
+      setPendingWorkspaceAction({ action });
     })().catch(() => undefined);
   }, [
     appPageVisible, handlePreparedNewChat, handleShowSettings, mainView, openSessionSearch,

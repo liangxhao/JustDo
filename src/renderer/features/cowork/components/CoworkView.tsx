@@ -327,6 +327,7 @@ export interface CoworkViewProps {
 export type WorkspaceShortcutAction = Exclude<AppShortcutAction, 'newChat' | 'search' | 'settings'>;
 
 export interface CoworkViewHandle {
+  focusComposer: () => void;
   runWorkspaceShortcut: (action: WorkspaceShortcutAction) => void;
   requestFilePreviewTransition: (options?: FilePreviewNavigationOptions) => Promise<boolean>;
   revealSearchMatch: (
@@ -2288,6 +2289,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   useImperativeHandle(
     ref,
     () => ({
+      focusComposer: () => promptInputRef.current?.focus(),
       requestFilePreviewTransition,
       runWorkspaceShortcut,
       revealSearchMatch: match =>

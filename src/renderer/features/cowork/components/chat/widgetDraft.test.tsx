@@ -13,7 +13,6 @@ import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
 import CoworkPromptInput, { type CoworkPromptInputRef } from '../composer/CoworkPromptInput';
-import { captureComposerDraftLifetime } from '../composer/submission/composerSubmissionTiming';
 
 // Exercise the host's admission callback with the mounted composer and its Redux draft.
 function widgetDraftCallback() {
@@ -111,18 +110,6 @@ describe('native widget draft integration', () => {
       'value',
       `${initialDraft}\n\nCurrent-session widget suggestion`,
     );
-  });
-
-  it('appends to an empty draft after the focus-and-clear event', () => {
-    const state = fixture();
-    const isDraftCurrent = captureComposerDraftLifetime(sessionId);
-    act(() => {
-      window.dispatchEvent(new CustomEvent('cowork:focus-input', { detail: { clear: true } }));
-      state.callback!('native-key-1', 'Widget suggestion');
-    });
-
-    expect(screen.getByRole('textbox')).toHaveProperty('value', 'Widget suggestion');
-    expect(isDraftCurrent()).toBe(false);
   });
 
   it.each(['cut', 'paste'] as const)(

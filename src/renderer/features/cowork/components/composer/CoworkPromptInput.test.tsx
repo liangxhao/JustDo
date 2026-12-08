@@ -938,7 +938,8 @@ test('keeps a new draft when audio staging finishes for a discarded one', async 
   fireEvent.click(send);
   await waitFor(() => expect(stageAttachment).toHaveBeenCalledWith('E:/外部/录音.wav', 'E:/项目'));
 
-  act(() => { window.dispatchEvent(new CustomEvent('cowork:focus-input')); });
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.click(screen.getByTitle(i18nService.t('coworkAttachmentRemove')));
   fireEvent.change(input, { target: { value: 'New message' } });
   await act(async () => { finishStaging({ success: true, path: 'E:/项目/.audio-attachments/录音.wav' }); });
 

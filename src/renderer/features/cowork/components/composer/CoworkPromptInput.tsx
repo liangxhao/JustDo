@@ -666,7 +666,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const slashMenuRef = useRef<HTMLDivElement>(null);
     const folderButtonRef = useRef<HTMLButtonElement>(null);
     const dragDepthRef = useRef(0);
-    const warningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const warningTimerRef = useRef<ReturnType<typeof setTimeout>>();
     const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
     const contextMenuRef = useRef<HTMLDivElement>(null);
     const [slashCommands, setSlashCommands] = useState<SlashCommandDef[]>(SLASH_COMMANDS);
@@ -997,26 +997,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       [minHeight],
     );
 
-    useEffect(() => {
-      const handleFocusInput = (event: Event) => {
-        const detail = (event as CustomEvent<{ clear?: boolean }>).detail;
-        const shouldClear = detail?.clear ?? true;
-        if (shouldClear) {
-          clearComposerDraftLifetime(draftKey);
-          setValue('');
-          dispatch(clearDraftAttachments(draftKey));
-          appComposer.clear();
-        }
-        ownerWindow.requestAnimationFrame(() => {
-          textareaRef.current?.focus();
-        });
-      };
-      window.addEventListener('cowork:focus-input', handleFocusInput);
-      return () => {
-        window.removeEventListener('cowork:focus-input', handleFocusInput);
-        if (warningTimerRef.current) clearTimeout(warningTimerRef.current);
-      };
-    }, [dispatch, draftKey, ownerWindow, setValue, appComposer]);
+    useEffect(() => () => clearTimeout(warningTimerRef.current), []);
 
     useEffect(() => {
       if (workingDirectory?.trim()) {
@@ -1117,10 +1098,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
         if (showFolderSelector && !workingDirectory?.trim()) {
           setShowFolderRequiredWarning(true);
-          if (warningTimerRef.current) clearTimeout(warningTimerRef.current);
+          clearTimeout(warningTimerRef.current);
           warningTimerRef.current = setTimeout(() => {
             setShowFolderRequiredWarning(false);
-            warningTimerRef.current = null;
+            warningTimerRef.current = undefined;
           }, 3000);
           return;
         }
