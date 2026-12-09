@@ -62,9 +62,9 @@ import {
 } from '../../model/turn/run-activity';
 import { renderChatAvatar } from '../message/chat-avatar';
 import {
-  renderAssistantAttachments,
   renderAssistantTimelineContent,
   renderCopyButton,
+  renderMessageAttachments,
   renderMessageImages,
   renderReadingIndicatorGroup,
   renderStreamingThinkingGroup,
@@ -540,7 +540,7 @@ function renderToolDetail(
         media.filter(item => item.kind === 'image'),
         true,
       )}
-      ${renderAssistantAttachments(media.filter(item => item.kind !== 'image'), sessionKey)}
+      ${renderMessageAttachments(media.filter(item => item.kind !== 'image'), sessionKey)}
       <div class="process-summary__detail-label">${i18nService.t('coworkToolInput')}</div>
       ${
         input === null

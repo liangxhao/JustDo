@@ -7,7 +7,7 @@ export type { NativeMessageQuote } from '../../../../plugins/sdk/app-plugin-sdk/
 export const IMAGE_PREVIEW_EVENT = 'cowork:preview-image';
 
 export const FilePreviewOrigin = {
-  Media: 'media',
+  Message: 'message',
   Summary: 'summary',
 } as const;
 export type FilePreviewOrigin = (typeof FilePreviewOrigin)[keyof typeof FilePreviewOrigin];

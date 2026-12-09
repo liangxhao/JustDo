@@ -6,6 +6,7 @@ import {
 } from '@shared/preview/messageFileLink';
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react';
 
+import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
 import { i18nService } from '@/services/i18n';
 
 import type { OpenLocalHtmlOptions } from '../display/tabs/useCoworkBrowserPanels';
@@ -107,7 +108,6 @@ export function useMessageFileLinkNavigation(
               }
             : {}),
         });
-        if (!isCurrent()) return;
         if (!result.success) {
           showError(preparationErrorMessage(result, target.target));
           return;
@@ -129,7 +129,12 @@ export function useMessageFileLinkNavigation(
               currentSessionOnly: true,
               isCurrent,
             })
-          : owner.openFilePreview({ filePath, keepWorkspaceFilesOpen: true, isCurrent });
+          : owner.openFilePreview({
+              filePath,
+              keepWorkspaceFilesOpen: true,
+              origin: FilePreviewOrigin.Message,
+              isCurrent,
+            });
       } finally {
         previewRequest = owner.filePreviewRequestIdRef.current;
         invokingPreview = false;

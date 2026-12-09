@@ -206,7 +206,7 @@ test('a MEDIA document uses the system until a file app is available, while the 
   const clickMedia = () =>
     window.dispatchEvent(
       new CustomEvent('cowork:preview-file', {
-        detail: { filePath, origin: FilePreviewOrigin.Media },
+        detail: { filePath, origin: FilePreviewOrigin.Message },
       }),
     );
 
@@ -274,7 +274,7 @@ test.each([
           detail: {
             filePath,
             ...(entry === 'tree' ? { keepWorkspaceFilesOpen: true } : {}),
-            ...(entry === 'message' ? { origin: FilePreviewOrigin.Media } : {}),
+            ...(entry === 'message' ? { origin: FilePreviewOrigin.Message } : {}),
             ...(entry === 'summary' ? { origin: FilePreviewOrigin.Summary } : {}),
           },
         }),
@@ -401,7 +401,7 @@ test('keeps a supported Summary file in the normal preview and never opens the s
   expect(openPath).not.toHaveBeenCalled();
 });
 
-test.each([FilePreviewOrigin.Media, FilePreviewOrigin.Summary])(
+test.each([FilePreviewOrigin.Message, FilePreviewOrigin.Summary])(
   'does not open an unsupported %s file after switching sessions during preview inspection',
   async origin => {
     let finishRead!: (result: FilePreviewReadResult) => void;

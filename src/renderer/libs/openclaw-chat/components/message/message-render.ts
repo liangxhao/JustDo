@@ -381,7 +381,7 @@ function renderAssistantCanvas(item: AssistantCanvasItem): TemplateResult {
 }
 
 function localPathFromAttachmentUrl(url: string): string {
-  if (!url.startsWith('file://')) return url;
+  if (!/^file:\/\//iu.test(url)) return url;
   try {
     const parsed = new URL(url);
     const pathname = decodeURIComponent(parsed.pathname);
@@ -392,21 +392,19 @@ function localPathFromAttachmentUrl(url: string): string {
   }
 }
 
+const ATTACHMENT_URL_SCHEME = /^(?![A-Za-z]:[\\/])[A-Za-z][A-Za-z\d+.-]*:/u;
+
 function resolveAttachmentUrl(url: string, workingDirectory?: string): string {
   const trimmed = url.trim();
   const isAbsoluteLocalPath = /^(?:[A-Za-z]:[\\/]|[\\/]{2}|\/)/.test(trimmed);
-  const hasProtocol = /^[A-Za-z][A-Za-z\d+.-]*:/u.test(trimmed);
   const directory = workingDirectory?.trim();
-  if (!trimmed || isAbsoluteLocalPath || hasProtocol || !directory) return trimmed;
+  if (!trimmed || isAbsoluteLocalPath || ATTACHMENT_URL_SCHEME.test(trimmed) || !directory) {
+    return trimmed;
+  }
 
   const separator = directory.includes('\\') ? '\\' : '/';
   return `${directory.replace(/[\\/]+$/u, '')}${separator}${trimmed.replace(/^[\\/]+/u, '')}`;
 }
-
-type AttachmentOpenOptions = {
-  workingDirectory?: string;
-  origin?: typeof FilePreviewOrigin.Media;
-};
 
 function isHtmlDocumentPath(filePath: string): boolean {
   return /\.(?:html?|xhtml)$/iu.test(filePath);
@@ -451,11 +449,11 @@ function extractTranscriptAttachments(message: unknown): RenderableAttachment[] 
 async function openAttachment(
   event: Event,
   source: string,
-  options: AttachmentOpenOptions = {},
+  workingDirectory?: string,
 ): Promise<void> {
   event.stopPropagation();
   try {
-    const url = resolveAttachmentUrl(source, options.workingDirectory);
+    const url = resolveAttachmentUrl(source, workingDirectory);
     const localPath = localPathFromAttachmentUrl(url);
     if (/^https?:\/\//i.test(url)) {
       await openMessageWebLink(url);
@@ -469,7 +467,7 @@ async function openAttachment(
     if (htmlLink) {
       openMessageHtmlLink(
         localPathFromAttachmentUrl(htmlLink.filePath),
-        options.workingDirectory,
+        workingDirectory,
         htmlLink.navigationSuffix,
       );
       return;
@@ -477,12 +475,16 @@ async function openAttachment(
     // Invalid file URLs for HTML still go through the preview boundary instead
     // of being handed to the operating system as a network/device path.
     if (isHtmlDocumentPath(localPath)) {
-      openMessageHtmlLink(url, options.workingDirectory);
+      openMessageHtmlLink(url, workingDirectory);
       return;
     }
     window.dispatchEvent(
       new CustomEvent('cowork:preview-file', {
-        detail: { filePath: localPath, ...options },
+        detail: {
+          filePath: localPath,
+          workingDirectory,
+          origin: ATTACHMENT_URL_SCHEME.test(localPath) ? undefined : FilePreviewOrigin.Message,
+        },
       }),
     );
   } catch (error) {
@@ -493,28 +495,28 @@ async function openAttachment(
 async function showAttachmentContextMenu(
   event: Event,
   source: string,
-  options: AttachmentOpenOptions = {},
+  workingDirectory?: string,
 ): Promise<void> {
   event.preventDefault();
   event.stopPropagation();
   const action = await window.electron.shell.showAttachmentContextMenu();
   if (!action) return;
   if (action === 'open') {
-    await openAttachment(event, source, options);
+    await openAttachment(event, source, workingDirectory);
     return;
   }
   try {
-    const url = resolveAttachmentUrl(source, options.workingDirectory);
+    const url = resolveAttachmentUrl(source, workingDirectory);
     const isExternal = /^https?:\/\//i.test(url);
     const localPath = localPathFromAttachmentUrl(url);
     const result =
       action === 'open-with-system'
         ? isExternal
           ? await window.electron.shell.openExternal(url)
-          : await window.electron.shell.openPath(localPath, options.workingDirectory)
+          : await window.electron.shell.openPath(localPath, workingDirectory)
         : isExternal
           ? { success: false, notFound: true }
-          : await window.electron.shell.showItemInFolder(localPath, options.workingDirectory);
+          : await window.electron.shell.showItemInFolder(localPath, workingDirectory);
     if (!result.success) {
       if ('notFound' in result && result.notFound) {
         window.dispatchEvent(
@@ -531,12 +533,11 @@ async function showAttachmentContextMenu(
   }
 }
 
-export function renderAssistantAttachments(
+export function renderMessageAttachments(
   attachments: RenderableAttachment[],
   sessionKey?: string,
-  openOptions: AttachmentOpenOptions = { origin: FilePreviewOrigin.Media },
+  workingDirectory?: string,
 ): TemplateResult | typeof nothing {
-  const { workingDirectory } = openOptions;
   const visibleAttachments = attachments.filter(attachment =>
     attachment.url.trim() && !isInvalidManagedAssistantDelivery(attachment.url),
   );
@@ -568,7 +569,7 @@ export function renderAssistantAttachments(
         return renderAttachmentButton(
           attachment.label,
           attachment.url.trim(),
-          openOptions,
+          workingDirectory,
           sessionKey,
         );
       })}
@@ -579,7 +580,7 @@ export function renderAssistantAttachments(
 function renderAttachmentButton(
   label: string,
   source: string,
-  openOptions: AttachmentOpenOptions,
+  workingDirectory: string | undefined,
   sessionKey?: string,
   iconOnly = false,
 ): TemplateResult {
@@ -590,10 +591,10 @@ function renderAttachmentButton(
     parseManagedOutgoingMediaSource(reference, sessionKey) && engine?.saveAssistantDelivery;
   const canOpen = !managed;
   const action = i18nService.t(managed ? 'coworkSaveAttachment' : 'coworkOpenAttachment');
-  const title = canOpen ? resolveAttachmentUrl(source, openOptions.workingDirectory) : action;
+  const title = canOpen ? resolveAttachmentUrl(source, workingDirectory) : action;
   const onClick = async (event: Event) => {
     if (canOpen) {
-      await openAttachment(event, source, openOptions);
+      await openAttachment(event, source, workingDirectory);
       return;
     }
     event.stopPropagation();
@@ -620,7 +621,7 @@ function renderAttachmentButton(
       title=${title}
       aria-label=${`${action}: ${label}`}
       @click=${onClick}
-      @contextmenu=${canOpen ? (event: Event) => void showAttachmentContextMenu(event, source, openOptions) : nothing}
+      @contextmenu=${canOpen ? (event: Event) => void showAttachmentContextMenu(event, source, workingDirectory) : nothing}
     >
       ${iconOnly ? nothing : html`
         ${renderMessageFileIcon(label)}
@@ -794,7 +795,6 @@ function renderOrderedBubble(
   sessionKey?: string,
 ): TemplateResult | typeof nothing {
   if (items.length === 0) return nothing;
-  const mediaOptions = { workingDirectory, origin: FilePreviewOrigin.Media };
   const text = items
     .filter((item): item is Extract<BubbleContentItem, { type: 'text' }> => item.type === 'text')
     .map(item => item.text ?? '')
@@ -850,7 +850,7 @@ function renderOrderedBubble(
                 renderAttachmentButton(
                   attachment.label,
                   attachment.url.trim(),
-                  mediaOptions,
+                  workingDirectory,
                   sessionKey,
                   paired && position === 1,
                 ),
@@ -884,13 +884,7 @@ function renderOrderedBubble(
           }
           return renderListedAttachment(
             item.attachment,
-            renderAssistantAttachments(
-              [item.attachment],
-              sessionKey,
-              role === 'assistant' || item.attachment.inferredFromMedia
-                ? mediaOptions
-                : { workingDirectory },
-            ),
+            renderMessageAttachments([item.attachment], sessionKey, workingDirectory),
           );
         })}
       </div>

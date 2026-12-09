@@ -704,31 +704,61 @@ describe('renderMessageBlock', () => {
     expect(rendered).not.toContain('[embed');
   });
 
-  test('renders a MEDIA file attachment from user message content', () => {
-    const rendered = stringifyTemplate(
-      renderMessageBlock({
-        kind: 'group',
-        key: 'user-media-group',
-        role: 'user',
-        messages: [
+  const uploadedDocumentPath = 'C:\\workspace\\Quarterly report.docx';
+  const inlineDocumentUrl = 'data:application/octet-stream;base64,YQ==';
+
+  test.each([
+    {
+      name: 'uploaded file in composer MEDIA',
+      message: { content: `MEDIA:${uploadedDocumentPath}` },
+      source: uploadedDocumentPath,
+      origin: FilePreviewOrigin.Message,
+    },
+    {
+      name: 'local file in native history',
+      message: {
+        content: '',
+        __openclaw: {
+          media: [{ path: 'FILE:///C:/workspace/Quarterly%20report.docx', fileName: 'Quarterly report.docx' }],
+        },
+      },
+      source: 'C:/workspace/Quarterly report.docx',
+      origin: FilePreviewOrigin.Message,
+    },
+    {
+      name: 'inline document without a local path',
+      message: {
+        content: [
           {
-            key: 'user-media-msg',
-            message: {
-              role: 'user',
-              content: 'Review this file\nMEDIA:C:\\openclaw\\media\\brief.pdf',
-              timestamp: 1,
+            type: 'attachment',
+            attachment: {
+              url: inlineDocumentUrl,
+              kind: 'document',
+              label: 'Quarterly report.docx',
             },
           },
         ],
-        timestamp: 1,
-        isStreaming: false,
-      }),
-    );
+      },
+      source: inlineDocumentUrl,
+      origin: undefined,
+    },
+  ])('uses the correct opening policy for a user $name', async ({ message, source, origin }) => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('window', { dispatchEvent });
+    const group = createGroup('user');
+    group.messages[0].message = { role: 'user', ...message };
 
+    const template = renderMessageBlock(group);
+    const rendered = stringifyTemplate(template);
     expect(rendered).toContain('message-attachment');
-    expect(rendered).toContain('brief.pdf');
-    expect(rendered).toContain('C:\\openclaw\\media\\brief.pdf');
+    expect(rendered).toContain('Quarterly report.docx');
     expect(rendered).not.toContain('MEDIA:');
+
+    await collectTemplateFunctions(template)[0](new Event('click'));
+    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'cowork:preview-file',
+      detail: { filePath: source, workingDirectory: undefined, origin },
+    }));
   });
 
   test('renders an assistant MEDIA image URL as an image', () => {
@@ -947,7 +977,7 @@ describe('renderMessageBlock', () => {
     expect(rendered).not.toContain('disabled');
     await collectTemplateFunctions(template)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
+      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined, origin: FilePreviewOrigin.Message },
     }));
   });
 
@@ -1032,7 +1062,7 @@ describe('renderMessageBlock', () => {
     expect(previewEvent.detail).toEqual({
       filePath: `C:\\workspace\\project\\${fileName}`,
       workingDirectory: undefined,
-      origin: FilePreviewOrigin.Media,
+      origin: FilePreviewOrigin.Message,
     });
     expect(openPath).not.toHaveBeenCalled();
     expect(openExternal).not.toHaveBeenCalled();
@@ -1243,7 +1273,7 @@ describe('renderMessageBlock', () => {
     expect(dispatchEvent).not.toHaveBeenCalled();
     await collectTemplateFunctions(renderedTemplate)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath: local, workingDirectory: 'C:\\workspace\\project', origin: FilePreviewOrigin.Media },
+      type: 'cowork:preview-file', detail: { filePath: local, workingDirectory: 'C:\\workspace\\project', origin: FilePreviewOrigin.Message },
     }));
   });
 
@@ -1352,7 +1382,7 @@ describe('renderMessageBlock', () => {
     await open(new Event('click'));
     await save(new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
+      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined, origin: FilePreviewOrigin.Message },
     }));
     expect(saveAssistantDelivery).toHaveBeenCalledExactlyOnceWith({ source, sessionKey, filename: 'report.pdf' });
 
@@ -1418,7 +1448,7 @@ describe('renderMessageBlock', () => {
     expect(rendered.match(/class="message-attachment__name">Quarterly report\.pdf/g)).toHaveLength(2);
     await collectTemplateFunctions(template)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
+      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined, origin: FilePreviewOrigin.Message },
     }));
   });
 
@@ -1434,7 +1464,7 @@ describe('renderMessageBlock', () => {
     expect(stringifyTemplate(template).match(/class="message-attachment__name"/g)).toHaveLength(1);
     await collectTemplateFunctions(template)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
+      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined, origin: FilePreviewOrigin.Message },
     }));
   });
 

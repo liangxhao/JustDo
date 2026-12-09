@@ -101,7 +101,7 @@ export function useFilePreviewEvents({
       }
       const { filePath, workingDirectory, origin } = detail;
       const fromSummary = origin === FilePreviewOrigin.Summary;
-      const openUnsupportedInSystem = fromSummary || origin === FilePreviewOrigin.Media;
+      const openUnsupportedInSystem = fromSummary || origin === FilePreviewOrigin.Message;
       const activeRequestId = ++filePreviewRequestIdRef.current;
       const sourceSessionId = currentSessionIdRef.current;
       const requestIsCurrent = () =>

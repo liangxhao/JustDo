@@ -7,6 +7,8 @@ import {
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
+
 import type { OpenLocalHtmlOptions } from '../display/tabs/useCoworkBrowserPanels';
 import type { OpenFilePreviewOptions } from './useFilePreviewEvents';
 import { useMessageFileLinkNavigation } from './useMessageFileLinkNavigation';
@@ -57,23 +59,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test('prepares with the project at click time and routes only the canonical file', async () => {
+test('prepares the canonical target in the current project and uses the message file opening policy', async () => {
   const harness = setup();
+  const target = { ...relativeTarget, target: './output/report.docx' };
+  const filePath = 'E:/other/exports/report.docx';
+  harness.prepare.mockResolvedValueOnce({ success: true, filePath });
   const retainedCallback = harness.result.current;
   harness.rerender({
     ...harness.options,
     workspaceSessionId: 'session-b',
     projectRoot: 'E:/other',
   });
-  await act(async () => retainedCallback(relativeTarget));
+  await act(async () => retainedCallback(target));
   expect(harness.prepare).toHaveBeenCalledWith({
-    ...relativeTarget,
+    ...target,
     workspaceSessionId: 'session-b',
     expectedProjectRoot: 'E:/other',
   });
   expect(harness.openFilePreview).toHaveBeenCalledWith({
-    filePath: 'E:/project/output/report.pdf',
+    filePath,
     keepWorkspaceFilesOpen: true,
+    origin: FilePreviewOrigin.Message,
     isCurrent: expect.any(Function),
   });
   expect(harness.openFilePreview.mock.calls[0][0].isCurrent!()).toBe(true);
