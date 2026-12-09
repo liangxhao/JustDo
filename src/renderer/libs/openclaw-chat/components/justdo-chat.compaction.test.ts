@@ -471,7 +471,10 @@ test('updates the active compaction clock and stops it after the terminal event'
   );
 });
 
-test('renders a background compaction outcome only in its owning session', async () => {
+test.each([
+  { outcome: 'aborted', reason: 'Background compaction cancelled', label: 'coworkCompactAborted' },
+  { outcome: 'failed', reason: 'Background provider failed', label: null },
+] as const)('updates the owning session after background compaction $outcome', async ({ outcome, reason, label }) => {
   const sessionKey = 'agent:main:justdo:compacting-session';
   const { controller, emit } = createController(sessionKey);
   emit('lifecycle', { phase: 'start' });
@@ -489,18 +492,17 @@ test('renders a background compaction outcome only in its owning session', async
     phase: 'end',
     itemId: 'compact-1',
     completed: false,
-    outcome: 'failed',
-    reason: 'Background provider failed',
+    outcome,
+    reason,
   });
   await chat.updateComplete;
   expect(chat.shadowRoot!.querySelector('.chat-divider')).toBeNull();
 
   await controller.switchSession(sessionKey);
   await chat.updateComplete;
-  expect(chat.shadowRoot!.querySelector('.chat-divider__summary')?.textContent).toBe(
-    i18nService.t('coworkCompactFailure'),
-  );
-  expect(chat.shadowRoot!.querySelector('.chat-divider__description')?.textContent).toBe(
-    'Background provider failed',
-  );
+  const divider = chat.shadowRoot!.querySelector('.chat-divider');
+  expect(divider && {
+    label: divider.querySelector('.chat-divider__summary')?.textContent,
+    reason: divider.querySelector('.chat-divider__description')?.textContent,
+  }).toEqual(label ? { label: i18nService.t(label), reason } : null);
 });

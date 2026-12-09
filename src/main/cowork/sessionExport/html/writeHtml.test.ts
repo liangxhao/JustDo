@@ -163,6 +163,56 @@ test('folds the compaction before a visible delivery mirror across HTML history 
   }
 });
 
+test.each([
+  { source: 'saved commentary', following: [{ role: 'assistant', phase: 'commentary', content: '已核对导出内容。' }] },
+  { source: 'a saved stream segment', following: [
+    { role: 'assistant', openclawStreamFallback: { source: 'segment' }, content: '已核对导出内容。' },
+  ] },
+  { source: 'the last text of a tool-use message', following: [{
+    role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'text', text: '已核对导出内容。', textSignature: '{"v":1,"id":"reply","phase":"final_answer"}' },
+      { type: 'toolCall', id: 'inspect', name: 'read', arguments: { path: 'report.txt' } },
+    ],
+  }] },
+  { source: 'an answer following an empty system record', following: [
+    { role: 'system', content: [] },
+    { role: 'assistant', content: '已核对导出内容。' },
+  ] },
+])('folds compaction before $source', async ({ following }) => {
+  await writeSessionExportHtmlFile({
+    destination, session, language: 'zh', signal, assertCurrent: () => {},
+    readHistory: async onPage => {
+      await onPage([
+        ...following,
+        { role: 'user', content: '继续下一个任务。' },
+      ]);
+      await onPage([
+        earlier,
+        { role: 'assistant', content: [{ type: 'thinking', thinking: '检查当前任务。' }] },
+        { role: 'system', __openclaw: { kind: 'compaction', summary: '保留导出决策。' } },
+      ]);
+    },
+  });
+
+  const { window } = new JSDOM(await fs.readFile(destination, 'utf8'));
+  try {
+    const { document } = window;
+    const process = document.querySelector<HTMLDetailsElement>('main > details.process')!;
+    const divider = document.querySelector('.compaction-divider')!;
+    expect(divider.closest('details.process')).toBe(process);
+    expect(process.textContent).toContain('检查当前任务。');
+    expect(document.body.textContent).toContain('已核对导出内容。');
+    expect(process.open).toBe(false);
+    process.querySelector('summary')!.click();
+    expect(process.open).toBe(true);
+    expect(divider.textContent).toContain('保留导出决策。');
+    process.querySelector('summary')!.click();
+    expect(process.open).toBe(false);
+  } finally {
+    window.close();
+  }
+});
+
 test('places a diagnostic after its last staged source and only reuses a covering receipt from the same run', async () => {
   const failure = (id: string, runId: string, content: string) => ({
     role: 'assistant', stopReason: 'error', content, __openclaw: { id, runId },

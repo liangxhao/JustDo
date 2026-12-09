@@ -17,14 +17,13 @@ test('folds only settled compaction before a readable reply in the same display 
   expect(hasSessionExportCompaction(answer)).toBe(false);
 });
 
-test('leaves compaction visible while the only following assistant rows are silent, media, commentary or hidden', () => {
+test('leaves compaction visible while the only following assistant rows are silent, media or hidden', () => {
   const filters = [
     'NO_REPLY', 'HEARTBEAT_OK', '<think>Working privately</think>',
     '[[audio_as_voice]]\nMEDIA:voice.wav', '1. MEDIA:report.pdf\nNO_REPLY',
     '[embed ref="report" /]', '[embed url="https://example.test/report"]Fallback inside card[/embed]\nNO_REPLY',
   ].map(content => ({ role: 'assistant', content }));
-  const rows = [native, ...filters, { ...answer, phase: 'commentary' },
-    { ...answer, openclawStreamFallback: { source: 'segment' } }, { ...answer, stopReason: 'toolUse' },
+  const rows = [native, ...filters,
     { ...answer, display: false },
     { ...answer, provenance: { kind: 'inter_session', sourceTool: 'sessions_send' } },
     { role: 'assistant', content: [
@@ -44,6 +43,8 @@ test('does not fold across ordinary visible user, system, failure or phase bound
   const boundaries = [
     { role: 'user', content: 'Another request' },
     { role: 'system', content: 'System note' },
+    { role: 'system', content: '' },
+    { role: 'system', content: [], __openclaw: { turnBoundary: true } },
     { role: 'custom', customType: 'run-failed-before-reply', content: 'Failed' },
     { role: 'system', __openclaw: { kind: 'reset', planImplementation: true } },
   ];

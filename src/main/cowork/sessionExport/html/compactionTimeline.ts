@@ -10,7 +10,7 @@ import { readSessionExportFailure } from './historyFailures';
 import { readSessionExportHtmlMedia } from './media';
 import { readSessionExportReset } from './reset';
 import { isTrustedPeerInput, partitionAssistantDisplayText, stripAssistantControlReply, stripInternalRuntimeContext } from './text';
-import { splitExportMedia } from './transcriptMedia';
+import { getTranscriptMedia, splitExportMedia } from './transcriptMedia';
 import { splitSessionExportWebEmbeds } from './webEmbeds';
 
 type Row = Record<string, unknown>;
@@ -59,17 +59,22 @@ function containsProse(raw: string, restoredPartial: boolean): boolean {
   return prose.length > 1 || Boolean(stripAssistantControlReply(prose[0] ?? '', true).trim());
 }
 
-function hasVisibleAnswer(row: Row, restoredPartial: boolean): boolean {
+function hasVisibleAssistantText(row: Row, restoredPartial: boolean): boolean {
   if (row.role !== 'assistant') return false;
-  const stopReason = text(row.stopReason ?? row.stop_reason).replace(/[_-]/gu, '').toLowerCase();
-  const phase = typeof row.phase === 'string' ? row.phase.replace(/[_-]/gu, '').toLowerCase() : '';
-  const streamFallback = isRecord(row.openclawStreamFallback) && row.openclawStreamFallback.source === 'segment';
-  if (phase !== 'finalanswer' && (phase === 'commentary' || streamFallback || stopReason === 'tooluse')) return false;
 
   for (const raw of assistantTextSlices(row)) {
     if (containsProse(raw, restoredPartial)) return true;
   }
   return false;
+}
+
+function isSystemBoundary(row: Row): boolean {
+  return row.role === 'system' && (
+    !Array.isArray(row.content) || row.content.length > 0 ||
+    (isRecord(row.__openclaw) && row.__openclaw.turnBoundary === true) ||
+    (Array.isArray(row.attachments) && row.attachments.length > 0) ||
+    getTranscriptMedia(row).length > 0
+  );
 }
 
 /** Index physical marker positions before visible replies, including delivery mirrors. */
@@ -86,10 +91,10 @@ export function createSessionExportCompactionIndex() {
       }
       if (!pending.length) return;
       const failure = readSessionExportFailure(row);
-      if (row.role === 'user' || row.role === 'system' || readSessionExportReset(row) ||
+      if (row.role === 'user' || isSystemBoundary(row) || readSessionExportReset(row) ||
         isNativeFailedRunMessage(row) || failure?.emptyContent) {
         pending.length = 0;
-      } else if (hasVisibleAnswer(row, failure?.restoredPartial === true)) {
+      } else if (hasVisibleAssistantText(row, failure?.restoredPartial === true)) {
         for (const candidate of pending) foldable.add(candidate);
         pending.length = 0;
       } else if (failure) {
