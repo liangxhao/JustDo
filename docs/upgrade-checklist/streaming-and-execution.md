@@ -60,6 +60,9 @@
 - [ ] 同一原生交付的 `MEDIA` 原件与托管副本只显示一张可用卡片，副本生成失败仍可
       打开已核实原件。仅同名但无法证明同一交付的文件分组显示，打开和下载保持独立。
       用当前会话的托管文档验证另存、旧/外部地址拒绝，播放验证单段 Range 和换会话释放。
+      单独回放相邻同轮的纯托管文档追加记录，桌面与 Chrome 历史接管后只合并可唯一归属的候选。
+      测试桌面消息中的本地文件链接及附件，支持时打开侧栏预览，其余用系统应用打开。
+      文件打开沿用路径和会话核验，换会话后旧读取失效。
 
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[媒体与文件工具](../architecture/chat-runtime-presentation.md#5-媒体与文件工具)、
 [Chrome 历史](../plugins/chrome-extensions/chrome-assistant/side-panel.md#空历史与待处理输入)、
@@ -251,8 +254,6 @@ SDK 用例另行验证 `tool_call → show_widget` 的 70 KiB HTML 参数缓冲�
 - [ ] 诊断导出保留历史运行、晚到日志、来源/行号索引和采集缺口；部分扫描不显示完整。
       取消、切会话和窗口关闭后迟到结果不覆盖新报告。不因缺少 hook 日志断言阶段未发生，
       不新增私有 loop-exit 补丁或直接扫描 transcript。
-- [ ] 右键导出独立从认证 Gateway 分页读取选定会话，覆盖未打开的会话、已截断消息补全、
-      读页失败和取消，验证失败时不会产出看似完整的文件。诊断包另核对运行、请求和
-      时间范围，注明原生历史或观测缺口。见[会话导出](../features/app/navigation-and-session-list.md#导出对话)。
+      诊断包核对运行、请求和时间范围，注明原生历史或观测缺口。
 
 依据：[会话诊断](../features/execution/session-diagnostics.md)。

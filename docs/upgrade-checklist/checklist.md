@@ -156,6 +156,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       回读按原生历史顺序展示已持久化内容。实时与回读的 Thinking 交错差异按各自证据记录。
 - [ ] 验证初始历史、旧页、增量页、message get 和分块补全的 cursor、offset、字符预算、
       truncated 标记及取消。缺失一页不是消息被删除；完整消息读取不能吞掉独立 commentary。
+      最新页没有可见行时仍可向上加载。旧页并入折叠过程后显示本批进度，保留阅读锚点。
+      失败或游标没有推进时保留现有内容和游标，允许重试。换代后丢弃旧响应。
 - [ ] 覆盖分页期间追加消息、分支 leaf 变化、reset/fork、冷归档读取和读失败重试。
       当前会话/连接/历史 generation 变化后旧读取失效；读取失败保留已显示内容，
       不提交空成功快照。已有会话的发送和导出仍受各自的权威历史门禁，普通新会话的
@@ -183,6 +185,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] Thinking/Tool 过程折叠、用户展开状态及 live→history 的接管保持稳定，关闭/重开
       过程详情不丢失有效内容。展开全文、复制、代码与 Read/Write/Apply Patch 展示复用
       同一原生参数/结果，不把任意 JSON 猜成业务卡片。
+      Apply Patch 在实时和历史中按文件显示差异，覆盖多文件、移动和删除，解析失败时仍能
+      查看原始参数。验证文件差异和长工具输出的独立折叠与搜索定位。
 - [ ] 用真实流验证未闭合代码/公式/Mermaid、长工具输出、图片加载、音视频播放和本地
       HTML 链接。Markdown/错误/工具输出继续清洗，媒体与路径经受控打开通路。
 - [ ] 验证向上阅读暂停跟随、历史窗口锚点、搜索定位、选择/引用、窄窗口、主题与
@@ -393,6 +397,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] 对话创建、权限受限且符合条件的 `current` / `isolated` 高级助手任务，从详情按当前
       配置版本授予和撤回「完全权限」。在隔离环境用同一个工作区外写入验证授予后可执行、撤回
       后恢复原限制；过期版本和非管理员变更仍被拒绝。原对话权限、任务 owner、通知及工具范围保持有效。
+      「请求批准」清除任务级覆盖，回到 Gateway 默认策略。实时和待审命令审批均按原生
+      `cronExecutionSource` 显示定时任务来源。来源字段只用于展示，另核对实际审批结果。
 - [ ] 冷启动先订阅再读取，等待 Main 的 Gateway readiness；不以提前空成功列表掩盖
       冷启动，不在 Renderer 加与宿主冲突的独立初始化期限。退出先停止 polling。
 - [ ] 首次同步持久 baseline，不把全部旧历史变成未读；增量同步跨多页追赶，
@@ -463,6 +469,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       真实验证连接、工具/资源/提示发现、资源读取、
       调用、取消、timeout 与进程退出；Windows npm/npx、嵌套包 bin、中文/空格路径
       和 Chrome MCP 均要握手，不能把某条批处理诊断直接判为连接失败。
+      Windows 用扩展提供的 stdio MCP 验证连接测试和会话工具发现。随包 npm/npx 入口优先于
+      继承的同名命令，Gateway 直接调用 Node 时解析随包 `node.exe`，嵌套包 bin 经受管脚本保留
+      预加载。显式 npm 用户配置优先于随包默认值。
 - [ ] MCP 导入导出覆盖 `mcpServers` JSON 与 `servers` JSON/JSONC、含糊的 HTTP 类型
       选择、同名跳过或改名、部分失败及新条目默认关闭。导出只接受可管理连接，默认清空
       环境变量与请求头值，两类凭据独立确认才写入。回导检查待补凭据及原生测试连接。
@@ -500,6 +509,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] Agent Team、Swarm Workflow、Workboard 与原生 collector 分别记录结果。
       插件 accepted/ACK、某节点完成、Graph 不再 running 或可选插件关闭，都不能推断
       整个执行及工具已结算。
+      Agent Team 中断讨论在无待发输入且持续 `unknown` 时降低后台查询频率，保留未确认状态。
+      有队列时正常检查，打开该讨论或 Gateway 重连后及时复核。
 - [ ] Widgets 在当前 HTTP(S) viewer 的实际发送连接公告能力，Main 后台保持 headless。
       假 shortcode/JSON、失败工具结果或同名 MCP 不授予读取；切换/重连撤销旧端口，
       文档丢失/加载失败按手动重试和草稿建议恢复，不保存组件 HTML 副本。
@@ -684,6 +695,9 @@ npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/t
       冷归档、分页、身份变化和迟到查询不滚动到其他对话。
 - [ ] 未读结果、任务状态、连接错误及插件启停通过既有 owner 更新；侧栏隐藏不终止
       后台原生任务，用户导航不触发新的执行或后台消息发送。
+- [ ] 从会话列表右键导出未打开的多页会话。用认证 Gateway 核对原生身份、顺序、截断补全和
+      OpenAI 兼容 JSON 的原始字段选项。读取失败、已读历史被替换或取消时，保留同名旧导出并
+      清理本次暂存。用安装版生成 HTML，按[离线导出验收](host-and-release.md#会话导出)验证产物。
 
 ### 12.2 工作区 Tab、文件与独立窗口
 
@@ -782,6 +796,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 - [ ] 补丁核验覆盖发布包全部相关 native copies、worker、recovery monolith 和最终
       bundle；不能只匹配一个源码文件或只检查补丁标记存在。019/022 普通 native-support
       与原生接线一同校验，不移动到可被关闭的插件。
+      Windows 使用 CRLF 的工作区复核 054 的 bundle 接线检查，继续核对锁定源码及产物身份。
 
 ### 14.1 压缩与补答补丁退役
 
@@ -791,10 +806,10 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 
 - [ ] **043 升级后移除。** 前缀摘要空答沿用请求级重试，耗尽时接受原生压缩结果。
       用正常摘要验收原请求和工具配对的保留。
-- [ ] **044 升级后移除。** `v2026.12.1` 已包含 #200714（`fb9337a26b5`）。在目标包验证软水位
+- [ ] **044 上游等价后移除。** 对照目标原包的预算预检与压缩维护实现，验证软水位
       以下及软水位与硬窗口之间的请求实际到达模型端点，覆盖安全边界上的维护压缩、真正超出完整窗口、
       模型端实际返回上下文超限 HTTP 400，以及已有工具结果保留。
-- [ ] **045 升级后移除。** `v2026.12.1` 已包含 #199636（`55fec79d1ec`）。验证已裁剪的持久分支
+- [ ] **045 上游等价后移除。** 在目标原包验证已裁剪的持久分支
       再次遇到瞬时估算超限时，零条变化转入有界压缩；真实裁剪后沿用当前结果正常继续。
 - [ ] **029/031 格式纠正与准入。** 验证工具 JSON 纠错，以及仅生成推理或 `toolUse` 未形成
       结构化调用且满足原生安全判据时的整轮失败证据。核对 Goal 的原子准入和接收凭据，
@@ -863,7 +878,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 按顺序执行，每一步确认成功后再继续，避免前序失败被后续成功掩盖：
 
 ```powershell
-npm run openclaw:patches:verify
+npm run openclaw:patches:verify -- '<本次冻结运行包目录>'
 npm run lint
 npm run build
 npm run compile:electron
@@ -879,6 +894,7 @@ git diff --check
 | 来源替换/预编译/裁剪 | `tests/openclaw/runtime/{native-extension-replacement,precompile-openclaw-extensions,sync-openclaw-runtime-resources,prune-openclaw-runtime}.test.ts`                                                                                                                                                |
 | SDK 与本地 OpenAI    | `tests/openclaw/runtime/shared-sdk-modules.test.ts`、`tests/openclaw/plugins/openai-native-composition.test.ts`、`plugins/extensions/openai/tests/intranet-config.test.ts`                                                                                                                             |
 | 流/历史/过程         | chat `agent-event-reducer*`、`history-reconciler`、`chat-history-protocol`、`chunked-message-history`、`process-summary-takeover`、`chrome-extension-stream` 与 components streaming tests                                                                                                           |
+| 会话导出             | `src/main/ipc/cowork/sessionExport.test.ts`、`src/main/cowork/sessionExport/html/` 的 `compactionTimeline` 与 `writeHtml` 测试 |
 | 压缩/摘要            | chat `chat-controller.compaction*`、`chat-summary-resources`、`session-summary-resources`、`SessionSummaryPanel` / 资源列表 / `openSummaryResource`，当前补丁 `native-compaction-lifecycle`                                                                                                          |
 | 配置/执行/身份       | Main adapter、wire validator、permissions、Goal/Plan、config sync/logout、worktree/sandbox 领域测试及当前版本补丁测试                                                                                                                                                                                |
 | Tool Search 结果     | 按 [Tool Search 结果交付](#94-tool-search-结果交付) 指定最终运行包，验证原生预算、模型实际收到的候选和精确调用 |
@@ -923,6 +939,7 @@ fixture、合成输入和本机测试服务不替代真实模型、设备或企�
 | 设置与认证       | 保存后实际新任务使用，取消/冲突/完整/最小/登录退出投影；chat/image/STT/TTS/video 不串凭据                                                                                         |
 | 工程与桌面       | 普通工程/Worktree、Review、共享终端 attach、左右侧栏、工作区分离/最小化/托盘及安装版资源正确                                                                                      |
 | 启动与历史升级   | 新装、当前 SQLite 覆盖安装、已发布 JSONL 升级分别验证；无缓存断公网冷启动，备份/隔离/初始化/导入/映射/最终检查各阶段退出重启，历史与附件可读且能续聊                              |
+| 会话导出         | 安装版生成 JSON 和 HTML，按[会话导出](host-and-release.md#会话导出)断网复验历史、附件与静态预览 |
 
 长任务相关升级应执行真实超过一小时的任务，验证排队不计执行预算、跨 yield/fallback
 计时、停止后工具清理、重启后精确核对及安全人工重试。物理双屏、不同 DPI、系统

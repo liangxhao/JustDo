@@ -21,10 +21,9 @@
 - [ ] 会话控制或启动观察的 SDK 变更须跟到 Goal、运行注册和插件 RPC 调用方。核对原生
       启动准入、禁止绕过准入注册、精确清理回执、调用者既有 scope，以及启动观察中的
       有限截止时间、`null`、字段缺失和 owner 失效。启动预算与实际执行超时分别验证。
-      若以 `v2026.11.7` 为目标，按其 SDK 迁移指南核对 `runAttempt` 内注册与精确清理、
-      `dispatchGatewayMethod` 的 manifest 声明与调用者权限、`startDeadlineAtMs` 的
-      缺省语义。Goal 原生接线仍读取旧 `chatAbortControllers` / `chatQueuedTurns`，
-      目标版需用实际 handler 验证新 owner 下的排队和原子准入。
+      按目标 SDK 核对 `runAttempt` 内注册与精确清理、`dispatchGatewayMethod` 的 manifest
+      声明与调用者权限及 `startDeadlineAtMs` 的缺省语义。用实际 handler 验证 Goal 在目标
+      运行 owner 下的排队和原子准入。
       同时盘点同步会话读取与写入接口的退役，核对异步 worker 入口及读取后身份重验。
       `before_prompt_build`／`agent_turn_prepare` 的 transcript 内容可能已冻结，用目标
       SDK 验证插件通过返回值贡献提示词，原始历史与后续派发的 transcript 保持原样。
@@ -110,6 +109,8 @@
 - [ ] Extension inventory/安装/启停/卸载、原生 staging 与预提交确认、App 代码信任及
       required/optional 插件状态。
 - [ ] 所有内置扩展的 SDK exports、注册、hooks、worker、工具和异步返回。
+- [ ] [Tool Search 结果交付](checklist.md#94-tool-search-结果交付)，核对结果 middleware、
+      原生预算及工具候选身份。
 - [ ] 模型目录、provider/auth、登录/内置模型、凭据轮换和配置生效。
 - [ ] 使用统计、可选活动上报与 `sessions.usage`。验证日期、物理会话身份、模型与来源
       的使用量映射，原生错误或缺字段保持未知。上报按已有配置读取运行中的 Gateway，
@@ -122,6 +123,7 @@
 - [ ] Config get/patch/hash、secrets/reload、suspend/restart 和可选状态保留。
 - [ ] 启动路由、历史 import/inspect/原生身份校验、数据存储及诊断。
 - [ ] Agent CLI、ACP、app-server 对会话、执行、授权和进度的消费。
+- [ ] 会话导出核对认证分页、内容补全和原生记录身份，离线产物见[宿主专题](host-and-release.md#会话导出)。
 - [ ] 文件预览/工作区/窗口/更新等无直接原生调用的模块，说明间接依赖和回归边界。
 
 ## 测试覆盖要求

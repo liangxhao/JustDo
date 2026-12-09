@@ -153,6 +153,17 @@
 [App 插件运行时](../plugins/sdk/app-plugin-runtime.md)、
 [补丁总账](../../scripts/patches/v2026.10.7/README.md)、[离线准备](../offline-downloads.md)。
 
+## 会话导出
+
+- [ ] 将安装版生成的 HTML 与相对附件目录移到独立位置，在断网的普通浏览器中打开。
+      核对附件下载、Markdown 和 Mermaid，比较桌面与导出的压缩折叠和摘要展开。
+      同段后续有可见助手正文时，已结束压缩随处理过程折叠。进行中、未确认和末尾独立的
+      压缩在原位置显示。
+- [ ] 已保存的 Widget 和托管网页在禁用脚本的沙箱中静态打开，MCP App 保留静态卡片。
+      核对原生来源配对、附件失效时的降级，以及停用可选插件后的历史可见性规则。
+
+依据：[会话导出](../features/app/navigation-and-session-list.md#导出对话)。
+
 ## 旧版聊天记录迁移与首次启动引导
 
 - [ ] 当前格式普通覆盖升级保留数据和设置；已发布 JSONL 代际或旧 `cowork_messages`
