@@ -4,6 +4,8 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
+
 import { WORKSPACE_FILES_DISPLAY_TAB_ID } from '../display/tabs/displayTabIds';
 import { useSessionDisplayState } from '../display/tabs/useSessionDisplayState';
 import type { OpenMcpAppFile } from '../mcpApps/fileApps';
@@ -194,17 +196,41 @@ test('explicit App choice bypasses an existing plain preview and does not fall b
   expect(readPreviewFile).toHaveBeenCalledOnce();
 });
 
-test('unavailable file apps preserve the ordinary unsupported-file preview', async () => {
+test('a MEDIA document uses the system until a file app is available, while the tree keeps a preview tab', async () => {
+  const filePath = 'E:/output/report.docx';
   const readPreviewFile = vi.fn().mockResolvedValue({ success: false, unsupportedType: true });
-  vi.stubGlobal('electron', { shell: { readPreviewFile } });
-  const { result } = renderHook(() => usePreviewHarness(async () => false));
-  await act(async () =>
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  const openAppFile = vi.fn().mockResolvedValue(false);
+  vi.stubGlobal('electron', { shell: { readPreviewFile, openPath } });
+  const { result } = renderHook(() => usePreviewHarness(openAppFile));
+  const clickMedia = () =>
     window.dispatchEvent(
-      new CustomEvent('cowork:preview-file', { detail: { filePath: 'E:/预算.xlsx' } }),
-    ),
-  );
-  expect(readPreviewFile).toHaveBeenCalledOnce();
-  expect(result.current.unsupportedFilePreviews).toEqual(['E:/预算.xlsx']);
+      new CustomEvent('cowork:preview-file', {
+        detail: { filePath, origin: FilePreviewOrigin.Media },
+      }),
+    );
+
+  await act(async () => clickMedia());
+  expect(openPath).toHaveBeenCalledExactlyOnceWith(filePath, undefined);
+  expect(result.current.unsupportedFilePreviews).toEqual([]);
+  expect(result.current.isDisplayPanelOpen).toBe(false);
+
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent('cowork:preview-file', {
+        detail: { filePath, keepWorkspaceFilesOpen: true },
+      }),
+    );
+  });
+  expect(result.current.unsupportedFilePreviews).toEqual([filePath]);
+  expect(result.current.preferredDisplayTabId).toBe(fileDisplayTabId(filePath));
+  expect(openPath).toHaveBeenCalledOnce();
+
+  openAppFile.mockResolvedValue(true);
+  await act(async () => clickMedia());
+  expect(openAppFile).toHaveBeenNthCalledWith(3, { filePath, isCurrent: expect.any(Function) });
+  expect(readPreviewFile).toHaveBeenCalledTimes(2);
+  expect(openPath).toHaveBeenCalledOnce();
 });
 
 test('reuses the encoding notice tab and leaves system opening to the user', async () => {
@@ -214,9 +240,9 @@ test('reuses the encoding notice tab and leaves system opening to the user', asy
   vi.stubGlobal('electron', { shell: { readPreviewFile, openPath } });
   const { result } = renderHook(() => usePreviewHarness());
 
-  for (const openUnsupportedInSystem of [true, false]) {
+  for (const origin of [FilePreviewOrigin.Summary, undefined]) {
     await act(async () => result.current.openFilePreview({
-      filePath: preview.filePath, openUnsupportedInSystem,
+      filePath: preview.filePath, origin,
     }));
   }
 
@@ -248,7 +274,8 @@ test.each([
           detail: {
             filePath,
             ...(entry === 'tree' ? { keepWorkspaceFilesOpen: true } : {}),
-            ...(entry === 'summary' ? { openUnsupportedInSystem: true } : {}),
+            ...(entry === 'message' ? { origin: FilePreviewOrigin.Media } : {}),
+            ...(entry === 'summary' ? { origin: FilePreviewOrigin.Summary } : {}),
           },
         }),
       );
@@ -339,7 +366,7 @@ test.each(['unsupported', 'too-large', 'existing-unsupported'])(
     await act(async () => {
       window.dispatchEvent(
         new CustomEvent('cowork:preview-file', {
-          detail: { filePath, workingDirectory: 'E:/output', openUnsupportedInSystem: true },
+          detail: { filePath, workingDirectory: 'E:/output', origin: FilePreviewOrigin.Summary },
         }),
       );
     });
@@ -365,7 +392,7 @@ test('keeps a supported Summary file in the normal preview and never opens the s
   await act(async () => {
     window.dispatchEvent(
       new CustomEvent('cowork:preview-file', {
-        detail: { filePath, openUnsupportedInSystem: true },
+        detail: { filePath, origin: FilePreviewOrigin.Summary },
       }),
     );
   });
@@ -374,31 +401,34 @@ test('keeps a supported Summary file in the normal preview and never opens the s
   expect(openPath).not.toHaveBeenCalled();
 });
 
-test('does not open an unsupported Summary file after switching sessions during preview inspection', async () => {
-  let finishRead!: (result: FilePreviewReadResult) => void;
-  const readPreviewFile = vi.fn(
-    () =>
-      new Promise<FilePreviewReadResult>(resolve => {
-        finishRead = resolve;
-      }),
-  );
-  const openPath = vi.fn();
-  vi.stubGlobal('electron', { shell: { readPreviewFile, openPath } });
-  const { result } = renderHook(usePreviewHarness);
-  act(() => {
-    window.dispatchEvent(
-      new CustomEvent('cowork:preview-file', {
-        detail: { filePath: 'E:/output/report.docx', openUnsupportedInSystem: true },
-      }),
+test.each([FilePreviewOrigin.Media, FilePreviewOrigin.Summary])(
+  'does not open an unsupported %s file after switching sessions during preview inspection',
+  async origin => {
+    let finishRead!: (result: FilePreviewReadResult) => void;
+    const readPreviewFile = vi.fn(
+      () =>
+        new Promise<FilePreviewReadResult>(resolve => {
+          finishRead = resolve;
+        }),
     );
-    result.current.switchSession();
-  });
-  await act(async () => {
-    finishRead({ success: false, unsupportedType: true });
-  });
-  expect(openPath).not.toHaveBeenCalled();
-  expect(result.current.filePreviews).toEqual([]);
-});
+    const openPath = vi.fn();
+    vi.stubGlobal('electron', { shell: { readPreviewFile, openPath } });
+    const { result } = renderHook(usePreviewHarness);
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('cowork:preview-file', {
+          detail: { filePath: 'E:/output/report.docx', origin },
+        }),
+      );
+      result.current.switchSession();
+    });
+    await act(async () => {
+      finishRead({ success: false, unsupportedType: true });
+    });
+    expect(openPath).not.toHaveBeenCalled();
+    expect(result.current.filePreviews).toEqual([]);
+  },
+);
 
 test.each(['unsupported', 'supported', 'error'])(
   'ignores a late %s Summary file result after switching away and back to the same session',
@@ -422,7 +452,7 @@ test.each(['unsupported', 'supported', 'error'])(
         new CustomEvent('cowork:preview-file', {
           detail: {
             filePath: 'E:/output/report.md',
-            openUnsupportedInSystem: true,
+            origin: FilePreviewOrigin.Summary,
             isCurrent: result.current.captureNavigationScope(),
           },
         }),

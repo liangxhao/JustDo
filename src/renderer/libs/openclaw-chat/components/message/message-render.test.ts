@@ -20,6 +20,7 @@ import {
   shouldRenderGroupFooterByNextItem,
 } from '@/libs/openclaw-chat/components/message/message-render';
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
+import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
 import { parseEditorDraftPayload } from '@/libs/openclaw-chat/model/input/editor-draft';
 import { projectGatewayHistoryForDisplay } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import type { MessageGroup } from '@/libs/openclaw-chat/types';
@@ -946,7 +947,7 @@ describe('renderMessageBlock', () => {
     expect(rendered).not.toContain('disabled');
     await collectTemplateFunctions(template)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined },
+      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
     }));
   });
 
@@ -985,7 +986,7 @@ describe('renderMessageBlock', () => {
     'budget.xlsx',
     'letter.docx',
     'archive.zip',
-  ])('opens the MEDIA file %s in the sidebar', async fileName => {
+  ])('routes the MEDIA file %s through preview with system fallback', async fileName => {
     const openExternal = vi.fn();
     const openPath = vi.fn().mockResolvedValue({ success: true });
     const dispatchEvent = vi.fn();
@@ -1031,6 +1032,7 @@ describe('renderMessageBlock', () => {
     expect(previewEvent.detail).toEqual({
       filePath: `C:\\workspace\\project\\${fileName}`,
       workingDirectory: undefined,
+      origin: FilePreviewOrigin.Media,
     });
     expect(openPath).not.toHaveBeenCalled();
     expect(openExternal).not.toHaveBeenCalled();
@@ -1241,7 +1243,7 @@ describe('renderMessageBlock', () => {
     expect(dispatchEvent).not.toHaveBeenCalled();
     await collectTemplateFunctions(renderedTemplate)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath: local, workingDirectory: 'C:\\workspace\\project' },
+      type: 'cowork:preview-file', detail: { filePath: local, workingDirectory: 'C:\\workspace\\project', origin: FilePreviewOrigin.Media },
     }));
   });
 
@@ -1350,7 +1352,7 @@ describe('renderMessageBlock', () => {
     await open(new Event('click'));
     await save(new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined },
+      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
     }));
     expect(saveAssistantDelivery).toHaveBeenCalledExactlyOnceWith({ source, sessionKey, filename: 'report.pdf' });
 
@@ -1416,7 +1418,7 @@ describe('renderMessageBlock', () => {
     expect(rendered.match(/class="message-attachment__name">Quarterly report\.pdf/g)).toHaveLength(2);
     await collectTemplateFunctions(template)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined },
+      type: 'cowork:preview-file', detail: { filePath: source, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
     }));
   });
 
@@ -1432,7 +1434,7 @@ describe('renderMessageBlock', () => {
     expect(stringifyTemplate(template).match(/class="message-attachment__name"/g)).toHaveLength(1);
     await collectTemplateFunctions(template)[0](new Event('click'));
     expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined },
+      type: 'cowork:preview-file', detail: { filePath, workingDirectory: undefined, origin: FilePreviewOrigin.Media },
     }));
   });
 

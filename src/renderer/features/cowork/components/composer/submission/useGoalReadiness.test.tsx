@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
+import { type SessionGoal, SessionGoalStatus } from '@shared/cowork/sessionGoal';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SessionGoalStatus, type SessionGoal } from '@shared/cowork/sessionGoal';
 
 import { readGoalState } from './goalReadState';
 import { useGoalReadiness } from './useGoalReadiness';

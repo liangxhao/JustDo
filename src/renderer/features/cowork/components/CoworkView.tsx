@@ -223,6 +223,7 @@ import { RecordingRewindUnavailableError } from '@/libs/openclaw-chat/gateway/hi
 import type { QueuedInputSnapshot } from '@/libs/openclaw-chat/gateway/input/chat-pending-inputs';
 import { fingerprintChatInput } from '@/libs/openclaw-chat/gateway/input/chat-queued-input';
 import type { QueuedInputActionGuard } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
+import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
 import type {
   SessionSummaryResources,
   SummaryResource,
@@ -2112,7 +2113,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               workingDirectory: currentSessionFolderPath,
               displayTarget: BrowserLinkTarget.Embedded,
               currentSessionOnly: true,
-              openUnsupportedInSystem: true,
+              origin: FilePreviewOrigin.Summary,
               isCurrent,
             },
           },
@@ -3797,7 +3798,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                       filePath: file.path,
                       workingDirectory: currentSessionFolderPath,
                       currentSessionOnly: true,
-                      openUnsupportedInSystem: false,
                       isCurrent: () => currentSessionIdRef.current === sessionId,
                     },
                   }),

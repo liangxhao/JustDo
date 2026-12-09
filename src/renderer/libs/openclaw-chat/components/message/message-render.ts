@@ -31,7 +31,7 @@ import {
   toStreamingMarkdownHtmlParts,
 } from '@/libs/openclaw-chat/components/markdown/markdown';
 import { renderChatAvatar } from '@/libs/openclaw-chat/components/message/chat-avatar';
-import type { OpenMessageFileLink } from '@/libs/openclaw-chat/message-actions';
+import { FilePreviewOrigin, type OpenMessageFileLink } from '@/libs/openclaw-chat/message-actions';
 import { formatActiveTurnDuration } from '@/libs/openclaw-chat/model/timeline/active-turn-footer';
 import { readCollapsedDeliveryArtifacts } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import { extractTextCached } from '@/libs/openclaw-chat/pipeline/message-extract';
@@ -405,6 +405,7 @@ function resolveAttachmentUrl(url: string, workingDirectory?: string): string {
 
 type AttachmentOpenOptions = {
   workingDirectory?: string;
+  origin?: typeof FilePreviewOrigin.Media;
 };
 
 function isHtmlDocumentPath(filePath: string): boolean {
@@ -479,10 +480,9 @@ async function openAttachment(
       openMessageHtmlLink(url, options.workingDirectory);
       return;
     }
-    // All local attachments share file-tree routing, including discovered file Apps.
     window.dispatchEvent(
       new CustomEvent('cowork:preview-file', {
-        detail: { filePath: localPath, workingDirectory: options.workingDirectory },
+        detail: { filePath: localPath, ...options },
       }),
     );
   } catch (error) {
@@ -533,9 +533,10 @@ async function showAttachmentContextMenu(
 
 export function renderAssistantAttachments(
   attachments: RenderableAttachment[],
-  workingDirectory?: string,
   sessionKey?: string,
+  openOptions: AttachmentOpenOptions = { origin: FilePreviewOrigin.Media },
 ): TemplateResult | typeof nothing {
+  const { workingDirectory } = openOptions;
   const visibleAttachments = attachments.filter(attachment =>
     attachment.url.trim() && !isInvalidManagedAssistantDelivery(attachment.url),
   );
@@ -564,7 +565,12 @@ export function renderAssistantAttachments(
             ></justdo-message-media>`;
           }
         }
-        return renderAttachmentButton(attachment.label, attachment.url.trim(), workingDirectory, sessionKey);
+        return renderAttachmentButton(
+          attachment.label,
+          attachment.url.trim(),
+          openOptions,
+          sessionKey,
+        );
       })}
     </div>
   `;
@@ -573,7 +579,7 @@ export function renderAssistantAttachments(
 function renderAttachmentButton(
   label: string,
   source: string,
-  workingDirectory?: string,
+  openOptions: AttachmentOpenOptions,
   sessionKey?: string,
   iconOnly = false,
 ): TemplateResult {
@@ -584,8 +590,7 @@ function renderAttachmentButton(
     parseManagedOutgoingMediaSource(reference, sessionKey) && engine?.saveAssistantDelivery;
   const canOpen = !managed;
   const action = i18nService.t(managed ? 'coworkSaveAttachment' : 'coworkOpenAttachment');
-  const title = canOpen ? resolveAttachmentUrl(source, workingDirectory) : action;
-  const openOptions = { workingDirectory };
+  const title = canOpen ? resolveAttachmentUrl(source, openOptions.workingDirectory) : action;
   const onClick = async (event: Event) => {
     if (canOpen) {
       await openAttachment(event, source, openOptions);
@@ -789,6 +794,7 @@ function renderOrderedBubble(
   sessionKey?: string,
 ): TemplateResult | typeof nothing {
   if (items.length === 0) return nothing;
+  const mediaOptions = { workingDirectory, origin: FilePreviewOrigin.Media };
   const text = items
     .filter((item): item is Extract<BubbleContentItem, { type: 'text' }> => item.type === 'text')
     .map(item => item.text ?? '')
@@ -841,7 +847,13 @@ function renderOrderedBubble(
               : 'message-attachments message-attachments--alternatives'}>
               ${attachments.map((attachment, position) => renderListedAttachment(
                 attachment,
-                renderAttachmentButton(attachment.label, attachment.url.trim(), workingDirectory, sessionKey, paired && position === 1),
+                renderAttachmentButton(
+                  attachment.label,
+                  attachment.url.trim(),
+                  mediaOptions,
+                  sessionKey,
+                  paired && position === 1,
+                ),
               ))}
             </div>`);
           }
@@ -872,7 +884,13 @@ function renderOrderedBubble(
           }
           return renderListedAttachment(
             item.attachment,
-            renderAssistantAttachments([item.attachment], workingDirectory, sessionKey),
+            renderAssistantAttachments(
+              [item.attachment],
+              sessionKey,
+              role === 'assistant' || item.attachment.inferredFromMedia
+                ? mediaOptions
+                : { workingDirectory },
+            ),
           );
         })}
       </div>

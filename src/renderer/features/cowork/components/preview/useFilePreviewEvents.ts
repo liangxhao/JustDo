@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import type { ManagedMcpAppOpen } from '@/libs/openclaw-chat/components/mcp-app/view';
+import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
 import { i18nService } from '@/services/i18n';
 
 import type { OpenMcpAppFile } from '../mcpApps/fileApps';
@@ -29,7 +30,7 @@ export interface OpenFilePreviewOptions {
   appHandlerId?: string;
   keepWorkspaceFilesOpen?: boolean;
   workingDirectory?: string;
-  openUnsupportedInSystem?: boolean;
+  origin?: FilePreviewOrigin;
   managed?: ManagedMcpAppOpen;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
@@ -98,6 +99,9 @@ export function useFilePreviewEvents({
         openImage(detail.filePath, '', detail.workingDirectory, detail.keepWorkspaceFilesOpen);
         return true;
       }
+      const { filePath, workingDirectory, origin } = detail;
+      const fromSummary = origin === FilePreviewOrigin.Summary;
+      const openUnsupportedInSystem = fromSummary || origin === FilePreviewOrigin.Media;
       const activeRequestId = ++filePreviewRequestIdRef.current;
       const sourceSessionId = currentSessionIdRef.current;
       const requestIsCurrent = () =>
@@ -109,19 +113,15 @@ export function useFilePreviewEvents({
           currentSessionIdRef.current,
         );
       const openInSystem = async () => {
-        if (!requestIsCurrent()) return false;
         try {
-          const result = await window.electron.shell.openPath(
-            detail.filePath!,
-            detail.workingDirectory,
-          );
+          const result = await window.electron.shell.openPath(filePath, workingDirectory);
           if (!result.success && requestIsCurrent()) {
             window.dispatchEvent(
               new CustomEvent('app:showToast', {
                 detail: result.notFound
                   ? i18nService
                       .t('coworkAttachmentNotFound')
-                      .replace('{filepath}', detail.filePath!)
+                      .replace('{filepath}', filePath)
                   : i18nService.t('coworkUnsupportedFileOpenFailed'),
               }),
             );
@@ -138,27 +138,19 @@ export function useFilePreviewEvents({
           return false;
         }
       };
-      const requestedTabId = fileDisplayTabId(detail.filePath);
+      const requestedTabId = fileDisplayTabId(filePath);
       const existingPreview = filePreviewsRef.current.find(
         preview => fileDisplayTabId(preview.filePath) === requestedTabId,
       );
-      const existingUnsupportedPreview = unsupportedFilePreviewsRef.current.find(
-        filePath =>
-          !getBrowserFilePreviewKind(detail.filePath!) &&
-          !getPreviewableFileExtension(detail.filePath!) &&
-          fileDisplayTabId(filePath) === requestedTabId,
-      );
+      const browserPreviewKind = getBrowserFilePreviewKind(filePath);
       let result: Awaited<ReturnType<typeof window.electron.shell.readPreviewFile>>;
       try {
         if (
           detail.appHandlerId ||
-          (!existingPreview &&
-            !getBrowserFilePreviewKind(detail.filePath) &&
-            !detail.openUnsupportedInSystem &&
-            openAppFile)
+          (!existingPreview && !browserPreviewKind && !fromSummary && openAppFile)
         ) {
           const opened = await openAppFile?.({
-            filePath: detail.filePath,
+            filePath,
             isCurrent: requestIsCurrent,
             ...(detail.appHandlerId ? { handlerId: detail.appHandlerId } : {}),
             ...(detail.managed ? { managed: detail.managed, signal: detail.signal } : {}),
@@ -176,8 +168,13 @@ export function useFilePreviewEvents({
             return false;
           }
         }
+        const existingUnsupportedPreview =
+          !existingPreview &&
+          !browserPreviewKind &&
+          !getPreviewableFileExtension(filePath) &&
+          unsupportedFilePreviewsRef.current.some(path => fileDisplayTabId(path) === requestedTabId);
         if (existingPreview || existingUnsupportedPreview) {
-          if (!existingPreview && detail.openUnsupportedInSystem) {
+          if (existingUnsupportedPreview && openUnsupportedInSystem) {
             return openInSystem();
           }
           if (detail.keepWorkspaceFilesOpen === false) setIsWorkspaceFilesOpen(false);
@@ -185,10 +182,7 @@ export function useFilePreviewEvents({
           setIsDisplayPanelOpen(true);
           return true;
         }
-        result = await window.electron.shell.readPreviewFile(
-          detail.filePath,
-          detail.workingDirectory,
-        );
+        result = await window.electron.shell.readPreviewFile(filePath, workingDirectory);
       } catch {
         if (requestIsCurrent()) {
           window.dispatchEvent(
@@ -251,14 +245,17 @@ export function useFilePreviewEvents({
         setIsDisplayPanelOpen(true);
         return true;
       }
-      if (detail.openUnsupportedInSystem && (result.unsupportedType || result.tooLarge)) {
+      if (
+        (result.unsupportedType && openUnsupportedInSystem) ||
+        (result.tooLarge && fromSummary)
+      ) {
         return openInSystem();
       }
       if (result.unsupportedType) {
         setUnsupportedFilePreviews(current =>
           current.some(filePath => fileDisplayTabId(filePath) === requestedTabId)
             ? current
-            : [...current, detail.filePath!],
+            : [...current, filePath],
         );
         if (detail.keepWorkspaceFilesOpen === false) setIsWorkspaceFilesOpen(false);
         setPreferredDisplayTabId(requestedTabId);
@@ -268,7 +265,7 @@ export function useFilePreviewEvents({
       window.dispatchEvent(
         new CustomEvent('app:showToast', {
           detail: result.notFound
-            ? i18nService.t('coworkAttachmentNotFound').replace('{filepath}', detail.filePath)
+            ? i18nService.t('coworkAttachmentNotFound').replace('{filepath}', filePath)
             : result.tooLarge
               ? i18nService.t('coworkFilePreviewTooLarge')
               : result.error || i18nService.t('coworkFilePreviewFailed'),

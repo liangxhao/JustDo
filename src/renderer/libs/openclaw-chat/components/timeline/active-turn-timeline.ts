@@ -447,7 +447,7 @@ function renderToolDetail(
         media.filter(item => item.kind === 'image'),
         true,
       )}
-      ${renderAssistantAttachments(media.filter(item => item.kind !== 'image'), undefined, sessionKey)}
+      ${renderAssistantAttachments(media.filter(item => item.kind !== 'image'), sessionKey)}
       <div class="process-summary__detail-label">${i18nService.t('coworkToolInput')}</div>
       ${
         patch.length
