@@ -2363,14 +2363,39 @@ export const chatStyles = [
       color: #ffdcd7;
       background: #4a2026;
     }
-    .file-code-path,
-    .file-patch summary {
-      font-size: 12px;
-      margin: 6px 0;
-      overflow-wrap: anywhere;
-    }
     .file-patch {
       margin: 8px 0;
+    }
+    .file-patch__file-card {
+      --file-patch-accent: var(--justdo-chat-success, #15803d);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid color-mix(in srgb, var(--file-patch-accent) 22%, transparent);
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--file-patch-accent) 5%, transparent);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+    .file-patch__file-card--removed {
+      --file-patch-accent: var(--justdo-chat-danger, #b91c1c);
+    }
+    .file-patch__file-icon {
+      display: grid;
+      flex: 0 0 32px;
+      place-items: center;
+      height: 32px;
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--file-patch-accent) 12%, transparent);
+      color: var(--file-patch-accent);
+    }
+    .file-patch__file-icon svg {
+      width: 18px;
+      height: 18px;
+    }
+    .file-patch__file-card s {
+      text-decoration-color: var(--file-patch-accent);
     }
     justdo-message-media {
       display: block;
@@ -3436,6 +3461,41 @@ export const chatStyles = [
       padding: 1px 6px;
       background: var(--edit-diff-background);
     }
+    .edit-diff__file-header {
+      cursor: pointer;
+    }
+    .edit-diff__file-header::-webkit-details-marker {
+      display: none;
+    }
+    .edit-diff__file-header:focus-visible {
+      outline: 2px solid var(--edit-diff-muted);
+      outline-offset: -2px;
+    }
+    .edit-diff__file-title {
+      display: flex;
+      flex: 1 1 10rem;
+      min-width: 0;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .edit-diff__file-path {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .edit-diff__file-chevron {
+      flex: 0 0 12px;
+      width: 12px;
+      height: 12px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .edit-diff[open] > .edit-diff__file-header .edit-diff__file-chevron {
+      transform: rotate(90deg);
+    }
     .edit-diff__stats {
       display: inline-flex;
       align-items: center;
@@ -3563,7 +3623,7 @@ export const chatStyles = [
       overflow: hidden;
       background: var(--edit-diff-background);
     }
-    .edit-diff__monaco-host--split {
+    .edit-diff__monaco-host[data-edit-diff-mode='split'] {
       min-width: 720px;
     }
     .edit-diff__monaco-fallback {

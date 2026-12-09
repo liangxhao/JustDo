@@ -21,6 +21,7 @@ export type EditDiffMonacoData = {
   mode: 'unified' | 'split';
   modified: string;
   original: string;
+  ignoreTrimWhitespace?: boolean;
   lines?: readonly EditDiffLine[];
 };
 
@@ -54,6 +55,7 @@ function sameData(left: EditDiffMonacoData, right: EditDiffMonacoData): boolean 
     left.key === right.key &&
     left.language === right.language &&
     left.mode === right.mode &&
+    left.ignoreTrimWhitespace === right.ignoreTrimWhitespace &&
     left.original === right.original &&
     left.modified === right.modified
   );
@@ -239,6 +241,7 @@ export class EditDiffMonacoController {
       fontSize: VS_CODE_MONOKAI_FONT_SIZE,
       fontWeight: 'normal',
       glyphMargin: false,
+      ignoreTrimWhitespace: data.ignoreTrimWhitespace ?? true,
       lineHeight: VS_CODE_MONOKAI_LINE_HEIGHT,
       lineNumbers: 'on',
       lineNumbersMinChars: 3,

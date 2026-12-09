@@ -161,6 +161,7 @@ describe('HistorySearchIndex', () => {
     for (const query of ['HiddenPatchPath', 'Begin Patch', 'oldText', 'newText'])
       expect(index.find(rows, query, true)).toEqual([]);
     expect(index.find(rows, 'VisibleEditPath', true)).toMatchObject([{ toolSource: 'edit-path' }]);
+    expect(index.find(rows, 'VisiblePatchCode', true)[0]).toMatchObject({ editDiff: true, processId: 'patch' });
     expect(index.find(rows, 'VisibleOldCode', true)[0]).toMatchObject({ editDiff: true, processId: 'edit' });
     expect(index.find(rows, 'complete', true)).toHaveLength(4);
   });

@@ -439,7 +439,7 @@ describe('active turn timeline', () => {
     expect(rendered).toContain('class="edit-diff"');
     expect(rendered).toContain('data-tool-search-source="edit-path"');
     expect(rendered).toContain('src/app.ts');
-    const header = rendered.match(/<header class="edit-diff__header">([\s\S]*?)<\/header>/)?.[1] ?? '';
+    const header = rendered.match(/<header class="edit-diff__header"[^>]*>([\s\S]*?)<\/header>/)?.[1] ?? '';
     expect(header).not.toContain('src/app.ts');
     expect(header.match(/<svg /g)).toHaveLength(3);
     expect(rendered).toContain('edit-diff__line--removed');
@@ -453,7 +453,7 @@ describe('active turn timeline', () => {
     }
     expect(rendered).toContain('edit-diff__mode-button is-active');
     expect(rendered).toContain('data-edit-diff-monaco');
-    expect(rendered).toContain('edit-diff__monaco-host--unified');
+    expect(rendered).toContain('data-edit-diff-mode=unified');
     expect(rendered).not.toContain('edit-diff__split-header');
     expect(rendered).toContain(i18nService.t('coworkEditDiffAddedLine'));
     expect(rendered).toContain(i18nService.t('coworkEditDiffRemovedLine'));
@@ -501,7 +501,7 @@ describe('active turn timeline', () => {
     expect(rendered).toContain(i18nService.t('coworkEditDiffAfter'));
     expect(rendered).toContain('edit-diff__split-cell--before');
     expect(rendered).toContain('edit-diff__split-cell--after');
-    expect(rendered).toContain('edit-diff__monaco-host--split');
+    expect(rendered).toContain('data-edit-diff-mode=split');
     expect(rendered).toContain('old line');
     expect(rendered).toContain('new line');
   });

@@ -35,11 +35,11 @@ import {
   buildEditDiffView,
   buildEditSplitDiffRows,
   type EditDiffLine,
+  type EditDiffView,
   type EditDiffViewHunk,
   type EditSplitDiffRow,
-  type EditToolDiff,
 } from '../../model/tools/edit-tool-diff';
-import { fileToolCode, fileToolPatch } from '../../model/tools/file-tool-presentation';
+import { fileToolCode, fileToolIdentity, type PatchFile } from '../../model/tools/file-tool-presentation';
 import { projectProgressReceipt } from '../../model/tools/progress-receipt';
 import {
   OPEN_SPAWNED_AGENT_EVENT,
@@ -228,13 +228,36 @@ function buildEditDiffMonacoData(
   };
 }
 
+function canUseMonacoForPatch(hunk: EditDiffViewHunk, data: EditDiffMonacoData): boolean {
+  // Keep authored marks where Monaco could treat empty models, repeated lines or
+  // short unchanged regions between changes differently from the patch.
+  if (hunk.truncated || !data.original || !data.modified) return false;
+  const firstChange = hunk.lines.findIndex(line => line.kind !== 'context');
+  const nextContext = hunk.lines.findIndex((line, index) => index > firstChange && line.kind === 'context');
+  if (nextContext >= 0 && hunk.lines.slice(nextContext).some(line => line.kind !== 'context')) return false;
+  // Monaco aligns lines by trimmed text even when it highlights whitespace changes.
+  const original = new Set(data.original.split('\n').map(line => line.trim()));
+  const modified = new Set(data.modified.split('\n').map(line => line.trim()));
+  return !hunk.lines.some(line =>
+    (line.kind === 'added' && original.has(line.text.trim())) ||
+    (line.kind === 'removed' && modified.has(line.text.trim())),
+  );
+}
+
 function renderEditDiff(
-  toolId: string,
-  diff: EditToolDiff,
-  mode: EditDiffMode,
-  onModeChange?: EditDiffModeChangeHandler,
+  view: EditDiffView,
+  { toolId, path, mode, onModeChange, patchFileIndex, fileTitle }: {
+    toolId: string;
+    path: string | null;
+    mode: EditDiffMode;
+    onModeChange?: EditDiffModeChangeHandler;
+    patchFileIndex?: number;
+    fileTitle?: { path: string; operation: string };
+  },
 ): TemplateResult {
-  const view = buildEditDiffView(diff);
+  const isPatch = patchFileIndex !== undefined;
+  const searchPlaceholder = isPatch ? '' : nothing;
+  const diffId = isPatch ? `${toolId}:file:${patchFileIndex}` : toolId;
   const addedLinesLabel = i18nService
     .t('coworkEditDiffAddedLines')
     .replace('{count}', String(view.addedCount));
@@ -243,130 +266,156 @@ function renderEditDiff(
     .replace('{count}', String(view.removedCount));
   const reviewLabel = i18nService.t('reviewOpenFile');
 
-  return html`
-    <section class="edit-diff" aria-label=${i18nService.t('coworkEditDiffLabel')}>
-      <header class="edit-diff__header">
-        ${
-          diff.path
-            ? html`<button
-                type="button"
-                class="edit-diff__mode-button edit-diff__review"
-                title=${reviewLabel}
-                aria-label=${reviewLabel}
-                @click=${(event: Event) => {
-                  event.stopPropagation();
-                  const button = event.currentTarget as HTMLElement;
-                  const host = (button.getRootNode() as ShadowRoot).host;
-                  const owner = host?.closest<HTMLElement>('[data-review-session-id]');
-                  if (owner?.dataset.reviewSessionId)
-                    window.dispatchEvent(
-                      new CustomEvent(REVIEW_OPEN_EVENT, {
-                        detail: { sessionId: owner.dataset.reviewSessionId, path: diff.path },
-                      }),
-                    );
-                }}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M13 5h6v6m0-6-8 8" />
-                  <path d="M17 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5" />
-                </svg>
-              </button>`
-            : nothing
-        }
+  const controls = html`
+    ${
+      path && !isPatch
+        ? html`<button
+            type="button"
+            class="edit-diff__mode-button edit-diff__review"
+            title=${reviewLabel}
+            aria-label=${reviewLabel}
+            @click=${(event: Event) => {
+              event.stopPropagation();
+              const button = event.currentTarget as HTMLElement;
+              const host = (button.getRootNode() as ShadowRoot).host;
+              const owner = host?.closest<HTMLElement>('[data-review-session-id]');
+              if (owner?.dataset.reviewSessionId)
+                window.dispatchEvent(
+                  new CustomEvent(REVIEW_OPEN_EVENT, {
+                    detail: { sessionId: owner.dataset.reviewSessionId, path },
+                  }),
+                );
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M13 5h6v6m0-6-8 8" />
+              <path d="M17 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5" />
+            </svg>
+          </button>`
+        : nothing
+    }
 
-        <div
-          class="edit-diff__mode-switch"
-          role="group"
-          aria-label=${i18nService.t('coworkEditDiffMode')}
-        >
-          ${(['unified', 'split'] as const).map(candidate => {
-            const active = candidate === mode;
-            const label = i18nService.t(
-              candidate === 'unified' ? 'coworkEditDiffUnifiedMode' : 'coworkEditDiffSplitMode',
-            );
-            return html`
-              <button
-                type="button"
-                class=${`edit-diff__mode-button${active ? ' is-active' : ''}`}
-                title=${label}
-                aria-label=${label}
-                aria-pressed=${active}
-                @click=${(event: Event) => {
-                  event.stopPropagation();
-                  onModeChange?.(toolId, candidate);
-                }}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <rect x="3" y="5" width="18" height="14" rx="2" />
-                  <path d=${candidate === 'unified' ? 'M7 10h10m-10 4h10' : 'M12 5v14m-6-9h3m6 0h3m-12 4h3m6 0h3'} />
-                </svg>
-              </button>
-            `;
-          })}
-        </div>
-        <span class="edit-diff__stats">
-          <span class="edit-diff__stat edit-diff__stat--added">
-            <span aria-hidden="true">+${view.addedCount}</span>
-            <span class="sr-only">${addedLinesLabel}</span>
-          </span>
-          <span class="edit-diff__stat edit-diff__stat--removed">
-            <span aria-hidden="true">-${view.removedCount}</span>
-            <span class="sr-only">${removedLinesLabel}</span>
-          </span>
-        </span>
-      </header>
-      ${
-        mode === 'split'
-          ? html`
-              <div class="edit-diff__split-header">
-                <span>${i18nService.t('coworkEditDiffBefore')}</span>
-                <span>${i18nService.t('coworkEditDiffAfter')}</span>
-              </div>
-            `
-          : nothing
-      }
-      ${view.hunks.map(hunk => {
-        const splitRows = buildEditSplitDiffRows(hunk.lines);
-        const { data, height } = buildEditDiffMonacoData(toolId, diff.path, hunk, splitRows, mode);
+    <span
+      class="edit-diff__mode-switch"
+      role="group"
+      aria-label=${i18nService.t('coworkEditDiffMode')}
+    >
+      ${(['unified', 'split'] as const).map(candidate => {
+        const active = candidate === mode;
+        const label = i18nService.t(
+          candidate === 'unified' ? 'coworkEditDiffUnifiedMode' : 'coworkEditDiffSplitMode',
+        );
         return html`
-          <div class="edit-diff__hunk">
-            ${
-              view.totalEditCount > 1
-                ? html`<div class="edit-diff__hunk-header">
-                    @@ ${hunk.editIndex + 1}/${view.totalEditCount} @@
-                  </div>`
-                : nothing
-            }
-            <div
-              class=${`edit-diff__monaco-host edit-diff__monaco-host--${mode}`}
-              data-edit-diff-monaco
-              style=${`height: ${height}px`}
-              .editDiffData=${data}
-            >
-              <div class="edit-diff__monaco-fallback">
-                ${
-                  mode === 'split'
-                    ? renderSplitDiffRows(splitRows, hunk.lines)
-                    : html`<div class="edit-diff__lines">
-                        ${hunk.lines.map(renderUnifiedDiffLine)}
-                      </div>`
-                }
-              </div>
-            </div>
-          </div>
+          <button
+            type="button"
+            class=${`edit-diff__mode-button${active ? ' is-active' : ''}`}
+            title=${label}
+            aria-label=${label}
+            aria-pressed=${active}
+            @click=${(event: Event) => {
+              event.stopPropagation();
+              onModeChange?.(toolId, candidate);
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d=${candidate === 'unified' ? 'M7 10h10m-10 4h10' : 'M12 5v14m-6-9h3m6 0h3m-12 4h3m6 0h3'} />
+            </svg>
+          </button>
         `;
       })}
-      ${
-        view.omittedEditCount > 0
-          ? html`
-              <div class="edit-diff__edits-omitted">
-                ${i18nService
-                  .t('coworkEditDiffEditsOmitted')
-                  .replace('{count}', String(view.omittedEditCount))}
-              </div>
-            `
-          : nothing
-      }
+    </span>
+    <span class="edit-diff__stats">
+      <span class="edit-diff__stat edit-diff__stat--added">
+        <span aria-hidden="true">+${view.addedCount}</span>
+        <span class="sr-only">${addedLinesLabel}</span>
+      </span>
+      <span class="edit-diff__stat edit-diff__stat--removed">
+        <span aria-hidden="true">-${view.removedCount}</span>
+        <span class="sr-only">${removedLinesLabel}</span>
+      </span>
+    </span>
+  `;
+  const body = html`
+    ${
+      mode === 'split'
+        ? html`
+            <div class="edit-diff__split-header" data-tool-search-placeholder=${searchPlaceholder}>
+              <span>${i18nService.t('coworkEditDiffBefore')}</span>
+              <span>${i18nService.t('coworkEditDiffAfter')}</span>
+            </div>
+          `
+        : nothing
+    }
+    ${view.hunks.map(hunk => {
+      const splitRows = buildEditSplitDiffRows(hunk.lines);
+      const { data, height } = buildEditDiffMonacoData(diffId, path, hunk, splitRows, mode);
+      if (isPatch) data.ignoreTrimWhitespace = false;
+      const useMonaco = !isPatch || canUseMonacoForPatch(hunk, data);
+      const label = hunk.label ?? (view.totalEditCount > 1 ? `@@ ${hunk.editIndex + 1}/${view.totalEditCount} @@` : null);
+      return html`
+        <div class="edit-diff__hunk">
+          ${
+            label
+              ? html`<div class="edit-diff__hunk-header" data-tool-search-placeholder=${searchPlaceholder}>${label}</div>`
+              : nothing
+          }
+          <div
+            class="edit-diff__monaco-host"
+            data-edit-diff-monaco
+            data-edit-diff-mode=${mode}
+            style=${`height: ${height}px`}
+            .editDiffData=${useMonaco ? data : undefined}
+          >
+            <div class="edit-diff__monaco-fallback">
+              ${
+                mode === 'split'
+                  ? renderSplitDiffRows(splitRows, hunk.lines)
+                  : html`<div class="edit-diff__lines">
+                      ${hunk.lines.map(renderUnifiedDiffLine)}
+                    </div>`
+              }
+            </div>
+          </div>
+          ${hunk.endOfFile
+            ? html`<div class="edit-diff__hunk-header" data-tool-search-placeholder>*** End of File</div>`
+            : nothing}
+        </div>
+      `;
+    })}
+    ${
+      view.omittedEditCount > 0
+        ? html`
+            <div class="edit-diff__edits-omitted" data-tool-search-placeholder=${searchPlaceholder}>
+              ${i18nService
+                .t('coworkEditDiffEditsOmitted')
+                .replace('{count}', String(view.omittedEditCount))}
+            </div>
+          `
+        : nothing
+    }
+  `;
+  if (fileTitle) {
+    return html`
+      <details class="edit-diff file-patch" open>
+        <summary class="edit-diff__header edit-diff__file-header" data-tool-search-placeholder>
+          <span class="edit-diff__file-title">
+            <svg class="edit-diff__file-chevron" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="m4 2 4 4-4 4" />
+            </svg>
+            <span class="sr-only">${fileTitle.operation}</span>
+            <span class="edit-diff__file-path">${fileTitle.path}</span>
+          </span>
+          ${controls}
+        </summary>
+        ${body}
+      </details>
+    `;
+  }
+  return html`
+    <section class="edit-diff" aria-label=${i18nService.t('coworkEditDiffLabel')}>
+      <header class="edit-diff__header" data-tool-search-placeholder=${searchPlaceholder}>${controls}</header>
+      ${body}
     </section>
   `;
 }
@@ -397,6 +446,49 @@ function renderSpawnedAgentLink(tool: ToolItem): TemplateResult | typeof nothing
   </button>`;
 }
 
+function renderPatchDiff(
+  toolId: string,
+  files: readonly PatchFile[],
+  mode: EditDiffMode,
+  onModeChange?: EditDiffModeChangeHandler,
+): TemplateResult {
+  const showFileHeaders = files.filter(file => file.diff.totalEditCount > 0).length > 1;
+  return html`
+    ${files.map((file, index) => {
+      const operation = i18nService.t(`messagePatch${file.operation}`);
+      if (!file.diff.totalEditCount) {
+        const removed = file.operation === 'Delete';
+        return html`
+          <div class=${`file-patch file-patch__file-card${removed ? ' file-patch__file-card--removed' : ''}`} data-tool-search-placeholder>
+            <span class="file-patch__file-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 3h7l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM13 3v5h5" />
+                <path d=${removed ? 'M9 14h5' : 'M9 14h5m-2.5-2.5v5'} />
+              </svg>
+            </span>
+            <span class="sr-only">${operation}</span>
+            ${removed ? html`<s>${file.path}</s>` : html`<span>${file.path}</span>`}
+          </div>
+        `;
+      }
+      const diff = renderEditDiff(file.diff, {
+        toolId,
+        path: file.moveTo ?? file.path,
+        mode,
+        onModeChange,
+        patchFileIndex: index,
+        fileTitle: showFileHeaders ? {
+          path: file.moveTo ? `${file.path} → ${file.moveTo}` : file.path,
+          operation,
+        } : undefined,
+      });
+      return showFileHeaders
+        ? diff
+        : html`<span class="sr-only" data-tool-search-placeholder>${operation}</span>${diff}`;
+    })}
+  `;
+}
+
 function renderToolDetail(
   tool: ToolItem,
   preview: ToolInlinePreview | null,
@@ -405,8 +497,7 @@ function renderToolDetail(
 ): TemplateResult {
   const displayOnly = isDisplayOnlyTool(tool);
   const raw = preview !== null;
-  const patch = raw || displayOnly ? [] : fileToolPatch(tool);
-  const input = patch.length ? null : toolInputText(tool.input);
+  const input = toolInputText(tool.input);
   if (displayOnly && input === null) {
     const { title, observedTarget } = tool.presentation ?? {};
     const toolInfo = title ?? tool.name;
@@ -425,7 +516,9 @@ function renderToolDetail(
     `;
   }
   const outputCode = raw || displayOnly ? null : fileToolCode(tool, true);
-  const result = displayOnly ? undefined : raw ? tool.output ?? tool.error : outputCode?.text ?? toolResultText(tool);
+  const result = displayOnly ? undefined : raw && preview.kind !== 'patch'
+    ? tool.output ?? tool.error
+    : outputCode?.text ?? toolResultText(tool);
   const media = (tool.presentation?.media ?? []).map(item => ({
     url: item.path,
     label:
@@ -450,23 +543,13 @@ function renderToolDetail(
       ${renderAssistantAttachments(media.filter(item => item.kind !== 'image'), sessionKey)}
       <div class="process-summary__detail-label">${i18nService.t('coworkToolInput')}</div>
       ${
-        patch.length
-          ? patch.map(file => html`
-              <details class="file-patch" open>
-                <summary>
-                  ${i18nService.t(`messagePatch${file.operation}`)} ·
-                  ${file.path}${file.moveTo ? html` → ${file.moveTo}` : nothing}
-                </summary>
-                ${file.text ? html`<justdo-tool-output .text=${file.text} language="diff"></justdo-tool-output>` : nothing}
-              </details>`)
-          : input === null
+        input === null
             ? html`<span>${i18nService.t(tool.status === 'running' ? 'messageInputPending' : 'messageNoParameters')}</span>`
             : html`<justdo-tool-output
                 data-tool-search-source=${raw ? 'raw-input' : nothing}
-                data-tool-search-mirror=${preview && 'rawInputPath' in preview
-                  ? preview.rawInputPath?.join('.') ?? nothing
-                  : nothing}
+                data-tool-search-mirror=${preview?.rawInputPath?.join('.') ?? nothing}
                 data-tool-search-edit-root=${preview?.kind === 'edit' ? preview.rawInputRoot ?? nothing : nothing}
+                data-tool-search-patch=${preview?.kind === 'patch' ? '' : nothing}
                 .text=${input}
               ></justdo-tool-output>`
       }
@@ -506,7 +589,13 @@ function renderToolPreview(
   onEditDiffModeChange?: EditDiffModeChangeHandler,
   resultScope?: ToolResultScope,
 ): TemplateResult | typeof nothing {
-  if (preview.kind === 'edit') return renderEditDiff(tool.id, preview.diff, editDiffMode, onEditDiffModeChange);
+  if (preview.kind === 'edit') return renderEditDiff(buildEditDiffView(preview.diff), {
+    toolId: tool.id,
+    path: preview.diff.path,
+    mode: editDiffMode,
+    onModeChange: onEditDiffModeChange,
+  });
+  if (preview.kind === 'patch') return renderPatchDiff(tool.id, preview.files, editDiffMode, onEditDiffModeChange);
   if (preview.kind === 'write') {
     if (preview.text === undefined) return nothing;
     const path = preview.path ?? null;
@@ -753,6 +842,12 @@ function renderToolInputPreview(
     const path = inlinePreview.diff.path;
     return html`<span class="process-summary__tool-input" data-tool-search-source="edit-path" title=${path}>${path}</span>`;
   }
+  if (inlinePreview?.kind === 'patch') {
+    const file = inlinePreview.files.find(candidate => candidate.diff.totalEditCount > 0) ?? inlinePreview.files[0];
+    const path = file.moveTo ? `${file.path} → ${file.moveTo}` : file.path;
+    return html`<span class="process-summary__tool-input" title=${path}>${path}</span>`;
+  }
+  if (!inlinePreview && fileToolIdentity(tool).name === 'apply_patch') return nothing;
   const inputTitle = asToolRecord(tool.input)?.title;
   const title = typeof inputTitle === 'string' ? toolSummaryInput(inputTitle) : '';
   if (!title && readImage && tool.presentation?.imageArtifacts?.length) return nothing;
@@ -781,7 +876,7 @@ function renderToolRow(
       <details
         data-tool-identity=${toolDisclosureIdentity(tool)}
         class=${`process-summary__tool${options.live ? ' process-live__tool' : ''}${
-          preview?.kind === 'edit' ? ' process-summary__tool--edit' : ''
+          preview?.kind === 'edit' || preview?.kind === 'patch' ? ' process-summary__tool--edit' : ''
         }`}
       >
         <summary class="process-summary__tool-title">
@@ -837,7 +932,7 @@ function renderProcessItem(
   return html`
     <div role="listitem"
       class=${`process-summary__item process-summary__item--${process.type}${
-        preview?.kind === 'edit'
+        preview?.kind === 'edit' || preview?.kind === 'patch'
           ? ' process-summary__item--edit'
           : ''
       }`}

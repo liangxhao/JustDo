@@ -13,10 +13,15 @@ export type EditDiffLine = {
   text: string;
 };
 
-export type EditDiffHunk = {
+export type FullDiffHunk = {
   lines: EditDiffLine[];
   addedCount: number;
   removedCount: number;
+  label?: string;
+  endOfFile?: boolean;
+};
+
+export type EditDiffHunk = FullDiffHunk & {
   truncated: boolean;
 };
 
@@ -220,7 +225,7 @@ function boundDiffLines(lines: EditDiffLine[], maxLines: number): EditDiffLine[]
   ];
 }
 
-function buildFullEditDiffHunk(edit: EditToolReplacement): Omit<EditDiffHunk, 'truncated'> {
+function buildFullEditDiffHunk(edit: EditToolReplacement): FullDiffHunk {
   const oldLines = splitLines(edit.oldText);
   const newLines = splitLines(edit.newText);
   let prefixLength = 0;
@@ -265,14 +270,13 @@ export function buildEditDiffHunk(
   edit: EditToolReplacement,
   maxLines = MAX_RENDERED_DIFF_LINES,
 ): EditDiffHunk {
-  const fullHunk = buildFullEditDiffHunk(edit);
-  const contextCollapsedLines = collapseContextRuns(fullHunk.lines);
-  const lines = boundDiffLines(contextCollapsedLines, maxLines);
-  const truncated =
-    contextCollapsedLines.length !== fullHunk.lines.length ||
-    lines.length !== contextCollapsedLines.length;
+  return boundDiffHunk(buildFullEditDiffHunk(edit), maxLines, true);
+}
 
-  return { ...fullHunk, lines, truncated };
+function boundDiffHunk(hunk: FullDiffHunk, maxLines: number, compactContext: boolean): EditDiffHunk {
+  const context = compactContext ? collapseContextRuns(hunk.lines) : hunk.lines;
+  const lines = boundDiffLines(context, maxLines);
+  return { ...hunk, lines, truncated: lines.length < hunk.lines.length };
 }
 
 function renderedEditIndexes(editCount: number): Set<number> {
@@ -287,42 +291,45 @@ function renderedEditIndexes(editCount: number): Set<number> {
   ]);
 }
 
-export function buildEditDiffView(diff: EditToolDiff): EditDiffView {
-  const cached = editDiffViews.get(diff);
-  if (cached) return cached;
-  const visibleIndexes = renderedEditIndexes(diff.edits.length);
+/** Share one rendering budget across all files in a tool call. */
+export function boundDiffViews<T>(
+  files: readonly (readonly T[])[],
+  toHunk: (item: T) => FullDiffHunk,
+  compactContext = false,
+): EditDiffView[] {
+  const totalHunkCount = files.reduce((total, hunks) => total + hunks.length, 0);
+  const visibleIndexes = renderedEditIndexes(totalHunkCount);
   const perHunkLineBudget = Math.max(
     1,
     Math.floor(MAX_RENDERED_DIFF_LINES / Math.max(visibleIndexes.size, 1)),
   );
-  const hunks: EditDiffViewHunk[] = [];
-  let addedCount = 0;
-  let removedCount = 0;
-
-  diff.edits.forEach((edit, editIndex) => {
-    const fullHunk = buildFullEditDiffHunk(edit);
-    addedCount += fullHunk.addedCount;
-    removedCount += fullHunk.removedCount;
-    if (!visibleIndexes.has(editIndex)) return;
-    const contextCollapsedLines = collapseContextRuns(fullHunk.lines);
-    const lines = boundDiffLines(contextCollapsedLines, perHunkLineBudget);
-    hunks.push({
-      ...fullHunk,
-      editIndex,
-      lines,
-      truncated:
-        contextCollapsedLines.length !== fullHunk.lines.length ||
-        lines.length !== contextCollapsedLines.length,
+  let hunkIndex = 0;
+  return files.map(file => {
+    const hunks: EditDiffViewHunk[] = [];
+    let addedCount = 0;
+    let removedCount = 0;
+    file.forEach((item, editIndex) => {
+      const hunk = toHunk(item);
+      addedCount += hunk.addedCount;
+      removedCount += hunk.removedCount;
+      if (visibleIndexes.has(hunkIndex++)) {
+        hunks.push({ ...boundDiffHunk(hunk, perHunkLineBudget, compactContext), editIndex });
+      }
     });
+    return {
+      hunks,
+      totalEditCount: file.length,
+      omittedEditCount: file.length - hunks.length,
+      addedCount,
+      removedCount,
+    };
   });
+}
 
-  const view = {
-    hunks,
-    totalEditCount: diff.edits.length,
-    omittedEditCount: diff.edits.length - hunks.length,
-    addedCount,
-    removedCount,
-  };
+export function buildEditDiffView(diff: EditToolDiff): EditDiffView {
+  const cached = editDiffViews.get(diff);
+  if (cached) return cached;
+  const [view] = boundDiffViews([diff.edits], buildFullEditDiffHunk, true);
   editDiffViews.set(diff, view);
   return view;
 }

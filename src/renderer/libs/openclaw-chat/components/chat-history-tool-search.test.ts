@@ -479,6 +479,164 @@ test.each(['history', 'live'])('counts an unchanged Edit context line once in sp
   expect(chat.shadowRoot!.querySelectorAll('.chat-search-mark')).toHaveLength(1);
 });
 
+test.each(['history', 'live'])('renders and searches Apply Patch across files in %s', async scope => {
+  const input = [
+    '*** Begin Patch',
+    '*** Add File: new.ts',
+    '+needle added file',
+    '*** Update File: before.ts',
+    '*** Move to: after.ts',
+    '@@ exportedFunction',
+    ' needle context',
+    '-old needle',
+    '+new needle',
+    '*** End of File',
+    '*** Delete File: deleted.ts',
+    '*** End Patch',
+  ].join('\n');
+  const result = 'patch result';
+  const metadata = 'native patch metadata';
+  const params = scope === 'history'
+    ? { input, metadata }
+    : { id: 'openclaw:core:apply_patch', args: { input }, metadata };
+  const chat = scope === 'history'
+    ? await toolHistory(params, result, 'apply_patch')
+    : await liveTool('tool_call', params, { progressText: result });
+  const root = chat.shadowRoot!;
+  chat.processSummariesExpanded = true;
+  await chat.updateComplete;
+
+  const details = root.querySelector<HTMLDetailsElement>('details[data-tool-identity]')!;
+  const preview = details.nextElementSibling!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector('justdo-tool-output')).toBeNull();
+  expect(details.querySelector('.process-summary__tool-input')?.textContent).toBe('new.ts');
+  expect(preview.querySelectorAll('.edit-diff')).toHaveLength(2);
+
+  chat.searchQuery = 'needle';
+  await chat.updateComplete;
+
+  expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 4 });
+  expect(root.querySelector('.chat-search-mark')?.closest('code')?.textContent).toBe('needle added file');
+  expect(details.open).toBe(false);
+  const files = [...preview.querySelectorAll('.file-patch')];
+  expect(files).toHaveLength(3);
+  const fileDiffs = [...preview.querySelectorAll<HTMLDetailsElement>('details.edit-diff')];
+  const headers = fileDiffs.map(file => file.firstElementChild as HTMLElement);
+  expect(headers.every(header => header.matches('summary.edit-diff__header'))).toBe(true);
+  expect(headers.map(header => header.querySelector('.edit-diff__file-path')?.textContent))
+    .toEqual(['new.ts', 'before.ts → after.ts']);
+  expect(files[1].querySelector('.edit-diff__hunk-header')?.textContent).toBe('@@ exportedFunction');
+  expect(files[2].querySelector('s')?.textContent).toBe('deleted.ts');
+  expect(files[2].querySelector('svg[viewBox]')).not.toBeNull();
+  expect(files[2].querySelector('.sr-only')?.textContent).toBe(i18nService.t('messagePatchDelete'));
+  expect(files[2].querySelector('summary, .edit-diff')).toBeNull();
+
+  headers[1].querySelector<HTMLElement>('.edit-diff__file-path')!.click();
+  expect(fileDiffs.map(file => file.open)).toEqual([true, false]);
+  const split = [...headers[1].querySelectorAll<HTMLButtonElement>('.edit-diff__mode-button')]
+    .find(button => button.getAttribute('aria-label') === i18nService.t('coworkEditDiffSplitMode'))!;
+  split.click();
+  await chat.updateComplete;
+  expect(root.querySelectorAll('[data-edit-diff-mode="split"]')).toHaveLength(2);
+  expect(fileDiffs.map(file => file.open)).toEqual([true, false]);
+
+  for (const [index, text] of ['needle context', 'old needle', 'new needle'].entries()) {
+    expect(chat.navigateSearch(1)).toEqual({ index: index + 1, total: 4 });
+    expect(files[1].querySelector('.chat-search-mark')?.closest('code')?.textContent).toBe(text);
+  }
+  expect(fileDiffs[1].open).toBe(true);
+  expect(details.open).toBe(false);
+  details.querySelector<HTMLElement>('summary')!.click();
+  const rawInput = details.querySelector<ToolOutput>('[data-tool-search-source="raw-input"]')!;
+  const rawResult = details.querySelector<ToolOutput>('[data-tool-search-source="raw-result"]')!;
+  await Promise.all([rawInput.updateComplete, rawResult.updateComplete]);
+  expect(details.open).toBe(true);
+  expect(rawInput.text).toBe(JSON.stringify(params, null, 2));
+  expect(rawResult.text).toBe(result);
+  expect(details.nextElementSibling).toBe(preview);
+  expect(chat.getSearchMatchCount()).toBe(4);
+
+  chat.searchQuery = metadata;
+  await chat.updateComplete;
+  expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 1 });
+  expect(highlightedSource(chat)).toMatchObject({ output: false, text: rawInput.text });
+  chat.searchQuery = result;
+  await chat.updateComplete;
+  expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 1 });
+  expect(highlightedSource(chat)).toMatchObject({ output: true, text: result });
+});
+
+test('shows the path of a single patch diff in the tool title even when the patch lists a deletion first', async () => {
+  const input = [
+    '*** Begin Patch',
+    '*** Delete File: legacy.ts',
+    '*** Update File: before.ts',
+    '*** Move to: after.ts',
+    '@@',
+    '-old',
+    '+new',
+    '*** End Patch',
+  ].join('\n');
+  const chat = await liveTool('apply_patch', { input });
+  const details = chat.shadowRoot!.querySelector<HTMLDetailsElement>('details[data-tool-identity]')!;
+  const preview = details.nextElementSibling!;
+
+  expect(details.querySelector('.process-summary__tool-input')?.textContent).toBe('before.ts → after.ts');
+  expect(preview.querySelectorAll('.edit-diff')).toHaveLength(1);
+  expect(preview.querySelector('summary')).toBeNull();
+  expect(preview.querySelector('s')?.textContent).toBe('legacy.ts');
+});
+
+test('keeps omitted patch lines available in the native parameters', async () => {
+  const input = [
+    '*** Begin Patch', '*** Add File: large.ts',
+    ...Array.from({ length: 601 }, (_, index) => '+added line ' + index),
+    '*** End Patch',
+  ].join('\n');
+  const chat = await toolHistory({ input }, 'Done', 'apply_patch');
+  chat.searchQuery = 'added line 0';
+  await chat.updateComplete;
+  expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 1 });
+
+  const original = chat.shadowRoot!.querySelector<HTMLDetailsElement>('details[data-tool-identity]:not([open])')!;
+  expect(original.querySelector('justdo-tool-output')).toBeNull();
+  original.querySelector<HTMLElement>('summary')!.click();
+  const reader = original.querySelector<ToolOutput>('[data-tool-search-source="raw-input"]')!;
+  await reader.updateComplete;
+  expect(JSON.parse(reader.text)).toEqual({ input });
+});
+
+test('keeps incomplete patch input inside tool details while the preview is unavailable', async () => {
+  const params = { id: 'openclaw:core:apply_patch', args: { input: '*** Begin Patch\npartial input' } };
+  const chat = await liveTool('tool_call', params);
+  const root = chat.shadowRoot!;
+  const details = root.querySelector<HTMLDetailsElement>('details[data-tool-identity]')!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector('summary')?.textContent).not.toContain('partial input');
+  expect(root.querySelector('.edit-diff')).toBeNull();
+
+  details.querySelector<HTMLElement>('summary')!.click();
+  const reader = details.querySelector<ToolOutput>('justdo-tool-output')!;
+  await reader.updateComplete;
+  expect(JSON.parse(reader.text)).toEqual(params);
+});
+
+test('preserves patch markers when Monaco could realign whitespace-only lines', async () => {
+  const input = [
+    '*** Begin Patch', '*** Update File: file.ts', '@@',
+    ' ', '-x', '+ ', '  x', '*** End Patch',
+  ].join('\n');
+  const chat = await liveTool('apply_patch', { input });
+  const host = chat.shadowRoot!.querySelector('[data-edit-diff-monaco]')!;
+
+  expect(host).toHaveProperty('editDiffData', undefined);
+  const lines = [...host.querySelectorAll('[data-edit-diff-line-index]')];
+  expect(lines.map(line => line.classList[1])).toEqual([
+    'edit-diff__line--context', 'edit-diff__line--removed', 'edit-diff__line--added', 'edit-diff__line--context',
+  ]);
+});
+
 test('reveals live Edit search hits in a mounted Monaco diff or its visible fallback', async () => {
   const frames: FrameRequestCallback[] = [];
   vi.mocked(window.requestAnimationFrame).mockImplementation(callback => frames.push(callback));
@@ -490,6 +648,15 @@ test('reveals live Edit search hits in a mounted Monaco diff or its visible fall
   Object.defineProperty(host, 'getClientRects', { value: () => ({ length: 1 }) });
   frames.splice(0).forEach(frame => frame(0));
   await vi.waitFor(() => expect(host.classList.contains('is-ready')).toBe(true));
+
+  // Switch back before Monaco's scheduled synchronization. The existing editor should stay visible.
+  const [inline, split] = root.querySelectorAll<HTMLButtonElement>('.edit-diff__mode-switch button');
+  split.click();
+  await chat.updateComplete;
+  inline.click();
+  await chat.updateComplete;
+  expect(host.dataset.editDiffMode).toBe('unified');
+  expect(host.classList.contains('is-ready')).toBe(true);
 
   chat.searchQuery = 'new source';
   await chat.updateComplete;

@@ -6,7 +6,7 @@ import {
   type EditToolDiff,
   parseEditToolDiff,
 } from '../../model/tools/edit-tool-diff';
-import { fileToolCode, fileToolIdentity } from '../../model/tools/file-tool-presentation';
+import { fileToolCode, fileToolIdentity, fileToolPatch, type PatchFile } from '../../model/tools/file-tool-presentation';
 import { asToolRecord } from '../../model/tools/tool-message-adapter';
 import { isDisplayOnlyTool } from '../../model/tools/tool-presentation';
 import { getCodeModeSource } from './code-mode-presentation';
@@ -16,6 +16,7 @@ const TOOL_INPUT_JSON_INDENT = '  ';
 export type ToolInlinePreview =
   | { kind: 'edit'; diff: EditToolDiff; rawInputPath?: string[]; rawInputRoot?: 'args' }
   | { kind: 'exec'; command?: string; language: string; rawInputPath?: string[] }
+  | { kind: 'patch'; files: readonly PatchFile[]; rawInputPath?: string[] }
   | { kind: 'write'; path?: string; text?: string; rawInputPath?: string[] };
 
 export interface ToolInputMirrorRange {
@@ -68,6 +69,11 @@ export function toolEditInputBodyRanges(text: string, root?: string): ToolInputM
   });
 }
 
+export function toolPatchInputBodyRanges(text: string, path: string[]): ToolInputMirrorRange[] {
+  const body = toolInputMirrorRange(text, path);
+  return body ? [body] : [];
+}
+
 export function projectToolInlinePreview(tool: ToolItem): ToolInlinePreview | null {
   if (isDisplayOnlyTool(tool)) return null;
   const name = tool.name.toLowerCase();
@@ -100,6 +106,13 @@ export function projectToolInlinePreview(tool: ToolItem): ToolInlinePreview | nu
       rawInputPath: field ? (wrapped ? ['args', field] : [field]) : undefined,
       rawInputRoot: wrapped ? 'args' : undefined,
     };
+  }
+  const files = fileToolPatch(tool);
+  if (files) {
+    const rawInputPath = typeof tool.input === 'string'
+      ? undefined
+      : name === 'tool_call' ? ['args', 'input'] : ['input'];
+    return { kind: 'patch', files, rawInputPath };
   }
   if (fileToolIdentity(nativeTool).name !== 'write') return null;
   const file = fileToolCode(nativeTool, false);

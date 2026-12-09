@@ -204,7 +204,12 @@ import { captureSteeringRowMotion } from './timeline/steering-row-motion';
 import type { TerminalErrorMessage } from './timeline/terminal-error-message';
 import { EditDiffMonacoController } from './tools/edit-diff-monaco';
 import { isRawOnlyTerminalMatch, terminalSourceOmissions } from './tools/terminal-output';
-import { toolEditInputBodyRanges, type ToolInputMirrorRange, toolInputMirrorRange } from './tools/tool-inline-preview';
+import {
+  toolEditInputBodyRanges,
+  type ToolInputMirrorRange,
+  toolInputMirrorRange,
+  toolPatchInputBodyRanges,
+} from './tools/tool-inline-preview';
 import { TOOL_OUTPUT_REQUEST, type ToolOutput } from './tools/tool-output';
 import { WebpageEmbedAnchor } from './webpage-embed/anchor';
 import { WEBPAGE_EMBED_CONTEXT_REQUEST, type WebpageEmbedContext } from './webpage-embed/context';
@@ -2524,7 +2529,7 @@ export class JustDoChatElement extends LitElement {
       } else if (match.toolSource || match.editDiff) return null;
     }
     if (match.editDiff && target) {
-      return { element: target.querySelector<HTMLElement>('.edit-diff') ?? target, occurrence: match.occurrence };
+      return { element: target, occurrence: match.occurrence };
     }
     if (match.toolSource === 'edit-path' && target) {
       const element = target.querySelector<HTMLElement>(EDIT_PATH_SEARCH_SELECTOR);
@@ -2597,9 +2602,13 @@ export class JustDoChatElement extends LitElement {
         readers.set(reader, terminalOmissions.length ? { terminalOmissions } : true);
         continue;
       }
+      const path = reader.dataset.toolSearchMirror;
+      if (reader.hasAttribute('data-tool-search-patch')) {
+        readers.set(reader, path ? { ignored: toolPatchInputBodyRanges(reader.text, path.split('.')) } : true);
+        continue;
+      }
       const edit = preview.querySelector('.edit-diff');
       const ignored = edit ? toolEditInputBodyRanges(reader.text, reader.dataset.toolSearchEditRoot) : undefined;
-      const path = reader.dataset.toolSearchMirror;
       const input = (edit ? details?.querySelector(EDIT_PATH_SEARCH_SELECTOR) : preview.querySelector(
         'justdo-tool-output[data-tool-search-source="write"] pre, [data-tool-search-source="exec-command"]',
       ))?.textContent;

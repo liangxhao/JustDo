@@ -10,12 +10,13 @@ import {
   type ToolInputMirrorRange,
   toolInputMirrorRange,
   toolInputText,
+  toolPatchInputBodyRanges,
   toolResultText,
 } from '../components/tools/tool-inline-preview';
 import type { ThinkingItem, ToolItem } from '../model/chat-transcript-state';
 import type { VisibleTimelineItem, VisibleTimelineRow } from '../model/timeline/timeline-avatar-state';
-import { buildEditDiffView } from '../model/tools/edit-tool-diff';
-import { fileToolCode, fileToolPatch } from '../model/tools/file-tool-presentation';
+import { buildEditDiffView, type EditDiffView } from '../model/tools/edit-tool-diff';
+import { fileToolCode } from '../model/tools/file-tool-presentation';
 import { projectProgressReceipt } from '../model/tools/progress-receipt';
 import { projectProcessNesting, toolOperation } from '../model/tools/tool-presentation';
 import { normalizeMessage } from '../pipeline/message-normalizer';
@@ -74,15 +75,12 @@ function terminalText(text: string): string {
 
 function standardToolText(process: ToolItem): string {
   // Ordinary tools use the readers in the detail body in display order.
-  const patch = fileToolPatch(process);
-  const inputs = patch.length
-    ? patch.map(file => file.text)
-    : [toolInputText(process.input)];
+  const input = toolInputText(process.input);
   const output = fileToolCode(process, true)?.text ?? toolResultText(process) ?? '';
   const displayedOutput = toolOperation(process) === 'commands'
     ? terminalText(output)
     : output;
-  return [...inputs, displayedOutput]
+  return [input, displayedOutput]
     .filter(Boolean)
     .join('\n');
 }
@@ -225,6 +223,12 @@ export class HistorySearchIndex {
     ) => {
       if (text) this.sources.push({ path, processId: process.id, text, toolSource, mirror, ignored });
     };
+    const addDiff = (views: readonly EditDiffView[]) => {
+      const text = views.flatMap(view => view.hunks)
+        .flatMap(hunk => hunk.lines.filter(line => line.kind !== 'omitted').map(line => line.text))
+        .join('\n');
+      if (text) this.sources.push({ path, processId: process.id, editDiff: true, text });
+    };
     if (process.type === 'thinking') {
       add(markdownText(process.text));
       return;
@@ -236,18 +240,24 @@ export class HistorySearchIndex {
       return;
     }
 
-    const rawResult = process.output ?? process.error;
     const input = toolInputText(process.input);
+    if (preview.kind === 'patch') {
+      addDiff(preview.files.map(file => file.diff));
+      if (input && preview.rawInputPath) {
+        add(input, 'raw-input', undefined, toolPatchInputBodyRanges(input, preview.rawInputPath));
+      }
+      add(toolResultText(process), 'raw-result');
+      return;
+    }
+
+    const rawResult = process.output ?? process.error;
     const displayedInput = preview.kind === 'edit' ? preview.diff.path
       : preview.kind === 'exec' ? preview.command : preview.text;
     const range = input && preview.rawInputPath ? toolInputMirrorRange(input, preview.rawInputPath) : undefined;
     const mirror = displayedInput && range ? { text: displayedInput, range } : undefined;
     if (preview.kind === 'edit') {
       add(displayedInput, 'edit-path');
-      const text = buildEditDiffView(preview.diff).hunks
-        .flatMap(hunk => hunk.lines.filter(line => line.kind !== 'omitted').map(line => line.text))
-        .join('\n');
-      if (text) this.sources.push({ path, processId: process.id, editDiff: true, text });
+      addDiff([buildEditDiffView(preview.diff)]);
       add(input, 'raw-input', mirror, input ? toolEditInputBodyRanges(input, preview.rawInputRoot) : undefined);
       add(rawResult, 'raw-result');
     } else {
