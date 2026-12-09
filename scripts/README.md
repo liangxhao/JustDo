@@ -411,11 +411,11 @@ An owner-only update with the same session ID/revision must invalidate the live 
 stale initial reads and lifecycle replacement must also fail. It retains synthetic evidence
 under `.agent-tasks/runtime/plugin-session-current/` and never starts a Gateway.
 
-The SQLite probes target 10.7: final maintenance stop is awaited, rollback uses
+The SQLite retirement probes use the current locked runtime: final maintenance stop is awaited, rollback uses
 backup-bound migration write receipts, and logical writes invalidate stale authority.
 The contention probe imports the current 025 transformer. See the
-[current patch inventory](patches/v2026.10.7/README.md) and
-[upgrade evidence](../docs/openclaw-upgrades/v2026.10.7/README.md) for executed
+[current patch inventory](patches/v2026.12.6/README.md) and
+[upgrade evidence](../docs/openclaw-upgrades/v2026.12.6/README.md) for executed
 cases and the remaining validation scope. Historical 10.4 Node/Electron results
 remain in their own upgrade record and do not establish target-version acceptance.
 

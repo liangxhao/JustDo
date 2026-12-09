@@ -34,11 +34,13 @@ const load = async (prefix, name) => {
 export const EXTENSION_PACKAGE_OWNERSHIP_SCRIPT =
   NATIVE_METADATA_LOADER +
   String.raw`
-const getConfig = await load('io.runtime-', 'getRuntimeConfig');
+const { captureRuntimeConfigAsyncReader } = await import(
+  pathToFileURL(path.join(dist, 'plugin-sdk/runtime-config-snapshot.js')).href
+);
 const resolveWorkspace = await load('control-plane-workspace-', 'resolvePluginControlPlaneWorkspace');
 const loadMetadata = await load('plugin-metadata-snapshot-', 'loadPluginMetadataSnapshot');
 const createOwnership = await load('installed-plugin-package-ownership-', 'createInstalledPluginOwnershipResolver');
-const config = getConfig();
+const config = await captureRuntimeConfigAsyncReader()();
 const { workspaceDir } = resolveWorkspace({ config });
 const metadata = loadMetadata({ config, workspaceDir, env: process.env, allowCurrent: false });
 const resolver = createOwnership(metadata.index, process.env);

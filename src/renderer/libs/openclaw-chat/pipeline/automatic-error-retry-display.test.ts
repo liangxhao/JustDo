@@ -115,7 +115,7 @@ describe('automatic error retry display projection', () => {
   });
 
   it('preserves useful failed assistant text even with an error code or no error message', () => {
-    const partial = { ...failure, errorCode: 'openclaw_repeated_tool_error',
+    const partial = { ...failure, errorCode: 'tool_repeat_limit',
       content: [{ type: 'text', text: 'Useful partial answer' }, ...failure.content] };
     const withoutDetail = { role: 'assistant', runId: 'run', stopReason: 'error',
       content: [{ type: 'text', text: 'Another useful answer' }] };
@@ -142,7 +142,6 @@ describe('automatic error retry display projection', () => {
   });
 
   it.each([
-    'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
     'This conversation is too long for the model. Try /compact, or start a new conversation with /new.',
     '⚠️ Auto-compaction failed before the next model request. Try again or run /compact. Completed tool actions were not replayed; verify their effects before retrying.',
     'Auto-compaction timed out before the next model request. Try again or run /compact.',
@@ -177,8 +176,8 @@ describe('automatic error retry display projection', () => {
   it.each([
     'Context overflow: prompt too large for the model',
     'Context overflow: prompt too large for the model.',
-    'Session reader operation is no longer current',
-    'SessionWorkStartChangedError: Session reader operation is no longer current',
+    'Session reader operation is no longer current. Retry the turn.',
+    'SessionWorkStartChangedError: Session reader operation is no longer current. Retry the turn.',
   ])('removes a standalone short diagnostic and retains authored paragraphs (%s)', failureCopy => {
     const diagnostic = { type: 'text', text: failureCopy };
     const partial = { type: 'text', text: `${failureCopy}\n\nUseful partial answer` };

@@ -14,12 +14,21 @@ import { NATIVE_DATABASE_UPGRADE_SOURCE } from './nativeDatabaseUpgradeSource';
 
 class FixtureChild extends EventEmitter {
   connected = true;
+  stdin = new PassThrough();
+  program = '';
   stdout = new PassThrough();
   stderr = new PassThrough();
   exitCode: number | null = null;
   signalCode: string | null = null;
   pid = 123456;
   send = vi.fn((_message: unknown, callback?: (error: Error | null) => void) => { callback?.(null); return true; });
+  constructor() {
+    super();
+    this.stdin.on('data', data => { this.program += data.toString(); });
+  }
+  input() {
+    return runInNewContext(this.program.split('\n', 1)[0] + '\ninput');
+  }
   close(code = 0, signal: string | null = null): void {
     this.exitCode = code; this.signalCode = signal; this.connected = false;
     this.emit('close', code, signal);
@@ -96,8 +105,9 @@ describe('native database startup owner', () => {
     const preparing = f.runtime.prepareCanonical().then(() => { settled = true; });
     await flush();
     const args = f.spawnChild.mock.calls[1] as unknown as [string, string[]];
-    expect(JSON.parse(args[1].at(-1)!)).toMatchObject({ operation: 'prepare', expectedInventory: inventory, identity });
     const child = f.children[1];
+    expect(args[1]).toEqual(['--input-type=module', '-']);
+    expect(child.input()).toMatchObject({ operation: 'prepare', expectedInventory: inventory, identity });
     receipt(child, { operation: 'prepare' }); await flush();
     expect(settled).toBe(false);
     await expect(f.runtime.inspect()).rejects.toThrow(/Another native/);
@@ -129,7 +139,7 @@ describe('native database startup owner', () => {
     expect(settled).toBe(false); child.close(); await expect(pending).resolves.toEqual({ needsUpgrade: true });
     const activity = vi.fn(); const upgrade = f.runtime.upgrade(activity); await flush();
     const args = f.spawnChild.mock.calls[1] as unknown as [string, string[], { env: NodeJS.ProcessEnv }];
-    expect(JSON.parse(args[1].at(-1)!).expectedInventory).toEqual(inventory);
+    expect(f.children[1].input().expectedInventory).toEqual(inventory);
     expect(args[2].env.OPENCLAW_STATE_DIR).toBe(path.resolve('state'));
     const next = f.children[1]; next.emit('message', { type: 'activity', activity: 'nativeBackup' });
     receipt(next, { operation: 'upgrade' }); next.close(); await upgrade;
@@ -161,13 +171,13 @@ describe('native database startup owner', () => {
     await flush(); f.children[0].emit('message', { type: 'failure', code, message: 'newer database schema' });
     f.children[0].close(1); const error = await checked;
     expect(error).toBeInstanceOf(Error);
-    const input = JSON.parse((f.spawnChild.mock.calls[0] as unknown as [string, string[]])[1].at(-1)!);
+    const input = f.children[0].input();
     expect(error.code).toBe(input.nativeFailureCodes.includes(code) ? code : undefined);
   });
   it('normalizes actual child structured SQLite/errno errors, but never message text or an untyped lease name', async () => {
     const f = fixture(); const pending = f.runtime.inspect(); const checked = pending.catch(error => error);
     await flush(); f.children[0].close(1); await checked;
-    const input = JSON.parse((f.spawnChild.mock.calls[0] as unknown as [string, string[]])[1].at(-1)!);
+    const input = f.children[0].input();
     const source = ts.createSourceFile('child.mjs', NATIVE_DATABASE_UPGRADE_SOURCE, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
     const declaration = source.statements.flatMap(statement => ts.isVariableStatement(statement)
       ? [...statement.declarationList.declarations] : []).find(node => node.name.getText(source) === 'nativeFailureCode');
@@ -194,9 +204,9 @@ describe('native database startup owner', () => {
       message: 'Native relocation target preparation failed.', code: 'EACCES', path: filename,
     });
     await flush();
-    const [, args] = f.spawnChild.mock.calls[0] as unknown as [string, string[]];
-    expect(JSON.parse(args.at(-1)!)).toMatchObject({ relocationFailureRoot: root });
-    expect(args[2]).toContain('function relocationNativeFailureDetails');
+    const child = f.children[0];
+    expect(child.input()).toMatchObject({ relocationFailureRoot: root });
+    expect(child.program).toContain('function relocationNativeFailureDetails');
     f.children[0].emit('message', { type: 'failure', code: 'EACCES', path: filename, message: 'private native text' });
     f.children[0].close(1);
 

@@ -25,14 +25,14 @@ test('opens only the child key returned by an accepted spawn', () => {
   ).toBeNull();
 });
 
-test('supports the core tool wrapper without matching third party names', () => {
+test.each(['dispatch_action', 'tool_call'])('recognizes a core spawn through %s', dispatcher => {
   expect(
     spawnedAgentSessionKey(
-      tool({ name: 'tool_call', input: { id: 'openclaw:core:sessions_spawn' } }),
+      tool({ name: dispatcher, input: { id: 'openclaw:core:sessions_spawn' } }),
     ),
   ).toBe('agent:main:subagent:child');
   expect(
-    spawnedAgentSessionKey(tool({ name: 'tool_call', input: { id: 'third:sessions_spawn' } })),
+    spawnedAgentSessionKey(tool({ name: dispatcher, input: { id: 'third:sessions_spawn' } })),
   ).toBeNull();
 });
 

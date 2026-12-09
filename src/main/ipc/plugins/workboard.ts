@@ -26,8 +26,15 @@ type WorkboardHandlerDependencies = {
 };
 
 type GatewayCardResult = { card?: WorkboardCard };
-type GatewayListResult = { cards?: WorkboardCard[]; statuses?: unknown };
-type GatewayBoardsResult = { boards?: WorkboardBoardSummary[] };
+type WorkboardRequest = <T>(method: string, params?: unknown) => Promise<T>;
+type WorkboardCardCursor = { position: number; createdAt: number; id: string };
+type GatewayListResult = {
+  cards: WorkboardCard[];
+  boards?: WorkboardBoardSummary[];
+  statuses?: unknown;
+  nextCursor?: WorkboardCardCursor;
+  revision?: { epoch: string; revision: number; boardId?: string; sessionKey?: string; references?: string };
+};
 type GatewayAgentsResult = {
   defaultId?: unknown;
   agents?: Array<{ id?: unknown }>;
@@ -187,17 +194,125 @@ const defaultAgentIdFromGateway = (value: GatewayAgentsResult): string | null =>
   return agentIds.find(id => id === 'main') ?? agentIds[0] ?? null;
 };
 
+const compareCardCursors = (left: WorkboardCardCursor, right: WorkboardCardCursor): number =>
+  left.position - right.position ||
+  left.createdAt - right.createdAt ||
+  (left.id < right.id ? -1 : Number(left.id > right.id));
+
+const readWorkboardCards = async (
+  request: WorkboardRequest,
+  { boardId, cardId }: { boardId?: string; cardId?: string } = {},
+): Promise<GatewayListResult> => {
+  // Retry only a read whose native revision changed. No page from the discarded read is reused.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const cards: WorkboardCard[] = [];
+    const seen = new Set<string>();
+    let firstPage: GatewayListResult | undefined;
+    let after: WorkboardCardCursor | undefined;
+
+    while (true) {
+      const page = await request<GatewayListResult>('workboard.cards.list', {
+        ...(boardId ? { boardId } : {}),
+        ...(after ? { after } : {}),
+      });
+      if (!Array.isArray(page?.cards)) throw new Error(WorkboardErrorCode.INVALID_CARD_PAGE);
+      const { nextCursor, revision } = page;
+      const revisionMatchesScope =
+        revision &&
+        typeof revision.epoch === 'string' &&
+        revision.epoch.length > 0 &&
+        Number.isSafeInteger(revision.revision) &&
+        revision.revision >= 0 &&
+        revision.boardId === boardId &&
+        revision.sessionKey === undefined;
+      if (!revisionMatchesScope && (revision !== undefined || after || nextCursor !== undefined)) {
+        throw new Error(WorkboardErrorCode.INVALID_CARD_PAGE);
+      }
+      if (
+        firstPage &&
+        (firstPage.revision?.epoch !== revision?.epoch ||
+          firstPage.revision?.revision !== revision?.revision ||
+          firstPage.revision?.references !== revision?.references)
+      ) {
+        break;
+      }
+      firstPage ??= page;
+
+      for (const card of page.cards) {
+        if (!card || typeof card.id !== 'string' || !card.id || seen.has(card.id)) {
+          throw new Error(WorkboardErrorCode.INVALID_CARD_PAGE);
+        }
+        seen.add(card.id);
+        cards.push(card);
+      }
+      if (
+        nextCursor !== undefined &&
+        (!nextCursor ||
+          !Number.isFinite(nextCursor.position) ||
+          !Number.isFinite(nextCursor.createdAt) ||
+          typeof nextCursor.id !== 'string' ||
+          (after && compareCardCursors(after, nextCursor) >= 0) ||
+          !page.cards.some(card => compareCardCursors(card, nextCursor) === 0))
+      ) {
+        throw new Error(WorkboardErrorCode.INVALID_CARD_PAGE);
+      }
+      if (!nextCursor || (cardId && seen.has(cardId))) {
+        // The store pages by position but presents cards in status order within each page.
+        const orderedCards = cardId
+          ? cards
+          : cards.toSorted((left, right) =>
+              WORKBOARD_STATUSES.indexOf(left.status) - WORKBOARD_STATUSES.indexOf(right.status) ||
+              left.position - right.position ||
+              left.createdAt - right.createdAt,
+            );
+        return { ...firstPage, cards: orderedCards };
+      }
+      after = nextCursor;
+    }
+  }
+  throw new Error(WorkboardErrorCode.STALE_CARD_LIST);
+};
+
+const findWorkboardCard = async (
+  request: WorkboardRequest,
+  id: string,
+): Promise<WorkboardCard> => {
+  const { cards } = await readWorkboardCards(request, { cardId: id });
+  const card = cards.find(candidate => candidate.id === id);
+  if (!card) throw new Error('Workboard card is unavailable');
+  return card;
+};
+
 export const registerOpenClawWorkboardHandlers = ({
   getRuntime,
 }: WorkboardHandlerDependencies): void => {
-  const request = async <T>(method: string, params: unknown = {}): Promise<T> => {
-    const client = getRuntime()?.getGatewayClient();
-    if (!client) throw new Error('Gateway client not connected');
-    return client.request<T>(method, params);
-  };
-  const run = async <T>(operation: () => Promise<T>): Promise<WorkboardResult<T>> => {
+  const run = async <T>(
+    operation: (request: WorkboardRequest) => Promise<T>,
+  ): Promise<WorkboardResult<T>> => {
     try {
-      return { success: true, data: await operation() };
+      const runtime = getRuntime();
+      const client = runtime?.getGatewayClient();
+      if (!runtime || !client) throw new Error('Gateway client not connected');
+      const generation = runtime.getGatewayClientGeneration();
+      const assertCurrent = () => {
+        if (
+          runtime !== getRuntime() ||
+          runtime.getGatewayClient() !== client ||
+          runtime.getGatewayClientGeneration() !== generation
+        ) {
+          throw new Error('Gateway client not connected');
+        }
+      };
+      const request: WorkboardRequest = async <Response>(
+        method: string,
+        params: unknown = {},
+      ): Promise<Response> => {
+        assertCurrent();
+        const result = await client.request<Response>(method, params);
+        assertCurrent();
+        return result;
+      };
+      return { success: true, data: await operation(request) };
     } catch (error) {
       return {
         success: false,
@@ -205,7 +320,10 @@ export const registerOpenClawWorkboardHandlers = ({
       };
     }
   };
-  const assignDefaultAgent = async (card: WorkboardCard): Promise<WorkboardCard> => {
+  const assignDefaultAgent = async (
+    request: WorkboardRequest,
+    card: WorkboardCard,
+  ): Promise<WorkboardCard> => {
     if (card.agentId?.trim()) return card;
     const agentId = defaultAgentIdFromGateway(await request<GatewayAgentsResult>('agents.list'));
     if (!agentId) {
@@ -219,15 +337,11 @@ export const registerOpenClawWorkboardHandlers = ({
     if (!result.card) throw new Error('Gateway returned no assigned Workboard card');
     return result.card;
   };
-  const prepareDispatch = async (boardId?: string): Promise<void> => {
-    const listed = await request<GatewayListResult>('workboard.cards.list');
-    const candidates = (listed.cards ?? []).filter(
-      card =>
-        canStartWorkboardCard(card) &&
-        (!boardId || (card.metadata?.automation?.boardId?.trim() || 'default') === boardId),
-    );
+  const prepareDispatch = async (request: WorkboardRequest, boardId?: string): Promise<void> => {
+    const { cards } = await readWorkboardCards(request, { boardId });
+    const candidates = cards.filter(canStartWorkboardCard);
     for (const card of candidates) {
-      const assigned = await assignDefaultAgent(card);
+      const assigned = await assignDefaultAgent(request, card);
       const hasDependencies = assigned.metadata?.links?.some(
         link => link.type === 'parent' && link.targetCardId,
       );
@@ -246,6 +360,7 @@ export const registerOpenClawWorkboardHandlers = ({
     }
   };
   const resolveSession = async (
+    request: WorkboardRequest,
     rawSessionKey: unknown,
   ): Promise<{ sessionKey: string; hasActiveRun?: boolean }> => {
     const sessionKey = normalizeOptionalString(rawSessionKey, 240);
@@ -288,29 +403,25 @@ export const registerOpenClawWorkboardHandlers = ({
     if (onlyCandidate) return resolved(onlyCandidate);
     throw new Error('Linked Workboard session is unavailable');
   };
-  const resolveSessionKey = async (rawSessionKey: unknown): Promise<string> => {
-    return (await resolveSession(rawSessionKey)).sessionKey;
-  };
+  const resolveSessionKey = async (
+    request: WorkboardRequest,
+    rawSessionKey: unknown,
+  ): Promise<string> => (await resolveSession(request, rawSessionKey)).sessionKey;
 
   ipcMain.handle(WorkboardIpc.GetSnapshot, () =>
-    run<WorkboardSnapshot>(async () => {
-      const [cardResult, boardResult] = await Promise.all([
-        request<GatewayListResult>('workboard.cards.list'),
-        request<GatewayBoardsResult>('workboard.boards.list'),
-      ]);
-      const statuses = Array.isArray(cardResult.statuses)
-        ? cardResult.statuses.filter(isWorkboardStatus)
-        : [];
+    run<WorkboardSnapshot>(async request => {
+      const { cards, boards, statuses } = await readWorkboardCards(request);
+      const knownStatuses = Array.isArray(statuses) ? statuses.filter(isWorkboardStatus) : [];
       return {
-        cards: Array.isArray(cardResult.cards) ? cardResult.cards : [],
-        boards: Array.isArray(boardResult.boards) ? boardResult.boards : [],
-        statuses: statuses.length > 0 ? statuses : WORKBOARD_STATUSES,
+        cards,
+        boards: Array.isArray(boards) ? boards : [],
+        statuses: knownStatuses.length > 0 ? knownStatuses : WORKBOARD_STATUSES,
       };
     }),
   );
 
   ipcMain.handle(WorkboardIpc.CreateCard, (_event, value: unknown) =>
-    run<WorkboardCard>(async () => {
+    run<WorkboardCard>(async request => {
       const input = normalizeWorkboardCardInput(value);
       if (!input) throw new Error('Invalid Workboard card input');
       const result = await request<GatewayCardResult>('workboard.cards.create', input);
@@ -322,7 +433,7 @@ export const registerOpenClawWorkboardHandlers = ({
   ipcMain.handle(
     WorkboardIpc.UpdateCard,
     (_event, rawId: unknown, rawPatch: unknown, rawExpectedUpdatedAt: unknown) =>
-      run<WorkboardCard>(async () => {
+      run<WorkboardCard>(async request => {
         const id = normalizeId(rawId);
         const patch = normalizeWorkboardCardPatch(rawPatch);
         if (
@@ -352,7 +463,7 @@ export const registerOpenClawWorkboardHandlers = ({
       rawPosition: unknown,
       rawExpectedUpdatedAt: unknown,
     ) =>
-      run<WorkboardCard>(async () => {
+      run<WorkboardCard>(async request => {
         const id = normalizeId(rawId);
         if (
           !id ||
@@ -364,9 +475,7 @@ export const registerOpenClawWorkboardHandlers = ({
         ) {
           throw new Error('Invalid Workboard card move');
         }
-        const listed = await request<GatewayListResult>('workboard.cards.list');
-        const current = listed.cards?.find(card => card.id === id);
-        if (!current) throw new Error('Workboard card is unavailable');
+        const current = await findWorkboardCard(request, id);
         if (workboardCardHasLiveExecution(current)) {
           throw new Error(WorkboardErrorCode.ACTIVE_EXECUTION);
         }
@@ -385,7 +494,7 @@ export const registerOpenClawWorkboardHandlers = ({
   );
 
   ipcMain.handle(WorkboardIpc.DeleteCard, (_event, rawId: unknown) =>
-    run(async () => {
+    run(async request => {
       const id = normalizeId(rawId);
       if (!id) throw new Error('Invalid Workboard card id');
       await request('workboard.cards.delete', { id });
@@ -393,7 +502,7 @@ export const registerOpenClawWorkboardHandlers = ({
   );
 
   ipcMain.handle(WorkboardIpc.ArchiveCard, (_event, rawId: unknown, rawArchived: unknown) =>
-    run<WorkboardCard>(async () => {
+    run<WorkboardCard>(async request => {
       const id = normalizeId(rawId);
       if (!id || typeof rawArchived !== 'boolean') {
         throw new Error('Invalid Workboard archive request');
@@ -408,7 +517,7 @@ export const registerOpenClawWorkboardHandlers = ({
   );
 
   ipcMain.handle(WorkboardIpc.CommentCard, (_event, rawId: unknown, rawBody: unknown) =>
-    run<WorkboardCard>(async () => {
+    run<WorkboardCard>(async request => {
       const id = normalizeId(rawId);
       const body = normalizeOptionalString(rawBody, 2_000);
       if (!id || !body) throw new Error('Invalid Workboard comment');
@@ -419,13 +528,11 @@ export const registerOpenClawWorkboardHandlers = ({
   );
 
   ipcMain.handle(WorkboardIpc.StartCard, (_event, rawId: unknown) =>
-    run<WorkboardStartResult>(async () => {
+    run<WorkboardStartResult>(async request => {
       const id = normalizeId(rawId);
       if (!id) throw new Error('Invalid Workboard card id');
-      const listed = await request<GatewayListResult>('workboard.cards.list');
-      const currentCard = listed.cards?.find(card => card.id === id);
-      if (!currentCard) throw new Error('Workboard card is unavailable');
-      await assignDefaultAgent(currentCard);
+      const currentCard = await findWorkboardCard(request, id);
+      await assignDefaultAgent(request, currentCard);
       const result = await request<GatewayStartResult>('workboard.cards.start', { id });
       const sessionKey = normalizeOptionalString(result.sessionKey, 240);
       if (!result.card || !sessionKey) {
@@ -442,12 +549,10 @@ export const registerOpenClawWorkboardHandlers = ({
   );
 
   ipcMain.handle(WorkboardIpc.StopCard, (_event, rawId: unknown, rawExpectedExecution: unknown) =>
-    run<WorkboardCard>(async () => {
+    run<WorkboardCard>(async request => {
       const id = normalizeId(rawId);
       if (!id) throw new Error('Invalid Workboard card id');
-      const listed = await request<GatewayListResult>('workboard.cards.list');
-      const card = listed.cards?.find(candidate => candidate.id === id);
-      if (!card) throw new Error('Workboard card is unavailable');
+      const card = await findWorkboardCard(request, id);
 
       // A stale drawer can outlive completion; do not rewrite the completed card.
       if (!workboardCardHasLiveExecution(card)) return card;
@@ -474,7 +579,7 @@ export const registerOpenClawWorkboardHandlers = ({
           (linkedSessionKey &&
             expectedSessionKey &&
             linkedSessionKey.toLowerCase() !== expectedSessionKey.toLowerCase() &&
-            (await resolveSessionKey(linkedSessionKey)).toLowerCase() !==
+            (await resolveSessionKey(request, linkedSessionKey)).toLowerCase() !==
               expectedSessionKey.toLowerCase())
         ) {
           throw new Error('Workboard execution changed; refresh its session before stopping');
@@ -483,7 +588,7 @@ export const registerOpenClawWorkboardHandlers = ({
       let sessionAborted = false;
       let sessionAlreadyInactive = !linkedSessionKey;
       if (linkedSessionKey) {
-        const session = await resolveSession(linkedSessionKey);
+        const session = await resolveSession(request, linkedSessionKey);
         sessionAlreadyInactive = session.hasActiveRun === false;
         if (!sessionAlreadyInactive) {
           const targeted = await request<GatewayChatAbortResult>('chat.abort', {
@@ -493,7 +598,7 @@ export const registerOpenClawWorkboardHandlers = ({
           sessionAborted = chatRunWasAborted(targeted);
           if (!sessionAborted) {
             sessionAlreadyInactive =
-              (await resolveSession(session.sessionKey)).hasActiveRun === false;
+              (await resolveSession(request, session.sessionKey)).hasActiveRun === false;
           }
         }
       }
@@ -507,9 +612,7 @@ export const registerOpenClawWorkboardHandlers = ({
       // Terminal hooks and worker heartbeats may update the card while abort is in flight.
       // Reconcile only the execution we stopped, using the latest revision each time.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const refreshed = await request<GatewayListResult>('workboard.cards.list');
-        const latest = refreshed.cards?.find(candidate => candidate.id === id);
-        if (!latest) throw new Error('Workboard card is unavailable');
+        const latest = await findWorkboardCard(request, id);
         const latestSessionKey = latest.sessionKey?.trim() || latest.execution?.sessionKey?.trim();
         const latestRunId = latest.runId?.trim() || latest.execution?.runId?.trim();
         // Gateway redacts claim tokens; owner and claim time also identify a replacement
@@ -556,13 +659,13 @@ export const registerOpenClawWorkboardHandlers = ({
   );
 
   ipcMain.handle(WorkboardIpc.ResolveSession, (_event, rawSessionKey: unknown) =>
-    run<WorkboardSessionResolution>(async () => {
-      return { sessionKey: await resolveSessionKey(rawSessionKey) };
+    run<WorkboardSessionResolution>(async request => {
+      return { sessionKey: await resolveSessionKey(request, rawSessionKey) };
     }),
   );
 
   ipcMain.handle(WorkboardIpc.Dispatch, (_event, rawBoardId: unknown) =>
-    run<WorkboardDispatchSummary>(async () => {
+    run<WorkboardDispatchSummary>(async request => {
       const boardId = normalizeOptionalString(rawBoardId, 80);
       if (
         boardId === null ||
@@ -570,7 +673,7 @@ export const registerOpenClawWorkboardHandlers = ({
       ) {
         throw new Error('Invalid Workboard board id');
       }
-      await prepareDispatch(boardId || undefined);
+      await prepareDispatch(request, boardId || undefined);
       const result = await request<GatewayDispatchResult>(
         'workboard.cards.dispatch',
         boardId ? { boardId } : {},

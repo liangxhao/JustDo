@@ -22,6 +22,21 @@ const runtime = path.resolve(
 const base = path.join(root, '.agent-tasks', 'runtime', 'group-mode-native-' + randomUUID());
 const workspace = path.join(base, 'project');
 await mkdir(workspace, { recursive: true });
+const dataPreparationModule = path.join(base, 'prepare-plugin-data.mjs');
+hostRequire('esbuild').buildSync({
+  stdin: {
+    contents: `export { preparePluginDataDirectory } from ${JSON.stringify(path.join(root, 'src/main/plugins/data/pluginDataService.ts'))};`,
+    resolveDir: root,
+    loader: 'ts',
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  outfile: dataPreparationModule,
+});
+const { preparePluginDataDirectory } = await import(pathToFileURL(dataPreparationModule).href);
+const manifest = JSON.parse(await readFile(path.join(pluginRoot, 'app.plugin.json'), 'utf8'));
+const pluginDataDirectory = await preparePluginDataDirectory(base, manifest.nativePluginId, manifest.data);
 const requests = [];
 const terminals = new Map();
 let missingTools;
@@ -88,9 +103,11 @@ const model = http.createServer(async (req, res) => {
     return;
   }
   if (toolStage && !toolFinished) {
-    if (!toolNames.includes('write') && !toolNames.includes('tool_call')) {
+    const dispatcher = 'dispatch_action';
+    const direct = toolNames.includes('write');
+    if (toolNames.includes('tool_call') || (!direct && !toolNames.includes(dispatcher))) {
       request.responsePhase = 'missing-tools';
-      missingTools = new Error(`${toolStage} must retain source write tools`);
+      missingTools = new Error(`${toolStage} must retain write through the current tool catalog: ${toolNames.join(', ')}`);
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({ error: { message: missingTools.message, type: 'invalid_request_error' } }),
@@ -101,9 +118,8 @@ const model = http.createServer(async (req, res) => {
       path: path.join(workspace, `${toolStage}-finished.txt`),
       content: `FIXTURE_${toolStage.toUpperCase()}_COMPLETE`,
     };
-    const direct = toolNames.includes('write');
-    request.responsePhase = 'tool_call';
-    request.selectedToolName = direct ? 'write' : 'tool_call';
+    request.responsePhase = 'tool-call';
+    request.selectedToolName = direct ? 'write' : dispatcher;
     request.deferredToolName = direct ? undefined : 'write';
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end(
@@ -122,7 +138,7 @@ const model = http.createServer(async (req, res) => {
                     id: `fixture_${toolStage}`,
                     type: 'function',
                     function: {
-                      name: direct ? 'write' : 'tool_call',
+                      name: request.selectedToolName,
                       arguments: JSON.stringify(direct ? args : { id: 'write', args }),
                     },
                   },
@@ -285,6 +301,8 @@ nativeProbe: try {
       clientName: 'gateway-client',
       mode: 'backend',
       scopes: ['operator.admin', 'operator.read', 'operator.write'],
+      deviceIdentity: null,
+      sharedStateMode: 'read-only',
       onHelloOk: () => {
         clearTimeout(timer);
         resolve();
@@ -440,8 +458,7 @@ nativeProbe: try {
     const receipt = JSON.parse(
       await readFile(
         path.join(
-          base,
-          'agent-team',
+          pluginDataDirectory,
           summary ? 'summary-receipts' : 'discussion-receipts',
           `${id}.json`,
         ),

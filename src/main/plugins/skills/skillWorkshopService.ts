@@ -7,6 +7,7 @@ import {
   type SkillWorkshopChangesInput,
   type SkillWorkshopFile,
   type SkillWorkshopInventory,
+  SkillWorkshopMode,
   type SkillWorkshopReadInput,
   type SkillWorkshopRestoreInput,
 } from '../../../shared/plugins/skillWorkshop';
@@ -62,7 +63,7 @@ export class SkillWorkshopService {
     assertResponse(
       object(result) &&
         result.agentId === agentId &&
-        ['off', 'auto'].includes(result.mode as string) &&
+        Object.values(SkillWorkshopMode).includes(result.mode as SkillWorkshopMode) &&
         text(result.root) &&
         Array.isArray(result.skills) &&
         result.skills.every(

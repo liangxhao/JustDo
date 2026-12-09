@@ -10,7 +10,6 @@ import {
   copyFileSync,
   mkdtempSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   symlinkSync,
   writeFileSync,
@@ -133,6 +132,11 @@ const model = createServer(async (request, response) => {
   const returnedRound = text.match(/PEER_RESULT (\d+)/)?.[1];
   const tools = turn.filter(item => item.role === 'tool');
   const tool = taskRound !== undefined && !tools.length;
+  if (tool) {
+    const offered = (body.tools ?? []).map(candidate => candidate.function?.name);
+    assert.ok(offered.includes('dispatch_action'), 'The worker must be offered the catalog dispatcher.');
+    assert.ok(!offered.includes('tool_call'), 'The obsolete dispatcher must not be advertised.');
+  }
   const delta = tool
     ? {
         role: 'assistant',
@@ -142,9 +146,9 @@ const model = createServer(async (request, response) => {
             id: 'peer-return',
             type: 'function',
             function: {
-              name: 'tool_call',
+              name: 'dispatch_action',
               arguments: JSON.stringify({
-                id: 'sessions_send',
+                id: 'openclaw:core:sessions_send',
                 args: {
                   sessionKey: key('main'),
                   message: `PEER_RESULT ${taskRound}: completed synthetic draft`,
@@ -282,12 +286,9 @@ try {
     'health',
     60000,
   );
-  const clientFile = readdirSync(path.join(runtime, 'dist')).find(
-    file =>
-      /^client-.*\.mjs$/.test(file) &&
-      readFileSync(path.join(runtime, 'dist', file), 'utf8').includes('GatewayClient as t'),
+  const { GatewayClient } = await import(
+    pathToFileURL(path.join(runtime, 'dist/plugin-sdk/gateway-runtime.js')).href,
   );
-  const { t: GatewayClient } = await import(pathToFileURL(path.join(runtime, 'dist', clientFile)));
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Handshake timed out')), 15000);
     client = new GatewayClient({
@@ -296,6 +297,8 @@ try {
       clientName: 'gateway-client',
       mode: 'backend',
       scopes: ['operator.admin'],
+      deviceIdentity: null,
+      sharedStateMode: 'read-only',
       onHelloOk: () => {
         clearTimeout(timer);
         resolve();

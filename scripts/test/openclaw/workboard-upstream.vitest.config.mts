@@ -6,8 +6,8 @@ import { defineConfig } from 'vitest/config';
 
 // Opt-in contract check against a pristine sibling checkout; no live Gateway or model calls.
 const upstream = path.resolve(process.env.OPENCLAW_SOURCE ?? '../openclaw');
-const { sharedVitestConfig } = await import(
-  pathToFileURL(path.join(upstream, 'test/vitest/vitest.shared.config.ts')).href
+const { createVitestResolveConfig } = await import(
+  pathToFileURL(path.join(upstream, 'test/vitest/vitest.resolve.ts')).href
 );
 
 if (process.env.OPENCLAW_RUNTIME) {
@@ -49,7 +49,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: 'upstream-workboard', replacement: path.join(upstream, 'extensions/workboard/src') },
-      ...sharedVitestConfig.resolve.alias.filter(
+      ...createVitestResolveConfig(upstream).alias.filter(
         (entry: { find: string | RegExp }) =>
           !process.env.OPENCLAW_RUNTIME || String(entry.find).includes('workboard-contract'),
       ),

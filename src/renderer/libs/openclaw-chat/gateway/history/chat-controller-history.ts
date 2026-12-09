@@ -38,9 +38,7 @@ import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/pr
 import {
   hasToolResultPayload,
   isSessionsYieldTool,
-  isSubtaskYield,
   readSessionsYieldReceipt,
-  readYieldWithoutMessageWait,
 } from '@/libs/openclaw-chat/model/tools/tool-lifecycle';
 import {
   asToolRecord,
@@ -377,19 +375,14 @@ function refineRetainedYieldFromHistory(
     if (!call || !isSessionsYieldTool(readToolName(call))) return [];
     const yieldReceipt = readOwnedYieldReceipt(results, toolCallId)?.receipt;
     if (yieldReceipt !== 'yielded' && yieldReceipt !== 'yielded-for-subtasks') return [];
-    return [{ toolCallId, yieldReceipt, call }];
+    return [{ toolCallId, yieldReceipt }];
   });
   const boundCallId = activity.continuation?.toolCallId;
   const evidence = boundCallId
     ? successful.find(candidate => candidate.toolCallId === boundCallId)
     : successful.length === 1 && successful[0].toolCallId === [...calls.keys()].pop()
       ? successful[0] : undefined;
-  if (!evidence || !isSubtaskYield({
-    status: 'completed',
-    name: readToolName(evidence.call),
-    yieldReceipt: evidence.yieldReceipt,
-    yieldWithoutMessageWait: readYieldWithoutMessageWait(evidence.call.arguments ?? evidence.call.input),
-  }, this.state.hello?.server, activity.yielded)) return;
+  if (evidence?.yieldReceipt !== 'yielded-for-subtasks') return;
   this.state.runActivity = { ...activity, continuation: {
     toolCallId: evidence.toolCallId, waitingForSubtasks: true,
   } };
@@ -489,24 +482,12 @@ export function hydrateActiveToolItemsFromHistory(
       }
       changed = true;
     }
-    if (isSessionsYieldTool(liveTool.name)) {
-      if (hasOwnedResult && liveTool.yieldReceipt === undefined) {
-        const receipt = readOwnedYieldReceipt(ownedResultMessages, toolCallId);
-        if (receipt) {
-          liveTool.yieldReceipt = receipt.receipt;
-          if (receipt.timestamp !== null) liveTool.yieldReceiptAt = receipt.timestamp;
-          changed = true;
-        }
-      }
-      if (liveTool.yieldWithoutMessageWait === undefined) {
-        const call = readNativeCalls().get(toolCallId);
-        if (call && isSessionsYieldTool(readToolName(call))) {
-          const withoutMessageWait = readYieldWithoutMessageWait(call.arguments ?? call.input);
-          if (withoutMessageWait !== undefined) {
-            liveTool.yieldWithoutMessageWait = withoutMessageWait;
-            changed = true;
-          }
-        }
+    if (hasOwnedResult && liveTool.yieldReceipt === undefined && isSessionsYieldTool(liveTool.name)) {
+      const receipt = readOwnedYieldReceipt(ownedResultMessages, toolCallId);
+      if (receipt) {
+        liveTool.yieldReceipt = receipt.receipt;
+        if (receipt.timestamp !== null) liveTool.yieldReceiptAt = receipt.timestamp;
+        changed = true;
       }
     }
     const authoritativeSegments = authoritativeSegmentsByToolId.get(toolCallId);
@@ -629,7 +610,7 @@ export function publishActiveToolHistoryRepair(
   if (currentStage !== 'waiting-continuation' || resumesTentativeYield) {
     this.updateRunActivity(activeTurn.runId, stage !== 'running-tool' && preservesLiveStage ? currentStage : stage);
   } else {
-    this.state.runActivity = refineRunContinuation(activity, activeTurn, this.state.hello?.server);
+    this.state.runActivity = refineRunContinuation(activity, activeTurn);
   }
   // Tool starts and terminal history rows must bypass streaming throttling
   // so the repaired card and its waiting status change appear together.

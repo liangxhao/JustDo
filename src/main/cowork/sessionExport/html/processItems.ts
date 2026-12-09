@@ -19,7 +19,9 @@ export type SessionExportToolPart = SessionExportToolResultView & {
   surfaceOutput?: string;
   parameterChars?: number;
   nativeExec?: true;
+  nativeWidgetDispatch?: true;
   pairedExecView?: () => SessionExportToolResultView;
+  pairedWidget?: { surfaceResult: SurfaceResult; surfaceOutput?: string };
   hasNativeImageArtifact?: true;
 };
 
@@ -84,8 +86,13 @@ export function pairSessionExportProcessParts(
     const matching = calls?.filter(({ call }) => matchingToolResult(call, part));
     if (calls && matching?.length === 1) {
       const candidate = matching[0];
-      const paired: PairedToolPart = { kind: 'tool', title: candidate.call.title, call: candidate.call, result: part };
-      if (part.surfaceResult) {
+      const widget = part.pairedWidget;
+      const result = widget && candidate.call.nativeWidgetDispatch &&
+        matchesSurfaceResult(candidate.call.surfaceCall, widget.surfaceResult, part.toolName)
+        ? { ...part, ...widget }
+        : part;
+      const paired: PairedToolPart = { kind: 'tool', title: candidate.call.title, call: candidate.call, result };
+      if (result.surfaceResult) {
         // Keep the card at the native result position, after preceding process rows.
         output[candidate.index] = undefined;
         output.push(paired);

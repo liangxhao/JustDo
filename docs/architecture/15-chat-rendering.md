@@ -254,7 +254,7 @@ Renderer 保留各原生 item 及正文，仅在同 scope 的明确整消息快�
 且没有已知 scope 的旧路径，仍使用原生 text 兜底：只有序号的 assistant 事件不代表
 已有正文。已移除 017 分段恢复补丁，不承诺重现未持久化 thinking 的所有交错顺序。
 
-当前 display-history 的能力缺口、补丁保留依据与移除条件统一见[补丁总账](../../scripts/patches/v2026.10.7/README.md#capability-gaps-and-removal-conditions)。
+当前 display-history 的能力缺口、补丁保留依据与移除条件统一见[补丁总账](../../scripts/patches/v2026.12.6/README.md#保留的能力)。
 
 工具的 `item(kind=tool, phase=update).progressText` 是独立的临时进度，并不保证同时有 `tool.partialResult`；直接更新运行中工具卡。临时进度序号阻止迟到 partial 令显示倒退，同时允许工具终态和缺失 input 补回。最终 Tool result 接管后清除进度，不为每个进度帧轮询历史。
 
@@ -498,7 +498,7 @@ Gateway 投影会裁剪 `sessions_yield` 参数，该工具沿用原生详情读
 原生投影，翻到旧页后才补齐的参数合并到原行，保留历史顺序和阅读位置。
 失败 detail 和 compaction detail 继续受限补取。查询失败应保留已有消息和明确错误，不把 placeholder 当正式空结果永久存入投影。
 
-Gateway 会为原生空失败记录生成带正文的 assistant 显示消息。失败 detail 同时返回原始内容是否为空；Renderer 据此恢复显示副本的失败形态，沿用 Gateway 安全文案并按 run 身份合并失败提示，避免普通助手头像下重复报错。原生记录已有部分正文或工具内容时保留原输出，不按错误文字猜测或清除正文。
+Gateway 对同一 run 的尝试记录与整轮失败回执分别投影。已获原生显示准入的部分正文、工具和附件按原行保留，整轮失败由该 run 的 `run-failed-before-reply` 回执提供。受段终态约束的 commentary 仍按原生准入规则处理。对于 Gateway 仍投影为空失败占位的旧记录，失败 detail 返回原始内容是否为空，Renderer 据此恢复显示副本的失败形态，沿用 Gateway 安全文案并按 run 身份合并提示。
 
 ## 5. Reconciliation 与乐观发送
 
@@ -865,7 +865,7 @@ Thinking／Tool 摘要的读屏名称来自可见的标签和计数，`aria-expa
 
 metadata 投影停留在 Renderer 内存，不引入 Main/Redux transcript 缓存或 SQLite 表。
 
-网页来源同时读取顶层原生工具结果与 Gateway 投影的 `custom` / `openclaw.nested-tool.v1` 记录中的 `toolResult` block，覆盖 tool_call 和 Code Mode 的嵌套执行；外层调度结果即使被截断，也可使用已有的完整嵌套结果。搜索／抓取仅采纳成功且具备原生 externalContent 归属的结果，不采纳工具调用参数、助手/用户消息伪装的结果或任意 custom 记录中的链接；网页正文截断不影响已确认的原网页地址。
+网页来源同时读取顶层原生工具结果与 Gateway 投影的 `custom` / `openclaw.nested-tool.v1` 记录中的 `toolResult` block，覆盖 `dispatch_action` 和 Code Mode 的嵌套执行；外层调度结果即使被截断，也可使用已有的完整嵌套结果。搜索／抓取仅采纳成功且具备原生 externalContent 归属的结果，不采纳工具调用参数、助手/用户消息伪装的结果或任意 custom 记录中的链接；网页正文截断不影响已确认的原网页地址。
 
 browser 来源覆盖内置侧栏浏览器，以及原生隔离、日常 Chrome 和扩展连接。Gateway 公共历史会裁掉任意工具 details，只保留白名单 `browserTab` 路由；Chrome 因此直接读取该路由中的完整 targetId、profile、host/node 身份、HTTP(S) 地址和可用标题，不要求已被裁掉的顶层 targetId。原生路由地址达到 2048 字符裁剪边界且没有完整页面地址证据时不采纳，避免把截短 URL 当成原网页。原始完整结果仍须校验路由与页面地址一致；成功且属于同一 targetId 的原生 `pageState` snapshot 可确认导航后的地址。
 

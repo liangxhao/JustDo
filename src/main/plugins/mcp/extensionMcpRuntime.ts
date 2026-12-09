@@ -12,6 +12,7 @@ const PROBE_PROXY_KEYS = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_prox
 // Use native metadata, ownership and transports without loading plugin entry modules.
 export const EXTENSION_MCP_SCRIPT = String.raw`
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,16 +29,62 @@ const load = async (prefix, name) => {
   throw new Error('Native MCP export unavailable: ' + name);
 };
 const mode = process.env.JUSTDO_EXTENSION_MCP_MODE;
+const configReadOptions = { pluginValidation: 'core-only', observe: false };
+let coldStorageDefaultSource;
+const isUpgradeProjectionIssue = ({ pathSegments, message }) => {
+  if (!Array.isArray(pathSegments)) return false;
+  const location = pathSegments.join('.');
+  // Native core diagnostics group unknown keys on one object. Admit only the
+  // individual retired keys owned by the subsequent application projection.
+  return (message === 'Unrecognized key: "heartbeat"' &&
+      (location === 'agents.defaults' || location === 'agents.entries.main')) ||
+    (message === 'Unrecognized key: "workshop"' && location === 'skills') ||
+    (message === 'Unrecognized key: "allowPromptInjection"' && pathSegments.length === 4 &&
+      pathSegments[0] === 'plugins' && pathSegments[1] === 'entries' && pathSegments[3] === 'hooks');
+};
+const readAuthoredConfig = async () => {
+  if (mode === 'config-sync-data') {
+    try {
+      const { readConfigFileSnapshotForWrite } = await import('openclaw/plugin-sdk/config-mutation');
+      return await readConfigFileSnapshotForWrite(configReadOptions);
+    } catch {
+      // Config metadata can still be read when native write ownership is unavailable.
+    }
+  }
+  const readSnapshot = await load('io.runtime-', 'readConfigFileSnapshot');
+  return { snapshot: await readSnapshot(configReadOptions) };
+};
 const readConfig = async () => {
   if (mode === 'config-sync-data' || mode === 'config-sync-list') {
     // Managed plugin settings are projected after this metadata read.
-    const readSnapshot = await load('io.runtime-', 'readConfigFileSnapshot');
-    const snapshot = await readSnapshot({ pluginValidation: 'core-only', observe: false });
-    if (!snapshot.valid) throw new Error('Invalid core config for MCP metadata');
-    return snapshot.config;
+    const { snapshot, writeOptions } = await readAuthoredConfig();
+    // Upgrade projection owns schema changes. The native reader only publishes
+    // these source views after successfully resolving the authored configuration.
+    const authored = snapshot.authoredConfig;
+    if (!snapshot.valid && (!authored || !snapshot.sourceConfigBeforeMigrations ||
+        !snapshot.issues.length || !snapshot.issues.every(isUpgradeProjectionIssue))) {
+      throw new Error('Could not resolve native config for MCP metadata');
+    }
+    const coldStorage = authored?.session?.maintenance?.coldStorage;
+    const includes = Object.entries(writeOptions?.includeFileHashesForWrite ?? {}).map(([file, sha256]) =>
+      ({ file, target: writeOptions.includeFileTargetsForWrite?.[file], sha256 }));
+    if (authored && typeof snapshot.raw === 'string' && includes.length && includes.every(include => include.target) &&
+        (coldStorage === undefined || (coldStorage && !Object.hasOwn(coldStorage, 'enabled')))) {
+      try {
+        coldStorageDefaultSource = {
+          rootPath: snapshot.path, rootTarget: fs.realpathSync.native(snapshot.path),
+          rootSha256: createHash('sha256').update(snapshot.raw).digest('hex'), includes,
+        };
+      } catch {
+        // The optional projection requires a current resolved source.
+      }
+    }
+    return snapshot.valid ? snapshot.config : snapshot.resolved;
   }
-  const getRuntimeConfig = await load('io.runtime-', 'getRuntimeConfig');
-  return getRuntimeConfig();
+  const { captureRuntimeConfigAsyncReader } = await import(
+    pathToFileURL(path.join(dist, 'plugin-sdk/runtime-config-snapshot.js')).href
+  );
+  return await captureRuntimeConfigAsyncReader()();
 };
 const cfg = await readConfig();
 const resolveWorkspace = await load('control-plane-workspace-', 'resolvePluginControlPlaneWorkspace');
@@ -104,7 +151,10 @@ if (mode === 'package-stdio') {
         servers: Object.fromEntries(owned.map(name => [name, bundle.config.mcpServers[name]])) }] : [];
     });
   };
-  process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(await readBindings()));
+  const bindings = await readBindings();
+  process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(mode === 'config-sync-data'
+    ? { bindings, coldStorageDefaultSource }
+    : { bindings }));
 } else {
   await runServerOperation();
 }

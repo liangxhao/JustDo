@@ -113,13 +113,13 @@ describe('native MCP App admission', () => {
     expect(decodeMcpAppLaunch({ preview })).toBeUndefined();
   });
 
-  it('checks the resolved MCP identity of native tool search results', () => {
+  it.each(['dispatch_action', 'tool_call'])('checks the resolved MCP identity for %s', dispatcher => {
     const envelope = {
       tool: { source: 'mcp', mcp: { serverName: 'demo', toolName: 'show' } },
       result,
     };
     expect(
-      decodeNativeMcpAppResult(JSON.stringify(envelope), 'tool_call', 'dispatcher-call')?.viewId,
+      decodeNativeMcpAppResult(JSON.stringify(envelope), dispatcher, 'dispatcher-call')?.viewId,
     ).toBe(descriptor.viewId);
     expect(
       decodeNativeMcpAppResult(
@@ -127,7 +127,7 @@ describe('native MCP App admission', () => {
           ...envelope,
           tool: { ...envelope.tool, mcp: { serverName: 'other', toolName: 'show' } },
         }),
-        'tool_call',
+        dispatcher,
         'dispatcher-call',
       ),
     ).toBeUndefined();

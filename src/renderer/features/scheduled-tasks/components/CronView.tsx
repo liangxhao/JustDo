@@ -583,6 +583,7 @@ export function TaskDetailsDialog({ job, onClose, onSaveExecutionPermission }: T
   const t = i18nService.t.bind(i18nService);
   const systemPresentation = getKnownSystemTaskPresentation(job);
   const isKnownSystemTask = systemPresentation !== null;
+  const isPluginCommand = job.advancedFeatures?.includes('plugin-command');
   const agents = useSelector((s: RootState) => s.agent.agents);
   const displayName = getTaskDisplayName(job);
   const agentLabel = isMemoryDreamingTask(job)
@@ -590,15 +591,17 @@ export function TaskDetailsDialog({ job, onClose, onSaveExecutionPermission }: T
     : getTaskAgentLabel(job, agents);
   const payloadKind = isKnownSystemTask
     ? t('scheduledTasksManagedBackgroundType')
-    : job.payload.kind === 'agentTurn'
-      ? t('scheduledTasksFormPayloadKindAgentTurn')
-      : job.payload.kind === 'systemEvent'
-        ? t('scheduledTasksFormPayloadKindSystemEvent')
-        : job.payload.kind === 'command'
-          ? t('scheduledTasksPayloadCommand')
-          : job.payload.kind === 'script'
-            ? t('scheduledTasksPayloadScript')
-            : t('scheduledTasksPayloadHeartbeat');
+    : isPluginCommand
+      ? t('cronAdvancedFeaturePluginCommand')
+      : job.payload.kind === 'agentTurn'
+        ? t('scheduledTasksFormPayloadKindAgentTurn')
+        : job.payload.kind === 'systemEvent'
+          ? t('scheduledTasksFormPayloadKindSystemEvent')
+          : job.payload.kind === 'command'
+            ? t('scheduledTasksPayloadCommand')
+            : job.payload.kind === 'script'
+              ? t('scheduledTasksPayloadScript')
+              : t('scheduledTasksPayloadHeartbeat');
   const sessionTarget =
     job.sessionTarget === 'main'
       ? t('cronDetailsSessionMain')
@@ -729,6 +732,10 @@ export function TaskDetailsDialog({ job, onClose, onSaveExecutionPermission }: T
     pacing: t('cronAdvancedFeaturePacing'),
     trigger: t('cronAdvancedFeatureTrigger'),
     'failure-alert': t('cronAdvancedFeatureFailureAlert'),
+    'active-hours': t('cronAdvancedFeatureActiveHours'),
+    'idle-only': t('cronAdvancedFeatureIdleOnly'),
+    'cyber-access-program': t('cronAdvancedFeatureCyberAccessProgram'),
+    'plugin-command': t('cronAdvancedFeaturePluginCommand'),
     'delete-after-run': t('cronAdvancedFeatureDeleteAfterRun'),
     'advanced-delivery': t('cronAdvancedFeatureDelivery'),
     'command-environment': t('cronAdvancedFeatureCommandEnvironment'),
@@ -754,7 +761,7 @@ export function TaskDetailsDialog({ job, onClose, onSaveExecutionPermission }: T
     { label: t('cronDialogSchedule'), value: formatScheduleLabel(job.schedule) },
     ...(triggerOptions ? [{ label: t('cronDetailsTriggerOptions'), value: triggerOptions }] : []),
     { label: t('cronDetailsPayloadType'), value: payloadKind },
-    ...(!isKnownSystemTask && payloadOptions
+    ...(!isKnownSystemTask && !isPluginCommand && payloadOptions
       ? [{ label: t('cronDetailsPayloadOptions'), value: payloadOptions }]
       : []),
     ...(!isKnownSystemTask && advancedFeatures

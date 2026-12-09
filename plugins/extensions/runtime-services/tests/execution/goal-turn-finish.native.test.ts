@@ -96,6 +96,10 @@ const finishId = 'openclaw:runtime-services:finish_goal_turn';
 
 describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-answer finalization', () => {
   let createTools: (ctx: RecordValue) => Tool[];
+  let createCodeModeTools: (ctx: RecordValue) => Tool[];
+  let applyToolSearch: (input: RecordValue) => { tools: Tool[] };
+  let applyCodeMode: (input: RecordValue) => { tools: Tool[] };
+  let withRegistry: <T>(registry: RecordValue, run: () => T) => T;
   let createCatalog: () => { current?: { entries: RecordValue[] } };
   let registerCatalog: (input: RecordValue) => void;
   let setPluginMetadata: (tool: Tool, metadata: RecordValue) => void;
@@ -119,30 +123,40 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
     const repository = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'));
     expect(metadata.version).toBe(repository.openclaw.version.replace(/^v/u, ''));
     createTools = nativeExport('tool-search-', 'createToolSearchTools');
-    createCatalog = nativeExport('tool-search-', 'createToolSearchCatalogRef');
-    registerCatalog = nativeExport('tool-search-', 'registerHeadlessToolSearchCatalog');
+    createCodeModeTools = nativeExport('code-mode-', 'createCodeModeTools');
+    applyToolSearch = nativeExport('tool-search-', 'applyToolSearchCatalog');
+    applyCodeMode = nativeExport('code-mode-', 'applyCodeModeCatalog');
+    withRegistry = nativeExport('gateway-request-scope-', 'withPluginRuntimeRegistryScope');
+    createCatalog = nativeExport('tool-contract-error-', 'createToolSearchCatalogRef');
+    registerCatalog = nativeExport('tool-contract-error-', 'registerHeadlessToolSearchCatalog');
     setPluginMetadata = nativeExport('tool-metadata-', 'setPluginToolMeta');
     createRunner = nativeExport('tool-result-middleware-', 'createAgentToolResultMiddlewareRunner');
-    batchEvidence = nativeExport('builtin-openclaw-', 'resolveSettledToolBatchEvidence');
-    terminalState = nativeExport('builtin-openclaw-', 'resolveEmbeddedRunAttemptTerminalState');
+    batchEvidence = nativeExport('tool-terminal-outcome-', 'resolveSettledToolBatchEvidence');
+    terminalState = nativeExport('tool-terminal-outcome-', 'resolveEmbeddedRunAttemptTerminalState');
     const logger = { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() };
-    ({ subscribeEmbeddedAgentSession: subscribe } = nativeClosure('builtin-openclaw-', ['subscribeEmbeddedAgentSession'], {
+    ({ subscribeEmbeddedAgentSession: subscribe } = nativeClosure('embedded-agent-subscribe-', ['subscribeEmbeddedAgentSession'], {
       embeddedLog: logger, createSubsystemLogger: () => logger,
     }));
-    finalization = nativeClosure('embedded-agent-', ['resolveSettledTurnFinalizationRequest', 'resolveEmbeddedRunTerminal', 'createEmbeddedRunTerminalRetryState'], {
-      'log$3': logger, markEmbeddedRunAuthProfileSuccess: vi.fn(), reportEmbeddedRunSuccessfulAuthBinding: vi.fn(),
-    });
+    finalization = {
+      resolveSettledTurnFinalizationRequest: nativeExport('tool-terminal-outcome-', 'resolveSettledTurnFinalizationRequest'),
+      ...nativeClosure<Omit<typeof finalization, 'resolveSettledTurnFinalizationRequest'>>(
+        'embedded-agent-', ['resolveEmbeddedRunTerminal', 'createEmbeddedRunTerminalRetryState'], {
+          'log$3': logger, markEmbeddedRunAuthProfileSuccess: vi.fn(), reportEmbeddedRunSuccessfulAuthBinding: vi.fn(),
+        },
+      ),
+    };
     classifyFallback = nativeExport('result-fallback-classifier-', 'classifyEmbeddedAgentRunResultForModelFallback');
     isNativeToolError = nativeExport('tool-result-error-', 'isToolResultError');
     entryTerminal = nativeClosure('run-entry-', ['resolveRunEntryTerminalOutcome', 'buildRunEntryTerminal']);
     ({ createAgentCommandLifecycle: createLifecycle } = nativeClosure('agent-command-', ['createAgentCommandLifecycle'], {
       createSubsystemLogger: () => logger, emitAgentEvent: (event: RecordValue) => { lifecycleEvents.push(event); },
     }));
-  });
+  }, 30_000);
 
   function fixture(after: Middleware[] = []) {
     const lifecycle = new AbortController();
     const handlers: Middleware[] = [];
+    const registrations: RecordValue[] = [];
     let factory!: Factory;
     let entry: RecordValue | undefined = { sessionId: identity.sessionId, goal: { ...goal, status: 'active' } };
     const getSessionEntry = vi.fn(() => entry);
@@ -157,7 +171,10 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
       lifecycle: { signal: lifecycle.signal, runInBackgroundContext: (run: () => unknown) => run() },
       runtime: { gateway: { request }, agent: { session: { getSessionEntry, resolveStorePath } } },
       registerTool: (value: Factory) => { factory = value; },
-      registerAgentToolResultMiddleware: (handler: Middleware) => { handlers.push(handler); },
+      registerAgentToolResultMiddleware: (handler: Middleware, scope: RecordValue) => {
+        handlers.push(handler);
+        registrations.push({ handler, runtimes: scope.runtimes, scopes: [scope] });
+      },
     } as unknown as OpenClawPluginApi);
     expect(factory.contextVersion).toBe(2);
     // The public factory has no current runId; only the middleware receives it.
@@ -171,24 +188,32 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
     setPluginMetadata(tool, { pluginId: 'runtime-services', optional: false });
     return { request, tool, getSessionEntry, resolveStorePath, factory, factoryContext,
       setEntry: (next: RecordValue | undefined) => { entry = next; },
+      withNativeMiddleware: <T>(run: () => T) => withRegistry({ agentToolResultMiddlewares: registrations }, run),
       runner: createRunner(identity, [...handlers, ...after]) };
   }
 
-  async function execute(f: ReturnType<typeof fixture>, name: 'direct' | 'tool_call') {
-    const invocationArgs = name === 'direct' ? args : { id: finishId, args };
+  function toolSurface(f: ReturnType<typeof fixture>, mode: 'direct' | 'tool-search' | 'code-mode') {
+    if (mode === 'direct') return [f.tool];
     const catalogRef = createCatalog();
-    registerCatalog({ catalogRef, tools: [f.tool] });
-    expect(catalogRef.current?.entries).toEqual([expect.objectContaining({ id: finishId,
-      source: 'openclaw', sourceName: 'runtime-services', name: finishName })]);
-    const tool = name === 'direct' ? f.tool : createTools({ ...identity, catalogRef }).find(item => item.name === 'tool_call')!;
+    const config = mode === 'tool-search' ? { tools: { toolSearch: { enabled: true } } }
+      : { tools: { codeMode: { enabled: true, executor: 'quickjs' } } };
+    const ctx = { ...identity, catalogRef, config };
+    const controls = (mode === 'tool-search' ? createTools : createCodeModeTools)(ctx);
+    const { tools } = (mode === 'tool-search' ? applyToolSearch : applyCodeMode)({ ...ctx, tools: [...controls, f.tool] });
+    expect(catalogRef.current?.entries).toEqual([]);
+    return tools;
+  }
+
+  async function execute(f: ReturnType<typeof fixture>, mode: 'direct' | 'tool-search' | 'code-mode' = 'direct') {
+    const tool = toolSurface(f, mode).find(item => item.name === finishName)!;
     // The successful native update changes the Goal between model tool batches.
     // Existing same-attempt definitions stay callable without rediscovery.
     f.setEntry({ sessionId: identity.sessionId, goal: { ...goal } });
-    const raw = await tool.execute('native-finish-call', invocationArgs);
+    const raw = await tool.execute('native-finish-call', args);
     expect(raw.terminate).not.toBe(true);
     const before = structuredClone(raw);
     const result = await f.runner.applyToolResultMiddleware({ toolName: tool.name,
-      toolCallId: 'native-finish-call', args: invocationArgs, result: raw });
+      toolCallId: 'native-finish-call', args, result: raw });
     expect(raw).toEqual(before);
     return { tool, raw, result };
   }
@@ -226,7 +251,9 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
       prompt: 'Verify the existing Goal.', timeoutMs: 1000 }, attempt, attemptAssistant: attempt.currentAttemptAssistant,
       terminalState: terminalState({ attempt, assistant: attempt.currentAttemptAssistant }),
       activeErrorContext: { provider: 'openai', model: 'mock-1' }, modelApi: 'openai-responses',
-      prepared: { payloads: [], payloadsWithToolMedia: [], replyDeliveryState: 'missing', reportedModelRef: { provider: 'openai', model: 'mock-1' }, agentMeta },
+      prepared: { payloads: [], payloadsWithToolMedia: [], replyDeliveryState: 'missing',
+        preparedTerminalReply: { terminalReply: { disposition: 'empty' } },
+        reportedModelRef: { provider: 'openai', model: 'mock-1' }, agentMeta },
       replayState: { hadPotentialSideEffects: true, replayInvalid: true }, attemptCompactionCount: 0,
       retryState: finalization.createEmbeddedRunTerminalRetryState(), settledTurnFinalizationOutcome: 'not-attempted',
       sessionPromptState: { activePrompt: { persisted: true, internal: false }, activateInternalPrompt: vi.fn(),
@@ -243,18 +270,13 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
       hasTerminalToolPresentation: false, settledTurnFinalizationAvailable: true });
   }
 
-  test.each(['direct', 'tool_call'] as const)('honors an explicitly authorized %s finish through real native terminal finalization', async name => {
+  test.each(['direct', 'tool-search', 'code-mode'] as const)('honors direct finish on the native %s tool surface through terminal finalization', async mode => {
     const f = fixture();
-    const { tool, result } = await execute(f, name);
+    const { tool, result } = await execute(f, mode);
     expect(result.terminate).toBe(true);
     expect(result.isError).not.toBe(true);
-    const target = name === 'direct' ? result : (result.details as { result: Result }).result;
-    expect(target.details).toMatchObject({ status: 'finished', goalId: goal.id, reply: 'none' });
-    expect(target.terminate).toBe(true);
-    expect(JSON.parse((target.content[0] as { text: string }).text)).toEqual(target.details);
-    if (name === 'tool_call') {
-      expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ result: target });
-    }
+    expect(result.details).toMatchObject({ status: 'finished', goalId: goal.id, reply: 'none' });
+    expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual(result.details);
     expect(f.request).toHaveBeenCalledExactlyOnceWith('sessions.describe',
       { key: identity.sessionKey, agentId: identity.agentId }, { scopes: ['operator.read'], timeoutMs: 1500 });
     expect(f.getSessionEntry).toHaveBeenCalledExactlyOnceWith({ agentId: identity.agentId,
@@ -285,6 +307,31 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
       data: expect.objectContaining({ phase: 'end', executionSettled: true }) })]);
   });
 
+  test('requires the direct finish when a model tries to dispatch it through real Tool Search', async () => {
+    const f = fixture();
+    const dispatch = toolSurface(f, 'tool-search').find(tool => tool.name === 'dispatch_action')!;
+    await expect(f.withNativeMiddleware(() => dispatch.execute('native-call', { id: finishName, args })))
+      .rejects.toThrow(/Call it directly by its declared name/iu);
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  test('keeps direct finish out of real QuickJS Code Mode execution', async () => {
+    const f = fixture();
+    const exec = toolSurface(f, 'code-mode').find(tool => tool.name === 'exec')!;
+    vi.stubEnv('OPENCLAW_BUNDLED_PLUGINS_DIR', path.join(packageRoot!, 'dist', 'extensions'));
+    try {
+      const raw = await f.withNativeMiddleware(() => exec.execute('native-code-mode-call', {
+        code: 'return typeof finish_goal_turn;',
+        awaitResults: true,
+      }));
+      expect(raw.details, JSON.stringify(raw.details)).toMatchObject({ status: 'completed', value: 'undefined' });
+      expect(raw.terminate).not.toBe(true);
+      expect(f.request).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test.each(['unconfirmed', 'failed', 'mixed'] as const)('retains the required final answer for a %s terminal batch', async scenario => {
     const f = fixture();
     const { tool, raw, result } = await execute(f, 'direct');
@@ -293,17 +340,19 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
         : [{ toolName: tool.name, result }, { toolName: 'read', result: { content: [{ type: 'text' as const, text: 'New result' }], details: {} } }];
     const attempt = await attemptFor(results);
     expect(batchEvidence(attempt).intentionalTermination).toBe(false);
-    expect(finalizationRequest(terminalInput(attempt))).toContain('user-visible answer');
+    const prompt = finalizationRequest(terminalInput(attempt));
+    expect(prompt).toContain('Give results, not progress.');
+    if (scenario === 'failed') expect(prompt).toContain('If a tool failed, say so');
   });
 
   test('retains a later middleware failure instead of accepting the earlier finish', async () => {
     const f = fixture([() => { throw new Error('Middleware rejected the result'); }]);
-    const { tool, result } = await execute(f, 'tool_call');
+    const { tool, result } = await execute(f);
     expect(result.terminate).not.toBe(true);
     expect(isNativeToolError(result)).toBe(true);
     const attempt = await attemptFor([{ toolName: tool.name, result }]);
     expect(batchEvidence(attempt).intentionalTermination).toBe(false);
-    expect(finalizationRequest(terminalInput(attempt))).toContain('user-visible answer');
+    expect(finalizationRequest(terminalInput(attempt))).toContain('If a tool failed, say so');
   });
 
   test('preserves an external abort after an authorized finish result', async () => {
@@ -329,7 +378,7 @@ describe.skipIf(!packageRoot)('native explicit Goal turn finish and required-ans
     const catalogRef = createCatalog();
     registerCatalog({ catalogRef, tools: directTools });
     expect(catalogRef.current?.entries).toEqual([]);
-    const call = createTools({ ...identity, catalogRef }).find(tool => tool.name === 'tool_call')!;
+    const call = createTools({ ...identity, catalogRef }).find(tool => tool.name === 'dispatch_action')!;
     await expect(call.execute('hidden-finish-call', { id: finishId, args })).rejects.toThrow(/Unknown tool/iu);
     expect(f.request).not.toHaveBeenCalled();
   });

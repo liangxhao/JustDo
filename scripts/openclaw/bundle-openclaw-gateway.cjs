@@ -137,6 +137,7 @@ const EXTERNAL_PACKAGES = [
   // Native image processing
   'sharp',
   '@img/*',
+  '@resvg/*',
   // Native terminal
   '@lydell/*',
   // Native clipboard
@@ -200,6 +201,7 @@ function createRuntimeImportMetaUrlPlugin(openclawRuntimeDir) {
   const runtimeRootCandidates = runtimeRoots.map(rootPath => ({
     runtimeRoot: rootPath,
     distRoot: path.join(rootPath, 'dist'),
+    fsSafeDist: path.join(rootPath, 'node_modules', '@openclaw', 'fs-safe', 'dist'),
   }));
 
   return {
@@ -207,8 +209,10 @@ function createRuntimeImportMetaUrlPlugin(openclawRuntimeDir) {
     setup(build) {
       build.onLoad({ filter: /\.[cm]?js$/ }, args => {
         const filePath = path.resolve(args.path);
-        const matchedRoot = runtimeRootCandidates.find(({ distRoot }) =>
-          isPathInside(distRoot, filePath),
+        const matchedRoot = runtimeRootCandidates.find(({ distRoot, fsSafeDist }) =>
+          isPathInside(distRoot, filePath) ||
+          ['archive-tar-wasm.js', 'watch-io.js', 'windows-security-command.js', 'windows-security-helper.js']
+            .some(owner => filePath === path.join(fsSafeDist, owner)),
         );
         if (!matchedRoot) {
           return null;
@@ -221,9 +225,12 @@ function createRuntimeImportMetaUrlPlugin(openclawRuntimeDir) {
 
         const runtimeRelativePath = `./${toPosixPath(path.relative(matchedRoot.runtimeRoot, filePath))}`;
         const replacement = `new URL(${JSON.stringify(runtimeRelativePath)}, import.meta.url).href`;
-        let contents = source;
-
-        contents = rewriteRuntimeWorkerImportMetaUrls(contents, replacement);
+        // The published config reader uses its own URL for its imported chunk,
+        // the candidate working directory and the subprocess entrypoint.
+        const sourceWithConfigReaderUrl = runtimeRelativePath === './dist/io.runtime.js'
+          ? source.replace(/\bimport\.meta\.url\b/g, replacement)
+          : source;
+        let contents = rewriteRuntimeWorkerImportMetaUrls(sourceWithConfigReaderUrl, replacement);
         contents = contents.replace(
           /importRuntimeModule\(\s*import\.meta\.url\s*,\s*SUBAGENT_REGISTRY_RUNTIME_SPEC\s*\)/g,
           `importRuntimeModule(${replacement}, SUBAGENT_REGISTRY_RUNTIME_SPEC)`,

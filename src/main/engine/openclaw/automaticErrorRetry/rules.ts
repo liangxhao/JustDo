@@ -3,7 +3,6 @@ interface AutomaticErrorRetryRule {
   readonly fixedPrompt: string;
 }
 
-export const REPEATED_TOOL_ERROR_CODE = 'openclaw_repeated_tool_error';
 export const CONTEXT_OVERFLOW_ERROR_CODE = 'context_overflow';
 export const SESSION_READER_FAILURE_CODE = 'session_reader_not_current';
 export const SESSION_READER_RETRY_RULE_ID = 'session-reader-not-current';
@@ -18,15 +17,6 @@ const CONTINUE_SAVED_INPUT_PROMPT = [
 ].join(' ');
 
 export const AUTOMATIC_ERROR_RETRY_RULES: ReadonlyMap<string, AutomaticErrorRetryRule> = new Map([
-  [REPEATED_TOOL_ERROR_CODE, {
-    id: 'repeated-tool-error',
-    fixedPrompt: [
-      'The previous tool action repeatedly returned the same error.',
-      'Do not repeat the failed call unchanged. Review the existing tool results, correct the arguments or choose another currently available method, and continue the original task.',
-      'If you cannot continue, explain what is complete, what remains, and the blocker.',
-      'Do not assume the failed operation had no side effects. Work on the original task without repeating this feedback.',
-    ].join(' '),
-  }],
   [CONTEXT_OVERFLOW_ERROR_CODE, {
     id: 'context-overflow',
     fixedPrompt: [

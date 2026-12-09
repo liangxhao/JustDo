@@ -70,7 +70,7 @@ Builder 显式 npmRebuild=false，是因为项目自己准备 SQLite，node-pty 
 
 现行安装脚本将各平台冻结包写入 `vendor/openclaw-runtime/<target>/`，再同步开发及打包消费的 `current/`；EngineManager 在开发环境从该 `current/` 定位运行包，安装版从安装资源的既有 `cfmind/` 目录读取。`build/runtimes/` 承载 MinGit、Python、本地语音等准备产物，不表示 OpenClaw 的既有供应链已迁移到该目录。应按安装脚本、打包 hook 和 Manager 的实际映射核验最终包。
 
-安装阶段同时准备并复制目标平台的完整 Node 分发包到 runtime 的 `node-runtime/`，不借用目标机器的系统 Node，也不在首次启动下载。必须对最终 bundle 验证能力，不能只验证邻近源码仓库。当前补丁职责、依赖和上游删除条件只维护在[版本目录](../../scripts/patches/v2026.10.7/README.md)。
+安装阶段同时准备并复制目标平台的完整 Node 分发包到 runtime 的 `node-runtime/`，不借用目标机器的系统 Node，也不在首次启动下载。必须对最终 bundle 验证能力，不能只验证邻近源码仓库。当前补丁职责、依赖和上游删除条件只维护在[版本目录](../../scripts/patches/v2026.12.6/README.md)。
 
 ## 6. 平台资源和安装器
 

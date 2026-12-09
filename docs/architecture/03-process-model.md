@@ -552,13 +552,14 @@ Gateway 进程丢失时显示本地化提示，不创建替代进程，不自动
 PTY。附着失败会提示终端不可用，需要用户新开标签，不会自动创建替代终端。
 
 当前原生接口缺少指定工程目录/PowerShell 参数和明确结束已共享 PTY的能力，
-由当前版本的[共享终端补丁](../../scripts/patches/v2026.10.7/020-shared-terminal-launch.cjs)补齐 operator.admin 的 launch 和 terminate 参数。沙箱全隔离
+由当前版本的[共享终端补丁](../../scripts/patches/v2026.12.6/020-shared-terminal-launch.cjs)补齐 operator.admin 的 launch 和 terminate 参数。沙箱全隔离
 会话仍由原生终端策略拒绝，不通过主进程另建宿主终端绕过它。构建契约见
-[运行时补丁总账](../../scripts/patches/v2026.10.7/README.md)。
+[运行时补丁总账](../../scripts/patches/v2026.12.6/README.md)。
 
-新操作终端的欢迎句由[终端品牌补丁](../../scripts/patches/v2026.10.7/021-terminal-product-banner.cjs)在构建时读取 `package.json.productName`，显示
-`Welcome to the <productName>.` 并去掉原生龙虾 ASCII 图。软件图标缩成紧凑字符图后
-辨识度不足，因此仅保留欢迎句及原有主题色、换行；原生缓冲区播种与偏移不变。
+新操作终端的欢迎句由 Main 转发给桌面界面时生成，使用应用语言和
+`package.json.productName`。只有从原生偏移零开始且包含完整 OpenClaw 欢迎块的输出
+会替换为简洁的欢迎句。首个实时帧和 `terminal.attach` 回放都使用这一显示规则，
+保留相邻的 Shell 输出、主题色和换行。原生 Gateway 按原始内容和偏移管理缓冲区。
 
 ### 多个终端的选择歧义
 

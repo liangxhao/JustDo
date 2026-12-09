@@ -33,7 +33,7 @@ const {
   ) => void;
 };
 
-test('omits the standalone deployment bundle while retaining every local Worker and knowledge file', () => {
+test('omits deployment bundles and local compile caches while retaining Workers and knowledge', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-worker-packaging-'));
   const runtime = path.join(root, 'runtime');
   const workers = [
@@ -46,6 +46,7 @@ test('omits the standalone deployment bundle while retaining every local Worker 
   try {
     for (const file of [
       ...workers,
+      '.compile-cache/node-v24/cache-entry',
       'gateway.asar',
       'gateway-bundle.mjs',
       'dist/worker-artifacts/bundle.tar.gz',
@@ -61,6 +62,7 @@ test('omits the standalone deployment bundle while retaining every local Worker 
     packMultipleSources([{ dir: runtime, prefix: 'cfmind', exclude: PACKAGED_RUNTIME_EXCLUDES }], archive);
     const entries = new Set<string>();
     listTar({ file: archive, sync: true, onReadEntry: entry => entries.add(entry.path.replaceAll('\\', '/')) });
+    expect([...entries].some(entry => /^cfmind\/\.compile-cache(?:\/|$)/.test(entry))).toBe(false);
     expect([...entries].some(entry => /^cfmind\/dist\/worker-artifacts(?:\/|$)/.test(entry))).toBe(false);
     expect(entries.has('cfmind/gateway.asar')).toBe(false);
     for (const file of [...workers, 'gateway-bundle.mjs', 'docs/worker-artifacts/README.md', 'skills/example/SKILL.md', 'LICENSE'])

@@ -834,7 +834,8 @@ describe('managed worktree bridge', () => {
     registerOpenClawEngineHandlers({
       ensureEngineRunning: vi.fn(),
       runConfigMutationExclusive: operation => operation(),
-      getCoworkStore: () => ({ listSessions: () => [] }) as never,
+      getCoworkStore: () =>
+        ({ listSessionDirectory: () => [{ cwd: '/tmp/tree-10' }] }) as never,
       getManager: () =>
         ({ onSessionMigrationProgress: vi.fn() }) as unknown as OpenClawEngineManager,
       requestGateway: requestGateway as <T>(method: string, params?: unknown) => Promise<T>,
@@ -870,11 +871,11 @@ describe('managed worktree bridge', () => {
         runConfigMutationExclusive: operation => operation(),
         getCoworkStore: () =>
           ({
-            listSessions: () => [{ id: 'child' }],
-            getSession: () => ({
+            listSessionDirectory: () => [{
+              id: 'child',
               ...(kind === 'native' ? { nativeSessionKey: 'agent:main:subagent:child' } : {}),
               cwd: kind === 'nested' ? '/tmp/tree-1/packages/api' : '/tmp/tree-1',
-            }),
+            }],
           }) as never,
         requestGateway: requestGateway as <T>(method: string, params?: unknown) => Promise<T>,
         reconnectGatewayClient: vi.fn(),

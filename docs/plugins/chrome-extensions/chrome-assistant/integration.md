@@ -10,6 +10,8 @@
 
 组装以锁定的上游源码为基线，验证源码快照后叠加产品界面和协议客户端，写入应用显示名称与固定公钥。发布时使用协议匹配的桌面应用、Native Host 和扩展。版本协商及方法范围见[宿主接入要求](protocol-contract.md)和[兼容性](protocol/compatibility.md)。
 
+扩展 2.5.1 的 relay 基线来自 OpenClaw v2026.12.6。用户可在 Chrome 扩展管理页重新加载解压版扩展，沿用原扩展 ID、Native Messaging 协议、已有配对和 Tab Access 设置。
+
 ## 源码入口
 
 | 负责的部分                                        | 仓库路径                                                           |

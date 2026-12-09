@@ -13,7 +13,9 @@ vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
   // This unit verifies composition and metadata; the prepared-host probe owns native matcher/tool behavior.
   toolPolicy: { createToolPolicyMatcher: () => () => true },
 }));
+vi.mock('openclaw/plugin-sdk/agent-runtime', () => ({ resolveDefaultModelForAgent: vi.fn() }));
 
+import { resolveDefaultModelForAgent } from 'openclaw/plugin-sdk/agent-runtime';
 import { patchSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { prepareDiscussionMemberExecution, prepareFrozenBuiltinDiscussionMemberExecution, resolveDiscussionExecution } from '../../discussion/discussion-member-execution';
@@ -112,6 +114,18 @@ it('uses the exact model returned by the discussion qualification request', asyn
   expect(f.request.mock.calls).toEqual([
     ['acpx.agentRuntimes.resolve', choice.selection, expect.anything()],
   ]);
+});
+
+it('reports an invalid discussion selection when OpenClaw has no configured default model', async () => {
+  const f = fixture();
+  vi.mocked(resolveDefaultModelForAgent).mockReturnValueOnce(undefined);
+
+  await expect(resolveDiscussionExecution(f.api as never, {
+    agentId: 'member',
+    selection: { runtimeId: 'openclaw', model: { kind: 'runtime-default' } },
+    permissionMode: 'full',
+  })).rejects.toThrow('teamExecutionSelectionInvalid');
+  expect(f.request).not.toHaveBeenCalled();
 });
 
 it('rejects a guarded external discussion before querying the runtime owner', async () => {

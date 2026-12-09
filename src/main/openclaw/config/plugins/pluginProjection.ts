@@ -7,12 +7,13 @@ import { EXTERNAL_AGENT_CATALOG } from '../../../../shared/integrations/external
 import { type ExternalAgentSettings } from '../../../../shared/integrations/externalAgents';
 import { normalizeOpenClawPluginPolicyId, OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
 import { LOCAL_TTS_PROVIDER_ID } from '../../../../shared/speech/localTts';
+import { t } from '../../../core/i18n';
 import {
   buildBundledExtensionEntries,
   bundledOpenClawExtensions,
 } from '../../../plugins/extensions';
 import type { McpServerRecord } from '../../../plugins/mcp';
-import { isRecord } from '../configShape';
+import { isRecord, ownsConfigInclude } from '../configShape';
 import {
   inspectBundledPluginSources,
   isUserToggleableBundledPlugin,
@@ -21,6 +22,39 @@ import {
 import { buildManagedAcpxPluginEntry } from './mcpProjection';
 
 export const RESERVED_PLUGIN_SLOT_VALUES = new Set(['legacy', 'none']);
+
+export class LegacyPluginPromptPermissionError extends Error {}
+
+/** Canonicalize the old persisted grant before applying the current plugin policy. */
+export function migrateLegacyPluginPromptPermissions(config: Record<string, unknown>): Record<string, unknown> {
+  const plugins = isRecord(config.plugins) ? config.plugins : undefined;
+  if (!plugins || !isRecord(plugins.entries)) return config;
+
+  const entries = { ...plugins.entries };
+  let changed = false;
+  for (const [id, entry] of Object.entries(plugins.entries)) {
+    if (!isRecord(entry) || !isRecord(entry.hooks) || !Object.hasOwn(entry.hooks, 'allowPromptInjection')) {
+      continue;
+    }
+    const pluginId = id.replace(/[\r\n]/g, ' ');
+    if ([config, plugins, plugins.entries, entry, entry.hooks].some(ownsConfigInclude)) {
+      throw new LegacyPluginPromptPermissionError(t('legacyPluginPromptPermissionIncluded', { pluginId }));
+    }
+    const { allowPromptInjection: previous, ...hooks } = entry.hooks;
+    if (
+      typeof previous !== 'boolean' ||
+      (Object.hasOwn(hooks, 'allowPromptModification') && hooks.allowPromptModification !== previous)
+    ) {
+      throw new LegacyPluginPromptPermissionError(
+        t('legacyPluginPromptPermissionInvalid', { pluginId }),
+      );
+    }
+    entries[id] = { ...entry, hooks: { ...hooks, allowPromptModification: previous } };
+    changed = true;
+  }
+
+  return changed ? { ...config, plugins: { ...plugins, entries } } : config;
+}
 
 export const removeUnavailableOpenClawPluginRegistrations = (
   plugins: Record<string, unknown>,
@@ -271,13 +305,63 @@ export const mergeOpenClawSkillConfig = (
       };
     }
   }
-  const workshop = isRecord(mergedSkills.workshop) ? { ...mergedSkills.workshop } : {};
-  const autonomous = isRecord(workshop.autonomous) ? workshop.autonomous : {};
-  mergedSkills.workshop = {
-    ...workshop,
-    autonomous: { ...autonomous, mode: autonomous.mode ?? 'off' },
-  };
   return mergedSkills;
+};
+
+/** Project Workshop settings to the native plugin before the app publishes its authored config. */
+export const projectManagedSkillWorkshopConfig = (
+  config: Record<string, unknown>,
+  isAvailable: (id: string) => boolean,
+): Record<string, unknown> => {
+  const id = OpenClawExtensionId.SKILL_WORKSHOP;
+  if (!isAvailable(id)) return config;
+
+  const skills = isRecord(config.skills) ? { ...config.skills } : {};
+  const legacy = isRecord(skills.workshop) ? skills.workshop : {};
+  const legacyAutonomous = isRecord(legacy.autonomous) ? legacy.autonomous : {};
+  delete skills.workshop;
+
+  const meta = isRecord(config.meta) ? config.meta : {};
+  const migrations = isRecord(meta.migrations) ? meta.migrations : {};
+  const currentPolicy = migrations.skillWorkshopPlugin === true;
+  const plugins = isRecord(config.plugins) ? config.plugins : {};
+  const isWorkshopId = (value: unknown) =>
+    typeof value === 'string' && normalizeOpenClawPluginPolicyId(value) === id;
+  const entries = isRecord(plugins.entries) ? { ...plugins.entries } : {};
+  // Native Doctor drops policy written while Workshop lived in core and accepts it after this marker.
+  if (!currentPolicy) Object.keys(entries).filter(isWorkshopId).forEach(key => delete entries[key]);
+  const entryId = Object.keys(entries).find(isWorkshopId) ?? id;
+  const entry = isRecord(entries[entryId]) ? entries[entryId] : {};
+  const previous = isRecord(entry.config) ? entry.config : {};
+  const autonomous = isRecord(previous.autonomous) ? previous.autonomous : {};
+  const mode = legacyAutonomous.mode ??
+    (typeof legacyAutonomous.enabled === 'boolean' ? (legacyAutonomous.enabled ? 'propose' : 'off') : 'off');
+  entries[entryId] = {
+    ...entry,
+    config: {
+      ...(legacy.maxSkillBytes !== undefined ? { maxSkillBytes: legacy.maxSkillBytes } : {}),
+      ...previous,
+      autonomous: {
+        ...(legacyAutonomous.channelNotices !== undefined
+          ? { channelNotices: legacyAutonomous.channelNotices } : {}),
+        mode,
+        ...autonomous,
+      },
+    },
+  };
+  return {
+    ...config,
+    ...(isRecord(config.skills) ? { skills } : {}),
+    plugins: {
+      ...plugins,
+      ...(!currentPolicy && Array.isArray(plugins.allow) && plugins.allow.length > 0 && !plugins.allow.some(isWorkshopId)
+        ? { allow: [...plugins.allow, id] } : {}),
+      ...(!currentPolicy && Array.isArray(plugins.deny)
+        ? { deny: plugins.deny.filter(value => !isWorkshopId(value)) } : {}),
+      entries,
+    },
+    meta: { ...meta, migrations: { ...migrations, skillWorkshopPlugin: true } },
+  };
 };
 
 export const buildDefaultOpenClawPluginEntries = (

@@ -69,7 +69,7 @@ JSON、任务结构、批量字段、阶段配置或依赖校验失败时，在�
 
 “全局”指同一个 Gateway 实例中所有 Swarm Workflow 工作流的执行项预算，不宣称控制系统全部助手。原生执行容量与工具权限继续生效。首版使用已有 before_tool_call hook，按插件拥有的叶子会话及当前 run/attempt 阻止 sessions_spawn、sessions_send、openclaw、automations 和其他流程/协作控制入口。
 
-已核对 Code Mode agents.run/tool_call 最终经过相同执行 hook；拒绝发生在真实工具执行前，不只写提示词，不必另加 toolsDeny patch。
+直接调用、Tool Search `dispatch_action` 和 Code Mode 中的目标工具最终经过同一原生执行钩子，在实际调用前执行限制。
 
 这限制原生受管理的跨会话派发，不将主机脚本、外部服务及第三方插件私自调用的模型算入或保证控制。预算精确定义为数据项/阶段执行槽位；不能称全系统所有 Agent 总数上限。新派发入口接入时更新准入测试。纠错叶子已有无执行工具限制继续保留。
 
@@ -169,7 +169,7 @@ stateDir 内的工作流业务状态写入，不授予向用户项目写报告�
 
 ### 结果索引与上下文预算
 
-100 份报告全文和 100 个完整摘要不注入一次提示。单项摘要最多 512 字符，索引每页最多 20 项、原始投影最多 32 KiB；进一步按原生 tool_call 的 details/content 重复包装和缩进计算，取 UTF-8 字节数与保守原生字符权重的较大值。单项提交传输上限为 12,000；结果读取由普通插件观察原生 model_call_started.contextTokenBudget，取当前原生尝试的已观测额度一半并限于 12,000。按 session/run/trace/尝试 span 关联，模型事件 trace.parentSpanId 必须匹配本次 before_tool_call 的 trace.spanId；迟到旧尝试不能污染当前额度，同一尝试的迟到事件不扩大已收窄额度，缺失或不匹配时回退 2000 成本单位。不依赖 before_prompt_build 的补丁字段或模型标称窗口。批次页按最终 metadata 与游标计算完整包装大小，避免固定预留量误拒可读小页。超出时减少条目并返回游标，避免原生截断导致游标丢失。
+100 份报告全文和 100 个完整摘要不注入一次提示。单项摘要最多 512 字符，索引每页最多 20 项、原始投影最多 32 KiB。直接调用和 Tool Search 调用都向模型交付目标工具的紧凑 JSON 文本；按最终字段及游标计算 UTF-8 字节数与保守原生字符权重，取两者较大值。单项提交传输上限为 12,000；结果读取由普通插件观察原生 model_call_started.contextTokenBudget，取当前原生尝试的已观测额度一半并限于 12,000。按 session/run/trace/尝试 span 关联，模型事件 trace.parentSpanId 必须匹配本次 before_tool_call 的 trace.spanId；迟到旧尝试不能污染当前额度，同一尝试的迟到事件不扩大已收窄额度，缺失或不匹配时回退 2000 成本单位。不依赖 before_prompt_build 的补丁字段或模型标称窗口。超出时减少条目并返回游标，避免原生截断导致游标丢失。
 
 单项提交受最大传输预算约束；单条完整索引仍超过页限制时明确拒绝读取，提示缩短路径、减少引用或发布紧凑产物清单，不返回截断 JSON。阶段任务封套最多 24 KiB；普通阶段长结果通过 nodeId 动态分页，每段最多 2048 个 UTF-16 单位且不拆代理对。批次查询重查实际输入与产物 hash，损坏则拒绝，不能以模型填写的 hash 当服务核验。
 

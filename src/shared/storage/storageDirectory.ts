@@ -1,4 +1,5 @@
 export const UPGRADE_BACKUP_DIRECTORY = 'backups';
+export const STORAGE_MEDIA_PATH = ['openclaw', 'state', 'media'] as const;
 
 export const StorageDirectoryIpc = {
   Info: 'storage:directory:info',

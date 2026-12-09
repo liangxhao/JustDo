@@ -99,51 +99,67 @@ export async function persistTerminalGoalSnapshot(
   this: RuntimeGoalOperationsContext,
   snapshot: GoalExecutionSnapshot,
 ): Promise<void> {
+  if (!snapshot.goalId && !snapshot.runId) return;
   const generation = this.gatewayClientGeneration;
   const session = this.store.getSession(snapshot.sessionId);
   const client = this.gatewayClient;
-  let canonicalGoal: SessionGoal | null = null;
-  if (session && client) {
-    const candidateKeys = [
-      ...this.getSessionKeysForSession(snapshot.sessionId),
-      buildManagedSessionKey(snapshot.sessionId, session.agentId || DEFAULT_MANAGED_AGENT_ID),
-      buildManagedSessionKey(snapshot.sessionId, DEFAULT_MANAGED_AGENT_ID),
-    ];
-    for (const delayMs of [0, 100, 250, 500, 1_000] as const) {
-      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
-      if (generation !== this.gatewayClientGeneration || this.gatewayClient !== client) return;
-      for (const candidateKey of new Set(candidateKeys)) {
-        try {
-          const result = await client.request<{ session?: { goal?: unknown } | null }>(
-            'sessions.describe',
-            { key: candidateKey },
-          );
-          const goal = normalizeSessionGoal(result.session?.goal);
-          if (goal) canonicalGoal = goal;
-        } catch {
-          // A later retry or reconnect recovery can converge the snapshot.
-        }
-        if (canonicalGoal) break;
+  if (!session || !client) return;
+  const binding = goalMutationBinding(session);
+  const boundKey = session.historyBinding?.sessionKey || session.nativeSessionKey;
+  const turn = this.activeTurns.get(snapshot.sessionId);
+  const activeTurn = turn?.runId === snapshot.runId ? turn : undefined;
+  const nativeSessionId = session.historyBinding?.nativeSessionId ?? activeTurn?.gatewaySessionId;
+  const candidateKeys = new Set(boundKey ? [boundKey] : [
+    ...this.getSessionKeysForSession(snapshot.sessionId),
+    buildManagedSessionKey(snapshot.sessionId, DEFAULT_MANAGED_AGENT_ID),
+  ]);
+  const isCurrent = () =>
+    this.gatewayClient === client && this.gatewayClientGeneration === generation &&
+      this.goalContinuationCoordinator.getSnapshot(snapshot.sessionId) === snapshot &&
+      goalMutationBinding(this.store.getSession(snapshot.sessionId)) === binding;
+
+  for (const delayMs of [0, 100, 250, 500, 1_000] as const) {
+    if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+    if (!isCurrent()) return;
+    for (const candidateKey of candidateKeys) {
+      try {
+        const { session: row } = await client.request<{ session?: Record<string, unknown> | null }>(
+          'sessions.describe',
+          { key: candidateKey },
+        );
+        if (!isCurrent()) return;
+        if (
+          !row || row.key !== candidateKey || typeof row.sessionId !== 'string' ||
+          !row.sessionId.trim() || (nativeSessionId && row.sessionId !== nativeSessionId)
+        ) continue;
+        const goal = normalizeSessionGoal(row.goal);
+        if (!goal || !goalMatchesTerminalPhase(goal, snapshot.phase)) continue;
+        const sameRun = snapshot.runId !== undefined && row.lastRunId === snapshot.runId;
+        if (goal.id !== snapshot.goalId && !sameRun) continue;
+        this.goalContinuationCoordinator.restoreSnapshot({
+          ...snapshot, goalId: goal.id, identityPending: false,
+        });
+        return;
+      } catch {
+        // A later retry or reconnect recovery can converge the snapshot.
+        if (!isCurrent()) return;
       }
     }
   }
-  const current = this.goalContinuationCoordinator.getSnapshot(snapshot.sessionId);
-  if (
-    current?.phase !== snapshot.phase ||
-    current.runId !== snapshot.runId ||
-    current.updatedAt !== snapshot.updatedAt
-  ) {
-    return;
-  }
-  const persisted = {
-    ...snapshot,
-    ...(canonicalGoal ? { goalId: canonicalGoal.id } : {}),
-    identityPending: !canonicalGoal,
-  };
-  if (persisted.goalId !== snapshot.goalId || persisted.identityPending !== true) {
-    this.goalContinuationCoordinator.restoreSnapshot(persisted);
-  } else {
-    this.store.setGoalExecutionSnapshot?.(persisted);
+}
+
+function goalMatchesTerminalPhase(goal: SessionGoal, phase: GoalExecutionPhase): boolean {
+  switch (phase) {
+    case GoalExecutionPhase.AwaitingConfirmation:
+      return goal.status === SessionGoalStatus.Complete;
+    case GoalExecutionPhase.AwaitingInput:
+      return goal.status === SessionGoalStatus.Blocked ||
+        goal.status === SessionGoalStatus.UsageLimited ||
+        goal.status === SessionGoalStatus.BudgetLimited;
+    case GoalExecutionPhase.Stopped:
+      return goal.status === SessionGoalStatus.Active || goal.status === SessionGoalStatus.Paused;
+    default:
+      return false;
   }
 }
 
@@ -602,8 +618,9 @@ export async function recoverActiveGoals(
       return;
     }
     const client = this.gatewayClient;
-    const nextPageIsCurrent = () =>
-      this.gatewayClient === client && this.gatewayClientGeneration === generation &&
+    const isClientCurrent = () =>
+      this.gatewayClient === client && this.gatewayClientGeneration === generation;
+    const nextPageIsCurrent = () => isClientCurrent() &&
       this.runtimeSessionSnapshotGeneration === snapshotGeneration;
     let nextOffset = runtimeSnapshot.nextOffset;
     let keysWithoutGoal: ReadonlyMap<string, boolean> | undefined;
@@ -614,7 +631,7 @@ export async function recoverActiveGoals(
         .filter(([key]) => Boolean(key)),
     );
     for (const session of managedSessions) {
-      if (generation !== this.gatewayClientGeneration || !this.gatewayClient) return;
+      if (!isClientCurrent()) return;
       const decisionEpoch = decisionEpochs.get(session.id);
       if (this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch) continue;
       const managedKey = buildManagedSessionKey(session.id, session.agentId || DEFAULT_MANAGED_AGENT_ID);
@@ -624,7 +641,8 @@ export async function recoverActiveGoals(
         buildManagedSessionKey(session.id, DEFAULT_MANAGED_AGENT_ID),
       ];
       for (const candidateKey of new Set(candidateKeys)) {
-        let result: { session?: { key?: string; goal?: unknown } | null };
+        let result: { session?: (Record<string, unknown> & { key?: string }) | null };
+        let pointReadGeneration: number | undefined;
         const listedSession = runtimeRowsByKey.get(candidateKey);
         if (listedSession) {
           result = { session: listedSession };
@@ -635,7 +653,8 @@ export async function recoverActiveGoals(
           const useNextPage = !session.external && candidateKey === managedKey;
           if (useNextPage && keysWithoutGoal?.get(candidateKey) && nextPageIsCurrent()) continue;
           try {
-            const pending = this.gatewayClient.request<typeof result>('sessions.describe', {
+            pointReadGeneration = this.runtimeSessionSnapshotGeneration;
+            const pending = client.request<typeof result>('sessions.describe', {
               key: candidateKey,
             });
             if (useNextPage && nextOffset !== undefined && nextPageIsCurrent()) {
@@ -659,7 +678,7 @@ export async function recoverActiveGoals(
             continue;
           }
         }
-        if (generation !== this.gatewayClientGeneration || !this.gatewayClient) return;
+        if (!isClientCurrent()) return;
         if (this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch) break;
         if (!result.session || !isRecord(result.session.goal)) continue;
         if (result.session.goal.status !== SessionGoalStatus.Active) continue;
@@ -669,27 +688,37 @@ export async function recoverActiveGoals(
         const continuationTurns = normalizeSessionGoal(result.session.goal)?.continuationTurns ?? 0;
         const sessionKey = result.session.key?.trim() || candidateKey;
         this.rememberSessionKey(session.id, sessionKey);
-        if (this.manuallyStoppedSessions.has(session.id) ||
-          this.activeTurns.get(session.id)?.stopRequested) break;
-        if (this.isSessionActive(session.id) && !this.activeTurns.has(session.id)) break;
+        const manuallyStopped = this.manuallyStoppedSessions.has(session.id);
+        const activeTurn = this.activeTurns.get(session.id);
+        if (activeTurn?.stopRequested || (this.isSessionActive(session.id) && !activeTurn)) break;
         const persistedExecution = this.store.getGoalExecutionSnapshot?.(session.id) ?? null;
+        const goalCreatedAt = result.session.goal.createdAt;
+        let staleUnboundExecution: GoalExecutionSnapshot | undefined;
         if (
           persistedExecution &&
-          (persistedExecution.identityPending === true || persistedExecution.goalId === goalId) &&
           (persistedExecution.phase === GoalExecutionPhase.AwaitingConfirmation ||
             persistedExecution.phase === GoalExecutionPhase.AwaitingInput ||
             persistedExecution.phase === GoalExecutionPhase.Stopped)
         ) {
-          this.goalContinuationCoordinator.restoreSnapshot({
-            ...persistedExecution,
-            goalId,
-            identityPending: false,
-          });
-          break;
+          if (persistedExecution.goalId === goalId) {
+            if (!manuallyStopped) {
+              this.goalContinuationCoordinator.restoreSnapshot({
+                ...persistedExecution,
+                identityPending: false,
+              });
+            }
+            break;
+          }
+          if (persistedExecution.identityPending && !persistedExecution.goalId) {
+            if (typeof goalCreatedAt !== 'number' || !Number.isFinite(goalCreatedAt) ||
+                goalCreatedAt <= persistedExecution.updatedAt) break;
+            staleUnboundExecution = persistedExecution;
+          }
         }
-        const activeTurn = this.activeTurns.get(session.id);
+        if (manuallyStopped && !staleUnboundExecution) break;
         const runtimeRow = runtimeRowsByKey.get(sessionKey);
         if (activeTurn || runtimeRow?.hasActiveRun === true) {
+          if (staleUnboundExecution) break;
           const runId = activeTurn ? activeTurn.runId : this.runtimeRowString(runtimeRow?.runId);
           this.goalIdsActivatedThisApp.add(`${session.id}:${goalId}`);
           const current = this.goalContinuationCoordinator.getSnapshot(session.id);
@@ -703,44 +732,78 @@ export async function recoverActiveGoals(
         // A user turn can pass readiness before chat.send has established
         // activeTurns. Do not auto-continue an older Goal in that window.
         if (this.goalSessionsActivatingThisApp.has(session.id)) break;
-        const goalCreatedAt = result.session.goal.createdAt;
         const belongsToPriorApp =
           options.stopGoalsCreatedBeforeMs !== undefined &&
           !this.goalIdsActivatedThisApp.has(`${session.id}:${goalId}`) &&
           (typeof goalCreatedAt !== 'number' ||
             !Number.isFinite(goalCreatedAt) ||
             goalCreatedAt < options.stopGoalsCreatedBeforeMs);
-        if (belongsToPriorApp) {
-          this.goalContinuationCoordinator.restoreSnapshot({
-            sessionId: session.id,
-            goalId,
-            phase: GoalExecutionPhase.Stopped,
-            continuationCount: persistedExecution?.continuationCount ?? 0,
-            updatedAt: Date.now(),
-          });
+        const startupStop: GoalExecutionSnapshot | null = belongsToPriorApp ? {
+          sessionId: session.id,
+          goalId,
+          phase: GoalExecutionPhase.Stopped,
+          continuationCount: persistedExecution?.continuationCount ?? 0,
+          updatedAt: Date.now(),
+        } : null;
+        if (startupStop && !staleUnboundExecution) {
+          this.goalContinuationCoordinator.restoreSnapshot(startupStop);
           break;
         }
         // Child activity and idle rows cannot establish a settled main run or
         // authorize a new one. Read the native continuation owner and receipt.
-        const described = await this.gatewayClient.request<{
+        const observed = result.session;
+        const canReusePointRead = pointReadGeneration === this.runtimeSessionSnapshotGeneration &&
+          observed.key === candidateKey &&
+          typeof observed.sessionId === 'string' && Boolean(observed.sessionId.trim()) &&
+          typeof observed.lifecycleRevision === 'string' && Boolean(observed.lifecycleRevision.trim());
+        const source = staleUnboundExecution ? this.store.getSession(session.id) : null;
+        const binding = goalMutationBinding(source);
+        const describeGeneration = this.runtimeSessionSnapshotGeneration;
+        const described = canReusePointRead ? observed : (await client.request<{
           session?: Record<string, unknown> | null;
-        }>('sessions.describe', { key: sessionKey });
-        if (generation !== this.gatewayClientGeneration || !this.gatewayClient) return;
+        }>('sessions.describe', { key: sessionKey })).session;
+        if (!isClientCurrent()) return;
         if (this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch) break;
         if (this.isSessionActive(session.id)) break;
-        const canonicalGoal = normalizeSessionGoal(described.session?.goal);
+        const canonicalGoal = normalizeSessionGoal(described?.goal);
         if (!canonicalGoal || canonicalGoal.id !== goalId) break;
+        if (staleUnboundExecution) {
+          const boundKey = source?.historyBinding?.sessionKey || source?.nativeSessionKey || managedKey;
+          const boundId = source?.historyBinding?.nativeSessionId;
+          const observedId = this.runtimeRowString(observed.sessionId);
+          const observedRevision = this.runtimeRowString(observed.lifecycleRevision);
+          const current = this.store.getGoalExecutionSnapshot?.(session.id);
+          if (
+            !binding || goalMutationBinding(this.store.getSession(session.id)) !== binding ||
+            describeGeneration !== this.runtimeSessionSnapshotGeneration ||
+            candidateKey !== boundKey || described?.key !== candidateKey ||
+            typeof described.sessionId !== 'string' || !described.sessionId.trim() ||
+            (boundId && described.sessionId !== boundId) || (observedId && described.sessionId !== observedId) ||
+            typeof described.lifecycleRevision !== 'string' || !described.lifecycleRevision.trim() ||
+            (observedRevision && described.lifecycleRevision !== observedRevision) ||
+            canonicalGoal.createdAt <= staleUnboundExecution.updatedAt ||
+            !current?.identityPending || current.goalId || current.runId !== staleUnboundExecution.runId ||
+            current.phase !== staleUnboundExecution.phase || current.updatedAt !== staleUnboundExecution.updatedAt ||
+            !this.goalContinuationCoordinator.retireUnboundTerminal(current)
+          ) break;
+          this.manuallyStoppedSessions.delete(session.id);
+          this.store.clearGoalExecutionSnapshot?.(session.id);
+          if (startupStop && canonicalGoal.status === SessionGoalStatus.Active) {
+            this.goalContinuationCoordinator.restoreSnapshot({ ...startupStop, identityPending: false });
+            break;
+          }
+        }
         if (canonicalGoal.status !== SessionGoalStatus.Active) {
           this.goalContinuationCoordinator.synchronizeGoal(session.id, canonicalGoal);
           break;
         }
         await this.goalContinuationCoordinator.reconcileNativeObservation(
-          session.id, sessionKey, canonicalGoal, described.session,
+          session.id, sessionKey, canonicalGoal, described,
         );
         break;
       }
     }
-    if (generation !== this.gatewayClientGeneration || !this.gatewayClient) return;
+    if (!isClientCurrent()) return;
     if (hadInspectionFailure) {
       this.goalRecoveryGeneration = null;
       this.scheduleGoalRecovery(generation, options);

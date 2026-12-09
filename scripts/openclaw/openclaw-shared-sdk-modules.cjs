@@ -39,8 +39,9 @@ function createSharedSdkModulesPlugin(runtimeDir, esbuild) {
     'getRuntimeConfigSnapshot',
     'getRuntimeAuthProfileStoreCredentialsRevision',
     'getAuthoredConfigSecretRef',
-    // Config activation calls these native owners; readers/writers must agree.
-    'getScopedConfigSnapshotPreparation',
+    // Target config snapshots publish identity through these two native stores.
+    'getRuntimeConfigCapture',
+    'runtimeConfigPublication',
     'getRetainedLegacyDefaultAgentId',
     'getPublishedConfigRuntimeEnvState',
     'clearExecutablePathCache',
@@ -58,9 +59,8 @@ function createSharedSdkModulesPlugin(runtimeDir, esbuild) {
     // Nested peer runs and lazy compaction must detach/inherit the same writer
     // scope. A second AsyncLocalStorage would leave the caller's fence active.
     'captureOwnedTranscriptWriteAssertion',
-    // Native detach also clears CLI history ownership. Its producer/consumer
-    // must share the same carrier as the external transcript scope helper.
-    'getCliHistoryWriter',
+    // The target separates the shared transcript carrier from its assertion facade.
+    'runWithoutOwnedSessionTranscriptWrites',
     // Scoped grants must be issued and checked by the same module instance.
     'registerScopedSessionAccessProvider',
     // v10.4 request-scope helpers are stateless views over the execution frame.
@@ -68,17 +68,21 @@ function createSharedSdkModulesPlugin(runtimeDir, esbuild) {
     'getPluginRuntimeExecutionFrame',
     'createPluginExecutionFrame',
   ];
+  const publishedDeclarations = {
+    getRuntimeAuthProfileStoreCredentialsRevision:
+      'const getRuntimeAuthProfileStoreCredentialsRevision=()=>runtimeAuthStoreCredentialsRevision;',
+    runtimeConfigPublication: 'const runtimeConfigPublication={};',
+    prepareGatewayContextBindingOwner:
+      'const{gatewayContextBindingOwnerKey,GatewayContextBindingOwner}=resolveGlobalSingleton(Symbol.for(`openclaw.gatewayContextBindingOwner`)',
+  };
   const inputs = Object.keys(analysis.metafile.inputs).map(input => {
     const absolute = fs.realpathSync(path.resolve(runtimeRoot, input));
     return { absolute, content: fs.readFileSync(absolute, 'utf8') };
   });
   const shared = new Map();
   for (const contract of ownerContracts) {
-    // The target package emits this revision accessor as an arrow beside the
-    // actual mutable revision counter. Do not match its re-export facade.
-    const declaration = contract === 'getRuntimeAuthProfileStoreCredentialsRevision'
-      ? 'const getRuntimeAuthProfileStoreCredentialsRevision = () => runtimeAuthStoreCredentialsRevision;'
-      : `function ${contract}(`;
+    // Match the native declaration rather than the re-export facade.
+    const declaration = publishedDeclarations[contract] ?? `function ${contract}(`;
     const matches = inputs.filter(input => input.content.includes(declaration));
     if (matches.length !== 1)
       throw new Error(`Expected one native SDK state owner for ${contract}.`);

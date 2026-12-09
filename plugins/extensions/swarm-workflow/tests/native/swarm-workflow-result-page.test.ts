@@ -37,7 +37,7 @@ it('returns bounded fragments that reconstruct the full accepted result', () => 
   expect(pages).toBeGreaterThan(10);
   expect(joined).toBe(result);
 });
-it('keeps native wrappers readable for rare CJK and escaped control characters', () => {
+it('keeps model-facing result text readable for rare CJK and escaped control characters', () => {
   for (const result of [
     '\u9fa6'.repeat(7000),
     '\u{20000}'.repeat(7000),
@@ -68,7 +68,7 @@ it('reconstructs all results under the plugin page policy without native hook bu
   expect(joined).toBe(result);
 });
 it('rejects an unreadable fragment instead of raising a valid sub-minimum native cap', () => {
-  for (const budget of [1, 50, 500]) {
+  for (const budget of [1, 50]) {
     expect(() => resultPage(flow, reader, 'work', undefined, budget)).toThrow('transport budget');
   }
 });
@@ -78,7 +78,11 @@ it('rejects when real workflow identities alone exceed a small reader budget', (
     id: '12345678-1234-1234-1234-123456789abc',
     nodes: [{ ...source, runId: '12345678-1234-1234-1234-123456789def' }, reader],
   };
-  expect(() => resultPage(current, reader, 'work', undefined, 1000)).toThrow('transport budget');
+  expect(() => resultPage(current, reader, 'work', undefined, 100)).toThrow('transport budget');
+  const page = resultPage(current, reader, 'work', undefined, 500);
+  expect(resultTransportCost(page)).toBeLessThanOrEqual(500);
+  expect(page.text.length).toBeGreaterThan(0);
+  expect(page.cursor).toBeDefined();
 });
 it('binds cursors to the exact accepted attempt and dependency scope', () => {
   const cursor = resultPage(flow, reader, 'work').cursor;

@@ -427,7 +427,7 @@ test.each(['first-event', 'retired-turn', 'retired-pending', 'changed-revision',
       automaticErrorRetryLifecycle: AutomaticErrorRetryLifecycle;
       handleGatewayEvent(event: { event: string; payload: unknown }): void;
     };
-    const error = 'SessionWorkStartChangedError: Session reader operation is no longer current';
+    const error = 'SessionWorkStartChangedError: Session reader operation is no longer current. Retry the turn.';
     const native = { key: turn.sessionKey, sessionId: 'native-1', lifecycleRevision: 'revision', lastRunId: turn.runId };
     const request = vi.fn(async (method: string) => {
       if (method !== 'agent.wait') return { session: { ...native } };

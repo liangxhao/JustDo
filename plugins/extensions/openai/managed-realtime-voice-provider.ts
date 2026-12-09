@@ -43,6 +43,12 @@ export function resolveManagedRealtimeVoiceProfile(value: unknown) {
 
 /** Only the application-owned profile is authoritative, including explicit withdrawal. */
 export function buildManagedRealtimeVoiceProvider(host: OpenAIRealtimeHost): RealtimeVoiceProviderPlugin {
+  const resolveConfig: NonNullable<RealtimeVoiceProviderPlugin['resolveConfig']> = ({ cfg }) => {
+    const plugin = cfg.plugins?.entries?.openai?.config;
+    return resolveManagedRealtimeVoiceProfile(plugin?.realtimeVoice) ?? {};
+  };
+  const isConfigured: NonNullable<RealtimeVoiceProviderPlugin['isConfigured']> = ({ providerConfig }) =>
+    Boolean(resolveManagedRealtimeVoiceProfile(providerConfig));
   return {
     id: 'openai',
     label: 'OpenAI compatible realtime voice',
@@ -56,12 +62,10 @@ export function buildManagedRealtimeVoiceProvider(host: OpenAIRealtimeHost): Rea
       supportsBrowserSession: false,
       supportsSessionResumption: false,
     },
-    resolveConfig: ({ cfg }) => {
-      const plugin = cfg.plugins?.entries?.openai?.config;
-      const profile = resolveManagedRealtimeVoiceProfile(plugin?.realtimeVoice);
-      return profile ?? {};
-    },
-    isConfigured: ({ providerConfig }) => Boolean(resolveManagedRealtimeVoiceProfile(providerConfig)),
+    resolveConfig,
+    resolveConfigAsync: async context => resolveConfig(context),
+    isConfigured,
+    isConfiguredAsync: async context => isConfigured(context),
     createBridge: req => {
       const profile = resolveManagedRealtimeVoiceProfile(req.providerConfig);
       if (!profile) throw new Error('Managed realtime voice is not configured');

@@ -10,6 +10,8 @@ import { i18nService } from '@/services/i18n';
 
 export const workboardErrorMessage = (error?: string): string => {
   if (error === WorkboardErrorCode.STALE_CARD) return i18nService.t('workboardCardChanged');
+  if (error === WorkboardErrorCode.STALE_CARD_LIST) return i18nService.t('workboardCardsChanged');
+  if (error === WorkboardErrorCode.INVALID_CARD_PAGE) return i18nService.t('workboardInvalidCards');
   if (error === WorkboardErrorCode.ACTIVE_EXECUTION)
     return i18nService.t('workboardStopBeforeChanging');
   if (

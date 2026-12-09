@@ -35,10 +35,10 @@ test.skipIf(!runtimeAvailable)(
       const dist = path.join(process.cwd(), 'dist');
       const findModule = async (prefix, declaration) => {
         const file = fs.readdirSync(dist).find(file => file.startsWith(prefix) && file.endsWith('.mjs') && fs.readFileSync(path.join(dist, file), 'utf8').includes(declaration));
-        if (!file) throw new Error('Required native skill export unavailable');
+        if (!file) throw new Error('Required native skill export unavailable: ' + declaration);
         return import(pathToFileURL(path.join(dist, file)).href);
       };
-      const { skillsHandlers } = await findModule('skills-', 'const skillsHandlers =');
+      const { skillsHandlers } = await findModule('skills-', 'const skillsHandlers=');
       const statusModule = await findModule('status-', 'function buildWorkspaceSkillStatus(');
       const buildStatus = Object.values(statusModule).find(value => typeof value === 'function' && value.name === 'buildWorkspaceSkillStatus');
       if (!buildStatus) throw new Error('Native skill status export unavailable');

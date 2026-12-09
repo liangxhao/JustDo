@@ -274,8 +274,9 @@ export function projectTurnItems(
     if (item.type !== 'tool') continue;
     if (item.status === 'failed') failedTools.push({ item, index });
     if (item.status !== 'completed') continue;
-    const board = decodeNativeBoardResult(item.output, item.name, item.toolCallId, item);
-    const preview = decodeNativeCanvasResult(item.output, item.name, item.toolCallId);
+    const widgetDispatchSucceeded = item.widgetDispatch === 'succeeded';
+    const board = decodeNativeBoardResult(item.output, item.name, item.toolCallId, item, widgetDispatchSucceeded);
+    const preview = decodeNativeCanvasResult(item.output, item.name, item.toolCallId, widgetDispatchSucceeded);
     const app = decodeNativeMcpAppResult(item.output, item.name, item.toolCallId);
     const reference = decodeNativeAppReference(item.output, item.name, item.toolCallId, item.runId);
     if (reference) references.set(item, reference);

@@ -13,6 +13,7 @@ import {
   readToolEventInvocation,
 } from '@shared/openclaw/messageDomain';
 
+import { isNativeWidgetDispatch, readDispatchedWidgetOutput } from '../../pipeline/native-canvas';
 import {
   type AssistantTurn,
   beginAssistantTurn,
@@ -34,9 +35,8 @@ import {
   inferSessionsYieldInput,
   isSessionsYieldTool,
   readSessionsYieldReceipt,
-  readYieldWithoutMessageWait,
 } from '../tools/tool-lifecycle';
-import { isExecToolCall, projectExecToolOutput } from '../tools/tool-message-adapter';
+import { asToolRecord, isExecToolCall, projectExecToolOutput } from '../tools/tool-message-adapter';
 import { readToolPresentation } from '../tools/tool-presentation';
 import { projectAssistantTextScope, recordAssistantTextScope } from './assistant-text-scope';
 import { readPreambleText, reconcileChatTextSource } from './assistant-text-source';
@@ -333,23 +333,13 @@ function isTerminalToolEvent(event: NormalizedAgentEvent): boolean {
   return phase === 'result' || phase === 'error' || phase === 'failed';
 }
 
-function readYieldStart(event: NormalizedAgentEvent, name: string): boolean | undefined {
-  return event.data.phase === 'start' && isSessionsYieldTool(name)
-    ? readYieldWithoutMessageWait(event.data.args)
-    : undefined;
-}
-
 function fillsMissingToolInput(turn: AssistantTurn, event: NormalizedAgentEvent): boolean {
   if (event.stream !== 'tool' || event.deliveryEvent !== 'session.tool') return false;
   const toolCallId = readToolEventCallId(event.data);
   const existing = toolCallId ? turn.toolById.get(toolCallId) : undefined;
   if (!existing || existing.status === 'running') return false;
   const invocation = readToolEventInvocation(event.data);
-  return (
-    (existing.input === undefined && invocation.input !== undefined && invocation.input !== null) ||
-    (existing.yieldWithoutMessageWait === undefined &&
-      readYieldStart(event, existing.name === 'tool' ? invocation.name : existing.name) !== undefined)
-  );
+  return existing.input === undefined && invocation.input !== undefined && invocation.input !== null;
 }
 
 function acceptsBackfillSequence(turn: AssistantTurn, event: NormalizedAgentEvent): boolean {
@@ -1219,12 +1209,25 @@ function reduceTool(
       ? projectExecToolOutput(value, event.data.details)
       : undefined,
   );
-  const yieldWithoutMessageWait = readYieldStart(event, resolved.name);
   const resolvedInput =
     resolved.input ??
     existing?.input ??
     inferSessionsYieldInput(resolved.name, resolved.output ?? existing?.output);
-  const { output, error } = resolved;
+  const exactCallId = event.data.toolCallId === toolCallId;
+  const widgetDispatchStarted = exactCallId && event.data.phase === 'start' &&
+    isNativeWidgetDispatch(event.data.name, event.data.args);
+  const conflictingWidgetInput = resolved.input !== undefined &&
+    !isNativeWidgetDispatch(resolved.name, resolved.input);
+  const dispatchedOutput = exactCallId && existing?.widgetDispatch && !conflictingWidgetInput &&
+    event.data.name === 'dispatch_action' && event.data.phase === 'result' &&
+    event.data.isError === false && resolved.status === 'completed'
+    ? readDispatchedWidgetOutput(asToolRecord(event.data.result)?.content)
+    : undefined;
+  const widgetDispatchOutput = existing?.widgetDispatch === 'started' || existing?.output === dispatchedOutput
+    ? dispatchedOutput
+    : undefined;
+  const output = widgetDispatchOutput ?? resolved.output;
+  const { error } = resolved;
   const isYield = isSessionsYieldTool(resolved.name);
   const outputlessSessionsYieldResult =
     isYield &&
@@ -1243,7 +1246,6 @@ function reduceTool(
       if (fillsMissingToolInput(turn, event)) {
         restoreSnapshotToolParent(turn, event);
         existing.input ??= resolved.input;
-        if (yieldWithoutMessageWait !== undefined) existing.yieldWithoutMessageWait = yieldWithoutMessageWait;
         if (existing.name === 'tool') existing.name = resolved.name;
         return true;
       }
@@ -1252,8 +1254,24 @@ function reduceTool(
     existing.presentation = { ...existing.presentation, ...readToolPresentation(event.data) };
     const preserveExistingTerminal = backfill && existing.status !== 'running';
     confirmRecoveredToolSequence(turn, existing, event.agentSeq, event.timestamp);
+    if (!preserveExistingTerminal) {
+      if (widgetDispatchOutput !== undefined) {
+        existing.widgetDispatch = 'succeeded';
+      } else if (
+        widgetDispatchStarted && existing.status === 'running' &&
+        (existing.name === 'tool' || existing.name === 'dispatch_action') &&
+        (existing.input === undefined || isNativeWidgetDispatch('dispatch_action', existing.input))
+      ) {
+        existing.widgetDispatch = 'started';
+      } else if (
+        event.data.phase === 'start' || event.data.phase === 'result' || conflictingWidgetInput ||
+        (existing.widgetDispatch === 'succeeded' &&
+          (resolved.name !== existing.name || (output !== null && output !== existing.output)))
+      ) {
+        delete existing.widgetDispatch;
+      }
+    }
     if (!preserveExistingTerminal || existing.name === 'tool') existing.name = resolved.name;
-    if (yieldWithoutMessageWait !== undefined) existing.yieldWithoutMessageWait = yieldWithoutMessageWait;
     if (yieldReceipt !== undefined) existing.yieldReceipt = yieldReceipt;
     if (
       resolvedInput !== undefined &&
@@ -1307,7 +1325,7 @@ function reduceTool(
     toolCallId,
     name: resolved.name,
     presentation: readToolPresentation(event.data),
-    ...(yieldWithoutMessageWait !== undefined ? { yieldWithoutMessageWait } : {}),
+    ...(widgetDispatchStarted ? { widgetDispatch: 'started' } : {}),
     ...(yieldReceipt !== undefined ? { yieldReceipt } : {}),
     ...(resolvedInput !== undefined && resolvedInput !== null ? { input: resolvedInput } : {}),
     ...(output !== null && !outputlessSessionsYieldResult ? { output } : {}),
@@ -1413,8 +1431,6 @@ export function reduceAgentEvent(
     // terminal owner fence still protects status, output, and later payload updates.
     restoreSnapshotToolParent(previousTurn!, event);
     confirmRecoveredToolSequence(previousTurn!, lateStartTool, event.agentSeq, event.timestamp);
-    const yieldWithoutMessageWait = readYieldStart(event, lateStartTool.name);
-    if (yieldWithoutMessageWait !== undefined) lateStartTool.yieldWithoutMessageWait = yieldWithoutMessageWait;
     state.revision += 1;
     return 'applied';
   }

@@ -70,7 +70,8 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     export { read } from '../state.js';
     export * from '../config.js';
     export * from '../auth.js';
-    export * from '../scope.js';
+    export * from '../config-capture-state.js';
+    export * from '../config-publication.js';
     export * from '../config-state.js';
     export * from '../auth-owners.js';
   `,
@@ -95,14 +96,19 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
   );
   fs.writeFileSync(
     path.join(root, 'dist/auth.js'),
-    'let runtimeAuthStoreCredentialsRevision = 0; export const getRuntimeAuthProfileStoreCredentialsRevision = () => runtimeAuthStoreCredentialsRevision;',
+    `let runtimeAuthStoreCredentialsRevision = 0;
+    export const getRuntimeAuthProfileStoreCredentialsRevision=()=>runtimeAuthStoreCredentialsRevision;
+    export const rotateAuthRevision = () => { runtimeAuthStoreCredentialsRevision++; };`,
   );
   fs.writeFileSync(
-    path.join(root, 'dist/scope.js'),
-    `import { AsyncLocalStorage } from 'node:async_hooks';
-    const scope = new AsyncLocalStorage();
-    export function getScopedConfigSnapshotPreparation() { return scope.getStore(); }
-    export const withPreparation = (value, run) => scope.run(value, run);`,
+    path.join(root, 'dist/config-capture-state.js'),
+    `const captures = new WeakMap();
+    export function getRuntimeConfigCapture(config) { return captures.get(config); }
+    export const recordConfigCapture = (config, source) => captures.set(config, source);`,
+  );
+  fs.writeFileSync(
+    path.join(root, 'dist/config-publication.js'),
+    'export const runtimeConfigPublication={};',
   );
   fs.writeFileSync(
     path.join(root, 'dist/config-state.js'),
@@ -136,33 +142,21 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
   );
   fs.writeFileSync(
     path.join(root, 'dist/plugin-sdk/reply-runtime.js'),
-    "export * from '../admitted-run-context.js'; export * from '../gateway-context-binding-owner.js'; export * from '../transcript-write-context.js'; export * from '../cli-history-boundary.js';",
+    "export * from '../admitted-run-context.js'; export * from '../gateway-context-binding-owner.js'; export * from '../transcript-write-context.js'; export * from '../transcript-write-context-store.js';",
   );
   fs.writeFileSync(
-    path.join(root, 'dist/cli-history-boundary.js'),
+    path.join(root, 'dist/transcript-write-context-store.js'),
     `import { AsyncLocalStorage } from 'node:async_hooks';
-    const cliHistoryWriter = new AsyncLocalStorage();
-    export function runWithCliHistoryWriter(writer, run) {
-      return writer ? cliHistoryWriter.run(writer, run) : cliHistoryWriter.exit(run);
-    }
-    export function getCliHistoryWriter(target) {
-      const writer = cliHistoryWriter.getStore();
-      return writer && writer.target.agentId === target.agentId &&
-        writer.target.sessionId === target.sessionId &&
-        writer.target.sessionKey === target.sessionKey &&
-        writer.target.storePath === target.storePath ? writer : undefined;
-    }`,
-  );
-  fs.writeFileSync(
-    path.join(root, 'dist/transcript-write-context.js'),
-    `import { AsyncLocalStorage } from 'node:async_hooks';
-    import { runWithCliHistoryWriter } from './cli-history-boundary.js';
     const writers = new AsyncLocalStorage();
     export const getWriter = () => writers.getStore();
     export const withWriter = (writer, run) => writers.run(writer, run);
-    export const withoutWriter = run => writers.exit(() => runWithCliHistoryWriter(undefined, run));
+    export function runWithoutOwnedSessionTranscriptWrites(run) { return writers.exit(run); }`,
+  );
+  fs.writeFileSync(
+    path.join(root, 'dist/transcript-write-context.js'),
+    `import { getWriter } from './transcript-write-context-store.js';
     export function captureOwnedTranscriptWriteAssertion(target) {
-      const writer = writers.getStore();
+      const writer = getWriter();
       return () => {
         if (writer && (writer.target !== target || writer.revoked)) throw new Error('writer rebound');
       };
@@ -171,12 +165,12 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
   fs.writeFileSync(
     path.join(root, 'dist/peer-dispatch.js'),
       `import { AsyncLocalStorage } from 'node:async_hooks';
-    import { withoutWriter } from './transcript-write-context.js';
+    import { runWithoutOwnedSessionTranscriptWrites } from './transcript-write-context-store.js';
     const runBoundInProcessGatewayCall = run => run();
     const withInProcessAgentRuntimeIdentity = () => undefined;
     // 10.4 separates writers in native server dispatch, after caller restoration.
     const dispatchGatewayMethodInProcess = (method, params) => method === 'agent'
-      ? withoutWriter(() => params.run()) : params.run();
+      ? runWithoutOwnedSessionTranscriptWrites(() => params.run()) : params.run();
     async function callAgentToolGatewayRequestBound(request, resolver, identity, assertCaller, forceTransport = false, revalidate = true) {
       const signal = request.signal;
       const guard = request.sessionMutationCommitGuard;
@@ -193,14 +187,20 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
   );
   fs.writeFileSync(
     path.join(root, 'dist/gateway-context-binding-owner.js'),
-    `const key = Symbol('gatewayContextBindingOwner');
-    class Owner {
-      #owner;
-      constructor(owner) { this.#owner = owner; }
-      static read(value, owner) { return typeof value === 'object' && value !== null && #owner in value && value.#owner === owner ? value : undefined; }
+    `function resolveGlobalSingleton(key, factory) { return globalThis[key] ??= factory(); }
+    const{gatewayContextBindingOwnerKey,GatewayContextBindingOwner}=resolveGlobalSingleton(Symbol.for(\`openclaw.gatewayContextBindingOwner\`), () => {
+      class Owner {
+        #owner;
+        constructor(owner) { this.#owner = owner; }
+        static read(value, owner) { return typeof value === 'object' && value !== null && #owner in value && value.#owner === owner ? value : undefined; }
+      }
+      return { gatewayContextBindingOwnerKey: Symbol('gatewayContextBindingOwner'), GatewayContextBindingOwner: Owner };
+    });
+    export function getGatewayContextBindingSlot(owner) {
+      return GatewayContextBindingOwner.read(Object.getOwnPropertyDescriptor(owner, gatewayContextBindingOwnerKey)?.value, owner);
     }
     export function prepareGatewayContextBindingOwner(owner) {
-      if (!Owner.read(owner[key], owner)) Object.defineProperty(owner, key, { value: new Owner(owner) });
+      if (!getGatewayContextBindingSlot(owner)) Object.defineProperty(owner, gatewayContextBindingOwnerKey, { value: new GatewayContextBindingOwner(owner) });
       return owner;
     }`,
   );
@@ -227,13 +227,15 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     export const classifyCreatedError = () => classify(createError());
     export { createError };
     export { classify };
-    export * from './scope.js';
+    export * from './auth.js';
+    export * from './config-capture-state.js';
+    export * from './config-publication.js';
     export * from './config-state.js';
     export * from './auth-owners.js';
     export * from './admitted-run-context.js';
     export * from './gateway-context-binding-owner.js';
     export * from './transcript-write-context.js';
-    export * from './cli-history-boundary.js';
+    export * from './transcript-write-context-store.js';
     export * from './peer-dispatch.js';
     export * from './session-access.js';
     export * from './request-scope.js';
@@ -280,71 +282,46 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     assert.equal(host.resolveAccess({ target: 'other' }), undefined);
     revokeAccess();
     assert.equal(host.resolveAccess({ target: 'peer' }), undefined);
-    const sourceTarget = { agentId:'main', sessionId:'source-sid', sessionKey:'agent:main:source', storePath:'source-store' };
-    const peerTarget = { agentId:'peer', sessionId:'peer-sid', sessionKey:'agent:peer:target', storePath:'peer-store' };
-    let sourceActive = true;
-    const sourceCli = { target: sourceTarget, assertCurrent() { if (!sourceActive) throw new Error('source stopped'); } };
-    const peerCli = { target: peerTarget, assertCurrent() {} };
     const peerWriter = { target: 'peer' };
     const scopedSourceWriter = { target: 'organizer' };
-    // Both native private carriers must be shared. Sharing only transcript
-    // ownership leaves the bundled CLI producer outside the SDK detach scope.
-    await broken.runWithCliHistoryWriter(sourceCli, async () => {
-      await replySdk.withoutWriter(async () => {
-        await Promise.resolve();
-        assert.equal(broken.getCliHistoryWriter(sourceTarget), sourceCli);
-      });
-    });
     let releasePeer;
     let peerTail;
-    await host.withWriter(scopedSourceWriter, () => host.runWithCliHistoryWriter(sourceCli, async () => {
+    await host.withWriter(scopedSourceWriter, async () => {
       const call = host.bindPeerDispatcher();
       await call({ method:'sessions.patch', params:{ run:async () => {
         await Promise.resolve();
         assert.equal(host.getWriter(), scopedSourceWriter);
-        assert.equal(replySdk.getCliHistoryWriter(sourceTarget), sourceCli);
       } } });
       await call({ method:'agent', params:{ run:async () => {
         await Promise.resolve();
         assert.equal(host.getWriter(), undefined);
-        assert.equal(host.getCliHistoryWriter(sourceTarget), undefined);
-        assert.equal(replySdk.getCliHistoryWriter(sourceTarget), undefined);
-        await replySdk.withWriter(peerWriter, () => replySdk.runWithCliHistoryWriter(peerCli, async () => {
+        await replySdk.withWriter(peerWriter, async () => {
           assert.equal(host.getWriter(), peerWriter);
-          assert.equal(host.getCliHistoryWriter(peerTarget), peerCli);
           peerTail = (async () => {
             await new Promise(resolve => { releasePeer = resolve; });
             assert.equal(host.getWriter(), peerWriter);
-            assert.equal(host.getCliHistoryWriter(peerTarget), peerCli);
-            assert.equal(host.getCliHistoryWriter(sourceTarget), undefined);
             replySdk.captureOwnedTranscriptWriteAssertion('peer')();
-            host.getCliHistoryWriter(peerTarget).assertCurrent();
           })();
-        }));
+        });
         assert.equal(host.getWriter(), undefined);
-        assert.equal(host.getCliHistoryWriter(peerTarget), undefined);
       } } });
       assert.equal(host.getWriter(), scopedSourceWriter);
-      assert.equal(replySdk.getCliHistoryWriter(sourceTarget), sourceCli);
-      sourceActive = false;
       scopedSourceWriter.revoked = true;
-      assert.throws(() => host.getCliHistoryWriter(sourceTarget).assertCurrent(), /source stopped/);
       assert.throws(replySdk.captureOwnedTranscriptWriteAssertion('organizer'), /writer rebound/);
-    }));
+    });
     releasePeer();
     await peerTail;
     assert.equal(host.getWriter(), undefined);
-    assert.equal(host.getCliHistoryWriter(sourceTarget), undefined);
     const sourceWriter = { target: 'organizer' };
     await broken.withWriter(sourceWriter, async () => {
-      await replySdk.withoutWriter(async () => {
+      await replySdk.runWithoutOwnedSessionTranscriptWrites(async () => {
         await Promise.resolve();
         assert.equal(broken.getWriter(), sourceWriter);
         assert.throws(broken.captureOwnedTranscriptWriteAssertion('peer'), /writer rebound/);
       });
     });
     await host.withWriter(sourceWriter, async () => {
-      await replySdk.withoutWriter(async () => {
+      await replySdk.runWithoutOwnedSessionTranscriptWrites(async () => {
         await Promise.resolve();
         assert.equal(host.getWriter(), undefined);
         host.captureOwnedTranscriptWriteAssertion('peer')();
@@ -357,10 +334,11 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
       assert.throws(assertOriginalWriter, /writer rebound/);
     });
     assert.equal(host.getWriter(), undefined);
-    const foreignContext = Object.freeze(broken.prepareGatewayContextBindingOwner({}));
+    const foreignContext = Object.freeze({});
     assert.throws(() => replySdk.prepareGatewayContextBindingOwner(foreignContext), /not extensible/);
     const context = Object.freeze(host.prepareGatewayContextBindingOwner({}));
     assert.equal(replySdk.prepareGatewayContextBindingOwner(context), context);
+    assert.equal(host.prepareGatewayContextBindingOwner, replySdk.prepareGatewayContextBindingOwner);
     const brokenAuthority = broken.createAdmittedRunOperatorAuthority({ assertCurrent() {} });
     assert.throws(() => replySdk.assertAdmittedRunOperatorAuthority(brokenAuthority), /issued by the host/);
     let revoked = false;
@@ -374,11 +352,23 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     assert.equal(host.classifyCreatedError(), 'unavailable');
     assert.equal(nativeOwners.classify(host.createError()), 'unavailable');
     assert.equal(host.classify(nativeErrors.createError()), 'unavailable');
-    await host.withPreparation('active', async () => {
-      await Promise.resolve();
-      assert.equal(sdk.getScopedConfigSnapshotPreparation(), 'active');
-    });
-    assert.equal(sdk.getScopedConfigSnapshotPreparation(), undefined);
+    const initial = { marker: 'initial' };
+    const successor = { marker: 'successor' };
+    host.recordConfigCapture(initial, 'first-source');
+    host.runtimeConfigPublication.current = initial;
+    assert.equal(sdk.runtimeConfigPublication.current, initial);
+    assert.equal(sdk.getRuntimeConfigCapture(initial), 'first-source');
+    assert.equal(sdk.getRuntimeConfigCapture({ ...initial }), undefined);
+    sdk.recordConfigCapture(successor, 'next-source');
+    sdk.runtimeConfigPublication.current = successor;
+    assert.equal(host.runtimeConfigPublication.current, successor);
+    assert.equal(host.getRuntimeConfigCapture(successor), 'next-source');
+    assert.equal(sdk.getRuntimeConfigCapture(initial), 'first-source');
+    host.rotateAuthRevision();
+    assert.equal(sdk.getRuntimeAuthProfileStoreCredentialsRevision(), 1);
+    assert.equal(broken.getRuntimeAuthProfileStoreCredentialsRevision(), 0);
+    sdk.rotateAuthRevision();
+    assert.equal(host.getRuntimeAuthProfileStoreCredentialsRevision(), 2);
     const config = {};
     host.retain(config, 'main');
     assert.equal(sdk.getRetainedLegacyDefaultAgentId(config), 'main');

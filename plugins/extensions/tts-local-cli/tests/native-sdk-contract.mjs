@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const [repoRoot, runtimeRoot, fixtureRoot] = process.argv.slice(2);
+const nativeVersion = JSON.parse(await fs.readFile(path.join(runtimeRoot, 'package.json'), 'utf8'))
+  .version;
 const trace = label => {
   if (process.env.SPEECH_HTTP_WIRE_TRACE === '1')
     process.stderr.write(`[SpeechHttpProbe] ${label}\n`);
@@ -32,8 +34,8 @@ async function nativeOwner(prefix, symbol, declaration) {
   )) {
     const content = await fs.readFile(path.join(directory, name), 'utf8');
     if (!content.includes(declaration)) continue;
-    const tail = content.slice(content.lastIndexOf('\nexport {'));
-    const exported = tail.match(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*[,}]'));
+    const tail = content.match(/\bexport\s*\{([^{}]*)\}\s*;?\s*$/u)?.[1];
+    const exported = tail?.match(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*(?:,|$)'));
     if (exported) matches.push({ name, content, exportedName: exported[1] ?? symbol });
   }
   assert.equal(matches.length, 1, 'one actual native owner for ' + symbol);
@@ -91,7 +93,7 @@ await fs.writeFile(
   path.join(target, 'package.json'),
   JSON.stringify({
     name: '@openclaw/tts-local-cli',
-    version: '2026.10.7',
+    version: nativeVersion,
     type: 'module',
     openclaw: { extensions: ['./index.js'] },
   }),
@@ -119,7 +121,7 @@ await fs.writeFile(
   path.join(openaiTarget, 'package.json'),
   JSON.stringify({
     name: '@openclaw/openai-provider',
-    version: '2026.10.7',
+    version: nativeVersion,
     type: 'module',
     openclaw: { extensions: ['./index.js'] },
   }),
@@ -295,6 +297,7 @@ try {
   assert.equal(admissionChecks, 2);
   assert.equal(asrRequests.length, 2);
   const cfg = {
+    meta: { migrations: { skillWorkshopPlugin: true } },
     agents: { ownership: 'explicit', entries: { main: {} } },
     plugins: {
       allow: ['tts-local-cli', 'openai'],
@@ -328,7 +331,7 @@ try {
       },
     },
   };
-  const nativeSchema = await nativeOwner('zod-schema-', 'OpenClawSchema', 'const OpenClawSchema =');
+  const nativeSchema = await nativeOwner('zod-schema-', 'OpenClawSchema', 'const OpenClawSchema=');
   const nativeLegacy = await nativeOwner(
     'legacy-',
     'findLegacyConfigIssues',
@@ -347,7 +350,7 @@ try {
   assert.equal(nativeSchema.safeParse(obsolete).success, false);
   assert.equal(nativeSchema.safeParse({ ...cfg, messages: { tts: cfg.tts } }).success, false);
   const resolved = nativeTts.resolveTtsConfig(cfg);
-  assert.equal(nativeTts.resolveTtsPrefsPath(resolved), prefsPath);
+  assert.equal(await nativeTts.resolveTtsPrefsPathAsync(resolved), prefsPath);
   assert.equal(nativeTts.getTtsPersona(resolved, prefsPath)?.id, 'assistant-speech');
   assert.equal(nativeSpeech.getSpeechProvider('tts-local-cli', cfg)?.label, 'Configured speech');
   const success = await nativeTts.synthesizeSpeech({
@@ -860,8 +863,7 @@ try {
   }
   process.stdout.write(
     JSON.stringify({
-      nativeVersion: JSON.parse(await fs.readFile(path.join(runtimeRoot, 'package.json'), 'utf8'))
-        .version,
+      nativeVersion,
       fullConfigSchemaAndLegacyAdmission: true,
       rejectsRetiredPreferencesConfig: true,
       toolPreferencesFromEnvironment: true,

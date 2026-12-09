@@ -56,8 +56,6 @@ const requestedRuntime =
 assert.ok(requestedRuntime, 'Select the final runtime explicitly.');
 const { runtimeRoot: runtime, identity: runtimeIdentity } =
   resolveNativeSmokeTarget(requestedRuntime);
-const runtimePackage = JSON.parse(await readFile(path.join(runtime, 'package.json'), 'utf8'));
-assert.equal(runtimePackage.version, '2026.10.7', 'Use the locked prepared runtime');
 const buildInfo = JSON.parse(await readFile(path.join(runtime, 'runtime-build-info.json'), 'utf8'));
 const fixture = await mkdtemp(path.join(os.tmpdir(), 'smart-canvas-gateway-'));
 const state = path.join(fixture, 'state');
@@ -89,7 +87,8 @@ const widgetArgs = {
 };
 const modelRequests = [];
 const nativeToolResults = new Map();
-const nativeDispatchResults = new Map();
+const dispatchToolName = 'dispatch_action';
+const widgetCatalogId = 'openclaw:core:show_widget';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = value => createHash('sha256').update(value).digest('hex');
 async function readLoadTrace() {
@@ -122,7 +121,7 @@ const provider = http.createServer(async (request, response) => {
     const input = JSON.parse(raw);
     const tools = input.tools ?? [];
     const widget = tools.find(tool => tool.function?.name === 'show_widget');
-    const dispatcher = tools.find(tool => tool.function?.name === 'tool_call');
+    const dispatcher = tools.find(tool => tool.function?.name === dispatchToolName);
     if (widget) {
       assert.deepEqual(
         widget.function.parameters.properties.kind.enum,
@@ -144,17 +143,12 @@ const provider = http.createServer(async (request, response) => {
     const completed = turnMessages.some(message => message.role === 'tool');
     for (const message of turnMessages) {
       if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') continue;
-      const output = findCanvas(message.content);
+      const output = verifyToolDispatch
+        ? readNativeWidgetDescriptor(message.content)
+        : findCanvas(message.content);
+      if (verifyToolDispatch) assert.ok(output, 'Model receives the actual native widget result');
       if (output)
         nativeToolResults.set(message.tool_call_id, { toolCallId: message.tool_call_id, output });
-      if (verifyToolDispatch) {
-        const wrapped = readNativeDispatcherEnvelope(message.content);
-        assert.ok(wrapped, 'Model receives the actual native core dispatcher result');
-        nativeDispatchResults.set(message.tool_call_id, {
-          toolCallId: message.tool_call_id,
-          output: wrapped,
-        });
-      }
     }
     modelRequests.push({
       headless,
@@ -176,8 +170,8 @@ const provider = http.createServer(async (request, response) => {
       type: 'function',
       function: verifyToolDispatch
         ? {
-            name: 'tool_call',
-            arguments: JSON.stringify({ id: 'openclaw:core:show_widget', args: widgetArgs }),
+            name: dispatchToolName,
+            arguments: JSON.stringify({ id: widgetCatalogId, args: widgetArgs }),
           }
         : { name: 'show_widget', arguments: JSON.stringify(widgetArgs) },
     };
@@ -418,59 +412,52 @@ function findCanvas(value, depth = 0) {
   return undefined;
 }
 
-// This fixture validates the exact native dispatch envelope, never arbitrary
-// recursive result text. Native transcript files remain Gateway-owned.
-function readNativeDispatcherEnvelope(value) {
-  const text =
-    typeof value === 'string'
-      ? value
-      : Array.isArray(value)
-        ? value
-            .filter(block => block?.type === 'text' && typeof block.text === 'string')
-            .map(block => block.text)
-            .join('\n')
-        : '';
-  let parsed;
+// The target sends the widget's original JSON text block to the model and history.
+function readNativeWidgetDescriptor(value) {
+  const text = typeof value === 'string'
+    ? value
+    : Array.isArray(value) && value.length === 1 && value[0]?.type === 'text'
+      ? value[0].text
+      : undefined;
+  if (typeof text !== 'string') return;
+  let descriptor;
   try {
-    parsed = JSON.parse(text);
+    descriptor = JSON.parse(text);
   } catch {
-    return undefined;
+    return;
   }
   if (
-    parsed?.tool?.id !== 'openclaw:core:show_widget' ||
-    parsed.tool.name !== 'show_widget' ||
-    parsed.tool.source !== 'openclaw' ||
-    !Array.isArray(parsed.result?.content) ||
-    parsed.result?.details?.kind !== 'canvas' ||
-    parsed.result.details.presentation?.target !== 'assistant_message' ||
-    parsed.result.details.presentation.sandbox !== 'scripts' ||
-    typeof parsed.result.details.view?.id !== 'string'
-  )
-    return undefined;
-  return parsed;
+    descriptor?.kind === 'canvas' &&
+    descriptor.presentation?.target === 'assistant_message' &&
+    descriptor.presentation.sandbox === 'scripts' &&
+    typeof descriptor.view?.id === 'string' &&
+    /^cv_[A-Za-z0-9_-]+$/u.test(descriptor.view.id)
+  ) return descriptor;
 }
 
 function assertDispatcherHistory(history, docId) {
-  const rows = history.messages;
-  assert.ok(Array.isArray(rows), 'Native chat.history publishes message rows');
-  const matches = rows.flatMap(row => {
-    const message = row.message ?? row;
+  assert.ok(Array.isArray(history.messages), 'Native chat.history publishes message rows');
+  const messages = history.messages.map(row => row.message ?? row);
+  const matches = messages.flatMap(message => {
     if (
-      String(message.role).toLowerCase() !== 'toolresult' ||
-      message.toolName !== 'tool_call' ||
-      message.isError === true
-    )
-      return [];
-    const wrapped = readNativeDispatcherEnvelope(message.content);
-    return wrapped?.result.details.view.id === docId ? [{ message, wrapped }] : [];
+      message.role !== 'toolResult' ||
+      message.toolName !== dispatchToolName ||
+      message.isError !== false ||
+      typeof message.toolCallId !== 'string'
+    ) return [];
+    const descriptor = readNativeWidgetDescriptor(message.content);
+    return descriptor?.view.id === docId ? [{ message, descriptor }] : [];
   });
-  assert.equal(
-    matches.length,
-    1,
-    'Exactly one authentic outer dispatcher result survives native history',
-  );
-  assert.ok(matches[0].message.toolCallId, 'History retains the actual outer call identity');
-  return matches[0];
+  assert.equal(matches.length, 1, 'Exactly one successful dispatcher result survives native history');
+  const result = matches[0];
+  const calls = messages
+    .filter(message => message.role === 'assistant' && Array.isArray(message.content))
+    .flatMap(message => message.content)
+    .filter(block => block?.type === 'toolCall' && block.id === result.message.toolCallId);
+  assert.equal(calls.length, 1, 'History keeps one exact invocation for the authenticated result');
+  assert.equal(calls[0].name, dispatchToolName);
+  assert.equal(calls[0].arguments?.id, widgetCatalogId);
+  return result;
 }
 
 try {
@@ -644,25 +631,21 @@ try {
   assert.equal(descriptor.presentation.target, 'assistant_message');
   assert.equal(descriptor.presentation.sandbox, 'scripts');
   const docId = descriptor.view.id;
-  let toolResult = verifyToolDispatch
-    ? [...nativeDispatchResults.values()].find(
-        result => result.output.result.details.view.id === docId,
-      )
-    : [...nativeToolResults.values()].find(result => result.output.view.id === docId);
+  let toolResult = [...nativeToolResults.values()].find(result => result.output.view.id === docId);
   assert.ok(toolResult, 'Capture the actual native model-facing tool output and toolCallId');
   assert.equal(typeof inlineTurn.session.sessionId, 'string');
   assert.match(docId, /^cv_[A-Za-z0-9_-]+$/);
   assert.ok(JSON.stringify(history).includes(docId), 'Gateway history restores native descriptor');
   if (verifyToolDispatch) {
-    const wrapped = assertDispatcherHistory(history, docId);
+    const dispatched = assertDispatcherHistory(history, docId);
     assert.deepEqual(
-      wrapped.wrapped,
+      dispatched.descriptor,
       toolResult.output,
-      'Native history preserves the actual model-facing dispatcher envelope',
+      'Native history preserves the actual model-facing widget result',
     );
     // Provider-format adapters can normalize outgoing model-facing call IDs.
     // The Gateway history identity remains the canonical native outer call.
-    toolResult = { ...toolResult, toolCallId: wrapped.message.toolCallId };
+    toolResult = { ...toolResult, toolCallId: dispatched.message.toolCallId };
   }
   const manifest = JSON.parse(
     await readFile(path.join(state, 'canvas/documents', docId, 'manifest.json'), 'utf8'),
@@ -1002,7 +985,7 @@ try {
   console.log(
     JSON.stringify({
       ok: true,
-      runtime: runtimePackage.version,
+      runtime: buildInfo.npmPackageVersion,
       runtimeIdentity,
       runtimePackageSha256: buildInfo.runtimePackageSha256,
       ...(verifyToolDispatch
@@ -1010,7 +993,7 @@ try {
             nativeDispatcher: true,
             genericHtml: true,
             pluginDisabled: true,
-            historyWrapper: true,
+            nativeDispatchHistory: true,
             nativePromptBridge: true,
           }
         : { startupDeferred: true, nativeHtmlKeepsPluginCold: true }),

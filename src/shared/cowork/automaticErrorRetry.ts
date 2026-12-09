@@ -1,5 +1,7 @@
 import retryPolicy from '../../../plugins/extensions/runtime-services/contracts/automatic-error-retry-policy.json';
 
+export const SESSION_READER_CHANGED_FAILURE_COPY = 'Session reader operation is no longer current. Retry the turn.';
+
 /** Application-owned retry presentation; native history and terminals remain authoritative. */
 export const AutomaticErrorRetryPhase = {
   Eligible: 'eligible',

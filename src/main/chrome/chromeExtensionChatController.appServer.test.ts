@@ -225,7 +225,7 @@ describe('browser standard app-server data access', () => {
 
   it('withholds the native unscoped failure snapshot for the exact retry attempt before settlement', async () => {
     const f = fixture();
-    const message = 'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.';
+    const message = 'Context overflow: prompt too large for the model';
     const binding = {
       runId: 'logical-turn', physicalRunId: 'native-run', sessionKey: 'native-key',
       nativeSessionId: 'private-physical', clientGeneration: 1, lifecycleRevision: 'private-revision',

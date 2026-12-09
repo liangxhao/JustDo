@@ -148,6 +148,19 @@ describe('product relay bootstrap transport', () => {
         path.join(prepared.outputDir, 'modules/native-bootstrap.js'),
         'utf8',
       );
+      const stored: Record<string, unknown> = {};
+      const chrome = {
+        storage: {
+          local: {
+            get: async () => ({ ...stored }),
+            set: async (values: Record<string, unknown>) => Object.assign(stored, values),
+            remove: async (keys: string[]) =>
+              keys.forEach(key => {
+                delete stored[key];
+              }),
+          },
+        },
+      };
       const createController = vm.runInNewContext(
         source.replace(/^import .*;$/gm, '').replace(/\bexport /g, '') +
           ';createNativeBootstrapController',
@@ -156,24 +169,12 @@ describe('product relay bootstrap transport', () => {
           parsePairingString,
           hasExactKeys,
           ACCESS_MODE_ALL: 'all',
+          chrome,
           crypto: {},
         },
       );
-      const stored: Record<string, unknown> = {};
       const applyPairing = vi.fn(async () => ({ ok: true }));
       const controller = createController({
-        chromeApi: {
-          storage: {
-            local: {
-              get: async () => ({ ...stored }),
-              set: async (values: Record<string, unknown>) => Object.assign(stored, values),
-              remove: async (keys: string[]) =>
-                keys.forEach(key => {
-                  delete stored[key];
-                }),
-            },
-          },
-        },
         getPairing: async () => undefined,
         applyPairing,
         requestBootstrap: requestLocalBootstrap,

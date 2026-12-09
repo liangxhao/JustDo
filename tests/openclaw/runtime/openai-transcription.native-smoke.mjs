@@ -49,14 +49,10 @@ test('native OpenAI transcription uses isolated real transports and resets conne
       OPENAI_API_KEY: 'synthetic-unused-environment-key',
     });
     fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config));
-    const dist = path.join(runtimeRoot, 'dist');
-    const owners = fs.readdirSync(dist).filter(name => /^loader-runtime-load-[A-Za-z0-9_-]+\.mjs$/.test(name));
-    assert.equal(owners.length, 1);
-    const loader = await import(pathToFileURL(path.join(dist, owners[0])).href);
-    const acquire = Object.values(loader).filter(value =>
-      typeof value === 'function' && value.name === 'acquirePluginRegistryForInspection');
-    assert.equal(acquire.length, 1);
-    inspection = await acquire[0]({ config, workspaceDir, env: process.env, onlyPluginIds: ['openai'],
+    const { acquirePluginRegistryForInspection } = await import(
+      pathToFileURL(path.join(runtimeRoot, 'dist/plugins/loader.js')).href
+    );
+    inspection = await acquirePluginRegistryForInspection({ config, workspaceDir, env: process.env, onlyPluginIds: ['openai'],
       activate: false, runtimeSideEffects: false, cache: false, throwOnLoadError: true,
       preferBuiltPluginArtifacts: true });
     const registered = inspection.registry.realtimeTranscriptionProviders.filter(entry => entry.pluginId === 'openai');

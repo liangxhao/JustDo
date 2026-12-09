@@ -93,7 +93,8 @@ type GatewaySchedule =
   | GatewayScheduleEvery
   | GatewayScheduleCron
   | GatewayScheduleOnExit
-  | GatewayScheduleStream;
+  | GatewayScheduleStream
+  | { kind: 'event'; source: string; options: Record<string, unknown> };
 
 type GatewayPayload =
   | {
@@ -139,6 +140,8 @@ interface GatewayDelivery {
   to?: string;
   accountId?: string;
   bestEffort?: boolean;
+  target?: 'owner';
+  directPolicy?: 'allow' | 'block';
   threadId?: string | number;
   completionDestination?: unknown;
   failureDestination?: unknown;
@@ -177,9 +180,13 @@ interface GatewayJob {
   schedule: GatewaySchedule;
   pacing?: unknown;
   trigger?: unknown;
+  activeHours?: unknown;
+  idleOnly?: boolean;
+  cyberAccessProgram?: unknown;
   sessionTarget: 'main' | 'isolated' | 'current' | `session:${string}`;
   wakeMode: WakeModeType;
   payload: GatewayPayload;
+  payloadSource?: { kind: 'pluginCommand' };
   delivery?: GatewayDelivery;
   agentId?: string | null;
   sessionKey?: string | null;
@@ -279,6 +286,8 @@ function mapGatewayResultStatus(
 
 export function mapGatewaySchedule(schedule: GatewaySchedule): Schedule {
   switch (schedule.kind) {
+    case ScheduleKind.Event:
+      return { kind: ScheduleKind.Event, source: schedule.source };
     case ScheduleKind.At:
       return { kind: ScheduleKind.At, at: schedule.at };
     case ScheduleKind.Every: {
@@ -518,38 +527,35 @@ function mapGatewayPayload(payload: GatewayPayload): ScheduledTaskPayload {
   }
 }
 
-function resolveGatewayJobManagement(job: GatewayJob): ScheduledTask['management'] {
+function resolveGatewayJobManagement(
+  job: GatewayJob,
+  advancedFeatures = collectGatewayAdvancedFeatures(job),
+): ScheduledTask['management'] {
   if (job.declarationKey === MEMORY_DREAMING_DECLARATION_KEY || job.payload.kind === 'heartbeat') {
     return 'managed';
   }
   if (
-    job.owner !== undefined ||
-    job.scheduledToolPolicy?.mode === 'account' ||
-    job.pacing !== undefined ||
-    job.trigger !== undefined ||
-    job.failureAlert !== undefined ||
-    (job.schedule.kind !== 'at' && job.deleteAfterRun === true) ||
+    advancedFeatures.length > 0 ||
     job.schedule.kind === 'on-exit' ||
     job.schedule.kind === 'stream' ||
+    job.schedule.kind === ScheduleKind.Event ||
     job.payload.kind === 'command' ||
     job.payload.kind === 'script' ||
     job.sessionTarget === 'current' ||
-    job.sessionTarget.startsWith('session:') ||
-    job.delivery?.threadId !== undefined ||
-    job.delivery?.completionDestination !== undefined ||
-    job.delivery?.failureDestination !== undefined
+    job.sessionTarget.startsWith('session:')
   ) {
     return 'advanced';
   }
   return 'editable';
 }
 
-function canSetExecutionPermission(job: GatewayJob): boolean {
+function canSetExecutionPermission(job: GatewayJob, management = resolveGatewayJobManagement(job)): boolean {
   // The details control toggles a Full override without replacing an explicit preset.
   return (
     Boolean(job.configRevision) &&
-    resolveGatewayJobManagement(job) === 'advanced' &&
+    management === 'advanced' &&
     job.payload.kind === PayloadKind.AgentTurn &&
+    job.payloadSource?.kind !== 'pluginCommand' &&
     job.payload.permissionMode !== ScheduledTaskPermission.ReadOnly &&
     (job.sessionTarget === 'current' || job.sessionTarget === SessionTarget.Isolated) &&
     (job.schedule.kind === ScheduleKind.At ||
@@ -566,6 +572,10 @@ function collectGatewayAdvancedFeatures(job: GatewayJob): ScheduledTaskAdvancedF
   if (job.pacing !== undefined) features.push('pacing');
   if (job.trigger !== undefined) features.push('trigger');
   if (job.failureAlert !== undefined) features.push('failure-alert');
+  if (job.activeHours !== undefined) features.push('active-hours');
+  if (job.idleOnly === true) features.push('idle-only');
+  if (job.cyberAccessProgram !== undefined) features.push('cyber-access-program');
+  if (job.payloadSource?.kind === 'pluginCommand') features.push('plugin-command');
   if (job.schedule.kind !== 'at' && job.deleteAfterRun === true) features.push('delete-after-run');
   if (job.payload.kind === 'command' && job.payload.env !== undefined) {
     features.push('command-environment');
@@ -574,6 +584,8 @@ function collectGatewayAdvancedFeatures(job: GatewayJob): ScheduledTaskAdvancedF
     features.push('command-input');
   }
   if (
+    job.delivery?.target !== undefined ||
+    job.delivery?.directPolicy !== undefined ||
     job.delivery?.threadId !== undefined ||
     job.delivery?.completionDestination !== undefined ||
     job.delivery?.failureDestination !== undefined
@@ -667,6 +679,7 @@ export function mapGatewayTaskState(state: GatewayJobState): TaskState {
 export function mapGatewayJob(job: GatewayJob): ScheduledTask {
   const delivery = job.delivery ?? { mode: DeliveryMode.None };
   const advancedFeatures = collectGatewayAdvancedFeatures(job);
+  const management = resolveGatewayJobManagement(job, advancedFeatures);
 
   return {
     id: job.id,
@@ -677,7 +690,9 @@ export function mapGatewayJob(job: GatewayJob): ScheduledTask {
     schedule: mapGatewaySchedule(job.schedule),
     sessionTarget: job.sessionTarget,
     wakeMode: job.wakeMode,
-    payload: mapGatewayPayload(job.payload),
+    payload: job.payloadSource?.kind === 'pluginCommand'
+      ? { kind: PayloadKind.AgentTurn, message: '' }
+      : mapGatewayPayload(job.payload),
     delivery: {
       mode: delivery.mode,
       ...(delivery.channel ? { channel: delivery.channel } : {}),
@@ -687,10 +702,10 @@ export function mapGatewayJob(job: GatewayJob): ScheduledTask {
     },
     agentId: job.agentId ?? null,
     sessionKey: job.sessionKey ?? null,
-    management: resolveGatewayJobManagement(job),
+    management,
     declarationKey: job.declarationKey ?? null,
     ...(advancedFeatures.length > 0 ? { advancedFeatures } : {}),
-    ...(canSetExecutionPermission(job) ? { canSetExecutionPermission: true } : {}),
+    ...(canSetExecutionPermission(job, management) ? { canSetExecutionPermission: true } : {}),
     configRevision: job.configRevision ?? null,
     state: mapGatewayTaskState(job.state),
     createdAt: new Date(safeFiniteNumber(job.createdAtMs, Date.now())).toISOString(),

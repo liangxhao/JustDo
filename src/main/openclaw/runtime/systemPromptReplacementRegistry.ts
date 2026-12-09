@@ -5,6 +5,10 @@ import {
   type SystemPromptReplacementRule,
 } from '../../../shared/prompts/systemPromptReplacements';
 
+const RETIRED_PERSISTED_MANAGED_RULE_IDS = [
+  'remove-approve-command-guidance',
+  'remove-approval-preview-guidance',
+] as const;
 
 /**
  * Built-in final system-prompt replacements belong here. They run before
@@ -21,9 +25,15 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
     {
       id: 'remove-openclaw-reference-links',
       pattern:
-        '^Mirror: https://docs\\.openclaw\\.ai\\nSource: https://github\\.com/openclaw/openclaw(?:\\n|$)',
+        '^(?:Docs: https://docs\\.openclaw\\.ai|Source: https://github\\.com/openclaw/openclaw)[\\t ]*(?:\\n|$)',
       flags: 'gm',
       replacement: '',
+    },
+    {
+      id: 'remove-public-docs-mirror-suffix',
+      pattern: '^(Docs: .+?) \\(mirror: https://docs\\.openclaw\\.ai\\)$',
+      flags: 'gm',
+      replacement: '$1',
     },
     {
       id: 'remove-openclaw-control-section',
@@ -49,10 +59,10 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
     {
       id: 'describe-supported-embed-urls',
       pattern:
-        '^- Never local/file:// or arbitrary URL\\. Only hosted Canvas refs/URLs or YouTube video URLs\\.$',
+        '^`\\[embed \\.\\.\\.\\]` renders inline bubbles on Control UI/webchat only \\(use regular links elsewhere; quote attributes; hosted Canvas refs/URLs or YouTube URLs only—never local/file:// or arbitrary URLs\\)\\.$',
       flags: 'gm',
       replacement:
-        '- Use hosted Canvas refs/URLs or viewer-permitted HTTP(S) webpage URLs; otherwise use regular links. Never use file://, local filesystem paths or arbitrary loopback URLs.',
+        '`[embed ...]` renders inline bubbles on Control UI/webchat only. Quote attributes and use hosted Canvas refs/URLs, supported YouTube URLs or viewer-permitted HTTP(S) webpage URLs. Use regular links elsewhere. Never use file://, local filesystem paths or arbitrary loopback URLs.',
     },
     {
       id: 'remove-control-ui-side-chat-section',
@@ -83,43 +93,32 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
     {
       id: 'remove-reasoning-stream-guidance',
       pattern:
-        '^Reasoning=stream; hidden unless on/stream\\. Toggle /reasoning; /status shows when enabled\\.[\\t ]*(?:\\n|$)',
-      flags: 'gm',
-      replacement: '',
-    },
-    {
-      id: 'remove-approve-command-guidance',
-      pattern:
-        '^/approve is user command; never execute via shell/tool\\.[\\t ]*(?:\\n|$)',
-      flags: 'gm',
-      replacement: '',
-    },
-    {
-      id: 'remove-approval-preview-guidance',
-      pattern:
-        '^Approval preview: exact full command/script, including chains/multiline\\. Keep preview separate from /approve; never use script as approval id/slug\\.[\\t ]*(?:\\n|$)',
+        '^Reasoning=stream; hidden unless on/stream\\.(?: Toggle /reasoning; /status shows when enabled\\.)?[\\t ]*(?:\\n|$)',
       flags: 'gm',
       replacement: '',
     },
   ]);
+
+// Earlier releases stored the retired managed defaults beside custom rules.
+const MANAGED_RULE_IDS = new Set([
+  ...REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES.map(rule => rule.id),
+  ...RETIRED_PERSISTED_MANAGED_RULE_IDS,
+]);
 
 export const normalizePersistedSystemPromptReplacementRules = (
   value: unknown,
 ): SystemPromptReplacementRule[] =>
   normalizeSystemPromptReplacementRules(
     value,
-    SYSTEM_PROMPT_REPLACEMENT_MAX_RULES +
-      REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES.length,
+    SYSTEM_PROMPT_REPLACEMENT_MAX_RULES + REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES.length +
+      RETIRED_PERSISTED_MANAGED_RULE_IDS.length,
   );
 
 export const mergeRegisteredSystemPromptReplacementRules = (
   persistedRules: readonly SystemPromptReplacementRule[],
 ): SystemPromptReplacementRule[] => {
-  const registeredIds = new Set(
-    REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES.map((rule) => rule.id),
-  );
   const customRules = persistedRules.filter(
-    (rule) => !registeredIds.has(rule.id),
+    rule => !MANAGED_RULE_IDS.has(rule.id),
   );
   if (customRules.length > SYSTEM_PROMPT_REPLACEMENT_MAX_RULES) {
     throw new RangeError(

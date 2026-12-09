@@ -1,4 +1,5 @@
 import { PREFLIGHT_COMPACTION_FAILURE_COPIES } from '../../../plugins/extensions/runtime-services/contracts/execution-failure-copy';
+import { SESSION_READER_CHANGED_FAILURE_COPY } from '../cowork/automaticErrorRetry';
 import { FAILED_RUN_MESSAGE_FLAG, FAILED_RUN_MESSAGE_ID, isFailedRunMessage } from './runFailureDisplay';
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -8,11 +9,9 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 const shortContextOverflowCopy = 'Context overflow: prompt too large for the model';
 const contextOverflowCopy =
   `${shortContextOverflowCopy}. Try /reset (or /new) to start a fresh session, or use a larger-context model.`;
-const readerErrorCopy = 'Session reader operation is no longer current';
 const missingReplyCopy = "Agent couldn't generate a response. Please try again.";
 const sideEffectCaution = ' Completed tool actions were not replayed; verify their effects before retrying.';
 const nativeRetryFailureEnvelopes = [
-  'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.',
   contextOverflowCopy,
   contextOverflowCopy + sideEffectCaution,
   ...PREFLIGHT_COMPACTION_FAILURE_COPIES,
@@ -26,8 +25,8 @@ const nativeRetryFailureCopies = new Set([
   ...nativeRetryFailureEnvelopes,
   shortContextOverflowCopy,
   `${shortContextOverflowCopy}.`,
-  readerErrorCopy,
-  `SessionWorkStartChangedError: ${readerErrorCopy}`,
+  SESSION_READER_CHANGED_FAILURE_COPY,
+  `SessionWorkStartChangedError: ${SESSION_READER_CHANGED_FAILURE_COPY}`,
 ]);
 
 const nativeFailurePrefixes = /^(?:Error: |Your request couldn't be completed: |⚠[\uFE0E\uFE0F]?\s*){1,3}/u;

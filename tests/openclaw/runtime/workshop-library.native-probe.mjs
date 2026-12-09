@@ -23,12 +23,19 @@ for (const name of Object.keys(process.env)) {
 Object.assign(process.env, {
   OPENCLAW_HOME: state, OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: path.join(state, 'openclaw.json'), OPENCLAW_NO_RESPAWN: '1',
+  OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(runtimeRoot, 'dist/extensions'),
 });
+const workspaceDir = path.join(state, 'workspace');
+await fs.mkdir(workspaceDir);
 const config = {
-  agents: { ownership: 'explicit', entries: { main: { workspace: path.join(state, 'workspace') } },
+  agents: { ownership: 'explicit', entries: { main: { workspace: workspaceDir } },
     defaults: { embeddedAgent: { cyberFailover: { mode: 'off' } } } },
-  skills: { workshop: { autonomous: { mode: 'off' } } },
-  plugins: { enabled: false, allow: [], entries: {} },
+  meta: { migrations: { skillWorkshopPlugin: true } },
+  plugins: {
+    allow: ['skill-workshop'],
+    slots: { memory: 'none' },
+    entries: { 'skill-workshop': { enabled: true, config: { autonomous: { mode: 'off' } } } },
+  },
   update: { checkOnStart: false, auto: { enabled: false } },
 };
 await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config));
@@ -39,36 +46,75 @@ async function native(prefix, symbol) {
   for (const name of files.filter(name => name.startsWith(prefix) && name.endsWith('.mjs'))) {
     const source = await fs.readFile(path.join(dist, name), 'utf8');
     if (!source.includes('function ' + symbol + '(')) continue;
-    const tail = source.slice(source.lastIndexOf('\nexport {'));
-    const match = tail.match(new RegExp('\\b' + symbol + '(?: as (\\w+))?\\s*[,}]'));
-    if (match) matches.push({ name, alias: match[1] ?? symbol });
+    const tail = /\bexport\s*\{([^{}]+)\}\s*;?\s*$/u.exec(source)?.[1];
+    const binding = tail?.match(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*(?:,|$)', 'u'));
+    const alias = binding && (binding[1] ?? symbol);
+    if (alias) matches.push({ name, alias });
   }
   assert.equal(matches.length, 1, 'one exact native owner: ' + symbol);
   const value = (await import(pathToFileURL(path.join(dist, matches[0].name)).href))[matches[0].alias];
   assert.equal(typeof value, 'function', 'native callable: ' + symbol);
   return value;
 }
-const create = await native('library-', 'createWorkshopSkill');
-const write = await native('library-', 'writeWorkshopSkillFile');
-const patch = await native('library-', 'patchWorkshopSkill');
-const archive = await native('library-', 'archiveWorkshopSkill');
-const restore = await native('library-', 'restoreWorkshopSkill');
-const read = await native('library-', 'viewWorkshopSkill');
-const list = await native('workshop-list-', 'buildSkillsWorkshopListResult');
-const changes = await native('library-', 'listWorkshopChanges');
+const getPluginInstance = await native('plugin-instance-scope-', 'getPluginInstance');
+const { listWorkshopChanges: changes } = await import(
+  pathToFileURL(path.join(dist, 'plugin-sdk/skill-workshop-host-runtime.js')).href
+);
+const { acquirePluginRegistryForInspection } = await import(
+  pathToFileURL(path.join(dist, 'plugins/loader.js')).href
+);
 const closeAgents = await native('openclaw-agent-db-lifecycle-', 'closeOpenClawAgentDatabasesAsync');
 const closeState = await native('openclaw-state-db-cache-', 'closeOpenClawStateDatabaseAsync');
 let admitted = true;
 const context = { config, agentId: 'main', actor: 'user',
   assertLive() { assert.equal(admitted, true, 'fixture authority revoked'); } };
 const checks = [];
+let inspection;
 try {
+  inspection = await acquirePluginRegistryForInspection({
+    config, workspaceDir, env: process.env, onlyPluginIds: ['skill-workshop'],
+    runtimeSideEffects: false, throwOnLoadError: true, preferBuiltPluginArtifacts: true,
+  });
+  const { registry } = inspection;
+  const record = registry.plugins.find(plugin => plugin.id === 'skill-workshop');
+  assert.equal(record?.status, 'loaded', 'the native Workshop instance is loaded');
+  const instance = getPluginInstance(record);
+  assert.ok(instance, 'the inspection owns the exact Workshop instance');
+  const library = async name => {
+    const action = await native('runtime-', name);
+    return (...args) => instance.runInRegistry(registry, () => action(...args));
+  };
+  const create = await library('createWorkshopSkill');
+  const write = await library('writeWorkshopSkillFile');
+  const patch = await library('patchWorkshopSkill');
+  const archive = await library('archiveWorkshopSkill');
+  const restore = await library('restoreWorkshopSkill');
+  const read = await library('viewWorkshopSkill');
+  const listMethod = 'skills.workshop.list';
+  const listHandler = registry.gatewayHandlers[listMethod];
+  assert.equal(typeof listHandler, 'function', 'the native plugin registers Workshop inventory');
+  const list = async ({ agentId }) => {
+    let result;
+    await listHandler({
+      req: { type: 'req', id: 'workshop-list', method: listMethod },
+      params: { agentId },
+      client: null,
+      isWebchatConnect: () => false,
+      context: { getRuntimeConfig: () => config },
+      respond(ok, payload, error) {
+        assert.equal(ok, true, error?.message);
+        result = payload;
+      },
+    });
+    assert.ok(result, 'the registered Workshop inventory responds');
+    return result;
+  };
   const content = '---\nname: release\ndescription: Repeatable release checks\n---\n\nInitial instructions.\n';
   await create(context, { name: 'release', content });
   await write(context, { name: 'release', filePath: 'references/check.md', content: 'Complete support instructions.\n' });
   const patched = await patch(context, { name: 'release', oldText: 'Initial instructions.', newText: 'Updated instructions.' });
   assert.ok(patched.versionId);
-  const live = await list({ config, agentId: 'main' });
+  const live = await list({ agentId: 'main' });
   assert.equal(live.mode, 'off');
   assert.equal(live.skills[0].name, 'release');
   assert.deepEqual(live.skills[0].files, ['SKILL.md', 'references/check.md']);
@@ -85,12 +131,12 @@ try {
   assert.ok((await read(config, 'main', 'release', 'SKILL.md', restored.versionId)).content.includes('Updated instructions.'));
   checks.push('explicit restore applies the selected version and returns a distinct pre-change backup');
   const archived = await archive(context, { name: 'release', reason: 'Temporary retirement' });
-  const absent = await list({ config, agentId: 'main' });
+  const absent = await list({ agentId: 'main' });
   assert.deepEqual(absent.skills, []);
   assert.equal(absent.archived[0].live, false);
   await assert.rejects(read(config, 'main', 'release'), /archived/);
   await restore(context, { name: 'release', versionId: archived.versionId });
-  assert.equal((await list({ config, agentId: 'main' })).archived[0].live, true);
+  assert.equal((await list({ agentId: 'main' })).archived[0].live, true);
   checks.push('archive hides the live copy and its exact snapshot restores files');
   const feed = await changes('main', { limit: 200 });
   assert.equal(feed.length, 6);
@@ -118,7 +164,11 @@ try {
   }, null, 2)).catch(() => {});
   throw error;
 } finally {
-  try { await closeAgents(); } finally { await closeState(); }
+  try {
+    await inspection?.release();
+  } finally {
+    try { await closeAgents(); } finally { await closeState(); }
+  }
 }
 const result = { identity, nativeStateDir: state, profileLayout: 'system-temp', checks,
   limits: 'Real frozen library/files/SQLite worker; no Gateway handshake, model learning, OS UI or installer acceptance.' };

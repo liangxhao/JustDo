@@ -84,7 +84,7 @@ async function nativeFunction(prefix, name) {
 }
 
 const resolveSnapshot = await nativeFunction('session-snapshot-', 'resolveReusableWorkspaceSkillSnapshot');
-const bumpVersion = await nativeFunction('refresh-state-', 'bumpSkillsSnapshotVersion');
+const refreshSources = await nativeFunction('refresh-', 'refreshSkillsDiscovery');
 
 async function snapshot(executionWorkspaceDir, existingSnapshot, selectedConfig = config) {
   return (await resolveSnapshot({
@@ -105,7 +105,7 @@ function assertWinner(catalog, file, key) {
 }
 
 function refreshProjectA() {
-  bumpVersion({ workspaceDir: role, sourceScopes: [{ executionWorkspaceDir: projectA }], reason: 'manual' });
+  return refreshSources({ workspaceDir: role, reason: 'manual' });
 }
 
 // A real enabled plugin contributes the initial winner to the session catalog.
@@ -117,7 +117,7 @@ assert.equal(fs.realpathSync(publishedPlugin), fs.realpathSync(pluginFile));
 const projectAFile = writeSkill(path.join(projectA, 'skills'), skillName, 'Project A version', 'project-a-fixture');
 const projectAgentsFile = writeSkill(path.join(projectA, '.agents', 'skills'), skillName, 'Project A agents version', 'project-a-agents-fixture');
 fs.writeFileSync(path.join(path.dirname(projectAFile), 'support.txt'), 'Project A support\n');
-refreshProjectA();
+await refreshProjectA();
 
 const [first, second] = await Promise.all([snapshot(projectA, before), snapshot(projectB)]);
 assertWinner(first, projectAFile, 'project-a-fixture');
@@ -153,11 +153,11 @@ assert.deepEqual(disabled.skills.map(skill => skill.name), ['aa-role-fixture']);
 
 // Native revision refresh changes sources only after the corresponding files disappear.
 fs.rmSync(projectAFile);
-refreshProjectA();
+await refreshProjectA();
 const agentsFallback = await snapshot(projectA, first);
 assertWinner(agentsFallback, projectAgentsFile, 'project-a-agents-fixture');
 fs.rmSync(projectAgentsFile);
-refreshProjectA();
+await refreshProjectA();
 assertWinner(await snapshot(projectA, agentsFallback), pluginFile, 'plugin-fixture');
 
 console.log('PROJECT_SKILL_PRECEDENCE_OK');

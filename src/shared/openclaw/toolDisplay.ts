@@ -1,3 +1,5 @@
+import { isNativeToolDispatcherName } from '../plugins/nativeIds';
+
 /**
  * Tool titles from OpenClaw's canonical tool-display.json.
  *
@@ -35,6 +37,7 @@ const OPENCLAW_TOOL_TITLES: Readonly<Record<string, string>> = {
   openclaw: 'OpenClaw',
   gateway: 'Gateway',
   exec: 'Exec',
+  dispatch_action: 'Tool Call',
   tool_call: 'Tool Call',
   tool_call_update: 'Tool Call',
   session_status: 'Session Status',
@@ -122,10 +125,10 @@ export function toolDisplayTarget(toolName: string, inputValue: unknown): string
     );
     if (values.length > 1) return compactToolDisplayText(values.join(' · '));
   }
-  if (name === 'tool_call') {
-    const target = input.tool ?? input.name ?? input.toolName;
+  if (isNativeToolDispatcherName(name)) {
+    const target = input.tool ?? input.name ?? input.toolName ?? input.id;
     const args = input.arguments ?? input.args ?? input.input;
-    if (typeof target === 'string' && target !== 'tool_call' && args !== undefined) {
+    if (typeof target === 'string' && !isNativeToolDispatcherName(target.toLowerCase()) && args !== undefined) {
       const nested = toolDisplayTarget(target, args);
       return compactToolDisplayText(`${target} · ${nested || JSON.stringify(args)}`);
     }

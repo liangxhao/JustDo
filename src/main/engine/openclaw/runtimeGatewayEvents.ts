@@ -619,12 +619,10 @@ export function handleSessionsChangedEvent(
   const subtaskProjectionChanged = reason !== 'activity-summary' || payload.catalogChanged === true;
   invalidateTargetedSessionStatusChecks(this.targetedSessionStatusChecks, payload);
   this.invalidateRuntimeSessionSnapshot();
-  // Native registry changes can affect a parent absent from this event. Treat
-  // the event only as an invalidation; recovery verifies each managed identity.
-  this.scheduleGoalRecovery(this.gatewayClientGeneration);
   // Session lineage is the native delegated-work owner in 2026.9.8. Creation,
   // deletion and ancestor changes can affect parents not present in this event.
   if (subtaskProjectionChanged) {
+    this.scheduleGoalRecovery(this.gatewayClientGeneration);
     for (const id of new Set([
       ...this.subagentStatusCache.keys(),
       ...this.subagentStatusRefreshes.keys(),

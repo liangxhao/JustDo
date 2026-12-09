@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import contract from '../startup/upgrade/nativeDatabaseContract.json';
 import type { NativeDatabaseRuntimeIdentity } from '../startup/upgrade/nativeDatabaseIdentity';
 import { NativeRelocationSource } from './relocationNativeRuntime';
 
@@ -29,10 +30,10 @@ class FixtureChild extends EventEmitter {
 const identity: NativeDatabaseRuntimeIdentity = {
   runtimeRoot: path.resolve('immutable-runtime'),
   executable: path.resolve('immutable-runtime/node-runtime/node.exe'),
-  runtimeVersion: 'v2026.10.7',
+  runtimeVersion: contract.openclawVersion,
   runtimeBuildId: 'a'.repeat(64),
   manifestSha256: 'b'.repeat(64),
-  schemaVersions: { state: 20, agent: 25 },
+  schemaVersions: contract.schemaVersions,
 };
 const flush = async () => {
   await Promise.resolve();
@@ -132,14 +133,20 @@ describe('native relocation custody', () => {
     expect(f.source.retirementConfirmed).toBe(true);
   });
 
-  it('rejects out-of-profile replacements and snapshots outside the owned snapshot directory', async () => {
+  it.each([
+    { label: 'unowned replacement', override: { replaceFiles: { '../external.sqlite': path.resolve('unowned/snapshot') } } },
+    {
+      label: 'source credential witness without a matching snapshot',
+      override: { sourceSharedFile: { path: path.resolve('source/openclaw/state/unowned.sqlite'), ino: '1', dev: '2' } },
+    },
+  ])('rejects $label in the snapshot receipt', async ({ override }) => {
     const f = fixture();
     const acquiring = f.source.acquire();
     const rejected = expect(acquiring).rejects.toThrow(/invalid snapshot receipt/);
     await flush();
     f.child.emit('message', {
       ...f.receipt,
-      replaceFiles: { '../external.sqlite': path.resolve('unowned/snapshot') },
+      ...override,
     });
     await rejected;
     expect(f.child.send).toHaveBeenCalledWith({ type: 'abort' }, expect.any(Function));

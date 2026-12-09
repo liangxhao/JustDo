@@ -1,73 +1,109 @@
 {
   "formatVersion": 1,
-  "openclawVersion": "v2026.10.7",
+  "openclawVersion": "v2026.12.6",
   "modules": {
+    "clientCredentialPaths": {
+      "path": "dist/client-credential-paths-Dgp_r82O.mjs",
+      "sha256": "18ac13380298c48425ba7aeeb9326a06a9221e74ab9b7f7464c9486f51033b67",
+      "exports": {
+        "resolveClientCredentialStorePath": "t"
+      }
+    },
+    "clientCredentialCustody": {
+      "path": "dist/client-credential-store-CvDH6BA9.mjs",
+      "sha256": "6a65303bfe8ac56395d36437c019724c5500c9df97d39986131cf0508711feb1",
+      "exports": {
+        "openClientCredentialCustody": "i"
+      }
+    },
+    "clientCredentialIdentity": {
+      "path": "dist/client-credential-receipt-BhcFJbO0.mjs",
+      "sha256": "144727c8153a956ce7bbf5644ab35527fc62776e1595bab4a928b1eb44874f12",
+      "exports": {
+        "readClientCredentialFileIdentity": "o"
+      }
+    },
+    "clientCredentialRestore": {
+      "path": "dist/client-credential-restore-BnSeFwtH.mjs",
+      "sha256": "0803587d1f0a2c8d9c77d7f814584fe48d4c7e66c4ca5c104fa2a6d5ff845ac5",
+      "exports": {
+        "rebindRehearsalClientCredentials": "o"
+      }
+    },
     "pluginInstallPaths": {
-      "path": "dist/install-paths-Ik5BUD8W.mjs",
-      "sha256": "b0127e3cf162f9b9046062e06fb5c88bd278d8f30589701dc2d7dcea92f329d9",
+      "path": "dist/install-paths-C58XfebR.mjs",
+      "sha256": "13dd294f921b45ea4b12986bc9c1509bf1368a89dfc23981c9897616bdaf6bb7",
       "exports": {
         "resolveDefaultPluginExtensionsDir": "a",
         "resolveDefaultPluginNpmDir": "s",
         "resolveDefaultPluginGitDir": "o",
-        "resolvePluginInstallDir": "c"
+        "resolvePluginInstallDir": "l"
       }
     },
     "pluginNpmRoots": {
-      "path": "dist/managed-npm-retention-CxCSY-Og.mjs",
-      "sha256": "dab06f8e3803b78f455967933449ac35c9d3377d53c55125bd763cf1e5a6d9fc",
-      "exports": { "listManagedPluginNpmRootsSync": "d" }
+      "path": "dist/managed-npm-retention-B0gb6oEj.mjs",
+      "sha256": "f2e520142688ce553305aedfbeadd3c5a59cc59d59f2303fd5b2b79fcd9b1bc7",
+      "exports": {
+        "listManagedPluginNpmRootsSync": "d"
+      }
     },
     "pluginPeerLinks": {
-      "path": "dist/plugin-peer-link-C9DP5GSB.mjs",
-      "sha256": "f17e260b3cbe57833887a00ae1ad6411a8ccaf52b294b284194f95429139c3de",
+      "path": "dist/plugin-peer-link-3MXj-qlb.mjs",
+      "sha256": "3c0a8beb1adb6d426f89df9d13ea20eaee6e45b8179ddac12785dfed70bb6780",
       "exports": {
-        "listNpmPackageDirs": "l",
+        "listNpmPackageDirs": "d",
         "linkOpenClawPeerDependencies": "a",
-        "resolveOpenClawHostDependency": "c"
+        "resolveOpenClawHostDependency": "u"
       }
     },
     "pluginPackageMetadata": {
-      "path": "dist/json-files-C5mNTScg.mjs",
-      "sha256": "9c0490a9eb013e9470ee43f2c864f4ee8b4532470fd9498c7e2fe584844a0f4b",
-      "exports": { "readRootJsonObjectSync": "c" }
+      "path": "dist/json-files-8V6jn4X0.mjs",
+      "sha256": "5dd5ac8790d9f407b6fdc5de2d5e684554f5fdae3ab5a47838d7385ed6d35090",
+      "exports": {
+        "readRootJsonObjectSync$1": "c"
+      }
     },
     "pluginRecords": {
-      "path": "dist/installed-plugin-index-record-reader-q2TXH6uZ.mjs",
-      "sha256": "1dd5de6dfd56f3fa20100af04f9ed054296ac60198337d7a55e9679be9ce1a1d",
-      "exports": { "readPersistedInstalledPluginIndexInstallRecords": "a" }
+      "path": "dist/installed-plugin-index-record-reader-eYRT0OIA.mjs",
+      "sha256": "dae20f294a10b61e67842445279f786463ad76cd4ce80934dbf28f4676e62032",
+      "exports": {
+        "readPersistedInstalledPluginIndexInstallRecordsAsync": "a"
+      }
     },
     "pluginIndexWrite": {
-      "path": "dist/installed-plugin-index-store-write-pz0CEYjT.mjs",
-      "sha256": "82dbf7d057b3c9f1148033a8b06819d1267b0cd9e5bd6b5b793b1430a9c7a951",
-      "exports": { "refreshPersistedInstalledPluginIndexWithReceipt": "i" }
+      "path": "dist/installed-plugin-index-store-write-zwPFK4ww.mjs",
+      "sha256": "50236c25b3a1f5e922f4e4e9907665e1f00c69e160115030abf16ebbefe8f6b6",
+      "exports": {
+        "refreshPersistedInstalledPluginIndexWithReceipt": "s"
+      }
     },
     "gatewayPaths": {
+      "path": "dist/gateway-lock-CF7WQDZs.mjs",
+      "sha256": "4390a4344fd31a1340d3274201bc3eecf8fe2c429fb6e64ac0d4e61ed84f83ec",
       "exports": {
-        "resolveGatewayLockPaths": "u"
-      },
-      "sha256": "9bc91c0f7d8061bba94e4476d492706692c1f242fbbdf1379ef8fbd1bbf5766a",
-      "path": "dist/gateway-lock-BaQQOBLf.mjs"
+        "resolveGatewayLockPaths": "l"
+      }
     },
     "sanitizer": {
+      "path": "dist/openclaw-state-snapshot-sanitizer-BCWfWyYY.mjs",
+      "sha256": "15e25ed3d085b6c9c0549addc42326740042c30066f598198f3f76f931f057df",
       "exports": {
         "sanitizeOpenClawStateLeaseRows": "n"
-      },
-      "sha256": "540cae7e1f3c7494ad02db6ca46186271b0d63c357d897336b62420e357afa08",
-      "path": "dist/openclaw-state-snapshot-sanitizer-CB5a7od0.mjs"
+      }
     },
     "snapshot": {
+      "path": "dist/sqlite-snapshot-cFKvbCiu.mjs",
+      "sha256": "f18dd310f78812360f41223f31ac43a89049d90a3863e136d6160154860f8fcd",
       "exports": {
-        "createVerifiedSqliteSnapshot": "t"
-      },
-      "sha256": "6750f9ddda4b9f16d651b322bc49e2c248b6b5ee5780b53bea42f13fa1de46e9",
-      "path": "dist/sqlite-snapshot-CIB7iu3V.mjs"
+        "createVerifiedSqliteSnapshot": "i"
+      }
     },
     "storagePaths": {
-      "path": "dist/openclaw-state-db.paths-CmKkMYdo.mjs",
+      "path": "dist/openclaw-state-db.paths-DvqxPQzD.mjs",
+      "sha256": "12a5710fc193eff2f19ed70597c4fc660d3c6af5c8d001cc1212ef91b05f1407",
       "exports": {
-        "resolveQuarantineStorePath": "l"
-      },
-      "sha256": "f592ef97e2b8fe65226210faa091ed58ca5008c2eb4da079907c63d08fe08032"
+        "resolveQuarantineStorePath": "c"
+      }
     }
   }
 }

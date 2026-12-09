@@ -4,6 +4,9 @@ export const isRecord = (value: unknown): value is Record<string, unknown> => {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 };
 
+export const ownsConfigInclude = (value: unknown): boolean =>
+  isRecord(value) && Object.hasOwn(value, '$include');
+
 export const getStringRecord = (value: unknown): Record<string, string> | undefined => {
   if (!isRecord(value)) return undefined;
   const entries = Object.entries(value);

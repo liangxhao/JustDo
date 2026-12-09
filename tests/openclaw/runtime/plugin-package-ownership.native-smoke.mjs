@@ -107,9 +107,18 @@ process.stdout.write('\nFIXTURE_NATIVE_CATALOG=' + JSON.stringify(catalog));
     const marker = 'FIXTURE_NATIVE_CATALOG=';
     const nativeCatalog = JSON.parse(listed.stdout.slice(listed.stdout.lastIndexOf(marker) + marker.length));
     const requested = [];
+    const activeManager = {
+      ...manager,
+      getStatus: () => ({ phase: 'running' }),
+      getGatewayProcessId: () => process.pid,
+      getGatewayProcessGeneration: () => 1,
+    };
+    const catalogClient = {
+      request: async method => { requested.push(method); assert.equal(method, 'plugins.list'); return nativeCatalog; },
+    };
     const catalogService = new adapter.OpenClawExtensionImportService({
-      getOpenClawEngineManager: () => manager,
-      requestGateway: async method => { requested.push(method); assert.equal(method, 'plugins.list'); return nativeCatalog; },
+      getOpenClawEngineManager: () => activeManager,
+      getConnectedGatewayClient: () => catalogClient,
     });
     const catalog = await catalogService.listCatalog();
     const children = catalog.filter(plugin => plugin.id === `${ownerId}/alpha` || plugin.id === `${ownerId}/beta`);
@@ -118,7 +127,7 @@ process.stdout.write('\nFIXTURE_NATIVE_CATALOG=' + JSON.stringify(catalog));
     assert.ok(children.every(child => child.installPath === result.installPath));
     assert.deepEqual(requested, ['plugins.list']);
     assert.deepEqual(marketplace.resolveInstalled({ kind: 'extension', installed: children.map(({ id, installPath }) => ({ id, installPath })) }), [{
-      runtimeId: result.pluginId, sourceId: 'fixture-catalog', pluginId: 'catalog-item',
+      runtimeId: result.pluginId, sourceId: 'fixture-catalog', pluginId: 'catalog-item', installedVersion: '1.0.0',
     }]);
 
     const client = {

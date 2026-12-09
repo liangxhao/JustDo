@@ -139,7 +139,7 @@ describe('actual wrapper initial native dispatch lifecycle', () => {
     await act(async () => {
       await expect(ref.current!.dispatchInitialTurn(params)).rejects.toMatchObject({ requestSent: true });
     });
-    expect(reports).toHaveBeenLastCalledWith(expect.any(Object), nativeKey, null);
+    expect(reports).toHaveBeenLastCalledWith(false, nativeKey, null);
     const { handleEvent } = controller as unknown as {
       handleEvent: (event: { event: string; payload: unknown }) => void;
     };
@@ -153,11 +153,11 @@ describe('actual wrapper initial native dispatch lifecycle', () => {
     });
 
     emitLifecycle(1, { phase: 'start' });
-    expect(reports).toHaveBeenLastCalledWith(expect.any(Object), nativeKey, params.idempotencyKey);
+    expect(reports).toHaveBeenLastCalledWith(false, nativeKey, params.idempotencyKey);
     emitLifecycle(2, {
       phase: 'end', executionSettled: true, yielded: true, livenessState: 'paused', stopReason: 'end_turn',
     });
-    expect(reports).toHaveBeenLastCalledWith(expect.any(Object), nativeKey, null);
+    expect(reports).toHaveBeenLastCalledWith(false, nativeKey, null);
   });
 
   it('admits the prepared first send after subscription while history is still loading', async () => {

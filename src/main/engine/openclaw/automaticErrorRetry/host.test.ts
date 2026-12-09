@@ -29,7 +29,7 @@ import { readNativeRetryFailureCode } from './failureCode';
 import { buildRetryHistoryPresentations } from './historyPresentation';
 import { AutomaticErrorRetryHost } from './host';
 import {
-  AUTOMATIC_ERROR_RETRY_RULES, CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
+  AUTOMATIC_ERROR_RETRY_RULES, CONTEXT_OVERFLOW_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
 } from './rules';
 
 const sessionId = 'desktop-session';
@@ -41,6 +41,7 @@ const hosts: AutomaticErrorRetryHost[] = [];
 const terminal = (runId = rootRunId, status: NativeRunTerminalReceipt['status'] = 'failed'): NativeRunTerminalReceipt => ({
   runId, sessionKey, sessionId: nativeSessionId, lifecycleGeneration: null,
   clientGeneration: 1, agentSeq: 10, executionSettled: true, status, endedAt: 100,
+  ...(status === 'failed' ? { observedFailureCode: CONTEXT_OVERFLOW_ERROR_CODE } : {}),
 });
 
 function deferred<T>() {
@@ -49,7 +50,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(transcriptErrorCode: string | null = REPEATED_TOOL_ERROR_CODE, maxContinuations?: number) {
+function fixture(transcriptErrorCode: string | null = CONTEXT_OVERFLOW_ERROR_CODE, maxContinuations?: number) {
   // Ordinary prepared desktop sessions need not have an imported history binding.
   const session = {
     id: sessionId, agentId: 'main', cwd: 'E:/workspace/task', permissionMode: 'full',
@@ -255,7 +256,7 @@ describe('automatic error retry host transport', () => {
       expectedExistingSessionId: nativeSessionId,
       expectedExistingSessionLifecycleRevision: lifecycleRevision,
       agentId: 'main',
-      message: AUTOMATIC_ERROR_RETRY_RULES.get(REPEATED_TOOL_ERROR_CODE)!.fixedPrompt,
+      message: AUTOMATIC_ERROR_RETRY_RULES.get(CONTEXT_OVERFLOW_ERROR_CODE)!.fixedPrompt,
       inputProvenance: { kind: 'internal_system', sourceTool: 'execution-error-retry' },
       deliver: false, suppressPromptPersistence: true, idempotencyKey: expect.any(String),
     });
@@ -395,7 +396,7 @@ describe('automatic error retry host transport', () => {
   it.each([true, false])('resumes a stale reader only while its failed run is the native head (%s)', async isLatest => {
     const f = fixture(null);
     await f.arm();
-    const error = 'Session reader operation is no longer current';
+    const error = 'Session reader operation is no longer current. Retry the turn.';
     const normalRequest = f.request.getMockImplementation()!;
     f.request.mockImplementation((method, params) => method === 'chat.history'
       ? Promise.resolve({ sessionKey, sessionId: nativeSessionId, sessionInfo: { sessionId: nativeSessionId },
@@ -549,9 +550,14 @@ describe('automatic error retry host transport', () => {
 
       f.host.coordinator.observeSettled(terminal());
 
-      await vi.waitFor(() => expect(f.adoptTechnicalRun).toHaveBeenCalledExactlyOnceWith(
-        sessionId, rootRunId, expect.any(String), nativeSessionId, state === 'current without Goal',
-      ));
+      if (state === 'newer native run') {
+        await vi.waitFor(() => expect(f.unclaimed).toHaveBeenCalledOnce());
+        expect(f.adoptTechnicalRun).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(f.adoptTechnicalRun).toHaveBeenCalledExactlyOnceWith(
+          sessionId, rootRunId, expect.any(String), nativeSessionId, state === 'current without Goal',
+        ));
+      }
       expect(f.agentCalls()).toHaveLength(state === 'current without Goal' ? 1 : 0);
     },
   );

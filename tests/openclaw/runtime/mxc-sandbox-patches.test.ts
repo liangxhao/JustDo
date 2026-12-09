@@ -4,14 +4,10 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 const pluginPatch = require('../../../scripts/openclaw/patch-mxc-sandbox-plugin.cjs');
-const runtimePatch = require('../../../scripts/patches/v2026.10.7/013-mxc-external-skill-paths.cjs');
-const nativeContracts = [
-  'assertMxcReadiness({ executablePath: mxcBinaryPath });',
-  'probeMxcIsolationTier(params.executablePath)',
-  'MxcProbeOutputSchema.safeParse(probe)',
-  'lifecycle: { destroyOnExit: true, preservePolicy: false }',
-].join('\n');
-const pristine = () => [pluginPatch.__testing.ORIGINAL, pluginPatch.__testing.HOST_PREP_ORIGINAL, nativeContracts].join('\n');
+const runtimePatch = require('../../../scripts/patches/v2026.12.6/013-mxc-external-skill-paths.cjs');
+const { NATIVE_CONTRACTS, SEAMS } = pluginPatch.__testing;
+const nativeContracts = NATIVE_CONTRACTS.join('\n');
+const pristine = () => [...SEAMS.map(([original]: [string, string]) => original), nativeContracts].join('\n');
 
 it.each([
   ['x64', true], ['arm64', true], ['x64', false], ['arm64', false],
@@ -83,23 +79,26 @@ it.each(['bin', 'arch'])('rejects an external SDK %s link before deleting assets
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
-describe('MXC 10.6 native readiness and retained integration', () => {
+describe('MXC native readiness and retained integration', () => {
   it('keeps native executor probing and policy cleanup while projecting external skills', () => {
     const source = pristine();
     const current = pluginPatch.transformMxcPlugin(source);
     expect(current).toContain(nativeContracts);
-    expect(current).toContain('containerPath: materializedSkillsPath');
+    expect(current).toContain('containerPath: hostPath');
     expect(current).toContain('output.includes("S-1-15-3-")');
-    expect(current).not.toContain('containerJoin(params.workdir, "skills")');
+    expect(current).toContain('resolveMxcMaterializedSkillMounts(context)');
+    expect(current).toContain('dedupeAndSortMounts(resolveMxcMaterializedSkillMounts({');
     expect(pluginPatch.transformMxcPlugin(current)).toBe(current);
   });
   it.each([
     (s: string) => s.replace('preservePolicy: false', 'preservePolicy: true'),
     (s: string) => s.replace('destroyOnExit: true', 'destroyOnExit: false'),
-    (s: string) => s.replace('assertMxcReadiness({ executablePath: mxcBinaryPath });', 'assertMxcReadiness();'),
+    (s: string) => s.replace('prepareMxcHost(mxcBinaryPath);', 'prepareMxcHost();'),
     (s: string) => s.replace('MxcProbeOutputSchema.safeParse(probe)', 'probe'),
+    (s: string) => s.replace('readonlyPaths: protectedSkillPolicyPaths', 'readonlyPaths: []'),
     (s: string) => s + '\nclearPolicyOnExit: true',
     (s: string) => s + '\nJUSTDO_MXC_EXECUTOR_HOST_PROBE_V2026_9_8',
+    (s: string) => s + '\n/*SANDBOX_EXTERNAL_READONLY_SKILLS_V2026_11_7*/',
   ])('refuses native contract drift or historical build shapes', mutate => {
     expect(() => pluginPatch.transformMxcPlugin(mutate(pristine()))).toThrow();
   });
@@ -107,14 +106,14 @@ describe('MXC 10.6 native readiness and retained integration', () => {
     const source = pristine();
     const current = pluginPatch.transformMxcPlugin(source);
     for (const invalid of [
-      current.replace(pluginPatch.__testing.HOST_PREP_REPLACEMENT, pluginPatch.__testing.HOST_PREP_ORIGINAL),
-      current.replace('containerPath: materializedSkillsPath', 'containerPath: "other"'),
-      source + '\n' + pluginPatch.__testing.ORIGINAL,
+      current.replace(SEAMS[2][1], SEAMS[2][0]),
+      current.replace('containerPath: hostPath', 'containerPath: "other"'),
+      source + '\n' + SEAMS[0][0],
     ]) expect(() => pluginPatch.transformMxcPlugin(invalid)).toThrow();
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-patch-'));
     try {
       fs.mkdirSync(path.join(directory, 'dist'));
-      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '2026.10.7' }));
+      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '2026.12.6' }));
       const entry = path.join(directory, 'dist/index.js');
       fs.writeFileSync(entry, current);
       expect(() => pluginPatch.verifyMxcSandboxPlugin(directory)).not.toThrow();
@@ -124,67 +123,69 @@ describe('MXC 10.6 native readiness and retained integration', () => {
       expect(() => pluginPatch.verifyMxcSandboxPlugin(directory)).toThrow(/supports/);
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
   });
-  it('selects the canonical external skill path only for the mxc backend', () => {
-    const original =
-      'const skillsPromptWorkspaceDir = params.sandbox.workspaceAccess === "rw" && params.sandbox.skillsWorkspaceDir && params.sandbox.containerWorkdir ? containerJoin(params.sandbox.containerWorkdir, ...MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS) : params.sandbox.containerWorkdir ?? skillsWorkspaceDir;';
-    const updated = runtimePatch.__testing.transformSkillRuntimePaths(original, 'runtime.js');
 
-    expect(updated).toContain('params.sandbox.backendId === "mxc"');
-    expect(updated).toContain('params.sandbox.skillsWorkspaceDir.replace(/\\\\/g, "/")');
-    expect(updated).toContain(runtimePatch.__testing.MARKER);
-    expect(updated).toContain('params.sandbox.workspaceAccess === "rw"');
-    expect(runtimePatch.__testing.transformSkillRuntimePaths(updated, 'runtime.js')).toBe(updated);
-
-    const resolvePromptPath = new Function(
-      'params',
-      'skillsWorkspaceDir',
-      'containerJoin',
-      'MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS',
-      `${updated} return skillsPromptWorkspaceDir;`,
-    ) as (...args: unknown[]) => string;
-    expect(
-      resolvePromptPath(
-        {
-          sandbox: {
-            backendId: 'mxc',
-            skillsWorkspaceDir: 'C:\\Users\\tester\\skills-runtime',
-          },
-        },
-        '',
-        () => '',
-        [],
-      ),
-    ).toBe('C:/Users/tester/skills-runtime');
-  });
-
-  it('verifies the esbuild output while preserving its exact bytes', () => {
-    const bundled =
-      'const skillsPromptWorkspaceDir = params.sandbox.backendId === "mxc" && params.sandbox.skillsWorkspaceDir ? params.sandbox.skillsWorkspaceDir.replace(/\\\\/g, "/") : params.sandbox.workspaceAccess === "rw" && params.sandbox.skillsWorkspaceDir && params.sandbox.containerWorkdir ? containerJoin2(params.sandbox.containerWorkdir, ...MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS) : params.sandbox.containerWorkdir ?? skillsWorkspaceDir;';
-    const updated = runtimePatch.__testing.transformSkillRuntimePaths(
-      bundled,
-      'gateway-bundle.mjs',
+  it('uses the SDK-admitted external skill path for both policy and file access', () => {
+    const helper = SEAMS[0][1].split('function resolveMxcProtectedSkillMounts')[0];
+    const select = new Function(
+      'path',
+      'normalizeMxcPathForComparison',
+      'resolveReadOnlyWorkspaceSkillMounts',
+      `${helper} return resolveMxcMaterializedSkillMounts;`,
     );
+    const skills = path.join('external-runtime', 'skills');
+    const accepted = [
+      { hostPath: path.join('writable-workspace', 'skills'), containerPath: 'workspace/skills' },
+      { hostPath: skills, containerPath: 'workspace/projected-skills' },
+    ];
+    const resolve = select(path, (value: string) => path.resolve(value).toLowerCase(), () => accepted);
+    const context = { workspaceAccess: 'rw', skillsWorkspaceDir: 'external-runtime' };
 
-    expect(updated).toBe(bundled);
+    expect(resolve(context)).toEqual([{ hostPath: skills, containerPath: skills }]);
+    expect(resolve({ ...context, workspaceAccess: 'ro' })).toEqual([]);
+    expect(resolve({ ...context, skillsWorkspaceDir: 'unadmitted-root' })).toEqual([]);
   });
+});
 
-  it('rejects marker-only or malformed runtime patch shapes', () => {
-    const original =
-      'const skillsPromptWorkspaceDir = params.sandbox.workspaceAccess === "rw" && params.sandbox.skillsWorkspaceDir && params.sandbox.containerWorkdir ? containerJoin(params.sandbox.containerWorkdir, ...MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS) : params.sandbox.containerWorkdir ?? skillsWorkspaceDir;';
+it('projects the external copy only for writable MXC and verifies the exact bundle shape', () => {
+  const { CURRENT, MARKER, ORIGINAL, OWNER, SOURCE } = runtimePatch.__testing;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-mxc-path-'));
+  try {
+    const source = path.join(root, SOURCE);
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(source, `${OWNER.replace(') {', '){')}${ORIGINAL}}`);
+    expect(() => runtimePatch.verifyPatch(root)).toThrow(/missing/);
 
-    expect(() =>
-      runtimePatch.__testing.transformSkillRuntimePaths(
-        `${original} /*${runtimePatch.__testing.MARKER}*/`,
-        'runtime.js',
-      ),
-    ).toThrow(/partial MXC external skill runtime path patch/);
+    expect(runtimePatch.applyPatch(root)).toHaveLength(1);
+    const resolve = new Function(
+      'e',
+      't',
+      'containerJoin',
+      'MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS',
+      `${CURRENT} return n;`,
+    ) as (...args: unknown[]) => string;
+    const sandbox = {
+      backendId: 'mxc',
+      workspaceAccess: 'rw',
+      containerWorkdir: '/workspace',
+      skillsWorkspaceDir: 'C:\\External\\skills-runtime',
+    };
+    expect(resolve({ sandbox }, '', () => '/projected', [])).toBe('C:/External/skills-runtime');
+    expect(resolve({ sandbox: { ...sandbox, backendId: 'docker' } }, '', () => '/projected', [])).toBe('/projected');
+    expect(resolve({ sandbox: { ...sandbox, workspaceAccess: 'ro' } }, '', () => '/projected', [])).toBe('/workspace');
 
-    const valid = runtimePatch.__testing.transformSkillRuntimePaths(original, 'runtime.js');
-    expect(() =>
-      runtimePatch.__testing.transformSkillRuntimePaths(
-        valid.replace('.replace(/\\\\/g, "/")', ''),
-        'runtime.js',
-      ),
-    ).toThrow(/partial MXC external skill runtime path patch/);
-  });
+    const bundle = path.join(root, 'gateway-bundle.mjs');
+    const { transformSync } = require('esbuild');
+    const emitted = transformSync(fs.readFileSync(source, 'utf8').replace(` /*${MARKER}*/`, ''), {
+      format: 'esm',
+      target: 'node24',
+    }).code.replace('containerJoin(', 'containerJoin2(');
+    fs.writeFileSync(bundle, emitted);
+    runtimePatch.verifyPatch(root);
+    expect(runtimePatch.applyPatch(root)).toEqual([]);
+    expect(fs.readFileSync(bundle, 'utf8')).toBe(emitted);
+    fs.writeFileSync(bundle, emitted.replace('backendId === "mxc"', 'backendId === "docker"'));
+    expect(() => runtimePatch.verifyPatch(root)).toThrow();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

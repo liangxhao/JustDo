@@ -60,7 +60,7 @@ export class SessionStorageService {
       appliedConfigHash: string | null;
     }>('config.get', {});
     // config.get also succeeds for invalid diagnostic snapshots; their empty config
-    // must not be mistaken for an unset (disabled) policy.
+    // must not be interpreted as the active default policy.
     if (snapshot.valid !== true || !isRecord(snapshot.config))
       throw new Error('Invalid archive policy');
     if (typeof snapshot.hash !== 'string' || !snapshot.hash.trim())
@@ -79,7 +79,9 @@ export class SessionStorageService {
     )
       throw new Error('Invalid archive policy');
     return {
-      enabled: policy.enabled === true,
+      // The host writes an explicit false for product-managed defaults. An
+      // absent leaf in resolved native configuration uses OpenClaw's default.
+      enabled: policy.enabled !== false,
       afterDays: Number(afterDays),
       revision: snapshot.hash,
       applied:

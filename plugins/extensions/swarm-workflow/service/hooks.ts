@@ -3,12 +3,13 @@ import { FLOW_MANAGEMENT_TOOLS, FLOW_TOOLS } from '../contracts/flow';
 import { parentPolicy } from '../execution/policy';
 import {
   lastSubmissionError,
+  lastWorkflowToolError,
   submissionCorrectionInstructions,
   submissionInstructions,
 } from '../execution/submission';
 import { MANAGEMENT_GUIDANCE } from '../management/tools';
 import { parseSwarmWorkflowRequest } from '../prompt/request';
-import { lastStartError, START_LIMITS, START_TOOL, startInstructions } from '../prompt/start';
+import { START_LIMITS, START_TOOL, startInstructions } from '../prompt/start';
 import type { WorkflowContext } from './context';
 import { entry, inPlanMode, managed } from './native-context';
 import { resultBudgetAttempt } from './result-budget';
@@ -133,9 +134,9 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
           event.toolInputKind === 'javascript') ||
         (event.toolName === 'wait' && (event.toolKind as string | undefined) === 'code_mode_wait')
       ) &&
-      ![...Object.values(FLOW_TOOLS), 'tool_call', 'tool_describe', 'tool_search'].includes(
-        event.toolName,
-      )
+      ![
+        ...Object.values(FLOW_TOOLS), 'dispatch_action', 'tool_describe', 'tool_search',
+      ].includes(event.toolName)
     )
       return {
         block: true,
@@ -276,7 +277,7 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
             inPlanMode(after)
           )
             return;
-          const error = lastStartError(event.messages, ctx.runId);
+          const error = lastWorkflowToolError(event.messages, ctx.runId, [START_TOOL]);
           return {
             action: 'revise' as const,
             reason:

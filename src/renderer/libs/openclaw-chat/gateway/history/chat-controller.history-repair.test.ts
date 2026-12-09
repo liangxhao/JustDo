@@ -362,15 +362,17 @@ test.each([
     kind: 'a differing provider diagnostic',
     error: 'LLM request failed: provider rejected the request schema or tool payload.',
     diagnosis: '400 Fixture post-compaction provider failure.',
+    displayedDiagnosis: 'HTTP 400',
   },
   {
     kind: 'only an earlier attempt failure',
     error: 'session writer claim changed before transcript persistence',
     diagnosis: 'Context overflow during the earlier model attempt',
+    displayedDiagnosis: 'Context overflow during the earlier model attempt',
   },
 ])(
   'preserves the confirmed whole-run error alongside $kind despite a matching failed receipt',
-  async ({ error, diagnosis }) => {
+  async ({ error, diagnosis, displayedDiagnosis }) => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
     const sessionKey = 'agent:research:justdo:peer';
@@ -433,7 +435,7 @@ test.each([
       items: [{ type: 'terminal', message: error }],
     });
     expect(controller.state.chatMessages[1]).toMatchObject({
-      content: failure.errorMessage,
+      content: displayedDiagnosis,
       isError: true,
     });
     expect(
@@ -446,7 +448,7 @@ test.each([
       controller.state.transcript.activeTurn, controller.state.chatMessages,
     );
     expect(display?.items[0]).toMatchObject({
-      message: `${error}\n${diagnosis}`,
+      message: `${error}\n${displayedDiagnosis}`,
     });
     controller.disconnect();
   },

@@ -51,9 +51,16 @@ export interface SkillWorkshopHistory {
   live: boolean;
   versions: { id: string; action: SkillWorkshopAction; createdAtMs: number }[];
 }
+export const SkillWorkshopMode = {
+  Off: 'off',
+  Propose: 'propose',
+  Auto: 'auto',
+} as const;
+export type SkillWorkshopMode = (typeof SkillWorkshopMode)[keyof typeof SkillWorkshopMode];
+
 export interface SkillWorkshopInventory {
   agentId: string;
-  mode: 'off' | 'auto';
+  mode: SkillWorkshopMode;
   root: string;
   skills: SkillWorkshopSkill[];
   archived: SkillWorkshopHistory[];

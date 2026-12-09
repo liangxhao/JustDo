@@ -43,4 +43,24 @@ describe('configured native audio transcription', () => {
       apiKey: '', auth: { kind: 'api-key', apiKey: '' },
     }));
   });
+
+  it('uses the GPT transcription multipart fields for explicitly selected compatible models', async () => {
+    const model = 'proxy/gpt-transcribe-v2';
+    await transcribeOpenAiAudio({ ...input, model, language: 'zh' } as never);
+    expect(native.transcribe).toHaveBeenCalledWith(expect.objectContaining({
+      model, language: 'zh', languageField: 'languages[]', responseFormat: 'json',
+    }));
+  });
+
+  it('uses the provider admission hook without dispatching or accepting account profiles', async () => {
+    const context = { cfg: { models: { providers: { openai: { baseUrl: input.baseUrl } } } },
+      model: input.model };
+    await expect(openaiMediaUnderstandingProvider.isAudioConfigured?.(context as never))
+      .resolves.toBe(true);
+    await expect(openaiMediaUnderstandingProvider.isAudioConfigured?.({ ...context, profile: 'openai:account' } as never))
+      .resolves.toBe(false);
+    await expect(openaiMediaUnderstandingProvider.isAudioConfigured?.({ ...context, model: '' } as never))
+      .resolves.toBe(false);
+    expect(native.transcribe).not.toHaveBeenCalled();
+  });
 });

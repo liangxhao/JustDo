@@ -7,8 +7,8 @@ into `tts.providers["tts-local-cli"]`; this extension does not select models or
 download assets.
 
 Local configuration uses the native `command`, `args`, `outputFormat`, `timeoutMs`,
-`cwd` and `env` contract. `cli-speech-provider.ts` preserves the complete upstream
-2026.10.7 implementation, except that task text previews are not logged. See
+`cwd` and `env` contract. `cli-speech-provider.ts` uses the locked upstream
+implementation, including the asynchronous availability check. See
 `upstream-source.json` for original file hashes and `LICENSE` for its MIT license.
 
 Online configuration requires `mode: "online"`, an explicit HTTP(S) `baseUrl`,

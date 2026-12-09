@@ -20,6 +20,7 @@ const generate = {
 };
 
 function fixture() {
+  let connectionCurrent = true;
   let row = {
     id: generate.sessionId,
     agentId: 'main',
@@ -53,17 +54,24 @@ function fixture() {
     }),
     getGateway: () => ({
       request: request as SessionTitleGateway['request'],
-      isCurrent: () => true,
+      isCurrent: () => connectionCurrent,
     }),
     generateTitle,
     onChanged,
   });
-  return { operations, entry, request, generateTitle, onChanged, readTitle: () => row.title };
+  return {
+    operations, entry, request, generateTitle, onChanged,
+    readTitle: () => row.title,
+    retireConnection: () => { connectionCurrent = false; },
+    replaceSession: () => { row = { ...row, createdAt: row.createdAt + 1 }; },
+  };
 }
 
 test('saves the automatic title for the admitted native conversation', async () => {
   const f = fixture();
   await expect(f.operations.generate(generate)).resolves.toBe('Generated title');
+  expect(f.generateTitle).toHaveBeenCalledExactlyOnceWith(generate.userInput, identity.nativeSessionId);
+  expect(f.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', SESSION_DISPLAY_NAME_METHOD]);
   expect(f.entry.displayName).toBe('Generated title');
   expect(f.readTitle()).toBe('Generated title');
   expect(f.onChanged).toHaveBeenCalledOnce();
@@ -92,6 +100,35 @@ test('ignores an old first-turn title after a same-ID reset', async () => {
   expect(f.generateTitle).not.toHaveBeenCalled();
   expect(f.entry.displayName).toBe('Initial title');
 });
+
+test.each([
+  { key: 'agent:main:unrelated' },
+  { sessionId: 'unrelated' },
+])('does not generate a title using a foreign native identity (%j)', async replacement => {
+  const f = fixture();
+  Object.assign(f.entry, replacement);
+  const pending = f.operations.generate(generate);
+  if (replacement.key) await expect(pending).rejects.toThrow('Native session identity');
+  else await expect(pending).resolves.toBeNull();
+  expect(f.generateTitle).not.toHaveBeenCalled();
+  expect(f.request).toHaveBeenCalledOnce();
+});
+
+test.each(['retireConnection', 'replaceSession'] as const)(
+  'does not start the title model when describe is overtaken by %s',
+  async change => {
+    const f = fixture();
+    const pendingDescribe = Promise.withResolvers<{ session: typeof f.entry }>();
+    f.request.mockReturnValueOnce(pendingDescribe.promise);
+    const pending = f.operations.generate(generate);
+    f[change]();
+    pendingDescribe.resolve({ session: f.entry });
+    if (change === 'retireConnection') await expect(pending).rejects.toThrow('connection changed');
+    else await expect(pending).resolves.toBeNull();
+    expect(f.generateTitle).not.toHaveBeenCalled();
+    expect(f.request).toHaveBeenCalledOnce();
+  },
+);
 
 test('uses the confirmed native value after a lost write reply without resending', async () => {
   const f = fixture();

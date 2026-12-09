@@ -86,7 +86,6 @@ import {
   shouldApplyGoalClearResult,
 } from '@/features/cowork/components/goals/goalPendingObjective';
 import { acceptedGoalResumeRunId } from '@/features/cowork/components/goals/goalResume';
-import type { GoalRunProgress } from '@/features/cowork/components/goals/goalRunProgress';
 import GoalStatusCard from '@/features/cowork/components/goals/GoalStatusCard';
 import { getCompactFolderName } from '@/features/cowork/components/shared/path';
 import ContextUsageIndicator from '@/features/cowork/components/status/ContextUsageIndicator';
@@ -95,10 +94,6 @@ import {
   resolveContextUsageDisplay,
   resolveContextUsageLimit,
 } from '@/features/cowork/components/status/contextUsageRefresh';
-import {
-  canStopCoworkRun,
-  isCoworkRunActive,
-} from '@/features/cowork/components/status/coworkRunActivity';
 import {
   selectDraftAttachments,
   selectDraftBrowserAnnotations,
@@ -168,7 +163,6 @@ import PlanModeBadge from './PlanModeBadge';
 import { ConversationAgentSelector } from './selection/ConversationAgentSelector';
 import { isComposerSendShortcut } from './sendShortcut';
 import { createGoalReadRetry } from './submission/goalReadRetry';
-import { readGoalState } from './submission/goalReadState';
 import { useGoalReadiness } from './submission/useGoalReadiness';
 import { usePlanModeComposerFeature } from './usePlanModeComposerFeature';
 
@@ -228,7 +222,7 @@ interface CoworkPromptInputProps {
   /** Objective inferred from the optimistic first message while the real session is being created. */
   initialGoalObjective?: string | null;
   /** Live execution phase projected from the Gateway chat stream. */
-  goalRunProgress?: GoalRunProgress | null;
+  isCompacting?: boolean;
   /** Notifies the chat projection as soon as a Goal resume is accepted. */
   onGoalResumeAccepted?: (sessionId: string, runId: string) => void;
   /** Reports whether the canonical session currently owns Goal metadata. */
@@ -280,7 +274,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       sessionModelRef,
       contextUsage = null,
       initialGoalObjective = null,
-      goalRunProgress = null,
+      isCompacting = false,
       onGoalResumeAccepted,
       onGoalPresenceChange,
       remoteManaged = false,
@@ -594,14 +588,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const [slashMenuExpanded, setSlashMenuExpanded] = useState(false);
     const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
     const [goalExecution, setGoalExecution] = useState<GoalExecutionSnapshot | null>(null);
-    const browserAnnotationsUseGoalTextChannel =
-      !!sessionGoal &&
-      (sessionGoal.status === SessionGoalStatus.Blocked ||
-        sessionGoal.status === SessionGoalStatus.UsageLimited ||
-        sessionGoal.status === SessionGoalStatus.BudgetLimited ||
-        (goalExecution?.phase === GoalExecutionPhase.AwaitingInput &&
-          (!goalExecution.goalId || goalExecution.goalId === sessionGoal.id)));
-    const browserAnnotationsDeferredForGoal = completionFeedback !== null;
+    const [goalExecutionRead, setGoalExecutionRead] = useState<{
+      goalId: string;
+      status: 'ready' | 'failed';
+    } | null>(null);
     const sessionGoalRef = useRef<SessionGoal | null>(null);
     const [pendingGoalObjective, setPendingGoalObjective] = useState<string | null>(
       initialGoalObjective,
@@ -624,6 +614,19 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       invalidateGoalRead,
     } = useGoalReadiness(externalExecution ? undefined : sessionId, isSideChat, engineReadiness.ready);
     const goalReadReady = externalExecution || nativeGoalReadReady;
+    const goalControlsReady = !sessionGoal || (
+      goalReadReady &&
+      (sessionGoal.status !== SessionGoalStatus.Active ||
+        (goalExecutionRead?.status === 'ready' && goalExecutionRead.goalId === sessionGoal.id))
+    );
+    const browserAnnotationsUseGoalTextChannel =
+      !!sessionGoal &&
+      (sessionGoal.status === SessionGoalStatus.Blocked ||
+        sessionGoal.status === SessionGoalStatus.UsageLimited ||
+        sessionGoal.status === SessionGoalStatus.BudgetLimited ||
+        (goalControlsReady && goalExecution?.phase === GoalExecutionPhase.AwaitingInput &&
+          (!goalExecution.goalId || goalExecution.goalId === sessionGoal.id)));
+    const browserAnnotationsDeferredForGoal = completionFeedback !== null;
     const retryGoalReadRef = useRef<(() => Promise<void>) | null>(null);
     const summaryGoalObjective = goalStateMatchesSession
       ? (sessionGoal?.objective ?? pendingGoalObjective ?? undefined)
@@ -642,9 +645,18 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       (goalExecution?.phase === GoalExecutionPhase.Running ||
         goalExecution?.phase === GoalExecutionPhase.Continuing ||
         goalExecution?.phase === GoalExecutionPhase.Retrying);
+    const goalExecutionReadFailed =
+      goalExecutionRead?.status === 'failed' && goalExecutionRead.goalId === sessionGoal?.id;
     const isAwaitingAutomaticRetry = automaticRetryActive && !isStreaming;
-    const isRunActive =
-      isStopping || goalAutoRunning || automaticRetryActive || isCoworkRunActive(isStreaming, goalRunProgress);
+    const nativeRunActive = automaticRetryActive || isStreaming || isCompacting;
+    const canStopRun = goalAutoRunning || nativeRunActive;
+    const isRunActive = isStopping || canStopRun;
+    // A retained Goal snapshot can still warrant Stop after reconnect. A failed
+    // local read of that same Goal cannot establish that a foreground run exists.
+    const canSendWithStaleGoalActivity =
+      goalReadReady && goalExecutionReadFailed && goalAutoRunning &&
+      goalExecution?.goalId === sessionGoal?.id && !nativeRunActive && !isStopping;
+    const isSubmissionRunActive = isRunActive && !canSendWithStaleGoalActivity;
     const transcriptionActivity = useSpeechTranscriptionActivity();
     const realtimeVoice = useRealtimeVoiceSession({
       sessionId,
@@ -654,11 +666,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const canQueue =
       Boolean(queuePrompt) && goalReadReady && !isSideChat && !isStopping && !hasSessionGoal &&
       !isAwaitingAutomaticRetry;
-    const canStopRun = goalAutoRunning || automaticRetryActive || canStopCoworkRun(isStreaming, goalRunProgress);
-    const submissionAvailabilityRef = useRef({ disabled, isRunActive, canQueue });
+    const submissionAvailabilityRef = useRef({ disabled, isSubmissionRunActive, canQueue });
     submissionAvailabilityRef.current = {
       disabled: disabled || goalSubmissionBlocked,
-      isRunActive,
+      isSubmissionRunActive,
       canQueue,
     };
 
@@ -704,7 +715,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     );
     const mutateGoal = useCallback(
       async (request: SessionGoalMutationRequest): Promise<boolean> => {
-        if (!sessionId || sessionId.startsWith('temp-')) return false;
+        if (!goalControlsReady || !sessionId || sessionId.startsWith('temp-')) return false;
         if (request.action === SessionGoalMutationAction.Clear) beginGoalClear();
         let result: Awaited<ReturnType<typeof window.electron.cowork.mutateSessionGoal>>;
         try {
@@ -744,7 +755,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
         return true;
       },
-      [applyAcceptedGoalClear, beginGoalClear, cancelGoalClear, onGoalResumeAccepted, sessionId],
+      [applyAcceptedGoalClear, beginGoalClear, cancelGoalClear, goalControlsReady, onGoalResumeAccepted, sessionId],
     );
     useEffect(() => {
       const previousSessionId = goalStateSessionIdRef.current;
@@ -767,6 +778,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       setSessionGoal(null);
       sessionGoalRef.current = null;
       setGoalExecution(null);
+      setGoalExecutionRead(null);
       let restoredFeedback: GoalCompletionFeedbackState | null = null;
       if (!isSideChat && sessionId && !sessionId.startsWith('temp-')) {
         try {
@@ -1068,7 +1080,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
           return;
         }
-        if (goalSubmissionBlocked) return;
+        if (goalSubmissionBlocked || (canSendWithStaleGoalActivity && command?.name === 'goal')) return;
         if (browserRecording && rawSlashCommand) {
           window.dispatchEvent(
             new CustomEvent('app:showToast', { detail: i18nService.t('recordingSpecial') }),
@@ -1121,7 +1133,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             Boolean(submittedCompletionFeedback),
             messageQuotes.length,
           ) ||
-          (isRunActive && !canQueue) ||
+          (isSubmissionRunActive && !canQueue) ||
           isStopPending() ||
           goalActionPendingRef.current ||
           disabled ||
@@ -1136,6 +1148,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
           const goalForResume = sessionGoalRef.current;
           const executionAwaitsInputForGoal =
+            goalControlsReady &&
             goalExecution?.phase === GoalExecutionPhase.AwaitingInput &&
             (!goalExecution.goalId || goalExecution.goalId === goalForResume?.id);
           const resumeWithInput =
@@ -1281,7 +1294,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             return;
           // Goal state can change while attachment preparation is in flight.
           if (
-            (isRunActive || submissionAvailabilityRef.current.isRunActive) &&
+            (isSubmissionRunActive || submissionAvailabilityRef.current.isSubmissionRunActive) &&
             !submissionAvailabilityRef.current.canQueue
           )
             return;
@@ -1352,6 +1365,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           };
           const feedback = submittedCompletionFeedback;
           if (feedback && sessionId && !rawSlashCommand) {
+            if (!goalControlsReady) return;
             const outcome = await submitGoalCompletionFeedback({
               completedGoalId: feedback.completedGoalId,
               preparedObjective: feedback.preparedObjective,
@@ -1481,7 +1495,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               submittedBrowserAnnotations.length > 0 || preparedRecording
                 ? browserGatewayPrompt
                 : undefined,
-              isRunActive,
+              isSubmissionRunActive,
               externalHomeModelRef && submission
                 ? { ...submission, externalModelRef: externalHomeModelRef }
                 : submission && submissionAvailabilityRef.current.canQueue &&
@@ -1544,7 +1558,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         getValue,
         setValue,
         isRunActive,
+        isSubmissionRunActive,
+        canSendWithStaleGoalActivity,
         canQueue,
+        goalControlsReady,
         goalSubmissionBlocked,
         supportsSlashCommands,
         isStopPending,
@@ -1824,7 +1841,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       // requiring a configService read at event time.
       const isSendCombo = isComposerSendShortcut(event, currentSendShortcut);
 
-      if (isSendCombo && (!isRunActive || canQueue) && !disabled && !goalSubmissionBlocked) {
+      if (isSendCombo && (!isSubmissionRunActive || canQueue) && !disabled && !goalSubmissionBlocked) {
         event.preventDefault();
         handleSubmit();
       } else {
@@ -2203,7 +2220,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       !disabled &&
       !changingWorkingDirectory &&
       !goalSubmissionBlocked &&
-      (!isRunActive || canQueue) &&
+      (!isSubmissionRunActive || canQueue) &&
+      !(canSendWithStaleGoalActivity &&
+        resolveSlashInput(value.trim(), { interpretSlashCommands: supportsSlashCommands }).command?.name === 'goal') &&
       (isSideChat || !goalActionPending) &&
       !preparingSend &&
       !hasNoAvailableModels &&
@@ -2249,9 +2268,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     useEffect(() => {
       if (!engineReadiness.ready || externalExecution || isSideChat || !sessionId || sessionId.startsWith('temp-'))
         return;
+      // Keep the last activity visible during reconnect, but check the local
+      // snapshot in the current scope before authorizing Goal mutations.
+      setGoalExecutionRead(null);
       let cancelled = false;
       const retry = createGoalReadRetry(() => void fetchGoal());
       let executionRevision = 0;
+      let observedExecution: GoalExecutionSnapshot | undefined;
+      let hydratedExecutionGoalId: string | undefined;
       let requestInFlight = false;
       let refreshQueued = false;
       const fetchGoal = async () => {
@@ -2263,19 +2287,16 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         requestInFlight = true;
         try {
           const requestedRevision = executionRevision;
-          const result = await readGoal(() =>
-            readGoalState(
-              () => window.electron.cowork.getSessionGoal(sessionId),
-              () => window.electron.cowork.getGoalExecution(sessionId),
-            ),
-          );
+          const result = await readGoal(async () => {
+            const result = await window.electron.cowork.getSessionGoal(sessionId);
+            return result.goal === undefined ? { success: false } : result;
+          });
           if (cancelled) return;
           if (!result.success) {
             retry.failed();
             return;
           }
           retry.succeeded();
-          if (requestedRevision === executionRevision) setGoalExecution(result.execution ?? null);
           const nextGoal = result.goal ?? null;
           if (goalClearPendingRef.current) {
             const clearDecision = resolveGoalClearFetch(
@@ -2290,8 +2311,47 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             if (clearDecision === 'ignore_old_goal') return;
             cancelGoalClear();
           }
+          const previousGoalId = sessionGoalRef.current?.id;
           sessionGoalRef.current = nextGoal;
           setSessionGoal(nextGoal);
+          if (!nextGoal) {
+            if (requestedRevision === executionRevision) setGoalExecution(null);
+          } else if (nextGoal.id !== previousGoalId) {
+            setGoalExecution(observedExecution?.goalId === nextGoal.id ? observedExecution : null);
+          }
+          if (
+            nextGoal &&
+            nextGoal.status === SessionGoalStatus.Active &&
+            hydratedExecutionGoalId !== nextGoal.id &&
+            observedExecution?.goalId !== nextGoal.id
+          ) {
+            // The local execution snapshot is only needed when opening a Goal
+            // before its live activity arrives. Its read cannot invalidate Goal metadata.
+            hydratedExecutionGoalId = nextGoal.id;
+            const hydrationRevision = executionRevision;
+            void (async () => {
+              const result = await window.electron.cowork.getGoalExecution(sessionId).catch(() => null);
+              if (cancelled || sessionGoalRef.current?.id !== nextGoal.id) return;
+              if (hydrationRevision !== executionRevision) {
+                if (observedExecution?.goalId === nextGoal.id) return;
+                hydratedExecutionGoalId = undefined;
+                setGoalExecutionRead({ goalId: nextGoal.id, status: 'failed' });
+                return;
+              }
+              const execution = result?.execution;
+              if (
+                result?.success &&
+                (!execution || (execution.sessionId === sessionId &&
+                  (!execution.goalId || execution.goalId === nextGoal.id)))
+              ) {
+                setGoalExecutionRead({ goalId: nextGoal.id, status: 'ready' });
+                setGoalExecution(result.execution ?? null);
+              } else {
+                hydratedExecutionGoalId = undefined;
+                setGoalExecutionRead({ goalId: nextGoal.id, status: 'failed' });
+              }
+            })();
+          }
           const feedback = completionFeedbackRef.current;
           if (
             feedback &&
@@ -2318,16 +2378,33 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
       };
       retryGoalReadRef.current = fetchGoal;
-      void fetchGoal();
       const removeGoalListener = window.electron.cowork.onSessionGoalChanged(data => {
         if (data.sessionId === sessionId) void fetchGoal();
       });
       const removeExecutionListener = window.electron.cowork.onGoalExecutionChanged(snapshot => {
         if (snapshot.sessionId !== sessionId) return;
         executionRevision += 1;
+        const previous = observedExecution;
+        observedExecution = snapshot;
         setGoalExecution(snapshot);
-        void fetchGoal();
+        if (snapshot.goalId && snapshot.goalId !== previous?.goalId) {
+          setGoalExecutionRead({ goalId: snapshot.goalId, status: 'ready' });
+        }
+        // A new Goal identity or a terminal tool result can precede its native
+        // metadata event. Other activity updates already carry everything needed.
+        if (
+          (snapshot.goalId &&
+            snapshot.goalId !== previous?.goalId &&
+            snapshot.goalId !== sessionGoalRef.current?.id) ||
+          (snapshot.phase !== previous?.phase &&
+            (snapshot.phase === GoalExecutionPhase.AwaitingConfirmation ||
+              snapshot.phase === GoalExecutionPhase.AwaitingInput ||
+              snapshot.phase === GoalExecutionPhase.Stopped))
+        ) {
+          void fetchGoal();
+        }
       });
+      void fetchGoal();
       return () => {
         cancelled = true;
         invalidateGoalRead();
@@ -2472,6 +2549,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         !sessionId ||
         sessionId.startsWith('temp-') ||
         disabled ||
+        !goalControlsReady ||
         (isRunActive && goalExecution?.phase !== GoalExecutionPhase.Stopped)
       ) {
         return;
@@ -2492,7 +2570,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }),
         );
       });
-    }, [disabled, goalExecution?.phase, isRunActive, runGoalAction, sessionId]);
+    }, [disabled, goalControlsReady, goalExecution?.phase, isRunActive, runGoalAction, sessionId]);
 
     const handleGoalContinueImproving = useCallback(() => {
       const goal = sessionGoalRef.current;
@@ -2617,7 +2695,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             execution={goalExecution}
             isRunning={isRunActive}
             completionFeedbackActive={completionFeedback !== null}
-            disabled={disabled || goalActionPending}
+            disabled={disabled || goalActionPending || !goalControlsReady}
             onEdit={handleGoalEdit}
             onPause={handleGoalPause}
             onResume={handleGoalResume}
@@ -3017,7 +3095,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                       </div>
                     )}
                     <RunControlButton
-                      isRunning={isRunActive}
+                      isRunning={isSubmissionRunActive}
                       isStopping={isStopping}
                       canSubmit={canSubmit}
                       canQueue={canQueue}
@@ -3102,7 +3180,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                 )}
 
                 <RunControlButton
-                  isRunning={isRunActive}
+                  isRunning={isSubmissionRunActive}
                   isStopping={isStopping}
                   canSubmit={canSubmit}
                   canQueue={canQueue}
@@ -3120,7 +3198,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             {disabledMessage}
           </p>
         )}
-        {engineReadiness.ready && goalSubmissionBlocked && goalReadFailed && (
+        {engineReadiness.ready &&
+          ((goalSubmissionBlocked && goalReadFailed) || goalExecutionReadFailed) && (
           <div role="status" className="flex items-center gap-2 px-3 pb-2 text-xs text-secondary">
             <span>{i18nService.t('coworkSessionStateReadFailed')}</span>
             <button
@@ -3133,6 +3212,15 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                 goalReadPending ? 'coworkSessionStateChecking' : 'coworkSessionStateRetry',
               )}
             </button>
+            {canSendWithStaleGoalActivity && onStop && (
+              <button
+                type="button"
+                className="shrink-0 underline"
+                onClick={handleStopClick}
+              >
+                {i18nService.t('coworkStopTask')}
+              </button>
+            )}
           </div>
         )}
         {/* Context menu for textarea */}

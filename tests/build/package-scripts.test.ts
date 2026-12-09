@@ -94,6 +94,9 @@ test('excludes the retired widget asset directory itself using the actual non-Wi
 });
 
 test('preinstalls the official MXC sandbox only for Windows runtimes', () => {
+  const nativeBinaries = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, '../../src/shared/security/mxcNativeBinaries.json'), 'utf8'),
+  ) as { pluginVersion: string };
   const packageJson = JSON.parse(
     fs.readFileSync(path.resolve(__dirname, '../..', 'package.json'), 'utf8'),
   ) as { openclaw: { plugins: Array<Record<string, unknown>> } };
@@ -101,7 +104,7 @@ test('preinstalls the official MXC sandbox only for Windows runtimes', () => {
   expect(packageJson.openclaw.plugins).toContainEqual({
     id: 'mxc',
     npm: '@openclaw/mxc-sandbox',
-    version: '2026.10.7',
+    version: nativeBinaries.pluginVersion,
     platforms: ['win32'],
   });
 });

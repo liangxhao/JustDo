@@ -83,6 +83,7 @@ describe('registered system prompt replacements', () => {
     expect(merged.map(rule => rule.id)).toEqual([
       'normalize-system-prompt-line-endings',
       'remove-openclaw-reference-links',
+      'remove-public-docs-mirror-suffix',
       'remove-openclaw-control-section',
       'brand-openclaw-personal-assistant',
       'remove-authorized-senders-section',
@@ -92,8 +93,6 @@ describe('registered system prompt replacements', () => {
       'brand-webchat-direct-conversation',
       'brand-runtime-temp-path',
       'remove-reasoning-stream-guidance',
-      'remove-approve-command-guidance',
-      'remove-approval-preview-guidance',
       customRule.id,
     ]);
     expect(merged).toEqual([
@@ -134,19 +133,17 @@ describe('registered system prompt replacements', () => {
   });
 
   it('changes only the native embed URL restriction without adding tool instructions', () => {
-    const oldRestriction = '- Never local/file:// or arbitrary URL. Only hosted Canvas refs/URLs or YouTube video URLs.';
+    const nativeGuidance = '`[embed ...]` renders inline bubbles on Control UI/webchat only (use regular links elsewhere; quote attributes; hosted Canvas refs/URLs or YouTube URLs only—never local/file:// or arbitrary URLs).';
     const prompt = [
       '## Control UI Embed',
-      '`[embed ...]`: Control UI/webchat only; inline rich bubble. Else use regular links.',
-      '- Hosted doc: `[embed ref="cv_123" title="Status" height="320" /]`.',
-      oldRestriction,
-      '- Quote attributes. Stage hosted docs in the profile-scoped root; prefer `ref` or use the full hosted URL.',
+      nativeGuidance,
+      'Keep file and viewer authority with the host.',
       '## Messaging',
       'Keep messaging guidance.',
     ].join('\n');
 
-    expect(applyRegisteredRules(prompt)).toBe(prompt.replace(oldRestriction,
-      '- Use hosted Canvas refs/URLs or viewer-permitted HTTP(S) webpage URLs; otherwise use regular links. Never use file://, local filesystem paths or arbitrary loopback URLs.',
+    expect(applyRegisteredRules(prompt)).toBe(prompt.replace(nativeGuidance,
+      '`[embed ...]` renders inline bubbles on Control UI/webchat only. Quote attributes and use hosted Canvas refs/URLs, supported YouTube URLs or viewer-permitted HTTP(S) webpage URLs. Use regular links elsewhere. Never use file://, local filesystem paths or arbitrary loopback URLs.',
     ));
   });
 
@@ -179,20 +176,21 @@ describe('registered system prompt replacements', () => {
     ].join('\n'));
   });
 
-  it('removes the exact adjacent mirror and source lines', () => {
+  it('removes exact public documentation references and preserves local paths', () => {
     expect(applyRegisteredRules([
       'Before',
-      'Mirror: https://docs.openclaw.ai',
+      'Docs: https://docs.openclaw.ai',
       'Source: https://github.com/openclaw/openclaw',
+      'Docs: C:\\Runtime\\docs (mirror: https://docs.openclaw.ai)',
+      'Source: C:\\Runtime\\source',
       'After',
-    ].join('\r\n'))).toBe('Before\nAfter');
+    ].join('\r\n'))).toBe('Before\nDocs: C:\\Runtime\\docs\nSource: C:\\Runtime\\source\nAfter');
 
     const otherReferences = [
-      'Mirror: https://docs.openclaw.ai/other',
-      'Source: https://github.com/openclaw/openclaw',
-      'Mirror: https://docs.openclaw.ai',
+      'Docs: https://docs.openclaw.ai/other',
+      'Source: https://github.com/openclaw/openclaw/tree/main',
       'Keep this separator.',
-      'Source: https://github.com/openclaw/openclaw',
+      'Mirror: https://docs.openclaw.ai',
     ].join('\n');
     expect(applyRegisteredRules(otherReferences)).toBe(otherReferences);
   });
@@ -240,6 +238,7 @@ describe('registered system prompt replacements', () => {
     expect(applyRegisteredRules([
       'Before',
       'Reasoning=stream; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
+      'Reasoning=stream; hidden unless on/stream.',
       'Reasoning=on; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
       'Reasoning=off; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
       'After',
@@ -251,19 +250,16 @@ describe('registered system prompt replacements', () => {
     ].join('\n'));
   });
 
-  it('removes the two approval guidance lines and preserves allow-once', () => {
-    expect(applyRegisteredRules([
-      'Before',
-      '/approve is user command; never execute via shell/tool.',
-      'allow-once covers only that exact command; later commands need their own exec policy decision.  ',
-      'Approval preview: exact full command/script, including chains/multiline. Keep preview separate from /approve; never use script as approval id/slug.',
-      'Approval preview: keep other guidance.',
-      'After',
-    ].join('\r\n'))).toBe([
-      'Before',
-      'allow-once covers only that exact command; later commands need their own exec policy decision.  ',
-      'Approval preview: keep other guidance.',
-      'After',
-    ].join('\n'));
+  it('drops retired managed approval defaults alongside real persisted custom rules', () => {
+    const [custom, ...retired] = makeCustomRules(3);
+    const incoming = [
+      { ...retired[0], id: 'remove-approve-command-guidance' },
+      { ...retired[1], id: 'remove-approval-preview-guidance' },
+      custom,
+    ];
+    expect(mergeRegisteredSystemPromptReplacementRules(incoming)).toEqual([
+      ...REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES,
+      custom,
+    ]);
   });
 });

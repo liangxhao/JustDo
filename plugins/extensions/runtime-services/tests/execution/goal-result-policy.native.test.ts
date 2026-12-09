@@ -39,7 +39,7 @@ function nativeExport<T>(prefix: string, symbol: string): T {
   return requireNative(owner.file)[exported!.name.text] as T;
 }
 
-function nativeGoalTool(update: (params: Record<string, unknown>) => Promise<unknown>): Tool {
+function nativeGoalTool(update: (params: Record<string, unknown>) => Promise<unknown>, release: (params: Record<string, unknown>) => void): Tool {
   const owner = nativeSource('openclaw-tools-', 'createUpdateGoalTool');
   const names = ['UpdateGoalToolSchema', 'createUpdateGoalTool'];
   const declarations = names.map(name => {
@@ -62,8 +62,8 @@ function nativeGoalTool(update: (params: Record<string, unknown>) => Promise<unk
     }
   }
   expect(Object.keys(bindings).sort()).toEqual([...dependencies].sort());
-  return vm.runInNewContext(`${declarations.join('\n')}\ncreateUpdateGoalTool({})`, {
-    ...bindings, updateSessionGoalStatus: update,
+  return vm.runInNewContext(`${declarations.join('\n')}\ncreateUpdateGoalTool({ runId })`, {
+    ...bindings, updateSessionGoalStatus: update, releaseCompletedGoalContinuation: release, runId: identity.runId,
     resolveGoalSessionScope: () => ({ agentId: 'main', sessionKey: 'agent:main:goal-result-fixture' }),
   }) as Tool;
 }
@@ -85,6 +85,7 @@ function modelPayload(result: Result) {
 describe.skipIf(!packageRoot)('native Goal result producer and automatic completion guidance', () => {
   let createToolSearchTools: (ctx: Record<string, unknown>) => Tool[];
   let createRunner: (ctx: typeof identity, handlers: Middleware[]) => Runner;
+  let withRegistry: <T>(registry: Record<string, unknown>, run: () => T) => T;
 
   beforeAll(() => {
     const metadata = JSON.parse(readFileSync(path.join(packageRoot!, 'package.json'), 'utf8'));
@@ -93,11 +94,13 @@ describe.skipIf(!packageRoot)('native Goal result producer and automatic complet
     expect(metadata.version).toBe(repository.openclaw.version.replace(/^v/u, ''));
     createToolSearchTools = nativeExport('tool-search-', 'createToolSearchTools');
     createRunner = nativeExport('tool-result-middleware-', 'createAgentToolResultMiddlewareRunner');
-  });
+    withRegistry = nativeExport('gateway-request-scope-', 'withPluginRuntimeRegistryScope');
+  }, 30_000);
 
   function fixture() {
     const lifecycle = new AbortController();
     let middleware!: Middleware;
+    let middlewareScope!: Record<string, unknown>;
     const request = vi.fn().mockResolvedValue({ session: {
       key: identity.sessionKey, agentId: identity.agentId, sessionId: identity.sessionId,
       lifecycleRevision: 'native-revision', goal: structuredClone(goal),
@@ -110,34 +113,45 @@ describe.skipIf(!packageRoot)('native Goal result producer and automatic complet
       lifecycle: { signal: lifecycle.signal, runInBackgroundContext: (run: () => unknown) => run() },
       runtime: { gateway: { request } },
       registerTool: () => undefined,
-      registerAgentToolResultMiddleware: (handler: Middleware) => { middleware = handler; },
+      registerAgentToolResultMiddleware: (handler: Middleware, scope: Record<string, unknown>) => {
+        middleware = handler;
+        middlewareScope = scope;
+      },
     } as unknown as OpenClawPluginApi);
     const update = vi.fn().mockResolvedValue(structuredClone(goal));
-    return { runner: createRunner(identity, [middleware]), tool: nativeGoalTool(update), update, request };
+    const release = vi.fn();
+    return { runner: createRunner(identity, [middleware]), tool: nativeGoalTool(update, release), update, release, request,
+      withNativeMiddleware: <T>(run: () => T) => withRegistry({ agentToolResultMiddlewares: [
+        { handler: middleware, runtimes: middlewareScope.runtimes, scopes: [middlewareScope] },
+      ] }, run) };
   }
 
-  test.each(['update_goal', 'tool_call'] as const)(
+  const toolId = 'openclaw:core:update_goal';
+  const oldGuidance = 'Continue this turn and provide the requested visible final response.';
+
+  function dispatcher(tool: Tool) {
+    return createToolSearchTools({
+      ...identity,
+      catalogRef: { current: { entries: [{ id: toolId, source: 'openclaw', sourceName: 'core',
+        name: tool.name, label: tool.label, description: tool.description, parameters: tool.parameters, tool }],
+      counterScope: 'goal-result-fixture', searchCount: 0, describeCount: 0, callCount: 0 } },
+    }).find(item => item.name === 'dispatch_action')!;
+  }
+
+  test.each(['update_goal', 'dispatch_action'] as const)(
     'reconciles the real native %s result without changing Goal evidence or source identities', async name => {
       const f = fixture();
-      const toolId = 'openclaw:core:update_goal';
       const invocationArgs = name === 'update_goal' ? args : { id: toolId, args };
-      // Execute the actual native wrapper producer, including its full discovery
-      // descriptor in details and compact identity in model-visible JSON.
-      const tool = name === 'update_goal' ? f.tool : createToolSearchTools({
-        ...identity,
-        catalogRef: { current: { entries: [{ id: toolId, source: 'openclaw', sourceName: 'core',
-          name: f.tool.name, label: f.tool.label, description: f.tool.description,
-          parameters: f.tool.parameters, tool: f.tool }],
-        counterScope: 'goal-result-fixture', searchCount: 0, describeCount: 0, callCount: 0 } },
-      }).find(item => item.name === 'tool_call')!;
-      const produced = await tool.execute('native-call', invocationArgs);
+      const tool = name === 'update_goal' ? f.tool : dispatcher(f.tool);
+      // Catalog execution runs the registered target middleware and then projects its actual blocks.
+      const produced = await f.withNativeMiddleware(() => tool.execute('native-call', invocationArgs));
       expect(f.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         sessionKey: identity.sessionKey, status: 'complete', note: goal.note,
       }));
+      expect(f.release).toHaveBeenCalledExactlyOnceWith({ agentId: identity.agentId, sessionKey: identity.sessionKey,
+        runId: identity.runId, goalId: goal.id });
       const before = structuredClone(produced);
-      const oldGuidance = 'Continue this turn and provide the requested visible final response.';
-      expect(JSON.stringify(before)).toContain(oldGuidance);
-      const revised = await f.runner.applyToolResultMiddleware({
+      const revised = name === 'dispatch_action' ? produced : await f.runner.applyToolResultMiddleware({
         toolName: name, toolCallId: 'native-call', args: invocationArgs, result: produced,
       });
       expect(f.request).toHaveBeenCalledExactlyOnceWith('sessions.describe',
@@ -148,13 +162,24 @@ describe.skipIf(!packageRoot)('native Goal result producer and automatic complet
       expect(target.details).toMatchObject({ status: 'updated', goal });
       expect((target.details as { nextAction: string }).nextAction).toContain('finish_goal_turn');
       expect(modelPayload(target)).toEqual(target.details);
-      if (name === 'tool_call') {
-        expect((revised.details as { tool: unknown }).tool).toEqual((before.details as { tool: unknown }).tool);
-        const model = modelPayload(revised);
-        const originalModel = modelPayload(before);
-        expect(model.tool).toEqual(originalModel.tool);
-        expect(model.result).toEqual(target);
+      if (name === 'dispatch_action') {
+        expect((revised.details as { tool: unknown }).tool).toMatchObject({ id: toolId,
+          source: 'openclaw', sourceName: 'core', name: 'update_goal' });
+        expect(modelPayload(revised)).toEqual(target.details);
       }
+      expect(revised.terminate).not.toBe(true);
     },
   );
+
+  test('adapts only an actual complete update selected by native Tool Search', async () => {
+    const f = fixture();
+    const tool = dispatcher(f.tool);
+    await expect(f.withNativeMiddleware(() => tool.execute('wrong-tool', { id: 'other', args })))
+      .rejects.toThrow(/Unknown tool/iu);
+    const blocked = await f.withNativeMiddleware(() => tool.execute('wrong-status', {
+      id: toolId, args: { status: 'blocked', note: goal.note },
+    }));
+    expect(modelPayload(blocked)).toMatchObject({ nextAction: expect.stringContaining(oldGuidance) });
+    expect(f.request).not.toHaveBeenCalled();
+  });
 });

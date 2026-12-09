@@ -149,17 +149,13 @@ flowchart LR
 
 ## 运行错误与准入恢复
 
-### 连续相同工具失败
+### 原生工具重复上限
 
-原生 `openclaw_repeated_tool_error` 表示相同工具、参数与失败结果连续出现三次，
-由运行时保护停止当前回合。它本身不能证明模型缺少原生工具调用能力；应先核对
-该轮工具结果中的参数校验、权限或执行错误，再检查模型的工具调用接口适配。
-界面将原生合成的终结提示作为错误展示，不把它再次恢复为普通回复；展示接管见
-[失败呈现](../../architecture/chat-runtime-presentation.md#2-失败详情补取与实时历史接管)。
-
-普通桌面发送可在精确结算并核对该结构化错误码后，由应用追加隐藏反馈并最多启动 n 次
-新运行。中间合成错误按精确关联收敛，原生旧轮仍然失败；设置、来源范围、Goal 组合及
-验证限制见[错误自动重试](automatic-error-retry.md)。未登记错误或未知结果不能据文案接管。
+原生 `tool_repeat_limit` 核对工具名称和规范化参数。连续第三次调用附带原生引导，
+第二十次达到上限的调用被阻止，同一批次全部被阻止时当前轮失败。显式声明可重复的
+工具不计入该上限。界面显示原生失败并保留本轮的已执行操作，用户可发送新消息继续。
+[失败呈现](../../architecture/chat-runtime-presentation.md#2-失败详情补取与实时历史接管)
+和[错误自动重试](automatic-error-retry.md)说明历史投影与仍支持的续跑条件。
 
 ### 工具调用格式纠正
 
@@ -316,7 +312,7 @@ stack。提高日志级别、记录宿主接收堆栈或使用日志调用点不
 
 ### 会话读取失效
 
-遇到 `Session reader operation is no longer current` 时，在 Main 日志搜索
+遇到 `Session reader operation is no longer current. Retry the turn.` 时，在 Main 日志搜索
 `session_reader_recovery`，或从报错会话的「诊断」导出对应运行。日志按 `runId` 关联，记录
 整轮结果核验、会话身份检查、已保存输入与失败回执是否匹配，以及续跑是否获接纳。
 Gateway 提供 `providerStarted` 时，`false` 表示所核验的尝试尚未进入模型请求阶段。`run_restarted`、
@@ -637,7 +633,7 @@ Responses 和最终答复继续显示。旧运行时没有该事实时，不按�
 
 核对原始 JSON，不能把诊断摘要补出的 null 当成
 实际传输字段。相关最小原生缺陷、删除条件和回归入口见
-[034 能力说明](../../../scripts/patches/v2026.10.7/README.md#034-upstream-commentary-block-ownership-defect)。
+[当前补丁总账的 034 条目](../../../scripts/patches/v2026.12.6/README.md#保留的能力)。
 
 ### Chat 兜底先到时的正文交接
 
@@ -659,7 +655,7 @@ Tool/item flush，不能当成正文身份。两路正文分别累积，完整�
 commentary 先行和撤回；不包含原始用户日志或工具参数。临时正文/DOM详细抓取日志
 已移除，日常诊断继续使用现有可选时间线跟踪。
 
-补丁的原生缺陷、能力扩展、保留理由与移除条件统一维护在[当前补丁总账](../../../scripts/patches/v2026.10.7/README.md)，本页只维护诊断取证与用户操作。
+补丁的原生缺陷、能力扩展、保留理由与移除条件统一维护在[当前补丁总账](../../../scripts/patches/v2026.12.6/README.md)，本页只维护诊断取证与用户操作。
 
 ## 正文在结束时集中出现
 
@@ -715,7 +711,7 @@ node tests/openclaw/runtime/completions-stream-latency.native-smoke.mjs --expect
 
 正文仍需原生终态确定 final/commentary，失败或被归为 commentary
 的预览会按原 message/item 身份撤回，不提前触发持久回复。
-范围、原生接口不足的证据与移除条件见[补丁总账](../../../scripts/patches/v2026.10.7/README.md)。
+范围、原生接口不足的证据与移除条件见[补丁总账](../../../scripts/patches/v2026.12.6/README.md)。
 
 探针输出仅有相对耗时、事件类别和字符数，没有真实请求、凭据或用户正文。
 

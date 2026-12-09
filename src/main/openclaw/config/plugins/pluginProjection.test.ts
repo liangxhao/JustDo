@@ -11,6 +11,8 @@ import {
   buildDefaultOpenClawPluginEntries,
   mergeOpenClawPluginConfig,
   mergeOpenClawSkillConfig,
+  migrateLegacyPluginPromptPermissions,
+  projectManagedSkillWorkshopConfig,
 } from './pluginProjection';
 
 test('preserves native policy keys for an installed mixed-case plugin during config sync', () => {
@@ -130,8 +132,13 @@ describe('current Workshop config projection', () => {
   });
 
   test('defaults an absent automation mode off without losing current preferences', () => {
-    expect(mergeOpenClawSkillConfig({ workshop: { maxSkillBytes: 45_000 } }, {})).toEqual({
-      workshop: { autonomous: { mode: 'off' }, maxSkillBytes: 45_000 },
+    const projected = projectManagedSkillWorkshopConfig(
+      { skills: { workshop: { maxSkillBytes: 45_000 } } },
+      id => id === 'skill-workshop',
+    );
+    expect(projected.skills).not.toHaveProperty('workshop');
+    expect(projected.plugins).toMatchObject({
+      entries: { 'skill-workshop': { config: { autonomous: { mode: 'off' }, maxSkillBytes: 45_000 } } },
     });
   });
 
@@ -161,5 +168,23 @@ describe('current Workshop config projection', () => {
     expect(projected.tools).toBe(config.tools);
     expect(projected.cron).toBe(config.cron);
     expect(projectManagedOpenClawBrowserConfig(projected)).toEqual(projected);
+  });
+});
+
+test.each([true, false])('migrates the explicit plugin prompt grant %s once', grant => {
+  const previous = { plugins: { entries: { sample: { enabled: false,
+    hooks: { allowPromptInjection: grant, allowConversationAccess: false } } } } };
+  const next = migrateLegacyPluginPromptPermissions(previous);
+  expect(next.plugins).toEqual({ entries: { sample: { enabled: false,
+    hooks: { allowPromptModification: grant, allowConversationAccess: false } } } });
+  expect(migrateLegacyPluginPromptPermissions(next)).toBe(next);
+});
+
+test('preserves authored plugin permissions when old and current values conflict', () => {
+  const hooks = { allowPromptInjection: false, allowPromptModification: true };
+  const previous = { plugins: { entries: { sample: { hooks } } } };
+  expect(() => migrateLegacyPluginPromptPermissions(previous)).toThrow();
+  expect(previous.plugins.entries.sample.hooks).toEqual({
+    allowPromptInjection: false, allowPromptModification: true,
   });
 });

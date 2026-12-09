@@ -110,10 +110,22 @@ export const discoverExtensionMcpServers = (
 ): Promise<ExtensionProvidedMcpServer[]> => readExtensionMcpInventory(manager, 'list', commandRunner);
 
 /** Native metadata supplies selected identities and normalized launch paths, without loading extension code. */
+export type NativeConfigSourceRevision = {
+  rootPath: string;
+  rootTarget: string;
+  rootSha256: string;
+  includes: readonly { file: string; target: string; sha256: string }[];
+};
+
+export type NativeMcpDataDiscovery = {
+  bindings: readonly NativeMcpDataBinding[];
+  coldStorageDefaultSource?: NativeConfigSourceRevision;
+};
+
 export const discoverNativeMcpDataBindings = (
   manager: OpenClawEngineManager,
   purpose?: 'config-sync',
-): Promise<NativeMcpDataBinding[]> =>
+): Promise<NativeMcpDataDiscovery> =>
   runExtensionMcpOperation(manager, purpose === 'config-sync' ? 'config-sync-data' : 'data');
 
 export const discoverPackageStdioMcpServers = (

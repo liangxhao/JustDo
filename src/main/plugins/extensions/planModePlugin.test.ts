@@ -223,6 +223,7 @@ describe('Plan mode extension', () => {
     ['dashboard', { action: 'tab_create' }, true],
     ['dismiss_task', { task_id: 'task-1' }, true],
     ['tool_call', { id: 'write' }, false],
+    ['dispatch_action', { id: 'write' }, false],
     ['tool_search_code', { code: 'return await openclaw.tools.call("read", {})' }, true],
   ])('classifies %s action %#', async (toolName, params, blocked) => {
     const registered = registerPlugin();

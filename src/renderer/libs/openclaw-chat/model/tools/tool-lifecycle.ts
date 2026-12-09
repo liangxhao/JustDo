@@ -7,15 +7,6 @@ export function isSessionsYieldTool(name: string): boolean {
   return name.trim().toLowerCase() === SESSIONS_YIELD_TOOL_NAME;
 }
 
-export function readYieldWithoutMessageWait(args: unknown): boolean | undefined {
-  try {
-    const input = asToolRecord(typeof args === 'string' ? JSON.parse(args) : args);
-    return input ? !Object.prototype.hasOwnProperty.call(input, 'waitFor') : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function readYieldResult(output: string): Record<string, unknown> | null {
   const result = asToolRecord(JSON.parse(output));
   if (!Array.isArray(result?.content) || result.content.length !== 1) return result;
@@ -58,19 +49,13 @@ export function readSessionsYieldReceipt(output: string | null): ToolItem['yield
 }
 
 export function isSubtaskYield(
-  tool: Pick<ToolItem, 'status' | 'name' | 'yieldReceipt' | 'yieldWithoutMessageWait'>,
-  gatewayServer: unknown,
+  tool: Pick<ToolItem, 'status' | 'name' | 'yieldReceipt'>,
   yielded?: true,
 ): boolean {
   if (tool.status !== 'completed' || !isSessionsYieldTool(tool.name)) return false;
   if (tool.yieldReceipt === 'yielded-for-subtasks') return true;
   // An already_pending result refers to an earlier wait and does not pause this run.
-  if (tool.yieldReceipt === 'pending-subtasks') return !yielded;
-  // In this native version, success without a message wait requires a claimed
-  // child completion. Later versions also accept other wake sources.
-  const version = asToolRecord(gatewayServer)?.version;
-  return tool.yieldReceipt === 'yielded' && tool.yieldWithoutMessageWait === true &&
-    (version === '2026.10.7' || version === 'v2026.10.7');
+  return tool.yieldReceipt === 'pending-subtasks' && !yielded;
 }
 
 export function hasToolResultPayload(tool: Pick<ToolItem, 'output' | 'error'>): boolean {

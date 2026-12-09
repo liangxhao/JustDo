@@ -61,8 +61,9 @@ export function decodeNativeBoardResult(
   toolName: string | undefined,
   toolCallId: string | undefined,
   liveTool?: object,
+  widgetDispatchSucceeded = false,
 ): NativeBoardWidgetReference | undefined {
-  const payload = decodeNativeWidgetPayload(output, toolName, toolCallId);
+  const payload = decodeNativeWidgetPayload(output, toolName, toolCallId, widgetDispatchSucceeded);
   if (!payload) return;
   const view =
     payload.view && typeof payload.view === 'object' && !Array.isArray(payload.view)

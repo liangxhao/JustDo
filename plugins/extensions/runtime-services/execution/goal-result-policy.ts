@@ -4,10 +4,6 @@ import { captureNativeRegistrationProbe } from '../sdk/native-lifecycle';
 
 const GOAL_TOOL_NAME = 'update_goal';
 const GOAL_FINISH_TOOL_NAME = 'finish_goal_turn';
-const TOOL_CALL_NAME = 'tool_call';
-const CORE_GOAL_TOOL_ID = 'openclaw:core:update_goal';
-const GOAL_FINISH_TOOL_ID = 'openclaw:runtime-services:finish_goal_turn';
-const PLUGIN_ID = 'runtime-services';
 const NATIVE_RUNTIME = 'openclaw';
 const GOAL_ACTIVE = 'active';
 const GOAL_COMPLETE = 'complete';
@@ -24,8 +20,8 @@ const MAX_RESULT_NODES = 2048;
 const GOAL_READ_TIMEOUT_MS = 1500;
 const GOAL_RESULT_GUIDANCE = [
   'The Goal completion update succeeded. This automatic continuation is not a new user request.',
-  'If the requested result was already delivered and there is no new user-relevant result, call finish_goal_turn with this goal.id and reply:"none" in a separate tool_call after receiving this update_goal result.',
-  'Call it alone: do not batch it with update_goal or other tools, and do not invoke it inside Code Mode exec. A confirmed finish ends this turn without another reply; NO_REPLY alone does not confirm that finish.',
+  'If the requested result was already delivered and there is no new user-relevant result, call finish_goal_turn directly with this goal.id and reply:"none" after receiving this update_goal result.',
+  'Call it alone in a separate tool batch. A confirmed finish ends this turn without another reply; NO_REPLY alone does not confirm that finish.',
   'Do not repeat, regenerate, paraphrase, summarize, or announce the already delivered result.',
   'If a requested result has not been delivered or this turn produced a new user-relevant result, provide that requested answer instead.',
 ].join(' ');
@@ -93,15 +89,9 @@ function jsonResultPair(result: ToolResult) {
   return record(details) && record(model) && Buffer.byteLength(JSON.stringify(details), 'utf8') <= MAX_RESULT_BYTES ? { details, model } : null;
 }
 
-function completedGoal(payload: JsonRecord) {
-  return payload.status === GOAL_UPDATED && record(payload.goal) && nonempty(payload.goal.id) &&
-    payload.goal.status === GOAL_COMPLETE && nonempty(payload.nextAction) ? payload.goal : null;
-}
-
-function replacePayload(result: ToolResult, details: JsonRecord, model: JsonRecord): ToolResult | null {
-  const text = JSON.stringify(model, null, 2);
-  if (text.length > MAX_RESULT_CHARS || Buffer.byteLength(text, 'utf8') > MAX_RESULT_BYTES ||
-    Buffer.byteLength(JSON.stringify(details), 'utf8') > MAX_RESULT_BYTES || copyJson(details) === undefined) return null;
+function replacePayload(result: ToolResult, details: JsonRecord): ToolResult | null {
+  const text = JSON.stringify(details, null, 2);
+  if (text.length > MAX_RESULT_CHARS || Buffer.byteLength(text, 'utf8') > MAX_RESULT_BYTES) return null;
   return { ...result, details, content: [{ ...result.content[0], type: 'text', text }] };
 }
 
@@ -130,48 +120,25 @@ function prepareFinish(result: ToolResult, args: unknown): PreparedResult | null
   const invocation = pair.details.invocation;
   if (![invocation.agentId, invocation.sessionKey, invocation.sessionId].every(nonempty)) return null;
   const payload = { ...pair.details, status: FINISH_CONFIRMED, nextAction: FINISH_CONFIRMED_GUIDANCE };
-  const replacement = replacePayload(result, payload, payload);
+  const replacement = replacePayload(result, payload);
   return replacement ? { goalId: args.goalId, invocation, result: { ...replacement, terminate: true } } : null;
+}
+
+function prepareGoalUpdate(result: ToolResult, args: unknown): PreparedResult | null {
+  if (!record(args) || args.status !== GOAL_COMPLETE) return null;
+  const pair = jsonResultPair(result);
+  if (!pair) return null;
+  const { goal, status, nextAction } = pair.details;
+  if (status !== GOAL_UPDATED || !record(goal) || !nonempty(goal.id) || goal.status !== GOAL_COMPLETE ||
+    !nonempty(nextAction) || nextAction === GOAL_RESULT_GUIDANCE || !sameJson(pair.details, pair.model)) return null;
+  const replacement = replacePayload(result, { ...pair.details, nextAction: GOAL_RESULT_GUIDANCE });
+  return replacement ? { goalId: goal.id, result: replacement } : null;
 }
 
 function prepareResult(event: Parameters<Middleware>[0]): PreparedResult | null {
   if (event.toolName === GOAL_FINISH_TOOL_NAME) return prepareFinish(event.result, event.args);
-  if (event.toolName !== GOAL_TOOL_NAME && event.toolName !== TOOL_CALL_NAME) return null;
-  const pair = jsonResultPair(event.result);
-  if (!pair) return null;
-  if (event.toolName === GOAL_TOOL_NAME) {
-    const goal = completedGoal(pair.details);
-    if (!goal || event.args.status !== GOAL_COMPLETE || !sameJson(pair.details, pair.model)) return null;
-    const payload = { ...pair.details, nextAction: GOAL_RESULT_GUIDANCE };
-    const result = replacePayload(event.result, payload, payload);
-    return result ? { goalId: goal.id as string, result } : null;
-  }
-  if (event.toolName !== TOOL_CALL_NAME) return null;
-  const { tool, result: inner } = pair.details;
-  const modelTool = pair.model.tool;
-  if (!record(tool) || !record(modelTool) || !record(inner) || !Array.isArray(inner.content) ||
-    tool.source !== NATIVE_RUNTIME ||
-    modelTool.id !== tool.id || modelTool.source !== tool.source || modelTool.name !== tool.name ||
-    !sameJson(inner, pair.model.result) || inner.isError === true) return null;
-  if (tool.id === GOAL_FINISH_TOOL_ID && tool.sourceName === PLUGIN_ID && tool.name === GOAL_FINISH_TOOL_NAME &&
-    (event.args.id === GOAL_FINISH_TOOL_NAME || event.args.id === GOAL_FINISH_TOOL_ID)) {
-    const prepared = prepareFinish(inner as unknown as ToolResult, event.args.args);
-    if (!prepared) return null;
-    const replacement = prepared.result as unknown as JsonRecord;
-    const result = replacePayload(event.result, { ...pair.details, result: replacement }, { ...pair.model, result: replacement });
-    return result ? { ...prepared, result: { ...result, terminate: true } } : null;
-  }
-  if (tool.id !== CORE_GOAL_TOOL_ID || tool.sourceName !== 'core' || tool.name !== GOAL_TOOL_NAME ||
-    (event.args.id !== GOAL_TOOL_NAME && event.args.id !== CORE_GOAL_TOOL_ID) || !record(event.args.args) || event.args.args.status !== GOAL_COMPLETE) return null;
-  const innerResult = inner as unknown as ToolResult;
-  const nested = jsonResultPair(innerResult);
-  const goal = nested && completedGoal(nested.details);
-  if (!nested || !goal || !sameJson(nested.details, nested.model)) return null;
-  const payload = { ...nested.details, nextAction: GOAL_RESULT_GUIDANCE };
-  const replacement = replacePayload(innerResult, payload, payload) as unknown as JsonRecord | null;
-  if (!replacement) return null;
-  const result = replacePayload(event.result, { ...pair.details, result: replacement }, { ...pair.model, result: replacement });
-  return result ? { goalId: goal.id as string, result } : null;
+  // Native Tool Search applies the matcher to its resolved target before projecting its result.
+  return event.toolName === GOAL_TOOL_NAME ? prepareGoalUpdate(event.result, event.args) : null;
 }
 
 /** Exact automatic successors can adapt completion guidance and explicitly request no further reply. */
@@ -200,7 +167,8 @@ export function registerGoalResultPolicy(api: OpenClawPluginApi): void {
       return {
         name: GOAL_FINISH_TOOL_NAME,
         label: 'Finish Goal turn',
-        description: 'Explicitly request no further reply for an automatic Goal bookkeeping turn, only after update_goal completed the exact goal and its requested result was already delivered with no new user-relevant result. Pass the returned goal.id and reply:"none". Call this tool alone through a separate tool_call after the successful update_goal result; never batch it with other tools or call it inside Code Mode exec. It does not update a Goal or prove result delivery. An unconfirmed or unavailable result does not end the turn: provide any still-requested answer normally.',
+        catalogMode: 'direct-only',
+        description: 'Explicitly request no further reply for an automatic Goal bookkeeping turn, only after update_goal completed the exact goal and its requested result was already delivered with no new user-relevant result. Pass the returned goal.id and reply:"none". Call this tool directly and alone in a separate tool batch after the successful update_goal result. Rely on the completed Goal and existing delivery evidence for those facts. An unconfirmed or unavailable result does not end the turn. Provide any still-requested answer normally.',
         parameters: { type: 'object', additionalProperties: false, required: ['goalId', 'reply'], properties: {
           goalId: { type: 'string', minLength: 1, maxLength: MAX_GOAL_ID_CHARS, description: 'Exact id returned by the successful update_goal result.' },
           reply: { type: 'string', const: REPLY_NONE, description: 'Explicitly confirm no new reply is owed because the requested result was already delivered.' },
@@ -248,5 +216,5 @@ export function registerGoalResultPolicy(api: OpenClawPluginApi): void {
       // Read failures and unfamiliar native shapes retain the actual tool result.
       return;
     }
-  }, { runtimes: [NATIVE_RUNTIME], matcher: [GOAL_TOOL_NAME, GOAL_FINISH_TOOL_NAME, TOOL_CALL_NAME] });
+  }, { runtimes: [NATIVE_RUNTIME], matcher: [GOAL_TOOL_NAME, GOAL_FINISH_TOOL_NAME] });
 }

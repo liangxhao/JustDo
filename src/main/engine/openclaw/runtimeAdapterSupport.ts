@@ -34,12 +34,6 @@ export const RUNTIME_SESSION_PAGE_SIZE = 500;
 
 export const ASK_USER_TERMINAL_CACHE_SIZE = 256;
 
-export const TITLE_SESSION_ID_RESOLUTION_TIMEOUT_MS = 30_000;
-
-export const TITLE_SESSION_ID_POLL_INTERVAL_MS = 100;
-
-export const TITLE_SESSION_ID_SNAPSHOT_INTERVAL_MS = 2_000;
-
 export const LIFECYCLE_END_FALLBACK_MS = 1_500;
 
 export const AUTOMATION_PERMISSION_POLICY_ID = 'native-session-automation-permission';

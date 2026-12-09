@@ -1,4 +1,4 @@
-const { hostRoot, pluginRoot, hostRequire } = require('../probe-paths.cjs');
+const { hostRoot, pluginRoot, hostRequire, stageRuntimeServices, waitForGatewayStartup } = require('../probe-paths.cjs');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), {spawn} = require('node:child_process');
 const assert = require('node:assert/strict');
 const {buildSync} = hostRequire('esbuild');
@@ -14,6 +14,7 @@ fs.mkdirSync(path.join(base,'node_modules'),{recursive:true});
 fs.mkdirSync(path.join(base,'project'),{recursive:true});
 fs.symlinkSync(original,path.join(base,'node_modules/openclaw'),'junction');
 const plugin=path.join(base,'extensions/swarm-workflow');
+stageRuntimeServices(original,path.join(base,'extensions'));
 const formatProbe=process.env.SWARM_WORKFLOW_TEST_FORMAT_FEEDBACK==='1';
 const fixtureEntry=`import workflow from ${JSON.stringify(path.join(pluginRoot, 'index.ts').replaceAll('\\','/'))};
 export default {...workflow,register(api){
@@ -59,7 +60,7 @@ let providerFailure;
 const evidenceOnly=process.env.SWARM_WORKFLOW_TEST_EVIDENCE_ONLY==='1';
 const correctionScenario=process.env.SWARM_WORKFLOW_TEST_CORRECTION==='1';
 const startCorrection=process.env.SWARM_WORKFLOW_TEST_START_CORRECTION;
-const unavailableStartTool='fixture_unavailable_tool';
+const startRejection='The Swarm Workflow launch turn admission changed.';
 let startMistakeMade=false, startFeedbackSeen=false;
 let startMistakes=0;
 let launchToolSurface;
@@ -67,6 +68,8 @@ let launchToolSurfaceChanged=false;
 const emptyVerification=process.env.SWARM_WORKFLOW_TEST_VERIFICATION_EMPTY==='1';
 const exhaustCorrections=process.env.SWARM_WORKFLOW_TEST_CORRECTION_EXHAUST==='1';
 let invalidWorkerSubmitted=false,pendingInvalidReply=false,correctionPasses=0,correctionFeedbackSeen=false;
+const correctionReadId='correctionreadprobe';
+let correctionReadIssued=false,correctionReadBlocked=false;
 let invalidVerificationSubmitted=false,pendingEmptyReply=false;
 let inspectionPassed=false,inspectionExecutions=0;
 const inspectionWrites=()=>fs.existsSync(path.join(base,'project/inspection-count.txt'))?fs.readFileSync(path.join(base,'project/inspection-count.txt'),'utf8'):'';
@@ -91,23 +94,28 @@ const provider=http.createServer((req,res)=>{
   const managementMatch=/fixture-management: (\{[^\n]*\})/.exec(managementContent);
   const managementCommand=managementMatch?JSON.parse(managementMatch[1]):null;
   const managementControl=managementCommand&&['pause','resume','stop'].includes(managementCommand.command);
-  const managementResponses=(input.messages||[]).slice(managementIndex+1).filter(m=>m.role==='tool').map(m=>{try{const value=JSON.parse(String(m.content));return value.result?.details??value.details??value;}catch{return null;}}).filter(Boolean);
+  const managementResponses=(input.messages||[]).slice(managementIndex+1).filter(m=>m.role==='tool').map(m=>{try{const value=JSON.parse(String(m.content));return value;}catch{return null;}}).filter(Boolean);
   const managementState=managementResponses.find(m=>m.id&&Number.isInteger(m.revision));
   const managementAccepted=managementResponses.find(m=>m.accepted===true);
   if(managementCommand&&managementAccepted&&!managementReceipts.some(m=>m.command===managementCommand.command))managementReceipts.push({command:managementCommand.command,...managementAccepted});
   // Recognize the admitted request/tool contract, independently of explanatory prose.
   // This only drives the local fixture model; the plugin still authorizes the call.
-  const intake=text.includes('swarm_workflow_start') && text.includes('fixture-once:user') && (input.tools||[]).some(t=>['swarm_workflow_start','tool_call'].includes(t.function?.name)) && !(input.messages||[]).some(m=>m.role==='tool'&&String(m.content).includes('Flow accepted.'));
-  if(intake&&startMistakeMade)startFeedbackSeen=startCorrection==='prose'?text.includes('No Swarm Workflow has been accepted'):text.includes(unavailableStartTool);
+  const intake=text.includes('swarm_workflow_start') && text.includes('fixture-once:user') && (input.tools||[]).some(t=>['swarm_workflow_start','dispatch_action'].includes(t.function?.name)) && !(input.messages||[]).some(m=>m.role==='tool'&&String(m.content).includes('Flow accepted.'));
+  if(intake&&startMistakeMade)startFeedbackSeen=startCorrection==='prose'?text.includes('No Swarm Workflow has been accepted'):text.includes(startRejection);
   if(intake){
     const surface=JSON.stringify((input.tools||[]).map(t=>t.function?.name).sort());
     if(launchToolSurface===undefined)launchToolSurface=surface;
     else if(launchToolSurface!==surface)launchToolSurfaceChanged=true;
   }
-  const deferred=(input.tools||[]).some(t=>t.function?.name==='tool_call');
   const worker=text.includes('Call swarm_workflow_complete(summary, evidence)');
   const verification=text.includes('Independently inspect every work result');
   const toolMessages=(input.messages||[]).filter(m=>m.role==='tool');
+  const correctionReadResult=toolMessages.find(m=>m.tool_call_id===correctionReadId);
+  if(correctionReadResult){
+    const outcome=String(correctionReadResult.content);
+    assert.match(outcome,/read is not available in this turn\. Do not retry read\.|Submission correction only/iu,`The correction run must refuse an actual read: ${outcome.slice(0,300)}`);
+    correctionReadBlocked=true;
+  }
   const inspection=execScenario&&worker&&!intake&&!toolMessages.length;
   if(worker&&toolMessages.some(m=>String(m.content).includes('swarm-inspection-ok')))inspectionPassed=true;
   let toolName=managementCommand?(!managementState?'swarm_workflow_status':managementControl?'swarm_workflow_control':'swarm_workflow_intervene'):intake?'swarm_workflow_start':inspection?'exec':verification?'swarm_workflow_verify':'swarm_workflow_complete';
@@ -115,7 +123,7 @@ const provider=http.createServer((req,res)=>{
   if(managementCommand)args=!managementState?{}:{flowId:managementState.id,revision:managementState.revision,action:managementCommand.command,...(!managementControl?{nodeId:managementCommand.nodeId,text:managementCommand.text}:{})};
   // Native post-tool reminders can also be user-role entries. Only the latest
   // dispatched task/correction or literal human input starts a new execution turn.
-  const lastUser=(input.messages||[]).findLastIndex(m=>m.role==='user'&&/assignedTask|Submission correction only\.|Continue independent verification with the supplied decision/.test(JSON.stringify(m.content)));
+  const lastUser=(input.messages||[]).findLastIndex(m=>m.role==='user'&&!String(m.content).startsWith('OpenClaw runtime context:')&&/assignedTask|Submission correction only\.|Continue independent verification with the supplied decision/.test(JSON.stringify(m.content)));
   const turnToolMessages=(input.messages||[]).slice(lastUser+1).filter(m=>m.role==='tool');
   const submitted=turnToolMessages.some(m=>String(m.content).includes('Submission persisted.'));
   if(verification&&text.includes('Human verified fixture prerequisites')){
@@ -142,23 +150,29 @@ const provider=http.createServer((req,res)=>{
   const emptyReply=emptyVerification&&verification&&pendingEmptyReply&&!submitted&&(input.tools||[]).length>0;
   if(emptyReply)pendingEmptyReply=false;
   let calling=managementCommand?(!managementState||(managementCommand.command!=='status'&&!managementAccepted)):!premature&&!emptyReply&&(input.tools||[]).length>0&&(intake||inspection||((worker||verification)&&!submitted));
-  if(intake&&startCorrection&&(!startMistakeMade||startCorrection==='exhaust')){startMistakeMade=true;startMistakes++;if(['prose','exhaust'].includes(startCorrection))calling=false;else{toolName=unavailableStartTool;args={};}}
+  if(intake&&startCorrection&&(!startMistakeMade||startCorrection==='exhaust')){startMistakeMade=true;startMistakes++;if(['prose','exhaust'].includes(startCorrection))calling=false;else{args={...args,sourceRequestId:'fixture-other:user'};}}
   if(calling&&inspection)inspectionExecutions++;
   if(calling&&((correctionScenario&&worker)||(emptyVerification&&verification))&&!inspection){
     if(text.includes('Submission correction only.')){
       correctionPasses++;correctionFeedbackSeen=text.includes('Latest submission error')&&text.includes(emptyVerification?'passed':'summary');
-      if((input.tools||[]).some(t=>['exec','read','write','edit'].includes(t.function?.name)))throw Error('Correction pass retained execution tools');
       console.log('CORRECTION_PASS',correctionPasses,'feedback',correctionFeedbackSeen);
     }
     if(emptyVerification){
       if(!invalidVerificationSubmitted||exhaustCorrections){args={args};invalidVerificationSubmitted=true;pendingEmptyReply=true;}
-    }else if(!invalidWorkerSubmitted||exhaustCorrections){args={summary:42,evidence:['fixture evidence']};invalidWorkerSubmitted=true;pendingInvalidReply=true;}
+    }else if(!invalidWorkerSubmitted||exhaustCorrections){args={summary:'  ',evidence:['fixture evidence']};invalidWorkerSubmitted=true;pendingInvalidReply=true;}
   }
   if(calling&&verification)verificationAttempts++;
   // Alphanumeric IDs survive the native provider sanitizer byte-for-byte, so
   // mixed schema/JSON checks can match each exact preceding tool response.
-  const toolCall={id:(schemaFormatScenario?'swarmsubmit':'swarm-submit-')+calls,type:'function',function:{name:deferred?'tool_call':toolName,arguments:JSON.stringify(deferred?{id:toolName,args}:args)}};
+  const tools=(input.tools||[]).map(t=>t.function?.name);
+  const deferred=!tools.includes(toolName)&&tools.includes('dispatch_action');
+  const toolCall={id:(schemaFormatScenario?'swarmsubmit':'swarm-submit-')+calls,type:'function',function:{name:deferred?'dispatch_action':toolName,arguments:JSON.stringify(deferred?{id:toolName,args}:args)}};
   const toolCalls=[toolCall];
+  if(calling&&correctionScenario&&!exhaustCorrections&&worker&&correctionPasses===1&&!correctionReadIssued&&tools.includes('read')){
+    // Fixed listings can still advertise read. Verify native execution refusal with a harmless fixture file.
+    correctionReadIssued=true;
+    toolCalls.push({id:correctionReadId,type:'function',function:{name:'read',arguments:JSON.stringify({path:'correction-probe.txt'})}});
+  }
   if(schemaFormatScenario&&formatOwner==='verify'){
     if(pendingSchemaCall){
       if(!toolMessages.some(m=>m.tool_call_id===pendingSchemaCall&&String(m.content).includes('Validation failed for tool "swarm_workflow_verify"')))throw Error('Missing exact native schema error for previous call');
@@ -195,7 +209,8 @@ const provider=http.createServer((req,res)=>{
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
  await new Promise(r=>provider.listen(43132,'127.0.0.1',r));
- const config={...(schemaFormatScenario?{tools:{toolSearch:false}}:{}),gateway:{mode:'local',port:43131,bind:'loopback',auth:{mode:'token',token:'isolated-flow-fixture-token'}},agents:{defaults:{workspace:path.join(base,'project'),skipBootstrap:true,model:{primary:'fixture/fixture'}}},models:{mode:'replace',providers:{fixture:{baseUrl:'http://127.0.0.1:43132/v1',apiKey:'fixture-only',api:'openai-completions',agentRuntime:{id:'openclaw'},request:{allowPrivateNetwork:true},models:[{id:'fixture',name:'fixture',api:'openai-completions',reasoning:false,input:['text'],contextWindow:schemaFormatScenario?256000:32000,maxTokens:4000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}},plugins:{allow:['swarm-workflow'],entries:{'swarm-workflow':{enabled:true,config:{availableAgentIds:specialized?['main','reviewer']:['main']}}}}};
+ if(correctionScenario)fs.writeFileSync(path.join(base,'project','correction-probe.txt'),'Swarm correction fixture');
+ const config={...(schemaFormatScenario?{tools:{toolSearch:false}}:{}),gateway:{mode:'local',port:43131,bind:'loopback',auth:{mode:'token',token:'isolated-flow-fixture-token'}},agents:{defaults:{workspace:path.join(base,'project'),skipBootstrap:true,model:{primary:'fixture/fixture'}}},models:{mode:'replace',providers:{fixture:{baseUrl:'http://127.0.0.1:43132/v1',apiKey:'fixture-only',api:'openai-completions',agentRuntime:{id:'openclaw'},request:{allowPrivateNetwork:true},models:[{id:'fixture',name:'fixture',api:'openai-completions',reasoning:false,input:['text'],contextWindow:schemaFormatScenario?256000:32000,maxTokens:4000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}},plugins:{allow:['runtime-services','swarm-workflow'],entries:{'runtime-services':{enabled:true},'swarm-workflow':{enabled:true,config:{availableAgentIds:specialized?['main','reviewer']:['main']}}}}};
  if(specialized){config.agents.ownership='explicit';config.agents.entries={main:{},reviewer:{name:'Reviewer',workspace:path.join(base,'project'),model:'fixture/reviewer'}};config.models.providers.fixture.models.push({...config.models.providers.fixture.models[0],id:'reviewer',name:'reviewer'});}
  fs.writeFileSync(path.join(base,'config.json'),JSON.stringify(config));
  const env={...process.env,OPENCLAW_STATE_DIR:path.join(base,'state'),OPENCLAW_CONFIG_PATH:path.join(base,'config.json'),OPENCLAW_BUNDLED_PLUGINS_DIR:path.join(base,'extensions'),OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR:'1',VITEST:'true',OPENCLAW_SKIP_CHANNELS:'1',OPENCLAW_SKIP_CRON:'1'};
@@ -203,12 +218,9 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
  const launch=()=>{const processHandle=spawn(process.execPath,[path.join(original,runtimeEntry),'gateway','run','--allow-unconfigured','--port','43131','--bind','loopback'],{env,cwd:base,windowsHide:true,stdio:['ignore','pipe','pipe']});processHandle.stdout.on('data',c=>log+=c);processHandle.stderr.on('data',c=>log+=c);return processHandle;};
  let child=launch();
  let socket;
- const connectOnce=async()=>{
-  await wait(15000);
-  for(let i=0;i<50;i++){
-   try{ socket=await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:43131');ws.once('open',()=>resolve(ws));ws.once('error',reject);});break;}catch{if(child.exitCode!==null)throw new Error('Gateway exited '+child.exitCode);await wait(1000);}
-  }
-  if(!socket)throw new Error('Gateway startup timed out');
+ const connect=async()=>{
+  await waitForGatewayStartup(43131,child);
+  socket=await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:43131');ws.once('open',()=>resolve(ws));ws.once('error',reject);});
   const pending=new Map();let seq=0;
   socket.on('message',raw=>{const msg=JSON.parse(raw);if(msg.type==='res'){const p=pending.get(msg.id);if(p){pending.delete(msg.id);msg.ok?p.resolve(msg.payload):p.reject(new Error(JSON.stringify(msg.error)));}}});
   const rpc=(method,params)=>new Promise((resolve,reject)=>{const id=String(++seq);const timer=setTimeout(()=>{pending.delete(id);reject(new Error('RPC timeout '+method));},20000);pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v)},reject:e=>{clearTimeout(timer);reject(e)}});socket.send(JSON.stringify({type:'req',id,method,params}));});
@@ -216,12 +228,6 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
   console.log('CONNECTED');
   console.log('HEALTH',await rpc('swarmWorkflow.health',{}));
   return rpc;
- };
- const connect=async()=>{
-   for(let attempt=0;attempt<3;attempt++){
-     try{return await connectOnce();}catch(error){socket?.close();socket=undefined;if(!String(error).includes('startup-sidecars'))throw error;await wait(1000);}
-   }
-   throw new Error('Gateway sidecars did not become ready');
  };
  try{
   let rpc=await connect();
@@ -323,6 +329,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
       if (detail.submission !== 'submitted' || JSON.parse(detail.dispatch.message).assignedTask !== 'Describe the goal without modifying files.') throw new Error('Missing exact dispatch');
       const nodeHistory = await rpc('chat.history', { sessionKey: detail.sessionKey, limit: 20 });
       if (!JSON.stringify(nodeHistory.messages).includes('Read-only fixture evidence.')) throw new Error('Missing native node execution history');
+      if(correctionReadIssued&&!correctionReadBlocked)throw Error('The correction read did not produce a native refusal');
       if(schemaFormatScenario&&(verifySchemaFailures!==2||confirmedSchemaCalls.size!==2||pendingSchemaCall))throw Error('Schema-to-JSON regression did not exercise two native schema refusals');
       if(formatScenario&&(formatInjected.size!==2||formatFeedbackSeen.size!==2||formatPending.size||work.attempt!==1||flow.nodes.find(n=>n.kind==='verify').attempt!==1))throw Error('Native format correction replayed or replaced a Swarm node');
       const history=await rpc('chat.history',{sessionKey:parentKey,limit:30}); if((!schemaFormatScenario&&!startCorrection&&!restarted) || calls!==((retryScenario?10:8)+(execScenario?1:0)+(correctionScenario?2:0)+(emptyVerification?3:0)+(formatScenario?2:0)+(schemaFormatScenario?2:0)+(managementScenario?9:0)+(startCorrection?1:0)) || !JSON.stringify(history.messages).includes('Native flow integration fixture complete.')) throw new Error('Missing recovery or final chat delivery');if(startCorrection&&(!startMistakeMade||!startFeedbackSeen||launchToolSurfaceChanged||(await rpc('swarmWorkflow.list',{parentKeys:[parentKey]})).flows.length!==1))throw Error('Start correction was lost or created duplicate workflows');if(execScenario&&(!inspectionPassed||inspectionExecutions!==1))throw Error('Inspection command was denied, repeated or did not return evidence');if((correctionScenario||emptyVerification)&&(!correctionFeedbackSeen||correctionPasses!==1||work.attempt!==1||flow.nodes.find(n=>n.kind==='verify').attempt!==1))throw Error('Submission was not corrected in the original task attempt');if(interventionScenario&&!humanInputSeen)throw Error('Continued verifier did not receive human input');if(managementScenario&&(managementReceipts.length!==3||!managementReceipts.some(m=>m.command==='resume'&&m.flow.status==='running')||!JSON.stringify(history.messages).includes('Swarm Workflow needs attention')))throw Error('Missing main-session management or blocker notice');console.log('PASS',JSON.stringify({calls,nodes:flow.nodes.length,delivered:true,restarted,retried,specialized,inspectionPassed,inspectionExecutions,formatFeedbackSeen:[...formatFeedbackSeen],nativeEvidence,schemaFormatScenario,verifySchemaFailures,confirmedSchemaCalls:[...confirmedSchemaCalls],verifyFormatRequests,evidenceOnly,emptyVerification,correctionPasses,correctionFeedbackSeen,startCorrection,startFeedbackSeen,humanInputSeen,managementScenario,managementReceipts:managementReceipts.map(m=>({command:m.command,accepted:m.accepted})),models}));return;

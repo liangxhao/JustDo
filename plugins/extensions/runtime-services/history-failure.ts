@@ -21,7 +21,7 @@ const CONTROL_REPLY_PATTERNS = CONTROL_REPLY_TOKENS.map(token => ({
 }));
 // Locked native stream-message-shared fallback, not an assistant partial reply.
 const STREAM_ERROR_FALLBACK_TEXT = '[assistant turn failed before producing content]';
-const REPEATED_TOOL_ERROR_CODE = 'openclaw_repeated_tool_error';
+const TOOL_REPEAT_LIMIT_CODE = 'tool_repeat_limit';
 
 /** The native loop writes this terminal diagnostic as text, not a partial reply. */
 function isSyntheticToolFailureContent(message: RecordValue): boolean {
@@ -30,7 +30,7 @@ function isSyntheticToolFailureContent(message: RecordValue): boolean {
   if (
     message.role !== 'assistant' ||
     message.stopReason !== 'error' ||
-    message.errorCode !== REPEATED_TOOL_ERROR_CODE ||
+    message.errorCode !== TOOL_REPEAT_LIMIT_CODE ||
     typeof message.errorMessage !== 'string' ||
     !message.errorMessage.trim() ||
     message.openclawDisplayContent !== undefined ||

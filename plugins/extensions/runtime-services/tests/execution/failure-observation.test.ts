@@ -12,7 +12,7 @@ import { readExecutionFailureObservation, registerExecutionFailureObservation } 
 
 const identity = { sessionKey: 'agent:main:justdo:app', sessionId: 'native', lifecycleRevision: 'revision', runId: 'run' };
 const entry = { sessionId: 'native', lifecycleRevision: 'revision' };
-const failed = { message: { role: 'assistant', stopReason: 'error', errorCode: 'openclaw_repeated_tool_error',
+const failed = { message: { role: 'assistant', stopReason: 'error', errorCode: 'tool_repeat_limit',
   errorMessage: 'secret provider body', content: ['private'], __openclaw: { runId: 'run' } } };
 const endedAt = 2500;
 const settledError = { phase: 'error', executionSettled: true, stopReason: 'error', endedAt, error: 'secret provider body' };
@@ -56,7 +56,7 @@ describe('narrow native execution failure observation', () => {
   it('projects only exact identity and native code, without error body or task content', async () => {
     const readEntry = vi.fn(async () => entry);
     const result = await readExecutionFailureObservation(identity, { readEntry, readMessages: async () => [failed] });
-    expect(result).toEqual({ ...identity, identityMatched: true, errorCode: 'openclaw_repeated_tool_error' });
+    expect(result).toEqual({ ...identity, identityMatched: true, errorCode: 'tool_repeat_limit' });
     expect(JSON.stringify(result)).not.toContain('secret');
     expect(readEntry).toHaveBeenCalledTimes(2);
   });
@@ -93,7 +93,7 @@ describe('narrow native execution failure observation', () => {
     expect(observation.registerGatewayMethod).toHaveBeenCalledWith('runtimeServices.executionFailure', expect.any(Function), { scope: 'operator.read' });
     const respond = await observation.request(identity);
     expect(readVisibleSessionTranscriptMessageEntries).toHaveBeenCalledExactlyOnceWith({ sessionKey: identity.sessionKey, sessionId: identity.sessionId });
-    expect(respond).toHaveBeenCalledExactlyOnceWith(true, { ...identity, identityMatched: true, errorCode: 'openclaw_repeated_tool_error' });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(true, { ...identity, identityMatched: true, errorCode: 'tool_repeat_limit' });
   });
 
   it.each([

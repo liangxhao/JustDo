@@ -18,7 +18,7 @@ const receipt: NativeRunTerminalReceipt = {
 };
 const observation = {
   sessionKey: binding.sessionKey, sessionId: 'native', lifecycleRevision: null,
-  runId: 'run', identityMatched: true, errorCode: 'openclaw_repeated_tool_error',
+  runId: 'run', identityMatched: true, errorCode: 'tool_repeat_limit',
 };
 
 describe('exact native retry error code reader', () => {
@@ -35,7 +35,7 @@ describe('exact native retry error code reader', () => {
   });
 
   it('never infers a code from error text, malformed payloads or an unsettled foreign source', async () => {
-    const request = vi.fn(async () => ({ ...observation, errorCode: null, error: 'openclaw_repeated_tool_error' }));
+    const request = vi.fn(async () => ({ ...observation, errorCode: null, error: 'tool_repeat_limit' }));
     expect(await readAutomaticErrorRetryFailureCode({ request }, binding, receipt)).toBeNull();
     expect(await readAutomaticErrorRetryFailureCode({ request }, binding, { ...receipt, sessionId: 'foreign' })).toBeNull();
     expect(request).toHaveBeenCalledOnce();
@@ -171,7 +171,7 @@ describe('exact native retry error code reader', () => {
   });
 
   it('requires the native reader failure report and its exact saved user input on the current branch', async () => {
-    const error = 'SessionWorkStartChangedError: Session reader operation is no longer current';
+    const error = 'SessionWorkStartChangedError: Session reader operation is no longer current. Retry the turn.';
     const terminal = { ...receipt, error };
     const user = { role: 'user', __openclaw: { idempotencyKey: 'run:user' } };
     const failure = { role: 'custom', customType: 'run-failed-before-reply',
@@ -186,6 +186,9 @@ describe('exact native retry error code reader', () => {
       return readAutomaticErrorRetryFailureCode({ request }, binding, settled);
     };
     expect(await check([user, failure])).toBe(SESSION_READER_FAILURE_CODE);
+    const retiredCopy = 'Session reader operation is no longer current';
+    expect(await check([user, { ...failure, content: `Your request couldn't be completed: ${retiredCopy}` }],
+      null, { ...terminal, error: retiredCopy })).toBeNull();
     expect(await check([user, { ...failure, role: 'assistant' }])).toBeNull();
     expect(await check([user, { ...failure, __openclaw: { runId: 'foreign' } }])).toBeNull();
     expect(await check([{ ...user, __openclaw: { ...user.__openclaw, steerTargetRunId: 'other' } }, failure])).toBeNull();
@@ -204,7 +207,7 @@ describe('exact native retry error code reader', () => {
   });
 
   it('finds the original saved input after fifty reader failures and rejects intervening input', async () => {
-    const error = 'Session reader operation is no longer current';
+    const error = 'Session reader operation is no longer current. Retry the turn.';
     const successor = { ...receipt, runId: 'successor', error };
     const user = { role: 'user', __openclaw: { idempotencyKey: 'run:user' } };
     const failure = { role: 'custom', customType: 'run-failed-before-reply',

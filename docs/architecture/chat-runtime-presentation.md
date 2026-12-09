@@ -58,7 +58,7 @@ ACP 进度模块使用当前认证历史响应中的受管 ACP 运行时标识�
 
 原生既有通用 item 快照负责重连恢复，
 该计数在同一运行复用一个状态 item，不增加 IPC、RPC、产品持久化或消息缓存。原生观察点及其公开
-扩展替代审计见 [032 补丁说明](../../scripts/patches/v2026.10.7/README.md)。
+扩展替代审计见[当前补丁总账的 032 条目](../../scripts/patches/v2026.12.6/README.md#保留的能力)。
 
 原生 Completions 对旧格式 `function_call` 等片段可能先缓冲，到模型终态才发布正式工具
 事件。此时不能从没有 Tool delta 推断模型停止，也不能把未完成的片段作为可执行工具。
@@ -169,9 +169,9 @@ Runtime Services 通过原生可见分支 SDK 按精确 entry ID 补充受限的
 恢复正文沿用原生控制回复的过滤语义，不展示 `NO_REPLY`、`ANNOUNCE_SKIP`、`REPLY_SKIP`
 及其重复片段（包括跨文本块的片段）或正文后的控制后缀；Thinking 中讨论这些标记不按控制回复过滤。
 原生流错误占位前缀不作为实际部分回复恢复；没有真实内容时按空失败记录处理。
-重复工具失败保护生成的助手终结消息也不属于部分回复。Runtime Services 仅在源消息为
-`assistant / stopReason:error`、具有原生 `openclaw_repeated_tool_error` 错误码，且
-纯文本内容完整对应同源错误原因、没有其它展示内容时，沿既有 `emptyContent` 契约返回。
+Runtime Services 将纯原生重复上限诊断交给错误行。要求源消息为
+`assistant / stopReason:error`、具有 `tool_repeat_limit`，且纯文本完整对应同源错误原因、没有其他展示内容，
+此时沿用 `emptyContent`。
 该内容不再作为 `partialContent` 恢复；原生记录保持不变，不按错误英文文案识别或删除普通正文。
 混合内容、展示替代块和真实部分回复继续保留。
 每条最多 128 块／200,000 字符、每批最多 1,000,000 字符，截断同时保留现有历史截断元数据
@@ -237,7 +237,7 @@ Code Mode 继续使用相同的原生工具事件与历史投影。`exec({ code 
 
 实时和历史工具行在工具名称后优先显示非空字符串 `title` 参数。缺少可用标题时，工具名后
 优先预览命令、路径等具体输入，其他工具展示完整参数的有界预览。
-Browser 提取动作、元素与输入文字，tool_call 提取目标工具，read 保留 offset/limit。
+Browser 提取动作、元素与输入文字，`dispatch_action` 提取目标工具，read 保留 offset/limit。
 长工具名限制宽度，名称和预览提供悬停提示。非零退出码沿用执行结果原文，
 不在参数上方额外插入退出码提示，避免可选展示字段变化导致重复提示闪现；受阻提示仅放在展开详情。
 
@@ -297,7 +297,7 @@ Exec/命令工具结果在两种应用主题中均使用深灰底的 Monokai 风
 
 历史子任务通过分页读取 `sessions.list(archived: 'all')` 并按返回行的 `spawnedBy` 精确筛选。原生请求参数 `spawnedBy` 使用有保留期限的运行控制关系，不能用于完整历史发现，否则已完成任务会在控制关系过期后从面板消失。直属任务与后代遍历每次读取一份原生会话清单；下级分页跳过无匹配项的原生页面。这里只处理会话元数据，不读取或缓存消息正文，原生删除仍会使任务从下一份完整快照中消失。
 
-sessions_spawn 保留通用参数和结果展示，仅在成功回执包含 childSessionKey 时在标题旁显示右上箭头（含 core tool_call 包装）。点击通过 getSubTaskStatus 刷新当前会话的子任务列表，按 childSessionKey 匹配完整原生任务（含任务 ID），再复用现有子任务详情 Tab，不从参数猜测目标，不改变执行流程；查询失败显示提示，离开当前会话后的旧查询不会打开 Tab。sessions_yield 保留通用展示。
+sessions_spawn 保留通用参数和结果展示，仅在成功回执包含 childSessionKey 时在标题旁显示右上箭头（含原生 `dispatch_action` 包装）。点击通过 getSubTaskStatus 刷新当前会话的子任务列表，按 childSessionKey 匹配完整原生任务（含任务 ID），再复用现有子任务详情 Tab，不从参数猜测目标，不改变执行流程；查询失败显示提示，离开当前会话后的旧查询不会打开 Tab。sessions_yield 保留通用展示。
 
 ## 4. Markdown、文件链接与富内容控件
 

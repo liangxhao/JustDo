@@ -49,11 +49,11 @@ Runtime Services 的同一个传输注册项在 SDK 序列化前写入内置 Cha
 运行参数 `automaticErrorRetry.maxContinuations` 默认 20，范围 0–50。设置为 0 时关闭这两处额外重试。Main 读取原设置，配置同步将次数投影到 Runtime Services 的 `modelRequestMaxRetries`。每次确认可重试且仍有额度后开始计时。前两次各等待 5 秒，从第三次起每次等待 10 秒。默认二十次重试累计等待 190 秒，另计请求和执行耗时。模型层以一次逻辑模型调用为边界，Main 以已登记失败的一条续跑链为边界。
 
 规则只包含 `id`、`errorCodes`、`fixedPrompt`；重复 ID/错误码或空提示被拒绝。
-已登记连续相同工具失败 `openclaw_repeated_tool_error`、上下文溢出 `context_overflow`、
-会话读取许可失效 `session_reader_not_current`、会话历史索引重建
-`session_transcript_projection_rebuilding` 和原生补答耗尽 `reply_generation_exhausted`。
-五种规则共用同一续跑额度。
-连续工具失败的反馈要求检查已有结果、修正参数或换用可用方法。
+已登记上下文溢出 `context_overflow`、会话读取许可失效 `session_reader_not_current`、
+会话历史索引重建 `session_transcript_projection_rebuilding` 和原生补答耗尽
+`reply_generation_exhausted`。四种规则共用同一续跑额度。
+目标原生 `tool_repeat_limit` 达到相同工具参数的重复上限后结束当前轮。用户可查看
+本轮已发生的工具操作，并发送新消息继续。
 上下文溢出的反馈要求从已保存的进度继续，先核对可能已有副作用的操作，并限制文件读取和
 命令回传的内容。读取许可失效和历史索引重建从原会话中已保存的用户输入继续，先核对已有操作结果。
 原生补答耗尽从同一会话和工作区继续已保存的任务，并先核对已完成的工作和既有操作结果。
@@ -283,7 +283,7 @@ Gateway 持有桌面排队和子任务抽屉输入。这两个入口的现有覆
 使 `package.json` 位于该目录。相关测试优先读取这份原始包，其他套件仍使用各自的运行时。
 单独运行这些测试时也可通过 `OPENCLAW_PRISTINE_DIR` 明确指定源目录。指定后会核对包名和锁定版本，路径无效、版本不符或目标文件缺失时报告失败。
 
-空响应请求层的验证以实际收到的 HTTP POST 为准，分别记录逻辑调用和原生运行。构建和原生接线见[补丁 053](../../../scripts/patches/v2026.10.7/README.md#053-model-transport-bridge)。升级回归见[真实请求重放](../../upgrade-checklist/streaming-and-execution.md#重试缺口验收)。
+空响应请求层的验证以实际收到的 HTTP POST 为准，分别记录逻辑调用和原生运行。构建和原生接线见[补丁 053](../../../scripts/patches/v2026.12.6/053-model-transport-bridge.cjs)。升级回归见[真实请求重放](../../upgrade-checklist/streaming-and-execution.md#重试缺口验收)。
 
 锁定版实际 Gateway 用本地端点重放了空 `stop`、仅 `[DONE]`、仅 usage 和零字节 SSE。默认 20 次下，同一次调用发出 21 个相同请求并接收最后的有效答复。配置为 0 和 2 时，持续空答分别在单次调用内发出 1 和 3 个请求。工具结果后的请求、延迟出队和普通子代理均独立计次，摘要型压缩先按各次摘要调用计次。已结算的写入只执行一次，停止等待后端点未收到后续请求。
 
@@ -299,7 +299,7 @@ Gateway 持有桌面排队和子任务抽屉输入。这两个入口的现有覆
 应用裁剪策略分别以约 79 KB 和 33 KB 的请求恢复。该用例中后者另使用两条摘要请求，前者
 使用一条。两边均保留原生历史与会话身份，恢复请求均携带本轮输入和对应工具结果，工具仅执行一次。
 
-使用冻结运行包和本地合成模型执行真实 Gateway 端到端验证。连续相同工具失败用例覆盖
+v2026.10.7 的历史验收使用冻结运行包和本地合成模型。该版的连续相同工具失败用例覆盖
 Windows CLI、入站 ACP、通用 app-server 和 Chromium 中实际加载的 Chrome 侧栏。四个入口均
 完成同一轮次的自动续跑，等待期取消后未派发后继，客户端实时输出和适用的历史界面均隐藏
 中间失败及内部反馈。通用 app-server 额外验证配置为三次时耗尽额度后交付最终失败。Chrome 侧栏

@@ -15,6 +15,20 @@ const sourceId = 'runtime-source';
 const peerId = 'runtime-peer';
 const sourceKey = `agent:main:justdo:${sourceId}`;
 
+function runtimeMcpToolName(names, name) {
+  return names.find(candidate => /^mcp__runtime[-_]tools__/u.test(candidate) && candidate.endsWith(`__${name}`));
+}
+
+function callOfferedTool(tool, names, id, name, args) {
+  assert.ok(!names.includes('tool_call') && !runtimeMcpToolName(names, 'tool_call'),
+    'The obsolete dispatcher must not be advertised.');
+  const direct = names.includes(name) ? name : runtimeMcpToolName(names, name);
+  if (direct) return tool(id, direct, args);
+  const dispatcher = names.includes('dispatch_action') ? 'dispatch_action' : runtimeMcpToolName(names, 'dispatch_action');
+  assert.ok(dispatcher, `The current catalog must offer ${name} or dispatch_action: ${names.join(', ')}`);
+  return tool(id, dispatcher, { id: name, args });
+}
+
 export async function setup({ runtime, workspace, state, overlay, assertPublishedRuntimeModel,
   memberRuntime = { runtimeId: 'acp-claude', modelId: 'sonnet' }, extraGroupRuntime, threeMemberTeam = false,
   fourMemberTeam = false, allRuntimePeers = [], automaticMembers = false }) {
@@ -422,11 +436,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
     const names = (body.tools ?? []).map(tool => tool.name);
     if (actor.runtimeId !== 'openclaw') assert.ok(names.every(name => /^mcp__runtime[-_]tools__/u.test(name)));
     const emittedId = id => id.replace(/[^A-Za-z0-9]/gu, '');
-    const call = (id, name, args) => {
-      const mcp = names.find(candidate => /^mcp__runtime[-_]tools__/u.test(candidate) && candidate.endsWith(`__${name}`));
-      return names.includes(name) ? tool(emittedId(id), name, args) : mcp ? tool(emittedId(id), mcp, args)
-        : tool(emittedId(id), names.find(candidate => candidate.endsWith('__tool_call')) ?? 'tool_call', { id: name, args });
-    };
+    const call = (id, name, args) => callOfferedTool(tool, names, emittedId(id), name, args);
     const verifiedRead = id => {
       const blocks = body.messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
       const result = blocks.findLast(block => block.type === 'tool_result' && block.tool_use_id === emittedId(id));
@@ -528,12 +538,11 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
             groupSummaryCalls++;
             return text(`Dinner group summary: all ${totalMembers} members read the shared constraints and recommend a peanut-free, shellfish-free meal for ${totalMembers} within CNY 180.`);
           }
-          if (!(scenario && groupMode) && (groupMode || (!names.includes('tool_call') &&
+          if (!(scenario && groupMode) && (groupMode || (!names.includes('dispatch_action') &&
               (!names.includes('task_assistants') || !names.includes('sessions_send')))))
             return text('Synthetic Team workspace');
           if (!scenario || !groupMode) {
-            const call = (id, name, args) => names.includes(name)
-              ? tool(id, name, args) : tool(id, 'tool_call', { id: name, args });
+            const call = (id, name, args) => callOfferedTool(tool, names, id, name, args);
             if (organizerPhase++ === 0) return call('organizer_prepare', 'task_assistants', { agentId: peerAgent });
             if (organizerPhase === 2) return call('organizer_send', 'sessions_send', { sessionKey: peerKey,
               message: 'Read fixture.txt once, send the result back to the organizer, then finish.', timeoutSeconds: 0 });
@@ -541,10 +550,8 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           }
         }
         const names = (body.tools ?? []).map(tool => tool.name);
-        const mcpName = name => names.find(candidate => /^mcp__runtime[-_]tools__/u.test(candidate) && candidate.endsWith(`__${name}`));
-        const call = (id, name, args) => mcpName(name)
-          ? tool(id, mcpName(name), args)
-          : tool(id, mcpName('tool_call'), { id: name, args });
+        const mcpName = name => runtimeMcpToolName(names, name);
+        const call = (id, name, args) => callOfferedTool(tool, names, id, name, args);
         if (negativeGroupMode) {
           if (negativeGroupPhase++ === 0)
             return { ...call('disabled_group_read', 'read', { path: path.join(workspace, 'fixture.txt') }),
@@ -559,7 +566,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           return { ...text('Disabled group tool access was denied.'), expectedGatewayTools: ['read', 'sessions_send', 'skills_read'] };
         }
         if (humanMode) {
-          if (!mcpName('read') && !mcpName('tool_call')) return null;
+          if (!mcpName('read') && !mcpName('dispatch_action')) return null;
           if (peerPhase++ === 0) return call('human_member_read', 'read', { path: path.join(workspace, 'fixture.txt') });
           const result = body.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
             .findLast(block => block.type === 'tool_result' && block.tool_use_id === 'human_member_read');
@@ -574,8 +581,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           assert.ok(member, 'Each actual group model must match its frozen runtime selection.');
           if (member.runtimeId !== 'openclaw') assert.ok(names.every(name => /^mcp__runtime[-_]tools__/u.test(name)));
           const groupToolId = id => scenario ? id.replace(/[^A-Za-z0-9]/gu, '') : id;
-          const groupCall = (id, name, input) => member.runtimeId !== 'openclaw' ? call(groupToolId(id), name, input)
-            : names.includes(name) ? tool(groupToolId(id), name, input) : tool(groupToolId(id), 'tool_call', { id: name, args: input });
+          const groupCall = (id, name, input) => call(groupToolId(id), name, input);
           const preparedGroupTurn = turn => ({ ...turn, expectedGatewayTools: ['read', 'sessions_send', 'skills_read'] });
           const context = contextOf(body);
           if (scenario) {
@@ -608,7 +614,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           if (holdGroup && member.runtimeId !== 'openclaw') { groupHolds.add(member.agentId); return { hold: true }; }
           return preparedGroupTurn(text(`Group member ${member.agentId} read the synthetic fixture for contribution ${Math.floor(phase / 2) + 1}.`));
         }
-        if (!mcpName('sessions_send') && !mcpName('tool_call')) return null;
+        if (!mcpName('sessions_send') && !mcpName('dispatch_action')) return null;
         if (peerPhase++ === 0) return call('peer_read', 'read', { path: path.join(workspace, 'fixture.txt') });
         if (peerPhase === 2) {
           const result = JSON.stringify(body.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])

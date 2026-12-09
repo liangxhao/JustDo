@@ -4,6 +4,7 @@ import {
 } from '../../../../shared/cowork/sessionExportHtmlPreview';
 import { escapeHtml } from '../../../../shared/markdown/escapeHtml';
 import { readMcpAppDescriptor } from '../../../../shared/plugins/mcpApps';
+import { isNativeToolDispatcherName } from '../../../../shared/plugins/nativeIds';
 import { prepareSessionExportDiagram } from './diagram';
 import { renderSessionExportHtmlFrame } from './htmlPreview';
 import {
@@ -101,7 +102,7 @@ function widgetParameters(value: RecordValue): RecordValue {
 }
 
 export function readSurfaceCall(toolName: string, input: unknown): SurfaceCall | undefined {
-  const dispatcher = toolName === 'tool_call' ? asRecord(input) : undefined;
+  const dispatcher = isNativeToolDispatcherName(toolName) ? asRecord(input) : undefined;
   const catalogId = typeof dispatcher?.id === 'string' ? dispatcher.id : undefined;
   const widget = readNativeWidgetHistoryInvocation(toolName, input);
   if (widget) {
@@ -128,7 +129,7 @@ export function matchesSurfaceResult(
   resultToolName: string | undefined,
 ): boolean {
   if (!call || call.kind !== result.kind || call.toolName !== resultToolName) return false;
-  return call.toolName !== 'tool_call' || Boolean(call.catalogId && call.catalogId === result.catalogId);
+  return !isNativeToolDispatcherName(call.toolName) || Boolean(call.catalogId && call.catalogId === result.catalogId);
 }
 
 function renderValue(value: SurfaceValue, labels: SurfaceCardLabels, depth: number): string {

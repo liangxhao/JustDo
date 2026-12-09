@@ -2,6 +2,7 @@ export const ScheduleKind = {
   At: 'at',
   Every: 'every',
   Cron: 'cron',
+  Event: 'event',
 } as const;
 export type ScheduleKind = (typeof ScheduleKind)[keyof typeof ScheduleKind];
 

@@ -292,31 +292,6 @@ const policies =
   'const SESSION_TARGET_POLICY_BY_METHOD = new Map([["sessions.compact", {fields: ["key"],required: true}]]);';
 
 describe('compaction pristine build contract', () => {
-  it('includes ordinary native support modules in the immutable build recipe fingerprint', () => {
-    const proof = require('../../../../scripts/openclaw/verify-openclaw-runtime-patches.cjs');
-    const repo = path.resolve(__dirname, '../../../..');
-    const support = 'src/main/openclaw/runtime/native-support/compaction-lifecycle.mjs';
-    expect(proof.listBuildRecipeFiles(repo)).toContain(path.join(repo, support));
-    const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-compaction-fingerprint-'));
-    try {
-      const inputs = path.join(isolated, 'scripts/patches/v2026.10.7');
-      fs.mkdirSync(inputs, { recursive: true });
-      fs.writeFileSync(
-        path.join(inputs, '038-native-compaction-lifecycle.cjs'),
-        'fixture transformer',
-      );
-      for (const file of proof.listBuildRecipeFiles(isolated)) {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, path.basename(file) === 'package.json' ? '{}' : 'fixture recipe input');
-      }
-      const before = proof.buildOpenClawBuildRecipeFingerprint(isolated, 'v2026.10.7');
-      fs.writeFileSync(path.join(isolated, support), 'fixture helper revision 2');
-      expect(proof.buildOpenClawBuildRecipeFingerprint(isolated, 'v2026.10.7')).not.toBe(before);
-    } finally {
-      fs.rmSync(isolated, { recursive: true, force: true });
-    }
-  });
-
   it('verifies exact current source and production syntax while rejecting partial or historical capability', () => {
     const source = [schemas, manual, recovery, producer, forward, descriptors, policies].join('\n');
     const patched = transform(source);

@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import {
   normalizeExecutionFailureCopy, readSettledRunFailureCode,
 } from '../../../../../plugins/extensions/runtime-services/contracts/execution-failure-copy';
-import { AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS } from '../../../../shared/cowork/automaticErrorRetry';
+import {
+  AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS, SESSION_READER_CHANGED_FAILURE_COPY,
+} from '../../../../shared/cowork/automaticErrorRetry';
 import type { GatewayClientLike, NativeRunTerminalReceipt } from '../../gateway/types';
 import type { AutomaticErrorRetryBinding, AutomaticErrorRetrySettledReceipt } from './coordinator';
 import {
@@ -16,11 +18,10 @@ export const AUTOMATIC_ERROR_RETRY_FAILURE_METHOD = 'runtimeServices.executionFa
 const record = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
-const SESSION_READER_ERROR = 'Session reader operation is no longer current';
 const SESSION_READER_CAUSES = [
-  SESSION_READER_ERROR,
-  `SessionWorkStartChangedError: ${SESSION_READER_ERROR}`,
-  `Error: ${SESSION_READER_ERROR}`,
+  SESSION_READER_CHANGED_FAILURE_COPY,
+  `SessionWorkStartChangedError: ${SESSION_READER_CHANGED_FAILURE_COPY}`,
+  `Error: ${SESSION_READER_CHANGED_FAILURE_COPY}`,
 ];
 const SESSION_READER_REPORTS = SESSION_READER_CAUSES.map(cause => `Your request couldn't be completed: ${cause}`);
 const SESSION_READER_HISTORY_LIMIT = AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS + 8;

@@ -5,7 +5,7 @@
 JustDo 是 OpenClaw 的桌面前端和运行时宿主，不维护 OpenClaw 核心的长期 fork。内网 OpenAI provider 使用版本锁定的本地源码替换，单独记录上游基线及升级差异。Runtime patch 只用于当前锁定 npm 版本缺失、且无法在 JustDo Adapter/UI/config 层正确补齐的兼容能力。每个 patch 必须可审计、原子、可验证并有明确删除条件。幂等只适用于当前精确补丁形态；遇到历史或部分应用标记必须失败，从锁定 pristine 包重建，不能添加就地升级兼容逻辑。
 
 锁定版本以 [`package.json`](../package.json) 的 `openclaw.version` 为准；对应补丁位于
-`scripts/patches/<version>/`。当前能力总账见 [补丁目录 README](../scripts/patches/v2026.10.7/README.md)。
+`scripts/patches/<version>/`。当前能力总账见 [补丁目录 README](../scripts/patches/v2026.12.6/README.md)。
 
 升级前必须先读[OpenClaw 升级检查清单](upgrade-checklist/checklist.md)，包括补丁、SDK 共享、本地 OpenAI 源码替换与产物验收。
 
@@ -34,7 +34,7 @@ Patch 工具拒绝：
 
 ## 3. 当前补丁清单
 
-能力、上游原生证据、补丁文件和移除条件统一见[当前版本目录 README](../scripts/patches/v2026.10.7/README.md)。这里不再维护第二份逐文件清单，避免新增补丁后留下不完整的数量和能力声明。
+能力、上游原生证据、补丁文件和移除条件统一见[当前版本目录 README](../scripts/patches/v2026.12.6/README.md)。这里不再维护第二份逐文件清单，避免新增补丁后留下不完整的数量和能力声明。
 
 Thinking/history、工具发现、原生 task queue/join、审批和 compaction 等能力优先使用锁定版本的原生契约；Runtime Services 承接产品需要的受限读取和投影。新增缺口前先核对公开 plugin/Gateway API，再判断是否确实需要补丁。
 
@@ -274,7 +274,7 @@ Patch 失败时保留完整错误中的 patch label、target file、anchor count
 
 ## 17. 文档责任
 
-- `scripts/patches/v2026.10.7/README.md`：当前能力事实与逐 patch 总账；
+- `scripts/patches/v2026.12.6/README.md`：当前能力事实与逐 patch 总账；
 - 本文：通用生命周期与操作规范；
 - `docs/architecture/openclaw-gateway-capability-matrix.md`：App 与 Gateway 能力边界；
 - feature docs：用户可见行为与维护约束；
@@ -288,7 +288,7 @@ Patch 失败时保留完整错误中的 patch label、target file、anchor count
 | --------------------- | ---------------------------------------------------------------- | ------------------------------------------------- |
 | Pristine contract     | `scripts/openclaw/verify-openclaw-pristine-contracts.cjs`        | provenance、上游已吸收能力、保留patch在原包未生效 |
 | Patch transaction     | `scripts/openclaw/patch-openclaw-runtime.cjs`                    | 顺序、快照、apply/verify、失败回滚、manifest写入  |
-| Patch utilities       | `scripts/patches/v2026.10.7/_patch-utils.js`                     | 唯一anchor、write-if-changed、索引一致性          |
+| Patch utilities       | `scripts/patches/v2026.12.6/_patch-utils.js`                     | 唯一anchor、write-if-changed、索引一致性          |
 | Runtime install/stage | `install-openclaw-runtime.cjs`、`openclaw-runtime-staging.cjs`   | 固定source到目标platform staging                  |
 | Gateway bundle        | `bundle-openclaw-gateway.cjs`、`openclaw-runtime-companions.cjs` | 固定 worker/module companion URL 并验证产物完整性 |
 | Freeze                | `openclaw-runtime-freeze.cjs`                                    | 构建输入和immutable artifact指纹                  |

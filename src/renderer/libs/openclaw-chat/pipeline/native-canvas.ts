@@ -1,4 +1,4 @@
-import { NativeWidgetToolIdentity } from '@shared/plugins/nativeIds';
+import { isNativeToolDispatcherName, NativeWidgetToolIdentity } from '@shared/plugins/nativeIds';
 
 import { stripEmbedShortcodes } from './embed-shortcodes';
 
@@ -91,6 +91,14 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function jsonRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    return record(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+}
+
 function failed(value: Record<string, unknown> | undefined): boolean {
   return Boolean(
     value &&
@@ -105,45 +113,57 @@ function failed(value: Record<string, unknown> | undefined): boolean {
   );
 }
 
+export function isNativeWidgetDispatch(name: unknown, args: unknown): boolean {
+  return name === 'dispatch_action' && record(args)?.id === NativeWidgetToolIdentity.catalogId;
+}
+
+/** The locked dispatcher projects exactly one native Widget text block. */
+export function readDispatchedWidgetOutput(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length !== 1) return;
+  const block = record(content[0]);
+  return block?.type === 'text' && typeof block.text === 'string' ? block.text : undefined;
+}
+
 /** Callers must be the canonical Tool timeline or a tool-role history record. */
 export function decodeNativeWidgetPayload(
   output: string | undefined,
   toolName: string | undefined,
   toolCallId: string | undefined,
+  widgetDispatchSucceeded = false,
 ): Record<string, unknown> | undefined {
+  const dispatcher = isNativeToolDispatcherName(toolName);
   if (
-    (toolName !== NativeWidgetToolIdentity.directName &&
-      toolName !== NativeWidgetToolIdentity.dispatcherName) ||
+    (toolName !== NativeWidgetToolIdentity.directName && !dispatcher) ||
     !toolCallId?.trim() ||
     toolCallId.length > 256 ||
     !output ||
     output.length > MAX_DESCRIPTOR_CHARS
   )
     return;
-  let payload: Record<string, unknown> | undefined;
-  try {
-    payload = record(JSON.parse(output));
-  } catch {
-    return;
-  }
+  let payload = jsonRecord(output);
   if (failed(payload)) return;
-  if (toolName === NativeWidgetToolIdentity.dispatcherName) {
-    // The native dispatcher publishes the resolved catalog identity and the
-    // actual AgentToolResult. Only this exact core tool grants Canvas authority;
-    // unrelated nested JSON and content strings are never searched recursively.
+  // The caller attests an exact successful Widget dispatch with the same outer call ID.
+  const pairedNativeOutput = toolName === 'dispatch_action' && widgetDispatchSucceeded &&
+    payload && !('tool' in payload) && !('result' in payload);
+  if (dispatcher && !pairedNativeOutput) {
+    // Only the native dispatch result from the exact core tool grants Canvas authority.
     const tool = record(payload?.tool);
     const result = record(payload?.result);
-    const details = record(result?.details);
     if (
       tool?.id !== NativeWidgetToolIdentity.catalogId ||
       tool.name !== NativeWidgetToolIdentity.directName ||
       tool.source !== NativeWidgetToolIdentity.catalogSource ||
       !Array.isArray(result?.content) ||
-      failed(result) ||
-      failed(details)
+      failed(result)
     )
       return;
-    payload = details;
+    payload = record(result.details);
+    // The persisted dispatch_action result omits details. show_widget returns its
+    // descriptor as one native JSON text item in this projection.
+    if (toolName === 'dispatch_action' && result.details === undefined && result.content.length === 1) {
+      const item = record(result.content[0]);
+      if (item?.type === 'text' && typeof item.text === 'string') payload = jsonRecord(item.text);
+    }
   }
   if (failed(payload)) return;
   return payload;
@@ -153,8 +173,9 @@ export function decodeNativeCanvasResult(
   output: string | undefined,
   toolName: string | undefined,
   toolCallId: string | undefined,
+  widgetDispatchSucceeded = false,
 ): NativeCanvasPreview | undefined {
-  const payload = decodeNativeWidgetPayload(output, toolName, toolCallId);
+  const payload = decodeNativeWidgetPayload(output, toolName, toolCallId, widgetDispatchSucceeded);
   const presentation = record(payload?.presentation);
   const view = record(payload?.view);
   if (

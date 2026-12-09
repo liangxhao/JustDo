@@ -43,9 +43,9 @@ it('requires native CLI helpers in both bare and archived runtimes', () => {
 describe('OpenClaw runtime companions', () => {
   it('keeps the Windows command Job launcher in dist after bundling', () => {
     const source = `function resolveManagedWindowsJobEntrypointUrl() {
-      const current = new URL(import.meta.url);
-      const distIndex = current.pathname.lastIndexOf('/dist/');
-      return new URL(current.pathname.slice(0, distIndex + 6) + 'tooling/managed-windows-job-launcher.js', current);
+      const e2 = new URL(import.meta.url);
+      const t4 = e2.pathname.lastIndexOf('/dist/');
+      return t4 < 0 ? new URL('./managed-windows-job-launcher.mjs', e2) : new URL(e2.pathname.slice(0, t4 + 6) + 'tooling/managed-windows-job-launcher.js', e2);
     }`;
     expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
     const rewritten = rewriteRuntimeWorkerImportMetaUrls(source,
@@ -94,8 +94,9 @@ describe('OpenClaw runtime companions', () => {
     }
   });
 
-  it('resolves the native launcher from the original entry location after bundling', () => {
-    const source = 'await import(new URL("../node-host-launcher.mjs", import.meta.url).href);';
+  it.each(['"', "'", '\x60'])('resolves the native launcher with %s quotes from the original entry location', (quote) => {
+    const launcher = quote + '../node-host-launcher.mjs' + quote;
+    const source = `await import(new URL(${launcher}, import.meta.url).href);`;
     expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
     const rewritten = rewriteRuntimeWorkerImportMetaUrls(
       source,
@@ -103,10 +104,97 @@ describe('OpenClaw runtime companions', () => {
     );
     expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
     expect(rewritten).toContain(
-      'new URL("../node-host-launcher.mjs", new URL("./dist/entry.js", import.meta.url).href)',
+      `new URL(${launcher}, new URL("./dist/entry.js", import.meta.url).href)`,
     );
     expect(getRuntimeCompanionPathsReferencedByBundle(rewritten)).toEqual([
       'node-host-launcher.mjs',
+    ]);
+  });
+
+  it('retains the renderer-independent highlight chunk at its published dist location', () => {
+    const source = 'createRequire(import.meta.url)(new URL(`highlight-runtime-A1b9.mjs`, import.meta.url).href);';
+    const ownerUrl = 'new URL("./dist/ignore-rules-A2c9.mjs", import.meta.url).href';
+    expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
+    const rewritten = rewriteRuntimeWorkerImportMetaUrls(source, ownerUrl);
+    expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
+    expect(rewritten).toContain('new URL(`highlight-runtime-A1b9.mjs`, ' + ownerUrl + ')');
+    expect(getRuntimeCompanionPathsReferencedByBundle(rewritten)).toEqual(['dist/highlight-runtime-A1b9.mjs']);
+  });
+
+  it.each([
+    { role: 'state', relative: 'assets', owner: 'dist/sqlite-catalogs.mjs' },
+    { role: 'agent', relative: '../../assets', owner: 'dist/config/sessions/sqlite-catalogs.mjs' },
+  ])('preserves the native $role catalog location when bundling $owner', ({ role, relative, owner }) => {
+    const entry = `${relative}/sqlite-schema/sqlite-${role}-catalogs.json`;
+    const source = `return new URL(${JSON.stringify(entry)}, import.meta.url).href;`;
+    expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
+
+    const rewritten = rewriteRuntimeWorkerImportMetaUrls(source, `new URL('./${owner}', 'file:///runtime/gateway-bundle.mjs').href`);
+    const expected = `dist/assets/sqlite-schema/sqlite-${role}-catalogs.json`;
+    expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
+    expect(new Function(rewritten)()).toBe(`file:///runtime/${expected}`);
+    expect(getRuntimeCompanionPathsReferencedByBundle(rewritten)).toContain(expected);
+    expect(rewriteRuntimeWorkerImportMetaUrls(rewritten, 'alternate')).toBe(rewritten);
+  });
+
+  it.each([
+    { asset: '../dist/archive-parser.wasm', owner: 'node_modules/@openclaw/fs-safe/dist/archive-tar-wasm.js' },
+    { asset: './owner-dacl-batch-worker.js', owner: 'node_modules/@openclaw/fs-safe/dist/windows-security-command.js' },
+    { asset: 'tree-sitter-bash.wasm', owner: 'dist/extract.mjs' },
+  ])('uses the original owner for $asset after bundling', ({ asset, owner }) => {
+    const original = `return new URL(${JSON.stringify(asset)}, import.meta.url).href;`;
+    const ownerUrl = new URL(owner, 'file:///runtime/gateway-bundle.mjs');
+    const rewritten = rewriteRuntimeWorkerImportMetaUrls(original, JSON.stringify(ownerUrl.href));
+    const assetUrl = new URL(asset, ownerUrl);
+
+    expect(hasStaleRuntimeWorkerImportMetaUrl(original)).toBe(true);
+    expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
+    expect(new Function(rewritten)()).toBe(assetUrl.href);
+    expect(getRuntimeCompanionPathsReferencedByBundle(rewritten)).toContain(
+      assetUrl.pathname.slice('/runtime/'.length),
+    );
+  });
+
+  it('keeps all native session export templates next to the original command owner', () => {
+    const source = 'const EXPORT_HTML_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "export-html");';
+    const rewritten = rewriteRuntimeWorkerImportMetaUrls(
+      source, 'new URL("./dist/commands-handlers.runtime.mjs", import.meta.url).href',
+    );
+
+    expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
+    expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
+    expect(rewritten).toContain('fileURLToPath(new URL("./dist/commands-handlers.runtime.mjs", import.meta.url).href)');
+    expect(getRuntimeCompanionPathsReferencedByBundle(rewritten)).toEqual([
+      'dist/export-html/template.html',
+      'dist/export-html/template.css',
+      'dist/export-html/template.js',
+      'dist/export-html/vendor/marked.min.js',
+      'dist/export-html/vendor/highlight.min.js',
+    ]);
+  });
+
+  it('keeps built plugin contract discovery in the published runtime mode', () => {
+    const source = [
+      'const CURRENT_MODULE_PATH = fileURLToPath(import.meta.url);',
+      'const RUNNING_FROM_BUILT_ARTIFACT = CURRENT_MODULE_PATH.includes("/dist/");',
+      'return RUNNING_FROM_BUILT_ARTIFACT;',
+    ].join('\n');
+    const rewritten = rewriteRuntimeWorkerImportMetaUrls(source, '"file:///runtime/dist/setup-registry.mjs"');
+    expect(hasStaleRuntimeWorkerImportMetaUrl(source.replace(';\nconst RUNNING_FROM_BUILT_ARTIFACT', ', RUNNING_FROM_BUILT_ARTIFACT'))).toBe(true);
+
+    expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
+    expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
+    expect(new Function('fileURLToPath', rewritten)((url: string) => new URL(url).pathname)).toBe(true);
+  });
+
+  it('preserves the file and versioned chunk of the published config reader', () => {
+    const unrebased = 'new URL("./io.runtime-DH6SjeIF.mjs", import.meta.url).href';
+    const rebased = 'new URL("./io.runtime-DH6SjeIF.mjs", new URL("./dist/io.runtime.js", import.meta.url).href).href';
+    expect(hasStaleRuntimeWorkerImportMetaUrl(unrebased)).toBe(true);
+    expect(hasStaleRuntimeWorkerImportMetaUrl(rebased)).toBe(false);
+    expect(getRuntimeCompanionPathsReferencedByBundle(rebased)).toEqual([
+      'dist/io.runtime.js',
+      'dist/io.runtime-DH6SjeIF.mjs',
     ]);
   });
 
@@ -234,12 +322,13 @@ describe('OpenClaw runtime companions', () => {
 
 it('anchors the dynamically loaded binding repair companion to dist after bundling', () => {
   const source =
-    'const modulePath = new URL(source ? "./legacy-config-binding-repair.runtime.ts" : "./legacy-config-binding-repair.runtime.js", import.meta.url);';
-  const replacement = 'new URL("./dist/io.snapshot.mjs", import.meta.url).href';
+    'return new URL(source ? `./legacy-config-binding-repair.runtime.ts` : `./legacy-config-binding-repair.runtime.js`, import.meta.url).href;';
+  const replacement = 'new URL("./dist/io.snapshot.mjs", "file:///runtime/gateway-bundle.mjs").href';
   expect(hasStaleRuntimeWorkerImportMetaUrl(source)).toBe(true);
   const rewritten = rewriteRuntimeWorkerImportMetaUrls(source, replacement);
   expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
-  expect(rewritten).toContain('"./legacy-config-binding-repair.runtime.js", ' + replacement);
+  expect(new Function('source', rewritten)(false))
+    .toBe('file:///runtime/dist/legacy-config-binding-repair.runtime.js');
   expect(getRuntimeCompanionPathsReferencedByBundle(rewritten)).toContain(
     'dist/legacy-config-binding-repair.runtime.js',
   );
@@ -263,25 +352,43 @@ it('anchors the shared entrypoint factory and inventories every referenced nativ
   ]);
   expect(rewriteRuntimeWorkerImportMetaUrls(rewritten, replacement)).toBe(rewritten);
 });
-it('excludes only the two dormant unpublished 10.4 remote workspace declarations', () => {
-  const declarations = `const runtimeProcessEntrypoints = {
-    workspaceMemory: runtimeProcessEntrypoint("worker/memory-worker-entry"),
-    workspaceSkills: runtimeProcessEntrypoint("worker/skills-worker-entry"),
-    native: runtimeProcessEntrypoint("infra/sqlite-store.worker")
-  };`;
-  expect(getRuntimeCompanionPathsReferencedByBundle(declarations)).toEqual([
-    'dist/infra/sqlite-store.worker.js',
-  ]);
-  expect(getRuntimeCompanionPathsReferencedByBundle(
-    declarations + 'resolve(runtimeProcessEntrypoints.workspaceMemory);',
-  )).toContain('dist/worker/memory-worker-entry.js');
-  expect(getRuntimeCompanionPathsReferencedByBundle(
-    declarations + 'resolve("workspaceSkills");',
-  )).toContain('dist/worker/skills-worker-entry.js');
-  expect(getRuntimeCompanionPathsReferencedByBundle(
-    'other: runtimeProcessEntrypoint("worker/memory-worker-entry")',
-  )).toContain('dist/worker/memory-worker-entry.js');
+it('anchors the shared credential and database process inventory to its original module', () => {
+  const source = [
+    'function createRuntimeProcessEntrypoints(currentModuleUrl) {',
+    '  return {',
+    '    credential: new URL("./infra/client-credential.worker.js", currentModuleUrl).href,',
+    '    sqlite: new URL("./infra/sqlite-store.worker.js", currentModuleUrl).href,',
+    '  };',
+    '}',
+    'const runtimeProcessEntrypoints = createRuntimeProcessEntrypoints(import.meta.url);',
+  ].join('\n');
+  const replacement =
+    'new URL("./dist/runtime-process-entrypoints-native.mjs", "file:///runtime/gateway-bundle.mjs").href';
+  const rewritten = rewriteRuntimeWorkerImportMetaUrls(source, replacement);
+  expect(hasStaleRuntimeWorkerImportMetaUrl(
+    'runtimeProcessEntrypoints2 = createRuntimeProcessEntrypoints3(import.meta.url);',
+  )).toBe(true);
+  expect(hasStaleRuntimeWorkerImportMetaUrl(rewritten)).toBe(false);
+  expect(new Function(rewritten + '\nreturn runtimeProcessEntrypoints;')()).toEqual({
+    credential: 'file:///runtime/dist/infra/client-credential.worker.js',
+    sqlite: 'file:///runtime/dist/infra/sqlite-store.worker.js',
+  });
+  expect(rewriteRuntimeWorkerImportMetaUrls(rewritten, replacement)).toBe(rewritten);
 });
+
+it('verifies published runtime output paths for workers and sealed processes', () => {
+  const declarations = [
+    'runtimeProcessEntrypoint(`worker/memory-worker-entry`,`agents/workspace-memory.worker`)',
+    'loaderFreeEntrypoint(`infra/runtime-worker-loader`)',
+    'runtimeProcessEntrypoint(`infra/package-update-activation-sealed`,`package-update-activation-recovery`,`.mjs`)',
+  ].join('\n');
+  expect(getRuntimeCompanionPathsReferencedByBundle(declarations)).toEqual([
+    'dist/agents/workspace-memory.worker.js',
+    'dist/infra/runtime-worker-loader.js',
+    'dist/package-update-activation-recovery.mjs',
+  ]);
+});
+
 it.each(['facade-activation-check', 'plugin-metadata-readers', 'telegram-ingress-worker'])(
   'anchors the %s companion to its original module',
   name => {

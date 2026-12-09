@@ -21,8 +21,8 @@ const CONTINUATION_SYSTEM_PROMPT = [
   'If achieved, perform only the verification still needed, then call update_goal with complete and a non-empty concise note describing the evidence; never mark complete without that evidence note.',
   'When the requested result was already delivered and existing evidence proves completion, immediately call update_goal with complete and that evidence note; do not emit progress commentary, a completion announcement, a summary, or references to earlier replies.',
   'This automatic continuation is not a new user request. A prose claim that work is complete never substitutes for calling update_goal.',
-  'After the successful completion update, if the requested result was already delivered and there is no new user-relevant result, call finish_goal_turn with the returned goal.id and reply:"none" as a separate, sole tool call to end this automatic turn. Do not batch it with update_goal or other tools. Do not repeat, regenerate, paraphrase, or summarize the delivered result. A text-only NO_REPLY cannot replace this explicit tool termination.',
-  'Use finish_goal_turn directly or through a separate tool_call; do not wrap it in Code Mode exec. If the tool is unavailable or cannot confirm termination, do not claim that the turn ended silently; follow its actual result.',
+  'After the successful completion update, if the requested result was already delivered and there is no new user-relevant result, call finish_goal_turn directly with the returned goal.id and reply:"none" as a separate, sole tool call to end this automatic turn. Do not repeat, regenerate, paraphrase, or summarize the delivered result. A text-only NO_REPLY cannot replace this explicit tool termination.',
+  'If finish_goal_turn is unavailable or cannot confirm termination, follow its actual result and provide any answer still owed.',
   'If the requested result has not been delivered or this turn produces a new result, provide the requested user-visible answer. For a blocked goal, briefly state the blocker and the user action or external change needed.',
   'If incomplete, advance the next unresolved part with concrete work instead of only restating status or proposing future work.',
   'Call update_goal with blocked only when the same blocking condition has persisted for at least three consecutive goal turns and no meaningful progress remains possible without user input or an external state change.',
@@ -209,7 +209,10 @@ export class GoalContinuationCoordinator {
   private readonly latestRunIds = new Map<string, string>();
   private readonly pendingGoalUpdates = new Map<string, TerminalGoalStatus>();
   private readonly terminalGoalRuns = new Map<string, TerminalGoalStatus>();
-  private readonly snapshotsBeforeStop = new Map<string, GoalExecutionSnapshot | null>();
+  private readonly snapshotsBeforeStop = new Map<string, {
+    snapshot: GoalExecutionSnapshot | null;
+    requestedAt: number;
+  }>();
   private readonly stopGenerations = new Map<string, number>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retryAttempts = new Map<string, number>();
@@ -556,6 +559,17 @@ export class GoalContinuationCoordinator {
     this.publish({ ...snapshot, updatedAt: this.now() });
   }
 
+  retireUnboundTerminal(snapshot: GoalExecutionSnapshot): boolean {
+    const { sessionId } = snapshot;
+    const current = this.snapshots.get(sessionId);
+    if (this.snapshotsBeforeStop.has(sessionId) ||
+        (current && (current.goalId || current.runId !== snapshot.runId ||
+          current.phase !== snapshot.phase || current.updatedAt !== snapshot.updatedAt))) return false;
+    this.stoppedSessionIds.delete(sessionId);
+    this.snapshots.delete(sessionId);
+    return true;
+  }
+
   clear(): void {
     for (const sessionId of this.pendingRejectedRuns.keys()) {
       try { this.finishPendingRejection(sessionId); } catch {
@@ -599,8 +613,11 @@ export class GoalContinuationCoordinator {
   stop(sessionId: string): void {
     this.invalidateDecision(sessionId);
     this.stopGenerations.set(sessionId, (this.stopGenerations.get(sessionId) ?? 0) + 1);
-    if (!this.stoppedSessionIds.has(sessionId)) {
-      this.snapshotsBeforeStop.set(sessionId, this.snapshots.get(sessionId) ?? null);
+    if (!this.snapshotsBeforeStop.has(sessionId)) {
+      this.snapshotsBeforeStop.set(sessionId, {
+        snapshot: this.snapshots.get(sessionId) ?? null,
+        requestedAt: this.now(),
+      });
     }
     this.stoppedSessionIds.add(sessionId);
     this.cancelRetry(sessionId, true);
@@ -610,22 +627,31 @@ export class GoalContinuationCoordinator {
     if (!this.stoppedSessionIds.has(sessionId)) return;
     const current = this.snapshots.get(sessionId);
     const goalId = goal?.id ?? current?.goalId;
+    // An unbound Stop must fence only the intent that preceded its native ACK.
+    const updatedAt = goalId
+      ? this.now()
+      : (this.snapshotsBeforeStop.get(sessionId)?.requestedAt ?? current?.updatedAt ?? this.now());
     this.publish({
       sessionId,
       ...(goalId ? { goalId } : {}),
       phase: GoalExecutionPhase.Stopped,
       continuationCount: goal?.continuationTurns ?? current?.continuationCount ?? 0,
       ...(goal ? { identityPending: false } : {}),
-      updatedAt: this.now(),
+      updatedAt,
     });
     this.snapshotsBeforeStop.delete(sessionId);
   }
 
   rollbackStop(sessionId: string): void {
     if (!this.stoppedSessionIds.delete(sessionId)) return;
-    const previous = this.snapshotsBeforeStop.get(sessionId);
+    const previous = this.snapshotsBeforeStop.get(sessionId)?.snapshot;
     this.snapshotsBeforeStop.delete(sessionId);
     if (previous) {
+      if (previous.phase === GoalExecutionPhase.Stopped) {
+        this.stoppedSessionIds.add(sessionId);
+        this.publish(previous);
+        return;
+      }
       this.publish({ ...previous, updatedAt: this.now() });
       const sessionKey = this.sessionKeys.get(sessionId);
       if (sessionKey && (previous.phase === GoalExecutionPhase.Retrying ||
@@ -1137,13 +1163,16 @@ export class GoalContinuationCoordinator {
     const current = this.snapshots.get(sessionId);
     let continuationCount = goal.continuationTurns;
     const maxContinuationTurns = Math.max(0, Math.floor(this.dependencies.getMaxContinuationTurns()));
-    this.publish({
-      sessionId,
-      goalId: goal.id,
-      phase: GoalExecutionPhase.Continuing,
-      continuationCount,
-      updatedAt: this.now(),
-    });
+    if (current?.phase !== GoalExecutionPhase.Continuing ||
+      current.goalId !== goal.id || current.continuationCount !== continuationCount) {
+      this.publish({
+        sessionId,
+        goalId: goal.id,
+        phase: GoalExecutionPhase.Continuing,
+        continuationCount,
+        updatedAt: this.now(),
+      });
+    }
 
     const target = this.sessionTargets.get(sessionKey);
     const previousRunId = this.latestRunIds.get(sessionId);
@@ -1201,11 +1230,6 @@ export class GoalContinuationCoordinator {
     const runId = randomUUID();
     if (predecessorRunId &&
       this.dependencies.claimSuccessor?.(predecessorRunId, runId) === false) return;
-    if (predecessorRunId &&
-      this.dependencies.isSuccessorCurrent?.(predecessorRunId, runId) === false) {
-      this.dependencies.releaseSuccessor?.(predecessorRunId, runId);
-      return;
-    }
     this.continuationRuns.set(runId, target);
     decision.runId = runId;
     this.latestRunIds.set(sessionId, runId);
@@ -1402,7 +1426,6 @@ export class GoalContinuationCoordinator {
       continuationCount: nativeContinuationTurns ?? current?.continuationCount ?? 0,
       updatedAt: this.now(),
       retryAttempt: attempt,
-      nextRetryAt,
     });
     coworkLog(nativeGuardWait ? 'INFO' : 'WARN', 'GoalContinuation', nativeGuardWait
       ? 'Native Goal admission deferred; recheck scheduled'

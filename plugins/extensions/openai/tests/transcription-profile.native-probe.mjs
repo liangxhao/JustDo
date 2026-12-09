@@ -1,45 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { build } from 'esbuild';
+import { importFrozenNativeOwner } from './frozen-native-owner.mjs';
 
 const [repoRoot, runtimeRoot, fixtureRoot] = process.argv.slice(2);
 process.env.OPENCLAW_HOME = fixtureRoot;
 process.env.OPENCLAW_STATE_DIR = fixtureRoot;
 process.env.OPENCLAW_CONFIG_PATH = path.join(fixtureRoot, 'openclaw.json');
-const require = createRequire(import.meta.url);
-const asar = require('@electron/asar');
 const sdk = path.join(runtimeRoot, 'dist/plugin-sdk');
 const source = path.join(repoRoot, 'plugins/extensions/openai');
-
-// Test-only discovery checks the same native owners shipped in the immutable archive.
-async function nativeOwner(prefix, symbol, declaration) {
-  const directory = path.join(runtimeRoot, 'dist');
-  const matches = [];
-  for (const name of (await fs.readdir(directory)).filter(
-    name => name.startsWith(prefix) && name.endsWith('.mjs'),
-  )) {
-    const content = await fs.readFile(path.join(directory, name), 'utf8');
-    if (!content.includes(declaration)) continue;
-    const tail = content.slice(content.lastIndexOf('\nexport {'));
-    const exported = tail.match(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*[,}]'));
-    if (exported) matches.push({ name, content, exportedName: exported[1] ?? symbol });
-  }
-  assert.equal(matches.length, 1, 'one actual native owner for ' + symbol);
-  const selected = matches[0];
-  assert.ok(
-    asar
-      .extractFile(path.join(runtimeRoot, 'gateway.asar'), 'dist/' + selected.name)
-      .equals(Buffer.from(selected.content)),
-  );
-  return (await import(pathToFileURL(path.join(directory, selected.name)).href))[
-    selected.exportedName
-  ];
-}
 
 const compiled = path.join(fixtureRoot, 'transcription-provider.mjs');
 await build({
@@ -63,10 +36,11 @@ await build({
 });
 const { buildOpenAIRealtimeTranscriptionProvider } = await import(pathToFileURL(compiled).href);
 const manifest = JSON.parse(await fs.readFile(path.join(source, 'openclaw.plugin.json'), 'utf8'));
-const validatePluginSchemaValue = await nativeOwner(
+const validatePluginSchemaValue = await importFrozenNativeOwner(
+  runtimeRoot,
   'schema-validator-',
   'validatePluginSchemaValue',
-  'function validatePluginSchemaValue(',
+  /\bfunction validatePluginSchemaValue\(/u,
 );
 const schema = value =>
   validatePluginSchemaValue({
@@ -122,12 +96,18 @@ const cfg = {
     entries: { openai: { enabled: true, config: { transcription: profile } } },
   },
 };
-const OpenClawSchema = await nativeOwner('zod-schema-', 'OpenClawSchema', 'const OpenClawSchema =');
+const OpenClawSchema = await importFrozenNativeOwner(
+  runtimeRoot,
+  'zod-schema-',
+  'OpenClawSchema',
+  /\bconst OpenClawSchema\s*=/u,
+);
 assert.equal(OpenClawSchema.safeParse(cfg).success, true);
-const redactConfigObject = await nativeOwner(
+const redactConfigObject = await importFrozenNativeOwner(
+  runtimeRoot,
   'redact-snapshot-',
   'redactConfigObject',
-  'function redactConfigObject(',
+  /\bfunction redactConfigObject\(/u,
 );
 const publicConfig = redactConfigObject(cfg, {
   'plugins.entries.openai.config.transcription.apiKey': { sensitive: true },
@@ -140,10 +120,11 @@ assert.equal(
   publicConfig.plugins.entries.openai.config.transcription.configurationId,
   profile.configurationId,
 );
-const prepareSecretsRuntimeSnapshot = await nativeOwner(
+const prepareSecretsRuntimeSnapshot = await importFrozenNativeOwner(
+  runtimeRoot,
   'runtime-',
   'prepareSecretsRuntimeSnapshot',
-  'async function prepareSecretsRuntimeSnapshot(',
+  /\basync function prepareSecretsRuntimeSnapshot\(/u,
 );
 const snapshot = await prepareSecretsRuntimeSnapshot({
   config: cfg,

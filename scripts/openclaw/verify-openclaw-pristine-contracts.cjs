@@ -6,11 +6,11 @@ const {
   beginRuntimePatchPhase,
   endRuntimePatchPhase,
   readRuntimeTextFile,
-} = require('../patches/v2026.10.7/_patch-utils.js');
+} = require('../patches/v2026.12.6/_patch-utils.js');
 
-const TARGET_VERSION = '2026.10.7';
-const PROVIDER_TRANSPORT_BASENAME = 'openai-completions-transport-BRjxCG1C.mjs';
-const COMPLETIONS_PROVIDER_BASENAME = 'openai-completions-BkRt2Iy4.mjs';
+const TARGET_VERSION = '2026.12.6';
+const PROVIDER_TRANSPORT_BASENAME = 'openai-completions-transport-DTnyHx7f.mjs';
+const COMPLETIONS_PROVIDER_BASENAME = 'openai-completions-qxiaHEl8.mjs';
 
 function walkJavaScriptFiles(dir, output = []) {
   if (!fs.existsSync(dir)) return output;
@@ -34,10 +34,6 @@ function findFileWithAll(files, fragments, label) {
     throw new Error(`Pristine OpenClaw contract is missing: ${label}`);
   }
   return matches.map(filePath => path.basename(filePath));
-}
-
-function uniqueEvidence(...groups) {
-  return [...new Set(groups.flat())];
 }
 
 // The locked provider and managed transport share this producer. Resolve only
@@ -104,122 +100,135 @@ function verifyNativeProviderTransportContracts(runtimeDir) {
   ], 'OpenAI silent-only promotion and malformed tool-call rejection in @openclaw/ai');
 }
 
-// Stop no longer queries task or approval inventories in the application.
-// Keep its native dependencies explicit at the pristine artifact boundary.
-// These shape checks complement behavior tests; they are not execution proofs.
-function verifyNativeSessionStopContracts(runtimeDir) {
-  const files = walkJavaScriptFiles(path.join(runtimeDir, 'dist'));
-  const contracts = [
-    {
-      label: 'session Stop clears queues and enables descendant cancellation',
-      fragments: [
-        '"sessions.abort":',
-        'if (clearQueued && canonicalKey !== "global")',
-        'prepareSessionFollowupCleanup(',
-        '!requestedRunId ? { cascadeDescendants: true }',
-      ],
-    },
-    {
-      label:
-        'session Stop signals the parent before awaiting descendants and reports partial failure',
-      fragments: [
-        'if (params.cascadeDescendants && plan.canCascade)',
-        'descendants = await abortControlledSubagents({',
-        'beforeKill: () => {', 'plan.abort();',
-        'descendant cancellation was incomplete',
-      ],
-    },
-    {
-      label: 'session Stop traverses descendants through completed ancestors',
-      fragments: [
-        'async function killSubagentRunTree',
-        '!tree.entry.execution.endedAt',
-        'result.descendants = true',
-        'result.descendants && tree.canTraverse()',
-        'tree.children.map((child) => visit(child, suppressDescendantWakes))',
-      ],
-    },
-    {
-      label:
-        'run Stop revokes authority and emits terminal events without waiting for provider output',
-      fragments: [
-        'function abortChatRunById',
-        'releaseAgentRunDelegatedAuthority(active.agentRunDelegatedAuthority)',
-        'ops.onRunAborted?.(runId)',
-        'active.controller.abort(createChatAbortSignalReason(stopReason))',
-        'broadcastChatAborted(ops',
-        'status: "cancelled"',
-      ],
-    },
-    {
-      label: 'run Stop connects native approval cancellation',
-      fragments: ['function createChatAbortOps', 'context.cancelRunBoundApprovals?.(runId).catch'],
-    },
-    {
-      label: 'native Stop cancels both delegated and legacy run-bound approvals',
-      fragments: [
-        'function cancelAgentRuntimeBoundApprovals',
-        'function cancelUnboundRunApprovals',
-        'params.manager.forceDenyDetailed(pending.id, "run-aborted"',
-        'pending.request.runId === params.runId',
-        'registerAgentRunDelegatedAuthorityClosedHandler',
-      ],
-    },
-  ];
-  return uniqueEvidence(
-    ...contracts.map(({ fragments, label }) => findFileWithAll(files, fragments, label)),
-  );
+
+const STOP_OWNERS = [
+  ['sessions-abort-DCsZT3tI.mjs', '"sessions.abort":', '...!f?{cascadeDescendants:true}:{}',
+    'clearQueued===true', 'await retireSessionMcpRuntime('],
+  ['session-controller.stop-DRUqi0C8.mjs', 'function stopSession(e)',
+    'SESSION_STOP_POLICY[e.source]', 'n.cancelQueued?t.selectPendingInputs():[]',
+    'n.stopChildren?e.stopChildren?.(applyParentStop)'],
+  ['cancel-descendants-3FFYWaUD.mjs', 'async function abortControlledSubagents(e)',
+    'e.beforeKill', 'failed:'],
+  ['subagent-control-kill-lf4d5t1U.mjs', 'await e.beforeKill(t.sealRootSelection)',
+    'await t.refresh()', 'e.tree.canTraverse()', 'killSubagentRunTree('],
+  ['chat-abort-Bbq4kmrp.mjs',
+    'releaseAgentRunDelegatedAuthority(i.adapter.agentRunDelegatedAuthority)',
+    'requestRpcSourceCancellation(i,createChatAbortSignalReason(r,t.diagnosticReason),t.assertCurrent)',
+    'e.broadcast(`chat`,u,', 'if(!t.preserveTerminal&&isRpcSourceRegistered(i)'],
+  ['chat-abort-ops-DdRRuMGO.mjs', 'function createChatAbortOps(e)',
+    'e.cancelRunBoundApprovals?.(t).catch('],
+  ['server-aux-handlers-CeWS3nQY.mjs', 'function cancelAgentRuntimeBoundApprovals(e)',
+    'function cancelUnboundRunApprovals(', 'e.manager.forceDenyDetailed(t.id,`run-aborted`,'],
+];
+
+const RESTART_OWNERS = [
+  ['session-lifecycle-projection-BRsrDQNe.mjs', 'function deriveGatewaySessionLifecycleSnapshot(',
+    'deriveSessionLifecycleSnapshot({...e,'],
+  ['session-restart-resume-D1ZKaANO.mjs', 'async function continueSessionQueuedInputs(',
+    'captureSessionQueuedInputsForRestart(', 'racePromiseWithAbortSignal(',
+    'runWithGatewayIndependentRootWorkAdmission(', 'sessionKey:t.sessionKey,sessionId:t.sessionId,idempotencyKey:r.run_id',
+    '`restart-unrecoverable`', 'function resolveStartupRestartMarker(',
+    '!hasAgentRunContextExecutionOwner(', 'captureSessionEventTargetForHost(',
+    'if(o.sessionId!==u.sessionId)throw new Error(`Session changed before restart resume admission`)', 'source:`restart`,sourceRunId:h.sourceRunId,expectedTarget:o'],
+];
+
+const UPSTREAM_OWNERS = {
+  'live-thinking-stream': [
+    ['embedded-agent-subscribe-B9i2WbO8.mjs', 'i===`thinking_start`||i===`thinking_delta`',
+      'openReasoningStream(e)', 'const emitReasoningStream='],
+  ],
+  'history-display-projection': [
+    ['chat-display-projection.sanitize-Cy5-A9W0.mjs',
+      'for(const e of[`thinkingSignature`,`openclawReasoningReplay`])if(e in n){delete n[e]'],
+    ['chat-message-content-BwODI7B3.mjs', 't?.type===`redacted_thinking`'],
+    ['replay-history-ChjzBV1I.mjs', 'new Set([`attachment`,`attachment_error`,`audio`,`image`,`video`])',
+      'MANAGED_DISPLAY_BLOCK_TYPES.has('],
+    ['attempt-transcript-helpers-BiWXK6jz.mjs', 'from"./replay-history-ChjzBV1I.mjs"',
+      'stripToolResultDetails(normalizeAssistantReplayContent('],
+  ],
+  'native-tool-directory': [
+    ['tool-search-DU_KR4yQ.mjs', 'function applyToolSchemaDirectoryCatalog(e)',
+      'resolveToolSearchConfig(e.config)'],
+    ['tool-surface-bridge-CuHlMZ2Q.mjs', 'createToolSearchTools', 'toolSearchCatalogRef:u',
+      'clearToolSearchCatalog({catalogRef:u})'],
+  ],
+  'native-session-goals': [
+    ['inbound-meta-xPs_sZfl.mjs', 'ACTIVE_GOAL_CONTEXT_PREFIX', 'Active goal: '],
+    ['openclaw-tools-CRE-C_AA.mjs', 'create_goal', 'update_goal', 'get_goal'],
+    ['sessions-goal-B7Me2L4H.mjs', 'validateSessionsGoalUpdateParams',
+      'validateSessionsGoalClearParams', 'handleSessionGoalMutation'],
+    ['session-create-root-CIJMdFHK.mjs', 'action:`start`,operationId:s.idempotencyKey',
+      'issuedAtMs:s.intent.issuedAtMs,objective:s.message'],
+  ],
+  'native-decision-tool': [
+    ['openclaw-tools-CRE-C_AA.mjs', 'decision_evaluate', 'function createDecisionTool('],
+  ],
+  'subagent-queue-and-wait': [
+    ['subagent-spawn-BLnEx5-u.mjs', 'lane:AGENT_LANE_SUBAGENT',
+      'status:`accepted`,childSessionKey:', 'swarmCollector'],
+    ['agents-wait-tool-DS1WQsUi.mjs', 'agents_wait', 'completed', 'pending'],
+    ['session-followup-completion-B7c5wMnf.mjs', 'requesterSessionKey',
+      'captureSessionTarget({storeScope:', 'incarnation:a.entry.sessionId', 'requesterSettleWake'],
+  ],
+  'persistent-approval-lifecycle': [
+    ['code-mode-state-DgYklGO1.mjs', 'function observeAgentRunApprovalWait(', 'pausedMs'],
+    ['bash-tools-CXO8w-Bu.mjs', 'resolveExecApprovalWaitOutcome', 'resolveTimedOut', 'approvalId'],
+  ],
+  'native-approval-timeouts': [
+    ['exec-approvals-core-TIP1_5L3.mjs', 'DEFAULT_EXEC_APPROVAL_TIMEOUT_MS=18e5'],
+    ['plugin-approvals-i_02dc8L.mjs', 'DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS=12e4',
+      'MAX_PLUGIN_APPROVAL_TIMEOUT_MS=6e5', 'Math.min(MAX_PLUGIN_APPROVAL_TIMEOUT_MS,Math.max(1,Math.floor('],
+  ],
+  'compaction-and-context-budget': [
+    ['preemptive-compaction-vIjFAcUD.mjs', 'shouldPreemptivelyCompactBeforePrompt',
+      'buildPrePromptContextBudgetStatus'],
+    ['tool-schema-quarantine-DH4Q0jr7.mjs', 'summarizeCompactionHistory', 'previousSummary',
+      'reconcileRequestSelection(s)', 'buildStructuredFallbackSummary('],
+  ],
+  'native-peer-writer-scope': [
+    ['in-process-gateway-OSlbkdnX.mjs', 'AsyncLocalStorage.snapshot()',
+      'bindSessionSendDeliveryContext(()=>callAgentToolGatewayRequestBound('],
+    ['server-plugin-in-process-dispatch-Hj2f8QUt.mjs',
+      'runWithoutOwnedSessionTranscriptWrites(()=>runOutsideOperatorToolGatewayAuthority(',
+      'withoutGatewayToolCallerIdentity('],
+    ['transcript-write-context-store-bmRa65AY.mjs',
+      'function runWithoutOwnedSessionTranscriptWrites(e){return ownedTranscriptWriteContext.exit(e)}'],
+  ],
+  'canonical-readiness-path-identity': [
+    ['sqlite-worker-identity-D1VOcLyg.mjs', 'function resolveDatabasePathKey(',
+      'path.join(realpathSync.native(', '=missingAncestorParent('],
+    ['openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'function canonicalValidationReceipt(',
+      'findOpenClawAgentDatabaseIdentity(e)?.canonicalPath', 'validatedPaths.set('],
+  ],
+  'openai-visible-stop-tool-safety': [
+    ['attempt-SHPSUEs_.mjs', 'installStreamWrapper(wrapStreamFnSanitizeMalformedToolCalls,',
+      'wrapStreamFnPromoteStandaloneTextToolCalls(', 'wrapStreamFnHandleSensitiveStopReason('],
+  ],
+};
+
+function verifyOwners(runtimeDir, owners, label) {
+  return owners.map(([file, ...fragments]) => {
+    const source = readRuntimeTextFile(path.resolve(runtimeDir, 'dist', file));
+    if (fragments.some(fragment => !source.includes(fragment))) {
+      throw new Error('Pristine OpenClaw contract changed: ' + label + ' in ' + file);
+    }
+    return file;
+  });
 }
 
-// The host adopts native restart recovery across application processes. These
-// source checks complement the native lifecycle/dispatch behavior regression.
+function verifyNativeSessionStopContracts(runtimeDir) {
+  return verifyOwners(runtimeDir, STOP_OWNERS, 'native session Stop');
+}
+
 function verifyNativeMainSessionRestartRecoveryContracts(runtimeDir) {
-  const files = walkJavaScriptFiles(path.join(runtimeDir, 'dist'));
-  const owners = files.filter(file => {
-    const source = readRuntimeTextFile(file);
-    return source.includes('async function recoverStore(') ||
-      source.includes('function hasOrphanedMainSessionWork(');
-  });
-  for (const owner of owners) {
-    const source = readRuntimeTextFile(owner);
-    if (source.includes('RUNTIME_APP_STARTUP_MAIN_RECOVERY_BOUNDARY') ||
-        source.includes('RUNTIME_APP_STARTUP_ORPHAN_RECOVERY_BOUNDARY') ||
-        source.includes('JUSTDO_APP_STARTED_AT_MS') ||
-        source.includes('isJustDoPriorAppMainSession')) {
+  const owners = verifyOwners(runtimeDir, RESTART_OWNERS, 'native restart recovery');
+  for (const file of owners) {
+    const source = readRuntimeTextFile(path.resolve(runtimeDir, 'dist', file));
+    if (/RUNTIME_APP_STARTUP_(?:MAIN|ORPHAN)_RECOVERY_BOUNDARY|JUSTDO_APP_STARTED_AT_MS|isJustDoPriorAppMainSession/.test(source)) {
       throw new Error('Native main-session restart recovery contains the retired application-host boundary');
     }
   }
-  return uniqueEvidence(
-    findFileWithAll(files, [
-      'function deriveGatewaySessionLifecycleSnapshot(',
-      'if (phase === "start") return {',
-      'status: void 0',
-      'abortedLastRun: false',
-    ], 'native active lifecycle is not persisted as a running outcome'),
-    findFileWithAll(files, [
-      'case "mark_interrupted":',
-      'entry.abortedLastRun = true',
-      'entry.status = "interrupted"',
-      'recordLifecycleFence(entry, run)',
-      'case "prepare_attempt":',
-      'reason: "stale_revision"',
-    ], 'native restart marking preserves exact fences and bounded recovery reservations'),
-    findFileWithAll(files, [
-      'async function recoverStore(',
-      'hasCurrentProcessOwner(entry, sessionKey)',
-      'const observed = await commitMainSessionRecovery(',
-      'const resumeResult = await resumeMainSession(',
-      'if (reserved.transition.kind !== "reserved") return "skipped"',
-      'expectedExistingSessionId: params.entry.sessionId',
-      'params.gatewayRuntime.dispatchAgent(params.agentParams',
-    ], 'native interrupted main sessions resume through current identity and dispatch admission'),
-    findFileWithAll(files, [
-      'async function markStartupOrphanedMainSessionsForRecovery(',
-      'function hasOrphanedMainSessionWork(',
-      'kind: "mark_interrupted"',
-      'hasLiveAgentRunContext(runId)',
-    ], 'native startup orphan recovery retains live-owner protection'),
-  );
+  return owners;
 }
 
 function listPatchFiles(repoRoot) {
@@ -278,172 +287,11 @@ function verifyPristineOpenClawContracts(runtimeDir, options = {}) {
   const snapshot = new Map(files.map(filePath => [filePath, fs.readFileSync(filePath)]));
   beginRuntimePatchPhase(runtimeDir, snapshot);
   try {
-    const upstream = {
-      'live-thinking-stream': findFileWithAll(
-        files,
-        [
-          'evtType === "thinking_start"',
-          'evtType === "thinking_delta"',
-          'ctx.emitReasoningStream(',
-        ],
-        'incremental thinking deltas are published through the reasoning stream',
-      ),
-      'history-display-projection': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['for (const field of ["thinkingSignature", "openclawReasoningReplay"])', 'delete entry[field]'],
-          'chat history removes private provider thinking material',
-        ),
-        findFileWithAll(
-          files,
-          ['type === "thinking" || type === "reasoning" || type === "redacted_thinking"'],
-          'chat history recognizes native reasoning blocks',
-        ),
-      ),
-      'native-tool-directory': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['toolSearchConfig.mode === "directory"', 'applyToolSchemaDirectoryCatalog'],
-          'native Tool Search directory mode',
-        ),
-        findFileWithAll(
-          files,
-          ['createToolSearchTools', 'catalogRef: options?.toolSearchCatalogRef'],
-          'native deferred catalog controls',
-        ),
-      ),
-      'native-session-goals': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['ACTIVE_GOAL_CONTEXT_PREFIX = "Active goal: "', 'goal?.status !== "active"'],
-          'active session Goal prompt context',
-        ),
-        findFileWithAll(
-          files,
-          ['create_goal', 'update_goal', 'get_goal'],
-          'native Goal tool surface',
-        ),
-        findFileWithAll(
-          files,
-          ['"sessions.goal.update":', 'validateSessionsGoalUpdateParams', '"sessions.goal.clear":'],
-          'fenced native Goal mutation RPCs',
-        ),
-        findFileWithAll(
-          files,
-          ['action: "start"', 'operationId: p.idempotencyKey', 'issuedAtMs: p.intent.issuedAtMs'],
-          'idempotent session-goal-start chat intent',
-        ),
-      ),
-      // The generic durable task registry was retired in 9.7. Subagent state is native.
-      'native-decision-tool': findFileWithAll(
-        files,
-        ['name: "decision_evaluate"', 'createDecisionTool'],
-        'provider-neutral native decision evaluation tool',
-      ),
-      'subagent-queue-and-wait': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['setCommandLaneConcurrency("subagent", concurrency.subagent)'],
-          'subagent command lane uses configured queue concurrency',
-        ),
-        findFileWithAll(
-          files,
-          ['lane: AGENT_LANE_SUBAGENT', 'status: "accepted"'],
-          'accepted subagent work is dispatched through the queued subagent lane',
-        ),
-        findFileWithAll(
-          files,
-          ['name: "agents_wait"', 'state.completed.length > 0', 'state.pending.length === 0'],
-          'parent agents can wait for collector children to settle',
-        ),
-        findFileWithAll(
-          files,
-          ['scheduleSessionDelivery(durableQueue.id, durableQueue.context)', 'disposition: "session_queued"'],
-          'terminal child results resume the requester session through durable delivery',
-        ),
-      ),
-      'native-session-stop': verifyNativeSessionStopContracts(runtimeDir),
-      'native-main-session-restart-recovery': verifyNativeMainSessionRestartRecoveryContracts(runtimeDir),
-      'persistent-approval-lifecycle': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['function observeAgentRunApprovalWait', 'pausedMs', 'state.onChange'],
-          'pending approvals suspend the agent run budget',
-        ),
-        findFileWithAll(
-          files,
-          ['resolveExecApprovalWaitOutcome', 'approvalId', 'resolveTimedOut'],
-          'approval resolution and expiry share the native wait lifecycle',
-        ),
-      ),
-      'native-approval-timeouts': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['DEFAULT_EXEC_APPROVAL_TIMEOUT_MS = 18e5'],
-          'native exec approvals default to 30 minutes',
-        ),
-        findFileWithAll(
-          files,
-          [
-            'DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS = 12e4',
-            'MAX_PLUGIN_APPROVAL_TIMEOUT_MS = 6e5',
-            'Math.min(MAX_PLUGIN_APPROVAL_TIMEOUT_MS, Math.max(1, Math.floor(',
-          ],
-          'native plugin approvals default to 2 minutes and clamp at 10 minutes',
-        ),
-      ),
-      'compaction-and-context-budget': uniqueEvidence(
-        findFileWithAll(
-          files,
-          ['shouldPreemptivelyCompactBeforePrompt', 'buildPrePromptContextBudgetStatus'],
-          'native pre-prompt context budget and overflow precheck',
-        ),
-        findFileWithAll(
-          files,
-          ['compactionSafeguardDeps.summarizeCompactionHistory', 'previousSummary',
-            'messages: reconciliationMessages', 'buildStructuredFallbackSummary(previousSummary)'],
-          'native safeguard compaction with previous-summary and split-turn reconciliation',
-        ),
-      ),
-      'native-peer-writer-scope': uniqueEvidence(
-        findFileWithAll(files, [
-          'const runInCallerContext = AsyncLocalStorage.snapshot()',
-          'runInCallerContext(() => callAgentToolGatewayRequestBound(',
-        ], 'caller context restored before native in-process dispatch'),
-        findFileWithAll(files, [
-          'method === "agent" ? await runWithoutOwnedSessionTranscriptWrites(',
-          'runOutsideOperatorToolGatewayAuthority(() => run(resolved))',
-          'captured?.authority.assertCurrent()',
-          'releaseOperatorAuthority?.()',
-        ], 'agent dispatch detaches the writer after capturing and checking authority'),
-        findFileWithAll(files, [
-          'function runWithoutOwnedSessionTranscriptWrites(run)',
-          'ownedTranscriptWriteContext.exit(() => runWithCliHistoryWriter(void 0, run))',
-        ], 'native detach clears transcript and CLI-history scope together'),
-      ),
-      'canonical-readiness-path-identity': uniqueEvidence(
-        findFileWithAll(files, [
-          'function resolveDatabasePathKey(databasePath)',
-          'normalizeDatabasePath(path.join(realpathSync.native(ancestor), ...missing))',
-          'ancestor = missingAncestorParent(ancestor, missing, error)',
-        ], 'native database keys canonicalize existing files and missing descendants'),
-        findFileWithAll(files, [
-          'function canonicalValidationReceipt(database)',
-          'validatedPaths.get(resolveDatabasePathKey(pathname))',
-          'validatedPaths.set(pathname, captured)',
-          'for (const alias of aliases) validatedPaths.set(alias,',
-        ], 'native validation receipts and published aliases share canonical database keys'),
-      ),
-      'openai-visible-stop-tool-safety': findFileWithAll(
-        files,
-        [
-          'wrapStreamFnSanitizeMalformedToolCalls(',
-          'wrapStreamFnPromoteStandaloneTextToolCalls(',
-          'wrapStreamFnHandleSensitiveStopReason(',
-        ],
-        'native stream sanitation; pinned @openclaw/ai transport is verified after dependency installation',
-      ),
-    };
+    const upstream = Object.fromEntries(
+      Object.entries(UPSTREAM_OWNERS).map(([label, owners]) => [label, verifyOwners(runtimeDir, owners, label)]),
+    );
+    upstream['native-session-stop'] = verifyNativeSessionStopContracts(runtimeDir);
+    upstream['native-main-session-restart-recovery'] = verifyNativeMainSessionRestartRecoveryContracts(runtimeDir);
 
     const repoRoot = options.repoRoot ?? path.resolve(__dirname, '../..');
     const patchFiles = options.patchFiles ?? listPatchFiles(repoRoot);

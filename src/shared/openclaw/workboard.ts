@@ -306,6 +306,8 @@ export type WorkboardChangedEvent = {
 export const WorkboardErrorCode = {
   ACTIVE_EXECUTION: 'workboard_active_execution',
   STALE_CARD: 'workboard_stale_card',
+  STALE_CARD_LIST: 'workboard_stale_card_list',
+  INVALID_CARD_PAGE: 'workboard_invalid_card_page',
 } as const;
 
 export const WorkboardIpc = {

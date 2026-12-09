@@ -72,7 +72,7 @@ test('shows Widget parameters as typed values and nested disclosures while keepi
 });
 
 test.each([false, true])('prints only the exact Widget dispatcher content with separate media %s', async separateMedia => {
-  const dispatcher = NativeWidgetToolIdentity.dispatcherName;
+  const dispatcher = 'tool_call';
   const nativeTool = {
     id: NativeWidgetToolIdentity.catalogId,
     name: NativeWidgetToolIdentity.directName,
@@ -99,6 +99,68 @@ test.each([false, true])('prints only the exact Widget dispatcher content with s
   expect(card.textContent).toContain('Converted');
   expect(card.textContent).not.toMatch(/openclaw:core|outer transport mirror/u);
   expect(card.textContent).not.toContain('widget-view-private');
+});
+
+test('exports the current Widget dispatcher envelope without exposing its view receipt', async () => {
+  const dispatcher = 'dispatch_action';
+  const widget = {
+    id: NativeWidgetToolIdentity.catalogId,
+    name: NativeWidgetToolIdentity.directName,
+    source: NativeWidgetToolIdentity.catalogSource,
+  };
+  const result = {
+    tool: widget,
+    result: { content: content(JSON.stringify({
+      kind: 'canvas',
+      view: { id: 'widget-view-private' },
+      presentation: { target: 'assistant_message', sandbox: 'scripts', title: 'Current Widget' },
+    })) },
+  };
+  const doc = await render([
+    nativeInput('widget', dispatcher, { id: widget.id, args: { title: 'Current Widget' } }),
+    nativeResult('widget', dispatcher, { result }),
+  ]);
+
+  const card = doc.querySelector('[aria-label="Widget"]')!;
+  expect(card.closest('.process')).toBeNull();
+  expect(card.querySelector('.surface-card-title strong')?.textContent).toBe('Current Widget');
+  expect(doc.body.textContent).not.toContain('widget-view-private');
+});
+
+test('exports a projected Widget result only with its exact native dispatcher call', async () => {
+  const dispatcher = 'dispatch_action';
+  const widgetContent = content(JSON.stringify({
+    kind: 'canvas',
+    view: { id: 'widget-view-private' },
+    presentation: { target: 'assistant_message', sandbox: 'scripts', title: 'Projected Widget' },
+  }));
+  const widgetInput = (id: string) => ({
+    role: 'assistant', runId: 'run-a', content: [{
+      type: 'toolCall', id, name: dispatcher,
+      arguments: { id: NativeWidgetToolIdentity.catalogId, args: { title: 'Projected Widget' } },
+    }],
+  });
+  const matchingInput = widgetInput('widget');
+  const projected = nativeResult('widget', dispatcher, { content: widgetContent, isError: false });
+  const paired = await render([matchingInput, projected]);
+  expect(paired.querySelector('[aria-label="Widget"] .surface-card-title strong')?.textContent)
+    .toBe('Projected Widget');
+  expect(paired.body.textContent).not.toContain('widget-view-private');
+
+  const otherCall = nativeInput('widget', dispatcher, { id: 'mcp:demo:show', args: {} });
+  for (const rows of [
+    [projected],
+    [otherCall, projected],
+    [matchingInput, matchingInput, projected],
+    [widgetInput('widget '), projected],
+    [matchingInput, { ...projected, isError: undefined }],
+  ]) {
+    const unpaired = await render(rows);
+    const deliveredCards = Array.from(unpaired.querySelectorAll('[aria-label="Widget"]'))
+      .filter(card => !card.closest('.process'));
+    expect(deliveredCards).toEqual([]);
+    expect(unpaired.body.textContent).not.toContain('widget-view-private');
+  }
 });
 
 test('shows an admitted MCP App with safe business output without treating other MCP tools as Apps', async () => {
@@ -303,7 +365,7 @@ test.each([false, true])('keeps an App call and result together at a batch bound
 });
 
 test('attaches dispatcher App parameters only for the resolved catalog identity', async () => {
-  const dispatcher = NativeWidgetToolIdentity.dispatcherName;
+  const dispatcher = 'tool_call';
   const result = (id: string, title: string) => nativeResult(id, dispatcher, {
     result: {
       tool: { source: 'mcp', id: 'mcp:demo:show', mcp: { serverName: 'demo', toolName: 'show' } },
@@ -331,7 +393,7 @@ test('hides the native outer MCP dispatcher transport while keeping the nested A
   const parentToolCallId = 'outer';
   const toolCallId = 'tool_call:outer:demo__show:1';
   const toolName = 'demo__show';
-  const dispatcher = NativeWidgetToolIdentity.dispatcherName;
+  const dispatcher = 'tool_call';
   const catalogId = 'mcp:demo:demo__show';
   const details = appDetails(toolCallId, 'private-result-view', 'Nested report');
   const resultContent = content('Recorded result');
@@ -380,7 +442,7 @@ test('keeps native preview transport out of failed surface records', async () =>
       details: appDetails('failed-app', 'private-app-view', 'Failed report'),
       content: content('Native envelope private-app-ticket'),
     }),
-    nativeResult('failed-widget', NativeWidgetToolIdentity.dispatcherName, {
+    nativeResult('failed-widget', 'tool_call', {
       result: {
         tool: widget,
         result: {

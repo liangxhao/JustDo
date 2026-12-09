@@ -97,6 +97,19 @@ test('loads only when open, shows immediate native semantics and distinguishes l
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(document.activeElement).toBe(launcher);
 });
+test('renders propose-mode inventory with an accurate read-only mode description', async () => {
+  const fixture = setup();
+  fixture.api.list.mockResolvedValueOnce(success({ ...inventory, mode: 'propose', drafts: [] }));
+
+  fixture.mount();
+
+  expect(await screen.findByText(/Background skill drafts take effect after approval/)).toBeTruthy();
+  expect(await screen.findByText(/Last instruction/)).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'Archived' })).toBeTruthy();
+  expect(screen.queryByText(/Skill changes take effect immediately/)).toBeNull();
+  expect(fixture.api.archive).not.toHaveBeenCalled();
+  expect(fixture.api.restore).not.toHaveBeenCalled();
+});
 test('reads complete live instructions and selected support file using native read', async () => {
   const fixture = setup();
   fixture.mount();

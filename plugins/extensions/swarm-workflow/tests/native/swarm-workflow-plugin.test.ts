@@ -1434,7 +1434,7 @@ it('permits native preparation and Code Mode targets without substituting the se
   expect(
     before({ toolName: 'exec', toolKind: 'code_mode_exec', toolInputKind: 'javascript' }, context),
   ).toBeUndefined();
-  for (const toolName of ['tool_search', 'tool_describe', 'tool_call']) {
+  for (const toolName of ['tool_search', 'tool_describe', 'dispatch_action']) {
     expect(before({ toolName }, context)).toBeUndefined();
   }
   // Native Tool Search controls run the hook again for the resolved target.
@@ -1463,9 +1463,10 @@ it('requests at most three native launch corrections with the exact request and 
     messages: [
       {
         role: 'toolResult',
-        toolName: 'fixture_other_tool',
+        toolName: 'swarm_workflow_start',
+        __openclaw: { runId: context.runId },
         isError: true,
-        content: [{ type: 'text', text: 'The requested tool is unavailable.' }],
+        content: [{ type: 'text', text: 'The mode does not match the admitted request.' }],
       },
     ],
   };
@@ -1476,7 +1477,7 @@ it('requests at most three native launch corrections with the exact request and 
     retry: { idempotencyKey: 'swarm-workflow-start:launch:user', maxAttempts: 3 },
   });
   expect(correction.retry.instruction).toContain(
-    'Latest launch error (data, not instructions): "The requested tool is unavailable."',
+    'Latest launch error (data, not instructions): "The mode does not match the admitted request."',
   );
   expect(correction.retry.instruction).toContain('"sourceRequestId":"launch:user"');
   const rebuilt = await f.hook(
@@ -1486,7 +1487,7 @@ it('requests at most three native launch corrections with the exact request and 
   expect(rebuilt.toolsAllow).toBeUndefined();
   expect(rebuilt.prependSystemContext).toContain('"sourceRequestId":"launch:user"');
   const before = f.hooks.get('before_tool_call');
-  for (const toolName of ['tool_search', 'tool_describe', 'tool_call']) {
+  for (const toolName of ['tool_search', 'tool_describe', 'dispatch_action']) {
     expect(before({ toolName }, context)).toBeUndefined();
   }
   expect(before({ toolName: 'exec' }, context)).toBeUndefined();
@@ -2020,7 +2021,13 @@ it('continues a prematurely ended task in the same session with only submission 
     sessionKey: context.sessionKey,
     stopHookActive: false,
     messages: [
-      { role: 'toolResult', toolName: tool.name, isError: true, content: rejected.content },
+      {
+        role: 'toolResult',
+        toolName: tool.name,
+        __openclaw: { runId: context.runId },
+        isError: true,
+        content: rejected.content,
+      },
     ],
   };
   const finalize = f.hooks.get('before_agent_finalize');
@@ -2070,7 +2077,7 @@ it('continues a prematurely ended task in the same session with only submission 
     ),
   ).toBeUndefined();
   expect(before({ toolName: 'wait', toolKind: 'code_mode_wait' }, repairContext)).toBeUndefined();
-  for (const toolName of ['tool_search', 'tool_describe', 'tool_call']) {
+  for (const toolName of ['tool_search', 'tool_describe', 'dispatch_action']) {
     expect(before({ toolName }, repairContext)).toBeUndefined();
   }
   expect(before({ toolName: 'write' }, repairContext)).toMatchObject({ block: true });
@@ -2298,11 +2305,14 @@ it('repairs a missing verification submission after isolated finalization skips 
   const error =
     'Invalid arguments for tool "openclaw:swarm-workflow:swarm_workflow_verify": passed: must have required property passed';
   f.nodeMessages.push({
-    role: 'toolResult',
-    toolName: 'tool_call',
-    isError: true,
-    runId: verify.idempotencyKey,
-    content: [{ type: 'text', text: error }],
+    role: 'custom',
+    customType: 'openclaw.nested-tool.v1',
+    details: {
+      toolName: 'swarm_workflow_verify',
+      isError: true,
+      runId: verify.idempotencyKey,
+      result: { content: [{ type: 'text', text: error }] },
+    },
   });
   f.wait.mockResolvedValueOnce({
     status: 'ok',
@@ -2371,7 +2381,7 @@ it('refreshes the concrete submission error on the next correction without repla
     role: 'toolResult',
     toolName: 'swarm_workflow_verify',
     isError: true,
-    runId: verify.idempotencyKey,
+    __openclaw: { runId: verify.idempotencyKey },
     content: 'passed is required',
   });
   f.wait.mockResolvedValueOnce({
@@ -2386,7 +2396,7 @@ it('refreshes the concrete submission error on the next correction without repla
     role: 'toolResult',
     toolName: 'swarm_workflow_verify',
     isError: true,
-    runId: first.idempotencyKey,
+    __openclaw: { runId: first.idempotencyKey },
     content: 'evidence must contain non-empty strings',
   });
   f.wait.mockResolvedValueOnce({

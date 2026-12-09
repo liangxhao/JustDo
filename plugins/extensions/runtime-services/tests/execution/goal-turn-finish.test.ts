@@ -4,7 +4,6 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { registerGoalResultPolicy } from '../../execution/goal-result-policy';
 
 type Middleware = Parameters<OpenClawPluginApi['registerAgentToolResultMiddleware']>[0];
-type Result = Parameters<Middleware>[0]['result'];
 type Factory = Extract<Parameters<OpenClawPluginApi['registerTool']>[0], { contextVersion: 2 }>;
 type Context = Parameters<Factory['create']>[0];
 const identity = { runtime: 'openclaw' as const, agentId: 'main', sessionKey: 'agent:main:finish-fixture', sessionId: 'session', runId: 'auto-run' };
@@ -46,14 +45,6 @@ function fixture() {
     retireInvocation: () => { invocationCurrent = false; },
     run: (event: Parameters<Middleware>[0], context: Parameters<Middleware>[1] = identity) => middleware(event, context),
   };
-}
-
-function wrapper(inner: Result) {
-  const tool = { id: 'openclaw:runtime-services:finish_goal_turn', source: 'openclaw', sourceName: 'runtime-services',
-    name: 'finish_goal_turn', label: 'Finish Goal turn', description: 'Finish an automatic bookkeeping turn', input: '{goalId:string,reply:"none"}' };
-  const model = { tool: { id: tool.id, name: tool.name, source: tool.source }, result: inner };
-  return { toolName: 'tool_call', toolCallId: 'outer', args: { id: tool.id, args: input },
-    result: { content: [{ type: 'text' as const, text: JSON.stringify(model) }], details: { tool, result: inner } } };
 }
 
 test('registers an explicit finish request whose factory cannot claim completion or terminate by itself', async () => {
@@ -118,22 +109,15 @@ test('a tool admitted while the Goal is active remains callable after completion
   expect(f.create()).toBeNull();
 });
 
-test.each(['direct', 'tool_call'])('authorizes only the explicit %s request after exact automatic completion proof', async kind => {
+test('authorizes only an explicit finish request after exact automatic completion proof', async () => {
   const f = fixture();
-  const direct = await f.produce();
-  const event = kind === 'direct' ? direct : wrapper(direct.result);
+  const event = await f.produce();
   const before = structuredClone(event);
   const output = await f.run(event);
   expect(output?.result.terminate).toBe(true);
-  const result = kind === 'direct' ? output!.result : (output!.result.details as { result: Result }).result;
-  expect(result.terminate).toBe(true);
+  const result = output!.result;
   expect(result.details).toMatchObject({ status: 'finished', goalId: 'goal', reply: 'none' });
   expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual(result.details);
-  if (kind === 'tool_call') {
-    const model = JSON.parse((output!.result.content[0] as { text: string }).text);
-    expect(model.result).toEqual(result);
-    expect((output!.result.details as { tool: unknown }).tool).toEqual((event.result.details as { tool: unknown }).tool);
-  }
   expect(event).toEqual(before);
   expect(f.request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key: identity.sessionKey, agentId: identity.agentId }, { scopes: ['operator.read'], timeoutMs: 1500 });
 });
@@ -182,13 +166,13 @@ test.each(['bad-reply', 'empty-goal', 'oversized-goal', 'extra-args', 'stale-fac
   },
 );
 
-test.each(['foreign-owner', 'foreign-source', 'mismatched-copy', 'guest', 'factory-mismatch', 'failed-tool'])(
+test.each(['wrong-goal-arg', 'mismatched-copy', 'dispatcher', 'guest', 'factory-mismatch', 'failed-tool'])(
   'does not authorize %s finish output', async change => {
     const f = fixture();
-    const event = wrapper((await f.produce(input, change === 'factory-mismatch' ? { sessionKey: 'other' } : {})).result);
-    if (change === 'foreign-owner') event.result.details.tool.sourceName = 'other';
-    else if (change === 'foreign-source') event.result.details.tool.source = 'mcp';
-    else if (change === 'mismatched-copy') event.result.content[0].text = '{}';
+    const event = await f.produce(input, change === 'factory-mismatch' ? { sessionKey: 'other' } : {});
+    if (change === 'wrong-goal-arg') event.args = { ...event.args, goalId: 'other' };
+    else if (change === 'mismatched-copy') event.result.content = [{ type: 'text', text: '{}' }];
+    else if (change === 'dispatcher') event.toolName = 'dispatch_action';
     else if (change === 'guest') event.toolName = 'exec';
     else if (change === 'failed-tool') Object.assign(event, { isError: true });
     expect(await f.run(event)).toBeUndefined();

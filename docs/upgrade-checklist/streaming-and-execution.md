@@ -106,9 +106,9 @@
 
 | 当前规则 | 目标版本逐项复核 | 需确认不触发续跑的场景 |
 | --- | --- | --- |
-| 连续相同工具失败 `openclaw_repeated_tool_error` | 触发原生重复工具失败保护，检查同一 run 最后一条 assistant 的 `stopReason:error` 与该 `errorCode`，以及 `runtimeServices.executionFailure` 返回的精确身份与错误码。确认续跑沿用原会话但不原样重试失败调用。 | 原生在同一 run 通过改变方案恢复、单次工具失败、较早 attempt 的错误、旧 run，或用户和助手正文引用同一报错。 |
+| 工具重复上限 `tool_repeat_limit`（原生结束） | 核对目标 agent-core 的按参数计数、终态和历史诊断。v2026.12.6 退役原 `openclaw_repeated_tool_error` 续跑规则及其专用错误识别，已有历史走通用展示。 | 原生上限、同样参数但前次成功、其他运行的错误、用户或助手正文引用同一诊断，均不创建应用续跑。 |
 | 上下文溢出 `context_overflow` | 分别以模型 HTTP 400 `context_length_exceeded` 和工具结果后的[本地预算预检](#工具轮预检后压缩摘要为空)触发。核对整轮失败的 `phase:error`、`executionSettled:true`、`livenessState:blocked` 和结构化溢出原因。另测没有结构化原因且刚好匹配固定预检压缩提示的阻塞事件，核对同轮 `executionFailure` 的精确身份与错误码映射。 | 只有 HTTP 状态、报错正文或 `agent.wait` 失败。普通压缩失败、原生压缩已恢复、取消、超时或压缩后会话身份变更。 |
-| 会话读取许可失效 `session_reader_not_current` | 核对 `Session reader operation is no longer current` 及其已知前缀、包装。若只有 `chat.error`，以精确 `agent.wait` 已结束失败及 `sessions.describe` 的 SID、revision、`lastRunId` 补证；`executionFailure` 身份匹配且无结构化错误码时，核对当前分支最后的原始输入幂等键与其后同 run 的 `run-failed-before-reply` 精确回执。续跑仍关联原始输入。 | 只有错误气泡，缺原输入或原生自定义回执，历史正文伪装成回执，或较新输入、分支和 run 已接管。 |
+| 会话读取许可失效 `session_reader_not_current` | 核对 `Session reader operation is no longer current. Retry the turn.` 及其已知前缀、包装。若只有 `chat.error`，以精确 `agent.wait` 已结束失败及 `sessions.describe` 的 SID、revision、`lastRunId` 补证；`executionFailure` 身份匹配且无结构化错误码时，核对当前分支最后的原始输入幂等键与其后同 run 的 `run-failed-before-reply` 精确回执。续跑仍关联原始输入。 | 只有错误气泡，缺原输入或原生自定义回执，历史正文伪装成回执，或较新输入、分支和 run 已接管。 |
 | 会话历史索引重建 `session_transcript_projection_rebuilding` | 核对本轮实时整轮失败的 `error` 精确为 `Session transcript projection is rebuilding: <sessionId>`，其中 SID 与本轮一致。若目标版增加原生恢复，分别验证原 run 恢复和原生仍以该错误结算。后者走共用额度，同一前驱只准入一个后继。 | 读取历史窗口变化 `Session transcript history window changed: <sessionId>`、其他 SID、普通历史查询失败、未结算、让出、超时或旧 run 被替换。 |
 | 原生补答耗尽 `reply_generation_exhausted` 的剩余原因 | 用仅推理、未形成结构化调用的 `toolUse` 核对仍适用的已结算失败、原生证据和应用后继。 | 确证纯空答、只有 HTTP 接纳或通用报错、零请求、未结算的单次尝试、正常静默、取消和超时。 |
 
@@ -175,7 +175,7 @@
 ## 长参数与真实活动
 
 - [ ] 对照 032 的 `toolcall_start/delta/end` → 原生 status item → WS → Renderer 链路。
-      用 `tool_call → show_widget` 的长 HTML 参数验证执行前持续收到进度，不能仅测试
+      用 `dispatch_action → show_widget` 的长 HTML 参数验证执行前持续收到进度，不能仅测试
       直接工具或向 reducer 注入事件；参数接收期间不能错误显示无后续内容的等待提示。
 - [ ] 同一长参数分别经现代 `tool_calls` 与旧格式 `function_call` 传输；后者的正式工具
       事件可延迟到终态，但实际请求活动仍需跨原生 callback、WS 和 Renderer。保活不算模型进展。
@@ -200,7 +200,7 @@ node tests/openclaw/runtime/chat-stream-smoke.cjs <runtime-directory> --buffered
 
 `<runtime-directory>` 必须指向本次构建的最终目标产物，不能省略或使用旧 runtime。
 两种 Gateway 用例均验证执行前的实际 WS 进度、原生快照的源时间、参数完整性及精确整轮成功结算。
-SDK 用例另行验证 `tool_call → show_widget` 的 70 KiB HTML 参数缓冲；Gateway 用例使用原生 `read`。
+SDK 用例另行验证 `dispatch_action → show_widget` 的 70 KiB HTML 参数缓冲；Gateway 用例使用原生 `write` 写入合成文件并校验完整内容。
 这些隔离模型验证不能替代真实内网模型完整调用链路的验证。
 
 ## 格式纠正、Goal 与问答
@@ -230,10 +230,10 @@ SDK 用例另行验证 `tool_call → show_widget` 的 70 KiB HTML 参数缓冲�
       重连不重置，配置 0 禁止自动追加；Stop 和旧 revision 围栏跨退避保留。
 - [ ] 工具已完成、随后原生以仅推理等受支持的非空补答失败证据结算时，验证同一失败前驱只准入一个后继、
       工具只执行一次。对照确证纯空答耗尽、普通失败、用户暂停和 Stop，检查这些路径的原生终态和应用准入。
-- [ ] 已交付成果的精确 Goal 自动后继先成功更新完成，再单独调用
-      `finish_goal_turn({ goalId, reply: "none" })`。验证直接调用和原生 Tool Search 封装
-      都可按原生 `terminate` 契约结束且不补写答复；新成果仍正常交付。普通用户回合、错误
-      Goal 或 revision、Code Mode 伪结果、含非终止结果的混合批次、取消或超时不获静默结束授权。
+- [ ] 已交付成果的精确 Goal 自动后继先以直接调用或 Tool Search 成功更新完成，再直接单独调用
+      `finish_goal_turn({ goalId, reply: "none" })`。验证启用 Tool Search 或 Code Mode 时，此工具仍在
+      顶层直接可调，并按原生 `terminate` 契约结束。验证 `dispatch_action` 与 `exec` 无法嵌套结束，
+      新成果仍正常交付，普通用户回合、错误 Goal 或 revision、混合批次、取消或超时不获静默结束授权。
 - [ ] ask_user_question 默认启用配置的超时（当前默认十分钟）；超时返回原工具结果后
       当前轮继续。点击单题/多题弹窗的 × 取消时，开启和关闭超时两种设置都立即解除提问，清除计时器，
       不提交答案、不触发 Stop/Goal 暂停；问答结束本身不提前创建 Goal 后继轮。

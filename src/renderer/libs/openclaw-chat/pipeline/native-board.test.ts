@@ -15,30 +15,37 @@ const payload = {
   capabilityState: 'pending',
 };
 const output = JSON.stringify(payload);
-const envelope = (details: unknown) =>
+const envelope = (details: unknown, preserveDetails = true) =>
   JSON.stringify({
     tool: { id: 'openclaw:core:show_widget', name: 'show_widget', source: 'openclaw' },
-    result: { content: [{ type: 'text', text: output }], details },
+    result: {
+      content: [{ type: 'text', text: JSON.stringify(details) }],
+      ...(preserveDetails ? { details } : {}),
+    },
   });
 
 describe('native board reference admission', () => {
   it('admits native pending and rejected name references without fabricating a Canvas identity', () => {
     for (const status of ['pending', 'rejected', 'pinned']) {
-      const reference = decodeNativeBoardResult(
-        JSON.stringify({ status, boardWidgetName: 'earth' }),
-        'show_widget',
-        'call',
-      );
-      expect(reference).toMatchObject({ kind: 'native-board', name: 'earth' });
-      expect(reference).not.toHaveProperty('docId');
-      expect(isNativeBoardWidgetReference(reference)).toBe(true);
-      expect(isNativeBoardWidgetReference({ ...reference })).toBe(false);
+      const details = { status, boardWidgetName: 'earth' };
+      for (const [name, result] of [
+        ['show_widget', JSON.stringify(details)],
+        ['dispatch_action', envelope(details, false)],
+      ]) {
+        const reference = decodeNativeBoardResult(result, name, 'call');
+        expect(reference).toMatchObject({ kind: 'native-board', name: 'earth' });
+        expect(reference).not.toHaveProperty('docId');
+        expect(reference).not.toHaveProperty('suppressedInlineDocId');
+        expect(isNativeBoardWidgetReference(reference)).toBe(true);
+        expect(isNativeBoardWidgetReference({ ...reference })).toBe(false);
+      }
     }
   });
   it('gives board precedence over the inline copy in direct and exact core-dispatcher results', () => {
     for (const [name, result] of [
       ['show_widget', output],
       ['tool_call', envelope(payload)],
+      ['dispatch_action', envelope(payload, false)],
     ]) {
       expect(decodeNativeCanvasResult(result, name, 'call')).toBeUndefined();
       expect(decodeNativeBoardResult(result, name, 'call')).toMatchObject({
@@ -58,11 +65,12 @@ describe('native board reference admission', () => {
       expect(items.some(item => item.kind === 'history-message')).toBe(false);
     }
   });
-  it.each(['show_widget', 'tool_call'] as const)(
+  it.each(['show_widget', 'tool_call', 'dispatch_action'] as const)(
     'suppresses every admitted inline fallback after same-name board updates through %s', name => {
       const messages = ['cv_inline', 'cv_updated'].flatMap((id, index) => {
         const details = { ...payload, view: { ...payload.view, id } };
-        const result = name === 'show_widget' ? JSON.stringify(details) : envelope(details);
+        const result = name === 'show_widget'
+          ? JSON.stringify(details) : envelope(details, name === 'tool_call');
         return [
           {
             role: 'toolResult', toolName: name, toolCallId: `call-${index}`,

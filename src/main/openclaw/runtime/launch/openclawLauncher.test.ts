@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { ensureOpenClawGatewayBundleLauncher } from '../openclawGatewayBundleLauncher.cjs';
 import {
   ensureGatewayShutdownPreload,
   OPENCLAW_GATEWAY_SHUTDOWN_MESSAGE,
@@ -13,9 +14,14 @@ import {
 
 const temporaryDirectories: string[] = [];
 
-const createLauncher = (): string => {
+const createLauncherDirectory = (): string => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-openclaw-launcher-'));
   temporaryDirectories.push(directory);
+  return directory;
+};
+
+const createLauncher = (): string => {
+  const directory = createLauncherDirectory();
   const launcherPath = path.join(directory, 'launcher.cjs');
   fs.writeFileSync(
     launcherPath,
@@ -63,6 +69,35 @@ describe('OpenClaw launcher keep-alive', () => {
       else child.disconnect();
       expect(await exited).toEqual([0, null]);
       expect(output).toBe('completedcleaned');
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  });
+
+  it('lets the Windows bundle exit after the native Gateway loop returns', async () => {
+    const directory = createLauncherDirectory();
+    fs.writeFileSync(
+      path.join(directory, 'gateway-bundle.mjs'),
+      `const finished = new Promise(resolve => process.once('SIGTERM', resolve));\n` +
+        `process.send('ready');\nawait finished;\nprocess.stdout.write('native cleanup completed');\n`,
+      'utf8',
+    );
+    const { launcherPath } = ensureOpenClawGatewayBundleLauncher(directory);
+    const child = spawn(
+      process.execPath,
+      ['--require', ensureGatewayShutdownPreload(directory), launcherPath, 'gateway'],
+      { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+    );
+    let output = '';
+    child.stdout!.on('data', bytes => {
+      output += bytes;
+    });
+    try {
+      await once(child, 'message', { signal: AbortSignal.timeout(3_000) });
+      const closed = once(child, 'close', { signal: AbortSignal.timeout(3_000) });
+      child.send(OPENCLAW_GATEWAY_SHUTDOWN_MESSAGE);
+      expect(await closed).toEqual([0, null]);
+      expect(output).toBe('native cleanup completed');
     } finally {
       if (child.exitCode === null) child.kill();
     }

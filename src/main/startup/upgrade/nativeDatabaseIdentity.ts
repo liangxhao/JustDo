@@ -126,10 +126,11 @@ export async function admitNativeDatabaseRuntime(
   for (const module of Object.values(contract.modules)) {
     const bytes = await fs.readFile(path.join(runtimeRoot, module.path));
     if (digest(bytes) !== module.sha256) fail();
-    const tail = bytes.toString('utf8').slice(bytes.lastIndexOf('\nexport {'));
+    const specifiers = /\bexport\s*\{([^{}]*)\}\s*;?\s*$/u.exec(bytes.toString('utf8'))?.[1] ?? '';
+    const bindings = [...specifiers.matchAll(/(?:^|,)\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*(?=,|$)/gu)];
     for (const [symbol, alias] of Object.entries(module.exports)) {
-      const exports = [...tail.matchAll(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*[,}]', 'g'))];
-      if (exports.length !== 1 || (exports[0][1] ?? symbol) !== alias) fail();
+      const exports = bindings.filter(binding => binding[1] === symbol);
+      if (exports.length !== 1 || (exports[0][2] ?? symbol) !== alias) fail();
     }
     if (archivePresent) {
       // Electron Main provides archive-aware fs; plain Node tests supply the archive reader.

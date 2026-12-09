@@ -61,8 +61,12 @@ describe.skipIf(!fs.existsSync(distRoot))('native memory plugin runtime selectio
     const script = `
       const native = await import(${JSON.stringify(pathToFileURL(runtimeFile!).href)});
       const plan = native[${JSON.stringify(exportName)}];
+      const plugin = { pluginId: 'memory-core', origin: 'bundled', startup: { memory: true } };
       const metadataSnapshot = {
-        index: { plugins: [{ pluginId: 'memory-core', origin: 'bundled', startup: { memory: true } }] },
+        index: { plugins: [plugin] },
+        byPluginId: new Map([[plugin.pluginId, { channels: [] }]]),
+        registryIndex: { plugins: [{ ...plugin, contextEngineIds: [] }] },
+        manifestRegistry: { plugins: [] },
         normalizePluginId: id => id,
       };
       const results = ${JSON.stringify(cases)}.map(({ plugins }) => plan({

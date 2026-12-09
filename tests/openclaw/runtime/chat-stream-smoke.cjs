@@ -1,6 +1,7 @@
 // Offline integration: real Gateway/worker execution against a loopback-only model fixture.
 // Add --run-progress to check slow 64 KiB tool arguments, live metadata and whole-run settlement.
 // --buffered-run-progress uses legacy function_call frames to exercise pre-public-event activity.
+// --tool-repeat-limit exercises the native arguments-only stop with a harmless read.
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,12 +17,19 @@ const { pathToFileURL } = require('node:url');
   const root = path.resolve(process.argv[2] || 'vendor/openclaw-runtime/current');
   const bufferedRunProgress = process.argv.includes('--buffered-run-progress');
   const checkRunProgress = bufferedRunProgress || process.argv.includes('--run-progress');
+  const checkToolRepeatLimit = process.argv.includes('--tool-repeat-limit');
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-chat-stream-smoke-'));
   const workspace = path.join(state, 'workspace'); fs.mkdirSync(workspace);
-  fs.writeFileSync(path.join(workspace, 'read-fixture.txt'), 'native-tool-read-evidence');
+  const toolName = checkRunProgress ? 'write' : 'read';
+  const fixtureFile = `${toolName}-fixture.txt`;
+  const fixturePath = path.join(workspace, fixtureFile);
+  const fixtureMarker = `native-tool-${toolName}-evidence`;
+  const writeContent = Array.from({ length: 4096 }, (_, index) => `Fixture row ${index + 1}\n`)
+    .join('').slice(0, 64 * 1024);
+  if (!checkRunProgress) fs.writeFileSync(fixturePath, fixtureMarker);
   const token = randomBytes(24).toString('hex');
   const events = []; let requests = 0; let toolRequested = false; let toolResultSeen = false;
-  const toolCallId = 'fixture-read-call';
+  const toolCallId = `fixture-${toolName}-call`;
   let expectedRunId; let expectedSessionKey; let replayActivityConfirmed = false; let providerFailure; let argumentChars = 0; let progressBeforeArgumentsEnd = false;
   const progressEvents = () => events.filter(event => event.event === 'agent' &&
     event.payload?.runId === expectedRunId && event.payload.stream === 'item' &&
@@ -37,28 +45,28 @@ const { pathToFileURL } = require('node:url');
     let body = ''; for await (const chunk of request) body += chunk;
     const parsed = JSON.parse(body); requests++;
     const toolResult = parsed.messages?.find(message => message.role === 'tool');
-    toolResultSeen ||= Boolean(toolResult && JSON.stringify(toolResult).includes('native-tool-read-evidence'));
+    toolResultSeen ||= Boolean(toolResult && JSON.stringify(toolResult).includes(
+      checkRunProgress ? `Successfully wrote ${Buffer.byteLength(writeContent)} bytes` : fixtureMarker,
+    ));
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const send = delta => response.write('data: ' + JSON.stringify({ id: 'fixture-chat', object: 'chat.completion.chunk', created: 1, model: 'review-model', choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n');
     send({ role: 'assistant' });
     const tools = parsed.tools?.map(tool => tool.function?.name) || [];
-    if (!toolResult && tools.length) {
-      if (!tools.includes('read')) throw new Error('Native read missing from model tools: ' + tools.join(','));
+    if ((!toolResult || checkToolRepeatLimit) && tools.length) {
+      if (!tools.includes(toolName)) throw new Error(`Native ${toolName} missing from model tools: ${tools.join(',')}`);
       toolRequested = true;
       send({ reasoning_content: 'Inspecting the isolated fixture before answering.' });
       await new Promise(resolve => setTimeout(resolve, 100));
-      send({ content: 'Reading the fixture now.' });
-      const args = JSON.stringify({ path: path.join(workspace, 'read-fixture.txt') });
+      send({ content: 'Checking the fixture now.' });
+      const args = JSON.stringify({ path: fixturePath, ...(checkRunProgress ? { content: writeContent } : {}) });
       if (checkRunProgress) {
         try {
-          // Legal JSON whitespace makes the native read input large without changing its arguments.
-          const streamedArgs = args.slice(0, -1) + ' '.repeat(64 * 1024) + '}';
-          argumentChars = streamedArgs.length;
-          for (let offset = 0; offset < streamedArgs.length; offset += 4096) {
+          argumentChars = args.length;
+          for (let offset = 0; offset < args.length; offset += 4096) {
             assert.equal(toolStarted(), false, 'native tool must wait for complete argument delivery');
             const first = offset === 0;
-            const functionDelta = { ...(first ? { name: 'read' } : {}),
-              arguments: streamedArgs.slice(offset, offset + 4096) };
+            const functionDelta = { ...(first ? { name: toolName } : {}),
+              arguments: args.slice(offset, offset + 4096) };
             send(bufferedRunProgress ? { function_call: functionDelta } : { tool_calls: [{
               index: 0, ...(first ? { id: toolCallId, type: 'function' } : {}), function: functionDelta,
             }] });
@@ -73,6 +81,7 @@ const { pathToFileURL } = require('node:url');
                 event.payload.data.progress?.kind === 'tool-input'), false,
               'legacy arguments stay provisional until terminal');
               assert.equal(toolStarted(), false, 'argument observations cannot start the native tool');
+              assert.equal(fs.existsSync(fixturePath), false, 'partial input cannot create the file');
               // Only this request is open at the barrier; subsequent model calls have independent throttles.
               const activityTimes = requestActivityEvents().map(event => event.payload.data.at);
               assert.ok(activityTimes.length >= 2, 'request activity before argument completion');
@@ -103,12 +112,13 @@ const { pathToFileURL } = require('node:url');
           return;
         }
       } else {
-        send({ tool_calls: [{ index: 0, id: toolCallId, type: 'function', function: { name: 'read', arguments: args } }] });
+        const callId = checkToolRepeatLimit ? `${toolCallId}-${requests}` : toolCallId;
+        send({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name: toolName, arguments: args } }] });
       }
       response.write('data: ' + JSON.stringify({ id: 'fixture-chat', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: bufferedRunProgress ? 'function_call' : 'tool_calls' }] }) + '\n\n');
     } else {
       send({ reasoning_content: 'The file was checked.' });
-      send({ content: 'Fixture verified: native-tool-read-evidence.' });
+      send({ content: `Fixture verified: ${fixtureMarker}.` });
       response.write('data: ' + JSON.stringify({ id: 'fixture-chat', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 20, total_tokens: 60 } }) + '\n\n');
     }
     response.end('data: [DONE]\n\n');
@@ -120,7 +130,7 @@ const { pathToFileURL } = require('node:url');
   const config = {
     gateway: { mode: 'local', bind: 'loopback', port, auth: { mode: 'token', token } },
     update: { checkOnStart: false, auto: { enabled: false } },
-    models: { catalogRefresh: { enabled: false }, mode: 'replace', providers: { fixture: { baseUrl: `http://127.0.0.1:${modelPort}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-key', models: [{ id: 'review-model', name: 'Fixture', reasoning: true, input: ['text'], contextWindow: 32768, maxTokens: 1024 }] } } },
+    models: { catalogRefresh: { enabled: false }, mode: 'replace', providers: { fixture: { baseUrl: `http://127.0.0.1:${modelPort}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-key', models: [{ id: 'review-model', name: 'Fixture', reasoning: true, input: ['text'], contextWindow: checkRunProgress ? 200_000 : 32_768, maxTokens: 1024 }] } } },
     agents: { entries: { main: {} }, defaults: { workspace, model: { primary: 'fixture/review-model' }, thinkingDefault: 'high', verboseDefault: 'full', systemAgent: { agentId: 'main' } } },
     tools: { codeMode: { enabled: false } },
     plugins: { allow: ['memory-core', ...(process.argv.includes('--browser-pairing') ? ['browser'] : [])], entries: { 'memory-core': { enabled: true } } },
@@ -145,9 +155,26 @@ const { pathToFileURL } = require('node:url');
     const runId = 'fixture-run-' + randomBytes(6).toString('hex');
     expectedRunId = runId;
     expectedSessionKey = key;
-    await client.request('chat.send', { sessionKey: key, message: 'Read read-fixture.txt and confirm its exact contents.', idempotencyKey: runId });
+    const message = checkRunProgress
+      ? `Write the fixture to ${fixtureFile} and confirm completion.`
+      : `Read ${fixtureFile} and confirm its exact contents.`;
+    await client.request('chat.send', { sessionKey: key, message, idempotencyKey: runId });
     await waitFor(() => events.some(event => event.event === 'chat' && event.payload?.runId === runId && ['final','error','aborted'].includes(event.payload.state)), 'terminal');
     const terminal = events.find(event => event.event === 'chat' && event.payload?.runId === runId && ['final', 'error', 'aborted'].includes(event.payload.state));
+    if (checkToolRepeatLimit) {
+      await waitFor(() => events.some(event => event.event === 'agent' && event.payload?.runId === runId &&
+        event.payload.stream === 'lifecycle' && event.payload.data?.executionSettled === true), 'native repeat settlement');
+      const settled = events.find(event => event.event === 'agent' && event.payload?.runId === runId &&
+        event.payload.stream === 'lifecycle' && event.payload.data?.executionSettled === true);
+      assert.equal(settled.payload.data.phase, 'error', JSON.stringify(settled.payload.data));
+      assert.match(settled.payload.data.error, /called read with the same arguments 20 times/u);
+      assert.equal(requests, 20);
+      const history = await client.request('chat.history', { sessionKey: key, limit: 60 });
+      assert.ok(JSON.stringify(history.messages).includes(fixtureMarker), 'earlier read results remain in native history');
+      assert.ok(toolResultSeen, 'native guard counts successful reads too');
+      console.log(JSON.stringify({ ok: true, requests, toolRepeatLimit: true, historyMessages: history.messages.length }));
+      return;
+    }
     assert.equal(terminal.payload.state, 'final', JSON.stringify(terminal.payload));
     if (checkRunProgress) {
       await waitFor(() => events.some(event => event.event === 'agent' &&
@@ -190,7 +217,7 @@ const { pathToFileURL } = require('node:url');
         assert.ok(Number.isSafeInteger(progress.receivedChars) && progress.receivedChars >= 0);
         if (progress.kind === 'tool-input') {
           assert.deepEqual(Object.keys(progress).sort(), ['complete', 'kind', 'name', 'receivedChars', 'toolCallId']);
-          assert.equal(progress.name, 'read');
+          assert.equal(progress.name, toolName);
           if (!bufferedRunProgress) assert.equal(progress.toolCallId, toolCallId);
           else assert.match(progress.toolCallId, /^call_[0-9a-f]{24}$/);
         } else {
@@ -205,18 +232,19 @@ const { pathToFileURL } = require('node:url');
       assert.deepEqual(counts, [...counts].sort((a, b) => a - b));
       assert.deepEqual(toolInput.at(-1).payload.data.progress, {
         kind: 'tool-input', toolCallId: bufferedRunProgress ? toolInput.at(-1).payload.data.progress.toolCallId : toolCallId,
-        name: 'read', receivedChars: argumentChars, complete: true,
+        name: toolName, receivedChars: argumentChars, complete: true,
       });
       const metadata = JSON.stringify([...observations, ...requestActivity].map(event => event.payload.data));
-      assert.ok(!metadata.includes('read-fixture.txt') && !metadata.includes(workspace), 'progress contains no argument path');
+      assert.ok(!metadata.includes(fixtureFile) && !metadata.includes(workspace), 'progress contains no argument path');
       assert.ok(!metadata.includes('Inspecting the isolated fixture') && !metadata.includes('The file was checked'), 'progress contains no model text');
-      assert.ok(!metadata.includes(' '.repeat(4096)), 'progress contains no argument fragments');
+      assert.ok(!metadata.includes('Fixture row 1'), 'progress contains no argument fragments');
+      assert.equal(fs.readFileSync(fixturePath, 'utf8'), writeContent, 'native write must preserve the complete input');
     }
     const streams = new Set(events.filter(event => event.event === 'agent' && event.payload?.runId === runId).map(event => event.payload.stream));
-    assert.ok(toolRequested && toolResultSeen, 'native read must execute and return fixture bytes');
+    assert.ok(toolRequested && toolResultSeen, `native ${toolName} must execute and return its result`);
     assert.ok(streams.has('thinking'), 'live Thinking'); assert.ok(streams.has('tool') || events.some(event => event.event === 'session.tool' && event.payload?.runId === runId), 'live Tool'); assert.ok(streams.has('assistant'), 'live Content');
     const history = await client.request('chat.history', { sessionKey: key, limit: 50 });
-    assert.ok(JSON.stringify(history.messages).includes('native-tool-read-evidence'), 'persisted history');
+    assert.ok(JSON.stringify(history.messages).includes(fixtureMarker), 'persisted history');
     if (process.argv.includes('--browser-pairing')) {
       // The production pairing command uses the public CLI, not the Gateway bundle.
       const { prepareWindowsRuntimeCleanup } = require('../../../src/main/openclaw/runtime/openclawGatewayBundleLauncher.cjs');
@@ -251,7 +279,7 @@ const { pathToFileURL } = require('node:url');
       await client.request('progressCard.get', { sessionKey: key });
       await client.request('cron.runs', { scope: 'all', limit: 10, offset: 0, sortDir: 'desc' });
     }
-    console.log(JSON.stringify({ ok: true, requests, streams: [...streams], nativeRead: toolResultSeen, liveSessionTool: events.some(event => event.event === 'session.tool' && event.payload?.runId === runId), historyMessages: history.messages.length, ...(checkRunProgress ? { bufferedRunProgress, argumentChars, progressObservations: progressEvents().length, requestActivityObservations: requestActivityEvents().length, progressBeforeArgumentsEnd, replayActivityConfirmed } : {}), state }));
+    console.log(JSON.stringify({ ok: true, requests, streams: [...streams], ...(checkRunProgress ? { nativeWrite: toolResultSeen } : { nativeRead: toolResultSeen }), liveSessionTool: events.some(event => event.event === 'session.tool' && event.payload?.runId === runId), historyMessages: history.messages.length, ...(checkRunProgress ? { bufferedRunProgress, argumentChars, progressObservations: progressEvents().length, requestActivityObservations: requestActivityEvents().length, progressBeforeArgumentsEnd, replayActivityConfirmed } : {}), state }));
   } finally {
     clearTimeout(deadline); if(client) await client.stopAndWait().catch(() => client.stop()); child.kill(); provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve));
     fs.writeFileSync(path.join(state, 'smoke.log'), output.replaceAll(token, '<fixture-token>')); console.log('Smoke log: '+path.join(state, 'smoke.log'));

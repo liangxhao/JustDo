@@ -20,6 +20,8 @@ export const buildGatewayLaunchEnvironment = (
     if (
       normalizedKey === 'JUSTDO_APIKEY_BUILTIN_MODELS' ||
       normalizedKey === 'JUSTDO_APP_STARTED_AT_MS' ||
+      normalizedKey === 'NODE_COMPILE_CACHE' ||
+      normalizedKey === 'NODE_DISABLE_COMPILE_CACHE' ||
       normalizedKey === 'OPENCLAW_TTS_PREFS' ||
       normalizedKey === WEB_FETCH_BROWSER_PROXY_ENV ||
       (isWindows &&
@@ -44,6 +46,10 @@ export const buildGatewayLaunchEnvironment = (
     OPENCLAW_DISABLE_BONJOUR: '1',
     OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
     OPENCLAW_NO_RESPAWN: '1',
+    // OpenClaw's foreground compile-cache recovery can replace the serving
+    // process independently of OPENCLAW_NO_RESPAWN. Main needs the native
+    // Gateway itself to own the IPC channel and graceful shutdown.
+    NODE_DISABLE_COMPILE_CACHE: '1',
     OPENCLAW_SKIP_CHANNELS: '1',
     [WEB_FETCH_BROWSER_PROXY_ENV]: '1',
     // The persistent top-level tts schema has no prefsPath field. This native

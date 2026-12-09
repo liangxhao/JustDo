@@ -45,13 +45,14 @@ export interface ToolItem extends BaseTurnItem {
   /** The yielded display closed before this tool reported its result. */
   completionInferredAtYield?: true;
   /** Explicit native sessions_yield invocation arguments, when delivered. */
-  yieldWithoutMessageWait?: boolean;
   /** Wait evidence from an admitted native result, independent of merged tool display output. */
   yieldReceipt?: 'yielded' | 'yielded-for-subtasks' | 'pending-subtasks';
   /** Time of the exact native Yield result restored from history. */
   yieldReceiptAt?: number;
   input?: unknown;
   output?: string;
+  /** The exact native dispatch_action invocation and its successful result are paired. */
+  widgetDispatch?: 'started' | 'succeeded';
   /** Sanitized native item progress; separate from the authoritative result. */
   progressText?: string;
   /** Typed progress has a distinct delivery lane from raw Tool partials. */

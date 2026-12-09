@@ -5,6 +5,7 @@ import { createChatTranscriptState } from '../model/chat-transcript-state';
 import { projectPersistedTimeline } from '../model/timeline/project-history-timeline';
 import { projectTurnItems } from '../model/timeline/project-turn-items';
 import { reduceAgentEvent } from '../model/turn/agent-event-reducer';
+import type { GatewayMessage } from '../types';
 import { normalizeMessage } from './message-normalizer';
 import {
   decodeNativeCanvasResult,
@@ -26,10 +27,12 @@ const wrappedResult = {
   },
 };
 const wrappedOutput = JSON.stringify(wrappedResult);
+const compactResult = { content: wrappedResult.result.content };
+const compactOutput = JSON.stringify({ ...wrappedResult, result: compactResult });
 
 describe('native show_widget descriptors', () => {
-  it('admits the exact successful native core tool_call envelope using its actual outer call id', () => {
-    const preview = decodeNativeCanvasResult(wrappedOutput, 'tool_call', 'outer-call');
+  it.each(['dispatch_action', 'tool_call'])('admits the exact native %s envelope with its outer call id', dispatcher => {
+    const preview = decodeNativeCanvasResult(wrappedOutput, dispatcher, 'outer-call');
     expect(preview).toMatchObject({
       docId: 'widget-123',
       toolCallId: 'outer-call',
@@ -46,12 +49,12 @@ describe('native show_widget descriptors', () => {
       { ...wrappedResult, tool: { ...wrappedResult.tool, source: 'client' } },
       { ...wrappedResult, tool: { ...wrappedResult.tool, name: 'read' } },
       { ...wrappedResult, result: { ...wrappedResult.result, content: output } },
-      { ...wrappedResult, result: { content: wrappedResult.result.content } },
+      { ...wrappedResult, result: { ...compactResult, details: null } },
       { ...wrappedResult, result: { ...wrappedResult.result, details: wrappedResult } },
       { unrelated: wrappedResult },
     ]) {
       expect(
-        decodeNativeCanvasResult(JSON.stringify(payload), 'tool_call', 'outer'),
+        decodeNativeCanvasResult(JSON.stringify(payload), 'dispatch_action', 'outer'),
       ).toBeUndefined();
     }
     expect(decodeNativeCanvasResult(wrappedOutput, 'exec', 'outer')).toBeUndefined();
@@ -60,6 +63,26 @@ describe('native show_widget descriptors', () => {
     expect(
       decodeNativeCanvasResult(wrappedOutput + ' '.repeat(32_768), 'tool_call', 'outer'),
     ).toBeUndefined();
+  });
+
+  it('rejects unproven compact output from other tools, ambiguous blocks and nested descriptors', () => {
+    const [item] = compactResult.content;
+    for (const result of [
+      { content: [item, item] },
+      { content: [{ ...item, type: 'image' }] },
+      { content: [{ ...item, text: JSON.stringify({ nested: JSON.parse(output) }) }] },
+      { content: [{ ...item, text: JSON.stringify({ ...JSON.parse(output), status: 'failed' }) }] },
+      { ...compactResult, status: 'failed' },
+    ]) {
+      expect(decodeNativeCanvasResult(
+        JSON.stringify({ ...wrappedResult, result }), 'dispatch_action', 'outer',
+      )).toBeUndefined();
+    }
+    expect(decodeNativeCanvasResult(
+      JSON.stringify({ tool: { ...wrappedResult.tool, source: 'mcp' }, result: compactResult }),
+      'dispatch_action', 'outer',
+    )).toBeUndefined();
+    expect(decodeNativeCanvasResult(compactOutput, 'tool_call', 'outer')).toBeUndefined();
   });
 
   it.each([
@@ -95,7 +118,10 @@ describe('native show_widget descriptors', () => {
     }
   });
 
-  it('restores a real outer dispatcher result and removes only its matching structured fallback', () => {
+  it.each([
+    ['tool_call', wrappedOutput],
+    ['dispatch_action', compactOutput],
+  ])('restores a native %s history result and removes only its matching structured fallback', (name, result) => {
     const fallback = {
       type: 'canvas',
       preview: {
@@ -108,10 +134,10 @@ describe('native show_widget descriptors', () => {
     };
     const real = {
       role: 'toolResult',
-      toolName: 'tool_call',
+      toolName: name,
       toolCallId: 'outer-call',
       isError: false,
-      content: [{ type: 'text', text: wrappedOutput }],
+      content: [{ type: 'text', text: result }],
     };
     const nativeProcess = {
       role: 'custom',
@@ -159,12 +185,15 @@ describe('native show_widget descriptors', () => {
     }
   });
 
-  it('presents direct inner and wrapped outer results once, preserving both execution records', () => {
+  it.each([
+    ['tool_call', wrappedOutput],
+    ['dispatch_action', compactOutput],
+  ])('presents direct inner and %s outer results once, preserving both execution records', (name, result) => {
     const state = createChatTranscriptState('session-1', 'session-id');
     let nextId = 0;
     const records = [
       { name: 'show_widget', toolCallId: 'inner-call', result: output },
-      { name: 'tool_call', toolCallId: 'outer-call', result: wrappedOutput },
+      { name, toolCallId: 'outer-call', result },
     ];
     for (const [index, data] of records.entries()) {
       reduceAgentEvent(
@@ -229,6 +258,78 @@ describe('native show_widget descriptors', () => {
     expect(
       projectTurnItems(outerOnly.activeTurn).filter(item => item.kind === 'native-widget'),
     ).toHaveLength(1);
+  });
+
+  it('restores a native direct dispatch result only with the exact persisted Widget invocation', () => {
+    const invocation = {
+      type: 'toolCall', id: 'outer-call', name: 'dispatch_action',
+      arguments: { id: 'openclaw:core:show_widget', args: { kind: 'html' } },
+    };
+    const result = {
+      role: 'toolResult', toolName: 'dispatch_action', toolCallId: 'outer-call', isError: false,
+      content: [{ type: 'text', text: output }],
+    };
+    const widgets = (call: GatewayMessage, resultRow: GatewayMessage = result) =>
+      projectPersistedTimeline([call, resultRow]).filter(item => item.kind === 'native-widget');
+    const assistant = { role: 'assistant', content: [invocation] };
+    expect(widgets(assistant)).toMatchObject([{ preview: { docId: 'widget-123', toolCallId: 'outer-call' } }]);
+    expect(widgets({ ...assistant, role: 'user' })).toEqual([]);
+    expect(widgets({ ...assistant, content: [{ ...invocation, id: 'other-call' }] })).toEqual([]);
+    expect(widgets({ ...assistant, content: [{ ...invocation, arguments: { id: 'show_widget' } }] })).toEqual([]);
+    expect(widgets(assistant, { ...result, isError: true })).toEqual([]);
+    expect(widgets(assistant, { ...result, isError: undefined })).toEqual([]);
+    expect(widgets(assistant, { ...result, content: [...result.content, { type: 'text', text: '' }] })).toEqual([]);
+    expect(projectPersistedTimeline([{ ...result, toolInput: invocation.arguments }])
+      .some(item => item.kind === 'native-widget')).toBe(false);
+
+    const firstRun = { ...assistant, runId: 'first-run' };
+    const secondRun = { ...assistant, runId: 'second-run' };
+    expect(projectPersistedTimeline([firstRun, secondRun, result, { ...result }])
+      .some(item => item.kind === 'native-widget')).toBe(false);
+    expect(projectPersistedTimeline([firstRun, secondRun, { ...result, runId: 'second-run' }])
+      .filter(item => item.kind === 'native-widget'))
+      .toMatchObject([{ preview: { docId: 'widget-123', toolCallId: 'outer-call' } }]);
+  });
+
+  it('projects the native compact live result only after a successful matching Widget start', () => {
+    const start = {
+      phase: 'start', name: 'dispatch_action', toolCallId: 'outer-call',
+      args: { id: 'openclaw:core:show_widget', args: { kind: 'html' } },
+    };
+    const result = {
+      phase: 'result', name: 'dispatch_action', toolCallId: 'outer-call', isError: false,
+      result: { content: [{ type: 'text', text: output }] },
+    };
+    const widgets = (...events: Record<string, unknown>[]) => {
+      const state = createChatTranscriptState('session-1', 'session-id');
+      let nextId = 0;
+      events.forEach((data, index) => reduceAgentEvent(state, {
+        runId: 'run-1', sessionKey: 'session-1', sessionId: 'session-id', lifecycleGeneration: null,
+        agentId: 'main', spawnedBy: null, agentSeq: index + 1, frameSeq: index + 1, deliveryEvent: 'agent',
+        timestamp: 1_000 + index, stream: 'tool', data,
+      }, { now: () => 1_000, createId: prefix => `${prefix}-${++nextId}` }));
+      return projectTurnItems(state.activeTurn).filter(item => item.kind === 'native-widget');
+    };
+    expect(widgets(start, result)).toMatchObject([{ preview: { docId: 'widget-123', toolCallId: 'outer-call' } }]);
+    expect(widgets({ ...result, args: start.args })).toEqual([]);
+    expect(widgets({ ...start, args: { id: 'openclaw:core:read' } }, result)).toEqual([]);
+    expect(widgets({ ...start, toolCallId: 'other-call' }, result)).toEqual([]);
+    expect(widgets(start, { ...result, isError: true })).toEqual([]);
+    expect(widgets(start, { ...result, isError: undefined })).toEqual([]);
+    const recoveredProgress = { phase: 'update', name: start.name, toolCallId: start.toolCallId };
+    expect(widgets(recoveredProgress, start, result)).toHaveLength(1);
+    expect(widgets(start, result, result)).toHaveLength(1);
+    const conflictingProgress = { ...recoveredProgress, args: { id: 'openclaw:core:read' } };
+    expect(widgets(start, conflictingProgress, result)).toEqual([]);
+    expect(widgets(start, result, conflictingProgress)).toEqual([]);
+    const replacementOutput = output.replace('widget-123', 'widget-replaced');
+    expect(widgets(start, result, {
+      ...result,
+      result: { content: [{ type: 'text', text: replacementOutput }] },
+    })).toEqual([]);
+    expect(widgets(start, result, { ...start, args: { id: 'openclaw:core:read' } }, {
+      ...result, result: replacementOutput,
+    })).toEqual([]);
   });
 
   it('uses a native tool result document id without navigating to its informational URL', () => {

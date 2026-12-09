@@ -755,7 +755,7 @@ export class ChatController {
     const stageChanged = activity.stage !== stage;
     const activeTurn = this.state.transcript.activeTurn;
     const continuation = stage === 'waiting-continuation'
-      ? readRunContinuation(activeTurn, runId, this.state.hello?.server, activity, options.yielded)
+      ? readRunContinuation(activeTurn, runId, activity, options.yielded)
       : undefined;
     activity = advanceRunActivity(
       activity,
@@ -1831,7 +1831,7 @@ export class ChatController {
         cached.runActivity, payload.runId, payload.yielded,
         payload.yielded
           ? readRunContinuation(
-            cached.transcript.activeTurn, payload.runId, this.state.hello?.server, cached.runActivity, payload.yielded,
+            cached.transcript.activeTurn, payload.runId, cached.runActivity, payload.yielded,
           )
           : undefined,
       )
@@ -1943,7 +1943,7 @@ export class ChatController {
     const phase = event.data.phase;
     if (event.agentSeq <= previousHighWater && event.stream === 'tool' &&
         (phase === 'start' || phase === 'result')) {
-      cached.runActivity = refineRunContinuation(cached.runActivity, turn, this.state.hello?.server);
+      cached.runActivity = refineRunContinuation(cached.runActivity, turn);
     }
     let progress = readRunProgress(event.stream, event.data);
     if (event.stream === 'thinking' || (event.stream === 'assistant' && backgroundAssistantText)) {
@@ -1971,7 +1971,7 @@ export class ChatController {
       const { stage, ...options } = progress;
       const continuation = stage === 'waiting-continuation'
         ? readRunContinuation(
-          cached.transcript.activeTurn, event.runId, this.state.hello?.server, cached.runActivity, options.yielded,
+          cached.transcript.activeTurn, event.runId, cached.runActivity, options.yielded,
         )
         : undefined;
       cached.chatSending = true;
@@ -2269,7 +2269,7 @@ export class ChatController {
       } else {
         const activity = this.state.runActivity;
         if (event.stream === 'tool' && (phase === 'start' || phase === 'result')) {
-          this.state.runActivity = refineRunContinuation(activity, turn, this.state.hello?.server);
+          this.state.runActivity = refineRunContinuation(activity, turn);
         }
         this.notifyStream('terminal');
       }

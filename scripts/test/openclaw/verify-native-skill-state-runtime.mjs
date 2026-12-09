@@ -109,6 +109,11 @@ const model = http.createServer(async (request, response) => {
       scenario.heldResponse = response;
       return;
     }
+    if (step) {
+      const names = (body.tools ?? []).map(tool => tool.function?.name);
+      assert.ok(names.includes(step.name), `Missing tool ${step.name} in the current catalog.`);
+      assert.ok(!names.includes('tool_call'), 'The obsolete dispatcher must not be advertised.');
+    }
     const delta = step
       ? {
           role: 'assistant',
@@ -314,7 +319,7 @@ const plainKey = 'agent:main:fixture:skills';
 const codeKey = 'agent:code:fixture:store';
 const otherKey = 'agent:code:fixture:other';
 const restrictedKey = 'agent:restricted:fixture:skills';
-const skillCall = (name, args) => ({ name: 'tool_call', args: { id: name, args } });
+const skillCall = (name, args) => ({ name: 'dispatch_action', args: { id: name, args } });
 const exec = code => ({ name: 'exec', args: { title: 'Verify native session state', code } });
 const readReport = exec(
   "const value = await load('report'); if (value.count !== 7 || value.text !== '中文') throw new Error('Store mismatch'); return 'TURN_READ_OK';",

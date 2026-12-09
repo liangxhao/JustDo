@@ -9,7 +9,8 @@ import {
   readNativeWidgetHistoryInvocation,
 } from './interactiveHistory';
 
-const { catalogId: widgetCatalog, directName: widgetTool, dispatcherName: dispatcher } = NativeWidgetToolIdentity;
+const { catalogId: widgetCatalog, directName: widgetTool } = NativeWidgetToolIdentity;
+const dispatcher = 'tool_call';
 const widget = {
   kind: 'canvas',
   presentation: { target: 'assistant_message', sandbox: 'scripts', title: 'Quarterly results' },

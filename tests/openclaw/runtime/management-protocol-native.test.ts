@@ -1,13 +1,13 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { buildSync } from 'esbuild';
+import ts from 'typescript';
 import { beforeAll, expect, test } from 'vitest';
 
-import { SkillWorkshopService } from '../../../src/main/plugins/skills/skillWorkshopService';
 import { projectDiagnosticEvent } from '../../../src/main/engine/openclaw/runtimeDiagnostics';
+import { SkillWorkshopService } from '../../../src/main/plugins/skills/skillWorkshopService';
 
 const target = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).openclaw.version.replace(/^v/u, '');
 const explicitUpstream = process.env.OPENCLAW_TEST_UPSTREAM_ROOT || process.env.OPENCLAW_SOURCE;
@@ -56,6 +56,30 @@ const inventory = { agentId: 'main', mode: 'off', root: '/native/skills',
 const change = { id: 'c1', agentId: 'main', skillName: 'release', action: 'restore',
   actor: 'user', summary: 'Restored', versionId: 'backup-current', createdAtMs: 11 };
 
+function getWorkshopScopes() {
+  const file = path.join(upstream!, 'extensions/skill-workshop/src/gateway-methods.ts');
+  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  const registration = [
+    ...source.statements.filter(ts.isVariableStatement).filter(node =>
+      node.declarationList.declarations.some(declaration => ['READ', 'ADMIN'].includes(declaration.name.getText(source)))),
+    ...source.statements.filter(ts.isFunctionDeclaration).filter(node =>
+      ['defineWorkshopMethod', 'registerSkillWorkshopGatewayMethods'].includes(node.name?.text ?? '')),
+  ];
+  expect(registration).toHaveLength(4);
+  const code = ts.transpileModule(
+    registration.map(node => node.getText(source).replace(/^export\s+/, '')).join('\n'),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const validatorNames = ['List', 'Changes', 'Read', 'Archive', 'Restore', 'Undo']
+    .map(name => `validateSkillsWorkshop${name}Params`);
+  const register = new Function(...validatorNames, `${code}\nreturn registerSkillWorkshopGatewayMethods;`)();
+  const scopes = new Map<string, string>();
+  register({ registerGatewayMethod(method: string, _handler: unknown, { scope }: { scope: string }) {
+    scopes.set(method, scope);
+  } });
+  return scopes;
+}
+
 nativeTest('the locked target closed Workshop validators accept all five product RPCs and reject old proposal fields', async () => {
   const values: Record<string, unknown> = {
     List: { agentId: 'main' }, Changes: { agentId: 'main', limit: 200, beforeMs: 10 },
@@ -69,6 +93,7 @@ nativeTest('the locked target closed Workshop validators accept all five product
     expect(native.check('SkillsWorkshop' + name + 'ParamsSchema', { ...params as object, correlationId: 'old-client' }), name + ' rejects old receipt').toBe(false);
   }
   expect(native.check('SkillsWorkshopListResultSchema', inventory)).toBe(true);
+  expect(native.check('SkillsWorkshopListResultSchema', { ...inventory, mode: 'propose', drafts: [] })).toBe(true);
   expect(native.check('SkillsWorkshopListResultSchema', { proposals: [] })).toBe(false);
   expect(native.check('SkillsWorkshopChangeResultSchema', { change })).toBe(true);
   expect(native.check('SkillsWorkshopChangesResultSchema', { changes: [change] })).toBe(true);
@@ -124,15 +149,15 @@ nativeTest('retired RPCs still appear in the catalog but the actual native handl
     await native.retired[method]({ params: {}, respond: (...args: unknown[]) => { response = args; } });
     expect(response).toEqual([false, undefined, { code: 'INVALID_REQUEST', message: expect.stringContaining('retired') }]);
   }
-  const scopes = new Map(native.specs.map(row => [row[0], row[2]]));
+});
+
+nativeTest('the native Workshop extension registers reads and writes with their exact operator scopes', () => {
+  const scopes = getWorkshopScopes();
   expect(scopes.get('skills.workshop.list')).toBe('operator.read');
   expect(scopes.get('skills.workshop.read')).toBe('operator.read');
   expect(scopes.get('skills.workshop.changes')).toBe('operator.read');
   expect(scopes.get('skills.workshop.archive')).toBe('operator.admin');
   expect(scopes.get('skills.workshop.restore')).toBe('operator.admin');
-  const old = execFileSync('git', ['show', 'v2026.10.4:src/gateway/server-methods/skills.ts'],
-    { cwd: upstream, encoding: 'utf8', windowsHide: true });
-  expect(old).toContain('skills.proposals.list');
 });
 
 nativeTest.each([
@@ -143,7 +168,10 @@ nativeTest.each([
   ['CronRemoveParamsSchema', { id: 'job-1' }],
   ['CronUpdateParamsSchema', { id: 'job-1', patch: { enabled: false } }],
   ['ConfigGetParamsSchema', {}],
-  ['ConfigPatchParamsSchema', { raw: JSON.stringify({ skills: { workshop: { autonomous: { mode: 'off' } } } }), baseHash: 'native-current-hash' }],
+  ['ConfigPatchParamsSchema', {
+    raw: JSON.stringify({ plugins: { entries: { 'skill-workshop': { config: { autonomous: { mode: 'off' } } } } } }),
+    baseHash: 'native-current-hash',
+  }],
   ['SkillsStatusParamsSchema', { agentId: 'main' }],
   ['HooksStatusParamsSchema', { agentId: 'main' }],
   ['PluginsListParamsSchema', {}],

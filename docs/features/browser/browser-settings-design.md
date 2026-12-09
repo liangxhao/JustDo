@@ -645,7 +645,7 @@ TCP 成功只证明 Main 进程到代理的传输层可达，不能证明 Chromi
 浏览器扩展 pristine 基线、锁定校验和与产品 overlay 分开维护；升级时整体核对
 `plugins/chrome-extensions/chrome-assistant/` 中的来源记录和组装测试，不能以旧版人工
 通过推定当前运行时仍然通过。当前产物的实际重验范围和未验收项见
-[锁定版本验证记录](../../openclaw-upgrades/v2026.10.7/validation.md)。
+[锁定版本验证记录](../../openclaw-upgrades/v2026.12.6/validation.md)。
 
 真实 Chrome 自动/手动配对、Tab Access、企业认证与代理，以及 WebContentsView 的
 DPI、焦点、输入和销毁仍应分别验收。四种工具模式不因原生新增其他浏览器后端而自动改变。

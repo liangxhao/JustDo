@@ -103,6 +103,19 @@ describe('Chrome extension preparation', () => {
           strictJson.replace(/\bexport /g, '') + ';({ hasExactKeys })',
         );
         expect(background).toContain('requestBootstrap: requestLocalBootstrap');
+        const stored: Record<string, unknown> = {};
+        const chrome = {
+          storage: {
+            local: {
+              get: async () => ({ ...stored }),
+              set: async (values: Record<string, unknown>) => Object.assign(stored, values),
+              remove: async (keys: string[]) =>
+                keys.forEach(key => {
+                  delete stored[key];
+                }),
+            },
+          },
+        };
         const createController = vm.runInNewContext(
           source.replace(/^import .*;$/gm, '').replace(/\bexport /g, '') +
             ';createNativeBootstrapController',
@@ -112,26 +125,14 @@ describe('Chrome extension preparation', () => {
             ACCESS_MODE_ALL: 'all',
             crypto: {},
             hasExactKeys,
+            chrome,
           },
         );
-        const stored: Record<string, unknown> = {};
         let resolveBootstrap!: (value: unknown) => void;
         let requests = 0;
         let applied = 0;
         let pairing: { relayUrl: string } | undefined;
         const controller = createController({
-          chromeApi: {
-            storage: {
-              local: {
-                get: async () => ({ ...stored }),
-                set: async (values: Record<string, unknown>) => Object.assign(stored, values),
-                remove: async (keys: string[]) =>
-                  keys.forEach(key => {
-                    delete stored[key];
-                  }),
-              },
-            },
-          },
           getPairing: async () => pairing,
           applyPairing: async () => {
             applied += 1;
@@ -242,7 +243,7 @@ describe('Chrome extension preparation', () => {
       expect(second.productName).toBe(projectProductName);
       expect(manifest).toMatchObject({
         name: projectProductName,
-        version: '2.5.0',
+        version: '2.5.1',
         action: { default_title: projectProductName },
       });
       expect(manifest.description).toContain(projectProductName);
@@ -671,7 +672,7 @@ describe('Chrome extension preparation', () => {
       prepareChromeExtension({ repoRoot });
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
       expect(manifest).toEqual(initialManifest);
-      expect(manifest).toMatchObject({ version: '2.5.0' });
+      expect(manifest).toMatchObject({ version: '2.5.1' });
       expect(manifest).not.toHaveProperty('version_name');
       const versions = fs.readFileSync(versionsPath, 'utf8');
       expect(versions).toContain(JSON.stringify(nextVersion));

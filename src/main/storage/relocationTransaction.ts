@@ -13,7 +13,7 @@ import { NativeDatabaseUpgradeRuntime } from '../startup/upgrade/nativeDatabaseU
 import { cleanRelocationSource, type RelocationCleanupProtectedPaths } from './relocationCleanup';
 import { writeRelocationCleanupReceipt } from './relocationCleanupReceipt';
 import { checkRelocationTargetContents, copyRelocationFiles, verifySourceManifest } from './relocationFiles';
-import { type NativeRelocationPluginPlan, NativeRelocationSource } from './relocationNativeRuntime';
+import { NativeRelocationSource, type NativeRelocationTargetPlan } from './relocationNativeRuntime';
 import { prepareRelocatedOpenClawConfig } from './relocationPaths';
 import { readStorageProcessIdentity } from './relocationProcessRetirement';
 import {
@@ -70,7 +70,7 @@ export async function prepareRelocationNativeTarget(
   targetRoot: string,
   signal?: AbortSignal,
   trackedSpawn?: typeof spawn,
-  relocationPlugins?: NativeRelocationPluginPlan,
+  relocationPlan?: NativeRelocationTargetPlan,
 ): Promise<void> {
   signal?.throwIfAborted();
   const runtime = new NativeDatabaseUpgradeRuntime({
@@ -79,7 +79,7 @@ export async function prepareRelocationNativeTarget(
     configPath: configFor(targetRoot),
     gatewayStopped: () => true,
     spawn: trackedSpawn,
-    relocationPlugins,
+    relocationPlan,
     relocationFailureRoot: targetRoot,
   });
   const abort = () => {
@@ -173,16 +173,35 @@ export async function executeStorageRelocation(options: {
   let nativeScratch: string | undefined;
   const trackedSpawn = ((...args: Parameters<typeof spawn>) => {
     const [command, parameters, settings] = args;
-    if (
-      !Array.isArray(parameters) ||
-      parameters[0] !== '--input-type=module' ||
-      parameters[1] !== '-e' ||
-      typeof parameters[2] !== 'string' ||
-      typeof parameters[3] !== 'string'
-    )
+    if (!Array.isArray(parameters) || parameters[0] !== '--input-type=module')
       throw new Error('Unsupported native launch.');
+    const fromEval = parameters[1] === '-e' &&
+      typeof parameters[2] === 'string' && typeof parameters[3] === 'string';
+    const fromStdin = parameters.length === 2 && parameters[1] === '-' &&
+      Array.isArray(settings?.stdio) && settings.stdio[0] === 'pipe' && settings.stdio[3] === 'ipc';
+    if (!fromEval && !fromStdin) throw new Error('Unsupported native launch.');
+
     // A new child cannot open state until its actual OS identity has been durably recorded.
-    // IPC also avoids the Windows command-line limit for the worker and its file inventory.
+    // Both worker inputs stay below the Windows command-line limit by using IPC or stdin.
+    const runAdmitted = fromStdin ? `
+      const chunks = [];
+      const stopInput = () => process.stdin.destroy();
+      const abortInput = message => { if (message?.type === 'abort') stopInput(); };
+      process.on('message', abortInput);
+      process.once('disconnect', stopInput);
+      try {
+        for await (const chunk of process.stdin) chunks.push(chunk);
+      } finally {
+        process.off('message', abortInput);
+        process.off('disconnect', stopInput);
+      }
+      if (!process.connected || globalThis.storageOwnerAbortedBeforeStart)
+        throw new Error('Storage owner was interrupted before admission.');
+      await import('data:text/javascript;base64,' + Buffer.concat(chunks).toString('base64'));
+    ` : `
+      process.argv[1] = start.input;
+      await import('data:text/javascript;base64,' + Buffer.from(start.source).toString('base64'));
+    `;
     const waitForAdmission = `
       process.on('message', message => {
         if (message?.type === 'abort') globalThis.storageOwnerAbortedBeforeStart = true;
@@ -194,8 +213,7 @@ export async function executeStorageRelocation(options: {
       });
       if (!process.connected || globalThis.storageOwnerAbortedBeforeStart)
         throw new Error('Storage owner was interrupted before admission.');
-      process.argv[1] = start.input;
-      await import('data:text/javascript;base64,' + Buffer.from(start.source).toString('base64'));
+      ${runAdmitted}
     `;
     if (!nativeScratch) {
       assertCanonicalParentDirectory(path.dirname(journal!.targetRoot));
@@ -209,7 +227,7 @@ export async function executeStorageRelocation(options: {
     }
     const child = spawn(
       command,
-      [...parameters.slice(0, 2), waitForAdmission],
+      ['--input-type=module', '-e', waitForAdmission],
       { ...settings, env: { ...(settings?.env ?? process.env), XDG_CACHE_HOME: nativeScratch } },
     );
     try {
@@ -221,7 +239,9 @@ export async function executeStorageRelocation(options: {
         maintenanceProcesses: [...(journal!.maintenanceProcesses ?? []), identity],
       };
       writeRelocationJournal(options.bootstrapRoot, journal);
-      child.send({ type: 'storage-owner-start', source: parameters[2], input: parameters[3] }, () => {});
+      const admission = fromStdin ? { type: 'storage-owner-start' } :
+        { type: 'storage-owner-start', source: parameters[2], input: parameters[3] };
+      child.send(admission, () => {});
     } catch {
       // Do not throw and lose custody: the native owner must observe this child's real close.
       if (child.connected) child.disconnect();
@@ -307,7 +327,9 @@ export async function executeStorageRelocation(options: {
         journal.targetRoot,
         options.signal,
         trackedSpawn,
-        managedPlugins ? { ...managedPlugins, sourceStateDir: sourceState } : undefined,
+        managedPlugins || native.sourceSharedFile
+          ? { managedPlugins, sourceSharedFile: native.sourceSharedFile, sourceStateDir: sourceState }
+          : undefined,
       );
       options.signal.throwIfAborted();
       await verifySourceManifest(manifest, options.signal);

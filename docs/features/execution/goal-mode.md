@@ -64,7 +64,7 @@ Goal 只根据真实最终执行终态继续处理。Goal 针对同一失败业�
 
 自动续跑先核对已有历史、产物及工具证据。目标已经达成且结果已交付时，模型应直接
 调用 `update_goal`，以简短非空 note 记录完成依据，不再输出进度说明、重复成果或
-“已确认完成”的回复；成功后以返回的 Goal ID 单独调用 `finish_goal_turn`，显式选择
+“已确认完成”的回复；成功后以返回的 Goal ID 直接单独调用 `finish_goal_turn`，显式选择
 `reply: "none"` 结束本轮，不能与更新或其它工具并行。存在新成果或尚未交付的结果时
 仍提供所需正文，blocked 仍说明阻碍和需要的行动。提示约束不代替原生 Goal 更新，
 也不从“已经完成”的正文或静默回复推断完成；未更新而仍 active
@@ -83,10 +83,10 @@ Goal 只根据真实最终执行终态继续处理。Goal 针对同一失败业�
 接纳回执仍属于当前原生 session/revision 时发布，不依赖私有 entry 字段或运行 ID 后缀。
 普通用户运行、blocked、失败、缺少或失配回执、读取失败和退休注册保留原结果。
 
-直接 `update_goal` 及原生 Tool Search `tool_call` 的明确 Core 工具信封均覆盖，后者同步
-更新模型可见 JSON 和 details 中同一个结果的指导。任意 Code Mode guest 返回值、其它
-工具、未知信封及正文均不递归改写；不按重复文字隐藏内容，不编辑既有历史。Goal、note、
-状态和执行回执保持原值，不给 `update_goal` 添加终止标志。
+原生中间件按实际执行的 `update_goal` 匹配。工具直接调用时处理其结果，经 Tool Search
+`dispatch_action` 调用时先处理目录中解析出的目标结果，原生随后把该结果的正文送给模型，
+并在 details 中保留工具标识和结构化结果。代码执行控制工具的返回值、其它工具结果和既有
+历史均保留原样。中间件只更新指导字段，保留 Goal、note、状态及执行回执。
 
 ### 显式结束已交付的自动续跑
 
@@ -103,17 +103,16 @@ agent/key 和 `readConsistency: "latest"` 读取，核对物理 session ID、Goa
 
 可见性只表示当前处于 Goal 模式。工具工厂没有当前 run ID，不能把最后接纳回执当成当前运行身份；
 只有拥有原生当前 run 上下文的工具结果中间件，才在上述精确只读核对成功后给该调用
-返回 `terminate: true`。直接调用和原生 Tool Search 的明确 Runtime Services 工具信封
-均覆盖。普通用户回合、不同 Goal、未完成目标、失配身份、退休注册和读取失败不能
-获得静默结束授权；失败结果继续交给原生处理。
+返回 `terminate: true`。普通用户回合、不同 Goal、未完成目标、失配身份、退休注册和
+读取失败不能获得静默结束授权；失败结果继续交给原生处理。
 
 同一次执行已构建的工具实例在 `update_goal` 成功后继续存在，因而可以完成显式结束；
 执行时不再要求 Goal 仍 active，而由上述中间件验证 complete 和精确自动后继。后续
 新回合、权限刷新或压缩恢复重建工具时，已完成 Goal 不再提供该工具；如果完成后才发生
 重建，遵循工具不可用的实际结果，不为恢复静默结束而向普通回合持续暴露工具。
 
-工具必须在完成更新成功后直接调用或通过独立 `tool_call` 调用；Code Mode guest 返回值
-不授予终止标志，不能使用单独 `exec` 替代。原生仅在该工具批次全部成功、生命周期全部结算
+完成更新后，直接单独调用此工具。启用 Tool Search 或 Code Mode 时，原生工具目录仍将它
+呈现为顶层工具，`dispatch_action` 和 `exec` 的内部目录均不收录。原生仅在该工具批次全部成功、生命周期全部结算
 并且结果均明确终止时，才认可主动结束，跳过缺少回答的补全。取消、超时、失败及混合
 工具批次仍遵循原生证据，不把本工具结果当成整轮 `executionSettled`。已有正文不做去重
 或历史改写；新成果依然需要模型交付。真实模型能否选择正确分支仍需运行验收。
@@ -212,14 +211,20 @@ error/aborted/cancelled/timed_out/timeoutPhase 不能借由残留 yielded 标记
 不重新创建子任务，也不新增“已消费结果”账本。Code Mode 的 awaitResults、同 run wait 和
 取消规则保持原生语义，本修复不增加跨回合 JavaScript VM 接管或重放。
 
-重连恢复和 sessions.changed 共用合并核对。同一连接代次可以再次检查后续变更，
-不会因为第一次只发现子任务而永远停住。sessions.describe 的 goalContinuation 观察只投影
+重连恢复和涉及运行、目录或子任务变更的 `sessions.changed` 共用合并核对。仅用于展示的
+`activity-summary` 跳过 Goal 恢复，携带目录变更的事件仍触发核对。同一连接代次可以再次检查后续变更。
+`sessions.describe` 的 `goalContinuation` 观察投影
 累计次数、原生结算前驱和最后接纳回执。回交占用由最终准入返回明确延后。缺少精确前驱
 证据时保持 Waiting，idle/list 活动位不授权启动。
+
+没有绑定 Goal 的停止记录以发出停止请求的时间为界。只有同一物理会话和代次的原生定点读取
+确认 Goal 在该请求之后创建，且其间没有新输入、新停止或未决运行，才清除旧停止记录。
+新 Goal 仍按自己的运行回执和应用启动时的停止策略进入相应阶段。
 
 列表首屏截断且缺少至少 32 个受管会话时，Main 在发出首个定点核对后按原生游标并行补读一页。
 后续尚未发起的定点读取可复用同一连接及目录代次的紧凑行。该行需精确匹配受管会话 key、
 具有原生会话 ID 且没有 Goal。未命中、有 Goal 或补页迟到、失败、失效时，沿用定点核对。
+完整点读的会话键、实例和生命周期仍匹配，且目录代次未变时，可直接复用它核对续跑回执。
 
 用户输入在 pendingTurnStarts 登记时立即递增会话决策 epoch；每次异步返回、catch 和 finally
 都校验原 owner，旧退避不能覆盖新输入，也不能释放后继决策的 lane。
@@ -242,11 +247,16 @@ Main 拥有精确后继运行时才可替换记录；chat final 后只接受已�
 下一行显示进度提示或结果摘要，续跑次数与运行时长用图标和数值靠右展示，悬停和屏幕阅读器可获取完整标签。
 模型完成后，右上角的对话框用于「继续完善」，勾选用于「确认完成」。
 
+活动事件直接更新桌面执行快照。初次显示或重连打开 active Goal 时，界面按当前 Goal 补读一次
+尚未收到的执行快照。原生 Goal 元数据通知和执行身份或关键终态变更可以刷新 Goal。
+辅助执行读取失败时继续显示已取得的 Goal。重连后若只有同一 Goal 的旧执行快照表示仍在运行，
+用户仍可发送普通消息，也可从重试提示发起停止。收到当前运行事件时，输入栏恢复运行中的停止入口。
+
 通用 app-server 的 `thread/goal/*` 复用同一原生 Goal。显式外部激活的首轮沿外部执行和审批链路
 接纳。若原生精确整轮终态确认该运行被 RPC 或 Stop 中断，协调器复核当前 Goal 与会话身份后保留
 停止状态，避免把用户中断按执行故障自动重试。参数及轮次边界见 [app-server Goal 接口](../../app-server-api/external-clients.md#threadgoalget--threadgoalset--threadgoalclear)。
 
-编辑、暂停、继续和清除使用原生结构化 Goal RPC，绑定 goalId、原生 sessionId、
+编辑、暂停、原生 Resume 和清除使用结构化 Goal RPC，绑定 goalId、原生 sessionId、
 operationId 和原始 issuedAtMs。不明确的响应及失配回执保留原操作身份；另一操作必须
 先核对该操作，不能跳过未知提交。
 普通及历史会话的元数据更新直接作用于已定位的原生 Goal，显式恢复执行时准备工作区。
@@ -259,12 +269,12 @@ INVALID_REQUEST 结合结构化 details.reason 分类。receipt-invalid 和未�
 新身份。operation-conflict、session-rebound、goal-rebound、capacity、invalid 等明确
 提交前拒绝可释放原操作。
 
-## 暂停后继续补丁与验证
+## 暂停后继续与验证
 
-运行中暂停先停止执行，再修改原生 Goal 为 paused。停止留下 abortedLastRun 标记；
-当前补丁 [006](../../../scripts/patches/v2026.10.7/006-goal-resume-after-pause.cjs)
-只允许明确 resume 请求通过该标记检查，仍保留空闲、历史、身份、执行归属和排队准入
-限制。上游支持同等语义并通过原生回归前保留此补丁。
+运行中暂停先停止执行，再修改原生 Goal 为 paused。OpenClaw 原生的显式 Resume
+接纳停止后留有 `abortedLastRun` 标记的空闲会话，并核对历史、身份、执行归属和队列。
+原生仍为 active、但桌面已停止自动推进的 Goal 使用产品「继续」入口。该入口在请求发出前登记
+精确运行身份，以便处理与发送竞态的 Stop 和缺失回执。
 
 自动化覆盖发送后 ACK 丢失、失配回执、暂停/替换准备竞态、原生事件隔离、迟到完成回执
 和过期操作恢复。
@@ -275,4 +285,5 @@ INVALID_REQUEST 结合结构化 details.reason 分类。receipt-invalid 和未�
 
 ## 实现核对入口
 
-[续跑协调与身份检查](../../../src/main/openclaw/goals/goalContinuationCoordinator.ts)；[共享状态与回执合约](../../../src/shared/cowork/sessionGoal.ts)；[协调回归用例](../../../src/main/openclaw/goals/goalContinuationCoordinator.test.ts)；[10.7 工具超时自动续跑](../../../src/main/openclaw/goals/goalContinuationCoordinator.toolTimeout.test.ts)。工具超时用例接入真实事件准入，覆盖新条件后继、未结算/旧身份/重复终态拒绝及未知 ACK 不重发；锁定产物的执行结果以[验证记录](../../openclaw-upgrades/v2026.10.7/validation.md)为准。
+工具超时测试通过实际事件准入验证条件后继、拒绝旧身份和重复终态，以及未知回执的恢复。
+[续跑协调](../../../src/main/openclaw/goals/goalContinuationCoordinator.ts) · [共享回执](../../../src/shared/cowork/sessionGoal.ts) · [协调回归](../../../src/main/openclaw/goals/goalContinuationCoordinator.test.ts) · [工具超时回归](../../../src/main/openclaw/goals/goalContinuationCoordinator.toolTimeout.test.ts) · [版本验证](../../openclaw-upgrades/v2026.12.6/validation.md)

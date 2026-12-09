@@ -40,8 +40,13 @@ export interface ScheduleStream {
   maxBatchBytes?: number;
 }
 
+export interface ScheduleEvent {
+  kind: 'event';
+  source: string;
+}
+
 export type EditableSchedule = ScheduleAt | ScheduleEvery | ScheduleCron;
-export type Schedule = EditableSchedule | ScheduleOnExit | ScheduleStream;
+export type Schedule = EditableSchedule | ScheduleOnExit | ScheduleStream | ScheduleEvent;
 
 export interface AgentTurnPayload {
   kind: 'agentTurn';
@@ -110,6 +115,10 @@ export type ScheduledTaskAdvancedFeature =
   | 'pacing'
   | 'trigger'
   | 'failure-alert'
+  | 'active-hours'
+  | 'idle-only'
+  | 'cyber-access-program'
+  | 'plugin-command'
   | 'delete-after-run'
   | 'advanced-delivery'
   | 'command-environment'

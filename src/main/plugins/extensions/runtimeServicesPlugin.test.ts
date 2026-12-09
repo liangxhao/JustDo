@@ -684,11 +684,11 @@ test('bounds failure lookup batches and returned error text', async () => {
 
 test('reports a native repeated-tool stop as a diagnostic without recovering it as a reply', async () => {
   const errorMessage =
-    'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.';
+    'OpenClaw stopped this turn: the model called read with the same arguments 20 times in a row. Send a new message to continue.';
   const message = {
     role: 'assistant',
     stopReason: 'error',
-    errorCode: 'openclaw_repeated_tool_error',
+    errorCode: 'tool_repeat_limit',
     errorMessage,
     content: [{ type: 'text', text: errorMessage }],
     __openclaw: { runId: 'run-1' },

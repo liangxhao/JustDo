@@ -86,7 +86,8 @@ function buildOpenClawGatewayBundleLauncherSource() {
     `_log('loading bundle (' + _elapsed() + ')');\n` +
     `import(bundleUrl).then(() => {\n` +
     `  _log('import ok (' + _elapsed() + ')');\n` +
-    `  if (!_keepAlive) _flushCache();\n` +
+    `  if (_keepAlive) clearInterval(_keepAlive);\n` +
+    `  else _flushCache();\n` +
     `}).catch((err) => {\n` +
     `  _log('import failed (' + _elapsed() + '): ' + (err.stack || err));\n` +
     `  process.exit(1);\n` +

@@ -44,7 +44,7 @@ describe('session storage service', () => {
     const { service, request } = fixture();
     expect(await service.getPolicy()).toEqual({
       success: true,
-      value: { enabled: false, afterDays: 30, revision: 'viewed-revision', applied: true },
+      value: { enabled: true, afterDays: 30, revision: 'viewed-revision', applied: true },
     });
     expect(request).toHaveBeenCalledTimes(1);
   });
@@ -176,7 +176,7 @@ describe('session storage service', () => {
     await saving;
   });
   it('does not run with disabled policy; enabled runs use empty params and keep native running state', async () => {
-    const disabled = fixture();
+    const disabled = fixture({ enabled: false });
     expect(await disabled.service.run()).toEqual({ success: false, code: 'disabled' });
     expect(disabled.request).not.toHaveBeenCalledWith('sessions.storage.run', {});
     const enabled = fixture({ enabled: true });

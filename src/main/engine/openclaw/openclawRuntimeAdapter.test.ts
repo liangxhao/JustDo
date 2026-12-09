@@ -1482,6 +1482,7 @@ test.each(['current', 'invalidated', 'late'] as const)(
       key: key(id), sessionId: `native-${id}`, rowMode: 'compact', archived: false,
     });
     const activeSession = { ...compactRow('active-goal'), goal };
+    const describedActiveSession = { ...activeSession, lifecycleRevision: 'active-goal-revision' };
     const supplementalPage = {
       sessions: [...ordinaryIds.map(compactRow), activeSession],
       hasMore: false,
@@ -1501,7 +1502,7 @@ test.each(['current', 'invalidated', 'late'] as const)(
       }
       if (method === 'sessions.describe') {
         if (params?.key === key('first-missing')) return firstDescribe;
-        if (params?.key === activeSession.key) return { session: activeSession };
+        if (params?.key === activeSession.key) return { session: describedActiveSession };
         return { session: null };
       }
       throw new Error(`unexpected method ${method}`);
@@ -1543,18 +1544,17 @@ test.each(['current', 'invalidated', 'late'] as const)(
       key('first-missing'),
       ...(pageState === 'current' ? [] : ordinaryIds.map(key)),
       activeSession.key,
-      activeSession.key,
       key('unlisted'),
     ]);
     expect(request.mock.calls.filter(([method, params]) => method === 'sessions.list' && params?.offset))
       .toHaveLength(1);
     expect(reconcile).toHaveBeenCalledExactlyOnceWith(
-      'active-goal', activeSession.key, expect.objectContaining({ id: goal.id }), activeSession,
+      'active-goal', activeSession.key, expect.objectContaining({ id: goal.id }), describedActiveSession,
     );
   },
 );
 
-test('restores a persisted completed execution instead of auto-running stale active metadata', async () => {
+test('preserves a persisted terminal latch with unknown Goal identity without rebinding it', async () => {
   const { store } = createEmptyStore();
   const adapter = new OpenClawRuntimeAdapter(store, {});
   store.setGoalExecutionSnapshot({
@@ -1577,29 +1577,101 @@ test('restores a persisted completed execution instead of auto-running stale act
     }
     throw new Error(`unexpected method ${method}`);
   });
-  const continueGoal = vi.fn();
   const restoreSnapshot = vi.fn();
   const internals = adapter as unknown as {
     gatewayClient: GatewayClientLike | null;
     gatewayClientGeneration: number;
     recoverActiveGoals: (generation: number) => Promise<void>;
     goalContinuationCoordinator: {
-      continue: typeof continueGoal;
       restoreSnapshot: typeof restoreSnapshot;
     };
   };
   internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request };
   internals.gatewayClientGeneration = 8;
-  internals.goalContinuationCoordinator.continue = continueGoal;
   internals.goalContinuationCoordinator.restoreSnapshot = restoreSnapshot;
 
   await internals.recoverActiveGoals(8);
 
-  expect(restoreSnapshot).toHaveBeenCalledWith(
-    expect.objectContaining({ phase: 'awaiting_confirmation' }),
-  );
-  expect(continueGoal).not.toHaveBeenCalled();
+  expect(restoreSnapshot).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  expect(adapter.getGoalExecution('session-1')).toMatchObject({
+    phase: 'awaiting_confirmation', identityPending: true,
+  });
 });
+
+test.each([
+  { scenario: 'a Goal created before Stop', age: -1, expected: 'unbound-stop' },
+  { scenario: 'a later Goal on the same native incarnation', expected: 'waiting' },
+  { scenario: 'a later Goal reported by a replaced incarnation', revision: 'replacement-revision', expected: 'unbound-stop' },
+  { scenario: 'a later Goal with its own exact native Stop', killed: true, expected: 'bound-stop' },
+  { scenario: 'a Goal created while the application was closed', startup: true, expected: 'bound-stop' },
+])(
+  'recovers $scenario after a desktop Stop with no Goal',
+  async ({ age = 1, revision = 'current-revision', killed, startup, expected }) => {
+    const { store } = createEmptyStore();
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    adapter.initialGatewayGoalRecoveryPending = Boolean(startup);
+    const session = {
+      key: 'agent:main:justdo:session-1',
+      sessionId: 'native-session-1',
+      lifecycleRevision: 'current-revision',
+      goal: { schemaVersion: 1, id: 'goal-1', objective: 'Ship', status: 'active', createdAt: 0 },
+    };
+    const request = vi.fn(async (method: string) => {
+      if (method === 'sessions.abort') return { ok: true, status: 'no-active-run' };
+      if (method === 'sessions.list') return { sessions: [session] };
+      if (method === 'sessions.describe') return { session: {
+        ...session, lifecycleRevision: revision,
+        ...(killed ? {
+          status: 'killed', abortedLastRun: true, lastRunId: 'stopped-native-run',
+          activeRunIds: [], endedAt: session.goal.createdAt + 1,
+          goalContinuation: { continuationTurns: 0, predecessor: {
+            sessionId: session.sessionId, lifecycleRevision: revision, goalId: session.goal.id,
+            runId: 'stopped-native-run', phase: 'end', executionSettled: true,
+          } },
+        } : {}),
+      } };
+      throw new Error(`unexpected method ${method}`);
+    });
+    const internals = adapter as unknown as {
+      gatewayClient: GatewayClientLike | null;
+      gatewayClientGeneration: number;
+      recoverActiveGoals: (generation: number) => Promise<void>;
+    };
+    internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request };
+    internals.gatewayClientGeneration = 4;
+
+    if (startup) {
+      store.setGoalExecutionSnapshot({
+        sessionId: 'session-1', phase: 'stopped', continuationCount: 0,
+        updatedAt: 10, identityPending: true,
+      });
+    } else {
+      await adapter.stopSession('session-1');
+    }
+    const stopped = adapter.getGoalExecution('session-1');
+    expect(stopped?.phase).toBe('stopped');
+    session.goal.createdAt = stopped!.updatedAt + age;
+    await internals.recoverActiveGoals(4);
+
+    if (expected === 'waiting') {
+      expect(adapter.getGoalExecution('session-1')).toMatchObject({ phase: 'waiting', goalId: 'goal-1' });
+      expect(store.getGoalExecutionSnapshot('session-1')).toBeNull();
+    } else if (expected === 'bound-stop') {
+      const boundStop = { phase: 'stopped', goalId: 'goal-1', identityPending: false };
+      expect(adapter.getGoalExecution('session-1')).toMatchObject(boundStop);
+      expect(store.getGoalExecutionSnapshot('session-1')).toMatchObject(boundStop);
+    } else {
+      expect(adapter.getGoalExecution('session-1')).toEqual(stopped);
+      expect(store.getGoalExecutionSnapshot('session-1')).toMatchObject({
+        phase: 'stopped', identityPending: true,
+      });
+    }
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...(startup ? [] : ['sessions.abort']), 'sessions.list', ...(age > 0 ? ['sessions.describe'] : []),
+    ]);
+  },
+);
 
 test('chat delta without run id is ignored while a turn is active', () => {
   const session = {
@@ -1729,7 +1801,7 @@ test.each([false, true])('holds a prepared desktop error until native classifica
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'sessions.describe') return { session: {
       key, sessionId: nativeSessionId, lifecycleRevision,
-      permissionMode: 'full', sessionRoot: process.cwd(), activeRunIds: [],
+      permissionMode: 'full', sessionRoot: process.cwd(), activeRunIds: [], lastRunId: runId,
     } };
     if (method === 'sessions.create') return createPreparedSessionReceipt(key);
     if (method === 'runtimeServices.executionFailure') return failure;
@@ -1754,6 +1826,7 @@ test.each([false, true])('holds a prepared desktop error until native classifica
       runId, sessionKey: key, sessionId: nativeSessionId, lifecycleGeneration: null,
       clientGeneration: internals.gatewayClientGeneration, agentSeq: 3,
       executionSettled: true, status: 'failed', endedAt: Date.now(),
+      ...(supported ? { observedFailureCode: 'context_overflow' } : {}),
     });
 
     await vi.advanceTimersByTimeAsync(6_000);
@@ -1766,7 +1839,7 @@ test.each([false, true])('holds a prepared desktop error until native classifica
     }));
     resolveFailure({ sessionKey: key, sessionId: nativeSessionId,
       lifecycleRevision, runId, identityMatched: true,
-      errorCode: supported ? 'openclaw_repeated_tool_error' : 'unregistered_error' });
+      errorCode: supported ? 'context_overflow' : 'tool_repeat_limit' });
     if (supported) {
       await vi.advanceTimersByTimeAsync(4_999);
       expect(adapter.getAutomaticErrorRetry(session.id)?.phase).toBe(AutomaticErrorRetryPhase.Checking);

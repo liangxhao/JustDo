@@ -21,7 +21,11 @@ import type {
   SkillWorkshopInventory,
   SkillWorkshopResult,
 } from '@shared/plugins/skillWorkshop';
-import { SkillWorkshopAction, SkillWorkshopActor } from '@shared/plugins/skillWorkshop';
+import {
+  SkillWorkshopAction,
+  SkillWorkshopActor,
+  SkillWorkshopMode,
+} from '@shared/plugins/skillWorkshop';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -336,7 +340,13 @@ function WorkshopDialog({
           <h2 id={titleId} className="text-lg font-semibold tracking-tight">
             {t('skillWorkshopTitle')}
           </h2>
-          <p className="mt-1 text-xs leading-5 text-secondary">{t('skillWorkshopIntro')}</p>
+          <p className="mt-1 text-xs leading-5 text-secondary">
+            {t(
+              inventory?.mode === SkillWorkshopMode.Propose
+                ? 'skillWorkshopProposeIntro'
+                : 'skillWorkshopIntro',
+            )}
+          </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button

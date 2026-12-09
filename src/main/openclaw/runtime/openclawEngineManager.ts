@@ -31,6 +31,7 @@ import { appendPluginPythonRuntimeToEnv } from '../../core/runtime/pluginPythonR
 import { applyPortableGitRuntimeEnv } from '../../core/runtime/portableGitRuntime';
 import { appendPythonRuntimeToEnv } from '../../core/runtime/pythonRuntime';
 import { syncLocalOpenClawExtensionsIntoRuntime } from '../../plugins/extensions';
+import { projectRetiredManagedHeartbeat } from '../config/agents/agentProjection';
 import { EngineStartupProgressTracker } from './engineStartupProgress';
 import { GATEWAY_RESTART_COMPLETION_TIMEOUT_MS, GatewayConfigReloadMonitor } from './gatewayConfigReloadMonitor';
 import {
@@ -1726,6 +1727,7 @@ export class OpenClawEngineManager extends EventEmitter {
       `  process.stderr.write('[openclaw-launcher] loading bundle via import(): ' + bundleUrl + '\\n');\n` +
       `  import(bundleUrl).then(() => {\n` +
       `    process.stderr.write('[openclaw-launcher] import(gateway-bundle.mjs) ok (' + (Date.now() - t0) + 'ms)\\n');\n` +
+      `    if (_keepAlive) clearInterval(_keepAlive);\n` +
       `    try { require('node:module').flushCompileCache(); } catch (_) {}\n` +
       `  }).catch((err) => {\n` +
       `    process.stderr.write('[openclaw-launcher] import(gateway-bundle.mjs) failed (' + (Date.now() - t0) + 'ms): ' + (err.stack || err) + '\\n');\n` +
@@ -1746,6 +1748,7 @@ export class OpenClawEngineManager extends EventEmitter {
       `    } catch (_) {}\n` +
       `    require('./dist/entry.js');\n` +
       `    process.stderr.write('[openclaw-launcher] require(entry.js) ok (' + (Date.now() - t0) + 'ms)\\n');\n` +
+      `    if (_keepAlive) clearInterval(_keepAlive);\n` +
       `    try { require('node:module').flushCompileCache(); } catch (_) {}\n` +
       `  } catch (err) {\n` +
       `    process.stderr.write('[openclaw-launcher] require(entry.js) failed (' + (Date.now() - t0) + 'ms): ' + err.message + '\\n');\n` +
@@ -1754,6 +1757,7 @@ export class OpenClawEngineManager extends EventEmitter {
       `    process.stderr.write('[openclaw-launcher] falling back to import(): ' + importUrl + '\\n');\n` +
       `    import(importUrl).then(() => {\n` +
       `      process.stderr.write('[openclaw-launcher] import() ok (' + (Date.now() - t0) + 'ms)\\n');\n` +
+      `      if (_keepAlive) clearInterval(_keepAlive);\n` +
       `    }).catch((err2) => {\n` +
       `      process.stderr.write('[openclaw-launcher] ERROR (' + (Date.now() - t0) + 'ms): ' + (err2.stack || err2) + '\\n');\n` +
       `      process.exit(1);\n` +
@@ -1990,8 +1994,9 @@ export class OpenClawEngineManager extends EventEmitter {
       if (!parsedConfig || typeof parsedConfig !== 'object' || Array.isArray(parsedConfig)) {
         return;
       }
-      let config = parsedConfig as Record<string, unknown>;
-      let changed = false;
+      const authored = parsedConfig as Record<string, unknown>;
+      let config = projectRetiredManagedHeartbeat(authored);
+      let changed = config !== authored;
       const gateway = config.gateway;
       const gatewayRecord =
         gateway && typeof gateway === 'object' && !Array.isArray(gateway)

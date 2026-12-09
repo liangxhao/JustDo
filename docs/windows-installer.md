@@ -1059,7 +1059,9 @@ Windows runtime archives use Zstandard level 19 with long-distance matching and
 a 64 MiB window. The installer's default decoder limit remains unchanged.
 Same-input, same-window release measurements compare size, decode time and
 memory: the higher level primarily costs build time. Complete resource extraction
-is measured separately before release. Python bytecode caches, original Control
+is measured separately before release. Packaging excludes the OpenClaw launcher’s
+root `.compile-cache` directory if a local verification run created it. Python
+bytecode caches, original Control
 UI resources and its native asset manifest remain intact. Packaging omits the
 Control UI's optional JavaScript/CSS `.gz` and `.br` representations; native
 negotiation falls back to the unchanged identity bytes over loopback. Requests
@@ -1087,9 +1089,9 @@ The native build recipe covers native preparation, patch, plugin and contract
 inputs. Host Vite/license compilation, installer configuration, final archive
 assembly and packaged-only verification belong to packaging, so changing those
 alone does not invalidate the prepared native runtime. The root package metadata
-is projected to `productName`, `openclaw`, `engines` and the OpenClaw npm pipeline
-scripts, including pre/post hooks; branding remains an input to the native terminal
-banner. The complete root lockfile is still checked conservatively: dependency
+is projected to `openclaw`, `engines` and the OpenClaw npm pipeline
+scripts, including pre/post hooks. The desktop application owns terminal branding.
+The complete root lockfile is still checked conservatively: dependency
 or lockfile changes can require rebuilding even when a host dependency changed.
 Changing this recipe once requires a pristine rebuild of older prepared runtimes;
 their existing proofs are never refreshed to bypass that requirement.

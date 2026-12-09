@@ -33,6 +33,12 @@ async function native(role, symbol) {
     entry.exports[symbol]
   ];
 }
+async function loadFixtureRuntimeConfig() {
+  const { captureRuntimeConfigAsyncReader } = await import(
+    pathToFileURL(path.join(runtimeRoot, 'dist/io-DiPqvxAO.mjs')).href
+  );
+  await captureRuntimeConfigAsyncReader()();
+}
 if (process.argv[3] === 'rebuild-skills-fixture') {
   const state = process.argv[4];
   Object.assign(process.env, {
@@ -43,8 +49,8 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
   });
   const bundled = process.argv[5];
   const installed = path.join(state, 'extensions/relocation-installed-skill');
-  const { r: resolvePluginSkillRoots } = await import(
-    pathToFileURL(path.join(runtimeRoot, 'dist/plugin-skills-CFNC_I3s.mjs')).href
+  const { o: resolvePluginSkillRoots } = await import(
+    pathToFileURL(path.join(runtimeRoot, 'dist/plugin-skills-BHWjeVFF.mjs')).href
   );
   const ids = ['relocation-bundled-skill', 'relocation-installed-skill'];
   const roots = resolvePluginSkillRoots({
@@ -70,7 +76,6 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
     OPENCLAW_CONFIG_PATH: configPath,
     OPENCLAW_NO_RESPAWN: '1',
   });
-  (await native('schemaContracts', 'prepareOpenClawDatabaseSchemaContracts'))();
   const installed = path.join(stateDir, 'extensions', installedSkillId);
   if (process.argv[3] === 'install-fixture-index') {
     const cfg = JSON.parse(await fs.readFile(configPath, 'utf8'));
@@ -83,8 +88,9 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
       [externalSkillId]: { source: 'path', sourcePath: originalInstalled, installPath: external, version: '1.0.0' },
     } });
   }
-  const read = await native('pluginRecords', 'readPersistedInstalledPluginIndexInstallRecords');
-  const records = read({ stateDir });
+  await loadFixtureRuntimeConfig();
+  const read = await native('pluginRecords', 'readPersistedInstalledPluginIndexInstallRecordsAsync');
+  const records = await read({ stateDir });
   assert.equal(records[installedSkillId].installPath, installed);
   assert.equal(records[installedSkillId].sourcePath, external);
   assert.equal(records[externalSkillId].installPath, external);
@@ -96,8 +102,8 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
   } else {
     assert.equal(await fs.realpath(peerLink), await fs.realpath(runtimeRoot));
   }
-  const { i: loadInstalledPluginIndex } = await import(pathToFileURL(
-    path.join(runtimeRoot, 'dist/installed-plugin-index-Do8faFKa.mjs')).href);
+  const { a: loadInstalledPluginIndex } = await import(pathToFileURL(
+    path.join(runtimeRoot, 'dist/installed-plugin-index-X_LwXQUa.mjs')).href);
   const cfg = createRequire(path.join(runtimeRoot, 'package.json'))('json5').parse(await fs.readFile(configPath, 'utf8'));
   const index = loadInstalledPluginIndex({ stateDir, config: cfg });
   assert.ok(index.plugins.some(plugin => plugin.pluginId === installedSkillId && plugin.rootDir === installed),
@@ -129,9 +135,9 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
       }),
     );
   }
-  (await native('schemaContracts', 'prepareOpenClawDatabaseSchemaContracts'))();
+  await loadFixtureRuntimeConfig();
   const accessor = await import(
-    pathToFileURL(path.join(runtimeRoot, 'dist/session-accessor-DHlzhHwY.mjs')).href
+    pathToFileURL(path.join(runtimeRoot, 'dist/session-accessor-C-tehOx2.mjs')).href
   );
   const scope = { agentId: 'main', sessionKey: syntheticSessionKey, env: process.env };
   if (process.argv[3] === 'fixture') {
@@ -157,6 +163,10 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
         event.message.content?.some(part => part.type === 'text' && part.text === syntheticMessage),
     ),
   );
+  const openCredentials = await native('clientCredentialCustody', 'openClientCredentialCustody');
+  const credentials = openCredentials(process.env, { readOnly: true, createIfMissing: false });
+  assert.ok(credentials, 'Native client credentials must be bound to the current shared database.');
+  credentials.close();
   await (
     await native('agentLifecycle', 'closeOpenClawAgentDatabasesAsync')
   )();
@@ -392,22 +402,25 @@ export { NativeDatabaseUpgradeRuntime } from ${JSON.stringify(path.join(reposito
         );
         const [command, parameters, settings] = args;
         const stagingModule = pathToFileURL(
-          path.join(runtimeRoot, 'dist/sqlite-snapshot-staging-DY9qNrgZ.mjs'),
+          path.join(runtimeRoot, 'dist/sqlite-snapshot-staging-DTFwFmvb.mjs'),
         ).href;
         // Probe-only metadata witness: root still prepends its real admission handshake first.
-        const diagnostic = `const __probeStaging=(await import(${JSON.stringify(stagingModule)})).m();
+        const diagnostic = `const __probeStaging=(await import(${JSON.stringify(stagingModule)})).d();
 const __probeFs=await import('node:fs');
 process.send({type:'storage-probe-scratch',pid:process.pid,cacheRoot:process.env.XDG_CACHE_HOME,stagingRoot:__probeStaging,
 volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
-        const workerSource = parameters[2].replace(
+        const fromStdin = parameters[1] === '-';
+        const workerSource = source => diagnostic + source.replace(
           "send({ type: 'failure', ...relocationNativeFailureDetails(",
           "send({ type: 'storage-probe-failure', message: String(failure?.message ?? cancelled.signal.reason).slice(0, 1000) }); send({ type: 'failure', ...relocationNativeFailureDetails(",
         );
-        const child = original(
-          command,
-          [...parameters.slice(0, 2), diagnostic + workerSource, ...parameters.slice(3)],
-          settings,
-        );
+        const child = original(command, fromStdin ? parameters : [
+          ...parameters.slice(0, 2), workerSource(parameters[2]), ...parameters.slice(3),
+        ], settings);
+        if (fromStdin) {
+          const end = child.stdin.end.bind(child.stdin);
+          child.stdin.end = source => end(workerSource(source));
+        }
         child.on('message', value => {
           if (value?.type === 'storage-probe-scratch') nativeScratchDiagnostics.push(value);
           if (value?.type === 'storage-probe-failure') console.error(value.message);
@@ -443,13 +456,14 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
         sources.push(source);
         return source;
       },
-      prepareTarget: async (root, destination, signal, trackedSpawn, relocationPlugins) => {
+      prepareTarget: async (root, destination, signal, trackedSpawn, relocationPlan) => {
         snapshotVolume = (await fs.stat(transferDirectories[0], { bigint: true })).dev.toString();
         assert.equal(snapshotVolume, targetVolume);
         snapshotFiles = (await fs.readdir(transferDirectories[0])).filter(name =>
           name.endsWith('.sqlite'),
         ).length;
-        assert.ok(snapshotFiles >= 3);
+        assert.ok(snapshotFiles >= 4);
+        assert.ok(relocationPlan?.sourceSharedFile);
         const targetState = path.join(destination, 'openclaw/state');
         const target = new NativeDatabaseUpgradeRuntime({
           getRuntimeRoot: () => root,
@@ -458,7 +472,7 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
           gatewayStopped: () => true,
           admit,
           spawn: observeSpawn(trackedSpawn),
-          relocationPlugins,
+          relocationPlan,
         });
         targets.push(target);
         const abort = () => {
@@ -567,6 +581,7 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
       nativeScratchDiagnostics,
       nativeScratchOnTargetVolume: true,
       publicNativeSyntheticHistoryReadback: true,
+      nativeClientCredentialsVerified: true,
       oldOpenClawRemoved: true,
       pluginMetadataPreserved: pluginFixtures,
       generatedSkillLinksRebuilt: pluginFixtures,

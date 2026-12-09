@@ -68,7 +68,6 @@ try {
   };
   closeAgents = await native('agentLifecycle', 'closeOpenClawAgentDatabasesAsync');
   closeState = await native('stateLifecycle', 'closeOpenClawStateDatabaseAsync');
-  (await native('schemaContracts', 'prepareOpenClawDatabaseSchemaContracts'))();
   const lock = await native('maintenanceLock', 'withDoctorSqliteMaintenanceLock');
   const readScope = await native('readScope', 'withSqliteReadOnlyWorkerScope');
   await readScope(async () => lock({ env: process.env, operation: 'data directory relocation', run: async authority => {
@@ -80,10 +79,19 @@ try {
     assert.deepEqual(discovery?.failures ?? [], [], 'Source native inventory is incomplete.');
     assert.deepEqual(discovery?.unverifiedTargets ?? [], [], 'Source native inventory has an unknown owner.');
     const statePath = (await native('paths', 'resolveOpenClawStateSqlitePath'))(process.env);
+    const credentialsPath = (await native('clientCredentialPaths', 'resolveClientCredentialStorePath'))(process.env);
     const quarantinePath = (await native('storagePaths', 'resolveQuarantineStorePath'))(process.env);
     assert.ok(fs.existsSync(statePath) || !(discovery?.targets ?? []).length, 'Agent history exists without native shared state.');
+    const readIdentity = await native('clientCredentialIdentity', 'readClientCredentialFileIdentity');
+    const credentialFile = readIdentity(credentialsPath);
+    const sourceSharedFile = credentialFile ? readIdentity(statePath) : null;
+    const credentialGeneration = () => {
+      const stat = fs.statSync(credentialsPath, { bigint: true, throwIfNoEntry: false });
+      return stat ? [String(stat.mtimeNs), String(stat.size)] : null;
+    };
+    const capturedCredentialGeneration = credentialGeneration();
     const files = [...new Set([...(discovery?.targets ?? []).map(row => row.path),
-      ...[statePath, quarantinePath].filter(file => fs.existsSync(file))])];
+      ...[statePath, quarantinePath, credentialsPath].filter(file => fs.existsSync(file))])];
     const identities = files.map(file => {
       relativeOwned(file);
       const real = fs.realpathSync.native(file);
@@ -94,6 +102,8 @@ try {
     });
     const assertSources = () => {
       current(); authority.assertCurrent(); assertConfig();
+      assert.deepEqual(credentialGeneration(), capturedCredentialGeneration,
+        'Native client credentials changed during relocation.');
       for (const row of identities) {
         const stat = fs.lstatSync(row.file, { bigint: true });
         assert.ok(stat.isFile() && stat.nlink === 1n && stat.dev === row.dev && stat.ino === row.ino &&
@@ -111,7 +121,7 @@ try {
         assertHeld();
         const target = path.join(snapshotDir, String(index) + '.sqlite');
         const saved = await snapshot({ sourcePath: file, targetPath: target, preserveRowIds: true,
-          transform: sanitizer, beforePublish: assertHeld });
+          ...(file === credentialsPath ? {} : { transform: sanitizer }), beforePublish: assertHeld });
         assertHeld();
         assert.equal(saved.path, target);
         replacements[relativeOwned(file)] = target;
@@ -126,6 +136,7 @@ try {
       plugins.assertLinks();
       send({ type: 'held', identity: { runtimeBuildId: identity.runtimeBuildId },
         replaceFiles: replacements, excludeRelativePaths: excluded,
+        ...(sourceSharedFile ? { sourceSharedFile } : {}),
         managedPlugins: { paths: plugins.paths, peers: plugins.peers } });
       await new Promise((resolve, reject) => {
         const timer = setInterval(() => {

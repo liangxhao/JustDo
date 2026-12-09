@@ -10,6 +10,8 @@ const repoRoot = process.cwd();
 const runtimeRoot =
   process.env.SPEECH_TEST_RUNTIME_ROOT ?? path.join(repoRoot, 'vendor/openclaw-runtime/current');
 const prepared = existsSync(path.join(runtimeRoot, 'dist/plugin-sdk/tts-runtime.js'));
+// The cold native probe includes provider registration, schema checks, and the full wire suite.
+const probeTimeoutMs = 90_000;
 if (process.env.SPEECH_TEST_RUNTIME_ROOT && !prepared)
   throw new Error('Invalid supplied speech SDK runtime.');
 
@@ -36,10 +38,13 @@ describe.skipIf(!prepared)('locked native speech SDK contract', () => {
       const { stdout } = await promisify(execFile)(
         process.execPath,
         [path.join(import.meta.dirname, 'native-sdk-contract.mjs'), repoRoot, runtimeRoot, fixture],
-        { cwd: repoRoot, env, timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true },
+        { cwd: repoRoot, env, timeout: probeTimeoutMs, maxBuffer: 1024 * 1024, windowsHide: true },
       );
+      const expectedVersion = JSON.parse(
+        await fs.readFile(path.join(repoRoot, 'package.json'), 'utf8'),
+      ).openclaw.version.replace(/^v/u, '');
       expect(JSON.parse(stdout)).toEqual({
-        nativeVersion: '2026.10.7',
+        nativeVersion: expectedVersion,
         fullConfigSchemaAndLegacyAdmission: true,
         rejectsRetiredPreferencesConfig: true,
         toolPreferencesFromEnvironment: true,
@@ -75,5 +80,5 @@ describe.skipIf(!prepared)('locked native speech SDK contract', () => {
     } finally {
       await fs.rm(fixture, { recursive: true, force: true });
     }
-  }, 35_000);
+  }, probeTimeoutMs + 10_000);
 });

@@ -222,6 +222,24 @@ describe('mapGatewayJob', () => {
     });
   });
 
+  test('projects a plugin event schedule without exposing its options to the renderer', () => {
+    const job = mapGatewayJob({
+      id: 'event-job',
+      name: 'Plugin event',
+      enabled: true,
+      schedule: { kind: 'event', source: 'source.changed', options: { filter: 'internal' } },
+      sessionTarget: 'isolated',
+      wakeMode: 'now',
+      payload: { kind: 'agentTurn', message: 'Summarize the change' },
+      state: {},
+      createdAtMs: 1_700_000_000_000,
+      updatedAtMs: 1_700_000_100_000,
+    });
+
+    expect(job.management).toBe('advanced');
+    expect(job.schedule).toEqual({ kind: 'event', source: 'source.changed' });
+  });
+
   test('uses displayName and keeps legacy heartbeat jobs system-managed', () => {
     const job = mapGatewayJob({
       id: 'heartbeat-main',
@@ -1140,6 +1158,52 @@ describe('native automation configuration and diagnostic projections', () => {
     ...input, id: 'report-task', state: {}, deleteAfterRun: false,
     createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000,
   };
+
+  test.each([
+    ['active-hours', { activeHours: { start: '09:00', end: '17:00' } }],
+    ['idle-only', { idleOnly: true }],
+    ['cyber-access-program', { cyberAccessProgram: 'daybreak_blue' }],
+    ['advanced-delivery', { delivery: { mode: 'announce', target: 'owner' } }],
+    ['advanced-delivery', { delivery: { mode: 'announce', directPolicy: 'block' } }],
+  ] as const)('keeps native %s outside the ordinary editor without blocking enable or run', async (feature, fields) => {
+    const nativeJob = { ...job, ...fields, configRevision: 'native-revision' };
+    const request = vi.fn(async (method: string) => {
+      if (method === 'cron.get' || method === 'cron.update') return nativeJob;
+      if (method === 'cron.run') return { enqueued: true, runId: 'native-run' };
+      throw new Error('Unexpected method: ' + method);
+    });
+    const service = new CronJobService({ getGatewayClient: () => ({ request }) as never, ensureGatewayReady: vi.fn() });
+
+    expect(await service.getJob(job.id)).toMatchObject({ management: 'advanced', advancedFeatures: [feature] });
+    await expect(service.updateJob(job.id, { name: 'Rename through ordinary editor' }))
+      .rejects.toThrow('read-only');
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['cron.get', 'cron.get']);
+    await expect(service.toggleJob(job.id, false)).resolves.toMatchObject({ management: 'advanced' });
+    await expect(service.runJob(job.id)).resolves.toEqual({ enqueued: true, runId: 'native-run' });
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      'cron.get', 'cron.get', 'cron.get', 'cron.update', 'cron.get', 'cron.run',
+    ]);
+  });
+
+  test('does not treat a native plugin command placeholder as an editable agent prompt or grant a permission override', async () => {
+    const nativeJob = {
+      ...job, configRevision: 'native-revision',
+      payloadSource: { kind: 'pluginCommand' as const, pluginId: 'workboard', command: 'scheduled-command' },
+      payload: { kind: 'agentTurn' as const, message: '<native plugin command placeholder>' },
+    };
+    const request = vi.fn().mockResolvedValue(nativeJob);
+    const service = new CronJobService({ getGatewayClient: () => ({ request }) as never, ensureGatewayReady: vi.fn() });
+
+    const projected = await service.getJob(job.id);
+    expect(projected).toMatchObject({
+      management: 'advanced', advancedFeatures: ['plugin-command'], payload: { kind: 'agentTurn', message: '' },
+    });
+    expect(projected?.canSetExecutionPermission).toBeUndefined();
+    await expect(service.updateJob(job.id, {
+      executionPermission: { mode: 'full', expectedConfigRevision: 'native-revision' },
+    })).rejects.toThrow('does not support this execution permission edit');
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['cron.get', 'cron.get']);
+  });
 
   test('clears only requested payload overrides and preserves false and empty fallback lists', async () => {
     const request = vi.fn(async (method: string) => {

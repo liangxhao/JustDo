@@ -720,21 +720,21 @@ describe('quiet foreground run recovery', () => {
 });
 
 describe('native run progress through the chat controller', () => {
+  const armedChild = { childSessionKey: 'agent:main:subagent:child', runId: 'child-run', state: 'running', wakeArmed: true };
+  const childYield = { status: 'yielded', pendingChildren: [armedChild] };
+
   test.each([
-    { version: '2026.10.7', args: {}, status: 'yielded', subtasks: true },
-    { version: '2026.10.7', args: {}, status: 'yielded', codex: true, subtasks: true },
-    { version: '2026.10.7', args: {}, status: 'yielded', codex: true, finalOnly: true, subtasks: true },
-    { version: '2026.10.7', args: { waitFor: 'message' }, status: 'yielded', subtasks: false },
-    { version: '2026.10.7', status: 'yielded', subtasks: false },
-    { version: '2026.11.10', args: {}, status: 'yielded', subtasks: false },
+    { args: {}, status: 'yielded', subtasks: false },
+    { args: { waitFor: 'message' }, status: 'yielded', subtasks: false },
+    { status: 'yielded', child: armedChild, subtasks: true },
+    { status: 'yielded', child: armedChild, codex: true, finalOnly: true, subtasks: true },
     { status: 'already_pending', child: { state: 'completing', wakeArmed: true }, subtasks: true },
     { status: 'already_pending', child: { state: 'running', wakeArmed: true }, codex: true, subtasks: true },
     { status: 'already_pending', child: { state: 'running', wakeArmed: false }, subtasks: false },
     { status: 'already_pending', child: { state: 'paused', wakeArmed: true }, subtasks: false },
   ])('labels an admitted continuation using its native wait evidence (%j)', ({
-    version, args, status, child, codex, finalOnly, subtasks,
+    args, status, child, codex, finalOnly, subtasks,
   }) => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version } };
     const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
     emit('tool', { ...tool, phase: 'start', args });
     const details = {
@@ -768,8 +768,7 @@ describe('native run progress through the chat controller', () => {
     expect(label()).toBe('coworkWorkingStarting');
   });
 
-  test('clarifies a yield when complete native arguments arrive after its result', () => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
+  test('does not infer a child wait from native arguments that arrive after a generic yield', () => {
     const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
     emit('tool', { ...tool, phase: 'result', result: { details: { status: 'yielded' } } }, { seq: 3 });
     const activityBeforeStart = controller.state.runActivity;
@@ -779,13 +778,10 @@ describe('native run progress through the chat controller', () => {
     vi.setSystemTime(2_000);
     emit('tool', { ...tool, phase: 'start', args: {} }, { seq: 2 });
 
-    expect(controller.state.runActivity).toEqual({
-      ...activityBeforeStart, continuation: { toolCallId: 'yield-call', waitingForSubtasks: true },
-    });
+    expect(controller.state.runActivity).toEqual(activityBeforeStart);
   });
 
   test('uses an exact late history result to clarify a pause without moving its activity clock', () => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
     emit('tool', { phase: 'start', toolCallId: 'yield-call', name: 'sessions_yield', args: {} });
     emit('lifecycle', {
       phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
@@ -801,7 +797,7 @@ describe('native run progress through the chat controller', () => {
       message: {
         role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'yield-call', timestamp: 1_100,
         __openclaw: { id: 'yield-result', seq: 1, runId: 'run-progress' },
-        content: [{ type: 'text', text: '{"status":"yielded"}' }],
+        content: [{ type: 'text', text: JSON.stringify(childYield) }],
       },
     } });
 
@@ -811,12 +807,11 @@ describe('native run progress through the chat controller', () => {
   });
 
   test.each([
-    { arguments: '{}', resultRunId: 'run-progress', status: 'yielded', waitsForSubtasks: true },
-    { arguments: '{"waitFor":"message"}', resultRunId: 'run-progress', status: 'yielded', waitsForSubtasks: false },
-    { arguments: '{}', resultRunId: 'other-run', status: 'yielded', waitsForSubtasks: false },
-    { arguments: '{}', resultRunId: 'run-progress', status: 'already_pending', waitsForSubtasks: false },
+    { resultRunId: 'run-progress', result: childYield, waitsForSubtasks: true },
+    { resultRunId: 'run-progress', result: { status: 'yielded' }, waitsForSubtasks: false },
+    { resultRunId: 'other-run', result: childYield, waitsForSubtasks: false },
+    { resultRunId: 'run-progress', result: { ...childYield, status: 'already_pending' }, waitsForSubtasks: false },
   ])('recovers the wait after losing the Yield tool frames (%j)', async fixture => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
     const spawn = { toolCallId: 'spawn-call', name: 'sessions_spawn' };
     emit('tool', { ...spawn, phase: 'start' });
     emit('tool', { ...spawn, phase: 'result', result: { details: { status: 'accepted' } } });
@@ -833,15 +828,12 @@ describe('native run progress through the chat controller', () => {
       messages: [
         {
           role: 'assistant', timestamp: 1_200, __openclaw: { id: 'yield-start', seq: 1, runId: 'run-progress' },
-          content: [{ type: 'toolCall', id: 'missing-yield', name: 'sessions_yield', arguments: fixture.arguments }],
+          content: [{ type: 'toolCall', id: 'missing-yield', name: 'sessions_yield', arguments: {} }],
         },
         {
           role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'missing-yield', timestamp: 1_400,
           __openclaw: { id: 'yield-result', seq: 2, runId: fixture.resultRunId },
-          content: [{ type: 'text', text: JSON.stringify({
-            status: fixture.status,
-            ...(fixture.status === 'already_pending' ? { pendingChildren: [{ state: 'running', wakeArmed: true }] } : {}),
-          }) }],
+          content: [{ type: 'text', text: JSON.stringify(fixture.result) }],
         },
       ],
     });
@@ -855,7 +847,6 @@ describe('native run progress through the chat controller', () => {
   });
 
   test('clarifies a retained pause when late committed Tool evidence follows a visible reply', async () => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
     emit('lifecycle', {
       phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
     });
@@ -880,7 +871,7 @@ describe('native run progress through the chat controller', () => {
     };
     const receipt = {
       role: 'toolResult', toolName: 'sessions_yield', toolCallId: 'yield-call', timestamp: 1_200,
-      __openclaw: { id: 'result', seq: 2, runId }, content: [{ type: 'text', text: '{"status":"yielded"}' }],
+      __openclaw: { id: 'result', seq: 2, runId }, content: [{ type: 'text', text: JSON.stringify(childYield) }],
     };
     controller.state.client!.request = vi.fn().mockResolvedValue({
       sessionId: 'physical-session',
@@ -897,7 +888,6 @@ describe('native run progress through the chat controller', () => {
   });
 
   test('uses a delayed native tool frame to clarify the current pause', () => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
     const tool = { toolCallId: 'yield-call', name: 'sessions_yield' };
     emit('tool', { ...tool, phase: 'start', args: {} });
     emit('lifecycle', {
@@ -909,7 +899,7 @@ describe('native run progress through the chat controller', () => {
 
     handle({ event: 'session.tool', payload: {
       sessionKey, sessionId: 'physical-session', runId: 'run-progress', lifecycleGeneration: 'generation-current',
-      seq: 3, ts: Date.now(), stream: 'tool', data: { ...tool, phase: 'result', result: { details: { status: 'yielded' } } },
+      seq: 3, ts: Date.now(), stream: 'tool', data: { ...tool, phase: 'result', result: { details: childYield } },
     } });
 
     expect(controller.state.runActivity).toEqual({
@@ -972,7 +962,6 @@ describe('native run progress through the chat controller', () => {
   });
 
   test('keeps the generic pause label when only an unowned result with the same call ID has output', async () => {
-    controller.state.hello = { type: 'hello-ok', protocol: 4, server: { version: '2026.10.7' } };
     emit('tool', { phase: 'start', toolCallId: 'yield-call', name: 'sessions_yield', args: {} });
     emit('lifecycle', {
       phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn', executionSettled: true,
@@ -984,13 +973,13 @@ describe('native run progress through the chat controller', () => {
       sessionInfo: { key: sessionKey, sessionId: 'physical-session', hasActiveRun: true, activeRunIds: ['run-progress'] },
       messages: [
         { ...tool, __openclaw: { id: 'exact', seq: 1, runId: 'run-progress' }, content: [] },
-        { ...tool, __openclaw: { id: 'legacy', seq: 2 }, content: [{ type: 'text', text: '{"status":"yielded"}' }] },
+        { ...tool, __openclaw: { id: 'unowned', seq: 2 }, content: [{ type: 'text', text: JSON.stringify(childYield) }] },
       ],
     });
 
     await controller.loadHistory();
 
-    expect(controller.state.transcript.activeTurn?.toolById.get('yield-call')?.output).toBe('{"status":"yielded"}');
+    expect(controller.state.transcript.activeTurn?.toolById.get('yield-call')?.output).toBe(JSON.stringify(childYield));
     expect(controller.state.runActivity).toBe(activityBeforeResult);
   });
 

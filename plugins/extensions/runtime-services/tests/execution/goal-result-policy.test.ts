@@ -18,18 +18,6 @@ const response = () => ({ session: {
   goalContinuation: { lastAccepted: { runId: context.runId, goalId: goal.id, predecessorRunId: 'predecessor', continuationTurns: 1, acceptedAt: 3 } },
 } });
 const direct = () => ({ toolCallId: 'call', toolName: 'update_goal', args: { status: 'complete', note: goal.note }, result: jsonResult(payload()) });
-function nested() {
-  const inner = jsonResult(payload());
-  const tool = { id: 'openclaw:core:update_goal', source: 'openclaw', sourceName: 'core', name: 'update_goal', label: 'Update Goal', description: 'Native tool', input: '{ status: string }' };
-  return {
-    toolCallId: 'outer-call', toolName: 'tool_call', args: { id: tool.id, args: { status: 'complete', note: goal.note } },
-    result: {
-      ...jsonResult({ tool: { id: tool.id, name: tool.name, source: tool.source }, result: inner }),
-      details: { tool, result: inner },
-    },
-  };
-}
-
 function fixture() {
   const ambient = new AsyncLocalStorage<string>();
   const controller = new AbortController();
@@ -62,7 +50,7 @@ function fixture() {
 
 test('registers a narrowly scoped native result policy without a global admission hook', () => {
   expect(fixture().register).toHaveBeenCalledWith(expect.any(Function), {
-    runtimes: ['openclaw'], matcher: ['update_goal', 'finish_goal_turn', 'tool_call'],
+    runtimes: ['openclaw'], matcher: ['update_goal', 'finish_goal_turn'],
   });
 });
 
@@ -74,7 +62,7 @@ test('changes only nextAction after an exact native automatic completion and pre
   const result = await f.run(event);
   const details = result?.result.details as ReturnType<typeof payload>;
   expect(details.nextAction).toContain('finish_goal_turn');
-  expect(details.nextAction).toContain('separate tool_call');
+  expect(details.nextAction).toContain('call finish_goal_turn directly');
   expect(details.nextAction).toContain('If a requested result has not been delivered');
   expect(details).toEqual({ ...payload(), nextAction: expect.any(String) });
   expect(result?.result).toEqual({ ...event.result, details, content: [{ type: 'text', text: JSON.stringify(details, null, 2) }] });
@@ -89,20 +77,11 @@ test('a successful update alone never authorizes termination before the model ch
   expect(output?.result.details).toMatchObject({ status: 'updated', goal });
 });
 
-test('updates both native Tool Search envelope copies while preserving all catalog and Goal fields', async () => {
+test('does not reread the session for already reconciled Goal guidance', async () => {
   const f = fixture();
-  const event = nested();
-  const before = structuredClone(event);
-  const output = await f.run(event as unknown as ReturnType<typeof direct>);
-  const details = output?.result.details as typeof event.result.details;
-  const model = JSON.parse((output!.result.content[0] as { text: string }).text);
-  const inner = details.result.details as ReturnType<typeof payload>;
-  expect(inner.nextAction).toContain('finish_goal_turn');
-  expect(details.tool).toEqual(event.result.details.tool);
-  expect(inner).toEqual({ ...payload(), nextAction: expect.any(String) });
-  expect(JSON.parse((details.result.content[0] as { text: string }).text)).toEqual(inner);
-  expect(model).toEqual({ tool: { id: details.tool.id, name: details.tool.name, source: details.tool.source }, result: details.result });
-  expect(event).toEqual(before);
+  const revised = (await f.run())!.result;
+  expect(await f.run({ ...direct(), result: revised })).toBeUndefined();
+  expect(f.request).toHaveBeenCalledOnce();
 });
 
 test.each(['blocked', 'error', 'failed-tool', 'wrong-args', 'mismatched-content'])(
@@ -137,17 +116,12 @@ test.each(['missing-receipt', 'other-run', 'other-goal', 'reset', 'wrong-agent',
   },
 );
 
-test.each(['foreign-tool', 'foreign-source', 'missing-owner', 'mismatched-envelope', 'arbitrary-guest'])(
-  'preserves %s wrappers without inspecting arbitrary nested output', async change => {
+test.each(['dispatch_action', 'exec', 'other_plugin_tool'])(
+  'does not handle %s results even when their payload imitates Goal output', async toolName => {
     const f = fixture();
-    const event = nested();
-    if (change === 'foreign-tool') event.result.details.tool.id = 'openclaw:other:update_goal';
-    else if (change === 'foreign-source') event.result.details.tool.source = 'mcp';
-    else if (change === 'missing-owner') delete (event.result.details.tool as Partial<typeof event.result.details.tool>).sourceName;
-    else if (change === 'mismatched-envelope') event.result.content = [{ type: 'text', text: JSON.stringify({ tool: event.result.details.tool, result: jsonResult({ ...payload(), goal: { ...goal, id: 'other' } }) }) }];
-    else event.toolName = 'exec';
+    const event = { ...direct(), toolName };
     const before = structuredClone(event);
-    expect(await f.run(event as unknown as ReturnType<typeof direct>)).toBeUndefined();
+    expect(await f.run(event)).toBeUndefined();
     expect(f.request).not.toHaveBeenCalled();
     expect(event).toEqual(before);
   },

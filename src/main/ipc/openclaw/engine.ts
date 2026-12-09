@@ -690,12 +690,10 @@ export const registerOpenClawEngineHandlers = ({
       const response = await requestGateway<{ worktrees: ManagedWorktree[] }>('worktrees.list', {});
       const record = response.worktrees.find(item => item.id === targetId);
       if (!record) throw new Error('Worktree not found. Refresh the list.');
-      const store = getCoworkStore();
       if (
-        store.listSessions().some(summary => {
-          const session = store.getSession(summary.id);
-          return session && isWorkspacePathWithin(session.cwd, record.path);
-        })
+        getCoworkStore().listSessionDirectory().some(
+          ({ cwd }) => cwd !== undefined && isWorkspacePathWithin(cwd, record.path),
+        )
       ) {
         throw new Error('Delete the linked conversation before removing this worktree.');
       }

@@ -10,6 +10,7 @@ import type { NativeMcpDataBinding } from '../../plugins/data/nativeMcpData';
 import {
   hasPackageMcpSuspension, nativeMcpDataDirectory, ownedNativeMcpDataServerNames, publishNativeMcpDataReceipt, suspendNativeMcpDataServers,
 } from '../../plugins/data/nativeMcpData';
+import type { NativeMcpDataDiscovery } from '../../plugins/mcp/extensionMcpDiscovery';
 import { OpenClawConfigSyncService } from './openclawConfigSyncService';
 
 const roots: string[] = [];
@@ -53,7 +54,7 @@ function fixture({ offline = false, unavailable = false } = {}) {
     return { valid: true, configRevisionHash: revision, appliedConfigHash: revision, sourceConfig: projection };
   });
   const client = offline || unavailable ? null : { request };
-  const discover = vi.fn<() => Promise<readonly NativeMcpDataBinding[]>>(async () => [binding]);
+  const discover = vi.fn<() => Promise<NativeMcpDataDiscovery>>(async () => ({ bindings: [binding] }));
   const discoverPackageServers = vi.fn(async () => [
     { name: 'workbench', owner: 'plain-extension' },
     { name: 'independent', owner: 'plain-extension' },
@@ -100,7 +101,7 @@ function fixture({ offline = false, unavailable = false } = {}) {
 
 it.skipIf(process.platform !== 'win32')('pauses a plain package launch and preserves the operator override', async () => {
   const f = fixture();
-  f.discover.mockResolvedValue([]);
+  f.discover.mockResolvedValue({ bindings: [] });
   const installPath = path.join(f.state, 'extensions', 'plain-extension');
   const owners = ['plain-extension'];
   const first = { installPath, suspensionId: 'prior-attempt' };
@@ -245,7 +246,7 @@ it('preserves an edited connection and withdraws an owned suspension when its pl
 
   f.write(original);
   await expect(suspend()).resolves.toBe(true);
-  f.discover.mockResolvedValue([]);
+  f.discover.mockResolvedValue({ bindings: [] });
   await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(true);
   expect(f.read().mcp.servers).toEqual(f.original.mcp.servers);
   f.expectNoRuntimeMutation();
@@ -274,7 +275,7 @@ it('applies the owned data directory online and withdraws the same projection af
   const disabled = f.read();
   disabled.plugins.entries[binding.pluginId].enabled = false;
   f.write(disabled);
-  f.discover.mockResolvedValue([]);
+  f.discover.mockResolvedValue({ bindings: [] });
   await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(true);
   expect(f.read().mcp).toEqual(f.original.mcp);
   expect(f.read().plugins.entries[binding.pluginId]).toEqual({ enabled: false, config: {} });
@@ -284,7 +285,7 @@ it('applies the owned data directory online and withdraws the same projection af
 
 it('does not touch configuration or Gateway for a catalog without managed data', async () => {
   const f = fixture({ unavailable: true });
-  f.discover.mockResolvedValue([]);
+  f.discover.mockResolvedValue({ bindings: [] });
 
   await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(false);
   expect(f.read()).toEqual(f.original);
@@ -317,7 +318,7 @@ it('preserves an operator-modified server and removes only matching generated se
   const modified = f.read();
   modified.mcp.servers.documents.args = ['edited.cjs'];
   f.write(modified);
-  f.discover.mockResolvedValue([]);
+  f.discover.mockResolvedValue({ bindings: [] });
 
   await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(true);
   expect(f.read().mcp.servers.documents).toEqual(modified.mcp.servers.documents);
@@ -345,7 +346,7 @@ it('leaves a newer configuration untouched if the source changes during discover
   const newest = { ...f.original, logging: { level: 'debug' } };
   f.discover.mockImplementationOnce(async () => {
     f.write(newest);
-    return [binding];
+    return { bindings: [binding] };
   });
 
   await expect(f.service.syncNativeMcpDataAfterMutation()).rejects.toThrow('could not be confirmed');

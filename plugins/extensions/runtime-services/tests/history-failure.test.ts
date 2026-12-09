@@ -3,17 +3,17 @@ import { expect, test } from 'vitest';
 import { isEmptyFailureSourceContent, projectFailurePartialContent } from '../history-failure';
 
 const diagnostic =
-  'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.';
+  'OpenClaw stopped this turn: the model called read with the same arguments 20 times in a row. Send a new message to continue.';
 const nativeFailure = {
   role: 'assistant',
   stopReason: 'error',
-  errorCode: 'openclaw_repeated_tool_error',
+  errorCode: 'tool_repeat_limit',
   errorMessage: diagnostic,
   content: [{ type: 'text', text: diagnostic }],
   __openclaw: { runId: 'run-1' },
 };
 
-test('keeps a native repeated-tool terminal diagnostic out of recovered reply content', () => {
+test('keeps the native repeat-limit diagnostic out of recovered reply content', () => {
   const source = structuredClone(nativeFailure);
   expect(isEmptyFailureSourceContent(source)).toBe(true);
   expect(projectFailurePartialContent(source, value => value)).toBeUndefined();

@@ -26,7 +26,7 @@ type NativeTitleRow = {
 interface SessionTitleDependencies {
   getStore: () => Pick<CoworkStore, 'getSession' | 'updateSession'>;
   getGateway: () => SessionTitleGateway | null;
-  generateTitle: (userInput: string, sessionId: string) => Promise<string>;
+  generateTitle: (userInput: string, nativeSessionId: string) => Promise<string>;
   onChanged: () => void;
 }
 
@@ -178,11 +178,12 @@ export function createSessionTitleOperations(deps: SessionTitleDependencies) {
         if (
           target.nativeSessionId !== nativeTarget.nativeSessionId ||
           target.lifecycleRevision !== nativeTarget.lifecycleRevision ||
-          generations.get(sessionId) !== token
+          generations.get(sessionId) !== token ||
+          !current(session, expectedTitle)
         )
           return null;
         const displayName = normalizeSessionDisplayName(
-          await deps.generateTitle(userInput, sessionId),
+          await deps.generateTitle(userInput, target.nativeSessionId),
         );
         if (!displayName) return null;
         return await enqueue(sessionId, () =>

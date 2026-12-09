@@ -243,16 +243,15 @@ async function transcriptionWire() {
     acknowledge(peer, frame);
     if (frame.type === 'input_audio_buffer.commit') {
       void peer.send({
-        type: 'input_audio_buffer.committed',
-        item_id: 'second',
-        previous_item_id: 'first',
-      });
-      void peer.send({
         type: 'conversation.item.input_audio_transcription.completed',
         item_id: 'second',
         transcript: 'Stopped final',
       });
-      peer.socket.close(1000, 'final delivered');
+      void peer.send({
+        type: 'input_audio_buffer.committed',
+        item_id: 'second',
+        previous_item_id: 'first',
+      });
     }
   });
   const events = channel('transcription callback');
@@ -572,6 +571,10 @@ async function voiceWire() {
       transcript: 'Spoken question',
     });
     await peer.send({ type: 'response.created', response: { id: 'reply-1' } });
+    await peer.send({
+      type: 'error',
+      error: { code: 'conversation_already_has_active_response', message: 'Turn already active' },
+    });
     await peer.send({ type: 'response.output_audio_transcript.delta', delta: 'Reply ' });
     await peer.send({ type: 'response.output_audio_transcript.delta', delta: 'from fake' });
     await peer.send({
@@ -589,6 +592,7 @@ async function voiceWire() {
       response: { id: 'reply-1', status: 'completed', output: [] },
     });
     await events.wait(event => event.kind === 'response-done');
+    assert.equal(events.values.some(event => event.kind === 'error'), false);
     assert.deepEqual(
       events.values.filter(event => event.kind === 'transcript'),
       [

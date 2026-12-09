@@ -83,26 +83,19 @@ test.skipIf(!available)('model requests reuse their SDK binding but read each fr
       import fs from 'node:fs';
       import { registerHooks } from 'node:module';
       import path from 'node:path';
-      import vm from 'node:vm';
+      import { pathToFileURL } from 'node:url';
       import { buildBuiltinModelAuthProvider } from ${url(providerFile)};
-      import { createAiTransportHost, runWithAiTransportHost } from ${url(path.join(runtime, 'node_modules/@openclaw/ai/dist/index.mjs'))};
+      import { createAiTransportHost, createLlmRuntime, runWithAiTransportHost } from ${url(path.join(runtime, 'node_modules/@openclaw/ai/dist/index.mjs'))};
       import { createOpenAICompletionsTransportStreamFn } from ${url(path.join(runtime, 'node_modules/@openclaw/ai/dist/transports.mjs'))};
       const dist = ${JSON.stringify(path.join(runtime, 'dist'))};
-      const chunks = fs.readdirSync(dist).filter(name => /^session-boundary-prompt-cache-key-[A-Za-z0-9_-]+\\.mjs$/.test(name));
+      const chunks = fs.readdirSync(dist).filter(name => /^stream-resolution-[A-Za-z0-9_-]+\\.mjs$/.test(name));
       assert.equal(chunks.length, 1, 'target stream-resolution chunk must have one owner');
-      const chunk = chunks[0];
-      const source = fs.readFileSync(path.join(dist, chunk), 'utf8');
-      const extract = name => {
-        const declaration = (name === 'resolveEmbeddedAgentApiKey' ? 'async ' : '') + 'function ' + name + '(';
-        const start = source.indexOf(declaration);
-        assert.ok(start >= 0, 'native function required: ' + name);
-        assert.equal(source.indexOf(declaration, start + 1), -1, 'unique native function required');
-        const end = source.indexOf(String.fromCharCode(10) + '}', start);
-        assert.ok(end > start, 'native function must have a complete body');
-        return source.slice(start, end + 2);
-      };
-      const native = vm.runInNewContext(extract('resolveEmbeddedAgentApiKey') + '\\n' +
-        extract('wrapEmbeddedAgentStreamApiKey') + '\\nwrapEmbeddedAgentStreamApiKey');
+      const nativePath = path.join(dist, chunks[0]);
+      const source = fs.readFileSync(nativePath, 'utf8');
+      const binding = source.match(/\\bselectEmbeddedAgentStream as ([A-Za-z0-9_$]+)\\b/)?.[1];
+      assert.ok(binding, 'target stream-resolution must export native stream selection');
+      const selectEmbeddedAgentStream = (await import(pathToFileURL(nativePath).href))[binding];
+      assert.equal(typeof selectEmbeddedAgentStream, 'function');
       const capturedConfig = ${JSON.stringify(config)};
       const first = ${JSON.stringify(firstToken)};
       const second = ${JSON.stringify(secondToken)};
@@ -116,6 +109,9 @@ test.skipIf(!available)('model requests reuse their SDK binding but read each fr
           const headers = new Headers(init.headers);
           assert.equal(headers.get('authorization'), 'Bearer ' + expected);
           assert.equal(headers.get('x-access-jwt'), expected);
+          assert.equal(headers.has('x-remove-at-request'), false);
+          assert.equal(headers.has('x-remove-at-model'), false);
+          assert.equal(headers.get('x-fixture-test'), 'keep');
           assert.ok(JSON.parse(Buffer.from(expected.split('.')[1], 'base64url')).exp > logicalTime);
           const event = (delta, finish_reason) => 'data: ' + JSON.stringify({
             id: 'fixture', object: 'chat.completion.chunk', created: logicalTime, model: 'fixture',
@@ -129,18 +125,29 @@ test.skipIf(!available)('model requests reuse their SDK binding but read each fr
         id: 'fixture', name: 'Fixture', provider: 'builtin_models', api: 'openai-completions',
         baseUrl: ${JSON.stringify(baseUrl)}, reasoning: false, input: ['text'], contextWindow: 8192,
         maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        headers: { 'X-ACCESS-JWT': first },
+        headers: { 'X-ACCESS-JWT': first, 'X-Remove-At-Request': 'default', 'X-Remove-At-Model': null },
       };
       const context = { messages: [{ role: 'user', content: 'fixture', timestamp: Date.now() }] };
       const transport = createOpenAICompletionsTransportStreamFn();
       const provider = buildBuiltinModelAuthProvider();
-      const wrap = (cfg, authProvider = provider) => native(authProvider.wrapStreamFn({
-        config: cfg, provider: 'builtin_models', modelId: 'fixture', model, streamFn: transport,
-      }), { providerId: 'builtin_models', resolvedApiKey: first,
-        authStorage: { getApiKey: async () => { throw new Error('The native wrapper must retain its captured key in this reproduction'); } } });
+      const { streamFn, wrapApiKey, strategy } = selectEmbeddedAgentStream({
+        llmRuntime: createLlmRuntime(),
+        providerStreamFn: transport,
+        model,
+        resolvedApiKey: first,
+        sessionId: 'fixture-session',
+      });
+      assert.equal(strategy, 'provider');
+      const wrap = (cfg, authProvider = provider) => wrapApiKey(authProvider.wrapStreamFn({
+        config: cfg, provider: 'builtin_models', modelId: 'fixture', model, streamFn,
+      }));
       const sameTask = wrap(capturedConfig);
       const request = async stream => {
-        const events = await stream(model, context, { apiKey: first, timeoutMs: 5000 });
+        const events = await stream(model, context, {
+          apiKey: first,
+          timeoutMs: 5000,
+          headers: { 'x-remove-at-request': null, 'x-fixture-test': 'keep', AUTHORIZATION: null, 'X-ACCESS-JWT': null },
+        });
         let done = false;
         for await (const event of events) {
           if (event.type === 'error') throw wireFailure ?? new Error(event.error?.errorMessage ?? 'transport failed');

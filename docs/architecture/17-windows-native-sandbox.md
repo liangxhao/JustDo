@@ -67,7 +67,7 @@ DACL 根目录属性探针失败时，Main 以只读 PowerShell/.NET ACL 检查�
 
 ## 6. 构建和升级责任
 
-Windows runtime 携带 @openclaw/mxc-sandbox@2026.10.7 与锁定 SDK 0.9.0。需检查插件 ID、backend 注册、执行器、host-prep、launcher、目标架构 node-pty 和第三方许可证。二进制清单在 shared/security/mxcNativeBinaries.json；本版验证范围见[升级验证](../openclaw-upgrades/v2026.10.7/validation.md)。
+Windows runtime 携带锁定的 `@openclaw/mxc-sandbox` 和 SDK。需检查插件 ID、backend 注册、执行器、host-prep、launcher、目标架构 node-pty 和第三方许可证。插件与 SDK 版本见[二进制清单](../../src/shared/security/mxcNativeBinaries.json)，本版验证范围见[升级验证](../openclaw-upgrades/v2026.12.6/validation.md)。
 
 裁剪按 SDK 的实际 Node 依赖解析定位 node-pty，允许 npm 将其提升到同一插件的
 node_modules。解析后的包、prebuild 目录和选中架构均核对 realpath，必须仍位于该

@@ -135,7 +135,7 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     }
     const search = tools.find(tool => tool.name === 'tool_search')!;
     const describeTool = tools.find(tool => tool.name === 'tool_describe')!;
-    const call = tools.find(tool => tool.name === 'tool_call')!;
+    const call = tools.find(tool => tool.name === 'dispatch_action')!;
     return {
       search,
       describeTool,
@@ -152,15 +152,17 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
   }
 
   test.each([20, 50])('groups %i selected results while keeping callable IDs and shortened descriptions', async count => {
-    const { entries, search, describeTool, call, revise } = fixture({ count });
+    const { entries, search, describeTool, call, revise, observeModelCall } = fixture({ count });
+    const tokens = 32_768;
+    observeModelCall(tokens);
     const taskId = entries.at(-1)!.id;
     const args = { query: 'mcp tools', limit: count === 20 ? 40 : count };
     const original = await search.execute('search-call', args);
     const details = original.details as Array<{ id: string; mcp?: { serverName: string } }>;
     const ids = details.map(tool => tool.id);
     expect(ids).toHaveLength(count);
-    expect(text(original)).toContain('[truncated]');
-    expect(text(original)).not.toContain(taskId);
+    expect(text(original)).toContain(taskId);
+    expect(toolResultFitsBudget(text(original), resolveToolResultBudget(tokens))).toBe(false);
 
     const revised = await revise(args, original);
     expect(revised.details).toEqual(original.details);
@@ -194,10 +196,10 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
   });
 
   test('keeps exact lookup IDs and descriptions in the flat fallback for an oversized service name', async () => {
-    const { entries, search, revise } = fixture({ taskName: '工'.repeat(3_000) });
+    const { entries, search, revise, observeModelCall } = fixture({ taskName: '工'.repeat(3_000) });
+    observeModelCall(32_768);
     const args = { query: 'mcp tools', limit: 40 };
     const original = await search.execute('search-call', args);
-    expect(text(original)).toContain('[truncated]');
     const rows = visibleRows(await revise(args, original));
     expect(rows.map(row => 'mcp' in row ? undefined : row.id)).toEqual(
       (original.details as Array<{ id: string }>).map(tool => tool.id),
@@ -220,10 +222,12 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
   });
 
   test('preserves the tool error even when its text would otherwise be compacted', async () => {
-    const { search, revise } = fixture();
+    const { search, revise, observeModelCall } = fixture();
+    const tokens = 32_768;
+    observeModelCall(tokens);
     const args = { query: 'mcp tools', limit: 40 };
     const original = await search.execute('search-call', args);
-    expect(text(original)).toContain('[truncated]');
+    expect(toolResultFitsBudget(text(original), resolveToolResultBudget(tokens))).toBe(false);
 
     expect(await revise(args, original, true)).toEqual(original);
   });
@@ -239,7 +243,7 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     expect(await revise(args, original)).toEqual(original);
   });
 
-  test('repacks a large complete result without losing metadata when it fits the native budget', async () => {
+  test('preserves a large complete result already packed by the native producer', async () => {
     const { search, revise, observeModelCall } = fixture({ description: `MCP tools search. ${'metadata '.repeat(38)}` });
     const tokens = 32_768;
     observeModelCall(tokens);
@@ -247,11 +251,9 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     const args = { query: 'mcp tools', limit: 40 };
     const original = await search.execute('search-call', args);
     expect(text(original)).not.toContain('[truncated]');
-    expect(toolResultFitsBudget(text(original), budget)).toBe(false);
-    const revised = await revise(args, original);
-    expect(toolResultFitsBudget(text(revised), budget)).toBe(true);
-    expect(visibleRows(revised, budget.maxChars)).toEqual(original.details);
-    expect(revised.details).toEqual(original.details);
+    expect(toolResultFitsBudget(text(original), budget)).toBe(true);
+    expect(visibleRows(original, budget.maxChars)).toEqual(original.details);
+    expect(await revise(args, original)).toEqual(original);
   });
 
   test('compacts complete CJK text that would exceed the weighted native budget', async () => {
@@ -315,16 +317,16 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
   });
 
   test('keeps higher-ranked descriptions when the budget cannot fit descriptions for all candidates', async () => {
-    const { search, revise } = fixture({
+    const { search, revise, observeModelCall } = fixture({
       count: 50,
       distinctServers: true,
       serverSuffix: ' regional',
       description: 'MCP tools for catalog lookup.',
       label: 'MCP tools ' + 'metadata '.repeat(70),
     });
+    observeModelCall(32_768);
     const args = { query: 'mcp tools', limit: 50 };
     const original = await search.execute('search-call', args);
-    expect(text(original)).toContain('[truncated]');
     const rows = visibleRows(await revise(args, original));
     const candidates = rows.flatMap(row => 'mcp' in row ? row.tools : [row]);
     expect(rows.some(row => 'mcp' in row)).toBe(true);
@@ -334,15 +336,15 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
   });
 
   test('uses spare bytes to extend the higher-ranked descriptions after fitting a shared prefix', async () => {
-    const { search, revise } = fixture({
+    const { search, revise, observeModelCall } = fixture({
       count: 46,
       distinctServers: true,
       description: 'MCP tools for high precision catalog lookup.',
       label: 'MCP tools ' + 'metadata '.repeat(70),
     });
+    observeModelCall(32_768);
     const args = { query: 'mcp tools', limit: 46 };
     const original = await search.execute('search-call', args);
-    expect(text(original)).toContain('[truncated]');
     const candidates = visibleRows(await revise(args, original)).flatMap(row => 'mcp' in row ? row.tools : [row]);
 
     expect(candidates).toHaveLength(46);
@@ -369,17 +371,30 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     expect(revised.details).toEqual(original.details);
   });
 
-  test('gives a focused retry when the middleware receives only a native details summary', async () => {
-    const { search, revise } = fixture({
+  test('keeps whole visible identities when a complete native payload has no candidate details', async () => {
+    const { search, revise, observeModelCall } = fixture({
       label: '\u6587'.repeat(1_200),
       description: `MCP tools for document lookup. ${'\u6587'.repeat(1_150)}`,
     });
+    observeModelCall(32_768);
     const args = { query: 'mcp tools', limit: 40 };
     const original = await search.execute('search-call', args);
-    expect(text(original)).toContain('[truncated]');
-    const revised = await revise(args, original);
+    const revised = await revise(args, { ...original, details: { truncated: true } });
     expect(revised.details).toMatchObject({ truncated: true });
+    const ids = visibleRows(revised).flatMap(row => 'mcp' in row ? row.tools.map(tool => tool.id) : row.id);
+    expect(ids.toSorted()).toEqual((original.details as VisibleTool[]).map(tool => tool.id).toSorted());
+  });
+
+  test('advises a narrower search when an older incomplete payload has only a details summary', async () => {
+    const { revise } = fixture();
+    const { wrapExternalContent } = await import('openclaw/plugin-sdk/security-runtime');
+    const details = { truncated: true };
+    const projected = {
+      content: [{ type: 'text' as const, text: wrapExternalContent('[{"id":\n[truncated]', { source: 'api' }) }],
+      details,
+    };
+    const revised = await revise({ query: 'mcp tools', limit: 40 }, projected);
+    expect(revised.details).toEqual(details);
     expect(text(revised)).toContain('specific English query and a smaller limit');
-    expect(text(revised)).not.toContain('EXTERNAL_UNTRUSTED_CONTENT');
   });
 });

@@ -5,13 +5,12 @@ import ts from 'typescript';
 import { expect, test, vi } from 'vitest';
 
 const root = process.cwd();
-const runtime = process.env.OPENCLAW_TEST_NATIVE_RUNTIME_DIR;
 const source = process.env.OPENCLAW_SOURCE ?? process.env.OPENCLAW_TEST_UPSTREAM_ROOT;
 const required = process.env.OPENCLAW_REQUIRE_MANAGED_CONFIG_CONTRACTS === '1';
-const executable = runtime ? path.join(runtime, 'node-runtime', process.platform === 'win32' ? 'node.exe' : 'bin/node') : '';
-const available = Boolean(runtime && source && fs.existsSync(executable) &&
-  fs.existsSync(path.join(source, 'src/gateway/server-methods/request-authorization.ts')));
-if ((required || runtime || source) && !available) throw new Error('The required workspace native contract runtime/source is unavailable.');
+const target = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).openclaw.version.replace(/^v/u, '');
+const available = Boolean(source && fs.existsSync(path.join(source, 'src/gateway/server-methods/request-authorization.ts')) &&
+  JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')).version === target);
+if ((required || source) && !available) throw new Error(`OpenClaw ${target} workspace contract source is unavailable.`);
 
 function functionSource(file: string, names: string[]): string {
   const tree = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
@@ -24,25 +23,29 @@ function functionSource(file: string, names: string[]): string {
 
 test.skipIf(!available)('the target pre-dispatch function really waits for describe preparation before a new authorization iteration', async () => {
   const file = path.join(source!, 'src/gateway/server-methods/request-authorization.ts');
-  const text = fs.readFileSync(file, 'utf8');
-  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const startupFile = path.join(source!, 'src/gateway/server-methods/request-authorization-startup.ts');
+  const tree = ts.createSourceFile(startupFile, fs.readFileSync(startupFile, 'utf8'), ts.ScriptTarget.Latest, true);
   const declarations = tree.statements.filter(ts.isVariableStatement).filter(statement =>
     statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name) && ['STARTUP_READ_WAIT_MS', 'startupReadMethods'].includes(declaration.name.text)));
   expect(declarations).toHaveLength(2);
-  const code = declarations.map(node => node.getText(tree)).join('\n') + '\n' + functionSource(file,
-    ['startupReadAgents', 'prepareStartupReadAgents', 'authorizeGatewayRequestPreDispatch']);
+  const code = [
+    ...declarations.map(node => node.getText(tree).replace(/^export\s+/, '')),
+    functionSource(startupFile, ['startupReadAgents', 'prepareStartupReadAgents', 'prepareStartupAgentTargets', 'prepareStartupStoreAgents']),
+    functionSource(file, ['authorizeGatewayRequestPreDispatch']),
+  ].join('\n');
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   let prepared = false;
   const wait = vi.fn(async () => { await held; prepared = true; });
   const stop = { code: 'CONTROLLED_NEXT_AUTHORIZATION', message: 'stop after actual readiness wait' };
+  const authorizeProfile = vi.fn(async () => prepared ? stop : null);
   const dependencies: Record<string, unknown> = {
     getAsyncWorkSignal: () => undefined,
     withPluginRuntimeRegistryScope: (_registry: unknown, operation: () => unknown) => operation(),
-    authorizeGatewayMethod: () => ({ error: prepared ? stop : null }),
+    authorizeGatewayMethod: () => ({ error: null }),
     gatewayRouterUploadPolicyError: () => null,
-    authorizeAuthenticatedProfileForMethod: async () => null,
+    authorizeAuthenticatedProfileForMethod: authorizeProfile,
     listAgentDatabaseAdmissionRefusals: () => [],
     resolveDirectSessionTargets: () => [{ sessionKey: 'agent:main:controlled', agentId: 'main' }],
     resolveRequestedSessionAgentId: () => ({ ok: true, agentId: 'main' }),
@@ -57,14 +60,16 @@ test.skipIf(!available)('the target pre-dispatch function really waits for descr
   const cfg = {};
   let settled = false;
   const request = authorize({ method: 'sessions.describe', requestParams: { key: 'agent:main:controlled', agentId: 'main' },
-    client: null, methodRegistry: { isObservation: () => true },
+    client: null, methodRegistry: { isObservation: () => true, getScope: () => 'operator.read' },
     context: { getRuntimeConfig: () => cfg, agentDatabaseStartup: { hasPendingAgents: true, waitForAgentPreparation: wait } },
   }).then((value: unknown) => { settled = true; return value; });
   await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
   expect(settled).toBe(false);
-  expect(wait).toHaveBeenCalledWith('main', { signal: expect.any(AbortSignal) });
+  expect(authorizeProfile).toHaveBeenCalledOnce();
+  expect(wait).toHaveBeenCalledWith('main', { signal: expect.any(AbortSignal), forWrite: false });
   release();
   await expect(request).resolves.toMatchObject({ error: stop });
+  expect(authorizeProfile).toHaveBeenCalledTimes(2);
 });
 
 test.skipIf(!available)('the actual target describe handler distinguishes an absent reservation from an existing native row', async () => {
@@ -89,8 +94,11 @@ test.skipIf(!available)('the actual target describe handler distinguishes an abs
     authorizeIncognitoSessionTarget: () => null,
     createVisibleActiveSessionRunProjector: () => ({}),
     hasOperatorBoundary: () => false,
-    prepareProjectedSessionPresentation: () => ({ authorizeDescription: () => null,
-      sharing: {}, present: (value: { entry: unknown }) => value.entry }),
+    prepareSessionPinRead: () => ({ read: async () => undefined }),
+    prepareSessionRowPublication: () => () => ({
+      getPresentation: () => ({ authorizeDescription: () => null,
+        sharing: {}, present: (value: { entry: unknown }) => value.entry }),
+    }),
     withReadySessionRows: async (_projection: unknown, select: (cfg: unknown) => unknown, read: (value: unknown) => unknown) => {
       expect(select({})).toEqual([{ key, agentId: 'main' }]);
       return read({ state: { cfg: {}, rowContext: { projectedAgentRuns: {} } }, describe: () => record });

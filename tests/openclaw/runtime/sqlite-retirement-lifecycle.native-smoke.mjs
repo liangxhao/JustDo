@@ -10,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const script = fileURLToPath(import.meta.url);
-const runtime = path.resolve(process.argv[2] ?? 'vendor/openclaw-runtime/current');
+assert.ok(process.argv[2], 'pass the prepared runtime directory');
+const runtime = path.resolve(process.argv[2]);
 const mode = process.argv[3];
 const state = process.argv[4];
 const dist = path.join(runtime, 'dist');
@@ -50,8 +51,10 @@ async function native(prefix, name) {
     .filter(file => file.startsWith(prefix) && file.endsWith('.mjs'))) {
     const source = fs.readFileSync(path.join(dist, file), 'utf8');
     if (!source.includes(`function ${name}(`)) continue;
-    const exports = source.slice(source.lastIndexOf('\nexport {'));
-    const alias = exports.match(new RegExp(`\\b${name}(?: as (\\w+))?\\s*[,}]`));
+    const exports = source.match(/\bexport\s*\{([^{}]*)\}\s*;?\s*$/u)?.[1] ?? '';
+    const alias = exports.match(
+      new RegExp(`(?:^|,)\\s*${name}(?:\\s+as\\s+([\\w$]+))?\\s*(?=,|$)`),
+    );
     if (alias) matches.push({ file, alias: alias[1] ?? name });
   }
   assert.equal(matches.length, 1, `one native exported implementation: ${name}`);
@@ -93,24 +96,19 @@ function integrity(database) {
   assert.deepEqual(database.prepare('PRAGMA foreign_key_check').all(), []);
 }
 
-function receipt(directory, pathname) {
-  const quarantine = new DatabaseSync(path.join(directory, 'state/openclaw-quarantine.sqlite'), {
-    readOnly: true,
-  });
+async function receipt(directory, pathname) {
+  const readCleanClose = await native('sqlite-database-admission-', 'readSqliteDatabaseCleanClose');
   const shared = new DatabaseSync(path.join(directory, 'state/openclaw.sqlite'), {
     readOnly: true,
   });
   try {
     return {
-      integrity: quarantine
-        .prepare('SELECT clean_close FROM agent_integrity_verifications WHERE path = ?')
-        .get(pathname),
+      cleanClose: readCleanClose(pathname),
       leases: shared
         .prepare('SELECT COUNT(*) AS count FROM agent_database_leases WHERE path = ?')
         .get(pathname).count,
     };
   } finally {
-    quarantine.close();
     shared.close();
   }
 }
@@ -143,11 +141,10 @@ async function pinnedAgent() {
   const close = await native('openclaw-agent-db-lifecycle-', 'closeOpenClawAgentDatabaseByPath');
   assert.equal(close(database.path, 'main'), true);
   assert.equal(database.db.isOpen, false);
-  assert.equal(database.walMaintenance.health.state, 'blocked');
-  const proof = receipt(state, database.path);
-  assert.notEqual(
-    proof.integrity?.clean_close,
-    1,
+  const proof = await receipt(state, database.path);
+  assert.equal(
+    proof.cleanClose,
+    false,
     'an incomplete checkpoint must not become a clean receipt',
   );
   assert.equal(proof.leases, 0, 'the exact closed handle must release its native lease');
@@ -222,19 +219,21 @@ async function backupUpdate() {
     "INSERT INTO retirement_witness VALUES(47, 'candidate'); CREATE TABLE candidate_only(value TEXT)",
   );
   await closeAll();
-  const generations = await native('update-database-generations-', 'readUpdateDatabaseGenerations');
-  // 10.4 rollback binds the complete before/after write receipt to this
-  // backup. The fixture owns the synthetic candidate writes above.
+  const readUpdateDatabaseGenerationsIsolated = await native(
+    'update-candidate-state.inspection-', 'readUpdateDatabaseGenerationsIsolated',
+  );
+  // Bind the before/after receipt to this backup. The generation reader must
+  // run in an isolated process while the original reader is still live.
   updateBackup.migration = {
     name: 'synthetic candidate writes',
     backup: updateBackup.directory,
     from: updateBackup.sourceGenerations,
-    to: generations([
-      ...updateBackup.databases.map(entry => entry.path),
-      ...updateBackup.missingPaths,
-    ]),
+    to: await readUpdateDatabaseGenerationsIsolated(
+      [...updateBackup.databases.map(entry => entry.path), ...updateBackup.missingPaths],
+      { env: process.env, pluginOwners: updateBackup.pluginOwners },
+    ),
   };
-  const restore = await native('update-command-post-update-', 'restoreFailedUpdateDatabases');
+  const restore = await native('update-command-terminal-', 'restoreFailedUpdateDatabases');
   const params = {
     backup: updateBackup,
     runId: run.runId,
@@ -257,7 +256,7 @@ async function backupUpdate() {
     assert.deepEqual(values(reader), ['before-reader']);
     reader.close();
 
-    // 10.4 fingerprints logical writes, so checkpoint-only file changes do
+    // The generation fingerprints logical writes, so checkpoint-only file changes do
     // not revoke a receipt. An unreceipted writer must still revoke it.
     const laterWriter = await agent();
     laterWriter.db.exec("INSERT INTO retirement_witness VALUES(71, 'unknown-later-writer')");
@@ -283,10 +282,8 @@ async function backupUpdate() {
     assert.equal(ready.ready, true);
     const unchanged = family(database.path);
     await assert.rejects(restore(params), error => {
-      assert.match(
-        String(error.cause),
-        /failed to acquire gateway state ownership|exclusive state ownership/i,
-      );
+      assert.equal(error.cause?.name, 'StateDatabaseAccessError');
+      assert.match(error.cause.message, /undergoing offline maintenance by sqlite-maintenance/);
       return true;
     });
     assertUntouched(unchanged);
@@ -349,7 +346,13 @@ async function backupUpdate() {
   );
   integrity(restored.db);
   await closeAll();
-  assert.equal(receipt(state, database.path).integrity.clean_close, 1);
+  const restoredProof = await receipt(state, database.path);
+  assert.equal(restoredProof.leases, 0);
+  assert.equal(
+    restoredProof.cleanClose,
+    false,
+    'the replaced physical generation cannot reuse the retired file’s integrity proof',
+  );
 }
 
 async function withMaintenance(run) {
@@ -443,11 +446,10 @@ async function errorClose() {
   const database = await agent();
   database.db.close();
   assert.equal(database.walMaintenance.close(), false);
-  assert.equal(database.walMaintenance.health.state, 'error');
   const close = await native('openclaw-agent-db-lifecycle-', 'closeOpenClawAgentDatabaseByPath');
   close(database.path, 'main');
-  const proof = receipt(state, database.path);
-  assert.notEqual(proof.integrity?.clean_close, 1);
+  const proof = await receipt(state, database.path);
+  assert.equal(proof.cleanClose, false);
   assert.equal(proof.leases, 0);
   await closeAll();
 }
@@ -473,9 +475,9 @@ async function reopened() {
   integrity(database.db);
   database.db.exec("INSERT INTO retirement_witness VALUES(61, 'continued')");
   await closeAll();
-  const proof = receipt(state, database.path);
+  const proof = await receipt(state, database.path);
   assert.equal(proof.leases, 0);
-  assert.notEqual(proof.integrity?.clean_close, 1, 'the parent still pins the old WAL snapshot');
+  assert.equal(proof.cleanClose, false, 'the parent still pins the old WAL snapshot');
 }
 
 function child(caseName, directory) {
@@ -546,6 +548,7 @@ async function restartCase(directory, caseName) {
     "CREATE TABLE retirement_witness(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO retirement_witness VALUES(11, 'before-reader')",
   );
   await closeAll();
+  assert.equal((await receipt(directory, database.path)).cleanClose, true);
   const reader = new DatabaseSync(database.path, { readOnly: true });
   readers.add(reader);
   reader.exec('BEGIN');
@@ -562,11 +565,17 @@ async function restartCase(directory, caseName) {
       await running.done(null, 'SIGKILL');
     } else await running.done();
     assert.deepEqual(values(reader), ['before-reader']);
-    const proof = receipt(directory, database.path);
-    assert.notEqual(proof.integrity?.clean_close, 1);
+    // The first read installed an in-process admission fact. A new process
+    // must observe that the changed writer generation has lost its file seal.
+    const unsealed = child('check-unsealed', directory);
+    try {
+      await unsealed.done();
+    } finally {
+      await unsealed.stop();
+    }
     if (caseName === 'exit')
       assert.equal(
-        proof.leases,
+        (await receipt(directory, database.path)).leases,
         0,
         'native exit callbacks must settle the exact lease before reopening',
       );
@@ -581,7 +590,7 @@ async function restartCase(directory, caseName) {
   assert.deepEqual(values(fresh.db), ['before-reader', 'after-reader', 'continued']);
   integrity(fresh.db);
   await closeAll();
-  assert.equal(receipt(directory, database.path).integrity.clean_close, 1);
+  assert.equal((await receipt(directory, database.path)).leases, 0);
 }
 
 if (mode) {
@@ -618,6 +627,8 @@ if (mode) {
       else if (mode === 'deletion') await deletion();
       else if (mode === 'error-close') await errorClose();
       else if (mode === 'reopen') await reopened();
+      else if (mode === 'check-unsealed')
+        assert.equal((await receipt(state, agentPath(state))).cleanClose, false);
       else if (['exit', 'crash'].includes(mode)) await restartCase(state, mode);
       else throw new Error(`Unknown lifecycle case: ${mode}`);
       console.log(JSON.stringify({ check: mode, passed: true }));

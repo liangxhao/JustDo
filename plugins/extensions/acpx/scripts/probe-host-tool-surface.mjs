@@ -43,8 +43,14 @@ if (!process.argv.includes('--worker')) {
       file => file.startsWith(prefix) && file.endsWith('.mjs'),
     )) {
       const source = await fs.readFile(path.join(dist, file), 'utf8');
-      const alias = new RegExp(`export \\{[^}]*\\b${name} as ([\\w$]+)[, }]`).exec(source)?.[1];
-      if (alias) return (await import(pathToFileURL(path.join(dist, file)).href))[alias];
+      const binding = new RegExp(
+        `\\bexport\\s*\\{[^}]*\\b${name}(?:\\s+as\\s+([\\w$]+))?\\s*[,}]`,
+      ).exec(source);
+      if (binding) {
+        const exportedValue = (await import(pathToFileURL(path.join(dist, file)).href))[binding[1] ?? name];
+        assert.equal(typeof exportedValue, 'function', `${file} must export ${name}.`);
+        return exportedValue;
+      }
     }
     throw new Error(`The locked host test contract is missing ${name}.`);
   }

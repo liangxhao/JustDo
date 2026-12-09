@@ -2,7 +2,9 @@ import { describe, expect, test } from 'vitest';
 
 import { recoveryFixture } from './main-session-recovery-fixture';
 
-const runtime = process.env.JUSTDO_EXECUTION_PRISTINE_DIR;
+// This fixture executes the v2026.10.7 recovery engine. The current runtime
+// has a different restart owner and is covered by the current pristine contract.
+const runtime = process.env.OPENCLAW_TEST_LEGACY_RECOVERY_RUNTIME;
 
 describe.skipIf(!runtime)('native main-session restart recovery without a host-process boundary', () => {
   test('resumes an interrupted accepted turn through native reservation and exact dispatch admission', async () => {

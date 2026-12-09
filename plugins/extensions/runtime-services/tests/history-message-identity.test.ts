@@ -70,7 +70,7 @@ beforeEach(() => {
 it('registers the native Goal result policy for direct and Tool Search completion updates', () => {
   const registered = fixture();
   expect(registered.middleware).toHaveBeenCalledWith(expect.any(Function), {
-    runtimes: ['openclaw'], matcher: ['update_goal', 'finish_goal_turn', 'tool_call'],
+    runtimes: ['openclaw'], matcher: ['update_goal', 'finish_goal_turn'],
   });
   expect(registered.tools).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ contextVersion: 2 }), { name: 'finish_goal_turn' });
 });

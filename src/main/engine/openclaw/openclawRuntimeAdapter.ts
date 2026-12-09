@@ -31,9 +31,6 @@ import {
   SessionAbortResponse,
   SessionRuntimeStatus,
   STOP_COOLDOWN_MS,
-  TITLE_SESSION_ID_POLL_INTERVAL_MS,
-  TITLE_SESSION_ID_RESOLUTION_TIMEOUT_MS,
-  TITLE_SESSION_ID_SNAPSHOT_INTERVAL_MS,
 } from './runtimeAdapterSupport';
 import * as runtimeGatewayConnection from './runtimeGatewayConnection';
 import { type RuntimeGatewayConnectionContext } from './runtimeGatewayConnection';
@@ -4202,105 +4199,12 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     userIntent: string | null,
     options: CoworkGenerateTitleOptions = {},
   ): Promise<string> {
-    const localSessionId = typeof options.sessionId === 'string' ? options.sessionId.trim() : '';
-    if (!localSessionId) {
-      return this.titleGenerator.getFallbackTitle(userIntent);
-    }
-    const gatewaySessionId = await this.resolveGatewaySessionIdForTitle(localSessionId);
-    if (!gatewaySessionId) {
-      console.warn(
-        '[OpenClawRuntime] Gateway session ID unavailable; using fallback session title',
-        { sessionId: localSessionId },
-      );
-      return this.titleGenerator.getFallbackTitle(userIntent);
-    }
+    const nativeSessionId = options.nativeSessionId?.trim();
+    if (!nativeSessionId) return this.titleGenerator.getFallbackTitle(userIntent);
     return this.titleGenerator.generateTitle(userIntent, {
-      sessionId: gatewaySessionId,
+      sessionId: nativeSessionId,
       timeoutMs: options.timeoutMs,
     });
-  }
-
-  private async resolveGatewaySessionIdForTitle(
-    localSessionId: string,
-  ): Promise<string | undefined> {
-    try {
-      await this.ensureGatewayClientReady();
-    } catch {
-      return undefined;
-    }
-
-    const sessionKey = this.findSessionKeyBySessionId(localSessionId);
-    const source = this.store.getSession(localSessionId);
-    const client = this.gatewayClient;
-    if (!sessionKey || !source || !client) return undefined;
-    if (source.historyBinding && source.historyBinding.sessionKey !== sessionKey) return undefined;
-    const generation = this.gatewayClientGeneration;
-    const identity = (row: typeof source) =>
-      JSON.stringify([row.agentId, row.nativeSessionKey, row.historyBinding, row.external]);
-    const capturedIdentity = identity(source);
-    const expectedSessionId = source.historyBinding?.nativeSessionId;
-    const agentId = source.agentId || DEFAULT_MANAGED_AGENT_ID;
-    const current = () => {
-      const row = this.store.getSession(localSessionId);
-      return (
-        this.gatewayClient === client &&
-        this.gatewayClientGeneration === generation &&
-        !!row &&
-        identity(row) === capturedIdentity &&
-        this.findSessionKeyBySessionId(localSessionId) === sessionKey
-      );
-    };
-
-    const deadline = Date.now() + TITLE_SESSION_ID_RESOLUTION_TIMEOUT_MS;
-    let nextSnapshotAt = 0;
-    while (Date.now() <= deadline) {
-      if (!current()) return undefined;
-      const activeSessionId = this.runtimeRowString(
-        this.activeTurns.get(localSessionId)?.gatewaySessionId,
-      );
-      if (activeSessionId)
-        return !expectedSessionId || activeSessionId === expectedSessionId
-          ? activeSessionId
-          : undefined;
-
-      const now = Date.now();
-      if (now >= nextSnapshotAt) {
-        type NativeTitleSession = { key?: unknown; sessionId?: unknown; agentId?: unknown };
-        let session: NativeTitleSession | null | undefined;
-        try {
-          session = (
-            await client.request<{ session?: NativeTitleSession | null }>(
-              'sessions.describe',
-              { key: sessionKey, agentId },
-              { timeoutMs: Math.max(1, deadline - Date.now()) },
-            )
-          ).session;
-        } catch {
-          // Only the existing key may be observed again within the original budget.
-        }
-        if (!current()) return undefined;
-        if (session) {
-          if (
-            session.key !== sessionKey ||
-            (session.agentId !== undefined && session.agentId !== agentId)
-          )
-            return undefined;
-          const nativeSessionId = this.runtimeRowString(session.sessionId);
-          if (nativeSessionId)
-            return !expectedSessionId || nativeSessionId === expectedSessionId
-              ? nativeSessionId
-              : undefined;
-        }
-        nextSnapshotAt = Date.now() + TITLE_SESSION_ID_SNAPSHOT_INTERVAL_MS;
-      }
-
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) break;
-      await new Promise(resolve =>
-        setTimeout(resolve, Math.min(TITLE_SESSION_ID_POLL_INTERVAL_MS, remainingMs)),
-      );
-    }
-    return undefined;
   }
 
   async patchSessionModel(sessionId: string, model: string, agentId?: string) {

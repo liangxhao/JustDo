@@ -17,13 +17,16 @@ export type ManagedPluginPathBinding = {
   relative: string;
 };
 
+type NativeClientCredentialSource = { path: string; dev: string; ino: string };
+
 export type NativeRelocationSourceFiles = {
   replaceFiles: Record<string, string>;
   excludeRelativePaths: string[];
   managedPlugins?: { paths: ManagedPluginPathBinding[]; peers: string[] };
+  sourceSharedFile?: NativeClientCredentialSource;
 };
 
-export type NativeRelocationPluginPlan = NonNullable<NativeRelocationSourceFiles['managedPlugins']> & {
+export type NativeRelocationTargetPlan = Pick<NativeRelocationSourceFiles, 'managedPlugins' | 'sourceSharedFile'> & {
   sourceStateDir: string;
 };
 
@@ -204,6 +207,7 @@ export class NativeRelocationSource {
         const exclusions = value.excludeRelativePaths;
         const proof = value.identity as Record<string, unknown> | undefined;
         const plugins = value.managedPlugins as Record<string, unknown> | undefined;
+        const sourceSharedFile = value.sourceSharedFile as Record<string, unknown> | undefined;
         if (
           readySettled ||
           this.releasing ||
@@ -220,6 +224,12 @@ export class NativeRelocationSource {
           ) ||
           !Array.isArray(exclusions) ||
           exclusions.some(relative => typeof relative !== 'string' || !ownedRelative(relative)) ||
+          (sourceSharedFile !== undefined && (!sourceSharedFile ||
+            typeof sourceSharedFile.path !== 'string' || !path.isAbsolute(sourceSharedFile.path) ||
+            !inside(stateDir, sourceSharedFile.path) ||
+            !Object.hasOwn(replacements, path.relative(profileRoot, sourceSharedFile.path)) ||
+            typeof sourceSharedFile.dev !== 'string' || !/^\d+$/u.test(sourceSharedFile.dev) ||
+            typeof sourceSharedFile.ino !== 'string' || !/^\d+$/u.test(sourceSharedFile.ino))) ||
           (plugins !== undefined && (!plugins || !ownedPluginBindings(plugins.paths) || !ownedPluginPaths(plugins.peers) ||
             plugins.peers.some(relative => !/[\\/]node_modules[\\/]openclaw$/u.test(relative))))
         ) {
@@ -237,6 +247,7 @@ export class NativeRelocationSource {
         resolveReady({
           replaceFiles: replacements as Record<string, string>,
           excludeRelativePaths: exclusions as string[],
+          ...(sourceSharedFile ? { sourceSharedFile: sourceSharedFile as NativeClientCredentialSource } : {}),
           ...(plugins ? { managedPlugins: { paths: plugins.paths as ManagedPluginPathBinding[], peers: plugins.peers as string[] } } : {}),
         });
       } else if (value.type === 'healthy' && typeof value.id === 'string') {

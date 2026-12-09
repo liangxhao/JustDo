@@ -14,8 +14,8 @@ import { t } from '../../core/i18n';
 import { SessionRpc } from '../../engine/gateway/sessionRpc';
 import type { GatewayClientLike } from '../../engine/gateway/types';
 import type { GatewayRequestOptions } from '../../engine/types';
-import type { NativeMcpDataBinding } from '../../plugins/data/nativeMcpData';
 import { nativeMcpDataDirectory } from '../../plugins/data/nativeMcpData';
+import type { NativeMcpDataDiscovery } from '../../plugins/mcp/extensionMcpDiscovery';
 import { ensureExecutionReady } from '../runtime/executionReadiness';
 import { GatewayConfigReloadMonitor } from '../runtime/gatewayConfigReloadMonitor';
 import type { OpenClawConfigSyncResult } from './configVerification';
@@ -287,7 +287,7 @@ describe('OpenClawConfigSyncService', () => {
     nextSecrets?: Record<string, string>;
     configPath?: string;
     stateDir?: string;
-    getNativeMcpDataBindings?: () => Promise<readonly NativeMcpDataBinding[]>;
+    getNativeMcpDataBindings?: () => Promise<NativeMcpDataDiscovery>;
     permissionMode?: 'ask' | 'auto' | 'full';
     reportedPermissionMode?: 'ask' | 'auto' | 'full';
     configChanged?: boolean;
@@ -548,7 +548,7 @@ describe('OpenClawConfigSyncService', () => {
       const state = fs.mkdtempSync(path.join(os.tmpdir(), 'native-mcp-preparation-'));
       try {
         const f = createHarness({ phase, stateDir: state,
-          getNativeMcpDataBindings: async () => [{ pluginId: 'not-prepared', servers: {} }],
+          getNativeMcpDataBindings: async () => ({ bindings: [{ pluginId: 'not-prepared', servers: {} }] }),
         });
         const result = await f.service.syncConfig({ reason: 'plugin-data-test', discoverExternalMcpServers: false });
         expect(result).toMatchObject({ success: true, configSynced: true });
@@ -785,7 +785,7 @@ describe('OpenClawConfigSyncService', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-append-'));
     const configPath = path.join(directory, 'openclaw.json');
     fs.writeFileSync(configPath, '{}');
-    const getNativeMcpDataBindings = vi.fn(async () => []);
+    const getNativeMcpDataBindings = vi.fn(async () => ({ bindings: [] }));
     let authSessionId: string | null = 'builtin-session';
     const harness = createHarness({
       phase: 'ready', configPath, getNativeMcpDataBindings,

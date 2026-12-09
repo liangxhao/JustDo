@@ -199,6 +199,14 @@ async function resolveOpenAITtsRequest(
 }
 
 export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
+  const isConfigured: NonNullable<SpeechProviderPlugin['isConfigured']> = ({ providerConfig }) => {
+    try {
+      const config = normalizeOpenAIProviderConfig(providerConfig, 'resolved');
+      return hasServiceBaseUrl(config.baseUrl) && Boolean(config.model);
+    } catch {
+      return false;
+    }
+  };
   return {
     id: 'openai',
     label: 'OpenAI',
@@ -244,14 +252,8 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
       ...(asFiniteNumber(params.speed) == null ? {} : { speed: asFiniteNumber(params.speed) }),
       };
     },
-    isConfigured: ({ providerConfig }) => {
-      try {
-        const config = normalizeOpenAIProviderConfig(providerConfig, 'resolved');
-        return hasServiceBaseUrl(config.baseUrl) && Boolean(config.model);
-      } catch {
-        return false;
-      }
-    },
+    isConfigured,
+    isConfiguredAsync: async context => isConfigured(context),
     synthesize: async req => {
       const params = await resolveOpenAITtsRequest(req);
       const audioBuffer = await openaiTTS(params);

@@ -34,6 +34,7 @@ import {
 } from '../../plugins/data/nativeMcpData';
 import type { OpenClawHookRecord } from '../../plugins/hooks';
 import type { McpServerRecord } from '../../plugins/mcp';
+import type { NativeConfigSourceRevision } from '../../plugins/mcp/extensionMcpDiscovery';
 import { getActiveBuiltinModelCredentialBinding } from '../../providers/builtinModelCredential';
 import {
   findModelRequestParamsConflict,
@@ -46,17 +47,16 @@ import {
 import { buildAgentEntry, buildManagedAgentEntries } from '../models/openclawAgentModels';
 import { getBuiltinCredentialNodeRuntimeSource } from '../runtime/launch/electronNodeRuntime';
 import {
-  applyManagedOpenClawHeartbeatConfig,
   buildManagedOpenClawAgentThinkingConfig,
   buildManagedOpenClawCompactionConfig,
   buildManagedOpenClawEmbeddedAgentConfig,
-  buildManagedOpenClawHeartbeatConfig,
   buildManagedOpenClawSessionConfig,
   buildManagedOpenClawSubagentConfig,
   canonicalizeAgentEntry,
   constrainAgentEntryToAvailableModels,
   listKnownOpenClawWorkspaceDirs,
   mergeManagedOpenClawSubagentConfig,
+  projectRetiredManagedHeartbeat,
 } from './agents/agentProjection';
 import { resolveManagedAgentWorkspace, resolveManagedAgentWorkspaceRoot } from './agents/agentWorkspace';
 import { seedMainRoleFiles } from './agents/mainRoleFiles';
@@ -68,7 +68,7 @@ import {
   mergeManagedOpenClawBrowserConfig,
   projectManagedOpenClawBrowserConfig,
 } from './configCompatibility';
-import { ensureDir, isRecord, sortJsonValue } from './configShape';
+import { ensureDir, isRecord, ownsConfigInclude, sortJsonValue } from './configShape';
 import {
   buildMissingEmbeddedBrowserResult,
   buildVerifiedConfigSyncResult,
@@ -140,8 +140,11 @@ import {
   applyDefaultOpenClawPluginEntries,
   buildDefaultOpenClawPluginEntries,
   buildManagedBundledExtensionEntries,
+  LegacyPluginPromptPermissionError,
   mergeOpenClawPluginConfig,
   mergeOpenClawSkillConfig,
+  migrateLegacyPluginPromptPermissions,
+  projectManagedSkillWorkshopConfig,
 } from './plugins/pluginProjection';
 import { withComputerControlPolicy } from './policies/computerControlConfig';
 import {
@@ -233,6 +236,34 @@ const readConfigContent = (configPath: string): string | undefined => {
   }
 };
 
+const matchesResolvedConfigSource = (
+  configPath: string, content: string | undefined, source: NativeConfigSourceRevision | undefined,
+): boolean => {
+  if (!source?.includes.length || content === undefined || path.resolve(configPath) !== path.resolve(source.rootPath) ||
+      createHash('sha256').update(content).digest('hex') !== source.rootSha256) {
+    return false;
+  }
+  try {
+    return fs.realpathSync.native(configPath) === source.rootTarget &&
+      source.includes.every(({ file, target, sha256 }) => fs.realpathSync.native(file) === target &&
+        createHash('sha256').update('present\0').update(fs.readFileSync(target, 'utf8')).digest('hex') === sha256 &&
+        fs.realpathSync.native(file) === target) && fs.realpathSync.native(configPath) === source.rootTarget;
+  } catch {
+    return false;
+  }
+};
+
+const withColdStorageDefault = (config: Record<string, unknown>): Record<string, unknown> => {
+  const session = configRecord(config.session);
+  const maintenance = configRecord(session.maintenance);
+  const { coldStorage } = maintenance;
+  if (coldStorage !== undefined && (!isRecord(coldStorage) || Object.hasOwn(coldStorage, 'enabled'))) return config;
+  return {
+    ...config,
+    session: { ...session, maintenance: { ...maintenance, coldStorage: { ...configRecord(coldStorage), enabled: false } } },
+  };
+};
+
 const withNativeLanguageDefault = (
   config: Record<string, unknown>,
   source: unknown,
@@ -316,8 +347,6 @@ const withModelRequestParams = (
   return isDeepStrictEqual(defaults, agents.defaults ?? {}) ? config : { ...config, agents: { ...agents, defaults } };
 };
 
-const ownsConfigInclude = (value: unknown): boolean =>
-  isRecord(value) && Object.hasOwn(value, '$include');
 const mcpDataServers = (config: unknown) => configRecord(configRecord(configRecord(config).mcp).servers);
 const mcpDataEntries = (config: unknown) => configRecord(configRecord(configRecord(config).plugins).entries);
 const mcpDataDirectory = (entry: unknown) => configRecord(configRecord(entry).config).dataDirectory;
@@ -420,6 +449,7 @@ export class OpenClawConfigSync {
       retiredLanguageProviderIds?: ReadonlySet<string>;
       workspaceInventory?: WorkspaceExtensionInventory;
       allowExpiredBuiltinSnapshot?: true;
+      coldStorageDefaultSource?: NativeConfigSourceRevision;
     },
   ): OpenClawConfigSyncResult {
     if (reason === BuiltinModelSyncReason.AuthLogout) return this.syncLoggedOutConfig(context);
@@ -462,6 +492,7 @@ export class OpenClawConfigSync {
       this.decisionSelection = selection;
       const result = this.syncConfiguration(
         reason, extensionMcpNames, retiredMcpNames, context?.workspaceInventory, context?.retiredLanguageProviderIds,
+        context?.coldStorageDefaultSource,
       );
       if (!result.ok) return result;
       if (!selection) this.restoreUnmanagedDecision = undefined;
@@ -473,17 +504,15 @@ export class OpenClawConfigSync {
         secretsChanged:
           result.secretsChanged || this.decisionSecretsChanged || this.videoSecretsChanged || this.speechSecretsChanged,
       };
-    } catch {
+    } catch (error) {
       return {
         ok: false,
         changed: false,
         configChanged: false,
         configPath: this.engineManager.getConfigPath(),
-        error: t(
-          videoConfigurationFailed
-            ? 'nativeVideoConfigurationInvalid'
-            : 'decisionModelConfigurationInvalid',
-        ),
+        error: error instanceof LegacyPluginPromptPermissionError
+          ? error.message
+          : t(videoConfigurationFailed ? 'nativeVideoConfigurationInvalid' : 'decisionModelConfigurationInvalid'),
       };
     }
   }
@@ -543,7 +572,14 @@ export class OpenClawConfigSync {
         throw new Error('The existing native configuration is invalid.');
       }
       if (!isRecord(existing)) throw new Error('The existing native configuration is unavailable.');
-      const next = projectLoggedOutOpenClawConfig(existing, () => this.resolveNonBuiltinDefault(existing));
+      const compatible = migrateLegacyPluginPromptPermissions(existing);
+      const loggedOut = projectRetiredManagedHeartbeat(
+        projectLoggedOutOpenClawConfig(compatible, () => this.resolveNonBuiltinDefault(compatible)),
+      );
+      const next = Object.hasOwn(configRecord(compatible.skills), 'workshop')
+        ? projectManagedSkillWorkshopConfig(loggedOut,
+          inspectOpenClawExtensionSources(this.engineManager.getStateDir()).isBundledAvailable)
+        : loggedOut;
       const nativeAgents = configRecord(next.agents);
       const nativeEntries = configRecord(nativeAgents.entries);
       const settings = this.getExternalAgentSettings();
@@ -895,7 +931,12 @@ export class OpenClawConfigSync {
         retirePackageSuspensions: this.engineManager.getGatewayProcessId?.() === null &&
           !['starting', 'running'].includes(this.engineManager.getStatus().phase),
       });
-    const gateway = isRecord(config.gateway) ? config.gateway : {};
+    const gateway = configRecord(config.gateway);
+    const controlUi = configRecord(gateway.controlUi);
+    const { experimental } = controlUi;
+    const inheritsControlUi = [
+      config, gateway, controlUi, experimental, previousConfig, previousConfig?.gateway,
+    ].some(ownsConfigInclude);
     config.gateway = {
       ...gateway,
       // Match the launch arguments in every projection so adding the first
@@ -903,8 +944,11 @@ export class OpenClawConfigSync {
       bind: 'loopback',
       controlUi: {
         allowExternalEmbedUrls: DEFAULT_ALLOW_EXTERNAL_EMBED_URLS,
-        ...(isRecord(gateway.controlUi) ? gateway.controlUi : {}),
+        ...controlUi,
         enabled: this.getControlUiEnabled() === true,
+        ...(!inheritsControlUi && (experimental === undefined || isRecord(experimental))
+          ? { experimental: { customPlugins: false, ...(isRecord(experimental) ? experimental : {}) } }
+          : {}),
       },
     };
     const nativeTts = normalizeNativeTtsConfig(config.tts);
@@ -923,6 +967,7 @@ export class OpenClawConfigSync {
         previousEntries: configRecord(configRecord(previousConfig?.agents).entries),
         protectedAgentIds: new Set((this.getAgents?.() ?? []).map(agent => normalizeOpenClawAgentId(agent.id))) }),
     };
+    config.agents = projectRetiredManagedHeartbeat(config, previousConfig ?? config).agents;
     if (this.getSpeechModelSettings) {
       const speechSecretsChanged = applyManagedSpeechModelConfiguration(config, this.getSpeechModelSettings(), this.engineManager.getStateDir());
       this.speechSecretsChanged ||= speechSecretsChanged;
@@ -998,27 +1043,20 @@ export class OpenClawConfigSync {
     retiredMcpNames: ReadonlySet<string>,
     workspaceInventory: WorkspaceExtensionInventory | undefined,
     retiredLanguageProviderIds: ReadonlySet<string> = new Set(),
+    coldStorageDefaultSource?: NativeConfigSourceRevision,
   ): OpenClawConfigSyncResult {
     const configPath = this.engineManager.getConfigPath();
     const isAuthLogin = reason === BuiltinModelSyncReason.AuthLogin;
     const currentContent = readConfigContent(configPath);
-    let existingConfig: Record<string, unknown> | null = null;
-    let existingPlugins: Record<string, unknown> = {};
-    let existingSkills: Record<string, unknown> = {};
+    let parsedConfig: unknown;
     try {
-      const parsedConfig: unknown = currentContent ? JSON5.parse(currentContent) : undefined;
-      if (isRecord(parsedConfig)) {
-        existingConfig = parsedConfig;
-        if (isRecord(parsedConfig.plugins)) {
-          existingPlugins = parsedConfig.plugins;
-        }
-        if (isRecord(parsedConfig.skills)) {
-          existingSkills = parsedConfig.skills;
-        }
-      }
+      parsedConfig = currentContent ? JSON5.parse(currentContent) : undefined;
     } catch {
       // Malformed source is handled by the existing projection recovery.
     }
+    const existingConfig = isRecord(parsedConfig) ? migrateLegacyPluginPromptPermissions(parsedConfig) : null;
+    const existingPlugins = configRecord(existingConfig?.plugins);
+    const existingSkills = configRecord(existingConfig?.skills);
     const coworkConfig = this.getCoworkConfig();
     const providerNameValidation = validateConfiguredOpenClawProviderNames();
     if (providerNameValidation.ok === false) {
@@ -1050,7 +1088,9 @@ export class OpenClawConfigSync {
 
     if (!apiResolution.config) {
       return this.writeMinimalConfig(
-        configPath, reason, extensionMcpNames, retiredMcpNames, workspaceInventory, memoryEmbedding, retiredLanguageProviderIds,
+        configPath, currentContent, existingConfig, reason,
+        extensionMcpNames, retiredMcpNames, workspaceInventory, memoryEmbedding, retiredLanguageProviderIds,
+        coldStorageDefaultSource,
       );
     }
 
@@ -1306,8 +1346,7 @@ export class OpenClawConfigSync {
             primary: primaryModel,
           },
           sandbox: buildManagedOpenClawSandboxConfig(coworkConfig.executionMode || 'local'),
-          heartbeat: buildManagedOpenClawHeartbeatConfig(),
-          compaction: buildManagedOpenClawCompactionConfig(),
+          compaction: buildManagedOpenClawCompactionConfig(existingAgentDefaults.compaction),
           workspace: resolveManagedAgentWorkspaceRoot(this.engineManager.getStateDir()),
           cwd: resolvedWorkspaceDir,
           // Seed main in its role home explicitly; never scaffold task projects.
@@ -1325,7 +1364,7 @@ export class OpenClawConfigSync {
         ),
       },
       acp: buildManagedOpenClawAcpConfig(externalAgentSettings),
-      session: buildManagedOpenClawSessionConfig(existingConfig?.session),
+      session: buildManagedOpenClawSessionConfig(existingConfig?.session, ownsConfigInclude(existingConfig)),
       ...(managedTtsConfig ? { tts: managedTtsConfig } : {}),
       commands: {
         // Internal `chat.send` turns identify the sender as bare `gateway-client`.
@@ -1455,8 +1494,9 @@ export class OpenClawConfigSync {
     }
     this.applyManagedRuntimeConfiguration(configToPersist, configPath, workspaceInventory, extensionSources,
       agentRuntimeSettings.automaticErrorRetry.maxContinuations, existingConfig);
-    const verified = this.publishProjectedConfig(configPath, currentContent, existingConfig, configToPersist,
-      undefined, builtinCredentialSessionId !== undefined);
+    const workshopConfig = projectManagedSkillWorkshopConfig(configToPersist, isBundledAvailable);
+    const verified = this.publishProjectedConfig(configPath, currentContent, existingConfig, workshopConfig,
+      undefined, builtinCredentialSessionId !== undefined, coldStorageDefaultSource);
     if (!verified.ok) return verified;
 
     return {
@@ -1532,7 +1572,7 @@ export class OpenClawConfigSync {
         );
         return [
           agentId,
-          canonicalizeAgentEntry(applyManagedOpenClawHeartbeatConfig(constrainedEntry)),
+          canonicalizeAgentEntry(constrainedEntry),
         ];
       }),
     );
@@ -1585,21 +1625,47 @@ export class OpenClawConfigSync {
     expectedConfig: Record<string, unknown>,
     changed = hasOpenClawConfigChanged(currentContent ?? '', expectedConfig),
     trackPublication = false,
+    coldStorageDefaultSource?: NativeConfigSourceRevision,
   ): OpenClawConfigSyncResult {
+    if (isRecord(previousConfig) && ownsConfigInclude(previousConfig) && !ownsConfigInclude(expectedConfig)) {
+      expectedConfig = { ...expectedConfig, $include: previousConfig.$include };
+      changed = hasOpenClawConfigChanged(currentContent ?? '', expectedConfig);
+    }
     try {
-      const publish = (commit: () => void) =>
-        publishNativeMcpDataReceipt(configPath, this.nativeMcpDataReceipt, () => {
-          if (readConfigContent(configPath) !== currentContent) {
-            throw new Error('The native configuration changed before publication.');
-          }
-          commit();
-        });
-      if (changed) {
+      const assertRootCurrent = () => {
+        if (readConfigContent(configPath) !== currentContent) {
+          throw new Error('The native configuration changed before publication.');
+        }
+      };
+      const stage = (config: Record<string, unknown>, publish: (commit: () => void) => void) => {
         ensureDir(path.dirname(configPath));
-        this.withStagedConfig(configPath, `${JSON.stringify(expectedConfig, null, 2)}\n`, publish);
-      } else {
-        publish(() => {});
-      }
+        this.withStagedConfig(configPath, `${JSON.stringify(config, null, 2)}\n`, commit => {
+          assertRootCurrent();
+          publish(commit);
+        });
+      };
+      const publishProjected = () => {
+        if (changed) stage(expectedConfig, commit => commit());
+        else assertRootCurrent();
+      };
+      publishNativeMcpDataReceipt(configPath, this.nativeMcpDataReceipt, () => {
+        const matchesSource = () => matchesResolvedConfigSource(configPath, currentContent, coldStorageDefaultSource);
+        const withDefault = matchesSource() ? withColdStorageDefault(expectedConfig) : expectedConfig;
+        if (withDefault === expectedConfig) {
+          publishProjected();
+          return;
+        }
+        stage(withDefault, commit => {
+          if (!matchesSource()) {
+            publishProjected();
+            return;
+          }
+          assertRootCurrent();
+          commit();
+          changed = true;
+          expectedConfig = withDefault;
+        });
+      });
     } catch (error) {
       return {
         ok: false,
@@ -1627,6 +1693,8 @@ export class OpenClawConfigSync {
    */
   private writeMinimalConfig(
     configPath: string,
+    currentContent: string | undefined,
+    previousConfig: Record<string, unknown> | null,
     reason: string,
     extensionMcpNames: ReadonlySet<string>,
     retiredMcpNames: ReadonlySet<string>,
@@ -1635,16 +1703,10 @@ export class OpenClawConfigSync {
       explicit: false, search: { enabled: false },
     },
     retiredLanguageProviderIds: ReadonlySet<string> = new Set(),
+    coldStorageDefaultSource?: NativeConfigSourceRevision,
   ): OpenClawConfigSyncResult {
     const coworkConfig = this.getCoworkConfig();
-    const currentContent = readConfigContent(configPath);
-    let previousConfig: unknown;
-    try {
-      previousConfig = currentContent ? JSON5.parse(currentContent) : undefined;
-    } catch {
-      // Only malformed JSON follows the minimal-config recovery path.
-    }
-    const existingForProjection = isRecord(previousConfig)
+    const existingForProjection = previousConfig
       ? projectRetiredLanguageProviders(previousConfig, retiredLanguageProviderIds)
       : previousConfig;
     const nativeProviders = collectNativeLanguageProviders(existingForProjection);
@@ -1726,8 +1788,7 @@ export class OpenClawConfigSync {
               : { maxConcurrent: agentRuntimeSettings.agent.maxConcurrent }),
             ...buildManagedOpenClawAgentThinkingConfig(agentRuntimeSettings),
             systemAgent: { agentId: 'main' },
-            heartbeat: buildManagedOpenClawHeartbeatConfig(),
-            compaction: buildManagedOpenClawCompactionConfig(),
+            compaction: buildManagedOpenClawCompactionConfig(configRecord(configRecord(previousConfig?.agents).defaults).compaction),
             subagents: buildManagedOpenClawSubagentConfig(agentRuntimeSettings, false),
             workspace: resolveManagedAgentWorkspaceRoot(this.engineManager.getStateDir()),
             cwd: resolvedWorkspaceDir,
@@ -1819,14 +1880,14 @@ export class OpenClawConfigSync {
           agentRuntimeSettings,
         ),
       };
-      minimalConfig.session = buildManagedOpenClawSessionConfig(previousConfig.session);
+      minimalConfig.session = buildManagedOpenClawSessionConfig(previousConfig.session, ownsConfigInclude(previousConfig));
       minimalConfig.meta = buildOpenClawConfigMeta(
         this.engineManager.getDesiredVersion(),
         previousConfig.meta,
       );
     }
     this.applyManagedRuntimeConfiguration(minimalConfig, configPath, workspaceInventory, extensionSources,
-      agentRuntimeSettings.automaticErrorRetry.maxContinuations);
+      agentRuntimeSettings.automaticErrorRetry.maxContinuations, previousConfig);
     minimalConfig = projectManagedOpenClawExecNotifications(
       projectManagedOpenClawBrowserConfig(withComputerControlPolicy(minimalConfig)),
     );
@@ -1854,10 +1915,13 @@ export class OpenClawConfigSync {
           error: t('modelProviderCredentialsPreparationFailed'),
         };
       }
-      const projected = withModelRequestParams(credential.config, previousConfig);
+      const projected = projectManagedSkillWorkshopConfig(
+        withModelRequestParams(credential.config, previousConfig),
+        isBundledAvailable,
+      );
       const result = this.publishProjectedConfig(
         configPath, currentContent, previousConfig, projected,
-        undefined, credential.builtinCredentialSessionId !== undefined,
+        undefined, credential.builtinCredentialSessionId !== undefined, coldStorageDefaultSource,
       );
       if (!result.ok) return result;
       const secretsChanged = memory.secretsChanged || credential.secretsChanged;
@@ -1879,7 +1943,7 @@ export class OpenClawConfigSync {
           buildLoginScopedOpenClawConfig(previousConfig, minimalConfig),
         );
         this.applyManagedRuntimeConfiguration(sanitizedConfig, configPath, workspaceInventory, extensionSources,
-          agentRuntimeSettings.automaticErrorRetry.maxContinuations);
+          agentRuntimeSettings.automaticErrorRetry.maxContinuations, previousConfig);
         return publish(sanitizedConfig);
       } catch (error) {
         return {
@@ -1928,9 +1992,7 @@ export class OpenClawConfigSync {
             modelSelectionScope: 'session',
             timeoutSeconds: agentRuntimeSettings.agent.runTimeoutSeconds,
             systemAgent: { agentId: 'main' },
-            heartbeat: buildManagedOpenClawHeartbeatConfig(),
-            // Replace rather than deep-merge so stale managed keys are removed.
-            compaction: buildManagedOpenClawCompactionConfig(),
+            compaction: buildManagedOpenClawCompactionConfig(existingDefaults.compaction),
             subagents: mergeManagedOpenClawSubagentConfig(
               existingDefaults.subagents,
               buildManagedOpenClawSubagentConfig(agentRuntimeSettings, false),
@@ -2018,7 +2080,7 @@ export class OpenClawConfigSync {
                   ),
                 },
                 acp: buildManagedOpenClawAcpConfig(externalAgentSettings),
-                session: buildManagedOpenClawSessionConfig(canonicalExisting.session),
+                session: buildManagedOpenClawSessionConfig(canonicalExisting.session, ownsConfigInclude(canonicalExisting)),
                 mcp: buildManagedMcpConfig(
                   canonicalExisting.mcp,
                   mergeNativeMcpOverrides(canonicalExisting, mcpServers, extensionMcpNames, retiredMcpNames),
@@ -2027,10 +2089,9 @@ export class OpenClawConfigSync {
                 update: connectivityConfig.update,
                 transcripts: connectivityConfig.transcripts,
                 browser: minimalConfig.browser,
-                hooks: {
-                  ...existingHooks,
-                  ...(isRecord(hookConfig.hooks) ? hookConfig.hooks : {}),
-                },
+                ...(isRecord(canonicalExisting.hooks) || isRecord(hookConfig.hooks)
+                  ? { hooks: { ...existingHooks, ...configRecord(hookConfig.hooks) } }
+                  : {}),
                 tools: {
                   ...existingTools,
                   ...mergeManagedOptionalToolPolicy(existingTools),
@@ -2064,7 +2125,7 @@ export class OpenClawConfigSync {
           );
           const mergedConfig = projectManagedOpenClawExecNotifications(mergedBrowserConfig);
           this.applyManagedRuntimeConfiguration(mergedConfig, configPath, workspaceInventory, extensionSources,
-            agentRuntimeSettings.automaticErrorRetry.maxContinuations);
+            agentRuntimeSettings.automaticErrorRetry.maxContinuations, previousConfig);
           const configToWrite = withComputerControlPolicy(mergedConfig);
           return publish(configToWrite);
         }

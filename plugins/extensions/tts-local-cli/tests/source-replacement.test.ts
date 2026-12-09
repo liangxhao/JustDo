@@ -10,6 +10,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 const repoRoot = process.cwd();
 const source = path.join(repoRoot, 'plugins/extensions/tts-local-cli');
+const targetVersion = JSON.parse(
+  await fs.readFile(path.join(source, 'upstream-source.json'), 'utf8'),
+).version;
 const explicitUpstreamRoot = process.env.SPEECH_TEST_UPSTREAM_ROOT;
 const upstreamRoot = path.resolve(explicitUpstreamRoot ?? '../openclaw');
 const upstreamFile = 'extensions/tts-local-cli/speech-provider.ts';
@@ -41,7 +44,7 @@ describe('version-locked native speech replacement', () => {
       await fs.writeFile(path.join(target, 'stale-upstream.ts'), 'old');
       await fs.writeFile(
         path.join(runtime, 'package.json'),
-        JSON.stringify({ version: '2026.10.7' }),
+        JSON.stringify({ version: targetVersion }),
       );
       const installProductionDependencies = vi.fn();
       expect(
@@ -58,11 +61,11 @@ describe('version-locked native speech replacement', () => {
       expect(await fs.readFile(path.join(target, 'LICENSE'), 'utf8')).toContain('MIT License');
       expect(
         JSON.parse(await fs.readFile(path.join(target, 'upstream-source.json'), 'utf8')).version,
-      ).toBe('2026.10.7');
+      ).toBe(targetVersion);
       await expect(fs.stat(path.join(target, 'stale-upstream.ts'))).rejects.toThrow();
       await fs.writeFile(
         path.join(runtime, 'package.json'),
-        JSON.stringify({ version: '2026.10.8' }),
+        JSON.stringify({ version: '0.0.0' }),
       );
       expect(() =>
         syncLocalExtensions(repo, runtime, 'SpeechContract', { installProductionDependencies }),
@@ -72,7 +75,7 @@ describe('version-locked native speech replacement', () => {
     }
   });
   it.skipIf(!useLockedCheckout && !existsSync(upstream))(
-    'retains the full locked upstream CLI implementation except task-text logging',
+    'retains the full locked upstream CLI implementation without task-text logging',
     async ({ skip }) => {
       const metadata = JSON.parse(
         await fs.readFile(path.join(source, 'upstream-source.json'), 'utf8'),
@@ -91,19 +94,14 @@ describe('version-locked native speech replacement', () => {
       expect(createHash('sha256').update(original).digest('hex')).toBe(
         metadata.files['speech-provider.ts'],
       );
-      const normalized = original.toString('utf8')
-        .replace(/\r\n/g, '\n')
-        .replace('import { truncateUtf16Safe } from "openclaw/plugin-sdk/speech-provider";\n', '')
-        .replace(
-          / {2}log\.debug\(\r?\n {4}`\$\{telephony \? "synthesizeTelephony" : "synthesize"\}: text=\$\{truncateUtf16Safe\(req\.text, 50\)\}\.\.\.`,\r?\n {2}\);\r?\n/,
-          '',
-        );
+      const normalized = original.toString('utf8').replace(/\r\n/g, '\n');
+      expect(normalized).not.toMatch(/log\.(?:debug|info|warn|error)\([^;]*req\.text/);
       expect(
         (await fs.readFile(path.join(source, 'cli-speech-provider.ts'), 'utf8')).replace(
           /\r\n/g,
           '\n',
         ),
-      ).toBe(normalized.replace(/\r\n/g, '\n'));
+      ).toBe(normalized);
     },
   );
   it('classifies exactly one native source replacement', async () => {

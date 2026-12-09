@@ -10,8 +10,10 @@ import { stripEmbedShortcodesFromTextParts } from '@/libs/openclaw-chat/pipeline
 import { collapseRepeatedFailures } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import {
   decodeNativeCanvasResult,
+  isNativeWidgetDispatch,
   isNativeWidgetFallbackAttributes,
   isNativeWidgetFallbackPreview,
+  readDispatchedWidgetOutput,
 } from '@/libs/openclaw-chat/pipeline/native-canvas';
 import type { GatewayMessage } from '@/libs/openclaw-chat/types';
 
@@ -481,7 +483,10 @@ export function projectPersistedTimeline(
     const toolCallId = readToolCallId(source, fallbackId) ?? fallbackId;
     const existing = findToolForCall(toolCallId, runId);
     const input = readToolInput(source);
+    const widgetDispatchStarted = source.role === 'assistant' && source.type === 'toolCall' &&
+      source.id === toolCallId && isNativeWidgetDispatch(source.name, source.arguments);
     if (existing) {
+      if (!widgetDispatchStarted) delete existing.widgetDispatch;
       existing.presentation = { ...existing.presentation, ...readToolPresentation(source) };
       existing.name = readToolName(source, existing.name);
       if (isPresentPlanToolName(existing.name)) planPresentedSinceLastReset = true;
@@ -503,6 +508,7 @@ export function projectPersistedTimeline(
       toolCallId,
       name: readToolName(source),
       presentation: readToolPresentation(source),
+      ...(widgetDispatchStarted ? { widgetDispatch: 'started' } : {}),
       ...(input !== undefined && input !== null ? { input } : {}),
     };
     archived.push(tool);
@@ -510,6 +516,19 @@ export function projectPersistedTimeline(
     registerTool(tool);
     rememberTerminalTiming(tool);
     return tool;
+  };
+
+  const findWidgetDispatchOwner = (toolCallId: string, runId: string): ToolItem | undefined => {
+    const unresolved = (toolsByCallId.get(toolCallId) ?? [])
+      .filter(tool => tool.status === 'running' && isCurrentToolEpoch(tool));
+    const exactRun = unresolved.filter(tool => tool.runId === runId);
+    const compatible = syntheticRunIds.has(runId)
+      ? unresolved
+      : exactRun.length ? exactRun : unresolved.filter(tool => syntheticRunIds.has(tool.runId));
+    if (compatible.length === 1) return compatible[0];
+    // Ordinary display pairing may consume one row even when ownership is ambiguous.
+    // A repeated unowned result cannot then inherit a remaining candidate's authority.
+    for (const tool of compatible) delete tool.widgetDispatch;
   };
 
   const applyToolResult = (
@@ -521,13 +540,25 @@ export function projectPersistedTimeline(
   ): ToolItem => {
     const explicitToolCallId = readToolCallId(source);
     const sourceName = readToolName(source);
+    const dispatchedOutput = explicitToolCallId && source.toolCallId === explicitToolCallId &&
+      source.role === 'toolResult' && source.toolName === 'dispatch_action' && source.isError === false
+      ? readDispatchedWidgetOutput(source.content)
+      : undefined;
+    const widgetOwner = explicitToolCallId && dispatchedOutput !== undefined
+      ? findWidgetDispatchOwner(explicitToolCallId, runId)
+      : undefined;
     let tool = explicitToolCallId
       ? findToolByCallId(explicitToolCallId, runId)
       : findUnresolvedToolByName(sourceName, runId);
     const toolCallId = explicitToolCallId ?? tool?.toolCallId ?? fallbackId;
     const effectiveName = sourceName === 'tool' ? (tool?.name ?? sourceName) : sourceName;
     const knownInput = readToolInput(source) ?? tool?.input;
-    const { output, error } = readToolResult(source, isExecToolCall(effectiveName, knownInput));
+    const result = readToolResult(source, isExecToolCall(effectiveName, knownInput));
+    const widgetDispatchOutput = tool === widgetOwner && tool?.widgetDispatch === 'started' && !result.error.failed
+      ? dispatchedOutput
+      : undefined;
+    const output = widgetDispatchOutput ?? result.output;
+    const { error } = result;
     const input = knownInput ?? inferSessionsYieldInput(effectiveName, output);
     if (!tool) {
       tool = {
@@ -570,6 +601,8 @@ export function projectPersistedTimeline(
         : isSessionsYieldTool(tool.name) && !hasToolResultPayload(tool)
           ? 'running'
           : 'completed';
+    if (widgetDispatchOutput !== undefined && tool.status === 'completed') tool.widgetDispatch = 'succeeded';
+    else delete tool.widgetDispatch;
     rememberTerminalTiming(tool);
     return tool;
   };
@@ -625,13 +658,15 @@ export function projectPersistedTimeline(
       }
       // Only native tool-role records grant document-view authority. An
       // assistant-authored nested result is still just ordinary transcript data.
+      const widgetDispatchSucceeded = tool.widgetDispatch === 'succeeded';
+      const callId = readToolCallId(source) ?? undefined;
       const board =
         tool.status === 'completed'
-          ? decodeNativeBoardResult(tool.output, tool.name, readToolCallId(source) ?? undefined)
+          ? decodeNativeBoardResult(tool.output, tool.name, callId, undefined, widgetDispatchSucceeded)
           : undefined;
       const widget =
         tool.status === 'completed'
-          ? decodeNativeCanvasResult(tool.output, tool.name, readToolCallId(source) ?? undefined)
+          ? decodeNativeCanvasResult(tool.output, tool.name, callId, widgetDispatchSucceeded)
           : undefined;
       // Every admitted receipt owns its inline fallback, even when a repeated
       // board name shares one presentation row across several document versions.

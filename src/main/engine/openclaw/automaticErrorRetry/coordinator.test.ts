@@ -15,7 +15,7 @@ import {
   type AutomaticErrorRetryWaitReceipt,
 } from './coordinator';
 import {
-  CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
+  CONTEXT_OVERFLOW_ERROR_CODE, REPLY_GENERATION_EXHAUSTED_CODE,
   SESSION_READER_FAILURE_CODE, TRANSCRIPT_PROJECTION_REBUILDING_CODE,
 } from './rules';
 
@@ -41,7 +41,7 @@ function deferred<T>() {
 function fixture(maxContinuations = 2, retryDelayMs: number | null = 0) {
   let current = true;
   let sequence = 0;
-  const read = vi.fn(async () => REPEATED_TOOL_ERROR_CODE as string | null);
+  const read = vi.fn(async () => CONTEXT_OVERFLOW_ERROR_CODE as string | null);
   const reserve = vi.fn(() => true);
   const release = vi.fn();
   const launch = vi.fn(async (_request: AutomaticErrorRetryLaunchRequest): Promise<AutomaticErrorRetryLaunchResult> => ({ status: 'accepted' }));
@@ -193,7 +193,7 @@ describe('automatic error retry coordinator', () => {
     expect(f.coordinator.holdsTerminal(arm.runId)).toBe(true);
     expect(f.coordinator.observeSettled(terminal)).toBe(true);
     expect(f.read).toHaveBeenCalledOnce();
-    code.resolve(REPEATED_TOOL_ERROR_CODE);
+    code.resolve(CONTEXT_OVERFLOW_ERROR_CODE);
     await vi.waitFor(() => expect(f.launch).toHaveBeenCalledOnce());
     expect(f.launch.mock.calls[0][0]).toMatchObject({ attempt: 1, predecessorRunId: arm.runId, runId: 'technical-1' });
     expect(f.coordinator.getRunMetadata(arm.runId)?.disposition).toBe(AutomaticErrorRetryDisposition.Superseded);
@@ -221,7 +221,7 @@ describe('automatic error retry coordinator', () => {
   it.each([null, 'unregistered_failure'])('does not match error text without a registered code (%s)', async code => {
     const f = fixture();
     f.read.mockResolvedValue(code);
-    const final = { ...receipt(), error: REPEATED_TOOL_ERROR_CODE };
+    const final = { ...receipt(), error: CONTEXT_OVERFLOW_ERROR_CODE };
     expect(f.coordinator.observeSettled(final)).toBe(true);
     await vi.waitFor(() => expect(f.unclaimed).toHaveBeenCalledExactlyOnceWith(final));
     expect(f.launch).not.toHaveBeenCalled();
@@ -243,7 +243,7 @@ describe('automatic error retry coordinator', () => {
     f.read.mockReturnValue(code.promise);
     f.coordinator.observeSettled(receipt());
     f.coordinator.cancel(arm.sessionId);
-    code.resolve(REPEATED_TOOL_ERROR_CODE);
+    code.resolve(CONTEXT_OVERFLOW_ERROR_CODE);
     await Promise.resolve();
     expect(f.launch).not.toHaveBeenCalled();
     expect(f.release).toHaveBeenCalledOnce();
@@ -256,7 +256,7 @@ describe('automatic error retry coordinator', () => {
     f.read.mockReturnValue(code.promise);
     f.coordinator.observeSettled(receipt());
     f.stale();
-    code.resolve(REPEATED_TOOL_ERROR_CODE);
+    code.resolve(CONTEXT_OVERFLOW_ERROR_CODE);
     await Promise.resolve();
     expect(f.launch).not.toHaveBeenCalled();
     expect(f.release).toHaveBeenCalledOnce();

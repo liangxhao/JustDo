@@ -1,5 +1,6 @@
 import { ArrowPathIcon, ChartPieIcon, Cog6ToothIcon, FolderIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
 import {
+  STORAGE_MEDIA_PATH,
   StorageCleanupKind,
   StorageDirectoryCategory,
   type StorageDirectoryCategoryId,
@@ -22,6 +23,7 @@ import { useUpgradeBackup } from './useUpgradeBackup';
 
 const CLEANUP_SUCCESS_MS = 3000;
 const SCAN_PROGRESS_REFRESH_MS = 400;
+const MEDIA_DIRECTORY = STORAGE_MEDIA_PATH.join('/') + '/';
 const buttonClass =
   'inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-50';
 const categoryColors: Record<StorageDirectoryCategoryId, string> = {
@@ -342,7 +344,7 @@ export default function DataDirectoryCard() {
                     className="col-span-full grid grid-cols-subgrid items-center rounded-lg px-3 py-2.5 text-xs hover:bg-surface-raised/60"
                   >
                     <dt className="flex min-w-0 items-center gap-2.5 text-foreground"
-                      title={showHint ? t(`storageDirectoryCategoryHint_${id}`) : undefined}>
+                      title={showHint ? t(`storageDirectoryCategoryHint_${id}`).replace('{directory}', MEDIA_DIRECTORY) : undefined}>
                       <span
                         className="h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ background: categoryColors[id] }}

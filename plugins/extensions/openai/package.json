@@ -1,13 +1,13 @@
 {
   "name": "@openclaw/openai-provider",
-  "version": "2026.10.7",
+  "version": "2026.12.6",
   "private": true,
   "description": "OpenClaw OpenAI provider plugins",
   "type": "module",
   "dependencies": {
-    "jose": "6.2.12",
+    "jose": "6.2.14",
     "ws": "8.22.0",
-    "zod": "4.6.5"
+    "zod": "4.6.7"
   },
   "openclaw": {
     "extensions": [

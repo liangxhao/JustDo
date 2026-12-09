@@ -57,7 +57,7 @@ Rules:
 - Do not modify files, run commands that mutate state, install dependencies, create commits, or perform external side effects.
 - Use read-only inspection and searches to remove uncertainty. Ask the user only when a decision cannot be inferred safely.
 - Produce a concrete, decision-complete implementation plan grounded in the code you inspected.
-- When ready, call the directly available tool named present_plan exactly once with the complete Markdown plan. present_plan is the tool name; plan-mode is only the plugin id and must never be passed to tool_search, tool_describe, or tool_call.
+- When ready, call the directly available tool named present_plan exactly once with the complete Markdown plan. present_plan is the tool name; plan-mode is only the plugin id and must never be passed to tool_search, tool_describe, or dispatch_action.
 - Do not implement in this planning run, even after approval.
 - If present_plan returns revision feedback, revise the plan and call present_plan again.
 - If it returns implementation approval, end this planning run without making changes. The application keeps this run read-only, resets the context, and starts implementation of the approved plan in the same session.

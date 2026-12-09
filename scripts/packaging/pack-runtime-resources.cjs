@@ -27,20 +27,38 @@ const { spawn } = require('node:child_process');
 const { pipeline } = require('stream/promises');
 const tar = require('tar');
 const { constants: zlibConstants, createZstdCompress, zstdCompressSync } = require('zlib');
+const { readBundledDependencyPaths } = require('../openclaw/openclaw-bundled-dependencies.cjs');
 const { isLegalMetadataPath } = require('../openclaw/prune-openclaw-runtime.cjs');
+const { readOpenClawSourceLock } = require('../openclaw/verify-openclaw-runtime-patches.cjs');
 const { containsAssetPath, listBundledExtensionAssets } = require('../plugins/bundled-extension-assets.cjs');
 
+// A 64 MiB window finds repeated SDK payloads. Level 19 costs build time while
+// measured installer decoding stays comparable; existing decoder limits apply.
 const WINDOWS_RUNTIME_ZSTD_LEVEL = 19;
 const WINDOWS_RUNTIME_ZSTD_WINDOW_LOG = 26;
 const MIB = 1024 * 1024;
-// Keep the pristine runtime complete; omit deployment-only copies at packaging.
+// Keep the source runtime complete and omit deployment copies and local compile caches.
 const PACKAGED_RUNTIME_EXCLUDES = Object.freeze([
+  '.compile-cache',
   'gateway.asar',
   'dist/worker-artifacts',
   'dist/extensions/smart-canvas/assets',
 ]);
-// A 64 MiB window finds repeated SDK payloads. Level 19 costs build time while
-// measured installer decoding stays comparable; existing decoder limits apply.
+
+function windowsOpenClawArchiveSource(repoRoot, assetDirectories) {
+  const dir = path.join(repoRoot, 'vendor', 'openclaw-runtime', 'current');
+  const { openclaw } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const sourceLock = readOpenClawSourceLock(repoRoot, openclaw.version);
+  // OpenClaw's bundled dependencies retain their complete upstream file trees.
+  const bundledDirectories = readBundledDependencyPaths(fs.realpathSync(dir), { sourceLock });
+  return {
+    label: 'OpenClaw runtime',
+    dir,
+    prefix: 'cfmind',
+    exclude: PACKAGED_RUNTIME_EXCLUDES,
+    preserve: [...assetDirectories, ...bundledDirectories],
+  };
+}
 
 // ── File/dir exclusion rules (same as electron-builder.json filters) ─────────
 
@@ -498,12 +516,7 @@ function main() {
     if (fs.existsSync(outputTar)) fs.unlinkSync(outputTar);
 
     const sources = [
-      {
-        dir: path.join(projectRoot, 'vendor', 'openclaw-runtime', 'current'),
-        prefix: 'cfmind',
-        exclude: PACKAGED_RUNTIME_EXCLUDES,
-        preserve: assetDirectories,
-      },
+      windowsOpenClawArchiveSource(projectRoot, assetDirectories),
       {
         dir: path.join(projectRoot, 'build', 'runtimes', 'python-win'),
         prefix: 'python-win',
@@ -573,4 +586,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { PACKAGED_RUNTIME_EXCLUDES, collectArchiveSources, resolveCompressionWorkers, compressTarArchive, packSingleSource, packMultipleSources, listRuntimeKnowledgeFiles, verifyRuntimeKnowledgeEntries, verifyRuntimeWorkerEntries, verifyLegalMetadataEntries };
+module.exports = { PACKAGED_RUNTIME_EXCLUDES, windowsOpenClawArchiveSource, collectArchiveSources, resolveCompressionWorkers, compressTarArchive, packSingleSource, packMultipleSources, listRuntimeKnowledgeFiles, verifyRuntimeKnowledgeEntries, verifyRuntimeWorkerEntries, verifyLegalMetadataEntries };

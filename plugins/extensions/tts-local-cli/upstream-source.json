@@ -1,13 +1,13 @@
 {
-  "tag": "v2026.10.7",
-  "version": "2026.10.7",
+  "tag": "v2026.12.6",
+  "version": "2026.12.6",
   "id": "tts-local-cli",
   "files": {
-    "package.json": "a21aa8847d9d72181447bd1cf4706e0785e92b5e16d9ba2ba16aa11bdced8601",
-    "openclaw.plugin.json": "427fe5778e1424858e6e9e4e128fff6384bf6a5125fda71126aacc4fd6beeac6",
-    "index.ts": "22825768166a08aebdad7d68a7eaec7e8a82deec2ad1aea843f3adc14f1224c8",
     "capability-catalog.ts": "74241d1b622d6533383ce3e08dd14f2eea5f76d02ffdaa4e944a56d9b8c3ad72",
-    "speech-provider.ts": "830783a64d52497ce0771b6c8b474403d3e372c3f377964fdce9fce8b245ad55"
+    "index.ts": "22825768166a08aebdad7d68a7eaec7e8a82deec2ad1aea843f3adc14f1224c8",
+    "openclaw.plugin.json": "427fe5778e1424858e6e9e4e128fff6384bf6a5125fda71126aacc4fd6beeac6",
+    "package.json": "28b7567f79985b86f4594941db97a88bfc97c777dfce5d2ec733f343cc2bf3c2",
+    "speech-provider.ts": "713707bdcf3ff8e69cda73ceeb3a664e0c42fe1020d3e1c6ab38ba37c63e709f"
   },
-  "commit": "157d8c2bc3ea2fa183afdc11088e69690bf8e64e"
+  "commit": "d2bdde99bd3e4ff2907e70c001901982f83492ce"
 }

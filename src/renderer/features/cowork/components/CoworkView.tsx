@@ -132,7 +132,7 @@ import {
 } from '@/features/cowork/components/display/tabs/useSessionDisplayState';
 import { WORKSPACE_PRESENTATION_EVENT } from '@/features/cowork/components/display/workspace/useWorkspacePortal';
 import { inferInitialGoalObjective } from '@/features/cowork/components/goals/goalPendingObjective';
-import { useSessionRunProgress } from '@/features/cowork/components/goals/useSessionRunProgress';
+import { useSessionRunActivity } from '@/features/cowork/components/goals/useSessionRunActivity';
 import type { OpenMcpAppFile } from '@/features/cowork/components/mcpApps/fileApps';
 import type { McpAppComposerMenu } from '@/features/cowork/components/mcpApps/McpAppsControls';
 import { saveAppMessageAttachments } from '@/features/cowork/components/mcpApps/messageAttachments';
@@ -162,7 +162,6 @@ import { getCompactFolderName, getLastPathSegment } from '@/features/cowork/comp
 import WorkspaceFileIcon from '@/features/cowork/components/shared/WorkspaceFileIcon';
 import { WorktreeSessionIndicator } from '@/features/cowork/components/shared/WorktreeSessionIndicator';
 import { CoworkPet } from '@/features/cowork/components/status/CoworkPet';
-import { isCoworkRunActive } from '@/features/cowork/components/status/coworkRunActivity';
 import {
   resolveBackgroundRuntimeDiscoverySessionIds,
   resolveBackgroundRuntimeSessionIds,
@@ -1061,8 +1060,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       : canonicalGatewaySessionKey;
   const currentGatewaySessionKeyRef = useRef(currentGatewaySessionKey);
   currentGatewaySessionKeyRef.current = currentGatewaySessionKey;
-  const { progress: goalRunProgress, nativeForegroundRunId, onActivityChange } =
-    useSessionRunProgress(currentGatewaySessionKey);
+  const { isCompacting, nativeForegroundRunId, onActivityChange } =
+    useSessionRunActivity(currentGatewaySessionKey);
   const summaryNavigationScope = useRef({ sessionKey: currentGatewaySessionKey, generation: 0 });
   if (summaryNavigationScope.current.sessionKey !== currentGatewaySessionKey) {
     summaryNavigationScope.current = {
@@ -3886,7 +3885,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 {!currentSession.external?.readOnly && (
                   <CoworkPet
                     key={currentSession.id}
-                    running={isCoworkRunActive(currentSessionRuntimeRunning, goalRunProgress)}
+                    running={currentSessionRuntimeRunning || isCompacting}
                     waiting={
                       isQuestionInputBlocked ||
                       Boolean(visiblePlanInteraction && !planPreviewReadOnly)
@@ -3979,7 +3978,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                         sessionModelRef={currentSession.modelRef}
                         contextUsage={contextUsage}
                         initialGoalObjective={initialGoalObjective}
-                        goalRunProgress={goalRunProgress}
+                        isCompacting={isCompacting}
                         onGoalResumeAccepted={handleGoalResumeAccepted}
                         onGoalPresenceChange={handleGoalPresenceChange}
                       />

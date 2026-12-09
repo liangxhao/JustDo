@@ -109,9 +109,8 @@ async function exercise({
         try {
           await new Promise(resolve => setTimeout(resolve, 20));
           if (abort) controller.abort();
-          const queuedFinal = params.dispatcher.sendFinalReply({
-            text: silent ? 'NO_REPLY' : `Evidence from ${id}`,
-          });
+          // The real reply pipeline suppresses permitted silence before publishing a group reply.
+          const queuedFinal = !silent && params.dispatcher.sendFinalReply({ text: `Evidence from ${id}` });
           return { queuedFinal, counts: params.dispatcher.getQueuedCounts() };
         } finally {
           active--;

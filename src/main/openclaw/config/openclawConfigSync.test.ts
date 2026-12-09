@@ -22,16 +22,15 @@ import {
 } from '../../providers/builtinModelCredential';
 import type { ProviderRawConfig } from '../../providers/providerApiConfig';
 import {
-  applyManagedOpenClawHeartbeatConfig,
   buildManagedOpenClawAgentThinkingConfig,
   buildManagedOpenClawCompactionConfig,
-  buildManagedOpenClawHeartbeatConfig,
   buildManagedOpenClawSessionConfig,
   buildManagedOpenClawSubagentConfig,
   listKnownOpenClawWorkspaceDirs,
   mergeAgentEntriesWithManagedMainSettings,
   OPENCLAW_SESSION_MAX_ENTRIES,
   OPENCLAW_SESSION_PRUNE_AFTER,
+  projectRetiredManagedHeartbeat,
 } from './agents/agentProjection';
 import {
   buildManagedOpenClawSurfaces,
@@ -525,25 +524,12 @@ describe('OpenClaw managed compaction config', () => {
   });
 });
 
-describe('OpenClaw managed heartbeat config', () => {
-  test('disables recurring heartbeat runs', () => {
-    expect(buildManagedOpenClawHeartbeatConfig()).toEqual({
-      every: '0m',
-    });
-  });
-
-  test('prevents the main agent from inheriting OpenClaw heartbeat defaults', () => {
-    expect(applyManagedOpenClawHeartbeatConfig({ id: 'main', default: true })).toEqual({
-      id: 'main',
-      default: true,
-      heartbeat: {
-        every: '0m',
-      },
-    });
-    expect(applyManagedOpenClawHeartbeatConfig({ id: 'researcher' })).toEqual({
-      id: 'researcher',
-    });
-  });
+test('removes exact disabled managed heartbeat fields and leaves authored cadence for Doctor', () => {
+  const authored = { every: '2h', target: 'none' };
+  const result = projectRetiredManagedHeartbeat({ agents: { defaults: { heartbeat: { every: '0m' } },
+    entries: { main: { heartbeat: { every: '0m' }, workspace: 'role' }, researcher: { heartbeat: authored } } } });
+  expect(result.agents).toEqual({ defaults: {}, entries: { main: { workspace: 'role' }, researcher: { heartbeat: authored } } });
+  expect(projectRetiredManagedHeartbeat(result)).toBe(result);
 });
 
 describe('OpenClaw permission policy', () => {
@@ -1070,6 +1056,7 @@ describe('OpenClaw managed session retention', () => {
         mode: 'enforce',
         pruneAfter: OPENCLAW_SESSION_PRUNE_AFTER,
         maxEntries: OPENCLAW_SESSION_MAX_ENTRIES,
+        coldStorage: { enabled: false },
       },
     });
     expect(OPENCLAW_SESSION_PRUNE_AFTER).toBe('365d');
@@ -1412,11 +1399,6 @@ describe('OpenClaw skill config merging', () => {
     const skills = { workshop: { autonomous: { mode, custom: true }, custom: true } };
     expect(mergeOpenClawSkillConfig(skills, {})).toEqual(skills);
   });
-  test('defaults automation off without losing workshop preferences', () => {
-    expect(mergeOpenClawSkillConfig({ workshop: { autonomous: { custom: true } } }, {})).toEqual({
-      workshop: { autonomous: { mode: 'off', custom: true } },
-    });
-  });
   test('preserves disabled skills and custom load directories', () => {
     expect(
       mergeOpenClawSkillConfig(
@@ -1430,7 +1412,6 @@ describe('OpenClaw skill config merging', () => {
         {},
       ),
     ).toEqual({
-      workshop: { autonomous: { mode: 'off' } },
       load: { extraDirs: ['C:/skills'] },
       entries: {
         docx: { enabled: false },
@@ -1451,7 +1432,6 @@ describe('OpenClaw skill config merging', () => {
         },
       ),
     ).toEqual({
-      workshop: { autonomous: { mode: 'off' } },
       load: { extraDirs: ['C:/skills'], watch: false },
       entries: { docx: { enabled: false } },
     });
@@ -1476,7 +1456,6 @@ describe('OpenClaw skill config merging', () => {
         },
       ),
     ).toEqual({
-      workshop: { autonomous: { mode: 'off' } },
       limits: {
         maxCandidatesPerRoot: 500,
         maxSkillsLoadedPerSource: 300,
@@ -1673,7 +1652,7 @@ describe('native session cold storage configuration ownership', () => {
       };
       expect(buildManagedOpenClawSessionConfig(existing)).toMatchObject(existing);
       expect(existing.maintenance.coldStorage.afterDays).toBe(47);
-      expect(buildManagedOpenClawSessionConfig().maintenance).not.toHaveProperty('coldStorage');
+      expect(buildManagedOpenClawSessionConfig().maintenance.coldStorage).toEqual({ enabled: false });
     },
   );
 });

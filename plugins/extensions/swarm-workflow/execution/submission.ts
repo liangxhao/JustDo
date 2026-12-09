@@ -49,7 +49,7 @@ export function submissionInstructions(kind: 'work' | 'verify'): string {
       kind === 'verify' ? 'Acceptance criterion is still unmet' : 'Assigned inspection completed',
     evidence: ['Concrete checked result or deliverable reference'],
   };
-  return `Call ${name} with a named argument object, for example ${JSON.stringify(example)}. If using Code Mode tool_call, use exactly one wrapper: ${JSON.stringify({ id: name, args: example })}. Submission fields belong directly inside that args object; do not nest another args, payload or result object. evidence is required and accepts either text (at most 12000 characters) or an array of 1-16 strings (at most 2000 characters each). summary is optional; omitted summary is derived only from the submitted evidence. Verification must explicitly set passed to true or false. For swarm_workflow_block, describe the missing prerequisite in evidence. End this run only after the submission tool returns accepted=true. If rejected, describe the tool to inspect its schema, correct the arguments and call it again during this run; do not end with a prose report about a failed submission.`;
+  return `Call ${name} with a named argument object, for example ${JSON.stringify(example)}. If the tool is deferred in Tool Search, call dispatch_action with ${JSON.stringify({ id: name, args: example })}. Submission fields belong directly inside that args object; do not nest another args, payload or result object. evidence is required and accepts either text (at most 12000 characters) or an array of 1-16 strings (at most 2000 characters each). summary is optional; omitted summary is derived only from the submitted evidence. Verification must explicitly set passed to true or false. For swarm_workflow_block, describe the missing prerequisite in evidence. End this run only after the submission tool returns accepted=true. If rejected, describe the tool to inspect its schema, correct the arguments and call it again during this run; do not end with a prose report about a failed submission.`;
 }
 
 /** Build a bounded correction prompt; successful verdicts are never inferred. */
@@ -65,12 +65,13 @@ export function submissionCorrectionInstructions(kind: 'work' | 'verify', error?
   );
 }
 
-/** Read only the current native hook/history projection; never retain chat messages. */
-export function lastSubmissionError(
-  messages: unknown[] | undefined,
+/** Native hook and sessions.get projections retain the run and actual tool identity. */
+export function lastWorkflowToolError(
+  messages: readonly unknown[] | undefined,
   runId: string,
+  toolNames: readonly string[],
 ): string | undefined {
-  if (!Array.isArray(messages)) return;
+  if (!messages) return;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message || typeof message !== 'object') continue;
@@ -82,19 +83,19 @@ export function lastSubmissionError(
       typeof value.details === 'object'
         ? (value.details as Record<string, unknown>)
         : undefined;
-    const result =
-      nested?.result && typeof nested.result === 'object'
-        ? (nested.result as Record<string, unknown>)
-        : undefined;
+    const metadata = value.__openclaw as Record<string, unknown> | undefined;
     if (
       nested
         ? nested.runId !== runId || nested.isError !== true
         : value.role !== 'toolResult' ||
           value.isError !== true ||
-          (value.runId !== undefined && value.runId !== runId)
+          metadata?.runId !== runId
     )
       continue;
-    const source = nested ? result?.content : value.content;
+    const toolName = nested ? nested.toolName : value.toolName;
+    if (typeof toolName !== 'string' || !toolNames.includes(toolName)) continue;
+    const result = nested ? (nested.result as Record<string, unknown> | undefined) : value;
+    const source = result?.content;
     const content = Array.isArray(source)
       ? source
           .flatMap(item => {
@@ -106,14 +107,16 @@ export function lastSubmissionError(
       : typeof source === 'string'
         ? source
         : '';
-    const toolName = nested ? nested.toolName : value.toolName;
-    const name = typeof toolName === 'string' ? toolName : '';
-    if (
-      Object.values(FLOW_TOOLS).some(tool => name === tool || name.endsWith(':' + tool)) ||
-      (name === 'tool_call' && Object.values(FLOW_TOOLS).some(tool => content.includes(tool)))
-    )
-      return prefix(content, 2000);
+    if (content) return prefix(content, 2000);
   }
+}
+
+const SUBMISSION_TOOLS = Object.values(FLOW_TOOLS);
+export function lastSubmissionError(
+  messages: readonly unknown[] | undefined,
+  runId: string,
+): string | undefined {
+  return lastWorkflowToolError(messages, runId, SUBMISSION_TOOLS);
 }
 
 /** Lifecycle receipts are bounded handoffs, not a cache of native chat history. */

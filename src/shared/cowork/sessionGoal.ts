@@ -247,7 +247,6 @@ export interface GoalExecutionSnapshot {
   updatedAt: number;
   error?: string;
   retryAttempt?: number;
-  nextRetryAt?: number;
   identityPending?: boolean;
   waitingReason?: 'native-wake' | 'native-guard';
 }

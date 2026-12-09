@@ -29,16 +29,16 @@ test('renders only returned read content and leaves missing files as raw results
     fileToolCode({ ...tool('read', { path: 'a.ts' }, 'error'), status: 'failed' }, true),
   ).toBeNull();
 });
-test('supports verified core wrappers without matching third party suffixes', () => {
+test.each(['dispatch_action', 'tool_call'])('recognizes a core file tool through %s', dispatcher => {
   expect(
     fileToolCode(
-      tool('tool_call', { id: 'openclaw:core:write', args: { path: 'a.ts', content: '' } }),
+      tool(dispatcher, { id: 'openclaw:core:write', args: { path: 'a.ts', content: '' } }),
       false,
     )?.text,
   ).toBe('');
   expect(
     fileToolCode(
-      tool('tool_call', { id: 'third:write', args: { path: 'a.ts', content: 'x' } }),
+      tool(dispatcher, { id: 'third:write', args: { path: 'a.ts', content: 'x' } }),
       false,
     ),
   ).toBeNull();

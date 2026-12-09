@@ -4,6 +4,7 @@ import {
   mcpAppRecord as record,
   readMcpAppDescriptor,
 } from '@shared/plugins/mcpApps';
+import { isNativeToolDispatcherName } from '@shared/plugins/nativeIds';
 
 import { stripEmbedShortcodes } from './embed-shortcodes';
 
@@ -143,15 +144,14 @@ export function decodeNativeMcpAppResult(
   }
   if (failed(result)) return;
   let details = record(result?.details) ?? result;
-  let dispatcher = false;
+  const dispatcher = isNativeToolDispatcherName(toolName);
   let dispatchedIdentity: Record<string, unknown> | undefined;
-  if (toolName === 'tool_call') {
+  if (dispatcher) {
     const tool = record(result?.tool);
     const nested = record(result?.result);
     dispatchedIdentity = record(tool?.mcp);
     if (tool?.source !== 'mcp' || !dispatchedIdentity || failed(nested)) return;
     details = record(nested?.details);
-    dispatcher = true;
   } else if (!/^[A-Za-z0-9_-]+__.+$/.test(toolName)) return;
   if (failed(details)) return;
   const candidate = preview(details?.mcpAppPreview, toolCallId);

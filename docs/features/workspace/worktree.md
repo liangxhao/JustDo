@@ -39,7 +39,7 @@ Worktree 会话暂不支持复制/分叉：普通消息 fork 不继承检出所�
 
 ## 恢复、删除与清理
 
-清单和操作使用 `worktrees.list/restore/remove/gc`，受原生 operator 权限及产品会话引用检查约束。仍被本地会话引用的 worktree 不能在面板直接移除，先处理关联会话。删除会话或取消创建须确认原生删除成功；`worktreePreserved` 或结果未知时保留入口与原因，不直接递归删除目录或分支，不把发送删除请求当成清理完成。
+清单和操作使用 `worktrees.list/restore/remove/gc`，受原生 operator 权限及产品会话引用检查约束。Main 从完整产品会话目录一次读取工作路径，包括原生子会话和检出内的子目录。仍有本地会话引用的 Worktree 须先处理关联会话，再在面板移除。删除会话或取消创建须确认原生删除成功；`worktreePreserved` 或结果未知时保留入口与原因，不直接递归删除目录或分支，不把发送删除请求当成清理完成。
 
 ### 清理回执与未知结果
 
@@ -59,7 +59,7 @@ Worktree 会话暂不支持复制/分叉：普通消息 fork 不继承检出所�
 
 行为测试覆盖 `worktreeSession` 的创建回执、未知结果和保留检出，`worktreeSettingsService` 的版本冲突与应用确认，OpenClaw IPC 的引用保护，以及 Runtime Adapter 的继续和权限同步。测试入口不代表本次文档整理重新执行通过。
 
-清理任务回归覆盖 queued/running/completed/failed、原任务查询、跨窗口合并、超时/断线保留、错误任务 ID、过期 Gateway 和旧同步结果拒绝。当时的原生协议用例从严格校验的 v2026.10.6 产物加载实际 maintenance owner，只控制 scheduler 与 `runGc`；它验证回执与提交次数，不执行真实文件回收，也不启动 Gateway。历史结果见[10.6模块接口审计](../../openclaw-upgrades/v2026.10.6/module-api-audit.md)；本版重新执行范围见[10.7验证](../../openclaw-upgrades/v2026.10.7/validation.md)。
+清理任务回归覆盖 queued/running/completed/failed、原任务查询、跨窗口合并、超时/断线保留、错误任务 ID、过期 Gateway 和旧同步结果拒绝。当时的原生协议用例从严格校验的 v2026.10.6 产物加载实际 maintenance owner，只控制 scheduler 与 `runGc`；它验证回执与提交次数，不执行真实文件回收，也不启动 Gateway。历史结果见[10.6 模块接口审计](../../openclaw-upgrades/v2026.10.6/module-api-audit.md)，本版重新执行范围见[锁定版本验证记录](../../openclaw-upgrades/v2026.12.6/validation.md)。
 
 协议测试不代表完整产品验收。
 

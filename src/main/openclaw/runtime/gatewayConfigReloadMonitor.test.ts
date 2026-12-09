@@ -26,7 +26,7 @@ describe('GatewayConfigReloadMonitor', () => {
     expect(classifyGatewayConfigReloadPath('plugins.load.paths')).toBe('hot');
     expect(classifyGatewayConfigReloadPath('plugins.installs.example.source')).toBe('hot');
     expect(classifyGatewayConfigReloadPath('tools.exec.mode')).toBe('hot');
-    expect(classifyGatewayConfigReloadPath('skills.workshop.autonomous.mode')).toBe('hot');
+    expect(classifyGatewayConfigReloadPath('plugins.entries.skill-workshop.config.autonomous.mode')).toBe('hot');
     expect(classifyGatewayConfigReloadPath('plugins.entries.ask-user.enabled')).toBe('hot');
     expect(classifyGatewayConfigReloadPath('acp.allowedAgents')).toBe('hot');
     expect(classifyGatewayConfigReloadPath('gateway.remote.url')).toBe('dynamic');

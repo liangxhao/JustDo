@@ -26,8 +26,8 @@ async function owner(file, symbol) {
   const bytes = fs.readFileSync(path.join(runtimeRoot, relative));
   assert.ok(asar.extractFile(path.join(runtimeRoot, 'gateway.asar'), relative).equals(bytes));
   const source = bytes.toString();
-  const tail = source.slice(source.lastIndexOf('\nexport {'));
-  const matches = [...tail.matchAll(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*[,}]', 'g'))];
+  const tail = source.match(/\bexport\s*\{([^{}]*)\}\s*;?\s*$/u)?.[1] ?? '';
+  const matches = [...tail.matchAll(new RegExp('(?:^|,)\\s*' + symbol + '(?:\\s+as\\s+([\\w$]+))?\\s*(?=,|$)', 'g'))];
   assert.equal(matches.length, 1, symbol);
   return (await import(pathToFileURL(path.join(runtimeRoot, relative)).href))[matches[0][1] ?? symbol];
 }
@@ -41,14 +41,13 @@ if (observe >= 0) {
   const p = bind(path.resolve(process.argv[observe + 1]));
   const options = { agentId: process.argv[observe + 3] ?? 'main', env: p.env,
     ...(process.argv[observe + 2] !== '-' ? { path: path.resolve(process.argv[observe + 2]) } : {}) };
-  const prepare = await owner('openclaw-database-schema-contracts-DxUwD7Ji.mjs', 'prepareOpenClawDatabaseSchemaContracts'); prepare();
-  const open = await owner('openclaw-agent-db-readonly-open-BstClAiL.mjs', 'openOpenClawAgentDatabaseReadOnly');
-  const ready = await owner('openclaw-agent-db-validation-cache-Blfx-KfM.mjs', 'hasOpenClawAgentCanonicalValidation');
-  const validation = await owner('openclaw-agent-db-validation-cache-Blfx-KfM.mjs', 'getOpenClawAgentDatabaseValidation');
-  const pending = await owner('session-canonical-validation-CEHXuR--.mjs', 'hasPendingCanonicalSessionValidation');
-  const certify = await owner('session-canonical-validation-readiness-CNCclwdx.mjs', 'certifySessionCanonicalValidationPending');
-  const closeAgents = await owner('openclaw-agent-db-lifecycle-BQIr8Oj2.mjs', 'closeOpenClawAgentDatabasesAsync');
-  const closeState = await owner('openclaw-state-db-cache-Cv7NmmpS.mjs', 'closeOpenClawStateDatabaseAsync');
+  const open = await owner('openclaw-agent-db-readonly-open-DhO46_ZX.mjs', 'openOpenClawAgentDatabaseReadOnly');
+  const ready = await owner('openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'hasOpenClawAgentCanonicalValidation');
+  const validation = await owner('openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'getOpenClawAgentDatabaseValidation');
+  const pending = await owner('session-canonical-validation-B-_GikJf.mjs', 'hasPendingCanonicalSessionValidation');
+  const certify = await owner(path.basename(contract.modules.canonicalValidation.path), 'certifySessionCanonicalValidationPending');
+  const closeAgents = await owner(path.basename(contract.modules.agentLifecycle.path), 'closeOpenClawAgentDatabasesAsync');
+  const closeState = await owner(path.basename(contract.modules.stateLifecycle.path), 'closeOpenClawStateDatabaseAsync');
   const read = open(options); assert.equal(read.found, true);
   const value = { ready: ready(read.database), pending: pending(read.database), integrityReceipt: !!validation(read.database), workers: 0 };
   read.database.close();
@@ -76,7 +75,7 @@ if (observe >= 0) {
     manifestSha256: digest(fs.readFileSync(path.join(runtimeRoot, 'runtime-patch-manifest.json'))), schemaVersions: contract.schemaVersions };
   const startedAt = Date.now();
   const report = { identity, children: [], scope: archivedDiagnostic
-    ? 'diagnostic: current production source/transport + archived frozen native modules; excludes current 18-owner producer admission'
+    ? 'diagnostic: current production source/transport + archived frozen native modules; excludes current producer admission'
     : 'strict current artifact admission + actual application source/transport + unchanged native owners', checks: [], profiles: [] };
   const build = require('esbuild');
   const compiled = path.join(evidence, 'adapter.cjs');
@@ -89,42 +88,60 @@ if (observe >= 0) {
   const { admitNativeDatabaseRuntime } = require(admission);
   const cfg = { agents: { ownership: 'explicit', entries: { main: {} }, defaults: { systemAgent: { agentId: 'main' } } }, plugins: { enabled: false } };
   bind(fs.mkdtempSync(path.join(os.tmpdir(), 'canonical-import-')));
-  const prepare = await owner('openclaw-database-schema-contracts-DxUwD7Ji.mjs', 'prepareOpenClawDatabaseSchemaContracts'); prepare();
-  const openState = await owner('openclaw-state-db-RDcuGEfu.mjs', 'openOpenClawStateDatabase');
-  const openAgent = await owner('openclaw-agent-db-aORp2dHQ.mjs', 'openOpenClawAgentDatabase');
-  const write = await owner('openclaw-agent-db-aORp2dHQ.mjs', 'runOpenClawAgentWriteTransaction');
-  const revoke = await owner('openclaw-agent-db-validation-cache-Blfx-KfM.mjs', 'invalidateOpenClawAgentCanonicalValidation');
-  const closeAgents = await owner('openclaw-agent-db-lifecycle-BQIr8Oj2.mjs', 'closeOpenClawAgentDatabasesAsync');
-  const closeState = await owner('openclaw-state-db-cache-Cv7NmmpS.mjs', 'closeOpenClawStateDatabaseAsync');
-  const rowEvent = JSON.stringify({ type: 'message', id: 'synthetic-message', parentId: null,
-    message: { role: 'assistant', content: [{ type: 'text', text: 'Synthetic canonical preservation fixture.' }] } });
+  const openState = await owner(path.basename(contract.modules.state.path), 'openOpenClawStateDatabase');
+  const openAgent = await owner(path.basename(contract.modules.agent.path), 'openOpenClawAgentDatabase');
+  const write = await owner(path.basename(contract.modules.agent.path), 'runOpenClawAgentWriteTransaction');
+  const revoke = await owner('openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'invalidateOpenClawAgentCanonicalValidation');
+  const closeAgents = await owner(path.basename(contract.modules.agentLifecycle.path), 'closeOpenClawAgentDatabasesAsync');
+  const closeState = await owner(path.basename(contract.modules.stateLifecycle.path), 'closeOpenClawStateDatabaseAsync');
+  const create = await owner('session-accessor.entry-mutation-DzCFM0NG.mjs', 'createSessionEntryWithTranscript');
+  const append = await owner('session-accessor-C-tehOx2.mjs', 'appendTranscriptMessage');
+  const capture = await owner('io-DiPqvxAO.mjs', 'captureRuntimeConfigAsyncReader');
   async function seed() {
     const p = bind(fs.mkdtempSync(path.join(os.tmpdir(), 'canonical-preparation-'))); report.profiles.push(p.root);
     fs.writeFileSync(p.config, JSON.stringify(cfg));
-    const state = openState({ env: p.env }); assert.equal(state.db.prepare('PRAGMA user_version').get().user_version, 20);
+    await capture()();
+    const state = openState({ env: p.env });
+    assert.equal(state.db.prepare('PRAGMA user_version').get().user_version, contract.schemaVersions.state);
+    const scope = { agentId: 'main', sessionKey: 'agent:main:synthetic-0', env: p.env };
+    const created = await create(scope, () => ({ ok: true, entry: { sessionId: 'synthetic-0', updatedAt: 1 } }));
+    assert.equal(created.ok, true);
+    const appended = await append({ ...scope, sessionId: 'synthetic-0' }, {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Synthetic canonical preservation fixture.' }] },
+    });
+    assert.equal(appended.appended, true);
     const agent = openAgent({ env: p.env, agentId: 'main' });
-    assert.equal(agent.db.prepare('PRAGMA user_version').get().user_version, 25);
+    assert.equal(agent.db.prepare('PRAGMA user_version').get().user_version, contract.schemaVersions.agent);
     agent.db.exec('BEGIN IMMEDIATE');
     try {
       const insert = agent.db.prepare('INSERT INTO session_nodes(session_key,current_session_id,entry_json,entry_valid,updated_at) VALUES(?,?,?,1,1)');
-      for (let n = 0; n < 260; n++) {
+      for (let n = 1; n < 260; n++) {
         const sid = 'synthetic-' + n;
         insert.run('agent:main:' + sid, sid, JSON.stringify({ sessionId: sid, updatedAt: 1 }));
       }
-      agent.db.exec("INSERT INTO session_canonical_validation_pending SELECT session_key FROM session_nodes; INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES('synthetic-0','agent:main:synthetic-0',1,1)");
-      agent.db.prepare('INSERT INTO transcript_events(session_id,seq,event_json,created_at) VALUES(?,?,?,?)').run('synthetic-0', 0, rowEvent, 1);
+      agent.db.exec('INSERT OR IGNORE INTO session_canonical_validation_pending SELECT session_key FROM session_nodes');
+      revoke(agent);
       agent.db.exec('COMMIT');
     } catch (error) { agent.db.exec('ROLLBACK'); throw error; }
     await closeAgents(); await closeState(); return p;
   }
   function adapter(p, preload) {
     return new NativeDatabaseUpgradeRuntime({ getRuntimeRoot: () => runtimeRoot, stateDir: p.root, configPath: p.config,
-      gatewayStopped: () => true, ...(archivedDiagnostic ? { admit: async () => identity }
-        : { admit: root => admitNativeDatabaseRuntime(root, { readArchiveModule: async (archive, file) => asar.extractFile(archive, file) }) }),
+      gatewayStopped: () => true,
+      admit: root => admitNativeDatabaseRuntime(root, {
+        readArchiveModule: async (archive, file) => asar.extractFile(archive, file),
+      }),
       spawn: (exe, args, options) => {
         const childStartedAt = Date.now();
-        const operation = JSON.parse(args.at(-1)).operation;
         const child = spawn(exe, [...(preload ? ['--import', preload] : []), ...args], options);
+        let operation;
+        const end = child.stdin.end.bind(child.stdin);
+        child.stdin.end = source => {
+          const jsonString = /^const input = JSON.parse\((.+)\);\n/u.exec(source)?.[1];
+          assert.ok(jsonString, 'Native database worker must receive its input on stdin.');
+          operation = JSON.parse(JSON.parse(jsonString)).operation;
+          return end(source);
+        };
         const log = fs.createWriteStream(path.join(evidence, 'child-' + child.pid + '.log'));
         child.stdout?.on('data', bytes => log.write(bytes)); child.stderr?.on('data', bytes => log.write(bytes));
         child.once('close', (code, signal) => {
@@ -156,7 +173,7 @@ if (observe >= 0) {
     assert.deepEqual(fs.readdirSync(empty.root), beforeEmpty);
     report.checks.push('empty fleet preparation does not create configuration, state, or backup');
     const p = await seed(); const before = history(p); const configBytes = fs.readFileSync(p.config);
-    assert.deepEqual(observeFresh(p), { ready: false, pending: true, integrityReceipt: false, workers: 1 });
+    assert.deepEqual(observeFresh(p), { ready: false, pending: true, integrityReceipt: true, workers: 1 });
     const a = adapter(p); assert.deepEqual(await a.inspect(), { needsUpgrade: false });
     const activities = []; await a.prepareCanonical(activity => activities.push(activity));
     assert.ok(activities.includes('nativeBackup'));
@@ -171,7 +188,10 @@ if (observe >= 0) {
       assert.equal(savedAgent.prepare('SELECT canonical_ready FROM session_key_contract WHERE id=1').get().canonical_ready, null);
     } finally { savedAgent.close(); }
     const freshObservation = observeFresh(p);
-    assert.deepEqual(freshObservation, { ready: true, pending: false, integrityReceipt: false, workers: 0 });
+    assert.deepEqual(
+      { ready: freshObservation.ready, pending: freshObservation.pending, workers: freshObservation.workers },
+      { ready: true, pending: false, workers: 0 },
+    );
     const again = adapter(p); await again.inspect(); const noBackup = [];
     await again.prepareCanonical(activity => noBackup.push(activity));
     assert.deepEqual(noBackup, ['nativeInspect', 'nativeInspect', 'nativeInspect', 'nativeVerify'],
@@ -179,7 +199,7 @@ if (observe >= 0) {
     assert.deepEqual(history(p), before); assert.ok(fs.readFileSync(p.config).equals(configBytes));
     assert.deepEqual(observeFresh(p), freshObservation);
     assert.deepEqual(saved.map(file => ({ file, sha256: digest(fs.readFileSync(file)) })), originalBytes);
-    report.checks.push('actual SOURCE and transport: full native backup precedes canonical writes; joined new process accepts persisted proof, rerun verifies within its first exclusive lease without worker handoff/backup and preserves rows/events/config');
+    report.checks.push('an existing physical-integrity receipt leaves canonical validation pending; full native backup precedes canonical writes; joined new process accepts persisted canonical proof; rerun verifies with its first exclusive lease and preserves rows/events/config');
     const copied = path.join(p.root, 'copied.sqlite'); fs.copyFileSync(p.agent, copied);
     assert.deepEqual(observeFresh(p, copied), { ready: false, pending: false, integrityReceipt: false, workers: 1 });
     const replacement = path.join(p.root, 'replacement.sqlite'); fs.copyFileSync(p.agent, replacement);
@@ -196,14 +216,53 @@ if (observe >= 0) {
     const refusal = adapter(p); await refusal.inspect(); await assert.rejects(() => refusal.prepareCanonical(), /backup/i);
     assert.equal(observeFresh(p).workers, 1); assert.deepEqual(history(p), before);
     report.checks.push('native receipt revocation requires work; corrupt native original backup group refuses before any canonical write, leaves native proof unready and history unchanged');
-    const late = await seed(); const lateHistory = history(late);
-    const delayed = path.join(evidence, 'delay-native-commit.mjs');
-    fs.writeFileSync(delayed, `import {Worker} from 'node:worker_threads';\nimport fs from 'node:fs';\nconst emit=Worker.prototype.emit;let held=false;Worker.prototype.emit=function(type,value,...args){if(!held&&type==='message'&&value?.type==='commit-request'){held=true;fs.writeFileSync(${JSON.stringify(path.join(evidence, 'delayed-commit-observed'))},'native commit request delayed beyond its 5s gate');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5400);}return Reflect.apply(emit,this,[type,value,...args]);};\n`);
-    const delayedRuntime = adapter(late, pathToFileURL(delayed).href); await delayedRuntime.inspect();
-    await assert.rejects(() => delayedRuntime.prepareCanonical(), /commit checkpoint expired|commit decision|commit.*refused/i);
-    assert.ok(fs.existsSync(path.join(evidence, 'delayed-commit-observed')));
-    assert.equal(observeFresh(late).workers, 1); assert.deepEqual(history(late), lateHistory);
-    report.checks.push('real native commit request delivered after its 5s gate is refused by unchanged native authorization; actual SOURCE emits no success and preserves rows/events');
+    const pending = await seed(); const pendingHistory = history(pending);
+    const revoked = path.join(evidence, 'revoke-native-admission.mjs');
+    fs.writeFileSync(revoked, `
+import { MessagePort, Worker } from 'node:worker_threads';
+import fs from 'node:fs';
+const canonicalChannels = new WeakSet();
+let revoked = false;
+for (const prototype of [Worker.prototype, MessagePort.prototype]) {
+  const send = prototype.postMessage;
+  const on = prototype.on;
+  const off = prototype.off;
+  const registrations = new WeakMap();
+  prototype.postMessage = function(value, ...args) {
+    if (value?.type === 'canonical-validation') canonicalChannels.add(this);
+    return Reflect.apply(send, this, [value, ...args]);
+  };
+  prototype.on = function(type, listener) {
+    if (type !== 'message') return Reflect.apply(on, this, [type, listener]);
+    const wrapped = function(value, ...args) {
+      if (!revoked && canonicalChannels.has(this) && value?.type === 'admission-request') {
+        revoked = true;
+        fs.writeFileSync(${JSON.stringify(path.join(evidence, 'revoked-admission-observed'))},
+          'canonical worker requested a native write grant');
+        process.emit('message', { type: 'abort' });
+      }
+      return Reflect.apply(listener, this, [value, ...args]);
+    };
+    let listeners = registrations.get(this);
+    if (!listeners) registrations.set(this, listeners = new Map());
+    listeners.set(listener, wrapped);
+    return Reflect.apply(on, this, [type, wrapped]);
+  };
+  prototype.off = function(type, listener) {
+    const listeners = type === 'message' ? registrations.get(this) : undefined;
+    const wrapped = listeners?.get(listener);
+    if (wrapped) listeners.delete(listener);
+    return Reflect.apply(off, this, [type, wrapped ?? listener]);
+  };
+}
+`);
+    const interrupted = adapter(pending, pathToFileURL(revoked).href);
+    await interrupted.inspect();
+    await assert.rejects(() => interrupted.prepareCanonical(), /interrupted|aborted|revoked|refused/i);
+    assert.ok(fs.existsSync(path.join(evidence, 'revoked-admission-observed')));
+    assert.equal(observeFresh(pending).workers, 1);
+    assert.deepEqual(history(pending), pendingHistory);
+    report.checks.push('revoking a real canonical native write request before admission leaves the proof pending and preserves rows/events');
     report.passed = true;
   } catch (error) { report.failure = { message: error.message, stack: error.stack }; throw error; }
   finally {

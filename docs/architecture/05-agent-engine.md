@@ -1,6 +1,6 @@
 # 执行引擎：配置、准入与 Gateway 恢复
 
-当前 Cowork 执行引擎是 OpenClaw。Router 提供稳定产品接口，Adapter 隔离原生 wire 与生命周期，Manager 托管运行时进程。原生版本以 `package.json.openclaw` 为准，运行时补丁清单只维护在[版本目录](../../scripts/patches/v2026.10.7/README.md)。目标产物及尚未验收的范围见[本版验证](../openclaw-upgrades/v2026.10.7/validation.md)；文中较早版本的复现记录不自动扩展为本版通过证据。
+当前 Cowork 执行引擎是 OpenClaw。Router 提供稳定产品接口，Adapter 隔离原生 wire 与生命周期，Manager 托管运行时进程。原生版本以 `package.json.openclaw` 为准，运行时补丁清单只维护在[版本目录](../../scripts/patches/v2026.12.6/README.md)。目标产物及尚未验收的范围见[本版验证](../openclaw-upgrades/v2026.12.6/validation.md)；文中较早版本的复现记录不自动扩展为本版通过证据。
 
 Agent 实时事件使用原生 payload 的 `seq`。Main、Renderer 与浏览器侧聊共用该契约，
 不再接受旧 `aseq`，也不使用 WebSocket frame 序号或本地计数补造 agent 序号。
@@ -590,7 +590,7 @@ Main 从 Gateway 会话目录发现模型经原生 `sessions_spawn` 创建的可
 
 Worktree 设置页同时接入 Gateway 全局 `worktreeRoot` / `worktreeAcceleration`。Main 通过原生 `config.get` 读取并仅投影目录、加速、配置版本和应用状态；保存通过与应用配置同步共享的排他队列及带 `baseHash` 的 `config.patch`，回读核对结果。超时/断线不重试写入，配置版本冲突要求重新读取。完整、无模型与认证配置同步保留这两项原生设置。目录变更和加速开关只影响新分配，已登记目录、快照和恢复路径保持原生所有权；页面显示默认目录与固定 `openclaw/<名称>` 分支规则，不将全局目录解释为项目同级布局。
 
-桌面主聊天的原生 WS 文本流由 Renderer 消费；Adapter 将该链路的运行状态、交互、审批、Goal 和会话变化映射为产品事件。Chrome 与外部 app-server adapter 另行消费认证流与原生历史，生成请求／连接内的协议投影，不建立第二份 transcript。wire validator 当前目标为 v2026.10.7，保留 `v2026_10_6.ts` 既有入口以复用两版未变的协议；未知或不合法字段不能在各调用方随意猜测。
+桌面主聊天的原生 WS 文本流由 Renderer 消费；Adapter 将该链路的运行状态、交互、审批、Goal 和会话变化映射为产品事件。Chrome 与外部 app-server adapter 另行消费认证流与原生历史，生成请求／连接内的协议投影，不建立第二份 transcript。wire validator 使用目标运行时的 Gateway 响应契约，复用 `wire/` 的共享解析器。无效或缺失的身份、状态与回执须由原生接口补证。
 
 网络超时可能发生在原生接收之后。run receipt 需要保留未知状态并查询原生事实；无条件重发将造成重复工具副作用。工具错误不必然是运行终态，late terminal 也不能结束新的 generation。
 
@@ -684,11 +684,11 @@ Gateway 只读核对 `sessions.describe.goalContinuation.lastAccepted` 与当前
 运行及 Goal，统一完成结果的后续答复指导。`finish_goal_turn` 的工厂只在公开最新元数据
 确认当前精确会话有 active Goal 时提供工具；普通会话和已完成 Goal 的新回合不提供。
 已有交付且无新成果时，模型在完成更新后
-单独调用 `finish_goal_turn({ goalId, reply: "none" })`；只有同一中间件用原生当前 run
+直接单独调用 `finish_goal_turn({ goalId, reply: "none" })`；只有同一中间件用原生当前 run
 上下文再次核对成功，才为这个显式结束调用返回公开 `terminate` 标志，避免 backend
 必答契约在 `NO_REPLY` 后强制补全并重发正文。`update_goal` 自身不被自动终止，仍可
-继续交付新成果。直接工具和原生 Tool Search 的明确工具信封均覆盖，未知路径不改写；
-模型正文不去重，不读取私有 entry 字段，也不以工具返回代替整轮结算。
+继续交付新成果。Tool Search 先在目标结果应用原生中间件，再将 `update_goal` 结果投影给模型。
+`finish_goal_turn` 在 Tool Search 或 Code Mode 启用时仍是顶层工具。整轮结算仍以原生事件为准。
 
 Plan-mode 通过原生 session extension、turn hook、工具和 scoped RPC 实现。Main 持久化计划文件及 handoff，批准后用原生 reset 建立实施上下文；这是产品交接，不是另一套原生恢复状态机。
 
@@ -709,7 +709,7 @@ admission 检查，也必须在启动前的原生会话写入中保存深度、�
 
 ### 执行观测与结果投递
 
-原生接收者按已确认的投递状态结算批次。无需续跑的已交付批次先结清，再处理仍需等待后代的批次。仍需续跑时，已交付的普通结果只引用其运行 ID，保留未交付和重启中断后需要核对的结果。显式 `sessions_yield` 保留续跑资格，批次成员和身份由原生结算流程核对。锁定版本的修复与验证边界见[补丁 042](../../scripts/patches/v2026.10.7/README.md#042-subagent-settlement-deduplication)。
+原生接收者按已确认的投递状态结算批次。无需续跑的已交付批次先结清，再处理仍需等待后代的批次。仍需续跑时，已交付的普通结果只引用其运行 ID，保留未交付和重启中断后需要核对的结果。显式 `sessions_yield` 保留续跑资格，批次成员和身份由原生结算流程核对。当前版本采用原生结算流程，见[补丁 042 退役依据](../../scripts/patches/v2026.12.6/README.md#已退役的能力)。
 
 结算续轮按 OpenClaw 的规则将已交付子任务结果放入模型上下文。确证空响应由[模型请求级恢复](../features/execution/automatic-error-retry.md#模型请求级响应恢复)重发当前请求，沿用该请求已有的工具和子任务结果。
 
@@ -792,13 +792,14 @@ Gateway、本机合成模型和与产品相同的 `stateDir/skills` 导入位置
 
 Main 在 `runtime/systemPromptReplacementRegistry.ts` 注册内置规则，先规范化换行，
 再依序处理最终 system prompt。规则与自定义条目一起写入
-`openclaw/state/system-prompt-replacements.json`，通过现有补丁 002 在模型相关提示词
-组装完成后、provider dispatch 前应用，不改变用户输入、历史消息或工具参数。
+`openclaw/state/system-prompt-replacements.json`。补丁 002 在模型相关提示词组装完成后、
+provider dispatch 前调用应用维护的 `runtime/native-support/final-system-prompt.mjs`。
+它只接收最终 system prompt。规则变更在下一次模型调用前生效。
 内置 ID 优先于同名持久化条目；自定义规则随后执行，最多 100 条。
 
 ### 内置规则的精确匹配范围
 
-当前内置规则删除精确相邻的 OpenClaw Mirror/Source 两行，以及整个
+当前内置规则删除上游默认的公开 Docs/Source 链接、从本地 Docs 路径上去掉公开镜像后缀，以及整个
 `OpenClaw Control`、`Authorized Senders`、`Control UI Side Chat`、`Care` 章节。
 章节匹配独占一行的精确二级标题，包含其三级及更深子段落，到下一个一级或二级标题
 或正文末尾为止；后续 `Skills`、`UI Presentation`、`Control UI Embed`、`Messaging` 和 `Runtime Context`
@@ -808,14 +809,13 @@ Main 在 `runtime/systemPromptReplacementRegistry.ts` 注册内置规则，先�
 仅将 `You are in a WebChat direct conversation` 中的 WebChat 替换为产品名。
 提示词中的 `.openclaw/tmp/` 替换为 `.${PRODUCT_NAME_LOWERCASE}/tmp/`，使用小写产品名并保留后续文件名。
 
-另外只删除指定的 `Reasoning=stream` 指导整行、`/approve is user command` 整行和
-`Approval preview` 整行，保留 `allow-once` 提示和原生执行审批策略。
+`Control UI Embed` 的现行单行说明允许查看器已准入的 HTTP(S) 网页，继续禁止本地文件和任意回环地址。
+`Reasoning=stream` 的提示行可带原生推理命令说明，其他推理级别仍使用上游描述。
 
 ### 旧内置规则的退休
 
-技能版本、版本刷新指导、Runtime 压缩、来源渠道路由、诊断指导和泛化品牌替换六项
-旧内置规则已撤销。合并持久化规则时过滤这六个旧 ID，启动同步将其移出规则文件，
-避免旧内置条目作为自定义规则继续执行；其它自定义条目及 Runtime 原文保持原样。
+目标运行时已移除两条旧审批提示。合并持久化规则时，启动同步丢弃这两项已发布的受管 ID，
+避免旧内置条目占用自定义规则名额。当前原生审批策略继续独立执行。
 相邻的注册表测试验证这些文本边界和持久化合并，不替代真实模型轮次验收。
 
 ## 12. 记忆浏览与索引诊断

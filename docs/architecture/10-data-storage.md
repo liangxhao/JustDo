@@ -68,12 +68,12 @@ OpenClaw runtime。运行中可准备新的受管目录，无需停止或重启�
 
 ### 原生关闭与 WAL
 
-原生 SQLite 连接退休时的 WAL checkpoint 不等待其他读取快照：仅在 close 回调内临时将 busy timeout 设为 0，并恢复原策略，避免 TRUNCATE 清理占住写锁、耗尽 Agent 会话写入的准入期限。仍有读取者时保留未完成 checkpoint 的事实与 WAL，不删除文件、不补造执行成功或重放未知请求；原生 close、lease 和后续维护继续拥有清理。普通事务及用户显式 checkpoint 的等待策略不变。
+核心 Agent 数据库和共享状态库由原生关闭入口把退役连接的 busy timeout 置零，避免最终 `TRUNCATE` 占住其他连接的写入边界。Workboard、Logbook 等使用独立 SQLite 连接，由补丁 025 在通用 close 回调内暂时置零，再恢复该连接的原等待设置。普通事务和用户主动执行的 checkpoint 使用已有连接策略。
 
-关闭前先由原生 `beginClose()` 停止新维护任务，异步 `stop()` 等待已经运行的任务退出，再执行 close；不移除该 join。接线和实际 SQLite 并发复现见[运行时补丁 025](../../scripts/patches/v2026.10.7/README.md)。
+原生 `beginClose()` 停止新维护任务，异步 `stop()` 等待已运行的任务退出，再执行 close。仍有读者时，关闭保留未完成 checkpoint 的结果和 WAL，由原生租约与后续维护接管。实际并发对照见[运行时补丁 025](../../scripts/patches/v2026.12.6/README.md)。
 
-较早版本的并发复现保留其历史产物范围；当前10.7的重新执行与未验收项见
-[本版验证](../openclaw-upgrades/v2026.10.7/validation.md)，不能只凭接线相同认定已通过。
+较早版本的并发复现保留其历史产物范围；目标版本的重新执行与未验收项见
+[本版验证](../openclaw-upgrades/v2026.12.6/validation.md)，不能只凭接线相同认定已通过。
 
 ### 备份和替换的成功证据
 
@@ -418,7 +418,7 @@ yield 后唤醒运行的前驱关系时，保留 unknown，而不从 run-ID 后�
 cowork_sessions 保存 title、status、pinned、cwd、execution_mode、permission_mode、active_skill_ids、agent_id、model_ref、group_id 及时间。status 是产品快照，不能替代原生 runtime 查询。列表索引服务 pinned/updated_at 排序和 Agent 范围查询。
 
 应用直接管理的桌面会话通过 Gateway 保存原生 `displayName`，供 OpenClaw 会话工具读取。
-SQLite 的 `title` 保存侧栏使用的标题。自动标题保留首轮准备时的原生身份，改名按产品会话顺序写入，
+SQLite 的 `title` 保存侧栏使用的标题。自动标题核对首轮准备时的原生身份后，将已确认的物理会话 ID 直接交给模型请求，改名按产品会话顺序写入，
 原生确认后才更新侧栏标题。未知回执只对同一原生身份读回一次，未确认时保留现有侧栏标题。
 完整交互规则见[会话标题](../features/app/navigation-and-session-list.md#会话标题)。
 
@@ -716,7 +716,7 @@ flowchart LR
   Restore --> NativeStore
 ```
 
-`session.maintenance.coldStorage.enabled / afterDays` 由原生配置持久化，缺省展示关闭、30 天。归档设置单独保存，不写入产品运行时设置或新增 SQLite 表；普通启动、模型配置和最小配置同步保留已有 `coldStorage` 与非产品拥有的 maintenance 字段。保存携带用户读取到的配置 hash，冲突或响应不确定时重新读取，不自动重放写入。
+`session.maintenance.coldStorage.enabled / afterDays` 由原生配置持久化。产品生成的配置默认关闭归档，原生天数默认 30 天。归档设置单独保存，不写入产品运行时设置或新增 SQLite 表。普通启动、模型配置和最小配置同步保留已有 `coldStorage` 与非产品拥有的 maintenance 字段。对 `$include` 配置，启动预读使用 OpenClaw 解析后的来源配置。只有确认未声明 `enabled`，且根文件及 include 在发布前仍与读取版本一致，应用才补写默认关闭。无法取得同一版配置时保持管理员配置原样，页面展示原生实际策略。保存携带用户读取到的配置 hash，冲突或响应不确定时重新读取，不自动重放写入。
 
 `config.get` 必须返回有效快照，且 `configRevisionHash` 与 `appliedConfigHash` 一致，才把策略视为已生效；诊断快照、损坏字段和缺少生效版本不降级为默认策略。维护状态逐字段投影，原生错误仅转换为错误码，不向 Renderer 透传内部诊断或数据库路径。
 

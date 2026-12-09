@@ -62,6 +62,17 @@ describe('native Workshop inventory, versions and single mutations', () => {
     expect(await service.list('main')).toEqual(inventory);
     expect(request).toHaveBeenCalledExactlyOnceWith('skills.workshop.list', { agentId: 'main' });
   });
+  test('reads propose-mode inventory without changing the native setting', async () => {
+    const { service, request } = setup();
+    request.mockResolvedValueOnce({ ...inventory, mode: 'propose', drafts: [] });
+
+    expect(await service.list('main')).toMatchObject({
+      mode: 'propose',
+      skills: inventory.skills,
+      archived: inventory.archived,
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith('skills.workshop.list', { agentId: 'main' });
+  });
   test('reads the selected version and support file without proposal/CAS fields', async () => {
     const { service, request } = setup();
     expect(

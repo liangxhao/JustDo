@@ -65,8 +65,7 @@ describe('justdo-chat failed runs', () => {
   });
 
   test('hands a repeated-tool failure to one historical error row and preserves earlier output', async () => {
-    const error = 'OpenClaw stopped this turn after 3 consecutive identical tool failures. ' +
-      'Check the tool arguments or switch to a model with native tool calling before retrying.';
+    const error = 'OpenClaw stopped this turn: the model called read with the same arguments 20 times in a row. Send a new message to continue.';
     const body = 'Checking the environment first.';
     const state = createChatTranscriptState('session-1', 'sid-1');
     const turn = beginAssistantTurn(state, { runId: 'run-1' }, {
@@ -119,7 +118,7 @@ describe('justdo-chat failed runs', () => {
       expect(chat.shadowRoot!.querySelectorAll('.chat-avatar.error')).toHaveLength(1);
       expect(chat.shadowRoot!.querySelectorAll('.process-terminal--error')).toHaveLength(1);
       expect(chat.shadowRoot!.querySelector('.process-terminal__error-text')?.textContent).toBe(displayedError);
-      expect(chat.shadowRoot!.textContent?.split('3 consecutive identical tool failures')).toHaveLength(2);
+      expect(chat.shadowRoot!.textContent?.split('the same arguments 20 times')).toHaveLength(2);
       expect(chat.shadowRoot!.textContent?.split(body)).toHaveLength(2);
       chat.remove();
     }

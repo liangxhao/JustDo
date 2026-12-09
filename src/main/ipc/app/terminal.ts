@@ -10,6 +10,7 @@ import {
   TerminalGateway,
   TerminalIpc,
 } from '../../../shared/app/terminal';
+import { t } from '../../core/i18n';
 import type { GatewayClientLike, GatewayEventFrame } from '../../engine/gateway/types';
 import type { OpenClawRuntimeAdapter } from '../../engine/openclaw/openclawRuntimeAdapter';
 import { resolveTerminalShell } from './terminalShell';
@@ -51,6 +52,15 @@ const failure = (error: unknown): TerminalActionResult => ({
   success: false,
   error: error instanceof Error ? error.message : 'Terminal operation failed',
 });
+
+// Gateway seeds the complete intro before the PTY emits any data. Project it
+// only at the start of the desktop view and leave the raw sequence unchanged.
+const NATIVE_INTRO =
+  /^\r\n\x1b\[33mWelcome to the Claw\.\x1b\[0m\r\n\r\n\x1b\[91m(?:[ .:●•]{1,32}\r\n){16}\r\n\x1b\[0m/u;
+const displayOutput = (data: string, start: number): string =>
+  start === 0
+    ? data.replace(NATIVE_INTRO, () => `\r\n\x1b[33m${t('terminalWelcome')}\x1b[0m\r\n\r\n`)
+    : data;
 
 /** Product tab ownership only. Gateway owns the PTY, buffer and agent sharing. */
 export class GatewayTerminalService {
@@ -178,7 +188,9 @@ export class GatewayTerminalService {
     }
     if (end <= offset) return;
     terminal.offset = end;
-    this.send(terminal, TerminalIpc.Data, { data: data.slice(Math.max(0, offset - start)) });
+    this.send(terminal, TerminalIpc.Data, {
+      data: displayOutput(data.slice(offset - start), offset),
+    });
   }
   private isCurrent(terminal: ManagedTerminal, client: GatewayClientLike): boolean {
     return (
@@ -213,7 +225,10 @@ export class GatewayTerminalService {
         throw new Error('Invalid terminal replay');
       }
       terminal.offset = attached.seq;
-      this.send(terminal, TerminalIpc.Data, { data: attached.buffer, reset: true });
+      this.send(terminal, TerminalIpc.Data, {
+        data: displayOutput(attached.buffer, attached.seq - attached.buffer.length),
+        reset: true,
+      });
       this.status(terminal, true);
     } catch (error) {
       if (!this.isCurrent(terminal, client)) return;

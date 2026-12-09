@@ -1,3 +1,5 @@
+import { isNativeToolDispatcherName } from '@shared/plugins/nativeIds';
+
 import type { ToolItem } from '../chat-transcript-state';
 import { asToolRecord } from './tool-message-adapter';
 
@@ -6,7 +8,7 @@ export const OPEN_SPAWNED_AGENT_EVENT = 'cowork:open-spawned-agent';
 export function spawnedAgentSessionKey(tool: ToolItem): string | null {
   let name = tool.name.toLowerCase();
   const input = asToolRecord(tool.input);
-  if (name === 'tool_call' && typeof input?.id === 'string') {
+  if (isNativeToolDispatcherName(name) && typeof input?.id === 'string') {
     name = input.id.replace(/^openclaw:core:/, '');
   }
   if (

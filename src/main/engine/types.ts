@@ -232,7 +232,7 @@ export type CoworkPreparedSession = {
 };
 
 export interface CoworkGenerateTitleOptions {
-  sessionId?: string;
+  nativeSessionId?: string;
   timeoutMs?: number;
 }
 

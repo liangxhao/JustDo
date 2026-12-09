@@ -9,7 +9,7 @@ import { EXTERNAL_AGENT_CATALOG } from '../../../../shared/integrations/external
 import { OPENCLAW_COMPACTION_TIMEOUT_SECONDS } from '../../../../shared/openclaw/compaction';
 import { OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
 import type { Agent } from '../../../data/coworkStore';
-import { isRecord } from '../configShape';
+import { isRecord, ownsConfigInclude } from '../configShape';
 import { containsBuiltinModelRef } from '../models/builtinSecretProjection';
 import { resolveConfiguredPluginPath } from '../plugins/extensionInventory';
 import { resolveManagedAgentWorkspace } from './agentWorkspace';
@@ -131,14 +131,6 @@ export const mergeAgentEntriesWithManagedMainSettings = (
       ...(typeof entry.workspace === 'string' ? { workspace: entry.workspace } : {}),
     };
   }
-  const managedMain = isRecord(managedEntries.main) ? managedEntries.main : undefined;
-  const managedMainHeartbeat = isRecord(managedMain?.heartbeat) ? managedMain.heartbeat : undefined;
-  if (managedMainHeartbeat) {
-    entries.main = {
-      ...(isRecord(entries.main) ? entries.main : {}),
-      ...(managedMainHeartbeat ? { heartbeat: managedMainHeartbeat } : {}),
-    };
-  }
   return entries;
 };
 
@@ -149,19 +141,27 @@ export const OPENCLAW_SESSION_PRUNE_AFTER = '365d';
 
 export const OPENCLAW_SESSION_MAX_ENTRIES = 500;
 
-export const buildManagedOpenClawSessionConfig = (existing?: unknown) => ({
-  ...(isRecord(existing) ? existing : {}),
-  dmScope: 'per-account-channel-peer',
-  reset: {
-    mode: 'none',
-  },
-  maintenance: {
-    ...(isRecord(existing) && isRecord(existing.maintenance) ? existing.maintenance : {}),
-    mode: 'enforce',
-    pruneAfter: OPENCLAW_SESSION_PRUNE_AFTER,
-    maxEntries: OPENCLAW_SESSION_MAX_ENTRIES,
-  },
-});
+export const buildManagedOpenClawSessionConfig = (existing?: unknown, inheritsConfig = false) => {
+  const session = isRecord(existing) ? existing : {};
+  const maintenance = isRecord(session.maintenance) ? session.maintenance : {};
+  const { coldStorage } = maintenance;
+  const inheritsColdStorage = inheritsConfig || [session, maintenance, coldStorage].some(ownsConfigInclude);
+  return {
+    ...session,
+    dmScope: 'per-account-channel-peer',
+    reset: { mode: 'none' },
+    maintenance: {
+      ...maintenance,
+      mode: 'enforce',
+      pruneAfter: OPENCLAW_SESSION_PRUNE_AFTER,
+      maxEntries: OPENCLAW_SESSION_MAX_ENTRIES,
+      // Cold storage remains opt-in in the product.
+      ...(!inheritsColdStorage && (coldStorage === undefined || isRecord(coldStorage))
+        ? { coldStorage: { enabled: false, ...(isRecord(coldStorage) ? coldStorage : {}) } }
+        : {}),
+    },
+  };
+};
 
 export const buildManagedOpenClawSubagentConfig = (
   settings: AgentRuntimeSettings = createDefaultAgentRuntimeSettings(),
@@ -201,35 +201,60 @@ export const buildManagedOpenClawAgentThinkingConfig = (
 /** Public-model fallback is unavailable in the intranet distribution. */
 export const buildManagedOpenClawEmbeddedAgentConfig = (value: unknown) => {
   const existing = isRecord(value) ? value : {};
-  return {
-    ...existing,
-    cyberFailover: {
-      ...(isRecord(existing.cyberFailover) ? existing.cyberFailover : {}),
-      mode: 'off',
-    },
-  };
+  const cyberFailover = isRecord(existing.cyberFailover) ? { ...existing.cyberFailover } : {};
+  delete cyberFailover.model;
+  return { ...existing, cyberFailover: { ...cyberFailover, mode: 'off' } };
 };
 
-export const buildManagedOpenClawHeartbeatConfig = () => ({
-  // JustDo has no external notification channel and v2026.9.8 automations
-  // create/run through the native cron tool without a recurring heartbeat.
-  // Keep the explicit zero cadence so OpenClaw does not fall back to its
-  // native default while retaining event-driven targeted wake-ups.
-  every: '0m',
-});
+function isManagedDisabledHeartbeat(value: unknown): boolean {
+  return isRecord(value) && Object.keys(value).length === 1 && value.every === '0m';
+}
 
-export const applyManagedOpenClawHeartbeatConfig = (
-  agent: Record<string, unknown>,
-): Record<string, unknown> =>
-  agent.id === 'main'
-    ? {
-        ...agent,
-        heartbeat: buildManagedOpenClawHeartbeatConfig(),
-      }
-    : agent;
+function projectHeartbeatOwner(
+  current: unknown,
+  source: unknown,
+  managed: boolean,
+): unknown {
+  if (!isRecord(source) || !Object.hasOwn(source, 'heartbeat')) return current;
+  const heartbeat = source.heartbeat;
+  if (managed && isManagedDisabledHeartbeat(heartbeat)) {
+    if (!isRecord(current) || !Object.hasOwn(current, 'heartbeat')) return current;
+    const { heartbeat: _discarded, ...rest } = current;
+    return rest;
+  }
+  if (!isRecord(current)) return source;
+  return current.heartbeat === heartbeat ? current : { ...current, heartbeat };
+}
+
+/** Keep authored heartbeat config available to native Doctor during the cutover. */
+export function projectRetiredManagedHeartbeat(
+  config: Record<string, unknown>,
+  source: Record<string, unknown> = config,
+): Record<string, unknown> {
+  if (!isRecord(source.agents)) return config;
+  const agents = isRecord(config.agents) ? config.agents : {};
+  const defaults = projectHeartbeatOwner(agents.defaults, source.agents.defaults, true);
+  const entries = isRecord(agents.entries) ? agents.entries : {};
+  const priorEntries = isRecord(source.agents.entries) ? source.agents.entries : {};
+  const changedEntries = Object.entries(priorEntries)
+    .map(([id, prior]) => [id, projectHeartbeatOwner(entries[id], prior, id === 'main')] as const)
+    .filter(([id, entry]) => entries[id] !== entry);
+  if (defaults === agents.defaults && !changedEntries.length) return config;
+  return {
+    ...config,
+    agents: {
+      ...agents,
+      ...(defaults !== agents.defaults ? { defaults } : {}),
+      ...(changedEntries.length ? { entries: { ...entries, ...Object.fromEntries(changedEntries) } } : {}),
+    },
+  };
+}
 
 /** Keep a smaller raw history tail when the native safeguard compacts. */
-export const buildManagedOpenClawCompactionConfig = () => ({
+export const buildManagedOpenClawCompactionConfig = (existing?: unknown) => ({
+  ...(isRecord(existing) && Object.hasOwn(existing, 'maxSummaryChars')
+    ? { maxSummaryChars: existing.maxSummaryChars }
+    : {}),
   mode: 'safeguard',
   timeoutSeconds: OPENCLAW_COMPACTION_TIMEOUT_SECONDS,
   keepRecentTokens: 8_000,

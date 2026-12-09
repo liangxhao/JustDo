@@ -22,20 +22,6 @@ test.skipIf(!fs.existsSync(dist))('native JWT references protect tokens without 
   try {
     const preload = path.join(directory, 'hide-child-process-windows.cjs');
     fs.writeFileSync(preload, buildWindowsChildProcessPreload());
-    const resolver = fs.readdirSync(dist).filter(name => /^resolve-.*\.m?js$/.test(name)).find(name =>
-      fs.readFileSync(path.join(dist, name), 'utf8').includes(
-        'export { resolveSecretRefString, resolveSecretRefValue };',
-      ),
-    );
-    expect(resolver).toBeDefined();
-    const runtimeModule = fs.readdirSync(dist).filter(name => /^runtime-.*\.m?js$/.test(name)).find(name =>
-      fs.readFileSync(path.join(dist, name), 'utf8').includes('export { activateSecretsRuntimeSnapshot,'),
-    );
-    const redactionModule = fs.readdirSync(dist).filter(name => /^redact-.*\.m?js$/.test(name)).find(name =>
-      fs.readFileSync(path.join(dist, name), 'utf8').includes('export { captureSensitiveTextRedactionSnapshot,'),
-    );
-    expect(runtimeModule).toBeDefined();
-    expect(redactionModule).toBeDefined();
     const provider = buildProviderSelection({
       apiKey: '', baseURL: 'http://127.0.0.1:9/v1', modelId: 'fixture', apiType: 'openai', providerName: 'builtin_models',
     }).providerConfig;
@@ -62,16 +48,20 @@ test.skipIf(!fs.existsSync(dist))('native JWT references protect tokens without 
     const url = (name: string) => JSON.stringify(pathToFileURL(path.join(dist, name)).href);
     const script = `
       import fs from 'node:fs';
-      import { resolveSecretRefString } from ${url(resolver!)};
+      import { resolveSecretRefValues } from ${url('plugin-sdk/secret-ref-runtime.js')};
       import { validateConfigObjectRaw } from ${url('config/config.js')};
       import { setRuntimeConfigSnapshot } from ${url('plugin-sdk/runtime-config-snapshot.js')};
       import { ensureOpenClawModelsJson } from ${url('agents/models-config.runtime.js')};
-      import { prepareSecretsRuntimeSnapshot } from ${url(runtimeModule!)};
-      import { redactToolPayloadTextWithConfig } from ${url(redactionModule!)};
+      import { prepareSecretsRuntimeSnapshot } from ${url('runtime-DFFswa25.mjs')};
+      import { redactToolPayloadTextWithConfig } from ${url('redact-dEOa7ctv.mjs')};
       const source = ${JSON.stringify(config)};
+      const resolve = async ref => {
+        const values = await resolveSecretRefValues([ref], { config: source, env: process.env });
+        return values.get([ref.source, ref.provider, ref.id].join(':'));
+      };
       const validation = validateConfigObjectRaw(source);
       if (!validation.ok) throw new Error(JSON.stringify(validation.issues));
-      const key = await resolveSecretRefString(source.models.providers.builtin_models.apiKey, {config: source, env: process.env});
+      const key = await resolve(source.models.providers.builtin_models.apiKey);
       if (key !== 'jwt-fixture-one') throw new Error('Resolution mismatch');
       const { config: runtime } = await prepareSecretsRuntimeSnapshot({
         config: source, env: process.env, includeAuthStoreRefs: false,
@@ -84,7 +74,7 @@ test.skipIf(!fs.existsSync(dist))('native JWT references protect tokens without 
       const userText = '用户名是user-fixture';
       if (redactToolPayloadTextWithConfig(userText, {}) !== userText) throw new Error('Ordinary account was registered as secret');
       if (redactToolPayloadTextWithConfig(key, {}) === key) throw new Error('JWT redaction was lost');
-      const embeddingKey = await resolveSecretRefString(source.memory.search.remote.apiKey, {config: source, env: process.env});
+      const embeddingKey = await resolve(source.memory.search.remote.apiKey);
       if (embeddingKey !== key) throw new Error('Embedding authentication mismatch');
       setRuntimeConfigSnapshot(runtime, source);
       const agentDir = ${JSON.stringify(path.join(directory, 'agent'))};
@@ -105,7 +95,7 @@ test.skipIf(!fs.existsSync(dist))('native JWT references protect tokens without 
       if (marker !== 'secretref-managed') throw new Error('Unexpected cache marker');
       if (contents.includes('user-fixture') || contents.includes('X-User-Account')) throw new Error('Account persisted in model cache');
       fs.writeFileSync(${JSON.stringify(path.join(directory, 'credentials', 'credentials.json'))}, Buffer.from(${JSON.stringify(rotatedSnapshot.toString('base64'))}, 'base64'));
-      const rotated = await resolveSecretRefString(source.models.providers.builtin_models.apiKey, {config: source, env: process.env});
+      const rotated = await resolve(source.models.providers.builtin_models.apiKey);
       if (rotated !== 'jwt-fixture-two') throw new Error('JWT did not rotate');
       process.stdout.write('verified');
     `;

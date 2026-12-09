@@ -49,7 +49,7 @@ describe.skipIf(!runtimeRoot)('Runtime Services and locked native Goal admission
   test('does not obstruct Goal start/resume while native work and storage ownership guards remain active', () => {
     const metadata = JSON.parse(readFileSync(path.join(runtimeRoot!, 'package.json'), 'utf8'));
     expect(metadata.name).toBe('openclaw');
-    expect(metadata.version).toBe('2026.10.7');
+    expect(metadata.version).toBe('2026.12.6');
     const hooks = new Set<string>();
     const api = {
       id: 'runtime-services',
@@ -66,46 +66,46 @@ describe.skipIf(!runtimeRoot)('Runtime Services and locked native Goal admission
     registerCustody(api, owners);
     registerSessionPolicyOwner(api, owners);
 
-    const owner = nativeSource('chat-send-handler-', 'resolveRestartSafeChatAdmission');
+    const owner = nativeSource('chat-send-handler-', 'isLocalChatInputAdmission');
     const native = nativeDeclarations(owner, [
-      'RESTART_RECOVERY_UNSAFE_CHAT_ADMISSION_HOOKS', 'findRestartRecoveryUnsafeChatAdmissionHook',
-      'isRestartSafeChatSession', 'hasRestartUnsafeChatWork', 'resolveRestartSafeChatAdmission',
+      'requiresRuntimeApprovedChatInput', 'isDirectChatGoalSession', 'isLocalChatInputAdmission',
     ]);
     const harness = nativeExports('agent-harness-session-key-');
-    const admit = vm.runInNewContext(`${native}\nresolveRestartSafeChatAdmission`, {
+    const runtime = nativeExports('agent-runtime-id-');
+    const admit = vm.runInNewContext(`${native}\nisLocalChatInputAdmission`, {
       ...harness,
+      ...runtime,
       hasGlobalHooks: (name: string) => hooks.has(name),
-      resolveSessionDispatchKind: () => 'agent',
-      resolveProjectedAgentRunProgressState: () => undefined,
-      listActiveEmbeddedRunSessionIds: () => [], replyRunRegistry: { isActive: () => false },
+      isAcpBridgeClient: () => false,
+      isVisibleSpawnedSession: () => false,
       isSubagentSessionKey: () => false, isCronSessionKey: () => false, isAcpSessionKey: () => false,
-      isRetryableUnadoptedChatClaim: () => false,
-      resolveChatRunOwnerAgentId: ({ agentId }: { agentId: string }) => agentId,
       isIncognitoSessionKey: () => false, resolveChannelResetConfig: () => undefined,
       sessionDeliveryChannel: () => undefined, resolveSessionResetType: () => 'direct',
       resolvePreparedSessionEntryResetFreshness: () => ({ state: 'fresh' }),
     });
     const entry = { sessionId: 'native-goal' };
+    const sessionKey = 'agent:main:goal-fixture';
     const params = {
-      entry, lifecycleTimestamps: {}, cfg: {}, requestedSessionId: entry.sessionId,
-      sessionId: entry.sessionId, sessionKey: 'agent:main:goal-fixture', agentId: 'main',
-      request: { fingerprint: 'goal-request' }, context: { chatAbortControllers: new Map() },
+      session: { requestedSessionId: entry.sessionId, agentId: 'main' },
+      request: { goalOperation: { action: 'start' } },
+      context: { getRuntimeConfig: () => ({}) },
     };
-    expect(admit(params)).toEqual({ requestFingerprint: 'goal-request' });
-    expect(admit({ ...params, allowAbortedLastRun: true, entry: { ...entry, abortedLastRun: true } }))
-      .toEqual({ requestFingerprint: 'goal-request' });
-    params.context.chatAbortControllers.set('busy', { agentId: 'main', sessionKey: params.sessionKey });
-    expect(admit(params)).toBeUndefined();
-    params.context.chatAbortControllers.clear();
-    // Reproduce the original failure through the actual native hook policy.
+    const current = { entry, canonicalKey: sessionKey, storePath: 'native-store', lifecycleTimestamps: {} };
+    const aborted = { ...current, entry: { ...entry, abortedLastRun: true } };
+    expect(admit(params, current, undefined, undefined, null)).toBe(true);
+    expect(admit(params, aborted, undefined, undefined, null)).toBe(false);
+    expect(admit({ ...params, request: { goalOperation: { action: 'resume' } } }, aborted, undefined, undefined, null))
+      .toBe(true);
+    expect(admit(params, { ...current, entry: { sessionId: 'replacement' } }, undefined, undefined, null)).toBe(false);
     hooks.add('before_agent_run');
-    expect(admit(params)).toBeUndefined();
+    expect(admit(params, current, undefined, undefined, null)).toBe(false);
     hooks.clear();
-    expect(admit({ ...params, entry: { ...entry, agentHarnessId: INERT_CUSTODY_HARNESS } })).toBeUndefined();
+    expect(admit(params, { ...current, entry: { ...entry, agentHarnessId: INERT_CUSTODY_HARNESS } }, undefined, undefined, null))
+      .toBe(false);
 
     const checkOwnership = vm.runInNewContext(
-      `${nativeDeclarations(nativeSource('embedded-agent-', 'resolveAgentHarnessRunAdmissionError'), ['resolveAgentHarnessRunAdmissionError'])}\nresolveAgentHarnessRunAdmissionError`,
-      { ...harness, ...nativeExports('agent-runtime-id-') },
+      `${nativeDeclarations(nativeSource('setup-', 'resolveAgentHarnessRunAdmissionError'), ['resolveAgentHarnessRunAdmissionError'])}\nresolveAgentHarnessRunAdmissionError`,
+      { ...harness, ...runtime },
     );
     const locked = {
       entry: { ...entry, agentHarnessId: INERT_CUSTODY_HARNESS, modelSelectionLocked: true },

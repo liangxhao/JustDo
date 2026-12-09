@@ -48,7 +48,7 @@ const {
 const { precompileOpenClawExtensions } = require('../openclaw/precompile-openclaw-extensions.cjs');
 const { readBundledSkillConfig, syncBundledSkills } = require('../plugins/sync-bundled-skills.cjs');
 const {
-  PACKAGED_RUNTIME_EXCLUDES,
+  windowsOpenClawArchiveSource,
   packMultipleSources,
   verifyRuntimeKnowledgeEntries,
   verifyRuntimeWorkerEntries,
@@ -892,15 +892,10 @@ async function beforePack(context) {
     mkdirSync(buildTarDir, { recursive: true });
 
     const sources = [
-      {
-        label: 'OpenClaw runtime',
-        dir: path.join(__dirname, '../..', 'vendor', 'openclaw-runtime', 'current'),
-        prefix: 'cfmind',
-        // gateway-bundle.mjs is the Windows gateway entry and the bare dist/
-        // tree serves CLI/client fallbacks. gateway.asar duplicates that tree.
-        exclude: PACKAGED_RUNTIME_EXCLUDES,
-        preserve: assetBundles.map(bundle => bundle.runtimeDirectory),
-      },
+      windowsOpenClawArchiveSource(
+        path.join(__dirname, '../..'),
+        assetBundles.map(bundle => bundle.runtimeDirectory),
+      ),
       {
         label: 'Python runtime',
         dir: pythonRoot,

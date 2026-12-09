@@ -64,21 +64,20 @@ export function readRunningToolActivity(
 export function readRunContinuation(
   turn: AssistantTurn | null,
   runId: string | null,
-  gatewayServer: unknown,
   activity: RunActivity | null,
   yielded?: true,
 ): RunContinuation | undefined {
   if (!turn || turn.runId !== runId) return;
   if (activity?.runId === runId && activity.yielded)
-    return refineRunContinuation(activity, turn, gatewayServer)?.continuation;
+    return refineRunContinuation(activity, turn)?.continuation;
   const latest = [...turn.items].reverse().find(item => item.type === 'tool');
   if (latest && !latest.agentSequenceUnconfirmed && isSessionsYieldTool(latest.name) &&
       (!yielded || latest.status === 'running' || isSuccessfulYield(latest) ||
         (latest.status === 'completed' && !hasToolResultPayload(latest)))) {
-    return { toolCallId: latest.toolCallId, waitingForSubtasks: isSubtaskYield(latest, gatewayServer, yielded) };
+    return { toolCallId: latest.toolCallId, waitingForSubtasks: isSubtaskYield(latest, yielded) };
   }
   const tool = yielded && uniqueSuccessfulYield(turn);
-  if (tool && isSubtaskYield(tool, gatewayServer, yielded)) {
+  if (tool && isSubtaskYield(tool, yielded)) {
     return { toolCallId: tool.toolCallId, waitingForSubtasks: true };
   }
 }
@@ -102,7 +101,6 @@ function uniqueSuccessfulYield(turn: AssistantTurn): ToolItem | undefined {
 export function refineRunContinuation(
   activity: RunActivity | null,
   turn: AssistantTurn | null,
-  gatewayServer: unknown,
 ): RunActivity | null {
   const continuation = activity?.continuation;
   if (!activity || activity.stage !== 'waiting-continuation' ||
@@ -110,7 +108,7 @@ export function refineRunContinuation(
   // Missing Tool frames leave the pause unbound until an exact receipt arrives.
   const tool = continuation ? turn.toolById.get(continuation.toolCallId) :
     activity.yielded ? uniqueSuccessfulYield(turn) : undefined;
-  return tool && isSubtaskYield(tool, gatewayServer, activity.yielded)
+  return tool && isSubtaskYield(tool, activity.yielded)
     ? { ...activity, continuation: { toolCallId: tool.toolCallId, waitingForSubtasks: true } }
     : activity;
 }

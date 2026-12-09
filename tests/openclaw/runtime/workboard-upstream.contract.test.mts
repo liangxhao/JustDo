@@ -91,9 +91,9 @@ test('desktop IPC works with current upstream handlers, SQLite and dispatcher', 
     if (failure) throw new Error(failure.message);
     return result;
   };
-  registerOpenClawWorkboardHandlers({
-    getRuntime: () => ({ getGatewayClient: () => ({ request }) }) as never,
-  });
+  const client = { request };
+  const runtime = { getGatewayClient: () => client, getGatewayClientGeneration: () => 1 };
+  registerOpenClawWorkboardHandlers({ getRuntime: () => runtime as never });
   const call = async <K extends keyof Results>(key: K, ...args: unknown[]): Promise<Results[K]> => {
     const result = await handlers.get(key)!({}, ...args);
     expect(result, result.error).toMatchObject({ success: true });

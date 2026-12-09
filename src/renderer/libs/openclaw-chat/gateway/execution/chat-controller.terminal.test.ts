@@ -1682,8 +1682,7 @@ test.each(['ready', 'failed', 'in-flight'] as const)(
     const sessionKey = 'agent:main:chat:error-history';
     const sessionId = 'physical-error-history';
     const runId = 'run-error-history';
-    const error = 'OpenClaw stopped this turn after 3 consecutive identical tool failures. '
-      + 'Check the tool arguments or switch to a model with native tool calling before retrying.';
+    const error = 'OpenClaw stopped this turn: the model called read with the same arguments 20 times in a row. Send a new message to continue.';
     const prompt = {
       role: 'user', content: 'Continue', timestamp: 500,
       __openclaw: { id: 'prompt', seq: 1, runId },

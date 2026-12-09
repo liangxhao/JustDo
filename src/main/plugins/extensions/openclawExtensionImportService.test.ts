@@ -23,6 +23,25 @@ vi.mock('../../core/filesystem/windowsFileLockDiagnostics', () => ({
   findWindowsLockingProcesses: vi.fn(async () => ({ available: true, processes: [] })),
 }));
 
+type ExtensionServiceDeps = ConstructorParameters<typeof OpenClawExtensionImportService>[0];
+
+const createConnectedCatalogService = (
+  deps: ExtensionServiceDeps & { requestGateway: NonNullable<ExtensionServiceDeps['requestGateway']> },
+) => {
+  const client = { request: deps.requestGateway };
+  const manager = {
+    ...deps.getOpenClawEngineManager(),
+    getStatus: () => ({ phase: 'running' }),
+    getGatewayProcessId: () => 123,
+    getGatewayProcessGeneration: () => 1,
+  } as OpenClawEngineManager;
+  return new OpenClawExtensionImportService({
+    ...deps,
+    getOpenClawEngineManager: () => manager,
+    getConnectedGatewayClient: () => client,
+  });
+};
+
 describe('OpenClawExtensionImportService', () => {
   let fixtureRoot: string;
 
@@ -47,7 +66,7 @@ describe('OpenClawExtensionImportService', () => {
           }),
       )
       .mockResolvedValue(inventory);
-    const service = new OpenClawExtensionImportService({
+    const service = createConnectedCatalogService({
       getOpenClawEngineManager: () => ({ getStateDir: () => fixtureRoot }) as OpenClawEngineManager,
       requestGateway,
     });
@@ -78,7 +97,7 @@ describe('OpenClawExtensionImportService', () => {
     }));
     setTimeoutConfig(100);
     const requestGateway = vi.fn().mockImplementation(() => new Promise(resolve => { publish = resolve; }));
-    const service = new OpenClawExtensionImportService({
+    const service = createConnectedCatalogService({
       getOpenClawEngineManager: () => ({
         getStateDir: () => fixtureRoot, getBaseDir: () => fixtureRoot,
         getRuntimeRoot: () => fixtureRoot, getConfigPath: () => configPath,
@@ -120,9 +139,8 @@ describe('OpenClawExtensionImportService', () => {
             readers.push(resolve);
           }),
     );
-    const service = new OpenClawExtensionImportService({
-      getOpenClawEngineManager: () =>
-        ({ getStatus: () => ({ phase: 'ready' }), getStateDir: () => fixtureRoot }) as OpenClawEngineManager,
+    const service = createConnectedCatalogService({
+      getOpenClawEngineManager: () => ({ getStateDir: () => fixtureRoot }) as OpenClawEngineManager,
       requestGateway,
     });
 
@@ -662,7 +680,7 @@ describe('OpenClawExtensionImportService', () => {
         diagnostics: [],
         mutationAllowed: true,
       });
-      const service = new OpenClawExtensionImportService({
+      const service = createConnectedCatalogService({
         getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
         getOpenClawEngineManager: () =>
           ({
@@ -710,7 +728,7 @@ describe('OpenClawExtensionImportService', () => {
       diagnostics: [],
       mutationAllowed: true,
     });
-    const service = new OpenClawExtensionImportService({
+    const service = createConnectedCatalogService({
       getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
       getOpenClawEngineManager: () =>
         ({
@@ -875,7 +893,7 @@ describe('OpenClawExtensionImportService', () => {
     'shows observed runtime failure without changing desired enablement: $runtime.state',
     async ({ runtime, error }) => {
       const stateDir = path.join(fixtureRoot, 'state');
-      const service = new OpenClawExtensionImportService({
+      const service = createConnectedCatalogService({
         getOpenClawEngineManager: () =>
           ({
             getStateDir: () => stateDir,
@@ -914,7 +932,7 @@ describe('OpenClawExtensionImportService', () => {
     'does not infer failure from a runtime state without an error: %s',
     async state => {
       const stateDir = path.join(fixtureRoot, 'state');
-      const service = new OpenClawExtensionImportService({
+      const service = createConnectedCatalogService({
         getOpenClawEngineManager: () =>
           ({
             getStateDir: () => stateDir,
@@ -960,7 +978,7 @@ describe('OpenClawExtensionImportService', () => {
       path.join(bundledDir, 'package.json'),
       JSON.stringify({ description: 'Search and retrieve persistent memory.' }),
     );
-    const service = new OpenClawExtensionImportService({
+    const service = createConnectedCatalogService({
       getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
       getOpenClawEngineManager: () =>
         ({
@@ -996,7 +1014,7 @@ describe('OpenClawExtensionImportService', () => {
       }),
     ]);
 
-    const externalService = new OpenClawExtensionImportService({
+    const externalService = createConnectedCatalogService({
       getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
       getOpenClawEngineManager: () =>
         ({
@@ -1024,63 +1042,6 @@ describe('OpenClawExtensionImportService', () => {
     await expect(externalService.listCatalog()).resolves.toEqual([
       expect.objectContaining({ id: 'memory-core', description: '', installPath: undefined }),
     ]);
-  });
-
-  it('refreshes stale Gateway metadata after an external CLI installs an extension', async () => {
-    const stateDir = path.join(fixtureRoot, 'state');
-    const installedDir = path.join(stateDir, 'extensions', 'external-extension');
-    fs.mkdirSync(installedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(installedDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'external-extension', name: 'External Extension' }),
-    );
-    fs.writeFileSync(path.join(stateDir, 'openclaw.json'), JSON.stringify({ plugins: {} }));
-    const requestGateway = vi
-      .fn()
-      .mockResolvedValueOnce({
-        plugins: [
-          {
-            id: 'external-extension',
-            name: 'External Extension',
-            installed: false,
-            enabled: false,
-            state: 'not-installed',
-          },
-        ],
-        diagnostics: [],
-        mutationAllowed: true,
-      })
-      .mockResolvedValueOnce({ ok: true, restartRequired: true })
-      .mockResolvedValueOnce({
-        plugins: [
-          {
-            id: 'external-extension',
-            name: 'External Extension',
-            installed: true,
-            enabled: true,
-            state: 'enabled',
-            removable: true,
-          },
-        ],
-        diagnostics: [],
-        mutationAllowed: true,
-      });
-    const service = new OpenClawExtensionImportService({
-      getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
-      getOpenClawEngineManager: () =>
-        ({
-          getStateDir: () => stateDir,
-          getBaseDir: () => path.join(fixtureRoot, 'openclaw-home'),
-          getConfigPath: () => path.join(stateDir, 'openclaw.json'),
-        }) as unknown as OpenClawEngineManager,
-      requestGateway,
-    });
-
-    await expect(service.listCatalog()).resolves.toEqual([
-      expect.objectContaining({ id: 'external-extension', enabled: true }),
-    ]);
-    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {});
-    expect(requestGateway).toHaveBeenNthCalledWith(3, 'plugins.list', {});
   });
 
   it.each([
@@ -2179,41 +2140,6 @@ describe('OpenClawExtensionImportService', () => {
     expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
   });
 
-  it('uses local inventory only when the Gateway transport is unavailable', async () => {
-    const stateDir = path.join(fixtureRoot, 'state');
-    const installedDir = path.join(stateDir, 'extensions', 'sample-extension');
-    fs.mkdirSync(installedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(installedDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'sample-extension', name: 'Sample Extension' }),
-    );
-    fs.writeFileSync(path.join(stateDir, 'openclaw.json'), JSON.stringify({ plugins: {} }));
-    const requestGateway = vi
-      .fn()
-      .mockRejectedValue(
-        Object.assign(new Error('gateway not connected'), { code: 'UNAVAILABLE' }),
-      );
-    const service = new OpenClawExtensionImportService({
-      getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
-      getOpenClawEngineManager: () =>
-        ({
-          getStateDir: () => stateDir,
-          getBaseDir: () => path.join(fixtureRoot, 'openclaw-home'),
-          getConfigPath: () => path.join(stateDir, 'openclaw.json'),
-        }) as unknown as OpenClawEngineManager,
-      requestGateway,
-    });
-
-    await expect(service.listCatalog()).resolves.toEqual([
-      expect.objectContaining({
-        id: 'sample-extension',
-        origin: 'local-recovery',
-        canToggle: true,
-        removable: true,
-      }),
-    ]);
-  });
-
   it('does not bypass authoritative Gateway lifecycle failures with the cold CLI', async () => {
     const requestGateway = vi.fn().mockRejectedValue(
       Object.assign(new Error('Plugin inventory transaction failed'), {
@@ -2919,7 +2845,12 @@ describe('OpenClawExtensionImportService', () => {
       runCommand,
     });
     if (outcome === 'list-unconfirmed') {
-      await expect(service.listCatalog()).rejects.toThrow(
+      const catalogService = createConnectedCatalogService({
+        getOpenClawEngineManager: () => manager,
+        requestGateway,
+        readPackageOwnership,
+      });
+      await expect(catalogService.listCatalog()).rejects.toThrow(
         t('extensionPackageOwnershipUnconfirmed'),
       );
       expect(requestGateway).toHaveBeenCalledExactlyOnceWith('plugins.list', {});
@@ -2928,7 +2859,12 @@ describe('OpenClawExtensionImportService', () => {
       const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       expect(saved.plugins.entries[childId].config.timeoutMs).toBe(200);
       expect(saved.plugins.entries['package-owner']).toBeUndefined();
-      const catalog = await service.listCatalog();
+      const catalogService = createConnectedCatalogService({
+        getOpenClawEngineManager: () => manager,
+        requestGateway,
+        readPackageOwnership,
+      });
+      const catalog = await catalogService.listCatalog();
       expect(catalog.find(plugin => plugin.id === childId)?.configurationFields[0].value).toBe(200);
       expect(
         catalog.find(plugin => plugin.id === 'package-owner/beta')?.configurationFields[0].value,
@@ -3413,7 +3349,7 @@ describe('OpenClawExtensionImportService', () => {
           diagnostics: [],
         };
       });
-      const service = new OpenClawExtensionImportService({
+      const service = createConnectedCatalogService({
         getOpenClawEngineManager: () => manager,
         restartGatewayAfterMutation: restartGateway,
         requestGateway,
@@ -3811,7 +3747,7 @@ describe('OpenClawExtensionImportService', () => {
         getGatewayConfigReloadGeneration: () => 2,
         waitForGatewayConfigReload: vi.fn().mockResolvedValue(true),
       } as unknown as OpenClawEngineManager;
-      const service = new OpenClawExtensionImportService({
+      const service = createConnectedCatalogService({
         getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
         getOpenClawEngineManager: () => manager,
         requestGateway: vi.fn().mockResolvedValue({

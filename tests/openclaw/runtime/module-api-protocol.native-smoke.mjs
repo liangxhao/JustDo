@@ -11,11 +11,13 @@ const dist = path.join(runtimeRoot, 'dist');
 // Resolve the actual frozen protocol owner rather than copying its schemas into a mock.
 const owners = fs.readdirSync(dist).filter(name => /^src-.*\.mjs$/.test(name)).map(name => ({
   file: path.join(dist, name), source: fs.readFileSync(path.join(dist, name), 'utf8'),
-})).filter(owner => owner.source.includes('const validateChatHistoryParams =') &&
-  owner.source.includes('const validateWorktreesGcParams ='));
+})).filter(owner => /\bconst validateChatHistoryParams\s*=/.test(owner.source) &&
+  /\bconst validateWorktreesGcParams\s*=/.test(owner.source));
 assert.equal(owners.length, 1, 'The frozen native Gateway protocol owner must be unambiguous.');
 const owner = owners[0];
-const exported = owner.source.slice(owner.source.lastIndexOf('export {'));
+const exportBlock = /\bexport\s*\{([^{}]+)\}\s*;?\s*$/u.exec(owner.source);
+assert.ok(exportBlock, 'The frozen native protocol owner exports its validators.');
+const exported = exportBlock[1];
 const aliases = new Map([...exported.matchAll(/\b(validate[A-Za-z]+) as ([\w$]+)/g)]
   .map(match => [match[1], match[2]]));
 const protocol = await import(pathToFileURL(owner.file).href);
@@ -25,7 +27,15 @@ function validate(name, value) {
   return { valid: validator(value), errors: validator.errors };
 }
 
-// Representative requests used by the product, plus the changed 10.6 fields.
+const scheduledReply = {
+  name: 'Fixture schedule',
+  schedule: { kind: 'every', everyMs: 60_000 },
+  sessionTarget: 'current',
+  wakeMode: 'now',
+  payload: { kind: 'agentTurn', message: 'Fixture reply', permissionMode: 'full' },
+};
+
+// Representative requests used by the product, including strict session and cron fields.
 // This layer checks native wire acceptance; domain tests separately prove response/identity semantics.
 const accepted = [
   ['ChatHistory', { sessionKey: 'agent:main:chat', limit: 100, toolResultMaxChars: 500_000 }],
@@ -39,6 +49,8 @@ const accepted = [
   ['ConfigGet', {}],
   ['ConfigPatch', { raw: '{}', baseHash: 'confirmed-hash' }],
   ['CronList', { includeDisabled: true, limit: 100 }],
+  ['CronAdd', scheduledReply],
+  ['CronUpdate', { id: 'job', patch: { payload: { kind: 'agentTurn', permissionMode: null } } }],
   ['CronRuns', { id: 'job', limit: 50 }],
   ['CronRun', { id: 'job', mode: 'force' }],
   ['PluginsList', {}],
@@ -78,6 +90,8 @@ const rejected = [
   ['SessionsCreate', { key: 'agent:main:chat', surface: 'invented-surface' }],
   ['ConfigPatch', { raw: '{}', unrecognized: true }],
   ['CronRun', { id: 'job', mode: 'invented-mode' }],
+  ['CronAdd', { ...scheduledReply, payload: { ...scheduledReply.payload, permissionMode: null } }],
+  ['CronUpdate', { id: 'job', patch: { payload: { kind: 'agentTurn', permissionMode: 'unknown' } } }],
   ['PluginsSetEnabled', { pluginId: 'agent-team', enabled: 'false' }],
   ['SkillsWorkshopRead', { proposalId: 'retired-proposal' }],
   ['SkillsWorkshopArchive', { name: 'skill', proposalId: 'retired-proposal' }],

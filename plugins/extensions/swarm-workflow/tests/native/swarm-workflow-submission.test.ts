@@ -117,6 +117,7 @@ it('feeds back the latest owned native submission error without treating unrelat
     {
       role: 'toolResult',
       toolName: 'swarm_workflow_complete',
+      __openclaw: { runId: 'run' },
       isError: true,
       content: [{ type: 'text', text: 'First submission error' }],
     },
@@ -125,7 +126,7 @@ it('feeds back the latest owned native submission error without treating unrelat
       customType: 'openclaw.nested-tool.v1',
       details: {
         runId: 'run',
-        toolName: 'openclaw:swarm-workflow:swarm_workflow_complete',
+        toolName: 'swarm_workflow_complete',
         isError: true,
         result: { content: [{ type: 'text', text: 'evidence must be array' }] },
       },
@@ -153,14 +154,15 @@ it('feeds back the latest owned native submission error without treating unrelat
       [
         {
           role: 'toolResult',
-          toolName: 'tool_call',
+          toolName: 'dispatch_action',
+          __openclaw: { runId: 'run' },
           isError: true,
           content: 'Invalid arguments for openclaw:swarm-workflow:swarm_workflow_complete',
         },
       ],
       'run',
     ),
-  ).toContain('Invalid arguments');
+  ).toBeUndefined();
   expect(
     lastSubmissionError([{ role: 'assistant', content: 'swarm_workflow_complete failed' }], 'run'),
   ).toBeUndefined();
@@ -183,6 +185,7 @@ it('feeds back the latest owned native submission error without treating unrelat
         {
           role: 'toolResult',
           toolName: 'swarm_workflow_complete',
+          __openclaw: { runId: 'run' },
           isError: true,
           content: 'x'.repeat(3000),
         },

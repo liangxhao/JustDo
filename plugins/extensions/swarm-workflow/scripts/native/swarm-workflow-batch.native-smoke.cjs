@@ -1,4 +1,4 @@
-const { hostRoot, pluginRoot, hostRequire } = require('../probe-paths.cjs');
+const { hostRoot, pluginRoot, hostRequire, stageRuntimeServices, waitForGatewayStartup } = require('../probe-paths.cjs');
 'use strict';
 
 // Opt-in deterministic integration proof, using real native runs, safe files,
@@ -19,6 +19,7 @@ const project = path.join(base, 'project');
 const plugin = path.join(base, 'extensions', 'swarm-workflow');
 fs.mkdirSync(path.join(project, 'data'), { recursive: true });
 fs.mkdirSync(plugin, { recursive: true });
+stageRuntimeServices(runtime, path.join(base, 'extensions'));
 fs.mkdirSync(path.join(base, 'node_modules'), { recursive: true });
 fs.symlinkSync(path.resolve(runtime), path.join(base, 'node_modules', 'openclaw'), 'junction');
 for (let i = 1; i <= 100; i++) fs.writeFileSync(path.join(project, 'data', String(i).padStart(3, '0') + '.json'), JSON.stringify({ value: i }));
@@ -41,11 +42,10 @@ const config = { logging: { file: path.join(base, 'native.log'), level: 'info' }
   agents: { defaults: { workspace: project, skipBootstrap: true, maxConcurrent: 6, timeoutSeconds: 0, model: { primary: 'fixture/fixture' } } },
   tools: { codeMode: { enabled: false }, exec: { host: 'gateway', security: 'full', ask: 'off' } },
   models: { mode: 'replace', providers: { fixture: { baseUrl: 'http://127.0.0.1:43244/v1', apiKey: 'fixture-only', api: 'openai-completions', agentRuntime: { id: 'openclaw' }, request: { allowPrivateNetwork: true }, models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'], contextWindow: 131072, contextTokens: 32768, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
-  plugins: { allow: ['swarm-workflow', 'budget-observer'], entries: { 'swarm-workflow': { enabled: true, config: { availableAgentIds: ['main'], globalConcurrency: 5 } }, 'budget-observer': { enabled: true } } } };
+  plugins: { allow: ['runtime-services', 'swarm-workflow', 'budget-observer'], entries: { 'runtime-services': { enabled: true }, 'swarm-workflow': { enabled: true, config: { availableAgentIds: ['main'], globalConcurrency: 5 } }, 'budget-observer': { enabled: true } } } };
 fs.writeFileSync(configPath, JSON.stringify(config));
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
-const decode = value => { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return undefined; } };
-const unwrap = value => { value = decode(value); return value?.result?.details ?? value?.details ?? value?.result ?? value; };
+const readToolValue = content => { try { return JSON.parse(textOf(content)); } catch { return undefined; } };
 function envelope(text) {
   const start = text.indexOf('{"goal":'); if (start < 0) return undefined;
   let depth = 0, quoted = false, escaped = false;
@@ -64,12 +64,12 @@ const provider = http.createServer((req, res) => {
       const task = user && envelope(textOf(user.content));
       if (task) maxPromptBytes = Math.max(maxPromptBytes, Buffer.byteLength(JSON.stringify(task)));
       const toolMessages = messages.filter(message => message.role === 'tool');
-      const toolValues = toolMessages.map(message => unwrap(message.content));
+      const toolValues = toolMessages.map(message => readToolValue(message.content));
       for (const page of toolValues.filter(value => (value?.stageId && Array.isArray(value.items)) || value?.format === 'text-fragment')) {
         const cost = resultTransportCost(page); maxResultPageCost = Math.max(maxResultPageCost, cost);
         assert.ok(cost <= RESULT_TRANSPORT_BYTES, 'Result page exceeded the observed native budget policy.');
       }
-      const rejected = toolMessages.find(message => { const value = unwrap(message.content); return /^Error:/u.test(textOf(message.content)) || value?.accepted === false || (typeof value?.exitCode === 'number' && value.exitCode !== 0); });
+      const rejected = toolMessages.find(message => { const value = readToolValue(message.content); return /^Error:/u.test(textOf(message.content)) || value?.accepted === false || (typeof value?.exitCode === 'number' && value.exitCode !== 0); });
       if (rejected) throw new Error('Unexpected native tool rejection: ' + textOf(rejected.content).slice(0, 1000));
       const accepted = toolMessages.some(message => textOf(message.content).includes('Submission persisted.'));
       // File diffs may contain these literals; only successful exec stdout proves execution.
@@ -103,8 +103,9 @@ const provider = http.createServer((req, res) => {
           else { name = 'exec'; args = { command: 'node aggregate-proof.cjs', workdir: project }; }
         } else { name = 'swarm_workflow_complete'; args = { summary: 'All 100 result files aggregated into aggregate.json.', evidence: ['aggregate.json'] }; }
       } else if (task?.instruction.includes('Produce the final')) content = 'Processed and verified all 100 inputs. Deliverable: aggregate.json (count 100, sum 10100).';
-      const deferred = (input.tools ?? []).some(tool => tool.function?.name === 'tool_call');
-      const tool = name ? { id: 'batch-call-' + calls, type: 'function', function: { name: deferred ? 'tool_call' : name, arguments: JSON.stringify(deferred ? { id: name, args } : args) } } : undefined;
+      const tools = (input.tools ?? []).map(tool => tool.function?.name);
+      const deferred = !tools.includes(name) && tools.includes('dispatch_action');
+      const tool = name ? { id: 'batch-call-' + calls, type: 'function', function: { name: deferred ? 'dispatch_action' : name, arguments: JSON.stringify(deferred ? { id: name, args } : args) } } : undefined;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: ' + JSON.stringify({ id: 'batch-' + calls, object: 'chat.completion.chunk', model: 'fixture', choices: [{ index: 0, delta: tool ? { role: 'assistant', tool_calls: [{ index: 0, ...tool }] } : { role: 'assistant', content }, finish_reason: null }] }) + '\n\n');
       res.end('data: ' + JSON.stringify({ id: 'batch-' + calls, object: 'chat.completion.chunk', model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: tool ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }) + '\n\ndata: [DONE]\n\n');
@@ -113,25 +114,19 @@ const provider = http.createServer((req, res) => {
 });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let child, socket, log = '';
-async function connectOnce() {
-  for (let i = 0; i < 80; i++) { try { socket = await new Promise((resolve, reject) => { const ws = new WebSocket('ws://127.0.0.1:43243'); ws.once('open', () => resolve(ws)); ws.once('error', reject); }); break; } catch { if (child.exitCode !== null) throw new Error('Isolated Gateway exited.'); await delay(1000); } }
+async function connect() {
+  await waitForGatewayStartup(43243, child);
+  socket = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${43243}`);
+    ws.once('open', () => resolve(ws)); ws.once('error', reject);
+  });
   const pending = new Map(); let seq = 0;
   socket.on('message', raw => { const msg = JSON.parse(raw); if (msg.type === 'res') { const entry = pending.get(msg.id); if (entry) { pending.delete(msg.id); msg.ok ? entry.resolve(msg.payload) : entry.reject(new Error(JSON.stringify(msg.error))); } } });
   const rpc = (method, params) => new Promise((resolve, reject) => { const id = String(++seq); const timer = setTimeout(() => { pending.delete(id); reject(new Error('Timed out: ' + method)); }, 30000); pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } }); socket.send(JSON.stringify({ type: 'req', id, method, params })); });
   await rpc('connect', { minProtocol: 4, maxProtocol: 4, client: { id: 'cli', version: 'proof', platform: 'win32', mode: 'cli' }, role: 'operator', scopes: ['operator.admin', 'operator.read', 'operator.write'], auth: { token: 'isolated-batch-proof' } });
   return rpc;
 }
-async function connect() {
-  for (let i = 0; i < 80; i++) {
-    try { return await connectOnce(); }
-    catch (error) {
-      socket?.close(); socket = undefined;
-      if (child.exitCode !== null || !String(error).includes('startup-sidecars')) throw error;
-      await delay(1000);
-    }
-  }
-  throw new Error('Isolated Gateway did not finish startup.');
-}
+
 (async () => {
   try {
     await new Promise(resolve => provider.listen(43244, '127.0.0.1', resolve));
@@ -139,7 +134,7 @@ async function connect() {
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(base, 'state'), OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(base, 'extensions'), OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: '1', VITEST: 'true', OPENCLAW_SKIP_CHANNELS: '1', OPENCLAW_SKIP_CRON: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     const append = chunk => { log += chunk; fs.appendFileSync(path.join(base, 'live-gateway.log'), chunk); };
     child.stdout.on('data', append); child.stderr.on('data', append);
-    await delay(15000); const rpc = await connect(); const parentKey = 'agent:main:justdo:batch-proof';
+    const rpc = await connect(); const parentKey = 'agent:main:justdo:batch-proof';
     const health = await rpc('swarmWorkflow.health', {}); assert.equal(health.effectiveConcurrency, 5);
     await rpc('sessions.create', { key: parentKey, cwd: project, permissionMode: 'full' });
     const intake = await rpc('chat.send', { sessionKey: parentKey, idempotencyKey: 'batch-proof-once', message: goal + '\n\n<swarm-workflow mode="auto"/>' });

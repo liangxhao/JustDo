@@ -140,6 +140,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('dates an unbound Stop from the request even when native confirmation is delayed', () => {
+  let now = 100;
+  const { coordinator } = createHarness(undefined, undefined, undefined, undefined, { now: () => now });
+
+  coordinator.stop(sessionId);
+  now = 200;
+  coordinator.confirmStop(sessionId);
+
+  expect(coordinator.getSnapshot(sessionId)).toMatchObject({
+    phase: GoalExecutionPhase.Stopped,
+    updatedAt: 100,
+  });
+});
+
 describe('independent execution policy composition', () => {
   it('does not dispatch or replace the predecessor claimed by another policy', async () => {
     const claimSuccessor = vi.fn(() => false);
@@ -160,14 +174,17 @@ describe('independent execution policy composition', () => {
     )).toBe(true);
   });
 
-  it('checks that its successor reservation is still current before dispatch', async () => {
+  it('retires the unsent candidate if registration retires its successor reservation', async () => {
     const claimSuccessor = vi.fn(() => true);
-    const isSuccessorCurrent = vi.fn(() => false);
+    const isSuccessorCurrent = vi.fn(() => true);
     const releaseSuccessor = vi.fn();
     const harness = createHarness(
       SessionGoalStatus.Active, undefined, 20, undefined,
       { claimSuccessor, isSuccessorCurrent, releaseSuccessor },
     );
+    harness.onRunAccepted.mockImplementationOnce(() => {
+      isSuccessorCurrent.mockReturnValue(false);
+    });
 
     await harness.coordinator.handleLifecycle({
       runId: 'parent-run', sessionKey, phase: 'end', executionSettled: true,
@@ -175,7 +192,7 @@ describe('independent execution policy composition', () => {
 
     expect(isSuccessorCurrent).toHaveBeenCalledWith('parent-run', expect.any(String));
     expect(releaseSuccessor).toHaveBeenCalledWith(...claimSuccessor.mock.calls[0]!);
-    expect(harness.onRunAccepted).not.toHaveBeenCalled();
+    expect(harness.onRunFailed).toHaveBeenCalledWith(sessionId, harness.onRunAccepted.mock.calls[0][2]);
     expect(harness.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(0);
   });
 
@@ -1448,6 +1465,8 @@ describe('GoalContinuationCoordinator', () => {
 
     expect(harness.request).toHaveBeenCalledWith('sessions.describe', { key: sessionKey });
     expect(harness.prepareSessionForContinuation).toHaveBeenCalledWith(sessionId);
+    expect(harness.onSnapshot.mock.calls.filter(([snapshot]) =>
+      snapshot.phase === GoalExecutionPhase.Continuing)).toHaveLength(1);
     expect(harness.prepareSessionForContinuation.mock.invocationCallOrder[0]).toBeLessThan(
       harness.onRunAccepted.mock.invocationCallOrder[0]!,
     );
@@ -1471,7 +1490,7 @@ describe('GoalContinuationCoordinator', () => {
       'A prose claim that work is complete never substitutes for calling update_goal',
     );
     expect(agentParams.extraSystemPrompt).toContain(
-      'call finish_goal_turn with the returned goal.id and reply:"none" as a separate, sole tool call',
+      'call finish_goal_turn directly with the returned goal.id and reply:"none" as a separate, sole tool call',
     );
     expect(agentParams.extraSystemPrompt).toContain('If the requested result has not been delivered or this turn produces a new result');
     expect(agentParams.extraSystemPrompt).not.toContain('always provide one concise user-visible final answer');

@@ -6,7 +6,7 @@ import type { CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine/cowork/coworkEngineRouter';
 import type { GatewayClientLike } from '../../engine/gateway/types';
 import { AUTOMATIC_ERROR_RETRY_FAILURE_METHOD } from '../../engine/openclaw/automaticErrorRetry/failureCode';
-import { CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE } from '../../engine/openclaw/automaticErrorRetry/rules';
+import { CONTEXT_OVERFLOW_ERROR_CODE } from '../../engine/openclaw/automaticErrorRetry/rules';
 import type { OpenClawRuntimeAdapter } from '../../engine/openclaw/openclawRuntimeAdapter';
 import { holdPublishedRetryBudget } from '../../openclaw/config/retryBudgetPublication';
 import { AcpProgress } from '../cli/acpProgress';
@@ -22,7 +22,7 @@ afterEach(() => vi.useRealTimers());
 function fixture(
   timing?: Parameters<typeof createExternalAgentExecution>[1],
   maxContinuations = 0,
-  transcriptErrorCode: string | null = REPEATED_TOOL_ERROR_CODE,
+  transcriptErrorCode: string | null = null,
 ) {
   const runtime = new EventEmitter();
   const session = {
@@ -168,7 +168,7 @@ const fullResponse = (text = fullReply, snapshot = cappedReply) => ({
 });
 const cappedReceipt = { ...receipt, terminalReply: { disposition: 'visible', text: cappedReply } };
 const repeatedToolFailureCopy =
-  'OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.';
+  'OpenClaw stopped this turn: the model called read with the same arguments 20 times in a row. Send a new message to continue.';
 const missingReplyCopy = "⚠️ Agent couldn't generate a response. Please try again.";
 const emitTerminal = (f: ReturnType<typeof fixture>, text = cappedReply, seq = 1) =>
   f.runtime.emit('gatewayEvent', {
@@ -312,10 +312,9 @@ describe('external execution ownership', () => {
   });
 
   it.each([
-    { ruleId: 'repeated-tool-error', copy: repeatedToolFailureCopy, transcriptErrorCode: REPEATED_TOOL_ERROR_CODE, evidence: {} },
     { ruleId: 'context-overflow', copy: 'Context overflow: prompt too large for the model', transcriptErrorCode: null,
       evidence: { stopReason: 'error', livenessState: 'blocked', errorObservation: { failoverReason: CONTEXT_OVERFLOW_ERROR_CODE } } },
-    { ruleId: 'session-reader-not-current', copy: 'Session reader operation is no longer current', transcriptErrorCode: null, evidence: {} },
+    { ruleId: 'session-reader-not-current', copy: 'Session reader operation is no longer current. Retry the turn.', transcriptErrorCode: null, evidence: {} },
     { ruleId: 'transcript-projection-rebuilding', copy: 'Session transcript projection is rebuilding: native-id',
       transcriptErrorCode: null, evidence: {} },
     { ruleId: 'reply-generation-exhausted', copy: missingReplyCopy, transcriptErrorCode: null,
@@ -426,7 +425,7 @@ describe('external execution ownership', () => {
       },
     });
     await Promise.resolve();
-    expect(f.onEvent).toHaveBeenCalledTimes(maxContinuations ? 0 : 1);
+    expect(f.onEvent).toHaveBeenCalledTimes(maxContinuations && copy === missingReplyCopy ? 0 : 1);
     f.runtime.emit('gatewayEvent', {
       event: 'agent',
       payload: {
@@ -473,7 +472,10 @@ describe('external execution ownership', () => {
       event: 'agent',
       payload: {
         runId: f.input.runId, sessionKey: 'native-key', sessionId: 'native-id', lifecycleGeneration: 'generation-1',
-        seq: 1, stream: 'lifecycle', data: { phase: 'error', executionSettled: true, error: 'retryable' },
+        seq: 1, stream: 'lifecycle', data: {
+          phase: 'error', executionSettled: true, stopReason: 'error', livenessState: 'blocked',
+          errorObservation: { failoverReason: CONTEXT_OVERFLOW_ERROR_CODE },
+        },
       },
     });
     await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith(
@@ -501,7 +503,10 @@ describe('external execution ownership', () => {
       event: 'agent',
       payload: {
         runId: f.input.runId, sessionKey: 'native-key', sessionId: 'native-id', lifecycleGeneration: 'generation-1',
-        seq: 1, stream: 'lifecycle', data: { phase: 'error', executionSettled: true, error: 'retryable' },
+        seq: 1, stream: 'lifecycle', data: {
+          phase: 'error', executionSettled: true, stopReason: 'error', livenessState: 'blocked',
+          errorObservation: { failoverReason: CONTEXT_OVERFLOW_ERROR_CODE },
+        },
       },
     });
     await vi.waitFor(() => expect(agentCalls()).toHaveLength(2));

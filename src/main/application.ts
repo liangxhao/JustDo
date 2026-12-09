@@ -2285,7 +2285,7 @@ if (agentBridgeArgv) {
   registerSessionTitleHandlers({
     isAllowedSender: isAllowedCoworkWorkspaceSender,
     getStore: getCoworkStore,
-    generateTitle: (userInput, sessionId) => getCoworkEngineRouter().generateTitle(userInput, { sessionId }),
+    generateTitle: (userInput, nativeSessionId) => getCoworkEngineRouter().generateTitle(userInput, { nativeSessionId }),
     onChanged: notifyCoworkSessionsChanged,
     getGateway: () => {
       const adapter = getOpenClawRuntimeAdapter();

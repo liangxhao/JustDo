@@ -6,18 +6,20 @@ import { readOnlineSpeechConfig, synthesizeOnlineSpeech } from './online.js';
 /** Keep the native provider identity and optional-plugin gate for both modes. */
 export function buildCliSpeechProvider(): SpeechProviderPlugin {
   const local = buildLocalSpeechProvider();
+  const isConfigured: NonNullable<SpeechProviderPlugin['isConfigured']> = ctx => {
+    if (ctx.providerConfig.mode !== 'online') return local.isConfigured?.(ctx) ?? false;
+    try {
+      readOnlineSpeechConfig(ctx.providerConfig);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   return {
     ...local,
     label: 'Configured speech',
-    isConfigured(ctx) {
-      if (ctx.providerConfig.mode !== 'online') return local.isConfigured(ctx);
-      try {
-        readOnlineSpeechConfig(ctx.providerConfig);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    isConfigured,
+    isConfiguredAsync: async ctx => isConfigured(ctx),
     async synthesize(req) {
       return req.providerConfig.mode === 'online'
         ? synthesizeOnlineSpeech(req)

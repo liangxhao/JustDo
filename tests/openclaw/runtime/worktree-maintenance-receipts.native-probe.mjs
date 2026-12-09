@@ -1,7 +1,9 @@
 // Executes the native maintenance owner; only scheduling and filesystem work are injected.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { mock } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { resolveNativeSmokeTarget } from './native-smoke-target.mjs';
@@ -10,6 +12,10 @@ const { runtimeRoot, identity } = resolveNativeSmokeTarget();
 const artifacts = path.resolve('.agent-tasks/runtime/worktree-maintenance');
 await fs.mkdir(artifacts, { recursive: true });
 const state = await fs.mkdtemp(path.join(artifacts, 'receipt-'));
+const temporaryDirectory = path.join(state, 'os-temp');
+await fs.mkdir(temporaryDirectory);
+// Native scratch maintenance also enumerates the OS temporary directory.
+const scopeTemporaryDirectory = mock.method(os, 'tmpdir', () => temporaryDirectory);
 for (const name of Object.keys(process.env)) {
   const upper = name.toUpperCase();
   if (
@@ -26,31 +32,39 @@ Object.assign(process.env, {
   OPENCLAW_NO_RESPAWN: '1',
 });
 const config = {
+  worktreeRoot: path.join(state, 'worktrees'),
   agents: {
     ownership: 'explicit',
     entries: { main: {} },
-    defaults: { embeddedAgent: { cyberFailover: { mode: 'off' } } },
+    defaults: {
+      workspace: path.join(state, 'workspace'),
+      embeddedAgent: { cyberFailover: { mode: 'off' } },
+    },
   },
   plugins: { enabled: false, allow: [], entries: {} },
   update: { checkOnStart: false, auto: { enabled: false } },
 };
 await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config));
 const dist = path.join(runtimeRoot, 'dist');
+function exportedBinding(source, name) {
+  const specifiers = /\bexport\s*\{([^{}]*)\}\s*;?\s*$/u.exec(source)?.[1] ?? '';
+  const binding = specifiers.match(new RegExp(`(?:^|,)\\s*${name}(?:\\s+as\\s+([\\w$]+))?\\s*(?:,|$)`, 'u'));
+  return binding && (binding[1] ?? name);
+}
 const owners = [];
-for (const file of (await fs.readdir(dist)).filter(name =>
+const files = await fs.readdir(dist);
+for (const file of files.filter(name =>
   /^worktree-maintenance-.*\.mjs$/.test(name),
 )) {
   const source = await fs.readFile(path.join(dist, file), 'utf8');
-  const tail = source.slice(source.lastIndexOf('\nexport {'));
-  const alias = name => tail.match(new RegExp(`\\b${name}(?: as (\\w+))?\\s*[,}]`))?.[1] ?? name;
-  if (
-    source.includes('function startWorktreeMaintenance(') &&
-    tail.includes('requestGatewayWorktreeMaintenance')
-  ) {
+  if (!source.includes('function startWorktreeMaintenance(')) continue;
+  const start = exportedBinding(source, 'startWorktreeMaintenance');
+  const request = exportedBinding(source, 'requestGatewayWorktreeMaintenance');
+  if (start && request) {
     owners.push({
       file,
-      start: alias('startWorktreeMaintenance'),
-      request: alias('requestGatewayWorktreeMaintenance'),
+      start,
+      request,
     });
   }
 }
@@ -61,6 +75,17 @@ const start = native[selected.start];
 const request = native[selected.request];
 assert.equal(typeof start, 'function');
 assert.equal(typeof request, 'function');
+const services = [];
+for (const file of files.filter(name => /^service-.*\.mjs$/u.test(name))) {
+  const source = await fs.readFile(path.join(dist, file), 'utf8');
+  if (!/\bconst managedWorktrees\s*=/u.test(source)) continue;
+  const binding = exportedBinding(source, 'managedWorktrees');
+  if (binding) services.push({ file, binding });
+}
+assert.equal(services.length, 1, 'one native worktree service owner');
+const [service] = services;
+const managedWorktrees = (await import(pathToFileURL(path.join(dist, service.file)).href))[service.binding];
+const nativeGc = managedWorktrees.gc;
 const cases = [];
 for (const mode of ['completed', 'failed']) {
   const controller = new AbortController();
@@ -69,6 +94,10 @@ for (const mode of ['completed', 'failed']) {
   let release;
   const gate = new Promise(resolve => {
     release = resolve;
+  });
+  let markStarted;
+  const started = new Promise(resolve => {
+    markStarted = resolve;
   });
   const scheduler = {
     scope() {
@@ -84,17 +113,20 @@ for (const mode of ['completed', 'failed']) {
     },
   };
   const getRuntimeConfig = () => config;
+  managedWorktrees.gc = async options => {
+    options.commitGuard();
+    executions += 1;
+    markStarted();
+    await gate;
+    options.commitGuard();
+    if (mode === 'failed') throw new Error('Native fixture maintenance rejected');
+    return { removed: ['native-fixture-tree'], orphansDeleted: 1, snapshotsPruned: 2 };
+  };
   const owner = start({
     scheduler,
     getRuntimeConfig,
     onComplete() {},
     onError() {},
-    runGc: async () => {
-      executions += 1;
-      await gate;
-      if (mode === 'failed') throw new Error('Native fixture maintenance rejected');
-      return { removed: ['native-fixture-tree'], orphansDeleted: 1, snapshotsPruned: 2 };
-    },
   });
   try {
     const queued = request(getRuntimeConfig, {});
@@ -102,7 +134,7 @@ for (const mode of ['completed', 'failed']) {
     assert.equal(request(getRuntimeConfig, {}).jobId, queued.jobId);
     assert.equal(executions, 0);
     const runningTask = jobs.get('maintenance:worktrees:run').run();
-    for (let turn = 0; turn < 20 && executions === 0; turn += 1) await Promise.resolve();
+    await Promise.race([started, runningTask]);
     assert.equal(executions, 1);
     const running = request(getRuntimeConfig, { jobId: queued.jobId });
     assert.equal(running.state, 'running');
@@ -120,14 +152,16 @@ for (const mode of ['completed', 'failed']) {
   } finally {
     release();
     await owner.stop();
+    managedWorktrees.gc = nativeGc;
   }
 }
+scopeTemporaryDirectory.mock.restore();
 const result = {
   identity,
   owner: selected.file,
   cases,
   limits:
-    'No Gateway or worktree filesystem operations; native scheduler boundary and runGc are controlled.',
+    'Isolated scratch paths; scheduling and the worktree GC operation are controlled.',
 };
 await fs.writeFile(path.join(state, 'result.json'), JSON.stringify(result, null, 2));
 console.log(`NATIVE_WORKTREE_RECEIPTS=${JSON.stringify(result)}`);

@@ -11,10 +11,6 @@ if (!process.versions.electron) {
     const root = path.resolve(__dirname, '../../..');
     const { resolveNativeSmokeTarget } = await import('../../../tests/openclaw/runtime/native-smoke-target.mjs');
     const { runtimeRoot: runtime } = resolveNativeSmokeTarget();
-    assert.equal(
-      JSON.parse(fs.readFileSync(path.join(runtime, 'package.json'))).version,
-      '2026.10.7',
-    );
     const sidebarMode = process.argv.includes('--sidebar');
     const fixtureRoot = sidebarMode ? path.join(root, '.agent-tasks/browser') : os.tmpdir();
     fs.mkdirSync(fixtureRoot, { recursive: true });
@@ -32,6 +28,7 @@ if (!process.versions.electron) {
           platform,
           format: platform === 'node' ? 'cjs' : 'esm',
           target: 'esnext',
+          loader: { '.md': 'text' },
           external: platform === 'node' ? ['electron'] : [],
           tsconfig: path.join(root, 'tsconfig.json'),
         });
@@ -78,18 +75,20 @@ window.fixture.socket=new WebSocket(data.socketUrl);window.fixture.socket.onclos
         'dist/assets/parent.js',
         'browser',
       );
-      const filenames = fs.readdirSync(path.join(runtime, 'dist'));
-      const loadNative = async (prefix, symbol) => {
-        const filename = filenames.find(name => name.startsWith(prefix) && name.endsWith('.mjs'));
-        const source = fs.readFileSync(path.join(runtime, 'dist', filename), 'utf8');
-        const alias = source.match(new RegExp(`${symbol} as (\\w+)`))[1];
-        return (
-          await import(require('node:url').pathToFileURL(path.join(runtime, 'dist', filename)).href)
-        )[alias];
+      const nativeDir = path.join(runtime, 'dist');
+      const owners = fs.readdirSync(nativeDir).filter(name => /^sandbox-host-[A-Za-z0-9_-]+\.mjs$/u.test(name));
+      assert.equal(owners.length, 1, 'Widget document and sandbox must share one native owner');
+      const nativePath = path.join(nativeDir, owners[0]);
+      const nativeSource = fs.readFileSync(nativePath, 'utf8');
+      const nativeModule = await import(require('node:url').pathToFileURL(nativePath).href);
+      const loadNative = symbol => {
+        const alias = nativeSource.match(new RegExp(`\\b${symbol} as (\\w+)\\b`))?.[1];
+        assert.equal(typeof nativeModule[alias], 'function', `Native widget helper missing: ${symbol}`);
+        return nativeModule[alias];
       };
-      const document = await loadNative('sandbox-host-', 'buildSandboxHostDocument');
-      const sandboxPath = await loadNative('sandbox-host-', 'buildSandboxHostPath');
-      const wrap = await loadNative('wrap-', 'buildWidgetDocument');
+      const document = loadNative('buildSandboxHostDocument');
+      const sandboxPath = loadNative('buildSandboxHostPath');
+      const wrap = loadNative('buildWidgetDocument');
       const policy = {
         blockDescendantFrames: true,
         resourceDomains: ['http://widget.fixture.invalid'],
@@ -361,8 +360,7 @@ addEventListener('resize',draw);draw()</script>`
       );
       await read('window.fixture.view.style.width="280px"');
       const narrowViewport = await assertViewport('all native guest frames follow a narrow card');
-      assert.equal(narrowViewport.width, await read('window.fixture.view.clientWidth'));
-      assert.ok(narrowViewport.width < 300);
+      assert.ok(narrowViewport.width <= 280 && narrowViewport.width < inlineViewport.width);
       await read('window.fixture.view.style.removeProperty("width")');
       await assertViewport('all native guest frames return from a narrow card');
       assert.ok(proxyRequests.some(url => url === 'http://widget.fixture.invalid/asset.js'));

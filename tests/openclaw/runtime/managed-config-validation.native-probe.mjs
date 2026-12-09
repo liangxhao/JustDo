@@ -24,9 +24,11 @@ async function owner(prefix, symbol, declaration) {
   const matches = [];
   for (const file of names.filter(name => name.startsWith(prefix) && name.endsWith('.mjs'))) {
     const content = fs.readFileSync(path.join(dist, file), 'utf8');
-    if (!content.includes(declaration)) continue;
-    const tail = content.slice(content.lastIndexOf('\nexport {'));
-    const match = tail.match(new RegExp('\\b' + symbol + '(?: as ([\\w$]+))?\\s*[,}]'));
+    if (!declaration.test(content)) continue;
+    const exports = [...content.matchAll(/\bexport\s*\{([^{}]*)\}/gu)]
+      .flatMap(block => block[1].split(',').map(binding => binding.trim()));
+    const match = exports.map(binding => binding.match(new RegExp('^' + symbol + '(?:\\s+as\\s+([\\w$]+))?$')))
+      .find(Boolean);
     if (match) matches.push({ file, alias: match[1] ?? symbol, content });
   }
   assert.equal(matches.length, 1, 'one actual native owner: ' + symbol);
@@ -35,25 +37,29 @@ async function owner(prefix, symbol, declaration) {
     .equals(Buffer.from(selected.content)), 'selected native module matches the verified immutable archive');
   return (await import(pathToFileURL(path.join(dist, selected.file)).href))[selected.alias];
 }
-const schema = await owner('zod-schema-', 'OpenClawSchema', 'const OpenClawSchema =');
-const findLegacy = await owner('legacy-', 'findLegacyConfigIssues', 'function findLegacyConfigIssues(');
+const schema = await owner('zod-schema-', 'OpenClawSchema', /\bconst OpenClawSchema\s*=/u);
+const findLegacy = await owner('legacy-', 'findLegacyConfigIssues', /\bfunction findLegacyConfigIssues\(/u);
+const validateWithPlugins = input.some(value => value.validatePlugins)
+  ? await owner('validation-', 'validateConfigObjectRawWithPlugins', /\bfunction validateConfigObjectRawWithPlugins\(/u)
+  : undefined;
 let reload;
 if (input.some(value => value.previousConfig)) {
-  const createRegistry = await owner('registry-empty-', 'createEmptyPluginRegistry', 'function createEmptyPluginRegistry(');
-  const setRegistry = await owner('runtime-', 'setActivePluginRegistry', 'function setActivePluginRegistry(');
+  const createRegistry = await owner('registry-empty-', 'createEmptyPluginRegistry', /\bfunction createEmptyPluginRegistry\(/u);
+  const setRegistry = await owner('runtime-', 'setActivePluginRegistry', /\bfunction setActivePluginRegistry\(/u);
   const memoryEntry = path.join('dist', 'extensions', 'memory-core', 'index.js');
   assert.ok(asar.extractFile(path.join(runtime, 'gateway.asar'), memoryEntry)
     .equals(fs.readFileSync(path.join(runtime, memoryEntry))), 'memory reload policy matches the immutable archive');
   const memory = (await import(pathToFileURL(path.join(runtime, memoryEntry)).href)).default;
   reload = {
     createRegistry, setRegistry, memory,
-    prefixes: await owner('config-reload-plan-', 'listConfigReloadRefinementPrefixes', 'function listConfigReloadRefinementPrefixes('),
-    diff: await owner('config-reload-plan-', 'diffGatewayReloadPaths', 'function diffGatewayReloadPaths('),
-    plan: await owner('config-reload-plan-', 'buildGatewayReloadPlan', 'function buildGatewayReloadPlan('),
+    prefixes: await owner('config-reload-plan-', 'listConfigReloadRefinementPrefixes', /\bfunction listConfigReloadRefinementPrefixes\(/u),
+    diff: await owner('config-', 'diffGatewayReloadPaths', /\bfunction diffGatewayReloadPaths\(/u),
+    plan: await owner('config-reload-plan-', 'buildGatewayReloadPlan', /\bfunction buildGatewayReloadPlan\(/u),
   };
 }
-const results = input.map(({ label, config, previousConfig }) => {
+const results = input.map(({ label, config, previousConfig, validatePlugins }) => {
   const parsed = schema.safeParse(config);
+  const pluginValidation = validatePlugins ? validateWithPlugins(config) : undefined;
   let reloadPlan;
   if (previousConfig) {
     const registry = reload.createRegistry();
@@ -83,6 +89,7 @@ const results = input.map(({ label, config, previousConfig }) => {
       path: issue.path.join('.'), code: issue.code, ...(issue.keys ? { keys: issue.keys } : {}),
     })),
     legacyIssues: findLegacy(config).map(issue => ({ path: issue.path, message: issue.message })),
+    ...(pluginValidation && { pluginValidation: { ok: pluginValidation.ok, issues: pluginValidation.issues ?? [] } }),
     ...(reloadPlan ? { reloadPlan } : {}),
   };
 });

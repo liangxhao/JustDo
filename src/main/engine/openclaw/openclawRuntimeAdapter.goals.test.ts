@@ -1246,58 +1246,66 @@ test('does not auto-continue an old goal while a current-app user turn is activa
   expect(store.getGoalExecutionSnapshot('session-1')).toBeNull();
 });
 
-test('persists a provisional terminal latch immediately and canonicalizes a replacement goal id', async () => {
-  vi.useFakeTimers();
-  const { store } = createEmptyStore();
-  const adapter = new OpenClawRuntimeAdapter(store, {});
-  const request = vi.fn().mockResolvedValue({
-    session: {
-      key: 'agent:main:justdo:session-1',
-      goal: {
-        schemaVersion: 1,
-        id: 'goal-2',
-        objective: 'Improved release',
-        status: 'complete',
-        createdAt: 1,
-        updatedAt: 2,
-        tokenStart: 0,
-        tokensUsed: 0,
-        continuationTurns: 1,
+test.each(['replacement-run', 'newer-run'])(
+  'persists a provisional terminal latch and only adopts a replacement Goal owned by its run (%s)',
+  async lastRunId => {
+    vi.useFakeTimers();
+    const { store } = createEmptyStore();
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    const request = vi.fn().mockResolvedValue({
+      session: {
+        key: 'agent:main:justdo:session-1',
+        sessionId: 'native-session-1',
+        lastRunId,
+        goal: {
+          schemaVersion: 1,
+          id: 'goal-2',
+          objective: 'Improved release',
+          status: 'complete',
+          createdAt: 1,
+          updatedAt: 2,
+          tokenStart: 0,
+          tokensUsed: 0,
+          continuationTurns: 1,
+        },
       },
-    },
-  });
-  const internals = adapter as unknown as {
-    gatewayClient: GatewayClientLike | null;
-    goalContinuationCoordinator: {
-      restoreSnapshot: (snapshot: Record<string, unknown>) => void;
+    });
+    const internals = adapter as unknown as {
+      gatewayClient: GatewayClientLike | null;
+      goalContinuationCoordinator: {
+        restoreSnapshot: (snapshot: Record<string, unknown>) => void;
+      };
     };
-  };
-  internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request };
+    internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request };
 
-  internals.goalContinuationCoordinator.restoreSnapshot({
-    sessionId: 'session-1',
-    goalId: 'goal-1',
-    phase: 'awaiting_confirmation',
-    runId: 'replacement-run',
-    continuationCount: 1,
-    updatedAt: 10,
-  });
+    internals.goalContinuationCoordinator.restoreSnapshot({
+      sessionId: 'session-1',
+      goalId: 'goal-1',
+      phase: 'awaiting_confirmation',
+      runId: 'replacement-run',
+      continuationCount: 1,
+      updatedAt: 10,
+    });
 
-  expect(store.getGoalExecutionSnapshot('session-1')).toMatchObject({
-    goalId: 'goal-1',
-    identityPending: true,
-  });
+    expect(store.getGoalExecutionSnapshot('session-1')).toMatchObject({
+      goalId: 'goal-1',
+      identityPending: true,
+    });
 
-  await vi.runAllTimersAsync();
-  expect(store.getGoalExecutionSnapshot('session-1')).toMatchObject({
-    goalId: 'goal-2',
-    identityPending: false,
-  });
-  expect(adapter.getGoalExecution('session-1')).toMatchObject({
-    goalId: 'goal-2',
-    identityPending: false,
-  });
-});
+    await vi.runAllTimersAsync();
+    const sameRun = lastRunId === 'replacement-run';
+    const expected = {
+      goalId: sameRun ? 'goal-2' : 'goal-1',
+      identityPending: !sameRun,
+    };
+    expect(store.getGoalExecutionSnapshot('session-1')).toMatchObject({
+      ...expected,
+      phase: 'awaiting_confirmation',
+    });
+    if (sameRun) expect(adapter.getGoalExecution('session-1')).toMatchObject(expected);
+    expect(request).toHaveBeenCalledTimes(sameRun ? 1 : 5);
+  },
+);
 
 test('restores but does not duplicate a goal run already active after reconnect', async () => {
   const { store } = createEmptyStore();
@@ -1859,6 +1867,29 @@ test('coalesces child change notifications into Goal recovery without binding th
     vi.clearAllTimers();
     vi.useRealTimers();
   }
+});
+
+test('does not rescan Goals for activity summaries and still recovers for catalog invalidation', async () => {
+  vi.useFakeTimers();
+  const { store } = createEmptyStore();
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const recover = vi.spyOn(adapter, 'recoverActiveGoals').mockResolvedValue(undefined);
+  adapter.gatewayClientGeneration = 7;
+  const sessionKey = 'agent:main:justdo:session-1';
+
+  for (let index = 0; index < 3; index++) {
+    adapter.handleGatewayEvent({
+      event: 'sessions.changed', payload: { reason: 'activity-summary', sessionKey },
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+  }
+  expect(recover).not.toHaveBeenCalled();
+
+  adapter.handleGatewayEvent({
+    event: 'sessions.changed', payload: { reason: 'activity-summary', catalogChanged: true },
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(recover).toHaveBeenCalledExactlyOnceWith(7, {});
 });
 
 test('recovers collector-only work from the exact native predecessor without fabricating a running parent', async () => {

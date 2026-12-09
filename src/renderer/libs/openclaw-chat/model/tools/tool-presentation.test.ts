@@ -231,6 +231,17 @@ test('loads only one exact result identity and rejects partial, foreign and ambi
   expect(resolveFullToolOutput(execResult, identity)).toBe('  output\n');
   expect(resolveFullToolOutput({
     ...execResult,
+    toolName: 'dispatch_action',
+    args: { id: 'openclaw:core:exec', args: { command: 'example' } },
+    result: undefined,
+    content: [{ type: 'text', text: '' }],
+    details: {
+      tool: { id: 'openclaw:core:exec', name: 'exec', source: 'openclaw' },
+      result: execResult.result,
+    },
+  }, identity)).toBe('  output\n');
+  expect(resolveFullToolOutput({
+    ...execResult,
     result: undefined,
     content: [{ type: 'text', text: '' }],
     details: execResult.result.details,

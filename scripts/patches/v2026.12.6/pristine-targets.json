@@ -1,0 +1,737 @@
+{
+  "version": "2026.12.6",
+  "sourceCommit": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+  "patches": [
+    {
+      "file": "001-managed-pip-config-environment.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/host-env-security-DjQWeT2Y.mjs",
+        "dist/native-hook-relay/host-env-security-BMec1MzZ.mjs"
+      ]
+    },
+    {
+      "file": "002-final-system-prompt-replacements.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/attempt-system-prompt-prepare-ClTWIGIY.mjs"
+      ]
+    },
+    {
+      "file": "003-agent-request-metadata.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/agent-runner-run-CT09X9Lb.mjs",
+        "dist/attempt-SHPSUEs_.mjs",
+        "dist/chat-send-handler-DTe4UJMA.mjs",
+        "dist/logs-chat-w3pnNuIL.mjs",
+        "dist/protocol-validator-ComsoYbI.mjs"
+      ]
+    },
+    {
+      "file": "008-trusted-local-file-media.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/chat-display-projection.canvas-Bn9-rZAl.mjs",
+        "dist/infra/shared-worker-host-chat-display-projection.sanitize-D7AQ_4Nd.mjs",
+        "dist/managed-image-attachments-DBryVcdt.mjs"
+      ]
+    },
+    {
+      "file": "009-offline-official-plugin-catalog.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/management-catalog-Dt9nP7cy.mjs"
+      ]
+    },
+    {
+      "file": "010-disable-configured-plugin-auto-install.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/missing-configured-plugin-install-D9IQEkO8.mjs"
+      ]
+    },
+    {
+      "file": "011-reset-display-history.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/infra/shared-worker-host-session-accessor.sqlite-history-query-C29gzcNP.mjs",
+        "dist/infra/shared-worker-host-session-accessor.sqlite-reset-window-vyST8ZJJ.mjs",
+        "dist/session-accessor.sqlite-history-query-BJQQJJEb.mjs",
+        "dist/session-accessor.sqlite-reset-window-DKEWcL_K.mjs"
+      ]
+    },
+    {
+      "file": "012-managed-session-fork-target-key.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/protocol-validator-ComsoYbI.mjs",
+        "dist/session-accessor.sqlite-message-cut-DKa9M25D.mjs",
+        "dist/session-message-cut-plan-Czu4UttB.mjs",
+        "dist/sessions-BRY7n8gz.mjs",
+        "dist/sessions-rewind-BNEea3bC.mjs"
+      ]
+    },
+    {
+      "file": "013-mxc-external-skill-paths.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/sandbox-skills-W37106rY.mjs"
+      ]
+    },
+    {
+      "file": "015-admin-session-cwd.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/sessions-create-BTbXGIAN.mjs"
+      ]
+    },
+    {
+      "file": "016-cron-session-permission.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/cron-CXGRAQWM.mjs",
+        "dist/cron-kSJsxqcT.mjs",
+        "dist/isolated-agent-BTW-JeXv.mjs",
+        "dist/jobs-DSHwJWK5.mjs",
+        "dist/run-executor.runtime-DZRbV_ME.mjs",
+        "dist/src-D7LbnF-z.mjs"
+      ]
+    },
+    {
+      "file": "019-plugin-owned-execution.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/agent-events-CKgAR_Cj.mjs",
+        "dist/agent-subagent-registration-Co-1GFqD.mjs",
+        "dist/agent-tools.async-DcgZzIfy.mjs",
+        "dist/agent-turn-service-CDGbw1rS.mjs",
+        "dist/attempt-execution.runtime-BG_22Dh6.mjs",
+        "dist/channel-core-M5LAlanp.d.ts",
+        "dist/code-mode-control-tools-BETrm_Kh.mjs",
+        "dist/embedded-agent-B47UGHMf.mjs",
+        "dist/loader-runtime-load-Clv3rMwH.mjs",
+        "dist/runtime-CjQ9-EQu.mjs",
+        "dist/server-plugin-in-process-authority-DMpun9jt.mjs",
+        "dist/server-plugin-runtime-client-IJFvDzUf.mjs",
+        "dist/server-plugins-ChLfPAbT.mjs",
+        "dist/subagent-registry-DeFvtqxO.mjs"
+      ]
+    },
+    {
+      "file": "020-shared-terminal-launch.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/session-manager-BdjAQKcs.mjs",
+        "dist/src-D7LbnF-z.mjs",
+        "dist/terminal-DOCSk1Q5.mjs"
+      ]
+    },
+    {
+      "file": "022-native-compaction-lifecycle.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/compact-CALPyCLh.mjs",
+        "dist/compact.queued-CDlthgYW.mjs",
+        "dist/core-method-policy-D3EfDSST.mjs",
+        "dist/embedded-agent-B47UGHMf.mjs",
+        "dist/protocol-validator-ComsoYbI.mjs",
+        "dist/session-method-policy-CtORwUGK.mjs",
+        "dist/sessions-BRY7n8gz.mjs",
+        "dist/sessions-compact-DzyJhu43.mjs"
+      ]
+    },
+    {
+      "file": "023-computer-overlay-activity.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/computer-BUCD1rgk.mjs",
+        "dist/computer-service-Ccr8NuNn.mjs",
+        "dist/gateway-prewarm.js"
+      ]
+    },
+    {
+      "file": "024-windows-plugin-recovery-junctions.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/native-resource-private/plugin-recovery-source-copy-C9bv2G8h.mjs",
+        "dist/plugin-generation-source-lookup-B-Yy44eI.mjs",
+        "dist/plugins/plugin-generation-preparation.worker.js"
+      ]
+    },
+    {
+      "file": "025-nonblocking-sqlite-retirement.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/sqlite-wal-D2ecZbGX.mjs"
+      ]
+    },
+    {
+      "file": "026-scoped-finalize-hook-admission.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/attempt-SHPSUEs_.mjs",
+        "dist/channel-core-M5LAlanp.d.ts",
+        "dist/embedded-agent-subscribe-B9i2WbO8.mjs",
+        "dist/hooks-BtIyXfUL.mjs",
+        "dist/loader-runtime-load-Clv3rMwH.mjs"
+      ]
+    },
+    {
+      "file": "028-reasoning-completions-streaming.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/embedded-agent-subscribe-B9i2WbO8.mjs",
+        "dist/server-chat-D9vhovex.mjs",
+        "dist/server-chat-progress-snapshot-DAjKcsql.mjs",
+        "node_modules/@openclaw/ai/dist/internal/reasoning-tag-text-partitioner.mjs",
+        "node_modules/@openclaw/ai/dist/openai-completions-transport-DTnyHx7f.mjs"
+      ]
+    },
+    {
+      "file": "029-tool-call-format-recovery.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/agent-core-aFORhQ5F.mjs",
+        "dist/agent-runner-run-CT09X9Lb.mjs",
+        "dist/agent-turn-service-CDGbw1rS.mjs",
+        "dist/attempt-transcript-helpers-BiWXK6jz.mjs",
+        "dist/channel-core-M5LAlanp.d.ts",
+        "dist/embedded-agent-B47UGHMf.mjs",
+        "node_modules/@openclaw/ai/dist/openai-completions-transport-DTnyHx7f.mjs"
+      ]
+    },
+    {
+      "file": "030-mcp-app-session-workspace.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/mcp-app-extensions-BcD6iaDl.mjs"
+      ]
+    },
+    {
+      "file": "031-goal-continuation-admission.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/agent-command-CECqu_GB.mjs",
+        "dist/agent-request-preflight-D9KulH8H.mjs",
+        "dist/agent-runner-run-CT09X9Lb.mjs",
+        "dist/agent-turn-service-CDGbw1rS.mjs",
+        "dist/embedded-agent-B47UGHMf.mjs",
+        "dist/run-entry-BJa-eye-.mjs",
+        "dist/session-entry-patch-operation-DyWBkdpH.mjs",
+        "dist/session-entry-projection-d_XD3SQb.mjs",
+        "dist/sessions-read-Cfa70IX6.mjs",
+        "dist/src-D7LbnF-z.mjs",
+        "dist/subagent-registry-DeFvtqxO.mjs"
+      ]
+    },
+    {
+      "file": "032-run-progress-observations.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/attempt-SHPSUEs_.mjs",
+        "dist/embedded-agent-subscribe-B9i2WbO8.mjs"
+      ]
+    },
+    {
+      "file": "033-windows-plugin-directory-publication.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/install-package-dir-CW5d1k_7.mjs",
+        "dist/npm-managed-root-BNvCq3kF.mjs",
+        "dist/package-update-filesystem-D4roVJO3.mjs",
+        "node_modules/@openclaw/fs-safe/dist/guarded-mutation.js",
+        "node_modules/@openclaw/fs-safe/dist/move-path.js"
+      ]
+    },
+    {
+      "file": "034-commentary-block-ownership.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/embedded-agent-subscribe-B9i2WbO8.mjs",
+        "dist/server-chat-progress-snapshot-DAjKcsql.mjs"
+      ]
+    },
+    {
+      "file": "036-acp-completion-lineage.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/spawn-plan-HUu72keD.mjs"
+      ]
+    },
+    {
+      "file": "037-project-skill-precedence.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/skills/runtime/discovery.worker.js",
+        "dist/workspace-skill-loader-bmYgImpl.mjs"
+      ]
+    },
+    {
+      "file": "038-subagent-model-inventory.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/subagent-spawn-plan-BX8wxaFU.mjs"
+      ]
+    },
+    {
+      "file": "040-plugin-recovery-missing-source.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/server-plugin-reload-CevqF0lu.mjs"
+      ]
+    },
+    {
+      "file": "041-mcp-app-view-keepalive.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/mcp-app-BuBLTZsQ.mjs"
+      ]
+    },
+    {
+      "file": "049-manual-skill-status-refresh.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/skills-0E9y9cEQ.mjs"
+      ]
+    },
+    {
+      "file": "050-harness-workspace-file-access.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/channel-core-M5LAlanp.d.ts",
+        "dist/execution-environment-DeMt8XHs.mjs"
+      ]
+    },
+    {
+      "file": "053-model-transport-bridge.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/ai-transport-host-DfLdWJog.mjs",
+        "dist/ai-transport-runtime-host-vkPOAGyH.mjs",
+        "dist/attempt-SHPSUEs_.mjs",
+        "dist/compact-CALPyCLh.mjs",
+        "dist/exec-auto-reviewer-E9AkbZIh.mjs",
+        "dist/host-prepared-isolated-completion-Dbi55DhS.mjs",
+        "dist/memory-prompt-prepare-XNZi3u5m.mjs",
+        "dist/resource-loader-DHZG0fmU.mjs"
+      ]
+    },
+    {
+      "file": "054-browser-web-fetch-route.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/fetch-guard-B-nWXScg.mjs",
+        "dist/web-fetch-Cq0422EH.mjs"
+      ]
+    }
+  ],
+  "targets": [
+    {
+      "file": "dist/agent-command-CECqu_GB.mjs",
+      "sha256": "4e4a19b1ccecf013343b53fb35f9445f1a56d6d2ab73ebafc5cd9c0029b9b923"
+    },
+    {
+      "file": "dist/agent-core-aFORhQ5F.mjs",
+      "sha256": "02da0b4547482138ac81317fc6ebb52db32d333ec9cbf750bc4f21934a793ac5"
+    },
+    {
+      "file": "dist/agent-events-CKgAR_Cj.mjs",
+      "sha256": "13b05e08706e331e71eeeb941aa326eca33f352b47c1e63182b9235542e7d608"
+    },
+    {
+      "file": "dist/agent-request-preflight-D9KulH8H.mjs",
+      "sha256": "a14d370e63c0eb04979bc2a1ae99c3c1ba97ecaf2420a820c16ce858cd8bf7c6"
+    },
+    {
+      "file": "dist/agent-runner-run-CT09X9Lb.mjs",
+      "sha256": "0c69b99d8f427a7765d36b93c057389faffa79318fbc4e31cfa9d452718e41c2"
+    },
+    {
+      "file": "dist/agent-subagent-registration-Co-1GFqD.mjs",
+      "sha256": "142e334f4ac1590fc20072f67bd6437538593a57a92df8c320bf02d4e59a2e1d"
+    },
+    {
+      "file": "dist/agent-tools.async-DcgZzIfy.mjs",
+      "sha256": "17497db9ed6b42eb14a3412d876c481abcb0f47c58565f0df13fe40c7c79d23c"
+    },
+    {
+      "file": "dist/agent-turn-service-CDGbw1rS.mjs",
+      "sha256": "2d05892fb40cbef8d046ec4f12c31beac3de0e9c99f0b9950a80c1036431041f"
+    },
+    {
+      "file": "dist/ai-transport-host-DfLdWJog.mjs",
+      "sha256": "5b16d7d3a7319d04fe251b1983e7857eef6586bac566fe14cc8a0d6d275ddb19"
+    },
+    {
+      "file": "dist/ai-transport-runtime-host-vkPOAGyH.mjs",
+      "sha256": "57767e281c0e297bc98d2e80c52ff6f142634cee2c6800db9def9cfba443a2aa"
+    },
+    {
+      "file": "dist/attempt-SHPSUEs_.mjs",
+      "sha256": "0f60c9edade61b438fbd84cd452dddbfbbe2512b6832fdc49e66fbae13902022"
+    },
+    {
+      "file": "dist/attempt-execution.runtime-BG_22Dh6.mjs",
+      "sha256": "8dc62dabc5a394b2f6a9174d83ba448c824534eca9c8324ffc943016446dd6c7"
+    },
+    {
+      "file": "dist/attempt-system-prompt-prepare-ClTWIGIY.mjs",
+      "sha256": "b28e030ba6f62e946fd94a76f769e5a2d545040d2e993f8f5e1f39d650a2ee04"
+    },
+    {
+      "file": "dist/attempt-transcript-helpers-BiWXK6jz.mjs",
+      "sha256": "3b21962690cd34b4508e6809adadb6e9afdc8009a83a213ae099304e05a6c9c3"
+    },
+    {
+      "file": "dist/channel-core-M5LAlanp.d.ts",
+      "sha256": "976fccaab8eed99f832d885f09acac7c109291085230ed661d83588a189efc46"
+    },
+    {
+      "file": "dist/chat-display-projection.canvas-Bn9-rZAl.mjs",
+      "sha256": "56e1cdcd82235a9bcb3997943e6bc0b443f0859058d1e175bef9c9f1fff86aad"
+    },
+    {
+      "file": "dist/chat-send-handler-DTe4UJMA.mjs",
+      "sha256": "9bcc799e63788a2a11a74bb596504034a67e5a97466cb0df5c3b1d5a6c68a703"
+    },
+    {
+      "file": "dist/code-mode-control-tools-BETrm_Kh.mjs",
+      "sha256": "ef0ddf42d410dda37be072888d02d17bb7bfd6d87d25c3e63ef95ae5bb38a8a2"
+    },
+    {
+      "file": "dist/compact-CALPyCLh.mjs",
+      "sha256": "06684d0547f6c62a3662380b30fb5fbd154da5764650c97c0d26ec3919f3a453"
+    },
+    {
+      "file": "dist/compact.queued-CDlthgYW.mjs",
+      "sha256": "b6d7befb2ac56860554db07748bc196141eae8c7edb264cd5c2a31d944502fbd"
+    },
+    {
+      "file": "dist/computer-BUCD1rgk.mjs",
+      "sha256": "68599d79a3a539777f64e6ebc79c0c3cc6547012103135989213ddd74e9204ce"
+    },
+    {
+      "file": "dist/computer-service-Ccr8NuNn.mjs",
+      "sha256": "4255c2b18ff99d7da4785aa752b58881683cc755ef720bcd4af3e7e4f555f4bb"
+    },
+    {
+      "file": "dist/core-method-policy-D3EfDSST.mjs",
+      "sha256": "4c00ea263a2a24cf229579211b35aad0358722fb02cad4290aaf8adb93f84176"
+    },
+    {
+      "file": "dist/cron-CXGRAQWM.mjs",
+      "sha256": "8ed9d020b8b888eb8e16621cde446be39ff03983ab06a7ef2546b3248bc39a53"
+    },
+    {
+      "file": "dist/cron-kSJsxqcT.mjs",
+      "sha256": "7f8ee98462605e8fdbeaf9c988deebb6dde3478dd3fd13202c600498f8eef77d"
+    },
+    {
+      "file": "dist/embedded-agent-B47UGHMf.mjs",
+      "sha256": "bde69e6473d473a90614f59bfa96d3b3be6085ebf4c2e5735d29115db56edf8b"
+    },
+    {
+      "file": "dist/embedded-agent-subscribe-B9i2WbO8.mjs",
+      "sha256": "40c017f1a101d23b3c0bb617488d9611afb4d0a81bf6915af6d56494a6e7eeec"
+    },
+    {
+      "file": "dist/exec-auto-reviewer-E9AkbZIh.mjs",
+      "sha256": "5f3f84f8ca42b17817bf62a9538821feaa4a372b96263d770e581254217de9d3"
+    },
+    {
+      "file": "dist/execution-environment-DeMt8XHs.mjs",
+      "sha256": "ed6fa3367db692a5d0ef30b1346450a921a88a1de7bcb94fc3d7b469b9b54198"
+    },
+    {
+      "file": "dist/fetch-guard-B-nWXScg.mjs",
+      "sha256": "ac0922f84b92a299bf78fef76de941d763698816861c4e68c13fe3ed52ec8c7f"
+    },
+    {
+      "file": "dist/gateway-prewarm.js",
+      "sha256": "7ec9e149bb0c60a4cedc368c2b0fad33a07ec7da6b46842ae4f37ec15c9a7f50"
+    },
+    {
+      "file": "dist/hooks-BtIyXfUL.mjs",
+      "sha256": "eb3b0b14af3872e27fcd06c785060ea337fc3dc1efbbe4a9d8e294147402c8fe"
+    },
+    {
+      "file": "dist/host-env-security-DjQWeT2Y.mjs",
+      "sha256": "9a297515a7696da47576b5a2cbc8c0870334dd5f61aa09a2563bdcabe8ebe487"
+    },
+    {
+      "file": "dist/host-prepared-isolated-completion-Dbi55DhS.mjs",
+      "sha256": "83691e71fe46986ae4f83425e4655ebb2d964396d67732822be79b34e21d52cd"
+    },
+    {
+      "file": "dist/infra/shared-worker-host-chat-display-projection.sanitize-D7AQ_4Nd.mjs",
+      "sha256": "20f622c98436ea6d7af335c915bbcffcc84b56abd7d5a4793412695794065e7e"
+    },
+    {
+      "file": "dist/infra/shared-worker-host-session-accessor.sqlite-history-query-C29gzcNP.mjs",
+      "sha256": "935a0d9586d85e8d182406f44a89709da5c4a80d58f9f6fbcfb53ae4f2d65c79"
+    },
+    {
+      "file": "dist/infra/shared-worker-host-session-accessor.sqlite-reset-window-vyST8ZJJ.mjs",
+      "sha256": "27ddc67b177c174c7079f353020e514796f2cec4e21d8ea18007e53be2fb0e01"
+    },
+    {
+      "file": "dist/install-package-dir-CW5d1k_7.mjs",
+      "sha256": "38427eb3b5a54b15ce0fa0f49ade6950a73e62deca462013764c76b601987dc2"
+    },
+    {
+      "file": "dist/isolated-agent-BTW-JeXv.mjs",
+      "sha256": "c463814c3752949367b80254f3497626156ea82a275232318167e09386ecef54"
+    },
+    {
+      "file": "dist/jobs-DSHwJWK5.mjs",
+      "sha256": "a8ac68aa389dc08dc9d71eaac942e5f9788cc82573bedfa0d8dd4366b9ba60f9"
+    },
+    {
+      "file": "dist/loader-runtime-load-Clv3rMwH.mjs",
+      "sha256": "85f1d1f29b6433637ee4cb4a5fa1a9ab61f6f32f7d623e09f20ef0326142439e"
+    },
+    {
+      "file": "dist/logs-chat-w3pnNuIL.mjs",
+      "sha256": "181f0931e217111ea4c5de755c7852149ac6a8f20f176965436ee960df34c833"
+    },
+    {
+      "file": "dist/managed-image-attachments-DBryVcdt.mjs",
+      "sha256": "5855c536cbb967c9278fa3daf1f8fd5a15799eda40d6ef2c8182516f9bc030ab"
+    },
+    {
+      "file": "dist/management-catalog-Dt9nP7cy.mjs",
+      "sha256": "924df55d5cf2e87ce84d39e2b9c7313989d5051c9c16765c63fc2fc6e7773164"
+    },
+    {
+      "file": "dist/mcp-app-BuBLTZsQ.mjs",
+      "sha256": "af71501c09910e7a62eace17bfa46e512183b8ef9173b44668719a9b27db3b2c"
+    },
+    {
+      "file": "dist/mcp-app-extensions-BcD6iaDl.mjs",
+      "sha256": "d5b1192f95a4b80ed2a3cd0daeb38b4a2c7f95e7a9f975a55f8270d785786ef6"
+    },
+    {
+      "file": "dist/memory-prompt-prepare-XNZi3u5m.mjs",
+      "sha256": "427e408189d7f0836dbe305277e0e17aeb04d4bc4337485bc9230b8e60bac891"
+    },
+    {
+      "file": "dist/missing-configured-plugin-install-D9IQEkO8.mjs",
+      "sha256": "8e02003374033a8124006a003bfee3c1ac70aea0ee2ee5273c85f96cba40b510"
+    },
+    {
+      "file": "dist/native-hook-relay/host-env-security-BMec1MzZ.mjs",
+      "sha256": "97f3039355ba4f4ddd487e391c534330fc2756858ca899ecb16877366f051056"
+    },
+    {
+      "file": "dist/native-resource-private/plugin-recovery-source-copy-C9bv2G8h.mjs",
+      "sha256": "827c259f9bfd157d01efc2b24d140b21e05268d8364c45f289e7f3b34518288b"
+    },
+    {
+      "file": "dist/npm-managed-root-BNvCq3kF.mjs",
+      "sha256": "efabdf4f6984b9e4c0f36e1d1d45ea271908ed9357633f8e96d4c51c69aff32d"
+    },
+    {
+      "file": "dist/package-update-filesystem-D4roVJO3.mjs",
+      "sha256": "47d75ed88682c782e131b3dc1d355e151cbed35fd9ada718c3b2c359a21bc078"
+    },
+    {
+      "file": "dist/plugin-generation-source-lookup-B-Yy44eI.mjs",
+      "sha256": "5cc1f3204b5aa23c68d55713c8f895d13b788f8ce26c9df0b5b6d4b5581a62cf"
+    },
+    {
+      "file": "dist/plugins/plugin-generation-preparation.worker.js",
+      "sha256": "32f41076f32ca457b66a4691803bc72c18c405b3afc2d563a9603f58fbf1a253"
+    },
+    {
+      "file": "dist/protocol-validator-ComsoYbI.mjs",
+      "sha256": "3abb0b35be50a9b57a2a62986bcbfc730ad1bc12a3513755fd94258192b88c64"
+    },
+    {
+      "file": "dist/resource-loader-DHZG0fmU.mjs",
+      "sha256": "aecd0decb2ed173420c9ca996351171382949749cbf200d05b18d6a681d5f9d5"
+    },
+    {
+      "file": "dist/run-entry-BJa-eye-.mjs",
+      "sha256": "09cee0d79d102e2182cd8c2b57dac482b9f327e0adabbc85047f245a2fcd3c95"
+    },
+    {
+      "file": "dist/run-executor.runtime-DZRbV_ME.mjs",
+      "sha256": "67d3562e0fb13c5e6f552553836d8f45cdd38873b0954b7387bd4ea07784204e"
+    },
+    {
+      "file": "dist/runtime-CjQ9-EQu.mjs",
+      "sha256": "ab13c701db2f508ff927ed322413bd892a8092d5a3299d4400cf7da8358d382a"
+    },
+    {
+      "file": "dist/sandbox-skills-W37106rY.mjs",
+      "sha256": "8b9322cd9a69c514c458e18e3960d2e472dcedf444b503f3244b86c468473aa4"
+    },
+    {
+      "file": "dist/server-chat-D9vhovex.mjs",
+      "sha256": "c0964a2752ad159a9c595aa082c7010b277d371667e7d5b2419dab0039e321b7"
+    },
+    {
+      "file": "dist/server-chat-progress-snapshot-DAjKcsql.mjs",
+      "sha256": "a5de6e0c8148ace304dd14bd91c9f35663d538d5382d485baf115ef96938db89"
+    },
+    {
+      "file": "dist/server-plugin-in-process-authority-DMpun9jt.mjs",
+      "sha256": "a1660b9c5681e7b7171763fd9028f2c43496c2aac31a5138f59c76f9c6995268"
+    },
+    {
+      "file": "dist/server-plugin-reload-CevqF0lu.mjs",
+      "sha256": "9b7a495054802945e61716b9a4a5bd5d586d4d6fdc6f8c3d5df14ebc1d9795b1"
+    },
+    {
+      "file": "dist/server-plugin-runtime-client-IJFvDzUf.mjs",
+      "sha256": "9eecfac46dbe3aa6eae129b9adf6cdba235b935ab9705f9fe9cf71f207bef506"
+    },
+    {
+      "file": "dist/server-plugins-ChLfPAbT.mjs",
+      "sha256": "f9e6059c51417bdd8d1c44db5f7458c7dc3b4298bddd80f84056170610634b00"
+    },
+    {
+      "file": "dist/session-accessor.sqlite-history-query-BJQQJJEb.mjs",
+      "sha256": "284c55ad70b995e0089b41e432abf58c0f9602a06eb9ba0a52eed6a5b3dc38d0"
+    },
+    {
+      "file": "dist/session-accessor.sqlite-message-cut-DKa9M25D.mjs",
+      "sha256": "0c542e7b3a7a6ef46aa37f6d4b85f0dc90217ce5fb8ba83853261fe390850fbe"
+    },
+    {
+      "file": "dist/session-accessor.sqlite-reset-window-DKEWcL_K.mjs",
+      "sha256": "23e15838135885018cc72c531540fb535cca59961f44070c69ad161e8f0c2e28"
+    },
+    {
+      "file": "dist/session-entry-patch-operation-DyWBkdpH.mjs",
+      "sha256": "dc3e6d987cf15fa0e15abe9788149f9cba22b90a01c35db262336f631a9916ba"
+    },
+    {
+      "file": "dist/session-entry-projection-d_XD3SQb.mjs",
+      "sha256": "5eda6ed6af8c410b267902c08bcf287078b172cf4b8dd7da2e8a0d2aefa3d48f"
+    },
+    {
+      "file": "dist/session-manager-BdjAQKcs.mjs",
+      "sha256": "1d0dd150ca329616c5f5ae56a71871dfd876d034130ab037ccf9dc0d1b50ea48"
+    },
+    {
+      "file": "dist/session-message-cut-plan-Czu4UttB.mjs",
+      "sha256": "3b72a5e5908e933869dedb5795e7c1fc553cb7ceabc21e4b72c3d7255cf14fbf"
+    },
+    {
+      "file": "dist/session-method-policy-CtORwUGK.mjs",
+      "sha256": "95d071db26213e4e10cb8fcc08b0e590c99bbb50490278ca1b78fbe79e3c2ab7"
+    },
+    {
+      "file": "dist/sessions-BRY7n8gz.mjs",
+      "sha256": "f5a020cbcc21a3676e7907b89f79f560a25345e4471333431cf65ff56b2fdec3"
+    },
+    {
+      "file": "dist/sessions-compact-DzyJhu43.mjs",
+      "sha256": "2e39fd6f1f19b32baf2331d5917697dc0bd9e4dabe9f6e639846fd16cdc0d003"
+    },
+    {
+      "file": "dist/sessions-create-BTbXGIAN.mjs",
+      "sha256": "4ce4085a5a060f085c97cb0dc390328469cd42b984d839218d4a73169a64cea0"
+    },
+    {
+      "file": "dist/sessions-read-Cfa70IX6.mjs",
+      "sha256": "656873c262464bf36249ccddda2d92b8038642557df150756ce5f15ba318f47d"
+    },
+    {
+      "file": "dist/sessions-rewind-BNEea3bC.mjs",
+      "sha256": "b8f0a809bd9a954ced4282bea994d5c479639133820523951e5fb10169ef9a08"
+    },
+    {
+      "file": "dist/skills-0E9y9cEQ.mjs",
+      "sha256": "5e19d618a42eaf8d0d28ce0993e0e258259e01bf8f0ab4c83347b02325cf43df"
+    },
+    {
+      "file": "dist/skills/runtime/discovery.worker.js",
+      "sha256": "8e953027dd2117414a7ba43099e0d391d4b9970d1839cfc1bcd3a76e31642c23"
+    },
+    {
+      "file": "dist/spawn-plan-HUu72keD.mjs",
+      "sha256": "eac1d4357ace605ec1c15b06046fabe1924039842469cf2d9ef70a704397a512"
+    },
+    {
+      "file": "dist/sqlite-wal-D2ecZbGX.mjs",
+      "sha256": "67ec69ff38926fa9a866d5878c0572de2efeb029b8f984d93affe9a79177721a"
+    },
+    {
+      "file": "dist/src-D7LbnF-z.mjs",
+      "sha256": "ac0fce76ad5810ae9e68b20afb1055dbe876b549b038c82bb54b953ba9206bbb"
+    },
+    {
+      "file": "dist/subagent-registry-DeFvtqxO.mjs",
+      "sha256": "41bc572bb8ded93ba470cfa6f7ae8cebd392d76a898395c63f0531833f6a1ad0"
+    },
+    {
+      "file": "dist/subagent-spawn-plan-BX8wxaFU.mjs",
+      "sha256": "9749d570179d84a4f2f1620ec8b8febb86e9c359ac71ce0b2baacd2c1e81ab74"
+    },
+    {
+      "file": "dist/terminal-DOCSk1Q5.mjs",
+      "sha256": "377ac1ce5add95c25acea9abdba4f195da6e7350f76e36742dac9d3c937c9c0f"
+    },
+    {
+      "file": "dist/web-fetch-Cq0422EH.mjs",
+      "sha256": "fa786531a33f69448c9683bcd91b6e98d639429a34e1ee713c84da4cf70c6952"
+    },
+    {
+      "file": "dist/workspace-skill-loader-bmYgImpl.mjs",
+      "sha256": "60c9680fcf83ba6b3fbb8d3449cb49cbfe79b1d434a14d1f4b53698a03f1162a"
+    },
+    {
+      "file": "node_modules/@openclaw/ai/dist/internal/reasoning-tag-text-partitioner.mjs",
+      "sha256": "a92fd3e7a38039f0ba5a24b4b9632b89102615a0982c863b8a7656811ab28823"
+    },
+    {
+      "file": "node_modules/@openclaw/ai/dist/openai-completions-transport-DTnyHx7f.mjs",
+      "sha256": "210b137c8b9f325fc7c7504c89430848e643fd1b1f8202f929e47f11e97b731a"
+    },
+    {
+      "file": "node_modules/@openclaw/fs-safe/dist/guarded-mutation.js",
+      "sha256": "18ee02c09fce3717eb3007c7d4ef269f40278f9f04cde42abdc3d97a5ae87473"
+    },
+    {
+      "file": "node_modules/@openclaw/fs-safe/dist/move-path.js",
+      "sha256": "3fd1aacc3780465f4e92fda654297111fd35815a1220ec5db0199467948cf0e0"
+    }
+  ]
+}

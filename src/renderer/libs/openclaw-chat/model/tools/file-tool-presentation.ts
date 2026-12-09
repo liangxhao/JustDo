@@ -1,3 +1,5 @@
+import { isNativeToolDispatcherName } from '@shared/plugins/nativeIds';
+
 import type { ToolItem } from '../chat-transcript-state';
 import { boundDiffViews, type EditDiffView, type FullDiffHunk } from './edit-tool-diff';
 import { asToolRecord } from './tool-message-adapter';
@@ -5,7 +7,7 @@ import { asToolRecord } from './tool-message-adapter';
 export function fileToolIdentity(tool: ToolItem): { name: string; args: Record<string, unknown> } {
   const args = asToolRecord(tool.input) ?? {};
   const name = tool.name.toLowerCase();
-  if (name === 'tool_call' && typeof args.id === 'string') {
+  if (isNativeToolDispatcherName(name) && typeof args.id === 'string') {
     const target = args.id.replace(/^openclaw:core:/, '');
     if (['read', 'write', 'apply_patch'].includes(target))
       return { name: target, args: asToolRecord(args.args) ?? {} };

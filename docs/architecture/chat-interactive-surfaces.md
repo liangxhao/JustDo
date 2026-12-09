@@ -258,10 +258,10 @@ Electron guest 失败显示现有恢复入口，不回退主 session iframe。�
 origin、封闭的资源/主题/草稿/滚动/布局消息。未放宽原生 `source === parent`、CSP 或权限；入口缺失时资源
 投递按失败处理。断开期间不创建文档绑定，重挂载主动更新并重新读取当前原生文档。
 
-原生 Tool Search 可以通过 `tool_call` 调用 `show_widget`，历史保留外层工具结果及独立嵌套
-过程记录。仅成功的真实外层 Tool 接受精确核心目录身份
-`{ id: 'openclaw:core:show_widget', name: 'show_widget', source: 'openclaw' }`，
-从其 `result.details` 读取相同 Canvas 契约，保留实际外层调用 ID。
+原生 Tool Search 的 `dispatch_action` 将 `show_widget` 的原始 JSON 文本块作为外层结果。
+历史将原生助手工具调用与同一外层调用 ID 的成功结果配对，实时投影使用同次调用的
+原生开始和成功结果事件。只有参数中的精确目录 ID `openclaw:core:show_widget` 可以
+建立配对。历史中的完整及紧凑包装仍按精确核心工具身份验证。
 
 不递归搜索任意 JSON，不接受 MCP/client/插件同名包装、失败结果或助手伪造数据；嵌套
 过程记录仍只展示过程。内外层同时可见时按 document ID 只展示一次组件，两个执行记录

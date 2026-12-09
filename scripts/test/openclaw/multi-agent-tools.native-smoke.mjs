@@ -219,12 +219,17 @@ const provider = createServer((request, response) => {
         },
       ];
       const step = steps[stage];
-      const deferred = input.tools?.some(tool => tool.function?.name === 'tool_call');
+      const names = (input.tools ?? []).map(tool => tool.function?.name);
+      const deferred = step && !names.includes(step.name);
+      if (step) {
+        assert.ok(!names.includes('tool_call'), 'The obsolete dispatcher must not be advertised.');
+        assert.ok(!deferred || names.includes('dispatch_action'), `Missing tool ${step.name} in the current catalog.`);
+      }
       const tool = step && {
         id: 'tools-' + actor + '-' + stage,
         type: 'function',
         function: {
-          name: deferred ? 'tool_call' : step.name,
+          name: deferred ? 'dispatch_action' : step.name,
           arguments: JSON.stringify(deferred ? { id: step.name, args: step.args } : step.args),
         },
       };

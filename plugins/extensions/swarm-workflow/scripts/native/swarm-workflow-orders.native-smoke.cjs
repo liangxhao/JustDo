@@ -1,4 +1,4 @@
-const { hostRoot, pluginRoot, hostRequire } = require('../probe-paths.cjs');
+const { hostRoot, pluginRoot, hostRequire, stageRuntimeServices, waitForGatewayStartup } = require('../probe-paths.cjs');
 'use strict';
 
 // Opt-in proof of generated JSONL inputs and planner correction. Uses only
@@ -15,7 +15,8 @@ const gatewayBundleLauncher = hostRequire(path.join(hostRoot, 'src/main/openclaw
 
 const runtime = process.env.SWARM_WORKFLOW_TEST_RUNTIME;
 if (!runtime) throw new Error('Set SWARM_WORKFLOW_TEST_RUNTIME to an isolated, verified runtime.');
-const base = path.resolve(hostRoot, '.agent-tasks/swarm-workflow/native-orders-smoke-' + Date.now());
+const evidenceRoot = path.join(hostRoot, '.agent-tasks', 'swarm-workflow');
+const base = path.join(evidenceRoot, 'native-orders-smoke-' + Date.now());
 const stateDir = path.join(base, 'state');
 const project = path.join(base, 'projects', 'room');
 const plugin = path.join(base, 'extensions', 'swarm-workflow');
@@ -25,6 +26,7 @@ fs.mkdirSync(project, { recursive: true });
 fs.mkdirSync(stateDir, { recursive: true });
 const workflowData = require('../probe-data.cjs').prepareWorkflowProbeData(stateDir);
 fs.mkdirSync(plugin, { recursive: true });
+stageRuntimeServices(runtime, path.join(base, 'extensions'));
 fs.mkdirSync(path.join(base, 'node_modules'), { recursive: true });
 fs.symlinkSync(path.resolve(runtime), path.join(base, 'node_modules', 'openclaw'), 'junction');
 fs.writeFileSync(path.join(project, 'AGENTS.md'), 'Preserve order inputs. Write each item result only in its assigned output directory.');
@@ -40,7 +42,7 @@ fs.writeFileSync(configPath, JSON.stringify({
   agents: { defaults: { workspace: project, skipBootstrap: true, maxConcurrent: 4, model: { primary: 'fixture/fixture' } } },
   tools: { codeMode: { enabled: false }, exec: { host: 'gateway', security: 'full', ask: 'off' } },
   models: { mode: 'replace', catalogRefresh: { enabled: false }, providers: { fixture: { baseUrl: `http://127.0.0.1:${modelPort}/v1`, apiKey: 'fixture-only', api: 'openai-completions', agentRuntime: { id: 'openclaw' }, request: { allowPrivateNetwork: true }, models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'], contextWindow: 131072, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
-  plugins: { allow: ['swarm-workflow'], entries: { 'swarm-workflow': { enabled: true, config: { availableAgentIds: ['main'], globalConcurrency: 3 } } } },
+  plugins: { allow: ['runtime-services', 'swarm-workflow'], entries: { 'runtime-services': { enabled: true }, 'swarm-workflow': { enabled: true, config: { availableAgentIds: ['main'], globalConcurrency: 3 } } } },
 }));
 // Use the same Windows observation and inherited-environment policy as Main.
 // Only the fixture paths differ; tool permissions and execution budgets do not.
@@ -96,7 +98,7 @@ async function prepareProjectBaseline() {
   const startedAt = Date.now();
   const realBase = fs.realpathSync(base);
   const realProject = fs.realpathSync(project);
-  assert.equal(realBase, path.join(fs.realpathSync('.work'), path.basename(base)));
+  assert.equal(realBase, path.join(fs.realpathSync(evidenceRoot), path.basename(base)));
   assert.equal(realProject, path.join(realBase, 'projects', 'room'));
   assert.equal(fs.readdirSync(realProject).includes('.git'), false);
   const hooks = path.join(realBase, 'empty-git-hooks');
@@ -174,7 +176,7 @@ function providerPhase(task) {
   return 'unclassified';
 }
 const textOf = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
-const unwrap = text => { try { const value = JSON.parse(text); return value?.result?.details ?? value?.details ?? value?.result ?? value; } catch { return undefined; } };
+const readToolValue = content => { try { return JSON.parse(textOf(content)); } catch { return undefined; } };
 function envelope(text) {
   const start = text.indexOf('{"goal":');
   if (start < 0) return undefined;
@@ -215,11 +217,11 @@ const provider = http.createServer((req, res) => {
       itemId = typeof task?.batchItem?.id === 'string' ? task.batchItem.id : undefined;
       observe('provider.begin', { call, phase, itemId, arrivedAt, requestBytes: Buffer.byteLength(body), stream: input.stream === true });
       const toolMessages = messages.filter(message => message.role === 'tool');
-      const toolValues = toolMessages.map(message => unwrap(textOf(message.content)));
+      const toolValues = toolMessages.map(message => readToolValue(message.content));
       const accepted = toolMessages.some(message => textOf(message.content).includes('Submission persisted.'));
       const marker = value => toolMessages.some(message => textOf(message.content).includes(value));
       const rejected = toolMessages.find(message => {
-        const result = unwrap(textOf(message.content));
+        const result = readToolValue(message.content);
         return /^(?:Error:|Tool .* not found)/u.test(textOf(message.content)) || result?.accepted === false || result?.isError === true || (Number.isInteger(result?.exitCode) && result.exitCode !== 0);
       });
       if (rejected) throw new Error('Unexpected tool rejection: ' + textOf(rejected.content).slice(0, 1000));
@@ -261,8 +263,9 @@ const provider = http.createServer((req, res) => {
           name = 'exec'; args = command("const f=require('fs');const a=require('assert/strict');const source=f.readFileSync('swarm-demo/orders.jsonl','utf8').trim().split(String.fromCharCode(10)).map(l=>JSON.parse(l));a.equal(source.length,12);source.forEach((r,j)=>a.deepEqual(r.data,{quantity:j+1,unitPriceFen:100,reportedTotalFen:(j+1)*100+((j+1)%4===0?1:0)}));const rows=" + JSON.stringify(paths) + ".map(p=>JSON.parse(f.readFileSync(p,'utf8')));a.deepEqual(rows.map(r=>r.id).sort(),source.map(r=>r.id).sort());for(const r of rows){const s=source.find(s=>s.id===r.id).data;const expectedTotalFen=s.quantity*s.unitPriceFen;const diff=s.reportedTotalFen-expectedTotalFen;a.deepEqual(r,{id:r.id,expectedTotalFen,reportedTotalFen:s.reportedTotalFen,diff,anomalous:diff!==0});}a.deepEqual(JSON.parse(f.readFileSync('swarm-demo/summary.json','utf8'))," + JSON.stringify(expected) + ");console.log('orders-verified')");
         } else { name = 'swarm_workflow_verify'; args = { passed: true, summary: 'Independently verified coverage, original inputs and totals.', evidence: ['swarm-demo/orders.jsonl', 'swarm-demo/summary.json'] }; }
       } else if (task?.instruction.includes('Produce the final user-facing answer')) content = 'Verified 12 orders: nine normal, three anomalies, difference 3 fen. Reports: swarm-demo/summary.json and swarm-demo/report.md.';
-      const deferred = (input.tools ?? []).some(tool => tool.function?.name === 'tool_call');
-      const toolCall = name && { id: 'orders-call-' + calls, type: 'function', function: { name: deferred ? 'tool_call' : name, arguments: JSON.stringify(deferred ? { id: name, args } : args) } };
+      const tools = (input.tools ?? []).map(tool => tool.function?.name);
+      const deferred = !tools.includes(name) && tools.includes('dispatch_action');
+      const toolCall = name && { id: 'orders-call-' + calls, type: 'function', function: { name: deferred ? 'dispatch_action' : name, arguments: JSON.stringify(deferred ? { id: name, args } : args) } };
       observe('provider.response', { call, phase, itemId, tool: name, deferred: !!toolCall && deferred, elapsedMs: Date.now() - arrivedAt });
       if (input.stream) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -278,12 +281,12 @@ const provider = http.createServer((req, res) => {
 });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let child, socket;
-async function connectOnce() {
-  for (let i = 0; i < 60; i++) {
-    try { socket = await new Promise((resolve, reject) => { const ws = new WebSocket(`ws://127.0.0.1:${port}`); ws.once('open', () => resolve(ws)); ws.once('error', reject); }); break; }
-    catch { if (child.exitCode !== null) throw new Error('Isolated Gateway exited.'); await delay(1000); }
-  }
-  assert.ok(socket, 'Gateway startup deadline exceeded.');
+async function connect() {
+  await waitForGatewayStartup(port, child);
+  socket = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    ws.once('open', () => resolve(ws)); ws.once('error', reject);
+  });
   const pending = new Map(); let sequence = 0;
   socket.on('message', raw => {
     const msg = JSON.parse(raw);
@@ -312,17 +315,7 @@ async function connectOnce() {
   await rpc('connect', { minProtocol: 4, maxProtocol: 4, client: { id: 'cli', version: 'proof', platform: 'win32', mode: 'cli' }, role: 'operator', scopes: ['operator.admin', 'operator.read', 'operator.write'], auth: { token: 'isolated-orders-proof' } });
   return rpc;
 }
-async function connect() {
-  for (let attempt = 0; attempt < 60; attempt++) {
-    try { return await connectOnce(); }
-    catch (error) {
-      socket?.close();
-      if (child.exitCode !== null || !String(error).includes('startup-sidecars')) throw error;
-      await delay(1000);
-    }
-  }
-  throw new Error('Gateway sidecars did not become ready.');
-}
+
 (async () => {
   try {
     await prepareProjectBaseline();
@@ -332,7 +325,6 @@ async function connect() {
     child.once('exit', (code, signal) => observe('gateway.exit', { code, signal }));
     const append = chunk => fs.appendFileSync(path.join(base, 'gateway.log'), chunk);
     child.stdout.on('data', append); child.stderr.on('data', append);
-    await delay(15000);
     const rpc = await connect(); const parentKey = 'agent:main:justdo:orders-proof';
     await rpc('sessions.create', { key: parentKey, cwd: project, permissionMode: 'full' });
     const intake = await rpc('chat.send', { sessionKey: parentKey, idempotencyKey: 'orders-proof-once', message: goal + '\n\n<swarm-workflow mode="auto"/>' });

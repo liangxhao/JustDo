@@ -15,7 +15,34 @@ vi.mock('electron', () => ({
 vi.mock('node:fs/promises', () => ({ default: { stat: mocks.stat } }));
 
 import { TerminalGateway, TerminalIpc } from '../../../shared/app/terminal';
+import { PRODUCT_NAME } from '../../../shared/productMetadata';
+import { getLanguage, setLanguage } from '../../core/i18n';
 import { registerTerminalHandlers, type TerminalHandlerDependencies } from './terminal';
+
+const nativeIntro = [
+  '',
+  '\x1b[33mWelcome to the Claw.\x1b[0m',
+  '',
+  '\x1b[91m          ..              ..',
+  '        .●●:.:          • •●●',
+  '       .●●●•●●          ●•●●●●',
+  '       :●●●●●•  ..  ..  ●●●●●●.',
+  '       .●●●●●::.:●••●:..•●●●●●',
+  '        :●●●●.  :●●●●.  :●●●●.',
+  '         •●●●•  ●●●●●● .●●●●:',
+  '        ..:••●●•●●●●●●•●●••...',
+  '       ..:●•●••●●●●●●●••●●•:..',
+  '       :.:•:•••●●●●●●●••••••:.:',
+  '       .•. ●:..:●●●●●●...:• :•',
+  '          .:.   ●●●●●●   .:.',
+  '            .   ●●●●●•   .',
+  '           .   :●●●●●●.   .',
+  '              ●●●●●●●●●•',
+  '              .::•::•::',
+  '',
+  '\x1b[0m',
+].join('\r\n');
+const welcome = (text: string) => `\r\n\x1b[33m${text}\x1b[0m\r\n\r\n`;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -90,6 +117,34 @@ describe('Gateway terminal IPC', () => {
   beforeEach(() => {
     mocks.handlers.clear();
     mocks.stat.mockResolvedValue({ isDirectory: () => true });
+  });
+
+  it('brands the first native frame without changing the prompt, later output or native offsets', async () => {
+    const h = harness();
+    const prompt = '\x1b[32m工程📁> \x1b[0m';
+    const firstFrame = nativeIntro + prompt;
+    const language = getLanguage();
+    setLanguage('en');
+    try {
+      await h.open();
+      h.emit(TerminalGateway.Data, {
+        sessionId: 'native-terminal-1', data: firstFrame, seq: firstFrame.length,
+      });
+      expect(h.sender.send).toHaveBeenCalledWith(TerminalIpc.Data, {
+        id: 'terminal:test', data: welcome(`Welcome to the ${PRODUCT_NAME}.`) + prompt,
+      });
+      h.sender.send.mockClear();
+      h.emit(TerminalGateway.Data, {
+        sessionId: 'native-terminal-1', data: firstFrame + nativeIntro,
+        seq: firstFrame.length + nativeIntro.length,
+      });
+      expect(h.sender.send).toHaveBeenCalledExactlyOnceWith(TerminalIpc.Data, {
+        id: 'terminal:test', data: nativeIntro,
+      });
+      expect(h.request.mock.calls.map(([method]) => method)).toEqual([TerminalGateway.Open]);
+    } finally {
+      setLanguage(language);
+    }
   });
 
   it('opens a terminal in the authoritative chat project and routes both human input and native output', async () => {
@@ -246,16 +301,18 @@ describe('Gateway terminal IPC', () => {
     ).resolves.toMatchObject({ success: false });
   });
 
-  it('reattaches the original PTY after reconnect and flushes output that races the replay', async () => {
+  it.each([0, 4096])('reattaches the original PTY and flushes live output after replay from offset %i', async start => {
     const h = harness();
+    const buffer = nativeIntro + 'ready';
+    const seq = start + buffer.length;
     await h.open();
     h.events.emit('gatewayDisconnected');
     const replay = deferred<unknown>();
     const next = vi.fn().mockReturnValueOnce(replay.promise);
     h.setClient({ request: next });
     h.events.emit('gatewayReady');
-    h.emit(TerminalGateway.Data, { sessionId: 'native-terminal-1', data: '!', seq: 6 });
-    replay.resolve({ sessionId: 'native-terminal-1', buffer: 'ready', seq: 5 });
+    h.emit(TerminalGateway.Data, { sessionId: 'native-terminal-1', data: '!', seq: seq + 1 });
+    replay.resolve({ sessionId: 'native-terminal-1', buffer, seq });
     await vi.waitFor(() =>
       expect(h.sender.send).toHaveBeenCalledWith(TerminalIpc.Data, {
         id: 'terminal:test',
@@ -266,7 +323,7 @@ describe('Gateway terminal IPC', () => {
     expect(next).toHaveBeenCalledWith(TerminalGateway.Attach, { sessionId: 'native-terminal-1' });
     expect(h.sender.send).toHaveBeenCalledWith(TerminalIpc.Data, {
       id: 'terminal:test',
-      data: 'ready',
+      data: start === 0 ? welcome(`欢迎使用 ${PRODUCT_NAME}。`) + 'ready' : buffer,
       reset: true,
     });
     expect(h.request.mock.calls.filter(([method]) => method === TerminalGateway.Open)).toHaveLength(

@@ -36,6 +36,7 @@ describe('buildGatewayLaunchEnvironment', () => {
       OPENCLAW_DISABLE_BONJOUR: '1',
       OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
       OPENCLAW_NO_RESPAWN: '1',
+      NODE_DISABLE_COMPILE_CACHE: '1',
       OPENCLAW_SKIP_CHANNELS: '1',
       OPENCLAW_WEB_FETCH_BROWSER_PROXY: '1',
       OPENCLAW_TTS_PREFS: preferencesPath,
@@ -59,6 +60,7 @@ describe('buildGatewayLaunchEnvironment', () => {
       OPENCLAW_DISABLE_BONJOUR: '1',
       OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
       OPENCLAW_NO_RESPAWN: '1',
+      NODE_DISABLE_COMPILE_CACHE: '1',
       OPENCLAW_SKIP_CHANNELS: '1',
       OPENCLAW_WEB_FETCH_BROWSER_PROXY: '1',
       OPENCLAW_TTS_PREFS: preferencesPath,
@@ -87,6 +89,20 @@ describe('buildGatewayLaunchEnvironment', () => {
     }, { stateDir });
     expect(env.OPENCLAW_WEB_FETCH_BROWSER_PROXY).toBe('1');
     expect(env).not.toHaveProperty('openclaw_web_fetch_browser_proxy');
+  });
+
+  it('keeps the Gateway under host supervision despite inherited Node cache settings', () => {
+    const inherited = {
+      NODE_COMPILE_CACHE: 'host-cache',
+      node_compile_cache: 'another-cache',
+      node_disable_compile_cache: '0',
+    };
+
+    const env = buildGatewayLaunchEnvironment(inherited, { stateDir, platform: 'win32' });
+
+    expect(Object.entries(env).filter(([key]) => key.toUpperCase().includes('COMPILE_CACHE')))
+      .toEqual([['NODE_DISABLE_COMPILE_CACHE', '1']]);
+    expect(inherited.NODE_COMPILE_CACHE).toBe('host-cache');
   });
 });
 

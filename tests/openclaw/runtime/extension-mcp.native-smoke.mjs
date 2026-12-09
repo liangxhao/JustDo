@@ -50,14 +50,20 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     !['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE'].includes(key.toUpperCase())));
   Object.assign(env, { OPENCLAW_HOME: stateDir,
     OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath, JUSTDO_ELECTRON_PATH: executable });
-  const manager = { buildCliEnvironment: async () => ({ runtimeRoot, env }), buildOutboundProxyEnvironment: inherited => inherited };
+  const manager = { getConfigPath: () => configPath,
+    buildCliEnvironment: async () => ({ runtimeRoot, env }), buildOutboundProxyEnvironment: inherited => inherited };
   try {
     const adapterFile = path.join(stateDir, 'mcp-adapter.cjs');
+    const discoveryFile = path.join(stateDir, 'mcp-discovery.cjs');
     require('esbuild').buildSync({
-      entryPoints: [path.join(root, 'src/main/plugins/mcp/extensionMcpRuntime.ts')],
-      bundle: true, platform: 'node', format: 'cjs', packages: 'external', outfile: adapterFile,
+      entryPoints: {
+        'mcp-adapter': path.join(root, 'src/main/plugins/mcp/extensionMcpRuntime.ts'),
+        'mcp-discovery': path.join(root, 'src/main/plugins/mcp/extensionMcpDiscovery.ts'),
+      },
+      bundle: true, platform: 'node', format: 'cjs', outExtension: { '.js': '.cjs' }, outdir: stateDir,
     });
     const { runExtensionMcpOperation } = require(adapterFile);
+    const { discoverExtensionMcpOverrideNamesForConfigSync, discoverNativeMcpDataBindings } = require(discoveryFile);
     for (const format of ['native', 'bundle']) {
       const pluginDir = path.join(stateDir, `${format}-fixture`);
       mkdirSync(pluginDir);
@@ -190,7 +196,10 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     manifest.mcpServers['managed-data'] = { command: process.execPath, env: { PLUGIN_DATA: '${PLUGIN_DATA}' } };
     writeFileSync(manifestPath, JSON.stringify(manifest));
     config.plugins.allow.push('runtime-services');
-    config.plugins.entries['runtime-services'] = { enabled: true, config: { settledFinalizationMaxRetries: 4 } };
+    config.plugins.entries['runtime-services'] = { enabled: true, hooks: { allowPromptInjection: false },
+      config: { settledFinalizationMaxRetries: 4 } };
+    config.agents.defaults.heartbeat = { every: '0m' };
+    config.skills = { workshop: { autonomous: { mode: 'off' } } };
     config.plugins.entries['native-fixture'].enabled = true;
     config.mcp.servers['native-echo'] = { enabled: false };
     const priorConfig = JSON.stringify(config);
@@ -200,10 +209,49 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     const preSyncInventory = await runExtensionMcpOperation(manager, 'config-sync-list');
     const extensionServers = preSyncInventory.find(entry => entry.plugin.id === 'native-fixture').mcpServers;
     assert.equal(extensionServers.find(server => server.name === 'native-echo').enabled, false);
-    const bindings = await runExtensionMcpOperation(manager, 'config-sync-data');
+    const ownedNames = await discoverExtensionMcpOverrideNamesForConfigSync(manager, new Set());
+    assert.ok(ownedNames.has('native-echo'));
+    const { bindings } = await discoverNativeMcpDataBindings(manager, 'config-sync');
     const managedBinding = bindings.find(entry => entry.pluginId === 'native-fixture');
     assert.deepEqual(Object.keys(managedBinding.servers), ['managed-data']);
     assert.equal(readFileSync(configPath, 'utf8'), priorConfig);
+
+    const policyFile = path.join(stateDir, 'policy.json');
+    for (const enabled of [true, false, undefined]) {
+      const coldStorage = { enabled, afterDays: 47 };
+      const source = enabled !== false
+        ? { ...config, $include: 'policy.json' }
+        : { ...config, session: { maintenance: { $include: 'policy.json' } } };
+      writeFileSync(configPath, JSON.stringify(source));
+      writeFileSync(policyFile, JSON.stringify(enabled !== false
+        ? { session: { maintenance: { coldStorage } } }
+        : { coldStorage }));
+      const { coldStorageDefaultSource } = await discoverNativeMcpDataBindings(manager, 'config-sync');
+      if (enabled === undefined) {
+        assert.equal(path.resolve(coldStorageDefaultSource.rootPath), path.resolve(configPath));
+        assert.deepEqual(coldStorageDefaultSource.includes.map(include => include.file), [policyFile]);
+      } else {
+        assert.equal(coldStorageDefaultSource, undefined);
+      }
+    }
+
+    const invalidSettings = [
+      { ...config, plugins: { ...config.plugins, enabled: 'false' } },
+      { ...config, agents: { ...config.agents, defaults: { ...config.agents.defaults, unknownOption: true } } },
+    ];
+    for (const invalid of invalidSettings) {
+      writeFileSync(configPath, JSON.stringify(invalid));
+      await assert.rejects(discoverNativeMcpDataBindings(manager, 'config-sync'),
+        /Native extension MCP operation failed/);
+    }
+
+    const brokenIncludeConfig = JSON.stringify({ ...config, $include: 'missing.json' });
+    writeFileSync(configPath, brokenIncludeConfig);
+    await assert.rejects(discoverExtensionMcpOverrideNamesForConfigSync(manager, new Set()),
+      /Native extension MCP operation failed/);
+    await assert.rejects(discoverNativeMcpDataBindings(manager, 'config-sync'),
+      /Native extension MCP operation failed/);
+    assert.equal(readFileSync(configPath, 'utf8'), brokenIncludeConfig);
   } finally {
     assert.equal(path.dirname(path.resolve(stateDir)), path.resolve(os.tmpdir()));
     assert.ok(path.basename(stateDir).startsWith('justdo-extension-mcp-'));

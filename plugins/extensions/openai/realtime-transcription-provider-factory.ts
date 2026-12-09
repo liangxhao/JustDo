@@ -1,8 +1,9 @@
-import type {
-  RealtimeTranscriptionProviderConfig,
-  RealtimeTranscriptionProviderPlugin,
-  RealtimeTranscriptionWebSocketTransport,
-} from 'openclaw/plugin-sdk/realtime-transcription-session';
+import {
+  measureTranscriptDeltaBytes,
+  type RealtimeTranscriptionProviderConfig,
+  type RealtimeTranscriptionProviderPlugin,
+  type RealtimeTranscriptionWebSocketTransport,
+} from 'openclaw/plugin-sdk/realtime-transcription-provider';
 import { normalizeResolvedSecretInputString } from 'openclaw/plugin-sdk/secret-input';
 import {
   asFiniteNumberInRange,
@@ -45,21 +46,6 @@ const OPENAI_REALTIME_TRANSCRIPTION_TEXT_OVERFLOW_MESSAGE =
 const OPENAI_REALTIME_TRANSCRIPTION_SETTLED_OVERFLOW_MESSAGE =
   'OpenAI realtime transcription exceeded the terminal item history limit';
 
-function appendedUtf8ByteLength(previous: string, appended: string): number {
-  const appendedBytes = Buffer.byteLength(appended, 'utf8');
-  if (!previous || !appended) {
-    return appendedBytes;
-  }
-  const previousCodeUnit = previous.charCodeAt(previous.length - 1);
-  const appendedCodeUnit = appended.charCodeAt(0);
-  const joinsSurrogatePair =
-    previousCodeUnit >= 0xd800 &&
-    previousCodeUnit <= 0xdbff &&
-    appendedCodeUnit >= 0xdc00 &&
-    appendedCodeUnit <= 0xdfff;
-  return joinsSurrogatePair ? appendedBytes - 2 : appendedBytes;
-}
-
 function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
   const raw = resolveOpenAIProviderConfigRecord(config, SPEECH_PROTOCOL_IDS.TRANSCRIPTION_REALTIME);
   resolveSpeechProtocolSelection(raw, 'realtime-transcription', SPEECH_PROTOCOL_IDS.TRANSCRIPTION_REALTIME);
@@ -83,6 +69,17 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
 export function buildOpenAIRealtimeTranscriptionProvider(
   runtime: OpenAIRealtimeHost,
 ): RealtimeTranscriptionProviderPlugin {
+  const isConfigured: NonNullable<RealtimeTranscriptionProviderPlugin['isConfigured']> = ({
+    providerConfig,
+  }) => {
+    try {
+      const configured = normalizeProviderConfig(providerConfig);
+      requireSpeechIdentifier(configured.model, 'transcription model');
+      return hasTranscriptionBaseUrl(configured.baseUrl);
+    } catch {
+      return false;
+    }
+  };
   return {
     id: 'openai',
     label: 'OpenAI Realtime Transcription',
@@ -104,13 +101,8 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       }
       return normalizeProviderConfig(profile);
     },
-    isConfigured: ({ providerConfig }) => {
-      try {
-        const configured = normalizeProviderConfig(providerConfig);
-        requireSpeechIdentifier(configured.model, 'transcription model');
-        return hasTranscriptionBaseUrl(configured.baseUrl);
-      } catch { return false; }
-    },
+    isConfigured,
+    isConfiguredAsync: async context => isConfigured(context),
     createSession: req => {
       const normalized = normalizeProviderConfig(req.providerConfig);
       const url = resolveTranscriptionUrl(normalized.baseUrl);
@@ -153,6 +145,8 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       let appendedAudioBytes = 0;
       let committedAudioBytes = 0;
       let lastVadBoundary: { itemId: string; audioEndBytes: number } | undefined;
+      let closing = false;
+      let finalCommit: { earlyTranscriptItemId?: string } | undefined;
 
       const resetTranscriptionState = () => {
         pendingTranscripts.clear();
@@ -165,16 +159,25 @@ export function buildOpenAIRealtimeTranscriptionProvider(
         appendedAudioBytes = 0;
         committedAudioBytes = 0;
         lastVadBoundary = undefined;
+        closing = false;
+        finalCommit = undefined;
+      };
+
+      const closeIfDrained = (transport: RealtimeTranscriptionWebSocketTransport) => {
+        if (closing && !finalCommit && !lastVadBoundary && trackedItemIds.size === 0) {
+          transport.closeNow();
+        }
       };
 
       const failTerminal = (error: Error, transport: RealtimeTranscriptionWebSocketTransport) => {
         resetTranscriptionState();
-        transport.closeNow();
         try {
           config.onError?.(error);
         } catch {
           // The provider terminal owns this outcome; observer failures must not
           // re-enter shared error dispatch or duplicate the terminal callback.
+        } finally {
+          transport.closeNow();
         }
       };
 
@@ -336,6 +339,10 @@ export function buildOpenAIRealtimeTranscriptionProvider(
             if (!settleItem(itemId, transport)) {
               return false;
             }
+            // A final transcript can precede the acknowledgement of the stop commit.
+            if (finalCommit && itemId !== lastVadBoundary?.itemId) {
+              finalCommit.earlyTranscriptItemId = itemId;
+            }
           } else {
             trackedItemIds.delete(key);
           }
@@ -382,6 +389,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           }
         },
         onClose: transport => {
+          closing = true;
           // Server VAD owns stopped audio before its ack; shorter manual commits are rejected.
           const ownedAudioBytes = Math.max(
             committedAudioBytes,
@@ -402,7 +410,9 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               return;
             }
             committedAudioBytes = appendedAudioBytes;
+            finalCommit = {};
           }
+          closeIfDrained(transport);
         },
         onOpen: (transport: RealtimeTranscriptionWebSocketTransport) => {
           // A reconnect starts a new provider session. Retaining outstanding item
@@ -424,6 +434,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               if (
                 event.item_id &&
                 (committedItems.has(event.item_id) || settledItemIds.has(event.item_id)) &&
+                finalCommit?.earlyTranscriptItemId !== event.item_id &&
                 lastVadBoundary?.itemId !== event.item_id
               ) {
                 return;
@@ -435,11 +446,14 @@ export function buildOpenAIRealtimeTranscriptionProvider(
                       Math.min(appendedAudioBytes, lastVadBoundary.audioEndBytes),
                     )
                   : appendedAudioBytes;
-              if (event.item_id === lastVadBoundary?.itemId) {
-                lastVadBoundary = undefined;
-              }
               if (event.item_id) {
+                if (event.item_id === lastVadBoundary?.itemId) {
+                  lastVadBoundary = undefined;
+                } else {
+                  finalCommit = undefined;
+                }
                 commitItem(event.item_id, event.previous_item_id, transport);
+                closeIfDrained(transport);
               }
               return;
 
@@ -466,7 +480,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
                 }
                 const pendingTranscript = pendingTranscripts.get(key);
                 const previousPartial = pendingTranscript?.text ?? '';
-                const deltaBytes = appendedUtf8ByteLength(previousPartial, event.delta);
+                const deltaBytes = measureTranscriptDeltaBytes(previousPartial, event.delta);
                 if (
                   deltaBytes >
                   OPENAI_REALTIME_TRANSCRIPTION_MAX_RETAINED_TRANSCRIPT_BYTES -
@@ -489,12 +503,18 @@ export function buildOpenAIRealtimeTranscriptionProvider(
               return;
 
             case 'conversation.item.input_audio_transcription.completed':
-              completeItem(event.item_id, event.transcript, transport);
+              if (completeItem(event.item_id, event.transcript, transport)) {
+                closeIfDrained(transport);
+              }
               return;
 
             case 'conversation.item.input_audio_transcription.failed':
               if (completeItem(event.item_id, undefined, transport)) {
-                config.onError?.(new Error(readRealtimeErrorDetail(event.error)));
+                try {
+                  config.onError?.(new Error(readRealtimeErrorDetail(event.error)));
+                } finally {
+                  closeIfDrained(transport);
+                }
               }
               return;
 

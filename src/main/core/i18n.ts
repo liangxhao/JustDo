@@ -21,6 +21,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
   zh: {
     ...agentExecutionTranslations.zh,
     coworkReservedSession: '此会话仅用于内部存储，无法作为聊天打开。',
+    terminalWelcome: `欢迎使用 ${PRODUCT_NAME}。`,
     coworkSessionPermissionRunActive: '会话仍在运行，请稍后更改权限。',
     ...startupWindowTranslations.zh,
     runtimeNodeUnavailable: '运行时尚未准备就绪，请重新准备或修复应用。',
@@ -113,6 +114,10 @@ const translations: Record<LanguageType, Record<string, string>> = {
     nativeVideoConfigurationInvalid: '视频模型配置无效，请检查服务商、模型、服务地址和 API Key。',
     embeddingModelConfigurationInvalid: '向量模型配置无效，请检查供应商、模型和服务地址。',
     modelProviderCredentialsPreparationFailed: '无法准备模型供应商凭据。',
+    legacyPluginPromptPermissionInvalid:
+      'plugins.entries.{pluginId}.hooks 中的提示词权限值无效或冲突，请修正后再同步 OpenClaw 配置。',
+    legacyPluginPromptPermissionIncluded:
+      'plugins.entries.{pluginId}.hooks 的旧提示词权限由多份配置提供。请在配置源中将其迁移为 allowPromptModification，保留原权限值。',
     decisionModelConfigurationInvalid:
       '决策模型配置未能生效，请检查供应商 URL、API Key、默认模型及凭据文件访问权限。',
     extensionCredentialStoreUnavailable: '无法读取本地扩展凭据文件，请检查文件内容和访问权限。',
@@ -266,6 +271,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     ...agentExecutionTranslations.en,
     coworkSessionPermissionRunActive: 'This conversation is still running. Try changing permissions again shortly.',
     coworkReservedSession: 'This session is reserved for internal storage and cannot be opened as a chat.',
+    terminalWelcome: `Welcome to the ${PRODUCT_NAME}.`,
     enginePreparationPending: 'The AI engine is starting. Please send again when it is ready; your draft is preserved.',
     enginePreparationFailed: 'The AI engine could not finish preparing. View the reason or retry.',
     enginePreparationShuttingDown: 'The application is closing, so this AI engine preparation result could not be confirmed. Check its status after opening the application again.',
@@ -380,6 +386,10 @@ const translations: Record<LanguageType, Record<string, string>> = {
     modelProviderCredentialsPreparationFailed: 'Failed to prepare model provider credentials.',
     embeddingModelConfigurationInvalid:
       'Invalid embedding model configuration. Check the provider, model and service URL.',
+    legacyPluginPromptPermissionInvalid:
+      'Invalid or conflicting prompt permissions in plugins.entries.{pluginId}.hooks. Correct the values before syncing OpenClaw configuration.',
+    legacyPluginPromptPermissionIncluded:
+      'The old prompt permission in plugins.entries.{pluginId}.hooks includes another config file. Rename it to allowPromptModification in the config source and preserve the configured value.',
     decisionModelConfigurationInvalid:
       'Unable to apply decision model configuration. Check the provider URL, API Key, default model and credential file access.',
     extensionPackageRecoveryFailed: 'Runtime recovery also did not complete. If the AI engine status in the title bar, beside the minimize and maximize buttons, shows a failure, select “View reason” and follow its instructions.',

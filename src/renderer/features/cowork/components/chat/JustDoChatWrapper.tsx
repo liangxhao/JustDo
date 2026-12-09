@@ -29,11 +29,6 @@ import { useSelector } from 'react-redux';
 import { useEngineReadiness } from '@/app/shell/startup/routing/useEngineReadiness';
 import ChatMessageDisplay from '@/features/cowork/components/chat/ChatMessageDisplay';
 import {
-  buildGoalRunProgress,
-  type GoalRunProgress,
-  goalRunProgressKey,
-} from '@/features/cowork/components/goals/goalRunProgress';
-import {
   selectCurrentSession,
   selectCurrentSessionExecutionStart,
   selectCurrentSessionSubagentActivity,
@@ -112,7 +107,7 @@ interface JustDoChatWrapperProps {
   searchNavigationDirection?: 1 | -1;
   processSummariesExpanded?: boolean;
   onSearchMatchCountChange?: (total: number, index: number) => void;
-  onActivityChange?: (progress: GoalRunProgress | null, sessionKey: string, nativeForegroundRunId: string | null) => void;
+  onActivityChange?: (isCompacting: boolean, sessionKey: string, nativeForegroundRunId: string | null) => void;
   onQueuedInputsChange?: (snapshot: QueuedInputSnapshot | null) => void;
   onContextUsageChange?: (usage: ChatContextUsageSnapshot | null) => void;
   onProgressCardChange?: (state: ProgressCardViewState | null) => void;
@@ -982,12 +977,12 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           lastReportedSessionKeyRef.current = controller.state.sessionKey;
           onSessionKeyChangeRef.current?.(controller.state.sessionKey);
         }
-        const progress = buildGoalRunProgress(controller.state);
+        const isCompacting = controller.state.chatSending && controller.state.compactionInFlight;
         const nativeForegroundRunId = controller.getActiveNativeChatRunId();
-        const key = JSON.stringify([controller.state.sessionKey, goalRunProgressKey(progress), nativeForegroundRunId]);
+        const key = JSON.stringify([controller.state.sessionKey, isCompacting, nativeForegroundRunId]);
         if (key !== lastActivityKeyRef.current) {
           lastActivityKeyRef.current = key;
-          onActivityChangeRef.current?.(progress, controller.state.sessionKey, nativeForegroundRunId);
+          onActivityChangeRef.current?.(isCompacting, controller.state.sessionKey, nativeForegroundRunId);
         }
         const usage = controller.state.contextUsage;
         const contextKey = usage
@@ -1086,7 +1081,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         lastContextUsageKeyRef.current = '';
         lastProgressCardKeyRef.current = '';
         lastReportedSessionKeyRef.current = '';
-        onActivityChangeRef.current?.(null, controller.state.sessionKey, null);
+        onActivityChangeRef.current?.(false, controller.state.sessionKey, null);
         queuedInputsCallback.current?.(null);
         onContextUsageChangeRef.current?.(null);
         onProgressCardChangeRef.current?.(null);

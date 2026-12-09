@@ -155,19 +155,32 @@ describe('extension text configuration persistence', () => {
       getConfigPath: () => configPath,
       getStatus: () => ({ phase: 'ready' }),
     } as unknown as OpenClawEngineManager;
+    const client = {
+      request: vi.fn().mockResolvedValue({
+        plugins: [{ id: 'typesafe', installed: true, origin: 'bundled', enabled: false }],
+        mutationAllowed: true,
+      }),
+    };
     const service = new OpenClawExtensionImportService({
       getOpenClawEngineManager: () => manager,
       getManagedPluginIds: () => (managed ? ['typesafe'] : []),
-      requestGateway: vi.fn(async () => ({
-        plugins: [{ id: 'typesafe', installed: true, origin: 'bundled', enabled: false }],
-        mutationAllowed: true,
-      })),
+      requestGateway: client.request,
     });
-    return { service, manager, configPath, stateDir };
+    const activeManager = {
+      ...manager,
+      getStatus: () => ({ phase: 'running' }),
+      getGatewayProcessId: () => 123,
+      getGatewayProcessGeneration: () => 1,
+    } as OpenClawEngineManager;
+    const catalogService = new OpenClawExtensionImportService({
+      getOpenClawEngineManager: () => activeManager,
+      getConnectedGatewayClient: () => client,
+    });
+    return { service, catalogService, manager, configPath, stateDir };
   };
 
   it('switches URL modes by clearing the old override, preserves credentials and leaves activation unchanged', async () => {
-    const { service, configPath, stateDir } = createService(fixtureRoot);
+    const { service, catalogService, configPath, stateDir } = createService(fixtureRoot);
     fs.writeFileSync(
       configPath,
       JSON.stringify({
@@ -206,7 +219,7 @@ describe('extension text configuration persistence', () => {
     expect(fs.readFileSync(path.join(stateDir, 'extension-secrets.json'), 'utf8')).toContain(
       'synthetic-text-key',
     );
-    const fields = (await service.listCatalog())[0].configurationFields;
+    const fields = (await catalogService.listCatalog())[0].configurationFields;
     expect(fields.find(field => field.path === 'serviceUrl')?.value).toBe(
       'http://inference.corp:8009/v1',
     );

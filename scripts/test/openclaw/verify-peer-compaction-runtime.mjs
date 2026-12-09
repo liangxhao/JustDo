@@ -97,6 +97,11 @@ const model = http.createServer(async (req, res) => {
     )?.content,
   );
   const compact = body.metadata?.request_purpose === 'context_compaction' || !body.tools?.length;
+  const names = (body.tools ?? []).map(tool => tool.function?.name);
+  const assertDispatcherOffered = () => {
+    assert.ok(names.includes('dispatch_action'), 'The model must be offered the current catalog dispatcher.');
+    assert.ok(!names.includes('tool_call'), 'The obsolete dispatcher must not be advertised.');
+  };
   const summaryKind = compact
     ? JSON.stringify(body.messages).includes('## Original Request')
       ? 'turn-prefix'
@@ -107,7 +112,10 @@ const model = http.createServer(async (req, res) => {
   if (!compact && (userText.includes('ORGANIZER_ONLY') || userText.includes('WORKER_ACK'))) {
     if (userText.includes('WORKER_ACK')) acknowledged = true;
     const start = userText.includes('ORGANIZER_ONLY') && !sourceStarted;
-    if (start) sourceStarted = true;
+    if (start) {
+      assertDispatcherOffered();
+      sourceStarted = true;
+    }
     const delta = start
       ? {
           role: 'assistant',
@@ -117,7 +125,7 @@ const model = http.createServer(async (req, res) => {
               id: 'launch-worker',
               type: 'function',
               function: {
-                name: 'tool_call',
+                name: 'dispatch_action',
                 arguments: JSON.stringify({
                   id: 'sessions_send',
                   args: {
@@ -241,6 +249,7 @@ const model = http.createServer(async (req, res) => {
     '## Exact identifiers',
     path.join(workspace, 'fixture.txt'),
   ].join('\n');
+  if (tool) assertDispatcherOffered();
   const delta = tool
     ? {
         role: 'assistant',
@@ -249,7 +258,7 @@ const model = http.createServer(async (req, res) => {
           id: `call-read-fixture-${ordinary}-${index}`,
           type: 'function',
           function: {
-            name: 'tool_call',
+            name: 'dispatch_action',
             arguments: JSON.stringify({
               id: 'read',
               args: {
@@ -268,7 +277,7 @@ const model = http.createServer(async (req, res) => {
       id: 'ack-organizer',
       type: 'function',
       function: {
-        name: 'tool_call',
+        name: 'dispatch_action',
         arguments: JSON.stringify({
           id: 'sessions_send',
           args: {

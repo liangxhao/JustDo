@@ -1,4 +1,7 @@
+import { isNativeToolDispatcherName } from '../plugins/nativeIds';
 import { toolResultHasErrorFields } from './messageDomain';
+
+const EXEC_CATALOG_ID = 'openclaw:core:exec';
 
 export function asToolRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -110,14 +113,17 @@ export function readToolOutput(value: Record<string, unknown>, exec = false): st
 export function isExecToolCall(name: string, input: unknown): boolean {
   const normalized = name.toLowerCase();
   return normalized === 'exec' || normalized === 'bash' || (
-    normalized === 'tool_call' && asToolRecord(input)?.id === 'openclaw:core:exec'
+    isNativeToolDispatcherName(normalized) && asToolRecord(input)?.id === EXEC_CATALOG_ID
   );
 }
 
 /** Read native command text while the result still has separate content and details fields. */
 export function projectExecToolOutput(output: unknown, messageDetails: unknown): string | undefined {
   const result = asToolRecord(output);
-  const details = asToolRecord(result ? result.details : messageDetails);
+  const resultDetails = asToolRecord(result ? result.details : messageDetails);
+  const tool = asToolRecord(resultDetails?.tool);
+  const dispatched = tool?.id === EXEC_CATALOG_ID ? asToolRecord(resultDetails?.result) : null;
+  const details = dispatched ? asToolRecord(dispatched.details) : resultDetails;
   const fallback = typeof details?.aggregated === 'string' ? details.aggregated
     : details?.status === 'running' && typeof details.tail === 'string' ? details.tail : undefined;
   // Plain messages already use the ordinary text reader unless details can supply missing text.

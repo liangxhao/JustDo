@@ -36,7 +36,7 @@ export async function resolveDiscussionExecution(api: OpenClawPluginApi, input: 
     if (selection.model.kind === 'provider') return { runtimeId: selection.runtimeId, modelRef: selection.model.ref };
     const { resolveDefaultModelForAgent } = await import('openclaw/plugin-sdk/agent-runtime');
     const resolved = resolveDefaultModelForAgent({ cfg, agentId: input.agentId });
-    if (!resolved.provider || !resolved.model) throw new Error('teamExecutionSelectionInvalid');
+    if (!resolved?.provider || !resolved.model) throw new Error('teamExecutionSelectionInvalid');
     return { runtimeId: selection.runtimeId, modelRef: `${resolved.provider}/${resolved.model}` };
   }
   const { runtimeId, modelRef } = await resolveTeamRuntimeSelection({ selection, useCase: AgentExecutionUseCase.Discussion,

@@ -9,29 +9,29 @@ const ICON_SIZES = [16, 32, 48, 128];
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PRODUCT_NAME_TOKEN = '__PRODUCT_NAME__';
 const DESKTOP_VERSION_TOKEN = '__BUNDLED_DESKTOP_VERSION__';
-const CHROME_EXTENSION_VERSION = '2.5.0';
+const CHROME_EXTENSION_VERSION = '2.5.1';
 const CHROME_EXTENSION_ID = 'jboajogplelmaahjbomgflnfngpolgcb';
 const CHROME_EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAskQFUZFtJ36I7FXfGPJj+twgXrJgQDKju1ZFrXBQo+UgapYI3c+kcVgBbq+nNbivgYHHV30B/5iI7AxJcJSa1xxa5h34AzKrmg5CoFjdykj3qWZUyDLtueEiJVIKSKLZTdpphy6yqE8IIu7b5l5ZhRwFBio17S+Fo+M/oRzearW+qxYWioIrdF4qRu7KSdKYSHE1grVLI1PCl0g04rY22ITyuBLup13NlJM8w2I20O+Alk4Pe/uO2nxBnaKwB+LrDgQ7U8P6/AO5D/hN+xNVQLgS/gMhEf+W7WpQXjpCadi8xOdpb5YlKXfQtcg9jvDzbSvqNaWIqKlPup54R8hR0wIDAQAB';
-// OpenClaw v2026.10.6 / fe06181dc5ecc01cf8904abbfc26925925efefbc.
+// OpenClaw v2026.12.6 / d2bdde99bd3e4ff2907e70c001901982f83492ce.
 const LOCKED_OPENCLAW_FILES = {
-  'THIRD_PARTY_NOTICES.txt': '5463e636f0e9c20e5701af3b2cce03cc6bdce19e6e5bb831762a85072e907ff0',
-  'background.js': 'ddf3d12151de0a9911b8ec094a73d59c54ce8aef3e1d54dfd02c0937ccdfc96a',
+  'THIRD_PARTY_NOTICES.txt': '0002bf8a764c7d5cd41c059e0cf1a9eae5add9c5cbe0e2e7175c11a044eaec9a',
+  'background.js': 'e567d7ea71a97c8ca278bd84cae18a94bdd135019a7ab6a0fd8c2325226e62cf',
   'icons/icon128.png': 'a745c50e0ecc40e1b0ef9c0e841ed7c968078c218a5ef15818ba661c7310a04d',
   'icons/icon16.png': 'f374c44036f3ac0a30b9e5f99d6e902548616f7b11886bef18d20b8b8ce084a0',
   'icons/icon32.png': '092aea24a5edfc1907cf7964a5aaef7dbc5ae3b6c1fc581a7b4987f74a068268',
   'icons/icon48.png': '02619a3803614f185ccee73b7860dc8123d7074ce81f929125bc63bd3737d6d4',
   'manifest.json': 'dcdea285b73e8541b88ad313b402a8a1752de3859a67531789073324d735c1da',
-  'modules/native-bootstrap.js': '23604ad0d6cf8d3fb3f037713bd3b9d5ee11b2ed6cea9bd0731ccf7819989330',
-  'modules/popup-background.js': '92b46daaf3cd66cfbaa57a77a40fb69e6a313ef13c35080c953a97e2f4147aab',
+  'modules/native-bootstrap.js': 'b5e17a72f113eda69c688dd5b765dea60feec07352cef8ab9dcc29f16f6bd8ba',
+  'modules/popup-background.js': '5151dcc514ac542c11087d09bb93e7cc1c2af3df12e6cf72e37c7422b81cf65c',
   'modules/relay-auth-v2-crypto.js':
-    '105b8345c06a0cfa590e3b15eda7fa24bd57548940e20918c9f2b557d1e24d07',
-  'modules/relay-auth-v2.js': '1f227e39840d01f280cb8dea84a3053ccfbc96b9282d585ef6cd1b226d91a534',
+    'f4afb092a8b805041e284903d73eec9d5c5807609c41d5bc75c34122203c3e78',
+  'modules/relay-auth-v2.js': '80374c3f3ddfe6ce7bec9f2478ade95b2a061190592a10313b646ecddab9616b',
   'modules/relay-command-handler.js':
     'cbc0ccef42e8aa2954fe2bc7210bed222a24a126c8ca054b5595ec66cfbbcb92',
   'modules/relay-connection.js': '2b561d2d0381a294ef424513aad040f08225bdea455b7cb9a85e5bb9d1e5795e',
-  'modules/relay-core.js': '57156fda4877f9828d749fc62e05138e2a548e752f6baa31135dbdf24f267841',
-  'modules/relay-debugger.js': 'a1f1c5637901e48637926bba4ccd9d8337511ca05e070c84d70b058c096a8cdf',
+  'modules/relay-core.js': 'a65b878a74c85dc9fb7eb4eceeff61fad204f78994d81b51059f9864a9e08e61',
+  'modules/relay-debugger.js': '5317c9d626a900dcbb54910369910ce92f9d51cca0343ca68ff5ba23a8dd2397',
   'modules/relay-tab-groups.js': '99765b42aca26dc403321f9e19ffcf32e1e8f5d9946f5e54a57fa15f31052e89',
   'modules/relay-url.js': '2979538f35e2ee028f2bf7502c6b8c702706f208ef53cfd81a09537bb282d55a',
   'modules/serial-queue.js': '889b1e79b5cdb85c7961a2a87f92b4c1dcf732cb8c000a84d8a5ade8774e0695',
@@ -39,8 +39,8 @@ const LOCKED_OPENCLAW_FILES = {
   'modules/tab-access-command-scope.js':
     'e92c4b80f461deb9836f850e2d0c9d33afe80926bc9b79651603a665ac08b9a7',
   'modules/tab-access-events.js':
-    'b0e572d8c2731753bcd21654741d2bff3d0eaafa98450252e3bd3d74a9d939c4',
-  'modules/tab-access.js': '36a50ae14732fd27482e9dc4bdb7db2682477a77be86655af4787ced4daf104a',
+    'c2f64fe04f17e41269f56c80e3b6a3cbd3d2e119bc943b84098b32e583759975',
+  'modules/tab-access.js': 'ef86333d155a6ea8597679529be5b9897daab9ac5e2fedf81a3841f366f47207',
   'modules/tab-document-provenance.js':
     'ef9b98cae4d8ab536a565def6bf315774ee43806f07582f187ca9cad7a40bb12',
   'modules/tab-eligibility.js': 'dae0c6ed52e639ec8cec82362d39b78c76244a065fb27a606917f472e7db40bf',
@@ -331,14 +331,14 @@ function buildExpectedExtensionFiles(repoRoot, { productName, desktopVersion }) 
   let bootstrap = files.get('modules/native-bootstrap.js').toString('utf8');
   bootstrap = replaceIntegrationAnchor(
     bootstrap,
-    'export function createNativeBootstrapController({ chromeApi = chrome, getPairing, applyPairing }) {',
-    'export function createNativeBootstrapController({ chromeApi = chrome, getPairing, applyPairing, requestBootstrap = sendNativeBootstrap }) {',
+    'export function createNativeBootstrapController({ getPairing, applyPairing }) {',
+    'export function createNativeBootstrapController({ getPairing, applyPairing, requestBootstrap = sendNativeBootstrap }) {',
     'native bootstrap transport injection',
   );
   bootstrap = replaceIntegrationAnchor(
     bootstrap,
-    'response = await sendNativeBootstrap(chromeApi, {\n          v: 1,\n          op: "bootstrap",',
-    'response = await requestBootstrap(chromeApi, {\n          v: 1,\n          op: "bootstrap",',
+    'response = await sendNativeBootstrap(chrome, {\n          v: 1,\n          op: "bootstrap",',
+    'response = await requestBootstrap(chrome, {\n          v: 1,\n          op: "bootstrap",',
     'native bootstrap transport call',
   );
   files.set('modules/native-bootstrap.js', Buffer.from(bootstrap));

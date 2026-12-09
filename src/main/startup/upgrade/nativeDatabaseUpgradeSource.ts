@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-const input = JSON.parse(process.argv[1]);
 const { runtimeRoot, stateDir, configPath, operation, identity, contract, expectedInventory } =
   input;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -67,13 +66,12 @@ async function native(role, symbol) {
   const file = path.join(runtimeRoot, selected.path);
   const source = fs.readFileSync(file);
   assert.equal(hash(source), selected.sha256, 'Native database owner bytes changed.');
-  const tail = source.toString('utf8').slice(source.lastIndexOf('\nexport {'));
+  const specifiers = /\bexport\s*\{([^{}]*)\}\s*;?\s*$/u.exec(source.toString('utf8'))?.[1] ?? '';
+  const bindings = [...specifiers.matchAll(/(?:^|,)\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*(?=,|$)/gu)];
   for (const [name, alias] of Object.entries(selected.exports)) {
-    const exports = [
-      ...tail.matchAll(new RegExp('\\b' + name + '(?: as ([\\w$]+))?\\s*[,}]', 'g')),
-    ];
+    const exports = bindings.filter(binding => binding[1] === name);
     assert.equal(exports.length, 1, 'Native database export must be unique.');
-    assert.equal(exports[0][1] ?? name, alias, 'Native database export binding changed.');
+    assert.equal(exports[0][2] ?? name, alias, 'Native database export binding changed.');
   }
   if (!modules.has(role)) modules.set(role, await import(pathToFileURL(file).href));
   current();
@@ -82,8 +80,6 @@ async function native(role, symbol) {
   return value;
 }
 /* Relocation worker extensions */
-const prepare = await native('schemaContracts', 'prepareOpenClawDatabaseSchemaContracts');
-prepare();
 const preflight = await native('preflight', 'prepareDoctorDatabasePreflight');
 const fullPreflight = await native('readiness', 'preflightOpenClawDatabaseSchemas');
 const ready = await native('readiness', 'assertOpenClawDatabasesReady');
@@ -185,15 +181,45 @@ async function inspect(strict) {
   assertConfig();
   return { report, targets, inventory, needsUpgrade };
 }
+async function rebindRelocatedCredentials(plan) {
+  const localPath = (await native('clientCredentialPaths', 'resolveClientCredentialStorePath'))(process.env);
+  const rebind = await native('clientCredentialRestore', 'rebindRehearsalClientCredentials');
+  const openCredentials = await native('clientCredentialCustody', 'openClientCredentialCustody');
+  const lock = await native('maintenanceLock', 'withDoctorSqliteMaintenanceLock');
+  await lock({
+    env: process.env,
+    operation: 'relocated client credentials preparation',
+    protectedPaths: [statePath, localPath].flatMap(file => [file, file + '-wal', file + '-shm', file + '-journal']),
+    run: (authority) => {
+      assertConfig();
+      authority.assertCurrent();
+      rebind({
+        sourceSharedFile: plan.sourceSharedFile,
+        sourceStateRoot: plan.sourceStateDir,
+        sharedPath: statePath,
+        localPath,
+      });
+      const credentials = openCredentials(process.env, { readOnly: true, createIfMissing: false });
+      assert.ok(credentials, 'Relocated native client credentials are missing.');
+      credentials.close();
+      authority.assertCurrent();
+      assertConfig();
+    },
+  });
+}
 let result;
 let failure;
 try {
   configBytes = fs.existsSync(configPath) ? fs.readFileSync(configPath) : undefined;
   // Application-managed configuration is JSON. This owner never rewrites it.
   cfg = configBytes ? JSON.parse(configBytes.toString('utf8')) : {};
-  if (operation === 'prepare' && input.relocationPlugins) {
-    await prepareManagedPluginRelocation(input.relocationPlugins, cfg);
-    await closeState();
+  if (operation === 'prepare' && input.relocationPlan) {
+    const plan = input.relocationPlan;
+    if (plan.sourceSharedFile) await rebindRelocatedCredentials(plan);
+    if (plan.managedPlugins) {
+      await prepareManagedPluginRelocation({ ...plan.managedPlugins, sourceStateDir: plan.sourceStateDir }, cfg);
+      await closeState();
+    }
   }
   await readScope(
     async () => {
@@ -220,6 +246,8 @@ try {
         }
       }
       const lock = await native('maintenanceLock', 'withDoctorSqliteMaintenanceLock');
+      const withBackup = await native('migrationBackupScope', 'runWithDoctorMigrationBackup');
+      const captureTables = await native('backup', 'captureFreshDoctorMigrationTables');
       const paths = initial.inventory.map((row) => row.path);
       await closeAgents();
       await closeState();
@@ -233,7 +261,7 @@ try {
           file + '-shm',
           file + '-journal',
         ]),
-        run: async (authority) => {
+        run: (authority) => withBackup(captureTables, async () => {
           const locked = await inspect(false);
           assert.equal(
             inventoryKey(locked.inventory),
@@ -247,20 +275,34 @@ try {
             authority.assertCurrent();
             assertConfig();
           });
+          const assertSource = () => {
+            authority.assertCurrent();
+            assertConfig();
+            assert.equal(
+              inventoryKey(initial.inventory.map((row) => ({ agentId: row.agentId, ...fileIdentity(row.path) }))),
+              inventoryKey(initial.inventory),
+              'Native database physical identity changed during maintenance.',
+            );
+          };
+          const saveBackups = async (assertOwned = assertSource) => {
+            assertOwned();
+            progress('nativeBackup');
+            const backup = await native('backup', 'backupDoctorSqliteDatabases');
+            const saved = await backup({
+              env: process.env, pendingDatabasePaths: paths, databasePaths: paths,
+              authority: { assertCurrent: assertOwned }, requireSnapshots: true,
+            });
+            assertOwned();
+            assert.deepEqual(saved.warnings ?? [], [], 'Native database backup did not complete.');
+            for (const file of paths.map((file) => fs.realpathSync.native(file)))
+              assert.ok(saved.snapshots?.some((row) => row.sourcePath === file),
+                'A verified native database backup is missing.');
+          };
           if (operation === 'prepare') {
             assert.equal(locked.needsUpgrade, false, 'Native schema changed before canonical preparation.');
             const lease = await native('lease', 'withAgentDatabaseMaintenanceLease');
             const certify = await native('canonicalValidation', 'certifySessionCanonicalValidationPending');
             let backedUp = false;
-            const assertSource = () => {
-              authority.assertCurrent();
-              assertConfig();
-              assert.equal(
-                inventoryKey(initial.inventory.map((row) => ({ agentId: row.agentId, ...fileIdentity(row.path) }))),
-                inventoryKey(initial.inventory),
-                'Native database physical identity changed during canonical preparation.',
-              );
-            };
             const inspectFleet = async () => {
               assertSource();
               const checked = await inspect(true);
@@ -297,15 +339,7 @@ try {
                 result = { needsUpgrade: false, inventory: checked.inventory, verified: true };
                 return;
               } else {
-                progress('nativeBackup');
-                const backup = await native('backup', 'backupDoctorSqliteDatabases');
-                const saved = await backup({ env: process.env, pendingDatabasePaths: paths,
-                  databasePaths: paths, authority, requireSnapshots: true });
-                assert.deepEqual(saved.warnings ?? [], [], 'Native database backup did not complete.');
-                for (const file of paths.map((file) => fs.realpathSync.native(file)))
-                  assert.ok(saved.snapshots?.some((row) => row.sourcePath === file),
-                    'A verified native database backup is missing.');
-                maintenance.assertOwned();
+                await saveBackups(() => { assertSource(); maintenance.assertOwned(); });
                 await inspectFleet();
                 backedUp = true;
               }
@@ -351,6 +385,29 @@ try {
             });
             return;
           }
+          const sharedMigration = locked.report.pendingMigrations?.find((row) => row.kind === 'state');
+          if (sharedMigration) {
+            // Agent maintenance opens shared state as a writer. Protect the original
+            // shared schema under the offline Gateway lock before admitting that lease.
+            const assertDrained = await native('agentLeases', 'assertNoOpenClawAgentDatabaseLeasesReadOnly');
+            const readAdmission = await native('stateReadAdmission', 'openDoctorStateSchemaReadAdmission');
+            assert.equal(path.resolve(sharedMigration.path), path.resolve(statePath));
+            assertSource();
+            await assertDrained({ env: process.env }, readAdmission, cancelled.signal);
+            assertSource();
+            await saveBackups();
+            await assertDrained({ env: process.env }, readAdmission, cancelled.signal);
+            assertSource();
+            progress('nativeUpgrade');
+            const repair = await native('state', 'repairDoctorStateSchemaAsync');
+            const migrated = await repair({ path: statePath, env: process.env, integrityCheck: 'quick' }, 'version');
+            assert.deepEqual(migrated.warnings, [], 'Native shared schema migration did not settle.');
+            assertSource();
+            const prepare = await native('state', 'prepareOpenClawStateDatabaseSchema');
+            const prepared = await prepare({ path: statePath, env: process.env, integrityCheck: 'quick' }, 'doctor-preparation');
+            assert.deepEqual(prepared.warnings, [], 'Native shared schema preparation did not settle.');
+            assertSource();
+          }
           const maintain = async (maintenance) => {
             const admitted = await inspect(false);
             assert.equal(
@@ -361,41 +418,18 @@ try {
             current();
             authority.assertCurrent();
             maintenance?.assertOwned();
-            if (locked.needsUpgrade) {
-              progress('nativeBackup');
-              const backup = await native('backup', 'backupDoctorSqliteDatabases');
-              const saved = await backup({
-                env: process.env,
-                pendingDatabasePaths: paths,
-                databasePaths: paths,
-                authority,
-                requireSnapshots: true,
-              });
-              current();
-              authority.assertCurrent();
-              assertConfig();
-              assert.deepEqual(
-                saved.warnings ?? [],
-                [],
-                'Native database backup did not complete.',
-              );
-              const expected = new Set(paths.map((file) => fs.realpathSync.native(file)));
-              for (const file of expected)
-                assert.ok(
-                  saved.snapshots?.some((row) => row.sourcePath === file),
-                  'A verified native database backup is missing.',
-                );
-              progress('nativeUpgrade');
-              current();
-              authority.assertCurrent();
-              assertConfig();
+            if (admitted.needsUpgrade) {
+              if (!sharedMigration) {
+                await saveBackups(() => { assertSource(); maintenance.assertOwned(); });
+                progress('nativeUpgrade');
+              }
               const migrate = await native(
                 'migration',
                 'migrateOpenClawAgentDatabaseForMaintenance',
               );
               const register = await native('registry', 'registerOpenClawAgentDatabase');
               const clearFailure = await native('agent', 'clearOpenClawAgentDatabaseOpenFailure');
-              for (const target of locked.targets) {
+              for (const target of admitted.targets) {
                 current();
                 authority.assertCurrent();
                 maintenance.assertOwned();
@@ -450,14 +484,13 @@ try {
               'Shared native schema is not current.',
             );
             const lease = await native('lease', 'withAgentDatabaseMaintenanceLease');
-            // Shared20 is already current. Existing-schema admission excludes agent writers
-            // before any backup and stays held through complete-fleet verification.
+            // Existing-schema admission excludes agent writers through fleet verification.
             await lease(
               { env: process.env, schemaPolicy: 'existing', processBound: true },
               maintain,
             );
           } else await maintain(undefined);
-        },
+        }),
       });
     },
     { signal: cancelled.signal, deadlineOwnedByCaller: true },

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { lastStartError, startInstructions } from '../../prompt/start';
+import { startInstructions } from '../../prompt/start';
 
 it('prefers prompt launch for clear requests and prepares only to resolve uncertainty under native permissions', () => {
   const instruction = startInstructions('review', 'request:user');
@@ -21,15 +21,4 @@ it('prefers prompt launch for clear requests and prepares only to resolve uncert
   expect(instruction).not.toContain('The only permitted task action');
   expect(instruction).toContain('"id":"swarm_workflow_start","args":');
   expect(instruction).toContain('"mode":"review","sourceRequestId":"request:user"');
-});
-
-it('reads current native and Code Mode errors, but does not use stale errors or previous turns', () => {
-  const error = { role: 'toolResult', isError: true, content: [{ type: 'text', text: 'The requested tool is unavailable' }] };
-  expect(lastStartError([error], 'current')).toBe('The requested tool is unavailable');
-  expect(lastStartError([error, { role: 'user', content: 'Another request' }], 'current')).toBeUndefined();
-  expect(lastStartError([{ ...error, runId: 'previous' }], 'current')).toBeUndefined();
-  const nested = { role: 'custom', customType: 'openclaw.nested-tool.v1', details: { runId: 'current', isError: true, result: { content: 'Invalid tool arguments' } } };
-  expect(lastStartError([nested], 'current')).toBe('Invalid tool arguments');
-  expect(lastStartError([nested], 'different')).toBeUndefined();
-  expect(lastStartError([{ ...error, content: 'x'.repeat(3000) }], 'current')?.length).toBe(2000);
 });

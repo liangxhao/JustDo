@@ -9,6 +9,7 @@ export const OpenClawExtensionId = {
   RUNTIME_SERVICES: 'runtime-services',
   WORKBOARD: 'workboard',
   MEMORY_CORE: 'memory-core',
+  SKILL_WORKSHOP: 'skill-workshop',
   CODE_MODE_QUICKJS: 'code-mode-quickjs',
   OPENAI: 'openai',
   PLAN_MODE: 'plan-mode',
@@ -27,9 +28,11 @@ export const OpenClawToolName = {
   COMPUTER: 'computer',
 } as const;
 
+export const isNativeToolDispatcherName = (name: string | undefined): boolean =>
+  name === 'dispatch_action' || name === 'tool_call';
+
 export const NativeWidgetToolIdentity = {
   directName: 'show_widget',
-  dispatcherName: 'tool_call',
   catalogId: 'openclaw:core:show_widget',
   catalogSource: 'openclaw',
 } as const;

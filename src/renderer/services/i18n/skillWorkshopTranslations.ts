@@ -2,6 +2,8 @@ export const skillWorkshopTranslations = {
   zh: {
     skillWorkshopTitle: '技能工坊',
     skillWorkshopIntro: '查看技能内容与历史版本。技能变更会立即生效。',
+    skillWorkshopProposeIntro:
+      '查看当前技能与历史版本。后台生成的技能草稿获批后才会生效。',
     skillWorkshopConcurrencyHint:
       '其他任务也可能修改技能。归档操作针对执行时的当前副本；恢复会替换当前副本，并先保存它的版本。',
     skillWorkshopClose: '关闭',
@@ -61,6 +63,8 @@ export const skillWorkshopTranslations = {
     skillWorkshopTitle: 'Skill Workshop',
     skillWorkshopIntro:
       'Inspect skill content and saved versions. Skill changes take effect immediately.',
+    skillWorkshopProposeIntro:
+      'Inspect active skills and saved versions. Background skill drafts take effect after approval.',
     skillWorkshopConcurrencyHint:
       'Other tasks may change skills. Archive acts on the live copy at execution time. Restore replaces the live copy after saving a version of it.',
     skillWorkshopClose: 'Close',

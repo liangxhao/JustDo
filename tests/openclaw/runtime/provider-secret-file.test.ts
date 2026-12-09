@@ -21,19 +21,15 @@ test.skipIf(!fs.existsSync(dist))('the bundled OpenClaw resolves managed file cr
   try {
     const preload = path.join(directory, 'hide-child-process-windows.cjs');
     fs.writeFileSync(preload, buildWindowsChildProcessPreload());
-    const resolver = fs.readdirSync(dist).filter(name => /^resolve-.*\.m?js$/.test(name)).find(name =>
-      fs.readFileSync(path.join(dist, name), 'utf8').includes(
-        'export { resolveSecretRefString, resolveSecretRefValue };',
-      ),
-    );
-    expect(resolver).toBeDefined();
     const { config } = syncProviderSecretFile({
       models: { providers: { acme: { apiKey: managedProviderSecretRef('acme') } } },
     }, directory, { acme: { apiKey: 'native-fixture-key', headers: {} } });
     const script = `
-      import { resolveSecretRefString } from ${JSON.stringify(pathToFileURL(path.join(dist, resolver!)).href)};
+      import { resolveSecretRefValues } from ${JSON.stringify(pathToFileURL(path.join(dist, 'plugin-sdk/secret-ref-runtime.js')).href)};
       const config = ${JSON.stringify(config)};
-      const value = await resolveSecretRefString(config.models.providers.acme.apiKey, { config, env: {} });
+      const ref = config.models.providers.acme.apiKey;
+      const values = await resolveSecretRefValues([ref], { config, env: {} });
+      const value = values.get([ref.source, ref.provider, ref.id].join(':'));
       if (value !== 'native-fixture-key') throw new Error('Native secret resolution mismatch');
       process.stdout.write('resolved');
     `;

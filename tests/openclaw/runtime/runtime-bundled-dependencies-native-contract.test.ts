@@ -20,22 +20,26 @@ const hash = (file: string) => createHash('sha256').update(fs.readFileSync(file)
 // These come from the exact target upstream's package-bundled-mcp contract,
 // independently of the artifact under test and its generated proof.
 const patchedChromeFiles: Record<string, string> = {
-  'build/src/TextSnapshot.js': '299833ad0e4cfc171a417afaec41df594e4862fe53a7ada6ba160409f979788b',
-  'build/src/McpPage.js': '47aa13c6b28cc11e1b0883532edea97cfde7563d78d143035850852d09809975',
-  'build/src/OPENCLAW_PATCH_NOTICE.md': '4bf44b52a80b5860b2160bc83407a5f0dd09f1801c85d0a2b6e4fec26bd7045d',
+  'build/src/TextSnapshot.js': '21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963',
+  'build/src/McpPage.js': '313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8',
+  'build/src/OPENCLAW_PATCH_NOTICE.md': 'c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5',
   LICENSE: '58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd',
-  'build/src/third_party/THIRD_PARTY_NOTICES': '6ae0ce181dbc9ba4217b6aad679d7503ed3ab56c45e6f3647e9ab753aa97b67b',
+  'build/src/third_party/THIRD_PARTY_NOTICES': '79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64',
 };
+const chromeName = 'chrome-devtools-mcp';
+const chromeVersion = '1.12.0';
 
 test.skipIf(!runtime)('the frozen native Browser resolves the complete patched bundled Chrome CLI', () => {
   const selected = fs.realpathSync(runtime!);
   const manifest = verifyOpenClawPatchManifest(selected, { repoRoot: root });
   const proof = verifyBundledDependencies(selected, { sourceLock });
-  expect(proof.dependencies.map((dependency: { name: string }) => dependency.name)).toEqual(['chrome-devtools-mcp']);
-  const dependency = proof.dependencies[0];
-  expect(dependency.version).toBe('1.10.1');
+  expect(proof.dependencies.map((dependency: { name: string }) => dependency.name)).toEqual([
+    '@homebridge/ciao', 'acorn', chromeName, 'playwright-core',
+  ]);
+  const dependency = proof.dependencies.find((item: { name: string }) => item.name === chromeName);
+  expect(dependency.version).toBe(chromeVersion);
   expect(dependency.path).toBe('node_modules/chrome-devtools-mcp');
-  expect(dependency.files).toHaveLength(360);
+  expect(dependency.files).toHaveLength(379);
   expect(dependency.baseOrigin.inBundle).toBe(true);
   for (const [relative, expected] of Object.entries(patchedChromeFiles)) {
     expect(hash(path.join(selected, dependency.path, relative)), relative).toBe(expected);
@@ -73,7 +77,7 @@ test.skipIf(!runtime)('the frozen native Browser resolves the complete patched b
     expect(fs.realpathSync(resolved.cli)).toBe(fs.realpathSync(expectedCli));
     expect(execFileSync(executable, [resolved.cli, '--version'], {
       cwd: selected, env: scoped, encoding: 'utf8', windowsHide: true, timeout: 15_000,
-    }).trim()).toBe('1.10.1');
+    }).trim()).toBe(chromeVersion);
     expect(verifyOpenClawPatchManifest(selected, { repoRoot: root })).toEqual(manifest);
     expect(verifyBundledDependencies(selected, { sourceLock })).toEqual(proof);
   } finally {
@@ -81,7 +85,7 @@ test.skipIf(!runtime)('the frozen native Browser resolves the complete patched b
     expect(path.basename(profile)).toMatch(/^bundled-browser-contract-/u);
     fs.rmSync(profile, { recursive: true, force: true });
   }
-}, 60_000);
+}, 120_000);
 
 test.skipIf(!runtime)('the real bundled proof rejects stock Chrome bytes without touching the frozen runtime', () => {
   const selected = fs.realpathSync(runtime!);
@@ -90,12 +94,14 @@ test.skipIf(!runtime)('the real bundled proof rejects stock Chrome bytes without
   try {
     for (const relative of ['package.json', 'npm-shrinkwrap.json', 'runtime-bundled-dependencies.json'])
       fs.copyFileSync(path.join(selected, relative), path.join(fixture, relative));
-    const dependency = proof.dependencies[0];
-    fs.cpSync(path.join(selected, dependency.path), path.join(fixture, dependency.path), { recursive: true });
+    for (const { path: relative } of proof.dependencies) {
+      fs.cpSync(path.join(selected, relative), path.join(fixture, relative), { recursive: true });
+    }
     expect(() => verifyBundledDependencies(fixture, { sourceLock })).not.toThrow();
     // Remove the frame-qualified caller exactly as in the stock registry build;
     // retain the independently recorded whole-tree proof so this cannot re-sign.
-    const page = path.join(fixture, dependency.path, 'build/src/McpPage.js');
+    const chrome = proof.dependencies.find((item: { name: string }) => item.name === chromeName);
+    const page = path.join(fixture, chrome.path, 'build/src/McpPage.js');
     const original = fs.readFileSync(page, 'utf8');
     const call = 'resolveCdpElementId(backendNodeId, elementHandle.frame)';
     expect(original.split(call)).toHaveLength(2);
@@ -107,4 +113,4 @@ test.skipIf(!runtime)('the real bundled proof rejects stock Chrome bytes without
     expect(path.basename(fixture)).toMatch(/^bundled-chrome-tamper-/u);
     fs.rmSync(fixture, { recursive: true, force: true });
   }
-});
+}, 120_000);

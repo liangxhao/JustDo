@@ -8,7 +8,7 @@ import { CoworkSessionSource } from '../../../shared/cowork/sessionSource';
 import type { GatewayClientLike, NativeRunTerminalReceipt, SessionTurn } from '../gateway/types';
 import { AutomaticErrorRetryCoordinator } from './automaticErrorRetry/coordinator';
 import { AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS, AutomaticErrorRetryLifecycle } from './automaticErrorRetry/lifecycle';
-import { CONTEXT_OVERFLOW_ERROR_CODE, REPEATED_TOOL_ERROR_CODE } from './automaticErrorRetry/rules';
+import { CONTEXT_OVERFLOW_ERROR_CODE } from './automaticErrorRetry/rules';
 import { OpenClawRuntimeAdapter } from './openclawRuntimeAdapter';
 
 const source = { sessionId: 'app', sessionKey: 'agent:main:justdo:app', nativeSessionId: 'native',
@@ -31,7 +31,7 @@ async function fixture(
   const reconcile = vi.fn(async () => {});
   const coordinator = new AutomaticErrorRetryCoordinator({
     retryDelayMs: 0,
-    isCurrent: () => true, readFailureCode: async () => REPEATED_TOOL_ERROR_CODE,
+    isCurrent: () => true, readFailureCode: async () => CONTEXT_OVERFLOW_ERROR_CODE,
     reserveSuccessor: () => true, releaseSuccessor: release, launchSuccessor: launch,
     onChanged() {}, onUnclaimedSettled() {}, createRunId: () => `technical-${++sequence}`,
   });

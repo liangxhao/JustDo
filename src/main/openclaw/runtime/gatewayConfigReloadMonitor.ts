@@ -42,7 +42,6 @@ const RELOAD_RULES: ReloadRule[] = [
   { prefix: 'talk.provider', kind: 'hot' },
   { prefix: 'talk.realtime.provider', kind: 'hot' },
   { prefix: 'acp', kind: 'hot' },
-  { prefix: 'skills.workshop.autonomous.mode', kind: 'hot' },
   { prefix: 'gateway.publicOrigin', kind: 'hot' },
   { prefix: 'gateway.uploads', kind: 'hot' },
   { prefix: 'gateway.roles', kind: 'hot' },

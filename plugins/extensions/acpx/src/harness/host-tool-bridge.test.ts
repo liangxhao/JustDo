@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { wrapToolWithBeforeToolCallHook } from 'openclaw/plugin-sdk/agent-harness-runtime';
-import { createAgentHarnessToolSurfaceRuntime } from 'openclaw/plugin-sdk/agent-harness-tool-runtime';
+import { createAgentHarnessToolSurfaceRuntimeAsync } from 'openclaw/plugin-sdk/agent-harness-tool-runtime';
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -162,7 +162,7 @@ it('retains an inner native delivery receipt through the real compact dispatcher
     agents: { defaults: { experimental: { localModelLean: false } } },
     tools: { toolSearch: { mode: 'tools' as const }, codeMode: false },
   };
-  let surface: ReturnType<typeof createAgentHarnessToolSurfaceRuntime> | undefined;
+  let surface: Awaited<ReturnType<typeof createAgentHarnessToolSurfaceRuntimeAsync>> | undefined;
   const cleanups: Array<() => Promise<void>> = [];
   const bridge = await prepareHostToolBridge(
     {
@@ -179,7 +179,7 @@ it('retains an inner native delivery receipt through the real compact dispatcher
       hostCapabilities: {
         assertActive: () => {},
         createToolSurfaceAsync: async (options: Record<string, unknown>) => {
-          surface = createAgentHarnessToolSurfaceRuntime({
+          surface = await createAgentHarnessToolSurfaceRuntimeAsync({
             config,
             modelToolsEnabled: true,
             executeTool: options.toolSearchCatalogExecutor,
@@ -209,9 +209,9 @@ it('retains an inner native delivery receipt through the real compact dispatcher
         stderr: 'pipe',
       }),
     );
-    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('tool_call');
+    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('dispatch_action');
     await client.callTool({
-      name: 'tool_call',
+      name: 'dispatch_action',
       arguments: {
         id: 'sessions_send',
         args: { message: 'denied' },
@@ -219,7 +219,7 @@ it('retains an inner native delivery receipt through the real compact dispatcher
     });
     expect(bridge.delivery.didSendViaMessagingTool).toBe(false);
     await client.callTool({
-      name: 'tool_call',
+      name: 'dispatch_action',
       arguments: {
         id: 'sessions_send',
         args: { message: 'confirmed' },

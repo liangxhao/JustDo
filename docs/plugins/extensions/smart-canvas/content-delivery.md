@@ -46,4 +46,4 @@ Gateway 和 Electron viewer 探针由宿主维护。
 | `--interaction-contract`                | 在隐藏的隔离 Electron 浏览器中核对拒绝隐藏发送字段、同名 inline 文档创建与原生私有 prompt port。需要真实 Chromium activation，程序触发的 prompt 必须失败。fixture 将返回文字另行显式提交，并核对模型输入与历史；bridge resolve 不是模型回执。 |
 | `--interaction-contract --presentation` | 使用实际 Lit viewer 和原生 iframe 链，核对 HTML 在不同主题和视口尺寸下的展示，以及真实操作产生草稿建议。 |
 | `--retention`                           | 单独执行，在一个合成会话创建 33 个原生文档，核对只保留最新 32 个，同时保留另一个会话。                                                                                                                                                        |
-| `--tool-dispatch`                       | 单独执行，在插件关闭时验证原生 Tool Search directory mode。合成模型通过 `tool_call` 调用精确 Core `show_widget` 并提供通用 HTML，核对 dispatcher envelope、认证视图和 history/restart，不发生重复执行。                                       |
+| `--tool-dispatch`                       | 单独执行，在插件关闭时验证原生 Tool Search directory mode。合成模型通过 `dispatch_action` 调用精确 Core `show_widget` 并提供通用 HTML，核对同调用 ID 的原生入参与直接 Widget 结果、认证视图和重启后的历史投影。 |

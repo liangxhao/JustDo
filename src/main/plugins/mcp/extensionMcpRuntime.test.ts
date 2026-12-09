@@ -8,6 +8,13 @@ import { expect, test, vi } from 'vitest';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { EXTENSION_MCP_SCRIPT, runExtensionMcpOperation } from './extensionMcpRuntime';
 
+function writeRuntimeConfigSdk(dist: string): void {
+  const sdk = path.join(dist, 'plugin-sdk');
+  fs.mkdirSync(sdk, { recursive: true });
+  fs.writeFileSync(path.join(sdk, 'runtime-config-snapshot.js'),
+    'export const captureRuntimeConfigAsyncReader = () => async () => ({});');
+}
+
 test('passes a server identity as data and projects only the native result', async () => {
   const manager = {
     buildCliEnvironment: vi.fn(async () => ({
@@ -56,9 +63,8 @@ test.each([false, true])('data discovery loads only the required native modules 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-mcp-data-'));
   try {
     const dist = path.join(root, 'dist');
-    fs.mkdirSync(dist);
+    writeRuntimeConfigSdk(dist);
     const writeModule = (name: string, source: string) => fs.writeFileSync(path.join(dist, `${name}.mjs`), source);
-    writeModule('io.runtime-test', 'export const getRuntimeConfig = () => ({});');
     writeModule('control-plane-workspace-test', 'export const resolvePluginControlPlaneWorkspace = () => ({});');
     const declaration = { command: 'node', env: { PLUGIN_DATA: '${PLUGIN_DATA}' } };
     const nativePlugins = managed ? [
@@ -75,9 +81,9 @@ test.each([false, true])('data discovery loads only the required native modules 
       cwd: root, env: { ...process.env, JUSTDO_EXTENSION_MCP_MODE: 'data' }, encoding: 'utf8', windowsHide: true,
     });
 
-    expect(output).toBe(`JUSTDO_EXTENSION_MCP=${JSON.stringify(managed ? [
+    expect(output).toBe(`JUSTDO_EXTENSION_MCP=${JSON.stringify({ bindings: managed ? [
       { pluginId: 'selected', servers: { shared: { command: 'node', args: ['resolved'] } } },
-    ] : [])}`);
+    ] : [] })}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -91,8 +97,8 @@ test('a workspace with a different active owner excludes a shared MCP name from 
     const workspace = path.join(root, 'project');
     const alternate = path.join(workspace, '.openclaw', 'extensions', 'alternate');
     for (const directory of [dist, installPath, alternate]) fs.mkdirSync(directory, { recursive: true });
+    writeRuntimeConfigSdk(dist);
     const writeModule = (name: string, source: string) => fs.writeFileSync(path.join(dist, `${name}.mjs`), source);
-    writeModule('io.runtime-test', 'export const getRuntimeConfig = () => ({});');
     writeModule('control-plane-workspace-test', 'export const resolvePluginControlPlaneWorkspace = () => ({});');
     writeModule('manifest-registry-test', `
       export function loadPluginManifestRegistryCore({ workspaceDir }) {

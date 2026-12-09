@@ -1,6 +1,7 @@
 import { OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
 import { normalizeOpenClawProviderId, OpenClawProviderId } from '../../../../shared/providers';
 import {
+  buildManagedOpenClawEmbeddedAgentConfig,
   mergeAgentEntriesWithManagedMainSettings,
   mergeManagedOpenClawSubagentConfig,
 } from '../agents/agentProjection';
@@ -52,10 +53,15 @@ export const projectLoggedOutOpenClawConfig = (
   const projected = withoutLanguageModelReferences(result, containsBuiltinModelRef, { resolveFallback });
   const agents = isRecord(projected.agents) ? projected.agents : {};
   const defaults = isRecord(agents.defaults) ? agents.defaults : {};
-  if (!isRecord(defaults.models) || !Object.keys(defaults.models).some(containsBuiltinModelRef)) return projected;
+  const models = isRecord(defaults.models) && Object.keys(defaults.models).some(containsBuiltinModelRef)
+    ? Object.fromEntries(Object.entries(defaults.models).filter(([ref]) => !containsBuiltinModelRef(ref)))
+    : undefined;
+  const embeddedAgent = isRecord(defaults.embeddedAgent)
+    ? buildManagedOpenClawEmbeddedAgentConfig(defaults.embeddedAgent)
+    : undefined;
+  if (!models && !embeddedAgent) return projected;
   return { ...projected, agents: { ...agents, defaults: {
-    ...defaults,
-    models: Object.fromEntries(Object.entries(defaults.models).filter(([ref]) => !containsBuiltinModelRef(ref))),
+    ...defaults, ...(models && { models }), ...(embeddedAgent && { embeddedAgent }),
   } } };
 };
 
@@ -270,11 +276,6 @@ export const buildLoginScopedOpenClawConfig = (
     // bound to the main Agent; JustDo user-created scheduled tasks set their
     // selected Agent explicitly.
     defaults.systemAgent = managedDefaults.systemAgent;
-  }
-  if (Object.prototype.hasOwnProperty.call(managedDefaults, 'heartbeat')) {
-    // Heartbeat cadence is JustDo-managed. Authentication-only syncs must not
-    // resurrect a stale periodic cadence from an older generated config.
-    defaults.heartbeat = managedDefaults.heartbeat;
   }
   const managedDefaultModel = isRecord(managedDefaults.model) ? managedDefaults.model : undefined;
   const managedDefaultPrimary =

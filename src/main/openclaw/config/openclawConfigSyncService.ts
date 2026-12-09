@@ -29,7 +29,7 @@ import { type NativeMcpDataBinding, nativeMcpDataDirectory, ownedNativeMcpDataSe
 import type { OpenClawHookStore } from '../../plugins/hooks';
 import type { McpStore } from '../../plugins/mcp';
 import { discoverOpenClawManagedMcpServers } from '../../plugins/mcp';
-import type { discoverPackageStdioMcpServers } from '../../plugins/mcp/extensionMcpDiscovery';
+import type { discoverPackageStdioMcpServers, NativeConfigSourceRevision, NativeMcpDataDiscovery } from '../../plugins/mcp/extensionMcpDiscovery';
 import {
   BuiltinModelAuthDiagnosticEvent,
   BuiltinModelAuthDiagnosticReason,
@@ -70,7 +70,7 @@ type OpenClawConfigSyncServiceDeps = {
   getOpenClawEngineManager: () => OpenClawEngineManager;
   getMcpStore: () => McpStore;
   getExtensionMcpServerNames?: () => Promise<ReadonlySet<string>>;
-  getNativeMcpDataBindings?: (purpose?: 'config-sync') => Promise<readonly NativeMcpDataBinding[]>;
+  getNativeMcpDataBindings?: (purpose?: 'config-sync') => Promise<NativeMcpDataDiscovery>;
   discoverPackageStdioMcpServers?: typeof discoverPackageStdioMcpServers;
   getHookStore: () => OpenClawHookStore;
   disconnectGatewayClient: () => void;
@@ -455,7 +455,7 @@ export class OpenClawConfigSyncService {
       assertOwner();
       if (fs.readFileSync(configPath, 'utf8') !== original) throw unconfirmed();
     };
-    const bindings = !suspending && discover ? await discover() : [];
+    const bindings = !suspending && discover ? (await discover()).bindings : [];
     if (!suspending) assertSource();
     const online = phase === EnginePhase.Running && pid !== null && pid > 0 ? client : null;
     const offline = phase !== EnginePhase.Starting && phase !== EnginePhase.Running &&
@@ -971,8 +971,11 @@ export class OpenClawConfigSyncService {
       );
     }
     if (isAuthRequestCurrent?.() === false) return unapplied();
+    let coldStorageDefaultSource: NativeConfigSourceRevision | undefined;
     try {
-      const bindings = await this.deps.getNativeMcpDataBindings?.('config-sync') ?? [];
+      const discovery = await this.deps.getNativeMcpDataBindings?.('config-sync');
+      const bindings = discovery?.bindings ?? [];
+      coldStorageDefaultSource = discovery?.coldStorageDefaultSource;
       if (isAuthRequestCurrent?.() === false) return unapplied();
       const missing = bindings.filter(binding => {
         try { nativeMcpDataDirectory(engineManager.getStateDir(), binding.pluginId); return false; }
@@ -1103,6 +1106,7 @@ export class OpenClawConfigSyncService {
         retiredLanguageProviderIds: new Set(options.retiredProviderIds.map(id => id.trim().toLowerCase())),
       }),
       workspaceInventory,
+      coldStorageDefaultSource,
     });
     const currentAuthSessionId = () => this.deps.getModelAuthSessionId?.() ?? null;
     if (syncResult.ok && syncResult.builtinCredentialSessionId && currentAuthSessionId() === null &&

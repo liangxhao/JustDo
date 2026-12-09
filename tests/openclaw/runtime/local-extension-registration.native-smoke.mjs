@@ -16,7 +16,7 @@ test('the frozen local extensions register with the actual native loader without
   const ids = [
     'acpx', 'agent-team', 'ask-user-question', 'automation-permission',
     'embedded-browser', 'openai', 'plan-mode', 'runtime-services', 'stt-local-cli',
-    'swarm-workflow', 'typesafe', 'smart-canvas',
+    'swarm-workflow', 'typesafe', 'smart-canvas', 'tts-local-cli',
   ];
   const repoRoot = path.resolve(import.meta.dirname, '../../..');
   ids.push(...bundledAssets.listBundledExtensionAssets(repoRoot).map(bundle => bundle.id));
@@ -42,16 +42,12 @@ test('the frozen local extensions register with the actual native loader without
       OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(runtimeRoot, 'dist/extensions'),
     });
     fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config));
-    const dist = path.join(runtimeRoot, 'dist');
-    const owners = fs.readdirSync(dist).filter(name => /^loader-runtime-load-[A-Za-z0-9_-]+\.mjs$/.test(name));
-    assert.equal(owners.length, 1, 'target native plugin loader has one owner');
-    const module = await import(pathToFileURL(path.join(dist, owners[0])).href);
-    const loaders = Object.values(module).filter(value =>
-      typeof value === 'function' && value.name === 'acquirePluginRegistryForInspection');
-    assert.equal(loaders.length, 1, 'target native registry loader is exported');
-    inspection = await loaders[0]({
+    const { acquirePluginRegistryForInspection } = await import(
+      pathToFileURL(path.join(runtimeRoot, 'dist/plugins/loader.js')).href
+    );
+    inspection = await acquirePluginRegistryForInspection({
       config, workspaceDir, env: process.env, onlyPluginIds: ids,
-      activate: false, runtimeSideEffects: false, cache: false, throwOnLoadError: true,
+      runtimeSideEffects: false, throwOnLoadError: true,
       preferBuiltPluginArtifacts: true,
     });
     const { registry } = inspection;

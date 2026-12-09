@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { expect, test } from 'vitest';
 
 const sourceRoot = process.env.OPENCLAW_TEST_UPSTREAM_ROOT ?? process.env.OPENCLAW_SOURCE;
+const targetVersion = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).openclaw.version.replace(/^v/u, '');
 const required = process.env.OPENCLAW_REQUIRE_MANAGEMENT_CONTRACTS === '1';
 if ((required || sourceRoot) && (!sourceRoot || !fs.existsSync(path.join(sourceRoot, 'src/gateway/server-methods/session-active-runs.ts'))))
   throw new Error('Exact target native active-run source is required.');
@@ -24,32 +25,35 @@ function nativeFunction(tree: ts.SourceFile, name: string, ports: Record<string,
 
 // Actual full target function bodies with controlled registry ports, not a Gateway/SQLite test.
 test.skipIf(!sourceRoot)('native exact activity exposes complete chat identities and preserves projected-owner uncertainty', () => {
-  expect(JSON.parse(fs.readFileSync(path.join(sourceRoot!, 'package.json'), 'utf8')).version).toBe('2026.10.7');
+  expect(JSON.parse(fs.readFileSync(path.join(sourceRoot!, 'package.json'), 'utf8')).version).toBe(targetVersion);
   const tree = source('src/gateway/server-methods/session-active-runs.ts');
-  const ownerPorts = {
-    resolveChatRunOwnerAgentId: ({ agentId }: { agentId: string }) => agentId,
-    chatRunBelongsToAgent: (owner: { agentId: string }, agentId: string) => owner.agentId === agentId,
-  };
-  const match = nativeFunction(tree, 'isTrackedActiveSessionRunForKey', ownerPorts);
+  const key = 'agent:main:synthetic';
+  const owner = { target: { agentId: 'main' } };
+  const foreignOwner = { target: { agentId: 'other' } };
   let projected: string | undefined;
   const read = nativeFunction(tree, 'resolveVisibleActiveSessionRunState', {
-    ...ownerPorts,
-    isTrackedActiveSessionRunForKey: match,
+    parseAgentSessionKey: () => ({ agentId: 'main' }),
+    findChatOwners: ({ agentId, canonicalKey }: { agentId: string; canonicalKey: string }) =>
+      agentId === 'main' && canonicalKey === key ? [owner] : [],
     getLatestLiveSubagentRunByChildSessionKey: () => null,
-    isSubagentRunLive: () => false, isSubagentRunQueued: () => false,
     isAgentRunWaitingForCapacity: () => false,
-    resolveProjectedAgentRunProgressState: () => projected,
-    resolveEmbeddedAgentSessionProgressState: () => undefined,
+    resolveProjectedAgentRunProgressState: (selection: unknown) => {
+      expect(selection).toMatchObject({ sessionKeys: [key, key], sessionId: 'native-1' });
+      return projected;
+    },
   });
-  const key = 'agent:main:synthetic';
-  const params = { context: {}, requestedKey: key, canonicalKey: key, agentId: 'main', sessionId: 'native-1',
-    trackedActiveRuns: [{ runId: 'exact-run', sessionKey: key, sessionId: 'native-1', agentId: 'main' }] };
-  expect(read(params)).toEqual({ active: true, runIds: ['exact-run'] });
-  expect(read({ ...params, trackedActiveRuns: [] })).toEqual({ active: false, runIds: [] });
-  expect(read({ ...params, agentId: 'other' })).toEqual({ active: false, runIds: [] });
+  const params = { requestedKey: key, canonicalKey: key, agentId: 'main', sessionId: 'native-1',
+    trackedActiveRuns: [{ runId: 'exact-run', owner, progress: 'running' },
+      { runId: 'unrelated-run', owner: foreignOwner, progress: 'running' }] };
+  const observe = (selection: typeof params) => read(selection, () => true);
+  expect(observe(params)).toEqual({ active: true, runIds: ['exact-run'] });
+  expect(observe({ ...params, trackedActiveRuns: [] })).toEqual({ active: false, runIds: [] });
+  expect(observe({ ...params, agentId: 'other' })).toEqual({ active: false, runIds: [] });
+  expect(read({ ...params, trackedActiveRuns: [{ runId: 'settling-run', owner, terminalPersistence: true }] }, () => true))
+    .toEqual({ active: true });
   for (const state of ['running', 'queued']) {
     projected = state;
-    const row = read({ ...params, trackedActiveRuns: [] });
+    const row = observe({ ...params, trackedActiveRuns: [] });
     expect(row.active).toBe(true);
     expect(row).not.toHaveProperty('runIds');
     if (state === 'queued') expect(row.status).toBe('queued');
@@ -64,10 +68,14 @@ test.skipIf(!sourceRoot)('native describe wires the same active-owner projector 
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  expect(calls.some(call => call.expression.getText(tree) === 'prepareProjectedSessionPresentation' &&
-    call.arguments.some(argument => ts.isCallExpression(argument) && argument.expression.getText(tree) === 'createVisibleActiveSessionRunProjector'))).toBe(true);
+  expect(calls.some(call => ts.isCallExpression(call.expression) &&
+    call.expression.expression.getText(tree) === 'prepareSessionRowPublication' &&
+    call.arguments.some(argument => ts.isCallExpression(argument) &&
+      argument.expression.getText(tree) === 'createVisibleActiveSessionRunProjector' &&
+      argument.arguments.map(value => value.getText(tree)).join(',') ===
+        'read.state.rowContext.projectedAgentRuns,undefined,context.resolveGatewayContext,read.physicalPaths'))).toBe(true);
   expect(calls.some(call => call.expression.getText(tree) === 'presentation.present' &&
-    call.arguments.map(argument => argument.getText(tree)).join(',') === 'record,params')).toBe(true);
+    call.arguments.map(argument => argument.getText(tree)).join(',') === 'record,presentationOptions')).toBe(true);
   const presentation = source('src/gateway/session-row-presentation.ts');
   const properties: ts.PropertyAssignment[] = [];
   const collect = (node: ts.Node) => {

@@ -382,7 +382,7 @@ Gateway 保持 MCP transport、catalog、会话、工具许可、原生历史、
 此处理不从助手正文
 准入 App，也不增加文档读取权限。
 
-ToolSearch 的实际目标在实时流中提供独立 MCP 工具事件，历史中保存为原生 `openclaw.nested-tool.v1` 活动。只从该精确容器中匹配调用 ID、工具名称、run 和父调用的工具角色结果恢复 App；外层 `tool_call` 的模型可见文本和 assistant 内嵌工具块不能替代这份原生证据。
+ToolSearch 的实际目标在实时流中提供独立 MCP 工具事件，历史中保存为原生 `openclaw.nested-tool.v1` 活动。只从该精确容器中匹配调用 ID、工具名称、run 和父调用的工具角色结果恢复 App；外层 `dispatch_action` 的模型可见文本和 assistant 内嵌工具块不能替代这份原生证据。
 
 App 运行在 Gateway 的专属 HTTP(S) sandbox listener，继续使用原生双层 iframe、CSP 和导航约束。宿主消息同时检查发送窗口、精确 origin、当前文档和 SDK 消息 schema；没有 `postMessage('*')` 宿主通道。当前桌面实现接受配置的 Gateway 主机上的专属 listener；其他自定义 sandbox origin 保留配置但拒绝加载，不放宽共享 widget 导航规则。
 
@@ -444,15 +444,15 @@ App 无法指定写入路径，取消不写入文件。允许的数据格式由 
 
 已加载的 MCP App 由宿主统一维持视图租约，覆盖消息内、手动入口、文件入口和历史只读视图，插件无需各自实现。宿主每分钟通过既有 `mcp.app.view` 的 `keepAlive: true` 轻量分支续期，不重读 HTML、不替换 iframe、不执行入口或业务工具。暂时切换聊天但仍保留的页面，继续使用原连接代次及原生 owner 保活，普通交互仍暂停；关闭或 detach 会清除计时器并中止本地保活等待。
 
-锁定 OpenClaw 的公开 SDK 没有续期接口。`041-mcp-app-view-keepalive.cjs` 仅为上述既有接口补充通用续期分支：重新校验当前读取、请求者、原生 owner、交互授权及确切的存活视图，同时延后原生到期计时器和截止时间。已过期视图不恢复，历史只读视图不获得交互权限。升级时检查原生等价能力，具备后删除该补丁并改用公开接口，见[补丁能力总账](../../../scripts/patches/v2026.10.7/README.md)。
+锁定 OpenClaw 的公开 SDK 没有续期接口。`041-mcp-app-view-keepalive.cjs` 仅为上述既有接口补充通用续期分支：重新校验当前读取、请求者、原生 owner、交互授权及确切的存活视图，同时延后原生到期计时器和截止时间。已过期视图不恢复，历史只读视图不获得交互权限。升级时检查原生等价能力，具备后删除该补丁并改用公开接口，见[补丁能力总账](../../../scripts/patches/v2026.12.6/README.md)。
 
 关闭界面后不再续期，视图、临时工具授权和部分订阅沿原生约十分钟的剩余租约清理。明确过期、禁止或不匹配的响应停止保活。连续三次临时读取失败后，仍在原生绑定上的视图每两分钟尝试一次轻量续期，成功后恢复每分钟一次。连接、会话身份或权限撤销仍会使旧接口失效。长时间系统休眠或进程冻结可能超过租约，不能在唤醒后复活旧授权。当前原生 WebSocket 没有精确请求取消和显式视图释放接口；SDK teardown 或本地 AbortSignal 都不构成后台取消、授权撤销或副作用回滚的证明。
 
 ### 手动入口与模型执行使用同一目录
 
-手动 App 与后续模型执行必须使用相同的原生会话工作目录。锁定运行时的 pristine 手动准备遗漏 `spawnedCwd`，会在角色 home 与项目目录不同时替换 MCP runtime，撤销仍显示中的旧视图交互并关闭其资源服务。`030-mcp-app-session-workspace.cjs` 仅将手动准备接至模型已有的 ingress workspace resolver，并把持久工作目录事实纳入准备 fingerprint；不改变授权、租约、取消或释放语义。宿主不能通过 App 参数自选目录或替换会话 owner。复现和验收见 [draw.io 当前画布](../../plugins/extensions/drawio/current-canvas.md#6-必须通过的验证)；较早版本的通过记录不替代[本版验证](../../openclaw-upgrades/v2026.10.7/validation.md)。
+手动 App 与后续模型执行必须使用相同的原生会话工作目录。锁定运行时的 pristine 手动准备遗漏 `spawnedCwd`，会在角色 home 与项目目录不同时替换 MCP runtime，撤销仍显示中的旧视图交互并关闭其资源服务。`030-mcp-app-session-workspace.cjs` 仅将手动准备接至模型已有的 ingress workspace resolver，并把持久工作目录事实纳入准备 fingerprint；不改变授权、租约、取消或释放语义。宿主不能通过 App 参数自选目录或替换会话 owner。复现和验收见 [draw.io 当前画布](../../plugins/extensions/drawio/current-canvas.md#6-必须通过的验证)；较早版本的通过记录不替代[本版验证](../../openclaw-upgrades/v2026.12.6/validation.md)。
 
-在同一原生会话内切换模型时，如果前后都使用同一个仍有效的 OpenClaw MCP 运行时，
+OpenClaw v2026.12.6 由原生运行时处理模型切换。如果切换前后都使用同一个仍有效的 MCP 运行时，
 手动打开的 App 可继续使用同一视图。已经分享的上下文由下一轮原生模型请求消费一次，
 文件入口继续使用原视图获准的文件，文件写入仍受仓库工作目录和版本检验约束。
 正在等待的工具审批和文件写入绑定其发起时的模型选择，切换后须由用户发起新操作。
@@ -580,7 +580,7 @@ MCP Apps 不保留精确取消/展示回收的生命周期补丁；当前编号 
 
 ## 当前验证边界
 
-当前锁定运行时的重新验证与未验收项见[本版验证记录](../../openclaw-upgrades/v2026.10.7/validation.md)。
+当前锁定运行时的重新验证与未验收项见[本版验证记录](../../openclaw-upgrades/v2026.12.6/validation.md)。
 首页创建使用默认目录 resolver、只读 preflight 和精确会话身份；相应回归验证中文目录、
 开发/生产路径选择、已有内容保留、自选目录不自动创建及异步顺序。
 这些检查不替代真实首页应用打开、模型任务或最终安装包验收。

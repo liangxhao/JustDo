@@ -9,7 +9,7 @@
 执行恢复优先核对[重试缺口验收](streaming-and-execution.md#重试缺口验收)，覆盖普通桌面、
 排队、子任务抽屉和模型传输的不同结果。
 
-当前仓库基线为 `openclaw@2026.10.7`；后续升级以 `package.json.openclaw.version`
+当前仓库基线为 `openclaw@2026.12.6`；后续升级以 `package.json.openclaw.version`
 为准。源包 integrity 以目标版本补丁目录的 `source-lock.json` 为准，逐补丁能力、
 上游证据、依赖与删除条件以该目录 `README.md` 为唯一总账。本文不固定补丁数量，
 也不把历史版本验收结果当作目标版本的通过记录。
@@ -109,7 +109,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 关闭视图停止本地交互和续租，视图及临时授权在剩余租约到期后回收。
 完整契约见 [MCP Apps 宿主](../features/chat/mcp-apps.md#公开生命周期能力的边界)。
 
-- [ ] 下一次升级 OpenClaw 时删除 [039 跨模型视图补丁](../../scripts/patches/v2026.10.7/README.md#039-retained-mcp-app-view-after-a-model-change)。
+- [ ] v2026.12.6 已退役 039。后续升级按原生模型切换契约复验。
       普通模型切换只更新当前会话，默认模型通过显式设置更新。用目标版本验证原 App 视图继续交互、
       已准备的上下文由新模型消费一次，并单独记录默认模型热更新后的视图行为。
 - [ ] 重读目标版本 WS 派发、App view/disposer、SDK 与方法描述，核对公开续租、精确
@@ -141,7 +141,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       工具状态不能取代整轮失败原因，错误后已有部分输出继续保留。
 - [ ] 验证工具 `progressText` 与 partial result 分开更新，终态接管后清除临时进度；
       迟到 partial 不回退进度，input/result 补全不丢失。禁止为每个进度帧轮询历史。
-- [ ] 对照 Tool Search 的核心 `tool_call` 包装及 Code Mode 嵌套记录。`exec({code})`
+- [ ] 对照 Tool Search 的核心 `dispatch_action` 包装及 Code Mode 嵌套记录。`exec({code})`
       展示原生标题与代码，普通 `exec({command})` 保持 shell 含义；`wait`、嵌套调用和
       取消使用原生事件，不增加第二套等待执行器或结果缓存。
 - [ ] 区分 `chat.final` 的显示收敛、attempt 完成、Stop ACK 与真正 whole-run
@@ -256,7 +256,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       交付引用形成；工具 Write 参数、任意触及文件和用户附件不冒充助手交付。
       核对 artifact ID、附件身份、message seq、managed-media 伴生关联与截断补全。
 - [ ] 来源使用当前已加载的用户附件/文件引用，以及成功且具有原生 externalContent
-      归属的 `web_search/web_fetch` 结果；覆盖真实 `tool_call` 与 Code Mode 嵌套结果。
+      归属的 `web_search/web_fetch` 结果；覆盖真实 `dispatch_action` 与 Code Mode 嵌套结果。
       不调用不存在的 `sources.list`，不采纳普通助手链接或任意 custom JSON。
 - [ ] 输出与来源去重不跨消息猜路径；仅在去重身份中忽略网页 fragment，实际打开保留
       锚点。按需复用文件/图片/浏览器预览，不调用下载来制造副本，不在 metadata 复制 base64。
@@ -538,7 +538,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 ### 9.4 Tool Search 结果交付
 
 - [ ] 每次升级都核对 `tool_search` 的单次结果、批量结果、外部内容封装和截断标记，
-      确认候选 `details` 的字段、原生顺序、裁剪行为及 `tool_describe` / `tool_call` 对精确 ID 的解析。
+      确认候选 `details` 的字段、原生顺序、裁剪行为及 `tool_describe` / `dispatch_action` 对精确 ID 的解析。
       对照目标 SDK 的 `registerAgentToolResultMiddleware` 和两道原生工具结果预算。
       用 `model_call_started` 和 `before_tool_call` 验证会话、运行、尝试 span、工具调用 ID 的关联。
       同一运行回退到其他模型时，旧尝试的预算不能影响当前结果。缺少当前预算时，完整结果最多做无损重排。
@@ -724,7 +724,7 @@ npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/t
 
 ## 13. 本地 OpenAI 完整源码替换
 
-`plugins/extensions/openai` 以原生 OpenAI 的 v2026.10.7 源码为起点，包含
+`plugins/extensions/openai` 以原生 OpenAI 的 v2026.12.6 源码为起点，包含
 MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-256；
 它描述上游基线，不要求已修改的本地文件等于原始 hash。测试辅助源码不发布。
 本地依赖使用独立 `package-lock.json`，不引用上游 `workspace:*` 开发依赖。
@@ -764,27 +764,27 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 
 ## 14. 运行时补丁与宿主接缝复核
 
-逐项读取[当前版本总账](../../scripts/patches/v2026.10.7/README.md)和 transformer，
+逐项读取[当前版本总账](../../scripts/patches/v2026.12.6/README.md)和 transformer，
 升级后将链接更新为目标版本总账。下表按集成风险组织验证，不替代逐补丁删除条件。
 
 应用插件另外核对公开 `registerGatewayMethod`、lifecycle、`gateway-method-runtime` 和配置管理 API。用注册收据与源码摘要核对已批准代码、受管进程及当前注册，执行字节需要独立证据。保留原生 caller、instance、session incarnation/generation 与提交围栏。同包热启停复用原 Gateway，Native 改包先确认旧进程退出。
 
 | 接缝（当前编号）                                   | 目标版本必须验证的重点                                                                                                                                                           |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 环境/提示/请求（001/002/003/014/053）              | 真实 pip 安装后 import；最终 system prompt transform 不改用户/历史/工具参数；用户发起标记经原生队列归属到实际运行；用途与会话元数据按 053 的入口回放核对 |
+| 环境/提示/请求（001/002/003/053）              | 真实 pip 安装后 import；最终 system prompt transform 不改用户/历史/工具参数；用户发起标记经原生队列归属到实际运行；用途与会话元数据按 053 的入口回放核对 |
 | 网页抓取代理（054）                                | 目标原包提供等价的异步逐跳选路和原生目标校验后，按[浏览器场景](#10-浏览器模式chrome-扩展与人工介入)验证并退役 |
-| 会话/恢复/显示（006/007/008/011/012/015/018）      | 原生主会话自动恢复、paused Goal 显式继续、provider-safe replay、授权媒体、reset 显示历史、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份         |
+| 会话/恢复/显示（008/011/012/015）          | 原生主会话自动恢复、paused Goal 显式继续、原生回放过滤展示块、授权媒体、reset 显示历史、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份         |
 | 离线插件（009/010）                                | 断网 catalog 与配置同步不偷偷安装/下载缺失插件，显式安装仍走原生流程；新 inventory/capture 生命周期不破坏保护                                                                    |
-| 沙盒/凭据/定时任务（013/016/017）                  | MXC external skills 只读物化及越界拒绝，cron 权限/工作区持久映射，Windows servicing launcher 的身份、ACL、凭据与清理                                                             |
+| 沙盒/凭据/定时任务（013/016）                  | MXC external skills 只读物化及越界拒绝，cron 权限/工作区持久映射，Windows 随包 Node 的路径、ACL、凭据与清理                                                             |
 | owned execution（019）                             | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
-| 共享终端（020/021）                                | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；欢迎文字只影响展示，删除候选需单独说明用户影响                                               |
+| 共享终端（020）                                    | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；桌面欢迎语替换需验证首次输出和原生重连回放                                                   |
 | 压缩/转发（022/原生）                              | operation-scoped 状态/取消覆盖准备与清理，自动恢复压缩生命周期；恢复调用者授权后仅退出源 transcript/CLI-history 写入 scope，目标保持自己的写入 claim                             |
 | 上下文与补答（031/043–045/053）                     | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)核对空响应请求级重试和仍保留的执行续跑 |
 | 电脑提示/Windows 恢复（023/024）                   | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
-| SQLite 退休/历史发布（025/027）                    | 非阻塞 checkpoint 保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布成功或失败响应                                                     |
+| SQLite 退休/历史发布（025/原生）                   | 分别验证原生核心库存储和独立扩展库关闭时的写入争用，保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布响应                              |
 | 流式交接（026/028/032/034）                        | attempt 级 finalize admission、消息 scope 与真实完成关联、长参数无正文进度及有界恢复；详见[流式专题](streaming-and-execution.md)                                                 |
 | 格式恢复/Goal（029/031）                           | 同一原生循环按目标版本核对纠正预算和精确整轮结算；Goal 前驱、回交 owner 和累计次数原子准入，未知发送不重放                                                                       |
-| MCP Apps（030/039/041）                           | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，039 下次升级删除，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                              |
+| MCP Apps（030/041）                           | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，选模复验目标原生契约，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                              |
 | 插件发布（033/040）                               | 同一事务、stage 与精确字节的有界 rename 恢复；在线卸载、停用和更新核对目标 rollback capture、其他 owner 与失败语义，详见[宿主专题](host-and-release.md)                          |
 | ACP、技能与子任务模型（036/037/038/049/050）       | ACP 完成后保留来源工具权利，按会话 cwd 解析技能，子任务模型校验使用有效插件清单；049/050 按[宿主专题](host-and-release.md)用目标原包核对等价能力 |
 | 子任务结算（042）                                  | 按[子任务结算补丁退役](#142-子任务结算补丁退役)验收结算派发 |
@@ -804,12 +804,12 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 升级时先回放目标原包，再按目标补丁集重建并复验，将逐项结论记录在目标版本补丁总账。
 从真实入口分别计数普通聊天、压缩摘要及隔离总结请求，并按精确运行身份核对原生整轮结果。
 
-- [ ] **043 升级后移除。** 前缀摘要空答沿用请求级重试，耗尽时接受原生压缩结果。
+- [ ] **043 原生前缀摘要。** 前缀摘要空答沿用请求级重试，耗尽时接受原生压缩结果。
       用正常摘要验收原请求和工具配对的保留。
-- [ ] **044 上游等价后移除。** 对照目标原包的预算预检与压缩维护实现，验证软水位
+- [ ] **044 原生上下文预算。** 对照目标原包的预算预检与压缩维护实现，验证软水位
       以下及软水位与硬窗口之间的请求实际到达模型端点，覆盖安全边界上的维护压缩、真正超出完整窗口、
       模型端实际返回上下文超限 HTTP 400，以及已有工具结果保留。
-- [ ] **045 上游等价后移除。** 在目标原包验证已裁剪的持久分支
+- [ ] **045 原生裁剪进展。** 在目标原包验证已裁剪的持久分支
       再次遇到瞬时估算超限时，零条变化转入有界压缩；真实裁剪后沿用当前结果正常继续。
 - [ ] **029/031 格式纠正与准入。** 验证工具 JSON 纠错，以及仅生成推理或 `toolUse` 未形成
       结构化调用且满足原生安全判据时的整轮失败证据。核对 Goal 的原子准入和接收凭据，
@@ -827,7 +827,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 
 ### 14.2 子任务结算补丁退役
 
-在未经修改的目标 npm 包上验证 042 的等价行为，再从目标版本补丁集中移除。
+v2026.12.6 已退役 042。后续升级先用目标原包核对原生结算。
 按删减后的补丁集重建 Gateway 并在最终产物复验，将结论及证据分别记入目标版本补丁总账。
 
 - [ ] **042 回报去重。** 验证已交付且无需续跑的批次及时结清，即使同级任务仍在运行也不会多派发一轮。
@@ -912,7 +912,7 @@ git diff --check
 补丁测试集中在当前锁定版本目录，缺失的关键场景直接补入该版本。复现历史版本验证时，从对应 Git 版本取用测试。
 技能/Code Mode 探针使用隔离状态与本机合成模型；分阶段续验应分别保留前序失败与
 续验结果，不冒充一次全量通过。此类验证不证明真实模型会主动选择技能、正确编排
-Code Mode 或通过 MXC 实机准入；本版专项证据见[升级记录](../openclaw-upgrades/v2026.10.7/README.md)。
+Code Mode 或通过 MXC 实机准入；本版专项证据见[升级记录](../openclaw-upgrades/v2026.12.6/README.md)。
 
 插件还需按目标版本适配并运行 `tests/openclaw/runtime/` 下的实际原生验证：
 `plugin-management.native-smoke.mjs`（安装/更新/启停/卸载）、

@@ -206,7 +206,7 @@ fs.mkdirSync(extractDir, { recursive: true });
   try {
     const nodeRuntimeRoot = await prepareNodeRuntime(targetId, { download: true });
     console.log(`[install-openclaw-runtime] [1/8] Downloading ${npmSpec} from npm...`);
-    runNpm(['pack', npmSpec, '--pack-destination', packDir]);
+    runNpm(['pack', npmSpec, '--pack-destination', packDir, '--loglevel=error']);
 
     const tarball = fs.readdirSync(packDir).find(f => f.endsWith('.tgz'));
     if (!tarball) {

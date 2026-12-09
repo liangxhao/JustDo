@@ -1778,7 +1778,7 @@ export function handleFinal(
     ? retainYieldedActivity(
       this.state.runActivity, payload.runId, payload.yielded,
       payload.yielded
-        ? readRunContinuation(activeTurn, payload.runId, this.state.hello?.server, this.state.runActivity, payload.yielded)
+        ? readRunContinuation(activeTurn, payload.runId, this.state.runActivity, payload.yielded)
         : undefined,
     )
     : null;

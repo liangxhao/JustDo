@@ -285,6 +285,10 @@ export function formatScheduleLabel(schedule: Schedule): string {
     return `${i18nService.t('scheduledTasksScheduleStream')} · ${schedule.command.join(' ')}`;
   }
 
+  if (schedule.kind === 'event') {
+    return `${i18nService.t('scheduledTasksScheduleEvent')} · ${schedule.source}`;
+  }
+
   return `${formatCronExpr(schedule)}${schedule.tz ? ` (${schedule.tz})` : ''}`;
 }
 

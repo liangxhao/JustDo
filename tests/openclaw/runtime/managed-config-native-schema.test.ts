@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { OpenClawConfigSync } from '../../../src/main/openclaw/config/openclawConfigSync';
 import { OPENCLAW_MANAGED_TOOL_DENY } from '../../../src/main/openclaw/config/policies/executionPolicyProjection';
@@ -21,8 +21,9 @@ import { BuiltinModelSyncReason } from '../../../src/shared/providers/builtinMod
 import { defaultLocalSpeechExtensionSettings } from '../../../src/shared/speech/localSpeechExtensionSettings';
 import { defaultLocalSpeechSettings } from '../../../src/shared/speech/localSpeechSettings';
 
+const electronFixture = vi.hoisted(() => ({ userData: '' }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => process.cwd(),
-  getPath: () => path.resolve('build/managed-schema-isolated-user-data'),
+  getPath: () => electronFixture.userData,
 } }));
 vi.mock('../../../src/main/openclaw/runtime/launch/electronNodeRuntime', () => ({
   getBuiltinCredentialNodeRuntimeSource: () => ({
@@ -34,7 +35,7 @@ vi.mock('../../../src/main/openclaw/runtime/launch/electronNodeRuntime', () => (
 vi.mock('../../../src/main/plugins/extensions/openclawLocalExtensions', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../src/main/plugins/extensions/openclawLocalExtensions')>();
   const ids = ['browser', 'workboard', 'memory-core', 'code-mode-quickjs', 'openai', 'mxc',
-    'document-extract', 'web-readability', 'tts-local-cli'];
+    'document-extract', 'web-readability', 'tts-local-cli', 'skill-workshop'];
   return { ...actual,
     listBundledOpenClawExtensionIds: () => ids,
     inspectBundledOpenClawExtensions: () => ({ complete: true, ids }),
@@ -57,6 +58,7 @@ const temporary = () => {
   directories.push(directory);
   return directory;
 };
+beforeEach(() => { electronFixture.userData = temporary(); });
 afterEach(() => {
   clearActiveBuiltinModelCredential();
   setStoreGetter(() => null);
@@ -68,12 +70,13 @@ afterEach(() => {
 });
 type Assessment = {
   label: string; schemaSuccess: boolean; schemaIssues: { path: string; keys?: string[] }[];
+  pluginValidation?: { ok: boolean; issues: { path: string; message: string }[] };
   legacyIssues: { path: string; message: string }[];
   reloadPlan?: { changedPaths: string[]; restartGateway: boolean; restartReasons: string[];
     hotReasons: string[]; restartServices: string[]; reloadPlugins: boolean;
     refreshHooksPolicy: boolean; reloadInternalHooks: boolean };
 };
-function assess(cases: { label: string; config: unknown; previousConfig?: unknown }[]): Assessment[] {
+function assess(cases: { label: string; config: unknown; previousConfig?: unknown; validatePlugins?: boolean }[]): Assessment[] {
   const directory = temporary();
   const input = path.join(directory, 'cases.json');
   fs.writeFileSync(input, JSON.stringify(cases));
@@ -91,6 +94,7 @@ function assess(cases: { label: string; config: unknown; previousConfig?: unknow
   expect(parsed.identity.nodeVersion).toBe('v24.22.1');
   return parsed.results;
 }
+const retainedWorkshop = { autonomous: { mode: 'auto' }, maxSkillBytes: 60_000 };
 function retainedConfig(canonicalVoice: boolean) {
   return {
     agents: { ownership: 'explicit', entries: { main: {} } },
@@ -98,8 +102,7 @@ function retainedConfig(canonicalVoice: boolean) {
     transcripts: { enabled: true, autoStart: [
       { providerId: 'discord-voice', guildId: 'guild', channelId: 'voice' },
     ] },
-    skills: { entries: { 'private-skill': { enabled: false } },
-      workshop: { autonomous: { mode: 'auto' }, maxSkillBytes: 60_000 } },
+    skills: { entries: { 'private-skill': { enabled: false } }, workshop: structuredClone(retainedWorkshop) },
     plugins: { entries: { 'agent-team': { enabled: false }, 'swarm-workflow': { enabled: false },
       'stt-local-cli': { enabled: false }, 'tts-local-cli': { enabled: false } } },
     cron: { skipMissedJobs: false },
@@ -142,6 +145,10 @@ nativeTest('agent settings and working directory changes use the native hot-relo
   };
   expect(sync.sync('settings')).toMatchObject({ ok: true, configChanged: true });
   const settingsConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const [previousModel] = previousConfig.models.providers.internal.models;
+  const { supportsReasoningEffort, ...updatedCompat } = previousModel.compat;
+  expect(supportsReasoningEffort).toBe(false);
+  expect(settingsConfig.models.providers.internal.models).toEqual([{ ...previousModel, compat: updatedCompat }]);
   expect(sync.sync('settings')).toMatchObject({ ok: true, configChanged: false });
 
   workingDirectory = path.join(directory, 'other-project');
@@ -154,7 +161,7 @@ nativeTest('agent settings and working directory changes use the native hot-relo
   ]);
   expect(settingsResult.schemaSuccess, JSON.stringify(settingsResult.schemaIssues)).toBe(true);
   expect(settingsResult.reloadPlan).toMatchObject({
-    changedPaths: ['agents.defaults.thinkingDefault'],
+    changedPaths: ['models.providers.internal.models', 'agents.defaults.thinkingDefault'],
     restartGateway: false,
     restartReasons: [],
   });
@@ -237,11 +244,15 @@ nativeTest.each([false, true])('built-in login and logout stay hot-reloadable wi
 
 nativeTest('native schema and load-time validation reject unsupported external workshop and TTS inputs', () => {
   const base = { agents: { ownership: 'explicit', entries: { main: {} } } };
+  const withWorkshop = (config: Record<string, unknown>) => ({ ...base,
+    meta: { migrations: { skillWorkshopPlugin: true } }, plugins: { entries: { 'skill-workshop': { config } } },
+  });
   const cases = [
-    { label: 'current canonical', config: { ...base, tts: { auto: 'off', provider: 'openai',
-      providers: { openai: { speakerVoice: 'current' } } } } },
-    { label: 'approvalPolicy', config: { ...base, skills: { workshop: { approvalPolicy: 'manual' } } } },
-    { label: 'maxPending', config: { ...base, skills: { workshop: { maxPending: 12 } } } },
+    { label: 'current canonical', validatePlugins: true, config: { ...withWorkshop(retainedWorkshop), tts: { auto: 'off',
+      provider: 'openai', providers: { openai: { speakerVoice: 'current' } } } } },
+    { label: 'retired core workshop', config: { ...base, skills: { workshop: retainedWorkshop } } },
+    { label: 'approvalPolicy', validatePlugins: true, config: withWorkshop({ approvalPolicy: 'manual' }) },
+    { label: 'maxPending', validatePlugins: true, config: withWorkshop({ maxPending: 12 }) },
     { label: 'tts.enabled', config: { ...base, tts: { enabled: true } } },
     ...['voice', 'voiceName', 'voiceId'].map(key => ({ label: 'provider.' + key,
       config: { ...base, tts: { providers: { openai: { [key]: 'obsolete' } } } } })),
@@ -250,14 +261,19 @@ nativeTest('native schema and load-time validation reject unsupported external w
     { label: 'tts.prefsPath', config: { ...base, tts: { prefsPath: 'external-preferences.json' } } },
   ];
   const results = assess(cases);
-  expect(results[0]).toMatchObject({ schemaSuccess: true, legacyIssues: [] });
-  for (const result of results.slice(1, 3)) {
-    expect(result.schemaSuccess).toBe(false);
-    expect(result.schemaIssues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: 'skills.workshop', keys: expect.arrayContaining([result.label]) }),
-    ]));
+  expect(results[0]).toMatchObject({ schemaSuccess: true, legacyIssues: [], pluginValidation: { ok: true, issues: [] } });
+  expect(results[1]).toMatchObject({ schemaSuccess: false,
+    schemaIssues: [expect.objectContaining({ path: 'skills', keys: ['workshop'] })] });
+  for (const result of results.slice(2, 4)) {
+    expect(result.schemaSuccess, result.label).toBe(true);
+    expect(result.pluginValidation, result.label).toMatchObject({ ok: false,
+      issues: expect.arrayContaining([expect.objectContaining({
+        path: expect.stringMatching(/^plugins\.entries\.skill-workshop\.config/),
+        message: expect.stringContaining(result.label),
+      })]),
+    });
   }
-  for (const result of results.slice(3, -1)) {
+  for (const result of results.slice(4, -1)) {
     expect(result.schemaSuccess, result.label).toBe(true);
     expect(result.legacyIssues, result.label).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: 'tts', message: expect.stringMatching(/legacy/) }),
@@ -285,12 +301,14 @@ nativeTest('preserving unsupported external fields during synchronization does n
   expect(sync.sync('startup')).toMatchObject({ ok: true });
 
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  expect(config.skills.workshop).toEqual(existing.skills.workshop);
+  expect(config.skills).not.toHaveProperty('workshop');
+  expect(config.plugins.entries['skill-workshop'].config).toEqual(retainedWorkshop);
+  expect(config.meta.migrations.skillWorkshopPlugin).toBe(true);
   expect(config.tts.prefsPath).toBe((existing.tts as Record<string, unknown>).prefsPath);
   const [result] = assess([{ label: 'unsupported external configuration preserved', config }]);
   expect(result.schemaSuccess).toBe(false);
   const rejectedKeys = result.schemaIssues.flatMap(issue => issue.keys ?? []);
-  expect(rejectedKeys).toEqual(expect.arrayContaining(['approvalPolicy', 'maxPending', 'prefsPath']));
+  expect(rejectedKeys).toEqual(['prefsPath']);
 }, 90_000);
 
 nativeTest('full and minimal model projections preserve valid native settings without generating retired TTS keys', () => {
@@ -301,6 +319,9 @@ nativeTest('full and minimal model projections preserve valid native settings wi
       const directory = temporary();
       const configPath = path.join(directory, 'openclaw.json');
       const existing = retainedConfig(canonicalVoice);
+      Object.assign(existing.agents, { defaults: { heartbeat: { every: '0m' } } });
+      Object.assign(existing.agents.entries.main, { heartbeat: { every: '0m' } });
+      Object.assign(existing.plugins.entries['agent-team'], { hooks: { allowPromptInjection: canonicalVoice } });
       fs.writeFileSync(configPath, JSON.stringify(existing));
       if (mode === 'full-login') {
         const now = Math.floor(Date.now() / 1000);
@@ -334,9 +355,14 @@ nativeTest('full and minimal model projections preserve valid native settings wi
       }
       expect(sync.sync(reason), mode).toMatchObject({ ok: true });
       const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      expect(config.skills.workshop, mode).toEqual({ autonomous: { mode: 'auto' }, maxSkillBytes: 60_000 });
+      expect(config.skills, mode).not.toHaveProperty('workshop');
+      expect(config.plugins.entries['skill-workshop'].config, mode).toEqual(retainedWorkshop);
+      expect(config.meta.migrations.skillWorkshopPlugin, mode).toBe(true);
       expect(config.skills.entries['private-skill']).toEqual({ enabled: false });
       expect(config.plugins.entries['agent-team'].enabled).toBe(false);
+      expect(config.plugins.entries['agent-team'].hooks).toEqual({ allowPromptModification: canonicalVoice });
+      expect(config.agents.defaults).not.toHaveProperty('heartbeat');
+      expect(config.agents.entries.main).not.toHaveProperty('heartbeat');
       expect(config.plugins.entries['swarm-workflow'].enabled).toBe(false);
       expect(config.plugins.entries['stt-local-cli'].enabled).toBe(false);
       expect(config.plugins.entries['tts-local-cli'].enabled).toBe(false);
@@ -437,7 +463,8 @@ nativeTest('full and minimal speech projections keep preferences outside valid n
     if (reason === BuiltinModelSyncReason.AuthLogout) {
       expect(sync.sync(BuiltinModelSyncReason.AuthLogin), mode).toMatchObject({ ok: true });
     }
-    expect(sync.sync(reason), mode).toMatchObject({ ok: true });
+    const result = sync.sync(reason);
+    expect(result.ok, `${mode}: ${result.error ?? 'configuration projection'}`).toBe(true);
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     expect(config.tts, mode).not.toHaveProperty('prefsPath');
     expect(config.tts).toMatchObject({ auto: 'off', provider: 'tts-local-cli', persona: 'assistant-speech',

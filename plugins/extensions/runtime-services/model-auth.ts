@@ -150,8 +150,8 @@ function rejectAuth(reason: AuthFailureReason, resolverFailure?: ReturnType<type
   throw new Error(readFailed ? CREDENTIAL_READ_FAILED : REQUEST_PREPARATION_FAILED);
 }
 
-export function replaceBuiltinAuthHeaders(
-  headers: Record<string, string> | undefined,
+export function replaceBuiltinAuthHeaders<HeaderValue extends string | null = string>(
+  headers: Record<string, HeaderValue> | undefined,
   token: string,
   jwt: boolean,
 ) {

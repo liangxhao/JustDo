@@ -56,11 +56,11 @@ const report = { ...identity, manifestSha256: hash(fs.readFileSync(path.join(run
 const sourceId = randomUUID();
 const parentKey = `agent:main:justdo:${sourceId}`;
 function startToolAvailable(input) {
-  return (input.tools ?? []).some(tool => ['swarm_workflow_start', 'tool_call'].includes(tool.function?.name));
+  return (input.tools ?? []).some(tool => ['swarm_workflow_start', 'dispatch_action'].includes(tool.function?.name));
 }
 // Exercise the same selection predicate before starting any native process.
 assert.equal(startToolAvailable({ tools: [{ function: { name: 'swarm_workflow_start' } }] }), true);
-assert.equal(startToolAvailable({ tools: [{ function: { name: 'tool_call' } }] }), true);
+assert.equal(startToolAvailable({ tools: [{ function: { name: 'dispatch_action' } }] }), true);
 assert.equal(startToolAvailable({ tools: [] }), false);
 assert.ok(production.startInstructions('auto', sourceId + ':user').includes(sourceId + ':user'));
 const methods = [];
@@ -122,8 +122,13 @@ const model = createServer(async (incoming, response) => {
     const worker = all.includes('Call swarm_workflow_complete(summary, evidence)') && !intake && !management;
     const verifier = all.includes('Independently inspect every work result') && !intake && !management;
     const planner = all.includes('Return only JSON') && !worker && !verifier && !intake && !management;
-    const lastInput = messages.findLastIndex(message => message.role === 'user' &&
-      /assignedTask|SYNTHETIC_CONTINUE_LITERAL|Submission correction only/.test(textOf(message.content)));
+    const lastInput = messages.findLastIndex(message => {
+      if (message.role !== 'user') return false;
+      const text = textOf(message.content);
+      // Native reminder messages can repeat the human text as conversation data.
+      return !text.startsWith('OpenClaw runtime context:') &&
+        /assignedTask|SYNTHETIC_CONTINUE_LITERAL|Submission correction only/.test(text);
+    });
     const submitted = messages.slice(lastInput + 1).some(message => message.role === 'tool' &&
       textOf(message.content).includes('Submission persisted.'));
     const statusDone = management && messages.slice(managementIndex + 1).some(message =>
@@ -161,9 +166,10 @@ const model = createServer(async (incoming, response) => {
     const answer = planner ? JSON.stringify({ tasks: [{ id: 'inspect', title: 'Inspect synthetic input',
       task: 'SYNTHETIC_READ_ONLY_INSPECTION', deps: [], access: 'read', batch: null }] })
       : management ? 'SYNTHETIC_MAIN_STATUS_COMPLETE' : 'SYNTHETIC_SWARM_REPLY';
+    const deferred = !tools.includes(toolName) && tools.includes('dispatch_action');
     const tool = toolName ? { id: 'workflowcall' + requestNumber, type: 'function', function: {
-      name: tools.includes('tool_call') ? 'tool_call' : toolName,
-      arguments: JSON.stringify(tools.includes('tool_call') ? { id: toolName, args } : args),
+      name: deferred ? 'dispatch_action' : toolName,
+      arguments: JSON.stringify(deferred ? { id: toolName, args } : args),
     } } : undefined;
     const message = tool ? { role: 'assistant', content: null, tool_calls: [tool] } : { role: 'assistant', content: answer };
     if (input.stream) {

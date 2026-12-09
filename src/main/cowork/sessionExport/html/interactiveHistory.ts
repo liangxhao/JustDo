@@ -7,7 +7,7 @@ import {
   readToolEventInvocation,
 } from '../../../../shared/openclaw/messageDomain';
 import { type McpAppDescriptor, mcpAppRecord as record, readMcpAppDescriptor } from '../../../../shared/plugins/mcpApps';
-import { NativeWidgetToolIdentity } from '../../../../shared/plugins/nativeIds';
+import { isNativeToolDispatcherName, NativeWidgetToolIdentity } from '../../../../shared/plugins/nativeIds';
 
 type NativeRecord = Record<string, unknown>;
 
@@ -58,14 +58,18 @@ function widgetFailed(value: NativeRecord | undefined): boolean {
     (value.exitCode !== undefined && value.exitCode !== 0)));
 }
 
-function readWidgetDispatcherResult(payload: NativeRecord | undefined) {
+function readWidgetDispatcherResult(payload: NativeRecord | undefined, toolName: string | undefined) {
   const tool = record(payload?.tool);
   const result = record(payload?.result);
   if (
     tool?.id !== NativeWidgetToolIdentity.catalogId || tool.name !== NativeWidgetToolIdentity.directName ||
     tool.source !== NativeWidgetToolIdentity.catalogSource || !Array.isArray(result?.content)
   ) return;
-  return { result, details: record(result.details), content: result.content as unknown[] };
+  const content = result.content as unknown[];
+  const details = toolName === 'dispatch_action' && result.details === undefined && content.length === 1
+    ? parsePayload(readInitialToolResultText(content), MAX_WIDGET_RESULT_CHARS)
+    : record(result.details);
+  return { result, details, content };
 }
 
 /** Identifies only the native Widget tool's direct and dispatcher invocation shapes. */
@@ -75,7 +79,7 @@ export function readNativeWidgetHistoryInvocation(
 ): NativeRecord | undefined {
   const args = record(input);
   if (toolName === NativeWidgetToolIdentity.directName) return args ?? {};
-  if (toolName === NativeWidgetToolIdentity.dispatcherName && args?.id === NativeWidgetToolIdentity.catalogId)
+  if (isNativeToolDispatcherName(toolName) && args?.id === NativeWidgetToolIdentity.catalogId)
     return record(args.args) ?? {};
 }
 
@@ -139,7 +143,7 @@ function inspectNativeMcpAppResultEnvelope(
   let businessContent: unknown = result.content;
   let dispatcher: NativeRecord | undefined;
   let dispatchedIdentity: NativeRecord | undefined;
-  if (toolName === NativeWidgetToolIdentity.dispatcherName) {
+  if (isNativeToolDispatcherName(toolName)) {
     dispatcher = record(result.tool);
     const nested = record(result.result);
     dispatchedIdentity = record(dispatcher?.mcp);
@@ -252,7 +256,7 @@ function mcpHistoryResult(
 }
 
 export function isInteractiveHistoryToolName(name: string): boolean {
-  return name === NativeWidgetToolIdentity.directName || name === NativeWidgetToolIdentity.dispatcherName ||
+  return name === NativeWidgetToolIdentity.directName || isNativeToolDispatcherName(name) ||
     mcpToolName.test(name);
 }
 
@@ -305,7 +309,7 @@ export function isNativeMcpDispatcherTransport(
   toolCallId: string | undefined,
   normalized?: ResultEvent,
 ): boolean {
-  if (toolName !== NativeWidgetToolIdentity.dispatcherName || !toolCallId) return false;
+  if (!isNativeToolDispatcherName(toolName) || !toolCallId) return false;
   const source = readInteractiveToolResultRow(value, toolName, toolCallId);
   if (!source) return false;
   const { row } = source;
@@ -359,8 +363,8 @@ export function readNativeInteractiveHistoryResult(
     if (!text) continue;
     const payload = parsePayload(text, MAX_MCP_RESULT_CHARS);
     if (!payload) continue;
-    if (toolName === NativeWidgetToolIdentity.dispatcherName && text.length <= MAX_WIDGET_RESULT_CHARS) {
-      const dispatched = readWidgetDispatcherResult(payload);
+    if (isNativeToolDispatcherName(toolName) && text.length <= MAX_WIDGET_RESULT_CHARS) {
+      const dispatched = readWidgetDispatcherResult(payload, toolName);
       if (dispatched && (failed || widgetFailed(payload) || widgetFailed(dispatched.result) || widgetFailed(dispatched.details))) {
         return {
           kind: 'widget', title: readWidgetTitle(dispatched.details), catalogId: NativeWidgetToolIdentity.catalogId, failed: true,
@@ -375,6 +379,27 @@ export function readNativeInteractiveHistoryResult(
     if (!index && !successfulResult) successfulResult = mcpHistoryResult(envelope, envelope.businessContent);
   }
   return history ? mcpHistoryResult(history, content) : successfulResult;
+}
+
+/** The native dispatcher projects the Widget's own content without its catalog envelope. */
+export function readPairedWidgetResultCandidate(
+  value: NativeRecord,
+  toolCallId: string | undefined,
+  event: ResultEvent | undefined,
+): NativeInteractiveHistoryResult | undefined {
+  if (!toolCallId || toolCallId.length > 256 || value.toolName !== 'dispatch_action' ||
+      value.toolCallId !== toolCallId || !readInteractiveToolResultRow(value, 'dispatch_action', toolCallId))
+    return;
+  const content = value.content;
+  if (!Array.isArray(content) || content.length !== 1 || record(content[0])?.type !== 'text') return;
+  const payload = parsePayload(readInitialToolResultText(content), MAX_WIDGET_RESULT_CHARS);
+  const candidate = payload ? widgetHistoryResult(payload, true, content) : undefined;
+  if (!candidate) return;
+  const failed = event?.failed || widgetFailed(value) || widgetFailed(record(value.details)) || widgetFailed(payload) ||
+    normalizeToolTerminalStatus(value.phase ?? value.status, false) === 'cancelled';
+  return failed
+    ? { kind: 'widget', catalogId: NativeWidgetToolIdentity.catalogId, title: candidate.title, failed: true }
+    : candidate;
 }
 
 export function readNativeNestedInteractiveToolPairs(value: unknown): Array<{

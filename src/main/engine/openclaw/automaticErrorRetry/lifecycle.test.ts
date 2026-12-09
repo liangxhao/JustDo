@@ -10,7 +10,7 @@ import type { GatewayClientLike, NativeRunTerminalReceipt } from '../../gateway/
 import { AutomaticErrorRetryCoordinator, type AutomaticErrorRetryLaunchResult,
   type AutomaticErrorRetryWaitReceipt } from './coordinator';
 import { AUTOMATIC_ERROR_RETRY_SETTLEMENT_GRACE_MS, AutomaticErrorRetryLifecycle } from './lifecycle';
-import { REPEATED_TOOL_ERROR_CODE } from './rules';
+import { CONTEXT_OVERFLOW_ERROR_CODE } from './rules';
 
 const event: GoalLifecycleEvent & { phase: 'error'; executionSettled: true } = {
   sessionKey: 'agent:main:justdo:app', sessionId: 'native', lifecycleGeneration: 'generation',
@@ -165,7 +165,7 @@ describe('automatic error retry lifecycle', () => {
     let lifecycle!: AutomaticErrorRetryLifecycle;
     const coordinator = new AutomaticErrorRetryCoordinator({
       retryDelayMs: 0,
-      isCurrent: () => true, readFailureCode: async () => REPEATED_TOOL_ERROR_CODE,
+      isCurrent: () => true, readFailureCode: async () => CONTEXT_OVERFLOW_ERROR_CODE,
       reserveSuccessor: () => true, releaseSuccessor() {}, launchSuccessor: launch,
       onChanged: presentation => lifecycle.onPresentation(presentation),
       onUnclaimedSettled: terminal => lifecycle.onUnclaimedSettled(terminal),

@@ -1318,16 +1318,8 @@ export class OpenClawExtensionImportService {
   }
 
   private async readCatalog(): Promise<ExtensionCatalogProjection> {
-    // Inventory is observational, including notification and Renderer refetches
-    // after a hot toggle. Never recover a disconnected Gateway from this path.
-    const connectedOnly = this.deps.getConnectedGatewayClient !== undefined;
-    const requestGateway = connectedOnly
-      ? this.captureConnectedGateway()?.request
-      : this.deps.requestGateway;
-    if (!requestGateway) {
-      if (connectedOnly) throw new Error(t('extensionCatalogUnavailable'));
-      return () => this.listInstalled();
-    }
+    const requestGateway = this.captureConnectedGateway()?.request;
+    if (!requestGateway) throw new Error(t('extensionCatalogUnavailable'));
     const manager = this.deps.getOpenClawEngineManager();
 
     type PluginCatalogEntry = {
@@ -1348,53 +1340,12 @@ export class OpenClawExtensionImportService {
       category?: string;
       removable?: boolean;
     };
-    let result: {
+    const result = await requestGateway<{
       plugins: PluginCatalogEntry[];
-      diagnostics: unknown[];
       mutationAllowed: boolean;
-    };
-    try {
-      result = await requestGateway('plugins.list', {});
-    } catch (error) {
-      // A partial local inventory would erase bundled cards and publish false
-      // disabled states. Consumers retain their last successful catalog instead.
-      if (connectedOnly) throw error;
-      if (!isGatewayUnavailableError(error)) throw error;
-      return () => this.listInstalled().map(extension => ({
-        ...extension,
-        origin: extension.origin ?? 'local-recovery',
-        removable: !this.deps.getManagedPluginIds?.().includes(extension.id),
-        canToggle: !this.deps.getManagedPluginIds?.().includes(extension.id),
-      }));
-    }
+    }>('plugins.list', {});
     const localExtensions = this.readLocalExtensions();
     const packages = await this.readPackageOwnership(localExtensions);
-    if (
-      !connectedOnly &&
-      localExtensions.some(extension => {
-        const owner = packages.find(owner => owner.ownerId === extension.id);
-        const pluginIds = owner?.pluginIds ?? [extension.id];
-        return pluginIds.some(pluginId => {
-          const gatewayEntry = result.plugins.find(plugin => plugin.id === pluginId);
-          return (
-            !gatewayEntry?.installed ||
-            (extension.version !== undefined &&
-              gatewayEntry.version !== undefined &&
-              extension.version !== gatewayEntry.version)
-          );
-        });
-      })
-    ) {
-      try {
-        await this.requestPluginMutation('plugins.refresh', {});
-        result = await requestGateway('plugins.list', {});
-      } catch (error) {
-        console.warn(
-          '[OpenClawExtensionImportService] Failed to refresh externally changed plugin inventory:',
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-    }
     // Each caller projects current local configuration separately. IPC callers
     // can run this synchronous read after settings application or rollback;
     // mutation notifications already holding that queue project directly.

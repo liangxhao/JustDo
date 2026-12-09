@@ -27,8 +27,8 @@ async function inspectManagedPluginRelocation(cfg) {
   const listNpmRoots = await native('pluginNpmRoots', 'listManagedPluginNpmRootsSync');
   const listNpmPackages = await native('pluginPeerLinks', 'listNpmPackageDirs');
   const hostDependency = await native('pluginPeerLinks', 'resolveOpenClawHostDependency');
-  const readPackage = await native('pluginPackageMetadata', 'readRootJsonObjectSync');
-  const readRecords = await native('pluginRecords', 'readPersistedInstalledPluginIndexInstallRecords');
+  const readPackage = await native('pluginPackageMetadata', 'readRootJsonObjectSync$1');
+  const readRecords = await native('pluginRecords', 'readPersistedInstalledPluginIndexInstallRecordsAsync');
   const paths = [];
   const npmPackages = new Set();
   const ownedInstall = (file, kind) => {
@@ -79,7 +79,7 @@ async function inspectManagedPluginRelocation(cfg) {
       }
     }
   }
-  const records = readRecords({ env: process.env, stateDir, artifactPreservingReadOnly: true });
+  const records = await readRecords({ env: process.env, stateDir, artifactPreservingReadOnly: true });
   for (const [location, installs] of [['registry', records], ['config', cfg.plugins?.installs]]) {
     for (const [pluginId, record] of Object.entries(installs ?? {})) {
       if (!record || !['path', 'npm', 'git', 'archive', 'clawhub', 'marketplace'].includes(record.source)) continue;
@@ -146,8 +146,8 @@ async function prepareManagedPluginRelocation(plan, cfg) {
       pluginSamePath(fs.realpathSync.native(link), hostRoot), 'The target OpenClaw peer link was not recreated.');
   }
   const bindings = plan.paths.filter(item => item.location === 'registry');
-  const readRecords = await native('pluginRecords', 'readPersistedInstalledPluginIndexInstallRecords');
-  const installRecords = readRecords({ env: process.env, stateDir, artifactPreservingReadOnly: true });
+  const readRecords = await native('pluginRecords', 'readPersistedInstalledPluginIndexInstallRecordsAsync');
+  const installRecords = await readRecords({ env: process.env, stateDir, artifactPreservingReadOnly: true });
   if (!installRecords) {
     assert.equal(bindings.length, 0, 'The managed install records are missing from the target snapshot.');
     return;

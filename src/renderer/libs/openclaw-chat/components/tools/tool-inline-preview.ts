@@ -1,3 +1,5 @@
+import { isNativeToolDispatcherName } from '@shared/plugins/nativeIds';
+
 import type { ToolItem } from '../../model/chat-transcript-state';
 import {
   EDIT_NEW_TEXT_FIELDS,
@@ -81,7 +83,7 @@ export function projectToolInlinePreview(tool: ToolItem): ToolInlinePreview | nu
   const coreName = typeof envelope?.id === 'string'
     ? /^openclaw:core:(exec|edit|write)$/.exec(envelope.id)?.[1]
     : undefined;
-  const wrapped = coreName !== undefined && (name === 'tool_call' || name === coreName);
+  const wrapped = coreName !== undefined && (isNativeToolDispatcherName(name) || name === coreName);
   const nativeTool = wrapped ? { ...tool, name: coreName, input: envelope?.args } : tool;
 
   if (nativeTool.name.toLowerCase() === 'exec') {
@@ -111,12 +113,12 @@ export function projectToolInlinePreview(tool: ToolItem): ToolInlinePreview | nu
   if (files) {
     const rawInputPath = typeof tool.input === 'string'
       ? undefined
-      : name === 'tool_call' ? ['args', 'input'] : ['input'];
+      : isNativeToolDispatcherName(name) ? ['args', 'input'] : ['input'];
     return { kind: 'patch', files, rawInputPath };
   }
   if (fileToolIdentity(nativeTool).name !== 'write') return null;
   const file = fileToolCode(nativeTool, false);
-  const nested = wrapped || nativeTool.name.toLowerCase() === 'tool_call';
+  const nested = wrapped || isNativeToolDispatcherName(nativeTool.name.toLowerCase());
   return {
     kind: 'write', text: file?.text, path: file?.path,
     rawInputPath: file ? (nested ? ['args', 'content'] : ['content']) : undefined,

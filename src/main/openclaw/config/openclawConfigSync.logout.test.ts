@@ -61,6 +61,7 @@ vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal
   const bundledIds = [
     'browser',
     'workboard',
+    'skill-workshop',
     'memory-core',
     'code-mode-quickjs',
     'openai',
@@ -1233,7 +1234,7 @@ test.each(['full', 'minimal'])(
       expect(embedded.cyberFailover.mode).toBe('off');
       expect(embedded.projectSettingsPolicy).toBe('sanitize');
       expect(embedded.executionContract).toBe('strict-agentic');
-      expect(embedded.cyberFailover.model).toBe('internal/review');
+      expect(embedded.cyberFailover).not.toHaveProperty('model');
       expect(embedded.cyberFailover.cooloffMs).toBe(1000);
     }
   },
@@ -1480,12 +1481,7 @@ const writeMinimalConfig = (
       mode: localTtsConfig ? 'local' : 'online',
     }),
   } as never);
-  if (reason === BuiltinModelSyncReason.AuthLogout) return sync.sync(reason);
-  return (
-    sync as unknown as {
-      writeMinimalConfig: (path: string, syncReason: string) => OpenClawConfigSyncResult;
-    }
-  ).writeMinimalConfig(configPath, reason);
+  return sync.sync(reason);
 };
 
 test.each(
@@ -1718,6 +1714,70 @@ test.each([true, false])(
     }
   },
 );
+
+test.each([
+  ['root', 'current', true],
+  ['nested', 'current', false],
+  ['root', 'stale root', true],
+  ['nested', 'include edited during staging', false],
+  ['root', 'root edited during include verification', true],
+  ['nested', 'unavailable', true],
+] as const)('uses native proof of cold storage absence at the %s include (%s)', (scope, proof, withModel) => {
+  const source = scope === 'root' ? { $include: 'policy.json' }
+    : { session: { maintenance: { $include: 'policy.json' } } };
+  const fixture = createConfigurationFixture(withModel, 'local', source);
+  const policyFile = path.join(path.dirname(fixture.configPath), 'policy.json');
+  const maintenance = { coldStorage: { afterDays: 47 } };
+  const policy = (value: { coldStorage: { afterDays: number; enabled?: boolean } }) =>
+    JSON.stringify(scope === 'root' ? { session: { maintenance: value } } : value);
+  const policyContent = policy(maintenance);
+  fs.writeFileSync(policyFile, policyContent);
+  const coldStorageDefaultSource = {
+    rootPath: fixture.configPath,
+    rootTarget: fs.realpathSync.native(fixture.configPath),
+    rootSha256: createHash('sha256').update(fs.readFileSync(fixture.configPath, 'utf8')).digest('hex'),
+    includes: [{ file: policyFile, target: fs.realpathSync.native(policyFile),
+      sha256: createHash('sha256').update('present\0').update(policyContent).digest('hex') }],
+  };
+  if (proof === 'stale root') fs.appendFileSync(fixture.configPath, '\n');
+  if (proof === 'include edited during staging') {
+    const restrict = providerSecretFile.restrictCredentialFile;
+    const updated = { coldStorage: { afterDays: 47, enabled: true } };
+    vi.spyOn(providerSecretFile, 'restrictCredentialFile').mockImplementation(file => {
+      restrict(file);
+      if (file.startsWith(`${fixture.configPath}.tmp-`)) fs.writeFileSync(policyFile, policy(updated));
+    });
+  }
+  const updatedRoot = JSON.stringify({ ...source, logging: { level: 'debug' } });
+  if (proof === 'root edited during include verification') {
+    const read = fs.readFileSync;
+    let includeReads = 0;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((file, options) => {
+      const result = read(file, options);
+      if (file === coldStorageDefaultSource.includes[0].target && ++includeReads === 2) {
+        fs.writeFileSync(fixture.configPath, updatedRoot);
+      }
+      return result;
+    }) as typeof fs.readFileSync);
+  }
+
+  const result = fixture.sync.sync('startup', undefined, undefined,
+    proof === 'unavailable' ? undefined : { coldStorageDefaultSource });
+  if (proof === 'root edited during include verification') {
+    expect(result).toMatchObject({ ok: false, error: 'The native configuration changed before publication.' });
+    expect(fs.readFileSync(fixture.configPath, 'utf8')).toBe(updatedRoot);
+    return;
+  }
+  expect(result).toMatchObject({ ok: true });
+
+  const config = fixture.read();
+  const expectedEnabled = proof === 'current' ? false : undefined;
+  expect(config.session?.maintenance?.coldStorage?.enabled).toBe(expectedEnabled);
+  expect(scope === 'root' ? config.$include : config.session?.maintenance?.$include).toBe('policy.json');
+  expect(JSON.parse(fs.readFileSync(policyFile, 'utf8'))).toEqual(JSON.parse(policy(
+    proof === 'include edited during staging' ? { coldStorage: { afterDays: 47, enabled: true } } : maintenance,
+  )));
+});
 
 test('removes stale independent Hook entries from no-model config while retaining webhook settings', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-empty-hook-config-'));
@@ -2164,7 +2224,8 @@ describe('OpenClaw auth logout config sync', () => {
       const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       expect(Boolean(config.models.providers?.['custom-provider'])).toBe(mode === 'full');
       expect(config.meta.migrations.webhookListeners).toBe(true);
-      const migrations = { modelPolicyAllowlist: true, utilityModelSeparation: true, webhookListeners: true };
+      const migrations = { modelPolicyAllowlist: true, utilityModelSeparation: true, webhookListeners: true,
+        skillWorkshopPlugin: true };
       config.meta.migrations = migrations;
       fs.writeFileSync(configPath, JSON.stringify(config));
 
@@ -2314,18 +2375,18 @@ describe('OpenClaw auth logout config sync', () => {
   test.each([
     BuiltinModelSyncReason.ManualRefresh,
     BuiltinModelSyncReason.AuthLogin,
-  ])('forces the managed heartbeat off in the final no-model config for %s', reason => {
+  ])('removes old managed heartbeat fields in the no-model config for %s', reason => {
     const configPath = writeExistingBuiltinConfig();
     const existing = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    existing.agents.defaults.heartbeat = { every: '2h' };
-    existing.agents.entries.main.heartbeat = { every: '2h' };
+    existing.agents.defaults.heartbeat = { every: '0m' };
+    existing.agents.entries.main.heartbeat = { every: '0m' };
     fs.writeFileSync(configPath, JSON.stringify(existing), 'utf8');
 
     expect(writeMinimalConfig(configPath, reason)).toMatchObject({ ok: true });
 
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    expect(config.agents.defaults.heartbeat).toEqual({ every: '0m' });
-    expect(config.agents.entries.main.heartbeat).toEqual({ every: '0m' });
+    expect(config.agents.defaults).not.toHaveProperty('heartbeat');
+    expect(config.agents.entries.main).not.toHaveProperty('heartbeat');
   });
 
   test('writes a fail-closed native sandbox minimal config before model setup', () => {
@@ -2614,6 +2675,7 @@ describe('OpenClaw auth logout config sync', () => {
         mode: 'enforce',
         pruneAfter: '365d',
         maxEntries: 500,
+        coldStorage: { enabled: false },
       },
     });
   });
@@ -3104,13 +3166,14 @@ describe('OpenClaw auth logout config sync', () => {
     const configPath = path.join(directory, 'openclaw.json');
     expect(writeMinimalConfig(configPath, 'startup').ok).toBe(true);
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    expect(config.skills.workshop.autonomous.mode).toBe('off');
-    config.skills.workshop.autonomous.mode = 'auto';
+    expect(config.skills).not.toHaveProperty('workshop');
+    const workshop = config.plugins.entries['skill-workshop'].config;
+    expect(workshop.autonomous.mode).toBe('off');
+    workshop.autonomous.mode = 'auto';
     fs.writeFileSync(configPath, JSON.stringify(config), 'utf8');
     expect(writeMinimalConfig(configPath, BuiltinModelSyncReason.ManualRefresh).ok).toBe(true);
-    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).skills.workshop.autonomous.mode).toBe(
-      'auto',
-    );
+    const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    expect(saved.plugins.entries['skill-workshop'].config.autonomous.mode).toBe('auto');
   });
 
   test.each([undefined, 'off', 'auto', 'propose'])(
@@ -3121,9 +3184,9 @@ describe('OpenClaw auth logout config sync', () => {
       config.skills = { workshop: { autonomous: mode ? { mode } : {} } };
       fs.writeFileSync(configPath, JSON.stringify(config), 'utf8');
       expect(writeMinimalConfig(configPath, BuiltinModelSyncReason.AuthLogout).ok).toBe(true);
-      expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).skills.workshop.autonomous.mode).toBe(
-        mode,
-      );
+      const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      expect(saved.skills).not.toHaveProperty('workshop');
+      expect(saved.plugins.entries['skill-workshop'].config.autonomous.mode).toBe(mode ?? 'off');
     },
   );
 
@@ -3144,6 +3207,7 @@ describe('OpenClaw auth logout config sync', () => {
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     expect([...config.plugins.allow].sort()).toEqual([
       'justdo-skill-only-example',
+      'skill-workshop',
       'workboard',
       'agent-team',
       'smart-canvas',
@@ -3340,7 +3404,8 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.agents.defaults.model).toBeUndefined();
     expect(config.agents.entries.main.model).toBeUndefined();
     expect(config.agents.entries.worker.model).toBeUndefined();
-    expect(config.gateway).toEqual({ mode: 'local', bind: 'loopback', customSetting: 'keep-me', controlUi: { enabled: false, allowExternalEmbedUrls: true } });
+    expect(config.gateway).toEqual({ mode: 'local', bind: 'loopback', customSetting: 'keep-me',
+      controlUi: { allowExternalEmbedUrls: true, enabled: false, experimental: { customPlugins: false } } });
     expect(config.customFeature).toEqual({ enabled: true });
   });
 
@@ -3669,7 +3734,8 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.agents.defaults).not.toHaveProperty('thinkingDefault');
     expect(config.agents.defaults.compaction.memoryFlush).toEqual({ enabled: false });
     expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000, recentTurnsPreserve: 1 });
-    expect(config.gateway).toEqual({ mode: 'local', bind: 'loopback', customSetting: 'keep-me', controlUi: { enabled: false, allowExternalEmbedUrls: true } });
+    expect(config.gateway).toEqual({ mode: 'local', bind: 'loopback', customSetting: 'keep-me',
+      controlUi: { allowExternalEmbedUrls: true, enabled: false, experimental: { customPlugins: false } } });
     expect(config.customFeature).toEqual({ enabled: true });
 
     // Ordinary sync establishes the steady-state config. Adding another

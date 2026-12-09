@@ -5,7 +5,7 @@ import { StartupCompatibilityErrorCode } from '../../../shared/app/startup/versi
 import relocationContract from '../../storage/relocationNativeContract.json';
 import { decodeRelocationNativeFailure, NATIVE_RELOCATION_FAILURE_DETAILS } from '../../storage/relocationNativeFailure';
 import { NATIVE_RELOCATION_PLUGINS } from '../../storage/relocationNativePlugins';
-import type { NativeRelocationPluginPlan } from '../../storage/relocationNativeRuntime';
+import type { NativeRelocationTargetPlan } from '../../storage/relocationNativeRuntime';
 import contract from './nativeDatabaseContract.json';
 import { nativeDatabaseEnvironment } from './nativeDatabaseEnvironment';
 import {
@@ -73,7 +73,7 @@ export class NativeDatabaseUpgradeRuntime {
     admit?: typeof admitNativeDatabaseRuntime;
     readDeliveryIdentity?: typeof readNativeDatabaseDeliveryIdentity;
     spawn?: typeof spawn;
-    relocationPlugins?: NativeRelocationPluginPlan;
+    relocationPlan?: NativeRelocationTargetPlan;
     relocationFailureRoot?: string;
     terminate?: (child: ChildProcess) => Promise<void>;
     inspectTimeoutMs?: number;
@@ -156,26 +156,26 @@ export class NativeDatabaseUpgradeRuntime {
     const identity = await this.admitted();
     if (this.stopped || !this.deps.gatewayStopped())
       throw new Error('Native database startup admission changed.');
-    const relocationPlugins = operation === 'prepare' ? this.deps.relocationPlugins : undefined;
+    const relocationPlan = operation === 'prepare' ? this.deps.relocationPlan : undefined;
     const relocationFailureRoot = operation === 'prepare' ? this.deps.relocationFailureRoot : undefined;
     const input = { runtimeRoot: identity.runtimeRoot, stateDir: this.deps.stateDir,
       configPath: this.deps.configPath, identity, operation,
-      contract: relocationPlugins ? { ...contract, modules: { ...contract.modules, ...relocationContract.modules } } : contract,
-      ...(relocationPlugins ? { relocationPlugins } : {}),
+      contract: relocationPlan ? { ...contract, modules: { ...contract.modules, ...relocationContract.modules } } : contract,
+      ...(relocationPlan ? { relocationPlan } : {}),
       ...(relocationFailureRoot ? { relocationFailureRoot } : {}),
       unsupportedCode: StartupCompatibilityErrorCode.NativeSchemaUnsupported,
       nativeFailureCodes,
       ...(operation !== 'inspect' && this.inventory ? { expectedInventory: this.inventory } : {}) };
     const relocationSource = (relocationFailureRoot ? NATIVE_RELOCATION_FAILURE_DETAILS : '') +
-      (relocationPlugins ? NATIVE_RELOCATION_PLUGINS : '');
+      (relocationPlan?.managedPlugins ? NATIVE_RELOCATION_PLUGINS : '');
     const source = relocationSource
       ? NATIVE_DATABASE_UPGRADE_SOURCE.replace('/* Relocation worker extensions */', () => relocationSource)
       : NATIVE_DATABASE_UPGRADE_SOURCE;
     return await new Promise<NativeDatabaseResult>((resolve, reject) => {
       const child = (this.deps.spawn ?? spawn)(identity.executable,
-        ['--input-type=module', '-e', source, JSON.stringify(input)], {
+        ['--input-type=module', '-'], {
           cwd: identity.runtimeRoot, env: nativeDatabaseEnvironment(process.env, this.deps),
-          windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+          windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
         });
       this.child = child;
       let receipt: NativeDatabaseResult | undefined;
@@ -259,6 +259,12 @@ export class NativeDatabaseUpgradeRuntime {
           reject(new Error('Native database maintenance did not retire with a confirmed result.'));
         else resolve(receipt);
       });
+      child.stdin?.on('error', error => {
+        if (closed) return;
+        failure ??= error;
+        requestAbort();
+      });
+      child.stdin?.end(`const input = JSON.parse(${JSON.stringify(JSON.stringify(input))});\n${source}`);
     });
   }
 

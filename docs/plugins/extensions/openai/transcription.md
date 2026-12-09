@@ -12,7 +12,7 @@
 
 ## 原生会话与宿主责任
 
-使用公开 Talk Gateway 的 gateway-relay、brain=none transcription-only 会话，当前输入为 G711 μ-law / 8 kHz。音频 append 串行发送，partial／final 只属于对应 transcriptionSessionId；宿主另核对窗口、设置和连接代次。正常停止采集后有界等待 final，取消、导航、设备丢失、权限失败或设置变化关闭原会话并丢弃迟到事件，不能自动把转录发成聊天消息。
+使用公开 Talk Gateway 的 gateway-relay、brain=none transcription-only 会话，当前输入为 G711 μ-law / 8 kHz。音频 append 串行发送，partial／final 只属于对应 transcriptionSessionId；宿主另核对窗口、设置和连接代次。正常停止采集后有界等待最后一次 commit 的确认和 final，二者可以先后到达。处理完待结算的转录项后由 provider 关闭连接。取消、导航、设备丢失、权限失败或设置变化关闭原会话并丢弃迟到事件，不能自动把转录发成聊天消息。
 
 provider 的冷注册与运行路径共用同一配置解析合同。保留原生 SDK 的秘密准备、会话和错误归属，不通过应用私有导入、另一套凭据读取器或运行时补丁实现。
 

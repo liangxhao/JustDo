@@ -26,10 +26,8 @@ const BUILD_RECIPE_FILES = [
   '.nvmrc',
   'package.json',
   'package-lock.json',
-  // The native terminal-banner patch consumes this helper and productName.
   // Host compilation, installer policy and final archive assembly do not
   // produce the prepared native runtime and have their own packaging checks.
-  'scripts/packaging/electron-builder-product-metadata.cjs',
   'scripts/openclaw/install-openclaw-runtime.cjs',
   'scripts/openclaw/openclaw-bundled-dependencies.cjs',
   'scripts/openclaw/openclaw-facade-runtime-patch.cjs',
@@ -89,11 +87,13 @@ const BUILD_RECIPE_FILES = [
   'src/main/startup/upgrade/nativeDatabaseUpgradeRuntime.ts',
   'src/shared/app/startup/versionPolicy.ts',
   'src/shared/app/startup/version.ts',
-  'src/main/openclaw/runtime/native-support/plugin-owned-execution.mjs',
-  'src/main/openclaw/runtime/native-support/compaction-lifecycle.mjs',
-  'src/main/openclaw/runtime/native-support/goal-continuation.mjs',
+  'src/main/openclaw/runtime/native-support/plugin-owned-execution-controller.mjs',
+  'src/main/openclaw/runtime/native-support/compaction-operation.mjs',
+  'src/main/openclaw/runtime/native-support/goal-controller-continuation.mjs',
+  'src/main/openclaw/runtime/native-support/final-system-prompt.mjs',
   'src/main/openclaw/runtime/native-support/run-progress.mjs',
   'src/main/openclaw/runtime/native-support/model-transport-bridge.mjs',
+  'src/main/openclaw/runtime/native-support/agent-request-metadata.mjs',
   'src/main/openclaw/runtime/native-support/plugin-directory-publication.mjs',
   'src/main/openclaw/runtime/native-support/web-fetch-browser-route.mjs',
   'plugins/extensions/runtime-services/tool-call-recovery/policy.mjs',
@@ -422,7 +422,7 @@ function hashFileSet(repoRoot, filePaths, projectRuntimePackage = false) {
     if (projectRuntimePackage && relativePath === 'package.json') {
       const pkg = JSON.parse(content.toString('utf8'));
       const projection = Object.fromEntries(
-        ['productName', 'openclaw', 'engines']
+        ['openclaw', 'engines']
           .filter(field => Object.hasOwn(pkg, field)).map(field => [field, pkg[field]]),
       );
       // npm also invokes pre/post hooks for the runtime preparation commands.

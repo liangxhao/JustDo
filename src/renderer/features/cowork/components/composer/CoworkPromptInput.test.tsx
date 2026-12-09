@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { parseBrowserAnnotationPrompt } from '@shared/browser/browserMessageContext';
-import { SessionGoalStatus } from '@shared/cowork/sessionGoal';
+import {
+  GoalExecutionPhase,
+  type GoalExecutionSnapshot,
+  type SessionGoal,
+  SessionGoalStatus,
+} from '@shared/cowork/sessionGoal';
 import type { OpenClawModelsListResult } from '@shared/openclaw/models';
 import { ProviderName } from '@shared/providers/constants';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -1068,6 +1073,203 @@ test('waits for engine readiness and retires previous state failures while resta
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(input.value).toBe('Keep this draft while starting');
   expect(onSubmit).not.toHaveBeenCalled();
+});
+
+test('reads Goal metadata separately and refreshes it for a terminal activity transition', async () => {
+  const sessionId = 'goal-activity';
+  const goal: SessionGoal = {
+    schemaVersion: 1,
+    id: 'goal-1',
+    objective: 'Check the release',
+    status: SessionGoalStatus.Active,
+    createdAt: 1,
+    updatedAt: 1,
+    tokenStart: 0,
+    tokensUsed: 0,
+    continuationTurns: 0,
+  };
+  const getSessionGoal = vi.fn().mockResolvedValue({ success: true, goal });
+  const getGoalExecution = vi.fn().mockRejectedValue(new Error('Unavailable'));
+  const mutateSessionGoal = vi.fn();
+  let notifyGoal!: (event: { sessionId: string }) => void;
+  let notifyExecution!: (snapshot: GoalExecutionSnapshot) => void;
+  vi.stubGlobal('electron', {
+    extensions: {
+      list: vi.fn().mockResolvedValue({ success: true, extensions: [] }),
+      onChanged: () => () => {},
+    },
+    cowork: {
+      getSessionGoal,
+      getGoalExecution,
+      mutateSessionGoal,
+      onSessionGoalChanged: (listener: (event: { sessionId: string }) => void) => {
+        notifyGoal = listener;
+        return () => {};
+      },
+      onGoalExecutionChanged: (listener: (snapshot: GoalExecutionSnapshot) => void) => {
+        notifyExecution = listener;
+        return () => {};
+      },
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  const onGoalPresenceChange = vi.fn();
+  const composer = () => (
+    <Provider store={store}>
+      <CoworkPromptInput
+        sessionId={sessionId}
+        onSubmit={vi.fn()}
+        onStop={vi.fn()}
+        onGoalPresenceChange={onGoalPresenceChange}
+      />
+    </Provider>
+  );
+  const view = render(composer());
+
+  const pause = await screen.findByRole('button', { name: i18nService.t('coworkGoalPause') });
+  expect(pause).toHaveProperty('disabled', true);
+  fireEvent.click(pause);
+  expect(mutateSessionGoal).not.toHaveBeenCalled();
+  expect(getSessionGoal).toHaveBeenCalledOnce();
+  expect(getGoalExecution).toHaveBeenCalledOnce();
+  expect(onGoalPresenceChange).toHaveBeenLastCalledWith(sessionId, true, true, goal.objective);
+
+  const update = (phase: GoalExecutionSnapshot['phase']) =>
+    notifyExecution({ sessionId, goalId: goal.id, phase, continuationCount: 0, updatedAt: 2 });
+  await act(async () => {
+    update(GoalExecutionPhase.Running);
+    update(GoalExecutionPhase.Continuing);
+  });
+  expect(pause).toHaveProperty('disabled', false);
+  expect(getSessionGoal).toHaveBeenCalledOnce();
+  expect(getGoalExecution).toHaveBeenCalledOnce();
+
+  const rehydrated = Promise.withResolvers<{ success: boolean }>();
+  getGoalExecution.mockImplementationOnce(() => rehydrated.promise);
+  desktop.readiness = { ready: false, pending: true, failed: false };
+  view.rerender(composer());
+  desktop.readiness = { ready: true, pending: false, failed: false };
+  view.rerender(composer());
+  await waitFor(() => expect(getGoalExecution).toHaveBeenCalledTimes(2));
+  expect(pause).toHaveProperty('disabled', true);
+  const stop = screen.getByRole('button', { name: i18nService.t('coworkStopTask') });
+  expect(stop).toHaveProperty('disabled', false);
+  await act(async () => {
+    notifyExecution({ sessionId, phase: GoalExecutionPhase.Running, continuationCount: 0, updatedAt: 3 });
+    rehydrated.resolve({ success: true });
+  });
+  expect(screen.getByRole('button', { name: i18nService.t('coworkStopTask') }))
+    .toHaveProperty('disabled', false);
+  expect(screen.queryByRole('button', { name: i18nService.t('coworkSendMessage') })).toBeNull();
+  expect(getSessionGoal).toHaveBeenCalledTimes(2);
+  expect(getGoalExecution).toHaveBeenCalledTimes(2);
+  expect(pause).toHaveProperty('disabled', true);
+  getGoalExecution.mockResolvedValueOnce({ success: true });
+  await act(async () => notifyGoal({ sessionId }));
+  expect(pause).toHaveProperty('disabled', false);
+
+  getSessionGoal.mockResolvedValue({
+    success: true,
+    goal: { ...goal, status: SessionGoalStatus.Complete },
+  });
+  await act(async () => {
+    update(GoalExecutionPhase.AwaitingConfirmation);
+    update(GoalExecutionPhase.AwaitingConfirmation);
+  });
+  expect(getSessionGoal).toHaveBeenCalledTimes(4);
+  expect(getGoalExecution).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('button', { name: i18nService.t('coworkGoalMarkComplete') }))
+    .toHaveProperty('disabled', false);
+});
+
+test('retains Stop and sends ordinary input after a local Goal activity read fails on reconnect', async () => {
+  const sessionId = 'goal-read-after-reconnect';
+  const goal: SessionGoal = {
+    schemaVersion: 1,
+    id: 'bound-goal',
+    objective: 'Check the release',
+    status: SessionGoalStatus.Active,
+    createdAt: 1,
+    updatedAt: 1,
+    tokenStart: 0,
+    tokensUsed: 0,
+    continuationTurns: 0,
+  };
+  const execution: GoalExecutionSnapshot = {
+    sessionId,
+    goalId: goal.id,
+    phase: GoalExecutionPhase.Running,
+    continuationCount: 0,
+    updatedAt: 1,
+  };
+  const rehydrated = Promise.withResolvers<{ success: boolean }>();
+  const getGoalExecution = vi.fn()
+    .mockResolvedValueOnce({ success: true, execution })
+    .mockImplementationOnce(() => rehydrated.promise);
+  vi.stubGlobal('electron', {
+    extensions: {
+      list: vi.fn().mockResolvedValue({ success: true, extensions: [] }),
+      onChanged: () => () => {},
+    },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal }),
+      getGoalExecution,
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  store.dispatch(setAvailableModels([{ id: 'reconnect-model', name: 'Model' }]));
+  const onSubmit = vi.fn();
+  const onStop = vi.fn();
+  const composer = (isStreaming = false) => (
+    <Provider store={store}>
+      <CoworkPromptInput
+        sessionId={sessionId}
+        isStreaming={isStreaming}
+        onSubmit={onSubmit}
+        onStop={onStop}
+      />
+    </Provider>
+  );
+  const view = render(composer());
+  const stopName = i18nService.t('coworkStopTask');
+  const sendName = i18nService.t('coworkSendMessage');
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Continue the conversation' } });
+  await screen.findByRole('button', { name: stopName });
+
+  desktop.readiness = { ready: false, pending: true, failed: false };
+  view.rerender(composer());
+  desktop.readiness = { ready: true, pending: false, failed: false };
+  view.rerender(composer());
+  await waitFor(() => expect(getGoalExecution).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('button', { name: stopName })).toHaveProperty('disabled', false);
+  expect(screen.queryByRole('button', { name: sendName })).toBeNull();
+
+  await act(async () => rehydrated.resolve({ success: false }));
+  expect(screen.getByRole('button', { name: i18nService.t('coworkGoalPause') }))
+    .toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: i18nService.t('coworkSessionStateRetry') }))
+    .toHaveProperty('disabled', false);
+  expect(screen.getByRole('button', { name: sendName })).toHaveProperty('disabled', false);
+  act(() => { store.dispatch(setDraftPrompt({ sessionId, draft: '/goal clear' })); });
+  expect(screen.getByRole('button', { name: sendName })).toHaveProperty('disabled', true);
+  fireEvent.change(input, { target: { value: 'Continue the conversation' } });
+
+  view.rerender(composer(true));
+  expect(screen.getByRole('button', { name: stopName })).toHaveProperty('disabled', false);
+  expect(screen.queryByRole('button', { name: sendName })).toBeNull();
+  view.rerender(composer());
+
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: sendName })));
+  expect(onSubmit).toHaveBeenCalledOnce();
+  expect(onSubmit.mock.calls[0].slice(0, 4))
+    .toEqual(['Continue the conversation', undefined, undefined, false]);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: stopName })));
+  expect(onStop).toHaveBeenCalledOnce();
 });
 
 test('keeps a startup draft editable without submitting or discovering slash commands until explicitly sent', async () => {

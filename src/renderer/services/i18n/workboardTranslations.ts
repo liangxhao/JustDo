@@ -1,6 +1,8 @@
 export const workboardTranslations = {
   zh: {
     workboardCardChanged: '任务已发生变化，请刷新并检查最新结果后再操作。',
+    workboardCardsChanged: '读取时任务看板发生变化，请刷新后重试。',
+    workboardInvalidCards: '运行服务返回的任务列表不完整，请刷新后重试。',
     workboardStopBeforeChanging: '任务已经开始执行，请刷新查看进度；如需调整状态，请先停止执行。',
     workboardMoreSettings: '更多设置',
     workboardColumn_pending: '待执行',
@@ -166,6 +168,8 @@ export const workboardTranslations = {
   en: {
     workboardCardChanged:
       'This task has changed. Refresh and review its latest result before trying again.',
+    workboardCardsChanged: 'The task board changed while loading. Refresh and try again.',
+    workboardInvalidCards: 'The runtime returned an incomplete task list. Refresh and try again.',
     workboardStopBeforeChanging:
       'This task has started. Refresh to see its progress; stop execution before changing its status.',
     workboardMoreSettings: 'More settings',

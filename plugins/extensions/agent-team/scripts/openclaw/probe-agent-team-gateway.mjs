@@ -113,12 +113,16 @@ const toolObservations = [];
 const lifecycleObservations = [];
 const launchObservations = [];
 const teamPromptObservations = [];
+const taskAssistantsToolId = 'openclaw:agent-team:task_assistants';
+const discussionToolId = 'openclaw:agent-team:team_discussion';
 let reviewDeliveryIds = [];
 let reviewerFinishResponse;
 const model = createServer(async (request, response) => {
   let raw = '';
   for await (const chunk of request) raw += chunk;
   const body = JSON.parse(raw);
+  const offeredTools = (body.tools ?? []).map(tool => tool.function?.name);
+  assert.ok(!offeredTools.includes('tool_call'), 'The obsolete dispatcher must not be advertised.');
   modelRequests++;
   const modelContext = body.messages
     .map(message =>
@@ -154,8 +158,9 @@ const model = createServer(async (request, response) => {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   if (modelContext.includes('INDEPENDENT_REVIEW_FIXTURE')) {
     if (!body.messages.some(message => message.role === 'tool')) {
+      assert.ok(offeredTools.includes('dispatch_action'), 'The reviewer must be offered the catalog dispatcher.');
       response.end(
-        `data: ${JSON.stringify({ id: 'review-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'report-review', type: 'function', function: { name: 'tool_call', arguments: JSON.stringify({ id: 'task_assistants', args: { review: { deliveryIds: reviewDeliveryIds, verdict: 'passed' } } }) } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+        `data: ${JSON.stringify({ id: 'review-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'report-review', type: 'function', function: { name: 'dispatch_action', arguments: JSON.stringify({ id: taskAssistantsToolId, args: { review: { deliveryIds: reviewDeliveryIds, verdict: 'passed' } } }) } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
       );
     } else {
       // Let the probe inspect the pending report before the actual native run ends.
@@ -187,14 +192,14 @@ const model = createServer(async (request, response) => {
     const steps = [
       ['read', { path: publishedSkill }],
       ['tool_search', { query: 'task_assistants' }],
-      ['tool_describe', { id: 'task_assistants' }],
-      ['tool_call', { id: 'task_assistants', args: {} }],
+      ['tool_describe', { id: taskAssistantsToolId }],
+      ['dispatch_action', { id: taskAssistantsToolId, args: {} }],
     ];
     if (!promptSendOnly) steps.push(
       [
-        'tool_call',
+        'dispatch_action',
         {
-          id: 'team_discussion',
+          id: discussionToolId,
           args: {
             action: 'create',
             title: 'Organized discussion',
@@ -211,6 +216,7 @@ const model = createServer(async (request, response) => {
     }
     if (results.length < steps.length) {
       const [name, args] = steps[results.length];
+      assert.ok(offeredTools.includes(name), `The organizer must be offered ${name}.`);
       response.end(
         `data: ${JSON.stringify({ id: 'organizer-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: `organize-team-${results.length}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
       );
@@ -229,15 +235,16 @@ const model = createServer(async (request, response) => {
         JSON.stringify(message.tool_calls).includes('Outbound fixture message'),
     );
     if (!hadMessageCall) {
+      assert.ok(offeredTools.includes('dispatch_action'), 'The peer must be offered the catalog dispatcher.');
       response.end(
-        `data: ${JSON.stringify({ id: 'message-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'message-send', type: 'function', function: { name: 'tool_call', arguments: JSON.stringify({ id: 'message', args: { action: 'send', channel: 'agent-team', target: 'message-room', message: 'Outbound fixture message' } }) } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+        `data: ${JSON.stringify({ id: 'message-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'message-send', type: 'function', function: { name: 'dispatch_action', arguments: JSON.stringify({ id: 'openclaw:core:message', args: { action: 'send', channel: 'agent-team', target: 'message-room', message: 'Outbound fixture message' } }) } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
       );
       return;
     }
   }
   const tools = body.messages?.filter(message => message.role === 'tool') ?? [];
   if (!tools.length) {
-    toolObservations.push({ offered: (body.tools ?? []).map(tool => tool.function?.name) });
+    toolObservations.push({ offered: offeredTools });
     response.end(
       `data: ${JSON.stringify({
         id: 'fixture',
@@ -790,7 +797,7 @@ async function runChecks() {
     pathToFileURL(path.join(runtime, 'dist/plugin-sdk/gateway-runtime.js')).href
   );
   assert.equal(typeof GatewayClient, 'function', 'Prepared runtime exposes public GatewayClient');
-  const hello = await new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Fixture handshake timed out')), 15000);
     client = new GatewayClient({
       url: `ws://127.0.0.1:${port}`,
@@ -814,10 +821,10 @@ async function runChecks() {
           void hostHandler(event.payload);
         }
       },
-      onHelloOk: result => {
+      onHelloOk: () => {
         gatewayConnections++;
         clearTimeout(timeout);
-        resolve(result);
+        resolve();
       },
       onConnectError: error => {
         clearTimeout(timeout);
@@ -826,10 +833,11 @@ async function runChecks() {
     });
     client.start();
   });
-  assert.ok(hello.features.methods.includes('teamProbe.run'), 'packaged SDK plugin must register');
   // HELLO precedes completion of Native config activation. Use the same public
   // read-only admission receipt as Main. Do not prewarm skills or models.
   await awaitAppNativeRegistration();
+  assert.ok(appBinding.gatewayMethods.some(({ method }) => method === 'teamProbe.run'),
+    'The admitted Agent Team registration must own the fixture method.');
   if (promptSendOnly) {
     const { hostDb } = await prepareHost();
     try {
@@ -855,8 +863,8 @@ async function runChecks() {
         assert.equal(terminal?.data.phase, 'end', 'ordinary Team prompt must reach its exact native whole-run terminal');
         assert.equal(launchObservations.length, 4);
         assert.ok(launchObservations[0].includes('# Agent team'), 'read must return the published skill');
-        assert.ok(launchObservations[1].includes('task_assistants'), 'search must find the Team tool');
-        assert.ok(launchObservations[2].includes('task_assistants'), 'describe must return the Team tool');
+        assert.ok(launchObservations[1].includes(taskAssistantsToolId), 'search must find the exact Team tool');
+        assert.ok(launchObservations[2].includes(taskAssistantsToolId), 'describe must return the exact Team tool');
         assert.ok(launchObservations[3].includes('available') && launchObservations[3].includes('carol'),
           'the actual Team member tool must return the enabled assistant roster through Main');
         let history;
@@ -870,7 +878,7 @@ async function runChecks() {
         assert.equal(history.sessionInfo?.hasActiveRun, false, 'source dispatcher must finish retiring the settled run');
         assert.equal(history.pendingInputs?.total, 0);
         const results = history.messages.map(row => row.message ?? row).filter(row => row.role === 'toolResult');
-        assert.deepEqual(results.map(row => row.toolName), ['read', 'tool_search', 'tool_describe', 'tool_call']);
+        assert.deepEqual(results.map(row => row.toolName), ['read', 'tool_search', 'tool_describe', 'dispatch_action']);
         assert.ok(results.every(row => row.isError !== true));
       }
       assert.deepEqual(teamPromptObservations, [

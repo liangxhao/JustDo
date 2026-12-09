@@ -6,9 +6,9 @@ import path from 'node:path';
 import { MANAGED_EXECUTION_DESCRIPTOR, type ManagedExecutionDescriptor } from '../sdk/execution';
 
 const EXECUTION_PATCH = {
-  version: '2026.10.7',
-  file: 'scripts/patches/v2026.10.7/019-plugin-owned-execution.cjs',
-  sha256: 'd438a372dbff9838dd75e840f0ea3a648cccabec6042d1bc29bfec7cec70aad1',
+  version: '2026.12.6',
+  file: 'scripts/patches/v2026.12.6/019-plugin-owned-execution.cjs',
+  sha256: '551814704ffdbe3381809b8e0f05cefc4ad2398e9c9270b84c1cb03651c75b21',
 } as const;
 
 interface Environment {

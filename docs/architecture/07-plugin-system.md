@@ -374,9 +374,11 @@ Main 的文件变更串行队列同时覆盖操作后的原生清单查询，供
 技能页的“技能工坊”入口仅在打开后读取主助手（main）的工坊；关闭后不发后台请求。
 `openclaw-workshop` 来源仍展示为助手提炼技能，不走导入目录删除逻辑。
 
-OpenClaw 2026.10.7 的技能变更立即生效；旧 `skills.proposals.*` 虽仍在方法目录中，
-handler 已固定返回退役错误。应用完整采用 `skills.workshop.list/changes/read/archive/restore`，
-不把旧批准/拒绝按钮伪映射为归档/恢复，也不在 Main 建立技能文件、版本或变更账本。
+原生 `skill-workshop` 插件拥有技能文件、版本、变更和后台草稿。应用通过
+`skills.workshop.list/changes/read/archive/restore` 展示和管理当前技能及历史版本。
+直接执行的归档、恢复和技能修改立即生效，`propose` 模式中后台生成的草稿经原生批准后生效。
+`plugins.entries.skill-workshop.config.autonomous.mode` 保留现有设置，产品默认关闭后台学习。
+旧 `skills.proposals.*` 继续返回退役错误。
 
 随包 `skill-creator` 遵循当前 `skill_workshop` 的原生 authoring owner 与实际 schema：
 普通 Workshop 修改立即生效并保留可恢复版本，个人库能力仅在实际提供时按技能 ID、
@@ -584,7 +586,7 @@ CLI 到达超时预算或收到成功文字后可以请求终止，但只有目�
 目标停止后若后续操作失败，不自动恢复该目标的旧运行实例；仍可恢复的其他插件按
 原流程恢复。更新已提交的新包、配置和安装记录遵循原生持久化回执，不因运行激活
 失败撤回；实际激活、停用或删除失败保留原生错误及可重试状态，不能报告为成功。
-对应原生缺口与验证边界见[运行时补丁总账](../../scripts/patches/v2026.10.7/README.md)。
+对应原生缺口与验证边界见[运行时补丁总账](../../scripts/patches/v2026.12.6/README.md)。
 
 扩展普通配置先等待配置 reload ACK，无环境变量变更时再尝试定向 `plugins.reload`；SecretRef 更新先调用 `secrets.reload` 刷新准备快照，失败报告并保留待刷新，不能靠重启掩盖。配置应用与重启协调见[引擎](05-agent-engine.md)；保留原生对活动任务的重启延迟，不能与宿主冷重启竞争。原生不支持热应用的运行时代码及网络策略仍可能需要重启；Windows 文件操作的目录锁恢复保持独立。
 
@@ -618,7 +620,7 @@ RPC。正常发布不增加卷探测或全树比较。网络目录、未知结�
 提交后错误不重试；持续占用耗尽预算后沿原生失败与旧版恢复流程处理。
 
 补丁的
-精确原生边界、产物证明及删除条件见[当前补丁总账的目录发布能力](../../scripts/patches/v2026.10.7/README.md#capability-gaps-and-removal-conditions)。
+精确原生边界、产物证明及删除条件见[补丁总账中的目录发布能力](../../scripts/patches/v2026.12.6/README.md#保留的能力)。
 
 Extension CLI 卸载保留目录锁预检；原生安装／更新改为实际失败后诊断。文件锁均不能触发 Gateway stop/mutate/start；占用者即使是 Gateway，也先报告真实失败，不通过重启、关闭外部程序或重复破坏性命令绕过。只有明确未发送的原生卸载请求允许 CLI 离线恢复；超时、断线或原生关联拒绝不证明未提交。响应丢失时先核对权威清单和本次原安装路径，确认已移除后只收敛运行态；无法确认时提示结果待确认，不重放卸载或通过重启绕过。
 

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  STORAGE_MEDIA_PATH,
   StorageDirectoryCategory,
   type StorageDirectoryCategoryId,
   StorageDirectoryError,
@@ -20,9 +21,9 @@ const PLUGIN_DIRECTORIES = new Set(['extensions', 'skills', 'plugin-data']);
 
 function classify(relativePath: string): StorageDirectoryCategoryId {
   const [name, state, directory] = relativePath.split(path.sep);
-  if (name === 'openclaw') {
-    if (state === 'state') {
-      if (directory === 'media') return StorageDirectoryCategory.Media;
+  if (name === STORAGE_MEDIA_PATH[0]) {
+    if (state === STORAGE_MEDIA_PATH[1]) {
+      if (directory === STORAGE_MEDIA_PATH[2]) return StorageDirectoryCategory.Media;
       if (PLUGIN_DIRECTORIES.has(directory)) return StorageDirectoryCategory.Plugins;
     }
     return StorageDirectoryCategory.Native;

@@ -14,7 +14,7 @@ import {
 import { isNativeFailedRunMessage, projectProviderFailureText } from '../../../../shared/openclaw/runFailureDisplay';
 import { compactToolDisplayText, resolveToolDisplay, toolDisplayTarget } from '../../../../shared/openclaw/toolDisplay';
 import { isExecToolCall } from '../../../../shared/openclaw/toolResultDisplay';
-import { OpenClawToolName } from '../../../../shared/plugins/nativeIds';
+import { isNativeToolDispatcherName, OpenClawToolName } from '../../../../shared/plugins/nativeIds';
 import { isGatewayInjectedModelRef, readModelRef } from '../../../../shared/providers/modelRef';
 import { resolveToolArguments } from '../messages';
 import { readSessionExportAppReference } from './appReference';
@@ -44,6 +44,7 @@ import {
   type NativeInteractiveHistoryResult,
   readNativeInteractiveHistoryResult,
   readNativeNestedInteractiveToolPairs,
+  readPairedWidgetResultCandidate,
 } from './interactiveHistory';
 import { renderSessionExportMarkdown, renderSessionExportMarkdownWithDiagrams } from './markdown';
 import {
@@ -301,6 +302,7 @@ async function renderTool(
     const surfaceCall = readSurfaceCall(name, inputValue);
     if (surfaceCall?.kind === 'widget') return {
       kind: 'tool', phase: 'call', id, runId, title, body: '', surfaceCall,
+      ...(id && value.id === id && value.name === 'dispatch_action' ? { nativeWidgetDispatch: true } : {}),
       parameterChars: toolText(surfaceCall.parameters).length + (surfaceCall.svgPreview?.length ?? 0) +
         (surfaceCall.htmlSource?.length ?? 0),
     };
@@ -314,7 +316,7 @@ async function renderTool(
       ? ''
       : toolText(displayInput);
     const codeModeInput = name.toLowerCase() === 'exec' ? displayRecord
-      : name.toLowerCase() === 'tool_call' && displayRecord?.id === 'openclaw:core:exec' ? record(displayRecord.args) : undefined;
+      : isNativeToolDispatcherName(name.toLowerCase()) && displayRecord?.id === 'openclaw:core:exec' ? record(displayRecord.args) : undefined;
     const summary = compactToolDisplayText(text(displayRecord?.title)) ||
       (typeof codeModeInput?.code === 'string' ? labels.codeMode : toolDisplayTarget(name, displayInput)) ||
       compactToolDisplayText(input);
@@ -328,6 +330,7 @@ async function renderTool(
   const normalized = !recordedSurface && id && isInteractiveHistoryToolName(name)
     ? normalizeToolEvent(value, name) : undefined;
   const surface = recordedSurface ?? readNativeInteractiveHistoryResult(value, name, id, normalized);
+  const pairedWidget = surface ? undefined : readPairedWidgetResultCandidate(value, id, normalized);
   const content = surface
     ? surface.failed || surface.reference ? [] : [...records(surface.businessContent), ...records(value.content)]
     : records(value.content ?? record(value.result)?.content);
@@ -362,6 +365,14 @@ async function renderTool(
       surfaceResult, surfaceOutput: projectSurfaceOutput(businessContent),
     };
   }
+  if (pairedWidget) {
+    const { businessContent, failed, ...surfaceResult } = pairedWidget;
+    const status = phase === 'cancelled' ? phase : failed || value.isError === false ? statusFor(failed) : undefined;
+    return {
+      ...tool, body: mediaRows, status,
+      ...(status ? { pairedWidget: { surfaceResult, surfaceOutput: projectSurfaceOutput(businessContent) } } : {}),
+    };
+  }
   const projectResult = (pairedExec = false): SessionExportToolResultView => {
     if (hideTransport) return { body: mediaRows, status: statusFor(normalized?.failed) };
     const output = readSessionExportToolResult(value, {
@@ -378,7 +389,7 @@ async function renderTool(
       : { status, body: mediaRows };
   };
   // An outer dispatcher result may have the exec identity only on its paired call.
-  const usePairedExec = !hideTransport && id && name === 'tool_call' && inputValue === undefined;
+  const usePairedExec = !hideTransport && id && isNativeToolDispatcherName(name) && inputValue === undefined;
   return {
     ...tool, ...projectResult(),
     ...(usePairedExec ? { pairedExecView: () => projectResult(true) } : {}),

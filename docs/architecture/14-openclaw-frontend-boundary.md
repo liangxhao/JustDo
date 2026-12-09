@@ -66,7 +66,7 @@ Extension 运行在 Gateway 信任域，manifest 和 sidecar 不隔离恶意第�
 
 引入 patch 前必须证明锁定 pristine 包缺少所需行为，且 adapter、配置与公开 API 无法正确实现。补丁需独立交叉评审、精确 anchor、原子写入、当前形态幂等、pristine contract、行为测试和上游移除条件。
 
-历史/部分 marker 必须失败，不做旧修订原地转换。编号只代表当前构建顺序；唯一清单见[当前补丁总账](../../scripts/patches/v2026.10.7/README.md)。上游已有能力升级后要重新判断 owner，不因旧补丁曾实现就继续保留。
+历史/部分 marker 必须失败，不做旧修订原地转换。编号只代表当前构建顺序；唯一清单见[当前补丁总账](../../scripts/patches/v2026.12.6/README.md)。上游已有能力升级后要重新判断 owner，不因旧补丁曾实现就继续保留。
 
 ## 6. 交付前贯通一条链路
 
