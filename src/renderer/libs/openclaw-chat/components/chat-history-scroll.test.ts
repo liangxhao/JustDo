@@ -388,7 +388,8 @@ test('preserves the paused reading position when wheel input fetches a short fol
   await chat.updateComplete;
   await chat.historyRenderComplete;
 
-  expect(loadingStatus.textContent).toContain('已加载更早的消息');
+  expect(controller.state.historyHasMore).toBe(true);
+  expect(loadingStatus.textContent).toContain('已加载一批更早的消息');
   expect(loadingStatus.querySelector('.history-page-loading__spinner')).toBeNull();
   expect(root.querySelector('[data-entry-id="entry-999"]')).toBe(final);
   expect(root.querySelector('.completed-process')).toBe(process);
@@ -529,7 +530,7 @@ test.each([
   expect(status.textContent).toContain('正在加载更早的消息');
 
   current.resolve(await read('chat.history', { offset: 250, limit: 250 }));
-  await vi.waitFor(() => expect(status.textContent).toContain('已加载更早的消息'));
+  await vi.waitFor(() => expect(status.textContent).toContain('已加载一批更早的消息'));
   expect(controller.getLoadedMessages()).toHaveLength(500);
 });
 
