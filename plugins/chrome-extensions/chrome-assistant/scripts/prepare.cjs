@@ -60,6 +60,7 @@ const CONVERSATION_OVERLAY_FILES = [
   'modules/connection-versions.js',
   'modules/app-server-background.js',
   'modules/relay-bootstrap.js',
+  'modules/toolbar-icon.js',
   'modules/conversation-client.js',
   'modules/tab-side-panel.js',
   'modules/web-launch-security.js',
@@ -159,6 +160,7 @@ function applyBackgroundOverlay(value) {
     'import { createPopupMessageHandler } from "./modules/popup-background.js";\n' +
       'import { handleAppServerMessage } from "./modules/app-server-background.js";\n' +
       'import { requestLocalBootstrap } from "./modules/relay-bootstrap.js";\n' +
+      'import { updateToolbarIcon } from "./modules/toolbar-icon.js";\n' +
       'import { initializeTabSidePanel } from "./modules/tab-side-panel.js";\n' +
       'import { createWebLaunchBackground } from "./modules/web-launch-background.js";\n' +
       'import { trustedExtensionPage } from "./modules/web-launch-security.js";\n' +
@@ -168,9 +170,22 @@ function applyBackgroundOverlay(value) {
   );
   result = replaceIntegrationAnchor(
     result,
-    '  error: { text: "!", color: "#B91C1C" },',
-    '  error: { text: "", color: "#000000" },',
-    'hide toolbar error badge',
+    '  on: { text: "ON", color: "#0F9D58" },\n  error: { text: "!", color: "#B91C1C" },',
+    '  on: { text: "", color: "#000000" },\n  error: { text: "", color: "#000000" },',
+    'clear native badge for connected and error states',
+  );
+  result = replaceIntegrationAnchor(
+    result,
+    '  void chrome.action.setBadgeBackgroundColor({ color: cfg.color });',
+    '  void chrome.action.setBadgeBackgroundColor({ color: cfg.color });\n' +
+      '  void updateToolbarIcon(() => relayState === "on");',
+    'render connection state on the toolbar icon',
+  );
+  result = replaceIntegrationAnchor(
+    result,
+    '});\nvoid startAutomation();',
+    '});\nvoid updateToolbarIcon(() => relayState === "on");\nvoid startAutomation();',
+    'initialize the toolbar icon before starting automation',
   );
   result = replaceIntegrationAnchor(
     result,
