@@ -63,6 +63,8 @@ Main 仅接受主窗口主 frame 的类型化请求；拒绝外部来源、采�
 
 automation-permission 控制定时任务变更，session visibility 控制跨会话访问，MXC 控制工具进程隔离。它们各自生效，不因 permissionMode 显示 full 就全部关闭。
 
+模型通过 `automations` 绑定任务与原生会话时，和其他定时任务配置变更一样遵循当前会话的审批模式。
+
 原生 exec/plugin approval 有独立 pending、期限和 decision 集合。Main 验证响应属于有效请求；关弹窗、页面卸载、断线不表示允许。审批已解决、过期和拒绝也不是执行整轮终态。桌面已有命令会话授权按精确命令与环境指纹复用，收到原生会话 reset/new/delete 或显式清理时撤销；普通一轮执行完成不会自动清空该会话的授权。
 
 桌面命令审批根据 Gateway 提供的 `cronExecutionSource` 标记定时任务来源，任务名称可用时同时显示名称。

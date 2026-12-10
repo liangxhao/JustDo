@@ -6,8 +6,6 @@ import type {
   ScheduledTaskManualRunResult,
   ScheduledTaskResultQuery,
   ScheduledTaskResultUpsertedEvent,
-  ScheduledTaskRunEvent,
-  ScheduledTaskStatusEvent,
   ScheduledTaskUnreadCountEvent,
   ScheduledTaskUpdateInput,
 } from '@shared/scheduledTask/types';
@@ -31,7 +29,6 @@ import {
   setTasks,
   setUnreadResultCount,
   updateTask,
-  updateTaskState,
   upsertResult,
 } from '@/features/scheduled-tasks/scheduledTaskSlice';
 import { i18nService } from '@/services/i18n';
@@ -117,26 +114,10 @@ export class ScheduledTaskService {
     const api = window.electron?.scheduledTasks;
     if (!api) return;
 
-    const cleanupStatus = api.onStatusUpdate((event: ScheduledTaskStatusEvent) => {
-      if (event.task && event.task.id === event.taskId) {
-        store.dispatch(updateTask(event.task));
-        return;
-      }
-      store.dispatch(
-        updateTaskState({
-          taskId: event.taskId,
-          taskState: event.state,
-        }),
-      );
+    const cleanupStatus = api.onStatusUpdate(task => {
+      store.dispatch(updateTask(task));
     });
     this.cleanupFns.push(cleanupStatus);
-
-    const cleanupRun = api.onRunUpdate((event: ScheduledTaskRunEvent) => {
-      if (store.getState().scheduledTask.runs[event.run.taskId] !== undefined) {
-        store.dispatch(addOrUpdateRun(event.run));
-      }
-    });
-    this.cleanupFns.push(cleanupRun);
 
     const cleanupResult = api.onResultUpserted((event: ScheduledTaskResultUpsertedEvent) => {
       this.resultsRevision += 1;

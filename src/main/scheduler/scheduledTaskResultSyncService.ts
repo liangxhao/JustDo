@@ -5,7 +5,7 @@ import type {
 } from '../../shared/scheduledTask/types';
 import type { ScheduledTaskResultStore } from '../data/scheduledTaskResultStore';
 import type { ScheduledTaskResultCatchUp } from '../data/scheduledTaskResultStore';
-import type { CronJobService } from './cronJobService';
+import type { CronHistoryTask, CronJobService } from './cronJobService';
 
 export const RESULT_BASELINE_LIMIT = 200;
 export const RESULT_BASELINE_PER_TASK_LIMIT = 20;
@@ -45,24 +45,42 @@ export class ScheduledTaskResultSyncService {
   }
 
   /** Reconciles one finished job without treating it as the authoritative job list. */
-  reconcileFinishedJob(job: ScheduledTask): Promise<void> {
+  reconcileFinishedJob(job: CronHistoryTask, runId?: string): Promise<void> {
     if (this.deleting) {
-      return this.deleting.then(() => this.reconcileFinishedJob(job));
+      return this.deleting.then(() => this.reconcileFinishedJob(job, runId));
     }
     if (this.syncing) {
-      return this.syncing.then(() => this.reconcileFinishedJob(job));
+      return this.syncing
+        .catch((): void => undefined)
+        .then(() => this.reconcileFinishedJob(job, runId));
     }
-    if (!this.deps.resultStore.hasInitializedBaseline()) return Promise.resolve();
-    this.syncing = this.reconcileFinishedJobInternal(job).finally(() => {
+    this.syncing = this.reconcileFinishedJobInternal(job, runId).finally(() => {
       this.syncing = null;
     });
     return this.syncing;
   }
 
-  private async reconcileFinishedJobInternal(job: ScheduledTask): Promise<void> {
-    const completedThrough = this.getCompletedThrough(job.id);
-    await this.reconcileJob(job, completedThrough, false);
-    this.emitUnreadCountIfChanged();
+  private async reconcileFinishedJobInternal(job: CronHistoryTask, runId?: string): Promise<void> {
+    const { resultStore, cronJobService } = this.deps;
+    try {
+      if (resultStore.hasInitializedBaseline()) {
+        await this.reconcileJob(job, this.getCompletedThrough(job.id), false);
+      }
+    } finally {
+      if (runId && !resultStore.getResult(runId) && !resultStore.isResultDeleted(runId)) {
+        const run = await cronJobService.findRun(job.id, runId);
+        if (run) {
+          this.upsertChronologically([
+            {
+              ...run,
+              taskName: job.name,
+              systemManaged: job.management === undefined ? undefined : job.management === 'managed',
+            },
+          ]);
+        }
+      }
+      this.emitUnreadCountIfChanged();
+    }
   }
 
   async deleteResult(
@@ -187,7 +205,7 @@ export class ScheduledTaskResultSyncService {
   }
 
   private async reconcileJob(
-    job: ScheduledTask,
+    job: CronHistoryTask,
     stopAt: number | null,
     restart: boolean,
   ): Promise<void> {
@@ -240,14 +258,15 @@ export class ScheduledTaskResultSyncService {
         });
         if (collected.length >= limit) break;
       }
-      if (page.nextOffset === null || page.runs.length === 0) break;
+      if (page.nextOffset === null) break;
+      if (page.nextOffset <= offset) throw new Error('Invalid cron run history pagination cursor');
       offset = page.nextOffset;
     }
     return collected;
   }
 
   private async fetchForJob(
-    job: ScheduledTask,
+    job: CronHistoryTask,
     stopAt: number | null,
     ignoreKnown: boolean,
   ): Promise<ScheduledTaskRunWithName[]> {
@@ -258,12 +277,8 @@ export class ScheduledTaskResultSyncService {
     let boundaryPassed = !pending;
     let offset = pending?.resumeOffset ?? 0;
     while (true) {
-      const runs = await this.deps.cronJobService.listRuns(job.id, RESULT_PAGE_SIZE, offset);
-      if (!runs.length) {
-        this.catchUps.delete(job.id);
-        break;
-      }
-      for (const run of runs) {
+      const page = await this.deps.cronJobService.listRunsPage(job.id, RESULT_PAGE_SIZE, offset);
+      for (const run of page.runs) {
         const startedAt = Date.parse(run.startedAt);
         if (!boundaryPassed && pending) {
           if (run.id === pending.boundaryRunId) {
@@ -284,7 +299,7 @@ export class ScheduledTaskResultSyncService {
         collected.push({
           ...run,
           taskName: job.name,
-          systemManaged: job.management === 'managed',
+          systemManaged: job.management === undefined ? undefined : job.management === 'managed',
         });
         if (collected.length >= RESULT_RECONCILE_LIMIT) {
           this.catchUps.set(job.id, {
@@ -297,11 +312,12 @@ export class ScheduledTaskResultSyncService {
           return collected;
         }
       }
-      offset += runs.length;
-      if (runs.length < RESULT_PAGE_SIZE) {
+      if (page.nextOffset === null) {
         this.catchUps.delete(job.id);
         break;
       }
+      if (page.nextOffset <= offset) throw new Error('Invalid cron run history pagination cursor');
+      offset = page.nextOffset;
     }
     return collected;
   }
@@ -336,11 +352,12 @@ export class ScheduledTaskResultSyncService {
       (a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt),
     );
     const validRuns = deduplicated.filter(run => {
+      const startedAt = Date.parse(run.startedAt);
       if (this.suppressedRunIds.has(run.id)) return false;
       const valid =
         !!run.id.trim() &&
         !!run.taskId.trim() &&
-        Number.isFinite(Date.parse(run.startedAt)) &&
+        Number.isFinite(startedAt) &&
         (run.finishedAt === null || Number.isFinite(Date.parse(run.finishedAt)));
       if (!valid) {
         console.warn(

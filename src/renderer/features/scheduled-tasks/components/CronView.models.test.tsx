@@ -72,8 +72,7 @@ test('preserves a model outside the catalog, clears it explicitly, and resets on
   save();
   await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
   // Omitted native update fields retain the existing overrides.
-  expect(onSave.mock.calls[0][0].payload).not.toHaveProperty('model');
-  expect(onSave.mock.calls[0][0].payload).not.toHaveProperty('thinking');
+  expect(onSave.mock.calls[0][0]).not.toHaveProperty('payload');
   await waitFor(() =>
     expect(
       (screen.getByText(i18nService.t('cronDialogSaveChanges')) as HTMLButtonElement).disabled,

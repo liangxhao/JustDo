@@ -2399,6 +2399,7 @@ if (agentBridgeArgv) {
     getOpenClawRuntimeAdapter,
     getDatabase: () => getStore().getDatabase(),
     getOpenClawStateDir: () => getOpenClawEngineManager().getStateDir(),
+    getOpenClawRuntimeRoot: () => getOpenClawEngineManager().getRuntimeRoot(),
   });
   registerScheduledTaskHandlers({
     getCronJobService,

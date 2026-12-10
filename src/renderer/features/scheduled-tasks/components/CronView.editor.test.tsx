@@ -56,14 +56,13 @@ test.each([
   'editing only the name leaves native schedule and unexposed overrides untouched: $kind',
   async schedule => {
     const onSave = vi.fn().mockResolvedValue(undefined);
-    render(<CreateEditDialog open job={{ ...job, schedule }} onSave={onSave} onClose={() => {}} />);
+    render(<CreateEditDialog open job={{ ...job, schedule, delivery: { mode: 'announce' } }} onSave={onSave} onClose={() => {}} />);
     fireEvent.change(screen.getByPlaceholderText(t('cronDialogTaskNamePlaceholder')), {
       target: { value: 'Renamed report' },
     });
     save();
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
-    expect(onSave.mock.calls[0][0]).not.toHaveProperty('schedule');
-    expect(onSave.mock.calls[0][0].payload).not.toHaveProperty('thinking');
+    expect(onSave.mock.calls[0][0]).toEqual({ name: 'Renamed report' });
   },
 );
 
@@ -82,7 +81,27 @@ test('advanced options stay folded and new tasks keep native defaults', async ()
   fireEvent.click(screen.getByRole('button', { name: t('cronDialogCreateTitle') }));
   await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
   expect(onSave.mock.calls[0][0].payload).toEqual({ kind: 'agentTurn', message: 'Prepare report' });
+  expect(onSave.mock.calls[0][0].sessionTarget).toBe('isolated');
   expect(onSave.mock.calls[0][0]).not.toHaveProperty('deleteAfterRun');
+});
+
+test('edits an existing system event without changing its main-session target', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  render(
+    <CreateEditDialog
+      open
+      job={{ ...job, sessionTarget: 'main', payload: { kind: 'systemEvent', text: 'Existing reminder' } }}
+      onSave={onSave}
+      onClose={() => {}}
+    />,
+  );
+  fireEvent.change(screen.getByPlaceholderText(t('cronDialogMessagePlaceholder')), {
+    target: { value: 'Updated reminder' },
+  });
+  save();
+  await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
+    payload: { kind: 'systemEvent', text: 'Updated reminder' },
+  }));
 });
 
 test('advanced edits send native reset values without replaying other options', async () => {

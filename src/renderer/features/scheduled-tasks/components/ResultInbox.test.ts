@@ -127,7 +127,7 @@ function renderReceipt(overrides: Partial<ScheduledTaskResult> = {}, tasks: Sche
     taskId: 'report',
     taskName: '早晨简报',
     sessionId: 'native-session',
-    sessionKey: 'native-session-key',
+    sessionKey: 'agent:main:cron:report:run:native-session',
     status: 'success',
     summary: '**今日早报**\n\n- 上海天气晴',
     startedAt: '2026-11-02T02:01:06.000Z',
@@ -329,7 +329,7 @@ test('keeps focus inside details and restores its trigger after Escape, close, o
 test('keeps the eye action dedicated to reading the complete native session', async () => {
   const resolveSession = vi.fn().mockResolvedValue({
     success: true,
-    history: { sessionKey: 'native-session-key', messages: [], unavailableReason: 'not-found' },
+    history: { sessionKey: 'agent:main:cron:report:run:native-session', messages: [], unavailableReason: 'not-found' },
   });
   Object.defineProperty(window, 'electron', {
     configurable: true,
@@ -343,6 +343,25 @@ test('keeps the eye action dedicated to reading the complete native session', as
   expect(scheduledTaskService.markResultRead).toHaveBeenCalledWith('report-run');
   expect(screen.queryByRole('dialog', { name: '运行详情' })).toBeNull();
   expect(screen.getAllByRole('dialog')).toHaveLength(1);
+});
+
+test('shows shared-session receipts and allows marking them read without loading the conversation', () => {
+  const resolveSession = vi.fn();
+  Object.defineProperty(window, 'electron', {
+    configurable: true,
+    value: { scheduledTasks: { resolveSession } },
+  });
+  renderReceipt({ sessionKey: 'agent:main:main', sessionId: 'main-session' });
+
+  expect(screen.getByText('今日早报 上海天气晴')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: i18nService.t('scheduledTasksResultsViewFull') })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '运行详情' }));
+  expect(screen.getByRole('dialog', { name: '运行详情' })).toBeTruthy();
+  expect(scheduledTaskService.markResultRead).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: '标为已读' }));
+  expect(scheduledTaskService.markResultRead).toHaveBeenCalledWith('report-run');
+  expect(resolveSession).not.toHaveBeenCalled();
 });
 
 test('does not reopen details when a removed receipt returns in a later page', () => {

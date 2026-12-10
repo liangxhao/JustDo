@@ -12,7 +12,7 @@ import scheduledTaskReducer, {
   addOrUpdateRun,
   setRuns,
   setTasks,
-  updateTaskState,
+  updateTask,
 } from '@/features/scheduled-tasks/scheduledTaskSlice';
 import { i18nService } from '@/services/i18n';
 
@@ -53,7 +53,7 @@ const completedRun: ScheduledTaskRun = {
   id: 'native-run',
   taskId: task.id,
   sessionId: 'native-session',
-  sessionKey: 'native-session-key',
+  sessionKey: 'agent:main:cron:task-1:run:native-session',
   status: TaskStatus.Success,
   summary: null,
   startedAt: new Date(runningAtMs).toISOString(),
@@ -127,15 +127,15 @@ test('follows native start and finish updates while history remains open', () =>
   expect(screen.getByText(i18nService.t('scheduledTasksNoRuns'))).toBeTruthy();
 
   act(() => {
-    historyStore.dispatch(updateTaskState({ taskId: task.id, taskState: task.state }));
+    historyStore.dispatch(updateTask(task));
   });
   expect(screen.getByText('运行中')).toBeTruthy();
 
   act(() => {
     historyStore.dispatch(
-      updateTaskState({
-        taskId: task.id,
-        taskState: { ...task.state, runningAtMs: null },
+      updateTask({
+        ...task,
+        state: { ...task.state, runningAtMs: null },
       }),
     );
   });

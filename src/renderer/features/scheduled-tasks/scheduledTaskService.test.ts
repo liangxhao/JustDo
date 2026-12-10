@@ -2,8 +2,6 @@ import type {
   ScheduledTask,
   ScheduledTaskResult,
   ScheduledTaskResultUpsertedEvent,
-  ScheduledTaskRunEvent,
-  ScheduledTaskStatusEvent,
 } from '@shared/scheduledTask/types';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
@@ -270,7 +268,6 @@ describe('ScheduledTaskService', () => {
           scheduledTasks: {
             listResults,
             onStatusUpdate: subscribe,
-            onRunUpdate: subscribe,
             onResultUpserted: (callback: typeof onResult) => {
               onResult = callback;
               return () => undefined;
@@ -311,8 +308,8 @@ describe('ScheduledTaskService', () => {
     await expect(service.runManually('task-1')).rejects.toThrow('already running');
   });
 
-  test('only projects live run events into an initialized history cache', () => {
-    let onRun: ((event: ScheduledTaskRunEvent) => void) | undefined;
+  test('only projects persisted result events into an initialized history cache', () => {
+    let onRun: ((event: ScheduledTaskResultUpsertedEvent) => void) | undefined;
     const subscribe = () => () => undefined;
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
@@ -320,11 +317,10 @@ describe('ScheduledTaskService', () => {
         electron: {
           scheduledTasks: {
             onStatusUpdate: subscribe,
-            onRunUpdate: (callback: typeof onRun) => {
+            onResultUpserted: (callback: typeof onRun) => {
               onRun = callback;
               return () => undefined;
             },
-            onResultUpserted: subscribe,
             onUnreadCountChanged: subscribe,
             onRefresh: subscribe,
           },
@@ -347,24 +343,26 @@ describe('ScheduledTaskService', () => {
       error: null,
       deliveryStatus: null,
       deliveryError: null,
+      readAt: null,
+      observedAt: '2026-08-24T00:00:01.000Z',
     };
 
-    onRun?.({ run: liveRun });
+    onRun?.({ result: liveRun, isNewUnread: true });
     expect(store.getState().scheduledTask.runs['live-task']).toBeUndefined();
 
     store.dispatch(setRuns({ taskId: 'live-task', runs: [], hasMore: false, nextOffset: null }));
-    onRun?.({ run: liveRun });
+    onRun?.({ result: liveRun, isNewUnread: true });
     expect(store.getState().scheduledTask.runs['live-task']).toEqual([liveRun]);
   });
 
   test('applies a complete native task snapshot when execution automatically disables a task', () => {
-    let onStatus: ((event: ScheduledTaskStatusEvent) => void) | undefined;
+    let onStatus: ((task: ScheduledTask) => void) | undefined;
     const subscribe = () => () => undefined;
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: { electron: { scheduledTasks: {
         onStatusUpdate: (callback: typeof onStatus) => { onStatus = callback; return () => undefined; },
-        onRunUpdate: subscribe, onResultUpserted: subscribe, onUnreadCountChanged: subscribe, onRefresh: subscribe,
+        onResultUpserted: subscribe, onUnreadCountChanged: subscribe, onRefresh: subscribe,
       } } },
     });
     const service = new ScheduledTaskService();
@@ -375,7 +373,7 @@ describe('ScheduledTaskService', () => {
       enabled: false, configRevision: 'latest',
       state: { ...task.state, autoDisabled: { reason: 'consecutive-failures', atMs: 100, consecutiveErrors: 5 } },
     });
-    onStatus?.({ taskId: task.id, state: changed.state, task: changed });
+    onStatus?.(changed);
     expect(store.getState().scheduledTask.tasks[0]).toEqual(changed);
   });
 

@@ -30,6 +30,7 @@ function createFixture(): {
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   const db = new Database(databasePath);
   db.exec(`
+    CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
     CREATE TABLE task_runs (
       task_id TEXT PRIMARY KEY,
       runtime TEXT NOT NULL,
@@ -180,6 +181,7 @@ test('cleans up the cron run session transcript and matching task records', asyn
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
     clearSessionApprovalGrants,
   });
@@ -214,6 +216,7 @@ test('does not touch the cron task-ledger row when session cleanup fails', async
       }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -234,6 +237,7 @@ test('does not delete a shared non-cron session', async () => {
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -262,6 +266,7 @@ test.each([
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -293,6 +298,7 @@ test('does not delete a replacement session after the run-owned key is reused', 
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -317,6 +323,7 @@ test('deletes history when optional lifecycle binding storage has not been initi
     getGatewayClient: () => null,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -357,6 +364,7 @@ test('deletes only the task-ledger row with matching kind, store, and public run
     getGatewayClient: () => null,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -383,6 +391,7 @@ test('uses a unique same-store legacy row only when the public run id is absent'
     getGatewayClient: () => null,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -411,6 +420,7 @@ test('refuses an ambiguous legacy task-ledger fallback', async () => {
     getGatewayClient: () => null,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -430,6 +440,32 @@ test('refuses an ambiguous legacy task-ledger fallback', async () => {
   fixture.cleanupDatabase.close();
 });
 
+test.each(['cron.defaultStoreKey', 'cron.store'])('deletes only the exact run in the partition selected by %s', async key => {
+  const fixture = createFixture();
+  const storeKey = path.resolve(fixture.stateDir, 'prior location', 'cron', 'jobs.json');
+  const db = new Database(fixture.databasePath);
+  db.prepare('INSERT INTO config_machine_state VALUES (?, ?)').run(key, JSON.stringify(storeKey));
+  db.close();
+  const detail = { kind: 'cron-run', storeKey, runAtMs: 900 };
+  updateTaskRunDetail(fixture, 'ledger-run-1', detail);
+  const service = new OpenClawCronRunCleanupService({
+    getGatewayClient: () => null,
+    ensureGatewayReady: vi.fn(),
+    getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
+    getDatabase: () => fixture.cleanupDatabase,
+  });
+  const result = { ...fixture.result, id: 'cron:task-1:900:internal', sessionKey: null };
+
+  insertTaskRun(fixture, { taskId: 'second-run', runId: 'native-second-run', detail });
+  await service.deleteResultArtifacts(result);
+
+  const verified = new Database(fixture.databasePath, { readonly: true });
+  expect(verified.prepare('SELECT task_id FROM task_runs').all()).toEqual([{ task_id: 'second-run' }]);
+  verified.close();
+  fixture.cleanupDatabase.close();
+});
+
 test('does not use a legacy fallback from a different cron store', async () => {
   const fixture = createFixture();
   updateTaskRunDetail(fixture, 'ledger-run-1', {
@@ -441,6 +477,7 @@ test('does not use a legacy fallback from a different cron store', async () => {
     getGatewayClient: () => null,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -469,6 +506,7 @@ test.each([null, '', 123])(
       getGatewayClient: () => null,
       ensureGatewayReady: vi.fn(),
       getStateDir: () => fixture.stateDir,
+      getRuntimeRoot: () => fixture.stateDir,
       getDatabase: () => fixture.cleanupDatabase,
     });
 
@@ -525,6 +563,7 @@ test('deletes persisted descendants discovered on later session pages before the
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -575,6 +614,7 @@ test('does not delete a child retained only by navigation after control ownershi
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -611,6 +651,7 @@ test('retries a transcript deletion recorded before a partial cleanup failure', 
     getGatewayClient: () => ({ request }) as never,
     ensureGatewayReady: vi.fn(),
     getStateDir: () => fixture.stateDir,
+    getRuntimeRoot: () => fixture.stateDir,
     getDatabase: () => fixture.cleanupDatabase,
   });
 
@@ -659,6 +700,7 @@ test.each(['replacement', 'reparented'])(
       getGatewayClient: () => ({ request }) as never,
       ensureGatewayReady: vi.fn(),
       getStateDir: () => fixture.stateDir,
+      getRuntimeRoot: () => fixture.stateDir,
       getDatabase: () => fixture.cleanupDatabase,
     });
     await expect(service.deleteResultArtifacts(fixture.result)).rejects.toThrow(

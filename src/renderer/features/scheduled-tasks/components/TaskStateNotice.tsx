@@ -8,6 +8,12 @@ import {
   getVisibleDeliveryError,
 } from './runDiagnosticPresentation';
 
+const autoPausedLabels = {
+  'schedule-errors': 'scheduledTasksAutoPausedSchedule',
+  'consecutive-failures': 'scheduledTasksAutoPausedFailures',
+  'account-unavailable': 'scheduledTasksAutoPausedAccount',
+} as const;
+
 export default function TaskStateNotice({
   state,
   enabled,
@@ -37,11 +43,7 @@ export default function TaskStateNotice({
     >
       {automaticallyPaused && (
         <p className="text-amber-700 dark:text-amber-400">
-          {t(
-            automaticallyPaused.reason === 'schedule-errors'
-              ? 'scheduledTasksAutoPausedSchedule'
-              : 'scheduledTasksAutoPausedFailures',
-          )}
+          {t(autoPausedLabels[automaticallyPaused.reason])}
         </p>
       )}
       {reason && (

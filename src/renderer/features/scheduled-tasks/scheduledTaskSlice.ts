@@ -4,7 +4,6 @@ import type {
   ScheduledTask,
   ScheduledTaskResult,
   ScheduledTaskRun,
-  TaskState,
 } from '@shared/scheduledTask/types';
 
 import { loadScheduledTaskResultPreferences } from './scheduledTaskResultPreferences';
@@ -81,12 +80,6 @@ const scheduledTaskSlice = createSlice({
       delete state.runs[action.payload];
       delete state.runsHasMore[action.payload];
       delete state.runsNextOffset[action.payload];
-    },
-    updateTaskState(state, action: PayloadAction<{ taskId: string; taskState: TaskState }>) {
-      const task = state.tasks.find(t => t.id === action.payload.taskId);
-      if (task) {
-        task.state = action.payload.taskState;
-      }
     },
     setRuns(
       state,
@@ -235,7 +228,6 @@ export const {
   addTask,
   updateTask,
   removeTask,
-  updateTaskState,
   setRuns,
   appendRuns,
   addOrUpdateRun,

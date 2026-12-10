@@ -450,8 +450,6 @@ import type {
   ScheduledTaskResultQuery,
   ScheduledTaskResultUpsertedEvent,
   ScheduledTaskRun,
-  ScheduledTaskRunEvent,
-  ScheduledTaskStatusEvent,
   ScheduledTaskUnreadCountEvent,
   ScheduledTaskUpdateInput,
 } from '@shared/scheduledTask/types';
@@ -1704,8 +1702,7 @@ interface IElectronAPI {
       channels?: ScheduledTaskChannelOption[];
       error?: string;
     }>;
-    onStatusUpdate: (callback: (data: ScheduledTaskStatusEvent) => void) => () => void;
-    onRunUpdate: (callback: (data: ScheduledTaskRunEvent) => void) => () => void;
+    onStatusUpdate: (callback: (task: ScheduledTask) => void) => () => void;
     listResults: (query?: ScheduledTaskResultQuery) => Promise<{
       success: boolean;
       page?: ScheduledTaskResultPage;

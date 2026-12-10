@@ -20,6 +20,12 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: getAllWindowsMock },
 }));
 
+function missingJob(jobId: string) {
+  return Object.assign(new Error('Native automation missing'), {
+    details: { code: 'CRON_JOB_NOT_FOUND', jobId },
+  });
+}
+
 describe('mapGatewayRun', () => {
   const baseEntry = {
     ts: 1700000000000,
@@ -51,11 +57,6 @@ describe('mapGatewayRun', () => {
     });
     expect(run.status).toBe(TaskStatus.Error);
     expect(run.error).toBe('something broke');
-  });
-
-  test('maps running action to running', () => {
-    const run = mapGatewayRun({ ...baseEntry, action: 'started' });
-    expect(run.status).toBe(TaskStatus.Running);
   });
 
   test('preserves the native execution status separately from delivery status', () => {
@@ -705,22 +706,24 @@ describe('scheduled task agent assignment', () => {
     });
   });
 
-  test('does not mutate or publish polled tasks while cowork is busy', async () => {
+  test('reconciles polled tasks without writing their native definitions', async () => {
     const onJobsPolled = vi.fn().mockResolvedValue(undefined);
-    const request = vi.fn(async () => ({ jobs: [gatewayJob] }));
+    const request = vi.fn(async (_method: string) => ({ jobs: [gatewayJob] }));
     const service = new CronJobService({
       getGatewayClient: () => ({ request }) as never,
       ensureGatewayReady: vi.fn(),
-      isCoworkBusy: () => true,
       onJobsPolled,
     });
 
     service.startPolling();
-    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('cron.list', expect.any(Object)));
-    service.stopPolling();
-
-    expect(request.mock.calls.filter(([method]) => method === 'cron.update')).toHaveLength(0);
-    expect(onJobsPolled).not.toHaveBeenCalled();
+    try {
+      await vi.waitFor(() =>
+        expect(onJobsPolled).toHaveBeenCalledWith([expect.objectContaining({ id: gatewayJob.id })]),
+      );
+      expect(request.mock.calls.map(([method]) => method)).toEqual(['cron.list']);
+    } finally {
+      service.stopPolling();
+    }
   });
 
   test('reads every cron.list page without mutating task ownership', async () => {
@@ -875,16 +878,9 @@ describe('scheduled task agent assignment', () => {
   });
 
   test('normalizes an update race when the task disappears before cron.update completes', async () => {
-    let getCount = 0;
     const request = vi.fn(async (method: string) => {
-      if (method === 'cron.get') {
-        getCount += 1;
-        if (getCount === 1) return gatewayJob;
-        throw new Error(`unknown cron job id: ${gatewayJob.id}`);
-      }
-      if (method === 'cron.update') {
-        throw new Error('invalid cron.update params: id not found');
-      }
+      if (method === 'cron.get') return gatewayJob;
+      if (method === 'cron.update') throw missingJob(gatewayJob.id);
       throw new Error(`Unexpected method: ${method}`);
     });
     const service = new CronJobService({
@@ -899,7 +895,7 @@ describe('scheduled task agent assignment', () => {
 
   test('treats deleting an already removed task as success', async () => {
     const request = vi.fn(async (method: string) => {
-      if (method === 'cron.get') throw new Error(`unknown cron job id: ${gatewayJob.id}`);
+      if (method === 'cron.get') throw missingJob(gatewayJob.id);
       throw new Error(`Unexpected method: ${method}`);
     });
     const service = new CronJobService({
@@ -912,16 +908,9 @@ describe('scheduled task agent assignment', () => {
   });
 
   test('treats a concurrent removal during cron.remove as success', async () => {
-    let getCount = 0;
     const request = vi.fn(async (method: string) => {
-      if (method === 'cron.get') {
-        getCount += 1;
-        if (getCount === 1) return gatewayJob;
-        throw new Error(`unknown cron job id: ${gatewayJob.id}`);
-      }
-      if (method === 'cron.remove') {
-        throw new Error('invalid cron.remove params: id not found');
-      }
+      if (method === 'cron.get') return { ...gatewayJob, configRevision: 'revision-1' };
+      if (method === 'cron.remove') throw missingJob(gatewayJob.id);
       throw new Error(`Unexpected method: ${method}`);
     });
     const service = new CronJobService({
@@ -930,6 +919,8 @@ describe('scheduled task agent assignment', () => {
     });
 
     await expect(service.removeJob(gatewayJob.id)).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledWith('cron.remove', { id: gatewayJob.id });
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   test('keeps the OpenClaw memory maintenance job protected from task mutations', async () => {
@@ -1031,15 +1022,13 @@ describe('scheduled task agent assignment', () => {
     getAllWindowsMock.mockReturnValue([]);
   });
 
-  test('projects a Gateway run event immediately and reconciles durable results', async () => {
+  test('reads a complete job on a compact Gateway event and requests the exact durable result', async () => {
     const send = vi.fn();
     const onJobFinished = vi.fn().mockResolvedValue(undefined);
     getAllWindowsMock.mockReturnValue([
       { isDestroyed: () => false, webContents: { send } } as never,
     ]);
-    const request = vi.fn(async (method: string) => {
-      throw new Error(`Unexpected method: ${method}`);
-    });
+    const request = vi.fn().mockResolvedValue(gatewayJob);
     const service = new CronJobService({
       getGatewayClient: () => ({ request }) as never,
       ensureGatewayReady: vi.fn(),
@@ -1049,24 +1038,40 @@ describe('scheduled task agent assignment', () => {
     await service.reconcileGatewayChange({
       jobId: gatewayJob.id,
       action: 'finished',
-      job: gatewayJob,
+      job: { id: gatewayJob.id, name: gatewayJob.name, state: {} },
       runId: 'run-1',
       runAtMs: 1_700_000_000_000,
       ts: 1_700_000_001_000,
       status: 'ok',
-      summary: 'done',
     });
 
     expect(send).toHaveBeenCalledWith(
-      IpcChannel.RunUpdate,
-      expect.objectContaining({
-        run: expect.objectContaining({ id: 'run-1', status: TaskStatus.Success }),
-      }),
+      IpcChannel.StatusUpdate,
+      expect.objectContaining({ id: gatewayJob.id, schedule: gatewayJob.schedule }),
     );
-    expect(onJobFinished).toHaveBeenCalledWith(expect.objectContaining({ id: gatewayJob.id }));
-    expect(request).not.toHaveBeenCalled();
+    expect(onJobFinished).toHaveBeenCalledWith(expect.objectContaining({ id: gatewayJob.id }), 'run-1');
+    expect(request).toHaveBeenCalledExactlyOnceWith('cron.get', { id: gatewayJob.id });
     expect(send).not.toHaveBeenCalledWith(IpcChannel.Refresh);
     getAllWindowsMock.mockReturnValue([]);
+  });
+
+  test.each([missingJob('one-time'), new Error('read request timed out')])(
+    'reconciles a finished one-time task when its job read fails with %s', async error => {
+    const request = vi.fn().mockRejectedValue(error);
+    const onJobFinished = vi.fn();
+    const service = new CronJobService({
+      getGatewayClient: () => ({ request }) as never,
+      ensureGatewayReady: vi.fn(),
+      onJobFinished,
+    });
+
+    await service.reconcileGatewayChange({
+      jobId: 'one-time', action: 'finished', job: { name: 'Reminder' }, runId: 'exact-run',
+    });
+
+    expect(onJobFinished).toHaveBeenCalledExactlyOnceWith(
+      { id: 'one-time', name: 'Reminder' }, 'exact-run',
+    );
   });
 
   test('rejects a manual run when the confirmed configuration is stale', async () => {
@@ -1090,19 +1095,20 @@ describe('scheduled task agent assignment', () => {
       { isDestroyed: () => false, webContents: { send } } as never,
     ]);
     const service = new CronJobService({
-      getGatewayClient: () => ({ request: vi.fn() }) as never,
+      getGatewayClient: () => ({ request: vi.fn().mockResolvedValue({
+        ...gatewayJob, state: { runningAtMs: 1_700_000_000_000 },
+      }) }) as never,
       ensureGatewayReady: vi.fn(),
     });
 
     await service.reconcileGatewayChange({
       jobId: gatewayJob.id,
       action: 'started',
-      job: { ...gatewayJob, state: { runningAtMs: 1_700_000_000_000 } },
+      job: { id: gatewayJob.id, state: { runningAtMs: 1_700_000_000_000 } },
       runAtMs: 1_700_000_000_000,
     });
 
     expect(send).toHaveBeenCalledWith(IpcChannel.StatusUpdate, expect.any(Object));
-    expect(send).not.toHaveBeenCalledWith(IpcChannel.RunUpdate, expect.any(Object));
     expect(send).not.toHaveBeenCalledWith(IpcChannel.Refresh);
     getAllWindowsMock.mockReturnValue([]);
   });
@@ -1162,6 +1168,20 @@ describe('native automation configuration and diagnostic projections', () => {
   test.each([
     ['active-hours', { activeHours: { start: '09:00', end: '17:00' } }],
     ['idle-only', { idleOnly: true }],
+  ] as const)('allows ordinary edits without replaying native %s or enabled state', async (feature, fields) => {
+    const nativeJob = { ...job, ...fields, configRevision: 'native-revision' };
+    const request = vi.fn().mockResolvedValue(nativeJob);
+    const service = new CronJobService({ getGatewayClient: () => ({ request }) as never, ensureGatewayReady: vi.fn() });
+
+    await expect(service.updateJob(job.id, { name: 'Rename task', enabled: true })).resolves.toMatchObject({
+      management: 'editable', advancedFeatures: [feature],
+    });
+    expect(request).toHaveBeenLastCalledWith('cron.update', {
+      id: job.id, patch: { name: 'Rename task' }, expectedConfigRevision: 'native-revision',
+    });
+  });
+
+  test.each([
     ['cyber-access-program', { cyberAccessProgram: 'daybreak_blue' }],
     ['advanced-delivery', { delivery: { mode: 'announce', target: 'owner' } }],
     ['advanced-delivery', { delivery: { mode: 'announce', directPolicy: 'block' } }],
@@ -1253,7 +1273,9 @@ describe('native automation configuration and diagnostic projections', () => {
     const send = vi.fn();
     getAllWindowsMock.mockReturnValue([{ isDestroyed: () => false, webContents: { send } } as never]);
     let current = { ...job, enabled: true, configRevision: 'revision-1' };
-    const request = vi.fn().mockImplementation(async () => ({ jobs: [current] }));
+    const request = vi.fn().mockImplementation(async (method: string) =>
+      method === 'cron.get' ? current : { jobs: [current] },
+    );
     const service = new CronJobService({ getGatewayClient: () => ({ request }) as never, ensureGatewayReady: vi.fn() });
     try {
       service.startPolling();
@@ -1262,16 +1284,16 @@ describe('native automation configuration and diagnostic projections', () => {
       current = { ...current, enabled: false, configRevision: 'revision-2' };
       await (service as unknown as { pollOnce: () => Promise<void> }).pollOnce();
       expect(send).toHaveBeenCalledWith(IpcChannel.StatusUpdate, expect.objectContaining({
-        taskId: job.id, task: expect.objectContaining({ enabled: false, configRevision: 'revision-2' }),
+        id: job.id, enabled: false, configRevision: 'revision-2',
       }));
-      await service.reconcileGatewayChange({ jobId: job.id, action: 'finished', job: {
-        ...current, state: { autoDisabled: { reason: 'consecutive-failures', atMs: 20, consecutiveErrors: 5 } },
-      }, status: 'error', runId: 'run-1', runAtMs: 5, ts: 20 });
-      expect(send).toHaveBeenLastCalledWith(IpcChannel.RunUpdate, expect.any(Object));
+      current = { ...current, state: {
+        autoDisabled: { reason: 'account-unavailable', atMs: 20, consecutiveErrors: 5 },
+      } };
+      await service.reconcileGatewayChange({ jobId: job.id, action: 'finished', runId: 'run-1' });
       expect(send).toHaveBeenCalledWith(IpcChannel.StatusUpdate, expect.objectContaining({
-        task: expect.objectContaining({ enabled: false, state: expect.objectContaining({
-          autoDisabled: { reason: 'consecutive-failures', atMs: 20, consecutiveErrors: 5 },
-        }) }),
+        enabled: false, state: expect.objectContaining({
+          autoDisabled: { reason: 'account-unavailable', atMs: 20, consecutiveErrors: 5 },
+        }),
       }));
     } finally {
       service.stopPolling();

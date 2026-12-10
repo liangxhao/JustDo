@@ -52,10 +52,7 @@ describe('scheduled task permission form', () => {
     fireEvent.click(screen.getByText(i18nService.t('cronDialogSaveChanges')));
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     expect(onSave.mock.calls[0][0]).not.toHaveProperty('permissionMode');
-    expect(onSave.mock.calls[0][0].payload).toEqual({
-      kind: 'agentTurn',
-      message: 'Report updates',
-    });
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('payload');
 
     await waitFor(() =>
       expect(

@@ -90,12 +90,12 @@ describe('automation permission extension', () => {
     ).resolves.toMatchObject({ requireApproval: expect.any(Object) });
   });
 
-  it('blocks mutations in read-only sessions', async () => {
+  it.each(['update', 'bind'])('blocks %s in read-only sessions', async action => {
     const evaluate = registerPolicy('read-only');
 
     await expect(
       evaluate(
-        { toolName: 'automations', params: { action: 'update', jobId: 'job-1' } },
+        { toolName: 'automations', params: { action, jobId: 'job-1' } },
         { agentId: 'main', sessionKey: 'agent:main:justdo:session-1' },
       ),
     ).resolves.toEqual({

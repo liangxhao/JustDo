@@ -4,7 +4,6 @@ import { describe, expect, test } from 'vitest';
 import { i18nService } from '@/services/i18n';
 
 import {
-  buildScheduledTaskExecutionInput,
   buildScheduleFromForm,
   computeNextRunPreview,
   groupScheduledTasks,
@@ -100,48 +99,6 @@ describe('CronView schedule form mapping', () => {
     expect(formatScheduleLabel({ kind: 'every', everyMs: 90_500 })).toBe('每 90.5 秒');
   });
 
-  test('preserves an existing system event execution shape while editing', () => {
-    expect(
-      buildScheduledTaskExecutionInput(
-        {
-          sessionTarget: 'main',
-          payload: { kind: 'systemEvent', text: 'original' },
-        },
-        'updated',
-      ),
-    ).toEqual({
-      sessionTarget: 'main',
-      payload: { kind: 'systemEvent', text: 'updated' },
-    });
-  });
-
-  test('preserves native agent-turn execution options while editing the message', () => {
-    expect(
-      buildScheduledTaskExecutionInput(
-        {
-          sessionTarget: 'isolated',
-          payload: {
-            kind: 'agentTurn',
-            message: 'original',
-            model: 'openai/gpt-5.4',
-            timeoutSeconds: 90,
-            toolsAllow: ['web_search'],
-          },
-        },
-        'updated',
-      ),
-    ).toEqual({
-      sessionTarget: 'isolated',
-      payload: {
-        kind: 'agentTurn',
-        message: 'updated',
-        model: 'openai/gpt-5.4',
-        timeoutSeconds: 90,
-        toolsAllow: ['web_search'],
-      },
-    });
-  });
-
   test('formats native event-driven schedules without assuming a cron expression', () => {
     i18nService.setLanguage('en', { persist: false });
 
@@ -151,13 +108,6 @@ describe('CronView schedule form mapping', () => {
     expect(formatScheduleLabel({ kind: 'stream', command: ['node', 'events.mjs'] })).toBe(
       'Event stream · node events.mjs',
     );
-  });
-
-  test('uses an isolated agent turn for a new task', () => {
-    expect(buildScheduledTaskExecutionInput(undefined, 'new task')).toEqual({
-      sessionTarget: 'isolated',
-      payload: { kind: 'agentTurn', message: 'new task' },
-    });
   });
 
   test('requires confirmation before running advanced command or script tasks', () => {

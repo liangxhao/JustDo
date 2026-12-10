@@ -1,3 +1,4 @@
+import { resolveScheduledTaskRunSessionId } from '@shared/scheduledTask/runSession';
 import type { ScheduledTaskRun } from '@shared/scheduledTask/types';
 import React, { useState } from 'react';
 import { useSelector } from 'react-redux';
@@ -93,6 +94,9 @@ const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({
         )}
         {runs.map(run => {
           const statusInfo = statusIcons[run.status] || { icon: '?', color: '' };
+          const runSessionId = resolveScheduledTaskRunSessionId(run.sessionKey, run.sessionId);
+          const hasRunSession = run.status !== 'skipped' && Boolean(runSessionId);
+          const details = showRunDetails || Boolean(run.sessionKey && !runSessionId);
           return (
             <div key={run.id} className="py-2.5 px-1">
               <div className="flex items-center justify-between">
@@ -114,14 +118,14 @@ const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({
                   {run.durationMs !== null && (
                     <span className="text-xs text-secondary">{formatDuration(run.durationMs)}</span>
                   )}
-                  {(showRunDetails || (run.status !== 'skipped' && run.sessionKey)) && (
+                  {(details || hasRunSession) && (
                     <button
                       type="button"
-                      onClick={() => setViewing({ run, details: showRunDetails })}
+                      onClick={() => setViewing({ run, details })}
                       className="text-xs text-primary hover:text-primary-hover transition-colors"
                     >
                       {i18nService.t(
-                        showRunDetails
+                        details
                           ? 'scheduledTasksResultsRunDetails'
                           : 'scheduledTasksViewSession',
                       )}
@@ -172,8 +176,9 @@ const TaskRunHistory: React.FC<TaskRunHistoryProps> = ({
         (viewing.details ? (
           <RunDetailsModal
             run={viewing.run}
-            title={taskName ?? i18nService.t('scheduledTasksMemoryDreamingName')}
-            memoryDreaming
+            title={taskName ?? (showRunDetails ? i18nService.t('scheduledTasksMemoryDreamingName') : taskId)}
+            memoryDreaming={showRunDetails}
+            showSummary={!showRunDetails}
             onClose={() => setViewing(null)}
           />
         ) : (

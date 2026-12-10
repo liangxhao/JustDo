@@ -19,11 +19,11 @@ export interface CronJobServiceDeps {
   getOpenClawRuntimeAdapter: () => {
     getGatewayClient: () => GatewayClientLike | null;
     ensureReady: () => Promise<void>;
-    hasActiveSessions?: () => boolean;
     clearSessionExecApprovalGrants?: (sessionKey: string) => void;
   } | null;
   getDatabase: () => Database.Database;
   getOpenClawStateDir: () => string;
+  getOpenClawRuntimeRoot: () => string | null;
 }
 
 let cronJobService: CronJobService | null = null;
@@ -53,31 +53,30 @@ export function getCronJobService(): CronJobService {
         if (!window.isDestroyed()) window.webContents.send(channel, payload);
       });
     };
-    resultStore = new ScheduledTaskResultStore(deps.getDatabase());
     const cleanupService = new OpenClawCronRunCleanupService({
       getGatewayClient: () => adapter.getGatewayClient(),
       ensureGatewayReady: () => adapter.ensureReady(),
       getStateDir: deps.getOpenClawStateDir,
+      getRuntimeRoot: deps.getOpenClawRuntimeRoot,
       getDatabase: deps.getDatabase,
       clearSessionApprovalGrants: sessionKey =>
         adapter.clearSessionExecApprovalGrants?.(sessionKey),
     });
+    resultStore = new ScheduledTaskResultStore(deps.getDatabase());
     let createdCronService: CronJobService;
     createdCronService = new CronJobService({
       getGatewayClient: () => adapter.getGatewayClient(),
       ensureGatewayReady: () => adapter.ensureReady(),
-      isCoworkBusy: () => adapter.hasActiveSessions?.() ?? false,
       onJobsPolled: jobs => resultSyncService?.reconcile(jobs) ?? Promise.resolve(),
-      onJobFinished: job => resultSyncService?.reconcileFinishedJob(job) ?? Promise.resolve(),
+      onJobFinished: (job, runId) =>
+        resultSyncService?.reconcileFinishedJob(job, runId) ?? Promise.resolve(),
       deleteRunArtifacts: result => cleanupService.deleteResultArtifacts(result),
     });
     resultSyncService = new ScheduledTaskResultSyncService({
       cronJobService: createdCronService,
       resultStore,
-      emitResultUpserted: (result, isNewUnread) => {
-        emit(IpcChannel.ResultUpserted, { result, isNewUnread });
-        emit(IpcChannel.RunUpdate, { run: { ...result, taskName: result.taskName } });
-      },
+      emitResultUpserted: (result, isNewUnread) =>
+        emit(IpcChannel.ResultUpserted, { result, isNewUnread }),
       emitUnreadCountChanged: unreadCount => {
         emit(IpcChannel.UnreadCountChanged, { unreadCount });
       },

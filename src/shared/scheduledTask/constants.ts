@@ -77,7 +77,6 @@ export const IpcChannel = {
   ResolveSession: 'scheduledTask:resolveSession',
   ListChannels: 'scheduledTask:listChannels',
   StatusUpdate: 'scheduledTask:statusUpdate',
-  RunUpdate: 'scheduledTask:runUpdate',
   Refresh: 'scheduledTask:refresh',
   ListResults: 'scheduledTask:listResults',
   MarkResultRead: 'scheduledTask:markResultRead',

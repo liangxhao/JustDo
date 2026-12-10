@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
@@ -21,6 +22,7 @@ export interface OpenClawCronRunCleanupDeps {
   getGatewayClient: () => GatewayRequestClient | null;
   ensureGatewayReady: () => Promise<void>;
   getStateDir: () => string;
+  getRuntimeRoot: () => string | null;
   getDatabase: () => Database.Database;
   clearSessionApprovalGrants?: (sessionKey: string) => void;
 }
@@ -29,6 +31,7 @@ interface CronTaskRunRow {
   task_id: string;
   run_id: string | null;
   started_at: number | null;
+  ended_at: number;
   detail_json: string | null;
 }
 
@@ -36,6 +39,7 @@ interface CronTaskRunDetail {
   kind?: unknown;
   storeKey?: unknown;
   runId?: unknown;
+  runAtMs?: unknown;
 }
 
 const MAX_SESSION_TREE_SIZE = 1000;
@@ -235,7 +239,6 @@ export class OpenClawCronRunCleanupService {
   private deleteCronTaskRunHistory(result: ScheduledTaskResult): void {
     const stateDir = path.resolve(this.deps.getStateDir());
     const databasePath = path.join(stateDir, 'state', 'openclaw.sqlite');
-    const cronStoreKey = path.resolve(stateDir, 'cron', 'jobs.json');
     if (!fs.existsSync(databasePath)) {
       throw new Error('OpenClaw state database is unavailable');
     }
@@ -247,33 +250,7 @@ export class OpenClawCronRunCleanupService {
     const db = new Database(databasePath);
     try {
       db.pragma('busy_timeout = 5000');
-      const rows = db
-        .prepare(
-          `SELECT task_id, run_id, started_at, detail_json
-           FROM task_runs
-           WHERE runtime = 'cron'
-             AND source_id = ?
-             AND ended_at IS NOT NULL`,
-        )
-        .all(result.taskId) as CronTaskRunRow[];
-      const exact: CronTaskRunRow[] = [];
-      const legacy: CronTaskRunRow[] = [];
-      for (const row of rows) {
-        const detail = this.parseCronTaskRunDetail(row.detail_json);
-        if (
-          detail?.kind !== 'cron-run' ||
-          detail.storeKey !== cronStoreKey ||
-          row.started_at !== startedAt
-        ) {
-          continue;
-        }
-        if (!Object.prototype.hasOwnProperty.call(detail, 'runId')) {
-          legacy.push(row);
-          continue;
-        }
-        if (typeof detail.runId === 'string' && detail.runId.trim() === result.id) exact.push(row);
-      }
-      const candidates = exact.length > 0 ? exact : legacy;
+      const candidates = this.findCronTaskRunRows(db, stateDir, result, startedAt);
       if (candidates.length === 0) return;
       if (candidates.length > 1) {
         throw new Error('OpenClaw cron task history is ambiguous');
@@ -290,10 +267,11 @@ export class OpenClawCronRunCleanupService {
                AND source_id = ?
                AND ended_at IS NOT NULL
                AND started_at IS ?
+               AND ended_at IS ?
                AND run_id IS ?
                AND detail_json IS ?`,
           )
-          .run(row.task_id, result.taskId, row.started_at, row.run_id, row.detail_json);
+          .run(row.task_id, result.taskId, row.started_at, row.ended_at, row.run_id, row.detail_json);
         if (deleted.changes !== 1) {
           throw new Error('OpenClaw cron task history changed during deletion');
         }
@@ -306,6 +284,68 @@ export class OpenClawCronRunCleanupService {
     } finally {
       db.close();
     }
+  }
+
+  private findCronTaskRunRows(
+    db: Database.Database,
+    stateDir: string,
+    run: ScheduledTaskResult,
+    startedAt: number,
+  ): CronTaskRunRow[] {
+    const storeKey = this.readCronStoreKey(db, stateDir);
+    const finishedAt = Date.parse(run.finishedAt ?? '');
+    const rows = db.prepare(
+      `SELECT task_id, run_id, started_at, ended_at, detail_json
+       FROM task_runs
+       WHERE runtime = 'cron'
+         AND source_id = ?
+         AND ended_at IS NOT NULL`,
+    ).all(run.taskId) as CronTaskRunRow[];
+    const exact: CronTaskRunRow[] = [];
+    const timestampMatches: CronTaskRunRow[] = [];
+    const usesTimestampId = run.id === `${run.taskId}:${startedAt}`;
+    for (const row of rows) {
+      const detail = this.parseCronTaskRunDetail(row.detail_json);
+      if (detail?.kind !== 'cron-run' || detail.storeKey !== storeKey) continue;
+      // cron.runs reports detail.runAtMs when present, otherwise the receipt's end.
+      const wireStart = typeof detail.runAtMs === 'number' ? detail.runAtMs : row.ended_at;
+      if (wireStart !== startedAt) continue;
+      if (Object.hasOwn(detail, 'runId')) {
+        if (typeof detail.runId === 'string' && detail.runId.trim() === run.id) exact.push(row);
+      } else if (row.run_id === run.id) {
+        exact.push(row);
+      } else if (usesTimestampId && row.ended_at === finishedAt) {
+        timestampMatches.push(row);
+      }
+    }
+    return exact.length > 0 ? exact : timestampMatches;
+  }
+
+  private readCronStoreKey(db: Database.Database, stateDir: string): string {
+    const defaultKey = path.resolve(stateDir, 'cron', 'jobs.json');
+    const settings = db.prepare(
+      `SELECT state_key, value_json FROM config_machine_state
+       WHERE state_key IN ('cron.store', 'cron.defaultStoreKey')`,
+    ).all() as { state_key: string; value_json: string }[];
+    const read = (name: string): string | undefined => {
+      const row = settings.find(setting => setting.state_key === name);
+      const value: unknown = row && JSON.parse(row.value_json);
+      return typeof value === 'string' && value.length > 0 ? value : undefined;
+    };
+    const configured = read('cron.store')?.trim();
+    if (configured) {
+      const tilde = /^~(?=$|[\\/])/u;
+      const expanded = configured.replace(tilde, () => {
+        const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || os.homedir();
+        return process.env.OPENCLAW_HOME?.trim().replace(tilde, () => home) || home;
+      });
+      const cwd = path.isAbsolute(expanded) ? '' : this.deps.getRuntimeRoot();
+      if (cwd === null) throw new Error('OpenClaw cron store selection is unavailable');
+      const selected = path.resolve(cwd, expanded);
+      if (selected !== defaultKey) return selected;
+    }
+    // Native schema maintenance can bind a prior absolute key after state relocation.
+    return read('cron.defaultStoreKey') ?? defaultKey;
   }
 
   private async describeSession(

@@ -207,7 +207,6 @@ interface GatewayJobListResult {
 interface GatewayRunLogEntry {
   ts?: number;
   jobId: string;
-  action?: 'added' | 'updated' | 'removed' | 'started' | 'finished' | 'scheduled';
   status?: GatewayStatusType;
   error?: string;
   sessionId?: string;
@@ -242,17 +241,27 @@ interface GatewayManualRunResult {
   reason?: string;
 }
 
-interface GatewayCronEvent extends GatewayRunLogEntry {
+interface GatewayCronEvent {
+  jobId: string;
   action: 'added' | 'updated' | 'removed' | 'started' | 'finished' | 'scheduled';
-  job?: GatewayJob;
+  job?: Pick<GatewayJob, 'name'>;
+  runId?: string;
 }
+
+function isGatewayJobNotFound(error: unknown, jobId: string): boolean {
+  const details = (error as { details?: { code?: unknown; jobId?: unknown } } | null)?.details;
+  return details?.code === 'CRON_JOB_NOT_FOUND' && details.jobId === jobId;
+}
+
+export type CronHistoryTask = Pick<ScheduledTask, 'id' | 'name'> & {
+  management?: ScheduledTask['management'];
+};
 
 interface CronJobServiceDeps {
   getGatewayClient: () => GatewayClientLike | null;
   ensureGatewayReady: () => Promise<void>;
-  isCoworkBusy?: () => boolean;
   onJobsPolled?: (jobs: ScheduledTask[]) => Promise<void>;
-  onJobFinished?: (job: ScheduledTask) => Promise<void>;
+  onJobFinished?: (job: CronHistoryTask, runId?: string) => Promise<void>;
   deleteRunArtifacts?: (result: ScheduledTaskResult) => Promise<void>;
 }
 
@@ -535,7 +544,7 @@ function resolveGatewayJobManagement(
     return 'managed';
   }
   if (
-    advancedFeatures.length > 0 ||
+    advancedFeatures.some(feature => feature !== 'active-hours' && feature !== 'idle-only') ||
     job.schedule.kind === 'on-exit' ||
     job.schedule.kind === 'stream' ||
     job.schedule.kind === ScheduleKind.Event ||
@@ -633,7 +642,9 @@ export function mapGatewayTaskState(state: GatewayJobState): TaskState {
       ? (state.autoDisabled as Record<string, unknown>)
       : {};
   const autoDisabled =
-    (disabled.reason === 'consecutive-failures' || disabled.reason === 'schedule-errors') &&
+    (disabled.reason === 'consecutive-failures' ||
+      disabled.reason === 'schedule-errors' ||
+      disabled.reason === 'account-unavailable') &&
     typeof disabled.atMs === 'number' &&
     Number.isSafeInteger(disabled.atMs) &&
     disabled.atMs >= 0 &&
@@ -714,10 +725,7 @@ export function mapGatewayJob(job: GatewayJob): ScheduledTask {
 }
 
 export function mapGatewayRun(entry: GatewayRunLogEntry): ScheduledTaskRun {
-  const status =
-    entry.action && entry.action !== 'finished'
-      ? TaskStatus.Running
-      : (mapGatewayResultStatus(entry.status) ?? TaskStatus.Error);
+  const status = mapGatewayResultStatus(entry.status) ?? TaskStatus.Error;
 
   const completionMs = safeFiniteNumber(entry.ts, Date.now());
   const tsMs = safeFiniteNumber(entry.runAtMs, completionMs);
@@ -736,10 +744,7 @@ export function mapGatewayRun(entry: GatewayRunLogEntry): ScheduledTaskRun {
     status,
     summary: entry.summary ?? null,
     startedAt: new Date(tsMs).toISOString(),
-    finishedAt:
-      status === TaskStatus.Running
-        ? null
-        : new Date(safeFiniteNumber(entry.ts, tsMs)).toISOString(),
+    finishedAt: new Date(completionMs).toISOString(),
     durationMs: safeFiniteNumberOrNull(entry.durationMs),
     error: status === TaskStatus.Success ? null : (entry.error ?? null),
     deliveryStatus: entry.deliveryStatus ?? null,
@@ -750,9 +755,8 @@ export function mapGatewayRun(entry: GatewayRunLogEntry): ScheduledTaskRun {
 export class CronJobService {
   private readonly getGatewayClient: () => GatewayClientLike | null;
   private readonly ensureGatewayReady: () => Promise<void>;
-  private readonly isCoworkBusy: () => boolean;
   private readonly onJobsPolled: (jobs: ScheduledTask[]) => Promise<void>;
-  private readonly onJobFinished: (job: ScheduledTask) => Promise<void>;
+  private readonly onJobFinished: (job: CronHistoryTask, runId?: string) => Promise<void>;
   private readonly deleteRunArtifactsImpl: (result: ScheduledTaskResult) => Promise<void>;
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
   private lastKnownStates: Map<string, string> = new Map();
@@ -760,13 +764,13 @@ export class CronJobService {
   private pollOnceInProgress = false;
   private firstPollDone = false;
   private taskMutationTails = new Map<string, Promise<void>>();
+  private pendingStatusReads = new Map<string, symbol>();
 
   private static readonly POLL_INTERVAL_MS = 60_000;
 
   constructor(deps: CronJobServiceDeps) {
     this.getGatewayClient = deps.getGatewayClient;
     this.ensureGatewayReady = deps.ensureGatewayReady;
-    this.isCoworkBusy = deps.isCoworkBusy ?? (() => false);
     this.onJobsPolled = deps.onJobsPolled ?? (async () => undefined);
     this.onJobFinished = deps.onJobFinished ?? (async () => undefined);
     this.deleteRunArtifactsImpl =
@@ -793,6 +797,7 @@ export class CronJobService {
     }
     this.lastKnownStates.clear();
     this.taskMutationTails.clear();
+    this.pendingStatusReads.clear();
     this.pollOnceInProgress = false;
     this.firstPollDone = false;
   }
@@ -805,24 +810,21 @@ export class CronJobService {
       const client = this.getGatewayClient();
       if (!client) return;
 
-      const jobs = await this.listAllGatewayJobs(client);
-      if (this.isCoworkBusy()) return;
-      const mappedJobs = jobs.map(mapGatewayJob);
+      const jobs = (await this.listAllGatewayJobs(client)).map(mapGatewayJob);
 
       const knownIdsBeforePoll = new Set(this.lastKnownStates.keys());
       for (const job of jobs) {
-        const stateHash = JSON.stringify(mapGatewayJob(job));
+        const stateHash = JSON.stringify(job);
         const previousHash = this.lastKnownStates.get(job.id);
         if (previousHash !== stateHash) {
           this.lastKnownStates.set(job.id, stateHash);
           if (previousHash !== undefined) {
-            const task = mapGatewayJob(job);
-            this.emitStatusUpdate(task);
+            this.emitStatusUpdate(job);
           }
         }
       }
 
-      await this.onJobsPolled(mappedJobs);
+      await this.onJobsPolled(jobs);
 
       const currentIds = new Set(jobs.map(job => job.id));
       const taskSetChanged =
@@ -848,19 +850,7 @@ export class CronJobService {
   private emitStatusUpdate(task: ScheduledTask): void {
     BrowserWindow.getAllWindows().forEach(window => {
       if (!window.isDestroyed()) {
-        window.webContents.send(IpcChannel.StatusUpdate, {
-          taskId: task.id,
-          state: task.state,
-          task,
-        });
-      }
-    });
-  }
-
-  private emitRunUpdate(run: ScheduledTaskRunWithName): void {
-    BrowserWindow.getAllWindows().forEach(window => {
-      if (!window.isDestroyed()) {
-        window.webContents.send(IpcChannel.RunUpdate, { run });
+        window.webContents.send(IpcChannel.StatusUpdate, task);
       }
     });
   }
@@ -873,35 +863,49 @@ export class CronJobService {
     });
   }
 
-  async reconcileGatewayChange(payload?: unknown): Promise<void> {
+  async reconcileGatewayChange(payload: unknown): Promise<void> {
     const event = this.parseGatewayCronEvent(payload);
-    if (event?.job) {
-      const task = mapGatewayJob(event.job);
-      this.emitStatusUpdate(task);
-    }
-    if (event?.action === 'finished') {
-      this.emitRunUpdate({
-        ...mapGatewayRun(event),
-        taskName: event.job?.displayName?.trim() || event.job?.name || event.jobId,
-      });
-    }
-    if (event) {
-      if (event.action === 'finished' && event.job) {
-        await this.onJobFinished(mapGatewayJob(event.job));
-      } else if (
-        event.action === 'added' ||
-        event.action === 'updated' ||
-        event.action === 'removed'
-      ) {
-        this.emitFullRefresh();
-      }
+    if (!event) return;
+    if (
+      event.action === 'added' ||
+      event.action === 'updated' ||
+      event.action === 'removed'
+    ) {
+      this.pendingStatusReads.delete(event.jobId);
+      this.emitFullRefresh();
       return;
     }
+
+    // Broadcasts carry a compact job and omit run details. Read the current job
+    // and let the result synchronizer load the durable outcome from cron.runs.
+    const read = Symbol();
+    this.pendingStatusReads.set(event.jobId, read);
+    let task: ScheduledTask | null = null;
     try {
-      const jobs = await this.listJobs();
-      await this.onJobsPolled(jobs);
+      task = await this.getJob(event.jobId);
+      if (this.pendingStatusReads.get(event.jobId) === read) {
+        if (task) this.emitStatusUpdate(task);
+        else this.emitFullRefresh();
+      }
+    } catch (error) {
+      if (event.action !== 'finished') throw error;
+      const details = JSON.stringify({
+        jobId: event.jobId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      console.warn(`[CronJobService] Task status read failed after a finished event ${details}`);
     } finally {
-      this.emitFullRefresh();
+      if (this.pendingStatusReads.get(event.jobId) === read) {
+        this.pendingStatusReads.delete(event.jobId);
+      }
+    }
+    if (event.action === 'finished') {
+      // A one-time job can already have been removed when the run finishes.
+      const name = typeof event.job?.name === 'string' ? event.job.name.trim() : '';
+      await this.onJobFinished(
+        task ?? { id: event.jobId, name: name || event.jobId },
+        typeof event.runId === 'string' ? event.runId.trim() || undefined : undefined,
+      );
     }
   }
 
@@ -1005,8 +1009,7 @@ export class CronJobService {
     try {
       return await client.request<GatewayJob>('cron.get', { id: jobId });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (/unknown cron job id|cron job not found|automation not found/i.test(message)) return null;
+      if (isGatewayJobNotFound(error, jobId)) return null;
       throw error;
     }
   }
@@ -1056,10 +1059,6 @@ export class CronJobService {
   }
 
   async addJob(input: ScheduledTaskInput): Promise<ScheduledTask> {
-    return this.addJobLocked(input);
-  }
-
-  private async addJobLocked(input: ScheduledTaskInput): Promise<ScheduledTask> {
     validateAdvancedInput(input, false);
     console.log('[CronJobService][addJob] input:', stringifyScheduledTaskLog(input));
     const client = await this.client();
@@ -1175,8 +1174,8 @@ export class CronJobService {
           patch.name = input.name;
         }
       }
-      if (input.description !== undefined) patch.description = input.description || undefined;
-      if (input.enabled !== undefined) patch.enabled = input.enabled;
+      if (input.description !== undefined) patch.description = input.description;
+      if (input.enabled !== undefined && input.enabled !== current.enabled) patch.enabled = input.enabled;
       if (input.deleteAfterRun !== undefined) patch.deleteAfterRun = input.deleteAfterRun;
       if (input.schedule !== undefined) patch.schedule = toGatewaySchedule(input.schedule);
       if (input.sessionTarget !== undefined) {
@@ -1206,6 +1205,7 @@ export class CronJobService {
         patch.sessionKey = null;
       }
 
+      if (Object.keys(patch).length === 0) return current;
       console.log('[CronJobService][updateJob] final patch:', stringifyScheduledTaskLog(patch));
       try {
         return await client.request<GatewayJob>('cron.update', {
@@ -1214,15 +1214,7 @@ export class CronJobService {
           ...(current.configRevision ? { expectedConfigRevision: current.configRevision } : {}),
         });
       } catch (error) {
-        let currentAfterFailure: GatewayJob | null | undefined;
-        try {
-          currentAfterFailure = await this.findGatewayJob(client, id);
-        } catch {
-          currentAfterFailure = undefined;
-        }
-        if (currentAfterFailure === null) {
-          throw new Error(`Scheduled task not found: ${id}`);
-        }
+        if (isGatewayJobNotFound(error, id)) throw new Error(`Scheduled task not found: ${id}`);
         throw error;
       }
     });
@@ -1240,13 +1232,7 @@ export class CronJobService {
         try {
           await client.request('cron.remove', { id });
         } catch (error) {
-          let currentAfterFailure: GatewayJob | null | undefined;
-          try {
-            currentAfterFailure = await this.findGatewayJob(client, id);
-          } catch {
-            currentAfterFailure = undefined;
-          }
-          if (currentAfterFailure !== null) throw error;
+          if (!isGatewayJobNotFound(error, id)) throw error;
         }
       }
       this.lastKnownStates.delete(id);
@@ -1259,20 +1245,12 @@ export class CronJobService {
   }
 
   async getJob(id: string): Promise<ScheduledTask | null> {
-    const raw = await this.getJobRaw(id);
+    const client = await this.client();
+    const raw = await this.findGatewayJob(client, id);
     return raw ? mapGatewayJob(raw) : null;
   }
 
-  private async getJobRaw(id: string): Promise<GatewayJob | null> {
-    const client = await this.client();
-    return this.findGatewayJob(client, id);
-  }
-
   async toggleJob(id: string, enabled: boolean): Promise<ScheduledTask> {
-    return this.toggleJobLocked(id, enabled);
-  }
-
-  private async toggleJobLocked(id: string, enabled: boolean): Promise<ScheduledTask> {
     const client = await this.client();
     const job = await this.withTaskMutation(id, async () => {
       const current = await this.findGatewayJob(client, id);
@@ -1288,11 +1266,7 @@ export class CronJobService {
     return mapGatewayJob(job);
   }
 
-  async runJob(id: string, expectedConfigRevision?: string): Promise<ScheduledTaskManualRunResult> {
-    return this.runJobLocked(id, expectedConfigRevision);
-  }
-
-  private async runJobLocked(
+  async runJob(
     id: string,
     expectedConfigRevision?: string,
   ): Promise<ScheduledTaskManualRunResult> {
@@ -1346,8 +1320,16 @@ export class CronJobService {
     };
   }
 
-  async listRuns(jobId: string, limit = 20, offset = 0): Promise<ScheduledTaskRun[]> {
-    return (await this.listRunsPage(jobId, limit, offset)).runs;
+  async findRun(jobId: string, runId: string): Promise<ScheduledTaskRun | null> {
+    const client = await this.client();
+    const result = await client.request<GatewayRunPage>('cron.runs', {
+      scope: 'job',
+      id: jobId,
+      runId,
+      limit: 1,
+    });
+    const entry = result.entries?.find(row => row.jobId === jobId && row.runId === runId);
+    return entry ? mapGatewayRun(entry) : null;
   }
 
   async listAllRuns(

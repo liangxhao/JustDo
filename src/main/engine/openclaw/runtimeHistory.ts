@@ -1,4 +1,5 @@
 import type { NativePendingInput } from '../../../shared/openclaw/pendingInputs';
+import { resolveScheduledTaskRunSessionId } from '../../../shared/scheduledTask/runSession';
 import type { ScheduledTaskSessionHistory } from '../../../shared/scheduledTask/types';
 import { readScheduledTaskSessionHistory } from '../../scheduler/scheduledTaskSessionHistory';
 import type { GatewayClientLike } from '../gateway/types';
@@ -82,16 +83,14 @@ export async function fetchSessionHistoryByKey(
   }
   if (!client) return null;
   if (options.scheduledTaskRun) {
-    const runMatch = /^agent:[^:]+:cron:[^:]+:run:([^:]+)$/.exec(sessionKey);
-    if (runMatch) {
-      // The native key resolver only sees current session entries. Historical
-      // cron windows need the physical run identity, even when the alias is gone.
-      return readScheduledTaskSessionHistory(
-        params => client.request('runtimeServices.scheduledTaskHistory', params),
-        sessionKey,
-        fallbackSessionId?.trim() || runMatch[1],
-      );
-    }
+    const runSessionId = resolveScheduledTaskRunSessionId(sessionKey, fallbackSessionId);
+    if (!runSessionId) return null;
+    // The current alias can point at a later run. Load the exact physical window.
+    return readScheduledTaskSessionHistory(
+      params => client.request('runtimeServices.scheduledTaskHistory', params),
+      sessionKey,
+      runSessionId,
+    );
   }
   const signal = options.signal;
   const assertActive = () => signal?.throwIfAborted();

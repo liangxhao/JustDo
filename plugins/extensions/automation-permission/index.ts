@@ -6,7 +6,7 @@ type PluginConfig = {
 
 const PLUGIN_ID = 'automation-permission';
 const AUTOMATION_TOOL_NAMES = new Set(['automations', 'cron']);
-const MUTATION_ACTIONS = new Set(['add', 'update', 'remove', 'run', 'wake']);
+const MUTATION_ACTIONS = new Set(['add', 'update', 'remove', 'run', 'wake', 'bind']);
 const TRUSTED_POLICY_ID = 'native-session-automation-permission';
 // Stay below OpenClaw's 512-code-point post-sanitization protocol limit.
 const APPROVAL_DESCRIPTION_MAX_LENGTH = 400;

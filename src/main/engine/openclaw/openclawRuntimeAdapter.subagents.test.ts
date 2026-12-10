@@ -137,6 +137,22 @@ test('scheduled run lookup uses its physical window and never falls back to the 
   });
 });
 
+test('scheduled run lookup leaves the shared main-session transcript closed', async () => {
+  const { store } = createEmptyStore();
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const request = vi.fn();
+  (adapter as unknown as { gatewayClient: GatewayClientLike | null }).gatewayClient = {
+    start: vi.fn(),
+    stop: vi.fn(),
+    request,
+  };
+
+  await expect(
+    adapter.fetchSessionHistoryByKey('agent:main:main', 'main-session', { scheduledTaskRun: true }),
+  ).resolves.toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
 test('publishes native cron changes for scheduled-task reconciliation', () => {
   const { store } = createEmptyStore();
   const adapter = new OpenClawRuntimeAdapter(store, {});

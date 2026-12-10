@@ -304,11 +304,10 @@ import {
 } from '../../shared/providers/mediaGenerationModels';
 import { IpcChannel as ScheduledTaskIpc } from '../../shared/scheduledTask/constants';
 import type {
+  ScheduledTask,
   ScheduledTaskInput,
   ScheduledTaskResultQuery,
   ScheduledTaskResultUpsertedEvent,
-  ScheduledTaskRunEvent,
-  ScheduledTaskStatusEvent,
   ScheduledTaskUnreadCountEvent,
   ScheduledTaskUpdateInput,
 } from '../../shared/scheduledTask/types';
@@ -1489,17 +1488,10 @@ contextBridge.exposeInMainWorld('electron', {
     // Delivery channels
     listChannels: () => ipcRenderer.invoke(ScheduledTaskIpc.ListChannels),
 
-    onStatusUpdate: (callback: (data: ScheduledTaskStatusEvent) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: ScheduledTaskStatusEvent) =>
-        callback(data);
+    onStatusUpdate: (callback: (task: ScheduledTask) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, task: ScheduledTask) => callback(task);
       ipcRenderer.on(ScheduledTaskIpc.StatusUpdate, handler);
       return () => ipcRenderer.removeListener(ScheduledTaskIpc.StatusUpdate, handler);
-    },
-    onRunUpdate: (callback: (data: ScheduledTaskRunEvent) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: ScheduledTaskRunEvent) =>
-        callback(data);
-      ipcRenderer.on(ScheduledTaskIpc.RunUpdate, handler);
-      return () => ipcRenderer.removeListener(ScheduledTaskIpc.RunUpdate, handler);
     },
     listResults: (query?: ScheduledTaskResultQuery) =>
       ipcRenderer.invoke(ScheduledTaskIpc.ListResults, query),

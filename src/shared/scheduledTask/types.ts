@@ -183,7 +183,7 @@ export interface TaskState {
   runningAtMs: number | null;
   consecutiveErrors: number;
   autoDisabled?: {
-    reason: 'consecutive-failures' | 'schedule-errors';
+    reason: 'consecutive-failures' | 'schedule-errors' | 'account-unavailable';
     atMs: number;
     consecutiveErrors: number;
   };
@@ -311,17 +311,6 @@ export interface ScheduledTaskRunPage {
   runs: ScheduledTaskRun[];
   hasMore: boolean;
   nextOffset: number | null;
-}
-
-export interface ScheduledTaskStatusEvent {
-  taskId: string;
-  state: TaskState;
-  /** Full native projection also reconciles enabled and configuration changes. */
-  task?: ScheduledTask;
-}
-
-export interface ScheduledTaskRunEvent {
-  run: ScheduledTaskRunWithName;
 }
 
 export interface ScheduledTaskResultUpsertedEvent {

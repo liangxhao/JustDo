@@ -6,6 +6,7 @@ import { useEffect, useId, useRef } from 'react';
 import { i18nService } from '@/services/i18n';
 import Modal from '@/shared/components/ui/Modal';
 
+import ResultSummary from './ResultSummary';
 import RunDiagnostics from './RunDiagnostics';
 import { formatDateTime, formatDuration, getStatusLabelKey, getStatusTone } from './utils';
 
@@ -13,11 +14,13 @@ export default function RunDetailsModal({
   run,
   title,
   memoryDreaming = false,
+  showSummary = false,
   onClose,
 }: {
   run: ScheduledTaskRun;
   title: string;
   memoryDreaming?: boolean;
+  showSummary?: boolean;
   onClose: () => void;
 }) {
   const t = i18nService.t.bind(i18nService);
@@ -127,6 +130,7 @@ export default function RunDetailsModal({
               </dd>
             </div>
           </dl>
+          {showSummary && run.summary && <ResultSummary content={run.summary} />}
           <RunDiagnostics run={run} expanded />
         </div>
       </div>

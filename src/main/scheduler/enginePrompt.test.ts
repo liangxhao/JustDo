@@ -2,12 +2,12 @@ import { expect, test } from 'vitest';
 
 import { buildScheduledTaskEnginePrompt } from './enginePrompt';
 
-test('openclaw prompt points scheduled task requests to the native cron tool', () => {
+test('openclaw prompt points scheduled task requests to the native automations tool', () => {
   const prompt = buildScheduledTaskEnginePrompt('openclaw');
 
-  expect(prompt).toMatch(/native `cron` tool/i);
-  expect(prompt).toMatch(/action: "add".*cron\.add/i);
-  expect(prompt).toMatch(/follow the native `cron` tool schema/i);
+  expect(prompt).toMatch(/native `automations` tool/i);
+  expect(prompt).toMatch(/`automations` with `action: "add"`/i);
+  expect(prompt).toMatch(/follow the native `automations` tool schema/i);
   expect(prompt).toMatch(/always retains.*in-app result inbox/i);
   expect(prompt).toMatch(/unless the user explicitly asks.*external.*delivery.*mode: "none"/i);
   expect(prompt).toMatch(/never use `announce` merely.*visible inside JustDo/i);
@@ -24,10 +24,10 @@ test('openclaw prompt points scheduled task requests to the native cron tool', (
     /do not use wrapper payloads or channel-specific relay formats for reminders/i,
   );
   expect(prompt).toMatch(
-    /do not use `sessions_spawn`, `subagents`, or ad-hoc background workflows as a substitute for `cron\.add`/i,
+    /do not use `sessions_spawn`, `subagents`, or ad-hoc background workflows as a substitute for `automations`/i,
   );
   expect(prompt).toMatch(/never emulate reminders .*bash.*sleep.*openclaw.*claw/i);
-  expect(prompt).toMatch(/if the native `cron` tool is unavailable/i);
+  expect(prompt).toMatch(/if the native `automations` tool is unavailable/i);
 
   // Message delivery guard for cron sessions
   expect(prompt).toMatch(/do NOT.*call the `message` tool directly/i);

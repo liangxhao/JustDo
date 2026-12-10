@@ -27,6 +27,10 @@ function run(id: string, startedAt: string): ScheduledTaskRun {
   };
 }
 
+function runPage(runs: ScheduledTaskRun[], nextOffset: number | null = null) {
+  return { runs, nextOffset, hasMore: nextOffset !== null };
+}
+
 describe('ScheduledTaskResultSyncService', () => {
   test('cleans up OpenClaw artifacts before physically deleting the local result', async () => {
     const storedResult = {
@@ -198,7 +202,7 @@ describe('ScheduledTaskResultSyncService', () => {
   test('reconciles one finished job without treating it as the full job set', async () => {
     const finishedRun = run('finished', '2026-07-28T09:00:00.000Z');
     const listAllRuns = vi.fn();
-    const listRuns = vi.fn().mockResolvedValueOnce([finishedRun]).mockResolvedValueOnce([]);
+    const listRunsPage = vi.fn().mockResolvedValueOnce(runPage([], 50)).mockResolvedValueOnce(runPage([finishedRun]));
     const setCatchUp = vi.fn();
     const resultStore = {
       hasInitializedBaseline: () => true,
@@ -220,7 +224,7 @@ describe('ScheduledTaskResultSyncService', () => {
       countUnread: () => 0,
     } as unknown as ScheduledTaskResultStore;
     const service = new ScheduledTaskResultSyncService({
-      cronJobService: { listAllRuns, listRuns } as unknown as CronJobService,
+      cronJobService: { listAllRuns, listRunsPage } as unknown as CronJobService,
       resultStore,
       emitResultUpserted: vi.fn(),
       emitUnreadCountChanged: vi.fn(),
@@ -233,7 +237,8 @@ describe('ScheduledTaskResultSyncService', () => {
     } as ScheduledTask);
 
     expect(listAllRuns).not.toHaveBeenCalled();
-    expect(listRuns).toHaveBeenCalledWith('task-1', 50, 0);
+    expect(listRunsPage).toHaveBeenNthCalledWith(1, 'task-1', 50, 0);
+    expect(listRunsPage).toHaveBeenNthCalledWith(2, 'task-1', 50, 50);
     expect(setCatchUp).not.toHaveBeenCalledWith('task-2', null);
   });
 
@@ -276,6 +281,31 @@ describe('ScheduledTaskResultSyncService', () => {
     expect(initializeBaseline.mock.calls[0]?.[2]).toEqual([
       { taskId: 'task-1', lastRunAtMs: Date.parse(gatewayRun.startedAt) },
     ]);
+  });
+
+  test('reads the exact durable result for a finished task even before the initial baseline', async () => {
+    const finishedRun = run('exact-run', '2026-07-28T09:00:00.000Z');
+    const saved = { ...finishedRun, taskName: 'Reminder', observedAt: finishedRun.finishedAt, readAt: null };
+    const findRun = vi.fn().mockResolvedValue(finishedRun);
+    const upsertResults = vi.fn().mockReturnValue([{ result: saved, changed: true, isNewUnread: false }]);
+    const emitResultUpserted = vi.fn();
+    const service = new ScheduledTaskResultSyncService({
+      cronJobService: { findRun } as unknown as CronJobService,
+      resultStore: {
+        hasInitializedBaseline: () => false,
+        getResult: () => null,
+        isResultDeleted: () => false,
+        upsertResults,
+        countUnread: () => 1,
+      } as unknown as ScheduledTaskResultStore,
+      emitResultUpserted,
+      emitUnreadCountChanged: vi.fn(),
+    });
+
+    await service.reconcileFinishedJob({ id: finishedRun.taskId, name: 'Reminder' }, finishedRun.id);
+
+    expect(findRun).toHaveBeenCalledExactlyOnceWith(finishedRun.taskId, finishedRun.id);
+    expect(emitResultUpserted).toHaveBeenCalledExactlyOnceWith(saved, false);
   });
 
   test('leaves management unknown when a global run has no matching current job', async () => {
@@ -321,7 +351,7 @@ describe('ScheduledTaskResultSyncService', () => {
     });
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns: vi.fn().mockResolvedValue([newer, older]),
+      listRunsPage: vi.fn().mockResolvedValue(runPage([newer, older])),
     } as unknown as CronJobService;
     const resultStore = {
       hasInitializedBaseline: () => true,
@@ -361,8 +391,8 @@ describe('ScheduledTaskResultSyncService', () => {
     const known = new Set<string>();
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns: vi.fn((_jobId: string, limit: number, offset: number) =>
-        Promise.resolve(missed.slice(offset, offset + limit)),
+      listRunsPage: vi.fn((_jobId: string, limit: number, offset: number) =>
+        Promise.resolve(runPage(missed.slice(offset, offset + limit), offset + limit < missed.length ? offset + limit : null)),
       ),
     } as unknown as CronJobService;
     const resultStore = {
@@ -413,8 +443,8 @@ describe('ScheduledTaskResultSyncService', () => {
     let persistCalls = 0;
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns: vi.fn((_jobId: string, limit: number, offset: number) =>
-        Promise.resolve(missed.slice(offset, offset + limit)),
+      listRunsPage: vi.fn((_jobId: string, limit: number, offset: number) =>
+        Promise.resolve(runPage(missed.slice(offset, offset + limit), offset + limit < missed.length ? offset + limit : null)),
       ),
     } as unknown as CronJobService;
     const resultStore = {
@@ -473,11 +503,11 @@ describe('ScheduledTaskResultSyncService', () => {
     let failAfterFirstBatch = true;
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns: vi.fn((_jobId: string, limit: number, offset: number) => {
+      listRunsPage: vi.fn((_jobId: string, limit: number, offset: number) => {
         if (offset >= RESULT_RECONCILE_LIMIT && failAfterFirstBatch) {
           throw new Error('gateway disconnected');
         }
-        return Promise.resolve(missed.slice(offset, offset + limit));
+        return Promise.resolve(runPage(missed.slice(offset, offset + limit), offset + limit < missed.length ? offset + limit : null));
       }),
     } as unknown as CronJobService;
     const resultStore = {
@@ -541,7 +571,7 @@ describe('ScheduledTaskResultSyncService', () => {
     const upsertResults = vi.fn().mockReturnValue([]);
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns: vi.fn().mockResolvedValue([historical]),
+      listRunsPage: vi.fn().mockResolvedValue(runPage([historical])),
     } as unknown as CronJobService;
     const resultStore = {
       hasInitializedBaseline: () => true,
@@ -567,7 +597,7 @@ describe('ScheduledTaskResultSyncService', () => {
 
     await service.reconcile([job]);
 
-    expect(cronJobService.listRuns).not.toHaveBeenCalled();
+    expect(cronJobService.listRunsPage).not.toHaveBeenCalled();
     expect(upsertResults).toHaveBeenCalledWith([]);
   });
 
@@ -579,7 +609,7 @@ describe('ScheduledTaskResultSyncService', () => {
     const known = new Set<string>();
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns: vi.fn().mockResolvedValue([completed]),
+      listRunsPage: vi.fn().mockResolvedValue(runPage([completed])),
     } as unknown as CronJobService;
     const resultStore = {
       hasInitializedBaseline: () => initialized,
@@ -640,7 +670,7 @@ describe('ScheduledTaskResultSyncService', () => {
     const newer = run('newer', '2026-07-28T10:00:00.000Z');
     const known = new Map<string, ReturnType<typeof run>>();
     let completedThrough = Date.parse('2026-07-28T08:00:00.000Z');
-    const listRuns = vi.fn().mockResolvedValue([latest]);
+    const listRunsPage = vi.fn().mockResolvedValue(runPage([latest]));
     const resultStore = {
       hasInitializedBaseline: () => true,
       getBaselineAt: () => 1000,
@@ -674,7 +704,7 @@ describe('ScheduledTaskResultSyncService', () => {
     } as unknown as ScheduledTaskResultStore;
     const cronJobService = {
       listAllRuns: vi.fn().mockResolvedValue({ runs: [], nextOffset: null }),
-      listRuns,
+      listRunsPage,
     } as unknown as CronJobService;
     const service = new ScheduledTaskResultSyncService({
       cronJobService,
@@ -694,12 +724,12 @@ describe('ScheduledTaskResultSyncService', () => {
     await service.deleteResult(latest.id, async () => undefined);
     expect(known.has(latest.id)).toBe(false);
 
-    listRuns.mockClear();
+    listRunsPage.mockClear();
     await service.reconcile([job]);
-    expect(listRuns).not.toHaveBeenCalled();
+    expect(listRunsPage).not.toHaveBeenCalled();
 
     job.state = { lastRunAtMs: Date.parse(newer.startedAt) };
-    listRuns.mockResolvedValue([newer, latest]);
+    listRunsPage.mockResolvedValue(runPage([newer, latest]));
     await service.reconcile([job]);
     expect(known.has(newer.id)).toBe(true);
     expect(known.has(latest.id)).toBe(false);

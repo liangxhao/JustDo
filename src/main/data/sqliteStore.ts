@@ -5,6 +5,7 @@ import path from 'path';
 
 import { DB_FILENAME } from '../core/appConstants';
 import { transformAppConfigCredentials } from '../providers/appConfigCredentials';
+import { initializeScheduledTaskInbox } from './scheduledTaskResultStore';
 import { initializeSessionDiagnosticsTables } from './sessionDiagnosticsStore';
 
 type ChangePayload<T = unknown> = {
@@ -311,6 +312,7 @@ export class SqliteStore {
         "ALTER TABLE scheduled_task_run_receipts ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
       );
     }
+    initializeScheduledTaskInbox(this.db);
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_cowork_sessions_agent_order
       ON cowork_sessions(agent_id, pinned DESC, updated_at DESC);

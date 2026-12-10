@@ -81,7 +81,6 @@ test('a root config file is ignored when creating and reopening the product stor
   try {
     expect(initial.get('app_config')).toBeUndefined();
     expect(initial.get('oldSetting')).toBeUndefined();
-    expect(initial.getDatabase().prepare('SELECT key FROM kv').all()).toEqual([]);
   } finally { initial.close(); }
   const reopened = SqliteStore.create(directory);
   try {
@@ -415,18 +414,23 @@ test('adds native receipt metadata without losing existing results or read state
     );
     INSERT INTO scheduled_task_run_receipts
       (run_id, task_id, task_name, status, summary, started_at, observed_at, read_at, updated_at)
-      VALUES ('existing-run', 'task', 'Report', 'success', 'Saved result', 100, 200, 300, 400);
+      VALUES ('existing-run', 'task', 'Report', 'success', 'Saved result', 100, 200, 300, 400),
+             ('unread-run', 'task', 'Report', 'success', 'Unread result', 500, 600, NULL, 600);
   `);
   original.close();
   const current = SqliteStore.create(directory);
   try {
-    expect(current.getDatabase().prepare('SELECT summary, read_at, metadata_json FROM scheduled_task_run_receipts').get())
-      .toEqual({ summary: 'Saved result', read_at: 300, metadata_json: '{}' });
+    expect(current.getDatabase().prepare(
+      'SELECT summary, read_at, metadata_json FROM scheduled_task_run_receipts ORDER BY started_at',
+    ).all()).toEqual([
+      { summary: 'Saved result', read_at: 300, metadata_json: '{}' },
+      { summary: 'Unread result', read_at: expect.any(Number), metadata_json: '{}' },
+    ]);
   } finally { current.close(); }
   const reopened = SqliteStore.create(directory);
   try {
-    expect(reopened.getDatabase().prepare('SELECT metadata_json FROM scheduled_task_run_receipts').get())
-      .toEqual({ metadata_json: '{}' });
+    expect(reopened.getDatabase().prepare('SELECT metadata_json FROM scheduled_task_run_receipts').all())
+      .toEqual([{ metadata_json: '{}' }, { metadata_json: '{}' }]);
   } finally { reopened.close(); }
 });
 

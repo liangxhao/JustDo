@@ -15,6 +15,7 @@ import {
   isRoutineScheduledTaskResult,
   isSilentScheduledTaskResult,
 } from '@shared/scheduledTask/resultPresentation';
+import { resolveScheduledTaskRunSessionId } from '@shared/scheduledTask/runSession';
 import type { ScheduledTask, ScheduledTaskResult } from '@shared/scheduledTask/types';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
@@ -237,7 +238,7 @@ const ResultInbox: React.FC = () => {
   const openResult = (result: ScheduledTaskResult) => {
     setDetailsResultId(null);
     void scheduledTaskService.markResultRead(result.id);
-    if (result.status !== 'skipped' && result.sessionKey) setViewingResult(result);
+    setViewingResult(result);
   };
 
   const openRunDetails = (result: ScheduledTaskResult) => {
@@ -559,8 +560,12 @@ const ResultInbox: React.FC = () => {
                       const agentLabel = getResultAgentLabel(result);
                       const task = tasks.find(task => task.id === result.taskId);
                       const detailsOnly = task && isMemoryDreamingTask(task);
-                      const hasSession = result.status !== 'skipped' && Boolean(result.sessionKey);
-                      const openCard = detailsOnly
+                      const runSessionId = resolveScheduledTaskRunSessionId(
+                        result.sessionKey, result.sessionId,
+                      );
+                      const hasSession = result.status !== 'skipped' && Boolean(runSessionId);
+                      const sharedSession = Boolean(result.sessionKey && !runSessionId);
+                      const openCard = detailsOnly || sharedSession
                         ? openRunDetails
                         : hasSession
                           ? openResult
@@ -688,6 +693,16 @@ const ResultInbox: React.FC = () => {
                                       ) : (
                                         <EyeIcon className="h-4 w-4" />
                                       )}
+                                    </button>
+                                  ) : sharedSession && unread ? (
+                                    <button
+                                      type="button"
+                                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-secondary transition-colors hover:bg-surface-raised hover:text-primary"
+                                      aria-label={t('scheduledTasksResultsMarkRead')}
+                                      title={t('scheduledTasksResultsMarkRead')}
+                                      onClick={() => void scheduledTaskService.markResultRead(result.id)}
+                                    >
+                                      <CheckIcon className="h-4 w-4" />
                                     </button>
                                   ) : (
                                     <span

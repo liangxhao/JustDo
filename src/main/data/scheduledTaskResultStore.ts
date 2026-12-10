@@ -17,6 +17,7 @@ import { normalizeScheduledTaskRunMetadata } from '../scheduler/runMetadata';
 const BASELINE_KEY = 'scheduled_task_results_baseline_v1';
 const BASELINE_TASK_KEY_PREFIX = 'scheduled_task_results_baseline_task_v1:';
 const CATCH_UP_KEY_PREFIX = 'scheduled_task_results_catch_up_v1:';
+const INBOX_IMPORT_CUTOFF_KEY = 'scheduled_task_inbox_import_cutoff';
 const DEFAULT_PAGE_SIZE = 30;
 const MAX_PAGE_SIZE = 100;
 const VALID_METADATA_SQL = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END";
@@ -144,8 +145,40 @@ function excludeRoutineResults(clauses: string[], params: Array<string | number>
   );
 }
 
+/**
+ * If a future OpenClaw upgrade changes run IDs again, use a one-time inbox cutoff
+ * before Gateway starts. Keep existing receipts, mark them read, and import new
+ * results by native completion time. Keep older runs available in native history
+ * and avoid adding per-run ID migration or parallel compatibility paths.
+ */
+export function initializeScheduledTaskInbox(db: Database.Database, now = Date.now()): void {
+  // Keep normal startup to a single indexed read before any inbox access or write transaction.
+  if (db.prepare('SELECT 1 FROM kv WHERE key = ?').get(INBOX_IMPORT_CUTOFF_KEY)) return;
+  db.transaction(() => {
+    const { hasInbox } = db.prepare(
+      `SELECT EXISTS(SELECT 1 FROM kv WHERE key = ?)
+        OR EXISTS(SELECT 1 FROM scheduled_task_run_receipts)
+        OR EXISTS(SELECT 1 FROM scheduled_task_result_tombstones) AS hasInbox`,
+    ).get(BASELINE_KEY) as { hasInbox: number };
+    const inserted = db.prepare('INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, ?, ?)')
+      .run(INBOX_IMPORT_CUTOFF_KEY, hasInbox ? 'true' : 'false', now);
+    if (inserted.changes === 0 || !hasInbox) return;
+
+    new ScheduledTaskResultStore(db).markAllRead(now);
+    // Without an earlier baseline, leave start-time catch-up open for runs spanning the cutoff.
+    db.prepare('INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, ?, ?)')
+      .run(BASELINE_KEY, 'true', 0);
+  })();
+}
+
 export class ScheduledTaskResultStore {
-  constructor(private readonly db: Database.Database) {}
+  private readonly importCutoff: number | null;
+
+  constructor(private readonly db: Database.Database) {
+    const row = db.prepare("SELECT updated_at FROM kv WHERE key = ? AND value = 'true'")
+      .get(INBOX_IMPORT_CUTOFF_KEY) as { updated_at: number } | undefined;
+    this.importCutoff = row?.updated_at ?? null;
+  }
 
   hasInitializedBaseline(): boolean {
     return !!this.db.prepare('SELECT 1 FROM kv WHERE key = ?').get(BASELINE_KEY);
@@ -274,6 +307,11 @@ export class ScheduledTaskResultStore {
     const existing = this.db
       .prepare('SELECT * FROM scheduled_task_run_receipts WHERE run_id = ?')
       .get(run.id) as ResultRow | undefined;
+    const finishedAt = toMillis(run.finishedAt);
+    const cutoff = this.importCutoff;
+    const wasFinishedAtUpgrade = cutoff !== null && finishedAt !== null && finishedAt <= cutoff;
+    if (wasFinishedAtUpgrade && !existing) return null;
+    const baselineReadAt = wasFinishedAtUpgrade ? cutoff : options.baselineReadAt;
     const observedAt = existing?.observed_at ?? options.observedAt ?? Date.now();
     const terminal = run.status !== TaskStatus.Running;
     const existingTerminal = existing ? existing.status !== TaskStatus.Running : false;
@@ -287,10 +325,10 @@ export class ScheduledTaskResultStore {
       terminal &&
       !routine &&
       !systemManaged &&
-      options.baselineReadAt === undefined &&
+      baselineReadAt === undefined &&
       ((!existing && this.hasInitializedBaseline()) || (!!existing && !existingTerminal));
     const readAt =
-      existing?.read_at ?? options.baselineReadAt ?? (routine || systemManaged ? observedAt : null);
+      existing?.read_at ?? baselineReadAt ?? (routine || systemManaged ? observedAt : null);
     const startedAt = toMillis(run.startedAt);
     if (startedAt === null) throw new Error(`Invalid start timestamp for run ${run.id}`);
 
@@ -308,7 +346,7 @@ export class ScheduledTaskResultStore {
       run.deliveryError,
       JSON.stringify(metadata),
       startedAt,
-      toMillis(run.finishedAt),
+      finishedAt,
       run.durationMs,
       observedAt,
       readAt,
@@ -479,12 +517,10 @@ export class ScheduledTaskResultStore {
         .get(runId) as { task_id: string; started_at: number } | undefined;
       if (!existing) return false;
       this.advanceCompletedThrough(existing.task_id, existing.started_at);
-      this.db
-        .prepare(
-          `INSERT INTO scheduled_task_result_tombstones (run_id, deleted_at) VALUES (?, ?)
-           ON CONFLICT(run_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
-        )
-        .run(runId, Date.now());
+      this.db.prepare(
+        `INSERT INTO scheduled_task_result_tombstones (run_id, deleted_at) VALUES (?, ?)
+         ON CONFLICT(run_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+      ).run(runId, Date.now());
       const result = this.db
         .prepare('DELETE FROM scheduled_task_run_receipts WHERE run_id = ?')
         .run(runId);

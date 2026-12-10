@@ -108,6 +108,7 @@ export const scheduledTaskTranslations = {
     scheduledTasksResultsUnreadEmpty: '没有未读执行结果',
     scheduledTasksResultsAllTasks: '全部任务',
     scheduledTasksResultsMarkAllRead: '全部已读',
+    scheduledTasksResultsMarkRead: '标为已读',
     scheduledTasksResultsEmpty: '暂无执行结果',
     scheduledTasksResultsUnreadLabel: '未读执行结果',
     scheduledTasksResultsDeliveryWarning: '外部通知失败',
@@ -377,6 +378,7 @@ export const scheduledTaskTranslations = {
     scheduledTasksDiagnosticTruncated: '内容已截断',
     scheduledTasksAutoPausedFailures: '连续执行失败，调度器已自动暂停此任务。',
     scheduledTasksAutoPausedSchedule: '调度规则连续出错，调度器已自动暂停此任务。',
+    scheduledTasksAutoPausedAccount: '此任务使用的账号不可用，调度器已自动暂停任务。',
   },
   en: {
     // Scheduled Tasks
@@ -495,6 +497,7 @@ export const scheduledTaskTranslations = {
     scheduledTasksResultsUnreadEmpty: 'No unread execution results',
     scheduledTasksResultsAllTasks: 'All tasks',
     scheduledTasksResultsMarkAllRead: 'Mark all read',
+    scheduledTasksResultsMarkRead: 'Mark as read',
     scheduledTasksResultsEmpty: 'No execution results yet',
     scheduledTasksResultsUnreadLabel: 'unread results',
     scheduledTasksResultsDeliveryWarning: 'External notification failed',
@@ -789,5 +792,7 @@ export const scheduledTaskTranslations = {
       'The scheduler automatically paused this task after repeated execution failures.',
     scheduledTasksAutoPausedSchedule:
       'The scheduler automatically paused this task after repeated scheduling errors.',
+    scheduledTasksAutoPausedAccount:
+      'The scheduler automatically paused this task because its account is unavailable.',
   },
 };

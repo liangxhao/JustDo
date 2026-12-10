@@ -130,28 +130,6 @@ export function groupScheduledTasks(tasks: ScheduledTask[]): {
   );
 }
 
-export function buildScheduledTaskExecutionInput(
-  job: Pick<ScheduledTask, 'sessionTarget' | 'payload'> | undefined,
-  message: string,
-): Pick<ScheduledTaskInput, 'sessionTarget' | 'payload'> {
-  if (job?.payload.kind === 'systemEvent') {
-    return {
-      sessionTarget: job.sessionTarget === 'main' ? 'main' : 'isolated',
-      payload: { ...job.payload, text: message },
-    };
-  }
-  if (job?.payload.kind === 'agentTurn') {
-    return {
-      sessionTarget: job.sessionTarget === 'main' ? 'main' : 'isolated',
-      payload: { ...job.payload, message },
-    };
-  }
-  return {
-    sessionTarget: 'isolated',
-    payload: { kind: 'agentTurn', message },
-  };
-}
-
 function editablePayloadText(job?: ScheduledTask): string {
   if (job?.payload.kind === 'systemEvent') return job.payload.text;
   if (job?.payload.kind === 'agentTurn') return job.payload.message;
@@ -997,6 +975,8 @@ export function CreateEditDialog({
   }
 
   const scheduleUnchanged = Boolean(job && isScheduleFormUnchanged(scheduleForm, job.schedule));
+  const deliveryChanged =
+    !job || deliveryMode !== job.delivery.mode || deliveryChannel !== (job.delivery.channel ?? '');
   const nativeNextRun = scheduleUnchanged ? job?.state.nextRunAtMs : null;
   const nextRunPreview = useMemo(() => {
     if (nativeNextRun && Number.isFinite(nativeNextRun)) {
@@ -1046,7 +1026,7 @@ export function CreateEditDialog({
     ) {
       next.schedule = t('cronToastIntervalRequired');
     }
-    if (deliveryMode === 'announce' && !deliveryChannel.trim()) {
+    if (deliveryChanged && deliveryMode === 'announce' && !deliveryChannel.trim()) {
       next.delivery = t('cronToastDeliveryChannelRequired');
       setNotificationExpanded(true);
     }
@@ -1089,12 +1069,13 @@ export function CreateEditDialog({
           ? job.schedule
           : undefined;
       const schedule = buildScheduleForSubmission(scheduleForm, originalSchedule);
-      const execution = buildScheduledTaskExecutionInput(job, message.trim());
+      const isSystemEvent = job?.payload.kind === 'systemEvent';
+      const textChanged = !job || message !== editablePayloadText(job);
       const payload =
-        execution.payload.kind === 'agentTurn'
+        !isSystemEvent
           ? {
               kind: 'agentTurn' as const,
-              message: message.trim(),
+              ...(textChanged ? { message: message.trim() } : {}),
               ...((!job && modelRef) || (job && modelRef !== initialModel)
                 ? { model: modelRef }
                 : {}),
@@ -1103,7 +1084,7 @@ export function CreateEditDialog({
                 job?.payload.kind === 'agentTurn' ? job.payload : undefined,
               ),
             }
-          : { kind: 'systemEvent' as const, text: message.trim() };
+          : { kind: 'systemEvent' as const, ...(textChanged ? { text: message.trim() } : {}) };
       const initialAdvanced = parseAdvancedTaskForm(job);
       const deleteAfterRun =
         schedule.kind === 'at'
@@ -1117,33 +1098,34 @@ export function CreateEditDialog({
           : job?.schedule.kind === 'at'
             ? false
             : undefined;
-      const input: ScheduledTaskInput | ScheduledTaskUpdateInput = {
+      const input: ScheduledTaskUpdateInput = {
         ...(!job ||
         (job.payload.kind === 'agentTurn' &&
           permissionMode !== getScheduledTaskPermission(job.payload))
           ? { permissionMode }
           : {}),
-        ...(execution.payload.kind === 'agentTurn' && (!job || agentId !== initialAgentId)
+        ...(!isSystemEvent && (!job || agentId !== initialAgentId)
           ? { agentId, ...(job ? { sessionKey: null } : {}) }
           : {}),
-        name: name.trim(),
-        description: job?.description ?? '',
-        enabled,
+        ...(!job || name.trim() !== job.name ? { name: name.trim() } : {}),
+        ...(!job
+          ? { description: '', sessionTarget: 'isolated' as const, wakeMode: 'now' as const }
+          : {}),
+        ...(!job || enabled !== job.enabled ? { enabled } : {}),
         ...(!job || !scheduleUnchanged ? { schedule } : {}),
         ...(deleteAfterRun !== undefined ? { deleteAfterRun } : {}),
-        sessionTarget: execution.sessionTarget,
-        wakeMode: job?.wakeMode ?? 'now',
-        payload,
-        delivery:
-          deliveryMode === 'none'
-            ? job?.delivery.mode === 'none'
-              ? job.delivery
-              : { mode: 'none' }
-            : deliveryMode === 'webhook' && job?.delivery.mode === 'webhook'
-              ? job.delivery
-              : deliveryMode === 'announce' && job?.delivery.mode === 'announce'
-                ? { ...job.delivery, channel: deliveryChannel || undefined }
-                : { mode: 'announce', channel: deliveryChannel || undefined },
+        ...(Object.keys(payload).length > 1 ? { payload } : {}),
+        ...(deliveryChanged
+          ? {
+              delivery: deliveryMode === 'none'
+                ? { mode: 'none' }
+                : {
+                    ...(job?.delivery.mode === deliveryMode ? job.delivery : {}),
+                    mode: deliveryMode,
+                    channel: deliveryChannel || undefined,
+                  },
+            }
+          : {}),
       };
       await onSave(input);
       onClose();

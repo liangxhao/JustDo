@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
 import { TaskStatus } from '../../shared/scheduledTask/constants';
 import type { ScheduledTaskRun } from '../../shared/scheduledTask/types';
-import { ScheduledTaskResultStore } from './scheduledTaskResultStore';
+import { initializeScheduledTaskInbox, ScheduledTaskResultStore } from './scheduledTaskResultStore';
 
 function run(
   id: string,
@@ -103,6 +103,76 @@ describe('ScheduledTaskResultStore', () => {
       readAt: new Date(4000).toISOString(),
     });
     expect(store.countUnread()).toBe(0);
+  });
+
+  test('marks existing results read at upgrade and skips reimporting older runs with new IDs', () => {
+    const cutoff = Date.parse('2026-07-29T08:00:00.000Z');
+    const readAt = new Date(cutoff).toISOString();
+    const previous = run('task-1:1785225600000');
+    const read = run('already-read');
+    const deleted = run('deleted-timestamp-id');
+    store.initializeBaseline([], cutoff - 1000);
+    store.upsertResult(previous, 'Task');
+    store.upsertResult(read, 'Task');
+    store.markRead(read.id, cutoff - 300);
+    store.upsertResult(deleted, 'Task');
+    store.deleteResult(deleted.id);
+
+    initializeScheduledTaskInbox(db, cutoff);
+    store = new ScheduledTaskResultStore(db);
+    const outcomes = store.upsertResults([
+      { run: { ...previous, id: 'new-native-id' }, taskName: 'Task' },
+      { run: { ...deleted, id: 'native-id-for-deleted-result' }, taskName: 'Task' },
+    ]);
+
+    expect(outcomes).toEqual([]);
+    expect(store.getResult(previous.id)).toMatchObject({ readAt, summary: previous.summary });
+    expect(store.getResult(read.id)?.readAt).toBe(new Date(cutoff - 300).toISOString());
+    expect(store.isResultDeleted(deleted.id)).toBe(true);
+    expect(store.countUnread()).toBe(0);
+  });
+
+  test('keeps a result completed after the upgrade unread across subsequent starts', () => {
+    const cutoff = Date.parse('2026-07-29T08:00:00.000Z');
+    const finishedAt = new Date(cutoff + 1000).toISOString();
+    const pending = run('pending', TaskStatus.Running);
+    // A finished event can have initialized a receipt before the first global baseline.
+    store.upsertResult(run('existing'), 'Task');
+    store.upsertResult(pending, 'Task');
+
+    initializeScheduledTaskInbox(db, cutoff);
+    store = new ScheduledTaskResultStore(db);
+
+    expect(store.hasInitializedBaseline()).toBe(true);
+    expect(store.getBaselineAt()).toBeLessThan(Date.parse(pending.startedAt));
+    expect(store.getResult('pending')?.readAt).toBeNull();
+    expect(
+      store.upsertResult({ ...run('finished-after-upgrade'), finishedAt }, 'Task'),
+    ).toMatchObject({ result: { readAt: null }, isNewUnread: true });
+    expect(store.upsertResult(run('pending'), 'Task')).toMatchObject({
+      result: { readAt: new Date(cutoff).toISOString() },
+      isNewUnread: false,
+    });
+
+    initializeScheduledTaskInbox(db, cutoff + 2000);
+    store = new ScheduledTaskResultStore(db);
+    expect(store.getResult('finished-after-upgrade')?.readAt).toBeNull();
+    expect(store.countUnread()).toBe(1);
+  });
+
+  test('leaves the first baseline and subsequent unread results intact on a new installation', () => {
+    initializeScheduledTaskInbox(db, 1000);
+    store = new ScheduledTaskResultStore(db);
+    expect(store.hasInitializedBaseline()).toBe(false);
+
+    store.initializeBaseline([{ run: run('first-baseline'), taskName: 'Task' }], 2000);
+    const subsequent = store.upsertResult(run('new-result'), 'Task');
+    expect(subsequent?.isNewUnread).toBe(true);
+
+    initializeScheduledTaskInbox(db, 3000);
+    store = new ScheduledTaskResultStore(db);
+    expect(store.getResult('first-baseline')?.readAt).toBe(new Date(2000).toISOString());
+    expect(store.getResult('new-result')?.readAt).toBeNull();
   });
 
   test('repairs a job ID placeholder without overwriting a real historical title', () => {
