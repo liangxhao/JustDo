@@ -88,7 +88,7 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     label: 'agentRuntimeTab',
     description: 'settingsDescription_runtime',
     group: 'execution',
-    keywords: [],
+    keywords: ['toolCallRecoveryMaxRetriesTitle'],
   },
   {
     id: 'security',

@@ -922,7 +922,7 @@ export class OpenClawConfigSync {
     configPath: string,
     workspaceInventory: WorkspaceExtensionInventory | undefined,
     extensionSources: OpenClawExtensionSources,
-    maxContinuations: number,
+    retrySettings: Pick<AgentRuntimeSettings, 'automaticErrorRetry' | 'toolCallRecovery'>,
     previousConfig?: Record<string, unknown> | null,
   ): void {
     this.nativeMcpDataReceipt = projectNativeMcpData(config, this.getNativeMcpDataBindings?.() ?? [],
@@ -989,7 +989,8 @@ export class OpenClawConfigSync {
             ...runtimeServices,
             config: {
               ...(replySpeech !== undefined && { replySpeech }),
-              modelRequestMaxRetries: maxContinuations,
+              modelRequestMaxRetries: retrySettings.automaticErrorRetry.maxContinuations,
+              toolCallRecoveryMaxRetries: retrySettings.toolCallRecovery.maxRetries,
             },
           },
         },
@@ -1493,7 +1494,7 @@ export class OpenClawConfigSync {
       };
     }
     this.applyManagedRuntimeConfiguration(configToPersist, configPath, workspaceInventory, extensionSources,
-      agentRuntimeSettings.automaticErrorRetry.maxContinuations, existingConfig);
+      agentRuntimeSettings, existingConfig);
     const workshopConfig = projectManagedSkillWorkshopConfig(configToPersist, isBundledAvailable);
     const verified = this.publishProjectedConfig(configPath, currentContent, existingConfig, workshopConfig,
       undefined, builtinCredentialSessionId !== undefined, coldStorageDefaultSource);
@@ -1887,7 +1888,7 @@ export class OpenClawConfigSync {
       );
     }
     this.applyManagedRuntimeConfiguration(minimalConfig, configPath, workspaceInventory, extensionSources,
-      agentRuntimeSettings.automaticErrorRetry.maxContinuations, previousConfig);
+      agentRuntimeSettings, previousConfig);
     minimalConfig = projectManagedOpenClawExecNotifications(
       projectManagedOpenClawBrowserConfig(withComputerControlPolicy(minimalConfig)),
     );
@@ -1943,7 +1944,7 @@ export class OpenClawConfigSync {
           buildLoginScopedOpenClawConfig(previousConfig, minimalConfig),
         );
         this.applyManagedRuntimeConfiguration(sanitizedConfig, configPath, workspaceInventory, extensionSources,
-          agentRuntimeSettings.automaticErrorRetry.maxContinuations, previousConfig);
+          agentRuntimeSettings, previousConfig);
         return publish(sanitizedConfig);
       } catch (error) {
         return {
@@ -2125,7 +2126,7 @@ export class OpenClawConfigSync {
           );
           const mergedConfig = projectManagedOpenClawExecNotifications(mergedBrowserConfig);
           this.applyManagedRuntimeConfiguration(mergedConfig, configPath, workspaceInventory, extensionSources,
-            agentRuntimeSettings.automaticErrorRetry.maxContinuations, previousConfig);
+            agentRuntimeSettings, previousConfig);
           const configToWrite = withComputerControlPolicy(mergedConfig);
           return publish(configToWrite);
         }

@@ -1,3 +1,4 @@
+import toolCallRecoveryPolicy from '../../../plugins/extensions/runtime-services/contracts/tool-call-recovery-policy.json';
 import {
   AUTOMATIC_ERROR_RETRY_DEFAULT_MAX_CONTINUATIONS,
   AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS,
@@ -5,6 +6,7 @@ import {
 import { DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS, MCP_REQUEST_TIMEOUT_LIMITS } from '../plugins/mcp';
 
 export const AGENT_RUNTIME_SETTINGS_VERSION = 1 as const;
+export const TOOL_CALL_RECOVERY_MAX_RETRIES = toolCallRecoveryPolicy.maxRetries;
 
 export const AgentRuntimeCodeMode = {
   Off: 'off',
@@ -89,6 +91,9 @@ export interface AgentRuntimeSettings {
   automaticErrorRetry: {
     maxContinuations: number;
   };
+  toolCallRecovery: {
+    maxRetries: number;
+  };
   mcp: {
     requestTimeoutSeconds: number;
     appsEnabled: boolean;
@@ -131,6 +136,9 @@ export const DEFAULT_AGENT_RUNTIME_SETTINGS: Readonly<AgentRuntimeSettings> = Ob
   automaticErrorRetry: Object.freeze({
     maxContinuations: AUTOMATIC_ERROR_RETRY_DEFAULT_MAX_CONTINUATIONS,
   }),
+  toolCallRecovery: Object.freeze({
+    maxRetries: toolCallRecoveryPolicy.defaultMaxRetries,
+  }),
   mcp: Object.freeze({
     requestTimeoutSeconds: DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS,
     appsEnabled: true,
@@ -163,6 +171,7 @@ export const createDefaultAgentRuntimeSettings = (): AgentRuntimeSettings => ({
   askUserQuestion: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.askUserQuestion },
   automation: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.automation },
   automaticErrorRetry: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.automaticErrorRetry },
+  toolCallRecovery: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.toolCallRecovery },
   mcp: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.mcp },
   sessions: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.sessions },
   swarm: { ...DEFAULT_AGENT_RUNTIME_SETTINGS.swarm },
@@ -196,7 +205,7 @@ export const validateAgentRuntimeSettings = (
     return { ok: false, error: 'Invalid Subagent settings.' };
   }
 
-  // Existing version-one profiles predate this application-owned preference.
+  // Older version-one profiles may be missing these retry preferences.
   const automaticErrorRetry = Object.prototype.hasOwnProperty.call(value, 'automaticErrorRetry')
     ? value.automaticErrorRetry
     : DEFAULT_AGENT_RUNTIME_SETTINGS.automaticErrorRetry;
@@ -211,6 +220,16 @@ export const validateAgentRuntimeSettings = (
     return { ok: false, error: 'Automatic error retry limit is outside the supported range.' };
   }
   const maxAutomaticErrorContinuations = automaticErrorRetry.maxContinuations;
+
+  const toolCallRecovery = Object.prototype.hasOwnProperty.call(value, 'toolCallRecovery')
+    ? value.toolCallRecovery
+    : DEFAULT_AGENT_RUNTIME_SETTINGS.toolCallRecovery;
+  if (
+    !isRecord(toolCallRecovery) ||
+    !isIntegerInRange(toolCallRecovery.maxRetries, 0, TOOL_CALL_RECOVERY_MAX_RETRIES)
+  ) {
+    return { ok: false, error: 'Tool call format retry limit is outside the supported range.' };
+  }
 
   const codeMode = value.codeMode;
   if (
@@ -447,6 +466,7 @@ export const validateAgentRuntimeSettings = (
       automaticErrorRetry: {
         maxContinuations: maxAutomaticErrorContinuations,
       },
+      toolCallRecovery: { maxRetries: toolCallRecovery.maxRetries },
       mcp: {
         requestTimeoutSeconds: mcpRequestTimeoutSeconds,
         appsEnabled,

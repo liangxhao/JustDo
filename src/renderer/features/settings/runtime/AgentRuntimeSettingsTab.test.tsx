@@ -94,7 +94,7 @@ describe('AgentRuntimeSettingsTab runtime settings', () => {
         [
           'automaticErrorRetrySettingsSectionTitle',
           'automaticErrorRetrySettingsSectionDescription',
-          ['automaticErrorRetryMaxContinuationsTitle'],
+          ['automaticErrorRetryMaxContinuationsTitle', 'toolCallRecoveryMaxRetriesTitle'],
         ],
         [
           'agentRuntimeAgentSectionTitle',
@@ -289,6 +289,18 @@ describe('AgentRuntimeSettingsTab runtime settings', () => {
     expect(onChange).toHaveBeenLastCalledWith({
       ...settings,
       automaticErrorRetry: { maxContinuations: 50 },
+    });
+
+    const toolCallRecoveryInput = screen.getByRole('spinbutton', {
+      name: 'toolCallRecoveryMaxRetriesTitle',
+    }) as HTMLInputElement;
+    expect(toolCallRecoveryInput.value).toBe('5');
+    expect(toolCallRecoveryInput.max).toBe('10');
+
+    fireEvent.change(toolCallRecoveryInput, { target: { value: '0' } });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...settings,
+      toolCallRecovery: { maxRetries: 0 },
     });
     expect(onMaxGoalContinuationTurnsChange).not.toHaveBeenCalled();
   });

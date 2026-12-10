@@ -28,6 +28,7 @@ describe('Agent runtime settings', () => {
       automaticErrorRetry: {
         maxContinuations: 20,
       },
+      toolCallRecovery: { maxRetries: 5 },
       mcp: {
         requestTimeoutSeconds: 60,
         appsEnabled: true,
@@ -109,6 +110,32 @@ describe('Agent runtime settings', () => {
     automaticErrorRetry => {
       const input = createDefaultAgentRuntimeSettings();
       expect(validateAgentRuntimeSettings({ ...input, automaticErrorRetry }).ok).toBe(false);
+    },
+  );
+
+  test('defaults tool call corrections without changing an existing general retry budget', () => {
+    const input = createDefaultAgentRuntimeSettings();
+    input.automaticErrorRetry.maxContinuations = 7;
+    const { toolCallRecovery: _removed, ...existing } = input;
+
+    expect(parseAgentRuntimeSettings(existing)).toEqual(input);
+  });
+
+  test.each([0, 3, 10])('preserves a tool call correction limit of %s', maxRetries => {
+    const settings = createDefaultAgentRuntimeSettings();
+    settings.toolCallRecovery.maxRetries = maxRetries;
+
+    expect(validateAgentRuntimeSettings(settings)).toEqual({ ok: true, settings });
+    expect(parseAgentRuntimeSettings(settings)?.toolCallRecovery.maxRetries).toBe(maxRetries);
+  });
+
+  test.each([{ maxRetries: 11 }, { maxRetries: 1.5 }, { maxRetries: '1' }, undefined])(
+    'rejects an invalid tool call correction preference (%s)',
+    toolCallRecovery => {
+      expect(validateAgentRuntimeSettings({
+        ...createDefaultAgentRuntimeSettings(),
+        toolCallRecovery,
+      }).ok).toBe(false);
     },
   );
 

@@ -9,6 +9,7 @@ import {
   type AgentRuntimeSettings,
   AgentRuntimeThinkingLevel,
   AUTOMATION_APPROVAL_TIMEOUT_MINUTES,
+  TOOL_CALL_RECOVERY_MAX_RETRIES,
 } from '@shared/agents/agentRuntimeSettings';
 import { AUTOMATIC_ERROR_RETRY_MAX_CONTINUATIONS } from '@shared/cowork/automaticErrorRetry';
 import {
@@ -347,6 +348,19 @@ const AgentRuntimeSettingsTab: React.FC<Props> = ({
             onChange={value =>
               onChange({ ...settings, automaticErrorRetry: { maxContinuations: value } })
             }
+          />
+        </SettingRow>
+        <SettingRow
+          label={i18nService.t('toolCallRecoveryMaxRetriesTitle')}
+          description={i18nService.t('toolCallRecoveryMaxRetriesDescription')
+            .replace('{max}', String(TOOL_CALL_RECOVERY_MAX_RETRIES))}
+        >
+          <NumberControl
+            label={i18nService.t('toolCallRecoveryMaxRetriesTitle')}
+            value={settings.toolCallRecovery.maxRetries}
+            min={0}
+            max={TOOL_CALL_RECOVERY_MAX_RETRIES}
+            onChange={value => onChange({ ...settings, toolCallRecovery: { maxRetries: value } })}
           />
         </SettingRow>
       </SettingsSection>

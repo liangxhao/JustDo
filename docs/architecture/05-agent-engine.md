@@ -598,7 +598,7 @@ Worktree 设置页同时接入 Gateway 全局 `worktreeRoot` / `worktreeAccelera
 OpenClaw 先在 Completions producer 校验完整参数 JSON，再在 Agent 工具层校验 schema。
 原生 schema 参数拒绝生成工具错误结果，并在同一 Agent loop 中交给模型纠正；JSON
 解析或对象形状拒绝原本移除整批调用并返回 provider error，因此不会进入该循环。
-029 扩展这条原生循环：只对初始候选、完整响应、整批零派发的格式拒绝提供最多三次
+029 扩展这条原生循环：只对初始候选、完整响应、整批零派发的格式拒绝提供有界的
 附加生成。schema、未知工具及执行异常继续使用各自原生处理，不重放用户输入或工具。
 
 Runtime Services 的 facts/policy 维护内容无关的诊断和纯策略；loop 模块维护精确 Agent
@@ -623,8 +623,10 @@ runLoop 先执行原生 prepareNextTurn、shouldStopAfterTurn、steering 与取�
 
 #### 纠正预算和禁止重放
 
-三次格式预算只计 JSON/对象格式纠正，含首次生成最多四次请求；schema 失败仍由原生工具循环检测处理。该预算
-跨 loop/compaction/attempt 共享，并消费原有总 run budget；成功调用工具不清零。接管后删除旧的 outer-attempt 格式重试，不允许 empty-error、模型 fallback
+格式预算只计 JSON/对象格式纠正，独立于通用错误重试。设置保存后，Main 将 `toolCallRecovery.maxRetries`
+投影为 Runtime Services 的 `toolCallRecoveryMaxRetries`。原生运行启动时读取一次，默认 5，允许 0–10。
+设为 0 时，已确证的格式拒绝直接走失败结算。该预算跨 loop/compaction/attempt 共享，并消费原有总 run budget，
+成功调用工具不清零。接管后不允许 outer-attempt 的 empty-error、模型 fallback
 或 text-only 补全另给一组机会。后续断连、503、超时与取消沿真实原生失败及结算通道
 结束；主聊天与 subagent 共用接线，Swarm 不新增节点重试。
 
@@ -658,7 +660,7 @@ subagent 共用这条接线，不增加 Swarm 节点重试。尚无目标内网�
 投影只修改失败 summary，不改变状态、结算、历史、dedupe 顺序和执行次数。
 
 实际安排纠正后由原生发布 lifecycle progress：`stage: retrying`、
-`reason: tool_call_format`、`retryAttempt: 1..3`、`maxRetries: 3`。
+`reason: tool_call_format`、实际 `retryAttempt` 和该运行的 `maxRetries`。
 聊天仅作有界投影，阶段变化清理旧次数；整轮结果仍须精确匹配的
 `executionSettled: true` 终态。历史冻结记录由 Git 追溯；真实模型的 schema→坏 JSON
 混合路径、重连和远端安装版尚未完成验收，局部模拟测试不代表整套能力已验收。

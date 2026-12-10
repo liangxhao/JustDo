@@ -26,15 +26,13 @@ export function createToolCallValidationRecovery(owner) {
     owner.state.claimed = true;
     const decision = owner.resolve({
       ...observed,
-      initialCandidate: true,
       allToolsSettled: facts.executedCount === 0 && facts.committedCount === 0 && facts.batchCount === 0,
-      excluded: false,
       attempts: owner.state.attempts,
       aborted: facts.aborted !== false || owner.isAborted(),
     });
-    const available = owner.hasBudget();
+    const available = decision.action === 'retry' && owner.hasBudget();
     owner.onDecision(decision, available);
-    if (decision.action !== 'retry' || !available) return undefined;
+    if (!available) return undefined;
     owner.assertActive();
     owner.consumeBudget();
     owner.state.attempts += 1;

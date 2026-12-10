@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import retryLimits from '../contracts/tool-call-recovery-policy.json';
 import { observeToolCallRecoveryResponse } from '../tool-call-recovery/facts.mjs';
 import {
   assertToolCallValidationModel,
@@ -17,19 +18,22 @@ const message = () => ({ role: 'assistant', stopReason: 'error', errorCode: 'mal
     details: { batchRejected: true, streamComplete: true, dispatchCount: 0 } }] });
 const facts = () => ({ model, executedCount: 0, committedCount: 0, batchCount: 0, aborted: false });
 const owner = () => ({ state: { attempts: 0, claimed: false }, observe: observeToolCallRecoveryResponse,
-  resolve: resolveToolCallRecovery, isInitialModel: (current: unknown) => current === model,
+  resolve: (input: unknown) => resolveToolCallRecovery(input, retryLimits.defaultMaxRetries),
+  isInitialModel: (current: unknown) => current === model,
   isAborted: () => false, hasBudget: () => true, assertActive: vi.fn(), consumeBudget: vi.fn(),
   onDecision: vi.fn(), onRetry: vi.fn() });
 
 describe('native validation continuation owner', () => {
-  it('shares three corrections across new loops and never adds an outer attempt', async () => {
+  it('shares the configured corrections across new loops and never adds an outer attempt', async () => {
     const run = owner();
     const first = createToolCallValidationRecovery(run);
     const second = createToolCallValidationRecovery(run);
-    for (const [index, recover] of [first, second, first].entries()) {
+    const limit = retryLimits.defaultMaxRetries;
+    for (let index = 0; index < limit; index += 1) {
+      const recover = index % 2 === 0 ? first : second;
       const response = message();
       Object.assign(response.diagnostics[0].details, { feedback: {
-        version: 1, batchCallCount: 3, omitted: false, localization: 'located',
+        version: 1, batchCallCount: limit, omitted: false, localization: 'located',
         issues: [{ callIndex: index, kind: 'invalid_json', argumentChars: index + 1 }],
       } });
       const correction = await recover(response, facts());
@@ -38,10 +42,12 @@ describe('native validation continuation owner', () => {
       expect(correction.content).toContain(`Call ${index + 1}: invalid JSON; argument length ${index + 1} UTF-16 units.`);
     }
     expect(await first(message(), facts())).toBeUndefined();
-    expect(run.state).toEqual({ attempts: 3, claimed: true });
-    expect(run.consumeBudget).toHaveBeenCalledTimes(3);
-    expect(run.onRetry).toHaveBeenCalledTimes(3);
-    expect(run.onDecision.mock.calls.map(([decision]) => decision.reason)).toEqual(['retry', 'retry', 'retry', 'budget_exhausted']);
+    expect(run.state).toEqual({ attempts: limit, claimed: true });
+    expect(run.consumeBudget).toHaveBeenCalledTimes(limit);
+    expect(run.onRetry).toHaveBeenCalledTimes(limit);
+    expect(run.onDecision.mock.calls.map(([decision]) => decision.reason)).toEqual([
+      ...Array.from({ length: limit }, () => 'retry'), 'budget_exhausted',
+    ]);
   });
 
   it.each(['executedCount', 'committedCount', 'batchCount'])(

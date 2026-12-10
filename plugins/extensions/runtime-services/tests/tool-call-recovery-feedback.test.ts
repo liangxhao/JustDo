@@ -16,8 +16,8 @@ const validator = (calls: Call[], read: (call: Call) => string) => {
   }
 };
 const project = (calls: Call[], finalize = validator) => projectToolCallRecoveryRejectionFeedback(calls, finalize);
-const policyFacts = { rejected: true, streamComplete: true, initialCandidate: true, allToolsSettled: true,
-  excluded: false, hasVisibleText: false, commentaryOnly: false, aborted: false, dispatchCount: 0, attempts: 0 };
+const policyFacts = { rejected: true, streamComplete: true, allToolsSettled: true,
+  hasVisibleText: false, commentaryOnly: false, aborted: false, dispatchCount: 0, attempts: 0 };
 const decision = (feedback?: unknown) => resolveToolCallRecovery({ ...policyFacts, feedback });
 const assistant = (feedback: unknown) => ({ role: 'assistant', stopReason: 'error',
   errorCode: 'malformed_tool_call_arguments', content: [], diagnostics: [{
@@ -182,7 +182,7 @@ describe('bounded tool-call failure feedback', () => {
 
   it('does not allow feedback to bypass any recovery guard or exhaust another budget', () => {
     const feedback = project([call('<x>')]);
-    for (const override of [{ aborted: true }, { initialCandidate: false }, { excluded: true },
+    for (const override of [{ aborted: true },
       { allToolsSettled: false }, { dispatchCount: 1 }, { streamComplete: false }, { attempts: 3 }]) {
       expect(resolveToolCallRecovery({ ...policyFacts, ...override, feedback }).action).toBe('finalize');
     }

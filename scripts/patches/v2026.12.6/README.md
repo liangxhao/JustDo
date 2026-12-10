@@ -30,7 +30,7 @@
 | [025](025-nonblocking-sqlite-retirement.cjs) | 缺陷。最终 WAL checkpoint 尽快释放写入边界。 | 新版核心 Agent 和共享状态库已修复原报告的关闭争用。通用 WAL 最终 `TRUNCATE` 仍继承写入等待时间，读快照持有时可让并发写入报 `SQLITE_BUSY`。见下文。 |
 | [026](026-scoped-finalize-hook-admission.cjs) | 接点。按已准入的单次尝试冻结 finalize 参与资格。 | 原生 `hasHooks(hook, ctx)` 只对部分 hook 按上下文筛选。应用回调里再过滤已晚于普通聊天开始缓冲。现接点保留 `prepareAttemptCompletionCheck` 的原生工具义务。 |
 | [028](028-reasoning-completions-streaming.cjs) | 缺陷。补足 Completions 推理及正文的流和回放归属。 | 新版已有原生 thinking/text 分轨和旧 `function_call` 规整。仍需处理跨片段标签、临时正文纠正和带工具的重连快照。 |
-| [029](029-tool-call-format-recovery.cjs) | 接点。对确认零派发的错误批次进行有界纠错。 | 新版能识别部分无执行结果的错误并发出诊断。Completions 解析异常仍可能失去类型证明，原生末态兜底只恢复一次。产品需要整批零派发及同轮额度。 |
+| [029](029-tool-call-format-recovery.cjs) | 接点。对确认零派发的错误批次按运行配置进行有界纠错，默认 5 次，支持 0–10。 | 新版能识别部分无执行结果的错误并发出诊断。Completions 解析异常仍可能失去类型证明，原生末态兜底只恢复一次。产品需要整批零派发及独立的同轮额度。 |
 | [030](030-mcp-app-session-workspace.cjs) | 缺陷。手动开启 MCP App 使用当前会话工作区。 | 手动 prepare 识别 `spawnedWorkspaceDir` 和助手默认目录，漏用普通聊天确认后的 `spawnedCwd`。开放参数没有当前目录。历史重建走另一条原生路径。 |
 | [031](031-goal-continuation-admission.cjs) | 接点。按精确前驱原子接收 Goal 后续。 | 条件请求在 `agent` 协议校验器校验组合字段，原生已有会话约束负责后端授权。最终接纳按请求者会话的原生索引核对持久子任务，保持实时交接、会话身份和累计额度的原子写入。可恢复失败同事务保留 active Goal 及精确前驱。准入和写入使用原生输入所有权、Gateway 工作准入和已保留运行权限的撤销信号。 |
 | [032](032-run-progress-observations.cjs) | 接点。实时及有界快照展示请求活动和长参数。 | 目标已有 idle 与诊断计数，原生订阅及快照仍缺长参数片段和同一运行的请求活动。限流和合并算法已在 JustDo。 |
@@ -82,4 +82,5 @@ v2026.12.6 的核心 Agent 数据库关闭和共享状态库关闭会先把该�
 
 - 024 在 Windows 复制夹具中验证了普通目录和外部 junction 恢复后的目标更新差异。
 - 029 对实际 v2026.12.6 Completions 传输输入相同的完整错误批次。原包和补丁均确认零个工具事件，只有补丁提供可供运行时策略消费的完整证明，并实际得到三次纠错后终止。该对照覆盖传输和纠错策略。
+  源码接点使用锁定函数的唯一替换，复验反向还原并核对整个原生 owner，再重做替换验证位置和产物。最终校验比较打补丁的源码与 Gateway bundle 中的完整函数和 Agent 类，并核对辅助模块绑定。019、028、031 在共同 owner 内的更新也纳入比较。
 - 040 对锁定原包的 recovery owner 注入确定的 I/O 结果。原生上游已捕获指定来源缺失，`EPERM` 仍中止。带补丁的显式生命周期跳过确切目标的旧副本，保留 stop hook、其他插件备份、普通 reload 的异常处理。产品激活失败后的持久状态见[扩展管理](../../../docs/features/plugins/plugin-hub.md)。

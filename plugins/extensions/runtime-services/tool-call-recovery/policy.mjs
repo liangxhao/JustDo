@@ -1,3 +1,4 @@
+// Historical patch owners call without a configured limit. The current owner passes its run budget.
 export const TOOL_CALL_RECOVERY_LIMIT = 3;
 export const TOOL_CALL_RECOVERY_REASON = 'tool_call_format';
 
@@ -35,9 +36,7 @@ const toolCallRecoveryPolicyAction = {
 const toolCallRecoveryPolicyBooleanFacts = [
   'rejected',
   'streamComplete',
-  'initialCandidate',
   'allToolsSettled',
-  'excluded',
   'hasVisibleText',
   'commentaryOnly',
   'aborted',
@@ -96,7 +95,7 @@ function toolCallRecoveryPolicyFeedbackInstruction(value) {
  * cancellation, budget consumption, transcript continuation and finalization.
  * `finalize` never substitutes for a native execution-settled terminal.
  */
-export function resolveToolCallRecovery(input) {
+export function resolveToolCallRecovery(input, maxRetries = TOOL_CALL_RECOVERY_LIMIT) {
   if (
     input === null ||
     typeof input !== 'object' ||
@@ -107,7 +106,8 @@ export function resolveToolCallRecovery(input) {
     !Object.hasOwn(input, 'dispatchCount') ||
     !toolCallRecoveryPolicyIsNonNegativeSafeInteger(input.dispatchCount) ||
     !Object.hasOwn(input, 'attempts') ||
-    !toolCallRecoveryPolicyIsNonNegativeSafeInteger(input.attempts)
+    !toolCallRecoveryPolicyIsNonNegativeSafeInteger(input.attempts) ||
+    !toolCallRecoveryPolicyIsNonNegativeSafeInteger(maxRetries)
   ) {
     return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'invalid_facts' };
   }
@@ -121,22 +121,16 @@ export function resolveToolCallRecovery(input) {
   if (!input.streamComplete) {
     return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'incomplete_stream' };
   }
-  if (!input.initialCandidate) {
-    return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'not_initial_candidate' };
-  }
   if (input.dispatchCount !== 0) {
     return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'already_dispatched' };
   }
   if (!input.allToolsSettled) {
     return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'tools_unsettled' };
   }
-  if (input.excluded) {
-    return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'excluded' };
-  }
   if (input.hasVisibleText && !input.commentaryOnly) {
     return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'visible_final_output' };
   }
-  if (input.attempts >= TOOL_CALL_RECOVERY_LIMIT) {
+  if (input.attempts >= maxRetries) {
     return { action: toolCallRecoveryPolicyAction.FINALIZE, reason: 'budget_exhausted' };
   }
   return {

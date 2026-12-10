@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import retryLimits from '../contracts/tool-call-recovery-policy.json';
+import manifest from '../openclaw.plugin.json';
 import {
   resolveToolCallRecovery,
   TOOL_CALL_RECOVERY_LIMIT,
@@ -9,10 +11,8 @@ import {
 const eligibleFacts = () => ({
   rejected: true,
   streamComplete: true,
-  initialCandidate: true,
   dispatchCount: 0,
   allToolsSettled: true,
-  excluded: false,
   hasVisibleText: false,
   commentaryOnly: false,
   aborted: false,
@@ -20,6 +20,20 @@ const eligibleFacts = () => ({
 });
 
 describe('tool-call format recovery policy', () => {
+  it('agrees with the Gateway configuration bounds', () => {
+    expect(manifest.configSchema.properties.toolCallRecoveryMaxRetries.maximum).toBe(retryLimits.maxRetries);
+  });
+
+  it('stops before the first correction when the limit is zero', () => {
+    expect(resolveToolCallRecovery(eligibleFacts(), 0)).toEqual({ action: 'finalize', reason: 'budget_exhausted' });
+  });
+
+  it('allows a fifth correction with the current product default', () => {
+    expect(resolveToolCallRecovery({ ...eligibleFacts(), attempts: 4 }, retryLimits.defaultMaxRetries).action).toBe('retry');
+    expect(resolveToolCallRecovery({ ...eligibleFacts(), attempts: 5 }, retryLimits.defaultMaxRetries))
+      .toEqual({ action: 'finalize', reason: 'budget_exhausted' });
+  });
+
   it.each([0, 1, 2])('permits correction after %i consumed opportunities', attempts => {
     const decision = resolveToolCallRecovery({ ...eligibleFacts(), attempts });
 
@@ -51,10 +65,8 @@ describe('tool-call format recovery policy', () => {
   it.each([
     [{ aborted: true }, 'aborted'],
     [{ streamComplete: false }, 'incomplete_stream'],
-    [{ initialCandidate: false }, 'not_initial_candidate'],
     [{ dispatchCount: 1 }, 'already_dispatched'],
     [{ allToolsSettled: false }, 'tools_unsettled'],
-    [{ excluded: true }, 'excluded'],
     [{ hasVisibleText: true, commentaryOnly: false }, 'visible_final_output'],
   ])('declines an unsafe recovery boundary: %j', (overrides, reason) => {
     const decision = resolveToolCallRecovery({ ...eligibleFacts(), ...overrides });
@@ -67,10 +79,10 @@ describe('tool-call format recovery policy', () => {
       ...eligibleFacts(),
       hasVisibleText: true,
       commentaryOnly: true,
-      excluded: true,
+      allToolsSettled: false,
     });
 
-    expect(decision).toEqual({ action: 'finalize', reason: 'excluded' });
+    expect(decision).toEqual({ action: 'finalize', reason: 'tools_unsettled' });
   });
 
   it.each([3, 4, Number.MAX_SAFE_INTEGER])(
@@ -87,9 +99,7 @@ describe('tool-call format recovery policy', () => {
   it.each([
     'rejected',
     'streamComplete',
-    'initialCandidate',
     'allToolsSettled',
-    'excluded',
     'hasVisibleText',
     'commentaryOnly',
     'aborted',
@@ -100,7 +110,7 @@ describe('tool-call format recovery policy', () => {
   });
 
   it.each([null, 0, 1, 'true', [], {}])('does not coerce uncertain boolean facts: %j', value => {
-    const decision = resolveToolCallRecovery({ ...eligibleFacts(), initialCandidate: value });
+    const decision = resolveToolCallRecovery({ ...eligibleFacts(), commentaryOnly: value });
 
     expect(decision).toEqual({ action: 'finalize', reason: 'invalid_facts' });
   });

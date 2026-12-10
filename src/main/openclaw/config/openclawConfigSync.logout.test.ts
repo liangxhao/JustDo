@@ -2766,7 +2766,7 @@ describe('OpenClaw auth logout config sync', () => {
     expect(JSON.stringify(config.plugins.entries['ask-user-question'])).not.toContain('secret');
   });
 
-  test('publishes the configured retry count and preserves other Runtime Services settings', () => {
+  test('publishes independent retry limits and preserves other Runtime Services settings', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-retry-projection-'));
     temporaryDirectories.push(directory);
     const configPath = path.join(directory, 'openclaw.json');
@@ -2774,19 +2774,21 @@ describe('OpenClaw auth logout config sync', () => {
     const existing = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     const runtimeServices = existing.plugins.entries['runtime-services'];
     expect(runtimeServices.config.modelRequestMaxRetries).toBe(20);
+    expect(runtimeServices.config.toolCallRecoveryMaxRetries).toBe(5);
     const replySpeech = { baseUrl: 'http://127.0.0.1:8800/v1', model: 'test-voice', speakerVoice: 'fixture' };
     runtimeServices.config.replySpeech = replySpeech;
     fs.writeFileSync(configPath, JSON.stringify(existing));
 
     const settings = createDefaultAgentRuntimeSettings();
     settings.automaticErrorRetry.maxContinuations = 50;
+    settings.toolCallRecovery.maxRetries = 0;
     expect(writeMinimalConfig(configPath, 'agent-runtime-settings-change', 'ask', BrowserMode.Isolated, [], settings).ok)
       .toBe(true);
 
     const updated = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     expect(updated.plugins.entries['runtime-services']).toEqual({
       ...runtimeServices,
-      config: { modelRequestMaxRetries: 50, replySpeech },
+      config: { modelRequestMaxRetries: 50, toolCallRecoveryMaxRetries: 0, replySpeech },
     });
   });
 

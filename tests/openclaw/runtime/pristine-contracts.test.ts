@@ -305,9 +305,8 @@ describe('OpenClaw pristine artifact contracts', () => {
       // atomic groups remain in this capability; their bodies have separate
       // full-function semantic guards. Keep the wiring's budget narrow.
       '019-plugin-owned-execution.cjs': 1400,
-      // The same recovery capability also binds the native accepted nested
-      // receipt and terminal-dispatch owners; projection stays in Runtime Services.
-      '029-tool-call-format-recovery.cjs': 1850,
+      // Count the source edits and complete bundle owner proof together.
+      '029-tool-call-format-recovery.cjs': 720,
       // Also carry native reply-exhaustion evidence to the Goal transaction
       // through the two execution paths and verify the bindings in the bundle.
       '031-goal-continuation-admission.cjs': 905,

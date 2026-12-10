@@ -582,6 +582,9 @@ export const settingsTranslations = {
     automaticErrorRetryMaxContinuationsTitle: '最多额外重试次数',
     automaticErrorRetryMaxContinuationsDescription:
       '可设为 0–{max} 次。设为 0 关闭额外重试。前两次各等待 5 秒，之后每次等待 10 秒。',
+    toolCallRecoveryMaxRetriesTitle: '工具调用格式纠错次数',
+    toolCallRecoveryMaxRetriesDescription:
+      '工具参数格式有误且整批调用尚未派发时，让模型在同一轮重新生成调用。可设为 0–{max} 次，设为 0 关闭这类纠错。',
     agentRuntimeAgentSectionTitle: 'Agent',
     agentRuntimeAgentSectionDescription: '所有 Agent 默认继承的运行、会话访问与委派行为。',
     agentRuntimeCodeModeTitle: 'Code Mode（实验性）',
@@ -1815,6 +1818,9 @@ export const settingsTranslations = {
     automaticErrorRetryMaxContinuationsTitle: 'Maximum additional retries',
     automaticErrorRetryMaxContinuationsDescription:
       'Allow 0–{max} additional retries. Set 0 to disable retries. The first two waits are 5 seconds each. Later waits are 10 seconds.',
+    toolCallRecoveryMaxRetriesTitle: 'Tool call format correction attempts',
+    toolCallRecoveryMaxRetriesDescription:
+      'Ask the model to regenerate tool calls in the same turn when malformed arguments prevent the entire batch from being dispatched. Allow 0–{max} corrections. Set 0 to disable these corrections.',
     agentRuntimeAgentSectionTitle: 'Agent',
     agentRuntimeAgentSectionDescription:
       'Runtime, session access, and delegation defaults inherited by all Agents.',

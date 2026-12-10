@@ -258,8 +258,11 @@ const plugin = {
   name: 'Runtime Services',
   description: 'Provides runtime progress, history detail, and embedding capabilities.',
   reload: {
-    // Each native model call reads the admitted config snapshot.
-    noopPrefixes: [`plugins.entries.${PLUGIN_ID}.config.modelRequestMaxRetries`],
+    // New native calls and runs read their admitted config snapshots.
+    noopPrefixes: [
+      `plugins.entries.${PLUGIN_ID}.config.modelRequestMaxRetries`,
+      `plugins.entries.${PLUGIN_ID}.config.toolCallRecoveryMaxRetries`,
+    ],
   },
   register(api: OpenClawPluginApi) {
     registerModelTransport(api);

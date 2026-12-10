@@ -61,6 +61,7 @@ const BUILD_RECIPE_FILES = [
   'src/main/openclaw/runtime/launch/bundledNodeRuntime.ts',
   'src/shared/openclaw/nodeRuntime.json',
   'plugins/extensions/runtime-services/contracts/automatic-error-retry-policy.json',
+  'plugins/extensions/runtime-services/contracts/tool-call-recovery-policy.json',
   'scripts/runtime/setup-node-runtime.cjs',
   'src/main/core/network/trustedCertificates.ts',
   'src/main/openclaw/runtime/mcpPackageRunner.ts',
