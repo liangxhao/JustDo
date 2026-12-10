@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18nService } from '../../../tests/fixtures/i18n';
@@ -543,21 +543,37 @@ describe('peer collaboration graph', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'security' } });
     expect(readMessages).toHaveBeenCalledOnce();
   });
-  it('orders newest messages first and keeps uncertain delivery states explicit', () => {
+  it('keeps recent unconfirmed receipts selectable without showing a status label', () => {
+    const unconfirmed: CollaborationDelivery = {
+      ...message('new', 'b', 'a'),
+      state: 'unknown',
+      runId: undefined,
+      createdAt: 2000,
+      inReplyTo: 'old',
+    };
+    const selectMessage = vi.fn();
+    const hiddenLabel = /接收状态待核实|Admission unknown/;
     render(
       <CollaborationGraph
         room={room}
         names={{}}
         onSelectMember={vi.fn()}
+        onSelectMessage={selectMessage}
         deliveries={[
           { ...message('old', 'a', 'b'), state: 'failed', createdAt: 1000 },
-          { ...message('new', 'b', 'a'), state: 'unknown', createdAt: 2000, inReplyTo: 'old' },
+          unconfirmed,
         ]}
       />,
     );
     const items = screen.getAllByRole('listitem');
-    expect(items[0].textContent).toContain(i18nService.t('collaborationUnknown'));
     expect(items[0].textContent).toContain(i18nService.t('collaborationReply'));
+    expect(items[0].textContent).not.toMatch(hiddenLabel);
     expect(items[1].textContent).toContain(i18nService.t('collaborationFailed'));
+    fireEvent.click(within(items[0]).getByRole('button'));
+    expect(selectMessage).toHaveBeenCalledWith(unconfirmed);
+
+    fireEvent.click(screen.getByRole('button', { name: 'b → a (1)' }));
+    expect(screen.queryByTitle(hiddenLabel)).toBeNull();
+    expect(screen.queryByRole('button', { name: hiddenLabel })).toBeNull();
   });
 });

@@ -16,7 +16,7 @@ export async function prepareAcpSessionModel(input: {
   useCase: AgentExecutionUseCase;
   assertCurrent(): void;
   markBlocked(): void;
-}): Promise<{ modelRef: string; freshlyResolved: boolean }> {
+}): Promise<string> {
   const { request, selection, preparedModelRef, useCase, assertCurrent } = input;
   const { runtimeId } = selection;
   const reject = (): never => {
@@ -25,7 +25,7 @@ export async function prepareAcpSessionModel(input: {
   };
   // Managed ACP adapters currently admit only full mode and their own native account.
   if (input.permissionMode !== 'full' || selection.authProfileRef) return reject();
-  const resolved = await request<{ runtimeId?: unknown; modelRef?: unknown; reused?: unknown }>('acpx.agentRuntimes.resolve', {
+  const resolved = await request<{ runtimeId?: unknown; modelRef?: unknown }>('acpx.agentRuntimes.resolve', {
     runtimeId,
     ...(preparedModelRef ? {
       model: { kind: RuntimeModelKind.Native, id: preparedModelRef.slice(runtimeId.length + 1) },
@@ -43,5 +43,5 @@ export async function prepareAcpSessionModel(input: {
   const runtime = projectAgentExecutionAvailability({ runtimes: [resolved] }).find(item => item.runtimeId === runtimeId);
   if (!runtime?.registered || !runtime.verifiedUseCases.includes(useCase) || !runtime.permissionModes.includes('full'))
     return reject();
-  return { modelRef: resolved.modelRef, freshlyResolved: resolved.reused !== true };
+  return resolved.modelRef;
 }

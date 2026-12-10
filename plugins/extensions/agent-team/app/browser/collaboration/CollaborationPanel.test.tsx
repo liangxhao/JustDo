@@ -388,7 +388,7 @@ describe('collaboration team roster', () => {
       createdAt: 1,
       updatedAt: 1,
     };
-    for (const state of ['queued', 'accepted'] as const) {
+    for (const state of ['queued', 'unknown', 'accepted'] as const) {
       snapshot = {
         ...snapshot,
         deliveries: [
@@ -396,11 +396,14 @@ describe('collaboration team roster', () => {
         ],
       };
       await act(async () => refresh());
-      expect(
-        within(screen.getByRole('button', { name: 'research' })).getByText(
-          i18nService.t(state === 'queued' ? 'collaborationQueued' : 'collaborationAccepted'),
-        ),
-      ).toBeTruthy();
+      const research = within(screen.getByRole('button', { name: 'research' }));
+      if (state === 'unknown') {
+        expect(research.queryByText(/接收状态待核实|Admission unknown/)).toBeNull();
+        expect(research.queryByText(i18nService.t('collaborationQueued'))).toBeNull();
+      } else {
+        const label = state === 'queued' ? 'collaborationQueued' : 'collaborationAccepted';
+        expect(research.getByText(i18nService.t(label))).toBeTruthy();
+      }
       expect(layout()).toEqual(initialLayout);
       expect(
         within(screen.getByRole('button', { name: 'review' })).queryByText(
@@ -413,7 +416,7 @@ describe('collaboration team roster', () => {
     snapshot = {
       ...snapshot,
       deliveries: [
-        { ...delivery, state: 'accepted', runId: 'research-run', executionOutcome: 'completed' },
+        { ...delivery, state: 'unknown', runId: 'research-run', executionOutcome: 'completed' },
         {
           ...delivery,
           id: 'review-receipt',

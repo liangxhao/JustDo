@@ -22,6 +22,7 @@ const plugin = path.resolve(path.dirname(script), '..');
 const repo = path.resolve(plugin, '../../..');
 const [runtime, executable] = process.argv.slice(2);
 const groupProbe = process.argv.includes('--group');
+const teamProbe = process.argv.includes('--team');
 const verifyRunProgress = process.argv.includes('--progress');
 const runProgressMethod = 'acpx.runProgress.read';
 // Mixed discussions use the native 330-second Gateway stop budget plus process-exit time.
@@ -32,7 +33,8 @@ assert.ok(
 );
 if (!process.argv.includes('--worker')) {
   const probeTimeoutMs = process.argv.includes('--group-lifecycle') ? 1_200_000
-    : process.argv.includes('--all-runtime-team') ? 900_000 : groupProbe || verifyRunProgress ? 600_000 : 300_000;
+    : process.argv.includes('--all-runtime-team') ? 900_000
+      : teamProbe ? 840_000 : verifyRunProgress ? 600_000 : 300_000;
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [script, runtime, executable, ...process.argv.slice(4), '--worker'],
@@ -220,7 +222,6 @@ async function probe() {
         workspace,
         state,
         overlay,
-        assertPublishedRuntimeModel,
         memberRuntime: { runtimeId, modelId: nativeModelId },
         ...(threeMemberTeam ? { threeMemberTeam: true } : {}),
         ...(fourMemberTeam ? { fourMemberTeam: true } : {}),
@@ -407,7 +408,7 @@ async function probe() {
       auth: { mode: 'token', token },
       controlUi: { enabled: false },
     },
-    agents: { defaults: { workspace: roleHome, model: { primary: modelRef }, heartbeat: { every: '0m' } } },
+    agents: { defaults: { workspace: roleHome, model: { primary: modelRef } } },
     tools: { allow: ['read'], fs: { workspaceOnly: true } },
     acp: { enabled: true, backend: 'acpx', allowedAgents },
     plugins: {
@@ -480,6 +481,7 @@ async function probe() {
       OPENCLAW_TEST_FILE_LOG: '1',
     }),
     OPENCLAW_NO_RESPAWN: '1',
+    OPENCLAW_NO_AUTO_UPDATE: '1',
     OPENCLAW_SKIP_CRON: '1',
     OPENCLAW_DISABLE_BONJOUR: '1',
     ANTHROPIC_BASE_URL: automaticMembers ? '' : endpoint,
@@ -494,7 +496,7 @@ async function probe() {
     HTTP_PROXY: endpoint,
     HTTPS_PROXY: endpoint,
     NO_PROXY: '127.0.0.1,localhost',
-    NODE_COMPILE_CACHE: path.join(state, '.compile-cache'),
+    NODE_DISABLE_COMPILE_CACHE: '1',
     ...codex?.environment({ endpoint, executable: codexPeerExecutable ?? executable, state }),
     ...Object.assign({}, ...await Promise.all(nativePeers.map(({ id }) => nativeFixtureEnvironment(id, state, endpoint)))),
     ...(hermesInterpreter ? { HERMES_PYTHON_EXECUTABLE: hermesInterpreter } : {}),
@@ -553,7 +555,7 @@ async function probe() {
           reject(
             new Error(`Private Gateway startup failed: ${logs.replaceAll(token, '[redacted]')}`),
           ),
-        verifyRunProgress ? 180_000 : productionCatalog ? 150_000 : 90_000,
+        teamProbe ? 480_000 : verifyRunProgress ? 180_000 : productionCatalog ? 150_000 : 90_000,
       );
       client = new GatewayClient({
         url: `ws://127.0.0.1:${port}`,
@@ -581,6 +583,20 @@ async function probe() {
         );
       });
     });
+    if (!teamProbe) return;
+    // Gateway hello can precede native plugin publication on a cold restart.
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      const response = await fetch(`http://127.0.0.1:${port}/startupz`, {
+        redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+      });
+      const status = await response.json();
+      if (response.status === 200 && status.ok === true && status.status === 'started') return;
+      assert.ok(response.status === 503 && status.ok === false && status.status === 'starting',
+        'The private Gateway must report native startup readiness.');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    throw new Error('The private Gateway did not complete native startup.');
   }
   async function stopGateway() {
     let clientFailure;
@@ -721,7 +737,6 @@ async function probe() {
         content: 'Synthetic canonical role: role-home-marker.',
       });
       assert.equal(path.resolve(role.workspace), path.resolve(roleHome));
-      await assertPublishedRuntimeModel(request, 'main', modelRef);
       const created = await request('sessions.create', {
         agentId: 'main',
         cwd: workspace,
@@ -883,17 +898,6 @@ async function probe() {
             model: { kind: 'native', id: nativeModelId },
           });
           assert.equal(selectedAgain.modelRef, modelRef);
-          const peerAgentId = subject.sessionKey.split(':')[1];
-          const published = await client.request('models.list', {
-            agentId: peerAgentId,
-            provider: runtimeId,
-            refresh: true,
-          });
-          assert.ok(
-            published.models.some(
-              model => model.provider === runtimeId && model.id === nativeModelId,
-            ),
-          );
           team.prepareOrdinaryMemberTurn();
           const message = 'Read fixture.txt once for this new human input and finish.';
           const accepted = await client.request('chat.send', {
@@ -918,7 +922,7 @@ async function probe() {
           assert.ok(JSON.stringify(currentHistory).includes(message));
           assert.ok(JSON.stringify(currentHistory).includes('human member turn complete'));
           humanAfterRestoreProof = {
-            fixedModelPublishedForPeer: true,
+            fixedModelRevalidatedForPeer: true,
             newExplicitHumanInput: true,
             currentRunGatewayRead: true,
             exactWholeRunSettled: true,

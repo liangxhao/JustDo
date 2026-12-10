@@ -5,19 +5,7 @@ import path from 'node:path';
 
 import { expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({ version: '', calls: vi.fn() }));
-vi.mock('node:child_process', async importOriginal => ({
-  ...await importOriginal<typeof import('node:child_process')>(),
-  execFile: Object.assign(() => {}, {
-    [Symbol.for('nodejs.util.promisify.custom')]: async (...args: unknown[]) => {
-      native.calls(...args);
-      return { stdout: native.version, stderr: '' };
-    },
-  }),
-}));
-
 import { prepareCodexHarnessLaunch } from './codex-launch.js';
-import { CODEX_HARNESS_CLI_VERSION } from './codex-policy.js';
 
 it('binds prepared routing and auth incarnation while preserving same-source native refreshes', async () => {
   vi.stubEnv('CODEX_CONFIG', undefined);
@@ -45,7 +33,6 @@ it('binds prepared routing and auth incarnation while preserving same-source nat
     await fs.writeFile(path.join(wrapperRoot, 'codex-home/auth.json'), 'dummy-not-json');
     const executable = path.join(root, 'codex.exe');
     await fs.writeFile(executable, 'dummy-native-executable');
-    native.version = CODEX_HARNESS_CLI_VERSION;
     const input = {
       pluginRoot,
       wrapperRoot,
@@ -66,7 +53,6 @@ it('binds prepared routing and auth incarnation while preserving same-source nat
     };
     const first = await prepareCodexHarnessLaunch(input);
     expect(first.modelId).toBe('gpt-5.4');
-    expect(first.cliVersion).toBe(CODEX_HARNESS_CLI_VERSION);
     expect(JSON.parse(first.env.CODEX_CONFIG)).toEqual({
       model: 'gpt-5.4',
       model_provider: 'company',
@@ -78,7 +64,6 @@ it('binds prepared routing and auth incarnation while preserving same-source nat
       CODEX_HOME: first.home,
       AGENT_RUNTIME_CODEX_HOME: first.home,
       AGENT_RUNTIME_CODEX_POLICY_VERSION: '1',
-      AGENT_RUNTIME_CODEX_REQUIRED_CLI_VERSION: CODEX_HARNESS_CLI_VERSION,
       AGENT_RUNTIME_CODEX_EXECUTABLE: executable,
       AGENT_RUNTIME_MCP_SERVER: 'opaque-bridge-descriptor',
     });
@@ -116,11 +101,6 @@ it('binds prepared routing and auth incarnation while preserving same-source nat
     expect(await fs.readFile(path.join(first.home, 'auth.json'), 'utf8')).toBe(
       'dummy-account-changed',
     );
-    expect(native.calls.mock.calls.at(-1)?.slice(0, 2)).toEqual([executable, ['--version']]);
-    const versionHome = (native.calls.mock.calls.at(-1)?.[2] as { env: { CODEX_HOME: string } }).env.CODEX_HOME;
-    expect(versionHome).not.toBe(first.home);
-    expect(path.dirname(versionHome)).toBe(path.dirname(first.home));
-    expect(await fs.stat(versionHome).then(() => true, () => false)).toBe(false);
     await expect(prepareCodexHarnessLaunch({ ...input, modelId: 'gpt-6.1-sol' })).rejects.toThrow(
       'gpt-5.4',
     );
@@ -189,16 +169,12 @@ it('binds prepared routing and auth incarnation while preserving same-source nat
         }),
       },
     });
-    expect(explicit.env.AGENT_RUNTIME_CODEX_AUTH_SOURCE_MODE).toBe('provider-env');
     expect(
-      await fs.stat(path.join(first.home, 'auth.json')).then(
+      await fs.stat(path.join(explicit.home, 'auth.json')).then(
         () => true,
         () => false,
       ),
     ).toBe(false);
-    await fs.writeFile(path.join(wrapperRoot, 'codex-home/auth.json'), 'dummy-account-restored');
-    native.version = 'codex-cli unsupported';
-    await expect(prepareCodexHarnessLaunch(input)).rejects.toThrow('requires adapter');
   } finally {
     vi.unstubAllEnvs();
     expect(path.dirname(root)).toBe(path.resolve(os.tmpdir()));

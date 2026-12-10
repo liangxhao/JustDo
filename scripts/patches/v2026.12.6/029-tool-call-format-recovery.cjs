@@ -177,6 +177,16 @@ function verifyRecoveryBundleOwners(source, bundle, names) {
       binding,
       new RegExp(`^${binding.replace(/\$\d+$/, '')}(?:\\$?\\d+)$`),
     ]);
+    if (name === 'submitEmbeddedAttemptPrompt') {
+      const sourceScopeAliases = new Set();
+      for (const [, bindings] of bundle.matchAll(/^import\s*\{([^{}\n]*)\}\s*from\s*["']\.\/dist\/session-source-authority-B6UzfZWA\.mjs["']/gm)) {
+        for (const binding of bindings.split(',')) {
+          const imported = /^\s*m as (runWithSessionSourceScope\d+)\s*$/.exec(binding);
+          if (imported) sourceScopeAliases.add(imported[1]);
+        }
+      }
+      aliases.push(['runWithSessionSourceScope', { test: alias => sourceScopeAliases.has(alias) }]);
+    }
     verifyBundledOwner(source, bundle, name, aliases);
   }
 }

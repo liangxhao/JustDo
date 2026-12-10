@@ -939,6 +939,33 @@ describe('native peer tool authority', () => {
     expect(h.factories.has('collaboration_send')).toBe(false);
     h.stop();
   });
+  it.each([
+    ['sessions_send timed out; the message may have been accepted. Inspect the target before retrying.', 'unknown'],
+    ['The target session does not exist.', 'error'],
+  ])('reports the native send error %s as %s', async (error, status) => {
+    const h = await fixture();
+    try {
+      const ctx = { sessionKey: 'agent:main:justdo:a', runId: 'source-run', toolCallId: 'send' };
+      const target = 'agent:review:justdo:b';
+      await h.hooks.get('before_tool_call')!(
+        { toolName: 'sessions_send', params: { sessionKey: target, message: 'Review' } },
+        ctx,
+      );
+      const result = { details: { status: 'error', error, runId: 'peer-run', sessionKey: target } };
+      await h.hooks.get('after_tool_call')!({ toolName: 'sessions_send', result }, ctx);
+
+      expect(h.emit.mock.calls.map(([, payload]) => payload.operation)).toEqual([
+        'native-send', 'native-result',
+      ]);
+      expect(h.emit.mock.calls.at(-1)![1].input).toMatchObject({
+        deliveryId: 'receipt', targetSessionKey: target, status, runId: 'peer-run',
+      });
+      expect(h.providers[0]({ action: 'send', requesterSessionKey: ctx.sessionKey, targetSessionKey: target }))
+        .toBeUndefined();
+    } finally {
+      h.stop();
+    }
+  });
   it('appends actual hop routing after quoted false routes and addresses the organizer on return', async () => {
     const h = await fixture();
     try {

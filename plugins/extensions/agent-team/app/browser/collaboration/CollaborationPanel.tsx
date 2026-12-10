@@ -39,7 +39,7 @@ import {
   collaborationContinueStatus,
   continueTimingsEvidenceKey,
 } from './collaborationContinueStatus';
-import CollaborationGraph from './CollaborationGraph';
+import CollaborationGraph, { collaborationDeliveryLabel } from './CollaborationGraph';
 import CollaborationMemberHistory from './CollaborationMemberHistory';
 import CollaborationReferenceAction from './CollaborationReferenceAction';
 import CollaborationStopButton from './CollaborationStopButton';
@@ -50,13 +50,6 @@ const STATUS_LABELS: Record<CoworkSessionStatus, string> = {
   completed: 'collaborationIdle',
   error: 'coworkStatusError',
 };
-const DELIVERY_STATUS_LABELS = {
-  [CollaborationDeliveryState.QUEUED]: 'collaborationQueued',
-  [CollaborationDeliveryState.DISPATCHING]: 'collaborationDispatching',
-  [CollaborationDeliveryState.ACCEPTED]: 'collaborationAccepted',
-  [CollaborationDeliveryState.UNKNOWN]: 'collaborationUnknown',
-  [CollaborationDeliveryState.FAILED]: 'collaborationFailed',
-} as const;
 const EMPTY_SESSIONS: never[] = [];
 const EMPTY_RUN_TIMINGS: Record<string, SessionRunTiming[]> = {};
 
@@ -346,18 +339,11 @@ export default function CollaborationPanel({
           const received = deliveries.filter(item => item.to === member.agentId);
           const delivery = received[received.length - 1];
           // Admission alone does not establish execution, and another batch may now use this session.
-          return delivery
-            ? [
-                [
-                  member.sessionId,
-                  i18nService.t(
-                    delivery.executionOutcome
-                      ? `teamExecution_${delivery.executionOutcome}`
-                      : DELIVERY_STATUS_LABELS[delivery.state],
-                  ),
-                ],
-              ]
-            : [];
+          if (!delivery) return [];
+          const status = delivery.executionOutcome
+            ? i18nService.t(`teamExecution_${delivery.executionOutcome}`)
+            : collaborationDeliveryLabel(delivery.state);
+          return status ? [[member.sessionId, status]] : [];
         })
       : sessions.map(session => [session.id, i18nService.t(STATUS_LABELS[session.status])]),
   );

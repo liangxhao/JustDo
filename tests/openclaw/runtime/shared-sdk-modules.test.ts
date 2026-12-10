@@ -26,6 +26,43 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     "export * from '../request-scope.js';",
   );
   fs.writeFileSync(
+    path.join(root, 'dist/plugin-sdk/agent-harness-runtime.js'),
+    `import { getGatewayToolCallerIdentity } from '../caller-context.js';
+    export function attachHarnessRun() {
+      const caller = getGatewayToolCallerIdentity();
+      if (!caller) throw new Error('Harness run must be admitted by its host');
+      return caller.attach();
+    }`,
+  );
+  fs.writeFileSync(
+    path.join(root, 'dist/caller-context.js'),
+    `import { AsyncLocalStorage } from 'node:async_hooks';
+    import { wrapAgentToolExecutionContext } from './tool-metadata.js';
+    const callers = new AsyncLocalStorage();
+    export function getGatewayToolCallerIdentity() { return callers.getStore(); }
+    export const withAdmittedCaller = (caller, run) => callers.run(caller, run);
+    export const wrapCallerTool = tool => wrapAgentToolExecutionContext(tool);`,
+  );
+  fs.writeFileSync(
+    path.join(root, 'dist/tool-metadata.js'),
+    `const toolPolicies = new WeakMap();
+    export const bindToolPolicy = (tool, policy) => toolPolicies.set(tool, policy);
+    export const readToolPolicy = tool => toolPolicies.get(tool);
+    export function wrapAgentToolExecutionContext(tool) {
+      const wrapped = { ...tool };
+      bindToolPolicy(wrapped, readToolPolicy(tool));
+      return wrapped;
+    }
+    export function copyPluginToolMeta() {}
+    export function copyAgentToolAvailability() {}
+    export function copyChannelAgentToolMeta() {}
+    export function copyCodeModeControlToolIdentity() {}
+    export function copyToolTerminalPresentation() {}
+    export function readToolExecutionRefusal() {}
+    export function getInternalToolExecutionPreparer() {}
+    export function composeSessionSourceAssertion() {}`,
+  );
+  fs.writeFileSync(
     path.join(root, 'dist/execution-frame.js'),
     `import { AsyncLocalStorage } from 'node:async_hooks';
     class RuntimeFrame { constructor(gatewayScope) { this.gatewayScope = gatewayScope; } }
@@ -240,6 +277,8 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     export * from './session-access.js';
     export * from './request-scope.js';
     export * from './execution-frame.js';
+    export * from './caller-context.js';
+    export * from './tool-metadata.js';
   `,
   );
   const original = fs.readFileSync(path.join(root, 'dist/state.js'), 'utf8');
@@ -263,8 +302,24 @@ test('Gateway and separately loaded SDK share activation, rotation, revocation a
     import * as broken from './broken-bundle.mjs';
     import * as host from './gateway-bundle.mjs';
     import * as appSdk from './dist/plugin-sdk/plugin-runtime.js';
+    import { attachHarnessRun } from './dist/plugin-sdk/agent-harness-runtime.js';
+    import { wrapCallerTool } from './dist/caller-context.js';
     import * as nativeOwners from './dist/owners.js';
     import * as nativeErrors from './dist/errors.js';
+    const admittedRun = {};
+    const caller = { attach: () => admittedRun };
+    assert.throws(() => broken.withAdmittedCaller(caller, attachHarnessRun), /admitted by its host/);
+    await host.withAdmittedCaller(caller, async () => {
+      await Promise.resolve();
+      assert.equal(attachHarnessRun(), admittedRun);
+    });
+    assert.throws(attachHarnessRun, /admitted by its host/);
+    const taggedTool = { name: 'synthetic-tool' };
+    const toolPolicy = { executionLocation: 'gateway' };
+    broken.bindToolPolicy(taggedTool, toolPolicy);
+    assert.equal(broken.readToolPolicy(wrapCallerTool(taggedTool)), undefined);
+    host.bindToolPolicy(taggedTool, toolPolicy);
+    assert.equal(host.readToolPolicy(host.wrapCallerTool(taggedTool)), toolPolicy);
     const requestScope = { pluginId: 'synthetic-plugin' };
     const frame = appSdk.createPluginExecutionFrame(requestScope);
     await appSdk.withPluginRuntimeFrame(frame, async () => {
@@ -419,6 +474,7 @@ test.each([
   'session-visibility',
   'plugin-runtime',
   'gateway-method-runtime',
+  'agent-harness-runtime',
 ])(
   'fails clearly when the pinned %s SDK entry is missing',
   missing => {
@@ -431,6 +487,7 @@ test.each([
       'session-visibility',
       'plugin-runtime',
       'gateway-method-runtime',
+      'agent-harness-runtime',
     ])
       if (name !== missing) fs.writeFileSync(path.join(root, 'dist/plugin-sdk', `${name}.js`), '');
     expect(() => createSharedSdkModulesPlugin(root, esbuild)).toThrow(`Missing native ${missing}`);

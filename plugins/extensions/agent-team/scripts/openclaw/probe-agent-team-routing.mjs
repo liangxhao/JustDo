@@ -57,7 +57,7 @@ async function dispatch(agentId, sessionKey, id) {
         policyKey: ctx.RuntimePolicySessionKey,
         toolsAllow: replyOptions.toolsAllow,
       });
-      replyOptions?.onAgentRunStart?.(`fixture-${calls.length}`);
+      replyOptions?.onPreparedAgentRunStart?.({ runId: `fixture-${calls.length}`, transcriptStart: null });
       const queuedFinal = dispatcher.sendFinalReply({ text: `Finding ${ctx.AgentId}` });
       return { queuedFinal, counts: dispatcher.getQueuedCounts() };
     },

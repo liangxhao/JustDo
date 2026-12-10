@@ -2,12 +2,29 @@ import { beforeEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({ entries: new Map<string, Record<string, unknown>>() }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => native.entries.get(sessionKey),
+  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => native.entries.get(sessionKey.toLowerCase()),
+  prepareSessionEntryPatch: vi.fn(async (input: {
+    sessionKey: string;
+    authority: { source(): void };
+    prepare: (entry: unknown) => unknown;
+  }) => {
+    input.authority.source();
+    const current = native.entries.get(input.sessionKey.toLowerCase())!;
+    const patched = { ...current, ...await input.prepare(current) as object };
+    native.entries.set(input.sessionKey.toLowerCase(), patched);
+    return patched;
+  }),
   patchSessionEntry: vi.fn(async (input: { sessionKey: string; update: (entry: unknown) => unknown; assertCommitAllowed: () => void }) => {
     input.assertCommitAllowed();
-    const current = native.entries.get(input.sessionKey)!;
-    native.entries.set(input.sessionKey, { ...current, ...await input.update(current) as object });
+    const key = input.sessionKey.toLowerCase();
+    const current = native.entries.get(key)!;
+    native.entries.set(key, { ...current, ...await input.update(current) as object });
   }),
+}));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  composeSessionEntryCommitGuards: (guards: Array<() => void>) => () => {
+    for (const guard of guards) guard();
+  },
 }));
 vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
   // This unit verifies composition and metadata; the prepared-host probe owns native matcher/tool behavior.
@@ -16,7 +33,7 @@ vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
 vi.mock('openclaw/plugin-sdk/agent-runtime', () => ({ resolveDefaultModelForAgent: vi.fn() }));
 
 import { resolveDefaultModelForAgent } from 'openclaw/plugin-sdk/agent-runtime';
-import { patchSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { patchSessionEntry, prepareSessionEntryPatch } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { prepareDiscussionMemberExecution, prepareFrozenBuiltinDiscussionMemberExecution, resolveDiscussionExecution } from '../../discussion/discussion-member-execution';
 
@@ -27,25 +44,23 @@ const choice = { agentId: 'member', selectionRevision: 3, origin: 'assistant-def
 const entry = () => ({ sessionId: 'native-member', lifecycleRevision: 'member-revision', sessionRoot: '/project',
   permissionMode: 'full', agentRuntimeOverride: 'acp-claude', providerOverride: 'acp-claude', modelOverride: 'Vendor/Model',
   authProfileOverride: 'member-account', toolOverrides: { skills: { member: false } } });
-beforeEach(() => { native.entries.clear(); vi.mocked(patchSessionEntry).mockClear(); });
+beforeEach(() => {
+  native.entries.clear();
+  vi.mocked(patchSessionEntry).mockClear();
+  vi.mocked(prepareSessionEntryPatch).mockClear();
+});
 
 function fixture(useCases = ['conversation', 'discussion']) {
   const cfg = { agents: { entries: {
     main: { model: 'internal/source-model', skills: ['source-skill'], tools: { allow: ['group:fs'], deny: ['exec'] } },
     member: { model: 'internal/member-model', skills: ['member-skill'], tools: { allow: ['read', 'exec'] } },
   } } };
-  let catalogPublished = false;
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === 'acpx.agentRuntimes.list') return { runtimes: [{ runtimeId: 'acp-claude', registered: true,
       verifiedUseCases: useCases, permissionModes: ['full'] }] };
     if (method === 'acpx.agentRuntimes.resolve') return { runtimeId: 'acp-claude', registered: true,
       modelRef: 'acp-claude/Vendor/Model', verifiedUseCases: useCases, permissionModes: ['full'] };
-    if (method === 'models.list') {
-      catalogPublished = true;
-      return { models: [] };
-    }
     if (method === 'sessions.create') {
-      if (!catalogPublished) throw new Error('The native runtime catalog is unavailable.');
       native.entries.set(String(params.key), entry());
       return { key: params.key, sessionId: entry().sessionId };
     }
@@ -64,7 +79,7 @@ function fixture(useCases = ['conversation', 'discussion']) {
   return { cfg, request, prepare, api, room, source };
 }
 
-it('rejects a managed key that native routing would canonicalize before catalog or reservation effects', async () => {
+it('rejects a managed key that native routing would canonicalize before qualification or reservation effects', async () => {
   const f = fixture();
   const beforeCreate = vi.fn();
   await expect(prepareDiscussionMemberExecution(f.api as never, {
@@ -91,7 +106,7 @@ it.each(['alias-key', 'missing-key', 'different-session'] as const)(
   },
 );
 
-it('uses native creation to pin the exact model and runtime even when the display catalog is empty', async () => {
+it('uses native creation to pin the exact model and runtime without a display catalog read', async () => {
   const f = fixture();
   const prepared = await f.prepare();
   expect(f.request).toHaveBeenLastCalledWith('sessions.create', expect.objectContaining({
@@ -152,6 +167,73 @@ it('only reconciles the original unknown native subject without replaying its cr
   expect(f.request.mock.calls.some(([method]) => method === 'sessions.create')).toBe(false);
 });
 
+const builtinChoice = {
+  ...choice,
+  selection: { runtimeId: 'openclaw', model: { kind: 'provider' as const, ref: 'internal/vendor/model' } },
+  modelRef: 'internal/vendor/model',
+};
+
+function defaultBuiltinFixture(roomId = 'room') {
+  const f = fixture();
+  const defaultEntry = {
+    ...entry(), agentRuntimeOverride: 'openclaw', modelOverrideSource: 'default',
+    providerOverride: undefined, modelOverride: undefined,
+  };
+  const receipt = {
+    key, sessionId: defaultEntry.sessionId, entry: { lifecycleRevision: defaultEntry.lifecycleRevision },
+    resolved: { modelProvider: 'internal', model: 'vendor/model' },
+  };
+  const request = vi.fn(async () => {
+    native.entries.set(key, defaultEntry);
+    return receipt;
+  });
+  const api = { ...f.api, runtime: { ...f.api.runtime, gateway: { request } } };
+  const input = { room: { ...f.room, id: roomId } as never, selection: builtinChoice, source: f.source as never,
+    permissionMode: 'full', assertCurrent: vi.fn() };
+  return { api, input, receipt, request };
+}
+
+it.each([
+  ['mixed', prepareDiscussionMemberExecution, 'room'],
+  ['OpenClaw-only', prepareFrozenBuiltinDiscussionMemberExecution, 'room'],
+  ['OpenClaw-only with a case-normalized native key', prepareFrozenBuiltinDiscussionMemberExecution, 'Room'],
+] as const)('pins the acknowledged default-shaped OpenClaw member in a %s room', async (_kind, prepare, roomId) => {
+  const { api, input, receipt, request } = defaultBuiltinFixture(roomId);
+
+  const member = await prepare(api as never, input);
+
+  expect(member.executionBinding).toMatchObject({ sessionKey: `agent:member:agent-team:group:${roomId}`, sessionId: receipt.sessionId,
+    lifecycleRevision: receipt.entry.lifecycleRevision, modelRef: builtinChoice.modelRef });
+  expect(native.entries.get(key)).toMatchObject({ providerOverride: 'internal', modelOverride: 'vendor/model',
+    modelOverrideSource: 'user', modelOverrideRouteResolution: 'resolved' });
+  expect(request).toHaveBeenCalledOnce();
+  expect(prepareSessionEntryPatch).toHaveBeenCalledOnce();
+});
+
+it('does not pin a model different from the default route in the create receipt', async () => {
+  const { api, input, receipt } = defaultBuiltinFixture();
+  receipt.resolved.model = 'another-model';
+
+  await expect(prepareDiscussionMemberExecution(api as never, input)).rejects.toThrow('teamDiscussionSessionChanged');
+
+  expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
+});
+
+it('preserves a same-session model edit that arrives before the default pin', async () => {
+  const { api, input } = defaultBuiltinFixture();
+  vi.mocked(prepareSessionEntryPatch).mockImplementationOnce(async params => {
+    const changed = { ...native.entries.get(key)!, providerOverride: 'internal',
+      modelOverride: 'new-selection', modelOverrideSource: 'user' };
+    native.entries.set(key, changed);
+    await params.prepare(changed as never, {});
+    return changed as never;
+  });
+
+  await expect(prepareDiscussionMemberExecution(api as never, input)).rejects.toThrow('teamDiscussionSessionChanged');
+
+  expect(native.entries.get(key)?.modelOverride).toBe('new-selection');
+});
+
 it('keeps a frozen builtin model and runtime when a later profile default selects an external runtime', async () => {
   const f = fixture();
   f.cfg.agents.entries.member.model = 'acp-codex/new-default';
@@ -159,7 +241,7 @@ it('keeps a frozen builtin model and runtime when a later profile default select
     expect(method).toBe('sessions.create');
     native.entries.set(String(params.key), { ...entry(), agentRuntimeOverride: params.agentRuntime,
       providerOverride: 'internal', modelOverride: 'original-model' });
-    return {};
+    return { key: params.key, sessionId: entry().sessionId };
   });
   const source = { entry: { permissionMode: 'full', providerOverride: 'source', modelOverride: 'latest-model',
     agentRuntimeOverride: 'openclaw', authProfileOverride: 'source-account', toolOverrides: { webSearch: false } }, assertCurrent: vi.fn() };

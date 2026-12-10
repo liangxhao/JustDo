@@ -115,7 +115,7 @@ try {
     },
     replyOptions: {
       abortSignal: AbortSignal.timeout(45000),
-      onAgentRunStart: runId => {
+      onPreparedAgentRunStart: ({ runId }) => {
         const identity = inbound.getGroupThreadDeliverySession();
         assert.ok(identity);
         nativeRuns.set(identity.agentId, runId);

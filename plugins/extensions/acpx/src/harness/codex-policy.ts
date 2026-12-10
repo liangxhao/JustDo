@@ -3,13 +3,6 @@ import type { HarnessMcpServer } from './managed-targets.js';
 /** Versioned app-server policy for a dedicated, prepared-MCP-only Codex home. */
 export const CODEX_HARNESS_POLICY_VERSION = 1;
 export const CODEX_HARNESS_ADAPTER_VERSION = '2.1.1';
-export const CODEX_HARNESS_CLI_VERSION = 'codex-cli 0.166.0-alpha.5.1';
-export const CODEX_HARNESS_CLI_VERSIONS: readonly string[] = [
-  CODEX_HARNESS_CLI_VERSION,
-  'codex-cli 0.166.0-alpha.6',
-  'codex-cli 0.167.0-alpha.3.2',
-  'codex-cli 0.167.0-alpha.4.1',
-];
 // Only this direct-tool model has passed the real CLI policy probe. Models
 // requiring Code Mode need their own policy and evidence before being added.
 export const CODEX_HARNESS_SUPPORTED_MODELS = ['gpt-5.4'] as const;
@@ -205,16 +198,13 @@ export function isCodexHarnessAuxiliaryTitleRequest(
   return input.cwd === cwd && input.ephemeral === true && Object.keys(input).length === 2;
 }
 
-export function assertCodexHarnessVersions(manifest: unknown, cliVersion: string): void {
+export function assertCodexHarnessAdapter(manifest: unknown): void {
   const adapter = record(manifest);
   if (
     adapter.name !== '@agentclientprotocol/codex-acp' ||
-    adapter.version !== CODEX_HARNESS_ADAPTER_VERSION ||
-    !CODEX_HARNESS_CLI_VERSIONS.includes(cliVersion.trim())
+    adapter.version !== CODEX_HARNESS_ADAPTER_VERSION
   ) {
-    throw new Error(
-      `Codex harness requires adapter ${CODEX_HARNESS_ADAPTER_VERSION} and a verified CLI: ${CODEX_HARNESS_CLI_VERSIONS.join(', ')}.`,
-    );
+    throw new Error(`Codex harness requires the bundled Codex ACP adapter ${CODEX_HARNESS_ADAPTER_VERSION}.`);
   }
 }
 

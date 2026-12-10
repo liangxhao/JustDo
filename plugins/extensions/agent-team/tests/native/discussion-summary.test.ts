@@ -50,7 +50,7 @@ type Dispatch = {
   };
   toolsAllow?: string[];
   replyOptions: {
-    onAgentRunStart: (runId: string) => void;
+    onPreparedAgentRunStart: (start: { runId: string; transcriptStart: null }) => void;
     onAgentRunTerminalOutcome: (outcome: string) => void;
     abortSignal: AbortSignal;
     expectedExistingSessionId: string;
@@ -112,7 +112,7 @@ const fingerprint = () =>
     .digest('hex');
 
 async function emitFinal(params: Dispatch, text = 'Summary result') {
-  params.replyOptions.onAgentRunStart('summary-run');
+  params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
   await params.dispatcherOptions.deliver({ text }, { kind: 'final' });
   params.replyOptions.onAgentRunTerminalOutcome('completed');
   settled();
@@ -331,7 +331,7 @@ describe('native discussion summary admission and delivery', () => {
       release = resolve;
     });
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
       await wait;
       await params.dispatcherOptions.deliver({ text: 'Summary result' }, { kind: 'final' });
       params.replyOptions.onAgentRunTerminalOutcome('completed');
@@ -459,7 +459,7 @@ describe('native discussion summary admission and delivery', () => {
     test.seedGroup();
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
       await emitFinal(params);
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
     });
     await test.request('start');
     expect(await test.request('status')).toMatchObject({ result: { state: 'delivered' } });
@@ -588,7 +588,7 @@ describe('native discussion summary admission and delivery', () => {
       finishWork = resolve;
     });
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
       await params.dispatcherOptions.deliver(
         { text: 'Reviewing the remaining work' },
         { kind: 'tool' },
@@ -638,7 +638,7 @@ describe('native discussion summary admission and delivery', () => {
     const test = await harness();
     test.seedGroup();
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
       await params.dispatcherOptions.deliver({ text: 'Summary result' }, { kind: 'final' });
       params.replyOptions.onAgentRunTerminalOutcome('completed');
     });
@@ -676,7 +676,7 @@ describe('native discussion summary admission and delivery', () => {
     const test = await harness();
     test.seedGroup();
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
       sdk.session.mockReturnValue({
         ...source,
         lifecycleRevision: 'replacement-revision',
@@ -764,7 +764,7 @@ describe('native discussion summary admission and delivery', () => {
     test.seedGroup();
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
       sdk.session.mockReturnValue({ ...source, sessionId: 'replacement', sessionRoot: room.cwd });
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
     });
     await test.request('start');
     expect(test.stored()).toMatchObject({
@@ -781,7 +781,7 @@ describe('native discussion summary admission and delivery', () => {
     const test = await harness();
     test.seedGroup();
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
       await params.dispatcherOptions.deliver({ text: 'Summary' }, { kind: 'final' });
       params.replyOptions.onAgentRunTerminalOutcome('completed');
     });
@@ -820,7 +820,7 @@ describe('native discussion summary admission and delivery', () => {
     const test = await harness();
     test.seedGroup();
     sdk.dispatch.mockImplementation(async (params: Dispatch) => {
-      params.replyOptions.onAgentRunStart('summary-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'summary-run', transcriptStart: null });
     });
     await test.request('start');
     expect(await test.request('stop')).toMatchObject({ result: { state: 'unknown' } });

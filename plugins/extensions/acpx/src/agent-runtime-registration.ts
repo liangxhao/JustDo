@@ -199,6 +199,7 @@ export function registerManagedAgentHarnesses(
     const harness: AgentHarnessV2 = {
       id: state.runtimeId,
       label: `Managed ${state.definition.label}`,
+      modelCatalogProviderIds: [state.runtimeId],
       authBootstrap: 'harness',
       autoSelection: { providerIds: [] },
       ...managedHarnessToolPolicy,

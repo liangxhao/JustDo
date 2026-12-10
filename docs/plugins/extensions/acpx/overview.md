@@ -82,6 +82,7 @@ policy and model catalog before a session can be prepared. For an exact model,
 the requested use case under the current backend and configuration. After discovery and
 transport cleanup complete, Gateway catalog and harness registrations can read
 the verified models for the active ACPX backend and matching configuration.
+Each harness declares its catalog provider so OpenClaw can refresh it by provider.
 The observation is in memory and expires with its owner. `describeRun` requires
 an exact runtime, session key, native session ID and run ID. Run ownership stays
 with the registration that started the run.

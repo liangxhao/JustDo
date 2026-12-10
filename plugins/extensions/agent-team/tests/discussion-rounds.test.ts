@@ -75,6 +75,8 @@ async function discuss(candidates: Candidate[], borrowedSource = false) {
   let listener!: (event: never) => void;
   let inGroup = false;
   let outbound!: (payload: { text: string }) => Promise<unknown>;
+  const beforeParticipant = vi.fn<(agentId: string) => Promise<void>>().mockResolvedValue(undefined);
+  const afterParticipant = vi.fn();
   const onExecution = vi.fn();
   const onOutcome = vi.fn();
   const runCandidates = async (runTurn: (candidate: Candidate) => Promise<unknown>) => {
@@ -97,11 +99,11 @@ async function discuss(candidates: Candidate[], borrowedSource = false) {
   };
   sdk.group.mockImplementation(({ runTurn }) => runCandidates(runTurn));
   const dispatchMember = async (options: {
-    replyOptions: { onAgentRunStart: (runId: string) => void };
+    replyOptions: { onPreparedAgentRunStart: (start: { runId: string; transcriptStart: null }) => void };
     deliver: (payload: Candidate, info: { kind: string }) => unknown;
   }) => {
     const runId = `run-${current.agentId}-${current.round}`;
-    options.replyOptions.onAgentRunStart(runId);
+    options.replyOptions.onPreparedAgentRunStart({ runId: runId, transcriptStart: null });
     if (current.outbound) await outbound({ text: current.outbound });
     if (current.text !== undefined || current.mediaUrls)
       await options.deliver(current, { kind: 'final' });
@@ -164,6 +166,8 @@ async function discuss(candidates: Candidate[], borrowedSource = false) {
       listener = callback as never;
       return vi.fn();
     },
+    beforeParticipant,
+    afterParticipant,
     onExecution,
     onOutcome,
     onReference: vi.fn(),
@@ -172,13 +176,13 @@ async function discuss(candidates: Candidate[], borrowedSource = false) {
       return vi.fn();
     },
   });
-  return { onExecution, onOutcome };
+  return { beforeParticipant, afterParticipant, onExecution, onOutcome };
 }
 
 it.each([false, true])(
   'does not call the same sole speaker again without a peer reply (borrowed source: %s)',
   async borrowedSource => {
-    const { onExecution, onOutcome } = await discuss(
+    const { beforeParticipant, afterParticipant, onExecution, onOutcome } = await discuss(
       [
         { agentId: 'alice', round: 1, text: 'Yes, I like them.' },
         {
@@ -190,6 +194,8 @@ it.each([false, true])(
       ],
       borrowedSource,
     );
+    expect(beforeParticipant).toHaveBeenCalledExactlyOnceWith('alice');
+    expect(afterParticipant).toHaveBeenCalledExactlyOnceWith('alice');
     expect(onExecution.mock.calls.map(([execution]) => execution.runId)).toEqual(['run-alice-1']);
     expect(onOutcome).toHaveBeenCalledExactlyOnceWith('alice', 'completed', 'run-alice-1');
     expect(sdk.append).toHaveBeenCalledOnce();

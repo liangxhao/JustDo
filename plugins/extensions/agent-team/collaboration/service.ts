@@ -35,6 +35,9 @@ const isDiscussionPreparation = (payload: Record<string, unknown>) => payload.op
 // Native outcomes can arrive after recovery. This identity grants no access
 // and outlives the 60-second send grant.
 const NATIVE_RECEIPT_TTL_MS = 10 * 60 * 1000;
+// The locked SDK reports an admission deadline as an error without sentBeforeError.
+const NATIVE_SEND_ADMISSION_TIMEOUT =
+  'sessions_send timed out; the message may have been accepted. Inspect the target before retrying.';
 
 export function registerCollaborationService(api: OpenClawPluginApi): void {
   const nativeCalls = new Map<
@@ -820,6 +823,9 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
         /* Transport outcome remains unknown. */
       }
     }
+    const status = outcome?.status === 'error' && outcome.error === NATIVE_SEND_ADMISSION_TIMEOUT
+      ? 'unknown'
+      : (outcome?.status ?? 'unknown');
     await rpc('collaboration.bind', {
       sessionKey: ctx.sessionKey,
       runId: call.runId,
@@ -832,7 +838,7 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
       input: {
         deliveryId: call.deliveryId,
         targetSessionKey: call.target,
-        status: outcome?.status ?? 'unknown',
+        status,
         ...(typeof outcome?.runId === 'string' ? { runId: outcome.runId } : {}),
         ...(typeof outcome?.sentBeforeError === 'boolean'
           ? { sentBeforeError: outcome.sentBeforeError }

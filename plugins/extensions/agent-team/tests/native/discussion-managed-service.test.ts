@@ -97,7 +97,6 @@ async function fixture() {
       runtime.verifiedDiscussionModelIds = ['native/model'];
       return { ...runtime, modelRef };
     }
-    if (method === 'models.list') return { models: [{ provider: params.provider, id: 'native/model' }] };
     if (method === 'sessions.create') {
       effects.push(`create:${params.key}`);
       native.entries.set(params.key, { sessionId: `${params.agentId}-native`, lifecycleRevision: 'revision',

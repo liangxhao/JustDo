@@ -6,7 +6,6 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   ClockIcon,
-  ExclamationCircleIcon,
   MagnifyingGlassIcon,
   PaperAirplaneIcon,
   XCircleIcon,
@@ -28,7 +27,7 @@ const STATE_LABELS = {
   queued: 'collaborationQueued',
   dispatching: 'collaborationDispatching',
   accepted: 'collaborationAccepted',
-  unknown: 'collaborationUnknown',
+  unknown: undefined,
   failed: 'collaborationFailed',
 } as const;
 
@@ -37,9 +36,26 @@ const STATE_ICONS = {
   queued: ClockIcon,
   dispatching: PaperAirplaneIcon,
   accepted: CheckCircleIcon,
-  unknown: ExclamationCircleIcon,
+  unknown: undefined,
   failed: XCircleIcon,
 };
+
+export function collaborationDeliveryLabel(
+  state: CollaborationDelivery['state'],
+): string | undefined {
+  const label = STATE_LABELS[state];
+  return label && i18nService.t(label);
+}
+
+function deliveryStatusText(delivery: CollaborationDelivery): string {
+  const outcome = delivery.executionOutcome;
+  return [
+    collaborationDeliveryLabel(delivery.state),
+    outcome && i18nService.t(`teamExecution_${outcome}`),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 function canLoadMessageBody(delivery: CollaborationDelivery): boolean {
   return delivery.state === 'accepted' || (delivery.state === 'unknown' && !!delivery.runId);
@@ -810,11 +826,7 @@ function CollaborationGraphContent({
                       : messageLoadStates[delivery.id] === 'loading'
                         ? i18nService.t('collaborationMessageLoading')
                         : i18nService.t('collaborationMessageUnavailable');
-                  const state =
-                    i18nService.t(STATE_LABELS[delivery.state]) +
-                    (delivery.executionOutcome
-                      ? ` · ${i18nService.t(`teamExecution_${delivery.executionOutcome}`)}`
-                      : '');
+                  const state = deliveryStatusText(delivery);
                   const date = new Date(delivery.createdAt);
                   return (
                     <li
@@ -887,21 +899,21 @@ function CollaborationGraphContent({
                           >
                             {formatCollaborationTimestamp(date)}
                           </time>
-                          <span
-                            aria-label={state}
-                            title={state}
-                            className={`inline-flex shrink-0 ${
-                              delivery.state === 'failed'
-                                ? 'text-red-600 dark:text-red-400'
-                                : delivery.state === 'unknown'
-                                  ? 'text-amber-600 dark:text-amber-400'
+                          {StateIcon && (
+                            <span
+                              aria-label={state}
+                              title={state}
+                              className={`inline-flex shrink-0 ${
+                                delivery.state === 'failed'
+                                  ? 'text-red-600 dark:text-red-400'
                                   : delivery.state === 'accepted'
                                     ? 'text-teal-600 dark:text-teal-400'
                                     : 'text-secondary'
-                            }`}
-                          >
-                            <StateIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                          </span>
+                              }`}
+                            >
+                              <StateIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                            </span>
+                          )}
                         </span>
                       </div>
                     </li>
@@ -921,11 +933,7 @@ function CollaborationGraphContent({
                 const action = i18nService.t(
                   delivery.inReplyTo ? 'collaborationReply' : 'collaborationMessageSent',
                 );
-                const state =
-                  i18nService.t(STATE_LABELS[delivery.state]) +
-                  (delivery.executionOutcome
-                    ? ` · ${i18nService.t(`teamExecution_${delivery.executionOutcome}`)}`
-                    : '');
+                const state = deliveryStatusText(delivery);
                 const date = new Date(delivery.createdAt);
                 const direction = `${name(delivery.from)} → ${name(delivery.to)}`;
                 return (
@@ -972,13 +980,15 @@ function CollaborationGraphContent({
                       >
                         {formatCollaborationTimestamp(date)}
                       </time>
-                      <span
-                        title={state}
-                        className={`shrink-0 ${delivery.state === 'failed' ? 'text-red-600 dark:text-red-400' : delivery.state === 'unknown' ? 'text-amber-600 dark:text-amber-400' : delivery.state === 'accepted' ? 'text-teal-600 dark:text-teal-400' : 'text-secondary'}`}
-                      >
-                        <StateIcon className="h-4 w-4" aria-hidden="true" />
-                        <span className="sr-only">{state}</span>
-                      </span>
+                      {StateIcon && (
+                        <span
+                          title={state}
+                          className={`shrink-0 ${delivery.state === 'failed' ? 'text-red-600 dark:text-red-400' : delivery.state === 'accepted' ? 'text-teal-600 dark:text-teal-400' : 'text-secondary'}`}
+                        >
+                          <StateIcon className="h-4 w-4" aria-hidden="true" />
+                          <span className="sr-only">{state}</span>
+                        </span>
+                      )}
                     </button>
                   </li>
                 );

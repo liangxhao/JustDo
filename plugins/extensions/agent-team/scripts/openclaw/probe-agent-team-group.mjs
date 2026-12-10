@@ -64,11 +64,10 @@ async function exercise({
     replyOptions: { abortSignal: controller.signal },
     dispatchReplyFromConfig: async ({ ctx, dispatcher, replyOptions }) => {
       calls.push({ agentId: ctx.AgentId, sessionKey: ctx.SessionKey, body: ctx.Body });
-      replyOptions?.onAgentRunStart?.(`fixture-${calls.length}`);
+      replyOptions?.onPreparedAgentRunStart?.({ runId: `fixture-${calls.length}`, transcriptStart: null });
       if (abort) controller.abort();
-      const queuedFinal = dispatcher.sendFinalReply({
-        text: silent ? 'NO_REPLY' : `Finding from ${ctx.AgentId}.`,
-      });
+      // Model reply controls are interpreted before the delivery dispatcher.
+      const queuedFinal = !silent && dispatcher.sendFinalReply({ text: `Finding from ${ctx.AgentId}.` });
       return { queuedFinal, counts: dispatcher.getQueuedCounts() };
     },
     delivery: {
@@ -104,7 +103,7 @@ checks.push('first-round explicit participant selection');
 const quiet = await exercise({ silent: true });
 assert.equal(quiet.calls.length, 2);
 assert.equal(quiet.deliveries.length, 0);
-checks.push('silent replies suppressed and no next round');
+checks.push('no visible replies prevent the next round');
 
 const stopped = await exercise({ strategy: 'sequential', abort: true });
 assert.equal(stopped.calls.length, 1);

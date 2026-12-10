@@ -1,7 +1,7 @@
 import { AgentExecutionRuntimeId, AgentExecutionUseCase,   type ExecutionBindingConfirmation,parseAgentExecutionSelectionShape } from '@app-plugin/sdk/agent-execution';
 import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
-import { getSessionEntry, patchSessionEntry, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntry, patchSessionEntry, prepareSessionEntryPatch, type SessionEntry, type SessionEntrySourceAuthority } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { DiscussionMemberExecution } from '../contracts/discussionExecution';
 import { assertTeamRuntimeUseCase, resolveTeamRuntimeSelection } from '../contracts/runtimeAdmission';
@@ -11,6 +11,20 @@ import { captureDiscussionSourcePolicy, discussionExecutionPolicyFingerprint,
   discussionSessionPolicy, discussionSessionPolicyFingerprint, resolveDiscussionMemberSecurity } from './discussion-source-policy';
 
 type SourcePolicy = ReturnType<typeof captureDiscussionSourcePolicy>;
+type MemberPreparation = {
+  room: TeamDiscussionRoom;
+  selection: DiscussionMemberExecution;
+  source: SourcePolicy;
+  permissionMode: string;
+  /** Revalidate the active request and its captured source policy. */
+  assertCurrent(): void;
+};
+type MemberCreation = {
+  key?: string;
+  sessionId?: string;
+  entry?: { lifecycleRevision?: string };
+  resolved?: { modelProvider?: string; model?: string };
+};
 const modelRef = (entry: SessionEntry) => entry.providerOverride && entry.modelOverride
   ? `${entry.providerOverride}/${entry.modelOverride}` : undefined;
 const rpc = <T>(api: OpenClawPluginApi, method: string, params: Record<string, unknown>) =>
@@ -100,10 +114,72 @@ export async function managedDiscussionSecurity(
     toolPolicy.createToolPolicyMatcher);
 }
 
+function isDefaultModel(entry: SessionEntry): boolean {
+  return entry.modelOverrideSource === 'default' &&
+    entry.providerOverride === undefined && entry.modelOverride === undefined;
+}
+
+async function createDiscussionMember(
+  api: OpenClawPluginApi,
+  input: MemberPreparation,
+  key: string,
+  read: () => SessionEntry | undefined,
+): Promise<SessionEntry> {
+  const { room, selection } = input;
+  const created = await rpc<MemberCreation>(api, 'sessions.create', {
+    key, agentId: selection.agentId, cwd: room.cwd, permissionMode: input.permissionMode,
+    model: selection.modelRef, agentRuntime: selection.selection.runtimeId,
+  });
+  input.assertCurrent();
+  const entry = read();
+  const sessionId = created?.sessionId;
+  if (created?.key !== key.toLowerCase() || !sessionId || entry?.sessionId !== sessionId)
+    throw new Error('teamDiscussionSessionChanged');
+  if (selection.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw ||
+      !isDefaultModel(entry)) return entry;
+
+  // Native creation represents a selection equal to the configured default as
+  // an unpinned session. Fix the model proved by this exact create receipt.
+  const { modelProvider, model } = created.resolved ?? {};
+  const revision = created.entry?.lifecycleRevision;
+  if (!revision || !modelProvider || !model || `${modelProvider}/${model}` !== selection.modelRef)
+    throw new Error('teamDiscussionSessionChanged');
+  const matchesIdentity = (current: SessionEntry | undefined): current is SessionEntry =>
+    current?.sessionId === sessionId && current.lifecycleRevision === revision &&
+    current.sessionRoot === room.cwd && current.archivedAt === undefined &&
+    current.agentRuntimeOverride === AgentExecutionRuntimeId.OpenClaw;
+  if (!matchesIdentity(entry)) throw new Error('teamDiscussionSessionChanged');
+
+  const { composeSessionEntryCommitGuards } = await import('openclaw/plugin-sdk/session-binding-runtime');
+  input.assertCurrent();
+  // The bundled binding SDK exposes this prepared source through a JS facade.
+  const source = composeSessionEntryCommitGuards([input.assertCurrent]) as SessionEntrySourceAuthority;
+  const pinned = await prepareSessionEntryPatch({
+    agentId: selection.agentId,
+    sessionKey: key,
+    preserveActivity: true,
+    requireWriteSuccess: true,
+    authority: { kind: 'source', source },
+    prepare(current) {
+      if (!matchesIdentity(current) || !isDefaultModel(current))
+        throw new Error('teamDiscussionSessionChanged');
+      return {
+        providerOverride: modelProvider,
+        modelOverride: model,
+        modelOverrideSource: 'user',
+        modelOverrideRouteResolution: 'resolved',
+      };
+    },
+  });
+  input.assertCurrent();
+  const current = read();
+  if (!pinned || !matchesIdentity(current)) throw new Error('teamDiscussionSessionChanged');
+  return current;
+}
+
 /** One exact Team-owned subject. Creation is permitted only by this original reserved intent. */
-export async function prepareDiscussionMemberExecution(api: OpenClawPluginApi, input: {
-  room: TeamDiscussionRoom; selection: DiscussionMemberExecution; source: SourcePolicy;
-  permissionMode: string; assertCurrent(): void; beforeCreate?(sessionKey: string): Promise<void>;
+export async function prepareDiscussionMemberExecution(api: OpenClawPluginApi, input: MemberPreparation & {
+  beforeCreate?(sessionKey: string): Promise<void>;
 }): Promise<PreparedDiscussionMember & { runtimeId: string; modelRef: string; executionBinding: ExecutionBindingConfirmation }> {
   const { room, selection } = input;
   const key = teamDiscussionSessionKey(room.id, selection.agentId);
@@ -115,21 +191,11 @@ export async function prepareDiscussionMemberExecution(api: OpenClawPluginApi, i
   let entry = read();
   await verifyDiscussionMemberRuntime(api, selection.selection.runtimeId, selection.modelRef, input.permissionMode, input.assertCurrent);
   input.assertCurrent();
-  if (selection.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw) {
-    // Publish the member's prepared catalog for native session routing.
-    await rpc(api, 'models.list', { agentId: selection.agentId, provider: selection.selection.runtimeId, refresh: true });
-    input.assertCurrent();
-  }
   if (!entry && selection.create) {
     await input.beforeCreate?.(key);
     input.assertCurrent();
     if (read()) throw new Error('teamDiscussionSessionChanged');
-    const created = await rpc<{ key?: string; sessionId?: string }>(api, 'sessions.create', { key, agentId: selection.agentId, cwd: room.cwd,
-      permissionMode: input.permissionMode, model: selection.modelRef, agentRuntime: selection.selection.runtimeId });
-    input.assertCurrent();
-    if (created?.key !== key || !created.sessionId) throw new Error('teamDiscussionSessionChanged');
-    entry = read();
-    if (entry?.sessionId !== created.sessionId) throw new Error('teamDiscussionSessionChanged');
+    entry = await createDiscussionMember(api, input, key, read);
   }
   if (!entry?.sessionId || !entry.lifecycleRevision || entry.sessionRoot !== room.cwd || entry.archivedAt !== undefined ||
       entry.agentRuntimeOverride !== selection.selection.runtimeId || modelRef(entry) !== selection.modelRef ||
@@ -144,7 +210,6 @@ export async function prepareDiscussionMemberExecution(api: OpenClawPluginApi, i
       (security.patch.permissionMode ?? entry.permissionMode) !== 'full') throw new Error('teamExecutionRuntimeNotVerified');
   const assertCurrent = () => {
     input.assertCurrent();
-    input.source?.assertCurrent();
     const current = read();
     if (!current || current.sessionId !== original.sessionId || current.lifecycleRevision !== original.lifecycleRevision ||
         current.sessionRoot !== room.cwd || current.agentRuntimeOverride !== selection.selection.runtimeId ||
@@ -174,10 +239,9 @@ export function fixedDiscussionMemberPolicy(entry: SessionEntry): string {
 }
 
 /** Preserve the proven builtin source inheritance path while pinning its original model intent. */
-export async function prepareFrozenBuiltinDiscussionMemberExecution(api: OpenClawPluginApi, input: {
-  room: TeamDiscussionRoom; selection: DiscussionMemberExecution; source: SourcePolicy;
-  permissionMode: string; assertCurrent(): void;
-}): Promise<PreparedDiscussionMember & { executionBinding: ExecutionBindingConfirmation }> {
+export async function prepareFrozenBuiltinDiscussionMemberExecution(
+  api: OpenClawPluginApi, input: MemberPreparation,
+): Promise<PreparedDiscussionMember & { executionBinding: ExecutionBindingConfirmation }> {
   const { room, selection } = input;
   if (selection.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw || selection.selection.model.kind === 'native' || selection.selection.authProfileRef)
     throw new Error('teamExecutionSelectionInvalid');
@@ -185,11 +249,7 @@ export async function prepareFrozenBuiltinDiscussionMemberExecution(api: OpenCla
   const read = () => getSessionEntry({ agentId: selection.agentId, sessionKey: key, readConsistency: 'latest' });
   input.assertCurrent();
   let entry = read();
-  if (!entry && selection.create) {
-    await rpc(api, 'sessions.create', { key, agentId: selection.agentId, cwd: room.cwd,
-      permissionMode: input.permissionMode, model: selection.modelRef, agentRuntime: AgentExecutionRuntimeId.OpenClaw });
-    input.assertCurrent(); entry = read();
-  }
+  if (!entry && selection.create) entry = await createDiscussionMember(api, input, key, read);
   if (!entry?.sessionId || !entry.lifecycleRevision || entry.sessionRoot !== room.cwd || entry.archivedAt !== undefined ||
       entry.agentRuntimeOverride !== AgentExecutionRuntimeId.OpenClaw || modelRef(entry) !== selection.modelRef ||
       (selection.confirmation && (selection.confirmation.sessionKey !== key ||
@@ -202,7 +262,7 @@ export async function prepareFrozenBuiltinDiscussionMemberExecution(api: OpenCla
     'modelOverrideRouteResolution', 'modelOverrideFallbackOriginProvider', 'modelOverrideFallbackOriginModel',
     'authProfileOverride', 'authProfileOverrideSource', 'authProfileOverrideCompactionCount'] as const) delete policy[name];
   const assertCurrent = () => {
-    input.assertCurrent(); input.source?.assertCurrent();
+    input.assertCurrent();
     const current = read();
     if (!current || current.sessionId !== original.sessionId || current.lifecycleRevision !== original.lifecycleRevision ||
         current.sessionRoot !== room.cwd || current.agentRuntimeOverride !== AgentExecutionRuntimeId.OpenClaw ||

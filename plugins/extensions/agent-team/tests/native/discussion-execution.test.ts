@@ -131,7 +131,7 @@ it('keeps group context and normal tools on the exact borrowed source while wait
     });
     expect(params.replyOptions.toolsAllow).toBeUndefined();
     expect(params.replyOptions.disableTools).toBeUndefined();
-    params.replyOptions.onAgentRunStart('source-run');
+    params.replyOptions.onPreparedAgentRunStart({ runId: 'source-run', transcriptStart: null });
     await tool();
     expect(onOutcome).not.toHaveBeenCalled();
     lifecycle({
@@ -249,7 +249,7 @@ it.each(['automatic-selection', 'tool-policy'] as const)(
     });
     const dispatcher = vi.fn(async params => {
       sdk.identity = { agentId: 'alice', sessionKey: 'agent:alice:agent-team:group:room' };
-      params.replyOptions.onAgentRunStart('native-run');
+      params.replyOptions.onPreparedAgentRunStart({ runId: 'native-run', transcriptStart: null });
       current =
         change === 'automatic-selection'
           ? {
@@ -419,7 +419,7 @@ it('preserves accepted native ownership when the start callback rejects a change
       sessionRoot: '/project',
       permissionMode: 'read-only',
     });
-    params.replyOptions.onAgentRunStart('native-alice');
+    params.replyOptions.onPreparedAgentRunStart({ runId: 'native-alice', transcriptStart: null });
   });
   sdk.dispatch.mockImplementation(async turn => {
     await turn.dispatchReplyFromConfig({
@@ -681,7 +681,7 @@ it.each(['ack', 'callback', 'throw'] as const)(
         agentId: params.ctx.AgentId,
         sessionKey: `agent:${params.ctx.AgentId}:agent-team:group:room`,
       };
-      params.replyOptions.onAgentRunStart(`native-${params.ctx.AgentId}`);
+      params.replyOptions.onPreparedAgentRunStart({ runId: `native-${params.ctx.AgentId}`, transcriptStart: null });
       if (report === 'callback') params.replyOptions.onAgentRunTerminalOutcome('completed');
       if (report === 'throw') throw new Error('dispatcher failure');
       return { queuedFinal: true }; // Still no executionSettled lifecycle evidence.
@@ -753,7 +753,7 @@ it.each(['end', 'error'] as const)(
       const agentId = params.ctx.AgentId;
       entered.push(agentId);
       sdk.identity = { agentId, sessionKey: `agent:${agentId}:agent-team:group:room` };
-      params.replyOptions.onAgentRunStart(`native-${agentId}`);
+      params.replyOptions.onPreparedAgentRunStart({ runId: `native-${agentId}`, transcriptStart: null });
       params.replyOptions.onAgentRunTerminalOutcome('completed');
       listener({
         runId: `native-${agentId}`,
@@ -855,7 +855,7 @@ it('retains late lifecycle listening while another acquired dispatch is still pr
     const agentId = params.ctx.AgentId;
     if (agentId === 'bob') await bobReady;
     sdk.identity = { agentId, sessionKey: `agent:${agentId}:agent-team:group:room` };
-    params.replyOptions.onAgentRunStart(`native-${agentId}`);
+    params.replyOptions.onPreparedAgentRunStart({ runId: `native-${agentId}`, transcriptStart: null });
     if (agentId === 'alice') aliceReturned = true;
     else if (subscribed)
       listener({
@@ -954,7 +954,7 @@ it('blocks queued Native preparation once an accepted participant becomes unknow
     const agentId = params.ctx.AgentId;
     started.push(agentId);
     sdk.identity = { agentId, sessionKey: `agent:${agentId}:agent-team:group:room` };
-    params.replyOptions.onAgentRunStart(`native-${agentId}`);
+    params.replyOptions.onPreparedAgentRunStart({ runId: `native-${agentId}`, transcriptStart: null });
     if (agentId === 'bob') {
       if (subscribed)
         listener({
@@ -1064,7 +1064,7 @@ it('retains late lifecycle listening until the outer delivery pipeline finishes'
   const onOutcome = vi.fn();
   const dispatcher = vi.fn(async params => {
     sdk.identity = { agentId: 'alice', sessionKey: 'agent:alice:agent-team:group:room' };
-    params.replyOptions.onAgentRunStart('native-alice');
+    params.replyOptions.onPreparedAgentRunStart({ runId: 'native-alice', transcriptStart: null });
     return { queuedFinal: true };
   });
   sdk.dispatch.mockImplementation(async turn => {

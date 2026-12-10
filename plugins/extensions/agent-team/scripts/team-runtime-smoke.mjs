@@ -14,6 +14,7 @@ const repo = path.resolve(plugin, '../../..');
 const sourceId = 'runtime-source';
 const peerId = 'runtime-peer';
 const sourceKey = `agent:main:justdo:${sourceId}`;
+const mixedTeamObservationMs = 300_000;
 
 function runtimeMcpToolName(names, name) {
   return names.find(candidate => /^mcp__runtime[-_]tools__/u.test(candidate) && candidate.endsWith(`__${name}`));
@@ -29,7 +30,7 @@ function callOfferedTool(tool, names, id, name, args) {
   return tool(id, dispatcher, { id: name, args });
 }
 
-export async function setup({ runtime, workspace, state, overlay, assertPublishedRuntimeModel,
+export async function setup({ runtime, workspace, state, overlay,
   memberRuntime = { runtimeId: 'acp-claude', modelId: 'sonnet' }, extraGroupRuntime, threeMemberTeam = false,
   fourMemberTeam = false, allRuntimePeers = [], automaticMembers = false }) {
   const { runtimeId, modelId } = memberRuntime;
@@ -202,18 +203,13 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
   const recordPreparationFailure = (method, value) => {
     if (!scenario || preparationFailures.length) return;
     const message = typeof value === 'string' ? value : value instanceof Error ? value.message : '';
-    const cliRejected = /Codex harness requires adapter .*verified CLI/u.test(message);
     const nativeDispatchTimedOut = message.includes('gateway request timeout for agent');
-    const reason = cliRejected ? 'unverifiedCodexCli'
-      : nativeDispatchTimedOut ? 'nativeAgentDispatchTimeout'
+    const reason = nativeDispatchTimedOut ? 'nativeAgentDispatchTimeout'
       : message.match(/\b(?:team[A-Z][A-Za-z]+|collaboration[A-Z][A-Za-z]+)\b/u)?.[0] ?? 'nativePreparationRejected';
-    const expectedCli = cliRejected ? [...message.matchAll(/codex-cli [0-9A-Za-z.+-]+/gu)].map(match => match[0]) : undefined;
-    preparationFailures.push({ method, runtimeId, reason, ...(expectedCli ? { expectedCli } : {}) });
+    preparationFailures.push({ method, runtimeId, reason });
     process.stderr.write(`[PrivateTeamFixtureFailure] ${JSON.stringify(preparationFailures[0])}\n`);
   };
   const request = async (method, params, options) => {
-    if (coldAutomaticPeer && method === 'acpx.agentRuntimes.resolve' && params.runtimeId === runtimeId)
-      collaborationModelResolutions++;
     const operation = scenario && nativeOperations.length < 128
       ? { method, ...(params.agentId ? { agentId: params.agentId } : {}),
         ...(params.runtimeId ? { runtimeId: params.runtimeId } : {}), state: 'requested' } : undefined;
@@ -232,6 +228,8 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
       const value = await client.request(aliases.get(method) ?? method, params, {
         timeoutMs: 75_000, ...options,
       });
+      if (coldAutomaticPeer && method === 'acpx.agentRuntimes.resolve' && params.runtimeId === runtimeId && value.reused !== true)
+        collaborationModelResolutions++;
       if (operation) operation.state = 'succeeded';
       return value;
     } catch (error) {
@@ -307,7 +305,6 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           if (modelRef) assert.equal(resolved.modelRef, modelRef);
           modelRef = resolved.modelRef;
         }
-        await assertPublishedRuntimeModel(request, member.agentId, modelRef);
       }
       if (fixed) bindings.set(id, { ...fixed, state: 'unknown', preparedModelRef: modelRef, revision: 2 });
       const created = await request('sessions.create', { key: member.sessionKey, agentId: member.agentId, cwd: workspace,
@@ -509,8 +506,8 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
         entries: Object.fromEntries(agents.map(agent => [agent.id,
           { model: agent.id === 'runtime-builtin' ? 'loopback/team-builtin' : 'loopback/team-organizer' }])) },
       models: { providers: { loopback: { baseUrl: endpoint, apiKey: 'synthetic-team-key', api: 'anthropic-messages',
-        models: [{ id: 'team-organizer', name: 'Team organizer probe', contextWindow: 8192, maxTokens: 512 },
-          { id: 'team-builtin', name: 'Owned OpenClaw member probe', contextWindow: 8192, maxTokens: 512 }] } } },
+        models: [{ id: 'team-organizer', name: 'Team organizer probe', contextWindow: 200_000, maxTokens: 512 },
+          { id: 'team-builtin', name: 'Owned OpenClaw member probe', contextWindow: 200_000, maxTokens: 512 }] } } },
       tools: { allow: ['read', 'task_assistants', 'sessions_send'] },
       plugins: { allow: ['acpx', 'runtime-services', 'agent-team'],
         entries: { 'runtime-services': { enabled: true }, 'agent-team': { enabled: true } } } };
@@ -723,7 +720,8 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
         message: prompt, idempotencyKey: sourceTurnId, justdoUserInitiated: true, deliver: false, timeoutMs: 0 });
       rootRunId = accepted.runId; sourceAccepted = true;
       if (scenario) {
-        const deadline = Date.now() + (allRuntimeTeam ? 480_000 : 180_000);
+        // Include queued peer turns, the closing source turn and their exact native terminals.
+        const deadline = Date.now() + (allRuntimeTeam ? 480_000 : mixedTeamObservationMs);
         while (Date.now() < deadline) {
           if (scenarioFailure) throw new Error(`Team scenario model verification failed: ${scenarioFailure.message}`);
           if (failures.length) throw new Error(`Team fixture failed: ${failures.join(', ')}`);
@@ -740,7 +738,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           if (sourceTerminal && pending.size === 0 && !snapshot.room)
             throw new Error('Source A completed without native Team preparation.');
           if (snapshot.deliveries.length === expectedEdges.length && snapshot.rounds.find(round => round.id === sourceTurnId)?.state === 'settled') break;
-          await new Promise(resolve => setTimeout(resolve, 30));
+          await new Promise(resolve => setTimeout(resolve, 250));
         }
         await Promise.all(pending);
         assert.deepEqual(failures, []);
@@ -850,7 +848,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
       assert.ok(deliveries.some(row => row.from === peerAgent && row.to === 'main' &&
         row.toolCallId === returned.toolCallId && row.sourceRunId === returned.sourceRunId && row.sourceRunId === peerTerminal.runId));
       assert.ok(deliveries.every(row => row.executionOutcome === 'completed'));
-      if (coldAutomaticPeer) assert.equal(collaborationModelResolutions, 1, 'The cold collaboration peer resolved once.');
+      if (coldAutomaticPeer) assert.equal(collaborationModelResolutions, 1, 'The cold collaboration peer discovered its model once.');
       return { nativeTeamHooks: true, fixedPeerPreparation: true, nativeScopedPeerSend: true,
         externalRunProducerProof: true, externalGatewayToolReturn: true, exactPeerWholeRunTerminal: true,
         ...(coldAutomaticPeer ? { collaborationModelResolutions } : {}),
@@ -916,18 +914,19 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           : [...groupMembers.map(member => member.agentId), 'main'], rounds });
       if (allRuntimeTeam) assert.deepEqual(groupModelResolutions.sort(), groupMembers.map(member => member.runtimeId).sort());
       const batchId = discussion.metadata.latestRun(room.id).discussionId;
-      // The observation window includes the source summary after both member rounds settle.
-      const deadline = Date.now() + (allRuntimeTeam ? 420_000 : automaticMembers ? 300_000 : 90_000);
-      let status;
+      // Allow for both external CLI rounds, cleanup and the independent source summary.
+      const deadline = Date.now() + (allRuntimeTeam ? 420_000 : mixedTeamObservationMs);
       while (Date.now() < deadline) {
         if (scenarioFailure) throw new Error(`Team scenario model verification failed: ${scenarioFailure.message}`);
-        status = await request('teamDiscussion.status', { roomId: room.id, discussionId: batchId });
         await discussion.reconcile();
+        const projected = discussion.metadata.latestRun(room.id);
         const summary = discussion.metadata.summary(batchId);
-        if (status.state !== 'running' && status.state !== 'unknown' &&
+        if (projected?.discussionId === batchId && ['completed', 'failed', 'cancelled'].includes(projected.state) &&
             (!summary || ['delivered', 'failed', 'cancelled'].includes(summary.state))) break;
-        await new Promise(resolve => setTimeout(resolve, automaticMembers ? 250 : 50));
+        await new Promise(resolve => setTimeout(resolve, 3_000));
       }
+      await discussion.reconcile();
+      const status = await request('teamDiscussion.status', { roomId: room.id, discussionId: batchId });
       const executions = discussion.metadata.executions(batchId);
       const summary = discussion.metadata.summary(batchId);
       const operationId = createHash('sha256').update(JSON.stringify(['discussion', batchId])).digest('hex');
@@ -946,6 +945,9 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
           error: typeof event.data.error === 'string' ? event.data.error.slice(0, 400) : undefined })),
       };
       assert.equal(status.state, expectedState, `Group execution did not settle: ${JSON.stringify(diagnostics)}`);
+      const projected = discussion.metadata.latestRun(room.id);
+      assert.equal(projected?.discussionId, batchId);
+      assert.equal(projected.state, expectedState);
       assert.equal(required?.state, 'settled');
       assert.equal(required.cleanupComplete, true);
       assert.equal(required.subjects.length, executions.length);

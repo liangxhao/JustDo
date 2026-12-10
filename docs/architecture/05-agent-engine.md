@@ -30,7 +30,7 @@ OpenClaw 拥有会话、执行和 transcript。可选 ACPX 插件通过公开 SD
 
 `acpx.agentRuntimes.list` 是无进程探测的只读注册和用途目录。主会话准备直接请求所属适配器的 `resolve`，由它检查 CLI 政策版本、账号和模型目录，调用方用返回结果确认用途及权限模式。续聊携带固定模型；所属适配器只在当前目录已验证该精确模型时复用结果，否则重新解析原模型。`describeRun` 只证明精确 runtimeId/key/SID/runId 对应的当前 producer。主会话的 ACP 绑定检查按已登记的 ACP 运行时和原生 ACP 身份触发。普通历史续聊复用已读出的精确原生会话。
 
-首次创建原生会话，以及冷启动后重新解析固定模型时，准备 owner 调用 `models.list({agentId,provider,refresh:true})` 发布该助手的原生目录并核对精确模型。已有会话在适配器目录已就绪时复用固定模型，当前模型资格由原生执行入口校验。native ID 为 `default` 且无法解析时拒绝准备，不猜测底层模型或换用应用 Provider。
+首次创建原生会话时，`sessions.create` 按指定运行时获取并校验精确模型。已有会话沿用固定模型，原生执行入口在需要时重新获取对应模型。模型选择器的目录刷新独立运行。native ID 为 `default` 且无法解析时拒绝准备，不猜测底层模型或换用应用 Provider。
 
 ```mermaid
 flowchart TB
@@ -153,6 +153,8 @@ transcript/CLI-history 写入上下文，避免目标任务在自动压缩后的
 `cli-history-boundary` 状态模块；否则上下文清理函数与 CLI 写入者可能操作不同的
 AsyncLocalStorage。异步工作载体已经由上游的全局 singleton 共享，保持原生行为。
 Main 不接管 transcript 或重试转发。
+
+Gateway bundle 与动态 SDK 共用原生工具调用者上下文、工具元数据和来源凭据模块。外部 harness 通过该上下文注册宿主已接纳的精确会话执行，工具封装沿用原生权限、钩子与回执所需的元数据。
 
 ### 轮末修订与流式交付
 

@@ -12,6 +12,7 @@ function createSharedSdkModulesPlugin(runtimeDir, esbuild) {
     'session-visibility',
     'plugin-runtime',
     'gateway-method-runtime',
+    'agent-harness-runtime',
   ].map(name => {
     const entry = path.join(runtimeRoot, 'dist', 'plugin-sdk', `${name}.js`);
     if (!fs.existsSync(entry)) throw new Error(`Missing native ${name} SDK entry.`);
@@ -67,6 +68,18 @@ function createSharedSdkModulesPlugin(runtimeDir, esbuild) {
     // Keep those helpers bundled; share the actual frame/class owners below.
     'getPluginRuntimeExecutionFrame',
     'createPluginExecutionFrame',
+    // A dynamically loaded harness must attach within the host's admitted caller scope.
+    'getGatewayToolCallerIdentity',
+    // Caller-scoped tool wrappers copy branded metadata and retain receipt authority.
+    'wrapAgentToolExecutionContext',
+    'copyPluginToolMeta',
+    'copyAgentToolAvailability',
+    'copyChannelAgentToolMeta',
+    'copyCodeModeControlToolIdentity',
+    'copyToolTerminalPresentation',
+    'readToolExecutionRefusal',
+    'getInternalToolExecutionPreparer',
+    'composeSessionSourceAssertion',
   ];
   const publishedDeclarations = {
     getRuntimeAuthProfileStoreCredentialsRevision:

@@ -143,8 +143,8 @@ The initial supported policy is local full-permission execution through the
 Gateway tool surface. Other permission modes, sandbox execution and organizer
 roles require their own qualification. Native CLI tools, ambient MCP,
 plugins, skills and uncontrolled project/user settings are disabled by versioned
-adapters. Unknown adapter/CLI policy versions fail closed. A successful ACP
-handshake or installation is not a qualification.
+adapters. Each adapter applies its launch policy and confirms its actual native
+model catalog before publishing a managed runtime qualification.
 
 The managed adapters support the configured `tools.fs.workspaceOnly` policy in
 ordinary local sessions. The Gateway classifies the run and the ACPX bridge
@@ -170,15 +170,18 @@ when its persisted custom-title metadata is readable. Normal new/load/resume
 acceptance observed no extra model requests; this is not a hard RPC fence for
 arbitrary metadata I/O failure. Tool and MCP admission retain their own checks.
 
-`acp-codex` requires Codex ACP 2.1.1 and codex-cli 0.166.0-alpha.5.1,
-0.166.0-alpha.6, 0.167.0-alpha.3.2 or 0.167.0-alpha.4.1. It offers
-`gpt-5.4`. Its configured custom provider must have an explicit HTTP
+`acp-codex` uses the bundled Codex ACP 2.1.1 adapter and offers `gpt-5.4`.
+The installed Codex CLI runs through the app-server proxy. Compatibility is
+determined by the actual app-server operations and native model catalog.
+Its configured custom provider must have an explicit HTTP
 endpoint. The private home imports only that provider's routing and the owning
 prepared authentication, without importing native MCP, plugin or project settings.
 Each native session has its own home; catalog discovery uses a separate temporary
 scope. The app-server proxy supplies no native execution environments for every
 model turn and admits only this attempt's prepared MCP server. Cold resume restores
 metadata and applies the same execution fence before any model turn starts.
+The existing private home and authorized thread IDs can be reused across CLI
+updates when the installed CLI can resume the native thread.
 
 `acp-opencode`, `acp-deepseek-harness` and `acp-hermes` use the same managed
 ACPX transport with separate versioned launch policies. Each exact session has
@@ -212,18 +215,14 @@ Discussion qualification is narrower than conversation support:
 | Runtime policy | Conversation and collaboration | Discussion member |
 | --- | --- | --- |
 | Claude Code 2.1.259 / Claude ACP 0.85.1 | Verified native catalog | `sonnet` |
-| Codex 0.166.0-alpha.5.1 / Codex ACP 2.1.1 | `gpt-5.4` | Unqualified |
-| Codex 0.166.0-alpha.6 / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
-| Codex 0.167.0-alpha.3.2 / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
-| Codex 0.167.0-alpha.4.1 / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
+| Codex app-server / Codex ACP 2.1.1 | `gpt-5.4` | `gpt-5.4` |
 | OpenCode 2.2.7 | Exact configured default | Same verified route |
 | DeepSeek Harness 0.2.3-alpha.3 | `deepseek-flash` | Same verified route |
 | Hermes 0.21.6 / pinned ACP policy | Exact configured `custom` model | Same verified route |
 
 The runtime list advertises whether any model has this capability; resolution
 returns the selected model's qualified uses. Each group run checks its actual
-factory policy again, and the Codex proxy binds startup to the exact attested CLI
-version. A model or CLI change cannot borrow another selection's qualification.
+factory policy again. Qualification applies to the selected model and its runtime policy.
 Exact run inspection reports qualified uses for the fixed model once ACP
 submission starts. The Gateway can inspect that live producer from a separate
 ACPX registration bound to the same active backend. The execution registration

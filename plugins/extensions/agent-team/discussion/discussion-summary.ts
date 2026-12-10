@@ -328,7 +328,7 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
                 // before it has supplied any execution or cleanup evidence.
                 expectedExistingSessionId: source.sessionId,
                 pinExpectedExistingSession: true,
-                onAgentRunStart: runId => {
+                onPreparedAgentRunStart: ({ runId }) => {
                   if (!receipt.executions.some(execution => execution.runId === runId))
                     receipt.executions.push({
                       discussionId: id,

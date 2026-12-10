@@ -348,7 +348,6 @@ try {
     windowsHide: true, timeout: 10_000, maxBuffer: 4096,
   });
   cliVersion = stdout.trim();
-  env.AGENT_RUNTIME_CODEX_REQUIRED_CLI_VERSION = cliVersion;
   adapterVersion = JSON.parse(await fs.readFile(path.resolve(adapter, '../../package.json'), 'utf8')).version;
   peer = start();
   await initialize(peer);
@@ -378,6 +377,12 @@ try {
     toolOutputs.some(text => /unsupported.*exec_command|unrecognized.*exec_command/iu.test(text)),
   );
   await peer.close();
+  // Earlier releases persisted the CLI version beside the authorized thread IDs.
+  const markerPath = path.join(home, 'harness-policy.json');
+  const marker = JSON.parse(await fs.readFile(markerPath, 'utf8'));
+  const legacyVersion = cliVersion === 'codex-cli 0.166.0-alpha.5.1'
+    ? 'codex-cli 0.166.0-alpha.6' : 'codex-cli 0.166.0-alpha.5.1';
+  await fs.writeFile(markerPath, `${JSON.stringify({ ...marker, cliVersion: legacyVersion })}\n`, { mode: 0o600 });
   token = randomUUID();
   mcpServer.env[1].value = token;
   env.AGENT_RUNTIME_MCP_SERVER = JSON.stringify(mcpServer);

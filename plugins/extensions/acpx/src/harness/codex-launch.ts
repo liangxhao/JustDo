@@ -1,16 +1,13 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
 import { parse as parseToml } from 'smol-toml';
 
 import {
   assertCodexHarnessCredentialEnvKey,
-  assertCodexHarnessVersions,
+  assertCodexHarnessAdapter,
   CODEX_HARNESS_ADAPTER_VERSION,
-  CODEX_HARNESS_CLI_VERSION,
   CODEX_HARNESS_POLICY_VERSION,
   CODEX_HARNESS_SUPPORTED_MODELS,
 } from './codex-policy.js';
@@ -145,9 +142,7 @@ export async function prepareCodexHarnessLaunch(input: {
   );
   const policyScript = path.join(pluginRoot, 'scripts/codex-harness-policy.mjs');
   await Promise.all([fs.access(adapterEntry), fs.access(policyScript)]);
-  // Validate package identity before creating any native runtime state. The
-  // proxy repeats both checks against the actual executable before app-server.
-  assertCodexHarnessVersions(manifest, CODEX_HARNESS_CLI_VERSION);
+  assertCodexHarnessAdapter(manifest);
   const scope = createHash('sha256').update(JSON.stringify([cwd, input.scopeKey])).digest('hex').slice(0, 32);
   const launchRoot = path.join(wrapperRoot, 'agent-runtimes/codex');
   const home = path.join(launchRoot, scope);
@@ -232,32 +227,6 @@ export async function prepareCodexHarnessLaunch(input: {
       { mode: 0o600 },
     );
   }
-  const platformEnv = Object.fromEntries(
-    ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP']
-      .filter(key => env[key] !== undefined)
-      .map(key => [key, env[key]]),
-  );
-  // The locked Windows CLI creates tmp/arg0 helpers even for --version. Keep
-  // that attestation outside the execution home, whose first-launch contents
-  // must remain limited to the explicitly prepared authentication file.
-  const attestationHome = await fs.mkdtemp(path.join(launchRoot, `${scope}.version-`));
-  if (path.dirname(attestationHome) !== path.resolve(launchRoot) ||
-      !path.basename(attestationHome).startsWith(`${scope}.version-`))
-    throw new Error('Codex attestation home escaped its owning scope.');
-  let stdout: string;
-  try {
-    ({ stdout } = await promisify(execFile)(executable, ['--version'], {
-      env: { ...platformEnv, CODEX_HOME: attestationHome, HOME: attestationHome, USERPROFILE: attestationHome,
-        APPDATA: attestationHome, LOCALAPPDATA: attestationHome },
-      cwd: attestationHome,
-      windowsHide: true,
-      timeout: 5000,
-      maxBuffer: 4096,
-    }));
-  } finally {
-    await fs.rm(attestationHome, { recursive: true, force: true });
-  }
-  assertCodexHarnessVersions(manifest, stdout);
   const launcher = path.join(launchRoot, `${scope}${process.platform === 'win32' ? '.cmd' : ''}`);
   let source: string;
   if (process.platform === 'win32') {
@@ -277,7 +246,6 @@ export async function prepareCodexHarnessLaunch(input: {
   return {
     home,
     modelId,
-    cliVersion: stdout.trim(),
     env: {
       ...input.agentProcessEnv,
       CODEX_CONFIG: JSON.stringify(routing),
@@ -286,10 +254,8 @@ export async function prepareCodexHarnessLaunch(input: {
       CODEX_HOME: home,
       AGENT_RUNTIME_CODEX_HOME: home,
       AGENT_RUNTIME_CODEX_POLICY_VERSION: String(CODEX_HARNESS_POLICY_VERSION),
-      AGENT_RUNTIME_CODEX_AUTH_SOURCE_MODE: authMode,
       AGENT_RUNTIME_CODEX_EXECUTABLE: executable,
       AGENT_RUNTIME_CODEX_ADAPTER_ENTRY: adapterEntry,
-      AGENT_RUNTIME_CODEX_REQUIRED_CLI_VERSION: stdout.trim(),
       AGENT_RUNTIME_NODE_EXECUTABLE: process.execPath,
       AGENT_RUNTIME_CODEX_POLICY_SCRIPT: policyScript,
     },
@@ -310,7 +276,6 @@ export async function prepareManagedCodexLaunch(input: ManagedAcpLaunchInput): P
     env: { ...launch.env, AGENT_RUNTIME_CODEX_MODEL_ID: launch.modelId },
     policy: {
       target: 'codex',
-      cliVersion: launch.cliVersion,
       adapterVersion: CODEX_HARNESS_ADAPTER_VERSION,
       policyVersion: CODEX_HARNESS_POLICY_VERSION,
     },

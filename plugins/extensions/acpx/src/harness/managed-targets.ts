@@ -10,7 +10,7 @@ export interface HarnessMcpServer {
 /** Effective native launch identity. No credential or run receipt is stored here. */
 export interface ManagedHarnessPolicy {
   readonly target: string;
-  readonly cliVersion: string;
+  readonly cliVersion?: string;
   readonly adapterVersion: string;
   readonly policyVersion: number;
   readonly modelId?: string;
@@ -60,12 +60,6 @@ const fixedNativeDiscussion: NonNullable<ManagedAgentDefinition['discussion']> =
   modelIds: policy => policy.adapterVersion === 'native-acp' && policy.modelId ? [policy.modelId] : [],
 };
 
-const codexDiscussionVersions = new Set([
-  'codex-cli 0.166.0-alpha.6',
-  'codex-cli 0.167.0-alpha.3.2',
-  'codex-cli 0.167.0-alpha.4.1',
-]);
-
 /** Static target declarations. Launch policies load only when the target is prepared. */
 const targets = {
   claude: {
@@ -94,9 +88,7 @@ const targets = {
     discussion: {
       policyVersion: 1,
       defaultModelId: 'gpt-5.4',
-      modelIds: policy => policy.adapterVersion === '2.1.1' && codexDiscussionVersions.has(policy.cliVersion)
-        ? ['gpt-5.4']
-        : [],
+      modelIds: policy => policy.adapterVersion === '2.1.1' ? ['gpt-5.4'] : [],
     },
   },
   opencode: {

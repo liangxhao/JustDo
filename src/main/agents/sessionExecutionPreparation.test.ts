@@ -31,7 +31,6 @@ function fixture() {
   let native: Record<string, unknown> | null = null;
   let verified = true;
   let policyPending = false;
-  let catalogPublished = true;
   let resolvedModelRef = 'acp-claude/Vendor/Model';
   const request = vi.fn(async (method: string, params?: { reuseVerifiedModelFor?: string; model?: { id?: string } }) => {
     if (method === 'sessions.describe') return { session: native };
@@ -39,10 +38,9 @@ function fixture() {
       if (!verified) throw new Error('The managed agent runtime is unavailable.');
       const reused = !policyPending && params?.reuseVerifiedModelFor === 'conversation';
       return { runtimeId: 'acp-claude', target: 'claude', registered: true, verifiedUseCases: ['conversation'],
-        permissionModes: ['full'], modelRef: reused ? `acp-claude/${params.model?.id}` : resolvedModelRef, reused };
+        permissionModes: ['full'], modelRef: reused ? `acp-claude/${params.model?.id}` : resolvedModelRef };
     }
-    if (method === 'models.list') return { models: catalogPublished ? [{ provider: 'acp-claude', id: 'Vendor/Model' }] : [] };
-    throw new Error('Unexpected native mutation');
+    throw new Error(`Unexpected Gateway request: ${method}`);
   });
   const assertCurrent = vi.fn();
   const getSessionExecutionBinding = vi.fn((sessionId: string) => selections.getSessionBinding(sessionId));
@@ -65,8 +63,7 @@ function fixture() {
     setNative(value: Record<string, unknown> | null) { native = value; },
     setResolved(value: string) { resolvedModelRef = value; },
     setVerified(value: boolean) { verified = value; },
-    setPolicyPending() { policyPending = true; },
-    setCatalogPublished(value: boolean) { catalogPublished = value; } };
+    setPolicyPending() { policyPending = true; } };
 }
 
 describe('session execution preparation', () => {
@@ -171,16 +168,15 @@ describe('session execution preparation', () => {
     await expect(h.prepare()).rejects.toThrow('agentExecutionRuntimeNotVerified');
     expect(h.request).not.toHaveBeenCalled();
   });
-  it('resolves only the selected native runtime before publishing the assistant catalog for a new subject', async () => {
+  it('resolves the selected native runtime directly when preparing a new subject', async () => {
     const h = fixture(); h.reserve();
     await expect(h.prepare()).resolves.toMatchObject({ runtimeId: 'acp-claude' });
     expect(h.request.mock.calls.map(([method]) => method)).toEqual([
-      'sessions.describe', 'acpx.agentRuntimes.resolve', 'models.list',
+      'sessions.describe', 'acpx.agentRuntimes.resolve',
     ]);
     expect(h.request).toHaveBeenCalledWith('acpx.agentRuntimes.resolve', choice, { timeoutMs: 60_000 });
-    expect(h.request).toHaveBeenCalledWith('models.list', { agentId: 'reviewer', provider: 'acp-claude', refresh: true });
   });
-  it('uses the owner’s fixed model with current qualification and native publication without resolving twice', async () => {
+  it('uses the owner’s fixed model with current qualification without resolving twice', async () => {
     const h = fixture();
     const modelRef = 'acp-claude/Vendor/Model';
     h.selections.createSessionBinding({ sessionId: h.session.id, agentId: h.session.agentId,
@@ -190,51 +186,24 @@ describe('session execution preparation', () => {
 
     await expect(h.prepare()).resolves.toMatchObject({ runtimeId: 'acp-claude', modelRef });
     expect(h.request.mock.calls.map(([method]) => method)).toEqual([
-      'sessions.describe', 'acpx.agentRuntimes.resolve', 'models.list',
+      'sessions.describe', 'acpx.agentRuntimes.resolve',
     ]);
     expect(h.request).toHaveBeenCalledWith('acpx.agentRuntimes.resolve', {
       runtimeId: 'acp-claude', model: { kind: 'native', id: 'Vendor/Model' }, reuseVerifiedModelFor: 'conversation',
     }, { timeoutMs: 60_000 });
-    expect(h.request).toHaveBeenCalledWith('models.list', { agentId: 'reviewer', provider: 'acp-claude', refresh: true });
   });
-  it('does not reserve a native create when the fixed model has no published owner', async () => {
-    const h = fixture(); h.reserve(); h.setCatalogPublished(false);
-    await expect(h.prepare()).rejects.toThrow('agentExecutionModelUnresolved');
-    expect(h.selections.getSessionBinding('conversation-1')).toMatchObject({
-      state: State.Preparing, preparedModelRef: 'acp-claude/Vendor/Model', nativeBinding: null,
-    });
-  });
-  it('reuses an existing native session without refreshing the Gateway model catalog', async () => {
-    const h = fixture();
-    h.reserve();
-    (await h.prepare())!.confirm({ key, entry: h.entry });
-    h.setNative(h.publicEntry);
-    h.request.mockClear();
-
-    await expect(h.prepare()).resolves.toMatchObject({ existingEntry: h.publicEntry });
-
-    expect(h.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'acpx.agentRuntimes.resolve']);
-  });
-  it('opens the same historical conversation when the cold model catalog is published', async () => {
+  it('opens the same historical conversation after resolving the fixed model again', async () => {
     const h = fixture();
     h.reserve();
     (await h.prepare())!.confirm({ key, entry: h.entry });
     h.setNative(h.publicEntry);
     h.setPolicyPending();
-    const read = h.request.getMockImplementation()!;
-    let firstCatalogRead = true;
-    h.request.mockClear().mockImplementation(async method => {
-      if (method === 'models.list' && firstCatalogRead) {
-        firstCatalogRead = false;
-        return { models: [] };
-      }
-      return read(method);
-    });
+    h.request.mockClear();
 
     await expect(h.prepare()).resolves.toMatchObject({ existingEntry: h.publicEntry });
 
     expect(h.request.mock.calls.map(([method]) => method)).toEqual([
-      'sessions.describe', 'acpx.agentRuntimes.resolve', 'models.list', 'models.list',
+      'sessions.describe', 'acpx.agentRuntimes.resolve',
     ]);
     expect(h.selections.getSessionBinding(h.session.id)?.nativeBinding?.sessionId).toBe(h.entry.sessionId);
   });

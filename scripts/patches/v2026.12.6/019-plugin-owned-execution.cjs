@@ -30,6 +30,9 @@ const SUPPORT_PATH = path.resolve(__dirname, '../../../src/main/openclaw/runtime
 const SESSION_CURRENT = './session-entry-current-check-LLbsdOQ6.mjs';
 const SESSION_AUTHORITY = './session-source-authority-B6UzfZWA.mjs';
 const ACP_META = './session-meta-readonly-DxCH8WHw.mjs';
+const CODE_MODE_CONTROL_TOOLS = 'code-mode-control-tools-BETrm_Kh.mjs';
+const CODE_MODE_HOOK = 'getCodeModeExecBeforeHookMetadata';
+const TOOL_METADATA = 'agent-tool-metadata-H1nL_996.mjs';
 const names = Object.keys(helpers);
 const nativeDependencies = [
   'captureSessionEntryCurrentCheckAsyncInternal',
@@ -663,7 +666,7 @@ function transformFunction(body, name, registry, normalizeCodeModeToolName = 'no
 // position: a short-circuited call or a call moved into a different branch cannot
 // pass merely because its name remains present. Native code and other patches
 // (including the prompt-budget hook) remain in the reconstructed function.
-function assertCurrentFunction(body, name, registry, registryFile, file, normalizeCodeModeToolName) {
+function assertCurrentFunction(body, name, registry, registryFile, file, normalizeCodeModeToolName, toolMetadataAliases) {
   // editFunction starts at "function", excluding an existing async prefix.
   // Restore it for parsing so await(a, b) remains an await/comma expression.
   const sf = ts.createSourceFile(
@@ -997,7 +1000,12 @@ function assertCurrentFunction(body, name, registry, registryFile, file, normali
         );
       }
     }
-    if (canonicalHelper('async ' + actualBody) !== canonicalHelper('async ' + expectedBody))
+    const normalizeToolMetadata = value => toolMetadataAliases?.size
+      ? value.replace(/\bcopyAgentToolMetadata\d+\b/g, alias =>
+        toolMetadataAliases.has(alias) ? 'copyAgentToolMetadata' : alias)
+      : value;
+    if (canonicalHelper('async ' + normalizeToolMetadata(actualBody)) !==
+        canonicalHelper('async ' + normalizeToolMetadata(expectedBody)))
       throw new Error(
         `${file}: historical/partial ${name} execution seam; rebuild pristine runtime`,
       );
@@ -1142,6 +1150,8 @@ function transform(source, file, registryFile) {
     source.includes(CONTRACT) ||
     (isGatewayBundlePath(file) && source.includes('justDoPluginExecutionBindings'));
   let normalizeCodeModeToolName;
+  const toolMetadataAliases = isGatewayBundlePath(file)
+    ? bundledNativeAliases(source, TOOL_METADATA, 'o', 'copyAgentToolMetadata') : undefined;
   if (value.includes('function getCodeModeExecBeforeHookMetadata(')) {
     editFunction(value, 'isCodeModeExecTool', body => {
       normalizeCodeModeToolName = /\b(normalizeToolPolicyName\d*)\([\w$]+\.name\)\s*===\s*(["`])exec\2/.exec(body)?.[1];
@@ -1153,7 +1163,7 @@ function transform(source, file, registryFile) {
     if (value.includes(functionSignature(name, value)))
       value = editFunction(value, name, body => {
         if (verifyCurrent) {
-          assertCurrentFunction(body, name, registry, registryFile, file, normalizeCodeModeToolName);
+          assertCurrentFunction(body, name, registry, registryFile, file, normalizeCodeModeToolName, toolMetadataAliases);
           return body;
         }
         return transformFunction(body, name, registry, normalizeCodeModeToolName);
@@ -1223,6 +1233,8 @@ function assertNativeExportBindings(root) {
     [SESSION_CURRENT, 'captureSessionEntryCurrentCheckAsyncInternal', 't'],
     [SESSION_AUTHORITY, 'composeSessionSourceAssertion', 'c'],
     [ACP_META, 'readAcpSessionMetaForEntryAsync', 'r'],
+    [CODE_MODE_CONTROL_TOOLS, CODE_MODE_HOOK, 'i'],
+    [TOOL_METADATA, 'copyAgentToolMetadata', 'o'],
   ]) {
     const owner = path.join(root, 'dist', file);
     const source = ts.createSourceFile(
@@ -1245,6 +1257,19 @@ function assertNativeExportBindings(root) {
   }
 }
 
+function bundledNativeAliases(bundle, file, exported, local) {
+  const aliases = new Set();
+  const specifier = new RegExp(`^\\s*${exported} as (${local}\\d*)\\s*$`);
+  for (const [, bindings, module] of bundle.matchAll(/^import\s*\{([^{}\n]*)\}\s*from\s*["']([^"'\n]+)["']/gm)) {
+    if (module !== `./dist/${file}`) continue;
+    for (const binding of bindings.split(',')) {
+      const match = specifier.exec(binding);
+      if (match) aliases.add(match[1]);
+    }
+  }
+  return aliases;
+}
+
 function processTargets(root, verify) {
   assertNativeExportBindings(root);
   const groups = [
@@ -1259,11 +1284,20 @@ function processTargets(root, verify) {
         : []),
     ]),
   ]);
-  const expected = fs.existsSync(path.join(root, 'gateway-bundle.mjs')) ? 2 : 1;
-  if (groups.some(group => group.length !== expected))
+  const bundleFile = path.join(root, 'gateway-bundle.mjs');
+  const expected = fs.existsSync(bundleFile) ? 2 : 1;
+  const codeModeIndex = signatures.indexOf(CODE_MODE_HOOK);
+  if (groups.some((group, index) => group.length !== (index === codeModeIndex ? 1 : expected)))
     throw new Error(
       `Plugin execution topology changed: ${groups.map(group => group.length)}, expected ${expected}`,
     );
+  if (path.resolve(groups[codeModeIndex][0]) !== path.resolve(root, 'dist', CODE_MODE_CONTROL_TOOLS))
+    throw new Error('Native Code Mode hook owner changed');
+  if (expected === 2) {
+    const bundle = fs.readFileSync(bundleFile, 'utf8');
+    if (!bundledNativeAliases(bundle, CODE_MODE_CONTROL_TOOLS, 'i', CODE_MODE_HOOK).size)
+      throw new Error('Gateway bundle must use the native Code Mode hook owner');
+  }
   const registryFile = groups[1].find(
     file =>
       path.resolve(path.dirname(file)) === path.resolve(root, 'dist') &&

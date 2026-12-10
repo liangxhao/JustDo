@@ -50,7 +50,9 @@ vi.mock('../collaboration/CollaborationMemberHistory', () => ({
     </div>
   ),
 }));
-vi.mock('../../../tests/fixtures/i18n', () => ({ i18nService: { t: (key: string) => key } }));
+vi.mock('../../../tests/fixtures/i18n', () => ({
+  i18nService: { t: (key: string) => key, getLanguage: () => 'en' },
+}));
 vi.mock('../../../tests/fixtures/config', () => ({
   configService: { getConfig: () => ({ shortcuts: { sendMessage: 'Enter' } }) },
 }));
@@ -292,8 +294,7 @@ it('preserves the scroll position on unchanged polls and follows new replies onl
     });
     expect(scroll).toHaveBeenCalledOnce();
     scroll.mockClear();
-    const timeline = screen.getByText('First message').closest('[data-discussion-message]')!
-      .parentElement!.parentElement!;
+    const timeline = screen.getByText('First message').closest<HTMLElement>('.overflow-auto')!;
     Object.defineProperties(timeline, {
       scrollHeight: { configurable: true, value: 1000 },
       clientHeight: { configurable: true, value: 200 },
@@ -841,6 +842,7 @@ it('references an exact batch in the source composer without a second input, cop
   );
   const composer = await screen.findByRole('textbox', { name: 'teamMessage' });
   fireEvent.change(composer, { target: { value: 'Keep this group question' } });
+  expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'teamReferenceInSource' }));
   await waitFor(() =>
     expect(prepareSource).toHaveBeenCalledWith('source', {
@@ -855,19 +857,125 @@ it('references an exact batch in the source composer without a second input, cop
   expect(screen.getAllByRole('textbox')).toHaveLength(1);
   expect(composer).toHaveProperty('value', 'Keep this group question');
   expect(getDiscussionDraft('room').text).toBe('Keep this group question');
+  expect(read).not.toHaveBeenCalledWith('room', undefined, ['batch']);
   expect(create).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
 
-it.each([true, false])(
-  'creates a discussion reference and closes only after its task loads (loaded=%s)',
-  async loaded => {
+function discussionMessage(discussionId: string, text: string, timestamp: number) {
+  return {
+    id: `message-${discussionId}`,
+    discussionId,
+    role: 'user' as const,
+    text,
+    sequence: 0,
+    timestamp,
+    mediaUrls: [],
+  };
+}
+
+it('references a loaded interrupted topic while the new topic is running', async () => {
+  const reference = vi.fn().mockResolvedValue(undefined);
+  const linkedRoom = {
+    ...room,
+    sourceSessionId: 'source',
+    activeDiscussionId: 'latest',
+    state: 'running',
+  };
+  const organizer = { agentId: 'alice', name: 'Alice', sourceSessionId: 'source' };
+  const latest = { discussionId: 'latest', requestId: 'request-latest', state: 'running' };
+  const earlier = { discussionId: 'earlier', requestId: 'request-earlier', state: 'interrupted' };
+  const earlierHistory = {
+    room: linkedRoom,
+    organizer,
+    messages: [discussionMessage('earlier', 'Previous topic', 1)],
+    historyUnavailable: false,
+    latestRun: latest,
+    runs: [earlier],
+  };
+  read.mockImplementation(async (_id, cursor) => ({
+    success: true,
+    value:
+      cursor
+        ? earlierHistory
+        : {
+            ...earlierHistory,
+            messages: [discussionMessage('latest', 'New topic', 86_400_000)],
+            previousCursor: 'latest',
+            runs: [latest],
+          },
+  }));
+
+  render(
+    <TeamDiscussionView
+      entry={{ roomId: 'room' }}
+      onClose={vi.fn()}
+      onReferenceSource={reference}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'teamLoadEarlier' }));
+  const oldTopic = (await screen.findByText('Previous topic')).closest('section')!;
+  expect(within(oldTopic).queryByText('teamRecordUnconfirmed')).toBeNull();
+  expect(within(oldTopic).queryByText('New topic')).toBeNull();
+  fireEvent.click(within(oldTopic).getByRole('button', { name: /^teamReferenceInSource ·/ }));
+
+  await waitFor(() =>
+    expect(reference).toHaveBeenCalledExactlyOnceWith(
+      'source',
+      expect.objectContaining({ discussionId: 'earlier', id: 'discussion:room:earlier' }),
+    ),
+  );
+  expect(read).not.toHaveBeenCalledWith('room', undefined, ['earlier']);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('keeps new-task retries scoped to the visible topic even without historical run metadata', async () => {
+  const oldMessage = discussionMessage('earlier', 'Previous topic', 1);
+  const newMessage = discussionMessage('latest', 'New topic', 86_400_000);
+  const latest = { discussionId: 'latest', requestId: 'request-latest', state: 'completed' };
+  const createTask = vi.fn().mockResolvedValue({ success: true, value: 'new-task' });
+  Object.assign(window.electron.teamDiscussion, { createTask });
+  vi.mocked(coworkService.loadSession)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(null);
+  read.mockResolvedValue({
+    success: true,
+    value: {
+      room,
+      historyUnavailable: false,
+      messages: [oldMessage, newMessage],
+      latestRun: latest,
+    },
+  });
+
+  render(<TeamDiscussionView entry={{ roomId: 'room' }} onClose={vi.fn()} />);
+  const oldTopic = (await screen.findByText('Previous topic')).closest('section')!;
+  const oldReference = within(oldTopic).getByRole('button', { name: /^teamReferenceInNewTask ·/ });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    fireEvent.click(oldReference);
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(attempt));
+    await waitFor(() => expect(oldReference).toHaveProperty('disabled', false));
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'teamReferenceInNewTask' }));
+  await waitFor(() => expect(createTask).toHaveBeenCalledTimes(3));
+  expect(createTask.mock.calls[1][0]).toEqual(createTask.mock.calls[0][0]);
+  expect(createTask.mock.calls[2][0].requestId).not.toBe(createTask.mock.calls[0][0].requestId);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(['selected', 'superseded', 'missing'])(
+  'creates a discussion reference and closes only after task selection (%s)',
+  async outcome => {
     const close = vi.fn();
     const createTask = vi.fn().mockResolvedValue({ success: true, value: 'new-task' });
     Object.assign(window.electron.teamDiscussion, { createTask });
-    vi.mocked(coworkService.loadSession).mockResolvedValueOnce(
-      loaded ? ({ id: 'new-task' } as Awaited<ReturnType<typeof coworkService.loadSession>>) : null,
-    );
+    vi.mocked(coworkService.loadSession).mockImplementationOnce(async (_id, options) => {
+      if (outcome === 'missing') return null;
+      if (outcome === 'selected') options?.onSelected?.();
+      // A superseded selection can return a session without selecting it.
+      return { id: 'new-task' } as Awaited<ReturnType<typeof coworkService.loadSession>>;
+    });
     read.mockResolvedValue({
       success: true,
       value: {
@@ -888,10 +996,12 @@ it.each([true, false])(
       },
     });
     render(<TeamDiscussionView entry={{ roomId: 'room' }} onClose={close} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'teamReferenceInNewTask' }));
+    const reference = await screen.findByRole('button', { name: 'teamReferenceInNewTask' });
+    fireEvent.click(reference);
     await waitFor(() =>
       expect(coworkService.loadSession).toHaveBeenCalledWith('new-task', {
         canSelect: expect.any(Function),
+        onSelected: expect.any(Function),
       }),
     );
     expect(store.dispatch).toHaveBeenCalledWith(
@@ -909,14 +1019,11 @@ it.each([true, false])(
         },
       }),
     );
-    if (loaded) await waitFor(() => expect(close).toHaveBeenCalledOnce());
-    else {
-      expect(await screen.findByRole('alert')).toHaveProperty(
-        'textContent',
-        'teamDiscussionNotFound',
-      );
-      expect(close).not.toHaveBeenCalled();
-    }
+    await waitFor(() => expect(reference).toHaveProperty('disabled', false));
+    expect(close).toHaveBeenCalledTimes(outcome === 'selected' ? 1 : 0);
+    expect(screen.queryByRole('alert')?.textContent).toBe(
+      outcome === 'missing' ? 'teamDiscussionNotFound' : undefined,
+    );
     expect(send).not.toHaveBeenCalled();
   },
 );

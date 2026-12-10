@@ -103,6 +103,20 @@ const statusLabels: Record<string, string> = {
   failed: 'teamRecordFailed',
   cancelled: 'teamRecordStopped',
 };
+const summaryReadyStates = new Set(['completed', 'failed', 'cancelled']);
+
+function discussionTopicDate(timestamp: number): string {
+  return timestamp
+    ? new Date(timestamp).toLocaleString(i18nService.getLanguage(), {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : '';
+}
 export { TEAM_ROOMS_CHANGED } from './teamDiscussionNavigation';
 
 export function useAgentTeamEntry() {
@@ -168,6 +182,15 @@ export default function TeamDiscussionView({
   );
   const composer = useRef<HTMLTextAreaElement>(null);
   const [messages, setMessages] = useState<TeamDiscussionMessage[]>([]);
+  const discussionTopics = useMemo(() => {
+    const topics = new Map<string, TeamDiscussionMessage[]>();
+    for (const message of messages) {
+      const topic = topics.get(message.discussionId);
+      if (topic) topic.push(message);
+      else topics.set(message.discussionId, [message]);
+    }
+    return [...topics];
+  }, [messages]);
   const [title, setTitle] = useState('');
   const [cwd, setCwd] = useState(entry.cwd ?? '');
   const [chosenMembers, setMembers] = useState<string[]>([]);
@@ -307,12 +330,14 @@ export default function TeamDiscussionView({
   const [historyUnavailable, setHistoryUnavailable] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [queueExpanded, setQueueExpanded] = useState(false);
-  const taskRequestId = useRef(crypto.randomUUID());
+  const taskRequestIds = useRef(new Map<string, string>());
   const [confirmDelete, setConfirmDelete] = useState(false);
   const submitting = useRef(false);
   const timeline = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const alive = useRef(true);
+  const viewIsActive = useRef(viewActive);
+  viewIsActive.current = viewActive;
   const refreshVersion = useRef(0);
   useEffect(() => {
     alive.current = true;
@@ -610,56 +635,51 @@ export default function TeamDiscussionView({
       if (
         !source ||
         !result.value.runs?.some(
-          item =>
-            item.discussionId === batch &&
-            ['completed', 'failed', 'cancelled'].includes(item.state),
+          item => item.discussionId === batch && summaryReadyStates.has(item.state),
         )
       )
         throw new Error('teamDiscussionNotFound');
       if (!alive.current) return;
       await onPrepareSourceDraft(source.sourceSessionId, buildTeamResultDraft(room.id, batch));
     });
+  const referenceLabel = t(
+    room?.sourceSessionId ? 'teamReferenceInSource' : 'teamReferenceInNewTask',
+  );
+  const sourceUnavailable = !!room?.sourceSessionId && (!organizer || !onReferenceSource);
+  const referenceDisabled = !enabled || busy || sourceUnavailable;
+  const referenceDiscussion = (batch: string, date?: string) =>
+    run(async () => {
+      if (!room) return;
+      const label = date ? `${room.title} · ${date}` : room.title;
+      const quote = buildDiscussionReference(room.id, batch, label);
+      if (room.sourceSessionId) {
+        if (organizer) await onReferenceSource?.(organizer.sourceSessionId, quote);
+        return;
+      }
+      let requestId = taskRequestIds.current.get(batch);
+      if (!requestId) {
+        requestId = crypto.randomUUID();
+        taskRequestIds.current.set(batch, requestId);
+      }
+      const task = await teamApi.teamDiscussion.createTask({ roomId: room.id, requestId });
+      if (!alive.current) return;
+      if (!task.success) throw new Error(task.error);
+      store.dispatch(addDraftMessageQuote({ draftKey: task.value, quote }));
+      const canSelect = () => alive.current && viewIsActive.current;
+      const loaded = await coworkService.loadSession(task.value, {
+        canSelect,
+        onSelected: onClose,
+      });
+      if (!loaded && canSelect()) throw new Error('teamDiscussionNotFound');
+    });
   const referenceAction = room && (
     <button
       type="button"
       className={`${headerButton} text-primary hover:bg-primary/10`}
-      aria-label={t(room.sourceSessionId ? 'teamReferenceInSource' : 'teamReferenceInNewTask')}
-      title={t(
-        room.sourceSessionId && !organizer
-          ? 'teamDiscussionNotFound'
-          : room.sourceSessionId
-            ? 'teamReferenceInSource'
-            : 'teamReferenceInNewTask',
-      )}
-      disabled={
-        active ||
-        busy ||
-        !resultBatch ||
-        !latestBatchHasMessages ||
-        (!!room.sourceSessionId && (!organizer || !onReferenceSource))
-      }
-      onClick={() =>
-        void run(async () => {
-          if (!resultBatch || !latestBatchHasMessages) return;
-          const quote = buildDiscussionReference(room.id, resultBatch, room.title);
-          if (room.sourceSessionId) {
-            if (!organizer || !onReferenceSource) throw new Error('teamDiscussionNotFound');
-            await onReferenceSource(organizer.sourceSessionId, quote);
-            return;
-          }
-          const result = await teamApi.teamDiscussion.createTask({
-            roomId: room.id,
-            requestId: taskRequestId.current,
-          });
-          if (!result.success) throw new Error(result.error);
-          if (!alive.current) return;
-          store.dispatch(addDraftMessageQuote({ draftKey: result.value, quote }));
-          if (!(await coworkService.loadSession(result.value, { canSelect: () => alive.current })))
-            throw new Error('teamDiscussionNotFound');
-          if (!alive.current) return;
-          onClose();
-        })
-      }
+      aria-label={referenceLabel}
+      title={sourceUnavailable ? t('teamDiscussionNotFound') : referenceLabel}
+      disabled={referenceDisabled || active || !resultBatch || !latestBatchHasMessages}
+      onClick={() => resultBatch && void referenceDiscussion(resultBatch)}
     >
       <ArrowUturnLeftIcon className="h-4 w-4" aria-hidden="true" />
     </button>
@@ -851,7 +871,7 @@ export default function TeamDiscussionView({
               onDelete={() => setConfirmDelete(true)}
               onSummarize={
                 resultBatch &&
-                ['completed', 'failed', 'cancelled'].includes(lastState) &&
+                summaryReadyStates.has(lastState) &&
                 organizer &&
                 onPrepareSourceDraft &&
                 summary?.state !== 'delivered'
@@ -1045,6 +1065,7 @@ export default function TeamDiscussionView({
                       const result = await teamApi.teamDiscussion.read(room!.id, previousCursor);
                       if (!result.success || result.value.historyUnavailable)
                         throw new Error('teamDiscussionUnavailable');
+                      if (!alive.current) return;
                       setPreviousCursor(result.value.previousCursor);
                       setMessages(current => [
                         ...result.value.messages,
@@ -1063,80 +1084,112 @@ export default function TeamDiscussionView({
                 </button>
               )}
 
-              {messages.map(message => (
-                <TeamDiscussionMessageRow
-                  key={message.id}
-                  message={message}
-                  name={messageName(message)}
-                  color={
-                    COLLABORATION_PALETTE[
-                      Math.max(
-                        0,
-                        room?.members.findIndex(member => member.agentId === message.agentId) ?? 0,
-                      ) % COLLABORATION_PALETTE.length
-                    ].stroke
-                  }
-                  onOpenAgent={
-                    message.agentId &&
-                    (sourceSession?.agentId === message.agentId ||
-                      room?.members.some(
-                        member =>
-                          member.agentId === message.agentId && member.sessionId && !member.deleted,
-                      ))
-                      ? () => {
-                          setDetailAgentId(message.agentId);
-                          setDetailIsOrganizer(message.origin === 'organizer');
+              {discussionTopics.map(([batch, topicMessages]) => {
+                const earlier = batch !== resultBatch;
+                const date = earlier ? discussionTopicDate(topicMessages[0].timestamp) : '';
+                const topicTitle = earlier ? date || t('teamDiscussionTopic') : undefined;
+                return (
+                  <section key={batch} aria-label={topicTitle} className="space-y-6">
+                    {topicTitle && (
+                      <header className="flex min-w-0 items-center gap-2 border-b border-border-subtle pb-2 text-xs text-secondary">
+                        <h2 className="min-w-0 flex-1 truncate font-medium" title={topicTitle}>
+                          {topicTitle}
+                        </h2>
+                        <button
+                          type="button"
+                          className={`${headerButton} text-primary hover:bg-primary/10`}
+                          aria-label={`${referenceLabel} · ${topicTitle}`}
+                          title={sourceUnavailable ? t('teamDiscussionNotFound') : referenceLabel}
+                          disabled={referenceDisabled}
+                          onClick={() => void referenceDiscussion(batch, date)}
+                        >
+                          <ArrowUturnLeftIcon className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </header>
+                    )}
+                    {topicMessages.map(message => (
+                      <TeamDiscussionMessageRow
+                        key={message.id}
+                        message={message}
+                        name={messageName(message)}
+                        color={
+                          COLLABORATION_PALETTE[
+                            Math.max(
+                              0,
+                              room?.members.findIndex(
+                                member => member.agentId === message.agentId,
+                              ) ?? 0,
+                            ) % COLLABORATION_PALETTE.length
+                          ].stroke
                         }
-                      : undefined
-                  }
-                  quoteDisabled={
-                    busy ||
-                    draftLocked ||
-                    (quotes.length >= 5 && !quotes.some(item => item.id === message.id))
-                  }
-                  onReply={
-                    message.role === 'assistant' &&
-                    message.agentId &&
-                    room?.members.some(
-                      member => member.agentId === message.agentId && !member.deleted,
-                    )
-                      ? () => {
-                          const current = getDiscussionDraft(draftId.current);
-                          const alreadyQuoted = current.quotes.some(item => item.id === message.id);
-                          if (
-                            current.pending ||
-                            current.submissionAttemptId ||
-                            (!alreadyQuoted && current.quotes.length >= 5)
+                        onOpenAgent={
+                          message.agentId &&
+                          (sourceSession?.agentId === message.agentId ||
+                            room?.members.some(
+                              member =>
+                                member.agentId === message.agentId &&
+                                member.sessionId &&
+                                !member.deleted,
+                            ))
+                            ? () => {
+                                setDetailAgentId(message.agentId);
+                                setDetailIsOrganizer(message.origin === 'organizer');
+                              }
+                            : undefined
+                        }
+                        quoteDisabled={
+                          busy ||
+                          draftLocked ||
+                          (quotes.length >= 5 && !quotes.some(item => item.id === message.id))
+                        }
+                        onReply={
+                          message.role === 'assistant' &&
+                          message.agentId &&
+                          room?.members.some(
+                            member => member.agentId === message.agentId && !member.deleted,
                           )
-                            return;
-                          updateDiscussionDraft(draftId.current, {
-                            selected: [message.agentId!],
-                            quotes: alreadyQuoted
-                              ? current.quotes
-                              : [
-                                  ...current.quotes,
-                                  { id: message.id, discussionId: message.discussionId },
-                                ],
-                          });
-                          composer.current?.focus();
+                            ? () => {
+                                const current = getDiscussionDraft(draftId.current);
+                                const alreadyQuoted = current.quotes.some(
+                                  item => item.id === message.id,
+                                );
+                                if (
+                                  current.pending ||
+                                  current.submissionAttemptId ||
+                                  (!alreadyQuoted && current.quotes.length >= 5)
+                                )
+                                  return;
+                                updateDiscussionDraft(draftId.current, {
+                                  selected: [message.agentId!],
+                                  quotes: alreadyQuoted
+                                    ? current.quotes
+                                    : [
+                                        ...current.quotes,
+                                        { id: message.id, discussionId: message.discussionId },
+                                      ],
+                                });
+                                composer.current?.focus();
+                              }
+                            : undefined
                         }
-                      : undefined
-                  }
-                  onQuote={() =>
-                    setQuotes(current =>
-                      current.some(item => item.id === message.id)
-                        ? current
-                        : [
-                            ...current,
-                            {
-                              id: message.id,
-                              discussionId: message.discussionId,
-                            },
-                          ].slice(0, 5),
-                    )
-                  }
-                />
-              ))}
+                        onQuote={() =>
+                          setQuotes(current =>
+                            current.some(item => item.id === message.id)
+                              ? current
+                              : [
+                                  ...current,
+                                  {
+                                    id: message.id,
+                                    discussionId: message.discussionId,
+                                  },
+                                ].slice(0, 5),
+                          )
+                        }
+                      />
+                    ))}
+                  </section>
+                );
+              })}
             </div>
           </div>
           {drawer && room && (

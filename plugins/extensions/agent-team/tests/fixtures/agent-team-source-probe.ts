@@ -134,7 +134,7 @@ export default {
               toolsAllow: ['read'],
               expectedExistingSessionId: entry.sessionId,
               pinExpectedExistingSession: true,
-              onAgentRunStart: runId => {
+              onPreparedAgentRunStart: ({ runId }) => {
                 current.runs.push({
                   runId,
                   identity: getGroupThreadDeliverySession() ?? {
@@ -209,7 +209,7 @@ export default {
                   replyOptions: {
                     abortSignal: controller.signal,
                     toolsAllow: ['read'],
-                    onAgentRunStart: runId => {
+                    onPreparedAgentRunStart: ({ runId }) => {
                       current.runs.push({ runId, identity: getGroupThreadDeliverySession() });
                     },
                   },

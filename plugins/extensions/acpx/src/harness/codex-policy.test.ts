@@ -1,11 +1,9 @@
 import { expect, it } from 'vitest';
 
 import {
+  assertCodexHarnessAdapter,
   assertCodexHarnessCredentialEnvKey,
   assertCodexHarnessMcpStatus,
-  assertCodexHarnessVersions,
-  CODEX_HARNESS_CLI_VERSION,
-  CODEX_HARNESS_CLI_VERSIONS,
   codexHarnessMcpConfig,
   enforceCodexHarnessRequest,
   isCodexHarnessAuxiliaryTitleRequest,
@@ -28,18 +26,11 @@ const config = {
 const request = (method: string, params: unknown) =>
   enforceCodexHarnessRequest(method, params, server, '/project');
 
-it('requires the reviewed native CLI and ACP adapter together', () => {
+it('requires the bundled Codex ACP adapter contract', () => {
   const manifest = { name: '@agentclientprotocol/codex-acp', version: '2.1.1' };
-  expect(() => assertCodexHarnessVersions(manifest, CODEX_HARNESS_CLI_VERSION)).not.toThrow();
-  for (const version of CODEX_HARNESS_CLI_VERSIONS)
-    expect(() => assertCodexHarnessVersions(manifest, version)).not.toThrow();
-  expect(() =>
-    assertCodexHarnessVersions({ ...manifest, version: '1.12.0' }, CODEX_HARNESS_CLI_VERSION),
-  ).toThrow();
-  expect(() => assertCodexHarnessVersions(manifest, 'codex-cli future')).toThrow();
-  expect(() => assertCodexHarnessVersions(manifest, 'codex-cli 0.166.0-alpha.7')).toThrow();
-  expect(() => assertCodexHarnessVersions(manifest, 'codex-cli 0.167.0-alpha.3.3')).toThrow();
-  expect(() => assertCodexHarnessVersions(manifest, 'codex-cli 0.167.0-alpha.4.2')).toThrow();
+  expect(() => assertCodexHarnessAdapter(manifest)).not.toThrow();
+  expect(() => assertCodexHarnessAdapter({ ...manifest, version: '1.12.0' })).toThrow();
+  expect(() => assertCodexHarnessAdapter({ ...manifest, name: 'other-adapter' })).toThrow();
 });
 
 it('removes execution environments on creation, resume and every subsequent turn', () => {

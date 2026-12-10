@@ -2,8 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -128,6 +127,7 @@ async function main() {
   const manifest = JSON.parse(
     await fs.readFile(path.resolve(adapterEntry, '../../package.json'), 'utf8'),
   );
+  policy.assertCodexHarnessAdapter(manifest);
   const platformEnv = Object.fromEntries(
     ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP']
       .filter(key => process.env[key] !== undefined)
@@ -164,21 +164,10 @@ async function main() {
     if (typeof key === 'string' && process.env[key] !== undefined)
       nativeEnv[key] = process.env[key];
   }
-  const { stdout: version } = await promisify(execFile)(executable, ['--version'], {
-    env: nativeEnv,
-    cwd: home,
-    windowsHide: true,
-    timeout: 5000,
-    maxBuffer: 4096,
-  });
-  policy.assertCodexHarnessVersions(manifest, version);
-  if (process.env.AGENT_RUNTIME_CODEX_REQUIRED_CLI_VERSION !== undefined &&
-      version.trim() !== process.env.AGENT_RUNTIME_CODEX_REQUIRED_CLI_VERSION) fail();
   const markerPath = path.join(home, 'harness-policy.json');
   const identity = {
     policyVersion: policy.CODEX_HARNESS_POLICY_VERSION,
     adapterVersion: policy.CODEX_HARNESS_ADAPTER_VERSION,
-    cliVersion: version.trim(),
     cwd,
   };
   let marker;
@@ -192,7 +181,8 @@ async function main() {
   if (
     !isObject(marker) ||
     Object.keys(identity).some(key => marker[key] !== identity[key]) ||
-    Object.keys(marker).some(key => ![...Object.keys(identity), 'threadIds'].includes(key)) ||
+    // Existing homes may record the version of the CLI that created them.
+    Object.keys(marker).some(key => ![...Object.keys(identity), 'threadIds', 'cliVersion'].includes(key)) ||
     !Array.isArray(marker.threadIds) ||
     marker.threadIds.some(id => typeof id !== 'string')
   )

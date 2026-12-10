@@ -148,34 +148,13 @@ export async function prepareSessionExecution(input: {
       update(SessionExecutionPreparationState.Blocked);
     }
   };
-  const { modelRef, freshlyResolved } = await prepareAcpSessionModel({ request, selection,
+  const modelRef = await prepareAcpSessionModel({ request, selection,
     preparedModelRef: binding.preparedModelRef, permissionMode: input.permissionMode,
     useCase: input.requiredUseCase ?? AgentExecutionUseCase.Conversation, assertCurrent, markBlocked });
   assertCurrent();
   // Freeze the adapter's model before creating a native subject.
   if (!binding.preparedModelRef) update(binding.state, undefined, modelRef);
   if (input.modelRef && input.modelRef !== modelRef) throw new Error('agentExecutionBindingConflict');
-  if (!existingEntry || freshlyResolved) {
-    // Publish for native creation or after restoring the adapter's cold catalog.
-    const readModelPublication = async () => {
-      const result = await request<{
-        models?: Array<{ provider?: unknown; id?: unknown }>;
-        pendingProviders?: string[];
-      }>('models.list', {
-        agentId: session.agentId, provider: selection.runtimeId, refresh: true,
-      });
-      assertCurrent();
-      const published = Array.isArray(result?.models) && result.models.some(model =>
-        model?.provider === selection.runtimeId && `${model.provider}/${model.id}` === modelRef);
-      const pending = Array.isArray(result?.pendingProviders) && result.pendingProviders.includes(selection.runtimeId);
-      return { published, pending };
-    };
-    // The first refresh can still return the preceding catalog snapshot.
-    const publication = await readModelPublication();
-    if (!publication.published &&
-      (!(freshlyResolved || publication.pending) || !(await readModelPublication()).published))
-      throw new Error('agentExecutionModelUnresolved');
-  }
 
   const confirmation = (key: unknown, entry: Record<string, unknown> | null | undefined): ExecutionBindingConfirmation => {
     const selected = readSessionExecutionEvidence(entry);
