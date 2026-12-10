@@ -24,7 +24,7 @@ import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRete
 import { getMessageTitleInput } from '@shared/cowork/messageInput';
 import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
-import { isGoalEditCommand, resolveSlashInput } from '@shared/cowork/slashCommands';
+import { isGoalEditCommand, resolveSlashInput, SlashCommandExecution } from '@shared/cowork/slashCommands';
 import type { SubagentReadFailure } from '@shared/cowork/subagentDetails';
 import { ExternalSessionSource } from '@shared/integrations/externalSession';
 import { type ProgressCard, type ProgressCardViewState } from '@shared/openclaw/progressCard';
@@ -2548,7 +2548,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       const sessionKey = currentGatewaySessionKey;
       const chat = chatWrapperRef.current;
       const sessionId = currentSession.id;
-      if (!sessionKey || !chat || pendingFollowupSubmissionsRef.current.has(sessionId)) return false;
+      if (!sessionKey || !chat || chat.hasPendingManualCompaction(sessionKey) ||
+          pendingFollowupSubmissionsRef.current.has(sessionId)) return false;
       const original = pendingMessageSubmissionsRef.current.get(sessionId);
       const unresolved = original?.unknownInput;
       const originalId = original?.receiptId;
@@ -2669,11 +2670,12 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       };
       const commandText = parseBrowserAnnotationPrompt(outboundPrompt)?.userText ?? outboundPrompt;
       const { command } = resolveSlashInput(commandText, slashOptions);
+      const localCommand = !explicitPlugin && command?.execution === SlashCommandExecution.Local;
       if ((command?.name === 'goal' || explicitPlugin) &&
         (goalPresence.sessionId !== currentSession.id || !goalPresence.ready)) return false;
       const goalEdit = command?.name === 'goal' && isGoalEditCommand(commandText);
       const targetSessionKey = currentGatewaySessionKey;
-      if (!targetSessionKey) return false;
+      if (!targetSessionKey || chat?.hasPendingManualCompaction(targetSessionKey)) return false;
       if (hasPendingMessageSubmission(currentSession.id)) {
         return allowFollowup ? queue() : false;
       }
@@ -2697,6 +2699,18 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           throw new Error('The message submission context changed');
         }
       };
+      const sendOptions = {
+        expectedSessionKey: targetSessionKey,
+        ...slashOptions,
+        isCancelled: () => {
+          try {
+            ensureSubmissionCurrent();
+            return false;
+          } catch {
+            return true;
+          }
+        },
+      };
       const startedAt = resolveComposerSubmissionStartedAt(composerSubmission);
       const clientTurnId =
         typeof submission === 'object'
@@ -2711,6 +2725,17 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             throw new Error(permission.error || i18nService.t('permissionModeSaveFailed'));
           }
           ensureSubmissionCurrent();
+          if (localCommand) {
+            // The chat controller owns the command's native operation and settlement.
+            const chatWrapper = chatWrapperRef.current;
+            if (!chatWrapper) return false;
+            return new Promise<void>((resolve, reject) => {
+              void chatWrapper.sendMessage(prompt, attachments, gatewayPrompt, {
+                ...sendOptions,
+                onLocalCommandSettled: resolve,
+              }).then(resolve, reject);
+            });
+          }
           const timing = await coworkService.beginSessionRun(
             {
               sessionId: currentSession.id,
@@ -2752,19 +2777,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           }
           let dispatchedNativeSessionId: string | null = null;
           await chatWrapper.sendMessage(prompt, attachments, gatewayPrompt, {
+            ...sendOptions,
             sendMotionOrigin: composerSubmission?.sendMotionOrigin,
             propagateRequestFailure: true,
-            expectedSessionKey: targetSessionKey,
-            ...slashOptions,
             allowInactivePredecessor: !explicitPlugin && composerSubmission?.canQueueFollowup?.() === true,
-            isCancelled: () => {
-              try {
-                ensureSubmissionCurrent();
-                return false;
-              } catch {
-                return true;
-              }
-            },
             onRequestUnknown: async runId => {
               operation.runId = runId;
               requestUnknown = true;
@@ -2797,6 +2813,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           });
         },
         async err => {
+          if (localCommand) return;
           const cancelled = operation.cancelled;
           if (explicitPlugin && !nativeSendIssued) {
             // This failed sender cannot resume. Native abandonment still checks
@@ -4032,6 +4049,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                             !goalPresence.ready ||
                             goalPresence.hasGoal ||
                             hasPendingMessageSubmission(currentSession.id) ||
+                            (currentGatewaySessionKey && chatWrapperRef.current?.hasPendingManualCompaction(currentGatewaySessionKey)) ||
                             chatWrapperRef.current?.hasUnconfirmedQueuedInput()
                           )
                             throw new Error('appPluginSubmitUnavailable');

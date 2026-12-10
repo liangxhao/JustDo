@@ -43,7 +43,7 @@
 | [041](041-mcp-app-view-keepalive.cjs) | 接点。由当前视图 owner 续租同一交互视图。 | 读取、订阅和历史恢复均不延长原生视图固定的十分钟有效期。产品仅续租已加载的当前视图。 |
 | [049](049-manual-skill-status-refresh.cjs) | 行为。显式刷新受管理员权限约束。 | 上游 `skills.status(refresh:true)` 会重新发现，访问级别仍为 `operator.read`。手动导入使用一次管理员刷新，市场异步发布仍需等待原生生效。 |
 | [050](050-harness-workspace-file-access.cjs) | 接点。提供精确证明的外部 harness 使用工作区文件能力。 | 默认 host-only 执行仍被 workspace-only 规则拒绝。当前 ACPX 提供精确的会话策略和文件访问能力，原生 sandbox、remote 和撤权检查继续适用。 |
-| [053](053-model-transport-bridge.cjs) | 接点。取得编码前运行事实和受控传输响应。 | 新 `before_model_request` 可修改 provider payload，缺少产品使用的精确执行用途、来源归属及响应检查。原生提供对应事实后，可先迁出元数据部分。 |
+| [053](053-model-transport-bridge.cjs) | 接点。取得编码前运行事实和受控传输响应。 | `before_model_request` 可修改 provider payload，缺少产品使用的精确执行用途、来源归属及响应检查。运行内缓存复用摘要沿用普通流，只有原生摘要调用点知道实际用途。原生提供对应事实后，可先迁出元数据部分。 |
 | [054](054-browser-web-fetch-route.cjs) | 接点。让 `web_fetch` 每跳使用当前浏览器代理路由。 | 原生插件 fetch 仅为受条件限制的回退，不能接管受限域名的重定向。产品桥复用原生 URI、DNS pin、取消及授权。 |
 
 ## 已退役的能力

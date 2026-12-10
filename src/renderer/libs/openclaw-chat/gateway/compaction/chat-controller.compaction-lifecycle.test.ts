@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { ChatController } from '../chat-controller';
+import { asRecord } from '../chat-controller-support';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -140,6 +141,52 @@ test.each([true, false])(
   },
 );
 
+test.each(['receipt', 'gateway-error', 'connection-error', 'other-operation'] as const)(
+  'refines only the settled manual divider when the initiating RPC returns a %s',
+  async reply => {
+    const { controller, emit } = setup();
+    let finishCompact!: (result: unknown) => void;
+    let rejectCompact!: (error: Error) => void;
+    const request = vi.fn((_method: string, _params: { key: string; operationId: string }) =>
+      new Promise((resolve, reject) => {
+        finishCompact = resolve;
+        rejectCompact = reject;
+      }),
+    );
+    controller.state.client = { request } as never;
+    const compacting = controller.sendMessage('/compact');
+    const [, params] = request.mock.calls[0];
+    emit('end', { operationId: params.operationId, outcome: 'failed', completed: false, reason: 'native-error' });
+    expect(controller.state.chatSending).toBe(false);
+    const [divider] = controller.state.chatMessages;
+    const dividerId = asRecord(asRecord(divider)?.__openclaw)?.id;
+    expect(divider).toMatchObject({ __openclaw: { phase: 'failed', reason: 'native-error' } });
+
+    // An ordinary run can start as soon as the original operation settled.
+    controller.state.chatSending = true;
+    controller.state.chatRunId = 'later-run';
+    const reason = 'Summarization failed: 429 {"error":{"message":"provider diagnostics"}}';
+    if (reply === 'receipt') finishCompact({ ...params, outcome: 'failed', reason });
+    else if (reply === 'other-operation') finishCompact({ ...params, operationId: 'other', outcome: 'failed', reason });
+    else rejectCompact(reply === 'gateway-error'
+      ? Object.assign(new Error(reason), { gatewayCode: 'UNAVAILABLE' })
+      : new Error('connection closed'));
+    await compacting;
+
+    const display = reply === 'receipt' || reply === 'gateway-error'
+      ? 'Summarization failed: HTTP 429'
+      : 'native-error';
+    expect(controller.state.chatMessages).toEqual([
+      expect.objectContaining({
+        __openclaw: expect.objectContaining({ id: dividerId, phase: 'failed', reason: display }),
+      }),
+    ]);
+    expect(controller.state.chatSending).toBe(true);
+    expect(controller.state.chatRunId).toBe('later-run');
+    expect(controller.state.lastError).toBeNull();
+  },
+);
+
 test('does not refresh a newer automatic compaction from a delayed manual terminal and RPC', async () => {
   vi.useFakeTimers();
   const { controller, emit } = setup();
@@ -216,11 +263,13 @@ test.each(['unknown', 'wrong-operation', 'wrong-session', 'missing-outcome'])(
       };
     });
     controller.state.client = { request } as never;
-    const compacting = controller.sendMessage('/compact');
+    const onLocalCommandSettled = vi.fn();
+    const compacting = controller.sendMessage('/compact', [], undefined, { onLocalCommandSettled });
     await expect(controller.cancelManualCompaction(controller.state.sessionKey)).rejects.toThrow();
     await compacting;
     expect(controller.state.chatSending).toBe(true);
     expect(controller.state.compactionInFlight).toBe(true);
+    expect(onLocalCommandSettled).not.toHaveBeenCalled();
     expect(request.mock.calls.filter(call => call[0] === 'sessions.compact')).toHaveLength(1);
   },
 );
@@ -240,11 +289,16 @@ test('uses the native terminal after transport loss without aborting newer sessi
     throw new Error('connection closed');
   });
   controller.state.client = { request } as never;
-  const compacting = controller.sendMessage('/compact');
+  const onLocalCommandSettled = vi.fn();
+  const compacting = controller.sendMessage('/compact', [], undefined, { onLocalCommandSettled });
   await expect(controller.cancelManualCompaction(controller.state.sessionKey)).rejects.toThrow();
+  expect(onLocalCommandSettled).not.toHaveBeenCalled();
   emit('end', { operationId, completed: false, outcome: 'aborted' });
+  expect(onLocalCommandSettled).toHaveBeenCalledOnce();
+  expect(controller.state.chatSending).toBe(false);
   rejectCompact(new Error('late connection closed'));
   await compacting;
+  expect(onLocalCommandSettled).toHaveBeenCalledOnce();
   const originalKey = controller.state.sessionKey;
   controller.state.sessionKey = 'agent:main:justdo:new-session';
   controller.state.chatSending = true;

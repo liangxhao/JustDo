@@ -1488,7 +1488,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
 
           const clearBeforeSubmit =
-            command?.clearComposerBeforeExecution && !isRunActive && !(canSelectWorktree && useWorktree);
+            command?.clearComposerBeforeExecution && !command.argumentsText &&
+            !isRunActive && !(canSelectWorktree && useWorktree);
           if (clearBeforeSubmit) {
             clearSubmittedInput();
           }
@@ -1978,8 +1979,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     }, [attachments, dispatch, draftKey]);
 
     const contextUsageDisplay = useMemo(() => {
-      if (!contextUsage || !sessionId || contextUsage.totalTokens === null) return null;
-      if (!contextUsageMatchesSession(contextUsage.sessionKey, sessionId, effectiveAgentId)) {
+      if (!contextUsage || !sessionId) return null;
+      const sessionKey = slashCommandSessionKey ?? `agent:${effectiveAgentId?.trim() || 'main'}:justdo:${sessionId}`;
+      if (!contextUsageMatchesSession(contextUsage.sessionKey, sessionKey)) {
         return null;
       }
       if (
@@ -1989,17 +1991,21 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       ) {
         return null;
       }
+      const totalTokens = contextUsage.totalTokens ?? contextUsage.estimatedPromptTokens ?? (
+        isStreaming || isCompacting ? contextUsage.lastKnownTotalTokens : undefined
+      );
+      if (totalTokens === undefined) return null;
       const contextTokens = resolveContextUsageLimit(
-        contextUsage.contextTokens,
+        contextUsage,
         effectiveSelectedModel?.contextLength,
       );
       if (contextTokens <= 0) return null;
       return {
-        ...resolveContextUsageDisplay(contextUsage.totalTokens, contextTokens),
+        ...resolveContextUsageDisplay(totalTokens, contextTokens),
         contextTokens,
         approximate: !contextUsage.totalTokensFresh,
       };
-    }, [contextUsage, effectiveAgentId, effectiveSelectedModel, sessionId]);
+    }, [contextUsage, effectiveAgentId, effectiveSelectedModel, sessionId, slashCommandSessionKey, isStreaming, isCompacting]);
     const contextUsageBadge = contextUsageDisplay ? (
       <ContextUsageIndicator {...contextUsageDisplay} />
     ) : null;
@@ -3007,7 +3013,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                   </div>
                   {supportsAgentControls && <ActiveSkillBadge />}
                   <div className="ml-auto flex min-w-0 max-w-full flex-[1_1_8rem] items-center justify-end gap-1">
-                    {supportsAgentControls && !hasNoAvailableModels && contextUsageBadge}
+                    {supportsAgentControls && contextUsageBadge}
                     {showModelSelector && !remoteManaged && (
                       <div className="flex min-w-0 max-w-56 items-center">
                         {externalExecution ? (
@@ -3143,7 +3149,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {supportsAgentControls && (
                       <>
                         <PermissionModeSelector disabled={disabled} />
-                        {!hasNoAvailableModels && contextUsageBadge}
+                        {contextUsageBadge}
                       </>
                     )}
                   </div>

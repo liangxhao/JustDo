@@ -37,6 +37,188 @@ function setup() {
 }
 
 describe('Gateway context usage projections', () => {
+  it('projects the budget for the same physical session and model without changing reported usage', () => {
+    const { controller, handleEvent, row, notify } = setup();
+    const contextBudgetStatus = {
+      sessionId: row.sessionId,
+      provider: row.modelProvider,
+      model: row.model,
+      promptBudgetBeforeReserve: 140_000,
+      estimatedPromptTokens: 75_000,
+    };
+    handleEvent({ event: 'sessions.changed', payload: { ...row, contextBudgetStatus } });
+    expect(controller.state.contextUsage).toMatchObject({
+      contextTokens: 200_000,
+      promptBudgetBeforeReserve: 140_000,
+      totalTokens: 80_000,
+      totalTokensFresh: true,
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    const { totalTokens: _totalTokens, totalTokensFresh: _fresh, ...partial } = row;
+    handleEvent({
+      event: 'sessions.changed',
+      payload: { ...partial, updatedAt: 200, phase: 'lifecycle', contextBudgetStatus },
+    });
+    expect(controller.state.contextUsage).toMatchObject({
+      promptBudgetBeforeReserve: 140_000,
+      totalTokens: 80_000,
+      totalTokensFresh: true,
+    });
+
+    handleEvent({
+      event: 'session.message',
+      payload: { sessionKey, session: { ...row, updatedAt: 300, totalTokens: null, totalTokensFresh: false, contextBudgetStatus } },
+    });
+    expect(controller.state.contextUsage).toMatchObject({
+      promptBudgetBeforeReserve: 140_000,
+      totalTokens: null,
+      estimatedPromptTokens: 75_000,
+      totalTokensFresh: false,
+    });
+  });
+
+  it.each([{ sessionId: 'sid-old' }, { model: 'gpt-predecessor' }])(
+    'ignores a budget from a different physical session or model %j',
+    foreignBudget => {
+      const { row } = setup();
+      const snapshot = readChatContextUsageSnapshot({
+        ...row,
+        totalTokens: null,
+        totalTokensFresh: false,
+        contextBudgetStatus: {
+          sessionId: row.sessionId,
+          provider: row.modelProvider,
+          model: row.model,
+          estimatedPromptTokens: 75_000,
+          promptBudgetBeforeReserve: 140_000,
+          ...foreignBudget,
+        },
+      }, sessionKey);
+      expect(snapshot?.totalTokens).toBeNull();
+      expect(snapshot?.promptBudgetBeforeReserve).toBeUndefined();
+    },
+  );
+
+  it('retains last-known usage for display during a run until native compaction replaces it', () => {
+    const { controller, handleEvent, row } = setup();
+    controller.state.chatSending = true;
+    controller.state.chatRunId = 'run-active';
+    handleEvent({
+      event: 'sessions.changed',
+      payload: {
+        ...row,
+        contextBudgetStatus: {
+          sessionId: row.sessionId,
+          provider: row.modelProvider,
+          model: row.model,
+          promptBudgetBeforeReserve: 140_000,
+        },
+      },
+    });
+    const { totalTokens: _totalTokens, ...unknownRow } = row;
+    const unknownUsage = { ...unknownRow, updatedAt: 200, totalTokensFresh: false };
+
+    handleEvent({ event: 'sessions.changed', payload: unknownUsage });
+    expect(controller.state.contextUsage).toMatchObject({
+      totalTokens: null,
+      lastKnownTotalTokens: 80_000,
+      totalTokensFresh: false,
+      promptBudgetBeforeReserve: 140_000,
+    });
+
+    handleEvent({
+      event: 'sessions.changed',
+      payload: { ...unknownUsage, updatedAt: 300, reason: 'compact', compacted: true },
+    });
+    handleEvent({ event: 'sessions.changed', payload: { ...unknownUsage, updatedAt: 400 } });
+    expect(controller.state.contextUsage?.totalTokens).toBeNull();
+    expect(controller.state.contextUsage?.lastKnownTotalTokens).toBeUndefined();
+  });
+
+  it('does not carry last-known usage into a different model selection during a run', () => {
+    const { controller, handleEvent, row } = setup();
+    controller.state.chatSending = true;
+    controller.state.chatRunId = 'run-active';
+    handleEvent({
+      event: 'sessions.changed',
+      payload: { ...row, updatedAt: 200, model: 'gpt-new', totalTokens: null, totalTokensFresh: false },
+    });
+    expect(controller.state.contextUsage?.modelRef).toBe('openai/gpt-new');
+    expect(controller.state.contextUsage?.lastKnownTotalTokens).toBeUndefined();
+  });
+
+  it('keeps reported usage while a different active model retires the previous route’s budget and estimates', () => {
+    const { controller, handleEvent, row } = setup();
+    controller.state.chatSending = true;
+    controller.state.chatRunId = 'run-active';
+    const contextBudgetStatus = {
+      sessionId: row.sessionId,
+      provider: row.modelProvider,
+      model: row.model,
+      promptBudgetBeforeReserve: 140_000,
+      estimatedPromptTokens: 75_000,
+    };
+    handleEvent({ event: 'sessions.changed', payload: { ...row, contextBudgetStatus } });
+    expect(controller.getContextUsageForDisplay()?.promptBudgetBeforeReserve).toBe(140_000);
+
+    const { totalTokens: _totalTokens, totalTokensFresh: _fresh, ...session } = row;
+    const fallbackRoute = { ...session, activeModelProvider: 'openai', activeModel: 'gpt-fallback' };
+    handleEvent({ event: 'sessions.changed', payload: { ...fallbackRoute, contextBudgetStatus } });
+    expect(controller.getContextUsageForDisplay()).toMatchObject({ totalTokens: 80_000, totalTokensFresh: true });
+    expect(controller.getContextUsageForDisplay()?.promptBudgetBeforeReserve).toBeUndefined();
+
+    handleEvent({
+      event: 'sessions.changed',
+      payload: { ...fallbackRoute, updatedAt: 200, totalTokensFresh: false, contextBudgetStatus },
+    });
+    const usage = controller.getContextUsageForDisplay();
+    expect(usage?.totalTokens).toBeNull();
+    expect(usage?.estimatedPromptTokens).toBeUndefined();
+    expect(usage?.lastKnownTotalTokens).toBeUndefined();
+  });
+
+  it('retires last-known usage when a newer native compaction marker arrives during a run', () => {
+    const { controller, handleEvent, row } = setup();
+    controller.state.chatSending = true;
+    controller.state.chatRunId = 'run-active';
+    handleEvent({
+      event: 'session.message',
+      payload: {
+        sessionKey,
+        sessionId: row.sessionId,
+        session: { ...row, updatedAt: 200, totalTokens: null, totalTokensFresh: false },
+        message: {
+          role: 'system',
+          content: [{ type: 'text', text: 'Compaction' }],
+          __openclaw: { kind: 'compaction', id: 'compact-entry', seq: 4 },
+        },
+      },
+    });
+    expect(controller.state.contextUsage?.totalTokens).toBeNull();
+    expect(controller.state.contextUsage?.lastKnownTotalTokens).toBeUndefined();
+    controller.disconnect();
+  });
+
+  it.each(['completed', 'aborted'] as const)(
+    'does not present a %s run’s temporary usage during the following run',
+    terminal => {
+      const { controller, handleEvent, row } = setup();
+      controller.beginGoalResume(sessionKey, 'run-first');
+      const unknownUsage = { ...row, updatedAt: 200, totalTokens: null, totalTokensFresh: false };
+      handleEvent({ event: 'sessions.changed', payload: unknownUsage });
+      expect(controller.getContextUsageForDisplay()?.lastKnownTotalTokens).toBe(80_000);
+
+      controller.settleConfirmedRun(sessionKey, 'run-first', terminal);
+      expect(controller.getContextUsageForDisplay()?.lastKnownTotalTokens).toBeUndefined();
+      controller.beginGoalResume(sessionKey, 'run-next');
+      expect(controller.getContextUsageForDisplay()?.lastKnownTotalTokens).toBeUndefined();
+      handleEvent({ event: 'sessions.changed', payload: { ...unknownUsage, updatedAt: 300 } });
+      expect(controller.getContextUsageForDisplay()?.lastKnownTotalTokens).toBeUndefined();
+      controller.disconnect();
+    },
+  );
+
   it('projects context window changes even when the token count and timestamp stay the same', () => {
     const { controller, handleEvent, row, notify } = setup();
     handleEvent({

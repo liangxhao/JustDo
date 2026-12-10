@@ -8,6 +8,7 @@ import {
   appendTerminalMessage,
   asRecord,
   assistantEventText,
+  type ChatContextUsageSnapshot,
   ChatControllerOptions,
   ChatHistorySnapshot,
   ChatState,
@@ -247,8 +248,8 @@ export class ChatController {
 
   private readonly localSlashCommandHandlers = new Map<
     string,
-    (argumentsText: string) => Promise<void>
-  >([['compact', argumentsText => this.compactSession(argumentsText)]]);
+    (argumentsText: string, onSettled?: () => void) => Promise<void>
+  >([['compact', (argumentsText, onSettled) => this.compactSession(argumentsText, onSettled)]]);
 
   private readonly slashCommandBeforeSendHandlers = new Map<
     string,
@@ -1180,12 +1181,16 @@ export class ChatController {
     this.notify();
   }
 
-  private settleCompactionRequest(sessionKey: string, errorMessage?: string): void {
+  private settleCompactionRequest(sessionKey: string): void {
     return chatControllerCompaction.settleCompactionRequest.call(
       this.chatControllerCompactionContext,
       sessionKey,
-      errorMessage,
     );
+  }
+
+  hasPendingManualCompaction(sessionKey: string): boolean {
+    return this.isSelectedSession(sessionKey) &&
+      chatControllerCompaction.hasPendingManualCompaction.call(this.chatControllerCompactionContext);
   }
 
   private cacheCurrentTurnTiming(): void {
@@ -2263,9 +2268,34 @@ export class ChatController {
     });
   }
 
-  private applySessionContextUsage(value: unknown, sessionKey: string): boolean {
+  private contextUsageActivityId(): string | undefined {
+    if (!this.state.chatSending) return undefined;
+    const compaction = this.manualCompactionRequestIdsBySession.get(this.state.sessionKey);
+    if (compaction) return `compaction:${compaction}`;
+    return this.state.chatRunId ? `run:${this.state.chatRunId}` : undefined;
+  }
+
+  getContextUsageForDisplay(): ChatContextUsageSnapshot | null {
+    const usage = this.state.contextUsage;
+    if (!usage?.lastKnownActivityId || usage.lastKnownActivityId === this.contextUsageActivityId()) {
+      return usage;
+    }
+    const { lastKnownActivityId: _activity, lastKnownTotalTokens: _total, ...current } = usage;
+    return current;
+  }
+
+  private applySessionContextUsage(
+    value: unknown,
+    sessionKey: string,
+    invalidatesPrevious = false,
+  ): boolean {
     const next = readChatContextUsageSnapshot(value, sessionKey);
-    if (!next) return false;
+    const previous = this.state.contextUsage;
+    if (!next) {
+      if (!invalidatesPrevious || !previous) return false;
+      this.state.contextUsage = null;
+      return true;
+    }
     const currentSessionId = this.state.currentSessionId ?? this.state.transcript.sessionId;
     if (
       normalizeTranscriptSessionKey(next.sessionKey) !==
@@ -2273,7 +2303,6 @@ export class ChatController {
       (next.sessionId && currentSessionId && next.sessionId !== currentSessionId)
     )
       return false;
-    const previous = this.state.contextUsage;
     const sameGeneration =
       previous !== null &&
       normalizeTranscriptSessionKey(previous.sessionKey) ===
@@ -2287,8 +2316,47 @@ export class ChatController {
     ) {
       return false;
     }
-    if (contextUsageSnapshotsEqual(previous, next)) return false;
-    this.state.contextUsage = next;
+    const samePhysicalModel = currentSessionId && next.sessionId === currentSessionId &&
+      sameGeneration && previous.sessionId === currentSessionId &&
+      previous.modelRef && previous.modelRef === next.modelRef;
+    const activityId = this.contextUsageActivityId();
+    const retainsLastKnownUsage = !invalidatesPrevious && activityId && samePhysicalModel &&
+      next.totalTokens === null && next.estimatedPromptTokens === undefined &&
+      !next.activeModelMismatch && !previous.activeModelMismatch;
+    const sameActivityTotal = previous?.lastKnownActivityId === activityId
+      ? previous?.lastKnownTotalTokens
+      : undefined;
+    const lastKnownTotalTokens = retainsLastKnownUsage
+      ? (previous.totalTokens ?? previous.estimatedPromptTokens ?? sameActivityTotal)
+      : undefined;
+    let usage = next;
+    if (lastKnownTotalTokens != null) {
+      const promptBudgetBeforeReserve = next.promptBudgetBeforeReserve ?? (
+        next.contextTokens === null || next.contextTokens === previous?.contextTokens
+          ? previous?.promptBudgetBeforeReserve
+          : undefined
+      );
+      usage = {
+        ...next,
+        contextTokens: next.contextTokens ?? previous?.contextTokens ?? null,
+        ...(promptBudgetBeforeReserve ? { promptBudgetBeforeReserve } : {}),
+        lastKnownTotalTokens,
+        lastKnownActivityId: activityId,
+      };
+    } else if (next.totalTokens === null && samePhysicalModel && previous.totalTokens !== null && !invalidatesPrevious) {
+      const row = asRecord(value);
+      if (row && !Object.prototype.hasOwnProperty.call(row, 'totalTokens') && row.totalTokensFresh !== false) {
+        // A partial budget or route update can change the limit without reporting a new total.
+        usage = {
+          ...next,
+          totalTokens: previous.totalTokens,
+          totalTokensFresh: previous.totalTokensFresh,
+          contextTokens: next.contextTokens ?? previous.contextTokens,
+        };
+      }
+    }
+    if (contextUsageSnapshotsEqual(previous, usage)) return false;
+    this.state.contextUsage = usage;
     return true;
   }
 
@@ -2916,6 +2984,7 @@ export class ChatController {
       onRunBound?: (runId: string) => void | Promise<void>;
       /** Synchronous owning-sender evidence, immediately before native submission. */
       onRequestIssued?: (nativeSessionId: string | null) => void;
+      onLocalCommandSettled?: () => void;
       onOptimisticMessage?: (message: object) => void;
       allowInactivePredecessor?: boolean;
     } = {},
@@ -2933,11 +3002,7 @@ export class ChatController {
     ) {
       throw new Error('The message submission context changed');
     }
-    if (
-      [...this.manualCompactionOperations.values()].some(
-        operation => this.isSelectedSession(operation.sessionKey) && !operation.nativeSettled,
-      )
-    ) {
+    if (this.hasPendingManualCompaction(this.state.sessionKey)) {
       throw new Error(i18nService.t('coworkCompactionInProgress'));
     }
     const inactive = options.allowInactivePredecessor ? this.getInactiveChatRun() : null;
@@ -2955,7 +3020,7 @@ export class ChatController {
       if (!handler) {
         throw new Error(`No local handler registered for /${slashCommand.name}`);
       }
-      await handler(slashCommand.argumentsText);
+      await handler(slashCommand.argumentsText, options.onLocalCommandSettled);
       return;
     }
 
@@ -3273,10 +3338,11 @@ export class ChatController {
     );
   }
 
-  private compactSession(_argumentsText = ''): Promise<void> {
+  private compactSession(argumentsText: string, onSettled?: () => void): Promise<void> {
     return chatControllerCompaction.compactSession.call(
       this.chatControllerCompactionContext,
-      _argumentsText,
+      argumentsText,
+      onSettled,
     );
   }
 

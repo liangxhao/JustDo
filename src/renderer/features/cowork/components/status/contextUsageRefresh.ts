@@ -1,9 +1,13 @@
 import { normalizeMessageSessionKey } from '@shared/openclaw/messageDomain';
 
-export const resolveContextUsageLimit = (contextTokens: number | null, fallback?: number) => {
+export const resolveContextUsageLimit = (
+  usage: { contextTokens: number | null; promptBudgetBeforeReserve?: number },
+  fallback?: number,
+) => {
   const validLimit = (value: number | null | undefined): value is number =>
     typeof value === 'number' && Number.isFinite(value) && value > 0;
-  if (validLimit(contextTokens)) return contextTokens;
+  if (validLimit(usage.promptBudgetBeforeReserve)) return usage.promptBudgetBeforeReserve;
+  if (validLimit(usage.contextTokens)) return usage.contextTokens;
   return validLimit(fallback) ? fallback : 0;
 };
 
@@ -27,12 +31,12 @@ export const resolveContextUsageDisplay = (totalTokens: number, contextTokens: n
 
 export const contextUsageMatchesSession = (
   usageSessionKey: string,
-  sessionId: string,
-  agentId: string | null | undefined,
+  sessionKey: string,
 ): boolean => {
-  const expectedSessionKey = `agent:${agentId?.trim() || 'main'}:justdo:${sessionId}`;
-  return (
-    normalizeMessageSessionKey(usageSessionKey).toLowerCase() ===
-    normalizeMessageSessionKey(expectedSessionKey).toLowerCase()
-  );
+  const usage = usageSessionKey.trim().toLowerCase();
+  const expected = sessionKey.trim().toLowerCase();
+  if (usage === expected) return true;
+  // Managed shorthand is an alias. Two different fully qualified owners are not.
+  return (usage.startsWith('justdo:') || expected.startsWith('justdo:')) &&
+    normalizeMessageSessionKey(usage) === normalizeMessageSessionKey(expected);
 };

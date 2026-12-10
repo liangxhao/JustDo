@@ -132,7 +132,7 @@ export interface ChatControllerSessionContext {
   manualCompactionRecoveryGeneration: number;
   readonly restorePendingManualCompactions: (sessionKey?: string) => void;
   readonly reconcileManualCompactions: (client: GatewayClient, generation: number) => Promise<void>;
-  readonly settleCompactionRequest: (sessionKey: string, errorMessage?: string) => void;
+  readonly settleCompactionRequest: (sessionKey: string) => void;
   readonly clearLocalCompactionStatus: (sessionKey: string) => void;
   readonly rememberHistoryPagination: (sessionKey: string) => void;
   progressCardLoadGeneration: number;

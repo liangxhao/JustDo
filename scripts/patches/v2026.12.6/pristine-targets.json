@@ -335,6 +335,7 @@
         "dist/exec-auto-reviewer-E9AkbZIh.mjs",
         "dist/host-prepared-isolated-completion-Dbi55DhS.mjs",
         "dist/memory-prompt-prepare-XNZi3u5m.mjs",
+        "dist/request-boundary-compaction-Donnf7VZ.mjs",
         "dist/resource-loader-DHZG0fmU.mjs"
       ]
     },
@@ -556,6 +557,10 @@
     {
       "file": "dist/protocol-validator-ComsoYbI.mjs",
       "sha256": "3abb0b35be50a9b57a2a62986bcbfc730ad1bc12a3513755fd94258192b88c64"
+    },
+    {
+      "file": "dist/request-boundary-compaction-Donnf7VZ.mjs",
+      "sha256": "6ad656e56d94c9e4680e9f0e80b2a61b7af29354954bf54b947902f8ac548e03"
     },
     {
       "file": "dist/resource-loader-DHZG0fmU.mjs",

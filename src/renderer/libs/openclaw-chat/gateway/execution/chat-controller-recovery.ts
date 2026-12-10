@@ -6,6 +6,7 @@ import {
   type NormalizedChatEvent,
   readTerminalGuardObservation,
 } from '@shared/openclaw/agentEvent';
+import { CompactionMarkerKind } from '@shared/openclaw/compactionDisplay';
 import { readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
 import { readModelRef } from '@shared/providers/modelRef';
@@ -226,7 +227,7 @@ export interface ChatControllerRecoveryContext {
     messages: unknown[],
     options?: { resetLoadedHistory?: boolean; preserveActiveTurn?: boolean },
   ) => void;
-  readonly applySessionContextUsage: (value: unknown, sessionKey: string) => boolean;
+  readonly applySessionContextUsage: (value: unknown, sessionKey: string, invalidatesPrevious?: boolean) => boolean;
   readonly admitExpectedInitialHistoryMessage: (message: unknown) => boolean;
   readonly hydrateActiveToolItemsFromHistory: (
     messages: unknown[],
@@ -1413,6 +1414,8 @@ export function handleTimelineEvent(
     const contextUsageChanged = this.applySessionContextUsage(
       sessionSnapshot ?? payload,
       eventSessionKey,
+      reason === 'compact' && payload?.compacted === true &&
+        nextSessionId !== null && nextSessionId === currentSessionId,
     );
     if (
       contextUsageChanged ||
@@ -1455,11 +1458,19 @@ export function handleTimelineEvent(
       this.state.currentSessionId ?? this.state.transcript.sessionId ?? activeTurn?.sessionId;
     const sessionIdentityMatches =
       !eventSessionId || !activeSessionId || eventSessionId === activeSessionId;
+    const loadedMessageSeq = readLatestOpenClawMessageSeq(this.state.chatMessages);
+    const messageSeq =
+      readPositiveSafeInteger(payload?.messageSeq) ?? readOpenClawMessageSeq(payload?.message);
+    const messageIdentity = asRecord(asRecord(payload?.message)?.__openclaw);
+    const compacted = eventSessionId !== null && eventSessionId === activeSessionId &&
+      messageIdentity?.kind === CompactionMarkerKind.Native && Boolean(readNonBlankString(messageIdentity.id)) &&
+      messageSeq !== null && messageSeq > (loadedMessageSeq ?? 0);
     if (
       sessionIdentityMatches &&
       this.applySessionContextUsage(
         sessionSnapshot ?? payload,
         eventSessionKey || this.state.sessionKey,
+        compacted,
       )
     ) {
       this.notify();
@@ -1492,17 +1503,15 @@ export function handleTimelineEvent(
           ? { committedImageRunId: explicitMessageRunId }
           : {}),
       });
-    const loadedMessageSeq = readLatestOpenClawMessageSeq(this.state.chatMessages);
     if (repairedActiveTail) {
       const activity = this.state.runActivity;
       const appendedAt = messageTimestampMs(payload?.message);
       const appendedSeq = readOpenClawMessageSeq(payload?.message);
-      const marker = asRecord(asRecord(payload?.message)?.__openclaw);
       const newerOwnedAppend = activity?.stage === 'waiting-continuation' &&
         eventSessionKey && eventSessionId !== null && eventSessionId === activeSessionId &&
         activity.runId === this.state.chatRunId && runIdentityMatches && runActive === true &&
         readExplicitMessageRunId(payload?.message) === activity.runId &&
-        Boolean(readNonBlankString(marker?.id)) && appendedSeq !== null && appendedSeq > (loadedMessageSeq ?? 0) &&
+        Boolean(readNonBlankString(messageIdentity?.id)) && appendedSeq !== null && appendedSeq > (loadedMessageSeq ?? 0) &&
         appendedAt !== null && appendedAt > activity.lastAgentEventAt;
       this.publishActiveToolHistoryRepair(newerOwnedAppend ? payload?.message : undefined);
     }
@@ -1567,8 +1576,6 @@ export function handleTimelineEvent(
       this.notify();
       this.hydrateCurrentSessionImages(directApply.messages, this.state.sessionKey);
     }
-    const messageSeq =
-      readPositiveSafeInteger(payload?.messageSeq) ?? readOpenClawMessageSeq(payload?.message);
     // Compare against the snapshot that preceded this append. Including the
     // just-applied row in the baseline would hide a real dropped-message gap.
     const activeTailCatchUpPending =

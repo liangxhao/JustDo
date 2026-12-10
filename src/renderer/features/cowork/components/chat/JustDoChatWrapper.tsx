@@ -164,6 +164,7 @@ export interface JustDoChatWrapperRef {
     expectedSessionKey: string,
   ) => Promise<boolean> | null;
   shouldSubmitFollowup: (expectedSessionKey: string) => boolean;
+  hasPendingManualCompaction: (sessionKey: string) => boolean;
   hasCanvasPreparations: () => boolean;
   queueMessage: (
     text: string,
@@ -190,6 +191,7 @@ export interface JustDoChatWrapperRef {
       clientTurnId?: string;
       onRunBound?: (runId: string) => void | Promise<void>;
       onRequestIssued?: (nativeSessionId: string | null) => void;
+      onLocalCommandSettled?: () => void;
       allowInactivePredecessor?: boolean;
       sendMotionOrigin?: SendMotionOrigin;
     },
@@ -712,6 +714,8 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           controllerRef.current?.matchInputForRecovery(message, attachments, expectedSessionKey) ?? null,
         shouldSubmitFollowup: expectedSessionKey =>
           controllerRef.current?.shouldSubmitFollowup(expectedSessionKey) ?? false,
+        hasPendingManualCompaction: sessionKey =>
+          controllerRef.current?.hasPendingManualCompaction(sessionKey) ?? false,
         hasCanvasPreparations: () => controllerRef.current?.mcpApps.hasCanvasPreparations ?? false,
         getQueuedInputDetail: (inputId, expectedSessionKey) => {
           const controller = controllerRef.current;
@@ -972,13 +976,16 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           lastActivityKeyRef.current = key;
           onActivityChangeRef.current?.(isCompacting, controller.state.sessionKey, nativeForegroundRunId);
         }
-        const usage = controller.state.contextUsage;
+        const usage = controller.getContextUsageForDisplay();
         const contextKey = usage
           ? [
               usage.sessionKey,
               usage.sessionId ?? '',
               usage.totalTokens,
               usage.contextTokens ?? '',
+              usage.promptBudgetBeforeReserve ?? '',
+              usage.estimatedPromptTokens ?? '',
+              usage.lastKnownTotalTokens ?? '',
               usage.totalTokensFresh,
               usage.updatedAt ?? '',
               usage.modelRef ?? '',

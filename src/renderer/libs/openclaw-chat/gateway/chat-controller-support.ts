@@ -15,6 +15,7 @@
 
 import { type NormalizedAgentEvent, type NormalizedChatEvent } from '@shared/openclaw/agentEvent';
 import { type ProgressCard } from '@shared/openclaw/progressCard';
+import { modelRefFromIdentity } from '@shared/providers/modelRef';
 
 import type { GatewayClient, GatewayHelloOk } from '@/libs/openclaw-chat/gateway/client';
 import { isTruncatedHistoryMessage } from '@/libs/openclaw-chat/gateway/history/chat-history-protocol';
@@ -119,6 +120,12 @@ export interface ChatContextUsageSnapshot {
   sessionId: string | null;
   totalTokens: number | null;
   contextTokens: number | null;
+  promptBudgetBeforeReserve?: number;
+  estimatedPromptTokens?: number;
+  activeModelMismatch?: true;
+  /** Only shown as approximate while this session is executing. */
+  lastKnownTotalTokens?: number;
+  lastKnownActivityId?: string;
   totalTokensFresh: boolean;
   updatedAt: number | null;
   modelRef: string | null;
@@ -402,30 +409,45 @@ export function readChatContextUsageSnapshot(
   fallbackSessionKey: string,
 ): ChatContextUsageSnapshot | null {
   const row = asRecord(value);
-  const totalTokens = readNonNegativeFiniteNumber(row?.totalTokens);
+  if (!row) return null;
+  const sessionId = normalizeSessionId(row.sessionId);
+  const modelRef = modelRefFromIdentity(row.model, row.modelProvider);
+  const activeModelRef = modelRefFromIdentity(row.activeModel, row.activeModelProvider);
+  const activeModelMismatch = readNonBlankString(row.modelProvider) && readNonBlankString(row.activeModelProvider) &&
+    modelRef && activeModelRef && modelRef.toLowerCase() !== activeModelRef.toLowerCase();
+  const budget = asRecord(row.contextBudgetStatus);
+  const budgetModelRef = modelRefFromIdentity(budget?.model, budget?.provider);
+  const promptBudget =
+    !activeModelMismatch && sessionId && normalizeSessionId(budget?.sessionId) === sessionId &&
+    modelRef && budgetModelRef?.toLowerCase() === modelRef.toLowerCase() ? budget : null;
+  const totalTokens = readNonNegativeFiniteNumber(row.totalTokens);
+  const estimatedPromptTokens = readNonNegativeFiniteNumber(promptBudget?.estimatedPromptTokens);
+  const promptBudgetBeforeReserve = readNonNegativeFiniteNumber(promptBudget?.promptBudgetBeforeReserve);
   // Lifecycle-only patches intentionally omit usage. An explicit unknown/stale
   // projection, however, must retire the previous accurate snapshot.
   if (
-    !row ||
-    (totalTokens === null &&
-      !Object.prototype.hasOwnProperty.call(row, 'totalTokens') &&
-      row.totalTokensFresh !== false)
+    totalTokens === null &&
+    estimatedPromptTokens === null &&
+    !activeModelMismatch &&
+    !Object.prototype.hasOwnProperty.call(row, 'totalTokens') &&
+    row.totalTokensFresh !== false
   )
     return null;
   const sessionKey =
     (typeof row.sessionKey === 'string' && row.sessionKey.trim()) ||
     (typeof row.key === 'string' && row.key.trim()) ||
     fallbackSessionKey;
-  const provider = typeof row.modelProvider === 'string' ? row.modelProvider.trim() : '';
-  const model = typeof row.model === 'string' ? row.model.trim() : '';
   return {
     sessionKey,
-    sessionId: normalizeSessionId(row.sessionId),
+    sessionId,
     totalTokens,
     contextTokens: readNonNegativeFiniteNumber(row.contextTokens),
-    totalTokensFresh: row.totalTokensFresh !== false,
+    ...(promptBudgetBeforeReserve ? { promptBudgetBeforeReserve } : {}),
+    ...(estimatedPromptTokens !== null ? { estimatedPromptTokens } : {}),
+    ...(activeModelMismatch ? { activeModelMismatch: true } : {}),
+    totalTokensFresh: totalTokens !== null && row.totalTokensFresh !== false,
     updatedAt: readNonNegativeFiniteNumber(row.updatedAt),
-    modelRef: model ? (provider ? `${provider}/${model}` : model) : null,
+    modelRef,
   };
 }
 
@@ -439,6 +461,11 @@ export function contextUsageSnapshotsEqual(
     left.sessionId === right.sessionId &&
     left.totalTokens === right.totalTokens &&
     left.contextTokens === right.contextTokens &&
+    left.promptBudgetBeforeReserve === right.promptBudgetBeforeReserve &&
+    left.estimatedPromptTokens === right.estimatedPromptTokens &&
+    left.activeModelMismatch === right.activeModelMismatch &&
+    left.lastKnownTotalTokens === right.lastKnownTotalTokens &&
+    left.lastKnownActivityId === right.lastKnownActivityId &&
     left.totalTokensFresh === right.totalTokensFresh &&
     left.updatedAt === right.updatedAt &&
     left.modelRef === right.modelRef

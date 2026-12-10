@@ -1314,6 +1314,7 @@ test.each(['starts', 'finishes'] as const)(
         sessionInfo: {
           sessionId: 'sid-1',
           activeLeafEntryId: tailRead === 1 ? 'old-leaf' : 'new-leaf',
+          ...(tailRead === 1 ? { totalTokens: 80_000 } : {}),
         },
       });
     });
@@ -1322,6 +1323,7 @@ test.each(['starts', 'finishes'] as const)(
     controller.state.connected = true;
     controller.state.sessionKey = sessionKey;
     await controller.loadHistory();
+    expect(controller.state.contextUsage?.totalTokens).toBe(80_000);
     const startRun = () => {
       const turn = beginAssistantTurn(
         controller.state.transcript,
@@ -1347,10 +1349,12 @@ test.each(['starts', 'finishes'] as const)(
     expect(await load).toBe(transition === 'finishes');
     if (transition === 'starts') {
       expect(controller.state.visibleChatMessages).toEqual(initialMessages);
+      expect(controller.state.contextUsage?.totalTokens).toBe(80_000);
       expect(controller.state.transcript.activeTurn).toBe(activeTurn);
       expect(controller.state.transcript.historyGeneration).toBe(generation);
     } else {
       expect(controller.state.visibleChatMessages).toEqual([...initialMessages, finalMessage]);
+      expect(controller.state.contextUsage).toBeNull();
       expect(controller.state.transcript.activeTurn).toBeNull();
       expect(controller.state.transcript.historyGeneration).toBeGreaterThan(generation);
     }

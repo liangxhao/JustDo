@@ -366,7 +366,7 @@ test.each(['session', 'generation', 'client'] as const)(
 );
 
 test.each(['zh', 'en'] as const)(
-  'shows failure, cancellation and skip reasons without hovering in %s',
+  'keeps detailed failures within the compaction divider in %s',
   async language => {
     i18nService.setLanguage(language, { persist: false });
     const phases = [
@@ -393,14 +393,22 @@ test.each(['zh', 'en'] as const)(
 
     const dividers = chat.shadowRoot!.querySelectorAll('.chat-divider');
     expect(dividers).toHaveLength(3);
-    for (const [index, [, labelKey]] of phases.entries()) {
-      expect(dividers[index].querySelector('.chat-divider__summary')?.textContent).toBe(
+    for (const [index, [phase, labelKey]] of phases.entries()) {
+      const divider = dividers[index];
+      expect(divider.querySelector('.chat-divider__summary')?.textContent?.trim()).toBe(
         i18nService.t(labelKey),
       );
-      expect(dividers[index].querySelector('.chat-divider__description')?.textContent).toBe(reason);
-      expect(dividers[index].textContent).not.toContain('Incomplete output');
-      expect(dividers[index].querySelector('details')).toBeNull();
-      expect(dividers[index].querySelector('script')).toBeNull();
+      const details = divider.querySelector('details');
+      if (phase === 'failed') {
+        expect(divider.querySelector('.chat-divider__description')).toBeNull();
+        expect(details?.open).toBe(false);
+        expect(details?.querySelector('.chat-divider__content')?.textContent).toBe(reason);
+      } else {
+        expect(divider.querySelector('.chat-divider__description')?.textContent).toBe(reason);
+        expect(details).toBeNull();
+      }
+      expect(divider.textContent).not.toContain('Incomplete output');
+      expect(divider.querySelector('script')).toBeNull();
     }
   },
 );

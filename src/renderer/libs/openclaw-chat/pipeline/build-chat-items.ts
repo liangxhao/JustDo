@@ -1033,16 +1033,18 @@ export function buildChatItems(props: BuildChatItemsProps): Array<ChatItem | Mes
     if (compaction) {
       const { kind, description, summary, inProgress } = compaction;
       const status = kind === CompactionMarkerKind.Status;
+      const failureDetail = status && marker?.phase === 'failed' ? description?.trim() : undefined;
+      const detail = summary ?? failureDetail;
       const identity = kind !== CompactionMarkerKind.Skipped && typeof marker?.id === 'string'
         ? marker.id : `${normalized.timestamp}:${i}`;
       items.push({
         kind: 'divider',
         key: `divider:${kind}:${identity}`,
         label: formatCompactionLabel(compaction, key => i18nService.t(key)),
-        ...(kind !== CompactionMarkerKind.Native ? { description } : {}),
-        ...(status || summary ? { summary } : {}),
+        ...(kind !== CompactionMarkerKind.Native ? { description: failureDetail ? undefined : description } : {}),
+        ...(status || detail ? { summary: detail } : {}),
         ...(status ? { inProgress } : {}),
-        expandable: Boolean(summary),
+        expandable: Boolean(detail),
         timestamp: normalized.timestamp ?? Date.now(),
       });
       continue;

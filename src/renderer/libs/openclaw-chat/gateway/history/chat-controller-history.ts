@@ -1443,13 +1443,13 @@ export async function loadHistory(
     // Clearing here used to expose a transient empty transcript whenever a
     // reset/rotation coincided with a large history response.
     if (replacesHistoryProjection) {
+      this.state.contextUsage = null;
       const activeTurn = this.state.transcript.activeTurn;
       const preservesRunningTurn =
         rotatesSessionIdentity &&
         activeTurn?.status === 'running' &&
         result?.sessionInfo?.hasActiveRun === true &&
         readStringList(result.sessionInfo.activeRunIds).includes(activeTurn.runId);
-      if (rotatesSessionIdentity) this.state.contextUsage = null;
       this.resetTranscriptForSession(sessionKey, authoritativeSessionId, false);
       // A successor can carry the same executing run. Keep its live items only
       // when the authoritative snapshot proves that owner survived rotation.

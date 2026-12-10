@@ -755,6 +755,10 @@ stateDiagram-v2
 
 手动压缩以客户端生成的 `operationId` 绑定一次 `sessions.compact` 提交。原生操作状态覆盖排队和准备阶段；`sessions.compaction.abort` 取消这个操作，`sessions.compaction.status` 用于重连核对。会话级 `no-active-run`、请求超时和断线都不是压缩终态，不能据此重发或解除发送隔离；只有匹配操作与会话的权威终态可收敛。Gateway 重启后未知结果不能伪装为成功或已取消：先建立迟到提交取消围栏，再明确提示无法确认原结果。原生记录只保存有界、无内容的操作状态，不建立另一份 transcript 或持久压缩账本。
 
+已有会话中的本地 `/compact` 沿用发送前的权限准备与会话身份核对，由聊天控制器跟踪原生压缩操作。这个入口跳过普通聊天的运行回执和错误自动重试登记。匹配的原生终态确认后可继续发送，迟到的 RPC 回包可补充原横线的详情。失败原因在展开横线后显示，取消或会话切换不触发普通发送失败提示。带有不受支持的附加要求时保留输入。
+
+压缩终态可以先于原发 RPC 到达。原发 RPC 的详细原因仅补到同一操作仍在显示的终态横线，并使用已有的错误展示清理。发送状态仍由原生终态结算。
+
 ## 7. Goal 与 progress card
 
 聊天 Shadow DOM 的颜色槽通过主题基础样式继承当前完整调色板，Thinking、Tool、正文及用户消息随主题切换。过程记录仅为思考正文和工具参数／结果保留内层背景，标题及状态标记直接排列在时间线上，外层容器不添加背景或边框；工具行提供展开箭头与键盘焦点。
@@ -939,7 +943,7 @@ safeguard 已生成有效整段摘要、独立的工具轮前缀摘要仅因空�
 
 输入框上下文占用来自 `chat.history.sessionInfo`、`sessions.changed` 与 `session.message` 的 Gateway 投影，`totalTokens` 是最近请求的 prompt 快照（不含输出 Token），不是会话累计消耗。
 
-占用率按总上下文容量计算。优先使用 Gateway 提供的 `contextTokens`，缺失或无效时使用当前模型配置的上下文容量。过期快照以 `~` 和中性色表示。明确未知用量隐藏占用，不能沿用旧准确值。
+占用率优先采用同一物理会话和模型的 `contextBudgetStatus.promptBudgetBeforeReserve`，缺失时依次使用 `contextTokens` 和当前模型配置的上下文容量。缺少用量时可使用同一预算快照的 `estimatedPromptTokens`。活动轮次收到临时未知用量，若物理会话和模型仍一致，可继续以 `~` 和中性色显示上一笔已知用量。它只用于圆环的临时展示，不改写 Gateway 的未知用量。离开活动状态、确认压缩、分支改写、重置或切换身份后，不能用旧用量补位。
 
 仅生命周期且省略用量的事件不覆盖已有快照。更新须匹配当前 canonical session 与 native sessionId，并拒绝同一会话较旧的 updatedAt；总上下文容量变化也必须触发 UI 更新。这里只保存用量元数据，不增加 transcript 缓存或轮询。
 

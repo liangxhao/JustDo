@@ -15,9 +15,9 @@ import { i18nService } from '@/services/i18n';
 
 import type { ChatController } from '../chat-controller';
 import {
+  asRecord,
   ChatState,
   ChatStreamUpdateKind,
-  formatI18n,
   isLocalCompactionStatus,
   LocalCompactionStatus,
   MANUAL_COMPACTION_STOP_RETRY_WINDOW_MS,
@@ -30,11 +30,18 @@ export interface ManualCompactionOperation {
   sessionKey: string;
   operationId: string;
   client: NonNullable<ChatController['state']['client']>;
-  cancelled: boolean;
-  settled: boolean;
   nativeSettled: boolean;
+  onSettled?: () => void;
   status: LocalCompactionStatus;
   error?: unknown;
+}
+
+function confirmManualCompactionSettlement(operation: ManualCompactionOperation): void {
+  operation.nativeSettled = true;
+  operation.error = undefined;
+  const onSettled = operation.onSettled;
+  operation.onSettled = undefined;
+  onSettled?.();
 }
 
 interface CompactionOperationSnapshot {
@@ -92,7 +99,7 @@ export interface ChatControllerCompactionContext {
   readonly scheduleDeferredHistoryReload: (sessionKey: string, reason: string) => void;
   readonly manualCompactionOperations: Map<string, ManualCompactionOperation>;
   readonly manualCompactionRecoveryGeneration: number;
-  readonly settleCompactionRequest: (sessionKey: string, errorMessage?: string) => void;
+  readonly settleCompactionRequest: (sessionKey: string) => void;
   readonly manualCompactionRequestIdsBySession: Map<string, string>;
   readonly loadHistory: (
     queueIfBusy?: boolean,
@@ -116,19 +123,22 @@ function readCompactionFailureDisplay(value: unknown): string | undefined {
 export function settleCompactionRequest(
   this: ChatControllerCompactionContext,
   sessionKey: string,
-  errorMessage?: string,
 ): void {
   if (this.isSelectedSession(sessionKey)) {
     this.state.chatSending = false;
     this.state.compactionInFlight = false;
-    if (errorMessage) this.state.lastError = errorMessage;
     return;
   }
   const cached = this.findLiveSessionState(sessionKey)?.[1];
   if (!cached) return;
   cached.chatSending = false;
   cached.compactionInFlight = false;
-  if (errorMessage) cached.lastError = errorMessage;
+}
+
+export function hasPendingManualCompaction(this: ChatControllerCompactionContext): boolean {
+  return [...this.manualCompactionOperations.values()].some(
+    operation => this.isSelectedSession(operation.sessionKey) && !operation.nativeSettled,
+  );
 }
 
 export function updateLocalCompactionMessage(
@@ -505,7 +515,6 @@ export async function reconcileManualCompactions(
         if (resultUnknown) {
           // A restarted Gateway cannot attest to the old process's result.
           // Fence a delayed submission before releasing the local sending lock.
-          operation.cancelled = true;
           receipt = await client.request<CompactionOperationSnapshot>('sessions.compaction.abort', {
             key,
             operationId: operation.operationId,
@@ -518,9 +527,7 @@ export async function reconcileManualCompactions(
         if (!ownsManualCompactionPresentation(this, operation)) {
           // A newer native card or run owns the presentation. Reconcile only
           // this old submission, including a confirmed cancellation tombstone.
-          operation.nativeSettled = true;
-          operation.settled = true;
-          operation.error = undefined;
+          confirmManualCompactionSettlement(operation);
           this.manualCompactionOperations.delete(id);
           if (this.manualCompactionRequestIdsBySession.get(key) === id) {
             this.manualCompactionRequestIdsBySession.delete(key);
@@ -537,9 +544,7 @@ export async function reconcileManualCompactions(
           return;
         }
         if (resultUnknown) {
-          operation.nativeSettled = true;
-          operation.settled = true;
-          operation.error = undefined;
+          confirmManualCompactionSettlement(operation);
           this.updateLocalCompactionMessage(key, id, {
             role: 'system',
             content: i18nService.t('coworkCompactPreviousResultUnknown'),
@@ -608,9 +613,7 @@ export function handleCompactionPhase(
       if (operation.sessionKey !== sessionKey || operation.operationId !== data.operationId)
         continue;
       manualPresentationSuperseded ||= !ownsManualCompactionPresentation(this, operation);
-      operation.settled = true;
-      operation.nativeSettled = true;
-      operation.error = undefined;
+      confirmManualCompactionSettlement(operation);
       manualOperationSettled = true;
       this.manualCompactionOperations.delete(id);
       if (this.manualCompactionRequestIdsBySession.get(sessionKey) === id) {
@@ -755,7 +758,6 @@ export async function cancelManualCompaction(
   const operations = [...this.manualCompactionOperations.values()].filter(
     operation => operation.sessionKey === sessionKey,
   );
-  for (const operation of operations) operation.cancelled = true;
   // The native operation registry covers preparation and queued admission too.
   // Never use a session-wide no-active-run reply as proof this operation stopped.
   const needsConfirmation = (operation: (typeof operations)[number]) => !operation.nativeSettled;
@@ -786,9 +788,7 @@ export async function cancelManualCompaction(
       if (!['completed', 'skipped', 'failed', 'aborted'].includes(result.outcome ?? '')) {
         throw new Error(i18nService.t('coworkStopFailed'));
       }
-      operation.settled = true;
-      operation.nativeSettled = true;
-      operation.error = undefined;
+      confirmManualCompactionSettlement(operation);
       handleCompactionPhase.call(this, 'end', sessionKey, {
         ...result,
         completed: result.outcome === 'completed',
@@ -824,6 +824,7 @@ export async function cancelManualCompaction(
 export async function compactSession(
   this: ChatControllerCompactionContext,
   argumentsText = '',
+  onSettled?: () => void,
 ): Promise<void> {
   const client = this.state.client;
   if (!client || !this.state.connected) throw new Error('not connected');
@@ -834,35 +835,54 @@ export async function compactSession(
     throw error;
   }
   const sessionKey = this.state.sessionKey;
-  if (
-    [...this.manualCompactionOperations.values()].some(
-      operation => this.isSelectedSession(operation.sessionKey) && !operation.nativeSettled,
-    )
-  ) {
+  if (hasPendingManualCompaction.call(this)) {
     throw new Error(i18nService.t('coworkCompactionInProgress'));
   }
   // The v2026.9.8 native lifecycle patch binds Stop to this single submission.
   // Inline instructions are not supported by the manual compaction RPC.
   const localStatus = this.beginLocalCompactionStatus(sessionKey, { forceNew: true });
   const statusId = localStatus.id;
-  const operation = {
+  const operation: ManualCompactionOperation = {
     sessionKey,
     operationId: crypto.randomUUID(),
     client,
-    cancelled: false,
-    settled: false,
     nativeSettled: false,
+    onSettled,
     status: localStatus,
-    error: undefined as unknown,
   };
   localStatus.eventId = `operation:${operation.operationId}`;
   this.manualCompactionOperations.set(statusId, operation);
   this.manualCompactionRequestIdsBySession.set(sessionKey, statusId);
   const requestGeneration = this.manualCompactionRecoveryGeneration;
-  const requestStillCurrent = (): boolean =>
+  const transcript = this.state.transcript;
+  const physicalSessionId = this.state.currentSessionId ?? transcript.sessionId;
+  const historyGeneration = transcript.historyGeneration;
+  const connectionStillCurrent = (): boolean =>
     this.state.client === client &&
-    this.manualCompactionRecoveryGeneration === requestGeneration &&
+    this.manualCompactionRecoveryGeneration === requestGeneration;
+  const requestStillCurrent = (): boolean =>
+    connectionStillCurrent() &&
     this.manualCompactionRequestIdsBySession.get(sessionKey) === statusId;
+  const refineSettledReason = (outcome: unknown, reason: unknown): void => {
+    if (!operation.nativeSettled || !connectionStillCurrent() ||
+        !this.isSelectedSession(sessionKey) || this.state.transcript !== transcript ||
+        transcript.historyGeneration !== historyGeneration ||
+        (this.state.currentSessionId ?? transcript.sessionId) !== physicalSessionId ||
+        (outcome !== 'failed' && outcome !== 'skipped') ||
+        this.localCompactionStatusBySession.get(sessionKey) !== localStatus ||
+        localStatus.message.__openclaw.phase !== outcome ||
+        !this.state.chatMessages.some(message => isLocalCompactionStatus(message, statusId))) return;
+
+    const detail = readCompactionFailureDisplay(reason);
+    if (!detail || detail === localStatus.message.__openclaw.reason) return;
+    localStatus.message = {
+      ...localStatus.message,
+      __openclaw: { ...localStatus.message.__openclaw, reason: detail },
+    };
+    this.updateLocalCompactionMessage(sessionKey, statusId, localStatus.message);
+    this.notifyStream();
+    this.notify();
+  };
 
   this.state.chatSending = true;
   this.state.compactionInFlight = true;
@@ -874,6 +894,7 @@ export async function compactSession(
   try {
     const result = await client.request<{
       ok?: boolean;
+      operationId?: string;
       compacted?: boolean;
       reason?: string;
       outcome?: 'completed' | 'skipped' | 'failed' | 'aborted';
@@ -881,10 +902,16 @@ export async function compactSession(
       result?: { kind?: string; tokensBefore?: number; tokensAfter?: number };
     }>('sessions.compact', { key: sessionKey, operationId: operation.operationId });
     responseReceived = true;
-    operation.settled = true;
-    if (!requestStillCurrent()) return;
+    if (!requestStillCurrent()) {
+      // The terminal broadcast settles the operation before the initiating RPC
+      // can supply its detail. Update only that terminal row.
+      if (result?.operationId === operation.operationId) {
+        refineSettledReason(result.outcome, result.reason);
+      }
+      return;
+    }
     if (result.outcome === 'aborted' || isCompactionAbortReason(result.reason)) {
-      operation.nativeSettled = true;
+      confirmManualCompactionSettlement(operation);
       this.updateLocalCompactionMessage(sessionKey, statusId, {
         ...localStatus.message,
         __openclaw: { ...localStatus.message.__openclaw, phase: 'aborted', reason: result.reason },
@@ -905,7 +932,7 @@ export async function compactSession(
       operation.nativeSettled = true;
       throw new Error(result.reason || i18nService.t('coworkCompactUnknownError'));
     }
-    operation.nativeSettled = true;
+    confirmManualCompactionSettlement(operation);
     const before = result?.result?.tokensBefore;
     const after = result?.result?.tokensAfter;
     if (result?.compacted) {
@@ -945,38 +972,27 @@ export async function compactSession(
     this.notify();
   } catch (err) {
     if (operation.nativeSettled && !responseReceived) {
-      if (requestStillCurrent()) {
-        this.settleCompactionRequest(sessionKey);
-        this.notifyStream();
-        this.notify();
+      if (err instanceof Error && typeof asRecord(err)?.gatewayCode === 'string') {
+        refineSettledReason('failed', err.message);
       }
       return;
     }
     operation.error = err;
-    operation.settled = true;
     if (!requestStillCurrent()) return;
     const message = (err as Error).message;
-    const errorMessage = readCompactionFailureDisplay(message) ?? message;
-    if (!operation.nativeSettled && !isDefinitiveSessionGoalGatewayError(err)) {
+    if (!operation.nativeSettled && asRecord(err)?.requestSent !== false && !isDefinitiveSessionGoalGatewayError(err)) {
       if (this.isSelectedSession(sessionKey)) {
-        this.state.lastError = errorMessage;
+        this.state.lastError = readCompactionFailureDisplay(message) ?? message;
         this.notify();
       }
       return;
     }
-    this.localCompactionStatusBySession.delete(sessionKey);
-    this.deferredHistoryReloadAttempts.delete(sessionKey);
-    this.updateLocalCompactionMessage(sessionKey, statusId, {
-      role: 'system',
-      content: formatI18n('coworkCompactFailed', { error: errorMessage }),
-      timestamp: localStatus.message.timestamp,
+    handleCompactionPhase.call(this, 'end', sessionKey, {
+      operationId: operation.operationId,
+      outcome: 'failed',
+      reason: message,
     });
-    this.settleCompactionRequest(sessionKey, errorMessage);
-    if (!this.isSelectedSession(sessionKey)) return;
-    this.notifyStream();
-    this.notify();
   } finally {
-    operation.settled = true;
     // A lost transport does not end native work. Keep its identity until a
     // terminal event, receipt or definitive admission failure establishes it.
     if (

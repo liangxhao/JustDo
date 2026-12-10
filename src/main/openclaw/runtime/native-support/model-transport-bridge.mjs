@@ -41,8 +41,8 @@ export async function readModelMetadataSession(source, readSessionEntry, assertC
 
 /** A native compaction caller identifies its stream invocation independently of function identity. */
 export function markModelCompactionStream(streamFn) {
-  return streamFn && ((model, context, options) =>
-    modelRequestMetadataScope.run('context_compaction', () => streamFn(model, context, options)));
+  return streamFn && ((...args) =>
+    modelRequestMetadataScope.run('context_compaction', () => streamFn(...args)));
 }
 
 /** The registered policy sees only metadata and native facts before the SDK encodes the request. */

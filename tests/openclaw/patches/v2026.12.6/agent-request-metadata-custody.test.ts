@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 const {
   readPrivateTurnContext, recordAcceptedHumanInput,
@@ -77,9 +77,25 @@ test('only the admitted queued owner can consume the first agent request marker 
   expect((await wrap('accepted-metadata-run', 'another-generation'))(model, {}, {}))
     .toMatchObject({ userInitiated: false });
   const accepted = await wrap('accepted-metadata-run');
-  expect(markModelCompactionStream(accepted)(model, {}, {})).toMatchObject({
+  const context = { messages: [] };
+  const options = { signal: ref.input.abortSignal };
+  const requestAnchor = { sequence: 1 };
+  const observeWarmRequest = vi.fn();
+  const summarize = markModelCompactionStream(async (
+    selected: typeof model,
+    requestContext: typeof context,
+    requestOptions: typeof options,
+    extendsRequest: object,
+  ) => {
+    await Promise.resolve();
+    observeWarmRequest(selected, requestContext, requestOptions, extendsRequest);
+    return accepted(selected, requestContext, requestOptions);
+  });
+  expect(await summarize(model, context, options, requestAnchor)).toMatchObject({
     purpose: 'context_compaction', sessionId, parentSessionId: 'admitted-parent', userInitiated: false,
   });
+  expect(observeWarmRequest).toHaveBeenCalledExactlyOnceWith(model, context, options, requestAnchor);
+  expect(observeWarmRequest.mock.calls[0][3]).toBe(requestAnchor);
   expect(accepted(model, {}, {})).toMatchObject({ purpose: 'agent', sessionId, userInitiated: true });
   expect(accepted(model, {}, {})).toMatchObject({ purpose: 'agent', userInitiated: false });
 });

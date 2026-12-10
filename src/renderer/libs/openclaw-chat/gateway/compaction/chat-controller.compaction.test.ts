@@ -317,11 +317,11 @@ test.each([
   controller.state.connected = true;
   controller.state.sessionKey = 'agent:main:justdo:session-1';
   await controller.sendMessage('/compact');
-  expect(controller.state.lastError).toBe(display);
+  expect(controller.state.lastError).toBeNull();
   expect(controller.state.chatSending).toBe(false);
   expect(controller.state.compactionInFlight).toBe(false);
   expect(controller.state.chatMessages).toEqual([
-    expect.objectContaining({ content: `上下文压缩失败：${display}` }),
+    expect.objectContaining({ __openclaw: expect.objectContaining({ phase: 'failed', reason: display }) }),
   ]);
   expect(request).toHaveBeenCalledOnce();
 });
@@ -598,33 +598,34 @@ test('rejects unsupported compact instructions without silently discarding them'
   expect(controller.state.chatMessages).toEqual([]);
 });
 
-test('renders a definitive admission error without refreshing history or retaining a lock', async () => {
-  const request = vi.fn().mockRejectedValue(
-    Object.assign(new Error('compact unavailable'), {
-      gatewayCode: 'INVALID_REQUEST',
-    }),
-  );
-  const controller = new ChatController();
-  controller.state.client = { request } as never;
-  controller.state.connected = true;
-  controller.state.sessionKey = 'agent:main:justdo:session-1';
+test.each([{ gatewayCode: 'INVALID_REQUEST' }, { requestSent: false }])(
+  'keeps a definitive rejection in the divider and releases the command with %j',
+  async evidence => {
+    const request = vi.fn().mockRejectedValue(Object.assign(new Error('compact unavailable'), evidence));
+    const controller = new ChatController();
+    controller.state.client = { request } as never;
+    controller.state.connected = true;
+    controller.state.sessionKey = 'agent:main:justdo:session-1';
 
-  await controller.sendMessage('/compact');
+    const onLocalCommandSettled = vi.fn();
+    await controller.sendMessage('/compact', [], undefined, { onLocalCommandSettled });
 
-  expect(request).toHaveBeenCalledOnce();
-  expect(request).toHaveBeenCalledWith('sessions.compact', {
-    key: 'agent:main:justdo:session-1',
-    operationId: expect.any(String),
-  });
-  expect(controller.state.chatSending).toBe(false);
-  expect(controller.state.lastError).toBe('compact unavailable');
-  expect(controller.state.chatMessages).toEqual([
-    expect.objectContaining({
-      role: 'system',
-      content: '上下文压缩失败：compact unavailable',
-    }),
-  ]);
-});
+    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith('sessions.compact', {
+      key: 'agent:main:justdo:session-1',
+      operationId: expect.any(String),
+    });
+    expect(controller.state.chatSending).toBe(false);
+    expect(onLocalCommandSettled).toHaveBeenCalledOnce();
+    expect(controller.state.lastError).toBeNull();
+    expect(controller.state.chatMessages).toEqual([
+      expect.objectContaining({
+        role: 'system',
+        __openclaw: expect.objectContaining({ phase: 'failed', reason: 'compact unavailable' }),
+      }),
+    ]);
+  },
+);
 
 test('renders the reason when session compaction is skipped', async () => {
   const request = vi.fn().mockResolvedValueOnce({

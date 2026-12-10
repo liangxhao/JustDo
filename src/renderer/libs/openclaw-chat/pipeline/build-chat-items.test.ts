@@ -56,10 +56,10 @@ test.each([
       expect.objectContaining({
         kind: 'divider',
         label,
-        description: 'native reason',
+        description: phase === 'failed' ? undefined : 'native reason',
         inProgress: false,
-        expandable: false,
-        summary: undefined,
+        expandable: phase === 'failed',
+        summary: phase === 'failed' ? 'native reason' : undefined,
       }),
     );
   },

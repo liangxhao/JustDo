@@ -123,6 +123,56 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test('keeps the existing context ring during a run while the model catalog has no entries', async () => {
+  vi.stubGlobal('electron', {
+    platform: 'win32',
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal: null }),
+      getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  store.dispatch(setAvailableModels([]));
+  store.dispatch(setSelectedModel(null));
+  const sessionId = 'context-ring';
+  const sessionKey = `agent:main:justdo:${sessionId}`;
+  const contextUsage = {
+    sessionKey,
+    sessionId: 'native-context-ring',
+    totalTokens: null,
+    contextTokens: 200_000,
+    promptBudgetBeforeReserve: 160_000,
+    lastKnownTotalTokens: 40_000,
+    totalTokensFresh: false,
+    updatedAt: 100,
+    modelRef: 'openai/gpt-test',
+  };
+  const composer = (isStreaming: boolean) => (
+    <Provider store={store}>
+      <CoworkPromptInput
+        size="large"
+        sessionId={sessionId}
+        slashCommandSessionKey={sessionKey}
+        contextUsage={contextUsage}
+        isStreaming={isStreaming}
+        onSubmit={vi.fn()}
+      />
+    </Provider>
+  );
+  const name = new RegExp(i18nService.t('coworkContextUsageTitle'));
+  const { rerender } = render(composer(true));
+  const indicator = await screen.findByRole('img', { name });
+  expect(indicator.getAttribute('aria-label')).toContain('~25%');
+  expect(screen.queryByRole('tooltip')).toBeNull();
+
+  rerender(composer(false));
+  expect(screen.queryByRole('img', { name })).toBeNull();
+});
+
 test('lets an approved queue transfer continue while the composer is disabled for a history read', async () => {
   vi.stubGlobal('electron', {
     extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
@@ -347,7 +397,10 @@ test.each([
   expect(screen.getByRole('textbox')).toHaveProperty('value', '');
 });
 
-test('submits a native command directly when the current Goal awaits input', async () => {
+test.each([
+  { prompt: '/compact', accepted: true },
+  { prompt: '/compact keep recent decisions', accepted: false },
+])('submits a native command when a Goal awaits input and preserves a refused draft ($prompt)', async ({ prompt, accepted }) => {
   const sessionId = 'blocked-goal-command';
   const goal = {
     schemaVersion: 1, id: 'goal-1', objective: 'Review the project', status: SessionGoalStatus.Blocked,
@@ -368,17 +421,19 @@ test('submits a native command directly when the current Goal awaits input', asy
     slashCommands: { list: vi.fn().mockResolvedValue({ success: true, commands: [] }) },
   });
   store.dispatch(setAvailableModels([{ id: 'native-command-model', name: 'Model' }]));
-  const onSubmit = vi.fn().mockResolvedValue(true);
+  const onSubmit = vi.fn().mockResolvedValue(accepted);
   render(<Provider store={store}>
     <CoworkPromptInput sessionId={sessionId} onSubmit={onSubmit} />
   </Provider>);
 
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: ' /compact' } });
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: ` ${prompt}` } });
   const send = screen.getByRole('button', { name: i18nService.t('coworkSendMessage') });
   await waitFor(() => expect(send).toHaveProperty('disabled', false));
   fireEvent.click(send);
 
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('/compact', undefined, undefined, false, undefined, expect.any(Object)));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(prompt, undefined, undefined, false, undefined, expect.any(Object)));
+  expect(input).toHaveProperty('value', accepted ? '' : ` ${prompt}`);
   expect(mutateSessionGoal).not.toHaveBeenCalled();
 });
 
