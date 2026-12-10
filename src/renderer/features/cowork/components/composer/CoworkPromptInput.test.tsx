@@ -751,7 +751,9 @@ test('the home composer keeps Apps out of the + menu', async () => {
   expect(screen.queryByRole('menuitem', { name: 'draw.io' })).toBeNull();
 });
 
-test('explains an unavailable session state and retries without submitting or changing the draft', async () => {
+test('directly sends ordinary messages after a Goal read fails and preserves Goal commands for Retry', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   store.dispatch(setAvailableModels([{ id: 'state-retry-model', name: 'Model' }]));
   const retry = deferredSessionState();
   const getSessionGoal = vi
@@ -781,20 +783,32 @@ test('explains an unavailable session state and retries without submitting or ch
   );
   const input = screen.getByRole('textbox') as HTMLTextAreaElement;
   fireEvent.change(input, { target: { value: 'Keep this draft during recovery' } });
-  const notice = await screen.findByText(i18nService.t('coworkSessionStateReadFailed'));
-  expect(notice).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(getSessionGoal).toHaveBeenCalledOnce();
+  expect(screen.getByText(i18nService.t('coworkSessionStateReadFailed'))).toBeTruthy();
+  vi.useRealTimers();
   const send = screen.getByRole('button', {
     name: i18nService.t('coworkSendMessage'),
   }) as HTMLButtonElement;
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit.mock.calls[0]?.slice(0, 4))
+    .toEqual(['Keep this draft during recovery', undefined, undefined, false]);
+  expect(getSessionGoal).toHaveBeenCalledOnce();
+
+  const goalCommand = '/goal Verify the recovered state';
+  act(() => { store.dispatch(setDraftPrompt({ sessionId: 'state-retry', draft: goalCommand })); });
   expect(send.disabled).toBe(true);
+  fireEvent.click(send);
   fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSessionStateRetry') }));
   const checking = (await screen.findByRole('button', {
     name: i18nService.t('coworkSessionStateChecking'),
   })) as HTMLButtonElement;
   expect(checking.disabled).toBe(true);
   expect(send.disabled).toBe(true);
-  expect(input.value).toBe('Keep this draft during recovery');
-  expect(onSubmit).not.toHaveBeenCalled();
+  expect(input.value).toBe(goalCommand);
+  expect(onSubmit).toHaveBeenCalledOnce();
   await act(async () => {
     retry.resolve({ success: true, goal: null });
   });
@@ -802,10 +816,8 @@ test('explains an unavailable session state and retries without submitting or ch
   expect(screen.queryByText(i18nService.t('coworkSessionStateReadFailed'))).toBeNull();
   expect(getSessionGoal).toHaveBeenCalledTimes(2);
   expect(getGoalExecution).not.toHaveBeenCalled();
-  expect(onSubmit).not.toHaveBeenCalled();
-  expect(input.value).toBe('Keep this draft during recovery');
-  fireEvent.click(send);
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit).toHaveBeenCalledOnce();
+  expect(input.value).toBe(goalCommand);
 });
 
 function deferredSessionState() {
@@ -1038,7 +1050,7 @@ test('waits for engine readiness and retires previous state failures while resta
   const onSubmit = vi.fn();
   const composer = () => (
     <Provider store={store}>
-      <CoworkPromptInput sessionId="state-startup" onSubmit={onSubmit} />
+      <CoworkPromptInput sessionId="state-startup" disabled={!desktop.readiness.ready} onSubmit={onSubmit} />
     </Provider>
   );
   const view = render(composer());
@@ -1066,7 +1078,7 @@ test('waits for engine readiness and retires previous state failures while resta
   view.rerender(composer());
   await waitFor(() => expect(getSessionGoal).toHaveBeenCalledTimes(2));
   expect(screen.queryByText(i18nService.t('coworkSessionStateReadFailed'))).toBeNull();
-  expect(send.disabled).toBe(true);
+  expect(send.disabled).toBe(false);
   await act(async () => {
     resumed.resolve({ success: true, goal: null });
   });

@@ -9,11 +9,13 @@ import {
   type AutomaticErrorRetryPresentation,
   isAutomaticErrorRetryActive,
 } from '../../../../shared/cowork/automaticErrorRetry';
+import { SessionGoalStatus } from '../../../../shared/cowork/sessionGoal';
 import { assertUnboundSessionExecution } from '../../../agents/sessionExecutionPreparation';
 import { coworkLog } from '../../../cowork/coworkLogger';
 import type { CoworkStore } from '../../../data/coworkStore';
 import { readPublishedRetryBudget } from '../../../openclaw/config/retryBudgetPublication';
 import { assertStorageExecutionAdmission } from '../../../storage/relocationAdmission';
+import { isRecord } from '../../gateway/helpers';
 import type { GatewayClientLike, NativeRunTerminalReceipt } from '../../gateway/types';
 import type { CoworkAutomaticErrorRetryOwner, CoworkNativeAcceptedBinding } from '../../types';
 import type { ExecutionSuccessorClaims } from '../executionSuccessorClaims';
@@ -339,6 +341,19 @@ export class AutomaticErrorRetryHost {
             ((requiresNativeHead || releaseDeadline !== undefined) && entry.lastRunId !== predecessorClientTurnId) ||
             !Array.isArray(entry.activeRunIds)) return { status: 'rejected' as const };
         assertUnboundSessionExecution(entry);
+        if (!owner && binding.lifecycleRevision && entry.lastRunId === predecessorClientTurnId) {
+          const goal = isRecord(entry.goal) ? entry.goal : undefined;
+          const continuation = isRecord(entry.goalContinuation) ? entry.goalContinuation : undefined;
+          const receipt = continuation?.predecessor;
+          if (goal?.status === SessionGoalStatus.Active && typeof goal.id === 'string' && goal.id &&
+              isRecord(receipt) && receipt.retryableFailure === true && receipt.executionSettled === true &&
+              receipt.goalId === goal.id && receipt.sessionId === binding.nativeSessionId &&
+              receipt.lifecycleRevision === binding.lifecycleRevision && receipt.runId === predecessorClientTurnId &&
+              (receipt.runId === predecessorRunId || receipt.executionRunId === predecessorRunId)) {
+            // Return the settled predecessor to Goal through the existing no-send handoff.
+            return { status: 'rejected' as const };
+          }
+        }
         if (entry.activeRunIds.length === 0) {
           native = entry;
           break;

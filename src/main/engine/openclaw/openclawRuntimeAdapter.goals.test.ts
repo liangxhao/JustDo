@@ -18,6 +18,7 @@ vi.mock('../../cowork/coworkLogger', () => ({
 }));
 
 import { createDefaultAgentRuntimeSettings } from '../../../shared/agents/agentRuntimeSettings';
+import { SessionGoalIpc } from '../../../shared/cowork/sessionGoal';
 import { SessionPermissionModeCoordinator } from '../../openclaw/permissions/sessionPermissionModeCoordinator';
 import type { GatewayClientLike, SessionTurn } from '../gateway/types';
 import { OpenClawRuntimeAdapter } from './openclawRuntimeAdapter';
@@ -1854,6 +1855,10 @@ test('coalesces child change notifications into Goal recovery without binding th
     const adapter = new OpenClawRuntimeAdapter(store, {});
     const recover = vi.spyOn(adapter, 'recoverActiveGoals').mockResolvedValue(undefined);
     adapter.gatewayClientGeneration = 7;
+    adapter.goalContinuationCoordinator.restoreSnapshot({
+      sessionId: 'session-1', goalId: activeRecoveryGoal.id, phase: 'waiting',
+      continuationCount: 0, updatedAt: Date.now(),
+    });
     for (let index = 0; index < 3; index++) {
       adapter.handleGatewayEvent({ event: 'sessions.changed', payload: {
         reason: 'runtime', sessionKey: 'agent:main:subagent:child-1',
@@ -1862,7 +1867,7 @@ test('coalesces child change notifications into Goal recovery without binding th
     }
     expect(adapter.activeTurns.size).toBe(0);
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(recover).toHaveBeenCalledExactlyOnceWith(7, {});
+    expect(recover).toHaveBeenCalledExactlyOnceWith(7, { sessionIds: ['session-1'] });
   } finally {
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -1885,11 +1890,197 @@ test('does not rescan Goals for activity summaries and still recovers for catalo
   }
   expect(recover).not.toHaveBeenCalled();
 
+  adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { reason: 'goal', sessionKey } });
   adapter.handleGatewayEvent({
     event: 'sessions.changed', payload: { reason: 'activity-summary', catalogChanged: true },
   });
   await vi.advanceTimersByTimeAsync(2_000);
   expect(recover).toHaveBeenCalledExactlyOnceWith(7, {});
+});
+
+test.each(['ancestorSessions', 'ancestorSessionRefs'])('rechecks only the waiting root from native %s', async field => {
+  vi.useFakeTimers();
+  try {
+    const { store } = createEmptyStore();
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    const recover = vi.spyOn(adapter, 'recoverActiveGoals').mockResolvedValue(undefined);
+    adapter.gatewayClientGeneration = 7;
+    const rootKey = 'agent:main:justdo:session-1';
+    const parentKey = 'agent:main:justdo:parent-2';
+    const childKey = 'agent:main:subagent:child-1';
+    adapter.rememberSessionKey('parent-2', parentKey);
+    for (const sessionId of ['session-1', 'unrelated']) {
+      adapter.goalContinuationCoordinator.restoreSnapshot({
+        sessionId, goalId: `${sessionId}-goal`, phase: 'waiting', waitingReason: 'native-wake',
+        continuationCount: 0, updatedAt: Date.now(),
+      });
+    }
+
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: {
+      sessionKey: childKey, session: { key: childKey, spawnedBy: parentKey },
+      [field]: [{ key: rootKey, sessionId: 'root-incarnation', agentId: 'main' }],
+    } });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(recover).toHaveBeenCalledExactlyOnceWith(7, { sessionIds: ['session-1'] });
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a keyless native update inspects waiting Goals without a catalogue scan', async () => {
+  vi.useFakeTimers();
+  try {
+    const { store } = createEmptyStore();
+    const listSessions = vi.spyOn(store, 'listSessions');
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    const request = vi.fn().mockResolvedValue({ session: null });
+    adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+    adapter.gatewayClientGeneration = 7;
+    adapter.goalContinuationCoordinator.restoreSnapshot({
+      sessionId: 'session-1', goalId: activeRecoveryGoal.id, phase: 'waiting', waitingReason: 'native-wake',
+      continuationCount: 0, updatedAt: Date.now(),
+    });
+
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { reason: 'update', agentId: 'main' } });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key: 'agent:main:justdo:session-1' });
+    expect(listSessions).not.toHaveBeenCalled();
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('inspects only the affected Goal and never enumerates sessions for ordinary keyed changes', async () => {
+  vi.useFakeTimers();
+  try {
+    const { store } = createEmptyStore();
+    const listSessions = vi.spyOn(store, 'listSessions');
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    const key = 'agent:main:justdo:session-1';
+    let running = false;
+    const request = vi.fn(async () => ({ session: {
+      key, sessionId: 'native-1', lifecycleRevision: 'rev-1',
+      goal: activeRecoveryGoal, hasActiveRun: true, status: running ? 'running' : 'queued',
+      activeRunIds: running ? ['native-goal-run'] : [],
+    } }));
+    adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+    adapter.gatewayClientGeneration = 7;
+
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { sessionKey: key, reason: 'runtime' } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).not.toHaveBeenCalled();
+    expect(listSessions).not.toHaveBeenCalled();
+    sendToRenderer.mockClear();
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: {
+      reason: 'runtime', sessionKey: key, session: { key }, goal: null,
+    } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).not.toHaveBeenCalled();
+    expect(sendToRenderer).not.toHaveBeenCalledWith(SessionGoalIpc.Changed, { sessionId: 'session-1' });
+
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { sessionKey: key, reason: 'goal' } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key });
+    expect(adapter.goalContinuationCoordinator.getSnapshot('session-1')).toBeNull();
+
+    running = true;
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { sessionKey: key, reason: 'goal' } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(listSessions).not.toHaveBeenCalled();
+    expect(adapter.goalContinuationCoordinator.getSnapshot('session-1')).toMatchObject({
+      goalId: activeRecoveryGoal.id, phase: 'running', runId: 'native-goal-run',
+    });
+    sendToRenderer.mockClear();
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: {
+      reason: 'runtime', sessionKey: key, session: { key }, goal: null,
+    } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(sendToRenderer).toHaveBeenCalledWith(SessionGoalIpc.Changed, { sessionId: 'session-1' });
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each([false, true])('bounds a failed warm Goal lookup when the Goal is waiting for a native wake (%s)', async nativeWake => {
+  vi.useFakeTimers();
+  try {
+    const { store } = createEmptyStore();
+    const adapter = new OpenClawRuntimeAdapter(store, {});
+    const request = vi.fn().mockRejectedValue(new Error('Native read unavailable'));
+    adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+    adapter.gatewayClientGeneration = 7;
+    const key = 'agent:main:justdo:session-1';
+
+    if (nativeWake) {
+      adapter.goalContinuationCoordinator.restoreSnapshot({
+        sessionId: 'session-1', goalId: activeRecoveryGoal.id, phase: 'waiting', waitingReason: 'native-wake',
+        continuationCount: 0, updatedAt: Date.now(),
+      });
+      const childKey = 'agent:main:subagent:child-1';
+      adapter.handleGatewayEvent({ event: 'sessions.changed', payload: {
+        reason: 'runtime', sessionKey: childKey, session: { key: childKey, spawnedBy: key },
+      } });
+    } else {
+      adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { reason: 'goal', sessionKey: key } });
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(request.mock.calls).toEqual(Array.from({ length: nativeWake ? 2 : 1 }, () => ['sessions.describe', { key }]));
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test.each(['cleared', 'paused', 'changed-revision', 'no-row'])('retires a stale waiting Goal only on an exact native row (%s)', async state => {
+  vi.useFakeTimers();
+  const { store } = createEmptyStore();
+  store.getConfig = () => ({ maxGoalContinuationTurns: 25 });
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  try {
+    const key = 'agent:main:justdo:session-1';
+    const goal = { ...activeRecoveryGoal, schemaVersion: 1 as const, status: 'active' as const };
+    const current = { key, sessionId: 'native-1', lifecycleRevision: 'rev-1', goal, goalContinuation: {
+      predecessor: { runId: 'settled-parent', goalId: goal.id, sessionId: 'native-1',
+        lifecycleRevision: 'rev-1', executionSettled: true, phase: 'end', yielded: true },
+    } };
+    let session: Record<string, unknown> | null = current;
+    const request = vi.fn(async (method: string) => {
+      if (method === 'sessions.describe') return { session };
+      if (method === 'agent') throw Object.assign(new Error('Waiting for child handoff'), {
+        gatewayCode: 'INVALID_REQUEST', details: { code: 'GOAL_CONTINUATION_DEFERRED', reason: 'native-handoff' },
+      });
+      throw new Error(method);
+    });
+    adapter.gatewayClient = { request } as unknown as GatewayClientLike;
+    adapter.gatewayClientGeneration = 7;
+    adapter.prepareSession = vi.fn().mockResolvedValue({ sessionKey: key, gatewaySessionId: 'native-1' });
+    await adapter.goalContinuationCoordinator.reconcileNativeObservation('session-1', key, goal, current);
+    const waiting = adapter.goalContinuationCoordinator.getSnapshot('session-1');
+    expect(waiting).toMatchObject({ goalId: goal.id, phase: 'waiting', runId: 'settled-parent' });
+
+    session = state === 'no-row' ? null : { ...current,
+      lifecycleRevision: state === 'changed-revision' ? 'rev-2' : 'rev-1',
+      goal: state === 'paused' ? { ...goal, status: 'paused' } : null,
+    };
+    await adapter.recoverActiveGoals(7, { sessionIds: ['session-1'] });
+
+    const snapshot = adapter.goalContinuationCoordinator.getSnapshot('session-1');
+    if (state === 'paused') expect(snapshot).toMatchObject({ goalId: goal.id, phase: 'stopped' });
+    else if (state === 'cleared') expect(snapshot?.goalId).toBeUndefined();
+    else expect(snapshot).toBe(waiting);
+    expect(request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
+  } finally {
+    adapter.goalContinuationCoordinator.clear();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
 });
 
 test('recovers collector-only work from the exact native predecessor without fabricating a running parent', async () => {
@@ -1900,7 +2091,7 @@ test('recovers collector-only work from the exact native predecessor without fab
   const key = 'agent:main:justdo:session-1';
   let currentGoal = { ...activeRecoveryGoal };
   const described = () => ({ key, sessionId: 'native-1', lifecycleRevision: 'rev-1',
-    goal: currentGoal, goalContinuation: { continuationTurns: currentGoal.continuationTurns,
+    goal: currentGoal, goalContinuation: {
       predecessor: { runId: 'settled-parent', goalId: currentGoal.id, sessionId: 'native-1',
         lifecycleRevision: 'rev-1', executionSettled: true, phase: 'end', yielded: true } } });
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -1954,29 +2145,33 @@ test('drops an old recovery scan after a user decision even after user preparati
   adapter.goalContinuationCoordinator.clear();
 });
 
-test('rechecks a native change whose timer expires while the previous recovery is still reading', async () => {
+test('rechecks a native change that arrives while the previous scoped recovery is still reading', async () => {
   vi.useFakeTimers();
   try {
     const { store } = createEmptyStore();
     const adapter = new OpenClawRuntimeAdapter(store, {});
-    let releaseList!: (value: unknown) => void;
+    let releaseRead!: (value: unknown) => void;
     let reads = 0;
     adapter.gatewayClient = { request: vi.fn(async method => {
-      if (method !== 'sessions.list') throw new Error(method);
+      if (method !== 'sessions.describe') throw new Error(method);
       reads += 1;
-      if (reads === 1) return await new Promise(resolve => { releaseList = resolve; });
-      return { sessions: [] };
+      if (reads === 1) return await new Promise(resolve => { releaseRead = resolve; });
+      return { session: null };
     }) } as unknown as GatewayClientLike;
     adapter.gatewayClientGeneration = 4;
-    const first = adapter.recoverActiveGoals(4);
+    adapter.goalContinuationCoordinator.restoreSnapshot({
+      sessionId: 'session-1', goalId: activeRecoveryGoal.id, phase: 'waiting',
+      continuationCount: 0, updatedAt: Date.now(),
+    });
+    const first = adapter.recoverActiveGoals(4, { sessionIds: ['session-1'] });
     await vi.advanceTimersByTimeAsync(0);
-    expect(releaseList).toBeDefined();
+    expect(releaseRead).toBeDefined();
     adapter.handleGatewayEvent({ event: 'sessions.changed', payload: {
       sessionKey: 'agent:main:subagent:collector-1', reason: 'runtime',
     } });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(reads).toBe(1);
-    releaseList({ sessions: [] });
+    releaseRead({ session: null });
     await first;
     await vi.advanceTimersByTimeAsync(2_000);
     expect(reads).toBe(2);
@@ -2022,7 +2217,7 @@ test('keeps the initial app cutoff when an event starts recovery without options
     const key = 'agent:main:justdo:session-1';
     const oldGoal = { ...activeRecoveryGoal, createdAt: 100 };
     const nativeSession = { key, sessionId: 'native-1', lifecycleRevision: 'rev-1', goal: oldGoal,
-      goalContinuation: { continuationTurns: 0, predecessor: {
+      goalContinuation: { predecessor: {
         goalId: oldGoal.id, runId: 'settled-parent', sessionId: 'native-1',
         lifecycleRevision: 'rev-1', executionSettled: true, phase: 'end', yielded: false,
       } } };
@@ -2030,10 +2225,13 @@ test('keeps the initial app cutoff when an event starts recovery without options
       ? { sessions: [nativeSession] } : { session: nativeSession });
     adapter.gatewayClient = { request } as unknown as GatewayClientLike;
     adapter.gatewayClientGeneration = 4;
-    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { sessionKey: key, reason: 'runtime' } });
+    adapter.handleGatewayEvent({ event: 'sessions.changed', payload: { sessionKey: key, reason: 'goal' } });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(adapter.goalContinuationCoordinator.getSnapshot('session-1')?.phase).toBe('stopped');
-    expect(request.mock.calls.some(([method]) => method === 'agent')).toBe(false);
+    expect(request).toHaveBeenCalledWith('sessions.describe', { key });
+    expect(request.mock.calls.every(([method]) => method === 'sessions.describe')).toBe(true);
+    expect(adapter.initialGatewayGoalRecoveryPending).toBe(true);
+    await adapter.recoverActiveGoals(4);
     expect(adapter.initialGatewayGoalRecoveryPending).toBe(false);
     adapter.cancelGoalRecovery();
     adapter.goalContinuationCoordinator.clear();

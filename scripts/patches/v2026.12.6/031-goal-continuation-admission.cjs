@@ -10,7 +10,6 @@ const path = require('node:path');
 const { verifyNativeSupportBindings } = require('../../openclaw/native-support-contract.cjs');
 const {
   assertCurrentPatchContract,
-  findFilesContaining,
   findMatchingDelimiter,
   nativeSupportModule,
   writeIfChanged,
@@ -23,7 +22,7 @@ const SUPPORT_SOURCE = path.resolve(__dirname, '../../../src/main/openclaw/runti
 const AUTOMATIC_PRODUCER = 'enqueueGoalContinuation';
 const TARGETS = {
   schema: 'dist/src-D7LbnF-z.mjs',
-  preflight: 'dist/agent-request-preflight-D9KulH8H.mjs',
+  automaticProducer: 'dist/agent-runner-run-CT09X9Lb.mjs',
   turn: 'dist/agent-turn-service-CDGbw1rS.mjs',
   terminal: 'dist/session-entry-patch-operation-DyWBkdpH.mjs',
   registry: 'dist/subagent-registry-DeFvtqxO.mjs',
@@ -47,6 +46,15 @@ const GENERATED_VALIDATOR = `const validateAgentParams = /* @__PURE__ */ createP
   const { goalContinuation, ...base } = Object.getOwnPropertyDescriptors(value);
   return (value.goalContinuation === undefined || Value.Check(GoalContinuationSchema, value.goalContinuation)) &&
     isAgentParams(Object.create(Object.getPrototypeOf(value), base));
+}, function validateGoalContinuationEnvelope(value) {
+  if (value?.goalContinuation === undefined) return;
+  if (typeof value.sessionKey !== 'string' || !value.sessionKey.trim() ||
+      typeof value.expectedExistingSessionId !== 'string' || !value.expectedExistingSessionId.trim() ||
+      typeof value.expectedExistingSessionLifecycleRevision !== 'string' ||
+      value.suppressPromptPersistence !== true || value.modelRun === true || value.lane === 'subagent') {
+    return { keyword: 'goalContinuation', instancePath: '/goalContinuation',
+      message: 'requires an exact existing session and an automatic main run without prompt persistence' };
+  }
 });`;
 const PREACCEPT = [
   'T?.markAccepted(e.runId);',
@@ -68,7 +76,7 @@ else {
     assertGoalOwnerCurrent: () => {
       assertInputOwnerCurrent();
       e.assertGatewayWorkAdmissionAllowed();
-      S.authority?.assertCurrent();
+      S.authority?.signal?.throwIfAborted();
     },
   }, goalControllerOwners, W, publishGoalAcceptance).catch(error => {
     if (error instanceof SessionMutationAuthorizationChangedError) return { deferred: error.error };
@@ -91,7 +99,6 @@ import { B as goalCompetingWork, W as withGoalSource, z as goalQueuedWork } from
 import { hasGoalControllerHandoff, prepareGoalControllerHandoff } from './subagent-registry-DeFvtqxO.mjs';
 const goalControllerOwners = {
   admissionError: error => new SessionMutationAuthorizationChangedError(error),
-  generation: getAgentEventLifecycleGeneration,
   competingWork: goalCompetingWork, queuedWork: goalQueuedWork,
   hasHandoff: hasGoalControllerHandoff, prepareHandoff: prepareGoalControllerHandoff,
   patchEntry: patchSessionEntryTarget, withSource: withGoalSource,
@@ -100,14 +107,15 @@ const HANDOFF = `async function prepareGoalControllerHandoff() {
   await subagentRestorer.restoreOnce(true);
 }
 function hasGoalControllerHandoff(sessionKey, agentId) {
-  if (listUnsettledRequesterChildrenInRuns({ requesterSessionKey: sessionKey, requesterAgentId: agentId, runs: subagentRuns }).length) return true;
+  const requesterRuns = new Map(Array.from(getSubagentRunsForRequesterSession(sessionKey), entry => [entry.runId, entry]));
+  if (listUnsettledRequesterChildrenInRuns({ requesterSessionKey: sessionKey, requesterAgentId: agentId, runs: requesterRuns }).length) return true;
   const belongs = entry => entry.requesterSessionKey === sessionKey && resolveRecordedRequester(entry) === agentId &&
     entry.collect !== true && entry.expectsCompletionMessage === true;
   for (const entry of subagentLifecycleController.runtimeRuns.values()) {
     if (belongs(entry) && (hasPendingRequesterSettlement(subagentLifecycleController, entry) ||
       subagentLifecycleController.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry)))) return true;
   }
-  for (const entry of subagentRuns.values()) {
+  for (const entry of requesterRuns.values()) {
     if (!belongs(entry) || entry.suppressCompletionDelivery === true ||
       !isRequesterCompletionCohortCurrent(entry, getLatestLiveSubagentRunByChildSessionKey)) continue;
     if (entry.requesterSettleWake?.status === 'pending' || entry.requesterSettleWake?.status === 'dispatching' ||
@@ -119,6 +127,7 @@ function hasGoalControllerHandoff(sessionKey, agentId) {
 export { hasGoalControllerHandoff, prepareGoalControllerHandoff };`;
 const TERMINAL_INSERTION = 'if(r&&Object.keys(p).length>0)p.providerReview=r.review;';
 const PAUSE = '(p.status===`failed`||p.status===`timeout`||g)&&e.goal?.status===`active`&&e.goal.updatedAt<=m';
+const PAUSE_WRITE = 'p.goal=buildUpdatedSessionGoalStatus(e,{status:`paused`,note:g?`Paused after an interruption. Resume to continue.`:`Paused after an error. ${p.lastRunError??(p.status===`timeout`?`Run timed out.`:`Run failed.`)}`},m);';
 const DESCRIPTION = [
   'n(true,{session:f.present(m,u)})',
   'session:t.present(p,u),',
@@ -150,12 +159,6 @@ function transform(source, kind, file) {
       once('const AgentParamsSchema=closedObject({', GOAL_SCHEMA);
       once('const validateAgentParams=/* @__PURE__ */ createProtocolValidator(AgentParamsSchema,isAgentParams);', GENERATED_VALIDATOR);
       break;
-    case 'preflight': {
-      const check = 'if(!m.ok)return rejectInvalidRequest(m.error);';
-      once(check, `${check}\n  try { validateGoalContinuationRequest(t, r); }\n  catch (error) { return rejectInvalidRequest(error.message); }`);
-      prepend(`import { validateGoalContinuationRequest } from './native-support/${SUPPORT}';`);
-      break;
-    }
     case 'turn': {
       const preserve = 'freshEntry:e,initialEntry:f,';
       once(preserve, `${preserve}\n  preserveGoalPredecessor: x.goalContinuation !== undefined,`);
@@ -166,8 +169,12 @@ function transform(source, kind, file) {
     }
     case 'terminal':
       once(TERMINAL_INSERTION, `${TERMINAL_INSERTION}\n  if (Object.keys(p).length > 0) Object.assign(p, projectGoalContinuationTerminal(e, t, n, d ?? u));`);
-      once(`${PAUSE})`, `${PAUSE} && !retainsActiveGoalAfterReplyExhaustion(t.canonicalKey, t.event, p))`);
-      prepend(`import { projectGoalContinuationTerminal, retainsActiveGoalAfterReplyExhaustion } from './native-support/${SUPPORT}';`);
+      once(`${PAUSE})${PAUSE_WRITE}`, `${PAUSE}) {
+  if (isRecoverableGoalFailure(t.canonicalKey, t.event, p)) {
+    p.goalContinuationTerminal = { ...p.goalContinuationTerminal, retryableFailure: true };
+  } else ${PAUSE_WRITE}
+}`);
+      prepend(`import { projectGoalContinuationTerminal, isRecoverableGoalFailure } from './native-support/${SUPPORT}';`);
       break;
     case 'registry': {
       const anchor = 'function retireSupersededSubagentRun(e,t,n){';
@@ -175,8 +182,8 @@ function transform(source, kind, file) {
       break;
     }
     case 'describe':
-      once(DESCRIPTION[0], 'n(true, { session: { ...f.present(m, u), lifecycleRevision: m.entry.lifecycleRevision, goalContinuation: describeGoalContinuation(m.entry) } })');
-      once(DESCRIPTION[1], 'session: { ...t.present(p, u), lifecycleRevision: p.entry.lifecycleRevision, goalContinuation: describeGoalContinuation(p.entry) },');
+      once(DESCRIPTION[0], 'n(true, { session: { ...f.present(m, u), goalContinuation: describeGoalContinuation(m.entry) } })');
+      once(DESCRIPTION[1], 'session: { ...t.present(p, u), goalContinuation: describeGoalContinuation(p.entry) },');
       prepend(`import { describeGoalContinuation } from './native-support/${SUPPORT}';`);
       break;
     case 'private':
@@ -213,28 +220,51 @@ function transform(source, kind, file) {
 function verifyBundle(source) {
   verifyNativeSupportBindings(source, fs.readFileSync(SUPPORT_SOURCE, 'utf8'), findMatchingDelimiter);
   const validator = /\bvalidateAgentParams = (?:\/\* @__PURE__ \*\/ )?createProtocolValidator\d*\(AgentParamsSchema, function isConditionalGoalAgentParams\(/g;
+  const validateEnvelope = /\}, function validateGoalContinuationEnvelope\(/;
   const schema = /\bAgentParamsSchema = closedObject\d*\(\{\s*goalContinuation: (Type\d*|typebox_exports)\.Optional\(GoalContinuationSchema\)/g;
   const condition = /\bGoalContinuationSchema = closedObject\d*\(\{\s*goalId: NonEmptyString,\s*predecessorRunId: NonEmptyString,\s*automatic: (Type\d*|typebox_exports)\.Literal\(true\),\s*maxAutomaticContinuations: \1\.Integer\(\{ minimum: 0, maximum: (?:1e3|1000) \}\)\s*\}\)/g;
   const schemas = [...source.matchAll(schema)];
   const conditions = [...source.matchAll(condition)];
   const bundledType = /\/\/ [^\n]*node_modules\/typebox\/build\/typebox\.mjs\s+var typebox_exports = \{\};\s*__export\(typebox_exports, \{[^}]+\bOptional: \(\) => Optional\d*\b/u;
   const bundledValue = /\/\/ [^\n]*node_modules\/typebox\/build\/value\/value\.mjs\s+var value_exports = \{\};\s*__export\(value_exports, \{[^}]+\bCheck: \(\) => Check\d*\b/u;
-  const conditionValidator = functionRange(source, 'isConditionalGoalAgentParams').text;
+  const conditionOwner = functionRange(source, 'isConditionalGoalAgentParams');
+  const conditionValidator = conditionOwner.text;
   const receiver = /\b(Value\d*|value_exports)\.Check\(GoalContinuationSchema, value\.goalContinuation\)/u.exec(conditionValidator)?.[1];
   if ([...source.matchAll(validator)].length !== 1 || schemas.length !== 1 || conditions.length !== 1 ||
+      !validateEnvelope.test(source.slice(conditionOwner.end - 1, conditionOwner.end + 60)) ||
       schemas[0][1] !== conditions[0][1] || !receiver ||
       (schemas[0][1] === 'typebox_exports' && !bundledType.test(source)) ||
       (receiver === 'value_exports' && !bundledValue.test(source)))
     throw new Error('Bundled conditional Goal validator is not connected to the agent schema');
   const owners = {
     isConditionalGoalAgentParams: [/Object\.hasOwn\(value, "goalContinuation"\)/, /\.Check\(GoalContinuationSchema, value\.goalContinuation\)/, /isAgentParams\(Object\.create\(/],
-    prepareAgentRequestPreflight: [/validateGoalContinuationRequest\(t\d*, r\d*\)/],
+    validateGoalContinuationEnvelope: [
+      /\.goalContinuation === void 0\) return;/,
+      /typeof (value\d*)\.sessionKey !== "string" \|\| !\1\.sessionKey\.trim\(\) \|\| typeof \1\.expectedExistingSessionId !== "string" \|\| !\1\.expectedExistingSessionId\.trim\(\)/,
+      /typeof (value\d*)\.expectedExistingSessionLifecycleRevision !== "string" \|\| \1\.suppressPromptPersistence !== true \|\| \1\.modelRun === true \|\| \1\.lane === "subagent"/,
+    ],
     buildAgentSessionPatch: [/^function buildAgentSessionPatch\((e\d*)\) \{[\s\S]*?const M\d* = !\1\.preserveGoalPredecessor && p\d* && u\d* && !D\d* && A\d* === \1\.freshEntry\?\.sessionId;/],
     createAgentTurnService: [/preserveGoalPredecessor: x\d*\.goalContinuation !== void 0/],
-    prepareAgentRunDispatch: [/await commitControllerGoalContinuation\(/, /sourceInput: (h\d*)\.entry\?\.input,\s*goalSignal: \1\.controller\.signal/, /admission: m\d*\b/, /}, goalControllerOwners, W\d*, publishGoalAcceptance\)/, /goalContinuationReceipt\(goalAdmission\)/],
-    projectSessionLifecyclePatch: [/^function projectSessionLifecyclePatch\((e\d*), (t\d*)\) \{[\s\S]*?Object\.keys\((p\d*)\)\.length > 0\) Object\.assign\(\3, projectGoalContinuationTerminal\(\1, \2, n\d*, d\d* \?\? u\d*\)\)/],
+    prepareAgentRunDispatch: [
+      /await commitControllerGoalContinuation\(/,
+      /sourceInput: (h\d*)\.entry\?\.input,\s*goalSignal: \1\.controller\.signal/,
+      /admission: m\d*\b/,
+      /^function prepareAgentRunDispatch\((e\d*)\) \{[\s\S]*?\b(S\d*) = await retainAgentTurnOperatorRun\([\s\S]*?assertGoalOwnerCurrent: \(\) => \{\s*assertInputOwnerCurrent\(\);\s*\1\.assertGatewayWorkAdmissionAllowed\(\);\s*\2\.authority\?\.signal\?\.throwIfAborted\(\);\s*\}/,
+      /}, goalControllerOwners, W\d*, publishGoalAcceptance\)/,
+      /goalContinuationReceipt\(goalAdmission\)/,
+    ],
+    projectSessionLifecyclePatch: [
+      /^function projectSessionLifecyclePatch\((e\d*), (t\d*)\) \{[\s\S]*?Object\.keys\((p\d*)\)\.length > 0\) Object\.assign\(\3, projectGoalContinuationTerminal\(\1, \2, n\d*, d\d* \?\? u\d*\)\)/,
+      /isRecoverableGoalFailure\((t\d*)\.canonicalKey, \1\.event, (p\d*)\)\) \{\s*\2\.goalContinuationTerminal = \{\s*\.\.\.\2\.goalContinuationTerminal,\s*retryableFailure: true\s*\};\s*\} else \2\.goal = buildUpdatedSessionGoalStatus\(/,
+    ],
     prepareGoalControllerHandoff: [/await subagentRestorer\.restoreOnce\(true\)/],
-    hasGoalControllerHandoff: [/listUnsettledRequesterChildrenInRuns\(/, /\.pendingRequesterTransfers\.has\(/, /requesterSettleWake\?\.status === "dispatching"/],
+    hasGoalControllerHandoff: [
+      /const (requesterRuns\d*) = new Map\(Array\.from\(getSubagentRunsForRequesterSession\d*\((sessionKey\d*)\)/,
+      /listUnsettledRequesterChildrenInRuns\(\{ requesterSessionKey: sessionKey\d*, requesterAgentId: agentId\d*, runs: requesterRuns\d* \}\)/,
+      /of requesterRuns\d*\.values\(\)/,
+      /\.pendingRequesterTransfers\.has\(/,
+      /requesterSettleWake\?\.status === "dispatching"/,
+    ],
     resolveEmbeddedRunTerminal: [/replyGenerationExhausted: e\d*\.attemptAssistant\?\.content\?\.some\(\((block\d*)\) => \1\?\.type === "thinking" && \(typeof \1\.thinking === "string" && \1\.thinking\.trim\(\)\.length > 0 \|\| typeof \1\.thinkingSignature === "string" && \1\.thinkingSignature\.length > 0\)\) === true/, /replyGenerationExhausted: Boolean\(!E\d* && D\d* && (O\d*) === "emptyResponseAttempts" && r\d*\[\1\] >= 1 && e\d*\.attemptAssistant\?\.stopReason === "toolUse" && P\d* && !F\d*\)/],
     completeEmbeddedRun: [/fallbackSafe: (e\d*)\.incompleteTurnFallbackSafe \?\? false,\s*\.\.\.\1\.replyGenerationExhausted === true \? \{ replyGenerationExhausted: true \}/, /finalAssistantRawText:[^\n]+,\s*\.\.\.e\d*\.replyGenerationExhausted === true \? \{ replyGenerationExhausted: true \}/],
     buildRunEntryTerminal: [/(t\d*)\.replyGenerationExhausted === true && \1\.error\?\.replyGenerationExhausted === true \? \{ replyGenerationExhausted: true \}/],
@@ -265,11 +295,7 @@ function verifyBundle(source) {
 }
 
 function processTargets(root, verify) {
-  const producers = findFilesContaining(root, `function ${AUTOMATIC_PRODUCER}(`, { includeBundle: false });
-  if (producers.length !== 1 || path.resolve(path.dirname(producers[0])) !== path.resolve(root, 'dist'))
-    throw new Error(`Native automatic Goal producer changed: ${producers.length} candidate owners`);
-  const targets = { ...TARGETS, automaticProducer: path.relative(root, producers[0]) };
-  const plans = Object.entries(targets).map(([kind, relative]) => {
+  const plans = Object.entries(TARGETS).map(([kind, relative]) => {
     const file = path.join(root, relative);
     const source = fs.readFileSync(file, 'utf8');
     return { file, relative, source, next: transform(source, kind, relative) };

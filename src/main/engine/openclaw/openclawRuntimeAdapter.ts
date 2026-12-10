@@ -198,6 +198,8 @@ type NativeWaitResult = {
   terminalReceipt?: unknown;
 };
 
+type OpenClawPreparedSession = CoworkPreparedSession & { initialModelUsesDefault?: true };
+
 function isFinishedWait(result: NativeWaitResult | undefined, runId: string): result is NativeWaitResult & { endedAt: number } {
   return result?.runId === runId && result.pendingError !== true &&
     (result.status === 'ok' || result.status === 'error' || result.status === 'timeout') &&
@@ -273,6 +275,8 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   private gatewayReconnectAttempt = 0;
   private goalRecoveryGeneration: number | null = null;
   private goalRecoveryRequested = false;
+  private readonly goalRecoverySessionIds = new Set<string>();
+  private readonly waitingGoalSessionIds = new Set<string>();
   private goalRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly appStartedAtMs: number;
   private initialGatewayGoalRecoveryPending = true;
@@ -453,6 +457,11 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         void this.reconcileDisconnectedTurn(sessionId);
       },
       onSnapshot: snapshot => {
+        if (snapshot.goalId && snapshot.phase === GoalExecutionPhase.Waiting && !snapshot.identityPending) {
+          this.waitingGoalSessionIds.add(snapshot.sessionId);
+        } else {
+          this.waitingGoalSessionIds.delete(snapshot.sessionId);
+        }
         if (
           snapshot.phase === GoalExecutionPhase.AwaitingConfirmation ||
           snapshot.phase === GoalExecutionPhase.AwaitingInput ||
@@ -612,7 +621,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   async prepareSession(
     sessionId: string,
     options: CoworkPrepareSessionOptions = {},
-  ): Promise<CoworkPreparedSession> {
+  ): Promise<OpenClawPreparedSession> {
     return this.withSessionPreparation(sessionId, async () => {
       const session = this.store.getSession(sessionId);
       if (!session) throw new Error(`Session ${sessionId} not found`);
@@ -670,7 +679,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     sessionId: string,
     sessionKey: string,
     options: CoworkPrepareSessionOptions = {},
-  ): Promise<CoworkPreparedSession> {
+  ): Promise<OpenClawPreparedSession> {
     let session = this.store.getSession(sessionId);
     const adoptedDefaults =
       !!session?.historyBinding && this.store.applyHistorySessionDefaults?.(sessionId);
@@ -767,11 +776,12 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         return prepared;
       }
     }
-    const pinInitialModel = (gatewaySessionId: string) => pinPreparedManagedSessionModel({
+    const pinInitialModel = (gatewaySessionId: string, expectedLifecycleRevision?: string) => pinPreparedManagedSessionModel({
       client: initialModelClient,
       isCurrentConnection: isInitialModelContextCurrent,
       sessionKey,
       gatewaySessionId,
+      expectedLifecycleRevision,
       modelRef: options.modelRef!,
       persistModelRef: modelRef => this.store.updateSession(sessionId, { modelRef }),
     });
@@ -793,8 +803,11 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         throw new Error('The prepared App conversation identity changed.');
       if (!executionPreparation) assertUnboundSessionExecution(entry);
       this.assertPreparedSessionEntry(entry, nativePermissionMode, workspaceRoot);
-      if (options.modelRef) await pinInitialModel(options.expectedSessionId);
-      else if (typeof entry.modelOverride === 'string' && entry.modelOverride.trim()) {
+      const lifecycleRevision = typeof entry.lifecycleRevision === 'string' ? entry.lifecycleRevision : undefined;
+      const initialModel = options.modelRef
+        ? await pinInitialModel(options.expectedSessionId, lifecycleRevision)
+        : undefined;
+      if (!options.modelRef && typeof entry.modelOverride === 'string' && entry.modelOverride.trim()) {
         const configGeneration = this.engineManager.getGatewayConfigReloadGeneration();
         await reconcilePreparedManagedSessionModel({
           client,
@@ -818,7 +831,8 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       this.rememberSessionKey(sessionId, sessionKey);
       const prepared = {
         sessionKey, gatewaySessionId: options.expectedSessionId,
-        ...(typeof entry.lifecycleRevision === 'string' ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+        ...(lifecycleRevision !== undefined ? { lifecycleRevision } : {}),
+        ...(initialModel?.overrideSource === null ? { initialModelUsesDefault: true as const } : {}),
       };
       this.preparedNativeSessions.set(sessionId, prepared);
       return prepared;
@@ -888,12 +902,15 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           workspaceRoot,
         );
       }
-      if (options.modelRef) await pinInitialModel(entry.sessionId);
+      const initialModel = options.modelRef
+        ? await pinInitialModel(entry.sessionId, typeof lifecycleRevision === 'string' ? lifecycleRevision : undefined)
+        : undefined;
       assertPreparationCurrent();
       this.rememberSessionKey(sessionId, sessionKey);
       const prepared = {
         sessionKey, gatewaySessionId: entry.sessionId,
         ...(typeof lifecycleRevision === 'string' ? { lifecycleRevision } : {}),
+        ...(initialModel?.overrideSource === null ? { initialModelUsesDefault: true as const } : {}),
       };
       this.preparedNativeSessions.set(sessionId, prepared);
       return prepared;
@@ -1017,22 +1034,20 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     )
       throw new Error('The imported conversation changed during preparation.');
     this.assertPreparedSessionEntry(entry, nativePermissionMode, workspaceRoot);
+    let initialModelUsesDefault = false;
     if (executionPreparation) {
-      const modelRef = confirmPreparedManagedSessionModelSelection(
+      const { modelRef } = confirmPreparedManagedSessionModelSelection(
         result, sessionKey, gatewaySessionId, executionPreparation.modelRef,
       );
       executionPreparation.confirm(result);
       this.store.updateSession(sessionId, { modelRef });
     } else if (options.modelRef) {
       if (!isInitialModelContextCurrent()) throw new Error(t('sessionModelPreparationChanged'));
-      this.store.updateSession(sessionId, {
-        modelRef: confirmPreparedManagedSessionModelSelection(
-          result,
-          sessionKey,
-          gatewaySessionId,
-          options.modelRef,
-        ),
-      });
+      const { modelRef, overrideSource } = confirmPreparedManagedSessionModelSelection(
+        result, sessionKey, gatewaySessionId, options.modelRef,
+      );
+      initialModelUsesDefault = overrideSource === null;
+      this.store.updateSession(sessionId, { modelRef });
     } else if (typeof entry?.modelOverride === 'string' && entry.modelOverride.trim()) {
       if (result.key !== sessionKey || entry.sessionId !== gatewaySessionId) {
         throw new Error(t('sessionModelIdentityChanged'));
@@ -1049,6 +1064,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     const prepared = {
       sessionKey, gatewaySessionId,
       ...(typeof entry?.lifecycleRevision === 'string' ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+      ...(initialModelUsesDefault ? { initialModelUsesDefault: true as const } : {}),
     };
     // Retain the directory validated by an ordinary operator create. Delegated
     // sandboxed sessions can require additional native containment checks.
@@ -1827,6 +1843,29 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
             preparedSession.gatewaySessionId, toOpenClawSessionPermissionMode(session.permissionMode),
             (options.workspaceRoot || session.cwd).trim());
         };
+        const initialModelRef = options.initialModelRef;
+        const assertInitialModelConnection = () => {
+          if (client !== initialDispatchClient || this.gatewayClient !== initialDispatchClient ||
+            this.gatewayClientGeneration !== initialDispatchGeneration || isStartCancelled()) {
+            throw Object.assign(new Error(t('sessionModelPreparationChanged')), { requestSent: false });
+          }
+        };
+        const assertInitialModelEntry = (entry: Readonly<Record<string, unknown>> | undefined) => {
+          assertInitialModelConnection();
+          if (entry?.key !== sessionKey || entry.sessionId !== preparedSession.gatewaySessionId ||
+            (preparedSession.lifecycleRevision !== undefined &&
+              entry.lifecycleRevision !== preparedSession.lifecycleRevision)) {
+            throw Object.assign(new Error(t('sessionModelIdentityChanged')), { requestSent: false });
+          }
+          this.assertPreparedSessionEntry(entry, toOpenClawSessionPermissionMode(session.permissionMode),
+            (options.workspaceRoot || session.cwd).trim());
+          // On a describe row, null represents the configured default acknowledged by preparation.
+          const selectedRef = readModelRef(entry);
+          if (entry.modelOverrideSource !== (preparedSession.initialModelUsesDefault ? null : 'user') ||
+            !initialModelRef || !selectedRef || !matchesModelSelectionIdentity(initialModelRef, selectedRef)) {
+            throw Object.assign(new Error(t('sessionModelPreparationUnconfirmed')), { requestSent: false });
+          }
+        };
         const needsNativeSendBinding = options.finalSyncAdmission || options.onNativeAccepted || options.automaticErrorRetryOwner;
         const send = async () => {
           if (useDefaultPlanModeOff && !isNativeSendCurrent()) {
@@ -1844,47 +1883,13 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
               );
               assertExecutionEntry(described.session);
             }
-          } else if (options.initialModelRef) {
-            const assertCurrent = () => {
-              if (
-                this.gatewayClient !== initialDispatchClient ||
-                this.gatewayClientGeneration !== initialDispatchGeneration ||
-                client !== initialDispatchClient ||
-                isStartCancelled()
-              ) {
-                throw Object.assign(new Error(t('sessionModelPreparationChanged')), {
-                  requestSent: false,
-                });
-              }
-            };
-            assertCurrent();
-            const described = await client.request<{ session?: Record<string, unknown> }>(
-              'sessions.describe',
-              { key: sessionKey },
-            );
-            assertCurrent();
-            const entry = described.session;
-            if (entry?.key !== sessionKey || entry.sessionId !== preparedSession.gatewaySessionId) {
-              throw Object.assign(new Error(t('sessionModelIdentityChanged')), {
-                requestSent: false,
-              });
-            }
-            this.assertPreparedSessionEntry(
-              entry,
-              toOpenClawSessionPermissionMode(session.permissionMode),
-              (options.workspaceRoot || session.cwd).trim(),
-            );
-            // The public describe row projects selection in model/provider; activeModel
-            // is execution evidence. Require the explicit user pin's provenance too.
-            const selectedRef = readModelRef(entry);
-            if (
-              entry.modelOverrideSource !== 'user' ||
-              !selectedRef ||
-              !matchesModelSelectionIdentity(options.initialModelRef, selectedRef)
-            ) {
-              throw Object.assign(new Error(t('sessionModelPreparationUnconfirmed')), {
-                requestSent: false,
-              });
+          } else if (initialModelRef) {
+            assertInitialModelConnection();
+            if (!needsNativeSendBinding) {
+              const described = await client.request<{ session?: Record<string, unknown> }>(
+                'sessions.describe', { key: sessionKey },
+              );
+              assertInitialModelEntry(described.session);
             }
           }
           if (needsNativeSendBinding) {
@@ -1892,7 +1897,8 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
               client, isCurrent: isNativeSendCurrent, sessionKey,
               nativeSessionId: preparedSession.gatewaySessionId,
               clientGeneration: replayClientGeneration,
-              ...(executionBinding ? { assertSession: assertExecutionEntry } : {}),
+              assertSession: executionBinding ? assertExecutionEntry :
+                initialModelRef ? assertInitialModelEntry : undefined,
             });
             if (!isNativeSendCurrent())
               throw Object.assign(new Error('The prepared native owner changed.'), { requestSent: false });
@@ -3331,7 +3337,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
 
   private recoverActiveGoals(
     generation: number,
-    options: { stopGoalsCreatedBeforeMs?: number } = {},
+    options: runtimeGoalOperations.GoalRecoveryOptions = {},
   ): Promise<void> {
     return runtimeGoalOperations.recoverActiveGoals.call(
       this.runtimeGoalOperationsContext,
@@ -3342,7 +3348,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
 
   private scheduleGoalRecovery(
     generation: number,
-    options: { stopGoalsCreatedBeforeMs?: number } = {},
+    options: runtimeGoalOperations.GoalRecoveryOptions = {},
   ): void {
     return runtimeGoalOperations.scheduleGoalRecovery.call(
       this.runtimeGoalOperationsContext,
@@ -3352,6 +3358,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   }
 
   private cancelGoalRecovery(): void {
+    this.waitingGoalSessionIds.clear();
     return runtimeGoalOperations.cancelGoalRecovery.call(this.runtimeGoalOperationsContext);
   }
 
@@ -3798,7 +3805,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           lifecycleGeneration, executionSettled: true,
           phase: 'end', yielded: true, livenessState: 'paused', stopReason: 'end_turn',
         }, { client, generation }, 'completed', result.endedAt, verifiedIdentity);
-        this.scheduleGoalRecovery(generation);
+        this.scheduleGoalRecovery(generation, { sessionIds: [sessionId] });
         return;
       }
       const aborted = result.stopReason === 'aborted' || result.stopReason === 'rpc' ||
@@ -3843,10 +3850,16 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       : null;
   }
 
-  getSessionKeysForSession(sessionId: string, session = this.store.getSession(sessionId)): string[] {
-    const keys: string[] = [];
-    for (const [key, id] of this.sessionIdBySessionKey.entries()) {
-      if (id === sessionId) keys.push(key);
+  getSessionKeysForSession(
+    sessionId: string,
+    session: runtimeGoalOperations.GoalRecoverySessionBinding | null = this.store.getSession(sessionId),
+    capturedKeys?: readonly string[],
+  ): string[] {
+    const keys = capturedKeys ? [...capturedKeys] : [];
+    if (!capturedKeys) {
+      for (const [key, id] of this.sessionIdBySessionKey) {
+        if (id === sessionId) keys.push(key);
+      }
     }
     if (session?.nativeSessionKey && !keys.includes(session.nativeSessionKey)) {
       keys.push(session.nativeSessionKey);
@@ -4098,7 +4111,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
             stopReason: 'end_turn',
           }, 'completed', settleRetry ? result.endedAt : undefined);
         }
-        this.scheduleGoalRecovery(this.gatewayClientGeneration);
+        this.scheduleGoalRecovery(this.gatewayClientGeneration, { sessionIds: [sessionId] });
         return;
       }
       // A plain timeout means no terminal receipt was found, not a failed run.
@@ -4449,6 +4462,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       store: { get: () => this.store },
       gatewayClient: { get: () => this.gatewayClient },
       getSessionKeysForSession: { get: () => this.getSessionKeysForSession.bind(this) },
+      sessionIdBySessionKey: { get: () => this.sessionIdBySessionKey },
       goalContinuationCoordinator: { get: () => this.goalContinuationCoordinator },
       goalMutationOperations: { get: () => this.goalMutationOperations },
       appStartedAtMs: { get: () => this.appStartedAtMs },
@@ -4484,6 +4498,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           this.goalRecoveryRequested = value;
         },
       },
+      goalRecoverySessionIds: { get: () => this.goalRecoverySessionIds },
       getRuntimeSessionSnapshot: { get: () => this.getRuntimeSessionSnapshot.bind(this) },
       scheduleGoalRecovery: { get: () => this.scheduleGoalRecovery.bind(this) },
       runtimeRowString: { get: () => this.runtimeRowString.bind(this) },
@@ -4640,5 +4655,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         get: () => this.invalidateRuntimeSessionSnapshot.bind(this),
       },
       scheduleGoalRecovery: { get: () => this.scheduleGoalRecovery.bind(this) },
+      waitingGoalSessionIds: { get: () => this.waitingGoalSessionIds },
     });
 }

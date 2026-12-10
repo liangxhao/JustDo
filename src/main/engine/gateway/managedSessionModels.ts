@@ -57,21 +57,32 @@ type PreparedManagedSessionModelOptions = {
   persistModelRef: (modelRef: string) => void;
 };
 
+type PreparedModelSelection = { modelRef: string; overrideSource: 'user' | null };
+
 export function confirmPreparedManagedSessionModelSelection(
   receipt: { key?: unknown; entry?: Record<string, unknown>; resolved?: unknown },
   sessionKey: string,
   gatewaySessionId: string,
   requestedModelRef: string,
-): string {
+  expectedLifecycleRevision?: string,
+): PreparedModelSelection {
+  const { entry } = receipt;
   const resolvedRef = readModelRef(receipt.resolved);
-  const entryRef = modelRefFromIdentity(receipt.entry?.modelOverride, receipt.entry?.providerOverride);
-  if (receipt.key !== sessionKey || receipt.entry?.sessionId !== gatewaySessionId ||
-    !resolvedRef || !entryRef ||
+  // OpenClaw represents an explicit selection of the configured default without an override pair.
+  const usesDefault = entry?.modelOverrideSource === 'default';
+  const entryRef = modelRefFromIdentity(entry?.modelOverride, entry?.providerOverride);
+  const matchesEntry = usesDefault
+    ? entry.providerOverride === undefined && entry.modelOverride === undefined
+    : entry?.modelOverrideSource === 'user' && entryRef !== null &&
+      matchesModelSelectionIdentity(requestedModelRef, entryRef);
+  if (receipt.key !== sessionKey || entry?.sessionId !== gatewaySessionId ||
+    (expectedLifecycleRevision !== undefined && entry.lifecycleRevision !== expectedLifecycleRevision) ||
+    !resolvedRef ||
     !matchesModelSelectionIdentity(requestedModelRef, resolvedRef) ||
-    !matchesModelSelectionIdentity(requestedModelRef, entryRef)) {
+    !matchesEntry) {
     throw new Error(t('sessionModelPreparationUnconfirmed'));
   }
-  return resolvedRef;
+  return { modelRef: resolvedRef, overrideSource: usesDefault ? null : 'user' };
 }
 
 /** The caller holds the native-session model queue throughout preparation. */
@@ -80,20 +91,26 @@ export async function pinPreparedManagedSessionModel({
   isCurrentConnection,
   sessionKey,
   gatewaySessionId,
+  expectedLifecycleRevision,
   modelRef,
   persistModelRef,
 }: Pick<PreparedManagedSessionModelOptions,
-  'client' | 'isCurrentConnection' | 'sessionKey' | 'gatewaySessionId' | 'persistModelRef'> & {
+  'client' | 'isCurrentConnection' | 'sessionKey' | 'gatewaySessionId' | 'expectedLifecycleRevision' | 'persistModelRef'> & {
     modelRef: string;
-  }): Promise<void> {
+  }): Promise<PreparedModelSelection> {
   if (!isCurrentConnection()) throw new Error(t('sessionModelPreparationChanged'));
   const patched = await client.request<{
     key?: unknown; entry?: Record<string, unknown>; resolved?: unknown;
-  }>('sessions.patch', { key: sessionKey, expectedSessionId: gatewaySessionId, model: modelRef });
+  }>('sessions.patch', {
+    key: sessionKey, expectedSessionId: gatewaySessionId, model: modelRef,
+    ...(expectedLifecycleRevision !== undefined ? { expectedLifecycleRevision } : {}),
+  });
   if (!isCurrentConnection()) throw new Error(t('sessionModelPreparationChanged'));
-  persistModelRef(confirmPreparedManagedSessionModelSelection(
-    patched, sessionKey, gatewaySessionId, modelRef,
-  ));
+  const confirmed = confirmPreparedManagedSessionModelSelection(
+    patched, sessionKey, gatewaySessionId, modelRef, expectedLifecycleRevision,
+  );
+  persistModelRef(confirmed.modelRef);
+  return confirmed;
 }
 
 /** Repair only an existing override on the session about to run. */
@@ -136,24 +153,9 @@ export async function reconcilePreparedManagedSessionModel({
     }
     const target = policy.repairTarget(agentId, persistedRef);
     if (!target) throw new Error(t('selectedModelUnavailable'));
-    const patched = await client.request<{
-      key?: unknown;
-      entry?: Record<string, unknown>;
-      resolved?: unknown;
-    }>('sessions.patch', {
-      key: sessionKey, expectedSessionId: gatewaySessionId, model: target,
-      ...(expectedLifecycleRevision !== undefined ? { expectedLifecycleRevision } : {}),
+    await pinPreparedManagedSessionModel({
+      client, isCurrentConnection, sessionKey, gatewaySessionId, expectedLifecycleRevision,
+      modelRef: target, persistModelRef,
     });
-    assertCurrent();
-    const resolvedRef = readModelRef(patched.resolved);
-    const entryRef = modelRefFromIdentity(patched.entry?.modelOverride, patched.entry?.providerOverride);
-    if (patched.key !== sessionKey || patched.entry?.sessionId !== gatewaySessionId ||
-      (expectedLifecycleRevision !== undefined && patched.entry.lifecycleRevision !== expectedLifecycleRevision) ||
-      !resolvedRef || !entryRef ||
-      !matchesModelSelectionIdentity(target, resolvedRef) ||
-      !matchesModelSelectionIdentity(target, entryRef)) {
-      throw new Error(t('sessionModelPreparationUnconfirmed'));
-    }
-    persistModelRef(resolvedRef);
   });
 }

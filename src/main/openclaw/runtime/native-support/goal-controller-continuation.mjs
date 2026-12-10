@@ -1,17 +1,4 @@
 /** Conditional Goal ingress under the native session controller and SQLite writer. */
-export function validateGoalContinuationRequest(request, backend) {
-  const condition = request.goalContinuation;
-  if (condition === undefined) return;
-  if (
-    !backend || !request.sessionKey || !request.expectedExistingSessionId ||
-    typeof request.expectedExistingSessionLifecycleRevision !== 'string' ||
-    request.suppressPromptPersistence !== true || request.modelRun === true ||
-    request.lane === 'subagent' || condition.automatic !== true ||
-    !Number.isSafeInteger(condition.maxAutomaticContinuations) ||
-    condition.maxAutomaticContinuations < 0 || condition.maxAutomaticContinuations > 1000
-  ) throw new Error('Goal continuation requires backend automatic ingress and an exact existing session.');
-}
-
 export function projectGoalContinuationTerminal(entry, lifecycle, phase, runId) {
   if (phase === 'start') return { goalContinuationTerminal: undefined };
   const event = lifecycle.event;
@@ -41,13 +28,26 @@ export function usesConditionalGoalContinuation(sessionKey) {
   return /^agent:[^:]+:justdo:[^:]+$/i.test(sessionKey.trim());
 }
 
-export function retainsActiveGoalAfterReplyExhaustion(sessionKey, event, patch) {
+export function isRecoverableGoalFailure(sessionKey, event, patch) {
   const predecessor = patch.goalContinuationTerminal;
-  return patch.status === 'failed' && event.data?.replyGenerationExhausted === true &&
-    event.data.stopReason === 'error' && event.data.aborted !== true && event.data.yielded !== true &&
-    predecessor?.phase === 'error' && predecessor.runId === patch.lastRunId &&
-    typeof predecessor.lifecycleRevision === 'string' && predecessor.lifecycleRevision.length > 0 &&
-    usesConditionalGoalContinuation(sessionKey);
+  const data = event.data;
+  if ((patch.status !== 'failed' && patch.status !== 'timeout') ||
+      !predecessor || predecessor.runId !== patch.lastRunId || !predecessor.lifecycleRevision ||
+      data.yielded === true || data.replayInvalid === true || !usesConditionalGoalContinuation(sessionKey)) return false;
+
+  // A timeout can carry the abort flag that stopped execution. A caller stop
+  // or ownership change still ends pursuit, even if timeout details coexist.
+  if (['rpc', 'stop', 'aborted', 'auth-revoked', 'restart', 'superseded'].includes(data.stopReason)) return false;
+
+  const observation = data.errorObservation;
+  const reason = observation?.failoverReason;
+  if (['auth', 'auth_permanent', 'billing', 'format', 'model_not_found', 'session_expired', 'tls_certificate'].includes(reason)) return false;
+  const kind = observation?.providerRuntimeFailureKind;
+  if (['auth_scope', 'auth_invalid_token', 'auth_html', 'sandbox_blocked', 'replay_invalid'].includes(kind)) return false;
+  const code = observation?.providerErrorCode;
+  if (['model_request_policy_denied', 'harness_update_required', 'tool_repeat_limit'].includes(code)) return false;
+  if ([401, 403].includes(observation?.httpStatus)) return false;
+  return patch.status === 'timeout' || (predecessor.phase === 'error' && data.aborted !== true);
 }
 
 export function goalContinuationReceipt(receipt) {
@@ -66,7 +66,6 @@ export function describeGoalContinuation(entry) {
   const belongsToGoal = value => value?.goalId === entry.goal.id &&
     value.sessionId === entry.sessionId && value.lifecycleRevision === entry.lifecycleRevision;
   return {
-    continuationTurns: entry.goal.continuationTurns,
     ...(belongsToGoal(predecessor) ? { predecessor: { ...predecessor } } : {}),
     ...(belongsToGoal(receipt) ? { lastAccepted: { runId: receipt.runId, ...goalContinuationReceipt(receipt) } } : {}),
   };
@@ -89,7 +88,7 @@ export async function commitControllerGoalContinuation(params, native, accepted,
   };
   const assertOwner = () => {
     params.assertGoalOwnerCurrent();
-    if (!admission.isActive() || params.lifecycleGeneration !== native.generation())
+    if (!admission.isActive())
       throw new Error('Goal continuation admission has retired.');
     signal.throwIfAborted();
   };
@@ -152,7 +151,6 @@ export async function commitControllerGoalContinuation(params, native, accepted,
       },
       {
         signal,
-        requireWriteSuccess: true,
         workerGuard: {
           assertCurrent: assertOwner,
           assertMutationAllowed: assertUnblocked,

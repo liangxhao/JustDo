@@ -2,7 +2,7 @@ import { BrowserWindow } from 'electron';
 
 import { AskUserQuestionGateway } from '../../../shared/cowork/interactions/askUserQuestion';
 import { PlanModeGateway } from '../../../shared/cowork/interactions/planMode';
-import { SessionGoalIpc } from '../../../shared/cowork/sessionGoal';
+import { GoalExecutionPhase, SessionGoalIpc, SessionGoalStatus } from '../../../shared/cowork/sessionGoal';
 import {
   normalizeAgentEvent,
   normalizeChatEvent,
@@ -28,6 +28,7 @@ import { notifyNativeQuestionChanged } from '../../plugins/mcp/nativeQuestionEve
 import { isRecord } from '../gateway/helpers';
 import type { GatewayClientLike, GatewayEventFrame, SessionTurn } from '../gateway/types';
 import { ERROR_TERMINAL_SESSION_STATUSES } from './runtimeAdapterSupport';
+import type { GoalRecoveryOptions } from './runtimeGoalOperations';
 import {
   invalidateTargetedSessionStatusChecks,
   type SubagentStatusSnapshot,
@@ -102,7 +103,8 @@ export interface RuntimeGatewayEventsContext {
   readonly compactionInFlightSessionIds: Set<string>;
   readonly lifecycleEndFallbackTimers: Map<string, NodeJS.Timeout>;
   readonly invalidateRuntimeSessionSnapshot: () => void;
-  readonly scheduleGoalRecovery: (generation: number) => void;
+  readonly scheduleGoalRecovery: (generation: number, options?: GoalRecoveryOptions) => void;
+  readonly waitingGoalSessionIds: ReadonlySet<string>;
 }
 
 export function handleGatewayEvent(
@@ -619,10 +621,8 @@ export function handleSessionsChangedEvent(
   const subtaskProjectionChanged = reason !== 'activity-summary' || payload.catalogChanged === true;
   invalidateTargetedSessionStatusChecks(this.targetedSessionStatusChecks, payload);
   this.invalidateRuntimeSessionSnapshot();
-  // Session lineage is the native delegated-work owner in 2026.9.8. Creation,
-  // deletion and ancestor changes can affect parents not present in this event.
+  // Creation, deletion and ancestor changes can affect other subtask views.
   if (subtaskProjectionChanged) {
-    this.scheduleGoalRecovery(this.gatewayClientGeneration);
     for (const id of new Set([
       ...this.subagentStatusCache.keys(),
       ...this.subagentStatusRefreshes.keys(),
@@ -630,12 +630,57 @@ export function handleSessionsChangedEvent(
       this.invalidateSubagentStatusSnapshot(id);
   }
   const source = isRecord(payload.session) ? payload.session : payload;
+  const hasProjectedGoal = Object.hasOwn(source, 'goal') || Object.hasOwn(payload, 'goal');
+  const projectedGoal = Object.hasOwn(source, 'goal') ? source.goal : payload.goal;
   const sessionKey =
     (typeof source.key === 'string' && source.key.trim()) ||
     (typeof payload.sessionKey === 'string' && payload.sessionKey.trim()) ||
     (typeof payload.key === 'string' && payload.key.trim()) ||
     '';
   const sessionId = sessionKey ? this.resolveSessionIdBySessionKey(sessionKey) : null;
+  const goalSnapshot = sessionId ? this.goalContinuationCoordinator.getSnapshot(sessionId) : null;
+  const waitingGoal = Boolean(goalSnapshot?.goalId && goalSnapshot.phase === GoalExecutionPhase.Waiting);
+  const liveGoal = waitingGoal || Boolean(goalSnapshot?.goalId && (
+    goalSnapshot.phase === GoalExecutionPhase.Running || goalSnapshot.phase === GoalExecutionPhase.Continuing ||
+    goalSnapshot.phase === GoalExecutionPhase.Retrying
+  ));
+  if (subtaskProjectionChanged) {
+    if (!sessionKey && payload.catalogChanged === true) {
+      this.scheduleGoalRecovery(this.gatewayClientGeneration);
+    } else {
+      const targets = new Set<string>();
+      if (sessionId) {
+        const activeGoal = isRecord(projectedGoal) && projectedGoal.status === SessionGoalStatus.Active;
+        // The native publisher may coalesce a Goal mutation into a later row update.
+        if (reason === 'goal' || activeGoal || (!hasProjectedGoal && liveGoal) || waitingGoal) targets.add(sessionId);
+      }
+      let hasParent = false;
+      let hasChild = /^agent:[^:]+:subagent:/i.test(sessionKey);
+      const ancestorKeys = [source.controlOwnerSessionKey, source.parentSessionKey, source.spawnedBy];
+      for (const ancestors of [payload.ancestorSessions, payload.ancestorSessionRefs]) {
+        if (!Array.isArray(ancestors)) continue;
+        for (const ancestor of ancestors) {
+          if (isRecord(ancestor) && typeof ancestor.sessionId === 'string' && ancestor.sessionId.trim()) {
+            ancestorKeys.push(ancestor.key);
+          }
+        }
+      }
+      for (const key of new Set(ancestorKeys)) {
+        if (typeof key !== 'string' || !key.trim()) continue;
+        hasChild = true;
+        const parentId = this.resolveSessionIdBySessionKey(key.trim());
+        if (!parentId) continue;
+        hasParent = true;
+        if (this.waitingGoalSessionIds.has(parentId)) targets.add(parentId);
+      }
+      // Native row projection can retire the key while delivering an update.
+      if ((!sessionKey && reason === 'update') ||
+          (!hasParent && (hasChild || (payload.catalogChanged === true && source === payload)))) {
+        for (const id of this.waitingGoalSessionIds) targets.add(id);
+      }
+      if (targets.size) this.scheduleGoalRecovery(this.gatewayClientGeneration, { sessionIds: [...targets] });
+    }
+  }
   const visibleChildDiscovered =
     !sessionId && typeof source.parentSessionKey === 'string' &&
     typeof payload.agentId === 'string' &&
@@ -645,7 +690,8 @@ export function handleSessionsChangedEvent(
     this.emit('taskChanged', visibleChildDiscovered ? { visibleChildDiscovered: true } : {});
   }
   if (!sessionKey) return;
-  if (reason === 'delete' || reason === 'reset' || reason === 'new') {
+  const changedIncarnation = reason === 'delete' || reason === 'reset' || reason === 'new';
+  if (changedIncarnation) {
     this.sessionExecApprovalGrants.clearSession(sessionKey);
     if (sessionId) {
       this.sessionActivityChecks.delete(sessionId);
@@ -655,7 +701,7 @@ export function handleSessionsChangedEvent(
   }
   if (!sessionId) return;
 
-  if (reason !== 'activity-summary') {
+  if (reason !== 'activity-summary' && (projectedGoal !== null || reason === 'goal' || changedIncarnation || liveGoal)) {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) {
         window.webContents.send(SessionGoalIpc.Changed, { sessionId });

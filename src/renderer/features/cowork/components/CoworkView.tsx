@@ -2750,7 +2750,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       composerSubmission?: ComposerSubmissionMetadata,
     ) => {
       if (currentSession.branchCreationPending || currentSession.external?.readOnly) return false;
-      if (goalPresence.sessionId !== currentSession.id || !goalPresence.ready) return false;
       if (!ensureOpenClawReadyForSubmit() || pendingStartRef.current?.cancelled) return false;
       const outboundPrompt = gatewayPrompt ?? prompt;
       const explicitPlugin = readAppInput(outboundPrompt) !== undefined;
@@ -2778,6 +2777,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       };
       const commandText = parseBrowserAnnotationPrompt(outboundPrompt)?.userText ?? outboundPrompt;
       const { command } = resolveSlashInput(commandText, slashOptions);
+      if ((command?.name === 'goal' || explicitPlugin) &&
+        (goalPresence.sessionId !== currentSession.id || !goalPresence.ready)) return false;
       const goalEdit = command?.name === 'goal' && isGoalEditCommand(commandText);
       const targetSessionKey = currentGatewaySessionKey;
       if (!targetSessionKey) return false;

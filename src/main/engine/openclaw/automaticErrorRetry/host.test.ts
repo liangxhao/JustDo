@@ -272,6 +272,48 @@ describe('automatic error retry host transport', () => {
     expect(f.agentCalls()).toHaveLength(1);
   });
 
+  it('returns a recoverable Goal terminal after releasing its claim without launching a technical run', async () => {
+    const f = fixture();
+    await f.arm();
+    Object.assign(f.native, {
+      goal: { id: 'goal', status: 'active' },
+      goalContinuation: { predecessor: {
+        runId: rootRunId, executionRunId: 'native-execution', goalId: 'goal', sessionId: nativeSessionId,
+        lifecycleRevision, executionSettled: true, retryableFailure: true,
+      } },
+    });
+    const claimGoalSuccessor = vi.fn(() => f.claims.claim(rootRunId, 'goal-successor'));
+    f.unclaimed.mockImplementation(claimGoalSuccessor);
+
+    f.host.observeSettled(sessionId, terminal());
+    await vi.waitFor(() => expect(f.unclaimed).toHaveBeenCalledExactlyOnceWith(terminal()));
+
+    expect(claimGoalSuccessor).toHaveReturnedWith(true);
+    expect(f.agentCalls()).toHaveLength(0);
+    expect(f.request.mock.calls.filter(([method]) => method === 'sessions.describe')).toHaveLength(2);
+    expect(f.beforeSuccessor).not.toHaveBeenCalled();
+    expect(f.beginSessionRun).not.toHaveBeenCalled();
+    expect(f.adoptTechnicalRun).not.toHaveBeenCalled();
+  });
+
+  it('keeps the technical retry when the recoverable terminal belongs to a different Goal', async () => {
+    const f = fixture();
+    await f.arm();
+    Object.assign(f.native, {
+      goal: { id: 'current-goal', status: 'active' },
+      goalContinuation: { predecessor: {
+        runId: rootRunId, executionRunId: rootRunId, goalId: 'previous-goal', sessionId: nativeSessionId,
+        lifecycleRevision, executionSettled: true, retryableFailure: true,
+      } },
+    });
+
+    f.host.observeSettled(sessionId, terminal());
+    await vi.waitFor(() => expect(f.confirmed).toHaveBeenCalledOnce());
+
+    expect(f.agentCalls()).toHaveLength(1);
+    expect(f.unclaimed).not.toHaveBeenCalled();
+  });
+
   it('installs the original interactive owner for the exact successor before native send', async () => {
     const f = fixture();
     const owner = { isCurrent: () => true, prepareSuccessor: vi.fn(), confirmSuccessor: vi.fn(), rejectSuccessor: vi.fn() };
@@ -280,6 +322,13 @@ describe('automatic error retry host transport', () => {
     f.host.acceptInitialRun(sessionId, {
       sessionKey, nativeSessionId, lifecycleRevision, clientGeneration: 1,
       clientTurnId: rootRunId, nativeRunId: physicalRoot,
+    });
+    Object.assign(f.native, {
+      goal: { id: 'goal', status: 'active' },
+      goalContinuation: { predecessor: {
+        runId: rootRunId, executionRunId: physicalRoot, goalId: 'goal', sessionId: nativeSessionId,
+        lifecycleRevision, executionSettled: true, retryableFailure: true,
+      } },
     });
     f.host.coordinator.observeSettled(terminal(physicalRoot));
     await vi.waitFor(() => expect(owner.confirmSuccessor).toHaveBeenCalledOnce());

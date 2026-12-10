@@ -34,13 +34,24 @@ import {
   RuntimeSessionSnapshot,
 } from './runtimeAdapterSupport';
 import { OPENCLAW_COMPACT_SESSION_ROW_MODE, parseSessionsListPageV2026_10_6 } from './wire/v2026_10_6';
+
+export interface GoalRecoveryOptions {
+  stopGoalsCreatedBeforeMs?: number;
+  sessionIds?: readonly string[];
+}
+
+export type GoalRecoverySessionBinding = Pick<ReturnType<CoworkStore['listSessions']>[number],
+  'nativeSessionKey' | 'external' | 'agentId'>;
+
 export interface RuntimeGoalOperationsContext {
   readonly gatewayClientGeneration: number;
   readonly runtimeSessionSnapshotGeneration: number;
   readonly appStartedAtMs: number;
   readonly store: CoworkStore;
   readonly gatewayClient: GatewayClientLike | null;
-  readonly getSessionKeysForSession: (sessionId: string) => string[];
+  readonly sessionIdBySessionKey: ReadonlyMap<string, string>;
+  readonly getSessionKeysForSession: (sessionId: string, session?: GoalRecoverySessionBinding | null,
+    capturedKeys?: readonly string[]) => string[];
   readonly goalContinuationCoordinator: GoalContinuationCoordinator;
   readonly goalMutationOperations: Map<string, RetainedSessionGoalMutation>;
   readonly mutateSessionGoal: (
@@ -75,6 +86,7 @@ export interface RuntimeGoalOperationsContext {
   ) => Promise<GoalFeedbackPreparationResult>;
   goalRecoveryGeneration: number | null;
   goalRecoveryRequested: boolean;
+  readonly goalRecoverySessionIds: Set<string>;
   goalRecoveryTimer: NodeJS.Timeout | null;
   readonly getRuntimeSessionSnapshot: (
     forceRefresh?: boolean,
@@ -82,7 +94,7 @@ export interface RuntimeGoalOperationsContext {
   ) => Promise<RuntimeSessionSnapshot>;
   readonly scheduleGoalRecovery: (
     generation: number,
-    options?: { stopGoalsCreatedBeforeMs?: number },
+    options?: GoalRecoveryOptions,
   ) => void;
   readonly runtimeRowString: (value: unknown) => string;
   readonly activeTurns: Map<string, SessionTurn>;
@@ -91,7 +103,7 @@ export interface RuntimeGoalOperationsContext {
   initialGatewayGoalRecoveryPending: boolean;
   readonly recoverActiveGoals: (
     generation: number,
-    options?: { stopGoalsCreatedBeforeMs?: number },
+    options?: GoalRecoveryOptions,
   ) => Promise<void>;
 }
 
@@ -542,7 +554,7 @@ export async function performCompletedGoalReplacement(
 const MIN_UNLISTED_SESSIONS_FOR_GOAL_RECOVERY_PAGE = 32;
 
 function hasEnoughUnlistedManagedSessions(
-  sessions: ReturnType<CoworkStore['listSessions']>,
+  sessions: ReadonlyArray<Pick<ReturnType<CoworkStore['listSessions']>[number], 'id' | 'agentId' | 'external'>>,
   listed: ReadonlyMap<string, unknown>,
 ): boolean {
   let unlisted = 0;
@@ -586,7 +598,7 @@ async function readGoalRecoveryNextPage(
 export async function recoverActiveGoals(
   this: RuntimeGoalOperationsContext,
   generation: number,
-  options: { stopGoalsCreatedBeforeMs?: number } = {},
+  options: GoalRecoveryOptions = {},
 ): Promise<void> {
   if (generation !== this.gatewayClientGeneration) return;
   options = {
@@ -595,7 +607,7 @@ export async function recoverActiveGoals(
       (this.initialGatewayGoalRecoveryPending ? this.appStartedAtMs : undefined),
   };
   if (this.goalRecoveryGeneration === generation) {
-    this.goalRecoveryRequested = true;
+    this.scheduleGoalRecovery(generation, options);
     return;
   }
   if (this.goalRecoveryTimer) {
@@ -603,14 +615,21 @@ export async function recoverActiveGoals(
     this.goalRecoveryTimer = null;
   }
   this.goalRecoveryGeneration = generation;
-  this.goalRecoveryRequested = false;
+  if (!options.sessionIds) {
+    this.goalRecoveryRequested = false;
+    this.goalRecoverySessionIds.clear();
+  }
   try {
-    const managedSessions = this.store.listSessions();
+    const managedSessions = options.sessionIds
+      ? options.sessionIds.map(id => this.store.getSession(id)).filter(session => session !== null)
+      : this.store.listSessions();
     const decisionEpochs = new Map(managedSessions.map(session => [
       session.id, this.goalContinuationCoordinator.getDecisionEpoch(session.id),
     ]));
     const snapshotGeneration = this.runtimeSessionSnapshotGeneration;
-    const runtimeSnapshot = await this.getRuntimeSessionSnapshot(true);
+    const runtimeSnapshot: RuntimeSessionSnapshot = options.sessionIds
+      ? { known: true, sessions: [], hasMore: true }
+      : await this.getRuntimeSessionSnapshot(true);
     if (generation !== this.gatewayClientGeneration || !this.gatewayClient) return;
     if (!runtimeSnapshot.known) {
       this.goalRecoveryGeneration = null;
@@ -625,6 +644,13 @@ export async function recoverActiveGoals(
     let nextOffset = runtimeSnapshot.nextOffset;
     let keysWithoutGoal: ReadonlyMap<string, boolean> | undefined;
     let hadInspectionFailure = false;
+    const capturedKeys = new Map<string, string[]>();
+    for (const [key, id] of this.sessionIdBySessionKey) {
+      if (!decisionEpochs.has(id)) continue;
+      const keys = capturedKeys.get(id);
+      if (keys) keys.push(key);
+      else capturedKeys.set(id, [key]);
+    }
     const runtimeRowsByKey = new Map(
       runtimeSnapshot.sessions
         .map(row => [this.runtimeRowString(row.key), row] as const)
@@ -635,8 +661,10 @@ export async function recoverActiveGoals(
       const decisionEpoch = decisionEpochs.get(session.id);
       if (this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch) continue;
       const managedKey = buildManagedSessionKey(session.id, session.agentId || DEFAULT_MANAGED_AGENT_ID);
+      const boundKey = session.historyBinding?.sessionKey || session.nativeSessionKey;
       const candidateKeys = [
-        ...this.getSessionKeysForSession(session.id),
+        ...(boundKey ? [boundKey] : []),
+        ...this.getSessionKeysForSession(session.id, session, capturedKeys.get(session.id) ?? []),
         managedKey,
         buildManagedSessionKey(session.id, DEFAULT_MANAGED_AGENT_ID),
       ];
@@ -647,16 +675,17 @@ export async function recoverActiveGoals(
         if (listedSession) {
           result = { session: listedSession };
         } else {
-          // A complete sessions.list response is authoritative. Only fall back to
-          // per-key inspection when the Gateway reports that the list was truncated.
+          // Scoped recovery uses point reads. A catalogue scan needs them only
+          // when the Gateway reports more rows than the first page returned.
           if (!runtimeSnapshot.hasMore) continue;
           const useNextPage = !session.external && candidateKey === managedKey;
           if (useNextPage && keysWithoutGoal?.get(candidateKey) && nextPageIsCurrent()) continue;
           try {
-            pointReadGeneration = this.runtimeSessionSnapshotGeneration;
-            const pending = client.request<typeof result>('sessions.describe', {
-              key: candidateKey,
-            });
+            const readPoint = () => {
+              pointReadGeneration = this.runtimeSessionSnapshotGeneration;
+              return client.request<typeof result>('sessions.describe', { key: candidateKey });
+            };
+            const pending = readPoint();
             if (useNextPage && nextOffset !== undefined && nextPageIsCurrent()) {
               const offset = nextOffset;
               nextOffset = undefined;
@@ -668,7 +697,17 @@ export async function recoverActiveGoals(
                 });
               }
             }
-            result = await pending;
+            result = await pending.catch(async error => {
+              const waiting = this.goalContinuationCoordinator.getSnapshot(session.id);
+              if (!options.sessionIds || waiting?.phase !== GoalExecutionPhase.Waiting ||
+                  waiting.waitingReason !== 'native-wake' || waiting.identityPending || !isClientCurrent() ||
+                  this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch) throw error;
+              // A native child may publish only one wake. Retry its exact read once.
+              await new Promise(resolve => setTimeout(resolve, 500));
+              if (!isClientCurrent() || this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch ||
+                  this.goalContinuationCoordinator.getSnapshot(session.id) !== waiting) return {};
+              return readPoint();
+            });
           } catch (error) {
             hadInspectionFailure = true;
             coworkLog('WARN', 'GoalContinuation', 'Failed to inspect a goal during recovery', {
@@ -680,19 +719,34 @@ export async function recoverActiveGoals(
         }
         if (!isClientCurrent()) return;
         if (this.goalContinuationCoordinator.getDecisionEpoch(session.id) !== decisionEpoch) break;
-        if (!result.session || !isRecord(result.session.goal)) continue;
-        if (result.session.goal.status !== SessionGoalStatus.Active) continue;
+        const observed = result.session;
+        if (!observed) continue;
+        const nativeSessionId = observed.sessionId;
+        const lifecycleRevision = observed.lifecycleRevision;
+        const canReusePointRead = pointReadGeneration === this.runtimeSessionSnapshotGeneration &&
+          observed.key === candidateKey &&
+          typeof nativeSessionId === 'string' && Boolean(nativeSessionId.trim()) &&
+          typeof lifecycleRevision === 'string' && Boolean(lifecycleRevision.trim());
+        if (!isRecord(observed.goal) || observed.goal.status !== SessionGoalStatus.Active) {
+          const goal = normalizeSessionGoal(observed.goal);
+          if (options.sessionIds && canReusePointRead && (observed.goal == null || goal) &&
+              !this.isSessionActive(session.id) && !this.manuallyStoppedSessions.has(session.id) &&
+              this.goalContinuationCoordinator.retireWaitingGoal(session.id, candidateKey, {
+                sessionId: nativeSessionId, lifecycleRevision,
+              }, decisionEpoch, goal)) break;
+          continue;
+        }
         const goalId =
-          typeof result.session.goal.id === 'string' ? result.session.goal.id.trim() : '';
+          typeof observed.goal.id === 'string' ? observed.goal.id.trim() : '';
         if (!goalId) continue;
-        const continuationTurns = normalizeSessionGoal(result.session.goal)?.continuationTurns ?? 0;
-        const sessionKey = result.session.key?.trim() || candidateKey;
+        const continuationTurns = normalizeSessionGoal(observed.goal)?.continuationTurns ?? 0;
+        const sessionKey = observed.key?.trim() || candidateKey;
         this.rememberSessionKey(session.id, sessionKey);
         const manuallyStopped = this.manuallyStoppedSessions.has(session.id);
         const activeTurn = this.activeTurns.get(session.id);
         if (activeTurn?.stopRequested || (this.isSessionActive(session.id) && !activeTurn)) break;
         const persistedExecution = this.store.getGoalExecutionSnapshot?.(session.id) ?? null;
-        const goalCreatedAt = result.session.goal.createdAt;
+        const goalCreatedAt = observed.goal.createdAt;
         let staleUnboundExecution: GoalExecutionSnapshot | undefined;
         if (
           persistedExecution &&
@@ -716,10 +770,17 @@ export async function recoverActiveGoals(
           }
         }
         if (manuallyStopped && !staleUnboundExecution) break;
-        const runtimeRow = runtimeRowsByKey.get(sessionKey);
+        const runtimeRow = runtimeRowsByKey.get(sessionKey) ?? (canReusePointRead ? observed : undefined);
         if (activeTurn || runtimeRow?.hasActiveRun === true) {
           if (staleUnboundExecution) break;
-          const runId = activeTurn ? activeTurn.runId : this.runtimeRowString(runtimeRow?.runId);
+          let runId = activeTurn?.runId ?? this.runtimeRowString(runtimeRow?.runId);
+          if (!activeTurn && options.sessionIds) {
+            // Active work may only be queued or releasing a writer.
+            const activeRunIds = runtimeRow?.activeRunIds;
+            if (runtimeRow?.status !== 'running' || !Array.isArray(activeRunIds) || activeRunIds.length !== 1) break;
+            runId = this.runtimeRowString(activeRunIds[0]);
+            if (!runId) break;
+          }
           this.goalIdsActivatedThisApp.add(`${session.id}:${goalId}`);
           const current = this.goalContinuationCoordinator.getSnapshot(session.id);
           if (current?.phase !== GoalExecutionPhase.Running || current.runId !== runId) {
@@ -751,11 +812,6 @@ export async function recoverActiveGoals(
         }
         // Child activity and idle rows cannot establish a settled main run or
         // authorize a new one. Read the native continuation owner and receipt.
-        const observed = result.session;
-        const canReusePointRead = pointReadGeneration === this.runtimeSessionSnapshotGeneration &&
-          observed.key === candidateKey &&
-          typeof observed.sessionId === 'string' && Boolean(observed.sessionId.trim()) &&
-          typeof observed.lifecycleRevision === 'string' && Boolean(observed.lifecycleRevision.trim());
         const source = staleUnboundExecution ? this.store.getSession(session.id) : null;
         const binding = goalMutationBinding(source);
         const describeGeneration = this.runtimeSessionSnapshotGeneration;
@@ -804,17 +860,19 @@ export async function recoverActiveGoals(
       }
     }
     if (!isClientCurrent()) return;
-    if (hadInspectionFailure) {
+    if (hadInspectionFailure && !options.sessionIds) {
       this.goalRecoveryGeneration = null;
       this.scheduleGoalRecovery(generation, options);
-    } else if (options.stopGoalsCreatedBeforeMs !== undefined) {
+    } else if (!options.sessionIds && options.stopGoalsCreatedBeforeMs !== undefined) {
       this.initialGatewayGoalRecoveryPending = false;
       this.goalSessionsActivatingThisApp.clear();
     }
   } catch (error) {
     if (generation === this.gatewayClientGeneration) {
-      this.goalRecoveryGeneration = null;
-      this.scheduleGoalRecovery(generation, options);
+      if (!options.sessionIds) {
+        this.goalRecoveryGeneration = null;
+        this.scheduleGoalRecovery(generation, options);
+      }
       coworkLog('WARN', 'GoalContinuation', 'Failed to recover active goals after reconnect', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -824,8 +882,11 @@ export async function recoverActiveGoals(
     // inspected again within the same connection generation.
     if (this.goalRecoveryGeneration === generation) {
       this.goalRecoveryGeneration = null;
-      if (this.goalRecoveryRequested && generation === this.gatewayClientGeneration) {
-        this.scheduleGoalRecovery(generation, options);
+      if (generation === this.gatewayClientGeneration) {
+        this.scheduleGoalRecovery(generation, {
+          stopGoalsCreatedBeforeMs: options.stopGoalsCreatedBeforeMs,
+          sessionIds: this.goalRecoveryRequested ? undefined : [...this.goalRecoverySessionIds],
+        });
       }
     }
   }
@@ -834,14 +895,30 @@ export async function recoverActiveGoals(
 export function scheduleGoalRecovery(
   this: RuntimeGoalOperationsContext,
   generation: number,
-  options: { stopGoalsCreatedBeforeMs?: number } = {},
+  options: GoalRecoveryOptions = {},
 ): void {
   if (generation !== this.gatewayClientGeneration) return;
-  this.goalRecoveryRequested = true;
-  if (this.goalRecoveryTimer) return;
+  if (options.sessionIds) {
+    if (!options.sessionIds.length) return;
+    if (!this.goalRecoveryRequested) {
+      for (const id of options.sessionIds) this.goalRecoverySessionIds.add(id);
+    }
+  } else {
+    this.goalRecoveryRequested = true;
+    this.goalRecoverySessionIds.clear();
+  }
+  if (this.goalRecoveryTimer || this.goalRecoveryGeneration === generation) return;
   this.goalRecoveryTimer = setTimeout(() => {
     this.goalRecoveryTimer = null;
-    void this.recoverActiveGoals(generation, options);
+    const sessionIds = this.goalRecoveryRequested ? undefined : [...this.goalRecoverySessionIds];
+    this.goalRecoveryRequested = false;
+    this.goalRecoverySessionIds.clear();
+    void this.recoverActiveGoals(generation, {
+      ...(options.stopGoalsCreatedBeforeMs === undefined ? {} : {
+        stopGoalsCreatedBeforeMs: options.stopGoalsCreatedBeforeMs,
+      }),
+      ...(sessionIds ? { sessionIds } : {}),
+    });
   }, 2_000);
 }
 
@@ -850,4 +927,5 @@ export function cancelGoalRecovery(this: RuntimeGoalOperationsContext): void {
   this.goalRecoveryTimer = null;
   this.goalRecoveryGeneration = null;
   this.goalRecoveryRequested = false;
+  this.goalRecoverySessionIds.clear();
 }

@@ -33,7 +33,7 @@
 | [028](028-reasoning-completions-streaming.cjs) | 缺陷。补足 Completions 推理及正文的流和回放归属。 | 新版已有原生 thinking/text 分轨和旧 `function_call` 规整。仍需处理跨片段标签、临时正文纠正和带工具的重连快照。 |
 | [029](029-tool-call-format-recovery.cjs) | 接点。对确认零派发的错误批次进行有界纠错。 | 新版能识别部分无执行结果的错误并发出诊断。Completions 解析异常仍可能失去类型证明，原生末态兜底只恢复一次。产品需要整批零派发及同轮额度。 |
 | [030](030-mcp-app-session-workspace.cjs) | 缺陷。手动开启 MCP App 使用当前会话工作区。 | 手动 prepare 识别 `spawnedWorkspaceDir` 和助手默认目录，漏用普通聊天确认后的 `spawnedCwd`。开放参数没有当前目录。历史重建走另一条原生路径。 |
-| [031](031-goal-continuation-admission.cjs) | 接点。按精确前驱原子接收 Goal 后续。 | 原生已检查队列、当前运行和待还工作。产品控制入口还依赖关闭原生自动继续、精确前驱与物理会话的 CAS 以及接纳回执。 |
+| [031](031-goal-continuation-admission.cjs) | 接点。按精确前驱原子接收 Goal 后续。 | 条件请求在 `agent` 协议校验器校验组合字段，原生已有会话约束负责后端授权。最终接纳按请求者会话的原生索引核对持久子任务，保持实时交接、会话身份和累计额度的原子写入。可恢复失败同事务保留 active Goal 及精确前驱。准入和写入使用原生输入所有权、Gateway 工作准入和已保留运行权限的撤销信号。 |
 | [032](032-run-progress-observations.cjs) | 接点。实时及有界快照展示请求活动和长参数。 | 目标已有 idle 与诊断计数，原生订阅及快照仍缺长参数片段和同一运行的请求活动。限流和合并算法已在 JustDo。 |
 | [033](033-windows-plugin-directory-publication.cjs) | 缺陷。Windows 插件发布处理临时 rename 失败。 | 锁定的 fs-safe 缺少核对 source/stage/backup 身份的有界恢复。恢复算法已在 JustDo，保留原生发布事务接点。 |
 | [034](034-commentary-block-ownership.cjs) | 缺陷。普通消息的工具前说明在实时与快照中一致。 | 原生按签名块处理，快照会跳过空块，导致同一消息无法正确累积或撤回。上游 Responses 逐项归属继续适用。 |
@@ -78,6 +78,8 @@ v2026.12.6 的核心 Agent 数据库关闭和共享状态库关闭会先把该�
 可直接核对通用 WAL 的读、关闭、写入并发及 timeout 恢复行为。[SQLite 对照探针](../../test/openclaw/probe-sqlite-retirement.mjs)
 
 ### 其他具体故障证据
+
+- 031 自动后续进入原生 `prepareAgentRunDispatch` 时，`retainAgentTurnOperatorRun` 返回的权限对象通过 `signal` 表达撤销。旧接点调用了该对象上不存在的方法，后续在写入前失败。回归通过打补丁后的入口执行本次接纳和 worker 写入守卫，验证正常接受及撤销后无写入、无接纳回执。[Goal 接纳回归](../../../tests/openclaw/patches/v2026.12.6/goal-continuation-admission.test.ts)
 
 - 024 在 Windows 复制夹具中验证了普通目录和外部 junction 恢复后的目标更新差异。
 - 029 对实际 v2026.12.6 Completions 传输输入相同的完整错误批次。原包和补丁均确认零个工具事件，只有补丁提供可供运行时策略消费的完整证明，并实际得到三次纠错后终止。该对照覆盖传输和纠错策略。

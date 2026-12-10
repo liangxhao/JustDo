@@ -345,6 +345,27 @@ export class GoalContinuationCoordinator {
     );
   }
 
+  retireWaitingGoal(
+    sessionId: string,
+    sessionKey: string,
+    target: { sessionId: string; lifecycleRevision: string },
+    decisionEpoch: number | undefined,
+    goal: SessionGoal | null,
+  ): boolean {
+    const waiting = this.snapshots.get(sessionId);
+    const retained = this.continuationTargets.get(sessionId);
+    if (!waiting?.goalId || waiting.phase !== GoalExecutionPhase.Waiting || waiting.identityPending ||
+        this.stoppedSessionIds.has(sessionId) || this.dispatchLanes.has(sessionId) ||
+        this.getDecisionEpoch(sessionId) !== decisionEpoch || !retained || retained.sessionKey !== sessionKey ||
+        waiting.runId !== retained.runId || this.latestRunIds.get(sessionId) !== retained.runId ||
+        (retained.goalId && retained.goalId !== waiting.goalId) ||
+        retained.target.sessionId !== target.sessionId ||
+        retained.target.lifecycleRevision !== target.lifecycleRevision ||
+        (goal && (goal.status === SessionGoalStatus.Active || goal.id !== waiting.goalId))) return false;
+    this.synchronizeGoal(sessionId, goal);
+    return true;
+  }
+
   /** Restore only authenticated native settlement, never a sessions.list idle projection. */
   async reconcileNativeObservation(
     sessionId: string,
@@ -373,7 +394,6 @@ export class GoalContinuationCoordinator {
     const predecessorRunId = predecessor?.runId;
     const hasExactSettlement = describedSession?.key === sessionKey &&
       describedGoal?.id === goal.id && describedGoal.status === goal.status &&
-      observation?.continuationTurns === describedGoal.continuationTurns &&
       typeof nativeSessionId === 'string' && Boolean(nativeSessionId.trim()) &&
       typeof lifecycleRevision === 'string' && Boolean(lifecycleRevision.trim()) &&
       predecessor?.sessionId === nativeSessionId &&
@@ -403,6 +423,10 @@ export class GoalContinuationCoordinator {
       continuationCount: goal.continuationTurns, updatedAt: this.now(),
     });
     if (!hasExactSettlement) return;
+    if (predecessor.retryableFailure === true) {
+      this.rememberProcessedTerminalRun(predecessorRunId as string);
+      this.failedPredecessorRuns.add(predecessorRunId as string);
+    }
     const target: GoalSessionTarget = {
       sessionId: nativeSessionId as string, lifecycleRevision: lifecycleRevision as string,
     };
@@ -674,8 +698,6 @@ export class GoalContinuationCoordinator {
 
   async continue(sessionId: string, sessionKey: string): Promise<GoalExecutionSnapshot> {
     this.sessionKeys.set(sessionId, sessionKey);
-    const generation = this.generation;
-    const stopGeneration = this.stopGenerations.get(sessionId) ?? 0;
     if (!isManagedGoalSessionKey(sessionKey)) {
       throw new Error('Goal continuation is only available for managed JustDo sessions');
     }
@@ -690,8 +712,8 @@ export class GoalContinuationCoordinator {
     const decision = this.beginDecision(sessionId)!;
     try {
       const goal = await this.readGoal(sessionKey, decision, true);
-      if (generation !== this.generation) throw new Error('OpenClaw Gateway connection changed');
-      if ((this.stopGenerations.get(sessionId) ?? 0) !== stopGeneration) {
+      if (decision.generation !== this.generation) throw new Error('OpenClaw Gateway connection changed');
+      if ((this.stopGenerations.get(sessionId) ?? 0) !== decision.stopGeneration) {
         throw new Error('Goal execution was stopped');
       }
       if (!this.isCurrentDecision(sessionId, decision, true)) {
@@ -705,26 +727,10 @@ export class GoalContinuationCoordinator {
       this.cancelRetry(sessionId, true);
       this.retryTargets.delete(sessionId);
       try {
-        await this.dispatchContinuation(
-          sessionId,
-          sessionKey,
-          goal,
-          generation,
-          stopGeneration,
-          false,
-          undefined,
-          decision,
-        );
+        await this.dispatchContinuation(sessionId, sessionKey, goal, decision, false);
         if (!this.snapshots.has(sessionId)) throw new Error('Goal execution was stopped');
       } catch (error) {
-        if (
-          !this.isCurrentDecision(sessionId, decision) ||
-          generation !== this.generation ||
-          (this.stopGenerations.get(sessionId) ?? 0) !== stopGeneration ||
-          this.stoppedSessionIds.has(sessionId)
-        ) {
-          throw error;
-        }
+        if (!this.isCurrentDecision(sessionId, decision)) throw error;
         this.scheduleRetry(sessionId, sessionKey, goal.id, error);
       }
       return this.snapshots.get(sessionId)!;
@@ -808,14 +814,15 @@ export class GoalContinuationCoordinator {
     if (latestRunId && latestRunId !== event.runId) return;
     if (!latestRunId) this.latestRunIds.set(sessionId, event.runId);
     const operatorStopped = event.aborted === true && (event.stopReason === 'rpc' || event.stopReason === 'stop');
-    if (!operatorStopped && (event.aborted || event.phase === 'error')) this.failedPredecessorRuns.add(event.runId);
+    const failed = event.phase === 'error' || event.aborted === true || event.stopReason === 'timeout' ||
+      event.status === 'timeout' || event.status === 'timed_out' || event.timeoutPhase !== undefined;
+    if (!operatorStopped && failed) this.failedPredecessorRuns.add(event.runId);
     let terminalTarget = event.sessionId
       ? knownTarget?.sessionId === event.sessionId ? knownTarget : { sessionId: event.sessionId }
       : knownTarget ?? this.sessionTargets.get(event.sessionKey);
 
     const current = this.snapshots.get(sessionId);
     const generation = this.generation;
-    const sessionGeneration = this.stopGenerations.get(sessionId) ?? 0;
     if (this.stoppedSessionIds.has(sessionId)) {
       // Stop is a session-level latch and only Continue may clear it. Keep its
       // snapshot attached to a replacement active Goal so the renderer does
@@ -903,7 +910,7 @@ export class GoalContinuationCoordinator {
       });
       return;
     }
-    if (event.aborted || event.phase === 'error') {
+    if (failed) {
       const decision = this.beginDecision(sessionId);
       if (!decision) {
         this.scheduleRetry(sessionId, event.sessionKey, current?.goalId,
@@ -965,16 +972,10 @@ export class GoalContinuationCoordinator {
     }
 
     const decision = this.beginDecision(sessionId)!;
+    let retryGoalId = current?.goalId;
     try {
-      let goal = await this.readGoal(event.sessionKey, decision);
-      if (
-        !this.isCurrentDecision(sessionId, decision) ||
-        generation !== this.generation ||
-        (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration ||
-        this.stoppedSessionIds.has(sessionId)
-      ) {
-        return;
-      }
+      const goal = await this.readGoal(event.sessionKey, decision);
+      if (!this.isCurrentDecision(sessionId, decision)) return;
       if (!goal || goal.status !== SessionGoalStatus.Active) {
         this.cancelRetry(sessionId, true);
         this.publishGoalState(sessionId, goal, current?.continuationCount ?? 0);
@@ -996,71 +997,19 @@ export class GoalContinuationCoordinator {
           sessionKey: event.sessionKey, runId: event.runId, target: terminalTarget, goalId: goal.id,
         });
       }
-      const goalId = goal.id;
+      retryGoalId = goal.id;
       this.publish({
         sessionId,
-        goalId,
+        goalId: goal.id,
         phase: GoalExecutionPhase.Continuing,
         continuationCount: goal.continuationTurns,
         updatedAt: this.now(),
       });
       await this.dependencies.waitBeforeAutomaticContinuation?.();
-      if (
-        !this.isCurrentDecision(sessionId, decision) ||
-        generation !== this.generation ||
-        (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration ||
-        this.stoppedSessionIds.has(sessionId) ||
-        (this.latestRunIds.has(sessionId) && this.latestRunIds.get(sessionId) !== event.runId)
-      ) {
-        return;
-      }
-      goal = await this.readGoal(event.sessionKey, decision);
-      if (
-        !this.isCurrentDecision(sessionId, decision) ||
-        generation !== this.generation ||
-        (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration ||
-        this.stoppedSessionIds.has(sessionId) ||
-        (this.latestRunIds.has(sessionId) && this.latestRunIds.get(sessionId) !== event.runId)
-      ) {
-        return;
-      }
-      if (!goal || goal.status !== SessionGoalStatus.Active) {
-        this.publishGoalState(sessionId, goal, 0);
-        return;
-      }
-      if (goal.id !== goalId) {
-        this.stopForGoalChange(sessionId, goal);
-        return;
-      }
-      try {
-        await this.dispatchContinuation(
-          sessionId,
-          event.sessionKey,
-          goal,
-          generation,
-          sessionGeneration,
-          true,
-          terminalTarget,
-          decision,
-        );
-      } catch (error) {
-        if (
-          this.isCurrentDecision(sessionId, decision) &&
-          generation === this.generation &&
-          (this.stopGenerations.get(sessionId) ?? 0) === sessionGeneration &&
-          !this.stoppedSessionIds.has(sessionId)
-        ) {
-          this.scheduleRetry(sessionId, event.sessionKey, goal.id, error, terminalTarget);
-        }
-      }
+      await this.dispatchContinuation(sessionId, event.sessionKey, goal, decision, true, terminalTarget);
     } catch (error) {
-      if (
-        this.isCurrentDecision(sessionId, decision) &&
-        generation === this.generation &&
-        (this.stopGenerations.get(sessionId) ?? 0) === sessionGeneration &&
-        !this.stoppedSessionIds.has(sessionId)
-      ) {
-        this.scheduleRetry(sessionId, event.sessionKey, current?.goalId, error, terminalTarget);
+      if (this.isCurrentDecision(sessionId, decision)) {
+        this.scheduleRetry(sessionId, event.sessionKey, retryGoalId, error, terminalTarget);
       }
     } finally {
       this.finishDecision(sessionId, decision);
@@ -1143,26 +1092,17 @@ export class GoalContinuationCoordinator {
     sessionId: string,
     sessionKey: string,
     goal: SessionGoal,
-    generation: number,
-    sessionGeneration: number,
-    enforceMaxContinuationTurns = true,
+    decision: GoalDecision,
+    enforceMaxContinuationTurns: boolean,
     expectedTarget?: GoalSessionTarget,
-    decision?: GoalDecision,
   ): Promise<void> {
-    if (!decision || !this.isCurrentDecision(sessionId, decision)) return;
+    if (!this.isCurrentDecision(sessionId, decision)) return;
     this.finishPendingRejection(sessionId);
     if (!this.isCurrentDecision(sessionId, decision)) return;
-    if (
-      generation !== this.generation ||
-      (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration
-    ) {
-      throw new Error('OpenClaw Gateway connection changed');
-    }
     const client = this.dependencies.getClient();
     if (!client) throw new Error('OpenClaw Gateway is not connected');
     const current = this.snapshots.get(sessionId);
     let continuationCount = goal.continuationTurns;
-    const maxContinuationTurns = Math.max(0, Math.floor(this.dependencies.getMaxContinuationTurns()));
     if (current?.phase !== GoalExecutionPhase.Continuing ||
       current.goalId !== goal.id || current.continuationCount !== continuationCount) {
       this.publish({
@@ -1175,7 +1115,6 @@ export class GoalContinuationCoordinator {
     }
 
     const target = this.sessionTargets.get(sessionKey);
-    const previousRunId = this.latestRunIds.get(sessionId);
     if (!target) throw new Error('Goal session identity is unavailable');
     if (!this.matchesTarget(target, expectedTarget)) {
       this.stop(sessionId);
@@ -1186,10 +1125,7 @@ export class GoalContinuationCoordinator {
     await this.dependencies.prepareSessionForContinuation?.(sessionId);
     if (!this.isCurrentDecision(sessionId, decision)) return;
     const preparedGoal = await this.readGoal(sessionKey, decision);
-    if (!this.isCurrentDecision(sessionId, decision) ||
-      this.latestRunIds.get(sessionId) !== previousRunId) {
-      return;
-    }
+    if (!this.isCurrentDecision(sessionId, decision)) return;
     const preparedTarget = this.sessionTargets.get(sessionKey);
     if (!preparedGoal || preparedGoal.status !== SessionGoalStatus.Active) {
       this.publishGoalState(sessionId, preparedGoal, current?.continuationCount ?? 0);
@@ -1222,6 +1158,7 @@ export class GoalContinuationCoordinator {
       return;
     }
     continuationCount = preparedGoal.continuationTurns;
+    const maxContinuationTurns = Math.max(0, Math.floor(this.dependencies.getMaxContinuationTurns()));
     if (enforceMaxContinuationTurns && predecessorRunId) {
       this.continuationTargets.set(sessionId, {
         sessionKey, runId: predecessorRunId, target, goalId: preparedGoal.id,
@@ -1238,7 +1175,7 @@ export class GoalContinuationCoordinator {
       this.continuationRuns.delete(runId);
       // Restore identity before the host cleanup, which can itself fail. Never
       // replace a newer run or repopulate a cleared connection's state.
-      if (generation === this.generation && this.latestRunIds.get(sessionId) === runId) {
+      if (decision.generation === this.generation && this.latestRunIds.get(sessionId) === runId) {
         decision.runId = predecessorRunId;
         if (predecessorRunId) this.latestRunIds.set(sessionId, predecessorRunId);
         else this.latestRunIds.delete(sessionId);
@@ -1308,12 +1245,7 @@ export class GoalContinuationCoordinator {
         if (this.isCurrentDecision(sessionId, decision)) throw error;
         return;
       }
-      if (
-        !this.isCurrentDecision(sessionId, decision) ||
-        generation !== this.generation ||
-        this.latestRunIds.get(sessionId) !== runId ||
-        this.processedTerminalRuns.has(runId)
-      ) {
+      if (!this.isCurrentDecision(sessionId, decision) || this.processedTerminalRuns.has(runId)) {
         return;
       }
       const deferredReason = readContinuationDeferredReason(error);
@@ -1354,28 +1286,20 @@ export class GoalContinuationCoordinator {
       // A sent request can execute before its ACK is lost. Preserve custody and
       // reconcile this exact run; a new idempotency key could repeat side effects.
       this.cancelRetry(sessionId, false);
-      if (!this.stoppedSessionIds.has(sessionId)) {
-        this.publish({
-          sessionId,
-          goalId: goal.id,
-          phase: GoalExecutionPhase.Running,
-          runId,
-          continuationCount,
-          updatedAt: this.now(),
-          identityPending: true,
-          error: errorSummary(error),
-        });
-      }
+      this.publish({
+        sessionId,
+        goalId: goal.id,
+        phase: GoalExecutionPhase.Running,
+        runId,
+        continuationCount,
+        updatedAt: this.now(),
+        identityPending: true,
+        error: errorSummary(error),
+      });
       this.dependencies.onRunUnknown(sessionId, runId);
       return;
     }
-    if (
-      !this.isCurrentDecision(sessionId, decision) ||
-      generation !== this.generation ||
-      this.stoppedSessionIds.has(sessionId) ||
-      this.latestRunIds.get(sessionId) !== runId ||
-      this.processedTerminalRuns.has(runId)
-    ) {
+    if (!this.isCurrentDecision(sessionId, decision) || this.processedTerminalRuns.has(runId)) {
       return;
     }
     this.dependencies.onRunConfirmed(sessionId, runId);
@@ -1455,7 +1379,6 @@ export class GoalContinuationCoordinator {
   ): Promise<void> {
     if (generation !== this.generation || this.stoppedSessionIds.has(sessionId) ||
       this.latestRunIds.get(sessionId) !== predecessorRunId) return;
-    const sessionGeneration = this.stopGenerations.get(sessionId) ?? 0;
     if (this.dispatchLanes.has(sessionId)) {
       this.scheduleRetry(
         sessionId,
@@ -1470,14 +1393,7 @@ export class GoalContinuationCoordinator {
     let retryGoalId = expectedGoalId;
     try {
       const goal = await this.readGoal(sessionKey, decision);
-      if (
-        !this.isCurrentDecision(sessionId, decision) ||
-        generation !== this.generation ||
-        (this.stopGenerations.get(sessionId) ?? 0) !== sessionGeneration ||
-        this.stoppedSessionIds.has(sessionId)
-      ) {
-        return;
-      }
+      if (!this.isCurrentDecision(sessionId, decision)) return;
       if (!goal || goal.status !== SessionGoalStatus.Active) {
         this.cancelRetry(sessionId, true);
         this.publishGoalState(sessionId, goal, this.snapshots.get(sessionId)?.continuationCount ?? 0);
@@ -1495,23 +1411,9 @@ export class GoalContinuationCoordinator {
         return;
       }
       retryGoalId = goal.id;
-      await this.dispatchContinuation(
-        sessionId,
-        sessionKey,
-        goal,
-        generation,
-        sessionGeneration,
-        true,
-        expectedTarget,
-        decision,
-      );
+      await this.dispatchContinuation(sessionId, sessionKey, goal, decision, true, expectedTarget);
     } catch (error) {
-      if (
-        this.isCurrentDecision(sessionId, decision) &&
-        generation === this.generation &&
-        (this.stopGenerations.get(sessionId) ?? 0) === sessionGeneration &&
-        !this.stoppedSessionIds.has(sessionId)
-      ) {
+      if (this.isCurrentDecision(sessionId, decision)) {
         this.scheduleRetry(sessionId, sessionKey, retryGoalId, error, expectedTarget);
       }
     } finally {

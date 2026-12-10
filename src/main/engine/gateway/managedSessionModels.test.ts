@@ -39,7 +39,10 @@ function harness(persisted: string, selected: string, routes = ['p/default', 'p/
       selectedRef = params!.model!;
       const resolved = identity(selectedRef);
       return { key, entry: {
-        sessionId, providerOverride: resolved.modelProvider, modelOverride: resolved.model,
+        sessionId,
+        ...(selectedRef === routes[0] ? { modelOverrideSource: 'default' } : {
+          providerOverride: resolved.modelProvider, modelOverride: resolved.model, modelOverrideSource: 'user',
+        }),
       }, resolved };
     }
     throw new Error(`Unexpected method: ${method}`);
@@ -129,7 +132,7 @@ describe('prepared managed session model reconciliation', () => {
     h.request.mockImplementation(async (method, params) => method === 'sessions.patch'
       ? {
           key,
-          entry: { sessionId, providerOverride: provider, modelOverride: model },
+          entry: { sessionId, providerOverride: provider, modelOverride: model, modelOverrideSource: 'user' },
           resolved: { provider, model },
         }
       : original(method, params));
@@ -207,8 +210,8 @@ describe('prepared managed session model reconciliation', () => {
 
   it.each([
     { key: 'wrong-key' },
-    { entry: { sessionId: 'replacement', providerOverride: 'p', modelOverride: 'default' } },
-    { entry: { sessionId, providerOverride: 'p', modelOverride: 'different' } },
+    { entry: { sessionId: 'replacement', modelOverrideSource: 'default' } },
+    { entry: { sessionId, providerOverride: 'p', modelOverride: 'different', modelOverrideSource: 'user' } },
     { resolved: identity('p/different') },
   ])('rejects unverified patch receipts instead of persisting their model: %j', async replacement => {
     const h = harness('removed/old', 'removed/old');

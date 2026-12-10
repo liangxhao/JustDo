@@ -235,7 +235,6 @@
       "sourceVerified": true,
       "targets": [
         "dist/agent-command-CECqu_GB.mjs",
-        "dist/agent-request-preflight-D9KulH8H.mjs",
         "dist/agent-runner-run-CT09X9Lb.mjs",
         "dist/agent-turn-service-CDGbw1rS.mjs",
         "dist/embedded-agent-B47UGHMf.mjs",
@@ -372,10 +371,6 @@
     {
       "file": "dist/agent-events-CKgAR_Cj.mjs",
       "sha256": "13b05e08706e331e71eeeb941aa326eca33f352b47c1e63182b9235542e7d608"
-    },
-    {
-      "file": "dist/agent-request-preflight-D9KulH8H.mjs",
-      "sha256": "a14d370e63c0eb04979bc2a1ae99c3c1ba97ecaf2420a820c16ce858cd8bf7c6"
     },
     {
       "file": "dist/agent-runner-run-CT09X9Lb.mjs",

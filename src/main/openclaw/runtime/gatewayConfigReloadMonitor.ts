@@ -116,6 +116,7 @@ export class GatewayConfigReloadMonitor {
   private lastGatewayReadyGeneration = 0;
   private lastGatewayExitGeneration = 0;
   private gatewayRestartPending = false;
+  private gatewayReadyConfirmedByProbe = false;
   private readonly records: ReloadRecord[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -140,7 +141,30 @@ export class GatewayConfigReloadMonitor {
 
   observeGatewayExit(): void {
     this.gatewayRestartPending = false;
+    this.gatewayReadyConfirmedByProbe = false;
     this.lastGatewayExitGeneration = ++this.gatewayLifecycleGeneration;
+    this.notify();
+  }
+
+  confirmGatewayReadyFromProbe(generationBeforeStart: number): boolean {
+    if (this.gatewayRestartPending || this.lastGatewayExitGeneration > generationBeforeStart)
+      return false;
+    if (this.lastGatewayReadyGeneration <= generationBeforeStart) {
+      this.gatewayReadyConfirmedByProbe = true;
+      this.recordGatewayReady();
+    }
+    return true;
+  }
+
+  private recordGatewayReady(): void {
+    this.gatewayRestartPending = false;
+    this.configGenerationAtReady = this.generation;
+    this.lastGatewayReadyGeneration = ++this.gatewayLifecycleGeneration;
+    for (const record of this.records) {
+      if (!record.outcome && record.restartAccepted) {
+        record.outcome = 'applied';
+      }
+    }
     this.notify();
   }
 
@@ -182,20 +206,13 @@ export class GatewayConfigReloadMonitor {
 
     if (GATEWAY_RESTART_LINE_PATTERN.test(line)) {
       this.gatewayRestartPending = true;
+      this.gatewayReadyConfirmedByProbe = false;
       this.notify();
       return;
     }
 
     if (GATEWAY_READY_LINE_PATTERN.test(line)) {
-      this.gatewayRestartPending = false;
-      this.configGenerationAtReady = this.generation;
-      this.lastGatewayReadyGeneration = ++this.gatewayLifecycleGeneration;
-      for (const record of this.records) {
-        if (!record.outcome && record.restartAccepted) {
-          record.outcome = 'applied';
-        }
-      }
-      this.notify();
+      if (!this.gatewayReadyConfirmedByProbe) this.recordGatewayReady();
       return;
     }
 

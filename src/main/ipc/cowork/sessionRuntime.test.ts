@@ -259,9 +259,10 @@ describe('queryGatewaySession', () => {
     } }));
     let generation = 1;
     let client = { request };
+    const getSession = vi.fn(() => source);
     const runtime = { getGatewayClient: () => client, getGatewayClientGeneration: () => generation,
-      getSessionKeysForSession: () => [source.nativeSessionKey] };
-    return { request, dependencies: { getCoworkStore: () => ({ getSession: () => source }) as never,
+      getSessionKeysForSession: (_id: string, candidate = getSession()) => [candidate.nativeSessionKey] };
+    return { request, getSession, dependencies: { getCoworkStore: () => ({ getSession }) as never,
       getRuntime: () => runtime as never },
       changeGeneration: () => { generation += 1; }, changeClient: () => { client = { request: vi.fn() }; },
       changeSource: () => { source = { ...source, nativeSessionKey: 'agent:main:changed' }; } };
@@ -277,6 +278,7 @@ describe('queryGatewaySession', () => {
     expect(f.request).toHaveBeenCalledExactlyOnceWith('sessions.describe', {
       key: 'agent:main:justdo:session-1', agentId: 'main',
     });
+    expect(f.getSession).toHaveBeenCalledTimes(2);
   });
 
   it.each([

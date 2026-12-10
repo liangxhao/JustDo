@@ -66,7 +66,7 @@ const key = 'agent:main:justdo:session-1';
 const selectedReceipt = (model = 'chosen', sessionId = 'native-1') => ({
   key, sessionId,
   entry: { sessionId, permissionMode: 'full', sessionRoot: process.cwd(),
-    providerOverride: 'p', modelOverride: model },
+    providerOverride: 'p', modelOverride: model, modelOverrideSource: 'user' },
   resolved: { modelProvider: 'p', model },
 });
 
@@ -89,6 +89,11 @@ test.each([
   { key: 'replacement-key' },
   { entry: { ...selectedReceipt().entry, sessionId: 'replacement' } },
   { entry: { ...selectedReceipt().entry, modelOverride: 'old' } },
+  { entry: { ...selectedReceipt().entry, modelOverrideSource: 'auto' } },
+  { entry: { ...selectedReceipt().entry, modelOverrideSource: undefined } },
+  { resolved: undefined, entry: { ...selectedReceipt().entry, modelOverrideSource: 'default',
+    providerOverride: undefined, modelOverride: undefined } },
+  { entry: { ...selectedReceipt().entry, modelOverrideSource: 'default' } },
 ])('does not accept a different or unconfirmed initial native model: %j', async invalid => {
   const h = fixture();
   h.request.mockResolvedValueOnce({ session: null } as never);
@@ -133,6 +138,24 @@ test('pins an adopted App model on its exact existing incarnation without recrea
     ['sessions.describe', { key, agentId: 'main' }],
     ['sessions.patch', { key, expectedSessionId: 'native-1', model: 'p/chosen' }],
   ]);
+});
+
+test('switches an existing native session to the configured default on its exact lifecycle', async () => {
+  const h = fixture();
+  const lifecycleRevision = 'native-revision';
+  const entry = { ...selectedReceipt().entry, lifecycleRevision };
+  h.request.mockResolvedValueOnce({ session: entry });
+  h.request.mockResolvedValueOnce({ ...selectedReceipt(), entry: {
+    ...entry, modelOverrideSource: 'default', modelOverride: undefined, providerOverride: undefined,
+  } });
+
+  await expect(h.adapter.prepareSession('session-1', {
+    expectedSessionId: 'native-1', modelRef: 'p/chosen',
+  })).resolves.toMatchObject({ sessionKey: key, gatewaySessionId: 'native-1', lifecycleRevision });
+  expect(h.request).toHaveBeenCalledWith('sessions.patch', {
+    key, expectedSessionId: 'native-1', expectedLifecycleRevision: lifecycleRevision, model: 'p/chosen',
+  });
+  expect(h.updateSession).toHaveBeenCalledWith('session-1', { modelRef: 'p/chosen' });
 });
 
 test('accepts an adopted App selection while model defaults reload without replacing its owner', async () => {

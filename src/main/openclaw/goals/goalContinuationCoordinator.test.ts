@@ -73,7 +73,6 @@ const nativeObservation = (
       runId: 'parent-run', ...nativeIdentity, executionSettled: true,
       goalId: 'goal-1', yielded: false, phase: 'end', ...predecessorOverrides,
     },
-    continuationTurns: 0,
   },
 });
 
@@ -1170,6 +1169,27 @@ describe('GoalContinuationCoordinator', () => {
       expectedExistingSessionId: nativeIdentity.sessionId,
       expectedExistingSessionLifecycleRevision: nativeIdentity.lifecycleRevision,
     }));
+  });
+
+  it('uses the latest Goal continuation limit when it changes during preparation', async () => {
+    let limit = 1;
+    const prepare = vi.fn(async () => { limit = 0; });
+    const harness = createHarness(SessionGoalStatus.Active, undefined, 1, prepare, {
+      getMaxContinuationTurns: () => limit,
+    });
+
+    await harness.coordinator.handleLifecycle({
+      runId: 'parent-run', sessionKey, sessionId: nativeIdentity.sessionId,
+      phase: 'end', executionSettled: true,
+    });
+
+    expect(harness.request).toHaveBeenCalledWith('agent', expect.objectContaining({
+      goalContinuation: expect.objectContaining({ maxAutomaticContinuations: 0 }),
+    }));
+    expect(harness.request.mock.calls.filter(([method]) => method === 'sessions.describe')).toHaveLength(2);
+    expect(harness.coordinator.getSnapshot(sessionId)).toMatchObject({
+      phase: GoalExecutionPhase.Stopped, continuationCount: 0,
+    });
   });
 
   it.each([

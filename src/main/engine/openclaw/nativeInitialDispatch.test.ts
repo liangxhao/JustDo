@@ -119,29 +119,32 @@ function setup(sendReceipt?: Record<string, unknown>) {
   };
 }
 
-const initialSelection = () => ({
+const initialSelection = (usesDefault = false) => ({
   key: sessionKey, sessionId: gatewaySessionId,
   entry: { sessionId: gatewaySessionId, sessionRoot: process.cwd(), permissionMode: 'full',
-    lifecycleRevision: 'creation-revision', providerOverride: 'fixture', modelOverride: 'new' },
+    lifecycleRevision: 'creation-revision', ...(usesDefault
+      ? { modelOverrideSource: 'default' }
+      : { providerOverride: 'fixture', modelOverride: 'new', modelOverrideSource: 'user' }) },
   resolved: { modelProvider: 'fixture', model: 'new' },
 });
 
-const initialSelectionRow = () => ({
+const initialSelectionRow = (usesDefault = false) => ({
   key: sessionKey, sessionId: gatewaySessionId, sessionRoot: process.cwd(), permissionMode: 'full',
-  modelProvider: 'fixture', model: 'new', modelOverrideSource: 'user',
+  lifecycleRevision: 'creation-revision',
+  modelProvider: 'fixture', model: 'new', modelOverrideSource: usesDefault ? null : 'user',
   activeModelProvider: 'previous', activeModel: 'execution',
 });
 
-function useInitialSelection(s: ReturnType<typeof setup>) {
+function useInitialSelection(s: ReturnType<typeof setup>, usesDefault = false) {
   const original = s.request.getMockImplementation()!;
   let created = false;
   s.request.mockImplementation(async (method, params) => {
     if (method === 'sessions.create') {
       created = true;
       s.reloadConfig();
-      return initialSelection();
+      return initialSelection(usesDefault);
     }
-    if (method === 'sessions.describe') return { session: created ? initialSelectionRow() : null };
+    if (method === 'sessions.describe') return { session: created ? initialSelectionRow(usesDefault) : null };
     return original(method, params);
   });
 }
@@ -338,44 +341,49 @@ describe('Main initial turn delegated to the presenting Renderer', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('confirms the captured first-message model before delegating the only native send', async () => {
-    const s = setup();
-    useInitialSelection(s);
-    const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>().mockResolvedValue({
-      runId: clientTurnId, status: 'started',
+  it.each(['pinned', 'configured default'] as const)(
+    'confirms the %s first-message model before delegating the only native send', async selection => {
+      const s = setup();
+      useInitialSelection(s, selection === 'configured default');
+      const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>().mockResolvedValue({
+        runId: clientTurnId, status: 'started',
+      });
+      const accepted = vi.fn();
+      const running = s.adapter.startSession(sessionId, 'Use the model I just selected', {
+        clientTurnId, initialModelRef: 'fixture/new', dispatchChatSend: dispatch, onAccepted: accepted,
+      });
+      await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+      expect(accepted).toHaveBeenCalledWith(expect.objectContaining({
+        sessionKey, gatewaySessionId, lifecycleRevision: 'creation-revision',
+      }));
+      expect(s.request).toHaveBeenCalledWith('sessions.create', {
+        key: sessionKey, cwd: process.cwd(), permissionMode: 'full', model: 'fixture/new',
+        displayName: 'Synthetic initial dispatch',
+      });
+      expect(s.updateSession).toHaveBeenCalledWith(sessionId, { modelRef: 'fixture/new' });
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(dispatch.mock.calls[0][0]).toMatchObject({ sessionKey, sessionId: gatewaySessionId });
+      expect(s.request.mock.invocationCallOrder[0]).toBeLessThan(dispatch.mock.invocationCallOrder[0]);
+      await s.finish(running);
     });
-    const accepted = vi.fn();
-    const running = s.adapter.startSession(sessionId, 'Use the model I just selected', {
-      clientTurnId, initialModelRef: 'fixture/new', dispatchChatSend: dispatch, onAccepted: accepted,
-    });
-    await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
-    expect(accepted).toHaveBeenCalledWith({ sessionKey, gatewaySessionId, lifecycleRevision: 'creation-revision' });
-    expect(s.request).toHaveBeenCalledWith('sessions.create', {
-      key: sessionKey, cwd: process.cwd(), permissionMode: 'full', model: 'fixture/new',
-      displayName: 'Synthetic initial dispatch',
-    });
-    expect(s.updateSession).toHaveBeenCalledWith(sessionId, { modelRef: 'fixture/new' });
-    expect(dispatch).toHaveBeenCalledOnce();
-    expect(dispatch.mock.calls[0][0]).toMatchObject({ sessionKey, sessionId: gatewaySessionId });
-    expect(s.request.mock.invocationCallOrder[0]).toBeLessThan(dispatch.mock.invocationCallOrder[0]);
-    await s.finish(running);
-  });
 
-  it('refuses an intervening model change instead of sending with the later model', async () => {
-    const s = setup();
-    useInitialSelection(s);
-    const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>();
-    const beforeNativeSend = async () => {
-      s.request.mockResolvedValueOnce({ session: {
-        ...initialSelectionRow(), model: 'later-selection',
-      } });
-    };
-    await expect(s.adapter.startSession(sessionId, 'Use the captured choice', {
-      clientTurnId, initialModelRef: 'fixture/new', dispatchChatSend: dispatch, beforeNativeSend,
-    })).rejects.toMatchObject({ requestSent: false });
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(s.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'sessions.create', 'sessions.describe']);
-  });
+  it.each(['pinned', 'configured default'] as const)(
+    'refuses an intervening change to the %s model instead of sending with the later model', async selection => {
+      const s = setup();
+      const usesDefault = selection === 'configured default';
+      useInitialSelection(s, usesDefault);
+      const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>();
+      const beforeNativeSend = async () => {
+        s.request.mockResolvedValueOnce({ session: {
+          ...initialSelectionRow(usesDefault), model: 'later-selection',
+        } });
+      };
+      await expect(s.adapter.startSession(sessionId, 'Use the captured choice', {
+        clientTurnId, initialModelRef: 'fixture/new', dispatchChatSend: dispatch, beforeNativeSend,
+      })).rejects.toMatchObject({ requestSent: false });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(s.request.mock.calls.map(([method]) => method)).toEqual(['sessions.describe', 'sessions.create', 'sessions.describe']);
+    });
 
   it('refuses a changed connection before sending a previously prepared selection', async () => {
     const s = setup();
@@ -404,20 +412,21 @@ describe('Main initial turn delegated to the presenting Renderer', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('refuses the same native session ID returned under a different session key', async () => {
-    const s = setup();
-    useInitialSelection(s);
-    const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>();
-    await expect(s.adapter.startSession(sessionId, 'Keep the prepared identity', {
-      clientTurnId, initialModelRef: 'fixture/new', dispatchChatSend: dispatch,
-      beforeNativeSend: async () => {
-        s.request.mockResolvedValueOnce({ session: {
-          ...initialSelectionRow(), key: 'replacement-key',
-        } });
-      },
-    })).rejects.toMatchObject({ requestSent: false });
-    expect(dispatch).not.toHaveBeenCalled();
-  });
+  it.each([{ key: 'replacement-key' }, { lifecycleRevision: 'replacement-revision' }])(
+    'refuses the same native session ID in a different conversation or lifecycle: %j', async replaced => {
+      const s = setup();
+      useInitialSelection(s);
+      const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>();
+      await expect(s.adapter.startSession(sessionId, 'Keep the prepared identity', {
+        clientTurnId, initialModelRef: 'fixture/new', dispatchChatSend: dispatch,
+        beforeNativeSend: async () => {
+          s.request.mockResolvedValueOnce({ session: {
+            ...initialSelectionRow(), ...replaced,
+          } });
+        },
+      })).rejects.toMatchObject({ requestSent: false });
+      expect(dispatch).not.toHaveBeenCalled();
+    });
 
   it('holds model ordering through send acknowledgement and releases it before the run completes', async () => {
     const s = setup();
@@ -448,7 +457,7 @@ describe('Main initial turn delegated to the presenting Renderer', () => {
     s.request.mockResolvedValueOnce({
       key: sessionKey, sessionId: gatewaySessionId,
       entry: { sessionId: gatewaySessionId, sessionRoot: process.cwd(), permissionMode: 'full',
-        providerOverride: 'fixture', modelOverride: 'old' },
+        providerOverride: 'fixture', modelOverride: 'old', modelOverrideSource: 'user' },
       resolved: { modelProvider: 'fixture', model: 'old' },
     });
     const dispatch = vi.fn<NonNullable<CoworkStartOptions['dispatchChatSend']>>();
@@ -817,14 +826,7 @@ describe('web launch final native admission', () => {
 
   it('checks the final owner after a model queue wait and proves a revoked input was not sent', async () => {
     const s = setup();
-    useInitialSelection(s);
-    const original = s.request.getMockImplementation()!;
-    s.request.mockImplementation(async (method, params) => {
-      const result = await original(method, params);
-      if (method === 'sessions.describe' && result.session)
-        result.session.lifecycleRevision = 'native-revision-final';
-      return result;
-    });
+    useInitialSelection(s, true);
     let releaseQueue!: () => void;
     const queueGate = new Promise<void>(resolve => { releaseQueue = resolve; });
     let queued: Promise<unknown> | undefined;
@@ -848,10 +850,11 @@ describe('web launch final native admission', () => {
     await queued;
     await rejected;
     expect(finalSyncAdmission).toHaveBeenCalledExactlyOnceWith({
-      sessionKey, nativeSessionId: gatewaySessionId, lifecycleRevision: 'native-revision-final',
+      sessionKey, nativeSessionId: gatewaySessionId, lifecycleRevision: 'creation-revision',
       clientGeneration: s.internals.gatewayClientGeneration,
     });
     expect(s.request.mock.calls.some(([method]) => method === 'chat.send')).toBe(false);
+    expect(s.request.mock.calls.filter(([method]) => method === 'sessions.describe')).toHaveLength(2);
     expect(abandoned).toHaveBeenCalledOnce();
   });
 

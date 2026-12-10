@@ -56,25 +56,26 @@ function createHarness(loseSuccessorAck = false) {
     };
   });
   const onRunUnknown = vi.fn();
+  const onRunAccepted = vi.fn((_sessionId: string, _sessionKey: string, runId: string, gatewaySessionId: string) => {
+    activeTurn = {
+      sessionId, sessionKey, runId, gatewaySessionId, lifecycleGeneration: null,
+      lastAgentSeq: 0, status: 'running', turnToken: 2, stopRequested: false,
+      knownRunIds: new Set([runId]),
+    };
+  });
   const prepareSessionForContinuation = vi.fn().mockResolvedValue(undefined);
   const coordinator = new GoalContinuationCoordinator({
     getClient: () => ({ request } as unknown as GatewayClientLike),
     resolveSessionId: key => key === sessionKey ? sessionId : null,
     resolveAgentId: () => 'main', getMaxContinuationTurns: () => 20,
-    onRunAccepted: (_sessionId, _sessionKey, runId, gatewaySessionId) => {
-      activeTurn = {
-        sessionId, sessionKey, runId, gatewaySessionId, lifecycleGeneration: null,
-        lastAgentSeq: 0, status: 'running', turnToken: 2, stopRequested: false,
-        knownRunIds: new Set([runId]),
-      };
-    },
+    onRunAccepted,
     onRunFailed: vi.fn(), onRunConfirmed: vi.fn(), onRunUnknown,
     eventAdmission: new GoalEventAdmission(() => activeTurn), onSnapshot: vi.fn(),
     prepareSessionForContinuation,
   });
   coordinators.push(coordinator);
   return {
-    coordinator, request, onRunUnknown, prepareSessionForContinuation,
+    coordinator, request, onRunAccepted, onRunUnknown, prepareSessionForContinuation,
     agentCalls: () => request.mock.calls.filter(([method]) => method === 'agent'),
     start: async () => {
       await coordinator.handleLifecycle({
@@ -93,11 +94,14 @@ afterEach(() => {
 });
 
 describe('OpenClaw tool_execution Goal successors', () => {
-  it('automatically admits a fresh conditional successor after the exact settled timeout', async () => {
+  it.each([
+    { phase: 'error', aborted: true },
+    { phase: 'end', aborted: false, stopReason: 'timeout' },
+  ] as const)('automatically admits a fresh conditional successor after the exact settled timeout (%j)', async terminal => {
     vi.useFakeTimers();
     const h = createHarness();
     await h.start();
-    await h.coordinator.handleLifecycle(toolTimeout());
+    await h.coordinator.handleLifecycle(toolTimeout(terminal));
 
     expect(h.coordinator.getSnapshot(sessionId)).toMatchObject({
       phase: GoalExecutionPhase.Retrying, retryAttempt: 1,
@@ -121,6 +125,8 @@ describe('OpenClaw tool_execution Goal successors', () => {
     expect(params.extraSystemPrompt).toContain('Review the existing conversation, artifacts, and tool results before acting.');
     expect(params.extraSystemPrompt).toContain('first verify authoritative state and existing results; do not blindly repeat calls that may have side effects.');
     expect(h.prepareSessionForContinuation).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(h.onRunAccepted).toHaveBeenCalledExactlyOnceWith(sessionId, sessionKey, params.idempotencyKey,
+      nativeIdentity.sessionId, { predecessorRunId, businessRetry: true });
     expect(h.request.mock.calls.filter(([method]) => method === 'sessions.describe')).toHaveLength(3);
     expect(h.coordinator.getSnapshot(sessionId)).toMatchObject({
       phase: GoalExecutionPhase.Running, runId: params.idempotencyKey, continuationCount: 1,
@@ -195,13 +201,16 @@ describe('OpenClaw tool_execution Goal successors', () => {
       goalContinuation: {
         predecessor: {
           runId: predecessorRunId, ...nativeIdentity, executionSettled,
-          goalId: initialGoal.id, yielded: false, phase: 'error',
+          goalId: initialGoal.id, yielded: false, phase: 'error', retryableFailure: true,
         },
-        continuationTurns: 0,
       },
     });
 
     expect(h.agentCalls()).toHaveLength(executionSettled ? 1 : 0);
+    if (executionSettled) {
+      expect(h.onRunAccepted).toHaveBeenCalledExactlyOnceWith(sessionId, sessionKey, expect.any(String),
+        nativeIdentity.sessionId, { predecessorRunId, businessRetry: true });
+    }
     expect(h.coordinator.getSnapshot(sessionId)?.phase).toBe(
       executionSettled ? GoalExecutionPhase.Running : GoalExecutionPhase.Waiting,
     );

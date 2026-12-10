@@ -3,7 +3,6 @@ import crypto from 'crypto';
 import { app, type UtilityProcess } from 'electron';
 import { EventEmitter } from 'events';
 import fs from 'fs';
-import net from 'net';
 import path from 'path';
 
 import {
@@ -84,7 +83,7 @@ type GatewayStartObservation = { attemptId?: number };
 
 const GATEWAY_PORT_SCAN_LIMIT = 80;
 const GATEWAY_BOOT_TIMEOUT_MS = 300 * 1000;
-const GATEWAY_HEALTH_POLL_INTERVAL_MS = 1_000;
+const GATEWAY_READINESS_POLL_INTERVAL_MS = 1_000;
 const GATEWAY_MAX_RESTART_ATTEMPTS = 5;
 const GATEWAY_RESTART_DELAYS = [3_000, 5_000, 10_000, 20_000, 30_000];
 const GATEWAY_STABLE_RUNNING_MS = 60_000;
@@ -267,30 +266,6 @@ export const buildOpenClawCliShimSources = (): {
 export const OPENCLAW_CLI_COMMAND_NAMES = [
   ...new Set(['openclaw', 'claw', PRODUCT_NAME_LOWERCASE]),
 ] as const;
-
-const isPortReachable = (host: string, port: number, timeoutMs = 1200): Promise<boolean> => {
-  return new Promise(resolve => {
-    const socket = new net.Socket();
-    let settled = false;
-
-    const done = (result: boolean) => {
-      if (settled) return;
-      settled = true;
-      try {
-        socket.destroy();
-      } catch {
-        // ignore
-      }
-      resolve(result);
-    };
-
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => done(true));
-    socket.once('timeout', () => done(false));
-    socket.once('error', () => done(false));
-    socket.connect(port, host);
-  });
-};
 
 const isGatewayProcessAlive = (child: GatewayProcess | null): child is GatewayProcess => {
   if (!child) return false;
@@ -1249,7 +1224,6 @@ export class OpenClawEngineManager extends EventEmitter {
     signal?: AbortSignal;
     timeoutMs?: number;
   }): Promise<OpenClawEngineStatus> {
-    const deadline = Date.now() + timeoutMs;
     const current = () => this.gatewayProcess === child &&
       this.gatewayProcessGeneration === processGeneration && isGatewayProcessAlive(child);
     const cancelled = () => this.shutdownRequested || this.applicationShuttingDown || signal?.aborted;
@@ -1261,20 +1235,10 @@ export class OpenClawEngineManager extends EventEmitter {
     child.once('exit', abort);
     if (unavailable()) abort();
     try {
-      const healthy = await this.waitForGatewayReady(port, timeoutMs, observation.signal);
+      const ready = await this.waitForGatewayReady({
+        port, timeoutMs, signal: observation.signal, lifecycleBeforeStart, unavailable,
+      });
       if (unavailable()) return this.getStatus();
-      // The HTTP listener opens before native services publish their ready marker.
-      // Publish Running only after that marker, so admission captures its lifecycle.
-      let ready = healthy;
-      let lifecycle = lifecycleBeforeStart;
-      while (ready) {
-        ready = await this.gatewayConfigReloadMonitor.waitForGatewayReadyAfter(
-          lifecycle, Math.max(0, deadline - Date.now()), observation.signal,
-        );
-        if (unavailable()) return this.getStatus();
-        if (!ready || !this.gatewayConfigReloadMonitor.isGatewayRestartPending()) break;
-        lifecycle = this.gatewayConfigReloadMonitor.getGatewayLifecycleGeneration();
-      }
       console.log(`[OpenClaw] startGateway: startup readiness returned (${Date.now() - startedAt}ms), ready=${ready}`);
       if (!ready) {
         this.setStatus({
@@ -1288,6 +1252,7 @@ export class OpenClawEngineManager extends EventEmitter {
       if (this.coldStartingGateway?.child === child &&
           this.coldStartingGateway.processGeneration === processGeneration)
         this.coldStartingGateway = undefined;
+      this.startupProgress.advance(this.startupProgress.activeId, EngineStartupStage.ConfirmingGatewayReadiness);
       console.log(`[OpenClaw] startGateway: gateway is running, total startup time: ${Date.now() - startedAt}ms`);
       if ('send' in child && child.connected) {
         child.send(GATEWAY_READY_MESSAGE, () => {
@@ -2050,41 +2015,39 @@ export class OpenClawEngineManager extends EventEmitter {
     throw new Error('No available loopback port for OpenClaw gateway.');
   }
 
-  private async isGatewayHealthy(port: number, verbose = false): Promise<boolean> {
-    const probeUrls = [
-      `http://127.0.0.1:${port}/health`,
-      `http://127.0.0.1:${port}/healthz`,
-      `http://127.0.0.1:${port}/ready`,
-      `http://127.0.0.1:${port}/`,
-    ];
-
-    // Run all HTTP probes in parallel and resolve as soon as any succeeds.
-    // Previously these ran sequentially, costing up to 4*1200ms per tick.
-    const httpResults: string[] = [];
-    const httpProbes = probeUrls.map(async (url, i) => {
-      try {
-        const response = await fetchWithTimeout(url, 1500);
-        if (verbose) httpResults[i] = `${url} -> ${response.status}`;
-        if (response.status < 500) return true;
-      } catch (err) {
-        if (verbose) httpResults[i] = `${url} -> ${(err as Error).message || err}`;
-      }
+  private async isGatewayHealthy(port: number): Promise<boolean> {
+    try {
+      const response = await fetchWithTimeout(`http://127.0.0.1:${port}/healthz`, 1_500);
+      return response.status === 200;
+    } catch {
       return false;
-    });
-
-    const results = await Promise.all(httpProbes);
-    const healthy = results.some(Boolean);
-    if (verbose && !healthy) {
-      const tcpResult = (await isPortReachable('127.0.0.1', port, 1500))
-        ? 'reachable'
-        : 'unreachable';
-      console.log(`[OpenClaw] health probe details: http=not-ready, tcp=${tcpResult}, ${httpResults.join(', ')}`);
     }
-    return healthy;
   }
 
-  private waitForGatewayReady(port: number, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  private async isGatewayReady(port: number, signal: AbortSignal): Promise<boolean> {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/readyz`, {
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(1_500)]),
+      });
+      if (response.status !== 200) return false;
+      const readiness = await response.json() as { ready?: unknown; coreReady?: unknown } | null;
+      return readiness?.ready === true && readiness.coreReady === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private waitForGatewayReady({ port, timeoutMs, signal, lifecycleBeforeStart, unavailable }: {
+    port: number;
+    timeoutMs: number;
+    signal: AbortSignal;
+    lifecycleBeforeStart: number;
+    unavailable: () => boolean;
+  }): Promise<boolean> {
     const startedAt = Date.now();
+    const monitor = this.gatewayConfigReloadMonitor;
     let pollCount = 0;
     return new Promise(resolve => {
       let settled = false;
@@ -2095,53 +2058,35 @@ export class OpenClawEngineManager extends EventEmitter {
         settled = true;
         clearTimeout(timer);
         clearTimeout(deadlineTimer);
-        signal?.removeEventListener('abort', onAbort);
+        signal.removeEventListener('abort', onAbort);
         resolve(ready);
       };
       const onAbort = () => finish(false);
       const tick = async () => {
         if (settled) return;
-        if (this.shutdownRequested || this.applicationShuttingDown || signal?.aborted) {
-          console.log('[OpenClaw] waitForGatewayReady: shutdown requested, giving up');
-          finish(false);
-          return;
-        }
-
-        if (!this.gatewayProcess) {
-          console.log(
-            '[OpenClaw] waitForGatewayReady: gateway process is gone (exited early), giving up',
-          );
+        if (unavailable()) {
           finish(false);
           return;
         }
 
         pollCount += 1;
-        const elapsedMs = Date.now() - startedAt;
-
-        // Log verbose probe details every 10 polls to diagnose health check failures.
-        const verboseProbe = pollCount % 10 === 0;
-        const healthy = await this.isGatewayHealthy(port, verboseProbe);
+        const lifecycleAtProbe = monitor.getGatewayLifecycleGeneration();
+        const ready = !monitor.isGatewayRestartPending() && await this.isGatewayReady(port, signal);
         if (settled) return;
-        if (this.shutdownRequested || this.applicationShuttingDown || signal?.aborted) {
+        if (unavailable()) {
           finish(false);
           return;
         }
-        if (healthy) {
+        const elapsedMs = Date.now() - startedAt;
+        // Startup and deferred database admission can settle after the last native ready log.
+        if (ready && lifecycleAtProbe === monitor.getGatewayLifecycleGeneration() &&
+            monitor.confirmGatewayReadyFromProbe(lifecycleBeforeStart)) {
           console.log(
-            `[OpenClaw] waitForGatewayReady: gateway healthy after ${elapsedMs}ms (${pollCount} polls)`,
+            `[OpenClaw] waitForGatewayReady: native readiness confirmed after ${elapsedMs}ms (${pollCount} polls)`,
           );
           finish(true);
           return;
         }
-
-        if (elapsedMs >= timeoutMs) {
-          console.log(
-            `[OpenClaw] waitForGatewayReady: timed out after ${timeoutMs}ms (${pollCount} polls)`,
-          );
-          finish(false);
-          return;
-        }
-
         if (pollCount % 5 === 0) {
           console.log(
             `[OpenClaw] waitForGatewayReady: poll #${pollCount}, elapsed=${elapsedMs}ms`,
@@ -2150,10 +2095,10 @@ export class OpenClawEngineManager extends EventEmitter {
 
         timer = setTimeout(() => {
           void tick();
-        }, GATEWAY_HEALTH_POLL_INTERVAL_MS);
+        }, GATEWAY_READINESS_POLL_INTERVAL_MS);
       };
 
-      signal?.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
       deadlineTimer = setTimeout(() => finish(false), timeoutMs);
       void tick();
     });

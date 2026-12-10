@@ -158,15 +158,14 @@ export const queryGatewaySession = async (
   const client = runtime.getGatewayClient();
   if (!client) return { error: 'Gateway client not connected' };
   const generation = runtime.getGatewayClientGeneration();
-  const sourceIdentity = () => {
-    const session = dependencies.getCoworkStore().getSession(sessionId);
-    return session && JSON.stringify([session.agentId, session.nativeSessionKey, session.historyBinding]);
-  };
-  const capturedIdentity = sourceIdentity();
-  const source = dependencies.getCoworkStore().getSession(sessionId);
+  const readSource = () => dependencies.getCoworkStore().getSession(sessionId);
+  const sourceIdentity = (session: CoworkSession | null) =>
+    session && JSON.stringify([session.agentId, session.nativeSessionKey, session.historyBinding]);
+  const source = readSource();
+  const capturedIdentity = sourceIdentity(source);
   const agentId = source?.agentId || DEFAULT_MANAGED_AGENT_ID;
   const keys = [
-    ...runtime.getSessionKeysForSession(sessionId),
+    ...runtime.getSessionKeysForSession(sessionId, source),
     buildManagedSessionKey(sessionId, agentId),
     buildManagedSessionKey(sessionId, DEFAULT_MANAGED_AGENT_ID),
   ];
@@ -176,7 +175,7 @@ export const queryGatewaySession = async (
       agentId,
     });
     if (dependencies.getRuntime() !== runtime || runtime.getGatewayClient() !== client ||
-      runtime.getGatewayClientGeneration() !== generation || sourceIdentity() !== capturedIdentity)
+      runtime.getGatewayClientGeneration() !== generation || sourceIdentity(readSource()) !== capturedIdentity)
       return { error: 'Gateway session changed while reading statistics' };
     if (result.session) {
       if (result.session.key !== key || !nonEmptyString(result.session.sessionId) ||
