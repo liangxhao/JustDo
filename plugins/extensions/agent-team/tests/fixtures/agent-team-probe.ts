@@ -65,14 +65,12 @@ const plugin = {
           | {
               sessionId?: string;
               delivery?: unknown;
-              pluginExtensions?: { 'plan-mode'?: { state?: { enabled?: boolean } } };
               toolOverrides?: unknown;
             }
           | undefined;
         respond(true, {
           sessionId: entry?.sessionId,
           delivery: entry?.delivery,
-          planEnabled: entry?.pluginExtensions?.['plan-mode']?.state?.enabled === true,
           toolOverrides: entry?.toolOverrides,
         });
       },

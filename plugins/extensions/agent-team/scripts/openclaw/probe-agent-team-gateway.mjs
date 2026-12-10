@@ -355,25 +355,6 @@ copyFileSync(
   path.join(runtimeSource, 'dist/extensions/runtime-services/execution/runtime-profile.json'),
   path.join(runtimeServicesPath, 'execution/runtime-profile.json'),
 );
-const planPath = path.join(bundledPath, 'plan-mode');
-mkdirSync(planPath);
-buildSync({
-  absWorkingDir: repoRoot,
-  entryPoints: ['plugins/extensions/plan-mode/index.ts'],
-  outfile: path.join(planPath, 'index.mjs'),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  external: ['openclaw/plugin-sdk/*'],
-});
-writeFileSync(
-  path.join(planPath, 'package.json'),
-  JSON.stringify({ name: 'plan-mode', type: 'module', openclaw: { extensions: ['./index.mjs'] } }),
-);
-copyFileSync(
-  'plugins/extensions/plan-mode/openclaw.plugin.json',
-  path.join(planPath, 'openclaw.plugin.json'),
-);
 const cfg = {
   logging: { file: path.join(state, 'native.log'), level: 'debug', consoleLevel: 'info' },
   gateway: { mode: 'local', bind: 'loopback', port, auth: { mode: 'token', token } },
@@ -426,12 +407,11 @@ const cfg = {
   session: { maintenance: { mode: 'warn', coldStorage: { enabled: false, afterDays: 30 } } },
   plugins: {
     slots: { memory: 'none' },
-    allow: ['agent-team', 'runtime-services', 'plan-mode'],
-    load: { paths: [pluginPath, runtimeServicesPath, planPath] },
+    allow: ['agent-team', 'runtime-services'],
+    load: { paths: [pluginPath, runtimeServicesPath] },
     entries: {
       'agent-team': { enabled: true },
       'runtime-services': { enabled: true },
-      'plan-mode': { enabled: true },
     },
   },
 };
@@ -1581,32 +1561,6 @@ async function runChecks() {
     );
   }
   await client.request('sessions.patch', { key: sourceKey, toolOverrides: null });
-  await client.request('sessions.pluginPatch', {
-    key: sourceKey,
-    pluginId: 'plan-mode',
-    namespace: 'state',
-    value: { enabled: true, updatedAt: Date.now() },
-  });
-  const plannedSource = await requestTeam('teamProbe.sessionPolicy', { key: sourceKey });
-  assert.equal(
-    plannedSource.planEnabled,
-    true,
-    'native getSessionEntry must retain the registered Plan state used by collaboration',
-  );
-  await requestTeam('collaboration.bind', {
-    sessionKey: sourceKey,
-    runId: nativeSourceRun,
-    toolCallId: 'planned-create',
-  });
-  await assert.rejects(
-    requestTeam('collaboration.dispatch', {
-      operation: 'discussion',
-      sessionKey: sourceKey,
-      toolCallId: 'planned-create',
-      input: { action: 'create' },
-    }),
-    /Plan mode/,
-  );
   assert.equal(
     discussionHost.metadata.list().length,
     1,

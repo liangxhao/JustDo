@@ -15,7 +15,7 @@ Cowork 将桌面产品会话映射到 OpenClaw 原生执行。本文以当前 se
 
 ## 2. 状态存放在哪里
 
-`cowork_sessions` 保存产品索引，`cowork_session_runs` 保存 turn/run 绑定与计时，`cowork_plan_handoffs` 保存计划文件交接。Goal 内容、状态与预算由原生 session 持有，Main 的续跑快照另存 `cowork_config`。助手协作表只保存成员与投递元数据。
+`cowork_sessions` 保存产品索引，`cowork_session_runs` 保存 turn/run 绑定与计时。Goal 内容、状态与预算由原生 session 持有，Main 的续跑快照另存 `cowork_config`。助手协作表只保存成员与投递元数据。
 
 Redux cowork 管理列表、草稿、交互和产品状态；Lit 控制器维护当前历史窗口及实时投影。Thinking、Tool、Content 的唯一持久来源是 Gateway，不能写回 Main 或 Redux transcript cache。
 
@@ -118,7 +118,7 @@ stateDiagram-v2
   [*] --> Preparing
   Preparing --> Running: 原生准入
   Preparing --> Cancelled: 用户取消 / 准入失败
-  Running --> Waiting: 问答 / 审批 / 计划审核
+  Running --> Waiting: 问答 / 审批
   Waiting --> Running: 有效响应
   Running --> Terminal: 精确整轮执行结算
   Running --> Stopping: 用户停止
@@ -147,21 +147,14 @@ OpenClaw v2026.9.8 的 lifecycle `end/error` 可能只是一次模型尝试结�
 
 恢复运行时同时绑定续跑器的当前 runId，防止上一轮迟到的工具回执或 lifecycle 终态覆盖恢复后的执行状态。
 
-## 7. 计划、问答与审批
+## 7. 问答与审批
 
 ask_user_question 的 pending、默认和超时在 Extension 中；Main 转接 event/RPC，Renderer 展示并提交，重连使用 list/replay。UI 消失不等于问题被回答。
 Gateway 服务与运行时工具注册可以属于不同的原生插件注册表。问答插件在同一 Gateway 进程内共享请求状态和调用来源，当前服务负责事件发布和清理。
 工具钩子只记录原生 `runId` 与工具调用标识。实际执行使用原生 V2 调用授权和当前会话身份建立问答来源，回答及超时沿用该来源。
-重连读取到待回答问题后立即发布。计划审阅及其产物恢复在随后处理，避免延迟问答。
+重连读取到待回答问题后立即发布。
 
-present_plan 将规范化计划作为工作区内受控文件持久化，并保存 SHA-256、长度、创建时 workspace root 与 handoff 身份。持久文件、handoff 和 awaitingReview 标记就绪后才展示侧栏。批准后通过原生 reset 建立实施上下文边界，注入隐藏实施指令；可见历史与模型上下文不同，不能删除规划历史来模拟 reset。
-
-实施前的 `sessions.reset` 携带刚由 `sessions.describe` 读取的 `expectedSessionId`，
-利用 OpenClaw 2026.9.6 的原生会话身份检查拒绝已被替换的目标；读取后还要重新核对 Gateway
-连接代次。重置失败时不发送实施指令，保留可恢复的 handoff。此身份检查不等于轮次锁，
-也不检测保持同一 sessionId 的其他 reset；原生 reset 的并发准入仍由 Gateway 负责。
-
-审批与计划确认分开。exec/plugin approval 使用原生期限和决策集合；Main 校验请求仍有效，不能把关闭窗口、断线或默认选择视作允许。
+exec/plugin approval 使用原生期限和决策集合；Main 校验请求仍有效，不能把关闭窗口、断线或默认选择视作允许。
 
 app-server 客户端审批复用原生 owner，并区分逻辑 turn 与 ACK 确认的原生 run。只有实际发送连接能呈现；恢复观察不能接管。连接内相同命令授权与原生 App 持久授权是不同范围，审批关闭也不是执行完成。当前选择、等待与撤回规则见[会话权限](../features/execution/openclaw-permission-management.md#app-server-客户端审批)。
 
@@ -177,7 +170,7 @@ Main 的分支业务由 `cowork/sessions/sessionBranchOperations.ts` 组合，IP
 与必填校验后委托。历史运行身份读取、未知创建恢复和精确原生删除辅助同属该领域；
 创建响应、Goal 清理与读回、权限准备的原有顺序和身份核验不因分层改变。
 
-历史由 Gateway 加载，Renderer 有界分页并与 live state 按身份合并。分支从稳定、已完成的原生助手 entry 创建，不根据屏幕数组索引推导切点。Plan reset 前后及 Goal 会话的操作门禁必须与原生语义一致。
+历史由 Gateway 加载，Renderer 有界分页并与 live state 按身份合并。分支从稳定、已完成的原生助手 entry 创建，不根据屏幕数组索引推导切点。分支和 Goal 会话的操作门禁遵循原生语义。
 
 侧栏搜索将本地标题匹配与原生 `sessions.search` 合并。标题支持多个关键词同时匹配；
 置顶和分组筛选同时约束标题列表与 Main 映射出的原生 session-key 范围。每页最多返回
@@ -195,7 +188,7 @@ Main 的分支业务由 `cowork/sessions/sessionBranchOperations.ts` 组合，IP
 
 单会话删除、整协作任务删除、定时任务结果删除有不同 owner，不能共用“删一行”的实现。整协作任务先持久冻结，再停止并逐个确认原生删除，最后删产品元数据；部分失败保留进度供重试。外部映射和结果 tombstone 防止后续同步复活已删条目。
 
-附件先经过产品 staging/校验，预览与编辑通过 Main 授权；项目文件不随一般会话索引删除而任意清理。受管计划产物按其保存的 workspace root 定位，不能使用已变化的 cwd 误删。
+附件先经过产品 staging/校验，预览与编辑通过 Main 授权；项目文件不随一般会话索引删除而任意清理。
 
 ## 10. 重启与故障诊断
 
@@ -206,7 +199,6 @@ Main 的分支业务由 `cowork/sessions/sessionBranchOperations.ts` 组合，IP
 | 点击发送后一直准备       | config queue、engine readiness、model/permission preparation |
 | 停止后列表仍活动         | 原生后代、Goal phase、协作成员及取消失败                     |
 | 回答重复或消失           | clientTurn/run 绑定、原生历史、Renderer reconcile            |
-| 计划重启后找不到         | handoff 状态、创建时 workspace root、文件摘要                |
 | 子任务已结束但父会话仍忙 | required-child join 与原生 task/session revision             |
 | 删除失败或又出现         | owner 对应 cleanup/tombstone，而非只看 UI 列表               |
 
@@ -228,8 +220,8 @@ Main 的分支业务由 `cowork/sessions/sessionBranchOperations.ts` 组合，IP
 
 Main 从 `ipc/cowork/sessionExecution.ts`、`sessions.ts`、`sessionRuntime.ts`、`interactions.ts` 进入；Router 在 `engine/cowork/`，Adapter 在 `engine/openclaw/`，Goal 在 `openclaw/goals/`。Renderer 从 CoworkView、composer、sessions 和聊天 wrapper 组合。
 
-Cowork 界面保持单层领域结构：`display` 组合标签、选择和会话面板状态，`preview` 渲染文件并浏览工作区，`terminal` 承载 Gateway 终端，`review` 展示工作区差异，`approvals` 处理执行与计划审核。`subagents` 展示原生子任务和 collector 分组；独立插件的工作流图、节点历史及介入界面归 `swarm-workflow`。跨领域的文件图标、文档样式、图形样式和连接辅助归 `shared`；这些公共模块不持有新的运行或 transcript 状态。
+Cowork 界面保持单层领域结构：`display` 组合标签、选择和会话面板状态，`preview` 渲染文件并浏览工作区，`terminal` 承载 Gateway 终端，`review` 展示工作区差异，`approvals` 处理执行审批。`subagents` 展示原生子任务和 collector 分组；独立插件的工作流图、节点历史及介入界面归 `swarm-workflow`。跨领域的文件图标、文档样式、图形样式和连接辅助归 `shared`；这些公共模块不持有新的运行或 transcript 状态。
 
 可选业务通过公开 SDK 注册配置、资源与 UI。Core 保留普通产品会话及基础能力，撤回旧 epoch 后由插件自行读取保留业务状态；通用机制见[应用插件宿主](../plugins/sdk/app-plugin-runtime.md)。
 
-回归应覆盖准入前取消、重复 clientTurn、原生先完成后响应、停止失败、会话切换迟到事件、Plan reset、Goal fence、协作删除部分成功和历史恢复。对应 handler、Store、Adapter 与 controller 都有领域测试；一次正常发送不能替代这些边界验证。
+回归应覆盖准入前取消、重复 clientTurn、原生先完成后响应、停止失败、会话切换迟到事件、Goal fence、协作删除部分成功和历史恢复。对应 handler、Store、Adapter 与 controller 都有领域测试；一次正常发送不能替代这些边界验证。

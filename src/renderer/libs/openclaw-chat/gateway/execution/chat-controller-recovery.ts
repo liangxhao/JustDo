@@ -34,7 +34,6 @@ import {
 } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import { applySessionMessagePayload } from '@/libs/openclaw-chat/model/history/session-message-apply';
 import { isPendingUserMessageMatch } from '@/libs/openclaw-chat/model/input/optimistic-user-message';
-import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/project-history-timeline';
 import { isSessionsYieldTool } from '@/libs/openclaw-chat/model/tools/tool-lifecycle';
 import { isNativeToolResultMessage, readToolName, unwrapToolMessage } from '@/libs/openclaw-chat/model/tools/tool-message-adapter';
 import {
@@ -43,7 +42,6 @@ import {
   reduceAgentEvent,
   reduceChatEvent,
 } from '@/libs/openclaw-chat/model/turn/agent-event-reducer';
-import { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
 import {
   retainYieldedActivity,
   type RunActivityOptions,
@@ -223,12 +221,6 @@ export interface ChatControllerRecoveryContext {
   readonly resetHistoryPagination: (sessionKey: string) => void;
   readonly displayedHistoryLeafBySession: Map<string, string | null>;
   pendingHistoryReload: boolean;
-  expectedPlanImplementationReset: {
-    requestId: string;
-    sessionKey: string;
-    toolName: string;
-    toolInput: Record<string, unknown>;
-  } | null;
   readonly currentMessageHistory: ChunkedMessageHistory;
   readonly setCurrentSessionMessages: (
     messages: unknown[],
@@ -1404,79 +1396,14 @@ export function handleTimelineEvent(
       this.scheduleDeferredHistoryReload(this.state.sessionKey, 'session-identity-rotation');
     } else if (reason === 'reset') {
       this.state.contextUsage = null;
-      const managedSession = /^agent:[^:]+:justdo:[^:]+$/i.test(this.state.sessionKey);
       const resetSessionId = nextSessionId ?? currentSessionId;
-      const planImplementation = this.expectedPlanImplementationReset;
-      this.expectedPlanImplementationReset = null;
       this.historyPagingGeneration += 1;
       this.resetHistoryPagination(this.state.sessionKey);
       this.displayedHistoryLeafBySession.delete(
         normalizeTranscriptSessionKey(this.state.sessionKey),
       );
-      if (managedSession) {
-        // OpenClaw keeps the same public session identity for the Plan handoff.
-        // Preserve the loaded display transcript while retiring the planning
-        // turn, and project an immediate reset boundary. Patch 022 makes the
-        // authoritative history snapshot return the same pre-reset rows later.
-        let loadedMessages = this.currentMessageHistory.toArray();
-        let latestResetIndex = -1;
-        loadedMessages.forEach((message, index) => {
-          if (asRecord(asRecord(message)?.__openclaw)?.kind === 'reset') {
-            latestResetIndex = index;
-          }
-        });
-        const hasPersistedPlan = projectPersistedTimeline(
-          loadedMessages.slice(latestResetIndex + 1) as GatewayMessage[],
-        ).some(item => item.kind === 'plan-presentation');
-        if (planImplementation && !hasPersistedPlan) {
-          const livePlanTool = this.state.transcript.activeTurn?.items.find(
-            item => item.type === 'tool' && isPresentPlanToolName(item.name),
-          );
-          loadedMessages = [
-            ...loadedMessages,
-            {
-              role: 'assistant',
-              runId: this.state.transcript.activeTurn?.runId,
-              timestamp: livePlanTool?.startedAt ?? Date.now(),
-              content: [
-                {
-                  type: 'toolcall',
-                  toolCallId:
-                    livePlanTool?.type === 'tool'
-                      ? livePlanTool.toolCallId
-                      : `plan-${planImplementation.requestId}`,
-                  name: planImplementation.toolName,
-                  input: planImplementation.toolInput,
-                },
-              ],
-            },
-          ];
-        }
-        const tailMarker = asRecord(loadedMessages[loadedMessages.length - 1])?.__openclaw;
-        const tailMarkerRecord = asRecord(tailMarker);
-        const messages =
-          tailMarkerRecord?.kind === 'reset'
-            ? loadedMessages
-            : [
-                ...loadedMessages,
-                {
-                  role: 'system',
-                  content: 'Reset',
-                  timestamp: Date.now(),
-                  __openclaw: {
-                    kind: 'reset',
-                    id: `justdo-live-reset-${Date.now()}`,
-                    ...(planImplementation ? { planImplementation: true } : {}),
-                  },
-                },
-              ];
-        this.resetTranscriptForSession(this.state.sessionKey, resetSessionId, false);
-        this.setCurrentSessionMessages(messages, { resetLoadedHistory: true });
-      } else {
-        // Native sessions retain OpenClaw's normal reset behavior.
-        this.resetTranscriptForSession(this.state.sessionKey, resetSessionId, false);
-        this.setCurrentSessionMessages([], { resetLoadedHistory: true });
-      }
+      this.resetTranscriptForSession(this.state.sessionKey, resetSessionId, false);
+      this.setCurrentSessionMessages([], { resetLoadedHistory: true });
       this.state.chatRunId = null;
       this.state.chatSending = false;
       this.clearRunActivity();

@@ -320,7 +320,6 @@ export class AppPluginRegistry {
         getSessionRuns: id => resources.getSessions().getSessionRuns(id),
         getSessionRunByClientTurnId: id => resources.getSessions().getSessionRunByClientTurnId(id),
         getGoalExecutionSnapshot: id => resources.getSessions().getGoalExecutionSnapshot(id),
-        listPlanHandoffs: id => resources.getSessions().listPlanHandoffs(id),
         createSession: (title, cwd, executionMode, skillIds, agentId, permissionMode, modelRef) => {
           assertBusinessEffect();
           return resources.getSessions().createSession(title, cwd, executionMode, skillIds, agentId, permissionMode, modelRef);
@@ -412,7 +411,6 @@ export class AppPluginRegistry {
                 context.isCurrent(),
             });
           },
-          getPlanMode: id => runtime.getPlanMode(id),
           getGoalExecution: id => runtime.getGoalExecution(id),
           getSessionKeysForSession: id => runtime.getSessionKeysForSession(id),
           getGatewayClient: () => {

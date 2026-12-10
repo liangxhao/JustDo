@@ -1,6 +1,5 @@
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
 import type { AppShortcutAction } from '@shared/app/shortcuts';
-import { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
 import type { CoworkSessionMessageSearchMatch } from '@shared/cowork/sessionSearch';
 import { BuiltinModelIpc } from '@shared/providers/builtinModels';
 import {
@@ -11,7 +10,6 @@ import {
 import React, {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -51,7 +49,6 @@ import {
   type FilePreviewNavigationOptions,
   runGuardedFilePreviewNavigation,
 } from '@/features/cowork/components/preview/filePreviewNavigation';
-import CoworkInteractionModal from '@/features/cowork/components/questions/CoworkInteractionModal';
 import CoworkQuestionFloatingWindow from '@/features/cowork/components/questions/CoworkQuestionFloatingWindow';
 import {
   questionSourceLabel,
@@ -727,19 +724,7 @@ const InitializedApp: React.FC = () => {
     return unsubscribe;
   }, [handleShowSettings]);
 
-  const activePlanInteraction = pendingInteractions.find(
-    interaction =>
-      interaction.interactionKind === CoworkInteractionKind.PLAN_APPROVAL &&
-      interaction.sessionId === currentSessionId,
-  );
-  const structuredQuestionInteractions = useMemo(
-    () =>
-      pendingInteractions.filter(
-        interaction => interaction.interactionKind === CoworkInteractionKind.STRUCTURED_QUESTION,
-      ),
-    [pendingInteractions],
-  );
-  const questionQueue = visibleQuestionQueue(structuredQuestionInteractions, {
+  const questionQueue = visibleQuestionQueue(pendingInteractions, {
     currentSessionId,
     visible: !showSettings && mainView === 'cowork',
     sourceViewVisible: !appPageVisible,
@@ -750,20 +735,8 @@ const InitializedApp: React.FC = () => {
     questionQueue.find(item => item.requestId === selectedQuestionId) ?? questionQueue[0];
   const activeQuestionRequestId = activeQuestionInteraction?.requestId ?? null;
   const isQuestionWindowVisible = activeQuestionRequestId !== null;
-  const displayedPlanInteraction = isQuestionWindowVisible ? undefined : activePlanInteraction;
-  const modalInteraction =
-    displayedPlanInteraction || isQuestionWindowVisible
-      ? undefined
-      : pendingInteractions.find(
-          interaction =>
-            interaction.interactionKind !== CoworkInteractionKind.STRUCTURED_QUESTION &&
-            interaction.interactionKind !== CoworkInteractionKind.PLAN_APPROVAL,
-        );
-
   const activeApproval = pendingApprovals[0] ?? null;
-  const shortcutBlocked = Boolean(
-    activeApproval || isQuestionWindowVisible || displayedPlanInteraction || modalInteraction,
-  );
+  const shortcutBlocked = Boolean(activeApproval || isQuestionWindowVisible);
   shortcutBlockedRef.current = shortcutBlocked;
 
   useEffect(() => {
@@ -822,7 +795,7 @@ const InitializedApp: React.FC = () => {
     return window.electron.ipcRenderer.on('app:newTask', () => routeShortcut('newChat'));
   }, [routeShortcut]);
 
-  const questionWindows = structuredQuestionInteractions.map(interaction => {
+  const questionWindows = pendingInteractions.map(interaction => {
     const presentation = appBrowserRegistry.interactionPresentation(
       interaction.toolInput.sessionKey,
     );
@@ -845,19 +818,6 @@ const InitializedApp: React.FC = () => {
       </QuestionSurface>
     );
   });
-
-  const interactionModal = useMemo(() => {
-    if (!modalInteraction) return null;
-
-    return (
-      <CoworkInteractionModal
-        key={modalInteraction.requestId}
-        interaction={modalInteraction}
-        isActive={!activeApproval}
-        onRespond={result => handleInteractionResponse(modalInteraction.requestId, result)}
-      />
-    );
-  }, [modalInteraction, handleInteractionResponse, activeApproval]);
 
   const resolveExecApproval = useCallback(
     async (decision: ApprovalDecision) => {
@@ -1034,19 +994,8 @@ const InitializedApp: React.FC = () => {
               <CoworkView
                 ref={coworkViewRef}
                 onRequestAppSettings={handleShowSettings}
-                isQuestionInputBlocked={
-                  isQuestionWindowVisible || displayedPlanInteraction !== undefined
-                }
-                inputBlockedMessage={
-                  displayedPlanInteraction ? i18nService.t('coworkPlanInputBlocked') : undefined
-                }
+                isQuestionInputBlocked={isQuestionWindowVisible}
                 onNewChat={handleNewChat}
-                planInteraction={displayedPlanInteraction}
-                onPlanRespond={result =>
-                  displayedPlanInteraction
-                    ? handleInteractionResponse(displayedPlanInteraction.requestId, result)
-                    : Promise.resolve(false)
-                }
               />
             </div>
             <div className={mainView === 'cowork' && appPageVisible ? 'h-full' : 'hidden'}>
@@ -1073,7 +1022,6 @@ const InitializedApp: React.FC = () => {
         />
       )}
       {questionWindows}
-      <div hidden={Boolean(activeApproval)}>{interactionModal}</div>
       {activeApproval && (
         <ExecApprovalModal
           approval={activeApproval}

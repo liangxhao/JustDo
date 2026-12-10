@@ -949,7 +949,6 @@ contextBridge.exposeInMainWorld('electron', {
       attachments?: CoworkAttachmentPayload[];
       clientTurnId?: string;
       startedAt?: number;
-      planMode?: boolean;
       worktree?: boolean;
     }) => ipcRenderer.invoke('cowork:session:start', options),
     onNativeSessionDispatch: (callback: (request: NativeSessionDispatchRequest) => void) => {
@@ -1043,10 +1042,6 @@ contextBridge.exposeInMainWorld('electron', {
     searchSessionMessages: (query: string, options?: CoworkSessionSearchOptions) =>
       ipcRenderer.invoke(CoworkSessionSearchIpc.SearchMessages, query, options),
     getSessionGoal: (sessionId: string) => ipcRenderer.invoke('cowork:session:goal', sessionId),
-    getPlanMode: (sessionId: string) =>
-      ipcRenderer.invoke('cowork:session:planMode:get', sessionId),
-    setPlanMode: (sessionId: string, enabled: boolean) =>
-      ipcRenderer.invoke('cowork:session:planMode:set', { sessionId, enabled }),
     mutateSessionGoal: (sessionId: string, request: SessionGoalMutationRequest) =>
       ipcRenderer.invoke(SessionGoalIpc.Mutate, sessionId, request),
     getGoalExecution: (sessionId: string) => ipcRenderer.invoke(GoalExecutionIpc.Get, sessionId),

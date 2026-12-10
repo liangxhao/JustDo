@@ -2,8 +2,6 @@ import { stripOpenClawLogHintText } from '@shared/openclaw/errorDisplay';
 import type { McpAppContentReference } from '@shared/plugins/mcpAppReferences';
 import type { McpAppPreview } from '@shared/plugins/mcpApps';
 
-import { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
-
 import {
   ASK_USER_QUESTION_TOOL_NAME,
   parseQuestions,
@@ -74,12 +72,6 @@ export interface ProgressReceiptTimelineItem {
   item: ToolItem;
 }
 
-export interface PlanPresentationTimelineItem {
-  kind: 'plan-presentation';
-  key: string;
-  item: ToolItem;
-}
-
 export interface QuestionPresentationTimelineItem {
   kind: 'question-presentation';
   key: string;
@@ -137,7 +129,6 @@ export type ActiveTurnTimelineItem =
   | ProcessSummaryTimelineItem
   | LiveProcessTimelineItem
   | ProgressReceiptTimelineItem
-  | PlanPresentationTimelineItem
   | QuestionPresentationTimelineItem
   | ContentTimelineItem
   | CompactionTimelineItem
@@ -183,7 +174,6 @@ function findMatchingFailedTool(
       failed.index >= terminalIndex ||
       tool.runId !== terminal.runId ||
       isQuestionPresentationTool(tool) ||
-      isPresentPlanToolName(tool.name) ||
       tool.name.trim().toLowerCase() === 'progress_card'
     ) continue;
     if (!message) return failed;
@@ -436,13 +426,6 @@ export function projectTurnItems(
         if (widget) {
           flushBeforePreview(item, index);
           projected.push({ kind: 'native-widget', key: `widget:${item.id}`, preview: widget });
-          summarySegment += 1;
-          continue;
-        }
-        if (isPresentPlanToolName(item.name)) {
-          flushProcesses();
-          flushSummary();
-          projected.push({ kind: 'plan-presentation', key: `plan:${item.id}`, item });
           summarySegment += 1;
           continue;
         }

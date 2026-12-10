@@ -19,7 +19,6 @@ const FAILURE_REASONS = [
   ['Collaboration target is unavailable.', 'target-unavailable'],
   ['Collaboration host did not respond.', 'host-timeout'],
   ['Invalid collaboration admission.', 'invalid-admission'],
-  ['Collaboration sending is unavailable in Plan mode.', 'plan-mode'],
   ['teamDiscussionSourcePolicyUnsupported', 'source-policy-unsupported'],
   ['missing scope', 'gateway-scope-unavailable'],
 ] as const;

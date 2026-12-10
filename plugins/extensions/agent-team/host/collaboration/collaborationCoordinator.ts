@@ -6,15 +6,8 @@ import {
   readSessionExecutionEvidence,
   RuntimeModelKind,
 } from '@app-plugin/sdk/agent-execution';
-import {
-  describePlanningConstraint,
-  hasUnrestrictedPlanningSnapshot,
-  PlanningConstraint,
-  readPlanningSnapshot,
-} from '@app-plugin/sdk/planning';
 import { parseCoworkSessionKey } from '@runtime-services/sdk/session-key';
 import { buildCoworkSessionKey as buildManagedSessionKey } from '@runtime-services/sdk/session-key';
-import { readSessionNamespace } from '@runtime-services/sdk/session-namespace';
 import type Database from 'better-sqlite3';
 
 import {
@@ -75,7 +68,6 @@ export interface CollaborationDependencies {
     | 'listAgents'
     | 'listRuntimeAgents'
     | 'getSessionRuns'
-    | 'listPlanHandoffs'
     | 'createSession'
     | 'createSessionWithExecution'
     | 'deleteSession'
@@ -315,28 +307,7 @@ export class CollaborationCoordinator {
     };
     const assertEligible = async (sessionId: string, sessionKey: string) => {
       const native = await readIdentity(sessionId, sessionKey);
-      if (native.goal != null)
-        throw new Error('collaborationContinuationUnavailable');
-      if (describePlanningConstraint(native.pluginExtensions) !== PlanningConstraint.Unrestricted)
-        throw new Error('collaborationContinuationUnavailable');
-      const constraintIdentity = {
-        sessionKey,
-        nativeSessionId: native.sessionId as string,
-        lifecycleRevision: native.lifecycleRevision as string | null,
-      };
-      const constraints = await readPlanningSnapshot(
-        input => readSessionNamespace((method, params) => this.deps.requestGateway(method, params), input),
-        constraintIdentity,
-      );
-      assertReadCurrent();
-      const plan = await runtime.getPlanMode(sessionId);
-      assertReadCurrent();
-      const goalExecution = runtime.getGoalExecution(sessionId);
-      if (
-        plan.enabled ||
-        !hasUnrestrictedPlanningSnapshot(constraints, constraintIdentity) ||
-        hasBlockingGoalExecution(goalExecution)
-      )
+      if (native.goal != null || hasBlockingGoalExecution(runtime.getGoalExecution(sessionId)))
         throw new Error('collaborationContinuationUnavailable');
     };
     const externalTarget = store.getSessionExecutionBinding?.(target.sessionId);
@@ -580,18 +551,6 @@ export class CollaborationCoordinator {
       assertCurrent();
       this.metadata.markMemberDeleted(room.id, member.sessionId);
     }
-    // Capture artifact locations before cascading deletion removes plan metadata.
-    const workspaceRoots = new Map(
-      room.members.map(member => {
-        const roots = store
-          .listPlanHandoffs(member.sessionId)
-          .map(handoff => handoff.artifact.workspaceRoot)
-          .filter((root): root is string => typeof root === 'string');
-        const cwd = store.getSession(member.sessionId)?.cwd;
-        if (cwd) roots.push(cwd);
-        return [member.sessionId, roots];
-      }),
-    );
     this.deps.getDatabase().transaction(() => {
       for (const member of room.members.filter(member => member.sessionId !== room.anchorSessionId))
         store.deleteSession(member.sessionId);
@@ -605,7 +564,6 @@ export class CollaborationCoordinator {
             member.sessionId,
             member.agentId,
             [member.sessionKey],
-            workspaceRoots.get(member.sessionId),
           );
       } catch {
         console.warn('[CollaborationCoordinator] Could not clear deleted session runtime state.');

@@ -4,7 +4,6 @@ import {
   hasChromeProcessFoldText,
   isChromeQuestionTool,
   isOmittedChromeDeliveryText,
-  isPresentPlanToolName,
 } from './sidepanel-stream.js';
 
 const TOOL_TITLES = {
@@ -387,9 +386,6 @@ export function messagesFromThread(thread, options = {}) {
             key: process.key,
             item: { ...process, input: item.input, output: item.output },
           });
-        } else if (typeof item.toolName === 'string' && isPresentPlanToolName(item.toolName)) {
-          flushProcesses();
-          entries.push({ role: 'live-process', key: process.key, item: process });
         } else {
           addProcess(process, itemIndex);
         }

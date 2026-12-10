@@ -10,11 +10,8 @@ const mocks = vi.hoisted(() => ({
     cowork: {
       config: { permissionMode: 'ask' },
       currentSession: null as { id: string; permissionMode: 'ask' | 'auto' | 'full' } | null,
-      newSessionPlanMode: false,
-      planModeBySession: {} as Record<string, boolean>,
     },
   },
-  setPlanMode: vi.fn(),
   updatePermissionMode: vi.fn(),
 }));
 
@@ -24,7 +21,6 @@ vi.mock('react-redux', () => ({
 
 vi.mock('@/features/cowork/coworkService', () => ({
   coworkService: {
-    setPlanMode: mocks.setPlanMode,
     updatePermissionMode: mocks.updatePermissionMode,
   },
 }));
@@ -40,9 +36,6 @@ describe('PermissionModeSelector', () => {
   beforeEach(() => {
     mocks.state.cowork.config.permissionMode = 'ask';
     mocks.state.cowork.currentSession = null;
-    mocks.state.cowork.newSessionPlanMode = false;
-    mocks.state.cowork.planModeBySession = {};
-    mocks.setPlanMode.mockReset().mockResolvedValue(true);
     mocks.updatePermissionMode.mockReset().mockResolvedValue({ success: true });
   });
 
@@ -57,22 +50,17 @@ describe('PermissionModeSelector', () => {
       'permissionModeAutopermissionModeAutoDescription',
       'permissionModeFullpermissionModeFullDescription',
     ]);
-    expect(screen.queryByText('planModeTitle')).toBeNull();
-    expect(mocks.setPlanMode).not.toHaveBeenCalled();
     expect(mocks.updatePermissionMode).not.toHaveBeenCalled();
   });
 
-  test('changing permissions leaves the independently selected Plan mode intact', async () => {
+  test('changes the permissions for the selected session', async () => {
     mocks.state.cowork.currentSession = { id: 'session-1', permissionMode: 'ask' };
-    mocks.state.cowork.planModeBySession = { 'session-1': true };
     render(<PermissionModeSelector />);
     openSelector();
 
     fireEvent.click(screen.getByText('permissionModeAuto').closest('button')!);
 
     await waitFor(() => expect(mocks.updatePermissionMode).toHaveBeenCalledWith('auto'));
-    expect(mocks.setPlanMode).not.toHaveBeenCalled();
-    expect(screen.queryByText('planModeTitle')).toBeNull();
   });
 
   test('closes the menu without saving when selecting the current permission', () => {
@@ -84,13 +72,11 @@ describe('PermissionModeSelector', () => {
     );
 
     expect(screen.queryByRole('listbox')).toBeNull();
-    expect(mocks.setPlanMode).not.toHaveBeenCalled();
     expect(mocks.updatePermissionMode).not.toHaveBeenCalled();
   });
 
-  test('shows permission save failures without changing Plan mode', async () => {
+  test('shows permission save failures', async () => {
     mocks.state.cowork.currentSession = { id: 'session-1', permissionMode: 'ask' };
-    mocks.state.cowork.planModeBySession = { 'session-1': true };
     mocks.updatePermissionMode.mockResolvedValue({ success: false, error: 'save failed' });
     render(<PermissionModeSelector />);
     openSelector();
@@ -98,7 +84,6 @@ describe('PermissionModeSelector', () => {
     fireEvent.click(screen.getByText('permissionModeAuto').closest('button')!);
 
     await waitFor(() => expect(screen.getByText('save failed')).toBeTruthy());
-    expect(mocks.setPlanMode).not.toHaveBeenCalled();
     expect(mocks.updatePermissionMode).toHaveBeenCalledWith('auto');
   });
 
@@ -111,15 +96,12 @@ describe('PermissionModeSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'permissionModeFullConfirmAction' }));
 
     await waitFor(() => expect(mocks.updatePermissionMode).toHaveBeenCalledWith('full'));
-    expect(mocks.setPlanMode).not.toHaveBeenCalled();
   });
 
-  test('keeps the permission selector disabled during Plan review', () => {
+  test('keeps the permission selector disabled when the caller blocks interaction', () => {
     mocks.state.cowork.currentSession = { id: 'session-1', permissionMode: 'ask' };
-    mocks.state.cowork.planModeBySession = { 'session-1': true };
     render(<PermissionModeSelector disabled />);
 
     expect((screen.getByRole('button') as HTMLButtonElement).disabled).toBe(true);
-    expect(mocks.setPlanMode).not.toHaveBeenCalled();
   });
 });

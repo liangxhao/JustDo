@@ -42,13 +42,11 @@ function setup() {
   );
   const getLatestSessionRun = vi.fn<() => unknown>(() => undefined);
   const getActiveSessionRun = vi.fn<() => unknown>(() => undefined);
-  const hasRecoverableSessionPlan = vi.fn(() => false);
   const store = {
     getSession: () => session,
     updateSession,
     getLatestSessionRun,
     getActiveSessionRun,
-    hasRecoverableSessionPlan,
   } as unknown as CoworkStore;
   const status = { known: true, running: false, mainRunning: false, subagentRunning: false };
   const getSessionRuntimeStatus = vi.fn(async () => status);
@@ -87,7 +85,6 @@ function setup() {
     getSessionRuntimeStatus,
     getLatestSessionRun,
     getActiveSessionRun,
-    hasRecoverableSessionPlan,
     isBlocked,
     isAllowedSender,
     isManaged,
@@ -181,17 +178,13 @@ test('rejects a directory that conflicts with a plugin binding before committing
   expect(f.updateSession).not.toHaveBeenCalled();
 });
 
-test('blocks pending receipts, plans and plugin/Stop fences even if native status appears idle', async () => {
+test('blocks pending receipts and plugin/Stop fences even if native status appears idle', async () => {
   const f = setup();
   // startedAt can go backwards; the latest ordered row is not the open receipt.
   f.getLatestSessionRun.mockReturnValue({ state: 'completed', startedAt: 200 });
   f.getActiveSessionRun.mockReturnValue({ state: 'running', startedAt: 100 });
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
-  expect(f.hasRecoverableSessionPlan).not.toHaveBeenCalled();
   f.getActiveSessionRun.mockReturnValue(undefined);
-  f.hasRecoverableSessionPlan.mockReturnValue(true);
-  await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
-  f.hasRecoverableSessionPlan.mockReturnValue(false);
   f.isBlocked.mockReturnValue(true);
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
   expect(f.getSessionRuntimeStatus).not.toHaveBeenCalled();
@@ -234,19 +227,13 @@ test('keeps a newer directory if path resolution for an earlier selection is sti
   expect(f.updateSession).toHaveBeenCalledOnce();
 });
 
-test('rejects a newly reserved run or plan while the native idle read is in flight', async () => {
+test('rejects a newly reserved run while the native idle read is in flight', async () => {
   const f = setup();
   f.getSessionRuntimeStatus.mockImplementation(async () => {
     f.getLatestSessionRun.mockReturnValue({ id: 'new', state: 'running' });
     return f.status;
   });
   await expect(f.set()).resolves.toEqual({ success: false, reason: 'changed' });
-  f.getLatestSessionRun.mockReturnValue(undefined);
-  f.getSessionRuntimeStatus.mockImplementation(async () => {
-    f.hasRecoverableSessionPlan.mockReturnValue(true);
-    return f.status;
-  });
-  await expect(f.set()).resolves.toEqual({ success: false, reason: 'busy' });
   expect(f.updateSession).not.toHaveBeenCalled();
 });
 

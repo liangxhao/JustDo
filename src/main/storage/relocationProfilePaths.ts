@@ -10,7 +10,6 @@ import { relocateOpenClawPath } from './relocationPaths';
 const workspaceColumns = [
   ['cowork_sessions', 'cwd'],
   ['cowork_external_sessions', 'cwd'],
-  ['cowork_plan_handoffs', 'artifact_workspace_root'],
   ['cowork_config', 'value'],
 ] as const;
 const downloadColumns = [['browser_downloads', 'save_path']] as const;

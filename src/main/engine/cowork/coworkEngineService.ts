@@ -1,4 +1,3 @@
-import { ApprovedPlanArtifactStore } from '../../cowork/approvedPlans/approvedPlanArtifactStore';
 import type { SessionTitleFetch } from '../../cowork/sessionTitleGenerator';
 import type { CoworkStore } from '../../data/coworkStore';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
@@ -38,7 +37,6 @@ export class CoworkEngineService {
           this.deps.getCoworkStore(),
           this.deps.getOpenClawEngineManager(),
           this.deps.fetchSessionTitle,
-          new ApprovedPlanArtifactStore(),
         );
         this.deps.onRuntimeCreated?.(this.runtimeAdapter);
       }

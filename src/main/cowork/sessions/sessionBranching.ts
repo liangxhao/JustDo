@@ -129,7 +129,7 @@ export async function recoverFailedSessionBranch(options: {
       if (described.session === null) {
         store.deleteSession(session.id);
         try {
-          router.onSessionDeleted(session.id, session.agentId, [sessionKey], [session.cwd]);
+          router.onSessionDeleted(session.id, session.agentId, [sessionKey]);
         } catch {
           // The confirmed-absent target and local row have already been removed.
         }

@@ -27,14 +27,12 @@ test('moves structured paths under the old OpenClaw directory in the target data
     product.exec(`
       CREATE TABLE cowork_sessions (cwd TEXT);
       CREATE TABLE cowork_external_sessions (cwd TEXT);
-      CREATE TABLE cowork_plan_handoffs (artifact_workspace_root TEXT);
       CREATE TABLE cowork_config (key TEXT, value TEXT);
     `);
     const session = product.prepare('INSERT INTO cowork_sessions VALUES (?)');
     session.run(workspace);
     session.run(sibling);
     product.prepare('INSERT INTO cowork_external_sessions VALUES (?)').run(workspace);
-    product.prepare('INSERT INTO cowork_plan_handoffs VALUES (?)').run(workspace);
     const config = product.prepare('INSERT INTO cowork_config VALUES (?, ?)');
     config.run('workingDirectory', defaultWorkspace);
     config.run('unrelated', workspace);
@@ -61,8 +59,6 @@ test('moves structured paths under the old OpenClaw directory in the target data
         { cwd: movedWorkspace }, { cwd: sibling },
       ]);
       expect(moved.prepare('SELECT cwd FROM cowork_external_sessions').get()).toEqual({ cwd: movedWorkspace });
-      expect(moved.prepare('SELECT artifact_workspace_root FROM cowork_plan_handoffs').get())
-        .toEqual({ artifact_workspace_root: movedWorkspace });
       expect(moved.prepare('SELECT value FROM cowork_config ORDER BY rowid').all()).toEqual([
         { value: movedDefaultWorkspace }, { value: workspace },
       ]);

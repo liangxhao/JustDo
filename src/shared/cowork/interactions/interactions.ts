@@ -1,8 +1,3 @@
-import type { AskUserInteractionEnvelope } from './askUserQuestion';
-import type { PlanModeInteractionEnvelope } from './planMode';
-
-export type CoworkInteractionEnvelope = AskUserInteractionEnvelope | PlanModeInteractionEnvelope;
-
 /** Display ownership only. Native request identity and authorization remain independent. */
 export interface CoworkInteractionOrigin {
   sessionKey: string;
@@ -20,7 +15,6 @@ export interface CoworkInteractionOrigin {
 
 export const CoworkInteractionKind = {
   STRUCTURED_QUESTION: 'structured-question',
-  PLAN_APPROVAL: 'plan-approval',
 } as const;
 
 export const CoworkInteractionIpc = {

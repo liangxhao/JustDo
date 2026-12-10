@@ -352,28 +352,6 @@ describe('projectTurnItems', () => {
     expect(result.map(entry => entry.kind)).toEqual(['progress-receipt']);
   });
 
-  test('keeps present_plan visible as a standalone plan card', () => {
-    const result = projectTurnItems(
-      turn([
-        item('think-1', 'thinking', 'completed'),
-        item('plan-1', 'tool', 'completed', {
-          name: 'present_plan',
-          input: { title: 'Ship it', plan: '# Plan\n\n1. Implement' },
-        }),
-        item('tool-1', 'tool', 'completed'),
-      ]),
-    );
-
-    expect(result.map(entry => entry.kind)).toEqual([
-      'live-process',
-      'plan-presentation',
-      'live-process',
-    ]);
-    expect(result[1]).toMatchObject({
-      kind: 'plan-presentation',
-      item: { id: 'plan-1', status: 'completed' },
-    });
-  });
 
   test('keeps the terminal banner when earlier Content already folded its matching Tool', () => {
     const result = projectTurnItems(

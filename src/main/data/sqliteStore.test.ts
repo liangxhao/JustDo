@@ -4,9 +4,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { CoworkPlanHandoffState } from '../../shared/cowork/interactions/planHandoff';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
-import { PRODUCT_NAME_LOWERCASE } from '../../shared/productMetadata';
 import { DB_FILENAME } from '../core/appConstants';
 
 vi.mock('electron', () => ({
@@ -280,7 +278,6 @@ test('reads the distinct workspaces addressed by product records', () => {
     const defaultDirectory = path.join(dir, 'default-project');
     const sessionDirectory = path.join(dir, 'session-project');
     const externalDirectory = path.join(dir, 'external-project');
-    const planDirectory = path.join(dir, 'plan-project');
     cowork.setConfig({ workingDirectory: defaultDirectory });
     const session = cowork.createSession('Session project', sessionDirectory);
     cowork.createSession('Second conversation in the same project', sessionDirectory);
@@ -289,23 +286,8 @@ test('reads the distinct workspaces addressed by product records', () => {
         (source, external_session_key, cowork_session_id, agent_id, cwd, status, created_at, updated_at)
        VALUES ('cli', 'external', ?, 'main', ?, 'completed', 1, 1)`,
     ).run(session.id, externalDirectory);
-    cowork.createPlanHandoff({
-      sessionId: session.id,
-      planId: 'plan',
-      planningSessionKey: `agent:main:justdo:${session.id}`,
-      artifact: {
-        sessionId: session.id,
-        planId: 'plan',
-        workspaceRoot: planDirectory,
-        relativePath: path.join(`.${PRODUCT_NAME_LOWERCASE}`, 'plans', session.id, 'plan.md'),
-        sha256: 'a'.repeat(64),
-        byteLength: 10,
-      },
-      presentedAt: 1,
-    });
-
     expect(cowork.listReferencedWorkspaceDirectories().sort()).toEqual(
-      [defaultDirectory, sessionDirectory, externalDirectory, planDirectory].sort(),
+      [defaultDirectory, sessionDirectory, externalDirectory].sort(),
     );
   } finally {
     sqlite.close();
@@ -355,106 +337,6 @@ test('rejects a client turn reused by another session and interrupts open runs o
     expect.not.objectContaining({ endedAt: expect.any(Number) }),
   );
   sqlite.close();
-});
-
-test('allows consecutive plans to use the same canonical implementation session', () => {
-  const dir = createTempDir();
-  const sqlite = SqliteStore.create(dir);
-  const db = sqlite.getDatabase();
-  db.prepare(
-    `INSERT INTO cowork_sessions
-      (id, title, status, cwd, agent_id, created_at, updated_at)
-     VALUES ('session-plan', 'Session', 'idle', ?, 'main', 1, 1)`,
-  ).run(dir);
-  const store = new CoworkStore(db);
-  const sessionKey = 'agent:main:justdo:session-plan';
-
-  for (const [index, planId] of ['plan-1', 'plan-2'].entries()) {
-    store.createPlanHandoff({
-      sessionId: 'session-plan',
-      planId,
-      planningSessionKey: sessionKey,
-      artifact: {
-        sessionId: 'session-plan',
-        planId,
-        workspaceRoot: dir,
-        relativePath: path.join(
-          `.${PRODUCT_NAME_LOWERCASE}`,
-          'plans',
-          'session-plan',
-          `${planId}.md`,
-        ),
-        sha256: String(index + 1).repeat(64),
-        byteLength: 10,
-      },
-      presentedAt: index + 1,
-    });
-    store.transitionPlanHandoff({
-      planId,
-      expectedState: CoworkPlanHandoffState.Presented,
-      nextState: CoworkPlanHandoffState.Dispatching,
-      implementationSessionKey: sessionKey,
-      transitionedAt: index + 10,
-    });
-    store.transitionPlanHandoff({
-      planId,
-      expectedState: CoworkPlanHandoffState.Dispatching,
-      nextState: CoworkPlanHandoffState.Admitted,
-      implementationGatewaySessionId: 'gateway-session-1',
-      implementationRunId: `run-${index + 1}`,
-      transitionedAt: index + 20,
-    });
-    store.transitionPlanHandoff({
-      planId,
-      expectedState: CoworkPlanHandoffState.Admitted,
-      nextState: CoworkPlanHandoffState.Resolved,
-      transitionedAt: index + 30,
-    });
-  }
-
-  expect(store.listPlanHandoffs('session-plan')).toHaveLength(2);
-  sqlite.close();
-});
-
-test('checks only plans that still block changing the session workspace', () => {
-  const dir = createTempDir();
-  const sqlite = SqliteStore.create(dir);
-  try {
-    const store = new CoworkStore(sqlite.getDatabase());
-    const session = store.createSession('Planning', dir);
-    const otherSession = store.createSession('Unrelated', dir);
-    const addPlan = (planId: string, presentedAt: number) => store.createPlanHandoff({
-      sessionId: session.id,
-      planId,
-      planningSessionKey: `agent:main:justdo:${session.id}`,
-      artifact: {
-        sessionId: session.id,
-        planId,
-        workspaceRoot: dir,
-        relativePath: path.join('plans', `${planId}.md`),
-        sha256: 'a'.repeat(64),
-        byteLength: 10,
-      },
-      presentedAt,
-    });
-    const finishPlan = (planId: string, nextState: 'failed' | 'resolved') => store.transitionPlanHandoff({
-      planId, expectedState: CoworkPlanHandoffState.Presented, nextState, transitionedAt: 10,
-    });
-
-    expect(store.hasRecoverableSessionPlan(session.id)).toBe(false);
-    addPlan('older', 1);
-    expect(store.hasRecoverableSessionPlan(session.id)).toBe(true);
-    expect(store.hasRecoverableSessionPlan(otherSession.id)).toBe(false);
-
-    finishPlan('older', 'failed');
-    expect(store.hasRecoverableSessionPlan(session.id)).toBe(true);
-
-    addPlan('recent', 1);
-    finishPlan('recent', 'resolved');
-    expect(store.hasRecoverableSessionPlan(session.id)).toBe(false);
-  } finally {
-    sqlite.close();
-  }
 });
 
 test('keeps handoff provenance readable after reopening current sessions', () => {

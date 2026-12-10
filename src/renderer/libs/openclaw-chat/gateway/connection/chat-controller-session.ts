@@ -145,12 +145,6 @@ export interface ChatControllerSessionContext {
   readonly handleHello: (hello: GatewayHelloOk) => void;
   readonly handleEvent: (event: GatewayEventFrame) => void;
   readonly handleClose: () => void;
-  expectedPlanImplementationReset: {
-    requestId: string;
-    sessionKey: string;
-    toolName: string;
-    toolInput: Record<string, unknown>;
-  } | null;
   readonly clearLifecycleEndFallback: () => void;
   readonly cacheCurrentLiveState: (sessionKey: string) => void;
   readonly restoreLiveState: (sessionKey: string) => boolean;
@@ -892,13 +886,6 @@ export async function switchSession(
   this.state.historyPreparationPending = false;
   this.state.historyPreparationTimedOut = false;
   const previousSessionKey = this.state.sessionKey;
-  if (
-    this.expectedPlanImplementationReset &&
-    normalizeTranscriptSessionKey(this.expectedPlanImplementationReset.sessionKey) !==
-      normalizeTranscriptSessionKey(sessionKey)
-  ) {
-    this.expectedPlanImplementationReset = null;
-  }
   const promotionSource = options.localPlaceholder ? undefined : options.promoteFromSessionKey?.trim();
   this.cacheCurrentLiveState(previousSessionKey);
   this.rememberHistoryPagination(previousSessionKey);

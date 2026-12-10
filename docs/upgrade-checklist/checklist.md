@@ -82,7 +82,7 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
 | 连接与能力协商 | WS 初始化、认证、角色/scope、事件订阅、能力声明和错误形态；旧连接 generation 失效，重连重新读取权威状态，不创建第二个 Gateway                             |
 | 聊天数据面     | `chat.send/startup/history/message.get/abort` 的 closed schema、回执、分页和事件；完整页与增量页的 session 身份分别核对，数据仍由指定聊天 controller 消费 |
 | 会话与子任务   | `sessions.create/describe/list/changed/abort`、fork/reset、物理 sessionId、incarnation 与父子控制归属；以目标版本实际支持的原生会话投影为准               |
-| 执行与交互     | whole-run lifecycle、`executionSettled`、原生运行 registry、Goal、Plan、问题与审批的身份/取消语义；接收、执行结算和工具清理分别确认                       |
+| 执行与交互     | whole-run lifecycle、`executionSettled`、原生运行 registry、Goal、问题与审批的身份/取消语义；接收、执行结算和工具清理分别确认                             |
 | 插件 SDK       | package exports、注册方法、hooks、`runtime.subagent`、取消信号、trace/span 与 worker imports；所有本地扩展在目标 SDK 下实际注册，不仅通过应用类型检查     |
 | 管理 API       | plugins、skills、cron、artifacts、progressCard、memory、worktrees、terminal、browser 与 config 的参数和返回值；区分可选能力缺失、无数据和读取失败         |
 | 配置应用       | schema、null/省略/默认语义、`config.patch` 版本 hash、reload/suspend/restart 事件；文件写入、本地保存与运行时生效分别验证                                 |
@@ -180,7 +180,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       才提供手动恢复排队。见[待处理输入](../architecture/15-chat-rendering.md#原生待处理输入与排队发送)。
 - [ ] 覆盖首条输入已接收但 transcript 尚未创建、发送与停止竞争、结果不明、重连及
       Gateway 重启。保留草稿与原请求身份，先核对原生事实；不能盲目重发或自动执行中断输入。
-- [ ] 主聊、侧聊、Goal、Plan、结构化待答和 Swarm 使用各自的提交规则。Team 模式提示随普通聊天提交。
+- [ ] 主聊、侧聊、Goal、结构化待答和 Swarm 使用各自的提交规则。Team 模式提示随普通聊天提交。
       附件、引用、网页上下文和功能标签的异步准备绑定原草稿身份；旧 ACK 不清空新草稿。
 - [ ] Thinking/Tool 过程折叠、用户展开状态及 live→history 的接管保持稳定，关闭/重开
       过程详情不丢失有效内容。展开全文、复制、代码与 Read/Write/Apply Patch 展示复用
@@ -245,7 +245,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 
 - [ ] 摘要按当前会话展示 Goal objective、任务进度、子智能体、输出、来源、
       Swarm Workflow 与 Agent Team；无关会话和旧 generation 的数据不能出现。
-      Goal、present_plan 和 progress card 不混用生命周期或入口。
+      Goal 和 progress card 各自使用原生生命周期及入口。
 - [ ] 对照 `progressCard.changed` 与 `progressCard.get` 的 revision 和作用域。手动刷新
       绕过缓存执行只读 `get`，不会调用可能发起模型工作的原生 `refresh`。暂态失败保留
       已确认卡片并显示错误，明确 `null` 或撤权时清理，同 revision 可确认刷新，旧结果
@@ -271,7 +271,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 聊天 `chat-summary-resources`、`session-summary-resources`、`process-summary-takeover`
 及对应测试；数据边界见[聊天渲染](../architecture/15-chat-rendering.md)。
 
-## 6. 执行、审批、Goal、Plan 与助手
+## 6. 执行、审批、Goal 与助手
 
 ### 6.1 准入、结算与恢复
 
@@ -304,10 +304,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       一名成员不结算其他成员。缺 SID 的受管审批仍限单次决定，不借用当前会话授权。
 - [ ] Goal 创建、暂停、显式继续、等待用户、完成/失败与预算限制逐状态验收。
       goalId fence、停止 latch 和自动续跑门禁有效，普通继续不能暗中恢复 paused goal。
-- [ ] Plan 生成、present_plan 读取、审批/拒绝/修改、批准后 reset 与实施交接验证同一
-      canonical transcript。显示历史跨 reset 保留，模型上下文仍正确切断；计划审核
-      不退化为任意文件编辑器，重启不重放已经批准的工具。
-- [ ] 编辑、撤回、fork 绑定合法持久 entry，在 Goal、Plan reset、sending、压缩、
+- [ ] 编辑、撤回、fork 绑定合法持久 entry，在 Goal、reset、sending、压缩、
       历史未就绪和身份缺失时保持门禁；不能只在界面禁用而让后台路径绕过。
       有原生 entry ID 和正式回复结束原因的旧回复，缺少本地运行回执时仍可分支。新分支
       在选中的完整回复处截止，自动打开并在后台加载运行记录。ACP 与 Worktree 按各自能力限制。
@@ -361,7 +358,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       受管 ACP 目录后保存偏好，失败保留原偏好。Gateway 未启动时，核对保存后在启动时应用。
       随后首条任务使用新根，切换完成无需等待历史会话、插件全量发现或关闭的应用面板。
 - [ ] 已有普通会话更改 cwd 必须确认当前会话及后代空闲，提交前复核原目录、原生绑定
-      和最新回执。覆盖忙碌、未知提交、待审计划、Worktree 及外部会话的拒绝。新发送或
+      和最新回执。覆盖忙碌、未知提交、Worktree 及外部会话的拒绝。新发送或
       新终端应用新 cwd 与原生 mode/root，旧 PTY、角色和历史保留原身份，迟到发送意图
       的 `expectedWorkspaceRoot` 失效，历史相对链接以点击时所属会话目录解析。
 - [ ] 原生全局 worktreeRoot/acceleration 通过带 `baseHash` 的配置 patch 保存并回读，
@@ -491,7 +488,6 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Runtime Services                          | required 保护、原生受限读取/授权、执行结算/cleanup、禁用可选插件后的回执对账与清理；不得依赖可选插件或复制 transcript                                                      |
 | ask-user-question / automation-permission | 问题/审批注册、等待/超时/取消、身份与重连恢复；非交互维护请求不能伪装为人类发起                                                                                            |
-| plan-mode                                 | 原生 extension state、计划工具、审批 artifact、reset 与 handoff、重启待审恢复；显示历史与执行上下文分别验证                                                                |
 | agent-team                                | 协作 Graph、seal/whole-run 结算、独立验收、群公开镜像与内部历史、来源汇总、定向 @/引用、holding FIFO、unknown 队头、模式提示的普通发送与排队、设置冲突、禁用后 custody 及借用来源保留 |
 | swarm-workflow                            | 原生 owned-run 准入、DAG/revision、任务信封、人工介入、暂停/停止、批次分页、产物 hash、独立验收、精确结果投递；预算区分排队/执行，旧执行和工具清理未确认时不重试           |
 | embedded-browser                          | 唯一 browser 工具、真实 guest/目标/权限桥、文件边界与取消；模式切换不产生两个提供方                                                                                        |
@@ -773,7 +769,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 环境/提示/请求（001/002/003/053）              | 真实 pip 安装后 import；最终 system prompt transform 不改用户/历史/工具参数；用户发起标记经原生队列归属到实际运行；用途与会话元数据按 053 的入口回放核对 |
 | 网页抓取代理（054）                                | 目标原包提供等价的异步逐跳选路和原生目标校验后，按[浏览器场景](#10-浏览器模式chrome-扩展与人工介入)验证并退役 |
-| 会话/恢复/显示（008/011/012/015）          | 原生主会话自动恢复、paused Goal 显式继续、原生回放过滤展示块、授权媒体、reset 显示历史、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份         |
+| 会话/恢复/显示（008/012/015）              | 原生主会话自动恢复、paused Goal 显式继续、原生回放过滤展示块、授权媒体、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份                       |
 | 离线插件（009/010）                                | 断网 catalog 与配置同步不偷偷安装/下载缺失插件，显式安装仍走原生流程；新 inventory/capture 生命周期不破坏保护                                                                    |
 | 沙盒/凭据/定时任务（013/016）                  | MXC external skills 只读物化及越界拒绝，cron 权限/工作区持久映射，Windows 随包 Node 的路径、ACL、凭据与清理                                                             |
 | owned execution（019）                             | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
@@ -896,7 +892,7 @@ git diff --check
 | 流/历史/过程         | chat `agent-event-reducer*`、`history-reconciler`、`chat-history-protocol`、`chunked-message-history`、`process-summary-takeover`、`chrome-extension-stream` 与 components streaming tests                                                                                                           |
 | 会话导出             | `src/main/ipc/cowork/sessionExport.test.ts`、`src/main/cowork/sessionExport/html/` 的 `compactionTimeline` 与 `writeHtml` 测试 |
 | 压缩/摘要            | chat `chat-controller.compaction*`、`chat-summary-resources`、`session-summary-resources`、`SessionSummaryPanel` / 资源列表 / `openSummaryResource`，当前补丁 `native-compaction-lifecycle`                                                                                                          |
-| 配置/执行/身份       | Main adapter、wire validator、permissions、Goal/Plan、config sync/logout、worktree/sandbox 领域测试及当前版本补丁测试                                                                                                                                                                                |
+| 配置/执行/身份       | Main adapter、wire validator、permissions、Goal、config sync/logout、worktree/sandbox 领域测试及当前版本补丁测试                                                                                                                                                                                |
 | Tool Search 结果     | 按 [Tool Search 结果交付](#94-tool-search-结果交付) 指定最终运行包，验证原生预算、模型实际收到的候选和精确调用 |
 | 技能发现/Code Mode   | `node scripts/test/openclaw/verify-native-skill-state-runtime.mjs <runtime-directory>` 验证真实隔离 Gateway 的技能发现、读取权限与 JSON 跨轮/重启保存；`node scripts/test/openclaw/verify-code-mode-runtime.mjs <runtime-directory>` 验证 QuickJS 资产及执行/等待/取消；开发 Node/随包 Node 分别运行 |
 | SQLite 关闭/恢复     | 先按目标版本适配 `scripts/test/openclaw/probe-sqlite-retirement.mjs`、`tests/openclaw/runtime/sqlite-retirement-lifecycle.native-smoke.mjs`；覆盖备份、回滚拒绝与成功、删除排他、退出租约及重启恢复；开发 Node/随包 Node 分别验证                                                                    |
@@ -931,7 +927,7 @@ fixture、合成输入和本机测试服务不替代真实模型、设备或企�
 | 多段消息与恢复   | 真实模型产生 Thinking/正文/工具交错和失败继续；运行中断连/重连、刷新/切会话后内容和身份正确，无重复/串流                                                                          |
 | 压缩与继续       | 手动/自动/恢复压缩，准备阶段取消及断线核对；压缩后继续调用工具、刷新历史与上下文占用正确                                                                                          |
 | 进度/资源/摘要   | progress card 更新、文件/图片/网页交付、嵌套 web 来源、查看全部与预览；空态/失败和切会话不误显示                                                                                  |
-| 权限/目标/计划   | 三种权限、审批/问题、Goal 暂停/继续、Plan 批准 reset；停止及两类重启无未知操作重放                                                                                                |
+| 权限与目标       | 三种权限、审批/问题、Goal 暂停/继续；停止及两类重启无未知操作重放                                                                                                                  |
 | 子会话/团队/流程 | 原生 SubAgent、Agent Team 两种模式、Workflow/批次分别执行与停止；精确结算/cleanup、unknown 和禁用恢复有效                                                                         |
 | cron 收件箱      | 一次手动与一次真实定时触发，结果详情/未读/readAt，多页追赶及删除后重启不复活                                                                                                      |
 | 插件生命周期     | Skill/MCP/Hook/Extension 按支持范围实际安装/更新/启停/测试/卸载；父扩展联动、详情/市场状态刷新、部分提交、受管保护、Windows junction 与离线行为正常；真实在线热变更和企业市场另记 |

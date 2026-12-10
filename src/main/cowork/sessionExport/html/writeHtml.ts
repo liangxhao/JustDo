@@ -96,7 +96,7 @@ export async function writeSessionExportHtmlFile(options: {
         const offset = spool.offset;
         for (const message of messages) {
           signal.throwIfAborted();
-          hasReset ||= Boolean(readSessionExportReset(message));
+          hasReset ||= readSessionExportReset(message);
           indexErrors ||= hasIndexedSessionExportError(message);
           indexCompactions ||= hasSessionExportCompaction(message);
           const row = JSON.stringify(projectSessionExportMessage(message)) ?? 'null';

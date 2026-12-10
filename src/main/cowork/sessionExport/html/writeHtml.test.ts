@@ -53,7 +53,7 @@ test('writes HTML pages in chat order and preserves UTF-8 across staging chunks'
   expect(await fs.readdir(directory)).toEqual(['history.html']);
 });
 
-test('omits history cleared by a normal reset while retaining Plan history across pages', async () => {
+test('omits all history before the latest reset across pages', async () => {
   const reset = { role: 'system', __openclaw: { kind: 'reset' } };
   const writingProgress: Array<[number, number]> = [];
 
@@ -65,26 +65,17 @@ test('omits history cleared by a normal reset while retaining Plan history acros
     assertCurrent: () => {},
     onWritingProgress: (completed, total) => writingProgress.push([completed, total]),
     readHistory: async onPage => {
-      await onPage([reset, { role: 'assistant', content: 'Plan implementation' }]);
-      await onPage([{ role: 'assistant', content: [
-        { type: 'toolCall', id: 'plan', name: 'present_plan', arguments: { plan: 'Retained Plan' } },
-      ] }]);
-      await onPage([
-        { role: 'user', content: 'Cleared history' },
-        { role: 'toolResult', toolName: 'present_plan', content: 'Unpaired Plan result' },
-        reset,
-        { role: 'user', content: 'New history' },
-      ]);
+      await onPage([{ role: 'user', content: 'New history' }]);
+      await onPage([{ role: 'assistant', content: 'Cleared history' }, reset]);
+      await onPage([{ role: 'user', content: 'First request' }, reset]);
     },
   });
 
   const exported = await fs.readFile(destination, 'utf8');
   expect(exported).not.toContain('Cleared history');
-  expect(exported).not.toContain('Unpaired Plan result');
+  expect(exported).not.toContain('First request');
   expect(exported).toContain('New history');
-  expect(exported).toContain('Retained Plan');
-  expect(exported).toContain('Plan implementation');
-  expect(writingProgress).toEqual([[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]]);
+  expect(writingProgress).toEqual([[0, 1], [1, 1]]);
 });
 
 test('groups commentary and one tool disclosure across two HTML history pages', async () => {

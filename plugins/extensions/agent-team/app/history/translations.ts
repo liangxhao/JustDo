@@ -8,7 +8,7 @@ export const agentTeamTranslations = {
       '验收必须由本批独立助手针对成功完成的具体执行报告，请检查执行回执。',
     collaborationReviewConflict: '本次验收已报告不同结论。请发起新的验收回合，不要覆盖已有记录。',
     collaborationContinuationUnavailable:
-      '暂时无法继续协作，补充内容已保留。请检查主会话和成员状态，并在执行、目标及计划流程结束后重试。',
+      '暂时无法继续协作，补充内容已保留。请检查主会话和成员状态，并在执行和目标流程结束后重试。',
     collaborationExportMain: '导出主对话',
     collaborationDeleteConfirm:
       '删除此会话及所有关联的助手会话？长期助手配置、其他任务和项目文件不会被删除。',
@@ -318,7 +318,7 @@ export const agentTeamTranslations = {
     collaborationReviewConflict:
       'This review run already reported a different verdict. Start a new review turn without overwriting its report.',
     collaborationContinuationUnavailable:
-      'Collaboration cannot continue yet. Your input is preserved. Check the source and members, and retry after active work, Goal, and Plan workflows finish.',
+      'Collaboration cannot continue yet. Your input is preserved. Check the source and members, and retry after active work and Goal workflows finish.',
     collaborationExportMain: 'Export main conversation',
     collaborationDeleteConfirm:
       'Delete this conversation and all associated peer sessions? Assistant profiles, other tasks and project files are kept.',

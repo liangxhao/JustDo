@@ -208,7 +208,6 @@ export const pluginsTranslations = {
     extensionManagedComputer: '由设置 → 电脑操控管理',
     extensionManagedSandbox: '由任务执行模式和沙箱设置管理',
     extensionManagedExternalAgents: '应用基础组件，外部助手连接和权限由设置管理',
-    extensionManagedPlanMode: '应用基础组件，计划模式由会话输入框控制',
     extensionManagedApprovals: '应用基础组件，审批行为由会话执行权限控制',
     // Skills
     skills: '技能',
@@ -734,8 +733,6 @@ export const pluginsTranslations = {
     extensionManagedSandbox: 'Managed by the task execution mode and sandbox settings',
     extensionManagedExternalAgents:
       'Core application component; external agent connections and permissions are managed in Settings',
-    extensionManagedPlanMode:
-      'Core application component; plan mode is controlled from the chat composer',
     extensionManagedApprovals:
       'Core application component; approvals follow the chat execution permissions',
     // Skills

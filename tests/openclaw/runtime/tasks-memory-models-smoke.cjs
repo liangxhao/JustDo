@@ -21,7 +21,6 @@ const { pathToFileURL } = require('node:url');
     'acpx',
     'ask-user-question',
     'automation-permission',
-    'plan-mode',
     'runtime-services',
     'code-mode-quickjs',
     'github',

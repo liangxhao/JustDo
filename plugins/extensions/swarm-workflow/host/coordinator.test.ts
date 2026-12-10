@@ -344,22 +344,20 @@ test('rejects renderer-supplied unknown product identities before accessing the 
   ).toMatchObject({ success: false, reason: 'invalid' });
   expect(getRuntime).not.toHaveBeenCalled();
 });
-test('rejects plan-mode execution using the runtime authority', async () => {
+test('prepares a workflow for an owned product session with a healthy Gateway', async () => {
   const request = vi.fn().mockResolvedValue({ ready: true });
-  const runtime = {
-    getGatewayClient: () => ({ request }),
-    getSessionKeysForSession: () => [ownedParent],
-    getPlanMode: vi.fn().mockResolvedValue({ enabled: true }),
-  } as unknown as OpenClawRuntimeAdapter;
   const operations = createSwarmWorkflowCoordinator({
-    getRuntime: () => runtime,
-    hasSession: () => true,
+    getRuntime: () => ({
+      getGatewayClient: () => ({ request }),
+      getSessionKeysForSession: id => id === 'product' ? [ownedParent] : [],
+    }),
+    hasSession: id => id === 'product',
   });
-  expect(await operations.prepareSwarmWorkflow({ mode: 'auto', verify: true }, 'product')).toEqual({
-    success: false,
-    reason: 'plan',
-  });
-  expect(request).toHaveBeenCalledWith('swarmWorkflow.health', {});
+
+  const prepared = await operations.prepareSwarmWorkflow({ mode: 'auto', verify: true }, 'product');
+
+  expect(prepared).toMatchObject({ success: true, instruction: expect.stringContaining('swarm-workflow') });
+  expect(request).toHaveBeenCalledExactlyOnceWith('swarmWorkflow.health', {});
 });
 test('does not enable an unavailable flow plugin on behalf of the user', async () => {
   const operations = createSwarmWorkflowCoordinator({

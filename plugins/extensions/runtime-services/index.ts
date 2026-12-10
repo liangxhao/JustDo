@@ -37,7 +37,6 @@ import { registerOwnerProvider } from './sdk/owner-provider';
 import { registerRuntimeServicesProvider } from './sdk/provider';
 import { registerSessionDisplayName } from './session-display-name';
 import { registerSessionGoal } from './session-goal';
-import { registerSessionNamespaces } from './session-namespaces';
 import { registerSessionPolicyOwner } from './session-policy-owner';
 import { registerSpeechSynthesis } from './speech';
 
@@ -277,7 +276,6 @@ const plugin = {
       readExecutionAdmission: admission.read,
       managedExecution: readPreparedManagedExecutionDescriptor(api),
     });
-    registerSessionNamespaces(api);
     registerSessionDisplayName(api);
     registerSessionGoal(api);
     registerExternalMcp(api);

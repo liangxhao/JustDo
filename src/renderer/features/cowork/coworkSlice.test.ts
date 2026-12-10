@@ -21,7 +21,6 @@ import coworkReducer, {
   rollbackManualModelSelection,
   setConfig,
   setCurrentSession,
-  setPlanMode,
   setSessionRuntimeSnapshot,
   setSessionRunTimings,
   setSessions,
@@ -107,7 +106,7 @@ describe('cowork session permissions', () => {
   });
 });
 
-describe('cowork Plan mode state', () => {
+describe('cowork pending interactions', () => {
   test('refreshes question availability without replacing the mounted immutable question payload', () => {
     const request = {
       requestId: 'question-one',
@@ -135,36 +134,32 @@ describe('cowork Plan mode state', () => {
     expect(refreshed.pendingInteractions[0].sessionId).toBe('');
   });
   test('removes per-session state when sessions are deleted', () => {
-    let state = coworkReducer(undefined, setPlanMode({ sessionId: 'session-1', enabled: true }));
-    state = coworkReducer(state, setPlanMode({ sessionId: 'session-2', enabled: true }));
+    let state = coworkReducer(undefined, { type: 'initial' });
     state = coworkReducer(
       state,
       enqueuePendingInteraction({
         sessionId: 'session-1',
-        requestId: 'plan-1',
-        toolName: 'present_plan',
-        interactionKind: 'plan-approval',
-        toolInput: { plan: 'First plan' },
+        requestId: 'question-1',
+        toolName: 'ask_user_question',
+        interactionKind: 'structured-question',
+        toolInput: {},
       }),
     );
     state = coworkReducer(
       state,
       enqueuePendingInteraction({
         sessionId: 'session-2',
-        requestId: 'plan-2',
-        toolName: 'present_plan',
-        interactionKind: 'plan-approval',
-        toolInput: { plan: 'Second plan' },
+        requestId: 'question-2',
+        toolName: 'ask_user_question',
+        interactionKind: 'structured-question',
+        toolInput: {},
       }),
     );
 
     state = coworkReducer(state, deleteSession('session-1'));
-    expect(state.planModeBySession['session-1']).toBeUndefined();
-    expect(state.planModeBySession['session-2']).toBe(true);
-    expect(state.pendingInteractions.map(interaction => interaction.requestId)).toEqual(['plan-2']);
+    expect(state.pendingInteractions.map(interaction => interaction.requestId)).toEqual(['question-2']);
 
     state = coworkReducer(state, deleteSessions(['session-2']));
-    expect(state.planModeBySession['session-2']).toBeUndefined();
     expect(state.pendingInteractions).toEqual([]);
   });
 });

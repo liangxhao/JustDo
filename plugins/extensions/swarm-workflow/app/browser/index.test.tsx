@@ -73,18 +73,8 @@ test('appends the prepared instruction to the exact source session draft', async
   expect(invoke).toHaveBeenCalledExactlyOnceWith('workflow.prepare', { mode: 'auto', verify: true }, 'source');
 });
 
-test('rejects a planning turn before requesting workflow preparation', async () => {
-  const invoke = vi.fn();
-  const mode = registerWorkflowMode(invoke);
-
-  await expect(mode.prepare({ prompt: 'Review the project', planModeEnabled: true, sessionId: 'source' }))
-    .rejects.toThrow('swarmWorkflowPlan');
-  expect(invoke).not.toHaveBeenCalled();
-});
-
 test.each([
   ['disabled', 'swarmWorkflowDisabled'],
-  ['plan', 'swarmWorkflowPlan'],
   ['invalid', 'swarmWorkflowInvalid'],
   ['unavailable', 'swarmWorkflowPrepareUnavailable'],
 ])('preserves the %s preparation rejection from the owning workflow service', async (reason, messageKey) => {

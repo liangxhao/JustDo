@@ -7,7 +7,6 @@ import type {
   AgentExecutionSelection,
   SessionExecutionBindingMetadata,
 } from '@app-plugin/sdk/agent-execution';
-import { SESSION_NAMESPACE_METHOD } from '@runtime-services/sdk/session-namespace';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,7 +23,6 @@ let metadata: CollaborationStore;
 let coordinator: CollaborationCoordinator;
 let hostStore: CoworkStore;
 const request = vi.fn();
-const constraints = vi.fn();
 const start = vi.fn();
 const stop = vi.fn();
 const runtimeStatus = vi.fn();
@@ -54,11 +52,10 @@ const enableDeletion = () => {
     ? deletionDescription(params) : { ok: true });
 };
 beforeEach(() => {
-  constraints.mockReset().mockImplementation(async identity => ({ ...identity, present: false }));
   creationContextCurrent.mockReset().mockReturnValue(true);
   getRuntime.mockReset().mockReturnValue({
     captureGatewayResponseContext: () => ({ isCurrent: creationContextCurrent }),
-    getPlanMode: async () => ({ enabled: false }), getGoalExecution: () => null,
+    getGoalExecution: () => null,
   } as unknown as OpenClawRuntimeAdapter);
   vi.useFakeTimers();
   db = new Database(':memory:');
@@ -112,7 +109,6 @@ beforeEach(() => {
       return { id, agentId, status: 'idle' };
     },
     deleteSession: (id: string) => db.prepare('DELETE FROM cowork_sessions WHERE id = ?').run(id),
-    listPlanHandoffs: (id: string) => [{ artifact: { workspaceRoot: `workspace-${id}` } }],
     listAgents: () => db.prepare('SELECT id, enabled, id AS name FROM agents').all(),
     getAgent: (id: string) =>
       db.prepare('SELECT id, enabled, id AS name FROM agents WHERE id = ?').get(id),
@@ -141,8 +137,7 @@ beforeEach(() => {
     getStore: () => store,
     getRouter,
     getRuntime,
-    requestGateway: (method, params, ...options) => method === SESSION_NAMESPACE_METHOD
-      ? constraints(params) : request(method, params, ...options),
+    requestGateway: request,
   });
 });
 afterEach(() => {
@@ -1103,7 +1098,6 @@ describe('direct member message preparation', () => {
     currentContext.mockReset().mockReturnValue(true);
     getRuntime.mockReturnValue({
       captureGatewayResponseContext: () => ({ isCurrent: currentContext }),
-      getPlanMode: async () => ({ enabled: false }),
       getGoalExecution: () => null,
     } as unknown as OpenClawRuntimeAdapter);
     request.mockImplementation(async (method, params) =>
@@ -1124,7 +1118,6 @@ describe('direct member message preparation', () => {
       available();
       getRuntime.mockReturnValue({
         captureGatewayResponseContext: () => ({ isCurrent: currentContext }),
-        getPlanMode: async () => ({ enabled: false }),
         getGoalExecution: (sessionId: string) => ({
           sessionId,
           phase,
@@ -1148,7 +1141,6 @@ describe('direct member message preparation', () => {
     available();
     getRuntime.mockReturnValue({
       captureGatewayResponseContext: () => ({ isCurrent: currentContext }),
-      getPlanMode: async () => ({ enabled: false }),
       getGoalExecution: () => snapshot,
     } as unknown as OpenClawRuntimeAdapter);
     return expect(coordinator.prepareContinuation(input)).rejects.toThrow(
@@ -1351,62 +1343,7 @@ describe('direct member message preparation', () => {
     );
     expect(start).not.toHaveBeenCalled();
   });
-  it('refuses a pending Plan review even when Plan execution is disabled', async () => {
-    available();
-    request.mockImplementation(async (method, params) =>
-      method === 'collaboration.health'
-        ? { version: 2 }
-        : {
-            session: {
-              key: params.key,
-              sessionId: params.key === key('b') ? 'native-b' : 'native-a',
-              lifecycleRevision: `revision-${params.key.split(':')[1]}`,
-              pluginExtensions: [
-                {
-                  pluginId: 'plan-mode',
-                  namespace: 'state',
-                  value: { enabled: false, awaitingReview: { requestId: 'review' } },
-                },
-              ],
-            },
-          },
-    );
-    await expect(coordinator.prepareContinuation(input)).rejects.toThrow(
-      'collaborationContinuationUnavailable',
-    );
-    expect(start).not.toHaveBeenCalled();
-  });
-  it('rechecks Plan review and new delivery admission after idle lookup', async () => {
-    available();
-    let awaitingReview = false;
-    request.mockImplementation(async (method, params) =>
-      method === 'collaboration.health'
-        ? { version: 2 }
-        : {
-            session: {
-              key: params.key,
-              sessionId: params.key === key('b') ? 'native-b' : 'native-a',
-              lifecycleRevision: `revision-${params.key.split(':')[1]}`,
-              pluginExtensions: [
-                {
-                  pluginId: 'plan-mode',
-                  namespace: 'state',
-                  value: {
-                    enabled: false,
-                    ...(awaitingReview ? { awaitingReview: { requestId: 'review' } } : {}),
-                  },
-                },
-              ],
-            },
-          },
-    );
-    runtimeStatus.mockImplementation(async () => {
-      awaitingReview = true;
-      return { known: true, running: false };
-    });
-    await expect(coordinator.prepareContinuation(input)).rejects.toThrow(
-      'collaborationContinuationUnavailable',
-    );
+  it('rechecks new delivery admission after idle lookup', async () => {
     available();
     metadata.beginRound('room', 'new', 'a');
     runtimeStatus.mockImplementation(async () => {
@@ -1820,7 +1757,7 @@ describe('peer execution coordination', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM cowork_sessions').get()).toEqual({ n: 0 });
     expect(db.prepare('SELECT COUNT(*) AS n FROM agents').get()).toEqual({ n: 3 });
     for (const id of ['a', 'b', 'c']) {
-      expect(onSessionDeleted).toHaveBeenCalledWith(id, id, [key(id)], [`workspace-${id}`]);
+      expect(onSessionDeleted).toHaveBeenCalledWith(id, id, [key(id)]);
     }
   });
   it('exposes native creation only to a live main-conversation call', async () => {

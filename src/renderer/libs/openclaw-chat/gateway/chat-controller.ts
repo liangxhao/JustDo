@@ -346,12 +346,6 @@ export class ChatController {
   }>();
   private terminalLifecycleSeen = false;
   private transcriptIdSequence = 0;
-  private expectedPlanImplementationReset: {
-    requestId: string;
-    sessionKey: string;
-    toolName: string;
-    toolInput: Record<string, unknown>;
-  } | null = null;
   private readonly retainedGoalStartOperations = new Map<
     string,
     {
@@ -1392,20 +1386,6 @@ export class ChatController {
   /** Materialize every loaded page only for explicit whole-history consumers such as export. */
   getLoadedMessages(): unknown[] {
     return chatControllerHistory.getLoadedMessages.call(this.chatControllerHistoryContext);
-  }
-
-  preparePlanImplementationReset(request: {
-    requestId: string;
-    toolName: string;
-    toolInput: Record<string, unknown>;
-  }): void {
-    this.expectedPlanImplementationReset = { ...request, sessionKey: this.state.sessionKey };
-  }
-
-  cancelPlanImplementationReset(requestId: string): void {
-    if (this.expectedPlanImplementationReset?.requestId === requestId) {
-      this.expectedPlanImplementationReset = null;
-    }
   }
 
   /** Repoint the current transcript to the state before one persisted user message. */
@@ -3560,12 +3540,6 @@ export class ChatController {
           this.pendingHistoryReload = value;
         },
       },
-      expectedPlanImplementationReset: {
-        get: () => this.expectedPlanImplementationReset,
-        set: value => {
-          this.expectedPlanImplementationReset = value;
-        },
-      },
       currentMessageHistory: { get: () => this.currentMessageHistory },
       setCurrentSessionMessages: { get: () => this.setCurrentSessionMessages.bind(this) },
       applySessionContextUsage: { get: () => this.applySessionContextUsage.bind(this) },
@@ -3757,12 +3731,6 @@ export class ChatController {
       handleHello: { get: () => this.handleHello.bind(this) },
       handleEvent: { get: () => this.handleEvent.bind(this) },
       handleClose: { get: () => this.handleClose.bind(this) },
-      expectedPlanImplementationReset: {
-        get: () => this.expectedPlanImplementationReset,
-        set: value => {
-          this.expectedPlanImplementationReset = value;
-        },
-      },
       clearLifecycleEndFallback: { get: () => this.clearLifecycleEndFallback.bind(this) },
       cacheCurrentLiveState: { get: () => this.cacheCurrentLiveState.bind(this) },
       restoreLiveState: { get: () => this.restoreLiveState.bind(this) },

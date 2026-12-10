@@ -6,7 +6,7 @@
 
 ## 保留的能力
 
-首次移植后保留 39 项。两轮复核合并 014，退役 007、017、018、021，剩余 34 项覆盖 93 个原包文件。007 和 021 的原包目标与其他现役补丁共用。025 缩减了八个原包目标。
+首次移植后保留 39 项。后续合并 014，退役 007、011、017、018、021，现有 33 项补丁覆盖 88 个原包文件。
 
 每项复查原生入口、现有产品调用及应用侧替代方案。「行为」是产品或部署差异，「接点」是需要原生所有者提供的接口，「缺陷」是目标仍有的具体错误。实测证据见下文及升级验证记录。
 
@@ -14,11 +14,10 @@
 | --- | --- | --- |
 | [001](001-managed-pip-config-environment.cjs) | 接点。按受管来源传递 Python 配置。 | 配置和值由 JustDo 持有。普通执行和 hook relay 的原生环境仍过滤 `PIP_CONFIG_FILE`、`PYTHONUSERBASE`。 |
 | [002](002-final-system-prompt-replacements.cjs) | 接点。应用替换最终系统提示。 | `before_prompt_build` 可贡献上下文，`ProviderPlugin.transformSystemPrompt` 可调整当前 provider 的提示。两者发生在最终模型相关提示组装之前。规则、限域和缓存已在 JustDo。 |
-| [003](003-agent-request-metadata.cjs) | 接点。绑定用户触发证据、隐藏输入和私有模型上下文。 | 普通聊天的 `workContext`、`appContext` 随用户轮次持久化。计划确认等当前入口仍需独立的当轮上下文和触发归属。旧 014 已合并。 |
+| [003](003-agent-request-metadata.cjs) | 接点。绑定用户触发证据和私有模型上下文。 | 普通聊天的 `workContext`、`appContext` 随用户轮次持久化。旧 014 已合并。 |
 | [008](008-trusted-local-file-media.cjs) | 接点。受信通用附件下载与历史引用。 | 原生转换仍要求可识别 MIME，历史会清理本地源引用。桌面恢复和 Chrome 侧栏仍消费原引用。改用稳定的原生附件身份后，可先移出历史投影部分。 |
 | [009](009-offline-official-plugin-catalog.cjs) | 行为。管理清单使用离线目录。 | 即使桌面停止调用 `plugins.list`，Gateway 启动仍预热清单。`cachedOnly` 会启动托管目录刷新，补丁只传递现有 loader 的 `offline` 选项。 |
 | [010](010-disable-configured-plugin-auto-install.cjs) | 行为。安装依赖由显式操作触发。 | Doctor、运行时按需修复和更新仍有安装路径。上游的 defer 环境开关只在包交换阶段生效。 |
-| [011](011-reset-display-history.cjs) | 行为。上下文重置后继续显示已交付历史。 | `chat.history.restoreRange` 延续当前原生可见范围的旧页游标。受管聊天仍需读取 reset 前的已交付历史，模型上下文继续执行原生 reset。 |
 | [012](012-managed-session-fork-target-key.cjs) | 接点。向预留会话原子复制选定分支。 | 原生 `sessions.fork` 按 rewind 截取，缺少预留 target key 和纳入选定助手 entry 的边界。创建后重命名会拆开原生事务。 |
 | [013](013-mxc-external-skill-paths.cjs) | 接点。本地 MXC 物化已批准的外部只读技能。 | 新 `readOnlyResourceMounts` 属于 Cloud 交付。本地 MXC 的提示路径与实际文件读取仍依赖原生投影。 |
 | [015](015-admin-session-cwd.cjs) | 接点。保留已通过管理员准入的任务目录。 | 普通本地 `sessions.create` 在准备沙箱助手时，仍会再次拒绝工作区外显式 `cwd`。产品在该入口保留已准入的用户目录。 |

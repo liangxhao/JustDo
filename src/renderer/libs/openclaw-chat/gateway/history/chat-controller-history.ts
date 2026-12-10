@@ -31,7 +31,7 @@ import {
   isLocallyOptimisticHistoryTail,
   retireSettledActiveTurn,
 } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
-import { isEntryAfterLatestPlanImplementationReset } from '@/libs/openclaw-chat/model/history/transcript-identity';
+import { isEntryAfterLatestReset } from '@/libs/openclaw-chat/model/history/transcript-identity';
 import { parseEditorDraftPayload } from '@/libs/openclaw-chat/model/input/editor-draft';
 import { isPendingUserMessageMatch } from '@/libs/openclaw-chat/model/input/optimistic-user-message';
 import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/project-history-timeline';
@@ -409,7 +409,7 @@ export function hydrateActiveToolItemsFromHistory(
             ? [item.item]
             : item.kind === 'progress-receipt'
               ? [item.item]
-              : item.kind === 'plan-presentation' || item.kind === 'question-presentation'
+              : item.kind === 'question-presentation'
                 ? [item.item]
                 : [],
       )
@@ -763,8 +763,8 @@ export async function rewindToUserMessage(
   if (latestUser?.id !== normalizedEntryId) {
     throw new Error('Only the latest persisted user message can be updated');
   }
-  if (!isEntryAfterLatestPlanImplementationReset(persistedMessages, normalizedEntryId)) {
-    throw new Error('Planning messages cannot be updated after implementation has started');
+  if (!isEntryAfterLatestReset(persistedMessages, normalizedEntryId)) {
+    throw new Error('Messages before the latest reset cannot be updated');
   }
 
   const sessionKey = this.state.sessionKey;

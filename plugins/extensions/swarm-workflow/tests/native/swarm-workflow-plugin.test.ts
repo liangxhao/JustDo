@@ -695,7 +695,7 @@ it('does not hold node recovery behind a slow main-conversation notification', a
   }
 });
 
-it.each(['permissions', 'project', 'planning'])(
+it.each(['permissions', 'project'])(
   'allows safe controls after %s changes through chat and Tab, but rejects a replaced parent',
   async change => {
     vi.useFakeTimers();
@@ -707,9 +707,7 @@ it.each(['permissions', 'project', 'planning'])(
       mode: 'auto',
     })) as any;
     if (change === 'permissions') f.parent.permissionMode = 'read-only';
-    else if (change === 'project') f.parent.sessionRoot = path.join(f.root, 'other');
-    else
-      Object.assign(f.parent, { pluginExtensions: { 'plan-mode': { state: { enabled: true } } } });
+    else f.parent.sessionRoot = path.join(f.root, 'other');
     const factory = f.toolFactories.filter(value => value.contextVersion === 2)[1];
     const tool = factory
       .create({ sessionKey: f.parentKey, assertInvocationCurrent: vi.fn() })
@@ -791,7 +789,7 @@ it('notifies a native run deadline while the run remains active without repeatin
   expect(f.run).toHaveBeenCalledTimes(1);
 });
 
-it.each(['permissions', 'project', 'planning'])(
+it.each(['permissions', 'project'])(
   'notifies a %s admission blocker without admitting more work',
   async change => {
     vi.useFakeTimers();
@@ -803,9 +801,7 @@ it.each(['permissions', 'project', 'planning'])(
       mode: 'auto',
     });
     if (change === 'permissions') f.parent.permissionMode = 'read-only';
-    else if (change === 'project') f.parent.sessionRoot = path.join(f.root, 'other');
-    else
-      Object.assign(f.parent, { pluginExtensions: { 'plan-mode': { state: { enabled: true } } } });
+    else f.parent.sessionRoot = path.join(f.root, 'other');
     await vi.advanceTimersByTimeAsync(1600);
     const flow = ((await f.request('swarmWorkflow.list', { parentKeys: [f.parentKey] })) as any)
       .flows[0];
@@ -1063,7 +1059,7 @@ it('does not reuse an older request when preparation history contains a newer us
     ((await f.request('swarmWorkflow.list', { parentKeys: [f.parentKey] })) as any).flows,
   ).toEqual([]);
 });
-it.each(['restart', 'identity', 'project', 'permissions', 'policy', 'plan'])(
+it.each(['restart', 'identity', 'project', 'permissions', 'policy'])(
   'rejects %s during source history lookup before issuing a native flow admission',
   async change => {
     vi.useFakeTimers();
@@ -1087,12 +1083,7 @@ it.each(['restart', 'identity', 'project', 'permissions', 'policy', 'plan'])(
         } else if (change === 'identity') f.parent.sessionId = 'changed';
         else if (change === 'project') f.parent.sessionRoot = path.join(f.root, 'changed');
         else if (change === 'permissions') f.parent.permissionMode = 'read-only';
-        else if (change === 'policy')
-          Object.assign(f.parent, { toolOverrides: { disabled: ['exec'] } });
-        else
-          Object.assign(f.parent, {
-            pluginExtensions: { 'plan-mode': { state: { enabled: true } } },
-          });
+        else Object.assign(f.parent, { toolOverrides: { disabled: ['exec'] } });
       }
       return result;
     });
@@ -1329,7 +1320,7 @@ it('intersects the native roster with live product admission before creating or 
     }),
   ).rejects.toThrow('main agent is unavailable');
 });
-it.each(['stop', 'restart', 'planning', 'expired', 'identity', 'project', 'permissions', 'policy'])(
+it.each(['stop', 'restart', 'expired', 'identity', 'project', 'permissions', 'policy'])(
   'rejects a launch invalidated by %s during the native roster lookup without creating a flow',
   async change => {
     vi.useFakeTimers();
@@ -1352,10 +1343,6 @@ it.each(['stop', 'restart', 'planning', 'expired', 'identity', 'project', 'permi
               logger: { error: vi.fn() },
             });
         } else if (change === 'expired') vi.setSystemTime(Date.now() + 30001);
-        else if (change === 'planning')
-          Object.assign(f.parent, {
-            pluginExtensions: { 'plan-mode': { state: { enabled: true } } },
-          });
         else if (change === 'identity') f.parent.sessionId = 'changed';
         else if (change === 'project') f.parent.sessionRoot = path.join(f.root, 'changed');
         else if (change === 'permissions') f.parent.permissionMode = 'read-only';
@@ -1509,7 +1496,7 @@ it('requests at most three native launch corrections with the exact request and 
     ((await f.request('swarmWorkflow.list', { parentKeys: [f.parentKey] })) as any).flows,
   ).toHaveLength(1);
 });
-it.each(['new-message', 'parent', 'permissions', 'project', 'plan', 'expired', 'retired'])(
+it.each(['new-message', 'parent', 'permissions', 'project', 'expired', 'retired'])(
   'does not correct a launch after %s invalidates its admission',
   async change => {
     vi.useFakeTimers();
@@ -1524,8 +1511,6 @@ it.each(['new-message', 'parent', 'permissions', 'project', 'plan', 'expired', '
     if (change === 'parent') f.parent.sessionId = 'replaced';
     if (change === 'permissions') f.parent.permissionMode = 'read-only';
     if (change === 'project') f.parent.sessionRoot = path.join(f.root, 'other');
-    if (change === 'plan')
-      Object.assign(f.parent, { pluginExtensions: { 'plan-mode': { state: { enabled: true } } } });
     if (change === 'expired') vi.setSystemTime(Date.now() + 30 * 60 * 1000 + 1);
     if (change === 'retired') await f.service.stop();
     expect(

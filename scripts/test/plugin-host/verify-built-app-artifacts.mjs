@@ -69,10 +69,10 @@ const registry=new AppPluginRegistry(id=>({enabled,confirmed:true,binding:{plugi
 const calls=[];
 const request=async(method,params)=>{calls.push({method,params});if(method==='swarmWorkflow.list')return{flows:[]};if(method==='swarmWorkflow.summary')return{count:0,running:false};if(method==='swarmWorkflow.activity')return{parentKeys:[],snapshot:'fixture:1'};throw new Error('unexpected synthetic Gateway request: '+method);};
 const nativeClient={request};
-const runtime={captureGatewayResponseContext:()=>({isCurrent:()=>true}),getGatewayClient:()=>nativeClient,getSessionKeysForSession:()=>[key],getPlanMode:async()=>({enabled:false}),getGoalExecution:()=>null};
+const runtime={captureGatewayResponseContext:()=>({isCurrent:()=>true}),getGatewayClient:()=>nativeClient,getSessionKeysForSession:()=>[key],getGoalExecution:()=>null};
 const execution={getSessionRuntimeStatus:async()=>({known:true,running:false,mainRunning:false,subagentRunning:false}),stopSession:async()=>{},onSessionDeleted:()=>{}};
 const resources={getDatabase:()=>database,getNativeStateDirectory:()=>${JSON.stringify(path.join(temporary, 'state'))},
-getSessions:()=>({getSession:id=>id===source?session:null,getSessionByNativeKey:input=>input===key?session:null,getAgent:()=>null,listAgents:()=>[],getSessionRuns:()=>[],getSessionRunByClientTurnId:()=>null,getGoalExecutionSnapshot:()=>null,listPlanHandoffs:()=>[]}),
+getSessions:()=>({getSession:id=>id===source?session:null,getSessionByNativeKey:input=>input===key?session:null,getAgent:()=>null,listAgents:()=>[],getSessionRuns:()=>[],getSessionRunByClientTurnId:()=>null,getGoalExecutionSnapshot:()=>null}),
 getExecution:()=>execution,
 getRuntime:()=>runtime,requestGateway:request,requestConnectedGateway:request,ensureReady:async()=>{},onNativeEvent:()=>()=>{},onSessionStopped:()=>()=>{},sessionsChanged:()=>{},createAssistant:async()=>{throw new Error('not exercised');}};
 const checks={};

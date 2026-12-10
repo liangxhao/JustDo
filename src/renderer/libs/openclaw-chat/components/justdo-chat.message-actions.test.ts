@@ -174,7 +174,7 @@ describe('justdo-chat last user message actions', () => {
     expect(chat.shadowRoot?.textContent).toContain('original');
   });
 
-  test('offers assistant fork only after the latest Plan reset', async () => {
+  test('offers assistant fork only after the latest reset', async () => {
     const controller = new ChatController();
     controller.state.sessionKey = 'agent:main:justdo:session-1';
     controller.state.connected = true;
@@ -202,7 +202,7 @@ describe('justdo-chat last user message actions', () => {
         {
           role: 'system',
           content: '',
-          __openclaw: { id: 'plan-reset', kind: 'reset', planImplementation: true },
+          __openclaw: { id: 'context-reset', kind: 'reset' },
         },
         {
           role: 'user',
@@ -270,7 +270,7 @@ describe('justdo-chat last user message actions', () => {
     });
   });
 
-  test('hides edit and withdraw when native Plan history resets before implementation', async () => {
+  test('hides edit and withdraw when a native reset follows the last user message', async () => {
     const controller = new ChatController();
     controller.state.sessionKey = 'agent:main:justdo:session-1';
     controller.state.connected = true;
@@ -284,13 +284,6 @@ describe('justdo-chat last user message actions', () => {
     ).setCurrentSessionMessages(
       [
         { role: 'user', content: 'plan this', __openclaw: { id: 'planning-user' } },
-        {
-          role: 'assistant',
-          content: [
-            { type: 'toolcall', name: 'present_plan', input: { plan: 'Implementation plan' } },
-          ],
-          __openclaw: { id: 'planning-assistant' },
-        },
         {
           role: 'system',
           content: '',
@@ -433,7 +426,7 @@ describe('justdo-chat last user message actions', () => {
     },
   );
 
-  test('allows a completed assistant response to fork before Plan implementation starts', async () => {
+  test('allows a completed assistant response to fork in the active context', async () => {
     const controller = new ChatController();
     controller.state.sessionKey = 'agent:main:justdo:session-1';
     controller.state.connected = true;
@@ -481,7 +474,7 @@ describe('justdo-chat last user message actions', () => {
     expect(chat.shadowRoot?.querySelectorAll('.assistant-message-action--fork')).toHaveLength(1);
   });
 
-  test('uses loaded history for a Plan reset outside the visible history window', async () => {
+  test('does not reveal a retired entry through loaded history after reset', async () => {
     const controller = new ChatController();
     controller.state.sessionKey = 'agent:main:justdo:session-1';
     controller.state.connected = true;
@@ -504,7 +497,7 @@ describe('justdo-chat last user message actions', () => {
       {
         role: 'system',
         content: '',
-        __openclaw: { id: 'plan-reset', kind: 'reset', planImplementation: true },
+        __openclaw: { id: 'context-reset', kind: 'reset' },
       },
       {
         role: 'user',
@@ -540,13 +533,13 @@ describe('justdo-chat last user message actions', () => {
     const navigate = vi.spyOn(ChatScrollController.prototype, 'navigateToElement')
       .mockImplementation(() => undefined);
     try {
-      expect(chat.revealMessage('planning-assistant')).toBe(true);
+      expect(chat.revealMessage('planning-assistant')).toBe(false);
     } finally {
       navigate.mockRestore();
     }
-    expect(chat.shadowRoot?.querySelector('[data-entry-id="planning-assistant"]')).not.toBeNull();
-    expect(chat.shadowRoot?.querySelector('[data-entry-id="implementation-user"]')).toBeNull();
-    expect(chat.shadowRoot?.textContent).toContain('old planning reply');
+    expect(chat.shadowRoot?.querySelector('[data-entry-id="planning-assistant"]')).toBeNull();
+    expect(chat.shadowRoot?.textContent).toContain('implementation prompt');
+    expect(chat.shadowRoot?.textContent).not.toContain('old planning reply');
     expect(chat.shadowRoot?.querySelector('.assistant-message-action--fork')).toBeNull();
   });
 

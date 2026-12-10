@@ -28,7 +28,7 @@ export function suppressAlreadyPresentedAcpTools(
     for (const item of timeline) {
       if (item.kind === 'process-summary') item.items.forEach(remember);
       else if (item.kind === 'live-process' || item.kind === 'progress-receipt' ||
-        item.kind === 'plan-presentation' || item.kind === 'question-presentation') remember(item.item);
+        item.kind === 'question-presentation') remember(item.item);
     }
   }
   const tools = progress.tools.filter(tool => !tool.toolCallId || !presented.has(tool.toolCallId));

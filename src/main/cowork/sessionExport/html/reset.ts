@@ -4,7 +4,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-export function readSessionExportReset(value: unknown): { planImplementation: boolean } | undefined {
+export function readSessionExportReset(value: unknown): boolean {
   const marker = record(record(value)?.__openclaw);
-  if (marker?.kind === 'reset') return { planImplementation: marker.planImplementation === true };
+  return marker?.kind === 'reset';
 }

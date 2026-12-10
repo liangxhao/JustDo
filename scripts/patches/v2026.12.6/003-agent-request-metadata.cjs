@@ -1,6 +1,6 @@
 'use strict';
 
-// Capability: built-in model request attribution, hidden user turns, and private model context.
+// Capability: built-in model request attribution and private model context.
 // Target: openclaw@2026.12.6 chat schema, ingress, followup queue and model request owner.
 // Scope: native chat input admission, queued followup adoption and built-in Completions requests.
 // Safety: private projections require the trusted local backend admin. Accepted input attribution
@@ -16,23 +16,21 @@ const {
 const { verifyNativeSupportBindings } = require('../../openclaw/native-support-contract.cjs');
 const { functionRange, one } = require('./prepared-read-patch-shapes.js');
 
-const CONTRACT = 'RUNTIME_AGENT_REQUEST_METADATA_AND_HIDDEN_TURNS_V2026_12_6';
+const CONTRACT = 'RUNTIME_AGENT_REQUEST_METADATA_V2026_12_6';
 const SUPPORT = 'agent-request-metadata.mjs';
 const SUPPORT_SOURCE = path.join(__dirname, '../../../src/main/openclaw/runtime/native-support', SUPPORT);
 const GENERATED = 'dist/protocol-validator-ComsoYbI.mjs';
 
 const chatAdmission = 'S.markInputAccepted(!pe&&!W);';
-const transcriptProjection = 'transcript:r?.transcript,';
 const schemaInput = 'systemInputProvenance:Type.Optional(InputProvenanceSchema),';
 const followupAdmission = 'setChannelSourceTurnId(x,T);';
 const streamReturn = 'return{serverToolClearingEnabled:L,';
 const PRIVATE_FIELD = 'justdoUntrustedContext';
-const METADATA_FIELDS = ['justdoUserInitiated', 'justdoHideUserMessage'];
+const HUMAN_INPUT_FIELD = 'justdoUserInitiated';
 const CHAT_SCHEMA = 'dist/logs-chat-w3pnNuIL.mjs';
 const CHAT_HANDLER = 'dist/chat-send-handler-DTe4UJMA.mjs';
 
 const admittedChat = [
-  [transcriptProjection, 'transcript: projectPrivateTurnTranscript(r?.transcript, b.p.justdoHideUserMessage, f),'],
   [chatAdmission, chatAdmission + `
         if (b.p.justdoUserInitiated === true)
           recordAcceptedHumanInput(S.sourceRef, getRpcSourceIdentity, E, A, getRpcSourceLifecycleGeneration(S.sourceRef));`],
@@ -51,7 +49,7 @@ const privateChat = [
 const owners = {
   [CHAT_SCHEMA]: [[
     schemaInput,
-    `${schemaInput}\n\t${METADATA_FIELDS.map(name => `${name}: Type.Optional(Type.Boolean()),`).join('\n\t')}\n\t${PRIVATE_FIELD}: Type.Optional(Type.String({ maxLength: 24_000 })),`,
+    `${schemaInput}\n\t${HUMAN_INPUT_FIELD}: Type.Optional(Type.Boolean()),\n\t${PRIVATE_FIELD}: Type.Optional(Type.String({ maxLength: 24_000 })),`,
   ]],
   [CHAT_HANDLER]: [...admittedChat, ...privateChat],
   'dist/agent-runner-run-CT09X9Lb.mjs': [[
@@ -75,7 +73,7 @@ const owners = {
 };
 
 const imports = {
-  [CHAT_HANDLER]: `import { projectPrivateTurnTranscript, readPrivateTurnContext, recordAcceptedHumanInput } from "./native-support/${SUPPORT}";`,
+  [CHAT_HANDLER]: `import { readPrivateTurnContext, recordAcceptedHumanInput } from "./native-support/${SUPPORT}";`,
   'dist/agent-runner-run-CT09X9Lb.mjs': `import { transferAcceptedHumanInput } from "./native-support/${SUPPORT}";`,
   'dist/attempt-SHPSUEs_.mjs': `import { wrapAgentRequestMetadata } from "./native-support/${SUPPORT}";
 import { readModelMetadataSession, wrapModelRequestMetadataStream } from "./native-support/model-transport-bridge.mjs";
@@ -85,16 +83,15 @@ import { t as patchAgentRequestPayload } from "./stream-payload-utils-BsCWKltJ.m
 };
 
 function desktopKeyChecks(key) {
-  return [...METADATA_FIELDS, PRIVATE_FIELD].map(name => `${key} === "${name}" || `).join('');
+  return `${key} === "${HUMAN_INPUT_FIELD}" || ${key} === "${PRIVATE_FIELD}" || `;
 }
 
 function desktopValueChecks(value) {
   const context = `${value}.${PRIVATE_FIELD}`;
-  return [
-    ...METADATA_FIELDS.map(name => `(${value}.${name} === void 0 || typeof ${value}.${name} === "boolean")`),
+  const humanInput = `${value}.${HUMAN_INPUT_FIELD}`;
+  return `(${humanInput} === void 0 || typeof ${humanInput} === "boolean") && ` +
     `(${context} === void 0 || typeof ${context} === "string" && ` +
-      `(${context}.length <= 24e3 || ${context}.length <= 48e3 && CodePointCount(${context}) <= 24e3))`,
-  ].join(' && ');
+    `(${context}.length <= 24e3 || ${context}.length <= 48e3 && CodePointCount(${context}) <= 24e3))`;
 }
 
 const nativeValidatorKeys = 'External[262].test(t)||check_2(e[t]))';
@@ -114,8 +111,8 @@ function transformGeneratedChatSend(source, relative, current) {
 function transformSource(source, relative) {
   assertCurrentPatchContract(source, CONTRACT, relative, false);
   const current = source.includes(CONTRACT);
-  if (source.includes('RUNTIME_PRIVATE_UNTRUSTED_CONTEXT_V'))
-    throw new Error(`${relative}: separate private context patch has retired; rebuild the pristine runtime`);
+  if (/RUNTIME_AGENT_REQUEST_METADATA_AND_HIDDEN_TURNS_V|RUNTIME_PRIVATE_UNTRUSTED_CONTEXT_V/u.test(source))
+    throw new Error(`${relative}: retired request metadata patch; rebuild from the pristine runtime`);
   if (relative === GENERATED) return transformGeneratedChatSend(source, relative, current);
   const additions = imports[relative];
   const sections = {
@@ -166,7 +163,6 @@ function verifyBundle(source) {
   const fields = source.slice(open, findMatchingDelimiter(source, open, '{', '}', 'Bundled native chat schema'));
   const required = [
     /justdoUserInitiated: ([\w$]+)\.Optional\(\1\.Boolean\(\)\)/u,
-    /justdoHideUserMessage: ([\w$]+)\.Optional\(\1\.Boolean\(\)\)/u,
     /justdoUntrustedContext: ([\w$]+)\.Optional\(\1\.String\(\{ maxLength: 24e3 \}\)\)/u,
   ];
   readBundledChatSendPredicate(source);
@@ -174,7 +170,6 @@ function verifyBundle(source) {
     throw new Error('Bundled native chat fields are incomplete');
   const handlers = {
     handleChatSendWithStorage: [
-      /transcript: projectPrivateTurnTranscript\d*\([\w$]+\?\.transcript, [\w$]+\.p\.justdoHideUserMessage, [\w$]+\)/u,
       /([\w$]+)\.markInputAccepted\(![\w$]+ && ![\w$]+\);\s*if \([\w$]+\.p\.justdoUserInitiated === true\)\s*recordAcceptedHumanInput\d*\(\1\.sourceRef, getRpcSourceIdentity\w*, [\w$]+, [\w$]+, getRpcSourceLifecycleGeneration\w*\(\1\.sourceRef\)\)/u,
     ],
     prepareChatSendUserTurn: [

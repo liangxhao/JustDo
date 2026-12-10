@@ -358,7 +358,7 @@ Main 协调器的寿命属于插件实例，业务关开只切换业务定时器
 
 受管 peer 详情的独立输入框将用户消息直接提交到当前成员的原生会话，斜杠输入按普通消息发送。来源头像仍回主会话，引用卡片仍由用户明确选择加入主草稿；成员消息不调用主聊天发送，不附加请求主助手转发的提示，也不消耗主输入框正文、附件、引用或 Team/Swarm 选择。
 
-Main 在准备时核对真实来源、完整成员身份、当前原生 sessionId、可选历史 delivery、插件健康和全队完整 idle 状态；来源与目标的 Plan/Goal、停止/删除、无法核实的活动或 queued/dispatching/unknown 投递均拒绝。附件准备后重新核验准入。
+Main 在准备时核对真实来源、完整成员身份、当前原生 sessionId、可选历史 delivery、插件健康和全队完整 idle 状态；来源与目标的 Goal、停止/删除、无法核实的活动或 queued/dispatching/unknown 投递均拒绝。附件准备后重新核验准入。
 
 Renderer 只使用当前成员已连接、历史读取成功的 ChatController 发送，按该成员核对权限和登记/bind 用户运行；切换详情、原生实例变化、重连或插件关闭使旧提交失效。文本、文件、图片和语音附件均归当前成员，图片能力按目标模型判断。
 
@@ -396,7 +396,7 @@ reject-if-busy，外部客户端竞争仍由原生执行与权限规则决定。
 选定目标必须匹配界面已确认的物理 SID；其他成员的现读 SID 只用于当前活跃状态观察。
 每次 await 后重验成员所属、key、SID、nullable lifecycle revision、来源/停止代次及
 连接 context，缺字段或漂移拒绝发送，不把新观察到的 SID 变成旧历史的授权。
-来源和选定目标的 Goal、规划及待审批计划限制仍保留。
+来源和选定目标仍受 Goal 准入约束。
 
 首次创建协作房间前只读检查来源；成员原生准备完成后才允许首条执行。旧发起回执的
 release/abandon 仍核对该回执的精确 identity、whole-run、输入消费和队列，定点 idle
@@ -433,7 +433,7 @@ Main 和 Runtime Services 的匹配记录为依据。产品数据库、原生历
 
 源码通过安装的 `@app-plugin/sdk`、`@runtime-services/sdk` 和公开构建工具独立检查、构建与测试。讨论协议、业务回执和输入模式提示由 Team 维护。
 
-Required Runtime Services 提供通用执行准入、inert session 托管及精确收据、取消和清理能力。Team 使用精确会话身份查询原始 namespace，通过 App SDK planning 解析器核对协作操作所需的规划和待审核状态。
+Required Runtime Services 提供通用执行准入、inert session 托管及精确收据、取消和清理能力。
 
 独立构建、Native 信任、宿主端口及界面生命周期见[宿主集成](integration.md)。
 

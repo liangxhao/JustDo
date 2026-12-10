@@ -1,7 +1,7 @@
 # 输入框功能菜单
 
 消息输入框下方的“+”菜单是通用功能入口。“文件和文件夹”复用原有附件选择动作；
-计划模式作为内置入口，Swarm Workflow 和 Agent Team 等已准入插件显示在“插件”分组。
+Swarm Workflow 和 Agent Team 等已准入插件显示在“插件”分组。
 菜单不持有插件业务参数或执行逻辑。两种输入框布局共用注册项，没有可见功能时隐藏加号。
 
 ```mermaid
@@ -10,7 +10,7 @@ flowchart LR
   Package[插件 Browser 注册模式] --> Host
   Host --> Modes[当前 epoch 的模式贡献]
   Modes --> Composer[useAppComposer]
-  Builtin[附件 / 计划模式] --> Menu[通用功能菜单]
+  Builtin[附件] --> Menu[通用功能菜单]
   Composer --> Menu
   Menu --> Selection[按聊天保存的模式选择]
   Selection --> Token[通用原子标签]
@@ -28,7 +28,7 @@ flowchart LR
 名称、说明和操作文案保留中英文翻译，宿主不按业务 ID 选择图标或排序。
 贡献只在当前插件精确 epoch 有效，未知、关闭或未准入的插件不显示入口。
 
-`useAppComposer` 将模式转为通用 `ComposerFeatureItem`，再与附件和计划模式组装。
+`useAppComposer` 将模式转为通用 `ComposerFeatureItem`，再与附件入口组装。
 无需在 `CoworkPromptInput` 增加插件业务 import。旧版业务适配器及独立启用快照已由
 Browser Registry 替代，Native/Main/Browser 准入流程见[应用插件宿主](../../plugins/sdk/app-plugin-runtime.md)。
 
@@ -57,11 +57,10 @@ Team 与 Workflow 选择互斥，按聊天保留草稿；关闭插件清理自�
 模型准备前捕获模式，实际发送前重查，不能因插件撤回而把原插件请求降为普通消息。
 通用显示过滤不能代替 Main/Gateway 的执行权限校验。
 
-Agent Team 的模式把组织提示附在普通消息后，支持原生消息排队。规划、未结束的 Goal、斜杠命令和完成反馈沿用普通轮次限制。Swarm Workflow 使用宿主的结构化提交。
+Agent Team 的模式把组织提示附在普通消息后，支持原生消息排队。未结束的 Goal、斜杠命令和完成反馈沿用普通轮次限制。Swarm Workflow 使用宿主的结构化提交。
 
-附件不依赖插件状态；计划模式仍由既有 Core 保存，保存中禁止重复切换。
-运行中允许排队时仍可添加附件，插件模式继续受输入框的运行和排队条件约束；已有计划模式可关闭，
-新开启继续受运行状态约束。插件模式的默认参数和执行准备归插件。
+附件不依赖插件状态，运行中允许排队时仍可添加。插件模式继续遵守输入框的运行和排队条件，
+默认参数和执行准备归插件。
 
 群聊指令省略 `organizerParticipates` 时沿用用户设置；选择模式不覆盖它。
 Team 与 Workflow 的目标和上下文明确时优先发起所选工具；存在实质歧义或缺失必要

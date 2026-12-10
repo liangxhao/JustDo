@@ -6,7 +6,6 @@ export interface WorkflowGatewayClient {
 export interface WorkflowHostRuntime {
   getGatewayClient(): WorkflowGatewayClient | null;
   getSessionKeysForSession(sessionId: string): string[];
-  getPlanMode(sessionId: string): Promise<{ enabled: boolean }>;
 }
 export interface SwarmWorkflowDependencies {
   getRuntime: () => WorkflowHostRuntime | null;

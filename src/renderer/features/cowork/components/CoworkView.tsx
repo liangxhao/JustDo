@@ -21,7 +21,6 @@ import { BrowserLinkTarget, isWebBrowserLink } from '@shared/browser/browserLink
 import { BROWSER_ANNOTATION_CONTEXT_MAX_LENGTH, composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt, serializeBrowserAnnotationContext } from '@shared/browser/browserMessageContext';
 import { type BrowserRecordingDraft, recordingImagesInStepOrder } from '@shared/browser/browserRecording';
 import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRetention';
-import { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
 import { getMessageTitleInput } from '@shared/cowork/messageInput';
 import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
@@ -29,7 +28,6 @@ import { isGoalEditCommand, resolveSlashInput } from '@shared/cowork/slashComman
 import type { SubagentReadFailure } from '@shared/cowork/subagentDetails';
 import { ExternalSessionSource } from '@shared/integrations/externalSession';
 import { type ProgressCard, type ProgressCardViewState } from '@shared/openclaw/progressCard';
-import { OpenClawToolName } from '@shared/plugins/nativeIds';
 import { HOME_WORKSPACE_SESSION_ID } from '@shared/preview/filePreview';
 import { resolvePermissionMode, toOpenClawSessionPermissionMode } from '@shared/security/approvals';
 import {
@@ -39,7 +37,6 @@ import {
   useId,
   useImperativeHandle,
   useMemo,
-  useReducer,
   useRef,
   useState,
 } from 'react';
@@ -81,12 +78,6 @@ import {
   withoutRecordingFilesForSend,
 } from '@/features/browser/recording/prepareBrowserRecordingForSend';
 import { getBrowserTabLimit, useBrowserTabLimit } from '@/features/browser/useBrowserTabLimit';
-import PlanApprovalDrawer from '@/features/cowork/components/approvals/PlanApprovalDrawer';
-import {
-  initialPlanPreviewState,
-  planPreviewReducer,
-  retainedPlanForSession,
-} from '@/features/cowork/components/approvals/planPreviewState';
 import JustDoChatWrapper, {
   type JustDoChatWrapperRef,
 } from '@/features/cowork/components/chat/JustDoChatWrapper';
@@ -197,14 +188,11 @@ import {
   setDraftAttachments,
   setDraftBrowserRecording,
   setDraftPrompt,
-  setPlanMode,
   setStreaming,
   updateSessionStatus,
 } from '@/features/cowork/coworkSlice';
 import type {
   CoworkAttachmentPayload,
-  CoworkInteractionRequest,
-  CoworkInteractionResult,
   CoworkSession,
 } from '@/features/cowork/coworkTypes';
 import { type CoworkSessionListActionDetail } from '@/features/cowork/sessionListActions';
@@ -228,10 +216,6 @@ import type {
   SummaryResource,
 } from '@/libs/openclaw-chat/model/timeline/session-summary-resources';
 import { OPEN_SPAWNED_AGENT_EVENT } from '@/libs/openclaw-chat/model/tools/spawn-tool-target';
-import {
-  COWORK_PLAN_PREVIEW_EVENT,
-  isCoworkPlanPreview,
-} from '@/libs/openclaw-chat/model/turn/plan-preview';
 import { i18nService } from '@/services/i18n';
 import { getGreetingPeriod, pickHomeGreeting } from '@/services/i18n/homeGreetings';
 import BrainIcon from '@/shared/components/icons/BrainIcon';
@@ -262,7 +246,6 @@ import {
   FILE_DISPLAY_TAB_PREFIX,
   fileDisplayTabId,
   MAX_TERMINAL_TABS,
-  PLAN_DISPLAY_TAB_ID,
   SUBAGENT_DISPLAY_TAB_ID,
   SUBAGENTS_DISPLAY_TAB_ID,
   SUMMARY_RESOURCE_DISPLAY_TAB_IDS,
@@ -319,10 +302,7 @@ function debugLog(...args: unknown[]): void {
 export interface CoworkViewProps {
   onRequestAppSettings?: (options?: SettingsOpenOptions) => void;
   isQuestionInputBlocked?: boolean;
-  inputBlockedMessage?: string;
   onNewChat?: () => void;
-  planInteraction?: CoworkInteractionRequest | null;
-  onPlanRespond?: (result: CoworkInteractionResult) => Promise<boolean>;
 }
 
 export type WorkspaceShortcutAction = Exclude<AppShortcutAction, 'newChat' | 'search' | 'settings'>;
@@ -372,10 +352,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   const {
     onRequestAppSettings,
     isQuestionInputBlocked = false,
-    inputBlockedMessage,
     onNewChat,
-    planInteraction = null,
-    onPlanRespond,
   } = props;
   const dispatch = useDispatch();
   const currentSession = useSelector(selectCurrentSession);
@@ -495,10 +472,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   }, [setIsDisplayPanelOpen]);
   const summaryToggleRef = useRef<HTMLButtonElement>(null);
   const displayPanelToggleRef = useRef<HTMLButtonElement>(null);
-  const [planPreviewState, dispatchPlanPreview] = useReducer(
-    planPreviewReducer,
-    initialPlanPreviewState,
-  );
   const [queuedInputs, setQueuedInputs] = useState<QueuedInputSnapshot | null>(null);
   const [goalPresence, setGoalPresence] = useState<{
     sessionId: string | undefined;
@@ -646,12 +619,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     [],
   );
 
-  const retainedPlanInteraction = retainedPlanForSession(planPreviewState, currentSessionId);
-  const visiblePlanInteraction = planInteraction ?? retainedPlanInteraction;
-  const planPreviewReadOnly =
-    visiblePlanInteraction !== null &&
-    (planInteraction === null ||
-      retainedPlanInteraction?.requestId === visiblePlanInteraction.requestId);
   const recordingReviewTabs = useRecordingReviewTabs(
     displaySessionKey,
     id => {
@@ -726,7 +693,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       ...(isWorkspaceFilesTabOpen ? [WORKSPACE_FILES_DISPLAY_TAB_ID] : []),
       ...filePreviews.map(preview => fileDisplayTabId(preview.filePath)),
       ...unsupportedFilePreviews.map(fileDisplayTabId),
-      ...(visiblePlanInteraction ? [PLAN_DISPLAY_TAB_ID] : []),
       ...(selectedSubagent ? [SUBAGENT_DISPLAY_TAB_ID] : []),
       ...(isSubagentsTabOpen ? [SUBAGENTS_DISPLAY_TAB_ID] : []),
       ...summaryResourceTabs.map(kind => SUMMARY_RESOURCE_DISPLAY_TAB_IDS[kind]),
@@ -752,7 +718,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       sideChatTabs,
       terminalTabs,
       unsupportedFilePreviews,
-      visiblePlanInteraction,
       recordingReviewTabs.tabs,
       mcpAppTabs.tabs,
       mcpAppReferences.tabs,
@@ -811,10 +776,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     filePath => fileDisplayTabId(filePath) === activeDisplayTabId,
   );
   const activeSideChatTab = sideChatTabs.find(tab => tab.id === activeDisplayTabId);
-  const pendingPlanRequestId = planInteraction?.requestId ?? null;
-  const pendingPlanSessionId = planInteraction?.sessionId ?? null;
-  const pendingPlanSessionIdRef = useRef(pendingPlanSessionId);
-  pendingPlanSessionIdRef.current = pendingPlanSessionId;
 
   useEffect(
     () => () => {
@@ -834,46 +795,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     [availableDisplayTabIds, setPreferredDisplayTabId],
   );
 
-  useEffect(() => {
-    if (!pendingPlanRequestId || !pendingPlanSessionId) return;
-    dispatchPlanPreview({ type: 'pending-shown', sessionId: pendingPlanSessionId });
-    setIsWorkspaceFilesOpen(false);
-    setPreferredDisplayTabId(PLAN_DISPLAY_TAB_ID);
-    setIsDisplayPanelOpen(true);
-  }, [
-    pendingPlanRequestId,
-    pendingPlanSessionId,
-    setIsDisplayPanelOpen,
-    setIsWorkspaceFilesOpen,
-    setPreferredDisplayTabId,
-  ]);
-
-  const handlePlanRespond = useCallback(
-    async (result: CoworkInteractionResult): Promise<boolean> => {
-      if (!planInteraction || !onPlanRespond) return false;
-      const sessionId = planInteraction.sessionId;
-      const retainForImplementation = result.behavior === 'plan' && result.decision === 'implement';
-      if (retainForImplementation) {
-        chatWrapperRef.current?.preparePlanImplementationReset({
-          requestId: planInteraction.requestId,
-          toolName: planInteraction.toolName,
-          toolInput: planInteraction.toolInput,
-        });
-        dispatchPlanPreview({ type: 'implementation-started', interaction: planInteraction });
-      }
-
-      const success = await onPlanRespond(result);
-      if (!success && retainForImplementation) {
-        chatWrapperRef.current?.cancelPlanImplementationReset(planInteraction.requestId);
-        dispatchPlanPreview({ type: 'pending-shown', sessionId });
-      }
-      if (success && !retainForImplementation) {
-        dispatchPlanPreview({ type: 'resolved-without-implementation', sessionId });
-      }
-      return success;
-    },
-    [onPlanRespond, planInteraction],
-  );
   const handleAddBrowserAnnotation = useCallback(
     (annotation: BrowserAnnotationDraft): boolean => {
       if (currentSessionId?.startsWith('temp-')) return false;
@@ -1285,7 +1206,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
 
       // Ordinary starts show the optimistic conversation immediately. A Worktree
       // start waits on Home for the canonical checkout and renderer handoff.
-      const startInPlanMode = store.getState().cowork.newSessionPlanMode;
       const tempSessionId = `temp-${Date.now()}`;
       const sourceAgentId = currentAgentId?.trim() || 'main';
       const temporarySessionKey = `agent:${sourceAgentId}:justdo:${tempSessionId}`;
@@ -1310,7 +1230,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       const initialGoal = inferInitialGoalObjective(commandText, command?.name === 'goal');
       const deferInitialSubtaskReads =
         !worktree &&
-        !startInPlanMode &&
         !appWorkspaceRequestId &&
         !pluginSubmission &&
         !command &&
@@ -1354,7 +1273,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         flushSync(() => {
           prepareHomePromotion(tempSessionId);
           dispatch(setCurrentSession(tempSession));
-          dispatch(setPlanMode({ sessionId: tempSessionId, enabled: startInPlanMode }));
           dispatch(setStreaming(true));
         });
         dispatch(clearActiveSkills());
@@ -1380,7 +1298,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               attachments,
               clientTurnId: attemptId,
               startedAt: now,
-              planMode: startInPlanMode,
               worktree: worktree === true,
             },
             {
@@ -1941,31 +1858,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     openAppFile,
     trackResourcePreview,
   });
-
-  useEffect(() => {
-    const handlePreviewPlan = (event: Event) => {
-      if (!(event instanceof CustomEvent) || !isCoworkPlanPreview(event.detail)) return;
-      const sessionId = currentSessionIdRef.current;
-      if (!sessionId) return;
-      const preview = event.detail;
-      const interaction: CoworkInteractionRequest = {
-        sessionId,
-        requestId: `plan-preview:${preview.sourceId}`,
-        toolName: OpenClawToolName.PRESENT_PLAN,
-        interactionKind: CoworkInteractionKind.PLAN_APPROVAL,
-        toolInput: {
-          plan: preview.plan,
-          ...(preview.title ? { title: preview.title } : {}),
-        },
-      };
-      dispatchPlanPreview({ type: 'preview-opened', interaction });
-      setIsWorkspaceFilesOpen(false);
-      setPreferredDisplayTabId(PLAN_DISPLAY_TAB_ID);
-      setIsDisplayPanelOpen(true);
-    };
-    window.addEventListener(COWORK_PLAN_PREVIEW_EVENT, handlePreviewPlan);
-    return () => window.removeEventListener(COWORK_PLAN_PREVIEW_EVENT, handlePreviewPlan);
-  }, [setIsDisplayPanelOpen, setIsWorkspaceFilesOpen, setPreferredDisplayTabId]);
 
   useEffect(() => {
     setIsSessionSearchOpen(false);
@@ -2726,7 +2618,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         if (operation.cancelled || operation.stopping || selected?.id !== sessionId ||
             currentSessionIdRef.current !== sessionId ||
             currentGatewaySessionKeyRef.current !== sessionKey || chatWrapperRef.current !== chat ||
-            sessionTranscriptMutationRef.current?.sessionId === sessionId || pendingPlanSessionIdRef.current === sessionId ||
+            sessionTranscriptMutationRef.current?.sessionId === sessionId ||
             selected.external?.readOnly || queuedInputBlockedRef.current ||
             !promptInputRef.current?.canQueueFollowup(phase === 'dispatch')) {
           throw new Error(i18nService.t('coworkQueueUnavailable'));
@@ -3243,12 +3135,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       return true;
     };
 
-    const planPreviewLabel = visiblePlanInteraction
-      ? typeof visiblePlanInteraction.toolInput.title === 'string' &&
-        visiblePlanInteraction.toolInput.title.trim()
-        ? visiblePlanInteraction.toolInput.title.trim()
-        : i18nService.t('planReviewTitle')
-      : '';
     const displayTabs: CoworkDisplayTab[] = [
       ...(isReviewOpen
         ? [
@@ -3326,27 +3212,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(filePath)),
         onClose: () => closeUnsupportedFilePreview(filePath),
       })),
-      ...(visiblePlanInteraction
-        ? [
-            {
-              id: PLAN_DISPLAY_TAB_ID,
-              label: planPreviewLabel,
-              icon: <ClipboardDocumentCheckIcon className="h-4 w-4" />,
-              onSelect: () => {
-                setIsWorkspaceFilesOpen(false);
-                setPreferredDisplayTabId(PLAN_DISPLAY_TAB_ID);
-              },
-              ...(planPreviewReadOnly
-                ? {
-                    onClose: () => {
-                      dispatchPlanPreview({ type: 'closed' });
-                      selectAdjacentDisplayTabAfterClose(PLAN_DISPLAY_TAB_ID);
-                    },
-                  }
-                : {}),
-            },
-          ]
-        : []),
       ...(selectedSubagent
         ? [
             {
@@ -3887,10 +3752,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                   <CoworkPet
                     key={currentSession.id}
                     running={currentSessionRuntimeRunning || isCompacting}
-                    waiting={
-                      isQuestionInputBlocked ||
-                      Boolean(visiblePlanInteraction && !planPreviewReadOnly)
-                    }
+                    waiting={isQuestionInputBlocked}
                     latestRun={currentSessionRunTimings[currentSessionRunTimings.length - 1]}
                   />
                 )}
@@ -3936,7 +3798,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                         onEditTextChange={(inputId, text) =>
                           chatWrapperRef.current?.updateQueuedInputEditText(inputId, queuedInputs.sessionKey, text)
                         }
-                        hasActiveRun={nativeForegroundRunId !== null && pendingPlanSessionId !== currentSession.id}
+                        hasActiveRun={nativeForegroundRunId !== null}
                         onWithdraw={async inputId => {
                           const chat = chatWrapperRef.current;
                           if (!chat) throw new Error(i18nService.t('coworkQueueUnavailable'));
@@ -3991,7 +3853,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                         aria-live="polite"
                       >
                         <span className="rounded-full border border-border bg-surface/95 px-3 py-1.5 text-xs font-medium text-secondary shadow-subtle">
-                          {inputBlockedMessage ?? i18nService.t('coworkQuestionInputBlocked')}
+                          {i18nService.t('coworkQuestionInputBlocked')}
                         </span>
                       </div>
                     )}
@@ -4223,24 +4085,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                   isObscured={activeUnsupportedFilePath !== filePath}
                 />
               ))}
-              {visiblePlanInteraction && (
-                <PlanApprovalDrawer
-                  key={`${visiblePlanInteraction.requestId}:${planPreviewReadOnly ? 'readonly' : 'approval'}`}
-                  interaction={visiblePlanInteraction}
-                  onRespond={planPreviewReadOnly ? undefined : handlePlanRespond}
-                  readOnly={planPreviewReadOnly}
-                  onClose={
-                    planPreviewReadOnly
-                      ? () => {
-                          dispatchPlanPreview({ type: 'closed' });
-                          selectAdjacentDisplayTabAfterClose(PLAN_DISPLAY_TAB_ID);
-                        }
-                      : undefined
-                  }
-                  embedded
-                  isObscured={activeDisplayTabId !== PLAN_DISPLAY_TAB_ID}
-                />
-              )}
               {activeSideChatTab && (
                 <SideChatPanel
                   key={activeSideChatTab.id}

@@ -76,7 +76,6 @@ test('removes a local target only after a creation response and confirmed native
     session.id,
     session.agentId,
     [sessionKey],
-    [session.cwd],
   );
 });
 

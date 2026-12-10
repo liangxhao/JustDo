@@ -130,7 +130,7 @@ Core 引用草稿只使用公开 SDK 的原生消息引用和通用扩展引用�
 拥有，不在 Core reducer、卡片、字典或兼容解析器中保留副本。插件缺席时原始历史
 仍可见；通用插件发起保护使用宿主自己的中性错误，不依赖某个业务插件的错误名。
 
-display 管理标签组合与选择：tabs 组织标签状态、菜单和浏览器/MCP Apps 等标签适配，summary 组织会话摘要与插件贡献导航，workspace 组织稳定文档 portal、遮挡和窗口控制。业务组合界面由独立插件通过 SDK 插槽注册，Core 不持有插件业务组件。preview 管理文件展示和工作区浏览，terminal 管理终端界面，review 管理工作区变更审核，计划审核归 approvals。原生子任务图归 subagents，业务界面归所属插件，复用样式与连接辅助放在 shared，不增加执行状态所有者。
+display 管理标签组合与选择：tabs 组织标签状态、菜单和浏览器/MCP Apps 等标签适配，summary 组织会话摘要与插件贡献导航，workspace 组织稳定文档 portal、遮挡和窗口控制。业务组合界面由独立插件通过 SDK 插槽注册，Core 不持有插件业务组件。preview 管理文件展示和工作区浏览，terminal 管理终端界面，review 管理工作区变更审核，执行审批归 approvals。原生子任务图归 subagents，业务界面归所属插件，复用样式与连接辅助放在 shared，不增加执行状态所有者。
 
 跨功能复用的弹窗焦点与拖动 hooks 位于 `renderer/shared/hooks/`，按所属 OwnerDocument 工作；各功能直接消费它们，避免通过 Cowork 反向引用通用 UI 能力。离线 Monaco 初始化集中在 `renderer/shared/editor/monaco.ts`，主启动继续在原位置等待初始化，差异视图继续按需加载同一模块。子任务图样式随 `subagents/` 维护。模型导入导出的密码加密只服务设置中的 provider 转移流程，归 `settings/models/providerTransferCrypto.ts`，数据格式和加密参数保持原契约。
 
@@ -180,7 +180,7 @@ Shared：语音导航归 `features/speech/`，审查标签归 Cowork `review/`�
 
 Shared 按契约所属领域组织，不能因为实现经由 OpenClaw 就把所有契约放入 `openclaw/`。助手身份与执行设置由 `agents/` 共享，模型引用和选择身份由 `providers/` 共享，外部 Agent 目录与设置属于 `integrations/`，权限审批和桌面控制准入属于 `security/`，提示词替换规则属于 `prompts/`。插件标识、扩展管理、MCP、Hooks 和出站 Header 策略由 `plugins/` 提供；内置浏览器的插件事件契约仍归浏览器领域。`openclaw/` 保留原生 Gateway 事件、消息准入、待发送输入、历史、连接、原生能力和运行时清单等契约。
 
-`cowork/interactions/` 共享结构化问题、计划审核和交接契约，公共交互模块通过仅类型引用组合问题与计划的 envelope，不形成运行时依赖环。计划工具结果的展示投影和预览事件归 Renderer 聊天库的 `model/turn/plan-preview.ts`，主界面和 Chrome 侧聊复用同一实现；原生工具标识及审批合约继续留在 Shared。`cowork/diagnostics/` 共享诊断报告、错误分类和证据投影；采集、扫描和导出由 Main 拥有，建议文案与界面操作投影归 Renderer 会话诊断组件。
+`cowork/interactions/` 共享结构化问题和回答契约。原生工具标识及审批合约也由 Shared 持有。`cowork/diagnostics/` 共享诊断报告、错误分类和证据投影；采集、扫描和导出由 Main 拥有，建议文案与界面操作投影归 Renderer 会话诊断组件。
 
 技能启用、删除和配置的授权政策归 `main/plugins/skills/skillManagement.ts`，Renderer 只消费管理能力 DTO；定时任务运行元数据的入库筛选与大小限制归 `main/scheduler/runMetadata.ts`，共享结果结构保持在 `shared/scheduledTask/`。跨进程复用的模型请求头归 `shared/providers/modelRequestHeaders.ts`。这些归属依据职责而定，不能仅因消费者数量少就移动原生协议或共享 DTO，也不增加交互、诊断或执行状态权威。测试继续与所属模块相邻。
 
@@ -291,7 +291,7 @@ Windows 安装器通过既有打包 Main 的 PID 绑定命名管道请求退出�
 | 原生接收结果未知        | 保留 unknown，按协议确认                | 将超时认定为未执行             |
 | 文件被其他进程修改      | 文件授权版本校验拒绝或用户重载          | 覆盖冲突版本                   |
 
-完整应用重启和同进程 Gateway 重启后的普通主会话均允许原生自动恢复；Goal、计划审核与产品回执保留各自恢复边界，见[执行引擎](05-agent-engine.md)。产品数据库也可能需要迁移，但运行时补丁不支持旧修订就地升级。
+完整应用重启和同进程 Gateway 重启后的普通主会话均允许原生自动恢复；Goal 与产品回执保留各自恢复边界，见[执行引擎](05-agent-engine.md)。产品数据库也可能需要迁移，但运行时补丁不支持旧修订就地升级。
 
 ## 8. 验证与修改范围
 

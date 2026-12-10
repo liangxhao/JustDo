@@ -5,7 +5,6 @@ export function blocksAppComposerSubmission(
   mode: { allowQueue?: boolean; ordinaryTurnOnly?: boolean } | undefined,
   input: {
     running: boolean;
-    plan: boolean;
     slashCommand: boolean;
     goalStatus?: SessionGoalStatus;
     completionFeedback: boolean;
@@ -15,8 +14,7 @@ export function blocksAppComposerSubmission(
     !!mode &&
     ((!mode.allowQueue && input.running) ||
       (!!mode.ordinaryTurnOnly &&
-        (input.plan ||
-          input.slashCommand ||
+        (input.slashCommand ||
           input.completionFeedback ||
           (!!input.goalStatus && input.goalStatus !== SessionGoalStatus.Complete))))
   );

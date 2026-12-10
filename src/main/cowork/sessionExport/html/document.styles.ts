@@ -443,7 +443,6 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .diagram-source { margin-top: 8px; }
 .media { display: block; max-width: 100%; }
 .attachment { display: inline-block; border: 1px solid var(--border); border-radius: 8px; padding: 4px 9px; color: var(--secondary); background: var(--surface); }
-.phase-boundary { margin-block: 18px; border: 0; border-top: 1px solid var(--border); }
 .message-error { margin-block-end: 8px; }
 .error-avatar {
   color: var(--error-avatar-color);

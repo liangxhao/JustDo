@@ -434,27 +434,22 @@ describe('foldCompletedProcessRows', () => {
     expect(historical.item).not.toHaveProperty('presentation.outcome');
   });
 
-  test('keeps approvals, interactive deliveries and running progress visible beside an archived historical gap', () => {
+  test('keeps interactive deliveries and running progress visible beside an archived historical gap', () => {
     const historical: PersistedTimelineItem = {
       kind: 'live-process', key: 'old-yield', origin: 'persisted',
       item: { ...progressReceipt('old-yield', 'running').item, name: 'sessions_yield' },
-    };
-    const approval: PersistedTimelineItem = {
-      kind: 'plan-presentation', key: 'approval',
-      item: { ...progressReceipt('approval', 'running').item, name: 'present_plan' },
     };
     const interactive = message('interactive');
     if (interactive.kind !== 'history-message') throw new Error('Missing interactive fixture');
     interactive.message = { role: 'assistant', content: [{ type: 'canvas', title: 'Interactive answer' }] };
     const progress = progressReceipt('pending-progress', 'running');
-    const rows = prepareVisibleTimelineRows([historical, approval, interactive, progress, message('final')]);
+    const rows = prepareVisibleTimelineRows([historical, interactive, progress, message('final')]);
     const folded = foldCompletedProcessRows(rows, { foldUnresolvedTools: true });
     expect(folded.map(row => row.item.kind)).toEqual([
-      'completed-process', 'plan-presentation', 'history-message', 'progress-receipt', 'history-message',
+      'completed-process', 'history-message', 'progress-receipt', 'history-message',
     ]);
-    expect(folded[1].item).toBe(approval);
-    expect(folded[2].item).toBe(interactive);
-    expect(folded[3].item).toBe(progress);
+    expect(folded[1].item).toBe(interactive);
+    expect(folded[2].item).toBe(progress);
   });
 
   test('does not archive an active historical tool when a system error flushes its rendering segment', () => {
@@ -1012,29 +1007,12 @@ describe('foldCompletedProcessRows', () => {
     expect(result.slice(-4).map(row => row.item)).toEqual(source.slice(-4));
   });
 
-  test('keeps approval cards, interactive deliveries, and pending tools outside disclosures', () => {
+  test('keeps interactive deliveries and pending tools outside disclosures', () => {
     const error = { ...summary('failed-tool'), errorCount: 1 };
-    const plan: PersistedTimelineItem = {
-      kind: 'plan-presentation',
-      key: 'approval',
-      item: {
-        id: 'plan',
-        runId: 'run-1',
-        type: 'tool',
-        name: 'present_plan',
-        toolCallId: 'plan',
-        firstSeq: 1,
-        lastSeq: 1,
-        startedAt: 1,
-        updatedAt: 1,
-        status: 'completed',
-        input: {},
-      },
-    };
     const live: PersistedTimelineItem = {
       kind: 'live-process',
       key: 'pending',
-      item: { ...plan.item, status: 'running' },
+      item: { ...progressReceipt('pending', 'running').item, name: 'read' },
     };
     const media = message('delivery');
     if (media.kind !== 'history-message') throw new Error('Invalid fixture');
@@ -1043,7 +1021,6 @@ describe('foldCompletedProcessRows', () => {
       message('prompt', 'user'),
       message('commentary'),
       error,
-      plan,
       media,
       live,
       message('final', 'assistant', true),
@@ -1054,7 +1031,6 @@ describe('foldCompletedProcessRows', () => {
     expect(result.map(row => row.item.kind)).toEqual([
       'history-message',
       'completed-process',
-      'plan-presentation',
       'history-message',
       'live-process',
       'history-message',
@@ -1063,7 +1039,7 @@ describe('foldCompletedProcessRows', () => {
       kind: 'completed-process',
       items: [source[1], error],
     });
-    expect(result.slice(2, 5).map(row => row.item)).toEqual([plan, media, live]);
+    expect(result.slice(2, 4).map(row => row.item)).toEqual([media, live]);
   });
 
   test('keeps failed and interrupted process clusters in one disclosure with their original statuses', () => {

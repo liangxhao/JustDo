@@ -69,8 +69,6 @@ interface CoworkState {
   userConfirmedSessionModelRefs: Record<string, string>;
   remoteManaged: boolean;
   pendingInteractions: CoworkInteractionRequest[];
-  planModeBySession: Record<string, boolean>;
-  newSessionPlanMode: boolean;
   config: CoworkConfig;
   /** Global toggle for thinking content visibility - true = expanded, false = collapsed */
   thinkingExpanded: boolean;
@@ -106,8 +104,6 @@ const initialState: CoworkState = {
   userConfirmedSessionModelRefs: {},
   remoteManaged: false,
   pendingInteractions: [],
-  planModeBySession: {},
-  newSessionPlanMode: false,
   config: {
     workingDirectory: '',
     executionMode: 'local',
@@ -529,7 +525,6 @@ const coworkSlice = createSlice({
       removeSessionFromState(state, action.payload);
       delete state.sessionWorktreeBindings[action.payload];
       clearSessionModelSelectionState(state, action.payload);
-      delete state.planModeBySession[action.payload];
       state.pendingInteractions = state.pendingInteractions.filter(
         interaction => interaction.sessionId !== action.payload,
       );
@@ -543,7 +538,6 @@ const coworkSlice = createSlice({
       for (const sessionId of action.payload) {
         delete state.sessionWorktreeBindings[sessionId];
         clearSessionModelSelectionState(state, sessionId);
-        delete state.planModeBySession[sessionId];
         delete state.draftMessageQuotes[sessionId];
         delete state.draftBrowserAnnotations[sessionId];
         delete state.draftBrowserRecordings[sessionId];
@@ -627,16 +621,6 @@ const coworkSlice = createSlice({
 
     clearPendingInteractions(state) {
       state.pendingInteractions = [];
-    },
-
-    setPlanMode(
-      state,
-      action: PayloadAction<{ enabled: boolean; sessionId?: string; promoteFrom?: string }>,
-    ) {
-      const { enabled, sessionId, promoteFrom } = action.payload;
-      if (promoteFrom) delete state.planModeBySession[promoteFrom];
-      if (sessionId) state.planModeBySession[sessionId] = enabled;
-      else state.newSessionPlanMode = enabled;
     },
 
     setConfig(state, action: PayloadAction<CoworkConfig>) {
@@ -1090,7 +1074,6 @@ export const {
   enqueuePendingInteraction,
   dequeuePendingInteraction,
   clearPendingInteractions,
-  setPlanMode,
   setConfig,
   updateConfig,
   clearCurrentSession,

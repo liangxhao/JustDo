@@ -248,7 +248,7 @@ export async function setup({ runtime, workspace, state, overlay, assertPublishe
     getAgent: id => agents.find(agent => agent.id === id),
     listAgents: () => agents.filter(agent => !agent.runtimeTargetId),
     ...(automaticMembers ? { listRuntimeAgents: () => agents.filter(agent => agent.runtimeTargetId) } : {}),
-    getGoalExecutionSnapshot: () => null, listPlanHandoffs: () => [],
+    getGoalExecutionSnapshot: () => null,
     getSessionRunByClientTurnId: id => id === sourceTurnId ? { sessionId: sourceId, clientTurnId: id,
       ...(sourceAccepted ? { acceptedAt: 1, rootRunId } : {}) } : null,
     getSessionRuns: id => id === sourceId && sourceTurnId

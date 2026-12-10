@@ -12,7 +12,7 @@
 
 ### 能力入口
 
-已接入的主要流程包括对话与计划审核、持续目标、定时任务、插件管理、四种浏览器模式、模型与认证及语音。相应行为与限制见 [Cowork](04-cowork-system.md)、[定时任务](08-scheduled-tasks.md)、[插件系统](07-plugin-system.md)、[浏览器设计](../features/browser/browser-settings-design.md)、[模型管理](../features/models/model-management.md)和[语音](../features/speech/voice-and-transcription.md)。
+已接入的主要流程包括对话、持续目标、定时任务、插件管理、四种浏览器模式、模型与认证及语音。相应行为与限制见 [Cowork](04-cowork-system.md)、[定时任务](08-scheduled-tasks.md)、[插件系统](07-plugin-system.md)、[浏览器设计](../features/browser/browser-settings-design.md)、[模型管理](../features/models/model-management.md)和[语音](../features/speech/voice-and-transcription.md)。
 
 外部 Agent 有两个调用方向：应用向其他 Agent 委派任务，见[外部 Agent 接入](../developer-integration/external-agent-integration-guide.md)；外部程序调用本应用的会话和执行能力，见[CLI / ACP](../features/external-clients/agent-cli.md)及[app-server API](../app-server-api/README.md)。两者不共用客户端身份或执行所有权。
 

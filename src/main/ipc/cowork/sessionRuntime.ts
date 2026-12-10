@@ -376,45 +376,6 @@ export const registerCoworkSessionRuntimeHandlers = ({
     }
   });
 
-  ipcMain.handle('cowork:session:planMode:get', async (_event, sessionId: string) => {
-    try {
-      const runtime = getRuntime();
-      if (!runtime) return { success: false, error: 'OpenClaw runtime adapter not available' };
-      return { success: true, ...(await runtime.getPlanMode(sessionId)) };
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to get Plan mode',
-      };
-    }
-  });
-
-  ipcMain.handle(
-    'cowork:session:planMode:set',
-    async (_event, options: { sessionId: string; enabled: boolean }) => {
-      try {
-        if (
-          !options ||
-          typeof options.sessionId !== 'string' ||
-          typeof options.enabled !== 'boolean'
-        ) {
-          return { success: false, error: 'Invalid Plan mode request' };
-        }
-        const runtime = getRuntime();
-        if (!runtime) return { success: false, error: 'OpenClaw runtime adapter not available' };
-        return {
-          success: true,
-          ...(await runtime.setPlanMode(options.sessionId, options.enabled)),
-        };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : 'Failed to update Plan mode',
-        };
-      }
-    },
-  );
-
   ipcMain.handle(SessionGoalIpc.Mutate, async (_event, sessionId: string, value: unknown) => {
     try {
       const request = normalizeSessionGoalMutationRequest(value);

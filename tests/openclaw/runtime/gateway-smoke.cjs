@@ -22,7 +22,6 @@ const { pathToFileURL } = require('node:url');
     'ask-user-question',
     'automation-permission',
     'embedded-browser',
-    'plan-mode',
     'runtime-services',
     'code-mode-quickjs',
     'github',
@@ -101,15 +100,12 @@ const { pathToFileURL } = require('node:url');
       'progressCard.refresh',
       'sessions.create',
       'acpx.agent.doctor',
-      'planMode.list',
-      'planMode.resolve',
       'askUserQuestion.list',
       'askUserQuestion.resolve',
       'embeddedBrowser.resolve',
     ])
       if (!methods.includes(method)) throw new Error('Missing method: ' + method);
     await client.request('health', {});
-    assert.deepEqual(await client.request('planMode.list', {}), { requests: [] });
     assert.deepEqual(await client.request('askUserQuestion.list', {}), { requests: [] });
     const session = await client.request('sessions.create', {
       key: 'agent:main:justdo:smoke',

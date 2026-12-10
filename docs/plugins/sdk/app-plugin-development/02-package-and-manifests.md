@@ -106,7 +106,7 @@ Main 与 Browser 通过显式命令和事件交换有界数据。不要用相对
 
 可选插件拥有自己的业务规则。独立通用执行保护、收据对账、holding custody、取消/清理及文件系统准入等能力可以归 Runtime Services，但它不能反向依赖 Team / Workflow，也不能在插件关闭后替它提供设置或历史入口。
 
-复制现有示例时要检查实际 import 图。Team / Workflow 使用公开 npm 入口 `@runtime-services/sdk` 消费通用协议，使用 `@app-plugin/sdk/planning` 消费纯计划状态契约，不依赖相邻插件源码。独立项目仍必须取得并安装这些已打包 SDK、构建工具以及各自 `package.json` 中的业务依赖。npm 包存在不代表任意 OpenClaw 运行时都具有其要求的执行能力；能力准入仍以当前原生握手为准。
+复制现有示例时要检查实际 import 图。Team / Workflow 使用公开 npm 入口 `@runtime-services/sdk` 消费通用协议，不依赖相邻插件源码。独立项目仍必须取得并安装这些已打包 SDK、构建工具以及各自 `package.json` 中的业务依赖。能力准入以当前原生握手为准。
 
 ## 源码、安装包与运行身份
 

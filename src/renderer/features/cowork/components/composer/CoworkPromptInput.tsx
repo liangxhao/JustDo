@@ -159,11 +159,9 @@ import {
   submitMessageQuoteDrafts,
   submittedMessageQuotes,
 } from './draft/messageQuote';
-import PlanModeBadge from './PlanModeBadge';
 import { ConversationAgentSelector } from './selection/ConversationAgentSelector';
 import { isComposerSendShortcut } from './sendShortcut';
 import { useGoalReadiness } from './submission/useGoalReadiness';
-import { usePlanModeComposerFeature } from './usePlanModeComposerFeature';
 
 // CoworkAttachment is aliased from the Redux-persisted DraftAttachment type
 // so that attachment state survives view switches (cowork ↔ skills, etc.)
@@ -297,11 +295,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         });
       },
     );
-    const planModeEnabled = useSelector((state: RootState) =>
-      sessionId
-        ? (state.cowork.planModeBySession[sessionId] ?? false)
-        : state.cowork.newSessionPlanMode,
-    );
     const currentDraftKeyRef = useRef(draftKey);
     currentDraftKeyRef.current = draftKey;
     const composerSendContext = useRef({ key: draftKey, active: true });
@@ -373,7 +366,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           const prepared = await appComposer.prepare({
             prompt: baseGateway,
             sessionId,
-            planModeEnabled,
             queued: queue,
           });
           if (!isSubmissionCurrent()) return false;
@@ -419,7 +411,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         submitPrompt,
         draftKey,
         sessionId,
-        planModeEnabled,
         canSelectWorktree,
         useWorktree,
         dispatch,
@@ -1048,7 +1039,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         if (
           blocksAppComposerSubmission(appComposer.selected, {
             running: isRunActive,
-            plan: planModeEnabled,
             slashCommand: rawSlashCommand,
             completionFeedback: completionFeedbackRef.current !== null,
             goalStatus: sessionGoalRef.current?.status,
@@ -1585,7 +1575,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         disabled,
         onSubmit,
         appComposer,
-        planModeEnabled,
         messageQuotes,
         attachments,
         browserAnnotations,
@@ -2038,12 +2027,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       dragDepthRef,
       setIsDraggingFiles,
     });
-    const planModeComposerFeature = usePlanModeComposerFeature({
-      sessionId,
-      enabled: planModeEnabled,
-      disabled,
-      runActive: isRunActive,
-    });
     const composerFeatures = buildComposerFeatures(
       [
         ...(supportsAttachments
@@ -2057,7 +2040,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               },
             ]
           : []),
-        planModeComposerFeature,
         ...appComposer.features.map(feature => ({
           ...feature,
           disabled: disabled || isRunActive,
@@ -3021,17 +3003,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                         /
                       </button>
                     )}
-                    {supportsAgentControls && (
-                      <>
-                        <PermissionModeSelector disabled={disabled} />
-                        {planModeEnabled && (
-                          <PlanModeBadge
-                            disabled={planModeComposerFeature.disabled}
-                            onRemove={planModeComposerFeature.onSelect}
-                          />
-                        )}
-                      </>
-                    )}
+                    {supportsAgentControls && <PermissionModeSelector disabled={disabled} />}
                   </div>
                   {supportsAgentControls && <ActiveSkillBadge />}
                   <div className="ml-auto flex min-w-0 max-w-full flex-[1_1_8rem] items-center justify-end gap-1">
@@ -3171,12 +3143,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {supportsAgentControls && (
                       <>
                         <PermissionModeSelector disabled={disabled} />
-                        {planModeEnabled && (
-                          <PlanModeBadge
-                            disabled={planModeComposerFeature.disabled}
-                            onRemove={planModeComposerFeature.onSelect}
-                          />
-                        )}
                         {!hasNoAvailableModels && contextUsageBadge}
                       </>
                     )}

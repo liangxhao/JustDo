@@ -17,7 +17,7 @@ Main complete 通知携带明确状态，运行快照携带正 revision；字段
 | 引擎何时可用，重启和诊断由谁处理          | [启动与重启](#3-启动与重启状态)                                                                                |
 | 配置保存何时真正应用到执行                | [配置发布与准入](#4-配置发布与执行准入)                                                                        |
 | 发送、停止、工具错误和原生终态如何区分    | [事件与回执](#6-发送原生事件与产品回执)                                                                        |
-| Goal、Plan、子任务与重启如何恢复          | [产品协调](#7-goalplan-与子任务不重造执行器)、[重启恢复](#8-重启与恢复)                                        |
+| Goal、子任务与重启如何恢复                | [产品协调](#7-goal-与子任务不重造执行器)、[重启恢复](#8-重启与恢复)                                            |
 | Code Mode、提示词和记忆如何接入           | [Code Mode](#10-code-mode-工具编排)、[提示词替换](#11-最终-system-prompt-替换)、[记忆](#12-记忆浏览与索引诊断) |
 | 外部客户端的媒体、审批和 unknown 有何边界 | [外部执行](#13-外部客户端执行)                                                                                 |
 | 可选插件与实际验证如何划分                | [插件执行](#14-可选插件执行)、[验证入口](#15-分层定位与验证)                                                   |
@@ -80,7 +80,7 @@ sequenceDiagram
 | OpenClawRuntimeAdapter       | 连接、原生身份映射、交互、产品事件、Goal 协调          | `src/main/engine/openclaw/`  |
 | OpenClawEngineManager        | runtime 路径、进程 generation、端口、token、启动和重启 | `src/main/openclaw/runtime/` |
 
-Adapter 入口保留生命周期及状态，runtimeGatewayConnection、runtimeGatewayEvents、runtimeHistory、runtimePlanInteractions、runtimeGoalOperations、runtimeSessionStatus 处理各领域操作。它们通过显式实时上下文访问入口状态，不复制控制器状态，更不保存 transcript。
+Adapter 入口保留生命周期及状态，runtimeGatewayConnection、runtimeGatewayEvents、runtimeHistory、runtimeAskUserInteractions、runtimeGoalOperations、runtimeSessionStatus 处理各领域操作。它们通过显式实时上下文访问入口状态，不复制控制器状态，更不保存 transcript。
 
 `automaticErrorRetry/` 拥有登记错误后的有限技术续跑：`coordinator.ts` 管策略与次数，
 `host.ts` 适配现有条件 `agent` 发送、权限准备和无正文回执；`lifecycle.ts` 管理已接纳的
@@ -438,7 +438,6 @@ Gateway 首次拒绝的诊断日志仍可能出现。此恢复不重启运行时
 
 桌面主聊天的首轮原生发送支持由实际 Renderer 连接执行：Adapter 准备 session/root、权限、模型、运行 ID 与 Goal intent 后，向受信窗口交出同一份 `chat.send` 参数；Main 保留监听与运行状态。只有已挂载原生 viewer 的 HTTP(S) 聊天连接公告 `inline-widgets`，原生执行按 originating client capability 决定 `show_widget` 是否可用。
 
-普通桌面首轮在同一认证连接明确确认新建会话且没有持久计划状态时，直接使用原生默认关闭的计划模式，省一次 `sessions.pluginPatch`。显式开启、已有状态、收据不完整、采用 App 工作区和 Worktree 继续写入并确认。
 
 Main 的后台连接保持 headless，未增加 UI capability 或 native runtime patch。一次 ACK 必须对应原始幂等 ID，停止控制回执和 structured Goal receipt 分别校验；不确定发送只恢复状态，不重新启动任务。
 
@@ -664,7 +663,7 @@ subagent 共用这条接线，不增加 Swarm 节点重试。尚无目标内网�
 `executionSettled: true` 终态。历史冻结记录由 Git 追溯；真实模型的 schema→坏 JSON
 混合路径、重连和远端安装版尚未完成验收，局部模拟测试不代表整套能力已验收。
 
-## 7. Goal、Plan 与子任务不重造执行器
+## 7. Goal 与子任务不重造执行器
 
 Goal coordinator 在原生目标仍 active 时协调续跑，保存产品 phase 和等待投影。六种原生 Goal status 原样保留。用户操作使用 goalId fence，停止 latch 和等待交互阻止后台抢跑。用户输入开始准备时立即退休旧异步决策；同会话 lane 的迟到 finally 不能释放新决策。
 
@@ -690,7 +689,6 @@ Gateway 只读核对 `sessions.describe.goalContinuation.lastAccepted` 与当前
 继续交付新成果。Tool Search 先在目标结果应用原生中间件，再将 `update_goal` 结果投影给模型。
 `finish_goal_turn` 在 Tool Search 或 Code Mode 启用时仍是顶层工具。整轮结算仍以原生事件为准。
 
-Plan-mode 通过原生 session extension、turn hook、工具和 scoped RPC 实现。Main 持久化计划文件及 handoff，批准后用原生 reset 建立实施上下文；这是产品交接，不是另一套原生恢复状态机。
 
 子任务查询分页读取 `sessions.list({ archived:'all', rowMode:'compact' })`。普通子任务使用 `spawnedBy`。带有受信创建来源的可见子会话使用持久 `parentSessionKey` 组织详情导航，使其在控制关系到期后仍可打开。列表按原生 ACP 会话命名空间识别 ACP 委派。聊天卡片通过 `sessions.describe` 精确读取已知子会话，并核对直接父级、原生会话 ID 和当前连接。完整详情可识别普通会话键上 Gateway 明确投影的 ACPX 绑定。OpenClaw 的原生会话投影拥有委派执行与控制归属。
 
@@ -733,7 +731,7 @@ Manager 将配置触发的重启排在正在进行的启动之后，不能先停
 
 同一 Electron 进程内重启 Gateway 与完整应用重新启动，普通主会话都使用原生 durable recovery，允许未完成任务自动续跑。原生恢复决定是否继续、观察已有 owner 或报告受阻；Main 不另行重放输入，也不把恢复尝试失败当作整轮执行已终结。已撤除实现旧宿主退休策略的 005 补丁，生成运行时必须从锁定的 pristine 包重建。
 
-产品恢复再分别核对：session/runtime、run receipt、Goal、计划 awaitingReview、待答问题和协作投递。Goal 的产品自动续轮仍保留本次应用激活边界，用户 Stop 与待答状态不能被普通会话原生恢复策略覆盖。恢复待审核侧栏不意味着重放已批准工具；queued 正文不存在也不能从投递元数据伪造消息。
+产品恢复再分别核对 session/runtime、run receipt、Goal、待答问题和协作投递。Goal 的产品自动续轮仍保留本次应用激活边界，用户 Stop 与待答状态不能被普通会话原生恢复策略覆盖。queued 正文不存在时不能从投递元数据伪造消息。
 
 ## 9. 网络与日志
 

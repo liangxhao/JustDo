@@ -12,7 +12,6 @@ export const OpenClawExtensionId = {
   SKILL_WORKSHOP: 'skill-workshop',
   CODE_MODE_QUICKJS: 'code-mode-quickjs',
   OPENAI: 'openai',
-  PLAN_MODE: 'plan-mode',
   SMART_CANVAS: 'smart-canvas',
   TYPESAFE: 'typesafe',
   EMBEDDED_BROWSER: 'embedded-browser',
@@ -23,7 +22,6 @@ export const OpenClawExtensionId = {
 
 export const OpenClawToolName = {
   ASK_USER_QUESTION: 'ask_user_question',
-  PRESENT_PLAN: 'present_plan',
   BROWSER: 'browser',
   COMPUTER: 'computer',
 } as const;

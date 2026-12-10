@@ -116,9 +116,7 @@ profile 由冻结运行时验证后的资源装配生成，绑定目标平台实
 
 公开 `api.runtime.gateway.request` 继续受 OpenClaw 的 bundled / trusted official 安装准入约束。Main companion 的 hash 批准不能授予 Native trust；独立构建不代表任意手工安装包自动具备后台 RPC 权限。交付仍须通过既有可信安装或宿主显式捆绑流程，不新增权限绕过。能力握手测试证明路由与生命周期，不证明任意第三方分发策略已开放。
 
-### 计划状态和源码分发边界
-
-Plan Mode 不成为业务插件的源码/启用依赖。App SDK 的纯 planning 契约解释规划、待审核和异常状态；Runtime Services 不导入该解析器。Main 不能以 `sessions.describe` 省略投影证明无计划：Required 的只读 `runtimeServices.sessionNamespace` 在认证 backend、精确 SID/revision 下读取调用方指定的有界 namespace 快照，由消费者解释。该读取不写状态、不批准审核或扩大权限。
+### 源码分发边界
 
 本次契约直接替换旧内部实现，不提供旧协议分支、旧目录扫描或迁移桥。已有业务数据文件保留，由所属插件读取；缺少插件不会自动恢复、重放或清理旧任务。
 

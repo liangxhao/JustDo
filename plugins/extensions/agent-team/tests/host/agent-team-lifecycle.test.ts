@@ -198,7 +198,6 @@ async function fixture(initiallyEnabled = false) {
   };
   const runtime = {
     captureGatewayResponseContext: () => ({ isCurrent: () => current }),
-    getPlanMode: async () => ({ enabled: false }),
     getGoalExecution: () => null,
     getSessionKeysForSession: (id: string) => [managedKey(sessions.getSession(id)!)],
     getGatewayClient: () => client,

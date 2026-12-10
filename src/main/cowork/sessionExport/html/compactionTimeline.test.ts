@@ -46,7 +46,7 @@ test('does not fold across ordinary visible user, system, failure or phase bound
     { role: 'system', content: '' },
     { role: 'system', content: [], __openclaw: { turnBoundary: true } },
     { role: 'custom', customType: 'run-failed-before-reply', content: 'Failed' },
-    { role: 'system', __openclaw: { kind: 'reset', planImplementation: true } },
+    { role: 'system', __openclaw: { kind: 'reset' } },
   ];
   for (const boundary of boundaries) {
     const index = createSessionExportCompactionIndex();

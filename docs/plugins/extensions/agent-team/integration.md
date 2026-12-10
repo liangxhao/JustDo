@@ -1,6 +1,6 @@
 # Agent Team 宿主与 SDK 集成
 
-本包分别提供 Native、桌面 Main、Browser 和纯历史展示入口。它们通过已安装的公开 SDK 接入宿主，不导入宿主源码、Plan Mode 实现或相邻业务插件。包根的 [package.json](../../../../plugins/extensions/agent-team/package.json)、[app.plugin.json](../../../../plugins/extensions/agent-team/app.plugin.json) 与 [openclaw.plugin.json](../../../../plugins/extensions/agent-team/openclaw.plugin.json) 是依赖、入口、能力和默认启用状态的声明；用户流程见[业务说明](guide.md)，表与恢复账本见[持久化](persistence.md)。
+本包分别提供 Native、桌面 Main、Browser 和纯历史展示入口。它们通过已安装的公开 SDK 接入宿主，不导入宿主源码或相邻业务插件。包根的 [package.json](../../../../plugins/extensions/agent-team/package.json)、[app.plugin.json](../../../../plugins/extensions/agent-team/app.plugin.json) 与 [openclaw.plugin.json](../../../../plugins/extensions/agent-team/openclaw.plugin.json) 是依赖、入口、能力和默认启用状态的声明；用户流程见[业务说明](guide.md)，表与恢复账本见[持久化](persistence.md)。
 
 ## 依赖、构建与代码信任
 

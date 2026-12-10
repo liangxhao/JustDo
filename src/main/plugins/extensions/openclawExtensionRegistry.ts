@@ -32,10 +32,6 @@ export const bundledOpenClawExtensions: readonly OpenClawExtensionDescriptor[] =
     buildEntry: () => ({ enabled: true, hooks: { allowConversationAccess: true } }),
   },
   {
-    id: OpenClawExtensionId.PLAN_MODE,
-    buildEntry: () => ({ enabled: true }),
-  },
-  {
     id: OpenClawExtensionId.EMBEDDED_BROWSER,
     // Fail closed. Config sync enables this provider only for embedded mode,
     // where the native Browser plugin is explicitly disabled.

@@ -282,15 +282,6 @@ describe('HistorySearchIndex', () => {
     expect(index.find(rows, 'Raw tool output', true)).toHaveLength(1);
   });
 
-  test('does not index the plan preview button or its unopened native document', () => {
-    const index = new HistorySearchIndex();
-    const rows = [row({ kind: 'plan-presentation', key: 'plan', item: {
-      ...tool('plan', { title: 'Hidden preview title', plan: 'Hidden preview body' }, 'Hidden preview result'),
-      name: 'present_plan',
-    } })];
-    expect(index.find(rows, 'Hidden', true)).toEqual([]);
-  });
-
   test('uses the escaped-source fallback for oversized Markdown bodies', () => {
     const index = new HistorySearchIndex();
     const rows = [message('large', `${'text '.repeat(8_001)}**large needle**`)];

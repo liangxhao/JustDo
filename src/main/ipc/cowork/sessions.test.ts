@@ -705,7 +705,6 @@ test('deleting imported history fences the native identity without deleting a sh
       historyBinding: { sessionKey: key, nativeSessionId: 'original' },
     }),
     listSessions: () => [{ id: 'history' }, { id: 'other' }],
-    listPlanHandoffs: () => [],
     deleteSession: vi.fn(),
   };
   const requestGateway = vi.fn().mockResolvedValue({});
@@ -736,7 +735,6 @@ test.each([false, true])('handles a preserved worktree after deleting a session 
     getSession: () => ({ id: 'child', agentId: 'main', cwd: 'E:\\repo\\child', nativeSessionKey,
       ...(fromDrawer ? { nativeParentSessionId: 'parent' } : {}) }),
     listSessions: () => [{ id: 'child' }],
-    listPlanHandoffs: () => [],
     deleteSession: vi.fn(),
   };
   const requestGateway = vi.fn()
@@ -783,7 +781,6 @@ test('batch deletion removes only confirmed imported histories and retains a rep
   const store = {
     getSession: session,
     listNativeChildBindings: () => [],
-    listPlanHandoffs: () => [],
     deleteSessions: vi.fn(),
   };
   const router = { stopSession: vi.fn(), onSessionDeleted: vi.fn() };
@@ -819,14 +816,8 @@ test('batch deletion removes only confirmed imported histories and retains a rep
     'history',
     'main',
     ['agent:main:justdo:history'],
-    ['E:\\shared-project'],
   );
-  expect(router.onSessionDeleted).not.toHaveBeenCalledWith(
-    'changed',
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-  );
+  expect(router.onSessionDeleted.mock.calls.some(([id]) => id === 'changed')).toBe(false);
 });
 
 test('batch deletion still blocks an actual worktree before any stop or native deletion', async () => {
@@ -866,7 +857,6 @@ test.each(['cowork:session:delete', 'cowork:session:deleteBatch'])(
           historyBinding: { sessionKey: key, nativeSessionId: 'original' },
         }),
         listNativeChildBindings: () => [],
-        listPlanHandoffs: () => [],
         deleteSession: vi.fn(),
         deleteSessions: vi.fn(),
       };
@@ -936,7 +926,6 @@ test('deletes a native child that shares its parent workspace without deleting t
       ...(id === 'child' ? { nativeSessionKey: key, nativeParentSessionId: 'parent' } : {}),
     }),
     listSessions: () => [{ id: 'child' }, { id: 'parent' }],
-    listPlanHandoffs: () => [],
     deleteSession: vi.fn(),
   };
   const onSessionDeleted = vi.fn();
@@ -962,7 +951,7 @@ test('deletes a native child that shares its parent workspace without deleting t
     deleteTranscript: true,
   });
   expect(store.deleteSession.mock.calls).toEqual([['child']]);
-  expect(onSessionDeleted).toHaveBeenCalledExactlyOnceWith('child', 'main', [key], ['E:\\repo'], true);
+  expect(onSessionDeleted).toHaveBeenCalledExactlyOnceWith('child', 'main', [key], true);
 });
 
 test('rejects child deletion before stopping when the displayed conversation has been reset', async () => {
@@ -1031,7 +1020,6 @@ test('keeps a group-only source in a batch delete while its execution is unresol
   const store = {
     getSession: (id: string) => ({ id, agentId: 'main', cwd: '/project' }),
     listNativeChildBindings: () => [],
-    listPlanHandoffs: () => [],
     deleteSessions: vi.fn(),
   };
   const router = { stopSession: vi.fn(), onSessionDeleted: vi.fn() };
@@ -1057,12 +1045,7 @@ test('keeps a group-only source in a batch delete while its execution is unresol
   expect(deleteTask).toHaveBeenCalledWith('group-source');
   expect(router.stopSession).toHaveBeenCalledExactlyOnceWith('settled', { bestEffort: true });
   expect(store.deleteSessions).toHaveBeenCalledExactlyOnceWith(['settled']);
-  expect(router.onSessionDeleted).not.toHaveBeenCalledWith(
-    'group-source',
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-  );
+  expect(router.onSessionDeleted.mock.calls.some(([id]) => id === 'group-source')).toBe(false);
 });
 
 test.each(['cowork:session:delete', 'cowork:session:deleteBatch'])(
@@ -1091,7 +1074,6 @@ test.each(['cowork:session:delete', 'cowork:session:deleteBatch'])(
     const store = {
       getSession: (id: string) => ({ id, agentId: 'main', cwd: '/project' }),
       listNativeChildBindings: () => [],
-      listPlanHandoffs: () => [],
       beginSessionRun,
       deleteSession,
       deleteSessions,
@@ -1181,7 +1163,6 @@ test.each([
   const store = {
     getSession: (id: string) => id === child.id ? child : { id },
     listNativeChildBindings: (id: string) => id === 'parent' ? [{ id: child.id, sessionKey: key }] : [],
-    listPlanHandoffs: () => [],
     deleteSession: vi.fn(),
     deleteSessions: vi.fn(),
   };
@@ -1201,7 +1182,7 @@ test.each([
   });
   expect(requestGateway).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key });
   if (nativeChild === null) {
-    expect(router.onSessionDeleted).toHaveBeenCalledWith('child', 'main', [key], [], true);
+    expect(router.onSessionDeleted).toHaveBeenCalledWith('child', 'main', [key], true);
     expect(store.deleteSession.mock.calls).toEqual(batch ? [['child']] : [['child'], ['parent']]);
     if (batch) expect(store.deleteSessions).toHaveBeenCalledExactlyOnceWith(['parent']);
   } else {
@@ -1615,7 +1596,6 @@ test('copies an idle session from its canonical transcript', async () => {
   await expect(handler({}, { sessionId: source.id, title: copied.title })).resolves.toEqual({
     success: true,
     session: copied,
-    planModeEnabled: false,
   });
   expect(store.createSession).toHaveBeenCalledWith(
     copied.title,
@@ -1654,82 +1634,6 @@ test('copies an idle session from its canonical transcript', async () => {
     vi.mocked(router.prepareSession).mock.invocationCallOrder[0],
   );
   expect(store.clearSessionBranchPending).toHaveBeenCalledWith(copied.id);
-});
-
-test('preserves enabled Plan mode when copying the canonical session', async () => {
-  const source = {
-    id: 'source-session',
-    title: 'Plan source',
-    status: 'idle' as const,
-    pinned: false,
-    cwd: 'E:\\workspace\\project',
-    executionMode: 'local' as const,
-    permissionMode: 'ask' as const,
-    activeSkillIds: [],
-    agentId: 'main',
-    createdAt: 1,
-    updatedAt: 1,
-  };
-  const copied = { ...source, id: 'copied-session', title: 'Plan source (copy)' };
-  const store = {
-    getSession: vi.fn().mockReturnValue(source),
-    createSession: vi.fn().mockReturnValue(copied),
-    markSessionBranchPending: vi.fn(),
-    clearSessionBranchPending: vi.fn(),
-    copyTerminalSessionRuns: vi.fn().mockReturnValue(0),
-    deleteSession: vi.fn(),
-  } as unknown as CoworkStore;
-  const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
-    prepareSession: vi.fn().mockResolvedValue({
-      sessionKey: 'agent:main:justdo:copied-session',
-      gatewaySessionId: 'gateway-copy',
-    }),
-    onSessionDeleted: vi.fn(),
-  } as unknown as CoworkEngineRouter;
-  const requestGateway = vi.fn(async (method: string, params?: unknown) => {
-    if (method === 'sessions.describe') {
-      const key = (params as { key?: string } | undefined)?.key;
-      if (key === 'agent:main:justdo:copied-session') {
-        return { session: { sessionId: 'gateway-copy', goal: null } };
-      }
-      return {
-        session: {
-          pluginExtensions: [
-            {
-              pluginId: 'plan-mode',
-              namespace: 'state',
-              value: { enabled: true, updatedAt: 1 },
-            },
-          ],
-        },
-      };
-    }
-    if (method === 'sessions.pluginPatch') return { ok: true };
-    return { key: 'agent:main:justdo:copied-session', sessionId: 'gateway-copy' };
-  });
-  registerCoworkSessionHandlers({
-    getCoworkStore: () => store,
-    getCoworkEngineRouter: () => router,
-    setSessionPermissionMode: vi.fn(),
-    requestGateway,
-  });
-  const handler = mocks.handle.mock.calls.find(
-    ([channel]) => channel === CoworkSessionCopyIpc.Copy,
-  )?.[1] as IpcHandler;
-
-  await expect(handler({}, { sessionId: source.id, title: copied.title })).resolves.toEqual({
-    success: true,
-    session: copied,
-    planModeEnabled: true,
-  });
-  expect(requestGateway).toHaveBeenCalledWith('sessions.pluginPatch', {
-    key: 'agent:main:justdo:copied-session',
-    agentId: 'main',
-    pluginId: 'plan-mode',
-    namespace: 'state',
-    value: { enabled: true, updatedAt: expect.any(Number) },
-  });
 });
 
 test('retains the target identity when the copy creation response is lost', async () => {
@@ -2159,7 +2063,6 @@ test('rolls back a fork when Gateway returns a different target key', async () =
     forked.id,
     forked.agentId,
     ['agent:main:justdo:forked-session'],
-    [forked.cwd],
   );
 });
 

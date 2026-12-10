@@ -14,7 +14,7 @@ import {
 import { isNativeFailedRunMessage, projectProviderFailureText } from '../../../../shared/openclaw/runFailureDisplay';
 import { compactToolDisplayText, resolveToolDisplay, toolDisplayTarget } from '../../../../shared/openclaw/toolDisplay';
 import { isExecToolCall } from '../../../../shared/openclaw/toolResultDisplay';
-import { isNativeToolDispatcherName, OpenClawToolName } from '../../../../shared/plugins/nativeIds';
+import { isNativeToolDispatcherName } from '../../../../shared/plugins/nativeIds';
 import { isGatewayInjectedModelRef, readModelRef } from '../../../../shared/providers/modelRef';
 import { resolveToolArguments } from '../messages';
 import { readSessionExportAppReference } from './appReference';
@@ -173,37 +173,26 @@ const errorIcon = '<svg viewBox="0 0 24 24" fill="none" width="18" height="18" a
   '<path d="M12 7.5v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
   '<circle cx="12" cy="17" r="1.2" fill="currentColor"/></svg>';
 
-/** A normal local reset clears the earlier desktop history, unlike Plan implementation. */
+/** A reset clears the earlier desktop history. */
 export async function inspectSessionExportHtml(
   messages: AsyncIterable<unknown>, { indexErrors, indexCompactions }: { indexErrors: boolean; indexCompactions: boolean },
 ) {
   let count = 0;
   let skip = 0;
-  let planPresented = false;
   const errors = indexErrors ? createSessionExportErrorIndex() : undefined;
   const compactions = indexCompactions ? createSessionExportCompactionIndex() : undefined;
   for await (const value of messages) {
     count++;
     const row = record(value);
     if (!row || isTrustedPeerInput(row)) continue;
-    compactions?.add(row, count - 1);
-    const reset = readSessionExportReset(row);
-    if (reset) {
-      if (!planPresented && !reset.planImplementation) {
-        skip = count;
-        errors?.clear();
-        compactions?.clear();
-      }
-      planPresented = false;
+    if (readSessionExportReset(row)) {
+      skip = count;
+      errors?.clear();
+      compactions?.clear();
       continue;
     }
+    compactions?.add(row, count - 1);
     errors?.add(row, count - 1);
-    if (planPresented) continue;
-    const role = kind(row.role);
-    const tools = toolCalls.has(role) ? [row]
-      : role === 'assistant' ? records(row.content).filter(block => toolCalls.has(kind(block.type))) : [];
-    planPresented = tools.some(tool =>
-      text(tool.name, tool.toolName, tool.tool_name).trim().toLowerCase() === OpenClawToolName.PRESENT_PLAN);
   }
   return { skip, errors, compactions };
 }
@@ -485,10 +474,6 @@ async function* renderMessage(
   renderHostedPreview?: SessionExportHostedPreviewRender,
 ): AsyncGenerator<HtmlPart> {
   const marker = record(value.__openclaw);
-  if (readSessionExportReset(value)) {
-    yield { kind: 'divider', html: '<hr class="phase-boundary">\n' };
-    return;
-  }
   const roleName = kind(value.role);
   const runId = readRunId(value);
   const timestamp = timeTag(value.timestamp ?? marker?.recordTimestampMs ?? marker?.timestamp, timeFormat);

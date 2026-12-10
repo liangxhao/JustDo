@@ -57,7 +57,6 @@ export interface AppSessionStore {
   getSessionRuns(sessionId: string): AppRun[];
   getSessionRunByClientTurnId(clientTurnId: string): AppRun | null;
   getGoalExecutionSnapshot(sessionId: string): unknown;
-  listPlanHandoffs(sessionId: string): { artifact: { workspaceRoot?: string } }[];
   createSession(
     title: string,
     cwd: string,
@@ -99,13 +98,11 @@ export interface AppSessionExecution {
     sessionId: string,
     agentId?: string,
     sessionKeys?: string[],
-    workspaceRoots?: string[],
   ): void;
 }
 export interface AppNativeRuntime {
   /** Read lifetime only; this is not execution or mutation authority. */
   captureGatewayResponseContext(): { isCurrent(): boolean } | null;
-  getPlanMode(sessionId: string): Promise<{ enabled: boolean }>;
   getGoalExecution(
     sessionId: string,
   ): { goalId?: string; phase: string; identityPending?: boolean } | null | undefined;

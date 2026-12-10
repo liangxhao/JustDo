@@ -71,14 +71,10 @@ const request = async (method, params) => {
   return client.request(method, params);
 };
 const gatewayClient = { request };
-const hostRuntime = { getGatewayClient: () => gatewayClient, getSessionKeysForSession: id => id === sourceId ? [parentKey] : [],
-  getPlanMode: async id => {
-    assert.equal(id, sourceId);
-    const result = await request('sessions.describe', { key: parentKey, agentId: 'main' });
-    const state = result.session?.pluginExtensions?.find(extension =>
-      extension.pluginId === 'plan-mode' && extension.namespace === 'state')?.value;
-    return { enabled: state?.enabled === true };
-  } };
+const hostRuntime = {
+  getGatewayClient: () => gatewayClient,
+  getSessionKeysForSession: id => id === sourceId ? [parentKey] : [],
+};
 const coordinator = production.createSwarmWorkflowCoordinator({ getRuntime: () => hostRuntime, hasSession: id => id === sourceId });
 assert.equal(typeof coordinator.prepareSwarmWorkflow, 'function');
 if (prepareOnly) {

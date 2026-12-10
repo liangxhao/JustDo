@@ -197,38 +197,6 @@ export class SqliteStore {
         WHERE cowork_session_id = OLD.id;
       END;
     `);
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS cowork_plan_handoffs (
-        plan_id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        planning_session_key TEXT NOT NULL,
-        artifact_workspace_root TEXT NOT NULL,
-        artifact_relative_path TEXT NOT NULL UNIQUE,
-        artifact_sha256 TEXT NOT NULL,
-        artifact_byte_length INTEGER NOT NULL,
-        state TEXT NOT NULL CHECK (
-          state IN ('presented', 'dispatching', 'admitted', 'resolved', 'failed')
-        ),
-        implementation_session_key TEXT,
-        implementation_gateway_session_id TEXT,
-        implementation_run_id TEXT,
-        error TEXT,
-        presented_at INTEGER NOT NULL,
-        dispatch_started_at INTEGER,
-        admitted_at INTEGER,
-        resolved_at INTEGER,
-        failed_at INTEGER,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        FOREIGN KEY (session_id) REFERENCES cowork_sessions(id) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_cowork_plan_handoffs_session_presented
-        ON cowork_plan_handoffs(session_id, presented_at, plan_id);
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_cowork_plan_handoffs_active
-        ON cowork_plan_handoffs(session_id)
-        WHERE state IN ('presented', 'dispatching', 'admitted');
-    `);
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS cowork_config (

@@ -20,7 +20,6 @@
     "./native": "./native.ts",
     "./native-contract": "./native-contract.ts",
     "./native-profile": "./native-profile.ts",
-    "./planning": "./planning.ts",
     "./resources": "./resources.ts",
     "./presentation": "./presentation.ts",
     "./rendering": "./rendering.ts",

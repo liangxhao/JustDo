@@ -1,6 +1,5 @@
 import { setTimeout as retryDelay } from 'node:timers/promises';
 
-import { createHash } from 'crypto';
 import { expect, test, vi } from 'vitest';
 
 const { sendToRenderer } = vi.hoisted(() => ({ sendToRenderer: vi.fn() }));
@@ -28,9 +27,7 @@ vi.mock('node:timers/promises', async importOriginal => {
 import { createDefaultAgentRuntimeSettings } from '../../../shared/agents/agentRuntimeSettings';
 import { AutomaticErrorRetryPhase } from '../../../shared/cowork/automaticErrorRetry';
 import { AskUserQuestionGateway } from '../../../shared/cowork/interactions/askUserQuestion';
-import { CoworkPlanHandoffState } from '../../../shared/cowork/interactions/planHandoff';
 import type { BeginSessionRunInput, SessionRunState, SessionRunTiming } from '../../../shared/cowork/sessionRun';
-import { PRODUCT_NAME_LOWERCASE } from '../../../shared/productMetadata';
 import type { GatewayClientLike, SessionTurn } from '../gateway/types';
 import type { AutomaticErrorRetryHost } from './automaticErrorRetry/host';
 import { OpenClawRuntimeAdapter } from './openclawRuntimeAdapter';
@@ -62,10 +59,8 @@ function createEmptyStore() {
     updatedAt: 1,
   };
   let persistedGoalExecution: Record<string, unknown> | null = null;
-  const planHandoffs = new Map<string, Record<string, unknown>>();
   return {
     session,
-    planHandoffs,
     store: {
       getAgentRuntimeSettings: () => createDefaultAgentRuntimeSettings(),
       getSession: (sessionId: string) => (sessionId === session.id ? session : null),
@@ -92,46 +87,6 @@ function createEmptyStore() {
       clearGoalExecutionSnapshot: () => {
         persistedGoalExecution = null;
       },
-      createPlanHandoff: (input: Record<string, unknown>) => {
-        const existing = planHandoffs.get(input.planId as string);
-        if (existing) return existing;
-        const handoff = {
-          ...input,
-          state: 'presented',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        planHandoffs.set(input.planId as string, handoff);
-        return handoff;
-      },
-      migratePlanHandoffArtifact: (planId: string, artifact: Record<string, unknown>) => {
-        const existing = planHandoffs.get(planId);
-        if (!existing) throw new Error('Plan handoff not found.');
-        const migrated = { ...existing, artifact, updatedAt: Date.now() };
-        planHandoffs.set(planId, migrated);
-        return migrated;
-      },
-      getPlanHandoff: (planId: string) => planHandoffs.get(planId),
-      listRecoverablePlanHandoffs: () =>
-        [...planHandoffs.values()].filter(handoff => handoff.state !== 'resolved'),
-      transitionPlanHandoff: (input: Record<string, unknown>) => {
-        const existing = planHandoffs.get(input.planId as string);
-        if (!existing) throw new Error('Plan handoff not found.');
-        const updated = {
-          ...existing,
-          state: input.nextState,
-          ...(input.implementationSessionKey
-            ? { implementationSessionKey: input.implementationSessionKey }
-            : {}),
-          ...(input.implementationGatewaySessionId
-            ? { implementationGatewaySessionId: input.implementationGatewaySessionId }
-            : {}),
-          ...(input.implementationRunId ? { implementationRunId: input.implementationRunId } : {}),
-          updatedAt: Date.now(),
-        };
-        planHandoffs.set(input.planId as string, updated);
-        return updated;
-      },
     },
   };
 }
@@ -155,7 +110,7 @@ const getSessionPreparationInternals = (
   adapter: OpenClawRuntimeAdapter,
 ): SessionPreparationInternals => adapter as unknown as SessionPreparationInternals;
 
-test('unfinished branch records cannot create an empty target through prepare, model or Plan changes', async () => {
+test('unfinished branch records cannot create an empty target through preparation or model changes', async () => {
   const { store, session } = createEmptyStore();
   Object.assign(session, { branchCreationPending: true });
   const adapter = new OpenClawRuntimeAdapter(store, {});
@@ -164,7 +119,6 @@ test('unfinished branch records cannot create an empty target through prepare, m
   internals.gatewayClient = { request } as unknown as GatewayClientLike;
   internals.ensureGatewayClientReady = vi.fn().mockResolvedValue(undefined);
   await expect(adapter.prepareSession(session.id)).rejects.toThrow();
-  await expect(adapter.setPlanMode(session.id, true)).rejects.toThrow();
   await expect(adapter.patchSessionModel(session.id, 'provider/model')).resolves.toMatchObject({
     ok: false,
   });
@@ -241,92 +195,7 @@ const createAskUserRequest = () => ({
   waitPolicy: { mode: 'required' as const },
 });
 
-const createPlanModeRequest = () => ({
-  requestId: 'plan_0123456789abcdef',
-  sessionKey: 'agent:main:justdo:session-1',
-  title: 'Implementation plan',
-  plan: '1. Inspect\n2. Implement\n3. Verify',
-});
-
-const createApprovedPlanArtifactStore = (
-  verifiedMarkdown = '1. Inspect\n2. Implement\n3. Verify',
-) => ({
-  publish: vi.fn(
-    (input: { workspaceRoot: string; sessionId: string; planId: string; markdown: string }) => ({
-      sessionId: input.sessionId,
-      planId: input.planId,
-      workspaceRoot: input.workspaceRoot,
-      relativePath: `.${PRODUCT_NAME_LOWERCASE}/plans/${input.sessionId}/${input.planId}.md`,
-      sha256: createHash('sha256').update(input.markdown.replace(/\r\n?/g, '\n')).digest('hex'),
-      byteLength: Buffer.byteLength(input.markdown),
-    }),
-  ),
-  readVerified: vi.fn(() => verifiedMarkdown),
-});
-
-const seedPresentedPlan = (
-  adapter: OpenClawRuntimeAdapter,
-  request: ReturnType<typeof createPlanModeRequest>,
-) => {
-  const internals = adapter as unknown as {
-    persistAndVerifyPresentedPlan: (sessionId: string, request: unknown) => unknown;
-    pendingPlanModeRequests: Map<string, unknown>;
-  };
-  internals.persistAndVerifyPresentedPlan('session-1', request);
-  internals.pendingPlanModeRequests.set(request.requestId, request);
-};
-
-test('recovers an admitted same-session implementation without resetting its active run', async () => {
-  const { store, planHandoffs } = createEmptyStore();
-  const artifactStore = createApprovedPlanArtifactStore();
-  const adapter = new OpenClawRuntimeAdapter(store, {}, undefined, artifactStore);
-  const planRequest = createPlanModeRequest();
-  seedPresentedPlan(adapter, planRequest);
-  store.transitionPlanHandoff({
-    planId: planRequest.requestId,
-    expectedState: CoworkPlanHandoffState.Presented,
-    nextState: CoworkPlanHandoffState.Dispatching,
-    implementationSessionKey: planRequest.sessionKey,
-    transitionedAt: Date.now(),
-  });
-
-  const implementationClientTurnId = `justdo-plan-implementation-${planRequest.requestId}`;
-  const activeTurns = (adapter as unknown as { activeTurns: Map<string, SessionTurn> }).activeTurns;
-  activeTurns.set(
-    'session-1',
-    createSessionTurn({
-      runId: 'implementation-run-1',
-      knownRunIds: new Set([implementationClientTurnId, 'implementation-run-1']),
-    }),
-  );
-  const request = vi.fn(async (method: string) => {
-    if (method === 'sessions.describe') {
-      return { session: { sessionId: 'gateway-session-1' } };
-    }
-    throw new Error(`Unexpected method: ${method}`);
-  });
-  const internals = getSessionPreparationInternals(adapter);
-  internals.gatewayClient = { start: vi.fn(), stop: vi.fn(), request };
-  internals.ensureGatewayClientReady = vi.fn().mockResolvedValue(undefined);
-
-  await expect(
-    adapter.resolveAskUserInteraction(planRequest.requestId, {
-      behavior: 'plan',
-      decision: 'implement',
-    }),
-  ).resolves.toEqual({ sessionId: 'session-1' });
-
-  expect(request).toHaveBeenCalledTimes(1);
-  expect(request).toHaveBeenCalledWith('sessions.describe', { key: planRequest.sessionKey });
-  expect(planHandoffs.get(planRequest.requestId)).toMatchObject({
-    state: CoworkPlanHandoffState.Resolved,
-    implementationSessionKey: planRequest.sessionKey,
-    implementationGatewaySessionId: 'gateway-session-1',
-    implementationRunId: 'implementation-run-1',
-  });
-});
-
-test('rejects an implementation session that did not persist the inherited model', () => {
+test('rejects prepared session that did not persist the inherited model', () => {
   const { store } = createEmptyStore();
   const adapter = new OpenClawRuntimeAdapter(store, {});
   const internals = adapter as unknown as {
@@ -1866,4 +1735,33 @@ test.each([false, true])('holds a prepared desktop error until native classifica
     internals.automaticErrorRetryHost.clear();
     vi.useRealTimers();
   }
+});
+
+test('settles an internal managed handoff chat error without forwarding it', () => {
+  const { session, store } = createEmptyStore();
+  session.status = 'running';
+  store.updateSession = (_sessionId: string, updates: Record<string, unknown>) => {
+    Object.assign(session, updates);
+  };
+  const adapter = new OpenClawRuntimeAdapter(store, {});
+  const complete = vi.fn();
+  const error = vi.fn();
+  adapter.on('complete', complete);
+  adapter.on('error', error);
+  adapter.rememberSessionKey('session-1', 'agent:main:justdo:session-1');
+  adapter.ensureActiveTurn('session-1', 'agent:main:justdo:session-1', 'run-1');
+
+  adapter.handleGatewayEvent({
+    event: 'chat',
+    payload: {
+      runId: 'run-1',
+      sessionKey: 'agent:main:justdo:session-1',
+      state: 'error',
+      errorMessage: 'Managed subagent terminal handoff could not be persisted.',
+    },
+  });
+
+  expect(session.status).toBe('idle');
+  expect(complete).toHaveBeenCalledWith('session-1', 'idle');
+  expect(error).not.toHaveBeenCalled();
 });

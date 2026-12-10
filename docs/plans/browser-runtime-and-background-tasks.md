@@ -84,7 +84,7 @@ Electron 的 offscreen 文档描述的是绘制输出方式，不能据此推导
 | P0-D / G3 | 门面 → 原生 RPC 与 Chrome grant | deny 后 RPC/relay 仍可用；原权限/host-sandbox 不扩权；producer 保留 in-process resolver，缺失不取 token/不建 WS；target/batch 固定，signal/撤权/真实 drain 可证明 |
 | P0-E / G4 | 扩展现有 backend 上下文回归     | 当前 014 字节不变，24k 边界/并发/关闭采集/停止/迟到响应与历史正确                                                                                                 |
 | P0-F / G5 | 单门面目录、配置来源与权限过渡  | 模型 schema/Search/Code Mode/effective 只有 web_browser；Full/readonly/custom/用户 deny 均保留真实语义，非产品入口不误伤                                          |
-| P1        | 门面与配置切换                  | G3/G5 后实现显式 Chrome 动作映射、Plan Mode/历史分类、plugin 禁用保护；无 raw RPC schema                                                                          |
+| P1        | 门面与配置切换                  | G3/G5 后实现显式 Chrome 动作映射、历史分类、plugin 禁用保护；无 raw RPC schema                                                                                    |
 | P2        | Main 宿主与现有 UI 迁移         | G1/G2 后迁移；录制/标注/下载/PDF/查找/凭据/分离均无静默退化                                                                                                       |
 | P3        | 既有内置 cron 向统一宿主迁移    | G0/P1/P2 后保留既有隔离准入/工作区/终态语义，验证新 profile/展示与 Chrome 路由                                                                                    |
 | P4        | Chrome 扩展控制                 | G3/G4/G5 后；保留 app-server backend 发送，目标授权与正文采集分别验证                                                                                             |

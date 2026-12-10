@@ -56,7 +56,6 @@ export interface TeamHostStore {
   getSessionRuns(sessionId: string): TeamHostRun[];
   getSessionRunByClientTurnId(clientTurnId: string): TeamHostRun | null;
   getGoalExecutionSnapshot(sessionId: string): unknown;
-  listPlanHandoffs(sessionId: string): { artifact: { workspaceRoot?: string } }[];
   createSession(
     title: string,
     cwd: string,
@@ -102,13 +101,11 @@ export interface TeamHostRouter {
     sessionId: string,
     agentId?: string,
     sessionKeys?: string[],
-    workspaceRoots?: string[],
   ): void;
 }
 
 export interface TeamHostRuntime {
   captureGatewayResponseContext(): { isCurrent(): boolean } | null;
-  getPlanMode(sessionId: string): Promise<{ enabled: boolean }>;
   getGoalExecution(sessionId: string):
     | {
         goalId?: string;

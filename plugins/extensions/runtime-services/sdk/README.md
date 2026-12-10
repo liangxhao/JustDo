@@ -4,10 +4,10 @@ Versioned library contracts for optional native plugins. Install the compiled np
 package; importing this library does not install, start or authorize Runtime Services.
 
 Pure entry points (`app-input`, `admission`, `custody`, `session-policy-owner`, `filesystem-contract`,
-`permissions`, `session-key`, `session-namespace`) contain generic contracts and
+`permissions`, `session-key`) contain generic contracts and
 parsers. They are safe for Browser and presentation graphs. Input markers and
 decoded identities never authorize execution. Business modes, discussion schemas,
-workflow rules and planning-state interpretation belong to their consumers.
+and workflow rules belong to their consumers.
 
 `filesystem`, native clients and owner proof helpers are Node-only. Filesystem
 admission must originate from the real native tool context and be revalidated

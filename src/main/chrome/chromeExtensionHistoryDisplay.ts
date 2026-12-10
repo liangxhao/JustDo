@@ -115,7 +115,6 @@ export function readChromeExtensionHistoryDisplay(value: unknown): {
         content: '',
         __openclaw: {
           kind: 'reset',
-          ...(marker.planImplementation === true ? { planImplementation: true } : {}),
         },
       },
     };

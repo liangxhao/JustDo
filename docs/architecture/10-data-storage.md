@@ -11,7 +11,7 @@
 | 原生、产品、插件及浏览器各保存什么            | [存储边界](#1-存储边界)                                                      |
 | 新库、历史导入、升级、WAL 和凭据文件如何处理  | [初始化与兼容](#2-初始化与兼容规则)                                          |
 | 产品表、会话身份、运行回执和诊断在哪里        | [表清单](#3-核心产品表全表清单)、[会话与回执](#4-会话与运行回执)             |
-| Plan、Goal、配置及助手信息由谁持久化          | [Plan / Goal](#5-plan-与-goal)、[配置](#6-配置与凭据)、[助手](#7-助手与协作) |
+| Goal、配置及助手信息由谁持久化                | [Goal](#5-goal)、[配置](#6-配置与凭据)、[助手](#7-助手与协作)                |
 | 删除失败和结果收件箱如何恢复                  | [删除补偿](#8-删除补偿与结果收件箱)                                          |
 | 网页回执、profile、浏览器索引和远端数据在哪里 | [浏览器与服务端数据](#9-浏览器与服务端数据)                                  |
 | 插件 schema、事务和通用资源如何保存           | [插件持久化](#10-插件持久化)                                                 |
@@ -291,8 +291,6 @@ SqliteStore.create 打开当前目标库、设置 PRAGMA，使用完整当前 `C
 单条会话的数据库读取仅返回目录路径和历史绑定元数据。展示历史会话或恢复失效目录时，
 对应 IPC 异步探测目录可用性，避免目录切换和执行状态查询访问旧目录。
 
-当前 Plan handoff 表在首次创建时直接声明同会话 reset 所需约束；初始化不再删除旧双会话
-Plan 的 segments 表，也不探测并销毁旧 handoff 表。旧环境由启动迁移归档保全。
 产品数据库迁移与 OpenClaw 运行时补丁升级是两回事，后者必须从 pristine 包重建。
 
 ## 3. 核心产品表全表清单
@@ -308,7 +306,6 @@ Plan 的 segments 表，也不探测并销毁旧 handoff 表。旧环境由启�
 | `cowork_session_runs`                | clientTurnId 唯一，映射原生 rootRunId                    |
 | `cowork_external_sessions`           | source + externalSessionKey 唯一映射                     |
 | `cowork_external_session_tombstones` | 外部会话删除防复活                                       |
-| `cowork_plan_handoffs`               | planId、文件身份、实施接收状态                           |
 | `cowork_config`                      | Cowork 设置和产品执行快照                                |
 | `agent_execution_preferences`       | 助手的固定运行时/模型选择、版本及元数据                  |
 | `session_execution_bindings`         | 产品会话的固定执行选择与精确原生准备回执                  |
@@ -425,7 +422,7 @@ SQLite 的 `title` 保存侧栏使用的标题。自动标题核对首轮准备�
 普通已有会话更改工作目录复用 `cwd` 字段，不新增表或复制历史；原生确认空闲及
 产品身份复核后保存期望值，后续消息／新终端的准备负责应用原生权限根。修改目录
 不刷新活动时间，不迁移文件或助手角色目录。原生绑定、外部来源、插件托管及未处理
-计划等限制与并发准入见[会话权限](../features/execution/openclaw-permission-management.md#3-工作目录是权限的一部分)。
+并发准入见[会话权限](../features/execution/openclaw-permission-management.md#3-工作目录是权限的一部分)。
 
 `updated_at` 表示最近对话活动时间。Main 在广播运行时活动事件前将时间单调写入会话索引，
 确保继续历史会话后刷新列表或重启仍保留新时间。重命名、状态、模型、权限与分组等元数据
@@ -462,12 +459,12 @@ Goal 后继在本地登记失败且确定尚未发送，或被原生明确提交
 有界 `chat.history` 分页，只提取 run 身份，不保存正文；每页核对物理 sessionId，
 最后以首个 deltaCursor 确认历史未改变。扫描最多 40 页，读取失败、身份/游标变化
 或超限时省略可选计时，不按时间或随机回执 ID 猜切点，也不复制 off-path 回执。
-诊断事件、Goal 续跑状态和 Plan handoff 不随计时复制。
+诊断事件和 Goal 续跑状态不随计时复制。
 
 复制/分支在发送创建请求前，先将 `sessionBranchPending:<sessionId>` 标记写入现有
 `cowork_config`，完整准备成功后清理。标记按存在性关闭准入，不解析内容授予权限；
 详情与列表均投影 `branchCreationPending`。创建结果不明或后续准备失败时保留同一
-目标，标为 error 供检查/删除；重启、状态刷新、模型/Plan 更改及普通 prepare 均不能
+目标，标为 error 供检查/删除；重启、状态刷新、模型更改及普通 prepare 均不能
 把它恢复为空会话。
 
 仅创建 handler 使用 Main 内部 typed 选项完成其原请求的准备。
@@ -529,11 +526,7 @@ Main 仅在窗口内存中保留请求标识、工作区签名及原生创建回
 sessionId/lifecycleRevision 清理自有会话；拒绝或未知结果不扩大清理范围。
 文件内容与插件文档库的所有权不变，见 [MCP Apps](../features/chat/mcp-apps.md)。
 
-## 5. Plan 与 Goal
-
-Plan handoff 保存创建时 workspace root、相对路径、SHA-256、字节长度、原生身份与阶段时间。状态为 presented → dispatching → admitted → resolved，失败用 failed；每 session 只允许一个 presented/dispatching/admitted handoff。
-
-计划文件发布、SQLite 写入和 Gateway 准入跨三个系统。批准前与实施注入前复核文件身份，不能根据后改 cwd 重定位文件；原生接收后记录 admitted，避免恢复时把已发送实施当成未发送。
+## 5. Goal
 
 Goal 内容、预算、六种状态和已接纳的自动续跑累计次数由原生 session 持有。原生私有 `goalContinuationTerminal` 只记录精确整轮结算证据，`goalContinuationAccepted` 只保留最后接纳回执；后者与 `goal.continuationTurns` 在同一事务提交，不保存提示或消息正文。`sessions.describe` 显式投影这些事实，缺失证据不推断结算；当前原生回交阻塞由最终准入返回结构化拒绝原因。
 

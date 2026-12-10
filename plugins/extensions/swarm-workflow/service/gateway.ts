@@ -15,7 +15,7 @@ import { swarmWorkflowSettings } from '../settings';
 import type { WorkflowContext } from './context';
 import { readWorkflowExecutionSession } from './execution-session';
 import { isAppExecutionSessionQuery } from '@app-plugin/sdk/execution-source';
-import { entry, inPlanMode, managed } from './native-context';
+import { entry, managed } from './native-context';
 import type { StartAdmission } from './state';
 
 export function registerWorkflowGateway(context: WorkflowContext): void {
@@ -104,8 +104,7 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
           typeof parent.sessionId !== 'string' ||
           typeof parent.sessionRoot !== 'string' ||
           !path.isAbsolute(parent.sessionRoot) ||
-          !['read-only', 'workspace', 'guarded', 'full'].includes(String(parent.permissionMode)) ||
-          inPlanMode(parent)
+          !['read-only', 'workspace', 'guarded', 'full'].includes(String(parent.permissionMode))
         )
           throw new Error('Parent session is not ready for flow execution.');
         const current = ensure();
@@ -153,8 +152,7 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
           latestParent.sessionId !== parentSnapshot.id ||
           latestParent.sessionRoot !== parentSnapshot.cwd ||
           latestParent.permissionMode !== parentSnapshot.permissionMode ||
-          parentPolicy(latestParent) !== parentSnapshot.policy ||
-          inPlanMode(latestParent)
+          parentPolicy(latestParent) !== parentSnapshot.policy
         )
           throw new Error('Parent changed before flow creation.');
         if (!agents.some(agent => agent.id === DEFAULT_FLOW_AGENT))

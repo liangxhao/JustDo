@@ -907,11 +907,6 @@ export const registerCoworkSessionHandlers = ({
     persistedSession: CoworkSession | null,
     nativeAlreadyDeleted = false,
   ): void => {
-    const planWorkspaceRoots = store
-      .listPlanHandoffs(sessionId)
-      .map(handoff => handoff.artifact.workspaceRoot)
-      .filter((root): root is string => typeof root === 'string');
-    if (persistedSession?.cwd) planWorkspaceRoots.push(persistedSession.cwd);
     store.deleteSession(sessionId);
     idleConfirmations.delete(sessionId);
     terminalOutcomes.delete(sessionId);
@@ -924,7 +919,6 @@ export const registerCoworkSessionHandlers = ({
         sessionId,
         persistedSession?.agentId || 'main',
         persistedSession?.nativeSessionKey ? [persistedSession.nativeSessionKey] : [],
-        planWorkspaceRoots,
         ...(nativeAlreadyDeleted ? [true] as const : []),
       );
     } catch {
@@ -1078,18 +1072,6 @@ export const registerCoworkSessionHandlers = ({
       const nativeKeys = new Map(
         sessionIds.map(id => [id, store.getSession(id)?.nativeSessionKey]),
       );
-      const planWorkspaceRoots = new Map(
-        sessionIds.map(sessionId => [
-          sessionId,
-          [
-            ...store
-              .listPlanHandoffs(sessionId)
-              .map(handoff => handoff.artifact.workspaceRoot)
-              .filter((root): root is string => typeof root === 'string'),
-            ...(store.getSession(sessionId)?.cwd ? [store.getSession(sessionId)!.cwd] : []),
-          ],
-        ]),
-      );
       await Promise.all(
         sessionIds.map(sessionId => router.stopSession(sessionId, { bestEffort: true })),
       );
@@ -1114,7 +1096,6 @@ export const registerCoworkSessionHandlers = ({
             sessionId,
             agentIds.get(sessionId) || 'main',
             nativeKeys.get(sessionId) ? [nativeKeys.get(sessionId)!] : [],
-            planWorkspaceRoots.get(sessionId),
           );
         } catch {
           // The persisted deletion succeeded; cache cleanup is best effort.

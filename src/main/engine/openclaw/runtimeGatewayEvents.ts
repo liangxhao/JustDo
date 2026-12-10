@@ -1,7 +1,6 @@
 import { BrowserWindow } from 'electron';
 
 import { AskUserQuestionGateway } from '../../../shared/cowork/interactions/askUserQuestion';
-import { PlanModeGateway } from '../../../shared/cowork/interactions/planMode';
 import { GoalExecutionPhase, SessionGoalIpc, SessionGoalStatus } from '../../../shared/cowork/sessionGoal';
 import {
   normalizeAgentEvent,
@@ -52,8 +51,6 @@ export interface RuntimeGatewayEventsContext {
   readonly handleSessionMessageEvent: (payload: unknown) => void;
   readonly handleAskUserRequested: (payload: unknown) => void;
   readonly handleAskUserResolved: (payload: unknown) => void;
-  readonly handlePlanModeRequested: (payload: unknown) => Promise<void>;
-  readonly handlePlanModeResolved: (payload: unknown) => Promise<void>;
   readonly handleExecApprovalRequested: (payload: unknown) => Promise<void>;
   readonly broadcastApproval: (channel: string, kind: ApprovalKind, payload: unknown) => void;
   readonly handlePluginApprovalRequested: (payload: unknown) => void;
@@ -146,24 +143,6 @@ export function handleGatewayEvent(
 
   if (event.event === AskUserQuestionGateway.RESOLVED_EVENT) {
     this.handleAskUserResolved(event.payload);
-    return;
-  }
-
-  if (event.event === PlanModeGateway.REQUESTED_EVENT) {
-    void this.handlePlanModeRequested(event.payload).catch(error => {
-      coworkLog('ERROR', 'OpenClawRuntime', 'Failed to handle Plan mode request event', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
-    return;
-  }
-
-  if (event.event === PlanModeGateway.RESOLVED_EVENT) {
-    void this.handlePlanModeResolved(event.payload).catch(error => {
-      coworkLog('ERROR', 'OpenClawRuntime', 'Failed to handle Plan mode resolved event', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
     return;
   }
 

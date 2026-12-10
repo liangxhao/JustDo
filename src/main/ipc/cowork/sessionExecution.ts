@@ -79,7 +79,6 @@ interface StartSessionOptions {
   requireExternalModel?: true;
   clientTurnId?: string;
   startedAt?: number;
-  planMode?: boolean;
 }
 
 const broadcastSessionError = (sessionId: string, error: unknown): void => {
@@ -465,7 +464,7 @@ export const registerCoworkSessionExecutionHandlers = ({
       }
       const pluginSubmission = getSessionPlugins?.().matches(outbound) === true;
       if (pluginSubmission) {
-        if (!getSessionPlugins || !options.clientTurnId || options.planMode)
+        if (!getSessionPlugins || !options.clientTurnId)
           throw new Error('appPluginLaunchContractUnavailable');
         if (operation) operation.sessionId = session.id;
         await getSessionPlugins().register({
@@ -519,9 +518,6 @@ export const registerCoworkSessionExecutionHandlers = ({
           agentId,
           ...(selectedModelRef ? { initialModelRef: selectedModelRef } : {}),
           clientTurnId: options.clientTurnId,
-          planMode: options.planMode === true,
-          ...(options.rendererDispatch && options.planMode !== true && !options.worktree &&
-            !options.appWorkspaceRequestId && !pluginSubmission ? { allowDefaultPlanModeOff: true } : {}),
           ...(appBinding ? { expectedInitialSessionId: appBinding.gatewaySessionId } : {}),
           ...(options.rendererDispatch
             ? {

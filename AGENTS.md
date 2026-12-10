@@ -143,7 +143,7 @@ npm test
   and session services. Keep app-server protocol independent of client runtime
   implementations, and keep Chrome-specific adapters in `main/chrome/`.
 - Cowork `display/` owns tab composition; `preview/` owns file browsing;
-  `approvals/` owns plan review. Keep native subtask graphs, Agent Team
+  `approvals/` owns execution approvals. Keep native subtask graphs, Agent Team
   collaboration/discussions and Swarm Workflow UI in their separate domains.
 - Renderer UI primitives live in `shared/components/ui/`, startup presentation
   in `app/shell/`, plugin feedback in `features/plugins/shared/`.

@@ -5,7 +5,6 @@ import type { McpAppDescriptor } from '@shared/plugins/mcpApps';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
 import { getTranscriptMedia, hasRenderableTranscriptMedia } from '@/libs/openclaw-chat/attachments';
-import { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
 import { stripEmbedShortcodesFromTextParts } from '@/libs/openclaw-chat/pipeline/embed-shortcodes';
 import { collapseRepeatedFailures } from '@/libs/openclaw-chat/pipeline/history-display-normalizer';
 import {
@@ -63,7 +62,6 @@ import type {
   LiveProcessTimelineItem,
   NativeMcpAppTimelineItem,
   NativeWidgetTimelineItem,
-  PlanPresentationTimelineItem,
   ProcessSummaryTimelineItem,
   ProgressReceiptTimelineItem,
   QuestionPresentationTimelineItem,
@@ -93,7 +91,6 @@ export type PersistedTimelineItem =
     }
   | ProcessSummaryTimelineItem
   | LiveProcessTimelineItem
-  | PlanPresentationTimelineItem
   | QuestionPresentationTimelineItem
   | ProgressReceiptTimelineItem
   | NativeWidgetTimelineItem
@@ -288,7 +285,6 @@ export function projectPersistedTimeline(
   const receiptByMessageKey = new Map<string, SessionRunTiming>();
   const terminalTimingByProcessId = new Map<string, SessionRunTiming>();
   const supersededTools = new Set<string>();
-  let planPresentedSinceLastReset = false;
 
   const rememberTerminalTiming = (process: ThinkingItem | ToolItem): void => {
     if (!activeTiming) return;
@@ -408,14 +404,7 @@ export function projectPersistedTimeline(
       summaryItems = [];
     };
     for (const item of archived) {
-      if (item.type === 'tool' && isPresentPlanToolName(item.name)) {
-        flushSummaryItems();
-        projected.push({
-          kind: 'plan-presentation',
-          key: `history-plan:${item.id}`,
-          item,
-        });
-      } else if (item.type === 'tool' && item.name.trim().toLowerCase() === 'progress_card') {
+      if (item.type === 'tool' && item.name.trim().toLowerCase() === 'progress_card') {
         flushSummaryItems();
         projected.push({
           kind: 'progress-receipt',
@@ -489,7 +478,6 @@ export function projectPersistedTimeline(
       if (!widgetDispatchStarted) delete existing.widgetDispatch;
       existing.presentation = { ...existing.presentation, ...readToolPresentation(source) };
       existing.name = readToolName(source, existing.name);
-      if (isPresentPlanToolName(existing.name)) planPresentedSinceLastReset = true;
       if (input !== undefined && input !== null) existing.input = input;
       existing.updatedAt = Math.max(existing.updatedAt, timestamp);
       existing.lastSeq = Math.max(existing.lastSeq, sequence);
@@ -512,7 +500,6 @@ export function projectPersistedTimeline(
       ...(input !== undefined && input !== null ? { input } : {}),
     };
     archived.push(tool);
-    if (isPresentPlanToolName(tool.name)) planPresentedSinceLastReset = true;
     registerTool(tool);
     rememberTerminalTiming(tool);
     return tool;
@@ -761,28 +748,16 @@ export function projectPersistedTimeline(
     const marker = asToolRecord(message.__openclaw) ?? asToolRecord(outer.__openclaw);
     if (marker?.kind === 'reset') {
       flushSummary();
-      if (planPresentedSinceLastReset || marker.planImplementation === true) {
-        projected.push({
-          kind: 'phase-boundary',
-          key: `history-phase:${messageKey}`,
-          label: '',
-        });
-      } else {
-        // Patch 022 exposes pre-reset rows so Plan history can remain visible.
-        // Preserve native clear semantics for every reset that did not follow
-        // a persisted present_plan tool call.
-        projected.length = 0;
-        presentedWidgetDocIds.clear();
-        archived = [];
-        toolsByCallId.clear();
-        allTools.length = 0;
-        syntheticRunIds.clear();
-        claimedTimingIds.clear();
-        terminalTimingByProcessId.clear();
-        receiptByMessageKey.clear();
-        supersededTools.clear();
-      }
-      planPresentedSinceLastReset = false;
+      projected.length = 0;
+      presentedWidgetDocIds.clear();
+      archived = [];
+      toolsByCallId.clear();
+      allTools.length = 0;
+      syntheticRunIds.clear();
+      claimedTimingIds.clear();
+      terminalTimingByProcessId.clear();
+      receiptByMessageKey.clear();
+      supersededTools.clear();
       toolEpoch += 1;
       activeTiming = null;
       turnTiming = null;
@@ -1022,7 +997,7 @@ export function projectPersistedTimeline(
     return live !== undefined && (live.runId === process.runId || syntheticRunIds.has(process.runId));
   };
   const visibleTimeline = projected.flatMap<PersistedTimelineItem>(item => {
-    if ((item.kind === 'plan-presentation' || item.kind === 'progress-receipt') && hasLiveTool(item.item)) return [];
+    if (item.kind === 'progress-receipt' && hasLiveTool(item.item)) return [];
     if (item.kind === 'history-message' && (nativeDocIds.size || appIds.size)) {
       const source = unwrapToolMessage(item.message);
       if (!source || roleOf(source) !== 'assistant') return [item];

@@ -262,16 +262,6 @@ type CoworkConfigUpdate = Partial<
   >
 >;
 
-interface CoworkInteractionRequest {
-  sessionId: string;
-  toolName: string;
-  toolInput: Record<string, unknown>;
-  requestId: string;
-  toolUseId?: string | null;
-  interactionKind?: import('../../shared/cowork/interactions/interactions').CoworkInteractionKind;
-  origin?: import('../../shared/cowork/interactions/interactions').CoworkInteractionOrigin;
-}
-
 interface CoworkApiConfig {
   apiKey: string;
   baseURL: string;
@@ -333,11 +323,6 @@ type CoworkInteractionResult =
       message: string;
       interrupt?: boolean;
       toolUseID?: string;
-    }
-  | {
-      behavior: 'plan';
-      decision: 'implement' | 'revise' | 'cancel';
-      feedback?: string;
     };
 
 interface McpProbeResultIPC {
@@ -1067,7 +1052,6 @@ interface IElectronAPI {
       attachments?: CoworkAttachmentPayload[];
       clientTurnId?: string;
       startedAt?: number;
-      planMode?: boolean;
       worktree?: boolean;
     }) => Promise<{
       success: boolean;
@@ -1107,7 +1091,6 @@ interface IElectronAPI {
       success: boolean;
       /** On failure, an existing target retained for inspection; it is not a successful copy. */
       session?: CoworkSession;
-      planModeEnabled?: boolean;
       errorCode?: import('../../shared/cowork/sessionCopy').SessionCopyErrorCode;
       error?: string;
     }>;
@@ -1238,13 +1221,6 @@ interface IElectronAPI {
       goal?: import('@shared/cowork/sessionGoal').SessionGoal | null;
       error?: string;
     }>;
-    getPlanMode: (
-      sessionId: string,
-    ) => Promise<{ success: boolean; enabled?: boolean; error?: string }>;
-    setPlanMode: (
-      sessionId: string,
-      enabled: boolean,
-    ) => Promise<{ success: boolean; enabled?: boolean; error?: string }>;
     mutateSessionGoal: (
       sessionId: string,
       request: import('@shared/cowork/sessionGoal').SessionGoalMutationRequest,
@@ -1331,7 +1307,7 @@ interface IElectronAPI {
       callback: (data: { sessionId: string; kind: 'user' | 'other'; timestamp: number }) => void,
     ) => () => void;
     onStreamInteraction: (
-      callback: (data: { sessionId: string; request: CoworkInteractionRequest }) => void,
+      callback: (data: import('../../shared/cowork/interactions/askUserQuestion').AskUserInteractionEnvelope) => void,
     ) => () => void;
     onStreamInteractionDismiss: (callback: (data: { requestId: string }) => void) => () => void;
     onStreamComplete: (

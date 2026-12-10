@@ -2833,7 +2833,6 @@ describe('OpenClaw auth logout config sync', () => {
       'acpx',
       'automation-permission',
       'runtime-services',
-      'plan-mode',
       'embedded-browser',
       'mxc',
     ].sort());
@@ -2950,7 +2949,6 @@ describe('OpenClaw auth logout config sync', () => {
       'ask-user-question',
       'automation-permission',
       'runtime-services',
-      'plan-mode',
       'embedded-browser',
       'mxc',
     ].sort());
@@ -3222,7 +3220,6 @@ describe('OpenClaw auth logout config sync', () => {
       'ask-user-question',
       'automation-permission',
       'runtime-services',
-      'plan-mode',
       'embedded-browser',
       'mxc',
       'stt-local-cli',

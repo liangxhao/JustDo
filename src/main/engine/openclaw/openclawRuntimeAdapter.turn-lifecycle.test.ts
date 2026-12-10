@@ -43,10 +43,8 @@ function createEmptyStore() {
     updatedAt: 1,
   };
   let persistedGoalExecution: Record<string, unknown> | null = null;
-  const planHandoffs = new Map<string, Record<string, unknown>>();
   return {
     session,
-    planHandoffs,
     store: {
       getAgentRuntimeSettings: () => createDefaultAgentRuntimeSettings(),
       getSession: (sessionId: string) => (sessionId === session.id ? session : null),
@@ -71,46 +69,6 @@ function createEmptyStore() {
       },
       clearGoalExecutionSnapshot: () => {
         persistedGoalExecution = null;
-      },
-      createPlanHandoff: (input: Record<string, unknown>) => {
-        const existing = planHandoffs.get(input.planId as string);
-        if (existing) return existing;
-        const handoff = {
-          ...input,
-          state: 'presented',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        planHandoffs.set(input.planId as string, handoff);
-        return handoff;
-      },
-      migratePlanHandoffArtifact: (planId: string, artifact: Record<string, unknown>) => {
-        const existing = planHandoffs.get(planId);
-        if (!existing) throw new Error('Plan handoff not found.');
-        const migrated = { ...existing, artifact, updatedAt: Date.now() };
-        planHandoffs.set(planId, migrated);
-        return migrated;
-      },
-      getPlanHandoff: (planId: string) => planHandoffs.get(planId),
-      listRecoverablePlanHandoffs: () =>
-        [...planHandoffs.values()].filter(handoff => handoff.state !== 'resolved'),
-      transitionPlanHandoff: (input: Record<string, unknown>) => {
-        const existing = planHandoffs.get(input.planId as string);
-        if (!existing) throw new Error('Plan handoff not found.');
-        const updated = {
-          ...existing,
-          state: input.nextState,
-          ...(input.implementationSessionKey
-            ? { implementationSessionKey: input.implementationSessionKey }
-            : {}),
-          ...(input.implementationGatewaySessionId
-            ? { implementationGatewaySessionId: input.implementationGatewaySessionId }
-            : {}),
-          ...(input.implementationRunId ? { implementationRunId: input.implementationRunId } : {}),
-          updatedAt: Date.now(),
-        };
-        planHandoffs.set(input.planId as string, updated);
-        return updated;
       },
     },
   };

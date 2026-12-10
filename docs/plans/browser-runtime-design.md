@@ -218,7 +218,7 @@ callGatewayTool 的 dispatchAuthority 检查 RPC 发起边界；不能据此宣�
 - 旧 custom toolsAllow:['browser'] 不自动允许 web_browser，不能加通配符或偷加新名。需在既有受信编辑流程明确选择新能力并经原生更新回读；未确认保持旧限制并解释原因。agent/provider/group/sandbox 级精细名单同样逐层处理。
 - 用户既有禁止浏览器的政策必须约束门面，不能只识别字面 deny browser。需要在未加入受管遮蔽的原始政策层，按原生 group/glob/plugin 及 agent/provider/channel/sandbox 语义判断；例如 group:ui、group:openclaw、bro* 的限制不能因新工具名而消失。原生 scope、host-control、fsPolicy、MXC/sandbox 仍有效，合法门面调用也不是管理员任意操作。
 - 应用添加的 native browser 遮蔽与用户授权/deny 必须保留来源。复用受管配置 owner/投影回执，在原始政策层保留用户意图并生成相应门面限制；不能下一次同步又把应用自己的遮蔽误判为用户全禁，也不能把真实用户 deny 当作遮蔽删掉。首次升级来源不能证明时停止切换并给具体冲突，不覆盖无关政策。
-- 历史不改名、不重写；历史、来源提取、活动展示同时识别旧 browser 和新 web_browser。Plan Mode 按真实动作 schema 分类，未知动作/结果保守；不把新工具全部标 replaySafe。
+- 历史不改名、不重写；历史、来源提取、活动展示同时识别旧 browser 和新 web_browser。重放安全性按真实动作 schema 分类，未知动作或结果按未确认处理。
 - 不授权原本不允许浏览器的子任务、外部来源和原生渠道。全局遮蔽的覆盖范围须列明；现有合法非产品 native 入口若需继续支持，也必须有等价受信门面/策略契约，否则不宣称全兼容上线。
 
 required Runtime Services 只收紧本产品已认领执行，其他工具原策略不变；认领证据异常不能退成 unowned。精确身份与原生最终工具 authority 是许可，来源标签和模型参数不是。
@@ -452,7 +452,7 @@ G4 只回归现有链路：并发发送、停止/迟到事件、长正文截断�
 | 窗口集成   | `core/window/workspaceWindowManager.ts`、workspace surfaces、`mainWindowFactory.ts`                   | 浏览器 native 组、overlay、clip/occlusion、公共安全策略                         |
 | 插件       | `plugins/extensions/embedded-browser/`                                                                | 单一 web_browser 门面、内置/native 适配、公开 RPC 白名单、v2 准入与动作契约测试 |
 | 可信策略   | `plugins/extensions/runtime-services/` 浏览器域                                                       | 公开 hooks、run admission、错后端拒绝、取消/清理；入口保持薄                    |
-| 配置/权限  | config/plugins/pluginProjection.ts、policies/executionPolicyProjection.ts、Plan Mode                  | 双插件服务启用、标准 browser deny 遮蔽、权限来源/新名过渡及动作分类             |
+| 配置/权限  | config/plugins/pluginProjection.ts、policies/executionPolicyProjection.ts                            | 双插件服务启用、标准 browser deny 遮蔽、权限来源/新名过渡及动作分类             |
 | Renderer   | `features/browser/BrowserPanel.tsx`、`features/cowork/components/display/`                            | metadata 投影、typed UI 操作、bounds、观察/接管；删除真实 webview 生命周期      |
 | IPC        | browser owning handler、`src/main/preload/` 领域 helper 与薄入口 `index.ts`、`renderer/types/electron.d.ts` | 常量→校验→权限→最小 preload；无 generic webContents 调用                     |
 | 定时       | `main/scheduler/`、`main/ipc/scheduledTask/`、`shared/scheduledTask/` 与编辑/详情 UI                  | 本地偏好、原生权限核验、run 页面入口、未知配置对账                              |

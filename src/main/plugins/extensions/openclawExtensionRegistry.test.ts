@@ -21,9 +21,6 @@ describe('openclawExtensionRegistry', () => {
         enabled: true,
         hooks: { allowConversationAccess: true },
       },
-      [OpenClawExtensionId.PLAN_MODE]: {
-        enabled: true,
-      },
       [OpenClawExtensionId.EMBEDDED_BROWSER]: {
         enabled: false,
       },

@@ -10,7 +10,6 @@ export const swarmWorkflowTranslations = {
       '请先结束当前目标并退出结果反馈，或新建会话发起 Swarm Workflow。当前草稿和 Swarm Workflow 选择已保留。',
     swarmWorkflowOpen: '打开 Swarm Workflow',
     swarmWorkflowDisabled: 'Swarm Workflow 已关闭，请在插件 → 扩展中开启。',
-    swarmWorkflowPlan: '计划模式下不能发起并行执行，请先退出计划模式。',
     swarmWorkflowInvalid: '协作请求无效，请重新打开会话后重试。',
     swarmWorkflowPrepareUnavailable: '任务流服务不可用，请检查运行服务连接及 Swarm Workflow 扩展。',
     swarmWorkflowConfigConcurrency: '最大并发',
@@ -104,7 +103,6 @@ export const swarmWorkflowTranslations = {
       'Finish the current goal and exit result feedback, or start Swarm Workflow in a new conversation. Your draft and Swarm Workflow selection are preserved.',
     swarmWorkflowOpen: 'Open Swarm Workflow',
     swarmWorkflowDisabled: 'Swarm Workflow is disabled. Enable it in Plugins → Extensions.',
-    swarmWorkflowPlan: 'Parallel execution is unavailable in plan mode. Exit plan mode first.',
     swarmWorkflowInvalid: 'Invalid collaboration request. Reopen the conversation and try again.',
     swarmWorkflowPrepareUnavailable:
       'Task-flow service unavailable. Check the runtime connection and Swarm Workflow extension.',

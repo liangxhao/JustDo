@@ -18,7 +18,6 @@ import { prepareChromeExtensionStreamEvent } from './chrome-extension-display';
 
 export { hasChromeProcessFoldText, isOmittedChromeDeliveryText } from './chrome-extension-display';
 export { foldChromeExtensionEntries, isChromeQuestionTool } from './chrome-extension-timeline';
-export { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
 
 type Item = Record<string, unknown> & {
   type: string;

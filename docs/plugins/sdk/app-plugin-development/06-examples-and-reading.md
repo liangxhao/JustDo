@@ -21,7 +21,6 @@
 | Browser 产品服务与明确效果           | [application.ts](../../../../plugins/sdk/app-plugin-sdk/application.ts)                                                                                |
 | 产品元数据的只读投影                 | [metadata.ts](../../../../plugins/sdk/app-plugin-sdk/metadata.ts)                                                                                      |
 | 子 Agent 来源映射与问答展示          | [execution-source.ts](../../../../plugins/sdk/app-plugin-sdk/execution-source.ts)、[interactions.ts](../../../../plugins/sdk/app-plugin-sdk/interactions.ts) |
-| 精确原生快照的规划状态解释           | [planning.ts](../../../../plugins/sdk/app-plugin-sdk/planning.ts)                                                                                      |
 | 共享 React、UI 与 composer styles    | [browser-runtime.ts](../../../../plugins/sdk/app-plugin-sdk/browser-runtime.ts)、[ui.ts](../../../../plugins/sdk/app-plugin-sdk/ui.ts)                       |
 | 通用显示组件和 rendering 类型        | [presentation.ts](../../../../plugins/sdk/app-plugin-sdk/presentation.ts)、[rendering.ts](../../../../plugins/sdk/app-plugin-sdk/rendering.ts)               |
 | 原生单文件支持边界                   | [native-profile.ts](../../../../plugins/sdk/app-plugin-sdk/native-profile.ts)                                                                          |

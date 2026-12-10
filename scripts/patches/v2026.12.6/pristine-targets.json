@@ -58,17 +58,6 @@
       ]
     },
     {
-      "file": "011-reset-display-history.cjs",
-      "pristineRejected": true,
-      "sourceVerified": true,
-      "targets": [
-        "dist/infra/shared-worker-host-session-accessor.sqlite-history-query-C29gzcNP.mjs",
-        "dist/infra/shared-worker-host-session-accessor.sqlite-reset-window-vyST8ZJJ.mjs",
-        "dist/session-accessor.sqlite-history-query-BJQQJJEb.mjs",
-        "dist/session-accessor.sqlite-reset-window-DKEWcL_K.mjs"
-      ]
-    },
-    {
       "file": "012-managed-session-fork-target-key.cjs",
       "pristineRejected": true,
       "sourceVerified": true,
@@ -497,14 +486,6 @@
       "sha256": "20f622c98436ea6d7af335c915bbcffcc84b56abd7d5a4793412695794065e7e"
     },
     {
-      "file": "dist/infra/shared-worker-host-session-accessor.sqlite-history-query-C29gzcNP.mjs",
-      "sha256": "935a0d9586d85e8d182406f44a89709da5c4a80d58f9f6fbcfb53ae4f2d65c79"
-    },
-    {
-      "file": "dist/infra/shared-worker-host-session-accessor.sqlite-reset-window-vyST8ZJJ.mjs",
-      "sha256": "27ddc67b177c174c7079f353020e514796f2cec4e21d8ea18007e53be2fb0e01"
-    },
-    {
       "file": "dist/install-package-dir-CW5d1k_7.mjs",
       "sha256": "38427eb3b5a54b15ce0fa0f49ade6950a73e62deca462013764c76b601987dc2"
     },
@@ -621,16 +602,8 @@
       "sha256": "f9e6059c51417bdd8d1c44db5f7458c7dc3b4298bddd80f84056170610634b00"
     },
     {
-      "file": "dist/session-accessor.sqlite-history-query-BJQQJJEb.mjs",
-      "sha256": "284c55ad70b995e0089b41e432abf58c0f9602a06eb9ba0a52eed6a5b3dc38d0"
-    },
-    {
       "file": "dist/session-accessor.sqlite-message-cut-DKa9M25D.mjs",
       "sha256": "0c542e7b3a7a6ef46aa37f6d4b85f0dc90217ce5fb8ba83853261fe390850fbe"
-    },
-    {
-      "file": "dist/session-accessor.sqlite-reset-window-DKEWcL_K.mjs",
-      "sha256": "23e15838135885018cc72c531540fb535cca59961f44070c69ad161e8f0c2e28"
     },
     {
       "file": "dist/session-entry-patch-operation-DyWBkdpH.mjs",

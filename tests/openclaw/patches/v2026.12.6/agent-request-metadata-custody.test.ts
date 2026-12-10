@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 
 const {
-  projectPrivateTurnTranscript, readPrivateTurnContext, recordAcceptedHumanInput,
+  readPrivateTurnContext, recordAcceptedHumanInput,
   transferAcceptedHumanInput, wrapAgentRequestMetadata,
 } = require('../../../../src/main/openclaw/runtime/native-support/agent-request-metadata.mjs');
 
@@ -9,16 +9,12 @@ const {
   markModelCompactionStream, readModelMetadataSession, wrapModelRequestMetadataStream,
 } = require('../../../../src/main/openclaw/runtime/native-support/model-transport-bridge.mjs');
 
-test('only a local backend administrator can hide a transcript turn or supply private context', () => {
+test('only a local backend administrator can supply private context', () => {
   const backend = {
     internal: { isLocalClient: true },
     connect: { client: { id: 'gateway-client', mode: 'backend' }, scopes: ['operator.admin'] },
   };
-  const transcript = { message: 'visible input', display: true };
-  expect(projectPrivateTurnTranscript(transcript, true, backend)).toEqual({ ...transcript, display: false });
-  expect(projectPrivateTurnTranscript(transcript, false, backend)).toBe(transcript);
   expect(readPrivateTurnContext('  private model context  ', backend)).toBe('private model context');
-  expect(transcript).toEqual({ message: 'visible input', display: true });
 
   for (const client of [
     undefined,
@@ -27,7 +23,6 @@ test('only a local backend administrator can hide a transcript turn or supply pr
     { ...backend, connect: { ...backend.connect, client: { id: 'gateway-client', mode: 'webchat' } } },
     { ...backend, connect: { ...backend.connect, client: { id: 'other-client', mode: 'backend' } } },
   ]) {
-    expect(projectPrivateTurnTranscript(transcript, true, client)).toBe(transcript);
     expect(readPrivateTurnContext('private model context', client)).toBe('');
   }
 });

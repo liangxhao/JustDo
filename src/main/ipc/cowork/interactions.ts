@@ -2,18 +2,14 @@ import { BrowserWindow, ipcMain } from 'electron';
 
 import { type AskUserInteractionEnvelope } from '../../../shared/cowork/interactions/askUserQuestion';
 import { CoworkInteractionIpc } from '../../../shared/cowork/interactions/interactions';
-import { type PlanModeInteractionEnvelope } from '../../../shared/cowork/interactions/planMode';
 
 type AskUserRuntime = {
-  listPendingAskUserInteractions: () => Promise<
-    Array<AskUserInteractionEnvelope | PlanModeInteractionEnvelope>
-  >;
+  listPendingStructuredQuestions: () => Promise<AskUserInteractionEnvelope[]>;
   resolveAskUserInteraction: (
     requestId: string,
     response:
       | { behavior: 'submit'; answers: unknown }
-      | { behavior: 'cancel' }
-      | { behavior: 'plan'; decision: 'implement' | 'revise' | 'cancel'; feedback?: string },
+      | { behavior: 'cancel' },
   ) => Promise<{ sessionId: string }>;
 };
 
@@ -32,11 +28,6 @@ type CoworkInteractionResult =
       message: string;
       interrupt?: boolean;
       toolUseID?: string;
-    }
-  | {
-      behavior: 'plan';
-      decision: 'implement' | 'revise' | 'cancel';
-      feedback?: string;
     };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -48,26 +39,13 @@ const parseInteractionResponse = (
   requestId: string;
   response:
     | { behavior: 'submit'; answers: unknown }
-    | { behavior: 'cancel' }
-    | { behavior: 'plan'; decision: 'implement' | 'revise' | 'cancel'; feedback?: string };
+    | { behavior: 'cancel' };
 } | null => {
   if (!isRecord(value) || typeof value.requestId !== 'string' || !value.requestId.trim()) {
     return null;
   }
   if (!isRecord(value.result)) return null;
   const result = value.result as CoworkInteractionResult;
-  if (result.behavior === 'plan') {
-    if (!['implement', 'revise', 'cancel'].includes(result.decision)) return null;
-    if (result.feedback !== undefined && typeof result.feedback !== 'string') return null;
-    return {
-      requestId: value.requestId.trim(),
-      response: {
-        behavior: 'plan',
-        decision: result.decision,
-        ...(result.feedback?.trim() ? { feedback: result.feedback.trim() } : {}),
-      },
-    };
-  }
   if (result.behavior === 'cancel') {
     return { requestId: value.requestId.trim(), response: { behavior: 'cancel' } };
   }
@@ -86,7 +64,7 @@ const parseInteractionResponse = (
 
 export const registerCoworkInteractionHandlers = ({ getRuntime }: Dependencies): void => {
   ipcMain.handle(CoworkInteractionIpc.Replay, async event => {
-    const interactions = (await getRuntime()?.listPendingAskUserInteractions()) ?? [];
+    const interactions = (await getRuntime()?.listPendingStructuredQuestions()) ?? [];
     interactions.forEach(interaction => {
       event.sender.send(CoworkInteractionIpc.Stream, interaction);
     });

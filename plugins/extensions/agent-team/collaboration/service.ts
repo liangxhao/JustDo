@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import { AgentExecutionUseCase } from '@app-plugin/sdk/agent-execution';
-import { nativePlanningConstraint, PlanningConstraint } from '@app-plugin/sdk/planning';
 import { createSessionPolicyOwnerClient } from '@runtime-services/sdk/session-policy-owner-client';
 import type { OpenClawPluginApi, OpenClawPluginGatewayEvents } from 'openclaw/plugin-sdk/core';
 import { isAcpSessionKey, isSubagentSessionKey } from 'openclaw/plugin-sdk/routing';
@@ -512,11 +511,8 @@ export function registerCollaborationService(api: OpenClawPluginApi): void {
           sessionKey: params.sessionKey,
           readConsistency: 'latest',
         });
-        if (
-          nativePlanningConstraint(entry) !== PlanningConstraint.Unrestricted &&
-          params.operation !== 'native-result'
-        )
-          throw new Error('Collaboration sending is unavailable in Plan mode.');
+        if (!entry && params.operation !== 'native-result')
+          throw new Error('The native tool call is no longer active.');
         const callKey = `${params.sessionKey}|${params.toolCallId}`;
         const input = params.input as Record<string, unknown> | undefined;
         const isCleanup = params.operation === 'native-result' ||

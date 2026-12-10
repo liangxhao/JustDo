@@ -13,7 +13,6 @@ export type SummaryResourceListKind = keyof typeof SUMMARY_RESOURCE_DISPLAY_TAB_
 
 export const TERMINAL_DISPLAY_TAB_PREFIX = 'terminal:';
 
-export const PLAN_DISPLAY_TAB_ID = 'plan';
 
 export const SUBAGENT_DISPLAY_TAB_ID = 'subagent';
 export const SUBAGENTS_DISPLAY_TAB_ID = 'subagents';

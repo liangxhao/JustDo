@@ -1,10 +1,8 @@
 import { randomUUID } from 'crypto';
 
-import { parsePlanModeState } from '../../../shared/cowork/interactions/planMode';
 import { type CopyCoworkSessionInput, SessionCopyErrorCode } from '../../../shared/cowork/sessionCopy';
 import type { ForkCoworkSessionInput } from '../../../shared/cowork/sessionFork';
 import { normalizeSessionGoal } from '../../../shared/cowork/sessionGoal';
-import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import { toOpenClawSessionPermissionMode } from '../../../shared/security/approvals';
 import { assertUnboundSessionExecution } from '../../agents/sessionExecutionPreparation';
 import { t } from '../../core/i18n';
@@ -34,7 +32,7 @@ export interface SessionBranchOperationDependencies {
 }
 
 type SessionBranchOperationResult =
-  | { success: true; session: CoworkSession; planModeEnabled?: boolean }
+  | { success: true; session: CoworkSession }
   | { success: false; session?: CoworkSession; error: string; errorCode?: SessionCopyErrorCode };
 
 type GatewayRequest = SessionBranchGatewayRequest;
@@ -166,17 +164,6 @@ export async function copyCoworkSession(
       { key: parentSessionKey },
     );
     assertUnboundSessionExecution(described.session);
-    const pluginExtensions = Array.isArray(described.session?.pluginExtensions)
-      ? described.session.pluginExtensions
-      : [];
-    const planExtension = pluginExtensions.find(candidate => {
-      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
-      const extension = candidate as Record<string, unknown>;
-      return (
-        extension.pluginId === OpenClawExtensionId.PLAN_MODE && extension.namespace === 'state'
-      );
-    }) as Record<string, unknown> | undefined;
-    const copyPlanMode = parsePlanModeState(planExtension?.value).enabled;
     copiedSession = store.createSession(
       title,
       source.cwd,
@@ -215,19 +202,6 @@ export async function copyCoworkSession(
     if (!gatewaySessionId || returnedKey !== copiedSessionKey) {
       throw new Error('OpenClaw did not create the requested copied session.');
     }
-    if (copyPlanMode) {
-      const patched = await requestGateway<{ ok?: unknown }>('sessions.pluginPatch', {
-        key: copiedSessionKey,
-        agentId: copiedSession.agentId || DEFAULT_MANAGED_AGENT_ID,
-        pluginId: OpenClawExtensionId.PLAN_MODE,
-        namespace: 'state',
-        value: { enabled: true, updatedAt: Date.now() },
-      });
-      if (patched.ok !== true) {
-        throw new Error('OpenClaw did not preserve Plan mode on the copied session.');
-      }
-    }
-
     // Adopting the explicit key verifies the copied workspace and permission
     // boundary and records the runtime key in the adapter cache.
     const prepared = await router.prepareSession(copiedSession.id, {
@@ -253,7 +227,7 @@ export async function copyCoworkSession(
       throw new Error('collaborationCopyUnavailable');
     store.copyTerminalSessionRuns(source.id, copiedSession.id, copiedRunIds);
     store.clearSessionBranchPending(copiedSession.id);
-    return { success: true, session: copiedSession, planModeEnabled: copyPlanMode };
+    return { success: true, session: copiedSession };
   } catch (error) {
     const retainedSession =
       copiedSession && copiedSessionKey

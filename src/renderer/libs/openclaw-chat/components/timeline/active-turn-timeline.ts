@@ -10,10 +10,6 @@ import { ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import type { OpenMessageFileLink } from '@/libs/openclaw-chat/message-actions';
-import {
-  COWORK_PLAN_PREVIEW_EVENT,
-  extractPresentPlanPreview,
-} from '@/libs/openclaw-chat/model/turn/plan-preview';
 import { i18nService } from '@/services/i18n';
 import { resolveFileCodeLanguage, resolveWriteCodeLanguage } from '@/shared/editor/file-code-language';
 import { VS_CODE_MONOKAI_LINE_HEIGHT } from '@/shared/editor/vscode-code-theme';
@@ -674,55 +670,6 @@ function renderProgressReceipt(tool: ToolItem): TemplateResult | typeof nothing 
   `;
 }
 
-function renderPlanPresentation(
-  tool: ToolItem,
-  showAvatar: boolean,
-  assistantAvatar?: TemplateResult,
-): TemplateResult {
-  const preview = extractPresentPlanPreview(tool.name, tool.input, tool.id);
-  const title = preview?.title || i18nService.t('planReviewTitle');
-  return renderAssistantTimelineRow(
-    html`
-      <button
-        type="button"
-        class="plan-presentation-card"
-        data-plan-presentation-id=${tool.id}
-        ?disabled=${!preview}
-        @click=${(event: Event) => {
-          event.stopPropagation();
-          if (!preview) return;
-          window.dispatchEvent(
-            new CustomEvent(COWORK_PLAN_PREVIEW_EVENT, {
-              detail: preview,
-            }),
-          );
-        }}
-      >
-        <span class="plan-presentation-card__icon" aria-hidden="true">
-          <svg viewBox="0 0 20 20" fill="none">
-            <path
-              d="M6 4.75h8a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 14 16.75H6a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 6 4.75Z"
-            />
-            <path d="M8 4.75v-1.5h4v1.5M7.25 9.25l.75.75 1.5-1.75M11.25 9.25h2M7.25 13h6" />
-          </svg>
-        </span>
-        <span class="plan-presentation-card__copy">
-          <strong>${title}</strong>
-        </span>
-        <span class="plan-presentation-card__arrow" aria-hidden="true">
-          <svg viewBox="0 0 16 16" fill="none">
-            <path d="m6 3.5 4.5 4.5L6 12.5" />
-          </svg>
-        </span>
-      </button>
-    `,
-    showAvatar,
-    'chat-group--plan-presentation',
-    'assistant',
-    assistantAvatar,
-  );
-}
-
 function renderAssistantTimelineRow(
   content: TemplateResult,
   showAvatar: boolean,
@@ -1080,9 +1027,6 @@ export function renderTimelineItem(
       'assistant',
       assistantAvatar,
     );
-  }
-  if (item.kind === 'plan-presentation') {
-    return renderPlanPresentation(item.item, showAvatar, assistantAvatar);
   }
   if (item.kind === 'live-process' || item.kind === 'progress-receipt') {
     if (item.item.type === 'thinking') {

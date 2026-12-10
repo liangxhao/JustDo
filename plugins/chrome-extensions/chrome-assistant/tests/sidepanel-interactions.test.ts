@@ -62,7 +62,6 @@ vi.mock('../conversation-overlay/modules/sidepanel-stream.js', () => ({
   },
   foldChromeExtensionEntries: (entries: unknown) => entries,
   isChromeQuestionTool: () => false,
-  isPresentPlanToolName: () => false,
 }));
 
 const deferred = <T>() => {

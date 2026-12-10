@@ -211,7 +211,7 @@ function readPublishedSteeringTools(
     for (let index = start; index < end; index += 1) {
       const row = history[index];
       const items = row.kind === 'process-summary' ? row.items :
-        row.kind === 'live-process' || row.kind === 'plan-presentation' || row.kind === 'progress-receipt' ||
+        row.kind === 'live-process' || row.kind === 'progress-receipt' ||
         row.kind === 'question-presentation' ? [row.item] : [];
       for (const item of items) {
         const ownerlessResult = item.type === 'tool' ? owners.toolResults.get(item.toolCallId) : undefined;

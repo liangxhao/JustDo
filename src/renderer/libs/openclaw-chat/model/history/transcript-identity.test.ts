@@ -1,51 +1,35 @@
 import { describe, expect, test } from 'vitest';
 
-import { isEntryAfterLatestPlanImplementationReset } from './transcript-identity';
+import { isEntryAfterLatestReset } from './transcript-identity';
 
-describe('Plan implementation transcript boundary', () => {
-  const messages = [
-    { role: 'user', __openclaw: { id: 'planning-user' } },
-    {
-      role: 'system',
-      __openclaw: { id: 'implementation-reset', kind: 'reset', planImplementation: true },
-    },
-    { role: 'user', __openclaw: { id: 'implementation-user' } },
-  ];
-
-  test('rejects entries before the latest implementation reset', () => {
-    expect(isEntryAfterLatestPlanImplementationReset(messages, 'planning-user')).toBe(false);
-  });
-
-  test('allows entries after the latest implementation reset', () => {
-    expect(isEntryAfterLatestPlanImplementationReset(messages, 'implementation-user')).toBe(true);
-  });
-
-  test('allows entries when no implementation reset exists', () => {
-    expect(
-      isEntryAfterLatestPlanImplementationReset(
-        [{ role: 'user', __openclaw: { id: 'ordinary-user' } }],
-        'ordinary-user',
-      ),
-    ).toBe(true);
-  });
-
-  test('infers the implementation boundary from a persisted present_plan followed by reset', () => {
-    const inferredBoundaryMessages = [
-      { role: 'user', __openclaw: { id: 'planning-user' } },
-      {
-        role: 'assistant',
-        content: [{ type: 'toolcall', name: 'present_plan', input: { plan: 'Ship it' } }],
-        __openclaw: { id: 'planning-assistant' },
-      },
-      { role: 'system', __openclaw: { id: 'native-reset', kind: 'reset' } },
-      { role: 'user', __openclaw: { id: 'implementation-user' } },
+describe('native transcript reset boundary', () => {
+  test('only allows actions on entries after the latest reset', () => {
+    const messages = [
+      { role: 'user', __openclaw: { id: 'retired-user' } },
+      { role: 'system', __openclaw: { id: 'older-reset', kind: 'reset' } },
+      { role: 'user', __openclaw: { id: 'second-retired-user' } },
+      { role: 'system', __openclaw: { id: 'latest-reset', kind: 'reset' } },
+      { role: 'user', __openclaw: { id: 'active-user' } },
     ];
 
-    expect(
-      isEntryAfterLatestPlanImplementationReset(inferredBoundaryMessages, 'planning-user'),
-    ).toBe(false);
-    expect(
-      isEntryAfterLatestPlanImplementationReset(inferredBoundaryMessages, 'implementation-user'),
-    ).toBe(true);
+    expect(isEntryAfterLatestReset(messages, 'retired-user')).toBe(false);
+    expect(isEntryAfterLatestReset(messages, 'second-retired-user')).toBe(false);
+    expect(isEntryAfterLatestReset(messages, 'latest-reset')).toBe(false);
+    expect(isEntryAfterLatestReset(messages, 'active-user')).toBe(true);
+    expect(isEntryAfterLatestReset(messages.slice(0, 1), 'retired-user')).toBe(true);
+  });
+
+  test('uses the native reset marker inside a wrapped history entry', () => {
+    const messages = [
+      { role: 'user', __openclaw: { id: 'retired-user' } },
+      {
+        __openclaw: { id: 'envelope' },
+        message: { role: 'system', __openclaw: { id: 'reset', kind: 'reset' } },
+      },
+      { role: 'assistant', __openclaw: { id: 'active-answer' } },
+    ];
+
+    expect(isEntryAfterLatestReset(messages, 'retired-user')).toBe(false);
+    expect(isEntryAfterLatestReset(messages, 'active-answer')).toBe(true);
   });
 });

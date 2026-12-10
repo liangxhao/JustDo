@@ -8,11 +8,9 @@ import {
   clearCurrentSession,
   clearPendingInteractions,
   deleteSession,
-  dequeuePendingInteraction,
   enqueuePendingInteraction,
   setConfig as setCoworkConfig,
   setCurrentSession,
-  setPlanMode,
   setSessionListStatus,
   setSessionRuntimeActivity,
   setSessionRuntimeSnapshot,
@@ -25,7 +23,6 @@ import { store } from '@/store';
 describe('cowork interaction responses', () => {
   afterEach(() => {
     store.dispatch(clearPendingInteractions());
-    store.dispatch(deleteSession('session-plan'));
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -56,128 +53,6 @@ describe('cowork interaction responses', () => {
     expect(store.getState().cowork.pendingInteractions).toHaveLength(1);
   });
 
-  test('disables Plan mode after approval even if the resolved event dequeues first', async () => {
-    let finishResponse: ((value: { success: true }) => void) | undefined;
-    const response = new Promise<{ success: true }>(resolve => {
-      finishResponse = resolve;
-    });
-    vi.stubGlobal('window', {
-      electron: { cowork: { respondToInteraction: vi.fn(() => response) } },
-    });
-    store.dispatch(setPlanMode({ sessionId: 'session-plan', enabled: true }));
-    store.dispatch(
-      enqueuePendingInteraction({
-        sessionId: 'session-plan',
-        requestId: 'plan-1',
-        toolName: 'present_plan',
-        interactionKind: 'plan-approval',
-        toolInput: { plan: 'Inspect and implement' },
-      }),
-    );
-
-    const responding = coworkService.respondToInteraction('plan-1', {
-      behavior: 'plan',
-      decision: 'implement',
-    });
-    store.dispatch(dequeuePendingInteraction({ requestId: 'plan-1' }));
-    finishResponse?.({ success: true });
-
-    await expect(responding).resolves.toBe(true);
-    expect(store.getState().cowork.planModeBySession['session-plan']).toBe(false);
-  });
-
-  test.each([
-    [
-      'reports failure',
-      vi.fn().mockResolvedValue({ success: false, error: 'plan resolve response lost' }),
-    ],
-    ['rejects the IPC call', vi.fn().mockRejectedValue(new Error('transport closed'))],
-  ])('keeps plan approval retryable when implementation admission %s', async (_name, respond) => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.stubGlobal('window', {
-      electron: {
-        cowork: {
-          respondToInteraction: respond,
-        },
-      },
-    });
-    store.dispatch(
-      enqueuePendingInteraction({
-        sessionId: 'session-plan',
-        requestId: 'plan-refresh',
-        toolName: 'present_plan',
-        interactionKind: 'plan-approval',
-        toolInput: { plan: 'Inspect and implement' },
-      }),
-    );
-
-    await expect(
-      coworkService.respondToInteraction('plan-refresh', {
-        behavior: 'plan',
-        decision: 'implement',
-      }),
-    ).resolves.toBe(false);
-
-    expect(store.getState().cowork.pendingInteractions).toHaveLength(1);
-  });
-
-  test('coalesces concurrent responses for the same interaction', async () => {
-    let finishResponse: ((value: { success: true }) => void) | undefined;
-    const response = new Promise<{ success: true }>(resolve => {
-      finishResponse = resolve;
-    });
-    const respondToInteraction = vi.fn(() => response);
-    vi.stubGlobal('window', { electron: { cowork: { respondToInteraction } } });
-    store.dispatch(
-      enqueuePendingInteraction({
-        sessionId: 'session-1',
-        requestId: 'request-concurrent',
-        toolName: 'present_plan',
-        interactionKind: 'plan-approval',
-        toolInput: { plan: 'Implement once' },
-      }),
-    );
-
-    const first = coworkService.respondToInteraction('request-concurrent', {
-      behavior: 'plan',
-      decision: 'implement',
-    });
-    const second = coworkService.respondToInteraction('request-concurrent', {
-      behavior: 'plan',
-      decision: 'implement',
-    });
-    finishResponse?.({ success: true });
-
-    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
-    expect(respondToInteraction).toHaveBeenCalledTimes(1);
-  });
-
-  test('cancels a pending Plan review before leaving Plan mode', async () => {
-    const respondToInteraction = vi.fn().mockResolvedValue({ success: true });
-    const setPlanModeIpc = vi.fn().mockResolvedValue({ success: true, enabled: false });
-    vi.stubGlobal('window', {
-      electron: { cowork: { respondToInteraction, setPlanMode: setPlanModeIpc } },
-    });
-    store.dispatch(setPlanMode({ sessionId: 'session-plan', enabled: true }));
-    store.dispatch(
-      enqueuePendingInteraction({
-        sessionId: 'session-plan',
-        requestId: 'plan-switch-mode',
-        toolName: 'present_plan',
-        interactionKind: 'plan-approval',
-        toolInput: { plan: 'Review before switching modes' },
-      }),
-    );
-
-    await expect(coworkService.setPlanMode('session-plan', false)).resolves.toBe(true);
-
-    expect(respondToInteraction).toHaveBeenCalledWith({
-      requestId: 'plan-switch-mode',
-      result: { behavior: 'plan', decision: 'cancel' },
-    });
-    expect(setPlanModeIpc).toHaveBeenCalledWith('session-plan', false);
-    expect(store.getState().cowork.pendingInteractions).toHaveLength(0);
-  });
 });
 
 describe('cowork session startup', () => {
@@ -871,44 +746,6 @@ describe('cowork session permission selection', () => {
       expect(onSelected).toHaveBeenCalledOnce();
     },
   );
-
-  test('does not overwrite a Plan mode toggle with an older load response', async () => {
-    const session = {
-      id: 'session-plan',
-      title: 'Plan session',
-      status: 'idle' as const,
-      pinned: false,
-      cwd: 'C:\\workspace',
-      executionMode: 'local' as const,
-      permissionMode: 'ask' as const,
-      activeSkillIds: [],
-      agentId: 'main',
-      createdAt: 1,
-      updatedAt: 2,
-    };
-    let finishPlanMode: ((value: { success: true; enabled: false }) => void) | undefined;
-    const planMode = new Promise<{ success: true; enabled: false }>(resolve => {
-      finishPlanMode = resolve;
-    });
-    vi.stubGlobal('window', {
-      electron: {
-        cowork: {
-          getSession: vi.fn().mockResolvedValue({ success: true, session }),
-          getPlanMode: vi.fn(() => planMode),
-          remoteManaged: vi.fn().mockResolvedValue({ success: true, remoteManaged: false }),
-        },
-      },
-    });
-
-    await coworkService.loadSession(session.id);
-    store.dispatch(setPlanMode({ sessionId: session.id, enabled: true }));
-    finishPlanMode?.({ success: true, enabled: false });
-    await planMode;
-    await Promise.resolve();
-
-    expect(store.getState().cowork.planModeBySession[session.id]).toBe(true);
-    store.dispatch(deleteSession(session.id));
-  });
 
   test('updates the selected session without changing the new-session default', async () => {
     const session: CoworkSession = {
@@ -1651,7 +1488,6 @@ test('copies and selects a session returned by Main', async () => {
   const copySession = vi.fn().mockResolvedValue({
     success: true,
     session: copied,
-    planModeEnabled: true,
   });
   vi.stubGlobal('window', { electron: { cowork: { copySession } } });
   store.dispatch(setCurrentSession(source));
@@ -1659,7 +1495,6 @@ test('copies and selects a session returned by Main', async () => {
   await expect(coworkService.copySession(source)).resolves.toEqual(copied);
   expect(copySession).toHaveBeenCalledWith({ sessionId: source.id, title: copied.title });
   expect(store.getState().cowork.currentSession).toEqual(copied);
-  expect(store.getState().cowork.planModeBySession[copied.id]).toBe(true);
 
   store.dispatch(deleteSession(copied.id));
   store.dispatch(deleteSession(source.id));

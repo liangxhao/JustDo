@@ -321,24 +321,24 @@ test('rejects rewind when the requested entry is no longer the latest persisted 
   expect(request).not.toHaveBeenCalled();
 });
 
-test('rejects rewind across the Plan implementation reset', async () => {
+test('rejects rewind across a native reset', async () => {
   const controller = new ChatController();
   const request = vi.fn();
   controller.state.client = { request } as never;
   controller.state.connected = true;
-  controller.state.sessionKey = 'agent:main:justdo:session-plan-implementation';
+  controller.state.sessionKey = 'agent:main:justdo:session-1';
   seedControllerMessages(controller, [
     { role: 'user', content: 'plan this', __openclaw: { id: 'planning-user' } },
     {
       role: 'system',
       content: '',
-      __openclaw: { id: 'plan-reset', kind: 'reset', planImplementation: true },
+      __openclaw: { id: 'reset-1', kind: 'reset' },
     },
     { role: 'assistant', content: 'implementation finished', __openclaw: { id: 'result' } },
   ]);
 
   await expect(controller.rewindToUserMessage('planning-user')).rejects.toThrow(
-    'Planning messages cannot be updated after implementation has started',
+    'Messages before the latest reset cannot be updated',
   );
   expect(request).not.toHaveBeenCalled();
 });

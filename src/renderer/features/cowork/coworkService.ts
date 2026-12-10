@@ -35,7 +35,6 @@ import {
   setConfig,
   setCurrentSession,
   setGroups,
-  setPlanMode as setPlanModeState,
   setRemoteManaged,
   setSessionDirectory,
   setSessionListStatus,
@@ -228,19 +227,9 @@ export class CoworkService {
     });
     this.streamListenerCleanups.push(activityCleanup);
 
-    // Extension interaction request listener
+    // Live and replayed native questions share the same request identity.
     const interactionCleanup = cowork.onStreamInteraction(({ sessionId, request }) => {
-      store.dispatch(
-        enqueuePendingInteraction({
-          sessionId,
-          toolName: request.toolName,
-          toolInput: request.toolInput,
-          requestId: request.requestId,
-          toolUseId: request.toolUseId ?? null,
-          interactionKind: request.interactionKind,
-          ...(request.origin ? { origin: request.origin } : {}),
-        }),
-      );
+      store.dispatch(enqueuePendingInteraction({ ...request, sessionId }));
     });
     this.streamListenerCleanups.push(interactionCleanup);
 
@@ -912,13 +901,6 @@ export class CoworkService {
                 }));
               }
               if (waitsOnHome) store.dispatch(setStreaming(true));
-              store.dispatch(
-                setPlanModeState({
-                  sessionId: preparedSession.id,
-                  enabled: options.planMode ?? false,
-                  ...(pendingTemporarySessionId ? { promoteFrom: pendingTemporarySessionId } : {}),
-                }),
-              );
             }, request.appWorkspaceAdopted);
             try {
               return await hooks.dispatchInitialTurn!(request, () => nativeStart.cancelled);
@@ -973,11 +955,6 @@ export class CoworkService {
         }, result.appWorkspaceAdopted);
       }
       if (result.success && result.session) {
-        const planModeEnabled = pendingTemporarySessionId
-          ? (store.getState().cowork.planModeBySession[pendingTemporarySessionId] ??
-            options.planMode ??
-            false)
-          : (options.planMode ?? false);
         const permissionMode = pendingTemporarySessionId
           ? await this.promoteTemporarySessionPermissionMode(
               pendingTemporarySessionId,
@@ -1007,13 +984,6 @@ export class CoworkService {
         } else {
           publishSession();
         }
-        store.dispatch(
-          setPlanModeState({
-            sessionId: runningSession.id,
-            enabled: planModeEnabled,
-            ...(pendingTemporarySessionId ? { promoteFrom: pendingTemporarySessionId } : {}),
-          }),
-        );
         if (isRunning) this.markSessionInProgress(runningSession.id);
         if (result.timing) {
           store.dispatch(
@@ -1181,12 +1151,6 @@ export class CoworkService {
         const select = store.getState().cowork.currentSession?.id === session.id;
         if (select) this.latestLoadSessionRequestId += 1;
         store.dispatch(addSession({ session: result.session, select }));
-        store.dispatch(
-          setPlanModeState({
-            sessionId: result.session.id,
-            enabled: result.planModeEnabled === true,
-          }),
-        );
         return result.session;
       }
       if (result.session) store.dispatch(addSession({ session: result.session, select: false }));
@@ -1222,7 +1186,6 @@ export class CoworkService {
         const select = store.getState().cowork.currentSession?.id === session.id;
         if (select) this.latestLoadSessionRequestId += 1;
         store.dispatch(addSession({ session: result.session, select }));
-        store.dispatch(setPlanModeState({ sessionId: result.session.id, enabled: false }));
         if (select) void this.loadSessionRuns(result.session.id).catch(() => undefined);
         return {
           session: result.session,
@@ -1366,19 +1329,6 @@ export class CoworkService {
             store.getState().cowork.currentSession?.id === sessionId,
         });
       }
-      if (cowork.getPlanMode) {
-        const planModeBeforeLoad = store.getState().cowork.planModeBySession[sessionId];
-        void cowork
-          .getPlanMode(sessionId)
-          .then(planMode => {
-            if (requestId !== this.latestLoadSessionRequestId || !planMode.success) return;
-            if (store.getState().cowork.planModeBySession[sessionId] !== planModeBeforeLoad) {
-              return;
-            }
-            store.dispatch(setPlanModeState({ sessionId, enabled: planMode.enabled === true }));
-          })
-          .catch((): undefined => undefined);
-      }
       void this.loadSessionRuns(sessionId);
       if (mainRuntimeRunning) {
         this.markSessionInProgress(sessionId);
@@ -1432,16 +1382,9 @@ export class CoworkService {
   ): Promise<boolean> {
     const cowork = window.electron?.cowork;
     if (!cowork) return false;
-    const interaction = store
-      .getState()
-      .cowork.pendingInteractions.find(candidate => candidate.requestId === requestId);
-
     try {
       const response = await cowork.respondToInteraction({ requestId, result });
       if (response.success) {
-        if (result.behavior === 'plan' && result.decision === 'implement' && interaction) {
-          store.dispatch(setPlanModeState({ sessionId: interaction.sessionId, enabled: false }));
-        }
         store.dispatch(dequeuePendingInteraction({ requestId }));
         return true;
       }
@@ -1450,41 +1393,6 @@ export class CoworkService {
       return false;
     } catch (error) {
       console.error('Failed to respond to interaction:', error);
-      return false;
-    }
-  }
-
-  async setPlanMode(sessionId: string | undefined, enabled: boolean): Promise<boolean> {
-    if (!sessionId || sessionId.startsWith('temp-')) {
-      store.dispatch(setPlanModeState({ sessionId, enabled }));
-      return true;
-    }
-    const cowork = window.electron?.cowork;
-    if (!cowork) return false;
-    try {
-      if (!enabled) {
-        const pendingPlan = store
-          .getState()
-          .cowork.pendingInteractions.find(
-            interaction =>
-              interaction.sessionId === sessionId &&
-              interaction.interactionKind === 'plan-approval',
-          );
-        if (
-          pendingPlan &&
-          !(await this.respondToInteraction(pendingPlan.requestId, {
-            behavior: 'plan',
-            decision: 'cancel',
-          }))
-        ) {
-          return false;
-        }
-      }
-      const result = await cowork.setPlanMode(sessionId, enabled);
-      if (!result.success) return false;
-      store.dispatch(setPlanModeState({ sessionId, enabled: result.enabled === true }));
-      return true;
-    } catch {
       return false;
     }
   }

@@ -27,11 +27,6 @@ app-plugin-build build --source ./example-plugin --out ./build/app-plugins
 
 The builder resolves installed package exports and uses its public Tailwind preset; it does not read application source, host theme files, ancestor TypeScript aliases or sibling plugin implementations. Required running capabilities are separate from npm dependencies; successful compilation does not prove that an arbitrary native runtime supports managed execution.
 
-`@app-plugin/sdk/planning` is a pure application policy contract. Native consumers
-can interpret an exact raw session entry; Main consumers inject an authenticated,
-identity-checked namespace reader into `readPlanningSnapshot`. Runtime Services
-provides only the generic bounded namespace transport and does not interpret Plan
-Mode fields. An omitted display projection cannot establish unrestricted execution.
 Plugin business protocols and receipt schemas stay inside their owning package.
 
 SDK 1.5 adds bounded transport waits to Main `requestGateway` and

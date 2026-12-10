@@ -13,7 +13,7 @@ import { SUBMISSION_LIMITS, validateSubmission } from '../execution/submission';
 import { createManagementTools } from '../management/tools';
 import { parseSwarmWorkflowRequest } from '../prompt/request';
 import type { WorkflowContext } from './context';
-import { entry, inPlanMode, managed, object } from './native-context';
+import { entry, managed, object } from './native-context';
 import { readLatestWorkflowUser } from './source-request';
 
 export function registerWorkflowSubmissionTools(context: WorkflowContext): void {
@@ -286,7 +286,6 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
                 current.sessionRoot !== snapshot.cwd ||
                 current.permissionMode !== snapshot.permissionMode ||
                 parentPolicy(current) !== snapshot.policy ||
-                inPlanMode(current) ||
                 (intake &&
                   (state.startTurns.get(intake[0]) !== intake[1] ||
                     intake[1].generation !== generation ||

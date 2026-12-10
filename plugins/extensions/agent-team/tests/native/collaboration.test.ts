@@ -42,11 +42,10 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
   prepareTeamPluginData(stateDir);
   temporaryRoots.add(stateDir);
   const warn = vi.fn();
-  let plan = false;
   let nativeSessionId = 'native-target';
   let nativePolicy: Record<string, unknown> = {};
   let nativeConfig: Record<string, unknown> = {};
-  const nativeEntries = new Map<string, Record<string, unknown>>();
+  const nativeEntries = new Map<string, Record<string, unknown> | null>();
   const gatewayResponses = new Map<string, (params: any) => unknown>();
   const trustedPolicies = new Map<string, { evaluate(event: any, ctx: any): Promise<unknown> }>();
   let proofPublished = true;
@@ -128,11 +127,9 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
               }
             : name === 'openclaw/plugin-sdk/session-store-runtime'
               ? {
-                  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => nativeEntries.get(sessionKey) ?? ({
-                    ...nativePolicy,
-                    sessionId: nativeSessionId,
-                    pluginExtensions: { 'plan-mode': { state: { enabled: plan } } },
-                  }),
+                  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => nativeEntries.has(sessionKey)
+                    ? nativeEntries.get(sessionKey)
+                    : { ...nativePolicy, sessionId: nativeSessionId },
                 }
               : name === 'openclaw/plugin-sdk/codex-session-transcript-runtime'
                 ? {
@@ -301,7 +298,7 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
     setProofPublished: (value: boolean) => { proofPublished = value; },
     trustedPolicies,
     setNativeConfig: (value: Record<string, unknown>) => { nativeConfig = value; },
-    setNativeEntry: (key: string, entry: Record<string, unknown>) => { nativeEntries.set(key, entry); },
+    setNativeEntry: (key: string, entry: Record<string, unknown> | null) => { nativeEntries.set(key, entry); },
     setGatewayResponse: (name: string, response: (params: any) => unknown) => { gatewayResponses.set(name, response); },
     start: () => service?.start({ gatewayEvents: { emit } }),
     setTeamEnabled: (enabled: boolean) => {
@@ -315,9 +312,6 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
     },
     setTranscriptEntries: (entries: any[]) => {
       transcriptEntries = entries;
-    },
-    setPlan: () => {
-      plan = true;
     },
     stop: () => service?.stop(),
   };
@@ -1233,7 +1227,7 @@ describe('native peer tool authority', () => {
       vi.useRealTimers();
     }
   });
-  it('binds assistant creation to the native call and blocks it in Plan mode', async () => {
+  it('binds assistant creation to the native call and rejects a deleted source session', async () => {
     const h = await fixture();
     const sessionKey = 'agent:a:justdo:a';
     const tool = h.factories.get('assistants_create')!({ sessionKey });
@@ -1249,7 +1243,6 @@ describe('native peer tool authority', () => {
     await tool.execute('create', { name: 'Review', description: '', instructions: 'Review work' });
     expect(h.emit.mock.calls[0][1]).toMatchObject({ operation: 'create', sourceRunId: 'run' });
     expect(h.emit.mock.calls[0][1].expiresAt).toBeGreaterThan(Date.now() + 59000);
-    h.setPlan();
     await h.hooks.get('before_tool_call')!(
       { toolName: 'assistants_create' },
       {
@@ -1258,27 +1251,13 @@ describe('native peer tool authority', () => {
         toolCallId: 'blocked',
       },
     );
-    await expect(tool.execute('blocked', {})).rejects.toThrow('Plan mode');
+    h.setNativeEntry(sessionKey, null);
+    await expect(tool.execute('blocked', {})).rejects.toThrow('no longer active');
+    expect(h.emit).toHaveBeenCalledOnce();
     h.stop();
   });
-  it('blocks sends in Plan mode and omits tools for subagent keys', async () => {
+  it('omits collaboration tools for subagent keys', async () => {
     const h = await fixture();
-    h.setPlan();
-    const sessionKey = 'agent:a:justdo:a';
-    await h.hooks.get('before_tool_call')!(
-      { toolName: 'task_assistants', params: { agentId: 'review' } },
-      {
-        sessionKey,
-        runId: 'run',
-        toolCallId: 'call',
-      },
-    );
-    await expect(
-      h.factories.get('task_assistants')!({ sessionKey }).execute('call', {
-        agentId: 'b',
-        message: 'blocked',
-      }),
-    ).rejects.toThrow('Plan mode');
     expect(
       h.factories.get('task_assistants')!({ sessionKey: 'agent:a:subagent:child' }),
     ).toBeNull();
@@ -1532,12 +1511,6 @@ it('requires bound native calls for group tools and hides them from group and ch
       sourceRunId: 'run',
       toolCallId: 'group-call',
     });
-    h.setPlan();
-    await h.hooks.get('before_tool_call')!(
-      { toolName: 'team_discussion', params: { action: 'create' } },
-      { sessionKey, runId: 'run', toolCallId: 'plan-call' },
-    );
-    await expect(tool.execute('plan-call', { action: 'create' })).rejects.toThrow('Plan mode');
   } finally {
     h.stop();
   }
@@ -1630,7 +1603,7 @@ it('permits group organization with only permissive source overlays', async () =
   }
 });
 
-it('binds review reports to the native tool run and refuses replay and Plan mode', async () => {
+it('binds review reports to the native tool run and refuses replay', async () => {
   const h = await fixture();
   const sessionKey = 'agent:reviewer:justdo:reviewer';
   const review = { deliveryIds: ['exact-work-receipt'], verdict: 'unverified' };
@@ -1647,11 +1620,5 @@ it('binds review reports to the native tool run and refuses replay and Plan mode
     input: { review },
   });
   await expect(tool.execute('review-call', { review })).rejects.toThrow('no longer active');
-  h.setPlan();
-  await h.hooks.get('before_tool_call')!(
-    { toolName: 'task_assistants', params: { review } },
-    { sessionKey, runId: 'native-review-run', toolCallId: 'plan-review-call' },
-  );
-  await expect(tool.execute('plan-review-call', { review })).rejects.toThrow('Plan mode');
   h.stop();
 });

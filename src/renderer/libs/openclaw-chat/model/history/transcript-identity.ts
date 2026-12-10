@@ -1,11 +1,4 @@
-import {
-  asToolRecord,
-  attachedToolMessages,
-  readToolName,
-  unwrapToolMessage,
-} from '@/libs/openclaw-chat/model/tools/tool-message-adapter';
 import { FAILED_RUN_MESSAGE_ID } from '@/libs/openclaw-chat/model/turn/failed-run-message';
-import { isPresentPlanToolName } from '@/libs/openclaw-chat/model/turn/plan-preview';
 
 export interface TranscriptIdentity {
   kind: 'openclaw-id' | 'openclaw-seq' | 'durable-id';
@@ -109,59 +102,29 @@ export function readNativeHistorySlot(message: unknown): { id: string; seq: numb
     !isLocallyOptimisticHistoryTail(message) ? { id, seq } : null;
 }
 
-/**
- * Editing or withdrawing a message rewinds the active transcript branch. Once
- * Plan implementation has started, that rewind must stay on the implementation
- * side of the reset boundary; plugin and local workflow state do not rewind
- * with transcript entries.
- */
-export function isEntryAfterLatestPlanImplementationReset(
+/** A reset closes the previous transcript context to rewind and fork actions. */
+export function isEntryAfterLatestReset(
   messages: readonly unknown[],
   entryId: string,
 ): boolean {
   const normalizedEntryId = entryId.trim();
-  if (!normalizedEntryId) return false;
-  return planImplementationEntryIds(messages).has(normalizedEntryId);
+  return Boolean(normalizedEntryId && activeTranscriptEntryIds(messages).has(normalizedEntryId));
 }
 
 /** Build once for a history view instead of rescanning the branch per footer. */
-export function planImplementationEntryIds(messages: readonly unknown[]): ReadonlySet<string> {
+export function activeTranscriptEntryIds(messages: readonly unknown[]): ReadonlySet<string> {
   const entries = new Set<string>();
-  let planPresentedSinceLastReset = false;
   for (const message of messages) {
     const record = asRecord(message);
-    const marker = asRecord(record?.__openclaw);
-    let implementationReset = false;
+    const marker = asRecord(asRecord(record?.message)?.__openclaw) ?? asRecord(record?.__openclaw);
     if (marker?.kind === 'reset') {
-      implementationReset = marker.planImplementation === true || planPresentedSinceLastReset;
-      if (implementationReset) entries.clear();
-      planPresentedSinceLastReset = false;
-    } else if (containsPresentPlanTool(message)) {
-      planPresentedSinceLastReset = true;
+      entries.clear();
+      continue;
     }
     const entryId = readScalar(marker?.id);
-    if (entryId && !implementationReset) entries.add(entryId);
+    if (entryId) entries.add(entryId);
   }
   return entries;
-}
-
-function containsPresentPlanTool(value: unknown): boolean {
-  const message = unwrapToolMessage(value);
-  if (!message) return false;
-  const candidates = [
-    message,
-    ...(Array.isArray(message.content)
-      ? message.content.flatMap(block => {
-          const record = asToolRecord(block);
-          return record ? [record] : [];
-        })
-      : []),
-    ...attachedToolMessages(message).flatMap(attached => {
-      const record = unwrapToolMessage(attached);
-      return record ? [record] : [];
-    }),
-  ];
-  return candidates.some(candidate => isPresentPlanToolName(readToolName(candidate)));
 }
 
 /**

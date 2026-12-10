@@ -9,7 +9,6 @@ import { normalizeSessionDisplayName } from '../../../../plugins/extensions/runt
 import { createPropertyContext } from '../../../shared/app/propertyContext';
 import type { DiagnosticGatewayInfo } from '../../../shared/cowork/diagnostics/sessionDiagnostics';
 import { isKnownAutomaticRetryFailureCopy } from '../../../shared/openclaw/automaticErrorRetryDisplay';
-import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import {
   assertFixedSessionExecutionEntry,
   assertFixedSessionPolicyOwner,
@@ -32,6 +31,12 @@ import {
   SessionRuntimeStatus,
   STOP_COOLDOWN_MS,
 } from './runtimeAdapterSupport';
+import * as runtimeAskUserInteractions from './runtimeAskUserInteractions';
+import {
+  type AskUserBinding,
+  type ExecutionSessionResolver,
+  type RuntimeAskUserInteractionsContext,
+} from './runtimeAskUserInteractions';
 import * as runtimeGatewayConnection from './runtimeGatewayConnection';
 import { type RuntimeGatewayConnectionContext } from './runtimeGatewayConnection';
 import * as runtimeGatewayEvents from './runtimeGatewayEvents';
@@ -40,12 +45,6 @@ import * as runtimeGoalOperations from './runtimeGoalOperations';
 import { type RuntimeGoalOperationsContext } from './runtimeGoalOperations';
 import * as runtimeHistory from './runtimeHistory';
 import { type RuntimeHistoryContext } from './runtimeHistory';
-import * as runtimePlanInteractions from './runtimePlanInteractions';
-import {
-  type AskUserBinding,
-  type ExecutionSessionResolver,
-  type RuntimePlanInteractionsContext,
-} from './runtimePlanInteractions';
 import * as runtimeSessionStatus from './runtimeSessionStatus';
 import { type RuntimeSessionStatusContext } from './runtimeSessionStatus';
 export { mergeGatewayHistoryPages } from './runtimeAdapterSupport';
@@ -60,16 +59,6 @@ import {
   type AskUserInteractionEnvelope,
   type AskUserRequest,
 } from '../../../shared/cowork/interactions/askUserQuestion';
-import { type CoworkInteractionEnvelope } from '../../../shared/cowork/interactions/interactions';
-import {
-  type CoworkPlanArtifactReference,
-  type CoworkPlanHandoff,
-} from '../../../shared/cowork/interactions/planHandoff';
-import {
-  type PlanModeInteractionEnvelope,
-  type PlanModeRequest,
-  type PlanModeState,
-} from '../../../shared/cowork/interactions/planMode';
 import { hasMessageInput } from '../../../shared/cowork/messageInput';
 import {
   GoalExecutionIpc,
@@ -113,7 +102,6 @@ import {
   type PluginApprovalRequest,
   toOpenClawSessionPermissionMode,
 } from '../../../shared/security/approvals';
-import type { ApprovedPlanArtifactStore } from '../../cowork/approvedPlans/approvedPlanArtifactStore';
 import { coworkLog } from '../../cowork/coworkLogger';
 import { type SessionTitleFetch, SessionTitleGenerator } from '../../cowork/sessionTitleGenerator';
 import type { CoworkStore } from '../../data/coworkStore';
@@ -301,7 +289,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     { client: GatewayClientLike; generation: number; promise: Promise<void> }
   >();
   private readonly externalApprovalRouting = new ExternalApprovalRouting(() => this.gatewayClient);
-  private readonly planResolutionByRequestId = new Map<string, Promise<{ sessionId: string }>>();
   private approvalReconciliation: {
     generation: number;
     events: Array<{ channel: string; payload: Record<string, unknown> }>;
@@ -322,12 +309,11 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     void this.refreshExecutionSessionInteractions().catch((): void => undefined);
   }
   refreshExecutionSessionInteractions(metadataOnly = false): Promise<void> {
-    return runtimePlanInteractions.refreshExecutionSessionInteractions.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.refreshExecutionSessionInteractions.call(
+      this.runtimeAskUserInteractionsContext,
       metadataOnly,
     );
   }
-  private readonly pendingPlanModeRequests = new Map<string, PlanModeRequest>();
   private readonly terminalAskUserIds = new Set<string>();
   private readonly subagentStatusCache = new Map<string, runtimeSessionStatus.SubagentStatusSnapshot>();
   private readonly subagentStatusRefreshes = new Map<string, Promise<GatewaySubagent[]>>();
@@ -369,13 +355,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     store: CoworkStore,
     engineManager: OpenClawEngineManager,
     titleFetch?: SessionTitleFetch,
-    private readonly approvedPlanArtifactStore?: Pick<
-      ApprovedPlanArtifactStore,
-      'publish' | 'readVerified'
-    > &
-      Partial<
-        Pick<ApprovedPlanArtifactStore, 'cleanupStaleTemporaryFiles' | 'removeSessionArtifacts'>
-      >,
   ) {
     super();
     this.store = store;
@@ -610,8 +589,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       finalSyncAdmission: options.finalSyncAdmission,
       onNativeAccepted: options.onNativeAccepted,
       onNativeSendAbandoned: options.onNativeSendAbandoned,
-      planMode: options.planMode,
-      allowDefaultPlanModeOff: options.allowDefaultPlanModeOff,
       untrustedContext: options.untrustedContext,
       onAccepted: options.onAccepted,
       dispatchChatSend: options.dispatchChatSend,
@@ -1082,17 +1059,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         }
       : undefined;
     this.preparedNativeSessions.set(sessionId, { ...prepared, managedWorkspace });
-    // An absent Plan Mode namespace is disabled. An existing row or stored state
-    // still needs the explicit write, which also clears pending review state.
-    if (options.allowDefaultPlanModeOff && managedRoot && describedEntry === null &&
-      result.ok === true && result.runError === undefined &&
-      result.key === sessionKey && result.sessionId === gatewaySessionId &&
-      entry?.sessionId === gatewaySessionId && prepared.lifecycleRevision &&
-      entry.createdVia === 'operator' && entry.planMode === undefined &&
-      (entry.pluginExtensions === undefined || (isRecord(entry.pluginExtensions) &&
-        !Object.hasOwn(entry.pluginExtensions, OpenClawExtensionId.PLAN_MODE)))) {
-      return { ...prepared, defaultPlanModeOffGeneration: generation };
-    }
     return prepared;
   }
 
@@ -1602,10 +1568,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       finalSyncAdmission?: CoworkStartOptions['finalSyncAdmission'];
       onNativeAccepted?: CoworkStartOptions['onNativeAccepted'];
       onNativeSendAbandoned?: () => Promise<void>;
-      planMode?: boolean;
-      allowDefaultPlanModeOff?: true;
       untrustedContext?: string;
-      hiddenUserMessage?: boolean;
       onAccepted?: CoworkStartOptions['onAccepted'];
       dispatchChatSend?: CoworkStartOptions['dispatchChatSend'];
     },
@@ -1695,7 +1658,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       const preparedSession = await this.prepareSession(sessionId, {
         signal: pendingStart.preparationAbortController.signal,
         ...(options.initialModelRef ? { modelRef: options.initialModelRef } : {}),
-        ...(options.planMode === false && options.allowDefaultPlanModeOff ? { allowDefaultPlanModeOff: true } : {}),
         expectedSessionId: options.expectedInitialSessionId,
         permissionMode: session.permissionMode,
         workspaceRoot: options.workspaceRoot,
@@ -1707,15 +1669,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         ? this.store.getSessionExecutionBinding(sessionId)
         : null;
       if (session.executionSelection && !executionBinding) throw new Error('agentExecutionBindingConflict');
-
-      const useDefaultPlanModeOff = options.planMode === false &&
-        preparedSession.defaultPlanModeOffGeneration === this.gatewayClientGeneration && this.gatewayClient !== null;
-      if (options.planMode !== undefined && !useDefaultPlanModeOff) {
-        await this.patchPlanModeState(this.requireGatewayClient(), sessionKey, agentId, {
-          enabled: options.planMode,
-          updatedAt: Date.now(),
-        });
-      }
 
       const runId = options.clientTurnId?.trim() || randomUUID();
       const encodedIssuedAtMs = /^justdo-(\d{10,16})-/.exec(runId)?.[1];
@@ -1815,7 +1768,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           ...(options.untrustedContext?.trim()
             ? { justdoUntrustedContext: options.untrustedContext.trim() }
             : {}),
-          ...(options.hiddenUserMessage ? { justdoHideUserMessage: true } : {}),
           // Structured Goal admission rejects transient timeout overrides because
           // recovery must use only durable session settings.
           ...(goalStartObjective === null ? { timeoutMs: 0 } : {}),
@@ -1823,8 +1775,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
           ...(attachments ? { attachments } : {}),
         };
         let nativeSendBinding: CoworkNativeSendBinding | undefined;
-        const isNativeSendCurrent = () => !isStartCancelled() && this.gatewayClient === client &&
-          this.gatewayClientGeneration === replayClientGeneration &&
+        const isGatewaySendCurrent = () => !isStartCancelled() && this.gatewayClient === client &&
+          this.gatewayClientGeneration === replayClientGeneration;
+        const isNativeSendCurrent = () => isGatewaySendCurrent() &&
           replaySourceIdentity() === replayCapturedIdentity;
         const assertExecutionCurrent = () => {
           if (!executionBinding) return;
@@ -1868,9 +1821,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         };
         const needsNativeSendBinding = options.finalSyncAdmission || options.onNativeAccepted || options.automaticErrorRetryOwner;
         const send = async () => {
-          if (useDefaultPlanModeOff && !isNativeSendCurrent()) {
-            throw Object.assign(new Error('The prepared native owner changed.'), { requestSent: false });
-          }
           if (executionBinding) {
             assertExecutionCurrent();
             if (executionBinding.requiredPolicyOwnerId) {
@@ -1905,9 +1855,10 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
             assertExecutionCurrent();
             admitNativeSend(nativeSendBinding, options.finalSyncAdmission);
             assertExecutionCurrent();
-            if (!isNativeSendCurrent())
-              throw Object.assign(new Error('The native owner changed during admission.'), { requestSent: false });
           }
+          const isSendCurrent = needsNativeSendBinding ? isNativeSendCurrent : isGatewaySendCurrent;
+          if (!isSendCurrent())
+            throw Object.assign(new Error('The native owner changed during admission.'), { requestSent: false });
           pendingStart.phase = 'sending';
           nativeSendIssued = true;
           return options.dispatchChatSend
@@ -2189,109 +2140,50 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   }
 
   private resolveAskUserSessionId(request: AskUserRequest): string {
-    return runtimePlanInteractions.resolveAskUserSessionId.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.resolveAskUserSessionId.call(
+      this.runtimeAskUserInteractionsContext,
       request,
-    );
-  }
-
-  private resolvePlanModeSessionId(request: PlanModeRequest): string {
-    return runtimePlanInteractions.resolvePlanModeSessionId.call(
-      this.runtimePlanInteractionsContext,
-      request,
-    );
-  }
-
-  private toPlanModeInteraction(request: PlanModeRequest): PlanModeInteractionEnvelope {
-    return runtimePlanInteractions.toPlanModeInteraction.call(
-      this.runtimePlanInteractionsContext,
-      request,
-    );
-  }
-
-  private isPlanModeInteraction(
-    interaction: CoworkInteractionEnvelope,
-  ): interaction is PlanModeInteractionEnvelope {
-    return runtimePlanInteractions.isPlanModeInteraction.call(
-      this.runtimePlanInteractionsContext,
-      interaction,
     );
   }
 
   private toAskUserInteraction(request: AskUserRequest): AskUserInteractionEnvelope {
-    return runtimePlanInteractions.toAskUserInteraction.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.toAskUserInteraction.call(
+      this.runtimeAskUserInteractionsContext,
       request,
     );
   }
 
-  private parseAskUserInteractionRequest(
-    interaction: AskUserInteractionEnvelope,
-  ): AskUserRequest | null {
-    return runtimePlanInteractions.parseAskUserInteractionRequest.call(
-      this.runtimePlanInteractionsContext,
-      interaction,
-    );
-  }
-
-  private sendCoworkInteraction(interaction: CoworkInteractionEnvelope): void {
-    return runtimePlanInteractions.sendCoworkInteraction.call(
-      this.runtimePlanInteractionsContext,
+  private sendCoworkInteraction(interaction: AskUserInteractionEnvelope): void {
+    return runtimeAskUserInteractions.sendCoworkInteraction.call(
+      this.runtimeAskUserInteractionsContext,
       interaction,
     );
   }
 
   private sendAskUserDismiss(requestId: string): void {
-    return runtimePlanInteractions.sendAskUserDismiss.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.sendAskUserDismiss.call(
+      this.runtimeAskUserInteractionsContext,
       requestId,
     );
   }
 
   private rememberTerminalAskUser(requestId: string): void {
-    return runtimePlanInteractions.rememberTerminalAskUser.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.rememberTerminalAskUser.call(
+      this.runtimeAskUserInteractionsContext,
       requestId,
     );
   }
 
   private handleAskUserRequested(payload: unknown): void {
-    return runtimePlanInteractions.handleAskUserRequested.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.handleAskUserRequested.call(
+      this.runtimeAskUserInteractionsContext,
       payload,
     );
   }
 
   private handleAskUserResolved(payload: unknown): void {
-    return runtimePlanInteractions.handleAskUserResolved.call(
-      this.runtimePlanInteractionsContext,
-      payload,
-    );
-  }
-
-  private handlePlanModeRequested(payload: unknown): Promise<void> {
-    return runtimePlanInteractions.handlePlanModeRequested.call(
-      this.runtimePlanInteractionsContext,
-      payload,
-    );
-  }
-
-  private cancelUnpersistedPlanRequest(
-    client: GatewayClientLike,
-    generation: number,
-    request: PlanModeRequest,
-  ): Promise<boolean> {
-    return runtimePlanInteractions.cancelUnpersistedPlanRequest.call(
-      this.runtimePlanInteractionsContext,
-      client,
-      generation,
-      request,
-    );
-  }
-
-  private handlePlanModeResolved(payload: unknown): Promise<void> {
-    return runtimePlanInteractions.handlePlanModeResolved.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.handleAskUserResolved.call(
+      this.runtimeAskUserInteractionsContext,
       payload,
     );
   }
@@ -2299,154 +2191,25 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   private readPendingAskUserInteractions(
     client: GatewayClientLike,
   ): Promise<AskUserInteractionEnvelope[]> {
-    return runtimePlanInteractions.readPendingAskUserInteractions.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.readPendingAskUserInteractions.call(
+      this.runtimeAskUserInteractionsContext,
       client,
-    );
-  }
-
-  private readPendingPlanModeInteractions(
-    client: GatewayClientLike,
-    generation: number,
-  ): Promise<PlanModeInteractionEnvelope[]> {
-    return runtimePlanInteractions.readPendingPlanModeInteractions.call(
-      this.runtimePlanInteractionsContext,
-      client,
-      generation,
-    );
-  }
-
-  private persistAndVerifyPresentedPlan(
-    sessionId: string,
-    request: PlanModeRequest,
-  ): { handoff: CoworkPlanHandoff; markdown: string } {
-    return runtimePlanInteractions.persistAndVerifyPresentedPlan.call(
-      this.runtimePlanInteractionsContext,
-      sessionId,
-      request,
-    );
-  }
-
-  private buildPlanImplementationPrompt(
-    approvedPlanMarkdown: string,
-    approvedPlanRelativePath: string,
-  ): string {
-    return runtimePlanInteractions.buildPlanImplementationPrompt.call(
-      this.runtimePlanInteractionsContext,
-      approvedPlanMarkdown,
-      approvedPlanRelativePath,
-    );
-  }
-
-  private buildPlanRevisionPrompt(
-    request: PlanModeRequest,
-    approvedPlanMarkdown: string,
-    feedback: string | undefined,
-  ): string {
-    return runtimePlanInteractions.buildPlanRevisionPrompt.call(
-      this.runtimePlanInteractionsContext,
-      request,
-      approvedPlanMarkdown,
-      feedback,
-    );
-  }
-
-  private startRecoveredPlanRevision(
-    sessionId: string,
-    request: PlanModeRequest,
-    approvedPlanMarkdown: string,
-    feedback: string | undefined,
-  ): void {
-    return runtimePlanInteractions.startRecoveredPlanRevision.call(
-      this.runtimePlanInteractionsContext,
-      sessionId,
-      request,
-      approvedPlanMarkdown,
-      feedback,
-    );
-  }
-
-  private stopPlanningTurnForImplementation(
-    sessionId: string,
-    planningTurn: SessionTurn | undefined,
-  ): Promise<void> {
-    return runtimePlanInteractions.stopPlanningTurnForImplementation.call(
-      this.runtimePlanInteractionsContext,
-      sessionId,
-      planningTurn,
-    );
-  }
-
-  private startApprovedPlanImplementation(
-    client: GatewayClientLike,
-    sessionId: string,
-    request: PlanModeRequest,
-    approvedPlanMarkdown: string,
-    artifact: CoworkPlanArtifactReference,
-  ): Promise<void> {
-    return runtimePlanInteractions.startApprovedPlanImplementation.call(
-      this.runtimePlanInteractionsContext,
-      client,
-      sessionId,
-      request,
-      approvedPlanMarkdown,
-      artifact,
-    );
-  }
-
-  private completePlanHandoffResolution(planId: string): void {
-    return runtimePlanInteractions.completePlanHandoffResolution.call(
-      this.runtimePlanInteractionsContext,
-      planId,
-    );
-  }
-
-  private isPlanRequestMissing(
-    client: GatewayClientLike,
-    generation: number,
-    requestId: string,
-  ): Promise<boolean> {
-    return runtimePlanInteractions.isPlanRequestMissing.call(
-      this.runtimePlanInteractionsContext,
-      client,
-      generation,
-      requestId,
-    );
-  }
-
-  private resolvePlanModeInteraction(
-    pendingPlan: PlanModeRequest,
-    response: { behavior: 'plan'; decision: 'implement' | 'revise' | 'cancel'; feedback?: string },
-  ): Promise<{ sessionId: string }> {
-    return runtimePlanInteractions.resolvePlanModeInteraction.call(
-      this.runtimePlanInteractionsContext,
-      pendingPlan,
-      response,
-    );
-  }
-
-  listPendingAskUserInteractions(): Promise<
-    Array<AskUserInteractionEnvelope | PlanModeInteractionEnvelope>
-  > {
-    return runtimePlanInteractions.listPendingAskUserInteractions.call(
-      this.runtimePlanInteractionsContext,
     );
   }
 
   listPendingStructuredQuestions(): Promise<AskUserInteractionEnvelope[]> {
-    return runtimePlanInteractions.listPendingStructuredQuestions.call(this.runtimePlanInteractionsContext);
+    return runtimeAskUserInteractions.listPendingStructuredQuestions.call(this.runtimeAskUserInteractionsContext);
   }
 
   resolveAskUserInteraction(
     requestId: string,
     response:
       | { behavior: 'submit'; answers: unknown }
-      | { behavior: 'cancel' }
-      | { behavior: 'plan'; decision: 'implement' | 'revise' | 'cancel'; feedback?: string },
+      | { behavior: 'cancel' },
     options?: { assertCurrent: () => void },
   ): Promise<{ sessionId: string }> {
-    return runtimePlanInteractions.resolveAskUserInteraction.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.resolveAskUserInteraction.call(
+      this.runtimeAskUserInteractionsContext,
       requestId,
       response,
       options,
@@ -2454,59 +2217,16 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   }
 
   private reconcilePendingAskUserInteractions(generation: number): Promise<void> {
-    return runtimePlanInteractions.reconcilePendingAskUserInteractions.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.reconcilePendingAskUserInteractions.call(
+      this.runtimeAskUserInteractionsContext,
       generation,
     );
   }
 
   private dismissAllAskUserInteractions(): void {
-    return runtimePlanInteractions.dismissAllAskUserInteractions.call(
-      this.runtimePlanInteractionsContext,
+    return runtimeAskUserInteractions.dismissAllAskUserInteractions.call(
+      this.runtimeAskUserInteractionsContext,
     );
-  }
-
-  private patchPlanModeState(
-    client: GatewayClientLike,
-    sessionKey: string,
-    agentId: string | undefined,
-    state: PlanModeState,
-  ): Promise<void> {
-    return runtimePlanInteractions.patchPlanModeState.call(
-      this.runtimePlanInteractionsContext,
-      client,
-      sessionKey,
-      agentId,
-      state,
-    );
-  }
-
-  private persistPlanReviewAdmission(
-    client: GatewayClientLike,
-    sessionId: string,
-    request: PlanModeRequest,
-  ): Promise<void> {
-    return runtimePlanInteractions.persistPlanReviewAdmission.call(
-      this.runtimePlanInteractionsContext,
-      client,
-      sessionId,
-      request,
-    );
-  }
-
-  setPlanMode(sessionId: string, enabled: boolean): Promise<{ enabled: boolean }> {
-    if (this.store.getSession(sessionId)?.branchCreationPending) {
-      return Promise.reject(new Error(t('coworkBranchCreationPending')));
-    }
-    return runtimePlanInteractions.setPlanMode.call(
-      this.runtimePlanInteractionsContext,
-      sessionId,
-      enabled,
-    );
-  }
-
-  getPlanMode(sessionId: string): Promise<{ enabled: boolean }> {
-    return runtimePlanInteractions.getPlanMode.call(this.runtimePlanInteractionsContext, sessionId);
   }
 
   private broadcastApproval(channel: string, kind: ApprovalKind, payload: unknown): void {
@@ -3426,7 +3146,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     sessionId: string,
     agentId?: string,
     persistedSessionKeys: string[] = [],
-    workspaceRoots: string[] = [],
     nativeAlreadyDeleted = false,
   ): void {
     this.cancelAutomaticErrorRetry(sessionId);
@@ -3461,17 +3180,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     this.terminalLifecycleSessionIds.delete(sessionId);
     this.terminalLifecycleErrorSessionIds.delete(sessionId);
     this.invalidateSubagentStatusSnapshot(sessionId);
-    for (const workspaceRoot of new Set(workspaceRoots.filter(path.isAbsolute))) {
-      try {
-        this.approvedPlanArtifactStore?.removeSessionArtifacts?.(workspaceRoot, sessionId);
-      } catch (error) {
-        coworkLog('WARN', 'OpenClawRuntime', 'Failed to remove approved-plan artifacts', {
-          sessionId,
-          workspaceRoot,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
     if (!nativeAlreadyDeleted)
       this.deleteOpenClawSessionByKeysWithRetry(sessionId, removedKeys).catch(() => {});
   }
@@ -4252,11 +3960,11 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
   }
 
   // Resolve dependencies at call time so cancellation, session changes, and teardown stay authoritative.
-  private readonly runtimePlanInteractionsContext: RuntimePlanInteractionsContext =
-    createPropertyContext<RuntimePlanInteractionsContext>({
+  private readonly runtimeAskUserInteractionsContext: RuntimeAskUserInteractionsContext =
+    createPropertyContext<RuntimeAskUserInteractionsContext>({
+      store: { get: () => this.store },
       emit: { get: () => this.emit.bind(this) },
       resolveSessionIdBySessionKey: { get: () => this.resolveSessionIdBySessionKey.bind(this) },
-      resolvePlanModeSessionId: { get: () => this.resolvePlanModeSessionId.bind(this) },
       resolveAskUserSessionId: { get: () => this.resolveAskUserSessionId.bind(this) },
       terminalAskUserIds: { get: () => this.terminalAskUserIds },
       pendingAskUserRequests: { get: () => this.pendingAskUserRequests },
@@ -4270,44 +3978,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       sendAskUserDismiss: { get: () => this.sendAskUserDismiss.bind(this) },
       gatewayClient: { get: () => this.gatewayClient },
       gatewayClientGeneration: { get: () => this.gatewayClientGeneration },
-      cancelUnpersistedPlanRequest: { get: () => this.cancelUnpersistedPlanRequest.bind(this) },
-      persistAndVerifyPresentedPlan: { get: () => this.persistAndVerifyPresentedPlan.bind(this) },
-      persistPlanReviewAdmission: { get: () => this.persistPlanReviewAdmission.bind(this) },
-      store: { get: () => this.store },
-      patchPlanModeState: { get: () => this.patchPlanModeState.bind(this) },
-      completePlanHandoffResolution: { get: () => this.completePlanHandoffResolution.bind(this) },
-      pendingPlanModeRequests: { get: () => this.pendingPlanModeRequests },
-      toPlanModeInteraction: { get: () => this.toPlanModeInteraction.bind(this) },
-      planResolutionByRequestId: { get: () => this.planResolutionByRequestId },
-      isPlanRequestMissing: { get: () => this.isPlanRequestMissing.bind(this) },
-      approvedPlanArtifactStore: { get: () => this.approvedPlanArtifactStore },
-      startSession: { get: () => this.startSession.bind(this) },
-      buildPlanRevisionPrompt: { get: () => this.buildPlanRevisionPrompt.bind(this) },
-      activeTurns: { get: () => this.activeTurns },
-      stopSessionInternal: { get: () => this.stopSessionInternal.bind(this) },
-      invalidateRuntimeSessionSnapshot: {
-        get: () => this.invalidateRuntimeSessionSnapshot.bind(this),
-      },
-      stopPlanningTurnForImplementation: {
-        get: () => this.stopPlanningTurnForImplementation.bind(this),
-      },
-      runTurn: { get: () => this.runTurn.bind(this) },
-      buildPlanImplementationPrompt: { get: () => this.buildPlanImplementationPrompt.bind(this) },
       ensureGatewayClientReady: { get: () => this.ensureGatewayClientReady.bind(this) },
       requireGatewayClient: { get: () => this.requireGatewayClient.bind(this) },
-      startApprovedPlanImplementation: {
-        get: () => this.startApprovedPlanImplementation.bind(this),
-      },
-      startRecoveredPlanRevision: { get: () => this.startRecoveredPlanRevision.bind(this) },
       readPendingAskUserInteractions: { get: () => this.readPendingAskUserInteractions.bind(this) },
-      readPendingPlanModeInteractions: {
-        get: () => this.readPendingPlanModeInteractions.bind(this),
-      },
-      isPlanModeInteraction: { get: () => this.isPlanModeInteraction.bind(this) },
-      parseAskUserInteractionRequest: { get: () => this.parseAskUserInteractionRequest.bind(this) },
-      resolvePlanModeInteraction: { get: () => this.resolvePlanModeInteraction.bind(this) },
-      isSessionActive: { get: () => this.isSessionActive.bind(this) },
-      toSessionKey: { get: () => this.toSessionKey.bind(this) },
     });
 
   // Resolve dependencies at call time so cancellation, session changes, and teardown stay authoritative.
@@ -4607,8 +4280,6 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       handleSessionMessageEvent: { get: () => this.handleSessionMessageEvent.bind(this) },
       handleAskUserRequested: { get: () => this.handleAskUserRequested.bind(this) },
       handleAskUserResolved: { get: () => this.handleAskUserResolved.bind(this) },
-      handlePlanModeRequested: { get: () => this.handlePlanModeRequested.bind(this) },
-      handlePlanModeResolved: { get: () => this.handlePlanModeResolved.bind(this) },
       handleExecApprovalRequested: { get: () => this.handleExecApprovalRequested.bind(this) },
       broadcastApproval: { get: () => this.broadcastApproval.bind(this) },
       handlePluginApprovalRequested: { get: () => this.handlePluginApprovalRequested.bind(this) },

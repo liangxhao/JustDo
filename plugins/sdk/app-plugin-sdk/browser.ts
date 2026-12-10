@@ -110,7 +110,6 @@ export interface AppComposerMode {
     prompt: string;
     sessionId?: string;
     options?: unknown;
-    planModeEnabled?: boolean;
     queued?: boolean;
   }): Promise<{
     prompt: string;

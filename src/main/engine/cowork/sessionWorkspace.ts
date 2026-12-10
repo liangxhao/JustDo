@@ -73,8 +73,7 @@ export function createSessionWorkspaceUpdater(
       deps.isBlocked(session.id) ||
       router.isSessionActive(session.id) ||
       router.isSessionPreparing(session.id) ||
-      !!store.getActiveSessionRun(session.id) ||
-      store.hasRecoverableSessionPlan(session.id);
+      !!store.getActiveSessionRun(session.id);
     try {
       if (router.hasUnconfirmedSessionPreparation(session.id))
         return fail(SessionWorkspaceFailure.PreparationUnknown);

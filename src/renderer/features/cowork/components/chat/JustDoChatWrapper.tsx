@@ -194,12 +194,6 @@ export interface JustDoChatWrapperRef {
       sendMotionOrigin?: SendMotionOrigin;
     },
   ) => Promise<void>;
-  preparePlanImplementationReset: (request: {
-    requestId: string;
-    toolName: string;
-    toolInput: Record<string, unknown>;
-  }) => void;
-  cancelPlanImplementationReset: (requestId: string) => void;
   /** Set an optimistic user message shown until gateway history loads */
   setPendingUserMessage: (
     text: string,
@@ -705,12 +699,6 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             if (controller.state.sessionKey === sessionKey) void controller.loadHistory(true);
           }
           return receipt;
-        },
-        preparePlanImplementationReset: request => {
-          controllerRef.current?.preparePlanImplementationReset(request);
-        },
-        cancelPlanImplementationReset: requestId => {
-          controllerRef.current?.cancelPlanImplementationReset(requestId);
         },
         hasUnconfirmedQueuedInput: () =>
           controllerRef.current?.hasUnconfirmedQueuedInput() ?? false,

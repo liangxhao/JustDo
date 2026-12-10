@@ -469,10 +469,9 @@ describe('Chrome extension shared display boundaries', () => {
     },
   );
 
-  it('keeps plan and explicitly retained interaction Tool readers directly accessible', () => {
+  it('keeps explicitly retained interaction Tool readers directly accessible', () => {
     const entries = messagesFromThread(
       displayThread([
-        endedTool({ toolName: 'present_plan', output: 'Plan' }),
         endedTool({
           toolUseId: 'tool-2',
           display: { keepVisible: true },
@@ -481,13 +480,8 @@ describe('Chrome extension shared display boundaries', () => {
         finalMessage,
       ]),
     );
-    expect(entries.map(entry => entry.role)).toEqual(['live-process', 'live-process', 'assistant']);
-    expect(entries[0].item).toMatchObject({
-      name: 'present_plan',
-      status: 'completed',
-      output: 'Plan',
-    });
-    expect(entries[1].item.output).toBe('Interactive fallback');
+    expect(entries.map(entry => entry.role)).toEqual(['live-process', 'assistant']);
+    expect(entries[0].item.output).toBe('Interactive fallback');
   });
 
   it('retains structured progress and genuine compaction markers through desktop folding', () => {

@@ -12,7 +12,7 @@ import type {
 
 export type SwarmWorkflowPrepareResult =
   | { success: true; instruction: string }
-  | { success: false; reason: 'disabled' | 'plan' | 'unavailable' | 'invalid' };
+  | { success: false; reason: 'disabled' | 'unavailable' | 'invalid' };
 export interface SwarmWorkflowApi {
   prepareSwarmWorkflow(
     options: SwarmWorkflowOptions,

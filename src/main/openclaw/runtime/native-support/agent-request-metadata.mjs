@@ -7,12 +7,6 @@ function allowsPrivateTurnProjection(client) {
     client.connect.scopes?.includes('operator.admin');
 }
 
-export function projectPrivateTurnTranscript(transcript, requested, client) {
-  return requested === true && allowsPrivateTurnProjection(client)
-    ? { ...transcript, display: false }
-    : transcript;
-}
-
 export function readPrivateTurnContext(context, client) {
   return typeof context === 'string' && allowsPrivateTurnProjection(client) ? context.trim() : '';
 }

@@ -66,7 +66,6 @@ const EXPECTED_PATCH_FILES = [
   '008-trusted-local-file-media.cjs',
   '009-offline-official-plugin-catalog.cjs',
   '010-disable-configured-plugin-auto-install.cjs',
-  '011-reset-display-history.cjs',
   '012-managed-session-fork-target-key.cjs',
   '013-mxc-external-skill-paths.cjs',
   '015-admin-session-cwd.cjs',

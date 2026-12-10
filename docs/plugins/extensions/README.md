@@ -10,7 +10,6 @@ Workboard 和 Computer 由锁定的 OpenClaw 运行时提供，实际来源与�
 | [Computer](computer/README.md)                 | 电脑控制权限、配置与集成       |
 | [Draw.io](drawio/README.md)                    | 离线编辑器与当前画布           |
 | [OpenAI provider](openai/README.md)            | 转录与实时输入                 |
-| [Plan Mode](plan-mode/README.md)               | 计划模式与策略限制             |
 | [Runtime Services](runtime-services/README.md) | 必需运行服务与执行回执         |
 | [Smart Canvas](smart-canvas/README.md)         | 交互内容与交付                 |
 | [STT Local CLI](stt-local-cli/README.md)       | 本地语音转录                   |

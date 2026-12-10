@@ -15,7 +15,7 @@ test('the frozen local extensions register with the actual native loader without
   const previous = { ...process.env };
   const ids = [
     'acpx', 'agent-team', 'ask-user-question', 'automation-permission',
-    'embedded-browser', 'openai', 'plan-mode', 'runtime-services', 'stt-local-cli',
+    'embedded-browser', 'openai', 'runtime-services', 'stt-local-cli',
     'swarm-workflow', 'typesafe', 'smart-canvas', 'tts-local-cli',
   ];
   const repoRoot = path.resolve(import.meta.dirname, '../../..');

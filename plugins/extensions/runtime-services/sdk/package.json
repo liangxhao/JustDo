@@ -11,7 +11,6 @@
     "./filesystem": "./filesystem.ts",
     "./permissions": "./permissions.ts",
     "./session-key": "./session-key.ts",
-    "./session-namespace": "./session-namespace.ts",
     "./admission": "./admission.ts",
     "./admission-client": "./admission-client.ts",
     "./session-policy-owner": "./session-policy-owner.ts",

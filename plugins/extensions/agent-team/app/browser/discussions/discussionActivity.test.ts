@@ -41,7 +41,6 @@ it('shows attention only for exact room members with pending structured question
       question('alice'),
       question('bob', 'other'),
       question('outsider'),
-      { ...question('bob'), interactionKind: CoworkInteractionKind.PLAN_APPROVAL },
       { ...question('bob'), toolInput: { sessionKey: 'agent:bob:justdo:source' } },
     ]),
   ).toEqual(['alice']);

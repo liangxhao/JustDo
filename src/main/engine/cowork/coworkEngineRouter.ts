@@ -112,10 +112,9 @@ export class CoworkEngineRouter extends EventEmitter implements CoworkRuntime {
     sessionId: string,
     agentId?: string,
     sessionKeys?: string[],
-    workspaceRoots?: string[],
     nativeAlreadyDeleted?: boolean,
   ): void {
-    this.runtime.onSessionDeleted?.(sessionId, agentId, sessionKeys, workspaceRoots, nativeAlreadyDeleted);
+    this.runtime.onSessionDeleted?.(sessionId, agentId, sessionKeys, nativeAlreadyDeleted);
   }
 
   async generateTitle(

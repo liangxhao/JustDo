@@ -32,8 +32,6 @@ export const getExtensionManagementLabel = (extension: InstalledOpenClawExtensio
       return i18nService.t('extensionManagedSandbox');
     case OpenClawExtensionId.ACPX:
       return i18nService.t('extensionManagedExternalAgents');
-    case OpenClawExtensionId.PLAN_MODE:
-      return i18nService.t('extensionManagedPlanMode');
     case OpenClawExtensionId.AUTOMATION_PERMISSION:
       return i18nService.t('extensionManagedApprovals');
     case OpenClawExtensionId.ASK_USER_QUESTION:

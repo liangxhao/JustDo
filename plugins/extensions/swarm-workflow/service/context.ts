@@ -9,7 +9,7 @@ import {
 import { prepareItemWorkspace } from '../batch/snapshot';
 import { DEFAULT_FLOW_AGENT, type Flow, type FlowAgent, type FlowNode } from '../contracts/flow';
 import { assertCrossAgentPolicy, parentPolicy } from '../execution/policy';
-import { entry, inPlanMode } from './native-context';
+import { entry } from './native-context';
 import { createResultBudgetTracker } from './result-budget';
 import { state } from './state';
 
@@ -48,8 +48,7 @@ export function createWorkflowContext(api: OpenClawPluginApi) {
       parentPolicy(current) !== flow.policy ||
       (flow.filesystemAdmission &&
         permissionFingerprint(api.runtime.config.current(), flow.filesystemAdmission.agentIds) !==
-          flow.filesystemAdmission.policy) ||
-      inPlanMode(current)
+          flow.filesystemAdmission.policy)
     )
       throw new Error(
         'Parent identity, permissions or project changed. Flow admission is blocked.',

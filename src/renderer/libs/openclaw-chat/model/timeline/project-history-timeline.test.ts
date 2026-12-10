@@ -16,7 +16,7 @@ describe('projectPersistedTimeline', () => {
       role: 'custom', customType: 'acp-tool-activity', display: true, excludeFromContext: true,
       __openclaw: { runId: 'native-run' },
       content: [
-        { type: 'toolCall', id: toolCallId, name: 'tool', kind: 'present_plan', arguments: input },
+        { type: 'toolCall', id: toolCallId, name: 'tool', arguments: input },
         { type: 'toolResult', toolCallId, toolName: 'tool', isError: false },
       ],
     };
@@ -25,7 +25,7 @@ describe('projectPersistedTimeline', () => {
       kind: 'process-summary',
       items: [{
         type: 'tool', runId: 'native-run', toolCallId, input, status: 'completed',
-        presentation: { displayOnly: true, title: 'present_plan' },
+        presentation: { displayOnly: true },
       }],
     }]);
   });
@@ -128,7 +128,7 @@ describe('projectPersistedTimeline', () => {
     );
   });
 
-  test('keeps process, plan, progress and split content keys stable across history windows', () => {
+  test('keeps process, progress, and split content keys stable across history windows', () => {
     const turn = (prefix: string): GatewayMessage[] => [
       { role: 'user', content: 'Inspect', __openclaw: { id: `${prefix}-user` } },
       {
@@ -139,7 +139,6 @@ describe('projectPersistedTimeline', () => {
           { type: 'text', text: 'Before reading' },
           { type: 'toolCall', id: `${prefix}-read`, name: 'read', arguments: {} },
           { type: 'text', text: 'After reading' },
-          { type: 'toolCall', id: `${prefix}-plan`, name: 'present_plan', arguments: {} },
           { type: 'toolCall', id: `${prefix}-progress`, name: 'progress_card', arguments: {} },
         ],
       },
@@ -150,7 +149,6 @@ describe('projectPersistedTimeline', () => {
     const newer = turn('newer');
     const expected = projectPersistedTimeline(retained).map(item => item.key);
     expect(expected.some(key => key.startsWith('history-process:'))).toBe(true);
-    expect(expected.some(key => key.startsWith('history-plan:'))).toBe(true);
     expect(expected.some(key => key.startsWith('history-progress:'))).toBe(true);
     for (const window of [
       [older, retained],
@@ -408,12 +406,12 @@ describe('projectPersistedTimeline', () => {
     );
   });
 
-  test('projects an OpenClaw reset marker as the implementation phase boundary', () => {
+  test('does not associate a post-reset tool result with a pre-reset call', () => {
     const result = projectPersistedTimeline([
       {
         role: 'assistant',
         runId: 'planning-run',
-        content: [{ type: 'toolcall', toolCallId: 'shared-call', name: 'present_plan' }],
+        content: [{ type: 'toolcall', toolCallId: 'shared-call', name: 'read' }],
       },
       {
         role: 'system',
@@ -429,17 +427,11 @@ describe('projectPersistedTimeline', () => {
       },
     ]);
 
-    expect(result.map(item => item.kind)).toEqual([
-      'plan-presentation',
-      'phase-boundary',
-      'process-summary',
-    ]);
-    expect(result[1]).toMatchObject({ kind: 'phase-boundary', label: '' });
-    expect(result[0]).toMatchObject({ item: { name: 'present_plan', status: 'running' } });
-    expect(result[2]).toMatchObject({ items: [{ name: 'write', status: 'completed' }] });
+    expect(result.map(item => item.kind)).toEqual(['process-summary']);
+    expect(result[0]).toMatchObject({ items: [{ name: 'write', status: 'completed' }] });
   });
 
-  test('keeps native visible-history clearing for resets unrelated to Plan approval', () => {
+  test('clears visible history on a native reset', () => {
     const result = projectPersistedTimeline([
       { role: 'user', content: 'old request' },
       { role: 'assistant', content: 'old response' },
@@ -1301,35 +1293,6 @@ describe('projectPersistedTimeline', () => {
       'progress-receipt',
     ]);
     expect(result.filter(item => item.kind === 'progress-receipt')).toHaveLength(2);
-  });
-
-  test('restores present_plan as a standalone plan card', () => {
-    const result = projectPersistedTimeline([
-      {
-        role: 'assistant',
-        id: 'assistant-1',
-        content: [
-          { type: 'thinking', thinking: 'planning' },
-          {
-            type: 'tool_use',
-            id: 'plan-1',
-            name: 'present_plan',
-            input: { title: 'Ship it', plan: '# Plan\n\n1. Implement' },
-          },
-        ],
-      },
-      {
-        role: 'tool',
-        tool_call_id: 'plan-1',
-        name: 'present_plan',
-        content: 'Plan approved.',
-      },
-    ]);
-
-    expect(result.map(item => item.kind)).toContain('plan-presentation');
-    expect(result.find(item => item.kind === 'plan-presentation')).toMatchObject({
-      item: { name: 'present_plan', input: { title: 'Ship it' } },
-    });
   });
 
   test('keeps a failed persisted Tool only inside its process summary', () => {

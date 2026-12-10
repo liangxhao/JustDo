@@ -120,7 +120,7 @@ host.initializeTeamDiscussionTables(database);
 const sessions = new Map(), runs = new Map(), terminals = new Map(), checks = new Map();
 const agents = new Map(['alice', 'bob', 'carol'].map(id => [id, { id, name: id, enabled: true, model: 'fixture/answer' }]));
 const store = { getSession: id => sessions.get(id) ?? null, getAgent: id => agents.get(id) ?? null,
-  listAgents: () => [...agents.values()], getSessionRuns: id => runs.get(id) ?? [], listPlanHandoffs: () => [],
+  listAgents: () => [...agents.values()], getSessionRuns: id => runs.get(id) ?? [],
   createSession(title, cwd, executionMode = 'sandbox', _skills = [], agentId = 'alice', permissionMode = 'ask') {
     assert.deepEqual(_skills, []);
     const row = { id: randomUUID(), title, cwd, executionMode, agentId, permissionMode, status: 'idle' };
@@ -161,7 +161,7 @@ const router = { getSessionRuntimeStatus: (id, options) => host.getSessionRuntim
 const runtimePort = { captureGatewayResponseContext() {
   const captured = client, capturedGeneration = generation;
   return captured ? { isCurrent: () => client === captured && generation === capturedGeneration } : null;
-}, getPlanMode: async () => ({ enabled: false }), getGoalExecution: () => null };
+}, getGoalExecution: () => null };
 const collaboration = new host.CollaborationCoordinator({ getDatabase: () => database, getStore: () => store,
   getRouter: () => router, getRuntime: () => runtimePort, requestGateway: request });
 const discussion = new host.TeamDiscussionCoordinator({ getDatabase: () => database, getStore: () => store,

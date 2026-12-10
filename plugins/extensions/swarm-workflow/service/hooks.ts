@@ -11,7 +11,7 @@ import { MANAGEMENT_GUIDANCE } from '../management/tools';
 import { parseSwarmWorkflowRequest } from '../prompt/request';
 import { START_LIMITS, START_TOOL, startInstructions } from '../prompt/start';
 import type { WorkflowContext } from './context';
-import { entry, inPlanMode, managed } from './native-context';
+import { entry, managed } from './native-context';
 import { resultBudgetAttempt } from './result-budget';
 import { readLatestWorkflowUser } from './source-request';
 
@@ -63,7 +63,6 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
             parent.sessionRoot !== intake.cwd ||
             parent.permissionMode !== intake.permissionMode ||
             parentPolicy(parent) !== intake.policy ||
-            inPlanMode(parent) ||
             event.params.mode !== intake.mode ||
             (event.params.sourceRequestId !== undefined &&
               event.params.sourceRequestId !== intake.requestId)
@@ -239,8 +238,7 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
             parent.sessionId !== intake.parentId ||
             parent.sessionRoot !== intake.cwd ||
             parent.permissionMode !== intake.permissionMode ||
-            parentPolicy(parent) !== intake.policy ||
-            inPlanMode(parent)
+            parentPolicy(parent) !== intake.policy
           )
             return;
           const latest = await readLatestWorkflowUser({
@@ -257,8 +255,7 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
                 source.sessionId !== intake.parentId ||
                 source.sessionRoot !== intake.cwd ||
                 source.permissionMode !== intake.permissionMode ||
-                parentPolicy(source) !== intake.policy ||
-                inPlanMode(source)
+                parentPolicy(source) !== intake.policy
               )
                 throw new Error('The Swarm Workflow launch turn admission changed.');
             },
@@ -273,8 +270,7 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
             after.sessionId !== intake.parentId ||
             after.sessionRoot !== intake.cwd ||
             after.permissionMode !== intake.permissionMode ||
-            parentPolicy(after) !== intake.policy ||
-            inPlanMode(after)
+            parentPolicy(after) !== intake.policy
           )
             return;
           const error = lastWorkflowToolError(event.messages, ctx.runId, [START_TOOL]);

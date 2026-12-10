@@ -38,12 +38,6 @@ import {
   normalizeMaxRetainedDisplayTabs,
 } from '../../shared/cowork/displayTabRetention';
 import {
-  type CoworkPlanHandoff,
-  CoworkPlanHandoffState,
-  type CreateCoworkPlanHandoffInput,
-  type TransitionCoworkPlanHandoffInput,
-} from '../../shared/cowork/interactions/planHandoff';
-import {
   SESSION_SUMMARY_BATCH_LIMIT,
   type SessionDirectoryEntry,
 } from '../../shared/cowork/sessionDirectory';
@@ -237,28 +231,6 @@ interface SessionRunRow {
   execution_ended_at: number | null;
 }
 
-interface PlanHandoffRow {
-  plan_id: string;
-  session_id: string;
-  planning_session_key: string;
-  artifact_workspace_root: string;
-  artifact_relative_path: string;
-  artifact_sha256: string;
-  artifact_byte_length: number;
-  state: CoworkPlanHandoffState;
-  implementation_session_key: string | null;
-  implementation_gateway_session_id: string | null;
-  implementation_run_id: string | null;
-  error: string | null;
-  presented_at: number;
-  dispatch_started_at: number | null;
-  admitted_at: number | null;
-  resolved_at: number | null;
-  failed_at: number | null;
-  created_at: number;
-  updated_at: number;
-}
-
 const parseAutomaticErrorRetryMetadata = (value: string | null): AutomaticErrorRetryRunMetadata | undefined => {
   if (!value) return undefined;
   try {
@@ -288,36 +260,6 @@ const mapSessionRun = (row: SessionRunRow): SessionRunTiming => ({
   ...(parseAutomaticErrorRetryMetadata(row.automatic_error_retry)
     ? { automaticErrorRetry: parseAutomaticErrorRetryMetadata(row.automatic_error_retry) }
     : {}),
-});
-
-const mapPlanHandoff = (row: PlanHandoffRow): CoworkPlanHandoff => ({
-  planId: row.plan_id,
-  sessionId: row.session_id,
-  planningSessionKey: row.planning_session_key,
-  artifact: {
-    sessionId: row.session_id,
-    planId: row.plan_id,
-    workspaceRoot: row.artifact_workspace_root,
-    relativePath: row.artifact_relative_path,
-    sha256: row.artifact_sha256,
-    byteLength: row.artifact_byte_length,
-  },
-  state: row.state,
-  ...(row.implementation_session_key
-    ? { implementationSessionKey: row.implementation_session_key }
-    : {}),
-  ...(row.implementation_gateway_session_id
-    ? { implementationGatewaySessionId: row.implementation_gateway_session_id }
-    : {}),
-  ...(row.implementation_run_id ? { implementationRunId: row.implementation_run_id } : {}),
-  ...(row.error ? { error: row.error } : {}),
-  presentedAt: row.presented_at,
-  ...(row.dispatch_started_at === null ? {} : { dispatchStartedAt: row.dispatch_started_at }),
-  ...(row.admitted_at === null ? {} : { admittedAt: row.admitted_at }),
-  ...(row.resolved_at === null ? {} : { resolvedAt: row.resolved_at }),
-  ...(row.failed_at === null ? {} : { failedAt: row.failed_at }),
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
 });
 
 export class ActiveSessionRunError extends Error {
@@ -563,200 +505,6 @@ export class CoworkStore {
       )
       .run(interruptedAt, interruptedAt, interruptedAt, interruptedAt);
     return result.changes;
-  }
-
-  createPlanHandoff(input: CreateCoworkPlanHandoffInput): CoworkPlanHandoff {
-    const existing = this.getPlanHandoff(input.planId);
-    if (existing) {
-      if (
-        existing.sessionId !== input.sessionId ||
-        existing.planningSessionKey !== input.planningSessionKey ||
-        existing.artifact.workspaceRoot !== input.artifact.workspaceRoot ||
-        existing.artifact.relativePath !== input.artifact.relativePath ||
-        existing.artifact.sha256 !== input.artifact.sha256 ||
-        existing.artifact.byteLength !== input.artifact.byteLength
-      ) {
-        throw new Error('This plan handoff already refers to different immutable content.');
-      }
-      return existing;
-    }
-    if (
-      input.artifact.sessionId !== input.sessionId ||
-      input.artifact.planId !== input.planId ||
-      !input.planningSessionKey.trim() ||
-      !input.artifact.workspaceRoot?.trim() ||
-      !path.isAbsolute(input.artifact.workspaceRoot) ||
-      !input.artifact.relativePath.trim() ||
-      !/^[a-f0-9]{64}$/.test(input.artifact.sha256) ||
-      !Number.isSafeInteger(input.artifact.byteLength) ||
-      input.artifact.byteLength <= 0
-    ) {
-      throw new Error('Invalid plan handoff artifact metadata.');
-    }
-    const now = Date.now();
-    this.db
-      .prepare(
-        `INSERT INTO cowork_plan_handoffs
-          (plan_id, session_id, planning_session_key, artifact_workspace_root,
-           artifact_relative_path, artifact_sha256, artifact_byte_length, state,
-           presented_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'presented', ?, ?, ?)`,
-      )
-      .run(
-        input.planId,
-        input.sessionId,
-        input.planningSessionKey.trim(),
-        input.artifact.workspaceRoot,
-        input.artifact.relativePath,
-        input.artifact.sha256,
-        input.artifact.byteLength,
-        input.presentedAt,
-        now,
-        now,
-      );
-    return this.getPlanHandoff(input.planId)!;
-  }
-
-  getPlanHandoff(planId: string): CoworkPlanHandoff | undefined {
-    const row = this.getOne<PlanHandoffRow>(
-      'SELECT * FROM cowork_plan_handoffs WHERE plan_id = ?',
-      [planId],
-    );
-    return row ? mapPlanHandoff(row) : undefined;
-  }
-
-  listPlanHandoffs(sessionId: string): CoworkPlanHandoff[] {
-    return this.getAll<PlanHandoffRow>(
-      `SELECT * FROM cowork_plan_handoffs
-       WHERE session_id = ? ORDER BY presented_at, plan_id`,
-      [sessionId],
-    ).map(mapPlanHandoff);
-  }
-
-  hasRecoverableSessionPlan(sessionId: string): boolean {
-    // Match the active-plan partial index so completed history is never loaded.
-    const row = this.getOne<{ recoverable: number }>(
-      `SELECT EXISTS (
-         SELECT 1 FROM cowork_plan_handoffs
-         WHERE session_id = ? AND state IN (
-           '${CoworkPlanHandoffState.Presented}',
-           '${CoworkPlanHandoffState.Dispatching}',
-           '${CoworkPlanHandoffState.Admitted}'
-         )
-       ) OR COALESCE((
-         SELECT state = ? FROM cowork_plan_handoffs WHERE session_id = ?
-         ORDER BY presented_at DESC, plan_id DESC LIMIT 1
-       ), 0) AS recoverable`,
-      [sessionId, CoworkPlanHandoffState.Failed, sessionId],
-    );
-    return row?.recoverable === 1;
-  }
-
-  listRecoverablePlanHandoffs(): CoworkPlanHandoff[] {
-    return this.getAll<PlanHandoffRow>(
-      `SELECT handoff.* FROM cowork_plan_handoffs AS handoff
-       WHERE handoff.state IN ('presented', 'dispatching', 'admitted')
-          OR (
-            handoff.state = 'failed'
-            AND NOT EXISTS (
-              SELECT 1 FROM cowork_plan_handoffs AS newer
-              WHERE newer.session_id = handoff.session_id
-                AND (
-                  newer.presented_at > handoff.presented_at
-                  OR (newer.presented_at = handoff.presented_at AND newer.plan_id > handoff.plan_id)
-                )
-            )
-          )
-       ORDER BY handoff.updated_at, handoff.plan_id`,
-    ).map(mapPlanHandoff);
-  }
-
-  transitionPlanHandoff(input: TransitionCoworkPlanHandoffInput): CoworkPlanHandoff {
-    const allowed: Record<CoworkPlanHandoffState, CoworkPlanHandoffState[]> = {
-      [CoworkPlanHandoffState.Presented]: [
-        CoworkPlanHandoffState.Dispatching,
-        CoworkPlanHandoffState.Resolved,
-        CoworkPlanHandoffState.Failed,
-      ],
-      [CoworkPlanHandoffState.Dispatching]: [
-        CoworkPlanHandoffState.Admitted,
-        CoworkPlanHandoffState.Failed,
-      ],
-      [CoworkPlanHandoffState.Admitted]: [
-        CoworkPlanHandoffState.Resolved,
-        CoworkPlanHandoffState.Failed,
-      ],
-      [CoworkPlanHandoffState.Resolved]: [],
-      [CoworkPlanHandoffState.Failed]: [
-        CoworkPlanHandoffState.Dispatching,
-        CoworkPlanHandoffState.Resolved,
-      ],
-    };
-    if (!allowed[input.expectedState]?.includes(input.nextState)) {
-      throw new Error('Invalid plan handoff state transition.');
-    }
-
-    const implementationSessionKey = input.implementationSessionKey?.trim();
-    const implementationGatewaySessionId = input.implementationGatewaySessionId?.trim();
-    const implementationRunId = input.implementationRunId?.trim();
-    const setClauses = ['state = ?', 'updated_at = ?'];
-    const values: Array<string | number | null> = [input.nextState, input.transitionedAt];
-    if (input.nextState === CoworkPlanHandoffState.Dispatching) {
-      if (!implementationSessionKey) {
-        throw new Error('Dispatching a plan handoff requires an implementation session key.');
-      }
-      setClauses.push(
-        'implementation_session_key = ?',
-        'dispatch_started_at = ?',
-        'implementation_gateway_session_id = NULL',
-        'implementation_run_id = NULL',
-        'admitted_at = NULL',
-        'resolved_at = NULL',
-        'error = NULL',
-        'failed_at = NULL',
-      );
-      values.push(implementationSessionKey, input.transitionedAt);
-    } else if (input.nextState === CoworkPlanHandoffState.Admitted) {
-      if (!implementationGatewaySessionId || !implementationRunId) {
-        throw new Error('Admitting a plan handoff requires Gateway session and run identities.');
-      }
-      setClauses.push(
-        'implementation_gateway_session_id = ?',
-        'implementation_run_id = ?',
-        'admitted_at = ?',
-      );
-      values.push(implementationGatewaySessionId, implementationRunId, input.transitionedAt);
-    } else if (input.nextState === CoworkPlanHandoffState.Resolved) {
-      setClauses.push('resolved_at = ?');
-      values.push(input.transitionedAt);
-    } else if (input.nextState === CoworkPlanHandoffState.Failed) {
-      setClauses.push('error = ?', 'failed_at = ?');
-      values.push(
-        input.error?.trim().slice(0, 2_000) || 'Plan handoff failed',
-        input.transitionedAt,
-      );
-    }
-    values.push(input.planId, input.expectedState);
-    const result = this.db
-      .prepare(
-        `UPDATE cowork_plan_handoffs SET ${setClauses.join(', ')}
-         WHERE plan_id = ? AND state = ?`,
-      )
-      .run(...values);
-    const handoff = this.getPlanHandoff(input.planId);
-    if (!handoff) throw new Error('Plan handoff not found.');
-    if (result.changes === 0) {
-      const replayMatches =
-        handoff.state === input.nextState &&
-        (!implementationSessionKey ||
-          handoff.implementationSessionKey === implementationSessionKey) &&
-        (!implementationGatewaySessionId ||
-          handoff.implementationGatewaySessionId === implementationGatewaySessionId) &&
-        (!implementationRunId || handoff.implementationRunId === implementationRunId);
-      if (replayMatches) return handoff;
-      throw new Error(`Plan handoff state changed from ${input.expectedState}.`);
-    }
-    return handoff;
   }
 
   private getOne<T>(sql: string, params: (string | number | null)[] = []): T | undefined {
@@ -1180,12 +928,11 @@ export class CoworkStore {
     return readSessionSummaryProjection(this.db, { agentId, ...options });
   }
 
-  /** Workspaces that product records still address, including historical plan artifacts. */
+  /** Workspaces that product records still address. */
   listReferencedWorkspaceDirectories(): string[] {
     const rows = this.getAll<{ directory: string }>(`
       SELECT cwd AS directory FROM cowork_sessions
       UNION SELECT cwd FROM cowork_external_sessions
-      UNION SELECT artifact_workspace_root FROM cowork_plan_handoffs
     `);
     return [...new Set([this.getConfig().workingDirectory, ...rows.map(row => row.directory)])];
   }

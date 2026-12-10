@@ -6,7 +6,6 @@ import {
   beginAssistantTurn,
   pruneRecentRuns,
 } from '@/libs/openclaw-chat/model/chat-transcript-state';
-import { projectPersistedTimeline } from '@/libs/openclaw-chat/model/timeline/project-history-timeline';
 import { projectWaitingStatus } from '@/libs/openclaw-chat/model/turn/run-activity';
 
 afterEach(() => {
@@ -1374,7 +1373,7 @@ test('streams dormant announce thinking before its first visible content', () =>
   expect(streamListener).toHaveBeenCalledTimes(3);
 });
 
-test('preserves loaded Plan history across a same-session reset and shows the phase boundary immediately', () => {
+test('clears loaded messages and retires the active turn on a same-session reset', () => {
   const sessionKey = 'agent:main:justdo:session-1';
   const messages = [{ role: 'user', content: 'plan this change', __openclaw: { id: 'user-1' } }];
   const controller = new ChatController();
@@ -1392,12 +1391,6 @@ test('preserves loaded Plan history across a same-session reset and shows the ph
     { runId: 'planning-run', sessionId: 'sid-1' },
     { now: () => 1_000, createId: prefix => `${prefix}-1` },
   );
-  controller.preparePlanImplementationReset({
-    requestId: 'plan-1',
-    toolName: 'present_plan',
-    toolInput: { title: 'Plan', plan: '# Plan' },
-  });
-
   (
     controller as unknown as {
       handleEvent(event: { event: string; payload: unknown }): void;
@@ -1408,26 +1401,8 @@ test('preserves loaded Plan history across a same-session reset and shows the ph
   });
 
   expect(controller.state.transcript.activeTurn).toBeNull();
-  expect(controller.state.chatMessages).toEqual([
-    ...messages,
-    expect.objectContaining({
-      role: 'assistant',
-      content: [
-        expect.objectContaining({
-          type: 'toolcall',
-          name: 'present_plan',
-          input: { title: 'Plan', plan: '# Plan' },
-        }),
-      ],
-    }),
-    expect.objectContaining({
-      role: 'system',
-      __openclaw: expect.objectContaining({ kind: 'reset', planImplementation: true }),
-    }),
-  ]);
-  expect(
-    projectPersistedTimeline(controller.state.chatMessages as never[]).map(item => item.kind),
-  ).toEqual(['history-message', 'plan-presentation', 'phase-boundary']);
+  expect(controller.state.chatMessages).toEqual([]);
+  expect(controller.state.currentSessionId).toBe('sid-1');
 });
 
 test('settles the background unknown run without clearing the selected session', async () => {

@@ -122,10 +122,7 @@ export function createSwarmWorkflowCoordinator({
       }
       if (typeof sessionId === 'string') {
         try {
-          const { runtime } = resolveWorkflowRoot(sessionId);
-          if ((await runtime.getPlanMode(sessionId)).enabled)
-            return { success: false, reason: 'plan' };
-          if (!hasSession(sessionId)) return { success: false, reason: 'invalid' };
+          resolveWorkflowRoot(sessionId);
         } catch {
           return { success: false, reason: 'unavailable' };
         }

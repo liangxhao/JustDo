@@ -90,7 +90,7 @@ import {
   readSteeringHistoryOwners,
 } from '@/libs/openclaw-chat/model/history/optimistic-history-tail';
 import { readCommittedUserInputKey } from '@/libs/openclaw-chat/model/history/session-message-apply';
-import { planImplementationEntryIds } from '@/libs/openclaw-chat/model/history/transcript-identity';
+import { activeTranscriptEntryIds } from '@/libs/openclaw-chat/model/history/transcript-identity';
 import { mergePendingUserMessageForDisplay } from '@/libs/openclaw-chat/model/input/optimistic-user-message';
 import {
   type ActiveTurnFooter,
@@ -1000,7 +1000,7 @@ export class JustDoChatElement extends LitElement {
       : persistedMessages;
     if (this.actionEligibilitySource !== this.forkEligibilityMessages) {
       this.actionEligibilitySource = this.forkEligibilityMessages;
-      this.actionEligibilityIds = planImplementationEntryIds(this.forkEligibilityMessages);
+      this.actionEligibilityIds = activeTranscriptEntryIds(this.forkEligibilityMessages);
     }
     const isStreaming = ctrl ? ctrl.state.chatSending : this.isStreaming;
     const lastSourceMessage = sourcePersistedMessages[sourcePersistedMessages.length - 1];
@@ -3278,7 +3278,7 @@ export class JustDoChatElement extends LitElement {
     if (item.kind === 'phase-boundary') {
       return html`
         <div class="phase-boundary" data-history-key=${item.key} role="separator">
-          <span>${item.label || i18nService.t('planModeImplementationDivider')}</span>
+          <span>${item.label}</span>
         </div>
       `;
     }

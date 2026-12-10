@@ -934,7 +934,7 @@ describe('ChromeExtensionChatController', () => {
               {
                 role: 'system',
                 content: '',
-                __openclaw: { kind: 'reset', planImplementation: true },
+                __openclaw: { kind: 'reset' },
               },
               {
                 role: 'custom',
