@@ -22,6 +22,9 @@ const INITIAL_STATE: AppUpdateState = {
   currentVersion: '',
 };
 
+const updateActionClassName =
+  'inline-flex min-w-0 items-center justify-center gap-1.5 px-3.5 py-2 text-center text-sm font-medium first:rounded-l-lg last:rounded-r-lg focus-visible:z-10';
+
 const statusKeyByPhase: Record<AppUpdateState['phase'], string> = {
   idle: 'appUpdateStatusIdle',
   checking: 'appUpdateStatusChecking',
@@ -168,6 +171,8 @@ const AppUpdateSection: React.FC = () => {
   const canDownload =
     state.phase === 'available' ||
     (state.phase === 'error' && state.errorCode === 'DOWNLOAD_FAILED');
+  const canInstall = state.phase === 'downloaded';
+  const showCheck = canCheck || isChecking || canInstall;
 
   const handleCheck = async () => {
     try {
@@ -254,7 +259,7 @@ const AppUpdateSection: React.FC = () => {
         <p className="mt-1 text-sm text-secondary">{i18nService.t('appUpdateDescription')}</p>
       </div>
       <div className="space-y-4 rounded-2xl border border-border/60 bg-surface-raised/40 p-5 shadow-subtle">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="flex min-w-0 items-center gap-3.5">
             <div
               className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${statusPresentation.iconClassName}`}
@@ -280,45 +285,41 @@ const AppUpdateSection: React.FC = () => {
               </div>
             </div>
           </div>
-          {canCheck && (
-            <button
-              type="button"
-              onClick={() => void handleCheck()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/25 bg-primary-muted px-3.5 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/15"
-            >
-              <ArrowPathIcon className="h-4 w-4" aria-hidden="true" />
-              {i18nService.t('appUpdateCheck')}
-            </button>
-          )}
-          {isChecking && (
-            <button
-              type="button"
-              disabled
-              className="inline-flex shrink-0 cursor-not-allowed items-center gap-1.5 rounded-lg border border-border px-3.5 py-2 text-sm font-medium text-secondary opacity-50"
-            >
-              <ArrowPathIcon className="h-4 w-4 animate-spin" aria-hidden="true" />
-              {i18nService.t('appUpdateChecking')}
-            </button>
-          )}
-          {canDownload && (
-            <button
-              type="button"
-              onClick={() => void handleDownload()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90"
-            >
-              <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
-              {i18nService.t('appUpdateDownload')}
-            </button>
-          )}
-          {state.phase === 'downloaded' && (
-            <button
-              type="button"
-              onClick={() => void handleInstall()}
-              className="inline-flex shrink-0 items-center rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90"
-            >
-              {i18nService.t('appUpdateRestartAndInstall')}
-            </button>
-          )}
+          <div className="ml-auto flex max-w-full empty:hidden">
+            {showCheck && (
+              <button
+                type="button"
+                onClick={() => void handleCheck()}
+                disabled={!canCheck}
+                className={`${updateActionClassName} border border-primary/25 bg-primary-muted text-primary transition-colors enabled:hover:bg-primary/15 disabled:cursor-not-allowed disabled:border-border disabled:bg-transparent disabled:text-secondary disabled:opacity-50`}
+              >
+                <ArrowPathIcon
+                  className={`h-4 w-4 shrink-0 ${isChecking ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {i18nService.t(isChecking ? 'appUpdateChecking' : 'appUpdateCheck')}
+              </button>
+            )}
+            {canDownload && (
+              <button
+                type="button"
+                onClick={() => void handleDownload()}
+                className={`${updateActionClassName} bg-primary text-white transition-opacity hover:opacity-90`}
+              >
+                <ArrowDownTrayIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {i18nService.t('appUpdateDownload')}
+              </button>
+            )}
+            {canInstall && (
+              <button
+                type="button"
+                onClick={() => void handleInstall()}
+                className={`${updateActionClassName} bg-primary text-white transition-opacity hover:opacity-90`}
+              >
+                {i18nService.t('appUpdateRestartAndInstall')}
+              </button>
+            )}
+          </div>
         </div>
 
         {state.phase === 'downloading' && typeof state.downloadPercent === 'number' && (

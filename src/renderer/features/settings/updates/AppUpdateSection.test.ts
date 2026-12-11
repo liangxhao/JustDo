@@ -103,6 +103,22 @@ describe('AppUpdateSection', () => {
     expect(await screen.findByText(/v2026\.9\.21/)).toBeTruthy();
   });
 
+  test('shows the disabled check action alongside install after downloading', async () => {
+    const state = { ...updateState('downloaded'), availableVersion: 'v2026.8.11' };
+    appUpdateMocks.getState.mockResolvedValue(state);
+    appUpdateMocks.quitAndInstall.mockResolvedValue({ success: true, state });
+    render(React.createElement(AppUpdateSection));
+
+    const installButton = await screen.findByRole('button', { name: 'appUpdateRestartAndInstall' });
+    const checkButton = screen.getByRole('button', { name: 'appUpdateCheck' });
+    expect(checkButton).toHaveProperty('disabled', true);
+
+    fireEvent.click(checkButton);
+    fireEvent.click(installButton);
+    expect(appUpdateMocks.check).not.toHaveBeenCalled();
+    expect(appUpdateMocks.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
   test('loads release history only after the user requests it', async () => {
     appUpdateMocks.getState.mockResolvedValue({
       ...updateState('available'),
