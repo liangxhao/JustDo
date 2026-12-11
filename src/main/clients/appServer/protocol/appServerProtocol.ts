@@ -109,10 +109,11 @@ export interface AppServerBinding {
 export interface AppServerConnectionContext {
   notify: AppServerNotify;
   isClosed: () => boolean;
+  getClientName?: () => string | undefined;
   /** Retire protocol admission synchronously after detached output failures. */
   fail?: (reason: Error) => void;
   request?: (
-    method: AppServerRequestMethod,
+    method: string,
     params: AppServerParams,
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ) => Promise<unknown>;

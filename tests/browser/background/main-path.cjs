@@ -85,7 +85,6 @@ exports.run = async function run({
     mainHost,
   );
   const controller = new implementation.EmbeddedBrowserGatewayBridge({
-    isEnabled: () => true,
     getDesktopSession: key =>
       key === desktopRun.sessionKey
         ? {

@@ -47,7 +47,6 @@ const stdioModule = nativeModule(
   'mcp-client-lifecycle',
   'OpenClawStdioClientTransport already started',
 );
-const chromeModule = nativeModule('chrome-mcp', 'async function ensureChromeMcpAvailable(');
 const chromeOptionsModule = nativeModule(
   'chrome-mcp-options',
   'function normalizeChromeMcpOptions(',
@@ -55,32 +54,86 @@ const chromeOptionsModule = nativeModule(
 const browserConfigModule = path.join(nativeDist, 'extensions', 'browser', 'browser-config.js');
 
 test.skipIf(
-  process.platform !== 'win32' || !chromeOptionsModule || !fs.existsSync(browserConfigModule),
+  process.platform !== 'win32' || !chromeOptionsModule || !fs.existsSync(browserConfigModule) ||
+    !fs.existsSync(electronPath),
 )(
-  'implicit user profiles in other modes resolve to the application launcher through the native browser resolver',
+  'implicit and upgraded user profiles launch the pinned Chrome MCP using the native argument set',
   () => {
-    const configs = [BrowserMode.Isolated, BrowserMode.Extension].map(mode =>
-      projectManagedOpenClawBrowserConfig(buildManagedOpenClawConnectivityConfig(mode)),
-    );
+    const configs = [
+      buildManagedOpenClawConnectivityConfig(BrowserMode.Isolated),
+      buildManagedOpenClawConnectivityConfig(BrowserMode.Extension),
+      {
+        browser: {
+          defaultProfile: 'user',
+          profiles: {
+            user: { driver: 'existing-session', attachOnly: true, mcpCommand: 'chrome-mcp.cmd' },
+          },
+        },
+      },
+    ].map(projectManagedOpenClawBrowserConfig);
     const script = `
       import assert from 'node:assert/strict';
+      import { spawn } from 'node:child_process';
+      import { once } from 'node:events';
+      import { realpathSync } from 'node:fs';
+      import { createInterface } from 'node:readline';
       import { resolveBrowserConfig, resolveProfile } from ${JSON.stringify(pathToFileURL(browserConfigModule).href)};
       import { ${exportAlias(chromeOptionsModule!, 'normalizeChromeMcpOptions')} as normalize } from ${JSON.stringify(pathToFileURL(path.join(nativeDist, chromeOptionsModule!)).href)};
+      const expectedEntry = ${JSON.stringify(path.join(runtimeRoot, 'node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js'))};
+      let options;
       for (const config of ${JSON.stringify(configs)}) {
         const resolved = resolveBrowserConfig(config.browser, config);
         const user = resolveProfile(resolved, 'user');
         assert.equal(resolved.defaultProfile, config.browser.defaultProfile);
         assert.equal(user.driver, 'existing-session');
-        assert.equal(normalize(user).command, 'chrome-mcp.cmd');
+        options = normalize(user);
+        assert.equal(options.command, process.execPath);
+        assert.equal(realpathSync(options.args[0]), realpathSync(expectedEntry));
+        assert.equal(options.env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS, '1');
+        assert.ok(options.args.includes('--autoConnect'));
+        assert.ok(!options.args.includes('--experimental-page-id-routing'));
       }
-      console.log('implicit-profiles-ok');`;
+      // MCP initialize checks the real command and CLI arguments without attaching to Chrome.
+      const child = spawn(options.command, options.args, {
+        env: { ...process.env, ...options.env }, windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const exited = once(child, 'exit');
+      const lines = createInterface({ input: child.stdout });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      const request = {
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05', capabilities: {},
+          clientInfo: { name: 'launcher-fixture', version: '1' },
+        },
+      };
+      try {
+        child.stdin.write(JSON.stringify(request) + '\\n');
+        const line = await Promise.race([
+          once(lines, 'line').then(([value]) => value),
+          exited.then(() => { throw new Error('Chrome MCP exited: ' + stderr); }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Chrome MCP handshake timed out')), 10000).unref()),
+        ]);
+        assert.equal(JSON.parse(line).result.serverInfo.name, 'chrome_devtools');
+      } finally {
+        lines.close();
+        child.stdin.end();
+        await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2000).unref())]);
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill();
+          await exited;
+        }
+      }
+      console.log('bundled-browser-handshake-ok');`;
     expect(
-      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      execFileSync(electronPath, ['--input-type=module', '-e', script], {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 30_000,
       }),
-    ).toContain('implicit-profiles-ok');
+    ).toContain('bundled-browser-handshake-ok');
   },
   35_000,
 );
@@ -156,31 +209,10 @@ test.skipIf(process.platform !== 'win32' || !stdioModule || !fs.existsSync(elect
   65_000,
 );
 
-test('Chrome launcher owns Node mode, pinned server, vision and child-window suppression', () => {
-  const source = buildElectronNodeShimScripts(
-    'C:\\App With Spaces\\electron.exe',
-    'C:\\User Data\\cowork\\bin',
-    undefined,
-    'C:\\Runtime With Spaces\\chrome-devtools-mcp.js',
-  ).chromeMcpCmd!;
-  expect(source).toContain('set ELECTRON_RUN_AS_NODE=1');
-  expect(source).toContain('CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1');
-  expect(source).toContain(
-    '--require "C:\\User Data\\cowork\\bin\\hide-child-process-windows.cjs"',
-  );
-  expect(source).toContain(
-    '"C:\\Runtime With Spaces\\chrome-devtools-mcp.js" --experimentalVision %*',
-  );
-});
-
 test.skipIf(
-  process.platform !== 'win32' ||
-    !stdioModule ||
-    !chromeModule ||
-    !chromeOptionsModule ||
-    !fs.existsSync(electronPath),
+  process.platform !== 'win32' || !stdioModule || !fs.existsSync(electronPath),
 )(
-  'native MCP and Chrome transports handshake and clean up with application shims after environment filtering',
+  'native MCP package transports handshake and clean up with application shims after environment filtering',
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'MCP launch 中文 '));
     onTestFinished(() => {
@@ -207,27 +239,15 @@ test.skipIf(
     fs.writeFileSync(server, serverSource);
     for (const name of ['npm', 'npx'])
       fs.writeFileSync(path.join(npmBin, `${name}-cli.js`), serverSource);
-    const shims = buildElectronNodeShimScripts(electronPath, root, npmBin, server);
+    const shims = buildElectronNodeShimScripts(electronPath, root, npmBin);
     fs.writeFileSync(path.join(root, 'node.cmd'), shims.nodeCmd);
     fs.writeFileSync(
       path.join(root, 'hide-child-process-windows.cjs'),
       buildWindowsChildProcessPreload(),
     );
-    fs.writeFileSync(path.join(root, 'chrome-mcp.cmd'), shims.chromeMcpCmd!);
-    const pinnedServer = path.join(
-      runtimeRoot,
-      'node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js',
-    );
-    expect(fs.existsSync(pinnedServer)).toBe(true);
-    fs.writeFileSync(
-      path.join(root, 'chrome-pinned.cmd'),
-      buildElectronNodeShimScripts(electronPath, root, undefined, pinnedServer).chromeMcpCmd!,
-    );
     for (const name of ['npm', 'npx'] as const)
       fs.writeFileSync(path.join(root, `${name}.cmd`), shims.packageCmd(name));
     const stdioUrl = pathToFileURL(path.join(nativeDist, stdioModule!)).href;
-    const chromeUrl = pathToFileURL(path.join(nativeDist, chromeModule!)).href;
-    const optionsUrl = pathToFileURL(path.join(nativeDist, chromeOptionsModule!)).href;
     const packageLaunches = ['npm', 'npx'].map(command =>
       projectMcpPackageRunner(
         { command, args: [], env: {} },
@@ -240,10 +260,6 @@ test.skipIf(
     );
     const script = `
         import { ${exportAlias(stdioModule!, 'OpenClawStdioClientTransport')} as Transport } from ${JSON.stringify(stdioUrl)};
-        import { ${exportAlias(chromeModule!, 'ensureChromeMcpAvailable')} as ensure,
-          ${exportAlias(chromeModule!, 'closeChromeMcpSession')} as close,
-          ${exportAlias(chromeModule!, 'getChromeMcpPid')} as pid } from ${JSON.stringify(chromeUrl)};
-        import { ${exportAlias(chromeOptionsModule!, 'normalizeChromeMcpOptions')} as normalize } from ${JSON.stringify(optionsUrl)};
         import assert from 'node:assert/strict';
         for (const launch of ${JSON.stringify(packageLaunches)}) {
           const transport = new Transport({...launch, stderr:'pipe'});
@@ -258,14 +274,6 @@ test.skipIf(
           assert.equal((await received).result.serverInfo.name, 'fixture');
           await transport.close();
         }
-        try {
-          await ensure('launcher-fixture', normalize({mcpCommand:'chrome-mcp.cmd'}));
-          assert.ok(pid('launcher-fixture'));
-        } finally { await close('launcher-fixture'); assert.equal(pid('launcher-fixture'), null); }
-        try {
-          await ensure('pinned-launcher-fixture', normalize({mcpCommand:'chrome-pinned.cmd'}));
-          assert.ok(pid('pinned-launcher-fixture'));
-        } finally { await close('pinned-launcher-fixture'); assert.equal(pid('pinned-launcher-fixture'), null); }
         console.log('handshake-and-cleanup-ok');`;
     const output = execFileSync(electronPath, ['--input-type=module', '-e', script], {
       env: {

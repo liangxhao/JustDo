@@ -16,7 +16,8 @@ export const PanelScopeError = Object.freeze({
 export const PANEL_SCOPE_TIMEOUT_MS = 10_000;
 const GLOBAL_MODE_KEY = 'sidePanelGlobalMode';
 const OPEN_GLOBAL_WINDOWS_KEY = 'sidePanelOpenGlobalWindows';
-const MODE_KEYS = [GLOBAL_MODE_KEY, OPEN_GLOBAL_WINDOWS_KEY, PANEL_SCOPE_PREFERENCE];
+const OPEN_CONTEXTUAL_TABS_KEY = 'sidePanelOpenContextualTabs';
+const MODE_KEYS = [GLOBAL_MODE_KEY, OPEN_GLOBAL_WINDOWS_KEY, OPEN_CONTEXTUAL_TABS_KEY, PANEL_SCOPE_PREFERENCE];
 const sidePanelPath = tabId => `${GLOBAL_SIDE_PANEL_PATH}?tabId=${tabId}`;
 const isTabId = tabId => Number.isSafeInteger(tabId) && tabId >= 0;
 
@@ -52,6 +53,7 @@ export function initializeTabSidePanel(chromeApi, {
 } = {}) {
   const globalSupported = supportsGlobalSidePanel(chromeApi);
   const openGlobalWindows = new Set();
+  const openContextualTabs = new Set();
   let globalMode = false;
   let preference;
   let followSwitch;
@@ -61,6 +63,7 @@ export function initializeTabSidePanel(chromeApi, {
       globalMode = saved[GLOBAL_MODE_KEY] === true;
       preference = saved[PANEL_SCOPE_PREFERENCE];
       for (const windowId of saved[OPEN_GLOBAL_WINDOWS_KEY] ?? []) openGlobalWindows.add(windowId);
+      for (const tabId of saved[OPEN_CONTEXTUAL_TABS_KEY] ?? []) openContextualTabs.add(tabId);
     }).catch(() => {}).finally(() => { modeLoaded = true; })
     : Promise.resolve();
   let scopeUpdates = ready;
@@ -89,38 +92,43 @@ export function initializeTabSidePanel(chromeApi, {
   chromeApi.tabs.onReplaced.addListener(tabId => {
     void updateScope(() => provision(tabId)).catch(() => {});
   });
-  // Chrome normally handles the toggle itself. A tab without options yet falls through here.
+  // Chrome skips activeTab when it handles the side-panel toggle itself.
+  // Open explicitly in the extension action gesture so Chrome grants the current tab.
   chromeApi.action.onClicked.addListener(tab => {
     if (!isTabId(tab.id)) return;
-    const activate = (useGlobal, globalOpen) => {
-      const operation = !useGlobal ? openTabSidePanel(chromeApi, tab.id, tab.windowId)
-        : globalOpen ? chromeApi.sidePanel.close({ windowId: tab.windowId })
-        : chromeApi.sidePanel.open({ windowId: tab.windowId });
+    const activate = (useGlobal, globalOpen, contextualOpen) => {
+      const operation = contextualOpen ? chromeApi.sidePanel.close({ tabId: tab.id })
+        : !useGlobal ? openTabSidePanel(chromeApi, tab.id, tab.windowId)
+          : globalOpen ? chromeApi.sidePanel.close({ windowId: tab.windowId })
+            : chromeApi.sidePanel.open({ windowId: tab.windowId });
       void operation.catch(() => {});
     };
     if (modeLoaded) {
-      activate(globalMode, openGlobalWindows.has(tab.windowId));
+      activate(globalMode, openGlobalWindows.has(tab.windowId), openContextualTabs.has(tab.id));
       return;
     }
     // The callback from Chrome preserves the click's user activation on worker startup.
     chromeApi.storage.session.get(MODE_KEYS, saved => {
       if (chromeApi.runtime.lastError) return;
-      activate(saved[GLOBAL_MODE_KEY] === true, saved[OPEN_GLOBAL_WINDOWS_KEY]?.includes(tab.windowId));
+      activate(saved[GLOBAL_MODE_KEY] === true, saved[OPEN_GLOBAL_WINDOWS_KEY]?.includes(tab.windowId),
+        saved[OPEN_CONTEXTUAL_TABS_KEY]?.includes(tab.id));
     });
   });
-  void chromeApi.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  void chromeApi.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
   if (!globalSupported) return () => false;
 
-  const saveOpenWindows = () => chromeApi.storage.session.set({ [OPEN_GLOBAL_WINDOWS_KEY]: [...openGlobalWindows] });
-  const updateGlobalVisibility = (windowId, open) => {
-    void whenReady(() => {
-      if (open) openGlobalWindows.add(windowId);
-      else openGlobalWindows.delete(windowId);
-      return saveOpenWindows();
+  const updateVisibility = (windowId, tabId, open) => {
+    void whenReady(async () => {
+      const openPanels = tabId === undefined ? openGlobalWindows : openContextualTabs;
+      const id = tabId === undefined ? windowId : tabId;
+      if (open) openPanels.add(id);
+      else if (!openPanels.delete(id)) return;
+      const key = tabId === undefined ? OPEN_GLOBAL_WINDOWS_KEY : OPEN_CONTEXTUAL_TABS_KEY;
+      return chromeApi.storage.session.set({ [key]: [...openPanels] });
     }).catch(() => {});
   };
   chromeApi.windows.onRemoved.addListener(windowId => {
-    updateGlobalVisibility(windowId, false);
+    updateVisibility(windowId, undefined, false);
     if (followSwitch?.windowId === windowId) finishFollowSwitch(followSwitch, { ok: false });
     void updateScope(async () => {
       await takeContinuation(windowId, null);
@@ -128,7 +136,7 @@ export function initializeTabSidePanel(chromeApi, {
     }).catch(() => {});
   });
   chromeApi.sidePanel.onOpened?.addListener(({ windowId, tabId }) => {
-    if (tabId === undefined) updateGlobalVisibility(windowId, true);
+    updateVisibility(windowId, tabId, true);
     const request = followSwitch;
     if (request && !request.opened && request.windowId === windowId && request.tabId === tabId) {
       request.opened = true;
@@ -140,7 +148,7 @@ export function initializeTabSidePanel(chromeApi, {
     void updateScope(() => applyPreferredScope()).catch(() => {});
   });
   chromeApi.sidePanel.onClosed?.addListener(({ windowId, tabId }) => {
-    if (tabId === undefined) updateGlobalVisibility(windowId, false);
+    updateVisibility(windowId, tabId, false);
     void updateScope(() => applyPreferredScope(tabId)).catch(() => {});
   });
 

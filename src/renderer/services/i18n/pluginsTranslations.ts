@@ -140,7 +140,7 @@ export const pluginsTranslations = {
     extensionManagedModelAdapter: '应用基础组件，模型、图像和语音服务由设置管理',
     extensionManagedCodeMode: '由设置 → 运行参数中的 Code Mode 开关控制使用',
     extensionManagedDecisionModels: '由设置 → 模型 → 决策模型管理',
-    extensionManagedBrowser: '由设置 → 浏览器中的浏览器选择管理',
+    extensionManagedBrowser: '浏览器工具由应用管理',
     extensionManagedComputer: '由设置 → 电脑操控管理',
     extensionManagedSandbox: '由任务执行模式和沙箱设置管理',
     extensionManagedExternalAgents: '应用基础组件，外部助手连接和权限由设置管理',
@@ -603,7 +603,7 @@ export const pluginsTranslations = {
       'Core application component; model, image and speech services are managed in Settings',
     extensionManagedCodeMode: 'Usage is controlled by Code Mode in Settings → Runtime',
     extensionManagedDecisionModels: 'Managed in Settings → Models → Decision models',
-    extensionManagedBrowser: 'Managed by the browser selection in Settings → Browser',
+    extensionManagedBrowser: 'The browser tool is managed by the application',
     extensionManagedComputer: 'Managed in Settings → Computer control',
     extensionManagedSandbox: 'Managed by the task execution mode and sandbox settings',
     extensionManagedExternalAgents:

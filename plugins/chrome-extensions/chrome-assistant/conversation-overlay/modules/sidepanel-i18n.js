@@ -147,7 +147,7 @@ const translations = {
     pageContext: 'Page context',
     includePage: 'Include page context',
     includePageHint:
-      'Include page context (active page title, URL, visible text, and selected text)',
+      'Include the page title and URL, plus visible and selected text when Chrome allows access.',
     permission: 'Permission mode',
     ask: 'Ask for approval',
     auto: 'Smart approval',
@@ -340,7 +340,7 @@ const translations = {
     addActions: '添加',
     pageContext: '页面上下文',
     includePage: '包含页面上下文',
-    includePageHint: '包含页面上下文（当前页标题、网址、可见正文及选中文字）',
+    includePageHint: '附带当前页标题和网址。Chrome 允许读取页面时，还会附带可见正文和选中文字。',
     permission: '权限模式',
     ask: '询问批准',
     auto: '智能批准',

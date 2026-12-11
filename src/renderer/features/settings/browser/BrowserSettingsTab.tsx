@@ -8,18 +8,12 @@ import {
   FolderOpenIcon,
   GlobeAltIcon,
   PuzzlePieceIcon,
-  ShieldCheckIcon,
-  UserCircleIcon,
   WindowIcon,
 } from '@heroicons/react/24/outline';
 import {
   type BrowserConnectionStatus,
-  type BrowserConnectionTestResult,
-  BrowserMode,
-  type BrowserMode as BrowserModeValue,
   BrowserSearchEngine,
   type BrowserSearchEngine as BrowserSearchEngineValue,
-  normalizeBrowserMode,
   normalizeBrowserSearchEngine,
 } from '@shared/browser/browser';
 import {
@@ -33,12 +27,8 @@ import {
   normalizeBrowserTabLimit,
 } from '@shared/browser/browserTabLimit';
 import { ProxyMode, type ProxySettings } from '@shared/network/proxy';
-import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-import {
-  browserConnectionVerificationReducer,
-  initialBrowserConnectionVerificationState,
-} from '@/features/settings/browser/browserConnectionVerification';
 import BrowserDownloadsPage from '@/features/settings/browser/BrowserDownloadsPage';
 import BrowserHistoryPage from '@/features/settings/browser/BrowserHistoryPage';
 import WebpageEmbedSettingsRow from '@/features/settings/browser/WebpageEmbedSettingsRow';
@@ -65,39 +55,12 @@ const BrowserSelect: React.FC<React.SelectHTMLAttributes<HTMLSelectElement>> = (
   </div>
 );
 
-// The extension reconnects with exponential backoff capped at 30 seconds. Keep
-// both automatic and manual probes alive through that longest normal reconnect.
-const EXTENSION_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 16_000] as const;
-const waitForExtensionRetry = (delayMs: number): Promise<void> =>
-  new Promise(resolve => setTimeout(resolve, delayMs));
-
-const isTransientExtensionTestFailure = (result: BrowserConnectionTestResult): boolean =>
-  !result.success &&
-  (result.errorCode === 'gateway-unavailable' || result.errorCode === 'extension-not-connected');
-
-export const extensionConnectionErrorMessage = (result: BrowserConnectionTestResult): string => {
-  const key =
-    result.errorCode === 'gateway-unavailable'
-      ? 'chromeExtensionRelayUnavailable'
-      : result.errorCode === 'extension-not-connected'
-        ? 'chromeExtensionNotConnected'
-        : result.errorCode === 'permission-timeout'
-          ? 'browserPermissionTimeout'
-          : 'browserConnectionFailed';
-  return i18nService.t(key);
-};
-
 type StepProps = {
   number: number;
   complete: boolean;
   title: string;
   description: React.ReactNode;
   action?: React.ReactNode;
-  feedback?: React.ReactNode;
-};
-
-type BrowserModeApplyState = {
-  phase: 'applying' | 'restarting' | 'complete';
 };
 
 const SetupStep: React.FC<StepProps> = ({
@@ -106,7 +69,6 @@ const SetupStep: React.FC<StepProps> = ({
   title,
   description,
   action,
-  feedback,
 }) => (
   <div className="flex items-start gap-3 py-3">
     <span
@@ -127,10 +89,103 @@ const SetupStep: React.FC<StepProps> = ({
           <div className="min-w-0 shrink-0 sm:max-w-[58%] sm:self-center">{action}</div>
         ) : null}
       </div>
-      {feedback ? <div className="mt-2">{feedback}</div> : null}
     </div>
   </div>
 );
+
+type ChromeConnectionRowProps = React.PropsWithChildren<{
+  title: string;
+  recommended?: boolean;
+  testLabel: string;
+  onTest: () => Promise<void>;
+  disabled?: boolean;
+  testing: boolean;
+  waiting?: string;
+  verified: string | false;
+  error: string | null;
+}>;
+
+const ChromeConnectionRow: React.FC<ChromeConnectionRowProps> = ({
+  title,
+  recommended,
+  testLabel,
+  onTest,
+  disabled,
+  testing,
+  waiting,
+  verified,
+  error,
+  children,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = React.useId();
+  return (
+    <div role="group" aria-label={title}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2.5">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-w-0 flex-auto items-center gap-2 rounded-md py-1.5 text-left text-[13px] font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
+        >
+          <ChevronDownIcon
+            className={`h-4 w-4 shrink-0 text-secondary transition-transform ${expanded ? '' : '-rotate-90'}`}
+            aria-hidden="true"
+          />
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>{title}</span>
+            {recommended && (
+              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+                {i18nService.t('chromeExtensionRecommended')}
+              </span>
+            )}
+          </span>
+        </button>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <span role="status" className="inline-flex items-center gap-1 text-xs text-primary empty:hidden">
+            {verified && (
+              <>
+                <CheckCircleIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {verified}
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            aria-label={testLabel}
+            title={testLabel}
+            aria-busy={testing}
+            disabled={disabled || testing}
+            onClick={() => void onTest()}
+            className={actionButtonClassName}
+          >
+            <ArrowPathIcon className={`h-3.5 w-3.5 ${testing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {i18nService.t('testConnection')}
+          </button>
+        </div>
+      </div>
+      {testing && waiting && <p className="pb-3 text-xs leading-5 text-secondary" role="status">{waiting}</p>}
+      {error && (
+        <p className="flex items-start gap-1.5 pb-3 text-xs leading-5 text-destructive" role="alert">
+          <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          {error}
+        </p>
+      )}
+      <div id={detailsId} hidden={!expanded} className="space-y-3 pb-3 sm:pl-6">
+        {children}
+      </div>
+    </div>
+  );
+};
+
+const chromeCopyErrors = {
+  openExtensionManagement: 'chromeExtensionOpenPageFailed',
+  openRemoteDebugging: 'browserOpenSetupFailed',
+  copyExtensionPairing: 'chromeExtensionPairingFailed',
+} as const;
+
+type ChromeCopyAction = keyof typeof chromeCopyErrors;
 
 const EXTENSIONS_BUTTON_PLACEHOLDER = '{extensionsButton}';
 
@@ -174,12 +229,10 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
   saveSucceeded = false,
 }) => {
   const [page, setPage] = useState<'main' | 'history' | 'downloads'>(initialPage ?? 'main');
-  const [browserMode, setBrowserMode] = useState<BrowserModeValue>(() =>
-    normalizeBrowserMode(configService.getConfig().browserMode),
+  const [embeddedBrowserEnabled, setEmbeddedBrowserEnabled] = useState(
+    () => configService.getConfig().browserDefaultTarget !== BrowserLinkTarget.Chrome,
   );
-  const lastChromeModeRef = useRef<BrowserModeValue>(
-    browserMode === BrowserMode.Embedded ? BrowserMode.Isolated : browserMode,
-  );
+  const [savingEmbeddedBrowser, setSavingEmbeddedBrowser] = useState(false);
   const [searchEngine, setSearchEngine] = useState<BrowserSearchEngineValue>(() =>
     normalizeBrowserSearchEngine(configService.getConfig().browserSearchEngine),
   );
@@ -207,54 +260,19 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
   const [status, setStatus] = useState<BrowserConnectionStatus | null>(null);
   const [bundledExtensionVersion, setBundledExtensionVersion] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyAction, setBusyAction] = useState<
-    'open' | 'test' | 'extension-page' | 'extension-folder' | 'pair' | null
-  >(null);
+  const [chromeClipboard, setChromeClipboard] = useState<ChromeCopyAction | 'copying' | null>(null);
+  const [openingExtensionFolder, setOpeningExtensionFolder] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [remoteDebuggingUrlCopied, setRemoteDebuggingUrlCopied] = useState(false);
-  const [extensionPageUrlCopied, setExtensionPageUrlCopied] = useState(false);
-  const [connectionVerification, dispatchConnectionVerification] = useReducer(
-    browserConnectionVerificationReducer,
-    initialBrowserConnectionVerificationState,
-  );
-  const [extensionPairingCopied, setExtensionPairingCopied] = useState(false);
-  const [userConnectionTestError, setUserConnectionTestError] = useState<string | null>(null);
+  const [testingCdp, setTestingCdp] = useState(false);
+  const [cdpConnectionVerified, setCdpConnectionVerified] = useState(false);
+  const [extensionConnectionVerified, setExtensionConnectionVerified] = useState(false);
+  const [cdpConnectionTestError, setCdpConnectionTestError] = useState<string | null>(null);
   const [extensionConnectionTestError, setExtensionConnectionTestError] = useState<string | null>(
     null,
   );
-  const [extensionTestKind, setExtensionTestKind] = useState<'automatic' | 'manual' | null>(null);
-  const [extensionProbeInFlight, setExtensionProbeInFlight] = useState(false);
-  const [savingMode, setSavingMode] = useState(false);
-  const [modeApplyState, setModeApplyState] = useState<BrowserModeApplyState | null>(null);
-  const [modeSwitchWarning, setModeSwitchWarning] = useState<string | null>(null);
+  const [testingExtension, setTestingExtension] = useState(false);
   const refreshRequestIdRef = useRef(0);
-  const extensionTestRequestIdRef = useRef(0);
   const statusRef = useRef<BrowserConnectionStatus | null>(null);
-  const savingModeRef = useRef(false);
-  const modeApplyCompletionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    const subscribe = window.electron.openclaw?.engine.onProgress;
-    if (typeof subscribe !== 'function') return;
-    return subscribe(engineStatus => {
-      if (!savingModeRef.current) return;
-      if (engineStatus.phase === 'starting' || engineStatus.phase === 'ready') {
-        setModeApplyState({
-          phase: 'restarting',
-        });
-      }
-    });
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (modeApplyCompletionTimerRef.current) {
-        clearTimeout(modeApplyCompletionTimerRef.current);
-      }
-    },
-    [],
-  );
-
   const refresh = useCallback(async () => {
     const requestId = ++refreshRequestIdRef.current;
     setLoading(true);
@@ -274,14 +292,14 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
         (typeof previousStatus?.activePort === 'number' &&
           previousStatus.activePort !== result.status.activePort)
       ) {
-        dispatchConnectionVerification({ type: 'set-user', verified: false });
+        setCdpConnectionVerified(false);
       }
     } catch (refreshError) {
       if (requestId !== refreshRequestIdRef.current) return;
       statusRef.current = null;
       setStatus(null);
-      dispatchConnectionVerification({ type: 'set-user', verified: false });
-      setUserConnectionTestError(null);
+      setCdpConnectionVerified(false);
+      setCdpConnectionTestError(null);
       setError(
         refreshError instanceof Error ? refreshError.message : i18nService.t('browserStatusFailed'),
       );
@@ -293,79 +311,26 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
   }, []);
 
   useEffect(() => {
-    setRemoteDebuggingUrlCopied(false);
-    dispatchConnectionVerification({ type: 'set-user', verified: false });
-    setUserConnectionTestError(null);
-    if (browserMode !== BrowserMode.Extension) {
-      dispatchConnectionVerification({ type: 'set-extension', verified: false });
-      setExtensionConnectionTestError(null);
-      setExtensionPairingCopied(false);
-    }
     void refresh();
     return () => {
       refreshRequestIdRef.current += 1;
     };
-  }, [browserMode, refresh]);
+  }, [refresh]);
 
-  const selectBrowserMode = async (mode: BrowserModeValue) => {
-    if (mode === browserMode || savingMode || busyAction !== null) return;
-    const previousMode = browserMode;
-    if (modeApplyCompletionTimerRef.current) {
-      clearTimeout(modeApplyCompletionTimerRef.current);
-      modeApplyCompletionTimerRef.current = null;
-    }
-    setSavingMode(true);
+  const toggleEmbeddedBrowser = async () => {
+    if (savingEmbeddedBrowser) return;
+    const enabled = !embeddedBrowserEnabled;
+    setSavingEmbeddedBrowser(true);
     setError(null);
-    setModeSwitchWarning(null);
     try {
-      const availability = await window.electron.browser.canSetMode();
-      if (!availability.success) {
-        throw new Error(i18nService.t('browserModeChangeFailed'));
-      }
-      if (!availability.canSwitch) {
-        setModeSwitchWarning(i18nService.t('browserModeActiveSessionWarning'));
-        return;
-      }
-
-      savingModeRef.current = true;
-      setModeApplyState({ phase: 'applying' });
-      // Render the selected setup flow as soon as Main confirms there is no
-      // active session, while durable config and Gateway apply in background.
-      setBrowserMode(mode);
-      const result = await window.electron.browser.setMode(mode);
-      if (result.errorCode === 'active-session') {
-        setBrowserMode(result.mode ?? previousMode);
-        setModeApplyState(null);
-        setModeSwitchWarning(i18nService.t('browserModeActiveSessionWarning'));
-        return;
-      }
-      if (!result.success || !result.mode) {
-        throw new Error(i18nService.t('browserModeChangeFailed'));
-      }
-      setBrowserMode(result.mode);
-      if (result.mode !== BrowserMode.Embedded) {
-        lastChromeModeRef.current = result.mode;
-      }
-      await configService.reloadFromStore();
-      setModeApplyState({ phase: 'complete' });
-      modeApplyCompletionTimerRef.current = setTimeout(() => {
-        modeApplyCompletionTimerRef.current = null;
-        setModeApplyState(null);
-      }, 2_500);
-    } catch (modeError) {
-      try {
-        await configService.reloadFromStore();
-        setBrowserMode(normalizeBrowserMode(configService.getConfig().browserMode));
-      } catch {
-        setBrowserMode(previousMode);
-      }
-      setModeApplyState(null);
-      setError(
-        modeError instanceof Error ? modeError.message : i18nService.t('browserModeChangeFailed'),
-      );
+      await configService.updateConfig({
+        browserDefaultTarget: enabled ? BrowserLinkTarget.Embedded : BrowserLinkTarget.Chrome,
+      });
+      setEmbeddedBrowserEnabled(enabled);
+    } catch {
+      setError(i18nService.t('browserEmbeddedControlSaveFailed'));
     } finally {
-      savingModeRef.current = false;
-      setSavingMode(false);
+      setSavingEmbeddedBrowser(false);
     }
   };
 
@@ -456,145 +421,75 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
     }
   };
 
-  const openRemoteDebugging = async () => {
-    setBusyAction('open');
+  const copyChromeSetup = async (action: ChromeCopyAction) => {
+    setChromeClipboard('copying');
     setError(null);
-    setUserConnectionTestError(null);
+    if (action === 'openRemoteDebugging') setCdpConnectionTestError(null);
     try {
-      const result = await window.electron.chrome.openRemoteDebugging();
-      if (!result.success) throw new Error(i18nService.t('browserOpenSetupFailed'));
-      setRemoteDebuggingUrlCopied(true);
+      const result = await window.electron.chrome[action]();
+      if (!result.success) throw new Error(result.error);
+      setChromeClipboard(action);
     } catch {
-      setError(i18nService.t('browserOpenSetupFailed'));
-    } finally {
-      setBusyAction(null);
+      setChromeClipboard(null);
+      setError(i18nService.t(chromeCopyErrors[action]));
     }
   };
 
-  const testConnection = async () => {
-    setBusyAction('test');
+  const testCdpConnection = async () => {
+    setTestingCdp(true);
     setError(null);
-    setUserConnectionTestError(null);
-    dispatchConnectionVerification({ type: 'set-user', verified: false });
+    setCdpConnectionTestError(null);
+    setCdpConnectionVerified(false);
     try {
       const result = await window.electron.browser.testConnection();
       if (result.success) {
-        dispatchConnectionVerification({ type: 'set-user', verified: true });
+        setCdpConnectionVerified(true);
       } else if (result.errorCode === 'permission-timeout') {
-        setUserConnectionTestError(i18nService.t('browserPermissionTimeout'));
-      } else if (result.errorCode === 'gateway-unavailable') {
-        setUserConnectionTestError(i18nService.t('browserGatewayUnavailable'));
-      } else if (result.errorCode === 'browser-not-running') {
-        setUserConnectionTestError(i18nService.t('browserStatusNotReady'));
+        setCdpConnectionTestError(i18nService.t('browserPermissionTimeout'));
       } else {
-        setUserConnectionTestError(i18nService.t('browserConnectionFailed'));
+        setCdpConnectionTestError(i18nService.t('browserConnectionFailed'));
       }
     } catch {
-      setUserConnectionTestError(i18nService.t('browserConnectionFailed'));
+      setCdpConnectionTestError(i18nService.t('browserConnectionFailed'));
     } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const openExtensionManagement = async () => {
-    setBusyAction('extension-page');
-    setError(null);
-    try {
-      const result = await window.electron.chrome.openExtensionManagement();
-      if (!result.success) throw new Error(i18nService.t('chromeExtensionOpenPageFailed'));
-      setExtensionPageUrlCopied(true);
-    } catch {
-      setError(i18nService.t('chromeExtensionOpenPageFailed'));
-    } finally {
-      setBusyAction(null);
+      setTestingCdp(false);
     }
   };
 
   const revealExtension = async () => {
-    setBusyAction('extension-folder');
+    setOpeningExtensionFolder(true);
     setError(null);
     try {
       const result = await window.electron.chrome.revealExtension();
-      if (!result.success) throw new Error(i18nService.t('chromeExtensionRevealFailed'));
+      if (!result.success) throw new Error(result.error);
     } catch {
       setError(i18nService.t('chromeExtensionRevealFailed'));
     } finally {
-      setBusyAction(null);
+      setOpeningExtensionFolder(false);
     }
   };
 
-  const copyExtensionPairing = async () => {
-    setBusyAction('pair');
-    setError(null);
-    try {
-      const result = await window.electron.chrome.copyExtensionPairing();
-      if (!result.success) throw new Error(i18nService.t('chromeExtensionPairingFailed'));
-      setExtensionPairingCopied(true);
-    } catch {
-      setError(i18nService.t('chromeExtensionPairingFailed'));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const testExtensionConnection = useCallback(async (kind: 'automatic' | 'manual' = 'manual') => {
-    const requestId = ++extensionTestRequestIdRef.current;
-    setExtensionTestKind(kind);
-    setError(null);
+  const testExtensionConnection = async () => {
+    setTestingExtension(true);
     setExtensionConnectionTestError(null);
-    dispatchConnectionVerification({ type: 'set-extension', verified: false });
+    setExtensionConnectionVerified(false);
     try {
-      // A manual test takes over from the automatic probe, but it must keep
-      // waiting through Chrome's normal extension reconnect backoff instead
-      // of turning that handoff into an immediate false failure.
-      const retryDelays = EXTENSION_RETRY_DELAYS_MS;
-      for (let attempt = 0; ; attempt += 1) {
-        if (requestId !== extensionTestRequestIdRef.current) return;
-        setExtensionProbeInFlight(true);
-        let result: BrowserConnectionTestResult;
-        try {
-          result = await window.electron.chrome.testExtensionConnection();
-        } finally {
-          if (requestId === extensionTestRequestIdRef.current) {
-            setExtensionProbeInFlight(false);
-          }
-        }
-        if (requestId !== extensionTestRequestIdRef.current) return;
-        if (result.success) {
-          dispatchConnectionVerification({ type: 'set-extension', verified: true });
-          return;
-        }
-        const retryDelay = retryDelays[attempt];
-        if (retryDelay === undefined || !isTransientExtensionTestFailure(result)) {
-          setExtensionConnectionTestError(extensionConnectionErrorMessage(result));
-          return;
-        }
-        await waitForExtensionRetry(retryDelay);
+      const result = await window.electron.chrome.testExtensionConnection();
+      if (result.success) {
+        setExtensionConnectionVerified(true);
+      } else {
+        setExtensionConnectionTestError(i18nService.t(
+          result.errorCode === 'extension-not-connected'
+            ? 'chromeExtensionNotConnected'
+            : 'browserConnectionFailed',
+        ));
       }
     } catch {
-      if (requestId !== extensionTestRequestIdRef.current) return;
       setExtensionConnectionTestError(i18nService.t('chromeExtensionRelayUnavailable'));
     } finally {
-      if (requestId === extensionTestRequestIdRef.current) {
-        setExtensionTestKind(null);
-      }
+      setTestingExtension(false);
     }
-  }, []);
-
-  useEffect(() => {
-    if (browserMode !== BrowserMode.Extension || savingMode) {
-      extensionTestRequestIdRef.current += 1;
-      setExtensionTestKind(null);
-      setExtensionProbeInFlight(false);
-      return;
-    }
-    void testExtensionConnection('automatic');
-    return () => {
-      extensionTestRequestIdRef.current += 1;
-    };
-  }, [browserMode, savingMode, testExtensionConnection]);
-
-  const chromeMode = browserMode === BrowserMode.Embedded ? lastChromeModeRef.current : browserMode;
+  };
 
   const statusLabel = status?.endpointReachable
     ? i18nService.t('browserStatusReady')
@@ -632,18 +527,58 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
         </div>
       ) : null}
 
+      <section className="overflow-hidden rounded-xl border border-border bg-surface">
+        <div className="flex items-center justify-between gap-3 bg-surface-raised px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <h3
+              id="browser-embedded-control-title"
+              className="flex items-center gap-2 text-sm font-semibold text-foreground"
+            >
+              <GlobeAltIcon className="h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
+              {i18nService.t('browserEmbeddedControlTitle')}
+            </h3>
+            <p
+              id="browser-embedded-control-description"
+              className="mt-0.5 text-xs leading-5 text-secondary"
+            >
+              {i18nService.t('browserEmbeddedControlDescription')}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-labelledby="browser-embedded-control-title"
+            aria-describedby="browser-embedded-control-description"
+            aria-checked={embeddedBrowserEnabled}
+            aria-busy={savingEmbeddedBrowser}
+            disabled={savingEmbeddedBrowser}
+            onClick={() => void toggleEmbeddedBrowser()}
+            className={`flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50 ${
+              embeddedBrowserEnabled ? 'bg-primary' : 'bg-border'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                embeddedBrowserEnabled ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
       <section
-        aria-labelledby="chrome-extension-title"
+        aria-labelledby="chrome-extension-install-title"
         className="overflow-hidden rounded-xl border border-border bg-surface"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface-raised px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3
-              id="chrome-extension-title"
+              id="chrome-extension-install-title"
               className="flex items-center gap-2 text-sm font-semibold text-foreground"
             >
-              <PuzzlePieceIcon className="h-4 w-4 text-secondary" aria-hidden="true" />
-              {i18nService.t('chromeExtensionSectionTitle')}
+              <PuzzlePieceIcon className="h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
+              {i18nService.t('chromeExtensionInstallTitle')}
             </h3>
             <span
               title={i18nService.t('chromeExtensionVersionHint')}
@@ -656,32 +591,36 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => void openExtensionManagement()}
-              disabled={savingMode || busyAction !== null || status?.chromeFound !== true}
+              onClick={() => void copyChromeSetup('openExtensionManagement')}
+              disabled={chromeClipboard === 'copying'}
               className={actionButtonClassName}
             >
-              <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+              <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" aria-hidden="true" />
               {i18nService.t('chromeExtensionOpenPage')}
             </button>
             <button
               type="button"
               onClick={() => void revealExtension()}
-              disabled={savingMode || busyAction !== null}
+              disabled={openingExtensionFolder}
               className={actionButtonClassName}
             >
-              <FolderOpenIcon className="h-3.5 w-3.5" />
+              <FolderOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
               {i18nService.t('chromeExtensionRevealFolder')}
             </button>
           </div>
         </div>
-        <div className="px-4 py-3">
-          <p className="text-xs leading-5 text-secondary">
-            {i18nService.t('chromeExtensionSectionDescription')}
-          </p>
-          <p className="mt-2 text-xs leading-5 text-secondary">
-            {i18nService.t('chromeExtensionUpdateHint')}
-          </p>
-          <details className="group/install mt-2 text-xs text-secondary">
+        <div className="space-y-1.5 px-4 py-3 text-xs leading-5 text-secondary">
+          {chromeClipboard === 'openExtensionManagement' ? (
+            <p role="status" className="text-primary">
+              {i18nService.t('chromeExtensionPageCopied')}{' '}
+              <code className="select-all rounded bg-surface-raised px-1.5 py-0.5">
+                chrome://extensions
+              </code>
+            </p>
+          ) : null}
+          <p>{i18nService.t('chromeExtensionChatDescription')}</p>
+          <p>{i18nService.t('chromeExtensionUpdateHint')}</p>
+          <details className="group/install">
             <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded py-1 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 [&::-webkit-details-marker]:hidden">
               <ChevronDownIcon
                 className="h-3.5 w-3.5 -rotate-90 transition-transform group-open/install:rotate-0"
@@ -693,367 +632,183 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
               <ExtensionInstallDescription />
             </p>
           </details>
-          {extensionPageUrlCopied ? (
-            <p className="mt-2 text-xs leading-5 text-secondary">
-              {i18nService.t('chromeExtensionPageCopied')}{' '}
-              <code className="select-all rounded bg-surface-raised px-1.5 py-0.5">
-                chrome://extensions
-              </code>
-            </p>
-          ) : null}
         </div>
       </section>
 
-      <section className="overflow-hidden rounded-xl border border-border bg-surface">
-        <div className="bg-surface-raised px-4 py-3">
-          <div className="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-3">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-primary">
-              <ShieldCheckIcon className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <label
-                htmlFor="browser-mode"
-                className="block truncate text-sm font-semibold leading-5 text-foreground"
-              >
-                {i18nService.t('browserModeTitle')}
-              </label>
-              <p
-                role={modeApplyState ? 'status' : undefined}
-                aria-live={modeApplyState ? 'polite' : undefined}
-                className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-[11px] leading-4 text-secondary"
-              >
-                {modeApplyState ? (
-                  modeApplyState.phase === 'complete' ? (
-                    <CheckCircleIcon
-                      className="h-3.5 w-3.5 shrink-0 text-primary"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <span
-                      className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-primary/25 border-t-primary"
-                      aria-hidden="true"
-                    />
-                  )
-                ) : null}
-                <span className="min-w-0 truncate">
-                  {modeApplyState?.phase === 'complete'
-                    ? i18nService.t('browserModeChangeComplete')
-                    : modeApplyState?.phase === 'restarting'
-                      ? i18nService.t('browserModeGatewayRestarting')
-                      : modeApplyState
-                        ? i18nService.t('browserModeApplying')
-                        : i18nService.t('browserModeDescription')}
-                </span>
+      <section
+        aria-labelledby="chrome-connections-title"
+        className="overflow-hidden rounded-xl border border-border bg-surface"
+      >
+        <div className="border-b border-border bg-surface-raised px-4 py-3">
+          <h3
+            id="chrome-connections-title"
+            className="flex items-center gap-2 text-sm font-semibold text-foreground"
+          >
+            <WindowIcon className="h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
+            {i18nService.t('browserChromeConnectionsTitle')}
+          </h3>
+          <p className="mt-0.5 text-xs leading-5 text-secondary">
+            {i18nService.t('browserChromeConnectionsDescription')}
+          </p>
+        </div>
+        <div className="divide-y divide-border/60 px-4">
+          <ChromeConnectionRow
+            title={i18nService.t('chromeExtensionSectionTitle')}
+            recommended
+            testLabel={i18nService.t('chromeExtensionTestConnection')}
+            onTest={testExtensionConnection}
+            testing={testingExtension}
+            verified={extensionConnectionVerified && i18nService.t('chromeExtensionConnected')}
+            error={extensionConnectionTestError}
+          >
+            <p className="text-xs leading-5 text-secondary">
+              {i18nService.t('chromeExtensionSectionDescription')}
+            </p>
+            <p className="text-xs leading-5 text-secondary">
+              {i18nService.t('browserSidebarUsesChrome')}
+            </p>
+            <div className="border-t border-border/60 pt-3">
+              <h4 className="text-[13px] font-semibold text-foreground">
+                {i18nService.t('chromeExtensionStepPairTitle')}
+              </h4>
+              <p className="mt-1 whitespace-pre-line text-xs leading-5 text-secondary">
+                {i18nService.t('chromeExtensionStepPairDescription')}
               </p>
             </div>
-            <BrowserSelect
-              id="browser-mode"
-              value={browserMode}
-              onChange={event => void selectBrowserMode(normalizeBrowserMode(event.target.value))}
-              disabled={savingMode || busyAction !== null}
-              aria-busy={savingMode}
-            >
-              <option value={BrowserMode.Embedded}>
-                {i18nService.t('browserModeEmbeddedGroupTitle')}
-              </option>
-              <option value={chromeMode}>{i18nService.t('browserModeChromeGroupTitle')}</option>
-            </BrowserSelect>
-          </div>
-        </div>
-        {browserMode !== BrowserMode.Embedded ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 px-4 py-3">
-            <span className="text-xs font-medium text-secondary">
-              {i18nService.t('browserChromeConnectionTitle')}
-            </span>
-            <div
-              role="radiogroup"
-              aria-label={i18nService.t('browserChromeConnectionTitle')}
-              aria-busy={savingMode}
-              className="flex flex-wrap gap-1 rounded-lg bg-surface-raised p-1"
-            >
-              {[
-                {
-                  mode: BrowserMode.Isolated,
-                  label: 'browserModeIsolatedOption',
-                  title: 'browserModeIsolatedTitle',
-                },
-                {
-                  mode: BrowserMode.User,
-                  label: 'browserModeUserOption',
-                  title: 'browserModeUserTitle',
-                },
-                {
-                  mode: BrowserMode.Extension,
-                  label: 'browserModeExtensionOption',
-                  title: 'browserModeExtensionTitle',
-                },
-              ].map(option => (
-                <button
-                  key={option.mode}
-                  type="button"
-                  role="radio"
-                  aria-label={i18nService.t(option.title)}
-                  aria-checked={browserMode === option.mode}
-                  disabled={savingMode || busyAction !== null}
-                  onClick={() => void selectBrowserMode(option.mode)}
-                  className={[
-                    'rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 disabled:cursor-not-allowed disabled:opacity-60',
-                    browserMode === option.mode
-                      ? 'bg-surface text-primary shadow-sm'
-                      : 'text-secondary hover:bg-surface/60 hover:text-foreground',
-                  ].join(' ')}
-                >
-                  {i18nService.t(option.label)}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {modeSwitchWarning ? (
-          <div
-            role="alert"
-            className="mx-4 mb-4 flex items-start gap-2.5 rounded-2xl border border-warning/30 bg-warning/[0.07] px-4 py-3.5 text-sm leading-5 text-foreground shadow-sm"
-          >
-            <ExclamationTriangleIcon className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
-            <span className="min-w-0 flex-1">{modeSwitchWarning}</span>
-          </div>
-        ) : null}
-
-        <div className="space-y-3 border-t border-border/60 px-4 py-3">
-          {browserMode === BrowserMode.Isolated ? (
-            <div className="flex items-start gap-2 text-xs leading-5 text-secondary">
-              <span className="pt-0.5 text-primary">
-                <ShieldCheckIcon className="h-4 w-4" aria-hidden="true" />
-              </span>
-              <div>
-                <p className="font-semibold">{i18nService.t('browserModeIsolatedActive')}</p>
-                <p className="mt-1 text-xs text-secondary">
-                  {i18nService.t('browserModeIsolatedNetworkNotice')}
-                </p>
-              </div>
-            </div>
-          ) : browserMode === BrowserMode.User ? (
-            <>
-              <div className="flex items-start gap-2 text-xs leading-5 text-secondary">
-                <UserCircleIcon
-                  className="mt-0.5 h-4 w-4 shrink-0 text-primary"
+            <details className="group/manual border-t border-border/60 pt-2">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded py-1 text-xs text-secondary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 [&::-webkit-details-marker]:hidden">
+                <ChevronDownIcon
+                  className="h-3.5 w-3.5 -rotate-90 transition-transform group-open/manual:rotate-0"
                   aria-hidden="true"
                 />
-                <p>{i18nService.t('browserUserChromeDescription')}</p>
-              </div>
-              <div
-                role="status"
-                aria-live="polite"
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
-                  status?.endpointReachable
-                    ? 'border-primary/30 bg-primary/5'
-                    : 'border-warning/30 bg-warning/5'
-                }`}
-              >
-                {status?.endpointReachable ? (
-                  <CheckCircleIcon className="h-4 w-4 shrink-0 text-primary" />
-                ) : (
-                  <ExclamationTriangleIcon className="h-4 w-4 shrink-0 text-warning" />
-                )}
-                <div>
-                  <div className="text-sm font-medium text-foreground">{statusLabel}</div>
-                  {status?.activePort ? (
-                    <div className="mt-0.5 space-y-0.5 text-xs text-secondary">
-                      <div>
-                        {i18nService.t('browserDetectedPort')}: {status.activePort}
-                      </div>
-                      {portOwnerLabel ? <div>{portOwnerLabel}</div> : null}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="divide-y divide-border/60">
-                <SetupStep
-                  number={1}
-                  complete={status?.chromeFound === true}
-                  title={i18nService.t('browserStepChromeTitle')}
-                  description={i18nService.t('browserStepChromeDescription')}
-                />
-                <SetupStep
-                  number={2}
-                  complete={status?.remoteDebuggingEnabled === true}
-                  title={i18nService.t('browserStepDebuggingTitle')}
-                  description={i18nService.t('browserStepDebuggingDescription')}
-                  action={
-                    <button
-                      type="button"
-                      onClick={() => void openRemoteDebugging()}
-                      disabled={savingMode || busyAction !== null || status?.chromeFound !== true}
-                      className={actionButtonClassName}
-                    >
-                      <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
-                      {i18nService.t('browserCopyDebuggingAddress')}
-                    </button>
-                  }
-                />
-                {remoteDebuggingUrlCopied ? (
-                  <div className="rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-[13px] leading-5 text-foreground shadow-sm">
-                    {i18nService.t('browserDebuggingAddressCopied')}
-                    <code className="ml-1 select-all rounded bg-surface-raised px-1.5 py-0.5 text-xs">
-                      chrome://inspect/#remote-debugging
-                    </code>
-                  </div>
-                ) : null}
-                <SetupStep
-                  number={3}
-                  complete={status?.endpointReachable === true}
-                  title={i18nService.t('browserStepRestartChromeTitle')}
-                  description={
-                    status?.issue === 'port-occupied-by-other-process'
-                      ? i18nService.t('browserStepRestartChromeOccupiedDescription')
-                      : status?.issue === 'chrome-restart-required'
-                        ? i18nService.t('browserStepRestartChromeStaleDescription')
-                        : i18nService.t('browserStepRestartChromeDescription')
-                  }
-                  action={
-                    <button
-                      type="button"
-                      onClick={() => void refresh()}
-                      disabled={savingMode || loading || busyAction !== null}
-                      className={actionButtonClassName}
-                    >
-                      <ArrowPathIcon className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                      {i18nService.t('browserRefreshStatus')}
-                    </button>
-                  }
-                />
-                <SetupStep
-                  number={4}
-                  complete={connectionVerification.user}
-                  title={i18nService.t('browserStepAuthorizeTitle')}
-                  description={i18nService.t('browserStepAuthorizeDescription')}
-                  action={
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void testConnection()}
-                        disabled={
-                          savingMode ||
-                          loading ||
-                          busyAction !== null ||
-                          status?.endpointReachable !== true
-                        }
-                        className={actionButtonClassName}
-                      >
-                        <ArrowPathIcon
-                          className={`h-3.5 w-3.5 ${busyAction === 'test' ? 'animate-spin' : ''}`}
-                        />
-                        {i18nService.t('browserTestConnection')}
-                      </button>
-                      {connectionVerification.user ? (
-                        <span className="inline-flex items-center gap-1.5 px-2 text-sm text-primary">
-                          <CheckCircleIcon className="h-4 w-4" />
-                          {i18nService.t('browserConnectionVerified')}
-                        </span>
-                      ) : null}
-                    </div>
-                  }
-                  feedback={
-                    busyAction === 'test' ? (
-                      <p className="text-xs leading-5 text-secondary" role="status">
-                        {i18nService.t('browserAuthorizationWaiting')}
-                      </p>
-                    ) : userConnectionTestError ? (
-                      <p className="text-xs leading-5 text-destructive" role="alert">
-                        {userConnectionTestError}
-                      </p>
-                    ) : null
-                  }
-                />
-              </div>
-            </>
-          ) : browserMode === BrowserMode.Extension ? (
-            <div>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <h4 className="text-[13px] font-semibold text-foreground">
-                    {i18nService.t('chromeExtensionStepPairTitle')}
-                  </h4>
-                  <p className="mt-1 whitespace-pre-line text-xs leading-5 text-secondary">
-                    {i18nService.t('chromeExtensionStepPairDescription')}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                  {connectionVerification.extension ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-primary">
-                      <CheckCircleIcon className="h-4 w-4" aria-hidden="true" />
-                      {i18nService.t('browserConnectionVerified')}
-                    </span>
-                  ) : null}
+                {i18nService.t('chromeExtensionManualPairTitle')}
+              </summary>
+              <div className="mt-2 flex flex-col gap-3 pl-5 sm:flex-row sm:items-center sm:justify-between">
+                <p className="whitespace-pre-line text-xs leading-5 text-secondary">
+                  {i18nService.t('chromeExtensionManualPairDescription')}
+                </p>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void testExtensionConnection()}
-                    disabled={
-                      savingMode ||
-                      busyAction !== null ||
-                      extensionTestKind === 'manual' ||
-                      extensionProbeInFlight
-                    }
+                    onClick={() => void copyChromeSetup('copyExtensionPairing')}
+                    disabled={chromeClipboard === 'copying'}
                     className={actionButtonClassName}
                   >
-                    <ArrowPathIcon
-                      className={'h-3.5 w-3.5 ' + (extensionTestKind ? 'animate-spin' : '')}
-                    />
-                    {i18nService.t('chromeExtensionTestConnection')}
+                    <ClipboardDocumentIcon className="h-3.5 w-3.5" />
+                    {i18nService.t('chromeExtensionCopyPairing')}
                   </button>
+                  {chromeClipboard === 'copyExtensionPairing' ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-primary">
+                      <CheckCircleIcon className="h-4 w-4" aria-hidden="true" />
+                      {i18nService.t('chromeExtensionPairingCopied')}
+                    </span>
+                  ) : null}
                 </div>
               </div>
-              {extensionConnectionTestError ? (
-                <p
-                  className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-destructive"
-                  role="alert"
-                >
-                  <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                  {extensionConnectionTestError}
-                </p>
-              ) : null}
-              <details className="group/manual mt-3 border-t border-border/60 pt-2">
-                <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded py-1 text-xs text-secondary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 [&::-webkit-details-marker]:hidden">
-                  <ChevronDownIcon
-                    className="h-3.5 w-3.5 -rotate-90 transition-transform group-open/manual:rotate-0"
-                    aria-hidden="true"
-                  />
-                  {i18nService.t('chromeExtensionManualPairTitle')}
-                </summary>
-                <div className="mt-2 flex flex-col gap-3 pl-5 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="whitespace-pre-line text-xs leading-5 text-secondary">
-                    {i18nService.t('chromeExtensionManualPairDescription')}
-                  </p>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void copyExtensionPairing()}
-                      disabled={savingMode || busyAction !== null}
-                      className={actionButtonClassName}
-                    >
-                      <ClipboardDocumentIcon className="h-3.5 w-3.5" />
-                      {i18nService.t('chromeExtensionCopyPairing')}
-                    </button>
-                    {extensionPairingCopied ? (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-primary">
-                        <CheckCircleIcon className="h-4 w-4" aria-hidden="true" />
-                        {i18nService.t('chromeExtensionPairingCopied')}
-                      </span>
-                    ) : null}
+            </details>
+          </ChromeConnectionRow>
+
+          <ChromeConnectionRow
+            title={i18nService.t('browserCdpTitle')}
+            testLabel={i18nService.t('browserTestCdpConnection')}
+            onTest={testCdpConnection}
+            disabled={loading || status?.endpointReachable !== true}
+            testing={testingCdp}
+            waiting={i18nService.t('browserAuthorizationWaiting')}
+            verified={cdpConnectionVerified && i18nService.t('browserCdpConnectionVerified')}
+            error={cdpConnectionTestError}
+          >
+            <p className="text-xs leading-5 text-secondary">{i18nService.t('browserCdpDescription')}</p>
+            <div
+              role="status"
+              aria-live="polite"
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
+                status?.endpointReachable
+                  ? 'border-primary/30 bg-primary/5'
+                  : 'border-warning/30 bg-warning/5'
+              }`}
+            >
+              {status?.endpointReachable ? (
+                <CheckCircleIcon className="h-4 w-4 shrink-0 text-primary" />
+              ) : (
+                <ExclamationTriangleIcon className="h-4 w-4 shrink-0 text-warning" />
+              )}
+              <div>
+                <div className="text-sm font-medium text-foreground">{statusLabel}</div>
+                {status?.activePort ? (
+                  <div className="mt-0.5 space-y-0.5 text-xs text-secondary">
+                    <div>
+                      {i18nService.t('browserDetectedPort')}: {status.activePort}
+                    </div>
+                    {portOwnerLabel ? <div>{portOwnerLabel}</div> : null}
                   </div>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="divide-y divide-border/60">
+              <SetupStep
+                number={1}
+                complete={status?.chromeFound === true}
+                title={i18nService.t('browserStepChromeTitle')}
+                description={i18nService.t('browserStepChromeDescription')}
+              />
+              <SetupStep
+                number={2}
+                complete={status?.remoteDebuggingEnabled === true}
+                title={i18nService.t('browserStepDebuggingTitle')}
+                description={i18nService.t('browserStepDebuggingDescription')}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => void copyChromeSetup('openRemoteDebugging')}
+                    disabled={testingCdp || chromeClipboard === 'copying' || status?.chromeFound !== true}
+                    className={actionButtonClassName}
+                  >
+                    <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+                    {i18nService.t('browserCopyDebuggingAddress')}
+                  </button>
+                }
+              />
+              {chromeClipboard === 'openRemoteDebugging' ? (
+                <div className="rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-[13px] leading-5 text-foreground shadow-sm">
+                  {i18nService.t('browserDebuggingAddressCopied')}
+                  <code className="ml-1 select-all rounded bg-surface-raised px-1.5 py-0.5 text-xs">
+                    chrome://inspect/#remote-debugging
+                  </code>
                 </div>
-              </details>
+              ) : null}
+              <SetupStep
+                number={3}
+                complete={status?.endpointReachable === true}
+                title={i18nService.t('browserStepRestartChromeTitle')}
+                description={
+                  status?.issue === 'port-occupied-by-other-process'
+                    ? i18nService.t('browserStepRestartChromeOccupiedDescription')
+                    : status?.issue === 'chrome-restart-required'
+                      ? i18nService.t('browserStepRestartChromeStaleDescription')
+                      : i18nService.t('browserStepRestartChromeDescription')
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={() => void refresh()}
+                    disabled={loading || testingCdp}
+                    className={actionButtonClassName}
+                  >
+                    <ArrowPathIcon className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    {i18nService.t('browserRefreshStatus')}
+                  </button>
+                }
+              />
+              <SetupStep
+                number={4}
+                complete={cdpConnectionVerified}
+                title={i18nService.t('browserStepAuthorizeTitle')}
+                description={i18nService.t('browserStepAuthorizeDescription')}
+              />
             </div>
-          ) : (
-            <div className="flex items-start gap-2 text-xs leading-5 text-secondary">
-              <span className="pt-0.5 text-primary">
-                <WindowIcon className="h-4 w-4" aria-hidden="true" />
-              </span>
-              <p>{i18nService.t('browserModeEmbeddedActive')}</p>
-            </div>
-          )}
+          </ChromeConnectionRow>
         </div>
       </section>
 
@@ -1117,7 +872,7 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
           {i18nService.t('browserEmbeddedSettingsTitle')}
         </h3>
         <div className="divide-y divide-border/50 px-4">
-          <WebpageEmbedSettingsRow disabled={isSaving || savingMode} />
+          <WebpageEmbedSettingsRow disabled={isSaving} />
           <div className="flex min-h-12 items-center justify-between gap-3 py-2">
             <label
               htmlFor="browser-search-engine"

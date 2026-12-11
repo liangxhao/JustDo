@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  buildChromeExtensionPairingCommandArgs,
-  readAutomaticChromeExtensionPairing,
-  readChromeExtensionPairing,
-} from './chromeExtensionPairing';
+import { readChromeExtensionPairing } from './chromeExtensionPairing';
 
 const cli = {
   openclawEntry: 'openclaw.mjs',
@@ -13,71 +9,30 @@ const cli = {
   token: 'unused',
   env: {},
 };
+const relayPort = 42881;
 const gateway = `ws://127.0.0.1:${cli.port}`;
-const localPairing = `${gateway}/browser/extension?gateway=${encodeURIComponent(gateway)}#${'a'.repeat(64)}`;
-const read = (pairingString: unknown = localPairing, remote: unknown = false) =>
+const localPairing = `ws://127.0.0.1:${relayPort}/extension?gateway=${encodeURIComponent(gateway)}#${'a'.repeat(64)}`;
+const read = (pairingString: unknown = localPairing) =>
   readChromeExtensionPairing(
     async () => cli,
-    'gateway',
-    async () => JSON.stringify({ pairingString, relayPort: 42881, remote }),
+    async () => JSON.stringify({ pairingString, relayPort }),
   );
 
 describe('native Chrome extension pairing', () => {
-  it.each(['ready', 'starting', 'stopped', 'error'])(
-    'does not issue pairing when readiness or policy verification fails: %s',
-    async phase => {
-      const buildEnvironment = vi.fn(async () => cli);
-      const command = vi.fn(async () => 'unused');
-      await expect(
-        readAutomaticChromeExtensionPairing(async () => ({ phase }), buildEnvironment, command),
-      ).rejects.toThrow('pairing is unavailable');
-      expect(buildEnvironment).not.toHaveBeenCalled();
-      expect(command).not.toHaveBeenCalled();
-    },
-  );
-  it('uses the native Gateway wake-up route for automatic pairing', async () => {
-    expect(buildChromeExtensionPairingCommandArgs(cli.openclawEntry, 'gateway')).toContain(
-      '--local-gateway',
-    );
-    expect(buildChromeExtensionPairingCommandArgs(cli.openclawEntry)).not.toContain(
-      '--local-gateway',
-    );
-    expect(await read()).toEqual({ pairingString: localPairing, relayPort: 42881 });
+  it('returns the local relay endpoint and preserves the Gateway hint', async () => {
+    const command = vi.fn(async () => JSON.stringify({ pairingString: localPairing, relayPort }));
+    await expect(readChromeExtensionPairing(async () => cli, command))
+      .resolves.toEqual({ pairingString: localPairing, relayPort });
+    expect(command).toHaveBeenCalledWith(cli);
   });
 
   it.each([
     localPairing.replace('127.0.0.1', 'remote.example'),
-    localPairing.replace(':42871/browser', ':42872/browser'),
-    localPairing.replace('/browser/extension', '/extension'),
-    localPairing.replace(
-      'gateway=' + encodeURIComponent(gateway),
-      'gateway=' + encodeURIComponent('wss://remote.example'),
-    ),
-    localPairing.replace(
-      'gateway=' + encodeURIComponent(gateway),
-      'gateway=' + encodeURIComponent(gateway + '/proxy'),
-    ),
-    localPairing.replace(
-      'gateway=' + encodeURIComponent(gateway),
-      'gateway=' + encodeURIComponent('ws://user:password@127.0.0.1:42871'),
-    ),
+    localPairing.replace(`:${relayPort}/extension`, ':42882/extension'),
+    localPairing.replace('/extension', '/browser/extension'),
     localPairing.replace('a'.repeat(64), 'invalid'),
-  ])('rejects a non-local, mismatched or invalid native target', async pairing => {
+    null,
+  ])('rejects a non-local, mismatched or invalid relay endpoint', async pairing => {
     await expect(read(pairing)).rejects.toThrow('invalid Chrome extension pairing result');
-  });
-
-  it.each([true, undefined])('rejects remote or unconfirmed topology: %s', async remote => {
-    await expect(read(localPairing, remote === undefined ? null : remote)).rejects.toThrow(
-      'invalid Chrome extension pairing result',
-    );
-  });
-
-  it('retains direct relay validation for clipboard pairing', async () => {
-    const pairingString = `ws://127.0.0.1:42881/extension#${'b'.repeat(64)}`;
-    const command = vi.fn(async () => JSON.stringify({ pairingString, relayPort: 42881 }));
-    expect(await readChromeExtensionPairing(async () => cli, 'relay', command)).toEqual({
-      pairingString,
-      relayPort: 42881,
-    });
   });
 });

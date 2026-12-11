@@ -1,3 +1,9 @@
+import {
+  BROWSER_ACTION_REQUEST,
+  BROWSER_CLAIM_REQUEST,
+  BROWSER_RELEASE_REQUEST,
+} from './sidepanel-browser-client.js';
+
 const REQUEST_TIMEOUT_MS = 60_000;
 const DISCOVERY_TIMEOUT_MS = 45_000;
 const SOCKET_TIMEOUT_MS = 10_000;
@@ -6,16 +12,33 @@ const SERVER_REQUEST_TIMEOUT_MS = 10 * 60_000;
 const MAX_SERVER_REQUESTS = 64;
 const MAX_SERVER_REQUEST_IDS = 1024;
 
-const serverRequestFallback = method =>
-  method === 'item/commandExecution/requestApproval'
-    ? { decision: 'decline' }
-    : method === 'item/tool/requestUserInput'
-      ? { answers: {} }
-      : null;
+const browserRequests = new Set([BROWSER_ACTION_REQUEST, BROWSER_CLAIM_REQUEST, BROWSER_RELEASE_REQUEST]);
+function serverRequestFallback(method) {
+  if (browserRequests.has(method))
+    return { ok: false, error: 'Chrome page access is unavailable for this turn.' };
+  if (method === 'item/commandExecution/requestApproval') return { decision: 'decline' };
+  if (method === 'item/tool/requestUserInput') return { answers: {} };
+  return null;
+}
 
 function serverRequestResult(request, result) {
   const fallback = serverRequestFallback(request.method);
   if (!result || typeof result !== 'object' || Array.isArray(result)) return fallback;
+  if (browserRequests.has(request.method)) {
+    if (request.method === BROWSER_CLAIM_REQUEST && result.ok === true &&
+        typeof result.grant === 'string' && /^[a-f0-9-]{36}$/u.test(result.grant))
+      return { ok: true, grant: result.grant };
+    if (result.ok === true && result.result && typeof result.result === 'object' && !Array.isArray(result.result))
+      return { ok: true, result: result.result };
+    if (result.ok === false && typeof result.error === 'string') {
+      return {
+        ok: false,
+        error: result.error.slice(0, 1_000),
+        ...(result.code === 'connection-unavailable' ? { code: result.code } : {}),
+      };
+    }
+    return fallback;
+  }
   if (request.method === 'item/commandExecution/requestApproval') {
     const available = request.params?.availableDecisions;
     return ['accept', 'acceptForSession', 'decline', 'cancel'].includes(result.decision) &&

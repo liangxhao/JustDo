@@ -36,6 +36,7 @@ import type { MessageFileLinkTarget } from '../../shared/preview/messageFileLink
 import { PRODUCT_NAME } from '../../shared/productMetadata';
 import { matchesModelSelectionIdentity } from '../../shared/providers/modelSelectionIdentity';
 import { isPermissionMode, PermissionMode, resolvePermissionMode } from '../../shared/security/approvals';
+import { sanitizeBrowserUrl } from '../browser/data/browserDataSanitizers';
 import { projectPersistedAppServerRetryTurns } from '../clients/appServer/protocol/appServerHistory';
 import { createAppServerHistoryReader } from '../clients/appServer/protocol/appServerHistoryReader';
 import { AppServerErrorCode, AppServerRpcError } from '../clients/appServer/protocol/appServerProtocol';
@@ -513,7 +514,7 @@ export const buildChromeExtensionContext = (
   pageContext?: ChromeExtensionPageContext,
 ): string | undefined => {
   const title = limit(pageContext?.title, MAX_TITLE_LENGTH);
-  const url = limit(pageContext?.url, MAX_URL_LENGTH);
+  const url = sanitizeBrowserUrl(limit(pageContext?.url, MAX_URL_LENGTH));
   const selectedText = limit(pageContext?.selectedText, MAX_SELECTION_LENGTH);
   const pageText = limit(pageContext?.pageText, MAX_PAGE_TEXT_LENGTH);
   if (!title && !url && !selectedText && !pageText) return undefined;
@@ -1900,10 +1901,12 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
             tracked.physicalRunId = binding.runId;
             tracked.message = undefined;
             tracked.approvals?.prepare(binding);
+            trusted.browserRetry?.prepareSuccessor(binding);
           },
           confirmSuccessor: nativeRunId => {
             if (successor?.runId !== nativeRunId || this.activeTurns.get(session.id) !== tracked) return;
             tracked.approvals?.accepted({ ...successor, clientTurnId: runId, nativeRunId });
+            trusted.browserRetry?.confirmSuccessor(nativeRunId);
           },
           rejectSuccessor: nativeRunId => {
             if (successor?.runId !== nativeRunId || this.activeTurns.get(session.id) !== tracked) return;
@@ -1911,6 +1914,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
             tracked.approvals = undefined;
             tracked.physicalRunId = successor.predecessorRunId;
             successor = undefined;
+            trusted.browserRetry?.rejectSuccessor(nativeRunId);
           },
         } : undefined;
       let accepted = false;

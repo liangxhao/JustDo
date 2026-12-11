@@ -9,7 +9,7 @@ const ICON_SIZES = [16, 32, 48, 128];
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PRODUCT_NAME_TOKEN = '__PRODUCT_NAME__';
 const DESKTOP_VERSION_TOKEN = '__BUNDLED_DESKTOP_VERSION__';
-const CHROME_EXTENSION_VERSION = '2.5.1';
+const CHROME_EXTENSION_VERSION = '2.5.2';
 const CHROME_EXTENSION_ID = 'jboajogplelmaahjbomgflnfngpolgcb';
 const CHROME_EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAskQFUZFtJ36I7FXfGPJj+twgXrJgQDKju1ZFrXBQo+UgapYI3c+kcVgBbq+nNbivgYHHV30B/5iI7AxJcJSa1xxa5h34AzKrmg5CoFjdykj3qWZUyDLtueEiJVIKSKLZTdpphy6yqE8IIu7b5l5ZhRwFBio17S+Fo+M/oRzearW+qxYWioIrdF4qRu7KSdKYSHE1grVLI1PCl0g04rY22ITyuBLup13NlJM8w2I20O+Alk4Pe/uO2nxBnaKwB+LrDgQ7U8P6/AO5D/hN+xNVQLgS/gMhEf+W7WpQXjpCadi8xOdpb5YlKXfQtcg9jvDzbSvqNaWIqKlPup54R8hR0wIDAQAB';
@@ -62,6 +62,10 @@ const CONVERSATION_OVERLAY_FILES = [
   'modules/relay-bootstrap.js',
   'modules/toolbar-icon.js',
   'modules/conversation-client.js',
+  'modules/desktop-browser-authority.js',
+  'modules/desktop-browser-document.js',
+  'modules/sidepanel-browser-background.js',
+  'modules/sidepanel-browser-client.js',
   'modules/tab-side-panel.js',
   'modules/web-launch-security.js',
   'modules/web-launch-background.js',
@@ -159,12 +163,23 @@ function applyBackgroundOverlay(value) {
     'import { createPopupMessageHandler } from "./modules/popup-background.js";',
     'import { createPopupMessageHandler } from "./modules/popup-background.js";\n' +
       'import { handleAppServerMessage } from "./modules/app-server-background.js";\n' +
-      'import { requestLocalBootstrap } from "./modules/relay-bootstrap.js";\n' +
+      'import { findLocalProductRelay, isLocalGatewayRelay, requestLocalBootstrap } from "./modules/relay-bootstrap.js";\n' +
+      'import { parsePairingString } from "./modules/relay-core.js";\n' +
       'import { updateToolbarIcon } from "./modules/toolbar-icon.js";\n' +
       'import { initializeTabSidePanel } from "./modules/tab-side-panel.js";\n' +
+      'import { createBrowserActionBroker, registerSidePanelBrowser } from "./modules/sidepanel-browser-background.js";\n' +
+      'import { createDesktopBrowserAuthority } from "./modules/desktop-browser-authority.js";\n' +
+      'import { createDesktopBrowserDocumentTransport } from "./modules/desktop-browser-document.js";\n' +
+      'import { BROWSER_REGISTER_METHOD } from "./modules/sidepanel-browser-client.js";\n' +
       'import { createWebLaunchBackground } from "./modules/web-launch-background.js";\n' +
       'import { trustedExtensionPage } from "./modules/web-launch-security.js";\n' +
-      'const webLaunchBackground = createWebLaunchBackground();\n' +
+      'const webLaunchBackground = createWebLaunchBackground({\n' +
+      '  browserRequest: (request, { signal }) => desktopBrowser.request(request, signal),\n' +
+      '  onBrowserConnection: connected => {\n' +
+      '    if (connected) advertiseDesktopBrowser();\n' +
+      '    else desktopBrowser.clear();\n' +
+      '  },\n' +
+      '});\n' +
       'const handleSidePanelMessage = initializeTabSidePanel(chrome, webLaunchBackground);',
     'background import',
   );
@@ -178,7 +193,8 @@ function applyBackgroundOverlay(value) {
     result,
     '  void chrome.action.setBadgeBackgroundColor({ color: cfg.color });',
     '  void chrome.action.setBadgeBackgroundColor({ color: cfg.color });\n' +
-      '  void updateToolbarIcon(() => relayState === "on");',
+      '  void updateToolbarIcon(() => relayState === "on");\n' +
+      '  advertiseDesktopBrowser();',
     'render connection state on the toolbar icon',
   );
   result = replaceIntegrationAnchor(
@@ -186,6 +202,36 @@ function applyBackgroundOverlay(value) {
     '});\nvoid startAutomation();',
     '});\nvoid updateToolbarIcon(() => relayState === "on");\nvoid startAutomation();',
     'initialize the toolbar icon before starting automation',
+  );
+  result = replaceIntegrationAnchor(
+    result,
+    '  await requestRelayEnsure(relayPort);',
+    '  const config = await getConfig();\n' +
+      '  if (config.relayUrl !== relayUrl || !connectionIsCurrent()) return;\n' +
+      '  const local = await findLocalProductRelay(chrome, config, parsePairingString).catch(() => undefined);\n' +
+      '  if (local?.relayUrl !== relayUrl && connectionIsCurrent()) await requestRelayEnsure(relayPort);',
+    'wake the desktop relay for an existing pairing',
+  );
+  result = replaceIntegrationAnchor(
+    result,
+    '  await nativeBootstrap.attempt();\n  await connectRelay();',
+    '  const previous = await getConfig();\n' +
+      '  if (!relayWs && isLocalGatewayRelay(previous.relayUrl) &&\n' +
+      '      Date.now() - lastRelayEnsureAtMs >= RELAY_ENSURE_MIN_INTERVAL_MS &&\n' +
+      '      !(await nativeBootstrap.status()).disabled) {\n' +
+      '    lastRelayEnsureAtMs = Date.now();\n' +
+      '    const replacement = await findLocalProductRelay(chrome, previous, parsePairingString).catch(() => undefined);\n' +
+      '    if (replacement) await runAccessMutation(async () => {\n' +
+      '      const current = await getConfig();\n' +
+      '      if (relayWs || relayConnectionsSuspended || retiredCopilotCustodyBlocked ||\n' +
+      '          (await nativeBootstrap.status()).disabled || current.relayUrl !== previous.relayUrl ||\n' +
+      '          current.token !== previous.token) return;\n' +
+      '      await pairingConfigStore.save(replacement, current.groupColor, current.accessMode);\n' +
+      '    });\n' +
+      '  }\n' +
+      '  await nativeBootstrap.attempt();\n' +
+      '  await connectRelay();',
+    'refresh an existing product Gateway relay without changing tab access',
   );
   result = replaceIntegrationAnchor(
     result,
@@ -211,6 +257,27 @@ function applyBackgroundOverlay(value) {
       '    return handleAppServerMessage(msg, reply) || handlePopupMessage(msg, reply);\n' +
       '  },\n' +
       ');\n' +
+      'const browserActionBroker = createBrowserActionBroker({\n' +
+      '  accessReady: tabAccessReady, policy: tabAccessPolicy, requireAutomationAllowed,\n' +
+      '  desktopDocuments: createDesktopBrowserDocumentTransport({ getRelayOwner: () => relaySocketOwner }),\n' +
+      '});\n' +
+      'const getDesktopRelayGeneration = () => relayState === "on" && relaySocketOwner?.isCurrent()\n' +
+      '  ? relayAuthenticatedSocket : null;\n' +
+      'const desktopBrowser = createDesktopBrowserAuthority({\n' +
+      '  broker: browserActionBroker, policy: tabAccessPolicy, getRelayGeneration: getDesktopRelayGeneration,\n' +
+      '  getRelayOwner: () => relaySocketOwner,\n' +
+      '});\n' +
+      'let advertisedBrowser = false;\n' +
+      'const publishBrowserRegistration = createSerialQueue();\n' +
+      'function advertiseDesktopBrowser() {\n' +
+      '  void publishBrowserRegistration(async () => {\n' +
+      '    const connected = Boolean(getDesktopRelayGeneration());\n' +
+      '    if (!connected && !advertisedBrowser) return;\n' +
+      '    advertisedBrowser = connected;\n' +
+      '    await webLaunchBackground.client.request(BROWSER_REGISTER_METHOD, { connected });\n' +
+      '  }).catch(() => {});\n' +
+      '}\n' +
+      'registerSidePanelBrowser({ broker: browserActionBroker });\n' +
       'chrome.runtime.onMessageExternal.addListener(\n' +
       '  (msg, sender, reply) => webLaunchBackground.handleExternalMessage(msg, sender, reply),\n' +
       ');',
@@ -393,6 +460,10 @@ function verifyChromeExtension(extensionDir, options = {}) {
     'sidepanel.js',
     path.join('modules', 'app-server-background.js'),
     path.join('modules', 'conversation-client.js'),
+    path.join('modules', 'desktop-browser-authority.js'),
+    path.join('modules', 'desktop-browser-document.js'),
+    path.join('modules', 'sidepanel-browser-background.js'),
+    path.join('modules', 'sidepanel-browser-client.js'),
     path.join('modules', 'tab-side-panel.js'),
     path.join('modules', 'relay-core.js'),
     path.join('modules', 'relay-auth-v2.js'),

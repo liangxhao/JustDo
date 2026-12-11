@@ -45,6 +45,7 @@ const BUILTIN_MODELS_PROVIDER_KEY = 'builtin_models';
 export interface AppConfig {
   computerOverlayRemotePreview: boolean;
   browserMode: BrowserModeValue;
+  browserDefaultTarget: BrowserLinkTargetValue;
   browserSearchEngine: BrowserSearchEngineValue;
   browserTabLimit: number;
   browserWebLinkTarget: BrowserLinkTargetValue;
@@ -174,6 +175,7 @@ const buildDefaultProviders = (): AppConfig['providers'] => {
 // 默认配置
 export const defaultConfig: AppConfig = {
   browserMode: BrowserMode.Embedded,
+  browserDefaultTarget: BrowserLinkTarget.Embedded,
   browserSearchEngine: BrowserSearchEngine.Baidu,
   browserTabLimit: DEFAULT_BROWSER_TAB_LIMIT,
   browserWebLinkTarget: BrowserLinkTarget.Embedded,

@@ -7,7 +7,7 @@ import type {
 } from '../clients/appServer/protocol/appServerProtocol';
 import { AppServerNotificationMethod } from '../clients/appServer/protocol/appServerProtocol';
 import { ChromeAppServerHub } from './chromeAppServerBinding';
-import { ChromeAppServerNotificationMethod } from './chromeAppServerProtocol';
+import { ChromeAppServerMethod, ChromeAppServerNotificationMethod } from './chromeAppServerProtocol';
 import type { ChromeExtensionChatApi, ChromeExtensionTurnState } from './chromeAppServerTypes';
 
 const hubs: ChromeAppServerHub[] = [];
@@ -57,10 +57,13 @@ function fixture() {
   const hub = new ChromeAppServerHub(api, 'test');
   hub.activate();
   hubs.push(hub);
-  const connect = (request?: AppServerConnectionContext['request']) => {
+  const connect = (request?: AppServerConnectionContext['request'], clientName?: string) => {
     let closed = false;
     const notify = vi.fn();
-    const context: AppServerConnectionContext = { isClosed: () => closed, notify, ...(request ? { request } : {}) };
+    const context: AppServerConnectionContext = {
+      isClosed: () => closed, notify, ...(request ? { request } : {}),
+      ...(clientName ? { getClientName: () => clientName } : {}),
+    };
     const binding = hub.connect(context);
     return {
       binding,
@@ -110,6 +113,165 @@ const pendingOperation = async (
 };
 
 describe('browser app-server observation lifecycle', () => {
+  it('waits for the exact side-panel send receipt and sends browser actions only to its sending peer', async () => {
+    const f = fixture();
+    const native = {
+      sessionKey: 'agent:main:chrome:one', nativeSessionId: 'physical-session',
+      lifecycleRevision: 'revision-one', clientGeneration: 1,
+    };
+    const nativeRunId = 'native-run-alias';
+    const accepted = deferred<void>();
+    vi.mocked(f.api.sendMessage).mockImplementation(async (_request, hooks) => {
+      hooks?.finalSyncAdmission?.(native);
+      await accepted.promise;
+      hooks?.onNativeAccepted?.({ ...native, clientTurnId: f.turn.id, nativeRunId });
+      return { sessionId: 'one', runId: f.turn.id, nativeRunId };
+    });
+    const request = vi.fn(async () => ({
+      ok: true, result: {
+        text: 'shared page',
+        url: 'https://example.test/page?access_token=private&view=compact',
+        requestedUrl: 'https://example.test/#/return?code=private',
+        tabs: [{ url: 'https://example.test/?ticket=private' }],
+      },
+    }));
+    const peer = f.connect(request);
+    const unrelated = vi.fn(async () => ({ ok: true, result: {} }));
+    f.connect(unrelated);
+    const start = peer.binding.turns.start({
+      threadId: 'one',
+      input: [{ type: 'text', text: 'Read the current Chrome tab' }],
+      chrome: { clientTurnId: f.turn.id, browserGrant: '11111111-1111-4111-8111-111111111111' },
+    });
+    await microtasks();
+    const run = {
+      sessionKey: native.sessionKey, sessionId: native.nativeSessionId, runId: nativeRunId,
+      lifecycleRevision: native.lifecycleRevision, trigger: 'user' as const, workspaceDir: '/workspace',
+    };
+    expect(f.hub.resolveBrowserTurn({ ...run, lifecycleRevision: 'different' })).toBeUndefined();
+    const signal = new AbortController().signal;
+    const action = f.hub.resolveBrowserTurn(run)!({ action: 'text' }, signal);
+    const guessedRun = { ...run, runId: f.turn.id };
+    const rejected = expect(f.hub.resolveBrowserTurn(guessedRun)!({ action: 'text' }, signal))
+      .rejects.toThrow('did not confirm this browser turn');
+    expect(request).not.toHaveBeenCalled();
+    accepted.resolve();
+    await start;
+    await rejected;
+    expect(f.hub.resolveBrowserTurn(guessedRun)).toBeUndefined();
+    await expect(action).resolves.toEqual({
+      text: 'shared page',
+      url: 'https://example.test/page?access_token=%5BREDACTED%5D&view=compact',
+      requestedUrl: 'https://example.test/#/return?code=%5BREDACTED%5D',
+      tabs: [{ url: 'https://example.test/?ticket=%5BREDACTED%5D' }],
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      ChromeAppServerMethod.BrowserAction,
+      { threadId: 'one', grant: '11111111-1111-4111-8111-111111111111', command: { action: 'text' } },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(unrelated).not.toHaveBeenCalled();
+    await peer.detach();
+    expect(f.hub.resolveBrowserTurn(run)).toBeUndefined();
+  });
+
+  it('moves the same Chrome grant only to a verified retry successor after its receipt', async () => {
+    const f = fixture();
+    const native = {
+      sessionKey: 'agent:main:chrome:one', nativeSessionId: 'physical-session',
+      lifecycleRevision: 'revision-one', clientGeneration: 1,
+    };
+    vi.mocked(f.api.sendMessage).mockImplementation(async (_request, hooks) => {
+      hooks?.finalSyncAdmission?.(native);
+      hooks?.onNativeAccepted?.({ ...native, clientTurnId: f.turn.id, nativeRunId: f.turn.id });
+      return { sessionId: 'one', runId: f.turn.id };
+    });
+    const request = vi.fn(async () => ({ ok: true, result: { text: 'current page' } }));
+    const peer = f.connect(request);
+    const grant = '11111111-1111-4111-8111-111111111111';
+    await peer.binding.turns.start({
+      threadId: 'one', input: [{ type: 'text', text: 'Read the current tab' }],
+      chrome: { clientTurnId: f.turn.id, browserGrant: grant },
+    });
+    const retry = vi.mocked(f.api.sendMessage).mock.calls[0][1]!.browserRetry!;
+    const initialRun = {
+      sessionKey: native.sessionKey, sessionId: native.nativeSessionId, runId: f.turn.id,
+      lifecycleRevision: native.lifecycleRevision, trigger: 'user' as const, workspaceDir: '/workspace',
+    };
+    const next = { ...native, predecessorRunId: f.turn.id, runId: 'native-retry', attempt: 1 };
+    const nextRun = { ...initialRun, runId: next.runId };
+    const initialExecution = f.hub.resolveBrowserTurn(initialRun)!;
+    const signal = new AbortController().signal;
+    const command = { action: 'text' };
+    retry.prepareSuccessor({ ...next, clientGeneration: 2 });
+    expect(f.hub.resolveBrowserTurn(nextRun)).toBeUndefined();
+    retry.prepareSuccessor(next);
+    expect(f.hub.resolveBrowserTurn(initialRun)).toBeUndefined();
+    await expect(initialExecution(command, signal)).rejects.toThrow('grant expired');
+    const operation = f.hub.resolveBrowserTurn(nextRun)!(command, signal);
+    retry.confirmSuccessor('different-native-run');
+    await microtasks();
+    expect(request).not.toHaveBeenCalled();
+    retry.confirmSuccessor(next.runId);
+    await expect(operation).resolves.toEqual({ text: 'current page' });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      ChromeAppServerMethod.BrowserAction, { threadId: 'one', grant, command },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    const rejected = { ...native, predecessorRunId: next.runId, runId: 'rejected-retry', attempt: 2 };
+    retry.prepareSuccessor(rejected);
+    retry.rejectSuccessor(rejected.runId);
+    expect(f.hub.resolveBrowserTurn({ ...initialRun, runId: rejected.runId })).toBeUndefined();
+  });
+
+  it('uses a paired extension background peer for a desktop task and closes its single-tab grant', async () => {
+    const f = fixture();
+    const request = vi.fn(async (method: string) => method === ChromeAppServerMethod.BrowserClaim
+      ? { ok: true, grant: 'desktop-grant' }
+      : { ok: true, result: { snapshot: 'granted page' } });
+    const peer = f.connect(request, 'browser-web-launch-background');
+    const registration = peer.binding.extensions![ChromeAppServerMethod.BrowserRegister];
+    await registration({ connected: true });
+    const target = await f.hub.claimDesktopBrowser('one', new AbortController().signal);
+    expect(target).toBeDefined();
+    await expect(target!.execute({ action: 'snapshot' }, new AbortController().signal))
+      .resolves.toEqual({ snapshot: 'granted page' });
+    await target!.close?.();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ChromeAppServerMethod.BrowserClaim, ChromeAppServerMethod.BrowserAction, ChromeAppServerMethod.BrowserRelease,
+    ]);
+  });
+
+  it('distinguishes a lost Chrome write reply from an explicit rejection without replaying it', async () => {
+    const f = fixture();
+    const signal = new AbortController().signal;
+    const request = vi.fn()
+      .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
+      .mockResolvedValueOnce({ ok: false, error: 'The reference expired.' })
+      .mockRejectedValueOnce(new Error('Client request timed out.'));
+    const peer = f.connect(request, 'browser-web-launch-background');
+    await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
+    const target = await f.hub.claimDesktopBrowser('one', signal);
+    const click = { action: 'act', request: { kind: 'click', ref: 'e1' } };
+    await expect(target!.execute(click, signal)).rejects.toThrow('The reference expired.');
+    await expect(target!.execute(click, signal)).rejects.toThrow('Check the page before trying again.');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('permits daily Chrome fallback on a lost connection while enforcing the extension tab decision', async () => {
+    const f = fixture();
+    const signal = new AbortController().signal;
+    const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
+      .mockResolvedValueOnce({ ok: false, error: 'Share a tab in Chrome.' })
+      .mockResolvedValueOnce({ ok: false, code: 'connection-unavailable', error: 'Connection expired.' });
+    await expect(f.hub.claimDesktopBrowser('one', signal)).resolves.toBeUndefined();
+
+    const peer = f.connect(request, 'browser-web-launch-background');
+    await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
+    await expect(f.hub.claimDesktopBrowser('one', signal)).rejects.toThrow('Share a tab in Chrome.');
+    await expect(f.hub.claimDesktopBrowser('one', signal)).resolves.toBeUndefined();
+  });
+
   it('sends detached website draft text with slash command interpretation disabled', async () => {
     const f = fixture();
     const peer = f.connect();

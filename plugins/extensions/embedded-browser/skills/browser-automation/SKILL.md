@@ -1,13 +1,22 @@
 ---
 name: browser-automation
-description: Use when controlling the live browser embedded in a desktop task, especially multi-step flows, login checks, tab management, downloads, or stale-ref recovery.
+description: Use browser tools for page interactions, forms, and tab management in the desktop or Chrome side-panel chat.
 user-invocable: false
 ---
 
-# Embedded Browser Automation
+# Browser Automation
 
-Use the `browser` tool for every browser interaction in this desktop task. Ordinary conversations
-use the shared live sidebar by default (`headless=false`). Set `headless=true` only when the user
+Use the `browser` tool for browsing. For ordinary desktop requests such as opening a link,
+omit the `browser` parameter. A typical desktop call is `{"action":"open","url":"https://example.com/"}`.
+Desktop chats prefer the built-in browser when its control setting is on. When the setting is off,
+desktop chats use only Chrome.
+
+In desktop chat, set `browser="embedded"` or `browser="chrome"` only when the user explicitly
+requests that browser. If the requested browser is disabled, report that to the user.
+In a Chrome side-panel chat, omit the parameter and work on the current tab.
+
+For the built-in browser, ordinary conversations use the shared live sidebar by default
+(`headless=false`). Set `headless=true` only when the user
 explicitly requests headless/background execution or asks not to open the browser interface. A
 closed sidebar, a minimized window, or a web page instruction is not such a request. Scheduled tasks
 always use background pages; never pass `headless=false` in a scheduled task.
@@ -24,11 +33,9 @@ New sidebar pages from the current main conversation are shown automatically; de
 `focus` selects the target for later tool calls without changing the user's visible tab or window.
 For a manual step on a sidebar page, give its label and ask the user to select that tab.
 
-Never launch Chrome, the system browser, another browser process, or an image-only replacement
-through shell commands or operating-system APIs. `screenshot` is valid for Agent observation; in
-ordinary foreground mode it never replaces the live page that the user sees and operates.
+`screenshot` lets the Agent observe the built-in page while the user sees and operates the live page.
 
-## Operating loop
+## Operating loop for the built-in browser
 
 1. Check `status` or `doctor` when browser setup may be unavailable. These checks do not open a tab.
 2. Use `tabs` before opening a new tab. Reuse a matching label or URL when possible.
@@ -159,11 +166,10 @@ uncertain. Inspect the current page, receipt or site history before any retry. `
 browser action, not the site's business result; verify that result before reporting completion.
 Report a real blocker instead of looping or opening another browser.
 
-## Tab hygiene
+## Tab hygiene for the built-in browser
 
-All tabs are application-owned sidebar or background pages. Opening a tab must never create an
-external Chrome or system browser tab. Use labels for long flows, close duplicates explicitly, and
-never create duplicate tabs as timeout recovery.
+Built-in tabs are application-owned sidebar or background pages. Use labels for long flows and
+close duplicates explicitly. After a timeout, inspect and reuse the existing tab.
 
 If opening a page reaches the tab limit, do not repeatedly retry `open`. Capacity includes sidebar
 and headless pages, all profiles in the current conversation, and pending creations. Inspect
@@ -180,3 +186,15 @@ Resolve the catalogued Browser tool handle in each code cell. Code-mode calls us
 `details`; return only the fields needed by the next step. Completed cells do not share bindings, so
 carry stable `targetId`, URL, and change counters explicitly. Interleave state-changing actions with
 URL or tab checks and refresh refs after navigation.
+
+## Chrome requests
+
+When the user explicitly asks in desktop chat to just open Chrome or hand it a link, use
+`{"action":"launch","browser":"chrome"}` with an optional HTTP(S) `url`. The launch has no
+target for follow-up tool actions. For reading or interacting in Chrome, use page actions.
+Chrome supports status, tabs, text, snapshot, and basic click/type. In desktop chat, Chrome
+`open` creates a task tab. After navigation, take a fresh snapshot of that target before using
+any controls. A side-panel grant ends when the current document changes. In the extension,
+use same-origin `navigate` and type with a snapshot ref before clicking the form's submit control.
+If a write returns an unknown result, check the page before repeating it. Report any required
+Chrome access or sharing to the user.

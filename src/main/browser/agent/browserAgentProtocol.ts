@@ -613,22 +613,29 @@ export const normalizeKeyChord = (
   return { keyCode, modifiers };
 };
 
-export const normalizeNavigationUrl = async (rawUrl: string | undefined): Promise<string> => {
-  const value = rawUrl?.trim();
+export const normalizeNavigationUrl = async (
+  rawUrl: unknown,
+  { webOnly = false }: { webOnly?: boolean } = {},
+): Promise<string> => {
+  const value = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (!value) throw new Error('url is required.');
-  if (value === 'about:blank') return value;
+  if (!webOnly && value === 'about:blank') return value;
   const url = new URL(value);
-  if (url.protocol === 'file:') {
+  if (!webOnly && url.protocol === 'file:') {
     if (!(await resolveLocalHtmlPreviewFilePath(value))) {
       throw new Error('Local HTML URL must reference an existing .html, .htm or .xhtml file.');
     }
     return url.toString();
   }
   if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new Error('Only http, https and local HTML file URLs are supported.');
+    throw new Error(
+      webOnly
+        ? 'Chrome launch requires an HTTP(S) URL.'
+        : 'Only http, https and local HTML file URLs are supported.',
+    );
   }
   if (url.username || url.password) throw new Error('URL credentials are not supported.');
-  if (isBlockedBrowserMetadataHost(url.hostname)) {
+  if (isBlockedBrowserMetadataHost(url.hostname.replace(/\.$/u, ''))) {
     throw new Error('Cloud metadata endpoints are not supported.');
   }
   return url.toString();

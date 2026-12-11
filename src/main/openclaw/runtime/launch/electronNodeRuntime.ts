@@ -146,14 +146,12 @@ export const buildElectronNodeShimScripts = (
   electronPath: string,
   shimDir: string,
   npmBinDir?: string,
-  chromeMcpServerPath?: string,
   npmUserConfigPath?: string,
 ): {
   nodeSh: string;
   nodeCmd: string;
   packageSh: (command: 'npm' | 'npx') => string;
   packageCmd: (command: 'npm' | 'npx') => string;
-  chromeMcpCmd?: string;
 } => {
   const quotedElectronSh = quotePosixLiteral(electronPath);
   const quotedElectronCmd = quoteWindowsBatchArgument(electronPath);
@@ -222,16 +220,6 @@ export const buildElectronNodeShimScripts = (
         `${quotedNodeCmd} ${quoteWindowsBatchArgument(resolveCliPath(command))} %*`,
         '',
       ].join('\r\n'),
-    chromeMcpCmd: chromeMcpServerPath
-      ? [
-          '@echo off',
-          'chcp 65001 >nul',
-          'set ELECTRON_RUN_AS_NODE=1',
-          'set CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1',
-          `${quotedElectronCmd} --require ${quotedPreload} ${quoteWindowsBatchArgument(chromeMcpServerPath)} --experimentalVision %*`,
-          '',
-        ].join('\r\n')
-      : undefined,
   };
 };
 
@@ -272,7 +260,6 @@ export function resolveElectronNpmBinDir(): string {
 export function ensureElectronNodeShim(
   electronPath: string,
   npmBinDir?: string,
-  chromeMcpServerPath?: string,
   npmUserConfigPath?: string,
 ): { binDir: string; windowsPackageBinDir?: string } | null {
   try {
@@ -282,7 +269,6 @@ export function ensureElectronNodeShim(
       electronPath,
       shimDir,
       npmBinDir,
-      chromeMcpServerPath,
       npmUserConfigPath,
     );
 
@@ -299,9 +285,6 @@ export function ensureElectronNodeShim(
       writeFileSync(hideChildProcessPreload, buildWindowsChildProcessPreload(npmBinDir), 'utf8');
 
       writeFileSync(join(shimDir, 'node.cmd'), shimScripts.nodeCmd, 'utf8');
-      if (shimScripts.chromeMcpCmd) {
-        writeFileSync(join(shimDir, 'chrome-mcp.cmd'), shimScripts.chromeMcpCmd, 'utf8');
-      }
     }
 
     let windowsPackageBinDir: string | undefined;

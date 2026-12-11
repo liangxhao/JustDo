@@ -194,7 +194,6 @@ app
       host,
     );
     controller = new implementation.EmbeddedBrowserGatewayBridge({
-      isEnabled: () => true,
       getDesktopSession: () => null,
       getScheduledTask: async id => {
         const raw = await rpc('cron.get', { id });

@@ -385,7 +385,6 @@ async function main() {
     pathToFileURL(path.join(runtime, 'dist/plugin-sdk/gateway-runtime.js')).href
   );
   bridge = new lifecycle.EmbeddedBrowserGatewayBridge({
-    isEnabled: () => true,
     getDesktopSession: sessionKey =>
       sessionKey === key ? { id: 'browser-retry-fixture', cwd: workspace } : null,
     getScheduledTask: async () => null,

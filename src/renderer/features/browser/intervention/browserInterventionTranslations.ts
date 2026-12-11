@@ -17,7 +17,7 @@ export const browserInterventionTranslations = {
     browserInterventionError: '尚未确认完成。请检查任务连接后重新停止并核对；不会自动继续。',
     browserInterventionNoNote: '无补充说明',
     browserInterventionPrompt:
-      '我已在内置浏览器中完成人工操作，请继续之前的任务。人工操作开始时的目标：{target}。补充说明：{note}。先重新列出当前打开的标签页，再观察相关网页，核实导航、登录和表单状态；不要复用人工操作前的元素引用，也不要未经核实重放可能已提交的操作。',
+      '我已完成人工操作，请用内置浏览器继续之前的任务。人工操作开始时的目标：{target}。补充说明：{note}。先重新列出当前打开的标签页，再观察相关网页以核实导航、登录和表单状态。不要复用人工操作前的元素引用，也不要未经核实重放可能已提交的操作。',
   },
   en: {
     browserInterventionFloatTitle: 'Browser task',
@@ -40,6 +40,6 @@ export const browserInterventionTranslations = {
       'Completion is unconfirmed. Check the connection, then stop and check again. The task will not resume automatically.',
     browserInterventionNoNote: 'No additional note',
     browserInterventionPrompt:
-      'I have finished interacting manually in the embedded browser. Continue the previous task. Target when manual operation began: {target}. Note: {note}. List the currently open tabs, then observe the relevant page again and verify navigation, login and form state. Do not reuse old element references or replay potentially submitted actions without checking.',
+      'I have finished interacting manually. Use the built-in browser to continue the previous task. Target when manual operation began: {target}. Note: {note}. List the currently open tabs, then observe the relevant page again and verify navigation, login and form state. Do not reuse old element references or replay potentially submitted actions without checking.',
   },
 };

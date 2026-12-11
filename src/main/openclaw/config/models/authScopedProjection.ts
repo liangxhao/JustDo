@@ -9,8 +9,8 @@ import { projectManagedOpenClawBrowserConfig } from '../configCompatibility';
 import { isRecord } from '../configShape';
 import { mergeOpenClawPluginConfig, mergeOpenClawSkillConfig } from '../plugins/pluginProjection';
 import {
+  mergeManagedOpenClawToolDeny,
   mergeManagedOptionalToolPolicy,
-  OPENCLAW_MANAGED_TOOL_DENY,
   projectManagedOpenClawExecNotifications,
 } from '../policies/executionPolicyProjection';
 import {
@@ -397,23 +397,30 @@ export const buildLoginScopedOpenClawConfig = (
     delete models.providers;
   }
 
-  const result = projectManagedOpenClawBrowserConfig({
+  const managedPluginEntries = isRecord(managedConfig.plugins) && isRecord(managedConfig.plugins.entries)
+    ? managedConfig.plugins.entries
+    : {};
+  const authManagedPlugins = Object.fromEntries([
+    OpenClawExtensionId.RUNTIME_SERVICES,
+    OpenClawExtensionId.BROWSER,
+    OpenClawExtensionId.EMBEDDED_BROWSER,
+  ].flatMap(id => {
+    const entry = managedPluginEntries[id];
+    return isRecord(entry) ? [[id, entry]] : [];
+  }));
+
+  const result: Record<string, unknown> = {
     ...canonicalExistingConfig,
     skills: mergeOpenClawSkillConfig(
       isRecord(canonicalExistingConfig.skills) ? canonicalExistingConfig.skills : {},
       {},
     ),
     secrets: managedSecrets,
-    ...(isRecord(managedConfig.plugins) &&
-    isRecord(managedConfig.plugins.entries) &&
-    isRecord(managedConfig.plugins.entries[OpenClawExtensionId.RUNTIME_SERVICES])
+    ...(Object.keys(authManagedPlugins).length
       ? {
           plugins: mergeOpenClawPluginConfig(
             isRecord(canonicalExistingConfig.plugins) ? canonicalExistingConfig.plugins : {},
-            {
-              [OpenClawExtensionId.RUNTIME_SERVICES]:
-                managedConfig.plugins.entries[OpenClawExtensionId.RUNTIME_SERVICES],
-            },
+            authManagedPlugins,
           ),
         }
       : {}),
@@ -433,7 +440,7 @@ export const buildLoginScopedOpenClawConfig = (
     tools: {
       ...existingTools,
       ...mergeManagedOptionalToolPolicy(existingTools),
-      deny: [...OPENCLAW_MANAGED_TOOL_DENY],
+      deny: mergeManagedOpenClawToolDeny(existingTools),
       ...(isRecord(managedConfig.tools) && isRecord(managedConfig.tools.codeMode)
         ? {
             codeMode: {
@@ -450,7 +457,7 @@ export const buildLoginScopedOpenClawConfig = (
       },
     },
     ...(isRecord(managedConfig.meta) ? { meta: managedConfig.meta } : {}),
-  });
+  };
   if (Object.keys(managedSecrets).length === 0) {
     delete result.secrets;
   }

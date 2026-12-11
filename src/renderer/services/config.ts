@@ -3,6 +3,7 @@ import {
   normalizeBrowserDownloadSettings,
   normalizeBrowserMode,
   normalizeBrowserSearchEngine,
+  resolveBrowserDefaultTarget,
 } from '@shared/browser/browser';
 import { BrowserLinkTarget, normalizeBrowserLinkTarget } from '@shared/browser/browserLinkOpening';
 import { normalizeBrowserTabLimit } from '@shared/browser/browserTabLimit';
@@ -85,6 +86,7 @@ export class ConfigService {
   private updateConfigQueue: Promise<void> = Promise.resolve();
   private modelSelectionRevision = 0;
   private shortcutRevision = 0;
+  private browserDefaultRevision = 0;
   private latestReloadRequestId = 0;
 
   private enqueueConfigPersistence(config: Partial<AppConfig>): void {
@@ -150,6 +152,10 @@ export class ConfigService {
           ...defaultConfig,
           ...storedConfig,
           browserMode: normalizeBrowserMode(storedConfig.browserMode),
+          browserDefaultTarget: resolveBrowserDefaultTarget(
+            storedConfig.browserDefaultTarget,
+            storedConfig.browserMode,
+          ),
           browserSearchEngine: normalizeBrowserSearchEngine(storedConfig.browserSearchEngine),
           browserTabLimit: normalizeBrowserTabLimit(storedConfig.browserTabLimit),
           browserWebLinkTarget: normalizeBrowserLinkTarget(
@@ -235,6 +241,7 @@ export class ConfigService {
     const requestId = ++this.latestReloadRequestId;
     const modelRevision = this.modelSelectionRevision;
     const shortcutRevision = this.shortcutRevision;
+    const browserDefaultRevision = this.browserDefaultRevision;
     const storedConfig = await localStore.getItem<AppConfig>(CONFIG_KEYS.APP_CONFIG);
     if (!storedConfig || requestId !== this.latestReloadRequestId) {
       return this.config;
@@ -255,6 +262,10 @@ export class ConfigService {
       ...this.config,
       ...storedConfig,
       browserMode: normalizeBrowserMode(storedConfig.browserMode),
+      browserDefaultTarget:
+        browserDefaultRevision === this.browserDefaultRevision
+          ? resolveBrowserDefaultTarget(storedConfig.browserDefaultTarget, storedConfig.browserMode)
+          : this.config.browserDefaultTarget,
       browserSearchEngine: normalizeBrowserSearchEngine(storedConfig.browserSearchEngine),
       browserTabLimit: normalizeBrowserTabLimit(storedConfig.browserTabLimit),
       browserWebLinkTarget: normalizeBrowserLinkTarget(
@@ -315,6 +326,14 @@ export class ConfigService {
       );
       const patch = {
         ...newConfig,
+        ...(newConfig.browserDefaultTarget !== undefined
+          ? {
+              browserDefaultTarget: normalizeBrowserLinkTarget(
+                newConfig.browserDefaultTarget,
+                this.config.browserDefaultTarget,
+              ),
+            }
+          : {}),
         ...(newConfig.browserWebLinkTarget !== undefined
           ? {
               browserWebLinkTarget: normalizeBrowserLinkTarget(
@@ -374,6 +393,10 @@ export class ConfigService {
       this.config = {
         ...this.config,
         ...saved,
+        browserDefaultTarget: resolveBrowserDefaultTarget(
+          saved.browserDefaultTarget,
+          saved.browserMode,
+        ),
         shortcuts: this.config.shortcuts,
         localSpeechExtensions: normalizeLocalSpeechExtensionSettings(
           saved.localSpeechExtensions ?? this.config.localSpeechExtensions,
@@ -383,6 +406,7 @@ export class ConfigService {
           ? { model: this.config.model }
           : {}),
       };
+      if (patch.browserDefaultTarget !== undefined) this.browserDefaultRevision += 1;
       this.modelSelectionRevision += 1;
       window.dispatchEvent(new CustomEvent('config-updated'));
     });

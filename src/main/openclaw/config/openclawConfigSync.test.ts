@@ -439,56 +439,47 @@ describe('OpenClaw managed model catalog config', () => {
 });
 
 describe('managed browser configuration', () => {
-  test('projects a missing Windows browser root without overriding native defaults or invalid input', () => {
+  test('keeps a missing browser root and invalid input for native resolution', () => {
     const input = { gateway: { mode: 'local' } };
-    const projected = projectManagedOpenClawBrowserConfig(input);
-    expect(input).not.toHaveProperty('browser');
-    if (process.platform === 'win32') {
-      expect(projected.browser).toEqual({
-        profiles: {
-          user: { driver: 'existing-session', attachOnly: true, mcpCommand: 'chrome-mcp.cmd' },
-        },
-      });
-    } else {
-      expect(projected).not.toHaveProperty('browser');
-    }
+    expect(projectManagedOpenClawBrowserConfig(input)).toEqual(input);
     expect(projectManagedOpenClawBrowserConfig({ browser: null }).browser).toBeNull();
   });
-  test.each([BrowserMode.Isolated, BrowserMode.Extension, BrowserMode.Embedded])(
-    'projects the implicit user launcher in %s mode without changing its default',
-    mode => {
-      const input = buildManagedOpenClawConnectivityConfig(mode);
-      const projected = projectManagedOpenClawBrowserConfig(input);
-      expect(projected.browser.defaultProfile).toBe(input.browser.defaultProfile);
-      if (process.platform === 'win32') {
-        expect(projected.browser.profiles.user).toMatchObject({
-          driver: 'existing-session',
-          attachOnly: true,
-          mcpCommand: 'chrome-mcp.cmd',
-        });
-        expect(input.browser.profiles?.user).toBeUndefined();
-      }
-    },
-  );
-  test('selects the application Chrome launcher while preserving custom MCP commands', () => {
-    const config = projectManagedOpenClawBrowserConfig({
+
+  test('retires the Windows application launcher while preserving browser options', () => {
+    const input = {
       browser: {
+        defaultProfile: 'chrome',
         profiles: {
-          user: { driver: 'existing-session' },
+          user: {
+            driver: 'existing-session',
+            attachOnly: true,
+            mcpCommand: 'chrome-mcp.cmd',
+            cdpUrl: 'http://127.0.0.1:9222',
+            mcpArgs: ['--no-performance-crux'],
+          },
           defaultRunner: { driver: 'existing-session', mcpCommand: 'npx' },
-          custom: { driver: 'existing-session', mcpCommand: 'company-browser.cmd' },
+          custom: { driver: 'existing-session', mcpCommand: 'C:\\Browser Tools\\chrome-mcp.cmd' },
+          chrome: { driver: 'extension' },
         },
       },
+    };
+    const config = projectManagedOpenClawBrowserConfig(input);
+    expect(config.browser.defaultProfile).toBe('chrome');
+    expect(config.browser.profiles.user).toMatchObject({
+      driver: 'existing-session',
+      attachOnly: true,
+      cdpUrl: 'http://127.0.0.1:9222',
+      mcpArgs: ['--no-performance-crux'],
     });
     expect(config.browser.profiles.user.mcpCommand).toBe(
-      process.platform === 'win32' ? 'chrome-mcp.cmd' : undefined,
+      process.platform === 'win32' ? undefined : 'chrome-mcp.cmd',
     );
-    expect(config.browser.profiles.defaultRunner.mcpCommand).toBe(
-      process.platform === 'win32' ? 'chrome-mcp.cmd' : 'npx',
-    );
-    expect(config.browser.profiles.custom.mcpCommand).toBe('company-browser.cmd');
+    expect(config.browser.profiles.defaultRunner).toEqual(input.browser.profiles.defaultRunner);
+    expect(config.browser.profiles.custom).toEqual(input.browser.profiles.custom);
+    expect(config.browser.profiles.chrome).toEqual(input.browser.profiles.chrome);
+    expect(input.browser.profiles.user.mcpCommand).toBe('chrome-mcp.cmd');
   });
-  test('preserves an explicit user launcher while projecting the implicit Windows profile', () => {
+  test('preserves an explicit user launcher from the native configuration', () => {
     const user = {
       driver: 'existing-session',
       mcpCommand: 'company-browser.cmd',
@@ -618,7 +609,6 @@ describe('OpenClaw managed connectivity config', () => {
         user: {
           driver: 'existing-session',
           attachOnly: true,
-          ...(process.platform === 'win32' ? { mcpCommand: 'chrome-mcp.cmd' } : {}),
         },
       },
       ssrfPolicy: {
@@ -1455,13 +1445,15 @@ describe('optional agent-team configuration', () => {
     });
     expect(existing).toEqual(original);
   });
-  test('retains the required launch guard during auth-only sync and preserves optional choices', () => {
+  test('projects managed browser ownership and launch guard during auth-only sync', () => {
     const result = buildLoginScopedOpenClawConfig(
       {
         plugins: {
           allow: ['agent-team'],
           entries: {
             'agent-team': { enabled: false },
+            browser: { enabled: true },
+            'embedded-browser': { enabled: false },
             'runtime-services': {
               enabled: false,
               hooks: { allowConversationAccess: false, allowPromptInjection: false },
@@ -1473,15 +1465,19 @@ describe('optional agent-team configuration', () => {
         plugins: {
           entries: {
             'agent-team': { enabled: true },
+            browser: { enabled: false },
+            'embedded-browser': { enabled: true },
             'runtime-services': { enabled: true },
           },
         },
       },
     );
     expect(result.plugins).toMatchObject({
-      allow: ['agent-team', 'runtime-services'],
+      allow: ['agent-team', 'runtime-services', 'browser', 'embedded-browser'],
       entries: {
         'agent-team': { enabled: false },
+        browser: { enabled: false },
+        'embedded-browser': { enabled: true },
         'runtime-services': {
           enabled: true,
           hooks: { allowConversationAccess: true, allowPromptInjection: false },

@@ -116,6 +116,7 @@ test('waits for task stop, permits manual input and continues only once with fre
   fireEvent.click(button);
   await settle();
   expect(resume).toHaveBeenCalledOnce();
+  expect(resume.mock.calls[0][0]).toContain('Use the built-in browser');
   expect(resume.mock.calls[0][0]).toContain('List the currently open tabs');
   expect(resume.mock.calls[0][0]).toContain('signed in');
   expect(phase).toBeNull();

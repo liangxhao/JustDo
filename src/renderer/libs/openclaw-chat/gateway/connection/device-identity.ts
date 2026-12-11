@@ -1,5 +1,6 @@
+import { GATEWAY_RENDERER_DEVICE_IDENTITY_KEY } from '@shared/openclaw/gatewayRendererIdentity';
+
 const DEVICE_IDENTITY_STORAGE_KEY = 'justdo.openclaw.gateway-device-identity.v1';
-const DEVICE_IDENTITY_KV_KEY = 'openclaw.gateway-renderer-device-identity.v1';
 
 type StoredGatewayDeviceIdentity = {
   version: 1;
@@ -133,11 +134,11 @@ const resolveStorage = (): DeviceIdentityStorage | null => {
   if (store) {
     return {
       async getItem() {
-        const value = await store.get(DEVICE_IDENTITY_KV_KEY);
+        const value = await store.get(GATEWAY_RENDERER_DEVICE_IDENTITY_KEY);
         return typeof value === 'string' ? value : null;
       },
       async setItem(_key, value) {
-        await store.set(DEVICE_IDENTITY_KV_KEY, value);
+        await store.set(GATEWAY_RENDERER_DEVICE_IDENTITY_KEY, value);
       },
     };
   }

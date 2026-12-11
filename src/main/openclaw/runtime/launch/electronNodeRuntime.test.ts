@@ -44,7 +44,6 @@ describe('Electron Node runtime', () => {
       'C:\\Program Files\\JustDo 100%\\JustDo.exe',
       'C:\\Users\\测试用户 100%\\cowork\\bin',
       'C:\\Program Files\\JustDo\\resources\\app.asar\\node_modules\\npm\\bin',
-      undefined,
       'C:\\Managed Config\\100%\\.npmrc',
     );
 

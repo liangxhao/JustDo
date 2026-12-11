@@ -1,9 +1,14 @@
 // Pure transport contract shared with the desktop host. Execution identity is
 // supplied by native hooks, never by the model's browser arguments.
 import {
-  readAppExecutionSourceBinding,
   type AppExecutionSourceBinding,
+  readAppExecutionSourceBinding,
 } from '@app-plugin/sdk/execution-source';
+
+export const CHROME_BROWSER_INTENT = 'chrome';
+export const BROWSER_TOOL_NAME = 'browser';
+export const LAUNCH_BROWSER_ACTION = 'launch';
+
 export const EMBEDDED_BROWSER_REQUESTED_EVENT = 'plugin.embedded-browser.requested';
 export const EMBEDDED_BROWSER_CANCELLED_EVENT = 'plugin.embedded-browser.cancelled';
 export const EMBEDDED_BROWSER_REVOKED_EVENT = 'plugin.embedded-browser.revoked';
@@ -30,9 +35,13 @@ export type BrowserRequestedEvent = {
   command: Record<string, unknown>;
   policy: { allowLocalFiles: boolean };
   executionSource?: AppExecutionSourceBinding;
+  requesterDeviceId?: string;
 };
 
-export type BrowserCancelledEvent = Omit<BrowserRequestedEvent, 'command' | 'policy'>;
+export type BrowserCancelledEvent = Omit<
+  BrowserRequestedEvent,
+  'command' | 'policy' | 'requesterDeviceId'
+>;
 
 export type BrowserRevokedEvent = {
   run: BrowserExecutionRun;
@@ -120,8 +129,17 @@ export const readBrowserCancelledEvent = (value: unknown): BrowserCancelledEvent
 
 export const readBrowserRequestedEvent = (value: unknown): BrowserRequestedEvent | null => {
   const identity = readBrowserCancelledEvent(value);
+  if (
+    !identity ||
+    !isRecord(value) ||
+    !isRecord(value.command) ||
+    !isRecord(value.policy) ||
+    typeof value.policy.allowLocalFiles !== 'boolean'
+  ) {
+    return null;
+  }
   const executionSource =
-    identity && isRecord(value) && value.executionSource !== undefined
+    value.executionSource !== undefined
       ? readAppExecutionSourceBinding(
           { executionSource: value.executionSource },
           {
@@ -133,19 +151,15 @@ export const readBrowserRequestedEvent = (value: unknown): BrowserRequestedEvent
           },
         )
       : null;
-  return identity &&
-    isRecord(value) &&
-    (value.executionSource === undefined || executionSource !== null) &&
-    isRecord(value.command) &&
-    isRecord(value.policy) &&
-    typeof value.policy.allowLocalFiles === 'boolean'
-    ? {
-        ...identity,
-        command: value.command,
-        policy: { allowLocalFiles: value.policy.allowLocalFiles },
-        ...(executionSource ? { executionSource } : {}),
-      }
-    : null;
+  if (value.executionSource !== undefined && !executionSource) return null;
+  const requesterDeviceId = readIdentifier(value.requesterDeviceId, 64);
+  return {
+    ...identity,
+    command: value.command,
+    policy: { allowLocalFiles: value.policy.allowLocalFiles },
+    ...(executionSource ? { executionSource } : {}),
+    ...(requesterDeviceId ? { requesterDeviceId } : {}),
+  };
 };
 
 export const readBrowserReleasedEvent = (value: unknown): BrowserReleasedEvent | null => {

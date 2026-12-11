@@ -857,15 +857,6 @@ export class OpenClawEngineManager extends EventEmitter {
     const nodeShims = ensureElectronNodeShim(
       electronNodeRuntimePath,
       npmBinDir,
-      path.join(
-        runtime.root,
-        'node_modules',
-        'chrome-devtools-mcp',
-        'build',
-        'src',
-        'bin',
-        'chrome-devtools-mcp.js',
-      ),
       npmUserConfigPath,
     );
     let windowsRuntimePath: string | undefined;

@@ -1,8 +1,4 @@
 import { type AgentRuntimeSettings } from '../../../../shared/agents/agentRuntimeSettings';
-import {
-  BrowserMode,
-  type BrowserMode as BrowserModeValue,
-} from '../../../../shared/browser/browser';
 import { EXTERNAL_AGENT_CATALOG } from '../../../../shared/integrations/externalAgentCatalog';
 import { type ExternalAgentSettings } from '../../../../shared/integrations/externalAgents';
 import { normalizeOpenClawPluginPolicyId, OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
@@ -420,16 +416,14 @@ export const listManagedOpenClawPluginIds = (
 
 export const buildManagedBundledExtensionEntries = (
   agentRuntimeSettings: AgentRuntimeSettings,
-  browserMode: BrowserModeValue,
   externalAgentSettings: ExternalAgentSettings,
   mcpServers: readonly McpServerRecord[],
   windowsSandboxEnabled: boolean,
   sandboxNetworkEnabled: boolean,
   isAvailable: (id: string) => boolean,
 ): Record<string, Record<string, unknown>> => {
-  const embeddedBrowserEnabled = browserMode === BrowserMode.Embedded;
   return {
-    [OpenClawExtensionId.BROWSER]: { enabled: !embeddedBrowserEnabled },
+    [OpenClawExtensionId.BROWSER]: { enabled: false },
     ...buildManagedCapabilityPluginEntries(isAvailable),
     ...buildBundledExtensionEntries(
       isAvailable,
@@ -437,11 +431,6 @@ export const buildManagedBundledExtensionEntries = (
       windowsSandboxEnabled,
       sandboxNetworkEnabled,
     ),
-    ...(isAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)
-      ? {
-          [OpenClawExtensionId.EMBEDDED_BROWSER]: { enabled: embeddedBrowserEnabled },
-        }
-      : {}),
     ...(isAvailable(OpenClawExtensionId.ACPX)
       ? {
           [OpenClawExtensionId.ACPX]: buildManagedAcpxPluginEntry(

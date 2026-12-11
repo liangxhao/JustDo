@@ -10,6 +10,8 @@ import { registerBrowserHandlers } from '../ipc/app/browser';
 import {
   buildChromeExtensionPairingCommandArgs,
   buildChromePairingCommandEnvironment,
+} from './chromeExtensionPairing';
+import {
   copyChromeExtensionPairing,
   findBundledChromeExtensionPath,
   openChromeExtensionFolder,
@@ -80,44 +82,18 @@ describe('browser extension resources', () => {
     const writeText = vi.mocked(clipboard.writeText);
     writeText.mockClear();
     const pairingString = `ws://127.0.0.1:42881/extension?gateway=${encodeURIComponent('ws://127.0.0.1:42871')}#${'a'.repeat(64)}`;
-    const runPairCommand = vi.fn().mockResolvedValue(
-      JSON.stringify({
-        pairingString,
-        relayPort: 42881,
-        remote: false,
-      }),
-    );
-    const cli = {
-      openclawEntry: 'openclaw.cjs',
-      runtimeRoot: 'runtime',
-      port: 42871,
-      token: 'gateway-token',
-      env: { OPENCLAW_GATEWAY_PORT: '42871' },
-    };
-
-    await copyChromeExtensionPairing(async () => cli, runPairCommand);
-
-    expect(runPairCommand).toHaveBeenCalledWith(cli);
+    await copyChromeExtensionPairing(async () => ({ pairingString }));
     expect(writeText).toHaveBeenCalledOnce();
     expect(writeText).toHaveBeenCalledWith(pairingString);
   });
 
-  test('rejects malformed runtime pairing output without changing the clipboard', async () => {
+  test('leaves the clipboard intact when the relay is unavailable', async () => {
     const writeText = vi.mocked(clipboard.writeText);
     writeText.mockClear();
 
     await expect(
-      copyChromeExtensionPairing(
-        async () => ({
-          openclawEntry: 'openclaw.cjs',
-          runtimeRoot: 'runtime',
-          port: 42871,
-          token: 'gateway-token',
-          env: {},
-        }),
-        async () => JSON.stringify({ pairingString: null, relayPort: '42881' }),
-      ),
-    ).rejects.toThrow('invalid Chrome extension pairing result');
+      copyChromeExtensionPairing(async () => { throw new Error('Local relay unavailable'); }),
+    ).rejects.toThrow('Local relay unavailable');
     expect(writeText).not.toHaveBeenCalled();
   });
 });

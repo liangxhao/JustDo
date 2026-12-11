@@ -1,7 +1,7 @@
 export { registerAppHandlers } from './app';
 export { registerAuthHandlers } from './auth';
 export { registerAutoUpdateHandlers } from './autoUpdate';
-export { applyBrowserModeChange, registerBrowserHandlers } from './browser';
+export { registerBrowserHandlers } from './browser';
 export { registerCalendarPermissionHandlers } from './calendarPermissions';
 export { registerChromeHandlers } from './chrome';
 export { registerDialogHandlers } from './dialog';

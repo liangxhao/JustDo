@@ -20,7 +20,6 @@ import {
   BROWSER_GUEST_CREDENTIALS_FILL_CHANNEL,
   BROWSER_GUEST_CREDENTIALS_OFFER_CHANNEL,
   BROWSER_GUEST_ZOOM_CHANNEL,
-  BrowserMode,
   browserPartitionForProfile,
   isBrowserGuestCommand,
   isBrowserGuestZoomDirection,
@@ -414,17 +413,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
   const [interventionDetailsHost, setInterventionDetailsHost] = useState<HTMLDivElement | null>(
     null,
   );
-  const [browserMode, setBrowserMode] = useState(() => configService.getConfig().browserMode);
   const maximumTabs = useBrowserTabLimit();
-  useEffect(() => {
-    const changed = () => setBrowserMode(configService.getConfig().browserMode);
-    window.addEventListener('config-updated', changed);
-    return () => window.removeEventListener('config-updated', changed);
-  }, []);
-  useEffect(() => {
-    if (browserMode !== BrowserMode.Embedded || !onStopTask || !onContinueTask)
-      setInterventionBlocked(false);
-  }, [browserMode, onStopTask, onContinueTask]);
   const pendingAgentInteractionAcksRef = useRef(
     new Map<
       string,
@@ -2899,8 +2888,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
               </div>
             </>
           )}
-          {browserMode === BrowserMode.Embedded &&
-            onStopTask &&
+          {onStopTask &&
             onContinueTask &&
             !activeTab?.resourceSessionId &&
             !draftKey.startsWith('temp-') && (

@@ -33,9 +33,8 @@ export const bundledOpenClawExtensions: readonly OpenClawExtensionDescriptor[] =
   },
   {
     id: OpenClawExtensionId.EMBEDDED_BROWSER,
-    // Fail closed. Config sync enables this provider only for embedded mode,
-    // where the native Browser plugin is explicitly disabled.
-    buildEntry: () => ({ enabled: false }),
+    // This provider owns the browser tool for both the built-in browser and Chrome.
+    buildEntry: () => ({ enabled: true }),
   },
   {
     id: OpenClawExtensionId.WINDOWS_NATIVE_SANDBOX,

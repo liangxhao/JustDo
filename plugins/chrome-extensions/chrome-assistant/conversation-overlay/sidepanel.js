@@ -1,5 +1,6 @@
 import { initializeAppearance } from './modules/appearance.js';
 import { AppServerClient } from './modules/conversation-client.js';
+import { BROWSER_ACTION_REQUEST, createSidePanelBrowserClient } from './modules/sidepanel-browser-client.js';
 import {
   GLOBAL_SIDE_PANEL_PATH,
   PANEL_SCOPE_PREFERENCE,
@@ -38,6 +39,7 @@ localizeSidePanel(document);
 const boundTabId = tabIdFromSidePanelUrl(document.URL, globalThis.chrome);
 const globalPanel = document.URL === globalThis.chrome?.runtime?.getURL?.(GLOBAL_SIDE_PANEL_PATH);
 const contextTabs = globalThis.chrome?.tabs;
+const browserActions = createSidePanelBrowserClient();
 const scopeButton = document.getElementById('panelScope');
 const sessionSelect = document.getElementById('session');
 const messages = document.getElementById('messages');
@@ -295,6 +297,7 @@ const client = new AppServerClient((method, params) => {
     workspace.invalidate();
     draftWorkspaceSelection = null;
     approvals.cancelAll();
+    browserActions.releaseAll();
     refreshGeneration += 1;
     subscribedThreadId = '';
     lastPushedDisplay = undefined;
@@ -344,9 +347,14 @@ const client = new AppServerClient((method, params) => {
     recordTurnCompletion(params.threadId, params.turn);
     if (params.threadId === sessionSelect.value) void refreshCurrentHistory(params.threadId);
   }
-}, { requestHandler: (request, options) => approvals.request(request, options) });
+}, {
+  requestHandler: (request, options) => request.method === BROWSER_ACTION_REQUEST
+    ? browserActions.request(request.params, options.signal)
+    : approvals.request(request, options),
+});
 
 function rememberSettledTurn(threadId, turnId) {
+  browserActions.releaseTurn(threadId, turnId);
   settledTurns.add(`${threadId}/${turnId}`);
   if (settledTurns.size > 48) settledTurns.delete(settledTurns.values().next().value);
 }
@@ -641,13 +649,16 @@ function selectedDraftPermission(threadId) {
     : undefined;
 }
 
+function unsubscribeThread(threadId) {
+  browserActions.releaseThread(threadId);
+  void client.request('thread/unsubscribe', { threadId }).catch(() => {});
+}
+
 async function refreshMessages(threadId, generation) {
   if (!threadId) {
     const previousThreadId = subscribedThreadId;
     subscribedThreadId = '';
-    if (previousThreadId) {
-      void client.request('thread/unsubscribe', { threadId: previousThreadId }).catch(() => {});
-    }
+    if (previousThreadId) unsubscribeThread(previousThreadId);
     if (generation === refreshGeneration && sessionSelect.value === threadId) {
       renderThreadMessages([], threadId);
     }
@@ -664,17 +675,13 @@ async function refreshMessages(threadId, generation) {
     chrome: { includeDisplay: true, ...(expectedTurnId ? { turnId: expectedTurnId } : {}) },
   });
   if (generation !== refreshGeneration || sessionSelect.value !== threadId) {
-    if (sessionSelect.value !== threadId && subscribedThreadId !== threadId) {
-      void client.request('thread/unsubscribe', { threadId }).catch(() => {});
-    }
+    if (sessionSelect.value !== threadId && subscribedThreadId !== threadId) unsubscribeThread(threadId);
     return;
   }
   const previousThreadId = subscribedThreadId;
   subscribedThreadId = threadId;
   void refreshQuestions(threadId);
-  if (previousThreadId && previousThreadId !== threadId) {
-    void client.request('thread/unsubscribe', { threadId: previousThreadId }).catch(() => {});
-  }
+  if (previousThreadId && previousThreadId !== threadId) unsubscribeThread(previousThreadId);
   const observation = result.thread?.chrome?.activeTurn;
   const observedTurnId = pendingSubmissions.get(threadId)?.clientTurnId ||
     knownTurns.get(threadId)?.id || expectedTurnId;
@@ -920,15 +927,7 @@ async function readPageTab(generation, previousTab) {
 
 async function collectPageContext(generation) {
   if (activePanelTabId === null || (globalPanel && panelWindowId === undefined)) return undefined;
-  // Start the identity read without delaying the permission prompt past the click gesture.
-  const tabBeforePermission = readPageTab(generation);
-  try {
-    await chrome.permissions.request({ origins: ['http://*/*', 'https://*/*'] });
-  } catch {
-    // The title and URL remain available if the user declines page-text access.
-  }
-  const previousTab = await tabBeforePermission;
-  const tab = previousTab && (await readPageTab(generation, previousTab));
+  const tab = await readPageTab(generation);
   if (!tab) return undefined;
   let snapshot;
   let documentId;
@@ -1095,6 +1094,14 @@ async function submit() {
     const pageContext = pageSnapshot
       ? await pageContextForTurn(contextGeneration, pageSnapshot)
       : undefined;
+    const browserTab = !sendDetachedDraft && (globalPanel || boundTabId !== null)
+      ? await readPageTab(contextGeneration)
+      : undefined;
+    const browserGrant = browserTab
+      ? await browserActions.reserve(browserTab.id, browserTab.windowId, threadId, clientTurnId)
+      : undefined;
+    if (browserGrant && contextGeneration !== pageContextGeneration)
+      browserActions.releaseTurn(threadId, clientTurnId);
     submissionScopeThreadId = threadId;
     streamView(threadId).start(message, rawUserMessage, clientTurnId, sendingStartedAt);
     // Once the thread exists, its stream owns the optimistic user bubble.
@@ -1116,6 +1123,7 @@ async function submit() {
         permissionMode,
         ...(sendDetachedDraft ? { interpretSlashCommands: false } : {}),
         ...(pageContext && contextGeneration === pageContextGeneration ? { pageContext } : {}),
+        ...(browserGrant && contextGeneration === pageContextGeneration ? { browserGrant } : {}),
       },
     };
     pendingSubmissions.set(threadId, {
@@ -1136,6 +1144,7 @@ async function submit() {
     await refreshAll(threadId);
   } catch (error) {
     const threadId = preparedThreadId || createdThreadId || selectedThreadId;
+    browserActions.releaseTurn(threadId, clientTurnId);
     if (turnRequestStarted && error?.requestSent !== false) {
       approvals.cancelTurn(threadId, clientTurnId);
       const pending = pendingSubmissions.get(threadId);
@@ -1181,6 +1190,7 @@ async function stopCurrentTurn() {
     return;
   const threadId = activeThreadId;
   approvals.cancelTurn(threadId, activeTurnId);
+  browserActions.releaseTurn(threadId, activeTurnId);
   clearQuestions();
   stoppingThreadId = threadId;
   sending = true;

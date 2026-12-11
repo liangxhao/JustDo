@@ -1,5 +1,29 @@
 import { APP_NOT_RUNNING_CODE, ensureAppServer } from './app-server-background.js';
 
+function isLocalRelay(value, pathname) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'ws:' && url.hostname === '127.0.0.1' &&
+      url.pathname === pathname && !url.search;
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalGatewayRelay(value) {
+  return isLocalRelay(value, '/browser/extension');
+}
+
+/** Match the existing host credential locally before adopting a replacement endpoint. */
+export async function findLocalProductRelay(chromeApi, current, parsePairing, request = requestLocalBootstrap) {
+  const nonce = crypto.randomUUID();
+  const response = await request(chromeApi, { nonce });
+  if (response?.ok !== true || response.nonce !== nonce) return undefined;
+  const next = parsePairing(response.pairingString);
+  if (!next || next.token !== current.token) return undefined;
+  return isLocalRelay(next.relayUrl, '/extension') ? next : undefined;
+}
+
 // Transport only. The upstream controller owns coalescing, opt-out, custody
 // checks and applying the validated native pairing result.
 export async function requestLocalBootstrap(_chromeApi, request) {

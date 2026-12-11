@@ -1378,11 +1378,11 @@ describe('BrowserPanel embedded webview', () => {
     );
   });
 
-  it('shows intervention on the real embedded page and removes it in external browser mode', async () => {
+  it('shows intervention only for the active embedded page, even when Chrome is the default', async () => {
     const config = configService.getConfig();
-    const getConfig = vi
+    vi
       .spyOn(configService, 'getConfig')
-      .mockReturnValue({ ...config, browserMode: 'embedded' });
+      .mockReturnValue({ ...config, browserMode: 'user', browserDefaultTarget: 'chrome' });
     window.electron.browser.intervention = vi
       .fn()
       .mockResolvedValue({ success: true, value: null });
@@ -1427,16 +1427,6 @@ describe('BrowserPanel embedded webview', () => {
         busy: false,
       }),
     );
-    expect(screen.queryByTestId('browser-intervention-bar')).toBeNull();
-    act(() =>
-      agentInteractionListener?.({
-        sessionId: 'intervention-session',
-        targetId: 'page',
-        busy: true,
-      }),
-    );
-    getConfig.mockReturnValue({ ...config, browserMode: 'isolated' });
-    act(() => window.dispatchEvent(new CustomEvent('config-updated')));
     expect(screen.queryByTestId('browser-intervention-bar')).toBeNull();
     expect(container.querySelectorAll('webview')).toHaveLength(1);
   });

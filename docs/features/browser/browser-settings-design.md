@@ -1,6 +1,6 @@
-# 浏览器：四种模式、实时工作区与控制权
+# 浏览器默认选择、实时工作区与控制权
 
-浏览器设置选择 Agent 使用哪个 browser Tool；右侧工作区提供用户可操作的真实网页。前台继续使用 Electron webview guest，内置后台页面由 Main 的隐藏离屏 BrowserWindow 承载。统一 WebContentsView 与同页前后台接管仍是后续迁移候选。
+浏览器设置控制桌面对话中的助手能否操作内置浏览器。开启时优先使用内置浏览器，用户仍可在对话中指定 Chrome。关闭时桌面对话中的助手只通过 Chrome 浏览。右侧工作区提供可以直接操作的内置网页，前台使用 Electron webview，后台使用 Main 的隐藏离屏 BrowserWindow。
 
 源码保持两侧各自的生命周期入口：Main 的 `browser/browserAgentBridge.ts` 持有内置 guest、连接和操作上下文，辅助能力归 `agent`、`downloads`、`history`、`data`、`recording`、`pdf` 和 `preview`；Renderer 的 `features/browser/BrowserPanel.tsx` 持有网页面板，标注、录制、人工介入、数据对话框与 PDF 分别归对应领域目录。Chrome 扩展接入、Native Messaging 和设置动作由独立的 `src/main/chrome/` 维护，专属共享合同位于 `src/shared/chrome/`。测试与实现相邻；原生 OpenClaw 的 browser Tool、配对接口及通用页面标注/录制格式保留原生名称。
 
@@ -13,40 +13,46 @@ Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/rend
 聊天、草稿恢复和 Main 执行适配直接引用这些窄模块；连接、面板及数据操作契约继续由
 `browser.ts` 提供。此次归属划分不改变消息标记、长度限制或网页内容的不可信边界。
 
-## 1. 模式和提供方
+## 1. 默认选择与本轮路由
 
-| 模式       | 持久值    | 提供方                       | 用途                              |
-| ---------- | --------- | ---------------------------- | --------------------------------- |
-| 隔离浏览器 | isolated  | OpenClaw 原生 Browser        | 独立受管资料                      |
-| 用户浏览器 | user      | 原生 existing-session driver | 连接用户 Chrome                   |
-| 浏览器扩展 | extension | 原生 extension driver        | 用户授权的已登录 Chrome Tab       |
-| 内置浏览器 | embedded  | embedded-browser Extension   | 用户与 Agent 共用桌面侧栏实时网页 |
+| 入口 | 浏览器选择 |
+| --- | --- |
+| 桌面，开关开启 | 普通请求优先使用内置浏览器，明确指定 Chrome 时使用 Chrome |
+| 桌面，开关关闭 | 浏览请求使用 Chrome。明确要求内置浏览器的操作收到设置提示 |
+| Chrome 扩展侧栏 | 使用侧栏当前网页，权限随本轮和当前文档 |
+| 内置后台任务和委派执行 | 沿用内置浏览器的执行范围和后台规则 |
 
-新配置以及缺失、未知的模式值默认使用 embedded；已保存的 isolated、user 或 extension 选择保持不变。写入 IPC 严格拒绝未知值。切换同时更新产品 app_config 和原生配置，失败恢复原模式。原生 Browser 和 embedded-browser 互斥，任何时刻只有一个名为 browser 的 Tool；插件页与 Main 都禁止绕过模式开关单独启停。
+设置页使用「允许助手控制内置浏览器」开关，新安装默认开启。沿用 `app_config.browserDefaultTarget` 存储，旧选择中的「内置浏览器」映射为开启，「Chrome」「日常 Chrome」「浏览器扩展」映射为关闭。改动即时保存，桌面对话的后续工具调用按新设置执行。
 
-模式切换与其他应用设置在 Main 排队提交，失败仅恢复原模式字段。选择 Chrome 扩展时可立即展示对应设置，自动连接测试等待模式应用结束后发起。
+关闭开关时，已发出的操作由原浏览器完成。若本轮已有内置目标，后续操作会收到提示，可从新一轮对话请求 Chrome。无法确认桌面发送设备时，助手会收到连接提示，内置浏览器保持关闭。外部客户端、定时任务和有独立执行范围的委派沿用各自的规则。
 
-### 日常 Chrome 的授权
+「安装 Chrome 扩展」独立展示随包版本、扩展管理页、扩展文件夹和安装更新步骤。保持桌面应用运行，点击 Chrome 工具栏的扩展图标即可打开[侧栏对话](../../plugins/chrome-extensions/chrome-assistant/side-panel.md)。普通聊天无需配置网页控制。安装入口不发起配对或连接测试，等待 CDP 授权时也可使用。
 
-日常 Chrome 的“测试连接并触发授权”通过 Gateway 原生 `browser.request` 查询 user profile 的 Tab，实际连接由 Chrome MCP 发起；Chrome 自己展示并处理授权。Windows 由 Main 的配置投影选择 `chrome-mcp.cmd`，启动器显式使用随包锁定 Node 并启动随包 Chrome MCP；003 补丁已移除。原生在其他模式也会生成 user profile，配置投影为这个缺失的隐式 profile 同样补齐启动器，保留所选 default profile、已有自定义 launcher 和其它 profile。
+「Chrome 网页控制」卡片下有「Chrome 扩展连接」（推荐）和「Chrome 远程调试连接（CDP）」两行，默认收起。两种方式无需同时配置，也无需手动切换。每行都可直接测试连接并独立显示结果。展开扩展行可查看自动配对、手动配对和标签页共享说明，展开 CDP 行可查看调试授权步骤、端口和监听进程。点击消息链接、内置浏览器、下载和代理仍各有对应设置。
+点击扩展连接测试时，设置页读取一次桌面端收到的扩展连接状态。CDP 测试成功只表示本次测试通过。设置页不轮询连接状态。桌面 Chrome 新标签通过 Chrome 的标签更新事件等待首次网页提交。
 
-首次 full/minimal 写入、后续更新和认证刷新均经过投影；合法原生配置缺少 browser 根时仅补齐 user 启动器，不指定原生默认选择。原生参数、调用方环境及连接授权继续由 native 持有。握手失败会发生在授权提示之前；本地端口可达只代表可以尝试连接，不代表已经授权。历史补丁运行时必须从锁定 pristine 包重建，不能原地修补。
+扩展管理页地址、远程调试地址和手动配对信息共用系统剪贴板。设置页面一次只发起一项复制操作，并只提示最近一次成功复制的内容类型。打开扩展文件夹和测试连接不占用剪贴板。
 
-普通配置同步保留已有的命名 profile。同名受管 profile 的 driver 一致时保留兼容设置，包括自定义启动器；driver 冲突时使用当前模式的受管条目，避免混用不同 driver 的配置。
+### Agent 工具与 Chrome 连接
 
-### 设置页的环境与连接方式
+模型使用现有 `browser` 工具。普通桌面网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。应用浏览器插件是 Gateway 中该工具的唯一提供方，定时任务沿用原有的工具权限。
+用户设置仅保存在应用配置，不触发改写 Gateway 浏览器 profile 或重启。
 
-Chrome 扩展安装入口作为独立区域始终显示，位于浏览器选择上方，使用与其他设置卡片一致的灰色标题栏，扩展管理页和文件夹入口放在标题右侧。正文常显用途说明，区分 Chrome 侧栏对话及可选网页上下文、扩展连接方式下操作已授权共享的网页；安装说明默认收起。通过“应用名称 / Chrome”下拉框选择环境，应用名称从 package.json.productName 读取，再显示对应的连接内容。浏览器选择和连接内容合并在同一区域；Chrome 下用紧凑选项保留隔离、日常和扩展三种连接方式，只显示所选方式的说明。同一次打开设置期间切回 Chrome 会恢复上次选择的连接方式，未选择过时使用 isolated。搜索、历史和下载设置始终显示。
+桌面选择 Chrome 后，已连接的扩展优先。「打开网页」会创建任务标签，保留用户原来的页面。操作已有网页时，多个标签已共享则选择最近聚焦 Chrome 窗口中的活动共享标签。扩展使用 Tab Access 已授权的调试连接访问共享标签。扩展连接不可用时，尚未选中目标的任务使用日常 Chrome。操作已有网页但尚无明确共享目标时，工具把原因返回给 Agent。
+桌面扩展为本轮新建的任务标签在刷新或跳转后，只要原窗口、标签和共享权限持续有效，就能通过 `tabs`、`snapshot` 或 `text` 读取新页面。继续点击或输入前需要重新获取快照。此前已共享的用户页面和侧栏页面仍按原文档授权。
 
-环境与连接方式切换均遵循现有任务检查、应用进度和失败回退。切换进度复用标题下方的固定高度说明行，使用简短状态与图标；下拉框按最长选项自适应宽度，长名称受窗口宽度限制；保留右侧锚点，状态变化和选项切换不改变布局，不追加提示行。
+日常 Chrome 由 Main 调用随包 Chrome DevTools MCP，连接用户打开并授权调试的 Chrome。它只操作本轮创建的标签。首次连接由 Chrome 展示调试授权。设置中的测试实际枚举标签并结束探测连接。
+这些路由使用随包依赖，安装 Playwright 不会改变浏览器选择。
+
+用户仅要求桌面「打开 Chrome」或将网址交给 Chrome 时，模型使用 `action=launch` 和 `browser=chrome`。Main 以 Gateway 确认的本轮桌面发送设备为准，复用系统 Chrome 启动入口。回执表示已启动，无操作标签句柄。
+
+Chrome 扩展侧栏通过自身的已认证连接绑定本轮当前文档。通过工具栏在普通网页打开侧栏时，使用 Chrome 本次交互授予的当前标签访问权限。若建立页面连接时缺少脚本权限，而同一标签已有 Tab Access 共享且扩展中继在线，则复用扩展的 CDP 连接。两条通道都绑定同一标签和文档，权限失效时反馈当前页面不可用。已发出的操作保留原通道及结果，未知结果需要先核对页面。
 
 ### 扩展包版本与连接状态
 
-Chrome 扩展标题旁显示“扩展版本”，由 Main 读取实际开发组装或安装资源中的 `manifest.version`，表示当前扩展包自身的版本，不代表 Chrome 已安装版本。应用发布版本不注入扩展的 `version_name`，读取时也不使用该显示别名替代实际版本；读取失败显示版本暂不可用，不影响浏览器设置。元数据通过既有 `BrowserStatusResult.bundledExtensionVersion` 返回，即使 Chrome 状态检测失败也保留；Renderer 按刷新请求代次接纳。版本悬停说明、正文短提示和默认收起的“安装或更新”说明均指出，已安装版本可在 Chrome 扩展管理页 → 详情 → 版本核对。
+「安装 Chrome 扩展」标题旁显示“随包扩展版本”，由 Main 读取实际开发组装或安装资源中的 `manifest.version`，表示当前扩展包自身的版本，不代表 Chrome 已安装版本。应用发布版本不注入扩展的 `version_name`，读取时也不使用该显示别名替代实际版本；读取失败显示版本暂不可用，不影响浏览器设置。元数据通过既有 `BrowserStatusResult.bundledExtensionVersion` 返回，即使 Chrome 状态检测失败也保留；Renderer 按刷新请求代次接纳。版本悬停说明、正文短提示和默认收起的“安装与更新步骤”均指出，已安装版本可在 Chrome 扩展管理页 → 详情 → 版本核对。
 
 应用升级后若无法连接，先重新加载，仍失败时从当前应用附带目录重新安装；不能仅凭版本相同认定连接正常，也不根据版本差异推断协议不兼容。
-
-前三种属于原生浏览器部署形态，第四种由产品 guest bridge 承载。内置模式固定 host，不暴露远程 node/container 拓扑，也不偷偷切外部 Chrome 补缺能力。
 
 ## 2. 内置浏览器的资源模型
 
@@ -108,7 +114,7 @@ Agent 的容量错误保留工具失败语义，并返回当前上限、占用�
 ```mermaid
 flowchart LR
   User[用户输入] --> Guest[真实 Chromium guest]
-  Agent[原生 browser Tool] --> Plugin[embedded-browser]
+  Agent[browser 工具] --> Plugin[embedded-browser]
   Plugin --> Main[Main 动作与所有权校验]
   Main --> Guest
   UI[任务 / Tab / profile] --> Register[注册 target 与 webContents]
@@ -125,7 +131,7 @@ flowchart LR
 
 ### 内置浏览器的前台与后台执行
 
-内置模式仍只注册一个 `browser` 工具，新增可选布尔参数 `headless`；不新增 Chrome 适配或 OpenClaw patch，不改变四种模式的互斥配置。
+`browser` 的可选布尔参数 `headless` 适用于内置页面。前台和后台共用内置浏览器业务，Chrome 标签由独立的 Main 适配处理。
 
 | 使用场景                                   | 创建新页面的行为                                                             |
 | ------------------------------------------ | ---------------------------------------------------------------------------- |
@@ -517,9 +523,9 @@ Agent 的 `act` 在真实 guest 操作 lease 内先开启原生选择器拦截�
 
 ## 8. Chrome 配对与侧栏聊天是两条链
 
-Chrome 专属桌面操作通过 `window.electron.chrome` 调用：`openUrl`、`openRemoteDebugging`、`openExtensionManagement`、`revealExtension`、`copyExtensionPairing` 和 `testExtensionConnection`。它们使用独立的 `chrome:*` IPC，由 Main 的 Chrome handler 校验调用来自应用主框架；不保留 `window.electron.browser` 下的旧入口。内置浏览器模式、guest、文件预览、历史和录制仍使用 browser 能力，原生 `browser.request` 与 profile 合同不改。
+Chrome 专属桌面操作通过 `window.electron.chrome` 调用，使用独立的 `chrome:*` IPC，由 Main 的 Chrome handler 校验调用来自应用主框架。内置 guest、文件预览、历史和录制使用内置浏览器能力。
 
-手动自动化配对由锁定 OpenClaw CLI 生成 relay pairing，只写剪贴板，不返回 Renderer 或日志。Automatic connection 复用产品 Native Messaging host 发现本机 app-server，初始化并鉴权后调用 `chrome/extension/pair`；Main 准备 Gateway，再通过同一锁定 CLI 的 `--local-gateway` 生成原生 `/browser/extension` 唤醒入口。配对信息仅返回扩展后台，不进入桌面 Renderer、发现文件或日志，不安装或调用另一套上游 Native host。原生 relay 仍负责授权 Tab 和自动化。
+自动配对通过产品 Native Messaging host 发现本机 app-server，鉴权后调用 `chrome/extension/pair`。手动配对和自动配对共用 Main 的独立 relay 生命周期。锁定 OpenClaw CLI 生成本机 `/extension` 配对信息。Main 启动随包的独立 Chrome relay，让 Gateway 继续只注册应用的 `browser` 工具。老 Gateway 配对使用同一凭据时，扩展自动采用独立 relay 地址并保留 Tab Access 设置。手动复制只写剪贴板，自动配对信息只返回扩展后台。
 
 ### 聊天发现与自动化配对
 
@@ -548,7 +554,7 @@ Automatic connection 点击后立即显示连接进度，失败提示允许重�
 
 保留原生旧任务保护、连接状态轮询和标签授权语义；配对内容仅在成功后清空，失败时保留输入，界面不显示原始诊断命令或凭据。
 
-桌面“设置 → 浏览器”的扩展配对说明优先引导保持桌面应用与 Chrome 运行，等待扩展自动发现并完成配对，再选择 Tab Access。原生后台在安装、Chrome 启动及 worker 加载时尝试自动配对，watchdog 负责后续重试；Use local 仅用于自动连接已停用时重新启用或主动重试。自动配对说明、实际连接状态和测试按钮合并为一行，复制配对信息与 Manual connection → Pair manually 放在默认收起的备用说明中。连接状态文案对齐扩展的 Connected，完成状态来自实际连接验证，不能由复制配对信息成功代替。
+桌面“设置 → 浏览器”的扩展配对说明优先引导保持桌面应用与 Chrome 运行，等待扩展自动发现并完成配对，再选择 Tab Access。原生后台在安装、Chrome 启动及 worker 加载时尝试自动配对，watchdog 负责后续重试；Use local 仅用于自动连接已停用时重新启用或主动重试。展开「Chrome 扩展连接」可查看自动配对说明，复制配对信息与 Manual connection → Pair manually 放在默认收起的备用说明中。只有扩展连接测试成功才显示「扩展已连接」，复制配对信息不会改变测试结果。
 
 构建从 resources/icons/png 的应用图标复制 16、32、48、128 像素版本，覆盖生成产物中的上游图标；品牌文字继续由 package.json.productName 注入。背景颜色使用已有持久化偏好，同时应用到设置页和已打开的对话侧栏。源布局、基线校验和、生成文件一致性与回归测试共同防止升级丢失界面定制。
 
@@ -558,7 +564,7 @@ Agent 请求新标签时，`AgentEnsureTab` 在当前任务已挂载的 `Browser
 
 | 症状                          | 优先核对                                      |
 | ----------------------------- | --------------------------------------------- |
-| 模型找不到 browser 或出现两个 | 模式配置与互斥提供方                          |
+| 模型缺少浏览器工具或看到两个   | `browser` 注册和当前生效的原生工具权限    |
 | 已有 Tab 无法操作             | 任务归属、profile、真实 webContents、lease    |
 | stale ref                     | 文档导航或快照失效，不盲目复用                |
 | 下载不结束                    | guest 匹配、路径 reservation、取消/超时       |
@@ -661,4 +667,4 @@ TCP 成功只证明 Main 进程到代理的传输层可达，不能证明 Chromi
 [锁定版本验证记录](../../openclaw-upgrades/v2026.12.6/validation.md)。
 
 真实 Chrome 自动/手动配对、Tab Access、企业认证与代理，以及 WebContentsView 的
-DPI、焦点、输入和销毁仍应分别验收。四种工具模式不因原生新增其他浏览器后端而自动改变。
+DPI、焦点、输入和销毁仍应分别验收。

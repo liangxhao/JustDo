@@ -88,9 +88,6 @@ import {
   type BrowserImportSourcesResult,
   BrowserIpc,
   type BrowserLocalHtmlPreviewResult,
-  type BrowserMode,
-  type BrowserModeSwitchAvailabilityResult,
-  type BrowserModeUpdateResult,
   type BrowserPanelHttpAuthResponse,
   type BrowserStatusResult,
   normalizeBrowserPanelFaviconUpdatedEvent,
@@ -558,10 +555,6 @@ contextBridge.exposeInMainWorld('electron', {
     ): Promise<BrowserLocalHtmlPreviewResult> =>
       ipcRenderer.invoke(BrowserIpc.CreateLocalHtmlPreview, filePath, workingDirectory),
     getStatus: (): Promise<BrowserStatusResult> => ipcRenderer.invoke(BrowserIpc.GetStatus),
-    canSetMode: (): Promise<BrowserModeSwitchAvailabilityResult> =>
-      ipcRenderer.invoke(BrowserIpc.CanSetMode),
-    setMode: (mode: BrowserMode): Promise<BrowserModeUpdateResult> =>
-      ipcRenderer.invoke(BrowserIpc.SetMode, mode),
     testConnection: (): Promise<BrowserConnectionTestResult> =>
       ipcRenderer.invoke(BrowserIpc.TestConnection),
     onPanelOpenTab: createIpcSubscription(BrowserIpc.PanelOpenTab, normalizeBrowserPanelOpenTabEvent),

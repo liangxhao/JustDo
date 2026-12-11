@@ -22,7 +22,7 @@ describe('openclawExtensionRegistry', () => {
         hooks: { allowConversationAccess: true },
       },
       [OpenClawExtensionId.EMBEDDED_BROWSER]: {
-        enabled: false,
+        enabled: true,
       },
       [OpenClawExtensionId.ACPX]: {
         enabled: true,

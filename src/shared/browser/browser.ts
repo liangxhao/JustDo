@@ -1,7 +1,7 @@
+import { BrowserLinkTarget, normalizeBrowserLinkTarget } from './browserLinkOpening';
+
 export const BrowserIpc = {
   GetStatus: 'browser:getStatus',
-  CanSetMode: 'browser:canSetMode',
-  SetMode: 'browser:setMode',
   TestConnection: 'browser:testConnection',
   CreateLocalHtmlPreview: 'browser:createLocalHtmlPreview',
   PanelOpenTab: 'browser:panelOpenTab',
@@ -374,6 +374,11 @@ export const normalizeBrowserMode = (value: unknown): BrowserMode =>
     ? value
     : BrowserMode.Embedded;
 
+export const resolveBrowserDefaultTarget = (value: unknown, previousMode?: unknown): BrowserLinkTarget =>
+  normalizeBrowserLinkTarget(value, previousMode === BrowserMode.User || previousMode === BrowserMode.Extension
+    ? BrowserLinkTarget.Chrome
+    : BrowserLinkTarget.Embedded);
+
 export const BrowserSearchEngine = {
   Baidu: 'baidu',
   Google: 'google',
@@ -592,23 +597,8 @@ export type BrowserClearDataResult = BrowserActionResult & {
 export const isBrowserClearDataRange = (value: unknown): value is BrowserClearDataRange =>
   typeof value === 'string' && BrowserClearDataRanges.some(range => range === value);
 
-export type BrowserModeUpdateResult = BrowserActionResult & {
-  mode?: BrowserMode;
-  errorCode?: 'invalid-mode' | 'active-session' | 'config-sync-failed';
-};
-
-export type BrowserModeSwitchAvailabilityResult = BrowserActionResult & {
-  canSwitch: boolean;
-  errorCode?: 'active-session';
-};
-
 export type BrowserConnectionTestResult = BrowserActionResult & {
-  errorCode?:
-    | 'gateway-unavailable'
-    | 'permission-timeout'
-    | 'extension-not-connected'
-    | 'browser-not-running'
-    | 'connection-failed';
+  errorCode?: 'permission-timeout' | 'extension-not-connected' | 'connection-failed';
 };
 
 export type BrowserPanelTab = {
@@ -646,11 +636,6 @@ export type BrowserPanelFrame = {
   viewportHeight: number;
   capturedAt: number;
   dataUrl: string;
-};
-
-export const isBrowserProfileRunning = (value: unknown): boolean => {
-  if (!value || typeof value !== 'object') return false;
-  return (value as { running?: unknown }).running === true;
 };
 
 export const parseDevToolsActivePort = (content: string): number | null => {

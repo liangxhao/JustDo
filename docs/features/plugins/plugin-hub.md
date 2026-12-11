@@ -176,7 +176,7 @@ Marketplace 只接入 extension/skill/mcp 三种类型。Hook、Agent、Command�
 
 ## 6. 可选与受保护扩展
 
-agent-team 默认关闭，启用后提供协作工具与 Skill；禁用保留历史。Swarm Workflow 默认关闭，配置同步保留已有的明确启停选择，助手名单更新不重新开启插件。stt-local-cli 和 tts-local-cli 的启停仅由扩展页控制，设置同步只更新运行参数，不写入启用状态；首次安装使用扩展清单默认值，附件转录独立于麦克风。原生 browser 与 embedded-browser 由浏览器模式互斥管理，不能在插件页分别开启导致出现两个 browser Tool。
+agent-team 默认关闭，启用后提供协作工具与 Skill；禁用保留历史。Swarm Workflow 默认关闭，配置同步保留已有的明确启停选择，助手名单更新不重新开启插件。stt-local-cli 和 tts-local-cli 的启停仅由扩展页控制，设置同步只更新运行参数，不写入启用状态；首次安装使用扩展清单默认值，附件转录独立于麦克风。桌面 Gateway 中的 `browser` 统一由应用浏览器插件注册。Chrome 连接和浏览器默认偏好在浏览器设置中管理。
 
 语音扩展的模式、模型、音色及失效处理独立于麦克风和回复朗读，完整规则见[语音功能](../speech/voice-and-transcription.md)。下载或保存选择不启用扩展；禁用后对应本地与在线工具能力都退出执行。
 

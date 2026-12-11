@@ -41,40 +41,31 @@ export const mergeManagedOpenClawBrowserConfig = (
   return { ...managed, profiles };
 };
 
-/** Bind native Windows browser profiles to the bundled session launcher. */
+const LEGACY_WINDOWS_CHROME_MCP_COMMAND = 'chrome-mcp.cmd';
+
+/** Let OpenClaw launch its pinned Chrome DevTools MCP with the native argument set. */
 export const projectManagedOpenClawBrowserConfig = (
   config: Record<string, unknown>,
 ): Record<string, unknown> => {
-  const next = { ...config };
-
-  if (isRecord(config.browser) || (process.platform === 'win32' && config.browser === undefined)) {
-    const browser = isRecord(config.browser) ? { ...config.browser } : {};
-    const profiles = isRecord(browser.profiles) ? { ...browser.profiles } : {};
-    // Native Browser also synthesizes user outside User mode. Materialize only
-    // that missing profile so every Windows attach uses the managed launcher.
-    if (process.platform === 'win32' && profiles.user === undefined) {
-      profiles.user = { driver: 'existing-session', attachOnly: true };
-    }
-    if (isRecord(browser.profiles) || Object.keys(profiles).length > 0) {
-      browser.profiles = Object.fromEntries(
-        Object.entries(profiles).map(([profileId, rawProfile]) => {
-          if (!isRecord(rawProfile)) return [profileId, rawProfile];
-          const profile = { ...rawProfile };
-          if (
-            process.platform === 'win32' &&
-            profile.driver === 'existing-session' &&
-            (profile.mcpCommand === undefined || profile.mcpCommand === 'npx')
-          ) {
-            profile.mcpCommand = 'chrome-mcp.cmd';
-          }
-          return [profileId, profile];
-        }),
-      );
-    }
-    next.browser = browser;
+  const { browser } = config;
+  if (process.platform !== 'win32' || !isRecord(browser) || !isRecord(browser.profiles)) {
+    return config;
   }
 
-  return next;
+  const profiles = Object.fromEntries(
+    Object.entries(browser.profiles).map(([profileId, profile]) => {
+      if (
+        !isRecord(profile) ||
+        profile.driver !== 'existing-session' ||
+        profile.mcpCommand !== LEGACY_WINDOWS_CHROME_MCP_COMMAND
+      ) {
+        return [profileId, profile];
+      }
+      const { mcpCommand: _legacyCommand, ...nativeProfile } = profile;
+      return [profileId, nativeProfile];
+    }),
+  );
+  return { ...config, browser: { ...browser, profiles } };
 };
 
 export const buildOpenClawConfigMeta = (

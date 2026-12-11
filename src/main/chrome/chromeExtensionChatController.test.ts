@@ -368,6 +368,14 @@ describe('browser turn execution receipts', () => {
 });
 
 describe('buildChromeExtensionContext', () => {
+  it('redacts credentials in the automatic current tab URL', () => {
+    const result = buildChromeExtensionContext({
+      url: 'https://example.com/report?access_token=private#/callback?code=private',
+    });
+    expect(result).toContain('- Current URL: "https://example.com/report?access_token=%5BREDACTED%5D#/callback?code=%5BREDACTED%5D"');
+    expect(result).not.toContain('private');
+  });
+
   it('marks page-derived material as separate untrusted browser state', () => {
     expect(
       buildChromeExtensionContext({

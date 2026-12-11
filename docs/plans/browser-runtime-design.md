@@ -1,8 +1,8 @@
 # 浏览器统一门面与页面宿主（候选技术设计）
 
-状态：未实施，待公开接口与真实宿主 POC。本页是[浏览器共存计划](browser-runtime-and-background-tasks.md)的配套设计，
-不增加独立产品需求；范围、G0–G5 放行条件、交付顺序与回退以主计划为准。
-**零新增、零调整 OpenClaw patch**，保留已实现内置后台能力，不能把目标 API 当成当前实现。
+现行默认浏览器、统一工具和 Chrome 按轮控制见[浏览器设置](../features/browser/browser-settings-design.md)。
+本页是[浏览器共存计划](browser-runtime-and-background-tasks.md)的候选技术设计，保留扩大原生 Chrome
+控制和统一页面宿主的验证条件。**零新增、零调整 OpenClaw patch**。
 
 ## 设计地图
 
@@ -13,23 +13,42 @@
 
 ## 产品场景和路由规则
 
-所有有权限的产品入口最多暴露一个应用工具 web_browser。它按受信来源和已提交设置选后端，不向模型暴露内部选择参数。
+有权限的产品入口使用一个 `browser`。模型理解本轮用户意图，Main 结合受信入口、连接证据和本轮授权决定后端。普通桌面任务使用设置默认值。用户说「用 Chrome 查报销进度」时，模型可传 `browser: 'chrome'`。候选的 `@Chrome` 选页入口可以附上由宿主核验的页面引用。浏览器品牌的讨论、网页里的文字或页面截图均不改变目标。
 
-| 场景                      | 设置 → 浏览器      | 门面后端                                 | 权限与缺失条件                                 |
-| ------------------------- | ------------------ | ---------------------------------------- | ---------------------------------------------- |
-| 普通软件会话              | 内置（默认）       | Main 内置真实页面                        | 仅当前会话/profile 的页面与文件权限            |
-| 普通软件会话              | 隔离 / 用户 / 扩展 | 所选原生 driver/profile                  | 连接/授权缺失则不可用，不切内置                |
-| 定时任务                  | 内置（默认）       | Main 后台内置页面                        | 不依赖详情/侧栏打开，沿用任务权限              |
-| 定时任务                  | 隔离 / 用户 / 扩展 | 所选原生 driver/profile                  | 独立预检无人值守条件，不能借扩展聊天的标签授权 |
-| Chrome 扩展专属会话       | 任意               | 当前授权的 Chrome relay 标签             | 固定 profile/真实 target；缺绑定不控制其他标签 |
-| 桌面查看/继续扩展专属会话 | 任意               | 仍为对应 Chrome                          | 需要有效控制绑定，历史正文不是授权             |
-| 非产品入口                | 原有策略           | 须在上线范围中证明既有合法能力的对应关系 | 不借门面取得产品页面或 Main admin 权限         |
+### 路由决策
 
-优先级：受信扩展专属归属 → Chrome；其他普通/定时入口 → 全局浏览器设置。归属仅选择保护策略，不能授予控制权。任务不另设 provider 或浏览器许可开关；只保存内置 profile/viewport 偏好，工具权限仍由原生策略管理。
+| 入口与证据 | 目标 | 用户需要完成的动作 |
+| --- | --- | --- |
+| 普通桌面会话请求使用「浏览器」 | 使用保存的默认浏览器 | 无 |
+| 桌面明确用 Chrome，当前 relay 已认证且可用 | Chrome 扩展的 `chrome` profile | 首次操作受保护标签时，在 Chrome 分享目标或明确创建并授权任务页 |
+| 桌面明确用 Chrome，扩展连接不可用 | 日常 Chrome | 首次连接按 Chrome 的调试授权操作 |
+| Chrome 扩展侧栏发起 | 固定当前轮获授权的 Chrome 标签和文档 | 在目标页通过 Chrome 工具栏打开侧栏，即可操作当页 |
+| 定时任务 | 默认后台内置 | 已保存的兼容设置沿用原策略。任务使用独立授权 |
 
-目录中只有一个门面，因此后端选择不再依赖原生 factory 看见产品 runId/jobId。factory 可以只提供有界能力 schema，prepare/授权 hooks 后再取得实际调用许可；无绑定纯聊天可以继续，web_browser 的控制操作明确不可用，绝不产生另一个默认浏览器。
+普通桌面任务只要求启动 Chrome 或把链接交给 Chrome 时，通过 `browser(action=launch, browser=chrome)` 复用 Main 的 `launchOrFocusChrome`。读页、输入和点击使用本轮控制授权。Chrome 历史会话从桌面继续时，以当前发送入口为准。候选的 `@Chrome` 选页需要单独取得当轮授权。
 
-每次普通发送/cron 实际触发使用当前已提交设置，不沿用任务创建时快照。活跃运行固定模式/设置 revision/profile；设置更改沿用活跃执行检查和 drain，不热切换、不回放未知动作。原生配置与 Main 未回读一致时暂停新浏览器准入。
+应用资源中的 manifest 只能证明随包版本。当前 Chrome 进程、Native Messaging 注册、app-server 侧聊已连接或空标签列表都不能证明此资料安装了可用 relay。健康 relay 由当前连接代次和只读状态共同确认。用户明确表示未使用扩展可作为从未连接或显式重置后的回退依据。设置和页面切换必须让过期探测结果失效。扩展已经连接但页面未分享属于等待授权，继续使用扩展路线。扩展侧栏优先使用本轮真实标签，有冲突时让用户确认当前目标。
+
+Playwright 包和其 Chromium 缓存属于开发环境或原生隔离浏览器的可执行文件发现范围。显式启用的 Playwright MCP 作为独立工具接受其自身策略。上述状态均不参与产品 Chrome 连接判定。
+
+已认证的当前 relay 可以控制用户授权的标签，即使宿主在常见安装路径找不到可启动文件。「本次使用日常 Chrome」
+只适用于未提交任务的当前连接状态。如果扩展在确认期间恢复，界面显示已恢复并重新确认当前任务目标。
+
+### 初始化配置与按请求选路
+
+默认浏览器由应用配置保存。Main 按本轮入口、浏览器意图和实际连接选路，保留 Gateway 中的配置和已有命名 profile。内置页由 Main 页面桥处理。桌面 Chrome 优先使用已授权的扩展标签，未选到目标时用随包 Chrome DevTools MCP。扩展侧栏使用本轮当前文档的 Chrome 权限。
+
+### 工具契约与提示词
+
+`browser: 'chrome'` 仅用于首个实际打开或选择页面的动作。默认值通过省略表达。`status` 只读取状态。后续动作以工具返回的不透明页面句柄操作，已有运行内的句柄随连接、目标或文档代次失效。网页上下文采集没有执行权限。模型无法填写原生 driver/profile、CDP target、扩展连接或令牌。
+
+```text
+用户明确要求在 Chrome 中打开或操作网页时，在首次使用页面的调用传 browser=chrome。
+只要求使用浏览器时，省略 browser。Chrome 侧栏或宿主选页已为本轮指定目标时，沿用该目标。
+继续操作时使用返回的页面句柄。遇到连接、分享或授权要求时，展示对应操作并等待。
+```
+
+宿主以当前轮的页面来源和可用能力为准。工具意图只提出目标类别。首次借用登录态时复用真实的标签分享、用户选页或 Chrome 授权，已经授予的范围内照常执行。纯聊天可在连接不可用时继续。活跃运行固定 driver、实际目标和连接代次；授权失效后返回对应恢复操作，对结果未知的写动作保留原始回执。设置更新和恢复只改变新准入。
 
 “单浏览器”验收涵盖直接 schema、Tool Search、Code Mode、compaction/fallback 重建和 tools.effective。静态 tools.catalog 可保留原生插件的能力描述，但不得把它注入本轮模型有效目录；UI 需区分能力清单和有效可调用工具。
 
@@ -37,13 +56,9 @@
 
 ```mermaid
 flowchart LR
-  Model[模型唯一工具 web_browser] --> Facade[应用浏览器插件\nv2 工厂与动作 schema]
+  Model[模型唯一工具 browser] --> Facade[应用浏览器插件\nv2 工厂与动作 schema]
   subgraph Gateway[同一个 OpenClaw Gateway]
     Facade --> Registry[Runtime Services\n精确运行准入与撤权]
-    Facade --> RPC[公开 browser.request]
-    Native[原生 browser 插件\n工具被标准 deny] --> RPC
-    Native --> Relay[Chrome relay / control service]
-    RPC --> Relay
   end
   Facade <--> Main[Main\n路由 / target / 文件许可]
   Main --> Host[Main-owned 页面宿主]
@@ -51,11 +66,12 @@ flowchart LR
   Host --> Sidebar[同一真实页与侧栏 overlay]
   Settings[设置 → 浏览器] --> Main
   Extension[认证 Chrome 扩展入口] --> Main
+  Standalone[独立 Chrome relay] --- Extension
 ```
 
 应用浏览器插件拥有模型 schema、参数解析、Chrome 白名单动作适配和工具结果；Main 拥有产品入口绑定、内置页面与 UI/文件资源。Runtime Services 仅依赖纯契约，维持 run/toolCall 权限，不依赖可选浏览器插件是否加载。Gateway 继续管理执行、原生权限和 transcript。
 
-原生插件保持 service/relay 可用，不改其工具注册源码。Chrome 请求优先在门面的原始工具上下文使用公开 SDK callGatewayTool，不把 Main admin token、任意 RPC/path/CDP 能力给模型。无法证明原调用权限/生命周期时拒绝，不能转用 Main admin 连接突破拒绝。
+Chrome 门面通过受信扩展连接和随包 MCP 提供窄动作。下文保留公开 `browser.request` 候选的实测边界，作为扩大动作覆盖时的技术记录。
 
 既有 plugins/extensions/embedded-browser 可作为兼容插件 ID 保留，内部收敛为门面及内置/native 两个适配模块；也可在实现时按现有插件管理契约命名，不能为改名复制第二套工具注册。插件不 import 应用 src，Main 通过认证窄 RPC 协作。
 
@@ -77,9 +93,9 @@ flowchart LR
 
 历史研究基线的工具 factory 有 sessionKey/sessionId/agentId/workspaceDir，v2 有真实 assertInvocationCurrent()，没有 runId。可信 agent hook 有 runId/jobId/sessionId/trigger；tool hook 有 runId/sessionId/toolCallId。不能在 factory 补造 ctx.runId、取最新 claim 或传一个 isCurrent:true 代替 live guard。
 
-基础工具/目录先于 prompt prepare hooks 构造。唯一门面不需在这一阶段与原生 browser 竞争；标准 deny 已移除原生工具，factory 仅列出门面 schema，不创建页面或取得执行许可。
+基础工具目录先于 prompt prepare hooks 构造。应用插件注册唯一的 browser，factory 提供 schema，实际授权由后续执行准入核验。
 
-随后 agent_turn_prepare 核验确切 job/run/session 与设置 revision，建立 pending claim；requiresToolAuthority:true 的 before_prompt_build 检查 allows('web_browser') 和 assertActive()，才激活本轮使用许可。真正调用仍核验 toolCall 和 v2 live guard。hook 失败/缺失不放行动作。
+随后 agent_turn_prepare 核验确切 job/run/session 与设置 revision，建立 pending claim；requiresToolAuthority:true 的 before_prompt_build 检查 allows('browser') 和 assertActive()，才激活本轮使用许可。真正调用仍核验 toolCall 和 v2 live guard。hook 失败/缺失不放行动作。
 
 trusted hook context 不提供任意工具 pluginId，也没有可用于两种 browser owner 的 toolKind。无需再假定它能证明两个 factory 的真实归属：目录只有应用门面，后端由受信 route ledger 固定。跨注册实例共享经原生 runContext/受限服务验证，不假定不同插件 namespace 可互读。
 
@@ -118,35 +134,11 @@ sequenceDiagram
 
 ### 配置和目录证明
 
-拟投影以下关系，不覆盖无关插件、模型和权限设置：
-
-```text
-browser.enabled = true
-plugins.entries.browser.enabled = true
-应用浏览器门面插件 = 按应用受管浏览器设置启用
-tools.deny = 原有有效 deny + 受管 browser 工具遮蔽
-模型工具 = web_browser
-```
-
-保留原生插件的配置/relay/服务，禁止从模型直接调用其 browser 工具。门面不可被泛化为 RPC 执行器，参数只包含业务动作和当前作用域的页面引用，不接收 gatewayUrl/token、method/path、raw profile/node/CDP target 等选项。
-
-已核对锁定 10.7 控制流：
-
-| 源码入口                                                   | 支持零 patch 的事实                                                 |
-| ---------------------------------------------------------- | ------------------------------------------------------------------- |
-| src/plugins/tools.ts                                       | deny 参与工具装配，不等于禁用插件                                   |
-| src/agents/tool-policy-pipeline.ts、tool-policy-match.ts   | 全局 deny 在工具最终过滤中生效，deny 优先                           |
-| run/attempt-tool-catalog.ts、harness/prompt-tool-policy.ts | 从已过滤 effective tools 构建/压缩 Tool Search 与 Code Mode         |
-| extensions/browser/plugin-registration.ts                  | tool、browser.request、HTTP relay、browser-control service 分别注册 |
-| extensions/browser/src/plugin-enabled.ts                   | service 启用依据 plugins 与 browser.enabled，而非工具 deny          |
-| extensions/browser/src/gateway/browser-request.ts          | admin browser.request 启动/调度控制服务，不要求 browser 工具可见    |
-| src/gateway/method-scopes.own-session.test.ts              | browser.request 需要 operator.admin，write 不足                     |
-
-浏览器开关和门面可用性继续受既有管理保护；服务启用不授予新工具权限。不能用 tools.allow:['*'] 清掉无关限制。静态 plugin manifest 仍声明 browser 属正常现象，验收观察模型真正提交的 schema 和有效 catalog。
+应用浏览器插件是桌面 Gateway 中 `browser` 的提供方，沿用原生工具目录和同名权限。桌面 Chrome 的扩展 relay 由随包运行时独立提供，Chrome 动作绑定到被授权的页面和本轮执行。能力验收检查模型实际收到的 schema、有效工具目录、Tool Search 和 Code Mode。
 
 ### Chrome 调用：公开 SDK 与窄动作适配
 
-第一选择是门面 execute 中用 openclaw/plugin-sdk/agent-harness-runtime 公开的 callGatewayTool：
+曾评估门面 execute 中通过公开 SDK `callGatewayTool` 透传本轮信号和断言。下面保留候选调用形态，用于说明待验证的边界。
 
 ```ts
 await callGatewayTool('browser.request', {}, preparedNativeRequest, {
@@ -204,25 +196,15 @@ callGatewayTool 的 dispatchAuthority 检查 RPC 发起边界；不能据此宣�
 
 即使公开 in-process 调用返回取消，底层 evaluate/click 也可能已经提交。必须保留独立 in-flight 资源登记和真实排空证据；无法确认则保持 unknown 并关闭应用后续控制，不重试写动作、不伪造 native terminal。这里的人工锁只指应用自己的接管/准入 lease：借用的外部 Chrome 不受 Main overlay 控制，用户仍可能直接操作 Chrome，不能声称已经锁住它。若需要有序接管须证明 driver/relay 的真实屏障；否则展示限制，不套用 WCV 同页接管保证。
 
-另一个公开候选 api.runtime.gateway.request 固定走 in-process，但当前 options 无原始 signal/dispatchAuthority，分发也未自动把 scope.signal 交给 browser handler；它不能直接替代上述取消和 guard 保证。若原始 resolver 路径不能证明，则继续评估这一公开服务边界的生命周期方案；未解决时阻止相关 Chrome 写能力上线，不回到新增 patch。
+另一个公开候选 `api.runtime.gateway.request` 走进程内分发，接收并合并调用方的 `signal`。分发层在仍持有原始调用方时可以限制权限，公开选项无法强制要求存活的原始调用方，也不接受动作执行前的 `dispatchAuthority` 检查。缺少作用域时可走系统调用方分支。在这条路径证明原始权限、目标绑定和停止排空之前，按轮 Chrome 写能力不启用。
 
 #### 已返回 RPC 的延迟副作用
 
 资源登记必须覆盖 **RPC 已返回后的 armed 状态**，不能只计未完成 Promise。原生 file-chooser/dialog hooks 可能 arm 后立刻成功，某些 existing-session dialog 实现会安装稍后生效的一次性页面回调，等待下载也可能跨调用。登记页/文档代次、grant、有效期、触发/消费与 disarm 回执；测试“arm 成功→停止/撤权→后来人工触发”不得继续上传或自动接受确认。公开 API 没有可靠撤销时，不能用“RPC 已 drain”放行，也不能关闭借用页补偿；须在应用可拥有的受支持生命周期内重做该动作，证明等价后才切换相应能力。
 
-### 权限名过渡与遮蔽来源
+### 浏览器权限
 
-这是零 patch 方案的明确成本：原生模型名 browser 被遮蔽，统一工具改名 web_browser。
-
-- Full 的原生 ['*'] 仍可包含门面；只读预设继续没有浏览器。
-- 旧 custom toolsAllow:['browser'] 不自动允许 web_browser，不能加通配符或偷加新名。需在既有受信编辑流程明确选择新能力并经原生更新回读；未确认保持旧限制并解释原因。agent/provider/group/sandbox 级精细名单同样逐层处理。
-- 用户既有禁止浏览器的政策必须约束门面，不能只识别字面 deny browser。需要在未加入受管遮蔽的原始政策层，按原生 group/glob/plugin 及 agent/provider/channel/sandbox 语义判断；例如 group:ui、group:openclaw、bro* 的限制不能因新工具名而消失。原生 scope、host-control、fsPolicy、MXC/sandbox 仍有效，合法门面调用也不是管理员任意操作。
-- 应用添加的 native browser 遮蔽与用户授权/deny 必须保留来源。复用受管配置 owner/投影回执，在原始政策层保留用户意图并生成相应门面限制；不能下一次同步又把应用自己的遮蔽误判为用户全禁，也不能把真实用户 deny 当作遮蔽删掉。首次升级来源不能证明时停止切换并给具体冲突，不覆盖无关政策。
-- 历史不改名、不重写；历史、来源提取、活动展示同时识别旧 browser 和新 web_browser。重放安全性按真实动作 schema 分类，未知动作或结果按未确认处理。
-- 不授权原本不允许浏览器的子任务、外部来源和原生渠道。全局遮蔽的覆盖范围须列明；现有合法非产品 native 入口若需继续支持，也必须有等价受信门面/策略契约，否则不宣称全兼容上线。
-
-required Runtime Services 只收紧本产品已认领执行，其他工具原策略不变；认领证据异常不能退成 unowned。精确身份与原生最终工具 authority 是许可，来源标签和模型参数不是。
-
+原生权限仍决定本轮是否可用 `browser`。旧定时任务名单、明确的浏览器 deny 与只读权限均沿用。目录准入之后，每次具体操作仍复核精确执行身份、真实页面及取消状态。重放安全性按实际动作判断，未知结果保持未确认。
 ### 其他零 patch 路线的比较
 
 | 路线                                   | 结论                           | 不作主方案的原因                                                                                       |
@@ -357,9 +339,9 @@ guest preload 的 `sendToHost` 改为窄的 guest→Main allowlist：验证真�
 
 ### 准入顺序
 
-1. 已提交配置保持 native 服务开启、browser 模型工具被标准 deny；原生先构造唯一 web_browser 目录。这里不需要两个 factory 先取得 jobId，也不能由后续 prepare 改写之前的工具构造。
+1. Gateway 使用应用插件注册的 browser，按原生权限构建工具目录。
 2. agent_turn_prepare 提供 job/run/session 身份，Main 经认证 cron/session API 核验产品归属、任务权限、后台执行范围、工作区和当前模式 revision，建立 pending claim。不能从 cron key 后缀或最新 run 推断授权。
-3. 后置 requiresToolAuthority:true 的 before_prompt_build 确认 allows('web_browser') 和 hook lifetime，再激活精确路由。内置预留有界 Main 资源；Chrome 使用原调用者及原生系统/操作员权限，不能借 Main admin 提权。
+3. 后置 requiresToolAuthority:true 的 before_prompt_build 确认 allows('browser') 和 hook lifetime，再激活精确路由。内置预留有界 Main 资源；Chrome 使用原调用者及原生系统/操作员权限，不能借 Main admin 提权。
 4. 每次工具调用经 exact run/toolCall/v2 guard。内置 Main 直接创建页面，不需要 Cowork 伪会话或 BrowserPanel；Chrome 经固定原生 RPC 计划执行，不临时换浏览器。
 5. whole-run 精确终态后关准入、drain，再按页面 owner 回收/转交；Chrome 仅释放本运行控制及自建页，不关借用标签。取消或资源异常不是终态。
 
@@ -367,9 +349,9 @@ guest preload 的 `sendToHost` 改为窄的 guest→Main allowlist：验证真�
 
 ### 用户设置
 
-“设置 → 浏览器”仍是普通/定时共同的提供方入口，默认内置，保留现有 Chrome 方式；扩展专属固定 Chrome。任务编辑器不加第二个 provider 或独立浏览器许可开关，仅管理内置 profile/viewport 偏好。
+任务编辑器管理内置 profile 和 viewport 偏好。新任务默认后台内置。已有旧配置的任务继续按兼容策略取得对应 driver 的独立授权，迁移时预览影响并保留显式 profile。桌面对话选择的标签及 Chrome 共享许可仅用于本轮交互。
 
-原生任务权限仍权威：Full ['*'] 在其他条件满足时可使用 web_browser；只读预设保持无浏览器。旧 custom(browser) 维持其约束，但不自动授权新工具名，按[权限名过渡](#权限名过渡与遮蔽来源)完成明确权限过渡才可切换。缺 profile 偏好本身不等于禁用浏览器。
+原生任务权限仍权威。完整权限可按原有规则使用 browser，只读及自定义名单继续生效。
 
 内置任务可“查看浏览器”，无详情 UI 仍后台执行。原生 driver 预检 Chrome 在线、配对和授权，不自动弹授权或抢焦点；不满足则不可用，不切内置。隔离 Chrome 的后台能力按真实配置验证，不为一次 cron 改全局 headless 或重启他人浏览器。
 
@@ -421,7 +403,7 @@ cron 完成默认关闭 run-owned 页，保留 profile 与 artifacts；conversat
 
 grant 关联扩展实例/认证 app-server 连接、真实 Chrome tabId/CDP targetId、已配对 relay/profile、连接代次、用户 Tab Access 授权、页面及运行 incarnation。目标映射来自受信 Chrome API 与真实 relay 列表交叉核验，不从网页自报、URL 相同或 tab-<id> 伪句柄得出。Main 发给插件的是一次性固定计划，不是把 raw grant 交给模型。
 
-页面上下文采集授权和网页控制分别处理；未授权控制时聊天可以继续，但 web_browser 返回明确不可用，不能落到全局默认 profile。标签关闭/撤权/禁止导航/relay 更换使 grant 失效；桌面续聊须重新核验，不从历史继承执行权。
+页面上下文采集授权和网页控制分别处理；未授权控制时聊天可以继续，但 browser 返回明确不可用，不能落到全局默认 profile。标签关闭/撤权/禁止导航/relay 更换使 grant 失效；桌面续聊须重新核验，不从历史继承执行权。
 
 原生 browser.request 的 tabScope 不检查所有副作用 target，也不是原生 copilot binding 的替代品。统一门面负责检查每个 target、profile 和嵌套 act/batch；这些权限逻辑要有真实边界测试，不能只根据参数外观返回成功。
 
@@ -450,7 +432,7 @@ G4 只回归现有链路：并发发送、停止/迟到事件、长正文截断�
 | 动作/观察  | `browserAgentBridge.ts`、`agent/browserAgentActions.ts`、拟 `browserInputTransport.ts`                | 删除 Renderer 建页依赖、CDP 输入、refs/viewport、最终检查                       |
 | guest 事件 | `browserGuestPreload.ts`、`browser/recording/`                                                        | 取代 sendToHost、保留检查/录制/凭据确认                                         |
 | 窗口集成   | `core/window/workspaceWindowManager.ts`、workspace surfaces、`mainWindowFactory.ts`                   | 浏览器 native 组、overlay、clip/occlusion、公共安全策略                         |
-| 插件       | `plugins/extensions/embedded-browser/`                                                                | 单一 web_browser 门面、内置/native 适配、公开 RPC 白名单、v2 准入与动作契约测试 |
+| 插件       | `plugins/extensions/embedded-browser/`                                                                | 单一 browser 门面、内置/native 适配、公开 RPC 白名单、v2 准入与动作契约测试 |
 | 可信策略   | `plugins/extensions/runtime-services/` 浏览器域                                                       | 公开 hooks、run admission、错后端拒绝、取消/清理；入口保持薄                    |
 | 配置/权限  | config/plugins/pluginProjection.ts、policies/executionPolicyProjection.ts                            | 双插件服务启用、标准 browser deny 遮蔽、权限来源/新名过渡及动作分类             |
 | Renderer   | `features/browser/BrowserPanel.tsx`、`features/cowork/components/display/`                            | metadata 投影、typed UI 操作、bounds、观察/接管；删除真实 webview 生命周期      |

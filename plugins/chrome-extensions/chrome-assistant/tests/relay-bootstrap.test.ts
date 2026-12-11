@@ -9,7 +9,11 @@ import {
   APP_NOT_RUNNING_CODE,
   ensureAppServer,
 } from '../conversation-overlay/modules/app-server-background.js';
-import { requestLocalBootstrap } from '../conversation-overlay/modules/relay-bootstrap.js';
+import {
+  findLocalProductRelay,
+  isLocalGatewayRelay,
+  requestLocalBootstrap,
+} from '../conversation-overlay/modules/relay-bootstrap.js';
 import { parsePairingString } from '../openclaw/modules/relay-core.js';
 import { hasExactKeys } from '../openclaw/modules/strict-json.js';
 
@@ -50,6 +54,36 @@ const begin = async () => {
   await Promise.resolve();
   return { result, socket: FixtureSocket.current };
 };
+
+it('recognizes local relay pairings without URL.parse and requires the same credential for a replacement', async () => {
+  const legacyUrl = class extends URL {};
+  Object.defineProperty(legacyUrl, 'parse', { value: undefined });
+  vi.stubGlobal('URL', legacyUrl);
+  const token = 'a'.repeat(64);
+  const current = { relayUrl: 'ws://127.0.0.1:18789/browser/extension', token };
+  const discover = (candidate: string) => findLocalProductRelay(
+    {},
+    current,
+    parsePairingString,
+    async (_chrome: object, { nonce }: { nonce: string }) => ({
+      ok: true,
+      nonce,
+      pairingString: candidate,
+    }),
+  );
+  try {
+    expect(isLocalGatewayRelay(undefined)).toBe(false);
+    expect(isLocalGatewayRelay(current.relayUrl)).toBe(true);
+    await expect(discover(`ws://127.0.0.1:18792/extension#${token}`))
+      .resolves.toMatchObject({ relayUrl: 'ws://127.0.0.1:18792/extension' });
+    await expect(discover(`ws://127.0.0.1:18792/extension#${'b'.repeat(64)}`))
+      .resolves.toBeUndefined();
+    await expect(discover(`wss://relay.example.test/extension#${token}`))
+      .resolves.toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('product relay bootstrap transport', () => {
   beforeEach(() => {

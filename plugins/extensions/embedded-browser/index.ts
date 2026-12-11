@@ -12,6 +12,7 @@ import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/sessio
 import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
+  BROWSER_TOOL_NAME as TOOL_NAME,
   type BrowserExecutionRun,
   type BrowserReleasedEvent,
   type BrowserRevokedEvent,
@@ -33,7 +34,6 @@ import {
   describeEmbeddedBrowserTool,
 } from './browserToolContract.js';
 
-const TOOL_NAME = 'browser';
 const RESOLVE_METHOD = 'embeddedBrowser.resolve';
 const REQUEST_TIMEOUT_MS = 125_000;
 const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
@@ -328,6 +328,9 @@ class EmbeddedBrowserRequestManager {
           command,
           policy,
           ...(executionSource ? { executionSource } : {}),
+          ...(call.requesterDeviceId
+            ? { requesterDeviceId: call.requesterDeviceId }
+            : {}),
         },
         { scope: 'operator.read' },
       );
@@ -612,6 +615,7 @@ const plugin = {
                   'lifecycleRevision',
                   'ownerSessionId',
                   'resourceSessionId',
+                  'requesterDeviceId',
                   'executionSource',
                   'ownerPluginId',
                   'policy',

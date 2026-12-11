@@ -113,7 +113,7 @@ try {
   for (const runner of ['fixture', 'real']) {
     const npmBinDir = runner === 'fixture' ? npm : runtimeNpmBin;
     const { binDir, windowsPackageBinDir } = nodeRuntime.ensureElectronNodeShim(
-      electron, npmBinDir, undefined, managedNpmrc,
+      electron, npmBinDir, managedNpmrc,
     );
     const preloadPath = path.join(binDir, 'hide-child-process-windows.cjs');
     const inheritedPath = process.env.PATH ?? process.env.Path;

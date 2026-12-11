@@ -6,28 +6,37 @@ import path from 'path';
 import {
   type BrowserExecutionRun,
   type BrowserRequestedEvent,
+  CHROME_BROWSER_INTENT,
   EMBEDDED_BROWSER_CANCELLED_EVENT,
   EMBEDDED_BROWSER_RELEASED_EVENT,
   EMBEDDED_BROWSER_REQUESTED_EVENT,
   EMBEDDED_BROWSER_REVOKED_EVENT,
   EMBEDDED_BROWSER_STOPPED_EVENT,
+  LAUNCH_BROWSER_ACTION,
   readBrowserCancelledEvent,
   readBrowserReleasedEvent,
   readBrowserRequestedEvent,
   readBrowserRevokedEvent,
 } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+import type { BrowserActionResult } from '../../shared/browser/browser';
+import { BrowserLinkTarget } from '../../shared/browser/browserLinkOpening';
+import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
+import type { ExternalSessionMetadata } from '../../shared/integrations/externalSession';
 import { PayloadKind, SessionTarget } from '../../shared/scheduledTask/constants';
 import type { ScheduledTask } from '../../shared/scheduledTask/types';
-import type { BrowserExecutionScope } from './agent/browserAgentProtocol';
+import type { ChromeBrowserExecution, ChromeBrowserTarget } from '../chrome/chromeBrowserTurns';
+import { type BrowserExecutionScope, normalizeNavigationUrl } from './agent/browserAgentProtocol';
+import { sanitizeBrowserUrl } from './data/browserDataSanitizers';
 
 type DesktopSession = {
   id: string;
   cwd: string;
+  source?: CoworkSessionSource;
+  external?: ExternalSessionMetadata;
   historyBinding?: { nativeSessionId: string };
 };
 
 type Options = {
-  isEnabled: () => boolean;
   getDesktopSession: (sessionKey: string) => DesktopSession | null;
   getScheduledTask: (jobId: string) => Promise<ScheduledTask | null>;
   resolveExecutionSession?: (
@@ -42,6 +51,15 @@ type Options = {
     signal: AbortSignal,
     scope: BrowserExecutionScope,
   ) => Promise<unknown>;
+  launchChrome?: (url?: string) => Promise<BrowserActionResult>;
+  getDesktopGatewayDeviceId?: () => string | undefined;
+  isDesktopEmbeddedBrowserEnabled?: () => boolean;
+  getSidePanelExecution?: (run: BrowserExecutionRun) => ChromeBrowserExecution | undefined;
+  claimDesktopChrome?: (
+    threadId: string,
+    executionId: string,
+    signal: AbortSignal,
+  ) => Promise<ChromeBrowserTarget>;
   releaseScope: (sessionId: string, closePages: boolean) => void;
   revokeAll: () => void;
   resolve: (requestId: string, response: Record<string, unknown>) => Promise<unknown>;
@@ -64,6 +82,13 @@ const sameScope = (left: BrowserExecutionScope, right: BrowserExecutionScope): b
   left.headlessOnly === right.headlessOnly &&
   path.resolve(left.workspaceDir) === path.resolve(right.workspaceDir);
 
+type ChromeTargetLease = {
+  threadId: string;
+  admissionRevision: number;
+  controller: AbortController;
+  target: Promise<ChromeBrowserTarget>;
+};
+
 /** The only adapter from authenticated plugin events to Main-owned browser resources. */
 export class EmbeddedBrowserGatewayBridge {
   private readonly pending = new Map<
@@ -76,6 +101,7 @@ export class EmbeddedBrowserGatewayBridge {
     string,
     { run: BrowserExecutionRun; revision: number; revoked: boolean }
   >();
+  private readonly chromeTargets = new Map<string, ChromeTargetLease>();
   private readonly runs = new Map<
     string,
     {
@@ -136,6 +162,7 @@ export class EmbeddedBrowserGatewayBridge {
       if (!value) return;
       const active = this.runs.get(runKey(value.run));
       if (this.hasConflictingRun(value.run)) return;
+      this.releaseChromeTarget(runKey(value.run));
       this.remember(this.released, runKey(value.run));
       for (const pending of this.pending.values()) {
         if (sameRun(pending.event.run, value.run)) pending.controller.abort();
@@ -203,6 +230,7 @@ export class EmbeddedBrowserGatewayBridge {
       this.remember(this.released, runKey(pending.event.run));
     for (const pending of this.pending.values()) pending.controller.abort();
     for (const run of this.runs.values()) run.controller.abort();
+    for (const key of this.chromeTargets.keys()) this.releaseChromeTarget(key);
     this.pending.clear();
     this.runs.clear();
     this.admissions.clear();
@@ -216,6 +244,12 @@ export class EmbeddedBrowserGatewayBridge {
   deleteSession(sessionId: string): void {
     this.ownershipRevision += 1;
     const closedScopes = new Set([sessionId]);
+    for (const [key, target] of this.chromeTargets) {
+      if (target.threadId !== sessionId) continue;
+      this.remember(this.released, key);
+      this.admissions.delete(key);
+      this.releaseChromeTarget(key);
+    }
     for (const pending of this.pending.values()) {
       if (
         pending.desktopSessionId === sessionId ||
@@ -351,6 +385,9 @@ export class EmbeddedBrowserGatewayBridge {
   }
 
   private retireAdmissions(run: BrowserExecutionRun, throughRevision: number): void {
+    const chromeTarget = this.chromeTargets.get(runKey(run));
+    if (chromeTarget && chromeTarget.admissionRevision <= throughRevision)
+      this.releaseChromeTarget(runKey(run));
     for (const pending of this.pending.values()) {
       if (sameRun(pending.event.run, run) && pending.event.admissionRevision <= throughRevision)
         pending.controller.abort();
@@ -378,15 +415,14 @@ export class EmbeddedBrowserGatewayBridge {
         generation !== this.generation ||
         this.released.has(key) ||
         admission?.revision !== event.admissionRevision ||
-        admission.revoked ||
-        !this.options.isEnabled()
+        admission.revoked
       ) {
         throw new Error('The browser execution is no longer available.');
       }
     };
     try {
       controller.signal.throwIfAborted();
-      if (generation !== this.generation || this.released.has(key) || !this.options.isEnabled())
+      if (generation !== this.generation || this.released.has(key))
         throw new Error('The browser execution is no longer available.');
       if (this.hasConflictingRun(event.run)) throw new Error('Browser run identity changed.');
       const admission = this.admissions.get(key);
@@ -437,6 +473,110 @@ export class EmbeddedBrowserGatewayBridge {
           throw new Error('Browser ownership changed during admission.');
       }
       scope.assertCurrent?.();
+      let { command } = event;
+      const { action } = command;
+      if (action !== 'importprofile' && typeof command.browser === 'string') {
+        const intent = command.browser.trim().toLowerCase();
+        if (intent === CHROME_BROWSER_INTENT || intent === BrowserLinkTarget.Embedded)
+          command = { ...command, browser: intent };
+      }
+      const { browser } = command;
+      const sidePanel = this.options.getSidePanelExecution?.(event.run);
+      if (sidePanel) {
+        const result = await sidePanel(command, controller.signal);
+        assertCurrent();
+        await this.options.resolve(event.requestId, { ok: true, result });
+        return;
+      }
+      const desktopDevice = this.options.getDesktopGatewayDeviceId?.();
+      const hasDesktopAuthority = Boolean(desktopDevice && event.requesterDeviceId === desktopDevice);
+      if (desktop?.source === CoworkSessionSource.ChromeExtension && !hasDesktopAuthority)
+        throw new Error('Share the current tab in Chrome and send the browser task again from the side panel.');
+      const desktopChat = desktop && !event.executionSource && scope.sessionId === desktop.id ? desktop : null;
+      if (action === LAUNCH_BROWSER_ACTION) {
+        if (browser !== CHROME_BROWSER_INTENT)
+          throw new Error('Launching Chrome requires browser=chrome.');
+        const launchChrome = this.options.launchChrome;
+        if (!launchChrome || !desktopChat || command.headless === true) {
+          throw new Error('Launching Chrome is available in foreground desktop chats only.');
+        }
+        const url = command.url ?? command.targetUrl;
+        const destination =
+          url === undefined ? undefined : await normalizeNavigationUrl(url, { webOnly: true });
+        assertCurrent();
+        if (!event.requesterDeviceId || this.options.getDesktopGatewayDeviceId?.() !== event.requesterDeviceId)
+          throw new Error('Launching Chrome requires an authenticated desktop chat connection.');
+        const launched = await launchChrome(destination);
+        assertCurrent();
+        if (!launched.success) throw new Error(launched.error || 'Chrome could not be launched.');
+        await this.options.resolve(event.requestId, {
+          ok: true,
+          result: {
+            ok: true,
+            browser: CHROME_BROWSER_INTENT,
+            launched: true,
+            ...(destination ? { url: sanitizeBrowserUrl(destination) } : {}),
+          },
+        });
+        return;
+      }
+      const claimChrome = this.options.claimDesktopChrome;
+      // Losing the sender identity cannot re-enable built-in control or grant Chrome access.
+      const chromeOnly = desktopChat && !desktopChat.external &&
+        this.options.isDesktopEmbeddedBrowserEnabled?.() === false;
+      if (chromeOnly && (
+        action === 'importprofile' || command.headless === true ||
+        (browser !== undefined && browser !== CHROME_BROWSER_INTENT)
+      )) {
+        throw new Error(
+          'The built-in browser is turned off for desktop chats. Use Chrome or turn on built-in browser control in Settings.',
+        );
+      }
+      const wantsChrome = action !== 'importprofile' &&
+        (browser === CHROME_BROWSER_INTENT || chromeOnly);
+      let chromeTarget = this.chromeTargets.get(key);
+      if (chromeTarget && browser === BrowserLinkTarget.Embedded)
+        throw new Error('This browser task already owns a Chrome tab.');
+      if (wantsChrome || chromeTarget) {
+        if (!claimChrome || !desktopChat || !hasDesktopAuthority || command.headless === true) {
+          throw new Error('Chrome tab control requires an authenticated desktop chat or Chrome side panel.');
+        }
+        if (this.runs.has(key)) {
+          throw new Error('This browser task already owns a built-in browser scope. Start a new turn to use Chrome.');
+        }
+        if (!chromeTarget) {
+          const lifetime = new AbortController();
+          chromeTarget = {
+            threadId: desktopChat.id,
+            admissionRevision: event.admissionRevision,
+            controller: lifetime,
+            target: claimChrome(desktopChat.id, JSON.stringify([key, event.admissionRevision]), lifetime.signal),
+          };
+          this.chromeTargets.set(key, chromeTarget);
+        }
+        let target: ChromeBrowserTarget;
+        try {
+          target = await chromeTarget.target;
+        } catch (error) {
+          if (this.chromeTargets.get(key) === chromeTarget) this.releaseChromeTarget(key);
+          throw error;
+        }
+        assertCurrent();
+        const signal = AbortSignal.any([controller.signal, chromeTarget.controller.signal]);
+        signal.throwIfAborted();
+        if ((action === 'open' || action === 'navigate') &&
+          (command.url !== undefined || command.targetUrl !== undefined)) {
+          const url = await normalizeNavigationUrl(command.url ?? command.targetUrl, { webOnly: true });
+          assertCurrent();
+          signal.throwIfAborted();
+          command = { ...command, url };
+        }
+        const result = await target.execute(command, signal);
+        signal.throwIfAborted();
+        assertCurrent();
+        await this.options.resolve(event.requestId, { ok: true, result });
+        return;
+      }
       // Source preparation yields. Another call may already have admitted this
       // run; a conflicting late read must not borrow or retire its resources.
       entry = this.runs.get(runKey(event.run));
@@ -528,19 +668,15 @@ export class EmbeddedBrowserGatewayBridge {
           });
       }
       this.latestRuns.set(entry.scope.sessionId, runKey(event.run));
-      if (entry.scope.headlessOnly && event.command.headless === false)
+      if (entry.scope.headlessOnly && command.headless === false)
         throw new Error(
           'This execution has no foreground browser page. Use headless=true for background browsing.',
         );
-      const result = await this.options.execute(
-        event.sessionKey,
-        event.command,
-        AbortSignal.any([controller.signal, entry.controller.signal]),
-        {
-          ...entry.scope,
-          allowLocalFiles: event.policy.allowLocalFiles,
-        },
-      );
+      const signal = AbortSignal.any([controller.signal, entry.controller.signal]);
+      const result = await this.options.execute(event.sessionKey, command, signal, {
+        ...entry.scope,
+        allowLocalFiles: event.policy.allowLocalFiles,
+      });
       entry.scope.assertCurrent?.();
       assertCurrent();
       await this.options.resolve(event.requestId, { ok: true, result });
@@ -551,6 +687,14 @@ export class EmbeddedBrowserGatewayBridge {
         error: error instanceof Error ? error.message : 'Browser action failed.',
       });
     }
+  }
+
+  private releaseChromeTarget(key: string): void {
+    const lease = this.chromeTargets.get(key);
+    if (!lease) return;
+    this.chromeTargets.delete(key);
+    lease.controller.abort();
+    void lease.target.then(target => target.close?.()).catch(() => {});
   }
 
   private async prepareScope(
@@ -591,7 +735,6 @@ export class EmbeddedBrowserGatewayBridge {
       throw new Error('The owning plugin is no longer available for this execution.');
     if (run.trigger === 'user' && desktop && !owner && (!executionSource || nativeOnlyOwnerId)) {
       if (
-        !desktop ||
         path.resolve(desktop.cwd) !== path.resolve(run.workspaceDir) ||
         (desktop.historyBinding && desktop.historyBinding.nativeSessionId !== run.sessionId)
       ) {

@@ -5,7 +5,6 @@ import {
   BrowserSearchEngine,
   BrowserTabPresentation,
   isBrowserAgentProfile,
-  isBrowserProfileRunning,
   normalizeBrowserDownloadSettings,
   normalizeBrowserMode,
   normalizeBrowserPanelFaviconUpdatedEvent,
@@ -164,22 +163,6 @@ describe('parseDevToolsActivePort', () => {
   test.each(['', 'not-a-port', '0', '65536', '12.5'])('rejects invalid content %j', content => {
     expect(parseDevToolsActivePort(content)).toBeNull();
   });
-});
-
-describe('isBrowserProfileRunning', () => {
-  test.each([{ running: true }, { running: true, tabs: [] }, { running: true, tabs: [null] }])(
-    'accepts a running extension independently of shared tabs %#',
-    response => {
-      expect(isBrowserProfileRunning(response)).toBe(true);
-    },
-  );
-
-  test.each([null, {}, { running: false }, { running: 'true' }])(
-    'rejects a response without the running signal %#',
-    response => {
-      expect(isBrowserProfileRunning(response)).toBe(false);
-    },
-  );
 });
 
 describe('normalizeBrowserPanelOpenTabEvent', () => {

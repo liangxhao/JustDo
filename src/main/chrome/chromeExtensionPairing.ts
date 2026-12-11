@@ -5,17 +5,6 @@ import { requireOpenClawCliExecutable } from '../openclaw/runtime/launch/cliNode
 import type { OpenClawCliEnvironment } from '../openclaw/runtime/openclawEngineManager';
 
 const execFileAsync = promisify(execFile);
-type PairingTransport = 'relay' | 'gateway';
-
-export async function readAutomaticChromeExtensionPairing(
-  ensureEngineRunning: () => Promise<{ phase: string }>,
-  buildCliEnvironment: () => Promise<OpenClawCliEnvironment>,
-  runPairCommand?: (cli: OpenClawCliEnvironment) => Promise<string>,
-): Promise<{ pairingString: string; relayPort: number }> {
-  const status = await ensureEngineRunning();
-  if (status.phase !== 'running') throw new Error('Chrome extension pairing is unavailable.');
-  return readChromeExtensionPairing(buildCliEnvironment, 'gateway', runPairCommand);
-}
 
 export const buildChromePairingCommandEnvironment = (
   cli: OpenClawCliEnvironment,
@@ -31,7 +20,6 @@ const OPENCLAW_ELECTRON_CLI_BOOTSTRAP =
 
 export const buildChromeExtensionPairingCommandArgs = (
   openclawEntry: string,
-  transport: PairingTransport = 'relay',
 ): string[] => [
   '-e',
   OPENCLAW_ELECTRON_CLI_BOOTSTRAP,
@@ -39,14 +27,13 @@ export const buildChromeExtensionPairingCommandArgs = (
   'browser',
   'extension',
   'pair',
-  ...(transport === 'gateway' ? ['--local-gateway'] : []),
   '--json',
 ];
 
 export async function readChromeExtensionPairing(
   buildCliEnvironment: () => Promise<OpenClawCliEnvironment>,
-  transport: PairingTransport = 'relay',
   runPairCommand?: (cli: OpenClawCliEnvironment) => Promise<string>,
+  signal?: AbortSignal,
 ): Promise<{ pairingString: string; relayPort: number }> {
   const invalid = () => new Error('OpenClaw returned an invalid Chrome extension pairing result.');
   const cli = await buildCliEnvironment();
@@ -59,17 +46,19 @@ export async function readChromeExtensionPairing(
     try {
       const result = await execFileAsync(
         requireOpenClawCliExecutable(cli.env),
-        buildChromeExtensionPairingCommandArgs(cli.openclawEntry, transport),
+        buildChromeExtensionPairingCommandArgs(cli.openclawEntry),
         {
           cwd: cli.runtimeRoot,
           env: buildChromePairingCommandEnvironment(cli),
           timeout: 15_000,
           maxBuffer: 1024 * 1024,
           windowsHide: true,
+          signal,
         },
       );
       raw = result.stdout;
     } catch {
+      signal?.throwIfAborted();
       throw new Error('Chrome extension pairing is unavailable.');
     }
   }
@@ -80,10 +69,9 @@ export async function readChromeExtensionPairing(
     throw invalid();
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
-  const { pairingString, relayPort, remote } = value as {
+  const { pairingString, relayPort } = value as {
     pairingString?: unknown;
     relayPort?: unknown;
-    remote?: unknown;
   };
   if (
     typeof pairingString !== 'string' ||
@@ -104,29 +92,11 @@ export async function readChromeExtensionPairing(
     !/^[0-9a-f]{64}$/.test(pairingString.slice(fragmentAt + 1)) ||
     relayUrl.protocol !== 'ws:' ||
     relayUrl.hostname !== '127.0.0.1' ||
-    relayUrl.pathname !== (transport === 'gateway' ? '/browser/extension' : '/extension') ||
-    Number(relayUrl.port) !== (transport === 'gateway' ? cli.port : relayPort) ||
+    relayUrl.pathname !== '/extension' ||
+    Number(relayUrl.port) !== relayPort ||
     relayUrl.username ||
     relayUrl.password
   )
     throw invalid();
-  if (transport === 'gateway') {
-    let gateway: URL;
-    try {
-      gateway = new URL(relayUrl.searchParams.get('gateway') ?? '');
-    } catch {
-      throw invalid();
-    }
-    if (
-      remote !== false ||
-      gateway.origin !== relayUrl.origin ||
-      gateway.pathname !== '/' ||
-      gateway.username ||
-      gateway.password ||
-      gateway.search ||
-      gateway.hash
-    )
-      throw invalid();
-  }
   return { pairingString, relayPort: relayPort as number };
 }

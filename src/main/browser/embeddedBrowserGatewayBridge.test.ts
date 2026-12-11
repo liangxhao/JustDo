@@ -11,7 +11,16 @@ import {
 } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
 import embeddedBrowserPlugin from '../../../plugins/extensions/embedded-browser/index';
 import { prepareTestSessionEntry } from '../../../tests/plugins/host/prepareTestSessionEntry';
+import { resolveBrowserDefaultTarget } from '../../shared/browser/browser';
+import { BrowserLinkTarget } from '../../shared/browser/browserLinkOpening';
+import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
+import {
+  type ExternalSessionMetadata,
+  ExternalSessionSource,
+  ExternalSessionStatus,
+} from '../../shared/integrations/externalSession';
 import type { ScheduledTask } from '../../shared/scheduledTask/types';
+import type { ChromeBrowserExecution, ChromeBrowserTarget } from '../chrome/chromeBrowserTurns';
 import { mapGatewayJob } from '../scheduler/cronJobService';
 import { EmbeddedBrowserGatewayBridge } from './embeddedBrowserGatewayBridge';
 
@@ -25,6 +34,7 @@ vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
 vi.mock('openclaw/plugin-sdk/media-store', () => ({ saveMediaBuffer: vi.fn() }));
 
 const workspaceDir = path.resolve('test-workspace');
+const desktopGatewayDeviceId = '1'.repeat(64);
 const userRun = {
   sessionKey: 'agent:main:justdo:conversation',
   sessionId: 'native-1',
@@ -71,14 +81,16 @@ const request = (
 
 const setup = () => {
   const options = {
-    isEnabled: vi.fn(() => true),
     getDesktopSession: vi.fn(
       (
         _key: string,
-      ): { id: string; cwd: string; historyBinding?: { nativeSessionId: string } } | null => ({
-        id: 'conversation',
-        cwd: workspaceDir,
-      }),
+      ): {
+        id: string;
+        cwd: string;
+        historyBinding?: { nativeSessionId: string };
+        source?: CoworkSessionSource;
+        external?: ExternalSessionMetadata;
+      } | null => ({ id: 'conversation', cwd: workspaceDir }),
     ),
     getScheduledTask: vi.fn(async (): Promise<ScheduledTask | null> => mapGatewayJob(gatewayJob)),
     resolveExecutionSession: vi.fn<
@@ -91,6 +103,11 @@ const setup = () => {
         ok: true,
       }),
     ),
+    launchChrome: vi.fn(async (_url?: string) => ({ success: true })),
+    getDesktopGatewayDeviceId: vi.fn(() => desktopGatewayDeviceId),
+    isDesktopEmbeddedBrowserEnabled: vi.fn(() => true),
+    getSidePanelExecution: vi.fn<() => ChromeBrowserExecution | undefined>(() => undefined),
+    claimDesktopChrome: vi.fn<() => Promise<ChromeBrowserTarget>>(),
     releaseScope: vi.fn(),
     revokeAll: vi.fn(),
     resolve: vi.fn(async (_id: string, _response: Record<string, unknown>) => undefined),
@@ -99,8 +116,190 @@ const setup = () => {
 };
 
 describe('authenticated embedded browser Gateway boundary', () => {
+  it('opens a generic desktop request in the built-in browser when no preference is saved', async () => {
+    const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(
+      resolveBrowserDefaultTarget(undefined) === BrowserLinkTarget.Embedded,
+    );
+    const event = request(userRun, 'default-open');
+    bridge.handleEvent({
+      ...event,
+      payload: { ...event.payload, requesterDeviceId: desktopGatewayDeviceId },
+    });
+
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'default-open', { ok: true, result: { ok: true } },
+    ));
+    expect(options.execute).toHaveBeenCalledOnce();
+    expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+  });
+
+  it('uses Chrome for generic desktop requests when built-in browser control is off', async () => {
+    const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
+    const execute = vi.fn(async () => ({ ok: true }));
+    const close = vi.fn();
+    options.claimDesktopChrome.mockResolvedValue({ execute, close });
+    for (const id of ['first', 'second']) {
+      const event = request(userRun, id, { action: 'snapshot' });
+      bridge.handleEvent({ ...event, payload: { ...event.payload, requesterDeviceId: desktopGatewayDeviceId } });
+    }
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    expect(options.claimDesktopChrome).toHaveBeenCalledOnce();
+    expect(options.execute).not.toHaveBeenCalled();
+    bridge.handleEvent({
+      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      payload: { run: userRun, reason: 'settled', discardPages: false },
+    });
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
+
+  it('uses Chrome when the user explicitly chooses it with built-in browser control on', async () => {
+    const { options, bridge } = setup();
+    const execute = vi.fn(async () => ({ ok: true }));
+    options.claimDesktopChrome.mockResolvedValue({ execute });
+    const event = request(userRun, 'explicit-chrome', { action: 'open', browser: ' Chrome ', url: 'https://example.test/' });
+    bridge.handleEvent({ ...event, payload: { ...event.payload, requesterDeviceId: desktopGatewayDeviceId } });
+
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith(
+      { action: 'open', browser: 'chrome', url: 'https://example.test/' },
+      expect.any(AbortSignal),
+    ));
+    expect(options.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '2'.repeat(64)])(
+    'keeps built-in control off when a direct desktop turn cannot prove its sender (%s)',
+    async requesterDeviceId => {
+      const { options, bridge } = setup();
+      options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
+      const event = request(userRun, 'unverified-desktop');
+      bridge.handleEvent({ ...event, payload: { ...event.payload, requesterDeviceId } });
+
+      await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+        'unverified-desktop', { ok: false, error: expect.stringContaining('authenticated desktop chat') },
+      ));
+      expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+      expect(options.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps an external client on its native browser policy when desktop control is off', async () => {
+    const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
+    options.getDesktopSession.mockReturnValue({
+      id: 'conversation',
+      cwd: workspaceDir,
+      external: {
+        origin: ExternalSessionSource.Cli,
+        readOnly: true,
+        status: ExternalSessionStatus.Running,
+        sessionKey: userRun.sessionKey,
+      },
+    });
+    bridge.handleEvent(request(userRun, 'external'));
+    await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
+    expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { action: 'snapshot', browser: 'embedded' },
+    { action: 'snapshot', headless: true },
+    { action: 'snapshot', browser: 'edge' },
+    { action: 'importprofile', browser: 'chrome' },
+  ])('reports that built-in control is off for a desktop request requiring it (%j)', async command => {
+    const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
+    const event = request(userRun, 'built-in-unavailable', command);
+    bridge.handleEvent({ ...event, payload: { ...event.payload, requesterDeviceId: desktopGatewayDeviceId } });
+
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledExactlyOnceWith(
+      'built-in-unavailable', { ok: false, error: expect.stringContaining('turned off for desktop chats') },
+    ));
+    expect(options.execute).not.toHaveBeenCalled();
+    expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+  });
+
+  it('preserves the target identity when built-in browser control is turned off mid-turn', async () => {
+    const { options, bridge } = setup();
+    const send = (id: string, command: Record<string, unknown>) => {
+      const event = request(userRun, id, command);
+      bridge.handleEvent({ ...event, payload: { ...event.payload, requesterDeviceId: desktopGatewayDeviceId } });
+    };
+    send('before-switch', { action: 'open', url: 'https://example.test/' });
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'before-switch', { ok: true, result: { ok: true } },
+    ));
+
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
+    send('after-switch', { action: 'act', request: { targetId: 'built-in-tab', kind: 'click', ref: 'e1' } });
+
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'after-switch', { ok: false, error: expect.stringContaining('Start a new turn to use Chrome.') },
+    ));
+    expect(options.execute).toHaveBeenCalledOnce();
+    expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+  });
+
+  it('allows a new Chrome selection after the previous pre-action claim was refused', async () => {
+    const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
+    const execute = vi.fn(async () => ({ ok: true }));
+    options.claimDesktopChrome
+      .mockRejectedValueOnce(new Error('Share the tab in Chrome.'))
+      .mockResolvedValue({ execute });
+    const send = (id: string) => {
+      const event = request(userRun, id, { action: 'snapshot' });
+      bridge.handleEvent({ ...event, payload: { ...event.payload, requesterDeviceId: desktopGatewayDeviceId } });
+    };
+    send('before-sharing');
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'before-sharing', { ok: false, error: 'Share the tab in Chrome.' },
+    ));
+    expect(execute).not.toHaveBeenCalled();
+
+    send('after-sharing');
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'after-sharing', { ok: true, result: { ok: true } },
+    ));
+    expect(execute).toHaveBeenCalledOnce();
+    expect(options.claimDesktopChrome).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('keeps Chrome side-panel automation on its tab with built-in control %s', async enabled => {
+    const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(enabled);
+    const execute = vi.fn(async () => ({ ok: true, text: 'shared page' }));
+    options.getSidePanelExecution.mockReturnValue(execute);
+    bridge.handleEvent(request(userRun, 'sidepanel', { action: 'text' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('sidepanel', {
+      ok: true, result: { ok: true, text: 'shared page' },
+    }));
+    expect(options.execute).not.toHaveBeenCalled();
+    expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [cronRun, undefined, 'Launching Chrome is available in foreground desktop chats only.'],
+    [userRun, 'file:///C:/test/report.html', 'Chrome launch requires an HTTP(S) URL.'],
+    [userRun, 'http://metadata.google.internal./', 'Cloud metadata endpoints are not supported.'],
+  ] as const)('rejects an unsupported Chrome handoff from a verified device', async (run, url, error) => {
+    const { options, bridge } = setup();
+    const handoff = request(run, 'handoff-refused', { action: 'launch', browser: 'chrome', url });
+    bridge.handleEvent({
+      ...handoff,
+      payload: { ...handoff.payload, requesterDeviceId: desktopGatewayDeviceId },
+    });
+    await vi.waitFor(() =>
+      expect(options.resolve).toHaveBeenCalledWith('handoff-refused', { ok: false, error }),
+    );
+    expect(options.launchChrome).not.toHaveBeenCalled();
+    expect(options.execute).not.toHaveBeenCalled();
+  });
+
   it('keeps a normally released sidebar page readable across metadata refresh without admitting another command from the old run', async () => {
     const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
     options.resolveExecutionSession.mockResolvedValue({
       pluginId: 'agent-team',
       nativePluginId: 'agent-team',
@@ -988,6 +1187,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
 
   it('keeps an explicitly adopted Native-only child in its own product sidebar with exact binding and live source guard', async () => {
     const { options, bridge } = setup();
+    options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
     const run = { ...userRun, sessionKey: 'agent:worker:subagent:adopted-child' };
     const executionSource = {
       version: 1,
@@ -1921,7 +2121,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
   });
 });
 
-describe('plugin to Main cancellation after an armed browser result', () => {
+describe('plugin to Main browser execution', () => {
   type HookHandler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
   type GatewayHandler = (context: {
     params: Record<string, unknown>;
@@ -1944,7 +2144,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   const stops: Array<() => void> = [];
   afterEach(() => stops.splice(0).forEach(stop => stop()));
 
-  const createBoundary = async () => {
+  const createBoundary = async (requesterDeviceId?: string) => {
     const { options, bridge } = setup();
     const run = { ...userRun, runId: `boundary-run-${++sequence}` };
     nativeSdk.getSessionEntry.mockReturnValue({
@@ -2009,6 +2209,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
         {},
         {
           ...run,
+          requesterDeviceId: desktopGatewayDeviceId,
           toolAuthority: { allows: () => true, assertActive() {} },
         },
       );
@@ -2017,7 +2218,13 @@ describe('plugin to Main cancellation after an armed browser result', () => {
     const prepare = (toolCallId: string, signal?: AbortSignal) =>
       hooks.get('before_tool_call')!(
         { toolName: 'browser', runId: run.runId, toolCallId },
-        { ...run, toolName: 'browser', toolCallId, abortSignal: signal },
+        {
+          ...run,
+          toolName: 'browser',
+          toolCallId,
+          abortSignal: signal,
+          requester: requesterDeviceId ? { deviceId: requesterDeviceId } : undefined,
+        },
       );
     const releases = () => emitted.filter(event => event.name === 'released');
     const revocations = () => emitted.filter(event => event.name === 'revoked');
@@ -2041,6 +2248,86 @@ describe('plugin to Main cancellation after an armed browser result', () => {
       service,
     };
   };
+
+  it.each([
+    {
+      url: ' https://example.test/ ',
+      destination: 'https://example.test/',
+      source: CoworkSessionSource.ChromeExtension,
+    },
+    { targetUrl: 'https://example.test/launch', destination: 'https://example.test/launch' },
+    {},
+  ])(
+    'hands an explicit Chrome launch off without acquiring embedded pages (%j)',
+    async ({ url, targetUrl, destination, source }) => {
+      const f = await createBoundary(desktopGatewayDeviceId);
+      f.options.getDesktopSession.mockReturnValue({ id: 'conversation', cwd: workspaceDir, source });
+      f.prepare('handoff');
+      const result = await f.tool.execute('handoff', {
+        action: 'launch',
+        browser: 'chrome',
+        url,
+        targetUrl,
+      });
+      expect(result.isError).toBeUndefined();
+      expect(result.details).toMatchObject({
+        ok: true,
+        launched: true,
+        browser: 'chrome',
+        ...(destination ? { url: destination } : {}),
+      });
+      expect(result.details).not.toHaveProperty('targetId');
+      expect(f.options.launchChrome).toHaveBeenCalledExactlyOnceWith(destination);
+      expect(f.options.execute).not.toHaveBeenCalled();
+      f.settle(true);
+      expect(f.options.releaseScope).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['2'.repeat(64), undefined])(
+    'requires the current tool call to retain desktop sender authority (%s)',
+    async requesterDeviceId => {
+      const f = await createBoundary(requesterDeviceId);
+      f.prepare('unverified-device');
+      const result = await f.tool.execute('unverified-device', {
+        action: 'launch',
+        browser: 'chrome',
+        requesterDeviceId: desktopGatewayDeviceId,
+      });
+      expect(result.isError).toBe(true);
+      expect(f.options.launchChrome).not.toHaveBeenCalled();
+      expect(f.options.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not silently hand off or open an embedded page for a Chrome automation request', async () => {
+    const f = await createBoundary();
+    f.prepare('chrome-control');
+    const result = await f.tool.execute('chrome-control', {
+      action: 'open',
+      browser: 'chrome',
+      url: 'https://example.test/',
+    });
+    expect(result.isError).toBe(true);
+    expect(f.options.launchChrome).not.toHaveBeenCalled();
+    expect(f.options.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { action: 'tabs', browser: 'edge' },
+    { action: 'importprofile', browser: 'chrome' },
+  ])('preserves existing browser arguments for $action', async command => {
+    const f = await createBoundary();
+    f.prepare('existing-command');
+    expect((await f.tool.execute('existing-command', command)).isError).toBeUndefined();
+    expect(f.options.execute).toHaveBeenCalledWith(
+      f.run.sessionKey,
+      command,
+      expect.any(AbortSignal),
+      expect.any(Object),
+    );
+    expect(f.options.launchChrome).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['dialog', 'hook'],

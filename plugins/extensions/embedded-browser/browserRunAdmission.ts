@@ -1,11 +1,11 @@
 import {
+  BROWSER_TOOL_NAME,
   type BrowserExecutionRun,
   type BrowserReleasedEvent,
   type BrowserRevokedEvent,
   readBrowserExecutionRun,
 } from './browserExecutionContract.js';
 
-const TOOL_NAME = 'browser';
 const MAX_RUNS = 4_096;
 const MAX_CALLS = 8_192;
 const UNAVAILABLE = 'The browser call has no current native execution authority.';
@@ -27,6 +27,7 @@ type ToolContext = {
   runId?: string;
   toolCallId?: string;
   abortSignal?: AbortSignal;
+  requester?: { deviceId?: string };
 };
 type Run = {
   identity: BrowserExecutionRun & { lifecycleRevision: string | null };
@@ -38,6 +39,7 @@ type Run = {
 type Call = {
   run: Run;
   toolCallId: string;
+  requesterDeviceId?: string;
   signal?: AbortSignal;
   claimed: boolean;
 };
@@ -46,6 +48,7 @@ export type AdmittedBrowserCall = {
   run: BrowserExecutionRun;
   admissionRevision: number;
   toolCallId: string;
+  requesterDeviceId?: string;
   signal?: AbortSignal;
   assertCurrent(): void;
   retainCancellation(signal?: AbortSignal): void;
@@ -110,7 +113,7 @@ export class BrowserRunAdmission {
     const assertToolAuthority = () => {
       const authority = context.toolAuthority;
       authority?.assertActive();
-      if (!authority?.allows(TOOL_NAME)) throw new Error(UNAVAILABLE);
+      if (!authority?.allows(BROWSER_TOOL_NAME)) throw new Error(UNAVAILABLE);
     };
     const matchesRun = (run: Run) =>
       run.identity.trigger === observed.trigger &&
@@ -197,7 +200,13 @@ export class BrowserRunAdmission {
       throw new Error(UNAVAILABLE);
     this.retainRunCancellation(run, context.abortSignal);
     run.usedCallIds.add(toolCallId);
-    this.calls.set(key, { run, toolCallId, signal: context.abortSignal, claimed: false });
+    this.calls.set(key, {
+      run,
+      toolCallId,
+      requesterDeviceId: context.requester?.deviceId,
+      signal: context.abortSignal,
+      claimed: false,
+    });
   }
 
   claimToolCall(
@@ -221,6 +230,7 @@ export class BrowserRunAdmission {
       run: call.run.identity,
       admissionRevision: call.run.admissionRevision,
       toolCallId,
+      requesterDeviceId: call.requesterDeviceId,
       signal: call.signal,
       assertCurrent,
       retainCancellation: signal => {

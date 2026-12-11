@@ -39,7 +39,6 @@ describe('desktop browser session ownership', () => {
       const execute = vi.fn(async () => ({ ok: true }));
       const resolve = vi.fn(async () => undefined);
       const bridge = new EmbeddedBrowserGatewayBridge({
-        isEnabled: () => true,
         getDesktopSession: key => resolveBrowserDesktopSession(store, key),
         getScheduledTask: async () => null,
         execute,

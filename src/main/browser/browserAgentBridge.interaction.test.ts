@@ -425,7 +425,6 @@ test('parent terminal page cleanup leaves independent child pages live while own
   const releaseScope = vi.fn(browser.releaseExecutionScope.bind(browser));
   const resolve = vi.fn(async () => undefined);
   const gateway = new EmbeddedBrowserGatewayBridge({
-    isEnabled: () => true,
     getDesktopSession: key =>
       key === parent.sessionKey
         ? {

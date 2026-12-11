@@ -10,7 +10,6 @@ import {
   type AppServerNotify,
   type AppServerOperation,
   type AppServerParams,
-  type AppServerRequestMethod,
   AppServerRpcError,
   isAppServerRecord,
 } from './appServerProtocol';
@@ -37,6 +36,7 @@ export class AppServerConnection {
   private closed = false;
   private disconnecting: Promise<void> | undefined;
   private experimentalApi = false;
+  private clientName?: string;
   private readonly pendingServerRequests = new Map<string, PendingServerRequest>();
   private readonly optOut = new Set<string>();
   private readonly binding: AppServerBinding;
@@ -48,6 +48,7 @@ export class AppServerConnection {
     this.binding = createBinding({
       notify: this.notify,
       isClosed: () => this.closed,
+      getClientName: () => this.clientName,
       fail: reason => {
         // Revoke new work before cleanup yields, and observe detached cleanup rejection.
         void this.close(reason).catch(() => {});
@@ -125,6 +126,9 @@ export class AppServerConnection {
         }
       }
       this.initializeRequested = true;
+      const clientInfo = params.clientInfo;
+      if (isAppServerRecord(clientInfo) && typeof clientInfo.name === 'string')
+        this.clientName = clientInfo.name;
       this.initialized = !policy.requireInitializedNotification;
       const capabilities = isAppServerRecord(params.capabilities) ? params.capabilities : {};
       this.experimentalApi = codex && capabilities.experimentalApi === true;
@@ -188,7 +192,7 @@ export class AppServerConnection {
   }
 
   private request(
-    method: AppServerRequestMethod,
+    method: string,
     params: AppServerParams,
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<unknown> {

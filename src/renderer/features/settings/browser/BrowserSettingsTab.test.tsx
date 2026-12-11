@@ -1,19 +1,16 @@
 // @vitest-environment jsdom
 
-import { type BrowserConnectionStatus, BrowserMode } from '@shared/browser/browser';
+import { type BrowserConnectionStatus } from '@shared/browser/browser';
 import { BrowserLinkTarget } from '@shared/browser/browserLinkOpening';
 import { normalizeProxySettings, ProxyMode } from '@shared/network/proxy';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { StrictMode, useState } from 'react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import type { OpenClawEngineStatus } from '@/features/cowork/coworkTypes';
-
-import BrowserSettingsTabComponent, { extensionConnectionErrorMessage } from './BrowserSettingsTab';
+import BrowserSettingsTabComponent from './BrowserSettingsTab';
 
 const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
-  reloadFromStore: vi.fn(),
   updateConfig: vi.fn(),
   translate: vi.fn((key: string) => key),
 }));
@@ -34,7 +31,6 @@ function BrowserSettingsTab() {
 vi.mock('@/services/config', () => ({
   configService: {
     getConfig: mocks.getConfig,
-    reloadFromStore: mocks.reloadFromStore,
     updateConfig: mocks.updateConfig,
   },
 }));
@@ -64,18 +60,14 @@ const deferred = <T,>() => {
 };
 
 const installElectronBrowserMock = (overrides: Record<string, unknown> = {}) => {
-  let engineProgressListener: ((status: OpenClawEngineStatus) => void) | null = null;
   const browser = {
     getStatus: vi.fn().mockResolvedValue({ success: true, status: disconnectedChromeStatus }),
-    canSetMode: vi.fn().mockResolvedValue({ success: true, canSwitch: true }),
-    setMode: vi.fn().mockImplementation(async (mode: BrowserMode) => ({ success: true, mode })),
     openRemoteDebugging: vi.fn(),
     testConnection: vi.fn(),
     openExtensionManagement: vi.fn(),
     revealExtension: vi.fn(),
     copyExtensionPairing: vi.fn(),
     testExtensionConnection: vi.fn().mockResolvedValue({ success: true }),
-    emitEngineProgress: (status: OpenClawEngineStatus) => engineProgressListener?.(status),
     ...overrides,
   };
   Object.defineProperty(window, 'electron', {
@@ -107,37 +99,14 @@ const installElectronBrowserMock = (overrides: Record<string, unknown> = {}) => 
       dialog: {
         selectDirectory: vi.fn().mockResolvedValue({ success: true, path: null }),
       },
-      openclaw: {
-        engine: {
-          onProgress: vi.fn((callback: (status: OpenClawEngineStatus) => void) => {
-            engineProgressListener = callback;
-            return () => {
-              engineProgressListener = null;
-            };
-          }),
-        },
-      },
     },
   });
   return browser;
 };
 
-describe('extension connection error messages', () => {
-  test.each([
-    ['gateway-unavailable', 'chromeExtensionRelayUnavailable'],
-    ['extension-not-connected', 'chromeExtensionNotConnected'],
-    ['permission-timeout', 'browserPermissionTimeout'],
-    ['browser-not-running', 'browserConnectionFailed'],
-    ['connection-failed', 'browserConnectionFailed'],
-  ] as const)('maps %s to %s', (errorCode, expected) => {
-    expect(extensionConnectionErrorMessage({ success: false, errorCode })).toBe(expected);
-  });
-});
-
-describe('BrowserSettingsTab extension connection checks', () => {
+describe('BrowserSettingsTab', () => {
   beforeEach(() => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Extension });
-    mocks.reloadFromStore.mockResolvedValue(undefined);
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget: BrowserLinkTarget.Embedded });
     mocks.updateConfig.mockResolvedValue(undefined);
   });
 
@@ -148,7 +117,7 @@ describe('BrowserSettingsTab extension connection checks', () => {
   });
 
   test('shows the extension version and its lookup hint even when Chrome status is unavailable', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Embedded });
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget: BrowserLinkTarget.Embedded });
     installElectronBrowserMock({
       getStatus: vi.fn().mockResolvedValue({
         success: false,
@@ -167,18 +136,27 @@ describe('BrowserSettingsTab extension connection checks', () => {
     ).toBe(false);
   });
 
-  test('keeps version availability separate from browser connectivity', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Embedded });
-    const browser = installElectronBrowserMock();
+  test('offers installation for side panel chat without pairing or testing page control', async () => {
+    const browser = installElectronBrowserMock({
+      openExtensionManagement: vi.fn().mockResolvedValue({ success: true }),
+      revealExtension: vi.fn().mockResolvedValue({ success: true }),
+    });
     render(<BrowserSettingsTab />);
 
-    await waitFor(() => expect(browser.getStatus).toHaveBeenCalled());
-    expect(screen.getByText(/chromeExtensionVersionUnavailable/)).toBeTruthy();
-    expect(screen.getByText('chromeExtensionUpdateHint')).toBeTruthy();
-    expect(
-      (screen.getByRole('button', { name: 'chromeExtensionRevealFolder' }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false);
+    const install = within(screen.getByRole('region', { name: 'chromeExtensionInstallTitle' }));
+    expect(install.getByText('chromeExtensionChatDescription')).toBeTruthy();
+    expect(install.getByText(/chromeExtensionVersionUnavailable/)).toBeTruthy();
+    fireEvent.click(install.getByRole('button', { name: 'chromeExtensionOpenPage' }));
+    expect(await install.findByText('chrome://extensions')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(install.getByRole('button', { name: 'chromeExtensionRevealFolder' }));
+    });
+    expect(browser.openExtensionManagement).toHaveBeenCalledOnce();
+    expect(browser.revealExtension).toHaveBeenCalledOnce();
+    expect(browser.copyExtensionPairing).not.toHaveBeenCalled();
+    expect(browser.testExtensionConnection).not.toHaveBeenCalled();
+    expect(browser.testConnection).not.toHaveBeenCalled();
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -202,7 +180,7 @@ describe('BrowserSettingsTab extension connection checks', () => {
   });
 
   test('keeps the saved limit when the input is cleared or persistence fails', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Embedded, browserTabLimit: 40 });
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget: BrowserLinkTarget.Embedded, browserTabLimit: 40 });
     mocks.updateConfig.mockRejectedValue(new Error('storage unavailable'));
     installElectronBrowserMock();
     render(<BrowserSettingsTab />);
@@ -221,7 +199,7 @@ describe('BrowserSettingsTab extension connection checks', () => {
 
   test('edits the browser proxy draft without autosaving application proxy settings', async () => {
     mocks.getConfig.mockReturnValue({
-      browserMode: BrowserMode.Embedded,
+      browserDefaultTarget: BrowserLinkTarget.Embedded,
       proxy: { mode: ProxyMode.CUSTOM },
     });
     installElectronBrowserMock();
@@ -254,59 +232,50 @@ describe('BrowserSettingsTab extension connection checks', () => {
     expect(mocks.updateConfig).not.toHaveBeenCalled();
   });
 
-  test('shows the network limitation only while the isolated browser is selected', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Isolated });
+  test.each([
+    [undefined, 'true'],
+    [BrowserLinkTarget.Embedded, 'true'],
+    [BrowserLinkTarget.Chrome, 'false'],
+  ])('shows the built-in browser switch for the saved preference %s', async (target, checked) => {
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget: target });
     const browser = installElectronBrowserMock();
-
     render(<BrowserSettingsTab />);
 
-    expect(screen.getByText('browserModeIsolatedNetworkNotice')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('radio', { name: /browserModeUserTitle/ }));
-    await waitFor(() => expect(browser.setMode).toHaveBeenCalledWith(BrowserMode.User));
-    expect(screen.queryByText('browserModeIsolatedNetworkNotice')).toBeNull();
+    const toggle = screen.getByRole('switch', { name: 'browserEmbeddedControlTitle' });
+    expect(toggle.getAttribute('aria-checked')).toBe(checked);
+    await waitFor(() => expect(browser.getStatus).toHaveBeenCalledOnce());
   });
 
-  test('switches browser content through the dropdown while keeping local settings visible', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.User });
+  test.each([
+    [BrowserLinkTarget.Embedded, BrowserLinkTarget.Chrome, 'false'],
+    [BrowserLinkTarget.Chrome, BrowserLinkTarget.Embedded, 'true'],
+  ])('toggles built-in browser control from %s without changing connection or link settings', async (previous, next, checked) => {
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget: previous });
     const browser = installElectronBrowserMock();
-
     render(<BrowserSettingsTab />);
 
-    const browserSelect = screen.getByRole('combobox', {
-      name: 'browserModeTitle',
-    }) as HTMLSelectElement;
-    expect(browserSelect.options.length).toBe(2);
-    expect(browserSelect.value).toBe(BrowserMode.User);
-    expect(screen.getByText('chromeExtensionStepInstallTitle')).toBeTruthy();
+    const toggle = screen.getByRole('switch', { name: 'browserEmbeddedControlTitle' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe(checked));
+    expect(mocks.updateConfig).toHaveBeenCalledExactlyOnceWith({ browserDefaultTarget: next });
+    expect(browser.getStatus).toHaveBeenCalledOnce();
+    expect(browser.testConnection).not.toHaveBeenCalled();
+    expect(browser.testExtensionConnection).not.toHaveBeenCalled();
     expect(screen.getByText('browserEmbeddedSettingsTitle')).toBeTruthy();
+    expect(screen.getByText('browserLinkTargetsTitle')).toBeTruthy();
+  });
 
-    fireEvent.change(browserSelect, { target: { value: BrowserMode.Embedded } });
-    await waitFor(() => expect(browser.setMode).toHaveBeenCalledWith(BrowserMode.Embedded));
-    expect(screen.getByText('browserModeEmbeddedActive')).toBeTruthy();
-    expect(browserSelect.value).toBe(BrowserMode.Embedded);
-    expect(screen.queryByRole('radiogroup')).toBeNull();
-    expect(screen.getByText('chromeExtensionStepInstallTitle')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'chromeExtensionRevealFolder' })).toBeTruthy();
-    expect(screen.queryByText('browserStepDebuggingTitle')).toBeNull();
-    const embeddedSettings = screen.getByText('browserEmbeddedSettingsTitle').closest('section');
-    expect(embeddedSettings?.textContent).toContain('browserSearchEngineTitle');
-    expect(embeddedSettings?.textContent).toContain('browserHistoryTitle');
-    expect(embeddedSettings?.textContent).toContain('browserDownloadLocationTitle');
-    expect(embeddedSettings?.textContent).toContain('browserDownloadsTitle');
-    expect(embeddedSettings?.textContent).not.toContain('browserWebLinkTargetTitle');
-    const linkSettings = screen.getByText('browserLinkTargetsTitle').closest('section');
-    expect(linkSettings).not.toBe(embeddedSettings);
-    expect(linkSettings?.textContent).toContain('browserWebLinkTargetTitle');
-    expect(linkSettings?.textContent).toContain('browserHtmlLinkTargetTitle');
+  test('retains the prior switch state if persistence fails', async () => {
+    mocks.updateConfig.mockRejectedValueOnce(new Error('storage unavailable'));
+    installElectronBrowserMock();
+    render(<BrowserSettingsTab />);
 
-    await waitFor(() => expect(browserSelect.disabled).toBe(false));
-    fireEvent.change(browserSelect, { target: { value: BrowserMode.User } });
-    await waitFor(() => expect(browser.setMode).toHaveBeenLastCalledWith(BrowserMode.User));
-    expect(browserSelect.value).toBe(BrowserMode.User);
-    expect(screen.getByText('browserStepDebuggingTitle')).toBeTruthy();
-    expect(screen.queryByText('browserModeEmbeddedActive')).toBeNull();
-    expect(screen.getByText('browserEmbeddedSettingsTitle')).toBeTruthy();
+    const toggle = screen.getByRole('switch', { name: 'browserEmbeddedControlTitle' }) as HTMLButtonElement;
+    fireEvent.click(toggle);
+
+    expect(await screen.findByText('browserEmbeddedControlSaveFailed')).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.disabled).toBe(false);
   });
 
   test('restores the selected link browser if saving fails', async () => {
@@ -317,11 +286,7 @@ describe('BrowserSettingsTab extension connection checks', () => {
     const select = screen.getByRole('combobox', {
       name: 'browserWebLinkTargetTitle',
     }) as HTMLSelectElement;
-    for (const name of [
-      'browserModeTitle',
-      'browserWebLinkTargetTitle',
-      'browserHtmlLinkTargetTitle',
-    ]) {
+    for (const name of ['browserWebLinkTargetTitle', 'browserHtmlLinkTargetTitle']) {
       expect((screen.getByRole('combobox', { name }) as HTMLSelectElement).value).toBe(
         BrowserLinkTarget.Embedded,
       );
@@ -334,7 +299,7 @@ describe('BrowserSettingsTab extension connection checks', () => {
   });
 
   test('persists the selected address bar search engine', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Isolated });
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget: BrowserLinkTarget.Chrome });
     installElectronBrowserMock();
 
     render(<BrowserSettingsTab />);
@@ -351,18 +316,18 @@ describe('BrowserSettingsTab extension connection checks', () => {
   test.each([
     ['browserWebLinkTargetTitle', 'browserWebLinkTarget', BrowserLinkTarget.Chrome],
     ['browserHtmlLinkTargetTitle', 'browserHtmlLinkTarget', BrowserLinkTarget.Chrome],
-  ] as const)('persists %s independently of the AI browser mode', async (title, key, target) => {
-    const browser = installElectronBrowserMock();
+  ] as const)('persists %s independently of built-in browser control', async (title, key, target) => {
+    installElectronBrowserMock();
     render(<BrowserSettingsTab />);
     fireEvent.change(screen.getByRole('combobox', { name: title }), { target: { value: target } });
     await waitFor(() => expect(mocks.updateConfig).toHaveBeenCalledWith({ [key]: target }));
-    expect(browser.setMode).not.toHaveBeenCalled();
-    expect(browser.canSetMode).not.toHaveBeenCalled();
+    const toggle = screen.getByRole('switch', { name: 'browserEmbeddedControlTitle' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
   });
 
   test('persists the download directory and ask-before-saving preference', async () => {
     mocks.getConfig.mockReturnValue({
-      browserMode: BrowserMode.Isolated,
+      browserDefaultTarget: BrowserLinkTarget.Chrome,
       browserDownloadDirectory: '',
       browserAskDownloadLocation: true,
     });
@@ -393,7 +358,8 @@ describe('BrowserSettingsTab extension connection checks', () => {
     expect(askSwitch.getAttribute('aria-checked')).toBe('false');
   });
 
-  test('checks automatically without locking setup controls or losing success to Chrome status', async () => {
+  test.each([BrowserLinkTarget.Embedded, BrowserLinkTarget.Chrome])('tests the extension independently of the saved browser setting %s', async browserDefaultTarget => {
+    mocks.getConfig.mockReturnValue({ browserDefaultTarget });
     const status = deferred<{ success: true; status: BrowserConnectionStatus }>();
     const extension = deferred<{ success: true }>();
     const browser = installElectronBrowserMock({
@@ -403,371 +369,114 @@ describe('BrowserSettingsTab extension connection checks', () => {
 
     render(<BrowserSettingsTab />);
 
-    await waitFor(() => expect(browser.testExtensionConnection).toHaveBeenCalledTimes(1));
-    expect(
-      (
-        screen.getByRole('button', {
-          name: 'chromeExtensionTestConnection',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-    expect(
-      (screen.getByRole('radio', { name: /browserModeIsolatedTitle/ }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false);
-    expect(
-      (
-        screen.getByRole('button', {
-          name: 'chromeExtensionRevealFolder',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(false);
-    expect(
-      (
-        screen.getByRole('button', {
-          name: 'chromeExtensionCopyPairing',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(false);
+    const chrome = screen.getByRole('group', { name: 'chromeExtensionSectionTitle' });
+    expect(within(chrome).queryByText('chromeExtensionConnected')).toBeNull();
+    expect(browser.testExtensionConnection).not.toHaveBeenCalled();
+    const testButton = within(chrome).getByRole('button', { name: 'chromeExtensionTestConnection' }) as HTMLButtonElement;
+    fireEvent.click(testButton);
+    expect(browser.testExtensionConnection).toHaveBeenCalledOnce();
+    expect(testButton.disabled).toBe(true);
+    const toggle = screen.getByRole('switch', { name: 'browserEmbeddedControlTitle' }) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(false);
 
     await act(async () => extension.resolve({ success: true }));
-    await waitFor(() => expect(screen.getByText('browserConnectionVerified')).toBeTruthy());
-
+    expect(within(chrome).getByText('chromeExtensionConnected')).toBeTruthy();
     await act(async () => status.resolve({ success: true, status: disconnectedChromeStatus }));
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
-    expect(
-      (
-        screen.getByRole('button', {
-          name: 'chromeExtensionOpenPage',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(false);
+    expect(within(chrome).getByText('chromeExtensionConnected')).toBeTruthy();
+    expect(browser.testConnection).not.toHaveBeenCalled();
   });
 
-  test('keeps installation independent while showing pairing only for extension mode', async () => {
-    const first = deferred<{ success: true }>();
-    const second = deferred<{ success: true }>();
-    const testExtensionConnection = vi
-      .fn()
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
+  test('keeps the pairing string separate from the installation address and connection result', async () => {
+    const pairing = deferred<{ success: true }>();
     const browser = installElectronBrowserMock({
-      testExtensionConnection,
-      copyExtensionPairing: vi.fn().mockResolvedValue({ success: true }),
+      openExtensionManagement: vi.fn().mockResolvedValue({ success: true }),
+      copyExtensionPairing: vi.fn(() => pairing.promise),
     });
-
     render(<BrowserSettingsTab />);
-    await waitFor(() => expect(testExtensionConnection).toHaveBeenCalledTimes(1));
-    expect(screen.getByText('chromeExtensionSectionTitle')).toBeTruthy();
-    expect(screen.getByText('chromeExtensionSectionDescription')).toBeTruthy();
-    expect(screen.getByText('chromeExtensionStepInstallTitle')).toBeTruthy();
-    expect(screen.getByText('chromeExtensionStepPairTitle')).toBeTruthy();
-    expect(
-      (screen.getByText('chromeExtensionStepInstallTitle').closest('details') as HTMLDetailsElement)
-        .open,
-    ).toBe(false);
+
+    const management = screen.getByRole('button', { name: 'chromeExtensionOpenPage' }) as HTMLButtonElement;
+    fireEvent.click(management);
+    expect(await screen.findByText('chrome://extensions')).toBeTruthy();
+    fireEvent.click(screen.getByText('chromeExtensionSectionTitle'));
     const manualPairing = screen.getByText('chromeExtensionManualPairTitle');
-    expect((manualPairing.closest('details') as HTMLDetailsElement).open).toBe(false);
+    expect(manualPairing.closest('details')?.open).toBe(false);
     fireEvent.click(manualPairing);
-    expect((manualPairing.closest('details') as HTMLDetailsElement).open).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'chromeExtensionCopyPairing' }));
-    await waitFor(() => expect(browser.copyExtensionPairing).toHaveBeenCalledOnce());
+    expect(browser.copyExtensionPairing).toHaveBeenCalledOnce();
+    expect(management.disabled).toBe(true);
+    expect(screen.queryByText('chrome://extensions')).toBeNull();
+    await act(async () => pairing.resolve({ success: true }));
+    expect(management.disabled).toBe(false);
     expect(screen.getByText('chromeExtensionPairingCopied')).toBeTruthy();
-    expect(screen.queryByText('browserConnectionVerified')).toBeNull();
-    const browserSelect = screen.getByRole('combobox', { name: 'browserModeTitle' });
-    expect(
-      within(browserSelect).getByRole('option', { name: 'browserModeChromeGroupTitle' }),
-    ).toBeTruthy();
-    expect(
-      within(browserSelect).getByRole('option', { name: 'browserModeEmbeddedGroupTitle' }),
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('radio', { name: /browserModeIsolatedTitle/ }));
-    await waitFor(() => expect(screen.getByText('browserModeIsolatedActive')).toBeTruthy());
-    expect(screen.getByText('chromeExtensionSectionDescription')).toBeTruthy();
-    expect(screen.getByText('chromeExtensionStepInstallTitle')).toBeTruthy();
-    expect(screen.queryByText('chromeExtensionStepPairTitle')).toBeNull();
-
-    await act(async () => first.resolve({ success: true }));
-    expect(screen.queryByText('browserConnectionVerified')).toBeNull();
-
-    fireEvent.click(screen.getByRole('radio', { name: /browserModeExtensionTitle/ }));
-    await waitFor(() => expect(testExtensionConnection).toHaveBeenCalledTimes(2));
-    expect(screen.getByText('chromeExtensionStepPairTitle')).toBeTruthy();
-    expect(browser.setMode).toHaveBeenNthCalledWith(1, BrowserMode.Isolated);
-    expect(browser.setMode).toHaveBeenNthCalledWith(2, BrowserMode.Extension);
+    expect(screen.queryByText('chromeExtensionConnected')).toBeNull();
   });
 
-  test('waits for extension mode to apply before testing the connection', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Isolated });
-    const modeChange = deferred<{ success: true; mode: typeof BrowserMode.Extension }>();
+  test('shows both Chrome methods collapsed and lets each test run without opening setup', async () => {
+    const dailyConnection = deferred<{ success: true }>();
     const browser = installElectronBrowserMock({
-      setMode: vi.fn(() => modeChange.promise),
+      getStatus: vi.fn().mockResolvedValue({
+        success: true, status: { ...disconnectedChromeStatus, endpointReachable: true,
+          remoteDebuggingEnabled: true, issue: null },
+      }),
+      testConnection: vi.fn(() => dailyConnection.promise),
     });
-
     render(<BrowserSettingsTab />);
-    fireEvent.click(screen.getByRole('radio', { name: /browserModeExtensionTitle/ }));
 
-    await waitFor(() => expect(browser.setMode).toHaveBeenCalledWith(BrowserMode.Extension));
-    expect(screen.getByText('chromeExtensionStepPairTitle')).toBeTruthy();
+    const chrome = within(screen.getByRole('region', { name: 'browserChromeConnectionsTitle' }));
+    const extension = within(chrome.getByRole('group', { name: 'chromeExtensionSectionTitle' }));
+    const cdp = within(chrome.getByRole('group', { name: 'browserCdpTitle' }));
+    const setup = cdp.getByRole('button', { name: 'browserCdpTitle' });
+    expect(setup.getAttribute('aria-expanded')).toBe('false');
+    expect(extension.getByRole('button', { name: /chromeExtensionSectionTitle/ }).getAttribute('aria-expanded')).toBe('false');
+    expect(extension.getByText('chromeExtensionRecommended')).toBeTruthy();
+    expect(cdp.queryByRole('button', { name: 'browserRefreshStatus' })).toBeNull();
+    const authorization = cdp.getByRole('button', { name: 'browserTestCdpConnection' }) as HTMLButtonElement;
+    await waitFor(() => expect(authorization.disabled).toBe(false));
+    expect(browser.testConnection).not.toHaveBeenCalled();
+    expect(cdp.queryByText('browserCdpConnectionVerified')).toBeNull();
+    fireEvent.click(authorization);
+    expect(browser.testConnection).toHaveBeenCalledOnce();
     expect(browser.testExtensionConnection).not.toHaveBeenCalled();
+    expect(authorization.disabled).toBe(true);
 
-    await act(async () => modeChange.resolve({ success: true, mode: BrowserMode.Extension }));
+    expect(cdp.getByText('browserAuthorizationWaiting')).toBeTruthy();
+    const management = screen.getByRole('button', { name: 'chromeExtensionOpenPage' }) as HTMLButtonElement;
+    expect(management.disabled).toBe(false);
+    fireEvent.click(extension.getByRole('button', { name: 'chromeExtensionTestConnection' }));
     expect(browser.testExtensionConnection).toHaveBeenCalledOnce();
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
+    expect(await extension.findByText('chromeExtensionConnected')).toBeTruthy();
+    expect(authorization.disabled).toBe(true);
+
+    await act(async () => dailyConnection.resolve({ success: true }));
+    expect(cdp.getByText('browserCdpConnectionVerified')).toBeTruthy();
+    expect(setup.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(setup);
+    expect(cdp.getByRole('button', { name: 'browserRefreshStatus' })).toBeTruthy();
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
   });
 
-  test('renders the selected mode immediately and reports Gateway restart with a compact spinner', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Isolated });
-    const modeChange = deferred<{ success: true; mode: typeof BrowserMode.User }>();
-    const browser = installElectronBrowserMock({
-      setMode: vi.fn(() => modeChange.promise),
-    });
-
-    render(<BrowserSettingsTab />);
-    fireEvent.click(screen.getByRole('radio', { name: /browserModeUserTitle/ }));
-
-    await waitFor(() => expect(browser.setMode).toHaveBeenCalledWith(BrowserMode.User));
-    expect(
-      screen.getByRole('radio', { name: /browserModeUserTitle/ }).getAttribute('aria-checked'),
-    ).toBe('true');
-    expect(screen.getByText('browserModeApplying')).toBeTruthy();
-
-    act(() => {
-      browser.emitEngineProgress({
-        phase: 'starting',
-        version: null,
-        canRetry: false,
-      });
-    });
-    expect(screen.getByText('browserModeGatewayRestarting')).toBeTruthy();
-    expect(screen.queryByText('42%')).toBeNull();
-    expect(
-      screen
-        .getByText('browserModeGatewayRestarting')
-        .closest('[role="status"]')
-        ?.querySelector('.animate-spin'),
-    ).toBeTruthy();
-
-    await act(async () => modeChange.resolve({ success: true, mode: BrowserMode.User }));
-    await waitFor(() => expect(screen.getByText('browserModeChangeComplete')).toBeTruthy());
-  });
-
-  test('keeps the current mode and warns when an active session blocks switching', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Isolated });
-    const browser = installElectronBrowserMock({
-      canSetMode: vi.fn().mockResolvedValue({
-        success: true,
-        canSwitch: false,
-        errorCode: 'active-session',
-      }),
-    });
-
-    render(<BrowserSettingsTab />);
-    fireEvent.change(screen.getByRole('combobox', { name: 'browserModeTitle' }), {
-      target: { value: BrowserMode.Embedded },
-    });
-
-    await waitFor(() => expect(screen.getByText('browserModeActiveSessionWarning')).toBeTruthy());
-    const warning = screen.getByRole('alert');
-    expect(warning.querySelector('svg')?.classList.contains('h-5')).toBe(true);
-    expect(warning.querySelector('svg')?.classList.contains('w-5')).toBe(true);
-    expect(screen.getByText('browserModeActiveSessionWarning').classList.contains('flex-1')).toBe(
-      true,
-    );
-    expect(
-      screen.getByRole('radio', { name: /browserModeIsolatedTitle/ }).getAttribute('aria-checked'),
-    ).toBe('true');
-    expect(screen.queryByText('browserModeApplying')).toBeNull();
-    expect(
-      (screen.getByRole('combobox', { name: 'browserModeTitle' }) as HTMLSelectElement).value,
-    ).toBe(BrowserMode.Isolated);
-    expect(screen.queryByText('browserModeEmbeddedActive')).toBeNull();
-    expect(mocks.reloadFromStore).not.toHaveBeenCalled();
-    expect(browser.setMode).not.toHaveBeenCalled();
-  });
-
-  test('restores the current mode if a session starts after the availability check', async () => {
-    mocks.getConfig.mockReturnValue({ browserMode: BrowserMode.Isolated });
-    const browser = installElectronBrowserMock({
-      setMode: vi.fn().mockResolvedValue({
-        success: false,
-        mode: BrowserMode.Isolated,
-        errorCode: 'active-session',
-      }),
-    });
-
-    render(<BrowserSettingsTab />);
-    fireEvent.click(screen.getByRole('radio', { name: /browserModeUserTitle/ }));
-
-    await waitFor(() => expect(screen.getByText('browserModeActiveSessionWarning')).toBeTruthy());
-    expect(
-      screen.getByRole('radio', { name: /browserModeIsolatedTitle/ }).getAttribute('aria-checked'),
-    ).toBe('true');
-    expect(browser.canSetMode).toHaveBeenCalledOnce();
-    expect(browser.setMode).toHaveBeenCalledOnce();
-  });
-
-  test('retries a transient cold-start failure during the automatic connection check', async () => {
+  test('checks the extension once per click and lets the user test a later reconnection', async () => {
     vi.useFakeTimers();
-    const testExtensionConnection = vi
-      .fn()
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: true });
-    installElectronBrowserMock({ testExtensionConnection });
-
-    render(<BrowserSettingsTab />);
-    await act(async () => {});
-
-    expect(testExtensionConnection).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-
-    expect(testExtensionConnection).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  test('keeps retrying through the extension maximum reconnect backoff', async () => {
-    vi.useFakeTimers();
-    const results = [
-      ...Array.from({ length: 6 }, () => ({
-        success: false as const,
-        errorCode: 'extension-not-connected',
-      })),
-      { success: true as const },
-    ];
-    const testExtensionConnection = vi
-      .fn()
-      .mockImplementation(() => Promise.resolve(results.shift()!));
-    installElectronBrowserMock({ testExtensionConnection });
-
-    render(<BrowserSettingsTab />);
-    await act(async () => {});
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_500);
-    });
-
-    expect(testExtensionConnection).toHaveBeenCalledTimes(7);
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  test('reports a transient automatic failure after exhausting retries', async () => {
-    vi.useFakeTimers();
-    const testExtensionConnection = vi.fn().mockResolvedValue({
+    const testExtensionConnection = vi.fn().mockResolvedValueOnce({
       success: false,
       errorCode: 'extension-not-connected',
-    });
+    }).mockResolvedValue({ success: true });
     installElectronBrowserMock({ testExtensionConnection });
 
     render(<BrowserSettingsTab />);
+    const button = screen.getByRole('button', { name: 'chromeExtensionTestConnection' });
+    fireEvent.click(button);
+    await act(async () => vi.advanceTimersByTimeAsync(31_500));
+
+    expect(testExtensionConnection).toHaveBeenCalledOnce();
+    expect(screen.getByRole('alert').textContent).toBe('chromeExtensionNotConnected');
+    expect(screen.queryByText('chromeExtensionConnected')).toBeNull();
+
+    fireEvent.click(button);
     await act(async () => {});
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_500);
-    });
-
-    expect(testExtensionConnection).toHaveBeenCalledTimes(7);
-    expect(screen.getByRole('alert')).toBeTruthy();
-    expect(screen.queryByText('browserConnectionVerified')).toBeNull();
-    expect(
-      screen
-        .getByRole('button', { name: 'chromeExtensionTestConnection' })
-        .parentElement?.classList.contains('justify-end'),
-    ).toBe(true);
-  });
-
-  test('lets a manual test take over an automatic retry and wait for a delayed reconnect', async () => {
-    vi.useFakeTimers();
-    const testExtensionConnection = vi
-      .fn()
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: true });
-    installElectronBrowserMock({ testExtensionConnection });
-
-    render(<BrowserSettingsTab />);
-    await act(async () => {});
-
-    const testButton = screen.getByRole('button', {
-      name: 'chromeExtensionTestConnection',
-    }) as HTMLButtonElement;
-    expect(testButton.disabled).toBe(false);
-
-    await act(async () => {
-      fireEvent.click(testButton);
-    });
-
     expect(testExtensionConnection).toHaveBeenCalledTimes(2);
-    expect(testButton.disabled).toBe(true);
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(7_500);
-    });
-    expect(testExtensionConnection).toHaveBeenCalledTimes(6);
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
-    expect(testButton.disabled).toBe(false);
+    expect(screen.getByText('chromeExtensionConnected')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  test('keeps retrying after a manual test takes over', async () => {
-    vi.useFakeTimers();
-    const testExtensionConnection = vi
-      .fn()
-      .mockResolvedValueOnce({ success: true })
-      .mockResolvedValueOnce({ success: false, errorCode: 'extension-not-connected' })
-      .mockResolvedValueOnce({ success: true });
-    installElectronBrowserMock({ testExtensionConnection });
-
-    render(<BrowserSettingsTab />);
-    await act(async () => {});
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'chromeExtensionTestConnection' }));
-    await act(async () => {});
-
-    expect(testExtensionConnection).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-
-    expect(testExtensionConnection).toHaveBeenCalledTimes(3);
-    expect(screen.getByText('browserConnectionVerified')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  test('keeps the latest StrictMode result when the first effect resolves late', async () => {
-    const first = deferred<{ success: true }>();
-    const second = deferred<{ success: false }>();
-    const testExtensionConnection = vi
-      .fn()
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
-    installElectronBrowserMock({ testExtensionConnection });
-
-    render(
-      <StrictMode>
-        <BrowserSettingsTab />
-      </StrictMode>,
-    );
-    await waitFor(() => expect(testExtensionConnection).toHaveBeenCalledTimes(2));
-
-    await act(async () => second.resolve({ success: false }));
-    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-
-    await act(async () => first.resolve({ success: true }));
-    expect(screen.queryByText('browserConnectionVerified')).toBeNull();
-    expect(screen.getByRole('alert')).toBeTruthy();
-  });
 });

@@ -565,7 +565,6 @@ describe('side panel interactions', () => {
       const sibling = { id: 32, windowId: 4, title: 'Private', url: 'https://private.invalid/' };
       let activeTab = tab;
       const text = { title: tab.title, url: tab.url, selectedText: '', pageText: 'Order 31' };
-      const permission = deferred<boolean>();
       const page = deferred<Array<{ documentId: string; result: typeof text }>>();
       let activeDocumentId = 'initial-document';
       const executeScript = vi.fn<() => Promise<Array<{ documentId: string; result: typeof text | string }>>>(async () =>
@@ -576,7 +575,6 @@ describe('side panel interactions', () => {
       vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html?tabId=31'));
       vi.stubGlobal('chrome', {
         runtime: { getURL: extensionUrl },
-        permissions: { request: vi.fn(() => permission.promise) },
         scripting: { executeScript },
         tabs: {
           get: vi.fn(async (tabId: number) => tabId === tab.id ? tab : sibling),
@@ -591,7 +589,6 @@ describe('side panel interactions', () => {
       sendPromptWithPageContext();
 
       activeTab = sibling;
-      permission.resolve(true);
       await vi.waitFor(() => expect(executeScript).toHaveBeenCalledWith(
         expect.objectContaining({ target: { tabId: tab.id } }),
       ));
@@ -618,7 +615,6 @@ describe('side panel interactions', () => {
     vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html?tabId=31'));
     vi.stubGlobal('chrome', {
       runtime: { getURL: extensionUrl },
-      permissions: { request: vi.fn().mockResolvedValue(false) },
       scripting: { executeScript: vi.fn().mockRejectedValue(new Error('Restricted Chrome page')) },
       tabs: { get: vi.fn().mockResolvedValue(tab) },
     });
@@ -639,7 +635,6 @@ describe('side panel interactions', () => {
     const sibling = { id: 33, windowId: 4, title: 'Private', url: 'https://private.invalid/' };
     let activeTab = tab;
     let activate: (info: { tabId: number; windowId: number }) => void = () => {};
-    const permission = deferred<boolean>();
     const query = vi.fn(async (_filter: { active: boolean; windowId: number }) => [activeTab]);
     const snapshot = { title: tab.title, url: tab.url, selectedText: '', pageText: 'New page content' };
     const executeScript = vi.fn()
@@ -653,7 +648,6 @@ describe('side panel interactions', () => {
           : { ok: true }) },
       sidePanel: { close: vi.fn(), onClosed: { addListener: vi.fn() } },
       windows: { getCurrent: vi.fn().mockResolvedValue({ id: 4 }) },
-      permissions: { request: vi.fn(() => permission.promise) },
       scripting: { executeScript },
       tabs: {
         query,
@@ -676,7 +670,6 @@ describe('side panel interactions', () => {
       activeTab = sibling;
       activate({ tabId: sibling.id, windowId: sibling.windowId });
     }
-    permission.resolve(true);
 
     const sent = () => mock.request.mock.calls.find(([method]) => method === 'turn/start')?.[1];
     await vi.waitFor(() => expect(sent()).toMatchObject({ threadId: 'one' }));
@@ -877,7 +870,39 @@ describe('side panel interactions', () => {
     expect(mock.renderMessages).toHaveBeenCalledWith([bubble], 'created');
   });
 
-  it('collects visible main text and selection within the outgoing context limits', async () => {
+  it('releases the running tab grant when the side panel unsubscribes from its conversation', async () => {
+    const disconnect = vi.fn();
+    let reply: (message: unknown) => void;
+    const port = {
+      disconnect,
+      onDisconnect: { addListener: vi.fn() },
+      onMessage: { addListener: (listener: typeof reply) => { reply = listener; } },
+      postMessage: ({ id }: { id: string }) => reply({ id, response: { ok: true, grant: 'tab-grant' } }),
+    };
+    vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html?tabId=31'));
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: extensionUrl, connect: () => port },
+      tabs: { get: async () => ({ id: 31, windowId: 4 }) },
+    });
+    await mount();
+    await selectThread('one');
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    prompt.value = 'Click the first control';
+    prompt.dispatchEvent(new Event('input'));
+    element<HTMLButtonElement>('send').click();
+    await vi.waitFor(() => {
+      expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
+        threadId: 'one', chrome: expect.objectContaining({ browserGrant: 'tab-grant' }),
+      }));
+      expect(element<HTMLSelectElement>('session').disabled).toBe(false);
+    });
+    expect(disconnect).not.toHaveBeenCalled();
+    await selectThread('two');
+    expect(mock.request).toHaveBeenCalledWith('thread/unsubscribe', { threadId: 'one' });
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('collects visible text and selection without requesting additional Chrome permissions', async () => {
     const tab = { id: 31, windowId: 4, title: 'Orders', url: window.location.href };
     const requestPermission = vi.fn().mockResolvedValue(true);
     const executeScript = vi.fn(async ({ func }: { func: () => unknown }) => [
@@ -902,7 +927,6 @@ describe('side panel interactions', () => {
     } as Selection);
     sendPromptWithPageContext();
 
-    expect(requestPermission).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
     await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
       threadId: 'one',
       chrome: expect.objectContaining({
@@ -914,6 +938,7 @@ describe('side panel interactions', () => {
         },
       }),
     })));
+    expect(requestPermission).not.toHaveBeenCalled();
   });
 
   it('preserves an explicit lower permission when refreshing an unsent ordinary draft', async () => {

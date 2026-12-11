@@ -60,6 +60,7 @@ vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal
   const localIds = new Set(localInventory.ids);
   const bundledIds = [
     'browser',
+    'embedded-browser',
     'workboard',
     'skill-workshop',
     'memory-core',
@@ -1000,7 +1001,7 @@ test('rejects a selected embedding endpoint with credentials in its URL', () => 
   expect(fs.existsSync(fixture.configPath)).toBe(false);
 });
 
-test('keeps both browser providers under browser-mode ownership', () => {
+test('keeps both browser providers under application ownership', () => {
   expect(listManagedOpenClawPluginIds()).toEqual(
     expect.arrayContaining(['browser', 'embedded-browser']),
   );
@@ -1493,7 +1494,7 @@ const writeMinimalConfig = (
 test.each(
   (['full', 'minimal'] as const).map(mode => ({ mode, reason: BuiltinModelSyncReason.AuthLogin })),
 )(
-  '$mode $reason projects a missing native browser root without selecting a managed default',
+  '$mode $reason leaves a missing browser root for native defaults',
   ({ mode, reason }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-auth-projection-'));
     temporaryDirectories.push(directory);
@@ -1531,15 +1532,7 @@ test.each(
     } as never);
     expect(sync.sync(reason).ok).toBe(true);
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    if (process.platform === 'win32') {
-      expect(config.browser).toEqual({
-        profiles: {
-          user: { driver: 'existing-session', attachOnly: true, mcpCommand: 'chrome-mcp.cmd' },
-        },
-      });
-    } else {
-      expect(config).not.toHaveProperty('browser');
-    }
+    expect(config).not.toHaveProperty('browser');
   },
 );
 
@@ -2850,8 +2843,8 @@ describe('OpenClaw auth logout config sync', () => {
       config: { timeoutMinutes: 10 },
     });
     expect(config.plugins.entries['unavailable-extension']).toBeUndefined();
-    expect(config.plugins.entries.browser).toEqual({ enabled: true });
-    expect(config.plugins.entries['embedded-browser']).toEqual({ enabled: false });
+    expect(config.plugins.entries.browser).toEqual({ enabled: false });
+    expect(config.plugins.entries['embedded-browser']).toMatchObject({ enabled: true });
   });
 
   test('preserves discoverable custom plugins while removing stale registrations', async () => {
@@ -3009,7 +3002,7 @@ describe('OpenClaw auth logout config sync', () => {
   });
 
   test.each(['missing', 'malformed'] as const)(
-    'minimal startup projects the implicit launcher from %s config',
+    'minimal startup enables the app provider while keeping the legacy Chrome profile from %s config',
     prior => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-startup-projection-'));
       temporaryDirectories.push(directory);
@@ -3019,152 +3012,70 @@ describe('OpenClaw auth logout config sync', () => {
       const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       expect(config.browser.defaultProfile).toBe('chrome');
       expect(config.browser.profiles.chrome.driver).toBe('extension');
-      if (process.platform === 'win32')
-        expect(config.browser.profiles.user.mcpCommand).toBe('chrome-mcp.cmd');
+      expect(config.browser.profiles.user).toBeUndefined();
+      expect(config.plugins.entries.browser).toEqual({ enabled: false });
+      expect(config.plugins.entries['embedded-browser']).toEqual({ enabled: true });
+      expect(config.tools.deny).not.toContain('browser');
     },
   );
 
-  test('a second no-model sync replaces the managed browser profile', () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-minimal-browser-switch-'));
-    temporaryDirectories.push(directory);
-    const configPath = path.join(directory, 'openclaw.json');
-
-    expect(writeMinimalConfig(configPath, 'startup')).toMatchObject({ ok: true });
-    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).browser).toMatchObject({
-      defaultProfile: 'openclaw',
-    });
-
-    const result = writeMinimalConfig(configPath, 'browser-mode-change', 'ask', BrowserMode.User);
-
-    expect(result.ok).toBe(true);
-    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).browser).toMatchObject({
-      defaultProfile: 'user',
-      profiles: {
-        user: {
-          driver: 'existing-session',
-          attachOnly: true,
-        },
-      },
-    });
-  });
-
-  test('minimal startup preserves a browser profile from config without a model or Gateway', () => {
+  test('keeps a custom Chrome profile while replacing incompatible settings on the managed relay', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-profile-startup-'));
     temporaryDirectories.push(directory);
     const configPath = path.join(directory, 'openclaw.json');
-    const profile = { cdpPort: 19001 };
+    const work = { cdpPort: 19001 };
     fs.writeFileSync(configPath, JSON.stringify({
-      browser: { profiles: { work: profile, chrome: { cdpUrl: 'http://127.0.0.1:19002' } } },
+      browser: { profiles: { work, chrome: { cdpUrl: 'http://127.0.0.1:19002' } } },
     }));
 
     expect(writeMinimalConfig(configPath, 'startup', 'ask', BrowserMode.Extension).ok).toBe(true);
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    expect(config.browser).toMatchObject({
-      defaultProfile: 'chrome',
-      profiles: { work: profile },
-    });
+    expect(config.browser.profiles.work).toEqual(work);
     expect(config.browser.profiles.chrome).toEqual({ driver: 'extension' });
   });
 
-  test.each(
-    (['full', 'minimal'] as const).flatMap(configMode =>
-      [BrowserMode.Isolated, BrowserMode.User, BrowserMode.Extension].map(nativeMode => ({
-        configMode,
-        nativeMode,
-      })),
-    ),
-  )('hot switches $nativeMode and embedded in $configMode config', ({ configMode, nativeMode }) => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-browser-switch-'));
-    temporaryDirectories.push(directory);
-    const configPath = path.join(directory, 'openclaw.json');
-    const appConfig =
-      configMode === 'full'
-        ? {
-            model: { defaultModel: 'custom-model', defaultModelProvider: 'custom-provider' },
-            providers: {
-              'custom-provider': {
-                enabled: true,
-                apiKey: 'test-secret',
-                baseUrl: 'https://custom.example.test/v1',
-                apiFormat: 'openai',
-                models: [{ id: 'custom-model' }],
-              },
-            },
-          }
-        : {};
-    setStoreGetter(() => ({ get: () => appConfig }) as never);
-    let browserMode: BrowserModeValue = nativeMode;
-    const sync = new OpenClawConfigSync({
-      getAppPluginDefaults: () => appNativePolicies,
-      getAppPluginPolicy: () => ({ skills: ['agent-team'], sandboxTools: ['task_assistants', 'assistants_create', 'team_discussion'], surfaces: { 'agent-team': { silentReply: { group: 'allow' } } } }),
-      engineManager: {
-        getConfigPath: () => configPath,
-        getStateDir: () => directory,
-        getDesiredVersion: () => '2026.9.2',
-      },
-      getCoworkConfig: () => ({
-        workingDirectory: '',
-        executionMode: 'local',
-        agentEngine: 'openclaw',
-      }),
-      getAgents: () => [],
-      getBrowserMode: () => browserMode,
-    } as never);
-    const readConfig = () => JSON.parse(fs.readFileSync(configPath, 'utf8'));
-
-    expect(sync.sync('startup').ok).toBe(true);
-    const nativeConfig = readConfig();
-    expect(Boolean(nativeConfig.models.providers?.['custom-provider'])).toBe(configMode === 'full');
-    if (process.platform === 'win32') {
-      expect(nativeConfig.browser.profiles.user).toMatchObject({
-        driver: 'existing-session',
-        attachOnly: true,
-        mcpCommand: 'chrome-mcp.cmd',
+  test.each([
+    { configured: true, legacyBrowserPolicy: 'browser' },
+    { configured: false, legacyBrowserPolicy: 'group:openclaw' },
+    { configured: false, legacyBrowserPolicy: undefined },
+  ])(
+    'keeps native profiles and browser tool policy on startup and auth sync (configured=$configured, policy=$legacyBrowserPolicy)',
+    ({ configured, legacyBrowserPolicy }) => {
+      const customProfiles = {
+        work: { cdpPort: 19001 },
+        user: {
+          driver: 'existing-session',
+          attachOnly: true,
+          mcpCommand: 'company-browser-launcher',
+          mcpArgs: ['--autoConnect'],
+        },
+      };
+      const fixture = createConfigurationFixture(configured, 'local', {
+        browser: { defaultProfile: 'user', profiles: customProfiles },
+        plugins: { entries: { browser: { enabled: true }, 'embedded-browser': { enabled: false } } },
+        tools: legacyBrowserPolicy
+          ? { allow: ['read', legacyBrowserPolicy], deny: [legacyBrowserPolicy] }
+          : { allow: ['read'] },
       });
-    }
-
-    const customProfiles = {
-      work: { cdpPort: 19001 },
-      user: {
-        driver: 'existing-session',
-        attachOnly: true,
-        mcpCommand: 'company-browser-launcher',
-        mcpArgs: ['--autoConnect'],
-      },
-    };
-    nativeConfig.browser.profiles = { ...nativeConfig.browser.profiles, ...customProfiles };
-    fs.writeFileSync(configPath, JSON.stringify(nativeConfig));
-
-    browserMode = BrowserMode.Embedded;
-    expect(sync.sync('browser-mode-change')).toMatchObject({
-      ok: true,
-      configChanged: true,
-    });
-    const config = readConfig();
-    expect(config.browser).toMatchObject({
-      enabled: true,
-      defaultProfile: 'openclaw',
-      extensionRelay: { allowLegacyAuth: false },
-      ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
-      profiles: customProfiles,
-    });
-    expect(config.plugins.entries.browser).toEqual({ enabled: false });
-    expect(config.plugins.entries['embedded-browser']).toEqual({ enabled: true });
-
-    browserMode = nativeMode;
-    expect(sync.sync('browser-mode-change')).toMatchObject({
-      ok: true,
-      configChanged: true,
-    });
-    const restoredConfig = readConfig();
-    expect(restoredConfig.browser).toEqual(nativeConfig.browser);
-    expect(restoredConfig.plugins.entries.browser).toEqual({ enabled: true });
-    expect(restoredConfig.plugins.entries['embedded-browser']).toEqual({ enabled: false });
-    expect(sync.sync('browser-mode-change')).toMatchObject({
-      ok: true,
-      configChanged: false,
-    });
-  });
+      for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+        expect(fixture.sync.sync(reason).ok).toBe(true);
+        const config = fixture.read();
+        expect(config.browser).toMatchObject({
+          enabled: true,
+          defaultProfile: 'user',
+          extensionRelay: { allowLegacyAuth: false },
+          profiles: customProfiles,
+        });
+        expect(config.plugins.entries.browser).toEqual({ enabled: false });
+        expect(config.plugins.entries['embedded-browser']).toEqual({ enabled: true });
+        const originalBrowserRules = legacyBrowserPolicy ? [legacyBrowserPolicy] : [];
+        expect(config.tools.allow).toEqual(['read', ...originalBrowserRules, 'decision_evaluate']);
+        expect(config.tools.deny).toEqual([
+          ...OPENCLAW_MANAGED_TOOL_DENY, ...originalBrowserRules, 'computer',
+        ]);
+      }
+    },
+  );
 
   test('minimal startup defaults skill automation off and preserves an explicit opt-in on subsequent sync', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-skill-default-'));
@@ -3233,7 +3144,7 @@ describe('OpenClaw auth logout config sync', () => {
       'stt-local-cli',
       'tts-local-cli',
     ].sort());
-    expect(config.plugins.entries.browser).toEqual({ enabled: true });
+    expect(config.plugins.entries.browser).toEqual({ enabled: false });
     expect(config.plugins.bundledDiscovery).toBeUndefined();
   });
 

@@ -22,8 +22,8 @@ describe('opening message links in Chrome', () => {
     const handle = vi.mocked(ipcMain.handle);
     handle.mockClear();
     registerChromeHandlers({
-      getGatewayClient: () => null,
-      buildCliEnvironment: vi.fn(),
+      testExtensionConnection: vi.fn(),
+      pairExtension: vi.fn(),
     });
     const handler = handle.mock.calls.find(([channel]) => channel === ChromeIpc.OpenUrl)?.[1];
     expect(handler).toBeTruthy();
@@ -83,9 +83,9 @@ describe('opening message links in Chrome', () => {
 test('registers Chrome-owned channels and rejects guest or child-frame actions before effects', () => {
   const handle = vi.mocked(ipcMain.handle);
   handle.mockClear();
-  const getGatewayClient = vi.fn();
-  const buildCliEnvironment = vi.fn();
-  registerChromeHandlers({ getGatewayClient, buildCliEnvironment });
+  const testExtensionConnection = vi.fn();
+  const pairExtension = vi.fn();
+  registerChromeHandlers({ testExtensionConnection, pairExtension });
   expect(handle.mock.calls.map(([channel]) => channel)).toEqual(Object.values(ChromeIpc));
   const mainFrame = {};
   for (const [, handler] of handle.mock.calls) {
@@ -99,15 +99,15 @@ test('registers Chrome-owned channels and rejects guest or child-frame actions b
       });
     }
   }
-  expect(getGatewayClient).not.toHaveBeenCalled();
-  expect(buildCliEnvironment).not.toHaveBeenCalled();
+  expect(testExtensionConnection).not.toHaveBeenCalled();
+  expect(pairExtension).not.toHaveBeenCalled();
 });
 
-test('tests the exact native Chrome profile for an authorized application frame', async () => {
+test('returns the extension connection result to an authorized application frame', async () => {
   const handle = vi.mocked(ipcMain.handle);
   handle.mockClear();
-  const request = vi.fn().mockResolvedValue({ running: true, tabs: [] });
-  registerChromeHandlers({ getGatewayClient: () => ({ request }), buildCliEnvironment: vi.fn() });
+  const testExtensionConnection = vi.fn().mockResolvedValue({ success: true });
+  registerChromeHandlers({ testExtensionConnection, pairExtension: vi.fn() });
   const handler = handle.mock.calls.find(
     ([channel]) => channel === ChromeIpc.TestExtensionConnection,
   )![1];
@@ -118,10 +118,5 @@ test('tests the exact native Chrome profile for an authorized application frame'
       senderFrame: mainFrame,
     } as Electron.IpcMainInvokeEvent),
   ).resolves.toEqual({ success: true });
-  expect(request).toHaveBeenCalledWith('browser.request', {
-    method: 'GET',
-    path: '/tabs',
-    query: { profile: 'chrome' },
-    timeoutMs: 45_000,
-  });
+  expect(testExtensionConnection).toHaveBeenCalledOnce();
 });

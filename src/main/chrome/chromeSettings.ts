@@ -8,8 +8,6 @@ import { app, clipboard, shell } from 'electron';
 import type { BrowserActionResult } from '../../shared/browser/browser';
 import { isWebBrowserLink } from '../../shared/browser/browserLinkOpening';
 import { resolveLocalHtmlPreviewFilePath } from '../browser/preview/localHtmlPreviewServer';
-import type { OpenClawCliEnvironment } from '../openclaw/runtime/openclawEngineManager';
-import { readChromeExtensionPairing } from './chromeExtensionPairing';
 
 export const resolveChromeUserDataDir = (): string | null => {
   if (process.platform === 'win32') {
@@ -175,18 +173,11 @@ export const readBundledChromeExtensionVersion = (extensionPath?: string): strin
   return null;
 };
 
-export {
-  buildChromeExtensionPairingCommandArgs,
-  buildChromePairingCommandEnvironment,
-} from './chromeExtensionPairing';
-
 export const copyChromeExtensionPairing = async (
-  buildCliEnvironment: () => Promise<OpenClawCliEnvironment>,
-  runPairCommand?: (cli: OpenClawCliEnvironment) => Promise<string>,
+  pairExtension: () => Promise<{ pairingString: string }>,
 ): Promise<void> => {
-  const result = await readChromeExtensionPairing(buildCliEnvironment, 'relay', runPairCommand);
-  clipboard.writeText(result.pairingString);
-  console.log(`[ChromeSettings] Browser extension pairing copied (relayPort=${result.relayPort}).`);
+  const { pairingString } = await pairExtension();
+  clipboard.writeText(pairingString);
 };
 
 export const openChromeExtensionFolder = async (

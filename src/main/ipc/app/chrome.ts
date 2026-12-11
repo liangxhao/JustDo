@@ -1,6 +1,6 @@
 import { clipboard, ipcMain } from 'electron';
 
-import type { BrowserActionResult } from '../../../shared/browser/browser';
+import type { BrowserActionResult, BrowserConnectionTestResult } from '../../../shared/browser/browser';
 import { ChromeIpc } from '../../../shared/chrome/chrome';
 import {
   copyChromeExtensionPairing,
@@ -9,19 +9,16 @@ import {
   openChromeUrl,
   resolveChromeExtensionPath,
 } from '../../chrome/chromeSettings';
-import type { GatewayClientLike } from '../../engine/gateway/types';
-import type { OpenClawCliEnvironment } from '../../openclaw/runtime/openclawEngineManager';
-import { testBrowserConnection } from './browser';
 
 interface ChromeHandlerDependencies {
-  getGatewayClient: () => GatewayClientLike | null;
-  buildCliEnvironment: () => Promise<OpenClawCliEnvironment>;
+  testExtensionConnection: () => Promise<BrowserConnectionTestResult>;
+  pairExtension: () => Promise<{ pairingString: string }>;
 }
 
 /** Privileged Chrome actions are available only to the application's main frame. */
 export const registerChromeHandlers = ({
-  getGatewayClient,
-  buildCliEnvironment,
+  testExtensionConnection,
+  pairExtension,
 }: ChromeHandlerDependencies): void => {
   const handle = (
     channel: string,
@@ -54,13 +51,11 @@ export const registerChromeHandlers = ({
   });
   handle(ChromeIpc.CopyExtensionPairing, async () => {
     try {
-      await copyChromeExtensionPairing(buildCliEnvironment);
+      await copyChromeExtensionPairing(pairExtension);
       return { success: true };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
-  handle(ChromeIpc.TestExtensionConnection, () =>
-    testBrowserConnection(getGatewayClient(), 'chrome'),
-  );
+  handle(ChromeIpc.TestExtensionConnection, testExtensionConnection);
 };

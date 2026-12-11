@@ -20,14 +20,8 @@ import {
   type BrowserImportResult,
   type BrowserImportSourcesResult,
   BrowserIpc,
-  BrowserMode,
-  type BrowserMode as BrowserModeValue,
-  type BrowserModeSwitchAvailabilityResult,
-  type BrowserModeUpdateResult,
   type BrowserPortOwner,
   isBrowserClearDataRange,
-  isBrowserProfileRunning,
-  normalizeBrowserMode,
   parseDevToolsActivePort,
 } from '../../../shared/browser/browser';
 import {
@@ -54,8 +48,6 @@ import {
   resolveChromeExecutable,
   resolveChromeUserDataDir,
 } from '../../chrome/chromeSettings';
-import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
-import type { GatewayClientLike } from '../../engine/gateway/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -233,123 +225,9 @@ export const getBrowserConnectionStatus = async (): Promise<BrowserConnectionSta
   };
 };
 
-type BrowserHandlerDependencies = {
-  getGatewayClient: () => GatewayClientLike | null;
-  hasActiveSessions: () => boolean;
-  setBrowserMode: (mode: BrowserModeValue) => Promise<BrowserModeUpdateResult>;
-};
-
-type BrowserModeChangeDependencies = {
-  readAppConfig: () => Record<string, unknown>;
-  writeAppConfig: (config: Record<string, unknown>) => void;
-  hasActiveSessions?: () => boolean;
-  syncConfig: (reason: string) => Promise<{ success: boolean; error?: string }>;
-  logError?: (message: string, error?: string) => void;
-};
-
-export const testBrowserConnection = async (
-  client: GatewayClientLike | null,
-  profile: 'user' | 'chrome' = 'user',
-): Promise<BrowserConnectionTestResult> => {
-  if (!client) {
-    return {
-      success: false,
-      errorCode: 'gateway-unavailable',
-      error: 'OpenClaw Gateway is not connected.',
-    };
-  }
-  try {
-    const response = await client.request<unknown>('browser.request', {
-      method: 'GET',
-      path: '/tabs',
-      query: { profile },
-      timeoutMs: 45_000,
-    });
-    if (!isBrowserProfileRunning(response)) {
-      return {
-        success: false,
-        errorCode: profile === 'chrome' ? 'extension-not-connected' : 'browser-not-running',
-        error:
-          profile === 'chrome'
-            ? 'The browser extension is not connected.'
-            : 'The Chrome browser profile is not running.',
-      };
-    }
-    return { success: true };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      success: false,
-      errorCode: /timed?\s*out|timeout/i.test(message) ? 'permission-timeout' : 'connection-failed',
-      error: message,
-    };
-  }
-};
-
-export const applyBrowserModeChange = (
-  mode: BrowserModeValue,
-  dependencies: BrowserModeChangeDependencies,
-): Promise<BrowserModeUpdateResult> =>
-  enqueueAppConfigUpdate(async () => {
-    const previousConfig = dependencies.readAppConfig();
-    const previousMode = normalizeBrowserMode(previousConfig.browserMode);
-    if (mode === previousMode) return { success: true, mode };
-    if (dependencies.hasActiveSessions?.()) {
-      return { success: false, mode: previousMode, errorCode: 'active-session' };
-    }
-
-    dependencies.writeAppConfig({ ...previousConfig, browserMode: mode });
-    const syncResult = await dependencies.syncConfig('browser-mode-change').catch(error => ({
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-    }));
-    if (syncResult.success) return { success: true, mode };
-
-    dependencies.logError?.('Failed to apply browser mode; rolling back.', syncResult.error);
-    const rollbackConfig = { ...dependencies.readAppConfig() };
-    if (Object.hasOwn(previousConfig, 'browserMode')) {
-      rollbackConfig.browserMode = previousConfig.browserMode;
-    } else {
-      delete rollbackConfig.browserMode;
-    }
-    dependencies.writeAppConfig(rollbackConfig);
-    const rollbackResult = await dependencies.syncConfig('browser-mode-rollback').catch(error => ({
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-    }));
-    if (!rollbackResult.success) {
-      dependencies.logError?.('Failed to roll back browser mode.', rollbackResult.error);
-    }
-    return {
-      success: false,
-      errorCode: 'config-sync-failed',
-    };
-  });
-
-export const getBrowserModeSwitchAvailability = (
-  hasActiveSessions: () => boolean,
-): BrowserModeSwitchAvailabilityResult => {
-  try {
-    const canSwitch = !hasActiveSessions();
-    return {
-      success: true,
-      canSwitch,
-      ...(canSwitch ? {} : { errorCode: 'active-session' as const }),
-    };
-  } catch (error) {
-    return {
-      success: false,
-      canSwitch: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-};
-
 export const registerBrowserHandlers = ({
-  getGatewayClient,
-  hasActiveSessions,
-  setBrowserMode,
-}: BrowserHandlerDependencies): void => {
+  testDailyChrome,
+}: { testDailyChrome: () => Promise<void> }): void => {
   ipcMain.handle(
     BrowserIpc.CreateLocalHtmlPreview,
     (event, filePath: unknown, workingDirectory?: unknown) => {
@@ -379,34 +257,25 @@ export const registerBrowserHandlers = ({
     }
   });
 
-  ipcMain.handle(BrowserIpc.CanSetMode, () => getBrowserModeSwitchAvailability(hasActiveSessions));
-
-  ipcMain.handle(BrowserIpc.SetMode, async (_event, mode: unknown) => {
-    if (
-      mode !== BrowserMode.Isolated &&
-      mode !== BrowserMode.User &&
-      mode !== BrowserMode.Extension &&
-      mode !== BrowserMode.Embedded
-    ) {
-      return {
-        success: false,
-        errorCode: 'invalid-mode',
-      } satisfies BrowserModeUpdateResult;
-    }
-    return setBrowserMode(mode);
-  });
-
   ipcMain.handle(BrowserIpc.TestConnection, async (): Promise<BrowserConnectionTestResult> => {
     // Start the request first so Chrome has an incoming attach to display,
     // then foreground Chrome while the request waits for explicit approval.
     // Chrome MCP needs a moment to start, so focus it again after the native
     // authorization dialog has had time to appear.
-    const connectionResult = testBrowserConnection(getGatewayClient());
+    const connectionResult = testDailyChrome();
     focusRunningChrome();
     const refocusTimer = setTimeout(focusRunningChrome, 1_500);
     refocusTimer.unref();
     try {
-      return await connectionResult;
+      await connectionResult;
+      return { success: true };
+    } catch (failure) {
+      const error = failure instanceof Error ? failure.message : String(failure);
+      return {
+        success: false,
+        errorCode: /timed out|timeout/iu.test(error) ? 'permission-timeout' : 'connection-failed',
+        error,
+      };
     } finally {
       clearTimeout(refocusTimer);
     }

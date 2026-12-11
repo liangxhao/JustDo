@@ -7,6 +7,7 @@ import {
   BrowserMode,
   type BrowserMode as BrowserModeValue,
 } from '../../../../shared/browser/browser';
+import { OpenClawToolName } from '../../../../shared/plugins/nativeIds';
 import { PermissionMode } from '../../../../shared/security/approvals';
 import { WINDOWS_SANDBOX_BACKEND_ID } from '../../../../shared/security/windowsSandbox';
 import type { CoworkExecutionMode } from '../../../data/coworkStore';
@@ -43,6 +44,20 @@ export const OPENCLAW_MANAGED_TOOL_DENY = [
   'conversations_list',
   'conversations_turn',
 ] as const;
+
+// Keep authored Browser restrictions in the native policy, including OpenClaw's
+// two tool groups that include browser.
+export const mergeManagedOpenClawToolDeny = (existing: unknown): string[] => {
+  const deny = isRecord(existing) ? existing.deny : undefined;
+  const browserRules = Array.isArray(deny) ? deny.filter((value): value is string => {
+    if (typeof value !== 'string') return false;
+    const rule = value.trim().toLowerCase();
+    if (rule === 'group:ui' || rule === 'group:openclaw') return true;
+    const escaped = rule.replace(/[|\\{}()[\]^$+?.]/gu, '\\$&').replace(/\*/gu, '.*');
+    return new RegExp('^' + escaped + '$', 'u').test(OpenClawToolName.BROWSER);
+  }) : [];
+  return [...new Set([...OPENCLAW_MANAGED_TOOL_DENY, ...browserRules])];
+};
 
 export const mapExecutionModeToSandboxMode = (mode: CoworkExecutionMode): 'off' | 'all' => {
   switch (mode) {
@@ -281,7 +296,6 @@ export const buildManagedOpenClawConnectivityConfig = (
             user: {
               driver: 'existing-session',
               attachOnly: true,
-              ...(process.platform === 'win32' ? { mcpCommand: 'chrome-mcp.cmd' } : {}),
             },
           },
         }

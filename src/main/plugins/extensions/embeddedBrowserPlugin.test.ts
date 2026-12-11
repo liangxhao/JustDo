@@ -182,9 +182,12 @@ describe('Embedded browser extension', () => {
     registered.service.stop();
   });
 
-  test('matches the native local action and act-kind contract', () => {
-    expect(BROWSER_TOOL_ACTIONS).toHaveLength(24);
+  test('advertises native local actions and the desktop Chrome handoff', () => {
+    expect(BROWSER_TOOL_ACTIONS).toContain('launch');
+    expect(BROWSER_TOOL_ACTIONS.filter(action => action !== 'launch')).toHaveLength(24);
     expect(BROWSER_ACT_KINDS).toHaveLength(14);
+    expect(BrowserToolSchema.required).not.toContain('browser');
+    expect(BrowserToolSchema.properties.browser.default).toBeUndefined();
     expect(BrowserToolSchema.properties.profile.pattern).toBe('^[a-z0-9][a-z0-9-]{0,63}$');
     expect(BrowserToolSchema.properties.into.pattern).toBe('^[a-z0-9][a-z0-9-]{0,63}$');
     expect(JSON.stringify(BrowserToolSchema)).not.toContain('"node"');

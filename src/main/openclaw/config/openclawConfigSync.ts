@@ -13,7 +13,6 @@ import {
 } from '../../../shared/agents/agentRuntimeSettings';
 import { isReservedRuntimeAgentId } from '../../../shared/agents/runtimeAgents';
 import {
-  BrowserMode,
   type BrowserMode as BrowserModeValue,
   normalizeBrowserMode,
 } from '../../../shared/browser/browser';
@@ -154,8 +153,8 @@ import {
   buildManagedOpenClawSandboxConfig,
   mergeManagedOpenClawCodeModeConfig,
   mergeManagedOpenClawSwarmConfig,
+  mergeManagedOpenClawToolDeny,
   mergeManagedOptionalToolPolicy,
-  OPENCLAW_MANAGED_TOOL_DENY,
   OPENCLAW_MAX_SKILLS_IN_PROMPT,
   OPENCLAW_MAX_SKILLS_PROMPT_CHARS,
   projectManagedOpenClawExecNotifications,
@@ -1205,10 +1204,7 @@ export class OpenClawConfigSync {
       id => !isUserToggleableBundledPlugin(id, appPolicies) && isBundledAvailable(id),
     );
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
-    if (
-      browserMode === BrowserMode.Embedded &&
-      !isBundledAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)
-    ) {
+    if (!isBundledAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)) {
       return buildMissingEmbeddedBrowserResult(configPath);
     }
     const externalAgentSettings = this.getExternalAgentSettings();
@@ -1222,7 +1218,6 @@ export class OpenClawConfigSync {
     const bundledExtensionEntries = {
       ...buildManagedBundledExtensionEntries(
         agentRuntimeSettings,
-        browserMode,
         externalAgentSettings,
         mcpServerRecords,
         coworkConfig.executionMode === 'sandbox',
@@ -1364,7 +1359,7 @@ export class OpenClawConfigSync {
       tools: {
         ...connectivityTools,
         ...mergeManagedOptionalToolPolicy(existingConfig?.tools),
-        deny: [...OPENCLAW_MANAGED_TOOL_DENY],
+        deny: mergeManagedOpenClawToolDeny(existingConfig?.tools),
         codeMode: mergeManagedOpenClawCodeModeConfig(
           isRecord(existingConfig?.tools) ? existingConfig.tools.codeMode : undefined,
           agentRuntimeSettings,
@@ -1691,10 +1686,7 @@ export class OpenClawConfigSync {
     seedMainRoleFiles(this.engineManager.getStateDir(), this.engineManager.getRuntimeRoot?.());
     const agentRuntimeSettings = this.getAgentRuntimeSettings();
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
-    if (
-      browserMode === BrowserMode.Embedded &&
-      !isBundledAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)
-    ) {
+    if (!isBundledAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)) {
       return buildMissingEmbeddedBrowserResult(configPath);
     }
     const externalAgentSettings = this.getExternalAgentSettings();
@@ -1721,7 +1713,6 @@ export class OpenClawConfigSync {
     const bundledExtensionEntries = {
       ...buildManagedBundledExtensionEntries(
         agentRuntimeSettings,
-        browserMode,
         externalAgentSettings,
         mcpServerRecords,
         coworkConfig.executionMode === 'sandbox',
@@ -1785,6 +1776,7 @@ export class OpenClawConfigSync {
         ...hookConfig,
         tools: {
           ...connectivityTools,
+          deny: mergeManagedOpenClawToolDeny(previousConfig?.tools),
           codeMode: mergeManagedOpenClawCodeModeConfig(undefined, agentRuntimeSettings),
           swarm: mergeManagedOpenClawSwarmConfig(undefined, agentRuntimeSettings),
           ...buildManagedOpenClawExecutionToolConfig(
@@ -2065,7 +2057,7 @@ export class OpenClawConfigSync {
                 tools: {
                   ...existingTools,
                   ...mergeManagedOptionalToolPolicy(existingTools),
-                  deny: [...OPENCLAW_MANAGED_TOOL_DENY],
+                  deny: mergeManagedOpenClawToolDeny(existingTools),
                   sessions: connectivityTools.sessions,
                   codeMode: mergeManagedOpenClawCodeModeConfig(
                     existingTools.codeMode,

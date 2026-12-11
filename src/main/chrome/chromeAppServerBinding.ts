@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
 import type { CoworkAttachmentPayload } from '../../shared/cowork/attachments';
 import { isMessageFileLinkTarget } from '../../shared/preview/messageFileLink';
 import type { PermissionMode } from '../../shared/security/approvals';
@@ -29,6 +30,7 @@ import type {
   ChromeExtensionThread,
   ChromeExtensionTurnState,
 } from './chromeAppServerTypes';
+import { type ChromeBrowserTarget, ChromeBrowserTurns, requestChromeBrowserAction } from './chromeBrowserTurns';
 import { ChromeDeliveryOpenError } from './chromeExtensionDelivery';
 import { readThreadImage } from './chromeExtensionImage';
 import type { ChromeWebLaunchService } from './chromeWebLaunchService';
@@ -40,6 +42,7 @@ const TERMINAL_SETTLE_POLLS = 3;
 const TERMINAL_MAX_POLLS = 20;
 const MAX_LOADED_THREADS = 32;
 const MAX_OBSERVED_TURNS = 256;
+const CHROME_BACKGROUND_CLIENT = 'browser-web-launch-background';
 const HubPhase = { Active: 'active', Paused: 'paused', Stopped: 'stopped' } as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -67,6 +70,7 @@ interface ChromePeer {
   unloadTokens: Map<string, symbol>;
   approvals: Map<string, { controller: AbortController; scope: ExternalApprovalSessionScope }>;
   opening: number;
+  browserRelay?: boolean;
   workspaceSelections: ChromeWorkspaceSelections;
 }
 
@@ -83,6 +87,7 @@ export class ChromeAppServerHub {
   private readonly pendingTurns = new Map<string, { threadId: string; leases: Set<symbol> }>();
   private readonly pendingStartResponses = new Map<string, symbol>();
   private readonly observedStatuses = new Map<string, string>();
+  private readonly browserTurns = new ChromeBrowserTurns();
   private readonly pollStates = new Map<
     string,
     {
@@ -107,6 +112,69 @@ export class ChromeAppServerHub {
     private readonly webLaunch?: ChromeWebLaunchService,
     private readonly home = process.cwd(),
   ) {}
+
+  resolveBrowserTurn(run: BrowserExecutionRun) {
+    return this.browserTurns.resolve(run);
+  }
+
+  revokeBrowserTurns(): void {
+    this.browserTurns.clear();
+  }
+
+  hasConnectedBrowserRelay(): boolean {
+    for (const peer of this.peers) {
+      if (peer.browserRelay === true && !peer.context.isClosed()) return true;
+    }
+    return false;
+  }
+
+  async claimDesktopBrowser(threadId: string, signal: AbortSignal): Promise<ChromeBrowserTarget | undefined> {
+    signal.throwIfAborted();
+    const peers = [...this.peers].filter(peer => peer.browserRelay === true && !peer.context.isClosed());
+    if (!peers.length) return undefined;
+    if (peers.length > 1) throw new Error('More than one Chrome profile is connected. Leave one profile connected.');
+    const [peer] = peers;
+    const request = peer.context.request;
+    const assertCurrent = () => {
+      this.assertPeerActive(peer);
+      if (peer.browserRelay !== true) throw new Error('The Chrome extension connection changed.');
+    };
+    assertCurrent();
+    signal.throwIfAborted();
+    if (!request) throw new Error('The Chrome extension cannot receive browser actions.');
+    let response: unknown;
+    try {
+      response = await request(ChromeAppServerMethod.BrowserClaim, { threadId }, {
+        signal, timeoutMs: 10_000,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (peer.context.isClosed() || peer.browserRelay !== true) return undefined;
+      throw error;
+    }
+    if (!isRecord(response) || response.ok !== true || typeof response.grant !== 'string') {
+      signal.throwIfAborted();
+      if (isRecord(response) && response.ok === false && response.code === 'connection-unavailable')
+        return undefined;
+      throw new Error(isRecord(response) && typeof response.error === 'string'
+        ? response.error
+        : 'Unable to select a shared Chrome tab.');
+    }
+    const grant = response.grant;
+    const close = async () => {
+      if (!peer.context.isClosed())
+        await request(ChromeAppServerMethod.BrowserRelease, { threadId, grant }, { timeoutMs: 5_000 });
+    };
+    if (signal.aborted || peer.browserRelay !== true) {
+      await close().catch(() => {});
+      throw new Error('The Chrome browser action was cancelled.');
+    }
+    return {
+      execute: (command, operationSignal) =>
+        requestChromeBrowserAction(request, { threadId, grant, command }, operationSignal, assertCurrent),
+      close,
+    };
+  }
 
   connect(context: AppServerConnectionContext): AppServerBinding {
     if (this.phase !== HubPhase.Active) throw new Error('Chrome app-server is not active.');
@@ -157,6 +225,13 @@ export class ChromeAppServerHub {
         [ChromeAppServerMethod.ThreadOpenDelivery]: operation(params => this.openDelivery(peer, params)),
         [ChromeAppServerMethod.ThreadOpenMessageFile]: operation(params => this.openMessageFile(peer, params)),
         [ChromeAppServerMethod.ChromePair]: operation(params => this.pairBrowser(peer, params)),
+        [ChromeAppServerMethod.BrowserRegister]: operation(params => {
+          if (peer.context.getClientName?.() !== CHROME_BACKGROUND_CLIENT ||
+            !peer.context.request || typeof params.connected !== 'boolean')
+            invalidParams('The Chrome background peer must report its authenticated relay state.');
+          peer.browserRelay = params.connected;
+          return {};
+        }),
         ...Object.fromEntries(chromeWebLaunchMethods.flatMap(method => {
           const run = webLaunchOperations?.[method];
           return run ? [[method, wrapChromeWebLaunchOperation(operation(run))]] : [];
@@ -910,6 +985,8 @@ export class ChromeAppServerHub {
       invalidInput('Invalid slash command option.');
     const modelRef = optionalString(params, 'model') ?? peer.models.get(threadId);
     const clientTurnId = typeof chrome.clientTurnId === 'string' ? chrome.clientTurnId : randomUUID();
+    const browserGrant = typeof chrome.browserGrant === 'string' &&
+      /^[A-Za-z0-9_-]{16,256}$/u.test(chrome.browserGrant) ? chrome.browserGrant : undefined;
     const sourceThread = await this.requireThread(threadId);
     this.assertPeerActive(peer);
     const preparedInput = await prepareAppServerInput(params.input, {
@@ -971,6 +1048,30 @@ export class ChromeAppServerHub {
         expectedWorkspaceRoot: sourceThread.cwd,
       }, {
         assertCurrent,
+        ...(browserGrant && peer.context.request ? {
+          finalSyncAdmission: binding => {
+            this.browserTurns.accept({
+              binding,
+              clientTurnId,
+              threadId,
+              grant: browserGrant,
+              context: peer.context,
+              assertCurrent,
+              signal: approval.controller.signal,
+            });
+          },
+          onNativeAccepted: binding => {
+            this.browserTurns.confirmInitial(threadId, clientTurnId, binding);
+          },
+          onNativeSendAbandoned: async () => {
+            this.browserTurns.settleThread(threadId, clientTurnId);
+          },
+          browserRetry: {
+            prepareSuccessor: binding => this.browserTurns.prepareSuccessor(threadId, clientTurnId, binding),
+            confirmSuccessor: nativeRunId => this.browserTurns.settleSuccessor(threadId, clientTurnId, nativeRunId, true),
+            rejectSuccessor: nativeRunId => this.browserTurns.settleSuccessor(threadId, clientTurnId, nativeRunId, false),
+          },
+        } : {}),
         ...(chrome.interpretSlashCommands === false ? { interpretSlashCommands: false } : {}),
         ...(this.api.supportsClientApprovals === true && peer.context.request ? {
           automaticErrorRetry: true,
@@ -980,6 +1081,7 @@ export class ChromeAppServerHub {
       if (turn.sessionId !== threadId || turn.runId !== clientTurnId)
         throw new Error('The accepted turn identity changed.');
     } catch (error) {
+      if (browserGrant) this.browserTurns.retireUnconfirmedInitial(threadId, clientTurnId);
       projection.discardTurn(clientTurnId);
       releaseResponse();
       if (!(error instanceof Error) || (error as Error & { requestSent?: boolean }).requestSent !== false)
@@ -1082,6 +1184,7 @@ export class ChromeAppServerHub {
           turnState.executionSettled === true &&
           ['completed', 'failed', 'interrupted'].includes(turnState.status);
         if (executionSettled && terminalPublishedEpoch !== epoch && !this.pendingStartResponses.has(key)) {
+          this.browserTurns.settleThread(threadId, turnId);
           // Deliver the verified state even if the transcript read stalls or fails.
           terminalPublishedEpoch = epoch;
           this.broadcast(ChromeAppServerNotificationMethod.ThreadUpdated,

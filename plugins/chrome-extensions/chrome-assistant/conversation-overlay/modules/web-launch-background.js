@@ -67,6 +67,8 @@ export function createWebLaunchBackground({
   chromeApi = chrome,
   cryptoApi = crypto,
   client: injectedClient,
+  browserRequest,
+  onBrowserConnection,
 } = {}) {
   const documents = new Map();
   const panels = new Map();
@@ -96,6 +98,8 @@ export function createWebLaunchBackground({
     injectedClient ??
     new AppServerClient(
       (method, params) => {
+        if (method === 'connection/reconnected' || method === 'connection/closed')
+          onBrowserConnection?.(method === 'connection/reconnected');
         if (method === 'chrome/webLaunch/sites/changed' && params?.sites) applySites(params);
         if (method === 'connection/reconnected') void connections.resumeGrants().catch(() => {});
         if (method === 'chrome/webLaunch/changed' || method === 'connection/reconnected') {
@@ -104,6 +108,7 @@ export function createWebLaunchBackground({
         }
       },
       {
+        ...(browserRequest ? { requestHandler: browserRequest } : {}),
         discover: async () => ({
           ok: true,
           ...(await ensureAppServer('browser-web-launch-background')),

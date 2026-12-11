@@ -9,7 +9,7 @@ import type { PermissionMode } from '../../shared/security/approvals';
 import type { AppServerConnectionContext } from '../clients/appServer/protocol/appServerProtocol';
 import type { AppServerModel, AppServerThreadHistory } from '../clients/appServer/protocol/appServerTypes';
 import type { SessionProjectionFilters } from '../data/coworkSessionDirectory';
-import type { CoworkStartOptions } from '../engine/types';
+import type { CoworkAutomaticErrorRetryOwner, CoworkStartOptions } from '../engine/types';
 import type { ExternalApprovalSessionScope } from '../openclaw/permissions/externalApprovalSessionScope';
 import { ChromeAppServerMethod } from './chromeAppServerProtocol';
 
@@ -46,6 +46,7 @@ export interface ChromeExtensionTrustedSendHooks {
   finalSyncAdmission?: CoworkStartOptions['finalSyncAdmission'];
   onNativeAccepted?: CoworkStartOptions['onNativeAccepted'];
   onNativeSendAbandoned?: () => Promise<void>;
+  browserRetry?: Pick<CoworkAutomaticErrorRetryOwner, 'prepareSuccessor' | 'confirmSuccessor' | 'rejectSuccessor'>;
   /** Main-only presenter belonging to this sending peer, never browser input. */
   approvals?: { context: AppServerConnectionContext; signal: AbortSignal; scope?: ExternalApprovalSessionScope };
 }

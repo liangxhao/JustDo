@@ -36,10 +36,11 @@ import { type ShortcutActionEvent, ShortcutIpc } from '../shared/app/shortcuts';
 import { SHUTDOWN_BUDGET_MS } from '../shared/app/shutdownPolicy';
 import { StartupRoute } from '../shared/app/startup/routing';
 import {
-  BrowserMode,
   normalizeBrowserDownloadSettings,
   normalizeBrowserMode,
+  resolveBrowserDefaultTarget,
 } from '../shared/browser/browser';
+import { BrowserLinkTarget } from '../shared/browser/browserLinkOpening';
 import { EmbeddedBrowserGateway } from '../shared/browser/embeddedBrowser';
 import { buildCoworkSessionKey } from '../shared/cowork/sessionKey';
 import { SessionWorkspaceIpc } from '../shared/cowork/sessionWorkspace';
@@ -52,6 +53,10 @@ import { OutboundCookieRefreshStatus } from '../shared/network/network';
 import type { ProxySettings } from '../shared/network/proxy';
 import { EngineStartupOutcome, EngineStartupStage } from '../shared/openclaw/engineStartupProgress';
 import { EngineFailureReason, EnginePhase } from '../shared/openclaw/engineStatus';
+import {
+  GATEWAY_RENDERER_DEVICE_IDENTITY_KEY,
+  readGatewayRendererDeviceId,
+} from '../shared/openclaw/gatewayRendererIdentity';
 import { OpenClawModelsIpc } from '../shared/openclaw/models';
 import { WorkboardIpc } from '../shared/openclaw/workboard';
 import { OpenClawExtensionId } from '../shared/plugins/nativeIds';
@@ -79,8 +84,10 @@ import {
   publishChromeExtensionAppServer,
   registerChromeExtensionNativeHost,
 } from './chrome/chromeExtensionNativeMessaging';
-import { readAutomaticChromeExtensionPairing } from './chrome/chromeExtensionPairing';
+import { ChromeExtensionRelay } from './chrome/chromeExtensionRelay';
+import { launchOrFocusChrome } from './chrome/chromeSettings';
 import { ChromeWebLaunchService } from './chrome/chromeWebLaunchService';
+import { DailyChromeBrowser } from './chrome/dailyChromeBrowser';
 import {
   AppServerIntegrationService,
   isAppServerPortInUseError,
@@ -198,7 +205,6 @@ import { CoworkEngineService } from './engine';
 import { bindCoworkRuntimeForwarder } from './engine/cowork/coworkRuntimeForwarder';
 import type { GatewayRequestOptions } from './engine/types';
 import {
-  applyBrowserModeChange,
   registerAppHandlers,
   registerAuthHandlers,
   registerAutoUpdateHandlers,
@@ -314,6 +320,7 @@ import { SessionPermissionModeCoordinator } from './openclaw/permissions/session
 import { createEngineDiagnosticsCollector } from './openclaw/runtime/engineDiagnostics';
 import { ensureExecutionReady } from './openclaw/runtime/executionReadiness';
 import { waitForGatewayStartup } from './openclaw/runtime/gatewayStartup';
+import { getElectronNodeRuntimePath } from './openclaw/runtime/launch/electronNodeRuntime';
 import { acquireOpenClawRuntimeDevLease } from './openclaw/runtime/launch/openclawRuntimeDevLease';
 import {
   findInstalledOpenClawRuntimeRoot,
@@ -1573,6 +1580,19 @@ const browserAgentBridge = new BrowserAgentBridge(
   },
 );
 let embeddedBrowserGatewayBridge: EmbeddedBrowserGatewayBridge | null = null;
+const chromeExtensionRelay = new ChromeExtensionRelay(() =>
+  getOpenClawEngineManager().buildCliEnvironment(),
+);
+const dailyChromeBrowser = new DailyChromeBrowser({
+  resolveRuntime: async () => {
+    const runtime = getOpenClawEngineManager().getRuntimeRoot();
+    if (!runtime) throw new Error('The bundled Chrome DevTools MCP is unavailable.');
+    return {
+      nodePath: getElectronNodeRuntimePath(),
+      entryPath: path.join(runtime, 'node_modules', 'chrome-devtools-mcp', 'build', 'src', 'bin', 'chrome-devtools-mcp.js'),
+    };
+  },
+});
 
 const bindEmbeddedBrowserGateway = (): void => {
   if (embeddedBrowserGatewayBridge) return;
@@ -1581,9 +1601,6 @@ const bindEmbeddedBrowserGateway = (): void => {
     throw new Error('OpenClaw runtime adapter was not initialized with the Cowork router.');
   }
   const bridge = new EmbeddedBrowserGatewayBridge({
-    isEnabled: () =>
-      normalizeBrowserMode(getStore().get<AppConfigSettings>('app_config')?.browserMode) ===
-      BrowserMode.Embedded,
     getDesktopSession: sessionKey => resolveBrowserDesktopSession(getCoworkStore(), sessionKey),
     resolveExecutionSession: query => getAppPlugins().resolveExecutionSession(query),
     isNativeOnlyExecutionSource: nativeId => getAppPlugins().isNativeOnlyExecutionSource(nativeId),
@@ -1596,6 +1613,24 @@ const bindEmbeddedBrowserGateway = (): void => {
     getScheduledTask: jobId => getCronJobService().getJob(jobId),
     execute: (sessionKey, command, signal, scope) =>
       browserAgentBridge.executeCommand(sessionKey, command, signal, scope),
+    launchChrome: launchOrFocusChrome,
+    getDesktopGatewayDeviceId: () =>
+      readGatewayRendererDeviceId(getStore().get(GATEWAY_RENDERER_DEVICE_IDENTITY_KEY)),
+    isDesktopEmbeddedBrowserEnabled: () => {
+      const config = getStore().get<AppConfigSettings>('app_config');
+      return resolveBrowserDefaultTarget(config?.browserDefaultTarget, config?.browserMode) ===
+        BrowserLinkTarget.Embedded;
+    },
+    getSidePanelExecution: run => chromeExtensionChatServer?.resolveBrowserTurn(run),
+    claimDesktopChrome: async (threadId, runId, signal) => {
+      const target = await chromeExtensionChatServer?.claimDesktopBrowser(threadId, signal);
+      if (target) return target;
+      signal.throwIfAborted();
+      return {
+        execute: (command, operationSignal) => dailyChromeBrowser.runCommand(command, { runId }, operationSignal),
+        close: () => dailyChromeBrowser.closeRun(runId),
+      };
+    },
     releaseScope: (sessionId, closePages) =>
       browserAgentBridge.releaseExecutionScope(sessionId, closePages),
     revokeAll: () => browserAgentBridge.revokeBackgroundPages(),
@@ -1603,7 +1638,10 @@ const bindEmbeddedBrowserGateway = (): void => {
       runtimeAdapter.requestGateway(EmbeddedBrowserGateway.RESOLVE, { requestId, ...response }),
   });
   runtimeAdapter.on('gatewayEvent', event => bridge.handleEvent(event));
-  runtimeAdapter.on('gatewayDisconnected', () => bridge.revoke());
+  runtimeAdapter.on('gatewayDisconnected', () => {
+    bridge.revoke();
+    chromeExtensionChatServer?.revokeBrowserTurns();
+  });
   runtimeAdapter.on('sessionDeleted', sessionId => bridge.deleteSession(sessionId));
   getAppPlugins().onExecutionSessionsChanged(metadataOnly => {
     void bridge.reconcileOwners(metadataOnly).catch(() => {
@@ -1622,6 +1660,7 @@ type AppConfigSettings = {
   developerMode?: unknown;
   controlUiEnabled?: unknown;
   browserMode?: unknown;
+  browserDefaultTarget?: unknown;
   browserTabLimit?: unknown;
   browserDownloadDirectory?: unknown;
   browserAskDownloadLocation?: unknown;
@@ -1875,23 +1914,12 @@ if (agentBridgeArgv) {
     getMainWindow: () => mainWindow,
     isQuitting: () => appShutdown.isQuitting(),
   });
-  registerBrowserHandlers({
-    getGatewayClient: () => getOpenClawRuntimeAdapter()?.getGatewayClient() ?? null,
-    hasActiveSessions: () => getCoworkEngineService().hasActiveSessions(),
-    setBrowserMode: mode => {
-      const store = getStore();
-      return applyBrowserModeChange(mode, {
-        readAppConfig: () => store.get<Record<string, unknown>>('app_config') ?? {},
-        writeAppConfig: config => store.set('app_config', config),
-        hasActiveSessions: () => getCoworkEngineService().hasActiveSessions(),
-        syncConfig: reason => syncOpenClawConfig({ reason }),
-        logError: (message, error) => console.error(`[BrowserSettings] ${message}`, error ?? ''),
-      });
-    },
-  });
+  registerBrowserHandlers({ testDailyChrome: () => dailyChromeBrowser.testConnection() });
   registerChromeHandlers({
-    getGatewayClient: () => getOpenClawRuntimeAdapter()?.getGatewayClient() ?? null,
-    buildCliEnvironment: () => getOpenClawEngineManager().buildCliEnvironment(),
+    testExtensionConnection: async () => chromeExtensionChatServer?.hasConnectedBrowserRelay()
+      ? { success: true }
+      : { success: false, errorCode: 'extension-not-connected' },
+    pairExtension: () => chromeExtensionRelay.pair(),
   });
   browserAgentBridge.registerIpc();
 
@@ -2735,6 +2763,8 @@ if (agentBridgeArgv) {
         settleCleanupTasks([
           () => startupEnginePreparationController?.settle(),
           () => embeddedBrowserGatewayBridge?.revoke(),
+          () => dailyChromeBrowser.dispose(),
+          () => chromeExtensionRelay.dispose(),
           () => browserAgentBridge.stop(),
           disposeMcpAppResourcePreviews,
           stopBrowserAuthenticationTransport,
@@ -3184,10 +3214,7 @@ if (agentBridgeArgv) {
           chromeExtensionChatToken,
           packageJson.version,
           0,
-          () =>
-            readAutomaticChromeExtensionPairing(ensureOpenClawRunningForCowork, () =>
-              getOpenClawEngineManager().buildCliEnvironment(),
-            ),
+          () => chromeExtensionRelay.pair(),
           webLaunchService,
           path.join(userDataPath, 'app-server'),
         );

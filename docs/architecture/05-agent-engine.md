@@ -314,7 +314,6 @@ Windows 下 Main 通过随运行时提供的 Koffi 调用 `K32GetPerformanceInfo
 | 位置                 | 代码/翻译                                                                                           | 含义                             |
 | -------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------- |
 | 设置的端口与手动重启 | `settings/runtime`、`settingsTranslations.ts` 的 `openclawGatewayPort*` / `openclawGatewayRestart*` | 端口保存、生效要求及手动恢复结果 |
-| 浏览器模式切换       | `BrowserSettingsTab`、`browserTranslations.ts` 的 `browserModeGatewayRestarting`                    | 当前切换操作的进度               |
 | 插件导入与离线能力   | `pluginsTranslations.ts` 的 `extensionImportStageRestartingGateway` / `gatewayOffline*`             | 插件操作进度或当前连接不可用     |
 | Workboard            | `workboardTranslations.ts` 的 `workboardGatewayUnavailable`                                         | 暂时无法读取，连接恢复后刷新     |
 | 聊天发送与 WebChat   | `chatTranslations.ts` 的 `coworkErrorEngineNotReady` / `chatWebTokenError`                          | 本次操作未能取得执行准入或令牌   |

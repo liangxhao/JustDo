@@ -47,7 +47,7 @@ HKCU\Software\Google\Chrome\NativeMessagingHosts\app.chrome_extension
   旧配置中的启动目标、启动参数或 `allowAppLaunch: true` 不授予启动权限，构建文件和 Vite 就绪也不会让扩展启动 Electron。
   没有可用实例时提示用户手动启动应用。
 - **Chrome 权限。** 组装产物的必需本机 host 权限仅为 `http://127.0.0.1/*`，用于 app-server／relay。
-  页面上下文的 HTTP(S) 权限由用户另行授予。安装包须自带本机访问声明，开发 Chrome 中已有的广域网页权限不能代替该声明。
+  页面上下文使用当前标签的 `activeTab` 或用户已有的站点权限。安装包须自带本机访问声明，开发 Chrome 中已有的广域网页权限不能代替该声明。
   连接仍校验固定 Origin 和 capability，Gateway 方法各自授权。
 
 ## 进程入口

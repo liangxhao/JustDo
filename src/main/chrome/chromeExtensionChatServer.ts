@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 
+import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
 import { AppServerConnection } from '../clients/appServer/protocol/appServerConnection';
 import { AppServerWebSocketServer } from '../clients/appServer/protocol/appServerWebSocketServer';
 import { ChromeAppServerHub } from './chromeAppServerBinding';
@@ -59,6 +60,16 @@ export class ChromeExtensionChatServer {
   }
 
   notifyWebLaunchChanged(): void { this.hub.notifyWebLaunchChanged(); }
+
+  resolveBrowserTurn(run: BrowserExecutionRun) { return this.hub.resolveBrowserTurn(run); }
+
+  revokeBrowserTurns(): void { this.hub.revokeBrowserTurns(); }
+
+  hasConnectedBrowserRelay() { return this.hub.hasConnectedBrowserRelay(); }
+
+  claimDesktopBrowser(threadId: string, signal: AbortSignal) {
+    return this.hub.claimDesktopBrowser(threadId, signal);
+  }
 
   start(): Promise<void> {
     const generation = this.generation;

@@ -145,10 +145,6 @@ type BrowserClearDataRequest = import('../../shared/browser/browser').BrowserCle
 type BrowserClearDataResult = import('../../shared/browser/browser').BrowserClearDataResult;
 type BrowserClearDataSummaryResult =
   import('../../shared/browser/browser').BrowserClearDataSummaryResult;
-type BrowserMode = import('../../shared/browser/browser').BrowserMode;
-type BrowserModeSwitchAvailabilityResult =
-  import('../../shared/browser/browser').BrowserModeSwitchAvailabilityResult;
-type BrowserModeUpdateResult = import('../../shared/browser/browser').BrowserModeUpdateResult;
 type BrowserPanelOpenTabEvent = import('../../shared/browser/browser').BrowserPanelOpenTabEvent;
 type BrowserPanelHttpAuthRequest =
   import('../../shared/browser/browser').BrowserPanelHttpAuthRequest;
@@ -506,8 +502,6 @@ interface IElectronAPI {
       workingDirectory?: string,
     ) => Promise<BrowserLocalHtmlPreviewResult>;
     getStatus: () => Promise<BrowserStatusResult>;
-    canSetMode: () => Promise<BrowserModeSwitchAvailabilityResult>;
-    setMode: (mode: BrowserMode) => Promise<BrowserModeUpdateResult>;
     testConnection: () => Promise<BrowserConnectionTestResult>;
     onPanelOpenTab: (callback: (event: BrowserPanelOpenTabEvent) => void) => () => void;
     onPanelHttpAuthRequest: (
