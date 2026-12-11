@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
 import { ChatController } from '@/libs/openclaw-chat/gateway/chat-controller';
+import { GatewayClient } from '@/libs/openclaw-chat/gateway/client';
 
 import JustDoChatWrapper, { type JustDoChatWrapperRef } from './JustDoChatWrapper';
 
@@ -62,6 +63,30 @@ beforeEach(() => {
       },
     },
   });
+});
+
+it('publishes the side-chat connection only after the selected branch is ready', async () => {
+  fixture.session.branchCreationPending = true;
+  const sessionKey = 'agent:main:justdo:old';
+  const connect = vi.spyOn(ChatController.prototype, 'connect').mockImplementation(async function (
+    this: ChatController,
+  ) {
+    this.state.client = new GatewayClient({ url: 'ws://127.0.0.1:1' });
+    this.state.connected = true;
+    this.state.sessionKey = sessionKey;
+    (this as unknown as { notify(): void }).notify();
+  });
+  const onSideChatConnectionChange = vi.fn();
+  const view = render(<JustDoChatWrapper onSideChatConnectionChange={onSideChatConnectionChange} />);
+  await waitFor(() => expect(connect).toHaveBeenCalledOnce());
+  expect(onSideChatConnectionChange).not.toHaveBeenCalled();
+
+  fixture.session = { ...fixture.session, branchCreationPending: false };
+  view.rerender(<JustDoChatWrapper onSideChatConnectionChange={onSideChatConnectionChange} />);
+
+  await waitFor(() => expect(onSideChatConnectionChange).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ productSessionId: 'old', sessionKey }),
+  ));
 });
 
 it('reads existing App icons only for the selected export chat', async () => {
@@ -259,7 +284,6 @@ it('blocks sending while history is loading or failed, and retry only reloads hi
   controller = connect.mock.instances[0] as ChatController;
   expect(onReady).toHaveBeenLastCalledWith('agent:main:justdo:old', false);
   await expect(ref.current?.sendMessage('do not send')).rejects.toThrow();
-  await expect(ref.current?.sendSideQuestion('do not send', 'side-run')).rejects.toThrow();
   act(() => {
     controller.state.initialHistoryReady = true;
     controller.state.historyReadFailed = true;
@@ -267,7 +291,6 @@ it('blocks sending while history is loading or failed, and retry only reloads hi
   });
   expect(screen.getByText('storageHistoryFailed')).toBeTruthy();
   expect(onReady).toHaveBeenLastCalledWith('agent:main:justdo:old', false);
-  await expect(ref.current?.sendSideQuestion('do not send', 'side-run')).rejects.toThrow();
   fireEvent.click(screen.getByText('storageHistoryRetry'));
   expect(reload).toHaveBeenCalledWith(true);
   expect(send).not.toHaveBeenCalled();
@@ -447,7 +470,6 @@ it('keeps pending branch history readable while blocking direct native sends and
     (this as unknown as { notify: () => void }).notify();
   });
   const send = vi.spyOn(ChatController.prototype, 'sendMessage').mockResolvedValue();
-  const side = vi.spyOn(ChatController.prototype, 'sendSideQuestion').mockResolvedValue('side');
   const queue = vi.spyOn(ChatController.prototype, 'queueMessage').mockResolvedValue();
   const withdraw = vi.spyOn(ChatController.prototype, 'withdrawQueuedInput').mockResolvedValue();
   const dismiss = vi.spyOn(ChatController.prototype, 'dismissProgressCard').mockResolvedValue(true);
@@ -471,9 +493,6 @@ it('keeps pending branch history readable while blocking direct native sends and
     requestSent: false,
   });
   await expect(ref.current!.sendMessage('/compact')).rejects.toThrow('coworkBranchCreationPending');
-  await expect(ref.current!.sendSideQuestion('question', 'side')).rejects.toThrow(
-    'coworkBranchCreationPending',
-  );
   await expect(ref.current!.queueMessage('follow-up', [], undefined, sessionKey)).rejects.toThrow(
     'coworkBranchCreationPending',
   );
@@ -489,7 +508,7 @@ it('keeps pending branch history readable while blocking direct native sends and
     requestSent: false,
   });
   expect(ref.current!.isInitialDispatchReady(sessionKey)).toBe(false);
-  for (const mutation of [send, side, queue, withdraw, dismiss, rewind, initialDispatch]) {
+  for (const mutation of [send, queue, withdraw, dismiss, rewind, initialDispatch]) {
     expect(mutation).not.toHaveBeenCalled();
   }
   expect(onReady).toHaveBeenLastCalledWith(sessionKey, true);

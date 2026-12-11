@@ -1,6 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
 
-import type { AssistantTurn } from '../../model/chat-transcript-state';
 import { projectTurnItems } from '../../model/timeline/project-turn-items';
 import { ChatController } from '../chat-controller';
 
@@ -184,25 +183,10 @@ test.each([
   { route: 'foreground', empty: true },
   { route: 'background', empty: false },
   { route: 'background', empty: true },
-  { route: 'side-chat', empty: false },
-  { route: 'side-chat', empty: true },
 ])(
   'keeps Chat streaming after an initial Agent identity without visible text: %j',
   async params => {
     const { controller, emit, chat, assistant, contents } = setup();
-    let latestSideTurn: AssistantTurn | null = null;
-    if (params.route === 'side-chat') {
-      controller.state.client = {
-        generation: 1,
-        request: vi.fn().mockResolvedValue({ runId, status: 'accepted' }),
-        stop: vi.fn(),
-      } as never;
-      controller.state.connected = true;
-      controller.onSideChatStream(update => {
-        latestSideTurn = update.turn;
-      });
-      await controller.sendSideQuestion('Check the document?', runId);
-    }
     emit(253, 'thinking', { text: 'Check document structure.' });
     if (params.route === 'background') {
       await controller.switchSession('agent:main:handoff-background');
@@ -211,39 +195,11 @@ test.each([
     chat(256, 'The document');
     chat(257, 'The document is ready.');
     if (params.route === 'background') await controller.switchSession(sessionKey);
-    const visible = () =>
-      params.route === 'side-chat'
-        ? projectTurnItems(latestSideTurn).flatMap(item =>
-            item.kind === 'content' ? [item.item.text] : [],
-          )
-        : contents();
-    expect(visible()).toEqual(['The document is ready.']);
+    expect(contents()).toEqual(['The document is ready.']);
     assistant(258, { text: 'The document is ready. Continue.' });
-    expect(visible()).toEqual(['The document is ready. Continue.']);
+    expect(contents()).toEqual(['The document is ready. Continue.']);
   },
 );
-
-test('hands off the isolated side-chat preview without truncating it or affecting the main turn', async () => {
-  const { controller, emit, chat, assistant } = setup();
-  const request = vi.fn().mockResolvedValue({ runId, status: 'accepted' });
-  controller.state.client = { generation: 1, request, stop: vi.fn() } as never;
-  controller.state.connected = true;
-  let latestTurn: AssistantTurn | null = null;
-  controller.onSideChatStream(update => {
-    latestTurn = update.turn;
-  });
-  const visible = () =>
-    projectTurnItems(latestTurn).flatMap(item => (item.kind === 'content' ? [item.item.text] : []));
-  await controller.sendSideQuestion('Check the document?', runId);
-  emit(253, 'thinking', { text: 'Check document structure.' });
-  chat(257, 'The document is ready.');
-  emit(255, 'thinking', { text: 'Check document structure and retry.' });
-  assistant(256, { text: 'The document', delta: 'The document' });
-  expect(visible()).toEqual(['The document is ready.']);
-  assistant(257, { delta: ' is ready.' });
-  expect(visible()).toEqual(['The document is ready.']);
-  expect(controller.state.transcript.activeTurn).toBeNull();
-});
 
 test('recovers a missing initial Agent baseline before adopting a later coalesced delta', async () => {
   const { controller, emit, chat, assistant, contents } = setup();
@@ -281,32 +237,6 @@ test('recovers a background handoff without changing the selected session', asyn
   controller.state.client = null;
   await controller.switchSession(sessionKey);
   expect(contents()).toEqual(['The document is ready.']);
-});
-
-test('recovers an isolated side-chat baseline without publishing its pending delta', async () => {
-  const { controller, emit, chat, assistant } = setup();
-  controller.state.client = {
-    generation: 1,
-    request: vi.fn().mockResolvedValue({ runId, status: 'accepted' }),
-    stop: vi.fn(),
-  } as never;
-  controller.state.connected = true;
-  let latestTurn: AssistantTurn | null = null;
-  controller.onSideChatStream(update => {
-    latestTurn = update.turn;
-  });
-  const visible = () =>
-    projectTurnItems(latestTurn).flatMap(item => (item.kind === 'content' ? [item.item.text] : []));
-  await controller.sendSideQuestion('Check the document?', runId);
-  const recovery = prepareRecovery(controller);
-  emit(253, 'thinking', { text: 'Check document structure.' });
-  chat(256, 'The document');
-  assistant(258, { delta: ' is ready.' });
-  expect(visible()).toEqual(['The document']);
-  await vi.waitFor(() => expect(recovery.request).toHaveBeenCalled());
-  recovery.resolve(recoverySnapshot(258, 'The document is ready.'));
-  await vi.waitFor(() => expect(visible()).toEqual(['The document is ready.']));
-  expect(controller.state.transcript.activeTurn).toBeNull();
 });
 
 test('recovers a full owner when a Tool barrier stamps Chat beyond the last text event', async () => {

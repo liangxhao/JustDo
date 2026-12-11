@@ -79,7 +79,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
   const globalAvailableModels = useSelector((state: RootState) => state.model.availableModels);
   const availableModels = models ?? globalAvailableModels;
   useViewportMenuPosition(
-    isOpen && availableModels.length > 0,
+    isOpen && (Boolean(defaultLabel) || availableModels.length > 0),
     triggerRef,
     menuRef,
     dropdownDirection,
@@ -132,7 +132,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
   };
 
   // 如果没有可用模型，显示提示
-  if (availableModels.length === 0) {
+  if (!defaultLabel && availableModels.length === 0) {
     return (
       <div
         role="status"
@@ -148,7 +148,8 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
   }
 
   const selectedLabel =
-    selectedModel?.name || defaultLabel || emptyLabel || i18nService.t('modelSelectorChooseModel');
+    selectedModel?.name || emptyLabel || defaultLabel || i18nService.t('modelSelectorChooseModel');
+  const defaultSelected = !selectedModel && !emptyLabel;
 
   const renderModelItem = (model: Model) => {
     const selected = selectedModel !== null && isSameModelIdentity(model, selectedModel);
@@ -218,13 +219,13 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
               <button
                 type="button"
                 onClick={() => handleModelSelect(null)}
-                aria-current={!selectedModel ? 'true' : undefined}
+                aria-current={defaultSelected ? 'true' : undefined}
                 className={`${modelOptionClass} pl-2.5 ${
-                  !selectedModel ? 'bg-primary-muted font-medium' : 'hover:bg-surface-raised'
+                  defaultSelected ? 'bg-primary-muted font-medium' : 'hover:bg-surface-raised'
                 }`}
               >
                 <span className="min-w-0 flex-1 truncate">{defaultLabel}</span>
-                {!selectedModel && (
+                {defaultSelected && (
                   <CheckIcon className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                 )}
               </button>

@@ -210,6 +210,7 @@ import { RecordingRewindUnavailableError } from '@/libs/openclaw-chat/gateway/hi
 import type { QueuedInputSnapshot } from '@/libs/openclaw-chat/gateway/input/chat-pending-inputs';
 import { fingerprintChatInput } from '@/libs/openclaw-chat/gateway/input/chat-queued-input';
 import type { QueuedInputActionGuard } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
+import type { SessionCompanionConnection } from '@/libs/openclaw-chat/gateway/session-companion';
 import { FilePreviewOrigin } from '@/libs/openclaw-chat/message-actions';
 import type {
   SessionSummaryResources,
@@ -544,7 +545,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     );
   }, []);
   const terminalSequenceRef = useRef(0);
-  const sideChatSequenceRef = useRef(0);
+  const [sideChatConnection, setSideChatConnection] = useState<SessionCompanionConnection | null>(null);
   const sideChatTabsRef = useRef(sideChatTabs);
   sideChatTabsRef.current = sideChatTabs;
   const filePreviewDrawerRefs = useRef(new Map<string, FilePreviewDrawerHandle>());
@@ -2088,19 +2089,20 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   const {
     handleCreateSideChat,
     closeSideChat,
-    handleSideChatResult,
-    handleSideChatStream,
     handleSendSideChat,
+    handleSideChatCommand,
+    stopSideChat,
+    companion,
   } = useCoworkSideChats({
     currentSessionId,
     isOpenClawEngine,
-    sideChatSequenceRef,
+    connection: sideChatConnection,
+    presented: isWorkspaceVisible && Boolean(activeSideChatTab),
     setSideChatTabs,
     setPreferredDisplayTabId,
     setIsDisplayPanelOpen,
     dispatch,
     selectAdjacentDisplayTabAfterClose,
-    chatWrapperRef,
   });
 
   const handleMessageQuote = useCallback<MessageQuoteHandler>(
@@ -2372,9 +2374,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               })
             : undefined
         }
-        sideChatDisabled={
-          !isEngineReady || Boolean(currentSessionId?.startsWith('temp-')) || !isOpenClawEngine
-        }
+        sideChatDisabled={Boolean(currentSessionId?.startsWith('temp-')) || !isOpenClawEngine}
         terminalDisabled={
           !isEngineReady || !terminalWorkingDirectory || terminalTabs.length >= MAX_TERMINAL_TABS
         }
@@ -3293,10 +3293,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       })),
       ...sideChatTabs.map(tab => ({
         id: tab.id,
-        label: tab.label,
+        label: i18nService.t('sideChatTitle'),
         icon: <ChatBubbleLeftEllipsisIcon className="h-4 w-4" />,
         onSelect: () => setPreferredDisplayTabId(tab.id),
-        onClose: () => closeSideChat(tab.id),
+        onClose: companion.connected ? () => closeSideChat(tab.id) : undefined,
       })),
     ];
 
@@ -3741,8 +3741,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               onQueuedInputsChange={setQueuedInputs}
               onContextUsageChange={setContextUsage}
               onProgressCardChange={setProgressCardState}
-              onSideChatResult={handleSideChatResult}
-              onSideChatStream={handleSideChatStream}
+              onSideChatConnectionChange={setSideChatConnection}
               onSessionKeyChange={sessionKey =>
                 setReportedGatewaySessionKey({ sessionId: currentSession.id, sessionKey })
               }
@@ -3828,6 +3827,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                       <CoworkPromptInput
                         ref={promptInputRef}
                         onSubmit={handleSendMessage}
+                        onSideChatCommand={isOpenClawEngine ? handleSideChatCommand : undefined}
                         onQueue={handleQueueMessage}
                         onStop={handleStopSession}
                         stopOperationKey={getSessionStopOperationKey(
@@ -4108,15 +4108,18 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 <SideChatPanel
                   key={activeSideChatTab.id}
                   assistantName={assistantName}
-                  disabled={!isEngineReady}
+                  disabled={!companion.connected || companion.closing}
                   draftKey={activeSideChatTab.id}
-                  messages={activeSideChatTab.messages}
+                  exchanges={companion.exchanges}
+                  loading={companion.loading}
+                  error={companion.error}
+                  pending={companion.pending}
+                  focusVersion={companion.focusVersion}
+                  model={companion.model}
                   modelAgentId={currentSession.agentId}
-                  onSubmit={question =>
-                    handleSendSideChat(activeSideChatTab.id, question, currentSession.modelRef)
-                  }
+                  onSubmit={handleSendSideChat}
+                  onStop={stopSideChat}
                   sessionId={activeSideChatTab.sessionId}
-                  sessionModelRef={currentSession.modelRef}
                   workingDirectory={currentSessionFolderPath}
                 />
               )}
@@ -4253,6 +4256,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             ref={chatWrapperRef}
             className="hidden"
             inputAdmissionOwner={pendingMessageSubmissionsRef.current}
+            onSideChatConnectionChange={setSideChatConnection}
           />
         ) : undefined,
       mcpAppMenu: homeApps.menu,

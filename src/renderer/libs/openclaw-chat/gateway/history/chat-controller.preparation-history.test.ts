@@ -41,7 +41,6 @@ test('waits beyond thirty seconds for only the selected preparation and restores
   expect(controller.state.chatMessages).toEqual(messages);
   expect(error).not.toHaveBeenCalled();
   await expect(controller.sendMessage('must wait')).rejects.toThrow();
-  await expect(controller.sendSideQuestion('must wait', 'side-run')).rejects.toThrow();
   await expect(sendQueuedInput(controller.state, 'must wait', [], sessionKey)).rejects.toThrow();
   expect(request.mock.calls.some(([method]) => method === 'chat.send')).toBe(false);
   prepared = true;

@@ -153,6 +153,7 @@ import {
 import FeatureTextarea from './draft/FeatureTextarea';
 import {
   appendMessageQuotes,
+  companionSelectionContext,
   EMPTY_MESSAGE_QUOTES,
   messageQuoteAttachments,
   quotedGatewayPrompt,
@@ -169,6 +170,11 @@ type CoworkAttachment = DraftAttachment;
 
 const isSlashMenuInput = (value: string): boolean =>
   value === '/' || (value.startsWith('/') && resolveSlashInput(value).command !== null);
+
+function readSideChatCommand(prompt: string): string | null {
+  const prefix = /^\/(?:btw|side)(?::|\s|$)/i.exec(prompt);
+  return prefix ? prompt.slice(prefix[0].length).trim() : null;
+}
 
 export interface CoworkPromptInputRef {
   supportsImages: () => boolean;
@@ -189,6 +195,7 @@ interface CoworkPromptInputProps {
     submission?: ComposerSubmissionMetadata,
   ) => boolean | void | Promise<boolean | void>;
   onQueue?: CoworkPromptInputProps['onSubmit'];
+  onSideChatCommand?: (question: string) => boolean;
   onStop?: () => boolean | void | Promise<boolean | void>;
   /** Stable cancellation identity while a temporary session becomes canonical. */
   stopOperationKey?: string;
@@ -204,6 +211,11 @@ interface CoworkPromptInputProps {
   onWorkingDirectoryChange?: (dir: string) => Promise<boolean>;
   showFolderSelector?: boolean;
   showModelSelector?: boolean;
+  companionModel?: {
+    value?: string;
+    defaultModel?: string;
+    onChange: (model?: string) => void;
+  };
   sessionId?: string;
   /** Overrides only the local draft identity while preserving the real session for model controls. */
   draftKeyOverride?: string;
@@ -231,8 +243,7 @@ interface CoworkPromptInputProps {
   ) => void;
   /** When true, hides attachment/skill buttons but keeps the input box visible (disabled) */
   remoteManaged?: boolean;
-  /** Restricts controls to capabilities supported by an OpenClaw `/btw` side question. */
-  mode?: 'default' | 'side-chat';
+  mode?: 'default' | 'side-chat' | 'temporary-side-chat';
 }
 
 interface GoalCompletionFeedbackState {
@@ -250,6 +261,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const {
       onSubmit: submitPrompt,
       onQueue: queuePrompt,
+      onSideChatCommand,
       onStop,
       stopOperationKey,
       isStreaming = false,
@@ -263,6 +275,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       onWorkingDirectoryChange,
       showFolderSelector = false,
       showModelSelector = false,
+      companionModel,
       sessionId,
       draftKeyOverride,
       modelAgentId,
@@ -277,6 +290,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       remoteManaged = false,
       mode = 'default',
     } = props;
+    const isTemporarySideChat = mode === 'temporary-side-chat';
+    const isSideChat = isTemporarySideChat || mode === 'side-chat';
     const engineReadiness = useEngineReadiness();
     const engineReadyRef = useRef(engineReadiness.ready);
     engineReadyRef.current = engineReadiness.ready;
@@ -285,7 +300,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const extensionEnablement = useExtensionEnablement();
     const appComposer = useAppComposer(
       draftKey,
-      !remoteManaged && mode !== 'side-chat',
+      !remoteManaged && !isSideChat,
       selectedMode => {
         ownerWindow.requestAnimationFrame(() => {
           if (currentDraftKeyRef.current !== draftKey) return;
@@ -309,7 +324,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         context.active = false;
       };
     }, [draftKey]);
-    const isSideChat = mode === 'side-chat';
     const messageQuotes = useSelector(
       (state: RootState) => state.cowork.draftMessageQuotes?.[draftKey] ?? EMPTY_MESSAGE_QUOTES,
     );
@@ -360,8 +374,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           currentDraftKeyRef.current === draftKey &&
           appComposer.isCurrentSelection();
         const quotes = submittedMessageQuotes(messageQuotes, slashCommand);
-        const baseGateway =
-          quotedGatewayPrompt(prompt, gatewayPrompt, quotes, isSideChat) ?? prompt;
+        const baseGateway = isTemporarySideChat
+          ? prompt
+          : quotedGatewayPrompt(prompt, gatewayPrompt, quotes, isSideChat) ?? prompt;
         try {
           const prepared = await appComposer.prepare({
             prompt: baseGateway,
@@ -374,7 +389,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             () =>
               isSubmissionCurrent() &&
               submit(
-                appendMessageQuotes(
+                isTemporarySideChat ? prompt : appendMessageQuotes(
                   prompt,
                   quotes,
                   i18nService.t('messageQuoteContext'),
@@ -386,7 +401,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                 prepared.prompt === prompt && !gatewayPrompt ? undefined : prepared.prompt,
                 canSelectWorktree && useWorktree,
                 prepared.submission,
-                submission,
+                isTemporarySideChat && submission && quotes.length
+                  ? { ...submission, selectionContext: companionSelectionContext(quotes) }
+                  : submission,
               ),
             ids => dispatch(removeDraftMessageQuotes({ draftKey, ids })),
           );
@@ -407,6 +424,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         appComposer,
         messageQuotes,
         isSideChat,
+        isTemporarySideChat,
         queuePrompt,
         submitPrompt,
         draftKey,
@@ -421,6 +439,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const supportsAgentControls = !remoteManaged && !isSideChat;
     const supportsSpeechInput = !remoteManaged;
     const value = useSelector((state: RootState) => selectDraftPrompts(state)[draftKey] ?? '');
+    const hasSideChatCommand = Boolean(onSideChatCommand && readSideChatCommand(value.trim()) !== null);
     const getValue = useCallback(
       () => selectDraftPrompts(store.getState())[draftKey] ?? '',
       [draftKey],
@@ -447,7 +466,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const globalSelectedModel = useSelector((state: RootState) => state.model.selectedModel);
     const shouldLoadOpenClawModelCatalog =
       !remoteManaged &&
-      !externalExecution &&
+      (!externalExecution || isTemporarySideChat) &&
       (showModelSelector || (isSideChat && availableModels.length === 0));
     const loadOpenClawModelCatalog = useCallback(async (onLoaded?: () => void) => {
       if (!shouldLoadOpenClawModelCatalog || !effectiveAgentId) return;
@@ -469,7 +488,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       setOpenClawModelCatalog([]);
       if (!shouldLoadOpenClawModelCatalog || !effectiveAgentId) return;
       const refreshSessionModel = () => {
-        if (showModelSelector && sessionId) void coworkService.refreshSessionModel(sessionId, effectiveAgentId);
+        if (!isTemporarySideChat && showModelSelector && sessionId)
+          void coworkService.refreshSessionModel(sessionId, effectiveAgentId);
       };
       const unsubscribe = window.electron?.openclaw?.models?.onChanged?.(() => {
         void loadOpenClawModelCatalog(refreshSessionModel);
@@ -480,11 +500,18 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         unsubscribe?.();
         modelCatalogRequestRef.current += 1;
       };
-    }, [availableModels, effectiveAgentId, loadOpenClawModelCatalog, sessionId, shouldLoadOpenClawModelCatalog, showModelSelector]);
+    }, [availableModels, effectiveAgentId, isTemporarySideChat, loadOpenClawModelCatalog,
+      sessionId, shouldLoadOpenClawModelCatalog, showModelSelector]);
     const selectableModels = useMemo(
       () => enrichModelsFromOpenClawCatalog(availableModels, openClawModelCatalog),
       [availableModels, openClawModelCatalog],
     );
+    const selectedCompanionModel = companionModel?.value
+      ? resolveOpenClawModelRef(companionModel.value, selectableModels)
+      : null;
+    const companionDefaultLabel = companionModel?.defaultModel
+      ? resolveOpenClawModelRef(companionModel.defaultModel, selectableModels)?.name ?? companionModel.defaultModel
+      : i18nService.t('agentExecutionRuntimeDefaultLabel');
     const nativeDefault = openClawModelCatalog.find(model =>
       model.isExternal && model.tags?.includes('default'),
     );
@@ -551,7 +578,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const effectiveSelectedModel = hasUnavailableExternalHomeModel
       ? null
       : (availableSelectedModel ?? selectedModel ?? null);
-    const hasNoAvailableModels = !remoteManaged && !externalExecution && selectableModels.length === 0;
+    const hasNoAvailableModels =
+      !isTemporarySideChat && !remoteManaged && !externalExecution && selectableModels.length === 0;
     const externalHomeModelRef = !sessionId && effectiveSelectedModel?.isExternal
       ? toOpenClawModelRef(effectiveSelectedModel)
       : undefined;
@@ -1610,6 +1638,16 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       async (promptOverride?: string) => {
         if (workingDirectoryChangePending.current) return;
         if (sendPreparationRef.current?.contextKey === modelSelectionContextKey) return;
+        const prompt = promptOverride ?? getValue();
+        const sideQuestion = onSideChatCommand ? readSideChatCommand(prompt.trim()) : null;
+        if (onSideChatCommand && sideQuestion !== null) {
+          if (!disabled && onSideChatCommand(sideQuestion) && getValue() === prompt) {
+            clearComposerDraftLifetime(draftKey);
+            setValue('');
+          }
+          return;
+        }
+
         const submission: ComposerSubmissionMetadata = {
           startedAt: Date.now(),
           sendMotionOrigin: captureSendMotionOrigin(textareaRef.current),
@@ -1619,13 +1657,12 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         const modelContext = renderedModelContextRef.current;
         const sendContext = composerSendContext.current;
         const isCurrentSelection = appComposer.isCurrentSelection;
-        const prompt = promptOverride ?? getValue();
         sendPreparationRef.current = owner;
         setSendPreparation(owner);
         try {
           // Home sends pin their captured model explicitly in Main. Existing
           // sessions must join the actual selection receipt, never its error-swallowing queue tail.
-          if (sessionId) {
+          if (!isTemporarySideChat && sessionId) {
             try {
               if (!(await waitForComposerModelSelection(modelSelectionContextKey))) return;
             } catch (error) {
@@ -1645,13 +1682,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               }
               return;
             }
-          } else {
+          } else if (!isTemporarySideChat) {
             // Allow the same-tick model selection to render its current capabilities.
             await Promise.resolve();
           }
           if (
             sendPreparationRef.current !== owner ||
-            renderedModelContextRef.current !== modelContext ||
+            (!isTemporarySideChat && renderedModelContextRef.current !== modelContext) ||
             composerSendContext.current !== sendContext ||
             !sendContext.active ||
             !isCurrentSelection()
@@ -1665,7 +1702,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
         }
       },
-      [modelSelectionContextKey, sessionId, appComposer, getValue],
+      [modelSelectionContextKey, sessionId, appComposer, getValue, isTemporarySideChat,
+        onSideChatCommand, disabled, draftKey, setValue],
     );
 
     const handleSlashCommandSelect = useCallback(
@@ -1847,7 +1885,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       // requiring a configService read at event time.
       const isSendCombo = isComposerSendShortcut(event, currentSendShortcut);
 
-      if (isSendCombo && (!isSubmissionRunActive || canQueue) && !disabled && !goalBlocksDraftSubmission) {
+      if (isSendCombo && !disabled &&
+          (hasSideChatCommand || ((!isSubmissionRunActive || canQueue) && !goalBlocksDraftSubmission))) {
         event.preventDefault();
         handleSubmit();
       } else {
@@ -2221,24 +2260,24 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     }, [disabled, value, contextMenuPos]);
 
     const canSubmit =
-      !disabled &&
-      !changingWorkingDirectory &&
-      !goalBlocksDraftSubmission &&
-      (!isSubmissionRunActive || canQueue) &&
-      (isSideChat || !goalActionPending) &&
-      !preparingSend &&
-      !hasNoAvailableModels &&
-      !hasUnavailableExternalHomeModel &&
-      (isSideChat
-        ? !!value.trim()
-        : hasComposerContent(
-            value,
-            attachments.length,
-            completionFeedback ? 0 : browserAnnotations.length,
-            Boolean(browserRecording),
-            Boolean(completionFeedback),
-            messageQuotes.length,
-          ));
+      !disabled && !changingWorkingDirectory && !preparingSend &&
+      (hasSideChatCommand || (
+        !goalBlocksDraftSubmission &&
+        (!isSubmissionRunActive || canQueue) &&
+        (isSideChat || !goalActionPending) &&
+        !hasNoAvailableModels &&
+        !hasUnavailableExternalHomeModel &&
+        (isSideChat
+          ? !!value.trim()
+          : hasComposerContent(
+              value,
+              attachments.length,
+              completionFeedback ? 0 : browserAnnotations.length,
+              Boolean(browserRecording),
+              Boolean(completionFeedback),
+              messageQuotes.length,
+            ))
+      ));
     const effectivePlaceholder =
       isRunActive && canQueue
         ? i18nService.t('coworkQueuePlaceholder')
@@ -3016,7 +3055,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {supportsAgentControls && contextUsageBadge}
                     {showModelSelector && !remoteManaged && (
                       <div className="flex min-w-0 max-w-56 items-center">
-                        {externalExecution ? (
+                        {externalExecution && !companionModel ? (
                           <div
                             className="truncate px-2.5 text-sm text-muted"
                             title={i18nService.t('agentExecutionNewSessionsOnly')}
@@ -3029,7 +3068,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                                 ? executionSelection.model.id
                                 : i18nService.t('agentExecutionRuntimeDefaultLabel'))}
                           </div>
-                        ) : isSideChat ? (
+                        ) : isSideChat && !companionModel ? (
                           <div
                             className="flex h-8 min-w-0 max-w-full cursor-default items-center rounded-full px-2.5 text-muted opacity-60"
                             title={`${i18nService.t('sideChatModelReadOnly')}: ${effectiveSelectedModel?.name || i18nService.t('modelSelectorChooseModel')}`}
@@ -3046,18 +3085,23 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                           <ModelSelector
                             dropdownDirection="up"
                             dropdownAlign="right"
-                            value={effectiveSelectedModel}
-                            emptyLabel={
-                              hasUnresolvedSessionModel || hasUnresolvedAgentModel || hasUnavailableExternalHomeModel
+                            value={companionModel ? selectedCompanionModel : effectiveSelectedModel}
+                            defaultLabel={companionModel ? companionDefaultLabel : undefined}
+                            emptyLabel={companionModel
+                              ? companionModel.value
+                              : hasUnresolvedSessionModel || hasUnresolvedAgentModel || hasUnavailableExternalHomeModel
                                 ? i18nService.t('modelSelectorUnavailableSelection')
-                                : undefined
-                            }
+                                : undefined}
                             models={selectableModels}
                             disabled={disabled || preparingSend}
                             onOpen={() => {
                               if (modelCatalogReadFailedRef.current) void loadOpenClawModelCatalog();
                             }}
                             onChange={nextModel => {
+                              if (companionModel) {
+                                companionModel.onChange(nextModel ? toOpenClawModelRef(nextModel) ?? undefined : undefined);
+                                return;
+                              }
                               if (
                                 sendPreparationRef.current?.contextKey === modelSelectionContextKey
                               )
@@ -3077,8 +3121,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                       </div>
                     )}
                     <RunControlButton
-                      isRunning={isSubmissionRunActive}
-                      isStopping={isStopping}
+                      isRunning={isSubmissionRunActive && !hasSideChatCommand}
+                      isStopping={isStopping && !hasSideChatCommand}
                       canSubmit={canSubmit}
                       canQueue={canQueue}
                       size="large"
@@ -3156,8 +3200,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                 )}
 
                 <RunControlButton
-                  isRunning={isSubmissionRunActive}
-                  isStopping={isStopping}
+                  isRunning={isSubmissionRunActive && !hasSideChatCommand}
+                  isStopping={isStopping && !hasSideChatCommand}
                   canSubmit={canSubmit}
                   canQueue={canQueue}
                   size="normal"

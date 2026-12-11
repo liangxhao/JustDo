@@ -79,37 +79,6 @@ test('retains the exact native canvas owner in a background conversation until i
   }
 });
 
-test('keeps an ambiguously rejected side run isolated from late agent events', async () => {
-  const sessionKey = 'agent:main:justdo:session-1';
-  const controller = new ChatController();
-  controller.state.client = {
-    request: vi.fn().mockRejectedValue(new Error('transport closed before acknowledgement')),
-  } as never;
-  controller.state.connected = true;
-  controller.state.sessionKey = sessionKey;
-
-  await expect(controller.sendSideQuestion('what changed?', 'btw-run-1')).rejects.toThrow(
-    'transport closed before acknowledgement',
-  );
-  (
-    controller as unknown as {
-      handleEvent(event: { event: string; payload: unknown }): void;
-    }
-  ).handleEvent({
-    event: 'agent',
-    payload: {
-      session: sessionKey,
-      runId: 'btw-run-1',
-      seq: 1,
-      stream: 'assistant',
-      data: { text: 'late side-only answer' },
-    },
-  });
-
-  expect(controller.state.chatMessages).toEqual([]);
-  expect(controller.state.transcript.activeTurn).toBeNull();
-});
-
 test('returns the source draft without loading it into another selected session', async () => {
   const controller = new ChatController();
   let finishRewind!: (value: { editorText: string }) => void;
@@ -304,7 +273,7 @@ test('shows a stalled-run status at 20 seconds and clears it on model activity',
   ).toBeNull();
 });
 
-test.each(['selected', 'background', 'sidechat'] as const)(
+test.each(['selected', 'background'] as const)(
   'keeps Agent text ownership in %s when a delta coalesces across a parallel Chat snapshot',
   async perspective => {
     const sessionKey = 'agent:main:justdo:session-1';
@@ -312,15 +281,6 @@ test.each(['selected', 'background', 'sidechat'] as const)(
     controller.state.sessionKey = sessionKey;
     const stream = vi.fn();
     controller.onStream(stream);
-    const sideStream = vi.fn();
-    if (perspective === 'sidechat') {
-      controller.state.client = {
-        request: vi.fn().mockResolvedValue({ runId: 'run-1', status: 'accepted' }),
-      } as never;
-      controller.state.connected = true;
-      controller.onSideChatStream(sideStream);
-      await controller.sendSideQuestion('what changed?', 'run-1');
-    }
     const handle = (
       controller as unknown as {
         handleEvent(event: { event: string; payload: unknown }): void;
@@ -349,10 +309,7 @@ test.each(['selected', 'background', 'sidechat'] as const)(
       },
     });
     if (perspective === 'selected') expect(stream).not.toHaveBeenCalled();
-    const activeItems = () =>
-      perspective === 'sidechat'
-        ? sideStream.mock.lastCall?.[0].turn?.items
-        : controller.state.transcript.activeTurn?.items;
+    const activeItems = () => controller.state.transcript.activeTurn?.items;
     if (perspective !== 'background') expect(activeItems()).toMatchObject([{ text: 'Hello' }]);
     handle({
       event: 'agent',
@@ -379,7 +336,6 @@ test.each(['selected', 'background', 'sidechat'] as const)(
       await controller.switchSession(sessionKey);
     }
     expect(activeItems()).toMatchObject([{ text: 'Hello world!' }]);
-    if (perspective === 'sidechat') expect(controller.state.transcript.activeTurn).toBeNull();
   },
 );
 

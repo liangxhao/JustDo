@@ -117,7 +117,6 @@ it('preserves visible history and blocks submission after native restore failure
   expect(controller.state.chatMessages).toEqual(messages);
   expect(controller.state.historyReadFailed).toBe(true);
   await expect(controller.sendMessage('continue')).rejects.toThrow();
-  await expect(controller.sendSideQuestion('side question', 'side-run')).rejects.toThrow();
   expect(request).toHaveBeenCalledTimes(1);
   request.mockResolvedValue({ messages: [], sessionId: 'old' });
   expect(await controller.loadHistory()).toBe(false);

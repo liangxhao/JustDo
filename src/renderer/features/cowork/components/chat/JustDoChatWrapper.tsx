@@ -47,9 +47,8 @@ import {
   type ChatContextUsageSnapshot,
   ChatController,
   type RewindEditorDraft,
-  type SideChatResult,
-  type SideChatStreamUpdate,
 } from '@/libs/openclaw-chat/gateway/chat-controller';
+import type { GatewayClient } from '@/libs/openclaw-chat/gateway/client';
 import { ChatSummaryResourceObserver } from '@/libs/openclaw-chat/gateway/history/chat-summary-resources';
 import {
   type QueuedInputDetail,
@@ -66,6 +65,10 @@ import type {
   QueuedInputActionGuard, QueuedInputEditAction,
 } from '@/libs/openclaw-chat/gateway/input/chat-queued-input-steering';
 import { dispatchInitialTurn } from '@/libs/openclaw-chat/gateway/input/initial-turn-dispatch';
+import {
+  createSessionCompanionConnection,
+  type SessionCompanionConnection,
+} from '@/libs/openclaw-chat/gateway/session-companion';
 import {
   resolveSummaryArtifactResource,
   resolveSummaryAttachment,
@@ -122,8 +125,7 @@ interface JustDoChatWrapperProps {
   ) => boolean | Promise<boolean>;
   onMessageQuote?: MessageQuoteHandler;
   onAssistantMessageFork?: (entryId: string) => boolean | Promise<boolean>;
-  onSideChatResult?: (result: SideChatResult) => void;
-  onSideChatStream?: (update: SideChatStreamUpdate) => void;
+  onSideChatConnectionChange?: (connection: SessionCompanionConnection | null) => void;
 }
 
 export interface JustDoChatWrapperRef {
@@ -235,7 +237,6 @@ export interface JustDoChatWrapperRef {
       isCurrent?: () => boolean;
     },
   ) => Promise<boolean>;
-  sendSideQuestion: (question: string, runId: string) => Promise<string>;
 }
 
 function isLocalPlaceholderSession(session: CoworkSession | null): boolean {
@@ -276,8 +277,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       onNewMcpAppDraft,
       onMcpAppMenuChange,
       onAssistantMessageFork,
-      onSideChatResult,
-      onSideChatStream,
+      onSideChatConnectionChange,
       runTimings = [],
     },
     ref,
@@ -289,7 +289,8 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     const executionStart = useSelector(selectCurrentSessionExecutionStart);
     const subagentActivity = useSelector(selectCurrentSessionSubagentActivity);
     const currentSessionId = currentSession?.id;
-    const canOpenMcpApp = !currentSession?.external?.readOnly && !currentSession?.branchCreationPending;
+    const branchCreationPending = currentSession?.branchCreationPending === true;
+    const canOpenMcpApp = !currentSession?.external?.readOnly && !branchCreationPending;
     const localPlaceholder = isLocalPlaceholderSession(currentSession);
     const activeProductSessionId = useRef(currentSessionId);
     const previousProductSessionId = useRef(currentSessionId);
@@ -306,8 +307,8 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       ? `${currentSession.external.status}:${currentSession.updatedAt}`
       : '';
     const initialSessionRef = useRef(currentSession);
-    const branchCreationPendingRef = useRef(currentSession?.branchCreationPending === true);
-    branchCreationPendingRef.current = currentSession?.branchCreationPending === true;
+    const branchCreationPendingRef = useRef(branchCreationPending);
+    branchCreationPendingRef.current = branchCreationPending;
     const assertSessionMutationAllowed = useCallback(() => {
       if (!engineReadyRef.current) {
         throw Object.assign(new Error(i18nService.t('coworkErrorEngineNotReady')), {
@@ -323,6 +324,8 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     const canonicalSessionKeyRef = useRef(canonicalSessionKey);
     canonicalSessionKeyRef.current = canonicalSessionKey;
     const controllerRef = useRef<ChatController | null>(null);
+    const currentSessionAgentIdRef = useRef(currentSessionAgentId);
+    currentSessionAgentIdRef.current = currentSessionAgentId;
     const chatElementRef = useRef<JustDoChatElement | null>(null);
     const widgetDraftCallback = useRef(onWidgetDraft);
     widgetDraftCallback.current = onWidgetDraft;
@@ -601,8 +604,12 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     const onContextUsageChangeRef = useRef(onContextUsageChange);
     const onProgressCardChangeRef = useRef(onProgressCardChange);
     const onSessionKeyChangeRef = useRef(onSessionKeyChange);
-    const onSideChatResultRef = useRef(onSideChatResult);
-    const onSideChatStreamRef = useRef(onSideChatStream);
+    const onSideChatConnectionChangeRef = useRef(onSideChatConnectionChange);
+    const sideChatConnectionRef = useRef<{
+      client: GatewayClient;
+      generation: number;
+      connection: SessionCompanionConnection;
+    } | null>(null);
     const lastActivityKeyRef = useRef('');
     const lastContextUsageKeyRef = useRef('');
     const lastProgressCardKeyRef = useRef('');
@@ -620,8 +627,44 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
     const promotionSourceByTargetRef = useRef(new Map<string, string>());
     const lastReportedSessionKeyRef = useRef('');
 
-    onSideChatResultRef.current = onSideChatResult;
-    onSideChatStreamRef.current = onSideChatStream;
+    onSideChatConnectionChangeRef.current = onSideChatConnectionChange;
+
+    const publishSideChatConnection = useCallback(() => {
+      const publish = onSideChatConnectionChangeRef.current;
+      if (!publish) return;
+      const controller = controllerRef.current;
+      const state = controller?.state;
+      const client = state?.client;
+      const productSessionId = activeProductSessionId.current;
+      const sessionKey = canonicalSessionKeyRef.current;
+      const previous = sideChatConnectionRef.current;
+      if (!controller || !client || !state.connected || state.localPlaceholder || branchCreationPendingRef.current ||
+          !productSessionId || !sessionKey || state.sessionKey !== sessionKey) {
+        if (previous) {
+          sideChatConnectionRef.current = null;
+          publish(null);
+        }
+        return;
+      }
+
+      const { generation } = client;
+      const agentId = currentSessionAgentIdRef.current?.trim() || undefined;
+      const nativeSessionId = state.currentSessionId;
+      if (previous?.client === client && previous.generation === generation &&
+          previous.connection.agentId === agentId &&
+          previous.connection.productSessionId === productSessionId &&
+          previous.connection.sessionKey === sessionKey &&
+          previous.connection.nativeSessionId === nativeSessionId) return;
+
+      const connection = createSessionCompanionConnection(
+        client,
+        { productSessionId, sessionKey, nativeSessionId, agentId },
+        () => controllerRef.current === controller && controller.state.connected &&
+          controller.state.client === client && client.generation === generation,
+      );
+      sideChatConnectionRef.current = { client, generation, connection };
+      publish(connection);
+    }, []);
 
     useEffect(() => {
       onActivityChangeRef.current = onActivityChange;
@@ -898,15 +941,6 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           }
           return false;
         },
-        sendSideQuestion: async (question, runId) => {
-          assertSessionMutationAllowed();
-          const controller = controllerRef.current;
-          if (!controller) throw new Error('Controller not initialized');
-          if (!controller.state.initialHistoryReady || controller.state.historyReadFailed) {
-            throw new Error(i18nService.t('storageHistoryFailed'));
-          }
-          return controller.sendSideQuestion(question, runId);
-        },
       }),
       [assertSessionMutationAllowed],
     );
@@ -969,6 +1003,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       };
       publishHistoryPresentationRef.current = publishHistoryPresentation;
       const publishActivity = () => {
+        publishSideChatConnection();
         if (summaryResourcesCallback.current) summaryObserver.publish();
         publishHistoryPresentation();
         if (controller.state.sessionKey !== lastReportedSessionKeyRef.current) {
@@ -1033,13 +1068,6 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         }
       });
       const unsubscribeStream = controller.onStream(publishActivity);
-      const unsubscribeSideChat = controller.onSideChatResult(result =>
-        onSideChatResultRef.current?.(result),
-      );
-      const unsubscribeSideChatStream = controller.onSideChatStream(update =>
-        onSideChatStreamRef.current?.(update),
-      );
-
       // Apply any buffered pending user message (set before controller existed)
       if (pendingUserMessageRef.current) {
         debugLog('[JustDoChatWrapper] applying buffered pendingUserMessage on mount');
@@ -1076,8 +1104,6 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         unsubscribeState();
         unsubscribeVoice();
         unsubscribeStream();
-        unsubscribeSideChat();
-        unsubscribeSideChatStream();
         lastActivityKeyRef.current = '';
         lastContextUsageKeyRef.current = '';
         lastProgressCardKeyRef.current = '';
@@ -1093,10 +1119,11 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           // Cleanup errors are non-fatal
         }
         controllerRef.current = null;
+        publishSideChatConnection();
         setController(null);
         connectedRef.current = false;
       };
-    }, [inputAdmissionOwner]);
+    }, [inputAdmissionOwner, publishSideChatConnection]);
 
     const connectController = useCallback((target: ChatController) => {
       if (controllerRef.current !== target || connectedRef.current ||
@@ -1166,6 +1193,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       if (!currentSessionId) {
         if (previousSessionId) controller.mcpApps.invalidate(true);
         setLoadingHistorySessionKey(null);
+        publishSideChatConnection();
         return;
       }
 
@@ -1183,8 +1211,9 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         // Reset the selected history synchronously, including during a reconnect.
         void controller.switchSession(sessionKey, { localPlaceholder, promoteFromSessionKey });
       }
+      publishSideChatConnection();
       publishHistoryPresentationRef.current?.();
-    }, [canonicalSessionKey, currentSessionId, localPlaceholder]);
+    }, [branchCreationPending, canonicalSessionKey, currentSessionId, currentSessionAgentId, localPlaceholder, publishSideChatConnection]);
 
     if (!connectedRef.current && !engineReadiness.ready) {
       return (

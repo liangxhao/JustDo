@@ -1149,10 +1149,6 @@ session key / 物理 session ID 传给聊天 wrapper 的 `revealMessage`。wrapp
 
 ### 附件与临时侧聊
 
-桌面临时侧聊以当前标签的聊天组件作为跟随作用域。等待、直接属性输出和最终侧聊消息
-沿用同一次追底。侧聊宿主显式关联同一运行的单条可见正文与最终展示行，
-实时处理项移除时保留这条正文的可见位置。切换或关闭标签时随该组件卸载。
-
 普通附件、浏览器标注和操作演示先在 Composer 草稿中等待用户发送。录制编辑使用右侧 Tab，带来源会话与序列，切换标签不会改变正文权威；发送后仍由原生历史持久化。录制隐私和内容边界见[操作演示](../features/browser/browser-operation-recording.md)。
 
 拖拽或粘贴本地文件时，Composer 通过 preload 的 `dialog.getPathForFile` 调用 Electron
@@ -1160,7 +1156,10 @@ session key / 物理 session ID 传给聊天 wrapper 的 `revealMessage`。wrapp
 不读取已移除的 `File.path`；只有无磁盘路径的文件才通过 `saveInlineFile` 暂存，避免本地文件
 因被误当作内联数据而受 25 MB 暂存上限限制。
 
-侧边 /btw 聊天各有独立内存 timeline 与 draft，切换会话、关闭标签或应用时丢弃，不写入主 transcript。它的临时性必须与普通任务历史清楚区分。
+桌面侧聊沿用 OpenClaw Control UI 的 `sessions.companion.*`。同一主会话打开同一个标签，
+`state` 读取 Gateway 维护的问答，`ask` 提交本次问题、选区及可选模型。`/btw` 和 `/side`
+从主输入框打开同一个侧聊，提问时使用该侧聊的引用草稿。收起侧栏保留线程，关闭标签需等 `reset` 确认，停止仅取消当前提问。
+原生侧聊使用自己的内存历史，主会话 transcript 仍由普通聊天写入。
 
 协作图基于产品投递元数据，正文按原生 receipt 读取；选择成员复用只读原生详情，不切换主输入收件人。后台任务的展示更新不应抢占用户当前工作区。
 
@@ -1169,8 +1168,8 @@ session key / 物理 session ID 传给聊天 wrapper 的 `revealMessage`。wrapp
 选文引用只在主聊天显式传入 `onMessageQuote` 时启用，来源为助手正文；原生 entry ID 可暂缺。
 引用的 sessionKey/entryId/选区文本进入按 composer key 分隔的 `draftMessageQuotes`，
 属于可删除的待发送草稿，不是 transcript 缓存。点击按钮不发送；侧聊按钮只创建临时侧聊
-并放入引用。用户评论在输入框编辑，主聊正文保留纯引用块，并通过原生格式文本附件发送来源信息，侧聊使用下述
-原生预填格式；成功后只清除本次引用，失败保留。不把旧 entry 解释成当前分支的
+并放入引用。用户评论在输入框编辑，主聊正文保留纯引用块，并通过原生格式文本附件发送来源信息。
+侧聊通过原生 `selectionContext` 传入引用。成功后只清除本次引用，失败保留。不把旧 entry 解释成当前分支的
 导航目标。子任务及协作只读消费者不获得发送回调。
 
 按命令执行的斜杠输入不附加引用，也不消费引用草稿。普通消息中的路径和斜杠文本保留引用。
@@ -1186,8 +1185,6 @@ session key / 物理 session ID 传给聊天 wrapper 的 `revealMessage`。wrapp
 引用发送沿用原生 Control UI 的交互约定，当前产品实现位于
 [`messageQuote.ts`](../../src/renderer/features/cowork/components/composer/draft/messageQuote.ts)：
 
-- 侧聊预填 `Regarding "…": `，
-  折叠空白并将选中文字限制到 300 UTF-16 单元，不发送 sessionKey/entryId JSON。
 - 主聊创建 `selection-comment.txt`，
   含 Selected text、Source session/entry、文本长度及已知 DOM range，通过现有附件桥传递。
   本应用仍使用自己的引用草稿 UI；不引入原生 Control UI 的附件状态缓存。

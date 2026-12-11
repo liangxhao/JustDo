@@ -125,8 +125,7 @@ export function renderMessageQuoteText(source: string, _label: string): string {
   return display;
 }
 
-/** Native Control UI selection-comment.txt payload, delivered through the attachment bridge. */
-export function messageQuoteAttachment(quote: NativeMessageQuote): CoworkAttachmentPayload {
+function formatMessageQuote(quote: NativeMessageQuote): string {
   const source = [
     `Source session: ${quote.sessionKey}`,
     ...(quote.entryId ? [`Source entry: ${quote.entryId}`] : []),
@@ -135,8 +134,18 @@ export function messageQuoteAttachment(quote: NativeMessageQuote): CoworkAttachm
       ? [`DOM text UTF-16 range: [${quote.start}, ${quote.end})`]
       : []),
   ].join('\n');
-  const content = `Selected text:\n${quote.text}\n\n${source}`;
-  const bytes = new TextEncoder().encode(content);
+  return `Selected text:\n${quote.text}\n\n${source}`;
+}
+
+export function companionSelectionContext(quotes: readonly MessageQuote[]): string | undefined {
+  return quotes.map(quote =>
+    quote.kind === MESSAGE_QUOTE_KIND.EXTENSION ? quote.context : formatMessageQuote(quote),
+  ).join('\n\n') || undefined;
+}
+
+/** Native Control UI selection-comment.txt payload, delivered through the attachment bridge. */
+export function messageQuoteAttachment(quote: NativeMessageQuote): CoworkAttachmentPayload {
+  const bytes = new TextEncoder().encode(formatMessageQuote(quote));
   return {
     name: 'selection-comment.txt',
     mimeType: 'text/plain',

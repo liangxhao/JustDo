@@ -17,7 +17,6 @@ import {
   removeRetainedBrowserPanelTabs,
   setRetainedBrowserPanelTabs,
 } from '@/features/browser/browserPanelRetention';
-import type { SideChatMessage } from '@/features/cowork/components/chat/SideChatPanel';
 import type { FilePreview } from '@/features/cowork/components/preview/FilePreviewDrawer';
 import { REVIEW_TAB_ID } from '@/features/cowork/components/review/reviewNavigation';
 import type { Subtask } from '@/features/cowork/components/subagents/subtaskPresentation';
@@ -44,8 +43,6 @@ export interface CoworkTerminalTab {
 
 export interface CoworkSideChatTab {
   id: string;
-  label: string;
-  messages: SideChatMessage[];
   sessionId: string;
 }
 
@@ -481,5 +478,7 @@ export function useSessionDisplayState(
     previousSessionKeysRef.current = nextKeys;
   }, [states]);
 
-  return { sessionKey, state, states, setters, setSessionField, openBrowserTab, promote, trackResourcePreview };
+  return {
+    sessionKey, state, states, setters, setSessionField, openBrowserTab, promote, trackResourcePreview,
+  };
 }

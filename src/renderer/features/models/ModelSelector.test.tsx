@@ -43,6 +43,29 @@ describe('ModelSelector', () => {
     expect(onChange).toHaveBeenCalledWith(replacement);
   });
 
+  test('allows restoring the runtime default when the selected model is absent from the catalog', () => {
+    const onChange = vi.fn();
+    const store = configureStore({ reducer: { model: modelReducer } });
+    render(
+      <Provider store={store}>
+        <ModelSelector
+          value={null}
+          models={[]}
+          onChange={onChange}
+          defaultLabel="Runtime default"
+          emptyLabel="acme/previous"
+        />
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'acme/previous' }));
+    const defaultOption = screen.getByRole('button', { name: 'Runtime default' });
+    expect(defaultOption.getAttribute('aria-current')).toBeNull();
+    fireEvent.click(defaultOption);
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
   test('shows a placeholder for an empty model name instead of a blank button', () => {
     const models = [{ id: 'new', name: 'New model', providerKey: 'builtin_models' }];
     const store = configureStore({ reducer: { model: modelReducer } });

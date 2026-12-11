@@ -15,7 +15,6 @@ import {
   ChatStateListener,
   ChatStreamListener,
   ChatStreamUpdateKind,
-  cloneAssistantTurn,
   collectActiveThinkingText,
   contextUsageSnapshotsEqual,
   debugLog,
@@ -38,10 +37,6 @@ import {
   RewindEditorDraft,
   SessionLiveState,
   SessionSelectionOptions,
-  SideChatResult,
-  SideChatResultListener,
-  SideChatStreamListener,
-  SideChatStreamUpdate,
   summarizeMessagesForDebug,
   SwitchSessionOptions,
   withThinkingContent,
@@ -74,10 +69,6 @@ export type {
   ChatStreamListener,
   ChatStreamUpdateKind,
   RewindEditorDraft,
-  SideChatResult,
-  SideChatResultListener,
-  SideChatStreamListener,
-  SideChatStreamUpdate,
 } from './chat-controller-support';
 /**
  * Chat controller — manages chat state and gateway interaction.
@@ -132,7 +123,6 @@ import {
   type AssistantTurn,
   type AssistantTurnTiming,
   beginAssistantTurn,
-  bindAssistantTurnRunId,
   type ChatTranscriptState,
   createChatTranscriptState,
   type HistorySource,
@@ -275,13 +265,7 @@ export class ChatController {
   readonly state: ChatState;
   private listeners: Set<ChatStateListener> = new Set();
   private streamListeners: Set<ChatStreamListener> = new Set();
-  private sideChatResultListeners: Set<SideChatResultListener> = new Set();
-  private sideChatStreamListeners: Set<SideChatStreamListener> = new Set();
-  private localSideChatRunIds = new Set<string>();
-  private pendingSideChats = new Map<string, { question: string; sessionKey: string }>();
-  private sideChatTranscripts = new Map<string, ChatTranscriptState>();
-  private sideChatAssistantSnapshotRunIds = new Set<string>();
-  private sideChatTombstoneOrder: string[] = [];
+
   private lifecycleEndFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private postFinalHistoryReloadTimer: ReturnType<typeof setTimeout> | null = null;
   private postFinalHistoryRecovery: PostFinalHistoryRecovery | null = null;
@@ -632,84 +616,6 @@ export class ChatController {
   onStream(listener: ChatStreamListener): () => void {
     this.streamListeners.add(listener);
     return () => this.streamListeners.delete(listener);
-  }
-
-  /** Subscribe to ephemeral /btw replies, which never enter the main transcript. */
-  onSideChatResult(listener: SideChatResultListener): () => void {
-    this.sideChatResultListeners.add(listener);
-    return () => this.sideChatResultListeners.delete(listener);
-  }
-
-  /** Subscribe to isolated /btw Thinking, Tool, and Content timeline updates. */
-  onSideChatStream(listener: SideChatStreamListener): () => void {
-    this.sideChatStreamListeners.add(listener);
-    return () => this.sideChatStreamListeners.delete(listener);
-  }
-
-  private publishSideChatStream(
-    runId: string,
-    sessionKey: string,
-    kind: ChatStreamUpdateKind = 'stream',
-    turn: AssistantTurn | null = this.sideChatTranscripts.get(runId)?.activeTurn ?? null,
-  ): void {
-    const update: SideChatStreamUpdate = {
-      runId,
-      sessionKey,
-      turn: turn ? cloneAssistantTurn(turn) : null,
-      kind,
-    };
-    for (const listener of this.sideChatStreamListeners) listener(update);
-  }
-
-  private clearSideChatTranscript(
-    runId: string,
-    sessionKey: string,
-    kind: ChatStreamUpdateKind = 'terminal',
-  ): void {
-    this.sideChatTranscripts.delete(runId);
-    this.sideChatAssistantSnapshotRunIds.delete(runId);
-    this.publishSideChatStream(runId, sessionKey, kind, null);
-  }
-
-  private publishSideChatFailure(runId: string, text = ''): void {
-    const pending = this.pendingSideChats.get(runId);
-    if (!pending) return;
-    this.pendingSideChats.delete(runId);
-    const result: SideChatResult = {
-      runId,
-      sessionKey: pending.sessionKey,
-      question: pending.question,
-      text,
-      isError: true,
-    };
-    for (const listener of this.sideChatResultListeners) listener(result);
-    this.clearSideChatTranscript(runId, pending.sessionKey);
-  }
-
-  private retainSideChatTombstone(runId: string): void {
-    if (!this.sideChatTombstoneOrder.includes(runId)) this.sideChatTombstoneOrder.push(runId);
-    while (this.sideChatTombstoneOrder.length > 256) {
-      const expiredRunId = this.sideChatTombstoneOrder.shift();
-      if (expiredRunId && !this.pendingSideChats.has(expiredRunId)) {
-        this.localSideChatRunIds.delete(expiredRunId);
-      }
-    }
-  }
-
-  private clearSideChatRun(runId: string): void {
-    this.localSideChatRunIds.delete(runId);
-    this.pendingSideChats.delete(runId);
-    this.sideChatTranscripts.delete(runId);
-    this.sideChatAssistantSnapshotRunIds.delete(runId);
-    this.sideChatTombstoneOrder = this.sideChatTombstoneOrder.filter(id => id !== runId);
-  }
-
-  private clearAllSideChatRuns(): void {
-    this.sideChatTombstoneOrder = [];
-    this.pendingSideChats.clear();
-    this.sideChatTranscripts.clear();
-    this.sideChatAssistantSnapshotRunIds.clear();
-    this.localSideChatRunIds.clear();
   }
 
   private notify(): void {
@@ -2654,74 +2560,6 @@ export class ChatController {
 
   // ─── Send Message ─────────────────────────────────────────────────────
 
-  /** Send an isolated OpenClaw /btw turn without touching main chat state. */
-  async sendSideQuestion(question: string, runId: string): Promise<string> {
-    const client = this.state.client;
-    if (!client || !this.state.connected) throw new Error('not connected');
-    if (this.state.historyReadFailed || this.state.historyPreparationPending) {
-      throw new Error(i18nService.t(this.state.historyPreparationPending || this.state.historyPreparationTimedOut
-        ? 'storageHistoryPreparationPending' : 'storageHistoryFailed'));
-    }
-    const normalizedQuestion = question.trim().replace(/\s*[\r\n]+\s*/g, ' ');
-    const proposedRunId = runId.trim();
-    if (!normalizedQuestion) throw new Error('Side chat question is required');
-    if (!proposedRunId) throw new Error('Side chat run id is required');
-
-    const sessionKey = this.state.sessionKey;
-    let trackedRunId = proposedRunId;
-    let terminalAck = false;
-    this.localSideChatRunIds.add(proposedRunId);
-    this.pendingSideChats.set(proposedRunId, { question: normalizedQuestion, sessionKey });
-    const transcript = createChatTranscriptState(sessionKey, this.state.currentSessionId);
-    beginAssistantTurn(
-      transcript,
-      {
-        runId: proposedRunId,
-        sessionId: this.state.currentSessionId,
-        startedAt: Date.now(),
-      },
-      this.transcriptDependencies,
-    );
-    this.sideChatTranscripts.set(proposedRunId, transcript);
-    try {
-      const ack = await client.request<{ runId?: string; status?: string }>('chat.send', {
-        sessionKey,
-        ...(this.state.currentSessionId ? { sessionId: this.state.currentSessionId } : {}),
-        message: `/btw ${normalizedQuestion}`,
-        deliver: false,
-        justdoUserInitiated: true,
-        idempotencyKey: proposedRunId,
-      });
-      const acceptedRunId = readNonBlankString(ack?.runId) ?? proposedRunId;
-      if (acceptedRunId !== proposedRunId) {
-        const pending = this.pendingSideChats.get(proposedRunId);
-        const sideTranscript = this.sideChatTranscripts.get(proposedRunId);
-        const hadAssistantSnapshot = this.sideChatAssistantSnapshotRunIds.has(proposedRunId);
-        this.clearSideChatRun(proposedRunId);
-        this.localSideChatRunIds.add(acceptedRunId);
-        if (pending) this.pendingSideChats.set(acceptedRunId, pending);
-        if (sideTranscript) {
-          bindAssistantTurnRunId(sideTranscript, proposedRunId, acceptedRunId);
-          this.sideChatTranscripts.set(acceptedRunId, sideTranscript);
-        }
-        if (hadAssistantSnapshot) this.sideChatAssistantSnapshotRunIds.add(acceptedRunId);
-        trackedRunId = acceptedRunId;
-      }
-      if (ack?.status === 'error' || ack?.status === 'timeout') {
-        terminalAck = true;
-        this.clearSideChatRun(acceptedRunId);
-        throw new Error(`Side chat ${ack.status}`);
-      }
-      return acceptedRunId;
-    } catch (error) {
-      this.pendingSideChats.delete(trackedRunId);
-      this.sideChatTranscripts.delete(trackedRunId);
-      this.sideChatAssistantSnapshotRunIds.delete(trackedRunId);
-      if (!terminalAck) this.retainSideChatTombstone(trackedRunId);
-      throw error;
-    }
-  }
-
   async queueMessage(
     message: string,
     attachments: CoworkAttachmentPayload[] = [],
@@ -3554,16 +3392,7 @@ export class ChatController {
       transcriptDependencies: { get: () => this.transcriptDependencies },
       handleAborted: { get: () => this.handleAborted.bind(this) },
       isSelectedSession: { get: () => this.isSelectedSession.bind(this) },
-      localSideChatRunIds: { get: () => this.localSideChatRunIds },
-      pendingSideChats: { get: () => this.pendingSideChats },
-      sideChatResultListeners: { get: () => this.sideChatResultListeners },
-      clearSideChatTranscript: { get: () => this.clearSideChatTranscript.bind(this) },
       handleProgressCardChanged: { get: () => this.handleProgressCardChanged.bind(this) },
-      sideChatTranscripts: { get: () => this.sideChatTranscripts },
-      sideChatAssistantSnapshotRunIds: { get: () => this.sideChatAssistantSnapshotRunIds },
-      publishSideChatStream: { get: () => this.publishSideChatStream.bind(this) },
-      publishSideChatFailure: { get: () => this.publishSideChatFailure.bind(this) },
-      retainSideChatTombstone: { get: () => this.retainSideChatTombstone.bind(this) },
       ensureTranscriptSessionIdentity: {
         get: () => this.ensureTranscriptSessionIdentity.bind(this),
       },
@@ -3808,13 +3637,9 @@ export class ChatController {
       initializeConnectedSession: { get: () => this.initializeConnectedSession.bind(this) },
       settledCompactionEventIds: { get: () => this.settledCompactionEventIds },
       localCompactionStatusBySession: { get: () => this.localCompactionStatusBySession },
-      clearAllSideChatRuns: { get: () => this.clearAllSideChatRuns.bind(this) },
       historyReloadRequested: { get: () => this.historyReloadRequested },
       immediateHistoryReloadRequested: { get: () => this.immediateHistoryReloadRequested },
       isGatewayMethodAdvertised: { get: () => this.isGatewayMethodAdvertised.bind(this) },
-      pendingSideChats: { get: () => this.pendingSideChats },
-      publishSideChatFailure: { get: () => this.publishSideChatFailure.bind(this) },
-      retainSideChatTombstone: { get: () => this.retainSideChatTombstone.bind(this) },
     });
 
   // Resolve dependencies at call time so cancellation, session changes, and teardown stay authoritative.

@@ -13,39 +13,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test('keeps a side run isolated after switching away from its session', async () => {
-  const sessionA = 'agent:main:justdo:session-a';
-  const sessionB = 'agent:main:justdo:session-b';
-  const controller = new ChatController();
-  controller.state.client = {
-    request: vi.fn().mockResolvedValue({ runId: 'btw-run-1', status: 'accepted' }),
-  } as never;
-  controller.state.connected = true;
-  controller.state.sessionKey = sessionA;
-  await controller.sendSideQuestion('what changed?', 'btw-run-1');
-  controller.state.connected = false;
-
-  await controller.switchSession(sessionB);
-  (
-    controller as unknown as {
-      handleEvent(event: { event: string; payload: unknown }): void;
-    }
-  ).handleEvent({
-    event: 'agent',
-    payload: {
-      session: sessionA,
-      runId: 'btw-run-1',
-      seq: 1,
-      stream: 'assistant',
-      data: { text: 'late background side answer' },
-    },
-  });
-  await controller.switchSession(sessionA);
-
-  expect(controller.state.chatMessages).toEqual([]);
-  expect(controller.state.transcript.activeTurn).toBeNull();
-});
-
 test('keeps an unsuccessful session operation in its background session', async () => {
   const controller = new ChatController();
   const originalSession = 'agent:main:justdo:session-1';

@@ -160,13 +160,9 @@ export interface ChatControllerSessionContext {
   }) => Promise<void>;
   readonly settledCompactionEventIds: Set<string>;
   readonly localCompactionStatusBySession: Map<string, LocalCompactionStatus>;
-  readonly clearAllSideChatRuns: () => void;
   readonly historyReloadRequested: Set<string>;
   readonly immediateHistoryReloadRequested: Set<string>;
   readonly isGatewayMethodAdvertised: (method: string) => boolean;
-  readonly pendingSideChats: Map<string, { question: string; sessionKey: string }>;
-  readonly publishSideChatFailure: (runId: string, text?: string) => void;
-  readonly retainSideChatTombstone: (runId: string) => void;
 }
 
 export function cacheSessionMessages(
@@ -974,7 +970,6 @@ export function disconnect(this: ChatControllerSessionContext): void {
   this.terminalLifecycleSeen = false;
   this.suspendedRunId = null;
   this.pendingAnnounceEvents.clear();
-  this.clearAllSideChatRuns();
   this.observedSessionMessageSeqBySession.clear();
   this.historyReloadRequested.clear();
   this.immediateHistoryReloadRequested.clear();
@@ -1038,10 +1033,6 @@ export function handleClose(this: ChatControllerSessionContext): void {
   if (!this.state.chatSending && this.state.runActivity?.yielded) this.clearRunActivity();
   for (const cached of this.liveStateBySession.values()) {
     if (!cached.chatSending && cached.runActivity?.yielded) cached.runActivity = null;
-  }
-  for (const runId of this.pendingSideChats.keys()) {
-    this.publishSideChatFailure(runId);
-    this.retainSideChatTombstone(runId);
   }
   // Progress observed on the lost transport is no longer an active fact.
   // Fresh native events/history can restore it; an unobserved failure must

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { Provider } from 'react-redux';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { addDraftMessageQuote } from '@/features/cowork/coworkSlice';
 import { setAvailableModels, setSelectedModel } from '@/features/models/modelSlice';
 import { configService } from '@/services/config';
 import { i18nService } from '@/services/i18n';
@@ -54,6 +55,7 @@ function modelSendFixture() {
       getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
       onSessionGoalChanged: () => () => {}, onGoalExecutionChanged: () => () => {},
     },
+    slashCommands: { list: vi.fn().mockResolvedValue({ success: true, commands: [] }) },
     localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
     localSpeechModels: { onChanged: () => () => {} },
     openclaw: { models: {
@@ -177,6 +179,81 @@ test('allows an external-only side chat to send with the model picker hidden', a
   await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
   expect(onSubmit.mock.calls[0][0]).toBe('Follow up on the subtask');
   expect(fixture.patchSessionModel).not.toHaveBeenCalled();
+});
+
+test('sends a temporary side question with an empty catalog while the main model change is pending', async () => {
+  const fixture = modelSendFixture();
+  const sessionId = 'temporary-side-model';
+  const onSubmit = vi.fn(() => true);
+  const view = render(<Provider store={store}>
+    <CoworkPromptInput size="large" sessionId={sessionId} sessionModelRef="acme/current"
+      modelAgentId="main" showModelSelector onSubmit={vi.fn()} />
+  </Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+  fireEvent.click(await screen.findByText('Next'));
+  await waitFor(() => expect(fixture.patchSessionModel).toHaveBeenCalledOnce());
+  act(() => { store.dispatch(setAvailableModels([])); });
+
+  view.rerender(<Provider store={store}>
+    <CoworkPromptInput key="temporary" mode="temporary-side-chat" sessionId={sessionId}
+      modelAgentId="main" onSubmit={onSubmit} />
+  </Provider>);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Continue the side conversation' } });
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: i18nService.t('coworkSendMessage') });
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  await act(async () => { fixture.finishPatch({ success: true, modelRef: 'acme/next' }); });
+});
+
+test('uses the native side chat model and sends selected text separately from the question', async () => {
+  const fixture = modelSendFixture();
+  const draftKey = 'side-chat:native-controls';
+  const question = 'How does this work?\n\nPlease show an example.';
+  store.dispatch(addDraftMessageQuote({
+    draftKey,
+    quote: { id: 'quote', sessionKey: 'native', entryId: 'answer', text: 'Selected source text' },
+  }));
+  const onSubmit = vi.fn(() => true);
+  const onChange = vi.fn();
+  render(<Provider store={store}>
+    <CoworkPromptInput size="large" mode="temporary-side-chat" sessionId="native-controls"
+      modelAgentId="main" draftKeyOverride={draftKey} showModelSelector
+      companionModel={{ defaultModel: 'acme/current', onChange }} onSubmit={onSubmit} />
+  </Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+  fireEvent.click(await screen.findByText('Next'));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith('acme/next');
+  expect(fixture.patchSessionModel).not.toHaveBeenCalled();
+  expect(fixture.setDefaultModel).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: question } });
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+    question, undefined, undefined, false, undefined,
+    expect.objectContaining({ selectionContext: expect.stringContaining('Selected source text') }),
+  ));
+  expect(store.getState().cowork.draftMessageQuotes[draftKey]).toEqual([]);
+});
+
+test('routes a side-chat slash command while a main reply is active', async () => {
+  modelSendFixture();
+  store.dispatch(setAvailableModels([]));
+  const onSideChatCommand = vi.fn(() => true);
+  const onSubmit = vi.fn();
+  render(<Provider store={store}>
+    <CoworkPromptInput sessionId="side-chat-command" isStreaming
+      onSubmit={onSubmit} onSideChatCommand={onSideChatCommand} />
+  </Provider>);
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '/side: What changed?' } });
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+
+  await waitFor(() => expect(onSideChatCommand).toHaveBeenCalledExactlyOnceWith('What changed?'));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '');
 });
 
 test.each(['send', 'queue', 'rejected', 'unconfirmed', 'navigate', 'return', 'disabled'] as const)(

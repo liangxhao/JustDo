@@ -15,10 +15,8 @@ import type { GatewayEventFrame } from '@/libs/openclaw-chat/gateway/client';
 import type { ActiveToolHistoryOptions } from '@/libs/openclaw-chat/gateway/history/chat-controller-history';
 import { isTruncatedHistoryMessage } from '@/libs/openclaw-chat/gateway/history/chat-history-protocol';
 import {
-  type AssistantTurn,
   type AssistantTurnTiming,
   beginAssistantTurn,
-  type ChatTranscriptState,
   isTerminalRun,
   normalizeTranscriptSessionKey,
   type TranscriptReducerDependencies,
@@ -40,7 +38,6 @@ import { isNativeToolResultMessage, readToolName, unwrapToolMessage } from '@/li
 import {
   readPreambleText,
   readToolProgressText,
-  reduceAgentEvent,
   reduceChatEvent,
 } from '@/libs/openclaw-chat/model/turn/agent-event-reducer';
 import {
@@ -76,7 +73,6 @@ import {
   debugLog,
   DEFERRED_HISTORY_RELOAD_DELAY_MS,
   extractSnapshotText,
-  hasStableProgressOwner,
   isChatTextRetraction,
   isDormantAnnounceControlEvent,
   isDormantAnnounceRun,
@@ -99,15 +95,13 @@ import {
   readStringList,
   resolveInterruptedTurnMessage,
   SessionLiveState,
-  SideChatResult,
-  SideChatResultListener,
   SILENT_REPLY_PATTERN,
   summarizeHistoryForDebug,
   summarizeMessageForDebug,
   withThinkingContent,
 } from '../chat-controller-support';
 import { recoverQueuedInputsFromMessages } from '../input/chat-queued-input';
-import { hasSelectedAssistantTextSource, recoverAssistantText } from './assistant-text-recovery';
+import { hasSelectedAssistantTextSource } from './assistant-text-recovery';
 import { findPersistedChatFinal } from './chat-final-source';
 
 export interface DeferredHistoryReload {
@@ -166,25 +160,7 @@ export interface ChatControllerRecoveryContext {
   readonly transcriptDependencies: TranscriptReducerDependencies;
   readonly handleAborted: (payload: NormalizedChatEvent) => void;
   readonly isSelectedSession: (sessionKey: string) => boolean;
-  readonly localSideChatRunIds: Set<string>;
-  readonly pendingSideChats: Map<string, { question: string; sessionKey: string }>;
-  readonly sideChatResultListeners: Set<SideChatResultListener>;
-  readonly clearSideChatTranscript: (
-    runId: string,
-    sessionKey: string,
-    kind?: ChatStreamUpdateKind,
-  ) => void;
   readonly handleProgressCardChanged: (payload: unknown) => void;
-  readonly sideChatTranscripts: Map<string, ChatTranscriptState>;
-  readonly sideChatAssistantSnapshotRunIds: Set<string>;
-  readonly publishSideChatStream: (
-    runId: string,
-    sessionKey: string,
-    kind?: ChatStreamUpdateKind,
-    turn?: AssistantTurn | null,
-  ) => void;
-  readonly publishSideChatFailure: (runId: string, text?: string) => void;
-  readonly retainSideChatTombstone: (runId: string) => void;
   readonly ensureTranscriptSessionIdentity: () => void;
   readonly applyBackgroundChatEvent: (
     payload: NormalizedChatEvent,
@@ -945,36 +921,6 @@ export function handleTimelineEvent(
   event: GatewayEventFrame,
 ): void {
   if (event.event === 'tick') return;
-  if (event.event === 'chat.side_result') {
-    const payload = asRecord(event.payload);
-    const runId = readNonBlankString(payload?.runId);
-    const sessionKey = readNonBlankString(payload?.sessionKey);
-    const question = readNonBlankString(payload?.question);
-    const text = readNonBlankString(payload?.text);
-    if (
-      payload?.kind !== 'btw' ||
-      !runId ||
-      !sessionKey ||
-      !question ||
-      !text ||
-      !this.localSideChatRunIds.has(runId) ||
-      !this.pendingSideChats.has(runId) ||
-      !this.isSelectedSession(sessionKey)
-    ) {
-      return;
-    }
-    const result: SideChatResult = {
-      runId,
-      sessionKey,
-      question,
-      text,
-      isError: payload.isError === true,
-    };
-    for (const listener of this.sideChatResultListeners) listener(result);
-    this.pendingSideChats.delete(runId);
-    this.clearSideChatTranscript(runId, sessionKey);
-    return;
-  }
   if (event.event === 'progressCard.changed') {
     this.handleProgressCardChanged(event.payload);
     return;
@@ -982,44 +928,6 @@ export function handleTimelineEvent(
   if (event.event === 'chat') {
     const normalizedPayload = normalizeChatEvent({ payload: event.payload, frameSeq: event.seq });
     if (normalizedPayload) {
-      if (normalizedPayload.runId && this.localSideChatRunIds.has(normalizedPayload.runId)) {
-        const pending = this.pendingSideChats.get(normalizedPayload.runId);
-        const transcript = this.sideChatTranscripts.get(normalizedPayload.runId);
-        if (
-          normalizedPayload.state === 'delta' &&
-          !isChatTextRetraction(normalizedPayload) &&
-          this.sideChatAssistantSnapshotRunIds.has(normalizedPayload.runId)
-        ) {
-          return;
-        }
-        if (pending && transcript) {
-          const reduceResult = reduceChatEvent(
-            transcript,
-            normalizedPayload,
-            this.transcriptDependencies,
-          );
-          if (reduceResult === 'applied') {
-            this.publishSideChatStream(
-              normalizedPayload.runId,
-              pending.sessionKey,
-              normalizedPayload.state === 'delta' ? 'stream' : 'terminal',
-            );
-          }
-        }
-        if (
-          normalizedPayload.state === 'final' ||
-          normalizedPayload.state === 'aborted' ||
-          normalizedPayload.state === 'error'
-        ) {
-          this.publishSideChatFailure(
-            normalizedPayload.runId,
-            normalizedPayload.errorMessage ?? '',
-          );
-          this.pendingSideChats.delete(normalizedPayload.runId);
-          this.retainSideChatTombstone(normalizedPayload.runId);
-        }
-        return;
-      }
       let payload = normalizedPayload;
       const failedErrorMessage =
         normalizedPayload.state === 'error'
@@ -1188,72 +1096,6 @@ export function handleTimelineEvent(
     // A provider attempt can end while its native run continues with a retry.
     if (stream === 'lifecycle' && (data.phase === 'end' || data.phase === 'error') &&
         data.executionSettled !== true) return;
-    if (normalized.event.runId && this.localSideChatRunIds.has(normalized.event.runId)) {
-      const pending = this.pendingSideChats.get(normalized.event.runId);
-      const transcript = this.sideChatTranscripts.get(normalized.event.runId);
-      if (pending && transcript) {
-        const reduceResult = reduceAgentEvent(
-          transcript,
-          normalized.event,
-          this.transcriptDependencies,
-          {
-            allowSequenceBackfill:
-              normalized.event.deliveryEvent === 'session.tool' ||
-              hasStableProgressOwner(normalized.event),
-          },
-        );
-        if (reduceResult === 'needs-text-snapshot') {
-          const client = this.state.client;
-          const sideRunId = normalized.event.runId;
-          void recoverAssistantText({
-            transcript,
-            client,
-            dependencies: this.transcriptDependencies,
-            isCurrent: () =>
-              this.state.client === client &&
-              this.sideChatTranscripts.get(sideRunId) === transcript &&
-              this.pendingSideChats.get(sideRunId) === pending,
-            notify: () => {
-              if (transcript.activeTurn?.assistantTextSourceSelected) {
-                this.sideChatAssistantSnapshotRunIds.add(sideRunId);
-              }
-              this.publishSideChatStream(sideRunId, pending.sessionKey, 'terminal');
-            },
-          });
-          this.publishSideChatStream(sideRunId, pending.sessionKey, 'stream');
-          return;
-        }
-        if (reduceResult === 'applied') {
-          if (normalized.event.stream === 'assistant') {
-            const observation = readTerminalGuardObservation(normalized.event.data);
-            if (observation?.action === 'rollback') {
-              this.sideChatAssistantSnapshotRunIds.delete(normalized.event.runId);
-            } else if (
-              hasSelectedAssistantTextSource(
-                transcript.activeTurn,
-                normalized.event.data,
-                assistantEventText(normalized.event.data),
-              )
-            ) {
-              this.sideChatAssistantSnapshotRunIds.add(normalized.event.runId);
-            }
-          }
-          const phase = normalized.event.data.phase;
-          const terminal =
-            normalized.event.stream === 'lifecycle' && (phase === 'end' || phase === 'error');
-          const toolPartial =
-            normalized.event.stream === 'tool' &&
-            normalized.event.data.partialResult !== undefined &&
-            !terminal;
-          this.publishSideChatStream(
-            normalized.event.runId,
-            pending.sessionKey,
-            terminal ? 'terminal' : toolPartial ? 'tool-partial' : 'stream',
-          );
-        }
-      }
-      return;
-    }
     const cachedEventSession = this.findLiveSessionState(
       normalized.event.sessionKey,
       normalized.event.sessionId,

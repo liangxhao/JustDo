@@ -139,25 +139,6 @@ export type ChatStreamUpdateKind = 'stream' | 'tool-partial' | 'terminal';
 
 export type ChatStreamListener = (kind: ChatStreamUpdateKind) => void;
 
-export interface SideChatResult {
-  runId: string;
-  sessionKey: string;
-  question: string;
-  text: string;
-  isError: boolean;
-}
-
-export type SideChatResultListener = (result: SideChatResult) => void;
-
-export interface SideChatStreamUpdate {
-  runId: string;
-  sessionKey: string;
-  turn: AssistantTurn | null;
-  kind: ChatStreamUpdateKind;
-}
-
-export type SideChatStreamListener = (update: SideChatStreamUpdate) => void;
-
 export interface ChatControllerOptions {
   /** Subagent transcripts are expected to contain their originating user/task turn. */
   expectInitialHistory?: boolean;
