@@ -114,12 +114,12 @@ try {
   const policyContext = { ...context, runId: 'run', toolCallId: 'call' };
   const invalid = { ...input, arguments: { value: 1 } };
   assert.equal(
-    policy.evaluate({ toolName: tool.name, params: invalid }, policyContext).allow,
+    (await policy.evaluate({ toolName: tool.name, params: invalid }, policyContext)).allow,
     false,
   );
   await assert.rejects(tool.execute('call', invalid), /arguments/);
   await assert.rejects(tool.execute('call', input), /approval/);
-  const approval = policy.evaluate({ toolName: tool.name, params: input }, policyContext);
+  const approval = await policy.evaluate({ toolName: tool.name, params: input }, policyContext);
   assert.deepEqual(approval.requireApproval.allowedDecisions, ['allow-once', 'deny']);
   approval.requireApproval.onResolution('allow-once');
   const result = await tool.execute('call', input);

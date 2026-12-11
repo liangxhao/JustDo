@@ -875,7 +875,11 @@ CLI `exec`、入站 ACP 和已实现的 app-server 子集共用 Main 原生准�
 
 ### 已结算执行的长回复恢复
 
-原生整轮终态可先携带有界的最终正文快照。只有该 producer 快照表明可能被截断时，才尝试补齐：普通 `agent` 路径读取同一 final RPC；纯图 `chat.send` 路径通过当前认证 Gateway 的完整历史读取补齐，不直接打开 transcript。读取前后保持原运行、key、SID、revision、客户端与代次一致，只接受唯一精确 run stamp 的真实 `final_answer`，同一消息多个文本 block 合并，且按同一原生裁剪规则投影后必须与终态快照完全一致。
+原生整轮终态的最终正文快照可能被截断。普通 `agent` 路径可使用同次发送的 final RPC，
+也可通过当前认证 Gateway 的 `agent.wait` 获取该运行经历史权限校验的完整输出。
+补齐时核对原运行、key、SID、revision、所用客户端与连接代次，且正文按原生裁剪规则投影后
+必须与终态快照一致。纯图 `chat.send` 路径通过认证 Gateway 的完整历史补齐，只接受唯一精确
+run stamp 的 `final_answer`，并合并同一消息的多个文本 block。
 
 不选取“最新回复”，不使用 commentary 或混合 run stamp，不保留 Main 正文缓存。缺少唯一完整最终消息、身份变化、读失败或不匹配时只报告输出无法完整恢复；已经证明的执行结算仍保留，不改写成执行失败，也不再次发送模型请求。
 

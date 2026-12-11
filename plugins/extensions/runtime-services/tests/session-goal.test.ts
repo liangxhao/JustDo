@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 
-const sdk = vi.hoisted(() => ({ patchSessionEntry: vi.fn() }));
+const sdk = vi.hoisted(() => ({ prepareSessionEntryPatch: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => sdk);
 
 import { EXTERNAL_SESSION_GOAL_METHOD, SESSION_GOAL_REJECTED } from '../contracts/session-goal';
@@ -28,11 +28,13 @@ function fixture() {
     },
   };
   const state: { entry: Omit<typeof entry, 'goal'> & { goal?: typeof entry.goal } } = { entry };
-  sdk.patchSessionEntry.mockReset().mockImplementation(({ agentId, sessionKey, assertCommitAllowed, update }) => {
+  sdk.prepareSessionEntryPatch.mockReset().mockImplementation(async ({ agentId, sessionKey, authority, prepare }) => {
     expect(agentId).toBe('main');
     expect(sessionKey).toBe(identity.sessionKey);
-    const patch = update(state.entry);
-    assertCommitAllowed();
+    expect(authority.kind).toBe('host');
+    authority.assertCurrent();
+    const patch = await prepare(state.entry);
+    authority.assertCurrent();
     if (patch !== null) state.entry = { ...state.entry, ...patch };
     return state.entry;
   });
@@ -67,8 +69,8 @@ test('replaces a Goal in one native commit with a fresh baseline and its existin
 
   const respond = await send({ action: 'set', objective: '  Current objective  ' });
 
-  expect(sdk.patchSessionEntry).toHaveBeenCalledOnce();
-  expect(sdk.patchSessionEntry).toHaveBeenCalledWith(expect.objectContaining({ preserveActivity: true, requireWriteSuccess: true }));
+  expect(sdk.prepareSessionEntryPatch).toHaveBeenCalledOnce();
+  expect(sdk.prepareSessionEntryPatch).toHaveBeenCalledWith(expect.objectContaining({ preserveActivity: true, requireWriteSuccess: true }));
   expect(state.entry).toMatchObject({
     displayName: 'Conversation', updatedAt: 300,
     goal: {
@@ -107,7 +109,7 @@ test('clear returns the actual disappearance and reports no change for an absent
 test('the native patch rejects a stale lifecycle and checks backend authority at the commit', async () => {
   const { state, send } = fixture();
   const previous = state.entry.goal;
-  const authority = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+  const authority = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);
 
   const stale = await send({ action: 'clear', lifecycleRevision: 'old-revision' });
   const revoked = await send({ action: 'clear' }, { hasCurrentClientAuthority: authority });
@@ -147,8 +149,8 @@ test('a mutation limited to a running turn cannot replace a Goal completed after
 
 test('keeps a failed native write response unknown when the commit cannot be proved', async () => {
   const { send } = fixture();
-  sdk.patchSessionEntry.mockImplementationOnce(({ update }) => {
-    update({ sessionId: identity.sessionId, lifecycleRevision: identity.lifecycleRevision });
+  sdk.prepareSessionEntryPatch.mockImplementationOnce(({ prepare }) => {
+    prepare({ sessionId: identity.sessionId, lifecycleRevision: identity.lifecycleRevision });
     throw new Error('Native writer was lost.');
   });
 

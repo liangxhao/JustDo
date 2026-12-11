@@ -12,6 +12,7 @@ import { isKnownAutomaticRetryFailureCopy } from '../../../shared/openclaw/autom
 import { toOpenClawSessionPermissionMode } from '../../../shared/security/approvals';
 import type { CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine/cowork/coworkEngineRouter';
+import { isRecord } from '../../engine/gateway/helpers';
 import { prepareNativeSendBinding } from '../../engine/gateway/nativeSendAdmission';
 import type { GatewayClientLike, GatewayEventFrame } from '../../engine/gateway/types';
 import type { AutomaticErrorRetryBinding, AutomaticErrorRetrySettledReceipt } from '../../engine/openclaw/automaticErrorRetry/coordinator';
@@ -58,6 +59,21 @@ interface NativeSessionIdentity {
   goal?: SessionGoal;
 }
 
+type NativeReplyPayload = {
+  text?: string;
+  mediaUrl?: string;
+  mediaUrls?: string[];
+};
+
+interface RecoveredReply {
+  payloads: NativeReplyPayload[];
+  isCurrent: () => boolean;
+}
+
+interface WaitReply extends RecoveredReply {
+  assertCurrentIdentity: (signal: AbortSignal) => Promise<void>;
+}
+
 interface NativeResult {
   runId?: string;
   status: string;
@@ -68,13 +84,14 @@ interface NativeResult {
       yielded?: boolean;
       terminalReply?: { disposition?: string; text?: string };
     };
-    payloads?: Array<{ text?: string; mediaUrl?: string; mediaUrls?: string[] }>;
+    payloads?: NativeReplyPayload[];
   };
 }
 
 interface SettledResult extends NativeResult {
   terminalReplyText?: string;
   retryReceipt?: AutomaticErrorRetrySettledReceipt;
+  waitReply?: WaitReply;
 }
 
 interface NativeReceipt {
@@ -87,6 +104,7 @@ interface NativeReceipt {
   stopReason?: string;
   timeoutPhase?: string;
   terminalReply?: { disposition?: string; text?: string };
+  payloads?: unknown;
 }
 
 interface RetryAttemptContext {
@@ -150,6 +168,48 @@ const projectTerminalReplyText = (value: string): string => {
   if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
   return `${text.slice(0, end).trimEnd()}…`;
 };
+
+const isOptionalString = (value: unknown): value is string | undefined =>
+  value === undefined || typeof value === 'string';
+
+const isOptionalStringArray = (value: unknown): value is string[] | undefined =>
+  value === undefined || (Array.isArray(value) && value.every(part => typeof part === 'string'));
+
+function readCompleteReplyPayloads(value: unknown, preview: string): NativeReplyPayload[] | undefined {
+  if (!Array.isArray(value)) return;
+  const payloads: NativeReplyPayload[] = [];
+  const textParts: string[] = [];
+  let textLength = 0;
+  for (const entry of value) {
+    if (!isRecord(entry)) return;
+    const { text, mediaUrl, mediaUrls } = entry;
+    if (!isOptionalString(text) || !isOptionalString(mediaUrl) || !isOptionalStringArray(mediaUrls)) return;
+    if (text) {
+      textLength += text.length + (textParts.length ? 1 : 0);
+      if (textLength > MAX_OUTPUT_CHARS) return;
+      textParts.push(text);
+    }
+    if (text || mediaUrl || mediaUrls?.length) payloads.push({ text, mediaUrl, mediaUrls });
+  }
+  if (projectTerminalReplyText(textParts.join('\n')) === preview) return payloads;
+}
+
+const isSuccessfulWaitReceipt = (receipt: NativeReceipt, runId: string): boolean =>
+  receipt.runId === runId && receipt.status === 'ok' && Number.isFinite(receipt.endedAt) &&
+  !receipt.pendingError && !receipt.yielded && !receipt.error && !receipt.timeoutPhase &&
+  receipt.stopReason !== 'aborted' && !isReceiptOperatorStop(receipt);
+
+function readWaitReplyPayloads(
+  receipt: NativeReceipt,
+  expectedPreview?: string,
+): NativeReplyPayload[] | undefined {
+  const reply = receipt.terminalReply;
+  if (
+    reply?.disposition !== 'visible' || typeof reply.text !== 'string' || !reply.text.endsWith('…') ||
+    (expectedPreview !== undefined && reply.text !== expectedPreview)
+  ) return;
+  return readCompleteReplyPayloads(receipt.payloads, reply.text);
+}
 
 const textResult = (result: NativeResult): string =>
   (result.result?.payloads ?? [])
@@ -239,7 +299,13 @@ export function createExternalAgentExecution(
       throw new Error('The native media connection could not be pinned.');
     let resolveMediaRun: ((value: string | undefined) => void) | undefined;
     const mediaRunReady = mediaOnly ? new Promise<string | undefined>(resolve => { resolveMediaRun = resolve; }) : undefined;
-    const describe = async (current: GatewayClientLike, goalCheck = false): Promise<NativeSessionIdentity> => {
+    const describe = async (
+      current: GatewayClientLike,
+      goalCheck = false,
+      requireCanonicalKey = false,
+      signal?: AbortSignal,
+    ): Promise<NativeSessionIdentity> => {
+      const requestOptions: [options?: { signal: AbortSignal }] = signal ? [{ signal }] : [];
       const result = await current.request<{
         session?: {
           key?: string;
@@ -255,11 +321,12 @@ export function createExternalAgentExecution(
           inheritedToolDeny?: unknown;
           toolsAllow?: unknown;
         };
-      }>('sessions.describe', { key });
+      }>('sessions.describe', { key }, ...requestOptions);
       const described = result.session;
       if (
         runtime.getGatewayClient() !== current ||
-        ((mediaOnly || retry || onAttemptSettled) && (deps.getRuntime() !== runtime || described?.key !== key)) ||
+        ((requireCanonicalKey || mediaOnly || retry || onAttemptSettled) &&
+          (deps.getRuntime() !== runtime || described?.key !== key)) ||
         (mediaOnly && !mediaConnection?.isCurrent()) ||
         (retry && (described?.spawnedBy || described?.subagentRole || described?.acp ||
           described?.inheritedToolAllow || described?.inheritedToolDeny || described?.toolsAllow)) ||
@@ -306,13 +373,30 @@ export function createExternalAgentExecution(
       client,
       ...(mediaRunReady ? { runIdReady: mediaRunReady } : {}),
     };
-    const assertIdentity = async (current: GatewayClientLike): Promise<NativeSessionIdentity> => {
-      const next = await describe(current);
+    const assertIdentity = async (
+      current: GatewayClientLike,
+      requireCanonicalKey = false,
+      signal?: AbortSignal,
+    ): Promise<NativeSessionIdentity> => {
+      const next = await describe(current, false, requireCanonicalKey, signal);
       if (next.lifecycleRevision !== identity.lifecycleRevision)
         throw new NativeIdentityChangedError(
           'The native conversation incarnation changed during execution.',
         );
       return next;
+    };
+    const captureReplyAuthority = (current: GatewayClientLike) => {
+      const generation = runtime.getGatewayClientGeneration();
+      const isCurrent = () => deps.getRuntime() === runtime && runtime.getGatewayClient() === current &&
+        runtime.getGatewayClientGeneration() === generation;
+      const assertCurrentIdentity = async (signal: AbortSignal) => {
+        signal.throwIfAborted();
+        if (!isCurrent()) throw new NativeIdentityChangedError('The native reply connection changed.');
+        await assertIdentity(current, true, signal);
+        signal.throwIfAborted();
+        if (!isCurrent()) throw new NativeIdentityChangedError('The native reply connection changed.');
+      };
+      return { generation, isCurrent, assertCurrentIdentity };
     };
     const assertRetryHead = async (predecessorRunId: string): Promise<void> => {
       assertStorageExecutionAdmission();
@@ -360,6 +444,7 @@ export function createExternalAgentExecution(
     let timingId: string | undefined;
     let nativeOutcome: ExternalAgentExecutionOutcome | undefined;
     let finalResponse: Promise<NativeResult> | undefined;
+    let finalResponseAuthority: ReturnType<typeof captureReplyAuthority> | undefined;
     let finalResponsePending = false;
     let finalWaitController: AbortController | undefined;
     const subscription = { key, subscriptionId: `external-agent:${runId}` };
@@ -372,6 +457,7 @@ export function createExternalAgentExecution(
       await current.request('sessions.messages.subscribe', subscription);
     };
     const abort = (): void => {
+      if (settled) return;
       // Exact run cancellation is safe even when its ACK cannot prove settlement.
       void runtime
         .getGatewayClient()
@@ -529,7 +615,7 @@ export function createExternalAgentExecution(
       )) progress.settleDeferred(true);
       progress.enqueue(event, client, deferFailureCopy);
     };
-    const receiptResult = (receipt: NativeReceipt): SettledResult => ({
+    const receiptResult = (receipt: NativeReceipt, waitReply?: WaitReply): SettledResult => ({
       status:
         receipt.stopReason === 'aborted' || isReceiptOperatorStop(receipt)
           ? 'cancelled'
@@ -552,6 +638,7 @@ export function createExternalAgentExecution(
       typeof receipt.terminalReply.text === 'string'
         ? { terminalReplyText: receipt.terminalReply.text }
         : {}),
+      ...(waitReply ? { waitReply } : {}),
       outputRecovered:
         receipt.terminalReply?.disposition === 'silent' ||
         receipt.terminalReply?.disposition === 'empty' ||
@@ -566,7 +653,7 @@ export function createExternalAgentExecution(
       },
     });
     const awaitSettlement = async (initial?: NativeResult): Promise<SettledResult> => {
-      const settleLive = (confirmed: NonNullable<typeof terminal>): SettledResult => {
+      const settleLive = (confirmed: NonNullable<typeof terminal>, waitReply?: WaitReply): SettledResult => {
         settled = true;
         onAttemptAdmitted?.();
         return {
@@ -574,6 +661,7 @@ export function createExternalAgentExecution(
           summary: confirmed.summary,
           retryReceipt: confirmed.retryReceipt,
           ...(confirmed.text !== undefined ? { terminalReplyText: confirmed.text } : {}),
+          ...(waitReply ? { waitReply } : {}),
           outputRecovered: confirmed.replyKnown || Array.isArray(initial?.result?.payloads),
           result: {
             payloads: confirmed.text || confirmed.silent
@@ -639,7 +727,7 @@ export function createExternalAgentExecution(
             if (subscribed === terminalWake) continue;
             if (signal.aborted || outputError)
               void current.request('sessions.abort', { key, runId }).catch(() => {});
-            const waitGeneration = runtime.getGatewayClientGeneration();
+            const replyAuthority = captureReplyAuthority(current);
             const receipt = await withinWindow(
               Promise.race([
                 current.request<NativeReceipt>('agent.wait', {
@@ -657,14 +745,22 @@ export function createExternalAgentExecution(
             const waitFinished = !receipt.pendingError && typeof receipt.endedAt === 'number' &&
               Number.isFinite(receipt.endedAt) &&
               (receipt.status === 'ok' || receipt.status === 'error' || receipt.status === 'timeout');
+            const successfulWait = isSuccessfulWaitReceipt(receipt, runId);
+            const waitPayloads = !mediaOnly && !yielded && successfulWait && replyAuthority.isCurrent()
+              ? readWaitReplyPayloads(receipt, terminal?.replyKnown ? terminal.text ?? '' : undefined)
+              : undefined;
+            const waitReply = waitPayloads && {
+              payloads: waitPayloads,
+              isCurrent: replyAuthority.isCurrent,
+              assertCurrentIdentity: replyAuthority.assertCurrentIdentity,
+            };
+            let projectedReceipt: SettledResult | undefined;
             if (terminal && !terminal.yielded) {
-              // Only a compatible success can supply a snapshot for a live success without one.
-              const canRecoverReply = terminal.status === 'ok' && !terminal.replyKnown &&
-                receipt.runId === runId && waitFinished && receipt.status === 'ok' &&
-                !receipt.yielded && !yielded && !receipt.timeoutPhase && !receipt.error &&
-                (receipt.stopReason === undefined || receipt.stopReason === 'stop' || receipt.stopReason === 'end_turn') &&
-                receiptResult(receipt).outputRecovered;
-              if (!canRecoverReply) return settleLive(terminal);
+              if (terminal.status !== 'ok' || !successfulWait || yielded) return settleLive(terminal);
+              if (terminal.replyKnown) return settleLive(terminal, waitReply);
+              // A compatible success can fill a missing live preview.
+              projectedReceipt = receiptResult(receipt, waitReply);
+              if (!projectedReceipt.outputRecovered) return settleLive(terminal);
             }
             if (receipt.runId !== runId) {
               onUnconfirmed?.();
@@ -685,7 +781,7 @@ export function createExternalAgentExecution(
                   currentGoal.status === SessionGoalStatus.Active && currentGoal.updatedAt <= receipt.endedAt &&
                   observation.lastRunId === runId && observation.activeRunIds?.length === 0 &&
                   deps.getRuntime() === runtime && runtime.getGatewayClient() === current &&
-                  runtime.getGatewayClientGeneration() === waitGeneration) {
+                  runtime.getGatewayClientGeneration() === replyAuthority.generation) {
                 try {
                   runtime.reconcileExternalGoalStop(sessionId, key, runId, currentGoal);
                 } catch {
@@ -696,14 +792,14 @@ export function createExternalAgentExecution(
               return receipt.terminalReply ||
                 receipt.stopReason === 'aborted' ||
                 isReceiptOperatorStop(receipt)
-                ? receiptResult(receipt)
+                ? projectedReceipt ?? receiptResult(receipt, waitReply)
                 : initial && receipt.status === 'ok'
                   ? {
                       ...initial,
                       status: 'ok',
                       outputRecovered: Array.isArray(initial.result?.payloads),
                     }
-                  : receiptResult(receipt);
+                  : projectedReceipt ?? receiptResult(receipt, waitReply);
             }
             if (
               observation.activeRunIds?.includes(runId) ||
@@ -768,38 +864,64 @@ export function createExternalAgentExecution(
         }
         return { ...outcome, result: undefined, outputRecovered: false };
       }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const full = await Promise.race([
-          finalResponse
-            ?.then(async response => {
-              await assertIdentity(client);
-              return response;
-            })
-            .catch((): undefined => undefined),
-          new Promise<undefined>(resolve => {
-            timer = setTimeout(() => resolve(undefined), outputRecoveryTimeoutMs);
-          }),
-        ]);
+      const waitController = new AbortController();
+      const recoverySignal = AbortSignal.any([signal, waitController.signal]);
+      const outputDeadline = Promise.withResolvers<undefined>();
+      const stopWaiting = () => outputDeadline.resolve(undefined);
+      signal.addEventListener('abort', stopWaiting, { once: true });
+      if (signal.aborted) stopWaiting();
+      const timer = setTimeout(stopWaiting, outputRecoveryTimeoutMs);
+      const unavailable = () => new Error('A verified complete native reply is unavailable.');
+      const fromFinalResponse = async (): Promise<RecoveredReply> => {
+        const full = await finalResponse;
+        const authority = finalResponseAuthority;
         const reply = full?.result?.meta?.terminalReply;
-        const text = (full?.result?.payloads ?? [])
-          .flatMap(payload => (typeof payload.text === 'string' ? [payload.text] : []))
-          .filter(Boolean)
-          .join('\n');
-        if (
-          full?.runId === runId &&
-          full.status === 'ok' &&
-          full.result?.meta?.yielded !== true &&
-          reply?.disposition === 'visible' &&
-          reply.text === snapshot &&
-          text.length <= MAX_OUTPUT_CHARS &&
-          projectTerminalReplyText(text) === snapshot
-        ) {
-          return { ...outcome, result: full.result, outputRecovered: true };
+        if (!authority || full?.runId !== runId || full.status !== 'ok' || full.result?.meta?.yielded === true ||
+            reply?.disposition !== 'visible' || reply.text !== snapshot) throw unavailable();
+        const payloads = readCompleteReplyPayloads(full.result?.payloads, snapshot);
+        if (!payloads) throw unavailable();
+        await authority.assertCurrentIdentity(recoverySignal);
+        return { payloads, isCurrent: authority.isCurrent };
+      };
+      const fromWait = async (): Promise<RecoveredReply> => {
+        recoverySignal.throwIfAborted();
+        const current = runtime.getGatewayClient();
+        if (!current) throw unavailable();
+        const authority = captureReplyAuthority(current);
+        if (!authority.isCurrent()) throw unavailable();
+        const receipt = await current.request<NativeReceipt>(
+          'agent.wait', { runId, timeoutMs: Math.max(1, Math.ceil(outputRecoveryTimeoutMs)) },
+          { signal: recoverySignal },
+        );
+        if (!isSuccessfulWaitReceipt(receipt, runId)) throw unavailable();
+        const payloads = readWaitReplyPayloads(receipt, snapshot);
+        if (!payloads) throw unavailable();
+        await authority.assertCurrentIdentity(recoverySignal);
+        return { payloads, isCurrent: authority.isCurrent };
+      };
+      const recover = async () => {
+        const waitReply = outcome.waitReply;
+        if (waitReply) {
+          try {
+            await waitReply.assertCurrentIdentity(recoverySignal);
+            return waitReply;
+          } catch { /* The preview still has its existing settlement semantics. */ }
         }
+        if (!finalResponsePending) return fromFinalResponse().catch(fromWait);
+        return Promise.any([fromFinalResponse(), fromWait()]);
+      };
+      try {
+        const reply = await Promise.race([
+          recover().catch((): undefined => undefined),
+          outputDeadline.promise,
+        ]);
+        if (!recoverySignal.aborted && reply?.isCurrent())
+          return { ...outcome, result: { payloads: reply.payloads }, outputRecovered: true };
         return { ...outcome, result: undefined, outputRecovered: false };
       } finally {
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
+        signal.removeEventListener('abort', stopWaiting);
+        waitController.abort();
       }
     };
     runtime.on('gatewayEvent', handle);
@@ -837,6 +959,7 @@ export function createExternalAgentExecution(
       let result: NativeResult | undefined;
       try {
         finalWaitController = new AbortController();
+        if (!mediaOnly) finalResponseAuthority = captureReplyAuthority(client);
         finalResponsePending = true;
         finalResponse = client
           .request<NativeResult>(
@@ -955,8 +1078,8 @@ export function createExternalAgentExecution(
       await progress.flush();
       if (outputError) throw outputError;
       if (signal.reason instanceof ExternalAgentStreamError) throw signal.reason;
-      // Whole-run evidence determines execution outcome. Only the exact native
-      // final RPC and its producer-owned snapshot may restore a capped reply.
+      // Whole-run evidence determines execution outcome. Complete output uses
+      // the exact native reply and its producer-owned preview.
       const output =
         nativeOutcome === ExternalAgentExecutionOutcome.Completed
           ? await recoverFullOutput(outcome)

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { patchSessionEntry, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { prepareSessionEntryPatch, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
   EXTERNAL_SESSION_GOAL_METHOD,
@@ -173,12 +173,12 @@ export function registerSessionGoal(api: OpenClawPluginApi): void {
       const request = readMutation(params);
       const { sessionKey, sessionId, lifecycleRevision, operationId, agentId } = request;
       let candidate: GoalReceipt | undefined;
-      const committed = await patchSessionEntry({
+      const committed = await prepareSessionEntryPatch({
         agentId, sessionKey,
         preserveActivity: true,
         requireWriteSuccess: true,
-        assertCommitAllowed: assertCurrent,
-        update: entry => {
+        authority: { kind: 'host', assertCurrent },
+        prepare: entry => {
           assertSession(entry, request);
           const next = request.action === 'clear'
             ? { goal: null, start: false, cleared: entry.goal !== undefined }

@@ -137,7 +137,7 @@ test.each(['precompile', 'sync'] as const)(
       );
       fs.writeFileSync(
         path.join(sdkRoot, 'session.mjs'),
-        'export const getSessionEntry = () => globalThis.externalMcpColdSession;',
+        'export const getSessionEntryAsync = async () => globalThis.externalMcpColdSession;',
       );
       fs.writeFileSync(
         path.join(sdkRoot, 'process.mjs'),

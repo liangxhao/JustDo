@@ -48,7 +48,8 @@ function fixture() {
     handles.push(handle);
     return handle;
   });
-  const registry = new ExternalMcpRegistry({ getEntry: key => entries.get(key), connect });
+  const getEntry = vi.fn(async key => entries.get(key));
+  const registry = new ExternalMcpRegistry({ getEntry, loadConnect: async () => connect });
   registries.push(registry);
   const request = (suffix = 'one'): ExternalMcpOpenRequest => {
     const sessionKey = `agent:main:external-${suffix}`;
@@ -66,7 +67,7 @@ function fixture() {
       servers: [{ name: 'fixture', command: 'fixture.exe', args: [suffix], env: [] }],
     };
   };
-  return { registry, entries, connect, request, handles, cwd };
+  return { registry, entries, getEntry, connect, request, handles, cwd };
 }
 
 const call = { action: 'call', server: 'fixture', tool: 'echo', arguments: { value: 'hello' } };
@@ -113,11 +114,11 @@ describe('session-scoped external MCP', () => {
         server: scope === 'server' ? 'numbers' : 'fixture',
         tool: scope === 'tool' ? 'number' : 'echo',
       };
-      expect(() =>
+      await expect(
         f.registry.approval(context, { ...target, arguments: { value: 'wrong type' } }),
-      ).toThrow('arguments');
+      ).rejects.toThrow('arguments');
       const input = { ...target, arguments: { value: 42 } };
-      f.registry.approval(context, input)!.onResolution('allow-once');
+      (await f.registry.approval(context, input))!.onResolution('allow-once');
       const result = await f.registry.execute(context, context.toolCallId, input);
       expect(result.details.structuredContent).toMatchObject({ args: { value: 42 } });
     },
@@ -133,7 +134,7 @@ describe('session-scoped external MCP', () => {
       const context = contextFor(request);
       const catalog = await f.registry.execute(context, 'catalog', { action: 'list' });
       expect(catalog.details.tools[0].inputSchema.$defs).toEqual({ value: { type: 'string' } });
-      const approval = f.registry.approval(context, call)!;
+      const approval = (await f.registry.approval(context, call))!;
       approval.onResolution('allow-once');
       const result = await f.registry.execute(context, context.toolCallId, call);
       expect(result.details.structuredContent).toEqual({
@@ -150,7 +151,7 @@ describe('session-scoped external MCP', () => {
     await f.registry.open(request);
     const context = contextFor(request);
     await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('approval');
-    const approval = f.registry.approval(context, call)!;
+    const approval = (await f.registry.approval(context, call))!;
     approval.onResolution('allow-once');
     await expect(
       f.registry.execute(context, context.toolCallId, {
@@ -159,10 +160,31 @@ describe('session-scoped external MCP', () => {
       }),
     ).rejects.toThrow('approval');
     expect(f.handles[0].invoke).not.toHaveBeenCalled();
-    f.registry.approval(context, call)!.onResolution('allow-once');
+    (await f.registry.approval(context, call))!.onResolution('allow-once');
     await f.registry.execute(context, context.toolCallId, call);
     await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('approval');
     expect(f.handles[0].invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes approval when an invocation is cancelled during its native check', async () => {
+    const f = fixture();
+    const request = f.request();
+    await f.registry.open(request);
+    const context = contextFor(request);
+    (await f.registry.approval(context, call))!.onResolution('allow-once');
+    const read = Promise.withResolvers<NativeEntry | undefined>();
+    f.getEntry.mockImplementationOnce(() => read.promise);
+    const cancelled = new AbortController();
+    const rejected = expect(f.registry.execute(context, context.toolCallId, call, cancelled.signal))
+      .rejects.toThrow('cancelled locally');
+
+    cancelled.abort(new Error('cancelled locally'));
+    await rejected;
+    read.resolve(f.entries.get(request.sessionKey));
+
+    await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('approval');
+    expect(f.handles[0].invoke).not.toHaveBeenCalled();
+    expect(f.registry.hasTools(context)).toBe(true);
   });
 
   it('does not let an old approval callback authorize another native run reusing the call ID', async () => {
@@ -171,8 +193,8 @@ describe('session-scoped external MCP', () => {
     await f.registry.open(request);
     const oldContext = contextFor(request);
     const currentContext = { ...oldContext, runId: 'replacement-run' };
-    const oldApproval = f.registry.approval(oldContext, call)!;
-    const currentApproval = f.registry.approval(currentContext, call)!;
+    const oldApproval = (await f.registry.approval(oldContext, call))!;
+    const currentApproval = (await f.registry.approval(currentContext, call))!;
     oldApproval.onResolution('allow-once');
     await expect(
       f.registry.execute(currentContext, currentContext.toolCallId, call),
@@ -185,13 +207,51 @@ describe('session-scoped external MCP', () => {
     expect(f.handles[0].invoke).not.toHaveBeenCalled();
   });
 
+  it('does not let an older native read replace the approval of a newer tool request', async () => {
+    const f = fixture();
+    const request = f.request();
+    await f.registry.open(request);
+    const oldContext = contextFor(request);
+    const currentContext = { ...oldContext, runId: 'replacement-run' };
+    const read = Promise.withResolvers<NativeEntry | undefined>();
+    f.getEntry.mockImplementationOnce(() => read.promise);
+    const oldApproval = expect(f.registry.approval(oldContext, call)).rejects.toThrow('replaced');
+    const currentApproval = (await f.registry.approval(currentContext, call))!;
+    currentApproval.onResolution('allow-once');
+    read.resolve(f.entries.get(request.sessionKey));
+    await oldApproval;
+
+    await f.registry.execute(currentContext, currentContext.toolCallId, call);
+    expect(f.handles[0].invoke).toHaveBeenCalledOnce();
+  });
+
+  it('allows the full approval interval after a slow native read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = fixture();
+    const request = f.request();
+    await f.registry.open(request);
+    const context = contextFor(request);
+    const read = Promise.withResolvers<NativeEntry | undefined>();
+    f.getEntry.mockImplementationOnce(() => read.promise);
+    const startedAt = Date.now();
+    const pending = f.registry.approval(context, call);
+    vi.setSystemTime(startedAt + 10_000);
+    read.resolve(f.entries.get(request.sessionKey));
+    const approval = (await pending)!;
+
+    vi.setSystemTime(startedAt + 125_000);
+    approval.onResolution('allow-once');
+    await f.registry.execute(context, context.toolCallId, call);
+    expect(f.handles[0].invoke).toHaveBeenCalledOnce();
+  });
+
   it('disposes ready leases on their owner connection disconnect without another RPC', async () => {
     const f = fixture();
     const request = f.request();
     const owner = new AbortController();
     await f.registry.open(request, undefined, () => {}, owner.signal);
     const context = contextFor(request);
-    const approval = f.registry.approval(context, call)!;
+    const approval = (await f.registry.approval(context, call))!;
     owner.abort();
     approval.onResolution('allow-once');
     expect(f.registry.hasTools(context)).toBe(false);
@@ -213,19 +273,59 @@ describe('session-scoped external MCP', () => {
     expect(f.registry.hasTools(contextFor(request))).toBe(false);
   });
 
+  it('keeps the lease after a failed idle read and retires it when the native session disappears', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const request = f.request();
+    await f.registry.open(request);
+    const context = contextFor(request);
+    f.getEntry.mockRejectedValueOnce(new Error('Native reader is unavailable'));
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.handles[0].close).not.toHaveBeenCalled();
+    await expect(f.registry.execute(context, 'catalog', { action: 'list' })).resolves.toMatchObject({
+      details: { tools: [expect.objectContaining({ name: 'echo' })] },
+    });
+
+    f.entries.delete(request.sessionKey);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.handles[0].close).toHaveBeenCalledOnce();
+    expect(f.registry.hasTools(context)).toBe(false);
+  });
+
+  it('denies a tool call while the native reader is unavailable and accepts a later approved call', async () => {
+    const f = fixture();
+    const request = f.request();
+    await f.registry.open(request);
+    const context = contextFor(request);
+    (await f.registry.approval(context, call))!.onResolution('allow-once');
+    f.getEntry.mockRejectedValueOnce(new Error('Native reader is unavailable'));
+
+    await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('authority is unavailable');
+    expect(f.handles[0].invoke).not.toHaveBeenCalled();
+    expect(f.handles[0].close).not.toHaveBeenCalled();
+    await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('approval');
+
+    const next = contextFor(request, 'next-call');
+    (await f.registry.approval(next, call))!.onResolution('allow-once');
+    await expect(f.registry.execute(next, next.toolCallId, call)).resolves.toMatchObject({ isError: false });
+    expect(f.handles[0].invoke).toHaveBeenCalledOnce();
+    expect(f.connect).toHaveBeenCalledOnce();
+  });
+
   it('does not grant on deny, cancellation, missing run identity or mismatched arguments', async () => {
     const f = fixture();
     const request = f.request();
     await f.registry.open(request);
     const context = contextFor(request);
-    f.registry.approval(context, call)!.onResolution('deny');
+    (await f.registry.approval(context, call))!.onResolution('deny');
     await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('approval');
-    expect(() => f.registry.approval({ ...context, runId: undefined }, call)).toThrow('identity');
-    expect(() => f.registry.approval(context, { ...call, arguments: { value: 5 } })).toThrow(
+    await expect(f.registry.approval({ ...context, runId: undefined }, call)).rejects.toThrow('identity');
+    await expect(f.registry.approval(context, { ...call, arguments: { value: 5 } })).rejects.toThrow(
       'arguments',
     );
     const controller = new AbortController();
-    const approval = f.registry.approval({ ...context, abortSignal: controller.signal }, call)!;
+    const approval = (await f.registry.approval({ ...context, abortSignal: controller.signal }, call))!;
     controller.abort();
     approval.onResolution('allow-once');
     await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow('approval');
@@ -243,13 +343,30 @@ describe('session-scoped external MCP', () => {
       const request = f.request();
       await f.registry.open(request);
       const context = contextFor(request);
-      const approval = f.registry.approval(context, call)!;
+      const approval = (await f.registry.approval(context, call))!;
       Object.assign(f.entries.get(request.sessionKey)!, update);
       approval.onResolution('allow-once');
-      expect(f.registry.hasTools(context)).toBe(false);
       await expect(f.registry.execute(context, context.toolCallId, call)).rejects.toThrow();
+      expect(f.registry.hasTools(context)).toBe(false);
       expect(f.handles[0].invoke).not.toHaveBeenCalled();
     }
+  });
+
+  it('retires the lease when the workspace directory is replaced by a file', async () => {
+    const f = fixture();
+    const request = f.request();
+    const workspace = path.join(request.cwd, 'task');
+    fs.mkdirSync(workspace);
+    request.cwd = workspace;
+    f.entries.get(request.sessionKey)!.sessionRoot = workspace;
+    await f.registry.open(request);
+
+    fs.rmdirSync(workspace);
+    fs.writeFileSync(workspace, 'replacement');
+    const context = contextFor(request);
+    await expect(f.registry.execute(context, 'catalog', { action: 'list' })).rejects.toThrow('session changed');
+    expect(f.registry.hasTools(context)).toBe(false);
+    expect(f.handles[0].close).toHaveBeenCalledOnce();
   });
 
   it('rejects unprepared, read-only and unknown permission modes before launching a process', async () => {
@@ -257,7 +374,7 @@ describe('session-scoped external MCP', () => {
       const f = fixture();
       const request = f.request();
       f.entries.get(request.sessionKey)!.permissionMode = mode;
-      await expect(f.registry.open(request)).rejects.toThrow('authority');
+      await expect(f.registry.open(request)).rejects.toThrow('could not be prepared');
       expect(f.connect).not.toHaveBeenCalled();
     }
   });
@@ -305,6 +422,49 @@ describe('session-scoped external MCP', () => {
     expect(f.connect).not.toHaveBeenCalled();
   });
 
+  it('reserves and closes a lease while its first native read is still pending', async () => {
+    const f = fixture();
+    const request = f.request();
+    const read = Promise.withResolvers<NativeEntry | undefined>();
+    f.getEntry.mockImplementationOnce(() => read.promise);
+    const opened = expect(f.registry.open(request)).rejects.toThrow('could not be prepared');
+
+    await expect(f.registry.open({ ...request, leaseId: 'other' })).rejects.toThrow('already');
+    await f.registry.close(request);
+    await opened;
+    read.resolve(f.entries.get(request.sessionKey));
+    expect(f.connect).not.toHaveBeenCalled();
+    expect(f.registry.hasTools(contextFor(request))).toBe(false);
+
+    await expect(f.registry.open(request)).resolves.toMatchObject({ ok: true });
+    expect(f.connect).toHaveBeenCalledOnce();
+  });
+
+  it('checks each joining caller without cancelling the owning preparation', async () => {
+    const f = fixture();
+    const request = f.request();
+    const read = Promise.withResolvers<NativeEntry | undefined>();
+    f.getEntry.mockImplementationOnce(() => read.promise);
+    const opening = f.registry.open(request);
+    const caller = new AbortController();
+    const cancelled = expect(f.registry.open(request, caller.signal)).rejects.toThrow('cancelled join');
+    let allowed = true;
+    const revoked = expect(f.registry.open(request, undefined, () => {
+      if (!allowed) throw new Error('revoked join');
+    })).rejects.toThrow('revoked join');
+
+    caller.abort(new Error('cancelled join'));
+    allowed = false;
+    await cancelled;
+    expect(f.connect).not.toHaveBeenCalled();
+
+    read.resolve(f.entries.get(request.sessionKey));
+    await expect(opening).resolves.toMatchObject({ ok: true });
+    await revoked;
+    expect(f.connect).toHaveBeenCalledOnce();
+    expect(f.registry.hasTools(contextFor(request))).toBe(true);
+  });
+
   it('cleans a late connection when the owner closes during preparation', async () => {
     const f = fixture();
     const request = f.request();
@@ -340,7 +500,7 @@ describe('session-scoped external MCP', () => {
     };
     vi.mocked(f.handles[0].invoke).mockResolvedValueOnce(output);
     const context = contextFor(request);
-    f.registry.approval(context, call)!.onResolution('allow-once');
+    (await f.registry.approval(context, call))!.onResolution('allow-once');
     const result = await f.registry.execute(context, context.toolCallId, call);
     expect(result.details).toEqual(output);
     expect(JSON.parse(String(result.content[0].text))).toEqual(output);
@@ -352,7 +512,7 @@ describe('session-scoped external MCP', () => {
     const request = f.request();
     await f.registry.open(request);
     const context = contextFor(request);
-    const approval = f.registry.approval(context, call)!;
+    const approval = (await f.registry.approval(context, call))!;
     approval.onResolution('allow-once');
     vi.mocked(f.handles[0].invoke).mockImplementationOnce(async () => {
       f.entries.get(request.sessionKey)!.lifecycleRevision = 'replacement';

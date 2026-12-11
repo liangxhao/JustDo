@@ -198,6 +198,9 @@ macOS 可使用普通 CLI/ACP，但在启动会话 MCP 进程前拒绝该能力�
 每次调用使用原生插件的一次性审批，Full 模式也不例外。审批绑定当前 lease、原生 session、
 tool call 和 canonical 参数；客户端 annotations 不授权。root、权限或 incarnation 变化使旧 lease
 失效。会话/连接关闭撤销 lease 并停止所属 MCP 进程，应用退出停止 registry。
+租约在读取原生会话前登记。准备、工具枚举和实际调用通过原生异步读取核对权限和会话身份，
+读取暂不可用时本次操作会返回错误，已就绪的租约仍可在下次操作重新核对。等待期间关闭的租约不能
+启动进程或接收迟到结果。工具描述只声明操作和参数，当前服务器及工具目录由已有的 `list` 操作返回。
 
 ## 6. 审批、取消与未知结果
 
@@ -242,8 +245,9 @@ yielded 后续执行若无法经公开 API 精确归属，保持 unknown 和预�
 
 ### 最终输出的补全
 
-原生终态正文快照最多 4096 UTF-16 units。确认完成后，普通文本及图文只有同 run 的 final RPC、
-匹配 producer metadata 与 snapshot projection，才可在五秒内恢复可能截断的全文。
+原生终态正文快照最多 4096 UTF-16 units。确认完成后，普通文本及图文可在五秒内从该 run 的
+final RPC 或经会话历史权限校验的 `agent.wait.payloads` 恢复可能截断的全文。恢复时核对原生
+会话身份和连接代次，并要求返回的正文投影与发布者的终态快照一致。
 app-server 纯图片的 `chat.send` 仅返回准入 ACK，因此改用当前认证 Gateway 的完整历史快照：
 只接受唯一精确 run 的可见 final_answer，前后复核来源、身份和连接代次，并要求全文投影与终态快照一致。
 不读取 transcript 文件、另存正文缓存或用“最新回复”补全。

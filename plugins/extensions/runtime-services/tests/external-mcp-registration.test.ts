@@ -14,7 +14,7 @@ import {
 import { registerExternalMcp } from '../external-mcp';
 
 const sdk = vi.hoisted(() => ({ session: vi.fn(), connect: vi.fn() }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.session }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: sdk.session }));
 vi.mock('../external-mcp/transport', () => ({ connectExternalMcpServer: sdk.connect }));
 
 const roots: string[] = [];
@@ -91,7 +91,7 @@ function fixture() {
     close,
   };
   sdk.connect.mockResolvedValue(connection);
-  sdk.session.mockReturnValue({
+  sdk.session.mockResolvedValue({
     sessionId: 'native',
     lifecycleRevision: 'one',
     sessionRoot: root,
@@ -184,9 +184,11 @@ it('publishes tools through a separate factory instance only after authenticated
   registerExternalMcp(f.api as never);
   const tool = f.factory.create(f.context);
   expect(tool.name).toBe(EXTERNAL_MCP_TOOL_NAME);
+  expect(tool.parameters.properties.server).toEqual({ type: 'string' });
+  expect(tool.parameters.properties.tool).toEqual({ type: 'string' });
   const input = { action: 'call', server: 'fixture', tool: 'echo', arguments: {} };
   await expect(tool.execute('call', input)).rejects.toThrow('approval');
-  const decision = f.policy.evaluate(
+  const decision = await f.policy.evaluate(
     { toolName: EXTERNAL_MCP_TOOL_NAME, params: input },
     f.context,
   );
@@ -245,7 +247,7 @@ it('revokes ready tools and cleans up processes after their owner loses admin', 
   expect((await f.call(EXTERNAL_MCP_OPEN_METHOD, f.request)).mock.calls[0][0]).toBe(true);
   const tool = f.factory.create(f.context);
   const input = { action: 'call', server: 'fixture', tool: 'echo', arguments: {} };
-  const approval = f.policy.evaluate({ toolName: EXTERNAL_MCP_TOOL_NAME, params: input }, f.context);
+  const approval = await f.policy.evaluate({ toolName: EXTERNAL_MCP_TOOL_NAME, params: input }, f.context);
   approval.requireApproval.onResolution('allow-once');
 
   f.client.connect.scopes = ['operator.write'];
@@ -261,7 +263,7 @@ it('cleans up the exact lease after its native session has disappeared', async (
   const f = fixture();
   await f.call(EXTERNAL_MCP_OPEN_METHOD, f.request);
   const tool = f.factory.create(f.context);
-  sdk.session.mockReturnValue(undefined);
+  sdk.session.mockResolvedValue(undefined);
   sdk.session.mockClear();
 
   const response = await f.call(EXTERNAL_MCP_CLOSE_METHOD, f.request);

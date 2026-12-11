@@ -36,7 +36,7 @@ interface CatalogTool extends ExternalMcpCatalogTool {
 interface Lease {
   request: ExternalMcpOpenRequest;
   fingerprint: string;
-  nativeFingerprint: string;
+  nativeFingerprint?: string;
   abort: AbortController;
   state: 'opening' | 'ready' | 'revoked';
   connections: Map<string, ExternalMcpConnection>;
@@ -48,6 +48,7 @@ interface Lease {
       inputHash: string;
       expiresAt: number;
       approved: boolean;
+      consumed: boolean;
       isCurrent: () => boolean;
     }
   >;
@@ -58,13 +59,8 @@ interface Lease {
   ownerCheck?: ReturnType<typeof setInterval>;
 }
 interface Dependencies {
-  getEntry: (sessionKey: string) => NativeEntry | undefined;
-  connect: (
-    server: ExternalMcpOpenRequest['servers'][number],
-    cwd: string,
-    signal: AbortSignal,
-    assertCurrent: () => void,
-  ) => Promise<ExternalMcpConnection>;
+  getEntry: (sessionKey: string) => Promise<NativeEntry | undefined>;
+  loadConnect: () => Promise<typeof import('./transport').connectExternalMcpServer>;
 }
 
 const hash = (value: unknown): string =>
@@ -73,6 +69,21 @@ const identityMatches = (request: ExternalMcpCloseRequest, other: ExternalMcpClo
   request.leaseId === other.leaseId &&
   request.sessionKey === other.sessionKey &&
   request.sessionId === other.sessionId;
+const withNativeReadDeadline = (signal: AbortSignal): AbortSignal =>
+  AbortSignal.any([signal, AbortSignal.timeout(STARTUP_TIMEOUT_MS)]);
+const APPROVAL_TIMEOUT_MS = 120_000;
+
+async function awaitWhileCurrent<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>();
+  const onAbort = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([operation(), cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
 
 /** Configuration, process handles, and one-use grants only. No messages or tool-result cache. */
 export class ExternalMcpRegistry {
@@ -81,17 +92,14 @@ export class ExternalMcpRegistry {
 
   constructor(private readonly deps: Dependencies) {}
 
-  private nativeFingerprint(request: ExternalMcpOpenRequest): string {
-    const entry = this.deps.getEntry(request.sessionKey);
+  private nativeFingerprint(lease: Lease, entry: NativeEntry | undefined): string | undefined {
     if (
       !entry ||
-      entry.sessionId !== request.sessionId ||
+      entry.sessionId !== lease.request.sessionId ||
       !['guarded', 'workspace', 'full'].includes(String(entry.permissionMode)) ||
-      typeof entry.sessionRoot !== 'string' ||
-      canonicalDirectory(entry.sessionRoot) !== request.cwd
-    )
-      throw new Error('External MCP session authority is unavailable.');
-    return hash({
+      typeof entry.sessionRoot !== 'string'
+    ) return;
+    const fingerprint = hash({
       sessionId: entry.sessionId,
       lifecycleRevision: entry.lifecycleRevision ?? null,
       sessionRoot: entry.sessionRoot,
@@ -101,6 +109,14 @@ export class ExternalMcpRegistry {
       execNode: entry.execNode ?? null,
       repositoryWorkspaceId: entry.repositoryWorkspaceId ?? null,
     });
+    if (lease.nativeFingerprint !== undefined && fingerprint !== lease.nativeFingerprint) return;
+    try {
+      if (canonicalDirectory(entry.sessionRoot) === lease.request.cwd) return fingerprint;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return;
+      throw new Error('External MCP workspace authority is unavailable.');
+    }
   }
 
   private assertCurrent(lease: Lease): void {
@@ -110,17 +126,40 @@ export class ExternalMcpRegistry {
         lease.state === 'revoked' ||
         lease.abort.signal.aborted ||
         lease.ownerSignal?.aborted ||
-        this.leases.get(lease.request.leaseId) !== lease ||
-        this.nativeFingerprint(lease.request) !== lease.nativeFingerprint
+        this.leases.get(lease.request.leaseId) !== lease
       )
         throw new Error('External MCP session changed.');
     } catch {
-      this.revoke(lease);
-      // Revocation immediately closes admission, then drains the owned processes.
-      // Do not require an RPC on the disconnected connection to perform cleanup.
-      void this.close(lease.request).catch(() => {});
+      this.retire(lease);
       throw new Error('External MCP session changed.');
     }
+  }
+
+  private async checkNative(lease: Lease, signal = lease.abort.signal): Promise<string> {
+    this.assertCurrent(lease);
+    let entry: NativeEntry | undefined;
+    try {
+      entry = await awaitWhileCurrent(signal, () => this.deps.getEntry(lease.request.sessionKey));
+    } catch {
+      this.assertCurrent(lease);
+      signal.throwIfAborted();
+      // A failed read denies this operation without retiring a ready lease.
+      throw new Error('External MCP session authority is unavailable.');
+    }
+    this.assertCurrent(lease);
+    signal.throwIfAborted();
+    const fingerprint = this.nativeFingerprint(lease, entry);
+    if (fingerprint === undefined) {
+      this.retire(lease);
+      throw new Error('External MCP session changed.');
+    }
+    return fingerprint;
+  }
+
+  private retire(lease: Lease): void {
+    if (lease.state === 'revoked' || this.leases.get(lease.request.leaseId) !== lease) return;
+    // Closing revokes admission synchronously and then drains the owned processes.
+    void this.close(lease.request).catch(() => {});
   }
 
   async open(
@@ -131,22 +170,33 @@ export class ExternalMcpRegistry {
   ): Promise<ExternalMcpOpenResult> {
     const request = parseOpenRequest(value);
     assertOwner();
-    if (signal?.aborted) throw new Error('External MCP preparation was cancelled.');
+    if (signal?.aborted || ownerSignal?.aborted) throw new Error('External MCP preparation was cancelled.');
     const fingerprint = hash(request);
     const existing = this.leases.get(request.leaseId);
     if (existing) {
       if (!identityMatches(existing.request, request) || existing.fingerprint !== fingerprint)
         throw new Error('External MCP lease has conflicting ownership.');
       this.assertCurrent(existing);
-      return existing.preparation;
+      const joinSignal = AbortSignal.any([
+        existing.abort.signal,
+        AbortSignal.timeout(STARTUP_TIMEOUT_MS),
+        ...(signal ? [signal] : []),
+        ...(ownerSignal ? [ownerSignal] : []),
+      ]);
+      if (existing.state === 'ready') {
+        await this.checkNative(existing, joinSignal);
+      }
+      const result = await awaitWhileCurrent(joinSignal, () => existing.preparation);
+      this.assertCurrent(existing);
+      assertOwner();
+      joinSignal.throwIfAborted();
+      return result;
     }
     if (this.sessions.has(request.sessionKey))
       throw new Error('External MCP session already has a lease.');
-    const nativeFingerprint = this.nativeFingerprint(request);
     const lease: Lease = {
       request,
       fingerprint,
-      nativeFingerprint,
       abort: new AbortController(),
       state: 'opening',
       connections: new Map(),
@@ -162,16 +212,20 @@ export class ExternalMcpRegistry {
       lease.abort.signal,
       AbortSignal.timeout(STARTUP_TIMEOUT_MS),
       ...(signal ? [signal] : []),
+      ...(ownerSignal ? [ownerSignal] : []),
     ]);
     lease.preparation = (async () => {
       try {
-        const { AjvJsonSchemaValidator } = await import('@modelcontextprotocol/client/validators/ajv');
+        lease.nativeFingerprint = await this.checkNative(lease, startupSignal);
+        const { AjvJsonSchemaValidator } = await awaitWhileCurrent(startupSignal,
+          () => import('@modelcontextprotocol/client/validators/ajv'));
+        let connect: Awaited<ReturnType<Dependencies['loadConnect']>> | undefined;
         for (const server of request.servers) {
-          assertOwner();
+          connect ??= await awaitWhileCurrent(startupSignal, () => this.deps.loadConnect());
+          await this.checkNative(lease, startupSignal);
           this.assertCurrent(lease);
-          if (startupSignal.aborted) throw new Error('External MCP preparation was cancelled.');
-          const connection = await this.deps.connect(server, request.cwd, startupSignal,
-            () => this.assertCurrent(lease));
+          startupSignal.throwIfAborted();
+          const connection = await connect(server, request.cwd, startupSignal);
           lease.connections.set(server.name, connection);
           for (const tool of connection.tools) {
             if (lease.catalog.length >= MAX_TOOLS)
@@ -187,9 +241,9 @@ export class ExternalMcpRegistry {
           if (Buffer.byteLength(JSON.stringify(this.catalog(lease))) > MAX_CATALOG_BYTES)
             throw new Error('External MCP catalog is too large.');
         }
-        assertOwner();
+        await this.checkNative(lease, startupSignal);
         this.assertCurrent(lease);
-        if (startupSignal.aborted) throw new Error('External MCP preparation was cancelled.');
+        startupSignal.throwIfAborted();
         lease.state = 'ready';
         const disconnected = () => {
           void this.close(request).catch(() => {});
@@ -198,15 +252,17 @@ export class ExternalMcpRegistry {
         lease.removeOwnerListener = () => ownerSignal?.removeEventListener('abort', disconnected);
         // Access can be revoked without closing the socket. Poll only these
         // bounded authority/identity facts; never renew a lease or read history.
+        // Leave the worker's own deadline intact so idle reads cannot overlap.
+        let checking = false;
         lease.ownerCheck = setInterval(() => {
-          try {
-            this.assertCurrent(lease);
-          } catch {
-            /* Admission is already revoked. */
+          if (checking) {
+            try { this.assertCurrent(lease); } catch { /* Already retired. */ }
+            return;
           }
+          checking = true;
+          void this.checkNative(lease).catch(() => {}).finally(() => { checking = false; });
         }, 1000);
         lease.ownerCheck.unref?.();
-        this.assertCurrent(lease);
         return {
           ok: true,
           leaseId: request.leaseId,
@@ -237,13 +293,17 @@ export class ExternalMcpRegistry {
     if (
       !lease ||
       lease.state !== 'ready' ||
-      lease.request.sessionId !== context.sessionId ||
-      context.abortSignal?.aborted
+      lease.request.sessionId !== context.sessionId
     )
       throw new Error('External MCP tools are unavailable for this session.');
+    this.assertContextCurrent(lease, context);
+    return lease;
+  }
+
+  private assertContextCurrent(lease: Lease, context: ToolContext): void {
+    if (context.abortSignal?.aborted) throw new Error('External MCP tools are unavailable for this session.');
     context.assertInvocationCurrent?.();
     this.assertCurrent(lease);
-    return lease;
   }
 
   hasTools(context: ToolContext): boolean {
@@ -254,16 +314,14 @@ export class ExternalMcpRegistry {
     }
   }
 
-  parameters(context: ToolContext): RecordValue {
-    const lease = this.forContext(context);
-    // Original schemas stay at their own roots in the catalog, preserving local
-    // JSON references. Calls validate against those exact schemas before dispatch.
+  parameters(): RecordValue {
+    // The guarded catalog returns exact names and original schemas with local references.
     return {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'call'] },
-        server: { type: 'string', enum: [...lease.connections.keys()] },
-        tool: { type: 'string', enum: [...new Set(lease.catalog.map(tool => tool.name))] },
+        server: { type: 'string' },
+        tool: { type: 'string' },
         arguments: { type: 'object', additionalProperties: true },
       },
       required: ['action'],
@@ -295,7 +353,7 @@ export class ExternalMcpRegistry {
     };
   }
 
-  approval(context: ToolContext, value: unknown) {
+  async approval(context: ToolContext, value: unknown) {
     const lease = this.forContext(context);
     if (record(value) && value.action === 'list') return;
     const call = this.call(lease, value);
@@ -311,25 +369,36 @@ export class ExternalMcpRegistry {
     const admission = {
       runId: context.runId,
       inputHash: call.inputHash,
-      expiresAt: Date.now() + 120_000,
+      expiresAt: Date.now() + STARTUP_TIMEOUT_MS,
       approved: false,
+      consumed: false,
       isCurrent: () => context.abortSignal?.aborted !== true,
     };
     lease.approvals.set(id, admission);
+    const signal = AbortSignal.any([lease.abort.signal, ...(context.abortSignal ? [context.abortSignal] : [])]);
+    try {
+      await this.checkNative(lease, withNativeReadDeadline(signal));
+      this.assertContextCurrent(lease, context);
+      if (lease.approvals.get(id) !== admission) throw new Error('External MCP approval was replaced.');
+    } catch (error) {
+      if (lease.approvals.get(id) === admission) lease.approvals.delete(id);
+      throw error;
+    }
+    admission.expiresAt = Date.now() + APPROVAL_TIMEOUT_MS;
     let resolved = false;
     return {
       title: 'Allow external MCP tool?',
       description: `Run ${call.server}/${call.tool} from the connected external client.`,
       severity: 'warning' as const,
       allowedDecisions: ['allow-once', 'deny'] as Array<'allow-once' | 'deny'>,
-      timeoutMs: 120_000,
+      timeoutMs: APPROVAL_TIMEOUT_MS,
       onResolution: (decision: string) => {
         if (resolved) return;
         resolved = true;
         if (decision !== 'allow-once' || context.abortSignal?.aborted) return;
         try {
           this.assertCurrent(lease);
-          if (lease.approvals.get(id) !== admission || admission.expiresAt <= Date.now()) return;
+          if (lease.approvals.get(id) !== admission || admission.consumed || admission.expiresAt <= Date.now()) return;
           admission.approved = true;
           admission.expiresAt = Date.now() + 30_000;
         } catch {
@@ -341,8 +410,16 @@ export class ExternalMcpRegistry {
 
   async execute(context: ToolContext, toolCallId: string, value: unknown, signal?: AbortSignal) {
     const lease = this.forContext(context);
+    const callSignal = AbortSignal.any([
+      lease.abort.signal,
+      ...(signal ? [signal] : []),
+      ...(context.abortSignal ? [context.abortSignal] : []),
+    ]);
     if (record(value) && value.action === 'list') {
       if (Object.keys(value).length !== 1) throw new Error('Invalid external MCP catalog request.');
+      await this.checkNative(lease, withNativeReadDeadline(callSignal));
+      callSignal.throwIfAborted();
+      this.assertContextCurrent(lease, context);
       const catalog = this.catalog(lease);
       return {
         content: [{ type: 'text' as const, text: JSON.stringify({ tools: catalog }) }],
@@ -351,24 +428,32 @@ export class ExternalMcpRegistry {
     }
     const call = this.call(lease, value);
     const grant = lease.approvals.get(toolCallId);
-    lease.approvals.delete(toolCallId);
-    if (
-      !grant?.approved ||
-      grant.expiresAt <= Date.now() ||
-      !grant.isCurrent() ||
-      grant.inputHash !== call.inputHash ||
-      (context.runId && context.runId !== grant.runId)
-    )
-      throw new Error('External MCP call requires a current one-use approval.');
-    const callSignal = AbortSignal.any([lease.abort.signal, ...(signal ? [signal] : [])]);
-    if (callSignal.aborted) throw new Error('External MCP call was cancelled.');
-    context.assertInvocationCurrent?.();
-    this.assertCurrent(lease);
-    const result = await lease.connections
-      .get(call.server)!
-      .invoke(call.tool, call.args, callSignal);
-    context.assertInvocationCurrent?.();
-    this.assertCurrent(lease);
+    const approvalRequired = () => new Error('External MCP call requires a current one-use approval.');
+    if (!grant || grant.consumed) throw approvalRequired();
+    // Claim once before the worker read. Keep the claim identity until dispatch so
+    // a newer policy evaluation for the same tool-call ID can invalidate it.
+    grant.consumed = true;
+    let invocation: Promise<RecordValue>;
+    try {
+      if (
+        !grant.approved || grant.expiresAt <= Date.now() || !grant.isCurrent() ||
+        grant.inputHash !== call.inputHash || (context.runId && context.runId !== grant.runId)
+      ) throw approvalRequired();
+      const args = structuredClone(call.args);
+      await this.checkNative(lease, withNativeReadDeadline(callSignal));
+      callSignal.throwIfAborted();
+      this.assertContextCurrent(lease, context);
+      if (
+        lease.approvals.get(toolCallId) !== grant || grant.expiresAt <= Date.now() || !grant.isCurrent()
+      ) throw approvalRequired();
+      invocation = lease.connections.get(call.server)!.invoke(call.tool, args, callSignal);
+    } finally {
+      if (lease.approvals.get(toolCallId) === grant) lease.approvals.delete(toolCallId);
+    }
+    const result = await invocation;
+    await this.checkNative(lease, withNativeReadDeadline(callSignal));
+    callSignal.throwIfAborted();
+    this.assertContextCurrent(lease, context);
     // Preserve the original MCP result in details, including structured content,
     // resource links, and errors. Non-text blocks also remain visible as JSON.
     if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES)

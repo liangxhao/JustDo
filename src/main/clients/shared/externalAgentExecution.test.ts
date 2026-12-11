@@ -58,10 +58,14 @@ function fixture(
         return new Promise(resolve => {
           finishAgent = resolve;
         });
-      if (method === 'agent.wait')
+      if (method === 'agent.wait') {
+        const wait = _params as { runId: string; timeoutMs: number };
+        if (wait.timeoutMs > 0)
+          return Promise.resolve({ runId: wait.runId, status: 'timeout' });
         return new Promise(resolve => {
           finishReceipt = resolve;
         });
+      }
       return Promise.resolve({});
     },
   );
@@ -167,6 +171,7 @@ const fullResponse = (text = fullReply, snapshot = cappedReply) => ({
   },
 });
 const cappedReceipt = { ...receipt, terminalReply: { disposition: 'visible', text: cappedReply } };
+const fullWaitReceipt = { ...cappedReceipt, payloads: [{ text: fullReply }] };
 const repeatedToolFailureCopy =
   'OpenClaw stopped this turn: the model called read with the same arguments 20 times in a row. Send a new message to continue.';
 const missingReplyCopy = "⚠️ Agent couldn't generate a response. Please try again.";
@@ -720,15 +725,120 @@ describe('external execution ownership', () => {
     expect(f.onSettled).toHaveBeenCalledOnce();
   });
 
-  it('bounds a hung final RPC after known settlement and consumes its cancellation rejection', async () => {
+  it.each([false, true])('recovers the complete reply after live settlement (replacement=%s)', async replace => {
+    const f = fixture({ outputRecoveryTimeoutMs: 1000 });
+    const waitReceipt = { ...fullWaitReceipt, stopReason: replace ? 'length' : 'stop' };
+    const original = f.request.getMockImplementation()!;
+    f.request.mockImplementation((method, params, options) =>
+      method === 'agent.wait' ? Promise.resolve(waitReceipt) : original(method, params, options),
+    );
+    const replacementRequest = vi.fn(async (method: string) =>
+      method === 'sessions.describe' ? { session: { key: 'native-key', ...f.identity } } : waitReceipt,
+    );
+    if (replace) f.onSettled.mockImplementationOnce(() => {
+      f.replaceClient({ request: replacementRequest } as unknown as GatewayClientLike);
+    });
+    const running = f.execute(f.input);
+    await vi.waitFor(() =>
+      expect(f.request).toHaveBeenCalledWith('agent', expect.anything(), expect.anything()),
+    );
+    emitTerminal(f);
+
+    await expect(running).resolves.toBe(fullReply);
+    expect(f.onSettled).toHaveBeenCalledExactlyOnceWith('completed');
+    expect(replace ? replacementRequest : f.request).toHaveBeenCalledWith(
+      'agent.wait', { runId: 'run', timeoutMs: 1000 }, { signal: expect.any(AbortSignal) },
+    );
+    expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
+    expect(f.request.mock.calls.find(([method]) => method === 'agent')![2]!.signal!.aborted).toBe(true);
+  });
+
+  it.each(['producer preview', 'malformed payload', 'text output limit', 'connection generation'])(
+    'keeps a successful native outcome and rejects an incompatible recovered %s',
+    async mismatch => {
+      const f = fixture({ outputRecoveryTimeoutMs: 1000 });
+      const original = f.request.getMockImplementation()!;
+      const reply = mismatch === 'producer preview'
+        ? { ...fullWaitReceipt, terminalReply: { disposition: 'visible', text: 'Different producer' } }
+        : mismatch === 'malformed payload'
+          ? { ...fullWaitReceipt, payloads: [{ text: fullReply, mediaUrls: [false] }] }
+          : mismatch === 'text output limit'
+            ? { ...fullWaitReceipt, payloads: [{ text: fullReply }, { text: 'x'.repeat(2 * 1024 * 1024) }] }
+            : fullWaitReceipt;
+      let returnReply!: (response: unknown) => void;
+      f.request.mockImplementation((method, params, options) =>
+        method === 'agent.wait'
+          ? new Promise(resolve => { returnReply = resolve; })
+          : original(method, params, options),
+      );
+      const running = f.execute(f.input);
+      const rejected = expect(running).rejects.toBeInstanceOf(ExternalAgentStreamError);
+      await vi.waitFor(() =>
+        expect(f.request).toHaveBeenCalledWith('agent', expect.anything(), expect.anything()),
+      );
+      emitTerminal(f);
+      await vi.waitFor(() => expect(returnReply).toBeDefined());
+      if (mismatch === 'connection generation')
+        Object.assign(f.runtime, { getGatewayClientGeneration: () => 2 });
+      returnReply(reply);
+      f.finishAgent(mismatch === 'connection generation' ? fullResponse() : { status: 'error' });
+
+      await rejected;
+      expect(f.onSettled).toHaveBeenCalledExactlyOnceWith('completed');
+      expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
+    },
+  );
+
+  it('preserves transport-supported media when recovering a long final reply', async () => {
+    const f = fixture();
+    const mediaUrl = `data:image/png;base64,${'A'.repeat(2 * 1024 * 1024)}`;
+    const running = f.execute(f.input);
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith('agent', expect.anything(), expect.anything()));
+    emitTerminal(f);
+    const response = fullResponse();
+    f.finishAgent({
+      ...response,
+      result: { ...response.result, payloads: [{ text: fullReply, mediaUrl }] },
+    });
+
+    expect((await running) === `${fullReply}\n${mediaUrl}`).toBe(true);
+  });
+
+  it('cancels reply recovery without changing the recorded successful execution', async () => {
+    const f = fixture();
+    const original = f.request.getMockImplementation()!;
+    f.request.mockImplementation((method, params, options) =>
+      method === 'agent.wait' ? new Promise(() => {}) : original(method, params, options),
+    );
+    const running = f.execute(f.input);
+    const rejected = expect(running).rejects.toBeInstanceOf(ExternalAgentStreamError);
+    await vi.waitFor(() =>
+      expect(f.request).toHaveBeenCalledWith('agent', expect.anything(), expect.anything()),
+    );
+    emitTerminal(f);
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledWith(
+      'agent.wait', { runId: 'run', timeoutMs: 5000 }, { signal: expect.any(AbortSignal) },
+    ));
+
+    f.controller.abort();
+
+    await rejected;
+    expect(f.onSettled).toHaveBeenCalledExactlyOnceWith('completed');
+    expect(f.store.finishSessionRun).toHaveBeenCalledExactlyOnceWith('timing', 'completed', expect.any(Number));
+    expect(f.request.mock.calls.find(([method]) => method === 'agent.wait')?.[2]?.signal?.aborted).toBe(true);
+    expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
+    expect(f.request.mock.calls.some(([method]) => method === 'sessions.abort')).toBe(false);
+  });
+
+  it('bounds hung reply recovery after known settlement and retires its transport waits', async () => {
     const f = fixture({ outputRecoveryTimeoutMs: 1000 });
     const original = f.request.getMockImplementation()!;
     f.request.mockImplementation((method, params, options) =>
-      method === 'agent'
+      method === 'agent' || method === 'agent.wait'
         ? new Promise((_resolve, reject) => {
             options?.signal?.addEventListener(
               'abort',
-              () => reject(new Error('Final waiter retired')),
+              () => reject(new Error('Reply waiter retired')),
               { once: true },
             );
           })
@@ -752,9 +862,9 @@ describe('external execution ownership', () => {
     );
     expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
     expect(f.request.mock.calls.some(([method]) => method === 'sessions.abort')).toBe(false);
-    expect(f.request.mock.calls.find(([method]) => method === 'agent')![2]!.signal!.aborted).toBe(
-      true,
-    );
+    for (const method of ['agent', 'agent.wait']) {
+      expect(f.request.mock.calls.find(([name]) => name === method)?.[2]?.signal?.aborted).toBe(true);
+    }
   });
 
   it.each(['run', 'producer', 'payload', 'unbound-tail', 'yielded'])(
@@ -1395,13 +1505,13 @@ describe('external execution ownership', () => {
     expect(f.runtime.listenerCount('gatewayEvent')).toBe(0);
   });
 
-  it('retains unknown native execution across disconnect without replaying the task', async () => {
+  it.each([false, true])('recovers exact native execution across disconnect without replaying the task (fullReply=%s)', async complete => {
     const f = fixture();
     const input = { ...f.input, hooks: undefined };
     let finish!: (value: unknown) => void;
     const replacementRequest = vi.fn((method: string) =>
       method === 'sessions.describe'
-        ? Promise.resolve({ session: { ...f.identity } })
+        ? Promise.resolve({ session: { key: 'native-key', ...f.identity } })
         : method === 'agent.wait'
           ? new Promise(resolve => {
               finish = resolve;
@@ -1423,8 +1533,9 @@ describe('external execution ownership', () => {
     expect(f.onUnconfirmed).toHaveBeenCalled();
     expect(f.registerUnknownSessionRun).toHaveBeenCalledWith('local', 'run', { cancelled: false });
     expect(f.store.finishSessionRun).not.toHaveBeenCalled();
-    finish(receipt);
-    await expect(running).resolves.toBe('Confirmed answer');
+    finish(complete ? fullWaitReceipt : receipt);
+    await expect(running).resolves.toBe(complete ? fullReply : 'Confirmed answer');
+    expect(replacementRequest.mock.calls.filter(([method]) => method === 'agent.wait')).toHaveLength(1);
     expect(f.request.mock.calls.filter(([method]) => method === 'agent')).toHaveLength(1);
     expect(replacementRequest.mock.calls.some(([method]) => method === 'agent')).toBe(false);
   });
@@ -1502,7 +1613,7 @@ describe('external execution ownership', () => {
     await vi.waitFor(() =>
       expect(f.request.mock.calls.some(([method]) => method === 'agent.wait')).toBe(true),
     );
-    f.finishReceipt({ runId: 'run', status: 'ok', yielded: true, endedAt: 100 });
+    f.finishReceipt({ ...fullWaitReceipt, yielded: true });
     await expect(running).rejects.toBeInstanceOf(ExternalAgentOutcomeUnknownError);
     expect(f.cleanup).not.toHaveBeenCalled();
     expect(f.store.finishSessionRun).not.toHaveBeenCalled();

@@ -19,7 +19,7 @@ const boundedString = (value: unknown, max: number): value is string =>
 
 export function canonicalDirectory(value: string): string {
   if (!path.isAbsolute(value) || !fs.statSync(value).isDirectory())
-    throw new Error('Invalid external MCP workspace.');
+    throw Object.assign(new Error('Invalid external MCP workspace.'), { code: 'ENOTDIR' });
   const resolved = fs.realpathSync(value);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }

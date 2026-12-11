@@ -18,7 +18,7 @@ const sdk = vi.hoisted(() => {
     release: () => release(),
   };
 });
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.session }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: sdk.session }));
 vi.mock('../external-mcp/transport', async () => {
   sdk.loading();
   await sdk.ready;
@@ -75,7 +75,7 @@ function fixture() {
 it('keeps transport loading cold and rechecks cleanup, owner and native authority before any launch', async () => {
   const fixtures = Array.from({ length: 6 }, () => fixture());
   const [cleaned, disabled, adminRevoked, authorityRevoked, sessionChanged, incarnationChanged] = fixtures;
-  sdk.session.mockImplementation(({ sessionKey }) => fixtures.find(f => f.request.sessionKey === sessionKey)?.entry);
+  sdk.session.mockImplementation(async ({ sessionKey }) => fixtures.find(f => f.request.sessionKey === sessionKey)?.entry);
   sdk.connect.mockImplementation(async (_server, cwd) => fixtures.find(f => canonicalDirectory(f.root) === cwd)!.connection);
   const pending: Promise<unknown>[] = [];
   try {

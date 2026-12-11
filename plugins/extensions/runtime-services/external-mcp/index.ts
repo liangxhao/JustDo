@@ -1,5 +1,5 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
   EXTERNAL_MCP_CLOSE_METHOD,
@@ -22,14 +22,8 @@ export function registerExternalMcp(api: OpenClawPluginApi): void {
   let registry = registries.get(stateDir);
   if (!registry) {
     registry = new ExternalMcpRegistry({
-      getEntry: sessionKey => getSessionEntry({ sessionKey, readConsistency: 'latest' }),
-      connect: async (server, cwd, signal, assertCurrent) => {
-        const { connectExternalMcpServer } = await import('./transport');
-        // Loading cannot preserve a stale lease, owner, or native incarnation.
-        signal.throwIfAborted();
-        assertCurrent();
-        return connectExternalMcpServer(server, cwd, signal);
-      },
+      getEntry: sessionKey => getSessionEntryAsync({ sessionKey, readConsistency: 'latest' }),
+      loadConnect: async () => (await import('./transport')).connectExternalMcpServer,
     });
     registries.set(stateDir, registry);
   }
@@ -62,19 +56,14 @@ export function registerExternalMcp(api: OpenClawPluginApi): void {
         if (
           !invocation.client?.connect.scopes?.includes('operator.admin') ||
           !enabled() ||
-          invocation.client?.connectionSignal?.aborted ||
           invocation.hasCurrentClientAuthority?.() === false
         )
           throw new Error('External MCP owner is unavailable.');
       };
       try {
-        const signal = AbortSignal.any([
-          ...(invocation.signal ? [invocation.signal] : []),
-          ...(invocation.client?.connectionSignal ? [invocation.client.connectionSignal] : []),
-        ]);
         const result = await current.open(
           invocation.params,
-          signal,
+          invocation.signal,
           assertOwner,
           invocation.client?.connectionSignal,
         );
@@ -110,11 +99,11 @@ export function registerExternalMcp(api: OpenClawPluginApi): void {
   api.registerTrustedToolPolicy({
     id: POLICY_ID,
     description: 'Requires exact-session, one-use approval for caller-supplied MCP tools.',
-    evaluate(event, context) {
+    async evaluate(event, context) {
       if (event.toolName !== EXTERNAL_MCP_TOOL_NAME) return;
       try {
         if (!enabled()) throw new Error('External MCP is unavailable.');
-        const approval = current.approval(context, event.params);
+        const approval = await current.approval(context, event.params);
         return approval
           ? { requireApproval: { ...approval, pluginId: 'runtime-services' } }
           : undefined;
@@ -133,7 +122,7 @@ export function registerExternalMcp(api: OpenClawPluginApi): void {
           label: 'External client MCP',
           description:
             'Use action:"list" to inspect this external client session’s MCP tool names and original JSON input schemas. Then use action:"call" with the exact server, tool, and arguments object. Each call requires a one-use approval; server annotations do not grant permission. This tool cannot access another session’s MCP servers.',
-          parameters: current.parameters(context) as never,
+          parameters: current.parameters() as never,
           execute: (toolCallId, input, signal) =>
             current.execute(context, toolCallId, input, signal),
         };

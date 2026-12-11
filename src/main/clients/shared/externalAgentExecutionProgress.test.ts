@@ -37,6 +37,7 @@ function fixture(progressTimeoutMs?: number) {
   const registerUnknownSessionRun = vi.fn();
   Object.assign(runtime, {
     getGatewayClient: () => client,
+    getGatewayClientGeneration: () => 1,
     ensureReady: async () => {},
     registerUnknownSessionRun,
   });
