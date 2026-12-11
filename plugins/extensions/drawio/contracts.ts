@@ -2,6 +2,7 @@
 export const DRAWIO_RESTORE_METHOD = 'drawio.app.restore';
 export const DRAWIO_CURRENT_METHOD = 'drawio.app.current';
 export const DRAWIO_SERVER = 'drawio';
+export const DRAWIO_FILE_OPEN_METHOD = `mcp-app-files.open.${DRAWIO_SERVER}`;
 export const DRAWIO_TOOL = 'create_diagram';
 export const DRAWIO_RESOURCE = 'ui://drawio/editor';
 

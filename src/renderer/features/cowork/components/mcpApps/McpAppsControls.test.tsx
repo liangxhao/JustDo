@@ -575,6 +575,68 @@ test.each(['univer', 'future-editor'])(
   },
 );
 
+test.each([true, false])(
+  'ties the composer file launch receipt to its discovered resource (match=%s)',
+  async matches => {
+    const resourceUri = 'ui://sheets/editor';
+    const filePath = 'E:/work/budget.xlsx';
+    const sessionKey = 'agent:main:session';
+    const preview = {
+      viewId: 'file-view',
+      descriptor: {
+        serverName: 'sheets',
+        uiResourceUri: matches ? resourceUri : 'ui://sheets/other',
+        originSessionKey: sessionKey,
+      },
+    };
+    const launch = vi.fn().mockResolvedValue(preview);
+    const apps = {
+      discoveryRevision: 1,
+      subscribe: () => () => {},
+      discover: async () => ({
+        servers: [{
+          serverName: 'sheets',
+          label: 'Sheets',
+          entrypoints: [{
+            toolName: 'preview_file',
+            title: 'Preview file',
+            resourceUri,
+            entrypoint: { type: 'file', extensions: ['.xlsx'] },
+          }],
+        }],
+      }),
+      launch,
+    } as unknown as McpAppSession;
+    const context = { apps, sessionKey, isCurrent: () => true } as McpAppViewContext;
+    render(
+      <LauncherFixture
+        apps={apps}
+        prepare={async () => context}
+        sessionId="session"
+        canDraft={() => true}
+        canOpenApp
+        addDraft={vi.fn()}
+        onOnboard={vi.fn()}
+        filePath={filePath}
+      />,
+    );
+    await openApps();
+    fireEvent.click(screen.getByRole('button', { name: 'Sheets' }));
+    const entry = vi.mocked(openWorkspaceAppLaunch).mock.lastCall![0];
+    const signal = new AbortController().signal;
+    const opened = entry.load(signal);
+    if (matches) {
+      await expect(opened).resolves.toEqual({ preview, context });
+    } else {
+      await expect(opened).rejects.toThrow('App launch was superseded');
+    }
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      { serverName: 'sheets', toolName: 'preview_file', entrypointType: 'file', filePath },
+      signal,
+    );
+  },
+);
+
 test('withdraws menu actions after native binding changes or controls unmount', async () => {
   const launch = vi.fn();
   const onMenuChange = vi.fn();

@@ -30,6 +30,8 @@
       "editor-resource.mjs",
       "app.ts",
       "contracts.ts",
+      "file-contracts.mjs",
+      "file-open.ts",
       "app.css",
       "editor-bridge.js",
       "canvas-state.ts",

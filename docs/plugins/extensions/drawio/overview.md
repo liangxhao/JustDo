@@ -27,6 +27,11 @@ The distributed plugin includes editor resources, layouts, workers, WASM,
 formulas, shapes and notices. Upstream Java-server `WEB-INF/` and `META-INF/`
 directories and source maps are excluded from the bundle.
 
+MCP tool and resource discovery completes without loading the editor assets or
+starting the loopback listener. The first read of the editor UI resource starts
+the listener and loads the immutable shell. Concurrent reads share preparation,
+and disconnect closes resources even if preparation is still in progress.
+
 The asset service checks OS-assigned loopback ports against Chromium/WHATWG
 restrictions before publishing a resource origin or CSP. A rejected port (such
 as 6000) is closed before another allocation, with at most 32 attempts. Failure
@@ -49,6 +54,9 @@ for a current-diagram or recovery request. The packaged registration entry
 loads a separate XML validator module on the first prepare, applied
 acknowledgment, or diagram update that needs validation. After each deferred
 step the caller rechecks its existing native authority before use.
+The workspace file RPC registers with the plugin and loads its implementation on
+demand. It checks the current native session, local workspace, and registered
+Draw.io MCP owner before sharing the authorized download with the file view.
 
 The App-only `open_editor` tool advertises a global entrypoint under
 `_meta['openai/ui'].entrypoints`. It opens an empty graph through native App
@@ -57,12 +65,14 @@ It requires no model request and stays out of the model tool catalog.
 The server and tools advertise an inline SVG through native MCP `icons` metadata
 for the sidebar homepage. The host does not map plugin names to bundled icons.
 
-The App-only `open_file` tool advertises `.drawio` file entrypoints. Native launch
-checks the session workspace and supplies a view-bound `openclaw-file://` resource;
-the App reads its UTF-8 XML through the standard host resource bridge. The MCP
-process never opens arbitrary local paths. Files are limited to 1 MiB, reject DTD
-and malformed XML, and may contain compressed mxfile diagrams decoded by draw.io.
-Opening leaves the source unchanged; saving uses the existing native Save dialog.
+The App-only `open_file` declaration advertises `.drawio` to the desktop file
+catalog. `mcp-app-files.open.drawio` returns a native `open_editor` view and opts
+into host-managed reads for the selected workspace file. Draw.io sets a 25 MiB
+open budget. Its App reads the advertised `ui/read-opened-file` capability in
+binary windows, validates the complete UTF-8 document, and loads the editor.
+Files can contain compressed mxfile diagrams and must be valid XML without DTDs.
+Saving uses the native Save dialog and the host's export budget. AI-generated XML
+and AI canvas snapshots have a separate 1 MiB budget.
 
 Recovery reads the latest confirmed plugin update, or the exact original child result
 from the current visible native transcript through public SDK accessors, then

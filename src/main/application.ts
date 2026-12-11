@@ -2190,17 +2190,20 @@ if (agentBridgeArgv) {
     sessionPermissionModeRuntimeBound = true;
   };
 
-  const managedFileBinding = (input: unknown) => {
-    const manager = getOpenClawEngineManager();
+  const captureMcpAppGateway = (manager: OpenClawEngineManager) => {
     const port = manager.getGatewayPort();
     const generation = manager.getGatewayProcessGeneration();
-    return [manager.getStateDir(), manager.getConfigPath(), input, {
+    return {
       port,
       isCurrent: () =>
         openClawEngineManager === manager &&
         manager.getGatewayPort() === port &&
         manager.getGatewayProcessGeneration() === generation,
-    }] as const;
+    };
+  };
+  const managedFileBinding = (input: unknown) => {
+    const manager = getOpenClawEngineManager();
+    return [manager.getStateDir(), manager.getConfigPath(), input, captureMcpAppGateway(manager)] as const;
   };
   const workspaceAppSessions = new WorkspaceAppSessions({
     getStore: getCoworkStore,
@@ -2264,6 +2267,17 @@ if (agentBridgeArgv) {
     event.senderFrame === event.sender.mainFrame;
   const { setSessionWorkspace, discoverNativeChildSessions, disposeMcpAppResourcePreviews } = registerCoworkSessionHandlers({
     isAllowedWorkspaceSender: isAllowedCoworkWorkspaceSender,
+    getOpenedFileGateway: () => {
+      const manager = openClawEngineManager;
+      if (appShutdown.isQuitting() || !manager || manager.getStatus().phase !== 'running') return null;
+      const gateway = captureMcpAppGateway(manager);
+      const lifecycle = manager.getGatewayLifecycleGeneration();
+      return {
+        port: gateway.port,
+        isCurrent: () => !appShutdown.isQuitting() && gateway.isCurrent() &&
+          manager.getGatewayLifecycleGeneration() === lifecycle && manager.getStatus().phase === 'running',
+      };
+    },
     getStartupEngineNotReadyResponse,
     onSessionWorkspaceChanged: change => {
       if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {

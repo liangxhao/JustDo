@@ -16,7 +16,10 @@ import { useFilePreviewEvents } from './useFilePreviewEvents';
 const fileDisplayTabId = (path: string) => `file:${path.replace(/\\/g, '/')}`;
 const imageSource = 'data:image/png;base64,AA==';
 
-function usePreviewHarness(openAppFile?: OpenMcpAppFile) {
+function usePreviewHarness(
+  openAppFile?: OpenMcpAppFile,
+  focusLocalAppFile?: (filePath: string, handlerId?: string) => boolean,
+) {
   const currentSessionIdRef = useRef<string | null>('session-a');
   const navigationScope = useRef({});
   const filePreviewRequestIdRef = useRef(0);
@@ -35,6 +38,7 @@ function usePreviewHarness(openAppFile?: OpenMcpAppFile) {
   unsupportedFilePreviewsRef.current = unsupportedFilePreviews;
   const actions = useFilePreviewEvents({
     openAppFile,
+    focusLocalAppFile,
     trackResourcePreview,
     currentSessionIdRef,
     filePreviewRequestIdRef,
@@ -78,13 +82,15 @@ test('managed originals fall back to the normal editable preview without claimin
   const plainPreview = { success: true, filePath, content: '# Edited outside', editToken: 'edit', version: 'v2' };
   const readPreviewFile = vi.fn().mockResolvedValue(plainPreview);
   const openAppFile = vi.fn().mockResolvedValue(false);
+  const focusLocalAppFile = vi.fn().mockReturnValue(true);
   vi.stubGlobal('electron', { shell: { readPreviewFile, revokePreviewFileEdit: vi.fn().mockResolvedValue({}) } });
-  const owner = renderHook(() => usePreviewHarness(openAppFile));
+  const owner = renderHook(() => usePreviewHarness(openAppFile, focusLocalAppFile));
   const managed = { filePath, name: 'notes.md', cwd: 'E:/plugin-data/files/source', requestId: 'request', takeWorkspace: vi.fn() };
   await act(async () => expect(await openManagedFilePreview({
     filePath, managed, sessionId: 'session-a', isCurrent: () => true,
   })).toBe(true));
   expect(openAppFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ filePath, managed }));
+  expect(focusLocalAppFile).not.toHaveBeenCalled();
   expect(readPreviewFile).toHaveBeenCalledExactlyOnceWith(filePath, undefined);
   expect(managed.takeWorkspace).not.toHaveBeenCalled();
   expect(owner.result.current.filePreviews).toEqual([{ filePath, content: plainPreview.content, editToken: 'edit', version: 'v2' }]);
@@ -170,6 +176,28 @@ test('a discovered file app handles a spreadsheet before the text preview reads 
   });
   expect(readPreviewFile).not.toHaveBeenCalled();
   expect(result.current.unsupportedFilePreviews).toEqual([]);
+});
+
+test('message and tree file navigation can refocus a local editor without querying the Gateway', async () => {
+  const filePath = 'E:/workspace/diagram.drawio';
+  const handlerId = 'drawio-file';
+  const readPreviewFile = vi.fn();
+  const openAppFile = vi.fn().mockRejectedValue(new Error('Gateway unavailable'));
+  const focusLocalAppFile = vi.fn().mockReturnValue(true);
+  vi.stubGlobal('electron', { shell: { readPreviewFile } });
+  const { result } = renderHook(() => usePreviewHarness(openAppFile, focusLocalAppFile));
+
+  await act(async () => expect(await result.current.openFilePreview({
+    filePath, origin: FilePreviewOrigin.Message,
+  })).toBe(true));
+  await act(async () => window.dispatchEvent(new CustomEvent('cowork:preview-file', {
+    detail: { filePath, appHandlerId: handlerId },
+  })));
+  expect(focusLocalAppFile.mock.calls).toEqual([[filePath, undefined], [filePath, handlerId]]);
+  await expect(result.current.openFilePreview({ filePath, isCurrent: () => false })).resolves.toBe(false);
+  expect(focusLocalAppFile).toHaveBeenCalledTimes(2);
+  expect(openAppFile).not.toHaveBeenCalled();
+  expect(readPreviewFile).not.toHaveBeenCalled();
 });
 
 test('explicit App choice bypasses an existing plain preview and does not fall back if unavailable', async () => {

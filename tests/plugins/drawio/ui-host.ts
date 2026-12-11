@@ -1,5 +1,4 @@
 import { mcpAppAdapter } from '../../../plugins/extensions/drawio/browser/mcp-app-adapter';
-import { registerMcpAppAdapter } from '../../../src/renderer/libs/openclaw-chat/pipeline/mcp-app-adapters';
 import {
   DRAWIO_CANVAS_METHOD,
   DRAWIO_CURRENT_METHOD,
@@ -8,19 +7,25 @@ import { McpAppAnchor } from '../../../src/renderer/libs/openclaw-chat/component
 import { getMcpAppPresentations } from '../../../src/renderer/libs/openclaw-chat/components/mcp-app/presentations';
 import { McpAppView } from '../../../src/renderer/libs/openclaw-chat/components/mcp-app/view';
 import { McpAppSession } from '../../../src/renderer/libs/openclaw-chat/gateway/mcp-app/mcp-app-session';
+import { registerMcpAppAdapter } from '../../../src/renderer/libs/openclaw-chat/pipeline/mcp-app-adapters';
 import { decodeMcpAppLaunch } from '../../../src/renderer/libs/openclaw-chat/pipeline/native-mcp-app';
-import { McpAppMethod } from '../../../src/shared/plugins/mcpApps';
+import { type McpAppHostApi, McpAppMethod } from '../../../src/shared/plugins/mcpApps';
 import { mountMcpList } from './list-host';
 registerMcpAppAdapter(mcpAppAdapter);
 
 const fixture = window as unknown as {
   fixturePayload: Record<string, unknown>;
   fixtureIcons: unknown[];
-  fixtureFile: { name: string; resourceUri: string; xml: string } | null;
+  fixtureFile: { version: 1; name: string; ticketPath: string; maxBytes: number } | null;
+  fixtureOpenedFileBytes?: McpAppHostApi['openedFileBytes'];
   fixtureView: McpAppView;
   downloads: unknown[];
   fixtureModelContext: { updateId: string; content?: unknown } | null;
   fixtureSwitchSession: (active: boolean) => void;
+  fixtureDisconnect: () => void;
+  fixtureReconnect: () => void;
+  fixtureReplaceOwner: () => void;
+  fixtureHasNativeFile: () => boolean;
   fixtureSnapshot: Record<string, unknown>;
   fixturePrepareDiagram: () => Promise<unknown>;
   fixtureApplyDiagram: (xml: string) => Promise<unknown>;
@@ -32,6 +37,15 @@ fixture.fixtureModelContext = null;
 fixture.fixtureViewReads = 0;
 window.electron = {
   mcpApps: {
+    openedFileBytes: fixture.fixtureOpenedFileBytes ?? (async input => {
+      const response = await fetch(input.ticketPath, input.operation === 'stat'
+        ? { method: 'HEAD' }
+        : { headers: { Range: `bytes=${input.offset}-${input.offset + input.length - 1}` } });
+      if (!response.ok) return { success: false, error: 'Fixture file is unavailable' };
+      return input.operation === 'stat'
+        ? { success: true, value: { byteLength: Number(response.headers.get('content-length')) } }
+        : { success: true, value: { byteLength: input.byteLength, bytes: new Uint8Array(await response.arrayBuffer()) } };
+    }) satisfies NonNullable<McpAppHostApi['openedFileBytes']>,
     downloadFile: async (input: unknown) => {
       fixture.downloads.push(input);
       return { success: true, value: { canceled: false } };
@@ -41,26 +55,42 @@ window.electron = {
 const identity = {
   viewId: 'mcp-app-drawio-offline',
   serverName: 'drawio',
-  toolName: new URLSearchParams(location.search).has('file')
-    ? 'open_file'
-    : new URLSearchParams(location.search).has('blank')
-      ? 'open_editor'
-      : 'create_diagram',
+  toolName: ['blank', 'file'].some(entry => new URLSearchParams(location.search).has(entry))
+    ? 'open_editor' : 'create_diagram',
   uiResourceUri: 'ui://drawio/editor',
   toolCallId: 'offline-test',
   originSessionKey: 'agent:main:offline',
+};
+const launchReceipt = {
+  viewId: identity.viewId,
+  preview: {
+    kind: 'canvas',
+    mcpApp: identity,
+    view: { id: identity.viewId, title: 'draw.io' },
+    presentation: { target: 'assistant_message', sandbox: 'scripts' },
+  },
+  ...(fixture.fixtureFile ? { openedFile: {
+    version: 1, maxBytes: fixture.fixtureFile.maxBytes, lifecycleRevision: null,
+    workspace: { sessionRoot: null, spawnedCwd: null, spawnedWorkspaceDir: null, worktreeId: null, sandboxMode: null },
+  } } : {}),
 };
 const listeners = new Set<(event: { event: string; payload: unknown }) => void>();
 let operation: Record<string, unknown> | undefined;
 let acknowledge: ((value: unknown) => void) | undefined;
 const client = {
   generation: 1,
-  gatewayUrl: 'ws://127.0.0.1:18789',
+  gatewayUrl: `ws://${location.host}`,
   subscribeEvents: (listener: (event: { event: string; payload: unknown }) => void) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
   request: async (method: string, params: Record<string, unknown>) => {
+    if (method === 'mcp-app-files.open.drawio') return launchReceipt;
+    if (method === 'sessions.files.download' && fixture.fixtureFile) {
+      return { filename: fixture.fixtureFile.name, url: fixture.fixtureFile.ticketPath,
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() };
+    }
+    if (method === 'sessions.describe') return { session: { sessionId: 'offline' } };
     if (method === McpAppMethod.Discover)
       return {
         servers: [
@@ -107,20 +137,17 @@ const client = {
         fixture.fixtureModelContext = null;
       return {};
     }
-    if (method === McpAppMethod.ReadResource) {
-      if (!fixture.fixtureFile || params.uri !== fixture.fixtureFile.resourceUri)
-        throw new Error('Not the opened fixture file');
-      return { contents: [{ uri: params.uri, text: fixture.fixtureFile.xml }] };
-    }
+    if (method === McpAppMethod.ReadResource) throw new Error('An opened file must use the native byte channel');
     return {};
   },
 };
 let active = true;
+let localOwner = true;
 const apps = new McpAppSession(() =>
   active
     ? {
         client: client as never,
-        generation: 1,
+        generation: client.generation,
         sessionKey: 'agent:main:offline',
         sessionId: 'offline',
         agentId: 'main',
@@ -158,15 +185,11 @@ fixture.fixtureApplyDiagram = xml =>
     for (const listener of listeners)
       listener({ event: 'plugin.drawio.canvas-changed', payload: { viewId: identity.viewId } });
   });
-view.preview = decodeMcpAppLaunch({
-  viewId: identity.viewId,
-  preview: {
-    kind: 'canvas',
-    mcpApp: identity,
-    view: { id: identity.viewId, title: 'draw.io' },
-    presentation: { target: 'assistant_message', sandbox: 'scripts' },
-  },
-});
+const opened = fixture.fixtureFile ? await apps.launch({
+  entrypointType: 'file', serverName: 'drawio', toolName: 'open_file', filePath: fixture.fixtureFile.name,
+}) : launchReceipt;
+view.preview = decodeMcpAppLaunch(opened);
+if (fixture.fixtureFile && view.preview) apps.admitOpenedFile(opened, view.preview);
 const context = () => {
   const binding = apps.bind();
   return {
@@ -174,6 +197,7 @@ const context = () => {
     sessionKey: 'agent:main:offline',
     isCurrent: () => binding.isCurrent(),
     canDraft: () => active,
+    isLocalExportOwner: () => localOwner,
     addDraft: async () => false,
     resume: () => (active ? context() : undefined),
   };
@@ -185,6 +209,21 @@ fixture.fixtureSwitchSession = value => {
   apps.refreshBinding();
   if (active) fixture.fixtureView?.resume();
 };
+fixture.fixtureDisconnect = () => {
+  active = false;
+  apps.invalidateTransport({ code: 1006, reason: '' });
+};
+fixture.fixtureReconnect = () => {
+  client.generation++;
+  active = true;
+  apps.refreshBinding();
+  view.resume();
+};
+fixture.fixtureReplaceOwner = () => {
+  localOwner = false;
+  apps.invalidate();
+};
+fixture.fixtureHasNativeFile = () => !!(view.preview && apps.openedFile(view.preview));
 if (new URLSearchParams(location.search).has('list')) mountMcpList();
 else if (new URLSearchParams(location.search).has('reference')) {
   const anchor = new McpAppAnchor();

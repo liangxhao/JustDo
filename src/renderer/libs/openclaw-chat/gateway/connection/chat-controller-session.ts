@@ -35,7 +35,7 @@ import {
   SessionSelectionOptions,
   SwitchSessionOptions,
 } from '../chat-controller-support';
-import type { GatewayClient, GatewayEventFrame, GatewayHelloOk } from '../client';
+import type { GatewayClient, GatewayCloseInfo, GatewayEventFrame, GatewayHelloOk } from '../client';
 export interface ChatControllerSessionContext {
   readonly chatMessagesBySession: Map<string, ChunkedMessageHistory>;
   readonly historySourceBySession: Map<string, HistorySource>;
@@ -144,7 +144,7 @@ export interface ChatControllerSessionContext {
   readonly clearRunActivity: () => void;
   readonly handleHello: (hello: GatewayHelloOk) => void;
   readonly handleEvent: (event: GatewayEventFrame) => void;
-  readonly handleClose: () => void;
+  readonly handleClose: (info?: GatewayCloseInfo) => void;
   readonly clearLifecycleEndFallback: () => void;
   readonly cacheCurrentLiveState: (sessionKey: string) => void;
   readonly restoreLiveState: (sessionKey: string) => boolean;
@@ -869,7 +869,7 @@ export async function connect(
         sessionKey: this.state.sessionKey,
       });
     },
-    onClose: () => this.handleClose(),
+    onClose: info => this.handleClose(info),
   });
 
   this.state.client = client;

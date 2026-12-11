@@ -122,6 +122,7 @@ import type { LocalTtsSpeakResult } from '@shared/speech/localTts';
 import { toAttachmentContentBlocks } from '@/libs/openclaw-chat/attachments';
 import type {
   GatewayClient,
+  GatewayCloseInfo,
   GatewayEventFrame,
   GatewayHelloOk,
 } from '@/libs/openclaw-chat/gateway/client';
@@ -1761,8 +1762,8 @@ export class ChatController {
     return chatControllerSession.handleHello.call(this.chatControllerSessionContext, hello);
   }
 
-  private handleClose(): void {
-    this.mcpApps.invalidate();
+  private handleClose(info?: GatewayCloseInfo): void {
+    this.mcpApps.invalidateTransport(info);
     return chatControllerSession.handleClose.call(this.chatControllerSessionContext);
   }
 

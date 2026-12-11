@@ -1,6 +1,6 @@
 'use strict';
 // Actual bundled draw.io + standard MCP + actual product host + native sandbox.
-// Only the Gateway identity facade and native Save dialog are fixtures in this UI test.
+// The Gateway identity and download endpoint and native Save dialog are fixtures.
 // --unsafe-port forces the first service allocation to Chromium's blocked port 6000.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -57,7 +57,8 @@ async function fixture() {
   require('../../../plugins/extensions/drawio/scripts/prepare.cjs').verifyDrawioAssets(sourceAssets);
   // No ancestor node_modules: this proves the service/SDK dependencies are bundled.
   const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'diagram-offline-'));
-  for (const file of fs.readdirSync(sourceAssets).filter(file => /\.(cjs|js|css|pack)$/.test(file)))
+  for (const file of fs.readdirSync(sourceAssets).filter(file =>
+    file === 'integrity.json' || /\.(cjs|js|css|pack)$/.test(file)))
     fs.copyFileSync(path.join(sourceAssets, file), path.join(isolated, file));
   if (fs.existsSync(path.join(sourceAssets, 'public')))
     fs.symlinkSync(path.join(sourceAssets, 'public'), path.join(isolated, 'public'), 'junction');
@@ -88,21 +89,23 @@ async function fixture() {
         )
         .toString('base64')}</diagram></mxfile>`
     : sourceXml;
-  const file = process.argv.includes('--file')
-    ? {
-        name: '采购审批流程.drawio',
-        resourceUri: 'openclaw-file://12345678-1234-1234-1234-123456789abc',
-      }
-    : undefined;
+  const fileMode = process.argv.includes('--file');
+  const ticketPath = `/api/artifacts/download/${require('node:crypto').randomUUID()}/${require('node:crypto').randomBytes(32).toString('base64url')}`;
   const result = await client.callTool({
-    name: file ? 'open_file' : process.argv.includes('--blank') ? 'open_editor' : 'create_diagram',
-    arguments: file
-      ? { file }
-      : process.argv.includes('--blank')
-        ? {}
-        : { xml, title: '采购审批流程' },
+    name: fileMode || process.argv.includes('--blank') ? 'open_editor' : 'create_diagram',
+    arguments: fileMode || process.argv.includes('--blank') ? {} : { xml, title: '采购审批流程' },
   });
   assert.ok(!result.isError);
+  let fileBytes;
+  if (fileMode) {
+    // A custom cell attribute survives serialization, and random test bytes keep
+    // the saved file above the old limit even if the editor compresses pages.
+    const fileXml = process.argv.includes('--large-file')
+      ? sourceXml.replace('</root>', `<object id="large-file-test" label="" fileSizeProbe="${require('node:crypto')
+          .randomBytes(Math.floor(12.45 * 1024 * 1024 * 3 / 4)).toString('base64')}"><mxCell parent="1" vertex="1" visible="0"><mxGeometry width="1" height="1" as="geometry"/></mxCell></object></root>`)
+      : xml + ' '.repeat(513 * 1024 - Buffer.byteLength(xml));
+    fileBytes = Buffer.from(fileXml, 'utf8');
+  }
   const resource = await client.readResource({ uri: 'ui://drawio/editor' });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.ok(Buffer.byteLength(resource.contents[0].text) < 2 * 1024 * 1024);
@@ -131,11 +134,36 @@ async function fixture() {
     csp,
     sandboxUrl: native.r(csp),
     sandboxPort: sandbox.address().port,
-    toolInput: file ? { file } : process.argv.includes('--blank') ? {} : { xml },
+    toolInput: fileMode || process.argv.includes('--blank') ? {} : { xml },
     toolResult: result,
-    ...(file ? { fileResourcesSupported: true } : {}),
+    ...(fileMode ? { hostContext: { 'openai/deepLink': { url: '/opened-file' } } } : {}),
   };
+  const openedFile = fileMode ? { version: 1, name: '采购审批流程.drawio', ticketPath, maxBytes: 25 * 1024 * 1024 } : null;
+  const readRanges = [];
+  let fileTicketExpired = false;
+  let fileRequests = 0;
   const host = http.createServer((req, res) => {
+    if (fileBytes && req.url === ticketPath) {
+      fileRequests++;
+      if (fileTicketExpired) return res.writeHead(404).end();
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'Content-Length': fileBytes.length });
+        return res.end();
+      }
+      const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
+      const start = Number(range?.[1]);
+      const end = Number(range?.[2]);
+      if (req.method !== 'GET' || !range || start > end || end >= fileBytes.length) {
+        res.writeHead(416);
+        return res.end();
+      }
+      readRanges.push([start, end]);
+      res.writeHead(206, {
+        'Content-Length': end - start + 1,
+        'Content-Range': `bytes ${start}-${end}/${fileBytes.length}`,
+      });
+      return res.end(fileBytes.subarray(start, end + 1));
+    }
     res.setHeader(
       'Content-Type',
       req.url === '/host.js'
@@ -148,7 +176,7 @@ async function fixture() {
     if (req.url === '/product.css')
       return res.end(fs.readFileSync(path.join(output, 'product.css')));
     res.end(
-      `<html lang="zh" data-theme="classic-light"><head><link rel="stylesheet" href="/product.css"><style>html{background:var(--justdo-background);color:var(--justdo-text-primary)}body{max-width:1000px;margin:30px auto;font:14px system-ui}</style></head><body><script>window.fixturePayload=${JSON.stringify(payload).replaceAll('<', '\\u003c')};window.fixtureIcons=${JSON.stringify(tools.tools[0].icons ?? [])};window.fixtureFile=${JSON.stringify(file ? { ...file, xml } : null).replaceAll('<', '\\u003c')};</script><script type="module" src="/host.js"></script></body></html>`,
+      `<html lang="zh" data-theme="classic-light"><head><link rel="stylesheet" href="/product.css"><style>html{background:var(--justdo-background);color:var(--justdo-text-primary)}body{max-width:1000px;margin:30px auto;font:14px system-ui}</style></head><body><script>window.fixturePayload=${JSON.stringify(payload).replaceAll('<', '\\u003c')};window.fixtureIcons=${JSON.stringify(tools.tools[0].icons ?? [])};window.fixtureFile=${JSON.stringify(openedFile)};</script><script type="module" src="/host.js"></script></body></html>`,
     );
   });
   await new Promise(resolve =>
@@ -158,6 +186,10 @@ async function fixture() {
     url: `http://127.0.0.1:${host.address().port}`,
     assetOrigin: csp.resourceDomains[0],
     portAttempts,
+    fileByteLength: fileBytes?.length,
+    readRanges,
+    getFileRequests: () => fileRequests,
+    expireFileTicket: () => { fileTicketExpired = true; },
     close: async () => {
       host.close();
       sandbox.close();
@@ -189,6 +221,21 @@ if (!process.versions.electron) {
     loader: { '.md': 'text' },
     alias: { '@shared': path.join(root, 'src/shared'), '@': path.join(root, 'src/renderer') },
   });
+  if (process.argv.includes('--file') && !process.argv.includes('--serve')) {
+    const buildFixture = (name, contents) => require('esbuild').buildSync({
+      stdin: { contents, resolveDir: root },
+      outfile: path.join(output, name), bundle: true, platform: 'node', format: 'cjs', external: ['electron'],
+    });
+    buildFixture('opened-file-preload.cjs', `
+      import { contextBridge } from 'electron';
+      import { createMcpAppPreloadApi } from './src/main/preload/mcpApps';
+      contextBridge.exposeInMainWorld('fixtureOpenedFileBytes', createMcpAppPreloadApi().openedFileBytes);
+    `);
+    buildFixture('opened-file-main.cjs', `
+      export { McpAppOpenedFileBytes } from './src/main/plugins/mcp/mcpAppOpenedFileBytes';
+      export { McpAppIpc } from './src/shared/plugins/mcpApps';
+    `);
+  }
   if (process.argv.includes('--serve')) {
     fixture()
       .then(value => {
@@ -215,7 +262,7 @@ if (!process.versions.electron) {
     process.exit(result.status ?? 1);
   }
 } else {
-  const { app, BrowserWindow } = require('electron');
+  const { app, BrowserWindow, ipcMain } = require('electron');
   const profile = fs.mkdtempSync(path.join(output, 'cold-profile-'));
   app.setPath('userData', profile);
   app.commandLine.appendSwitch('disable-background-networking');
@@ -251,8 +298,24 @@ if (!process.versions.electron) {
         show: false,
         width: 1100,
         height: 850,
-        webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false },
+        webPreferences: {
+          sandbox: true, contextIsolation: true, backgroundThrottling: false,
+          ...(evidence.file ? { preload: path.join(output, 'opened-file-preload.cjs') } : {}),
+        },
       });
+      if (evidence.file) {
+        const { McpAppOpenedFileBytes, McpAppIpc } = require(path.join(output, 'opened-file-main.cjs'));
+        const reader = new McpAppOpenedFileBytes(() => ({
+          port: Number(new URL(running.url).port), isCurrent: () => !win.isDestroyed(),
+        }));
+        ipcMain.handle(McpAppIpc.OpenedFileBytes, async (event, input) => {
+          try {
+            return { success: true, value: await reader.request(event, input) };
+          } catch (error) {
+            return { success: false, error: error.message };
+          }
+        });
+      }
       const blocked = evidence.publicRequests,
         errors = evidence.errors;
       win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
@@ -397,6 +460,73 @@ if (!process.versions.electron) {
       }, 'Diagram rendered');
       assert.ok(editor);
       evidence.editorReady = true;
+      if (process.argv.includes('--disconnect')) {
+        assert.ok(evidence.file, '--disconnect requires --file');
+        await win.webContents.executeJavaScript(`
+          window.fixtureOriginalFrame = window.fixtureView.shadowRoot.querySelector('iframe');
+          window.fixturePrepareDiagram()
+        `);
+        const { xml } = await win.webContents.executeJavaScript('window.fixtureSnapshot');
+        const unsaved = '断线前的未保存修改';
+        assert.match(xml, /提交申请/);
+        const update = await win.webContents.executeJavaScript(
+          `window.fixtureApplyDiagram(${JSON.stringify(xml.replaceAll('提交申请', unsaved))})`,
+        );
+        assert.equal(update.status, 'applied');
+        await win.webContents.executeJavaScript('window.fixtureDisconnect()');
+        await until(() => win.webContents.executeJavaScript('window.fixtureView.hasLocalExport'), 'Local editor after disconnect');
+        assert.equal(await win.webContents.executeJavaScript('window.fixtureHasNativeFile()'), false);
+        await inner.executeJavaScript('document.querySelector("#save").click()');
+        await until(() => win.webContents.executeJavaScript('window.downloads.length === 1'), 'Save As after disconnect');
+        const saved = await win.webContents.executeJavaScript('window.downloads[0]');
+        assert.ok(!saved.cwd, 'The disconnected editor must not suggest its old workspace');
+        assert.match(Buffer.from(saved.dataBase64, 'base64').toString('utf8'), /断线前的未保存修改/);
+        await win.webContents.executeJavaScript('window.fixtureReconnect()');
+        assert.equal(await win.webContents.executeJavaScript(`
+          window.fixtureView.hasLocalExport && !window.fixtureView.workspaceContext &&
+          window.fixtureView.shadowRoot.querySelector('iframe') === window.fixtureOriginalFrame
+        `), true);
+        const nextSend = await win.webContents.executeJavaScript('window.fixturePrepareDiagram()');
+        assert.equal(nextSend.method, 'chat.send', 'A retired canvas must not contribute to the new connection');
+        await win.webContents.executeJavaScript('window.fixtureReplaceOwner()');
+        await until(() => win.webContents.executeJavaScript('!window.fixtureOriginalFrame.isConnected'), 'Local editor removed when owner changes');
+        assert.deepEqual(blocked, [], 'Saving a local copy must not require a public request');
+        console.log('The dirty Draw.io frame survives transient disconnect for local Save As, never rebinds, and is removed when the owner changes.');
+        return;
+      }
+      if (evidence.file) {
+        let offset = 0;
+        for (const [start, end] of running.readRanges) {
+          assert.equal(start, offset, 'Editor requests consecutive native byte ranges');
+          assert.ok(end - start + 1 <= 4 * 1024 * 1024, 'Each desktop read stays bounded');
+          offset = end + 1;
+        }
+        assert.equal(offset, running.fileByteLength, 'The isolated editor received the complete file');
+      }
+      if (process.argv.includes('--large-file')) {
+        const fileRequests = running.getFileRequests();
+        running.expireFileTicket();
+        await inner.executeJavaScript('document.querySelector("#save").click()');
+        await until(
+          () => win.webContents.executeJavaScript('window.downloads.length === 1'),
+          'Save a large manually opened diagram',
+        );
+        const { dataBase64 } = await win.webContents.executeJavaScript('window.downloads[0]');
+        const source = Buffer.from(dataBase64, 'base64');
+        const xml = source.toString('utf8');
+        const compressed = xml.match(/<diagram\b[^>]*>([a-zA-Z0-9+/=]+)<\/diagram>/)?.[1];
+        const savedXml = compressed
+          ? decodeURIComponent(require('node:zlib').inflateRawSync(Buffer.from(compressed, 'base64')).toString('utf8'))
+          : xml;
+        assert.ok(running.fileByteLength > 10 * 1024 * 1024, 'The actual source exceeds one MCP frame');
+        assert.ok(savedXml.length > 10 * 1024 * 1024, 'Saved source retains the large file payload');
+        assert.ok(savedXml.includes('fileSizeProbe='), 'Saved source retains the custom cell data');
+        assert.equal(running.getFileRequests(), fileRequests, 'Saving the loaded diagram does not reread the source');
+        assert.deepEqual(blocked, [], 'Large file open and save must remain offline');
+        console.log(JSON.stringify({ largeFileSaved: true, sourceTicketExpired: true,
+          bytes: source.byteLength, ranges: running.readRanges.length, publicRequests: 0 }));
+        return;
+      }
       await until(
         () =>
           inner.executeJavaScript('document.documentElement.hasAttribute("data-shared-header")'),

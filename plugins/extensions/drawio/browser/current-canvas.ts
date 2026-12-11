@@ -19,6 +19,7 @@ interface CanvasHost {
   release: (token: string) => Promise<unknown>;
   subscribe: (listener: (event: { event: string }) => void) => () => void;
   onSuspend: (listener: () => void) => () => void;
+  onPreparedRunActivity?: (listener: (active: boolean) => void) => () => void;
   register: (
     prepare: (signal?: AbortSignal) => Promise<McpAppPreparedCanvas>,
   ) => () => void;
@@ -135,12 +136,21 @@ export function connectCurrentDiagram(host: CanvasHost) {
   const unsubscribe = host.subscribe(event => {
     if (event.event === DRAWIO_CANVAS_EVENT) void poll();
   });
-  // Notifications are hints. A missed hint can only trigger another authenticated
-  // status read; take never returns an already-dispatched operation again.
-  const timer = setInterval(() => void poll(), 3000);
+  // Recover missed notifications only while a prepared run owns this canvas.
+  // The view retains the original run across navigation until its exact terminal.
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stopRunActivity = host.onPreparedRunActivity?.(active => {
+    if (active) {
+      timer ??= setInterval(() => void poll(), 3000);
+    } else {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  });
   return () => {
     disposed = true;
     clearInterval(timer);
+    stopRunActivity?.();
     unsubscribe();
     unregister();
     stopSuspension();

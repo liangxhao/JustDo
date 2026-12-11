@@ -444,6 +444,12 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             controllerRef.current === controller &&
             canonicalSessionKeyRef.current === sessionKey &&
             binding.isCurrent(),
+          isLocalExportOwner: () =>
+            activeProductSessionId.current === currentSessionId &&
+            controllerRef.current === controller &&
+            canonicalSessionKeyRef.current === sessionKey &&
+            controller.state.sessionKey === sessionKey &&
+            canDraftWidget(),
           canDraft: canDraftWidget,
           addDraft: addMcpAppDraft,
           openFile: openMcpAppFile,

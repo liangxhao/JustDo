@@ -1,8 +1,10 @@
 /** @vitest-environment jsdom */
+import { MCP_APP_FILE_TOO_LARGE } from '@shared/plugins/mcpApps';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import type { McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
+import { i18nService } from '@/services/i18n';
 
 import { renderCoworkHomeWorkspace } from '../../chat/CoworkHomeWorkspace';
 import {
@@ -242,6 +244,57 @@ test('a file App closed by its own UI is not focused as an existing editor', () 
   expect(select).not.toHaveBeenCalled();
 });
 
+test('reselecting a disconnected file focuses its locally saveable editor', async () => {
+  let current = true;
+  const select = vi.fn();
+  const load = vi.fn();
+  const dispose = vi.fn();
+  const entry = {
+    id: 'file-view:session:diagram',
+    sessionId: 'session',
+    filePath: 'E:/diagram.drawio',
+    fileHandlerId: 'drawio',
+    preview: { title: 'draw.io', viewId: 'file-view' },
+    context: { isCurrent: () => current } as McpAppViewContext,
+    dispose,
+  } as McpAppWorkspaceEntry;
+  const { result } = renderHook(() => useMcpAppTabs('session', select, vi.fn()));
+  act(() => openWorkspaceApp(entry));
+  current = false;
+  result.current.panels(entry.id)[0].props.register({ context: entry.context, hasLocalExport: true });
+  expect(result.current.focusLocalExport(entry.filePath!)).toBe(true);
+  expect(result.current.focusLocalExport(entry.filePath!, 'different-handler')).toBe(false);
+  expect(result.current.focusFile(entry.filePath!)).toBe(true);
+  await act(async () => openWorkspaceAppFile({
+    id: entry.id, sessionId: entry.sessionId, filePath: entry.filePath!, label: 'diagram.drawio', load,
+  }));
+  expect(select).toHaveBeenLastCalledWith(entry.id);
+  expect(load).not.toHaveBeenCalled();
+  expect(dispose).not.toHaveBeenCalled();
+
+  const incomingDispose = vi.fn();
+  act(() => {
+    expect(openWorkspaceApp({
+      ...entry,
+      preview: { ...entry.preview, viewId: 'new-view' },
+      context: { isCurrent: () => true } as McpAppViewContext,
+      dispose: incomingDispose,
+    })).toBe(true);
+  });
+  expect(incomingDispose).toHaveBeenCalledOnce();
+  expect(dispose).not.toHaveBeenCalled();
+  expect(result.current.panels(entry.id)[0].props.entry.preview).toBe(entry.preview);
+
+  current = true;
+  const other = { ...entry, id: 'alternative-editor', fileHandlerId: 'another-app' };
+  act(() => openWorkspaceApp(other));
+  current = false;
+  result.current.panels(other.id)[1].props.register({ context: other.context, hasLocalExport: true });
+  expect(result.current.focusLocalExport(entry.filePath!)).toBe(false);
+  expect(result.current.focusLocalExport(entry.filePath!, 'drawio')).toBe(true);
+  expect(select).toHaveBeenLastCalledWith(entry.id);
+});
+
 function pendingFile() {
   let finish!: (value: Pick<McpAppWorkspaceEntry, 'preview' | 'context'>) => void;
   let fail!: (error: Error) => void;
@@ -268,7 +321,7 @@ function pendingFile() {
     load,
     ready,
     finish: () => finish(ready()),
-    fail: () => fail(new Error('Native launch failed')),
+    fail: (error = new Error('Native launch failed')) => fail(error),
   };
 }
 
@@ -372,6 +425,31 @@ test('file loading and failure stay in the preview panel, with only explicit ret
   expect(file.load).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole('alert')).toBeNull();
   expect(panel.contains(screen.getByRole('status'))).toBe(true);
+});
+
+test.each([
+  {
+    error: Object.assign(new Error('File is too large'), {
+      gatewayCode: 'INVALID_REQUEST',
+      details: { type: MCP_APP_FILE_TOO_LARGE, maxBytes: 1024 * 1024 },
+    }),
+    message: () => i18nService.t('mcpAppsFileTooLarge').replace('{size}', '1 MiB'),
+  },
+  {
+    error: new Error('unknown method: mcp-app-files.open.third-party-editor'),
+    message: () => i18nService.t('mcpAppsUnavailable'),
+  },
+])('explains $error in the reserved file tab', async ({ error, message }) => {
+  const file = pendingFile();
+  function Fixture() {
+    const tabs = useMcpAppTabs('session', vi.fn(), vi.fn());
+    return <aside>{tabs.panels(file.entry.id)}</aside>;
+  }
+  render(<Fixture />);
+  act(() => openWorkspaceAppFile(file.entry));
+  await act(async () => file.fail(error));
+  expect(screen.getByRole('alert').textContent).toBe(message());
+  expect(file.load).toHaveBeenCalledOnce();
 });
 
 test('unmounting cancels pending file waits', async () => {

@@ -4,11 +4,19 @@ import path from 'node:path';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createEditorResource } from '../editor-resource.mjs';
 
 const { packPublicAssets } = require('../scripts/prepare.cjs');
+const editorUri = 'ui://drawio/editor';
+const editorResult = {
+  contents: [{ uri: editorUri, mimeType: 'text/html;profile=mcp-app', text: '<html></html>' }],
+};
+const openEditor = async () => ({
+  read: async () => editorResult,
+  close: () => {},
+});
 let server: typeof import('../server.mjs');
 beforeAll(async () => {
   process.env.DIAGRAM_SERVER_TEST = '1';
@@ -16,54 +24,9 @@ beforeAll(async () => {
   delete process.env.DIAGRAM_SERVER_TEST;
 });
 describe('offline diagram MCP service', () => {
-  it('advertises a file entrypoint and passes only the native resource reference to the App', async () => {
-    const native = server.createDiagramServer({ read: async () => ({ contents: [] }) });
-    const client = new Client({ name: 'file-test', version: '1' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await native.connect(serverTransport);
-    try {
-      await client.connect(clientTransport);
-      const tools = await client.listTools();
-      const fileTool = tools.tools.find(tool => tool.name === 'open_file');
-      expect(fileTool?._meta?.ui).toEqual({
-        resourceUri: 'ui://drawio/editor',
-        visibility: ['app'],
-      });
-      expect(fileTool?._meta?.['openai/ui']).toEqual({
-        entrypoints: [{ type: 'file', extensions: ['.drawio'] }],
-      });
-      const file = {
-        name: '采购流程.DRAWIO',
-        resourceUri: 'openclaw-file://12345678-1234-1234-1234-123456789abc',
-      };
-      const opened = await client.callTool({ name: 'open_file', arguments: { file } });
-      expect(opened.isError).not.toBe(true);
-      expect(opened.structuredContent).toEqual({
-        file,
-        diagramId: expect.stringMatching(/^diagram-/),
-      });
-      const diagramId = (opened.structuredContent as { diagramId: string }).diagramId;
-      const origin = await client.readResource({ uri: `diagram://origin/${diagramId}` });
-      expect(JSON.parse((origin.contents[0] as { text: string }).text)).toEqual({
-        diagramId,
-        toolName: 'open_file',
-      });
-      for (const invalid of [
-        { ...file, resourceUri: 'file:///private/diagram.drawio' },
-        { ...file, name: '../diagram.drawio' },
-        { ...file, name: 'spreadsheet.xlsx' },
-      ]) {
-        expect(
-          (await client.callTool({ name: 'open_file', arguments: { file: invalid } })).isError,
-        ).toBe(true);
-      }
-    } finally {
-      await client.close();
-      await native.close();
-    }
-  });
-  it('opens an empty editor through the advertised App-only manual entry without drawing arguments', async () => {
-    const native = server.createDiagramServer({ read: async () => ({ contents: [] }) });
+  it('publishes manual entry metadata without starting the asset server and starts it once on read', async () => {
+    const open = vi.fn(openEditor);
+    const native = server.createDiagramServer(open);
     const client = new Client({ name: 'manual-test', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await native.connect(serverTransport);
@@ -78,17 +41,52 @@ describe('offline diagram MCP service', () => {
       });
       expect(manual?._meta?.ui).toEqual({ resourceUri: 'ui://drawio/editor', visibility: ['app'] });
       expect(manual?._meta?.['openai/ui']).toEqual({ entrypoints: [{ type: 'global' }] });
+      expect(tools.tools.find(tool => tool.name === 'open_file')?._meta).toEqual({
+        ui: { resourceUri: 'ui://drawio/editor', visibility: ['app'] },
+        'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.drawio'] }] },
+      });
+      expect((await client.callTool({ name: 'open_file' })).isError).toBe(true);
       const opened = await client.callTool({ name: 'open_editor', arguments: {} });
       expect(opened.isError).not.toBe(true);
+      expect(opened.structuredContent).toMatchObject({ emptyEditor: true });
       const diagram = server.validateDiagram(opened.structuredContent);
       expect(diagram.xml).toContain('<mxCell id="1" parent="0"/>');
       expect(diagram.xml).not.toContain('vertex=');
       const missing = await client.callTool({ name: 'create_diagram', arguments: {} });
       expect(missing.isError).toBe(true);
+      expect((await client.listResources()).resources.map(resource => resource.uri)).toEqual([editorUri]);
+      expect(open).not.toHaveBeenCalled();
+      open.mockRejectedValueOnce(new Error('Editor startup failed'));
+      await expect(client.readResource({ uri: editorUri })).rejects.toThrow('Editor startup failed');
+      expect(await Promise.all([
+        client.readResource({ uri: editorUri }),
+        client.readResource({ uri: editorUri }),
+      ])).toEqual([editorResult, editorResult]);
+      expect(open).toHaveBeenCalledTimes(2);
     } finally {
       await client.close();
       await native.close();
     }
+  });
+  it('closes a late editor asset server when its MCP transport has already closed', async () => {
+    const opened = Promise.withResolvers<Awaited<ReturnType<typeof openEditor>>>();
+    const starting = Promise.withResolvers<void>();
+    const native = server.createDiagramServer(() => {
+      starting.resolve();
+      return opened.promise;
+    });
+    const client = new Client({ name: 'manual-test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await native.connect(serverTransport);
+    await client.connect(clientTransport);
+    const reading = expect(client.readResource({ uri: editorUri })).rejects.toThrow('Connection closed');
+    await starting.promise;
+    await native.close();
+    const editor = { read: vi.fn(), close: vi.fn() };
+    opened.resolve(editor);
+    await reading;
+    await vi.waitFor(() => expect(editor.close).toHaveBeenCalledTimes(1));
+    expect(editor.read).not.toHaveBeenCalled();
   });
   it('admits positioned Unicode diagrams and rejects malformed XML, DTD and oversized input', async () => {
     const xml = await readFile(path.join(__dirname, 'fixture.xml'), 'utf8');

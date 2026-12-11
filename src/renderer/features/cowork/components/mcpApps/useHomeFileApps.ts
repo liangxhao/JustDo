@@ -431,6 +431,7 @@ export function useHomeFileApps(options: Options): {
           await session.apps.launch(selected.input, signal),
           selected,
           fresh.sessionKey,
+          session.apps,
         );
         if (!preview || !currentLoad() || !fresh.isCurrent() || signal?.aborted)
           throw new Error('File App open was superseded');

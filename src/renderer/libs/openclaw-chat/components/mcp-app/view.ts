@@ -52,6 +52,8 @@ export interface McpAppViewContext {
   sessionKey: string;
   isCurrent: () => boolean;
   canDraft: () => boolean;
+  /** The same product workspace, independent of native connection readiness. */
+  isLocalExportOwner?: () => boolean;
   /** Live host directory used only to suggest a native Save dialog location. */
   getWorkingDirectory?: () => string | undefined;
   addDraft: (text: string) => Promise<boolean>;
@@ -99,6 +101,8 @@ type Resources = {
   contentTitle?: string;
   sharedHeader?: boolean;
   retainOnNavigation?: boolean;
+  localExport?: { preview: McpAppPreview; owner: () => boolean; ready: () => boolean; connectionLost: boolean };
+  stopAuthenticatedContent?: () => void;
 };
 
 const STYLE = `
@@ -232,12 +236,12 @@ export class McpAppView extends LitElement {
         this.loading = false;
       }
     }
-    if (
-      this.resources &&
-      !this.resources.session.suspended &&
-      (!this.resources.session.isCurrent() || !this.context?.isCurrent())
-    )
-      this.clear();
+    if (this.resources) {
+      if (this.resources.localExport?.connectionLost) {
+        if (!this.ownsLocalExport(this.resources)) this.clear();
+      } else if (!this.resources.session.suspended &&
+        (!this.resources.session.isCurrent() || !this.context?.isCurrent())) this.clear();
+    }
     if (
       !this.resources &&
       !this.loading &&
@@ -287,14 +291,23 @@ export class McpAppView extends LitElement {
     );
   }
 
-  private visible(): boolean {
+  private presentationIsVisible(): boolean {
     return (
       this.isConnected &&
       this.ownerDocument.visibilityState !== 'hidden' &&
       presentationTargetVisible(this) &&
-      this.presentationVisible?.() !== false &&
-      this.context?.isCurrent() === true
+      this.presentationVisible?.() !== false
     );
+  }
+
+  private visible(): boolean {
+    return this.presentationIsVisible() && this.context?.isCurrent() === true;
+  }
+
+  private ownsLocalExport(resources: Resources): boolean {
+    const local = resources.localExport;
+    return !!local && this.isConnected && !this.closed && this.resources === resources &&
+      this.preview === local.preview && resources.frame?.isConnected === true && local.owner();
   }
 
   refreshPresentation(): void {
@@ -458,7 +471,21 @@ export class McpAppView extends LitElement {
     };
     this.resources = resources;
     this.lastSession = resources.session;
-    const stopContext = context.apps.subscribe(() => {
+    const stopContext = context.apps.subscribe(change => {
+      if (resources.localExport?.connectionLost) {
+        if (change === 'invalidate' || !this.ownsLocalExport(resources)) this.clear();
+        this.requestUpdate();
+        return;
+      }
+      if (change === 'transport-loss' && resources.localExport?.ready() && this.ownsLocalExport(resources)) {
+        resources.localExport.connectionLost = true;
+        resources.stopAuthenticatedContent?.();
+        this.selection = null;
+        this.confirmation?.respond(false);
+        this.confirmation = undefined;
+        this.requestUpdate();
+        return;
+      }
       if (!this.loading) resources.session.preservePresentation = this.shouldPreservePresentation();
       if (resources.session.suspended) {
         this.selection = null;
@@ -525,6 +552,8 @@ export class McpAppView extends LitElement {
       await this.updateComplete;
       const sourceServer = readNativeMcpAppIdentity(preview)?.serverName;
       const gatewayUrl = resources.session.gatewayUrl;
+      const openedFile = !readOnly && !recovered ? context.apps.openedFile(preview) : undefined;
+      let deliveredBytes = 0;
       const managedFileAvailable = context.openFile && sourceServer && payload.messageSupported &&
         await window.electron?.mcpApps?.canOpenManagedFile?.({ gatewayUrl, serverName: sourceServer })
           .then(result => result.success && result.value).catch(() => false);
@@ -575,6 +604,22 @@ export class McpAppView extends LitElement {
         confirmDraft: (content, target) => this.draft(content, target),
         confirmFile: path => this.confirm(path, 'file'),
         openFile: file => this.context?.openFile?.(file) ?? Promise.resolve(false),
+        ...(openedFile ? {
+          openedFile: {
+            name: openedFile.name,
+            byteLength: openedFile.byteLength,
+            // A file selected by the user can finish loading if another tab
+            // gains focus in the same session. Its exact source must stay current.
+            isCurrent: () => current() && !this.closed && !this.inactive &&
+              this.context?.canDraft() === true && this.context.apps.openedFile(preview) === openedFile,
+            read: async (offset, length, signal) => {
+              const bytes = await openedFile.read(offset, length, signal);
+              if (current() && !signal.aborted && offset === deliveredBytes && bytes.byteLength === length)
+                deliveredBytes += length;
+              return bytes;
+            },
+          },
+        } : {}),
         ...(managedFileAvailable && sourceServer ? {
           openManagedFile: async (relativePath, isCurrent, signal) => {
             const result = await window.electron.mcpApps.resolveManagedFile({
@@ -635,16 +680,13 @@ export class McpAppView extends LitElement {
         resources.refreshContext = host.refreshContext;
       }
       bridge.ondownloadfile = async ({ contents }) => {
-        if (
-          this.closed ||
-          resources.preparingContext ||
-          !current() ||
-          !this.visible() ||
-          !this.context?.canDraft()
-        )
+        const localExport = resources.localExport?.connectionLost === true;
+        if (localExport
+          ? !this.ownsLocalExport(resources) || !this.presentationIsVisible()
+          : this.closed || resources.preparingContext || !current() || !this.visible() || !this.context?.canDraft())
           return { isError: true };
         try {
-          const input = prepareMcpAppDownload(contents, this.context?.getWorkingDirectory?.());
+          const input = prepareMcpAppDownload(contents, localExport ? undefined : this.context?.getWorkingDirectory?.());
           const result = await window.electron.mcpApps.downloadFile(input);
           return result.success
             ? result.value.canceled
@@ -759,15 +801,28 @@ export class McpAppView extends LitElement {
       const Resize = (owner as Window & typeof globalThis).ResizeObserver;
       const resize = new Resize(() => resources.update?.());
       resize.observe(this);
+      resources.stopAuthenticatedContent = () => {
+        resources.stopAuthenticatedContent = undefined;
+        plugin?.dispose();
+      };
       resources.dispose = () => {
         stopContext();
-        plugin?.dispose();
+        resources.stopAuthenticatedContent?.();
         observer.disconnect();
         resize.disconnect();
         host.dispose();
       };
       if (payload.updateModelContextSupported) await host.refreshContext();
       if (!current()) return;
+      if (!recovered && !readOnly && context.isLocalExportOwner &&
+        resources.session.contentAdapter?.adapter.localExportOnDisconnect) {
+        resources.localExport = {
+          preview,
+          owner: context.isLocalExportOwner,
+          ready: () => !openedFile || deliveredBytes === openedFile.byteLength,
+          connectionLost: false,
+        };
+      }
       resources.session.preservePresentation =
         this.shouldPreservePresentation();
       this.loading = false;
@@ -781,7 +836,7 @@ export class McpAppView extends LitElement {
   }
 
   resume(presentationContext?: McpAppViewContext, preserveOnly = false): void {
-    if (this.closed || this.context?.isCurrent()) return;
+    if (this.closed || this.resources?.localExport?.connectionLost || this.context?.isCurrent()) return;
     const context = presentationContext ?? this.context?.resume?.();
     if (!context?.isCurrent()) return;
     if (
@@ -818,6 +873,11 @@ export class McpAppView extends LitElement {
       this.resources?.session.isCurrent() && this.context?.isCurrent()
     ) return this.context;
     return undefined;
+  }
+
+  get hasLocalExport(): boolean {
+    const resources = this.resources;
+    return resources?.localExport?.connectionLost === true && this.ownsLocalExport(resources);
   }
 
   async prepareContext(signal?: AbortSignal): Promise<void> {
@@ -865,7 +925,9 @@ export class McpAppView extends LitElement {
   }
 
   private async setMode(mode: 'inline' | 'fullscreen'): Promise<void> {
-    if (!this.visible() || !this.modes.includes(mode)) return;
+    const localReturn = mode === 'inline' && this.resources?.localExport?.connectionLost &&
+      this.ownsLocalExport(this.resources) && this.presentationIsVisible();
+    if ((!this.visible() && !localReturn) || !this.modes.includes(mode)) return;
     if (this.fillContainer) {
       let accepted = false;
       this.dispatchEvent(
@@ -1083,6 +1145,7 @@ export class McpAppView extends LitElement {
           : nothing
       }
       ${this.inactive && !this.closed && this.fillContainer && !this.resources?.ownsReadOnlyNotice ? html`<div class="notice">${t('mcpAppsReadOnly')}</div>` : nothing}
+      ${this.resources?.localExport?.connectionLost ? html`<div class="notice" role="status">${t('mcpAppsLocalExport')}</div>` : nothing}
       ${this.loading ? html`<div class="status" role="status">${renderMcpAppLoading(t('mcpAppsLoading'))}</div>` : nothing}
       ${
         this.error && !this.loading

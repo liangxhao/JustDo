@@ -1,25 +1,31 @@
 import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/client';
 import { App } from '@modelcontextprotocol/ext-apps';
 import { MCP_APP_PREVIEW_RESOURCE } from '@shared/plugins/mcpAppResourcePreview';
-import { McpAppMethod } from '@shared/plugins/mcpApps';
+import {
+  MCP_APP_OPENED_FILE_CHUNK_BYTES,
+  MCP_APP_READ_OPENED_FILE,
+  McpAppMethod,
+} from '@shared/plugins/mcpApps';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import type { McpAppSessionView } from '../../gateway/mcp-app/mcp-app-session';
+import { McpAppOpenedFileReopenRequired, type McpAppSessionView } from '../../gateway/mcp-app/mcp-app-session';
 import { createMcpAppBridge } from './bridge';
 
 function pair(): [Transport, Transport] {
   const first: Transport = {
     async start() {},
     async send(message: JSONRPCMessage) {
-      queueMicrotask(() => second.onmessage?.(message));
+      const cloned = structuredClone(message);
+      queueMicrotask(() => second.onmessage?.(cloned));
     },
     async close() {},
   };
   const second: Transport = {
     async start() {},
     async send(message: JSONRPCMessage) {
-      queueMicrotask(() => first.onmessage?.(message));
+      const cloned = structuredClone(message);
+      queueMicrotask(() => first.onmessage?.(cloned));
     },
     async close() {},
   };
@@ -30,6 +36,7 @@ async function fixture(
   workspaceFile?: { uri: string; name: string; writable: boolean },
   configure?: (app: App) => void,
   previewResource?: Parameters<typeof createMcpAppBridge>[0]['previewResource'],
+  openedFile?: Parameters<typeof createMcpAppBridge>[0]['openedFile'],
 ) {
   let interactive = true;
   const request = vi.fn(
@@ -98,6 +105,7 @@ async function fixture(
     confirmDraft,
     confirmFile,
     openFile,
+    openedFile,
     previewResource,
     contextChanged,
     close,
@@ -124,6 +132,81 @@ async function fixture(
 }
 
 describe('MCP Apps SDK round trip', () => {
+  it('reads a local opened file as bytes without using the Gateway resource path', async () => {
+    const bytes = new Uint8Array([0, 128, 255]);
+    const read = vi.fn(async () => bytes);
+    const file = { name: 'sample.drawio', byteLength: 16 * 1024 * 1024, isCurrent: () => true, read };
+    const { app, host, request } = await fixture(undefined, undefined, undefined, undefined, file);
+    const range = { offset: file.byteLength - bytes.byteLength, length: bytes.byteLength };
+    const readRange = (params: { offset: number; length: number }) =>
+      app.request({ method: MCP_APP_READ_OPENED_FILE, params }, z.object({ bytes: z.instanceof(Uint8Array) }));
+    try {
+      expect(app.getHostCapabilities()?.experimental?.[MCP_APP_READ_OPENED_FILE]).toEqual({
+        version: 1,
+        name: file.name,
+        byteLength: file.byteLength,
+        maxChunkBytes: MCP_APP_OPENED_FILE_CHUNK_BYTES,
+      });
+      const result = await readRange(range);
+      expect(result.bytes).toEqual(bytes);
+      expect(result.bytes).not.toBe(bytes);
+      expect(read).toHaveBeenCalledWith(range.offset, range.length, expect.any(AbortSignal));
+      await expect(readRange({ offset: range.offset, length: range.length + 1 })).rejects.toThrow();
+      await expect(readRange({ offset: 0, length: MCP_APP_OPENED_FILE_CHUNK_BYTES + 1 })).rejects.toThrow();
+      expect(read).toHaveBeenCalledOnce();
+      expect(request).not.toHaveBeenCalled();
+      read.mockRejectedValueOnce(new McpAppOpenedFileReopenRequired());
+      await expect(app.request({ method: MCP_APP_READ_OPENED_FILE, params: range },
+        z.object({ error: z.literal('reopen_required') }))).resolves.toEqual({ error: 'reopen_required' });
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
+  it('continues the selected file in the same session and drops bytes once its authority changes', async () => {
+    let finish!: (bytes: Uint8Array) => void;
+    let current = true;
+    const read = vi.fn(() => new Promise<Uint8Array>(resolve => { finish = resolve; }));
+    const file = { name: 'sample.drawio', byteLength: 2, isCurrent: () => current, read };
+    const { app, host, hide } = await fixture(undefined, undefined, undefined, undefined, file);
+    const readRange = (offset: number) => app.request({
+      method: MCP_APP_READ_OPENED_FILE, params: { offset, length: 1 },
+    }, z.object({ bytes: z.instanceof(Uint8Array) }));
+    try {
+      const first = readRange(0);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await expect(readRange(1)).rejects.toThrow();
+      hide();
+      finish(new Uint8Array([255]));
+      await expect(first).resolves.toEqual({ bytes: new Uint8Array([255]) });
+      const outcome = expect(readRange(1)).rejects.toThrow();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      current = false;
+      finish(new Uint8Array([254]));
+      await outcome;
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
+  it('does not expose opened file reads to a historical view', async () => {
+    const read = vi.fn(async () => new Uint8Array([255]));
+    const file = { name: 'sample.drawio', byteLength: 1, isCurrent: () => true, read };
+    const { app, host } = await fixture(vi.fn(), undefined, undefined, undefined, file);
+    try {
+      expect(app.getHostCapabilities()?.experimental?.[MCP_APP_READ_OPENED_FILE]).toBeUndefined();
+      await expect(app.request({
+        method: MCP_APP_READ_OPENED_FILE, params: { offset: 0, length: 1 },
+      }, z.object({ bytes: z.instanceof(Uint8Array) }))).rejects.toThrow();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
   it('opens a generic resource through the active view and discards a late resource read', async () => {
     const uri = 'archive://source/example?part=0';
     const params = {

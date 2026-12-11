@@ -1,3 +1,4 @@
+import { MCP_APP_FILE_TOO_LARGE, mcpAppRecord } from '@shared/plugins/mcpApps';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 import { McpAppView, type McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
@@ -17,8 +18,32 @@ import {
 import type { CoworkDisplayTab } from '../CoworkDisplayPanel';
 import { McpAppTabIcon } from './McpAppTabIcon';
 
-type FileTab = McpAppWorkspaceLoadEntry & { failed?: boolean };
+type FileLoadFailure = 'unknown' | { maxBytes: number };
+type FileTab = McpAppWorkspaceLoadEntry & { failure?: FileLoadFailure };
 type AppTab = McpAppWorkspaceEntry | FileTab | McpAppWorkspaceControlsEntry;
+
+function formatFileLimit(bytes: number) {
+  if (bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  if (bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+  return `${bytes} B`;
+}
+
+function fileLoadFailure(error: unknown): FileLoadFailure {
+  const failure = mcpAppRecord(error);
+  const details = mcpAppRecord(failure?.details);
+  const maxBytes = details?.maxBytes;
+  if (
+    failure?.gatewayCode === 'INVALID_REQUEST' && details?.type === MCP_APP_FILE_TOO_LARGE &&
+    typeof maxBytes === 'number' && Number.isSafeInteger(maxBytes) && maxBytes > 0
+  ) return { maxBytes };
+  return 'unknown';
+}
+
+function fileLoadMessage(failure: FileLoadFailure, retryable?: boolean) {
+  if (typeof failure === 'object')
+    return i18nService.t('mcpAppsFileTooLarge').replace('{size}', formatFileLimit(failure.maxBytes));
+  return i18nService.t(retryable === false ? 'mcpAppsOperationUnknown' : 'mcpAppsUnavailable');
+}
 
 function ControlsPanel({
   entry,
@@ -109,6 +134,17 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
   const views = useRef(new Map<string, McpAppView>());
   const registrations = useRef(new Map<string, (view: McpAppView | null) => void>());
   const operations = useRef(new Map<string, AbortController>());
+  const focusLocalExport = useCallback((filePath: string, handlerId?: string) => {
+    const { sessionId, select, open } = latest.current;
+    const matches = entriesRef.current.filter(item =>
+      'preview' in item && item.sessionId === sessionId && item.filePath === filePath &&
+      (handlerId === undefined || item.fileHandlerId === handlerId) && views.current.get(item.id)?.hasLocalExport,
+    );
+    if (matches.length !== 1) return false;
+    select(matches[0].id);
+    open();
+    return true;
+  }, []);
   const loadFile = useCallback(
     (entry: McpAppWorkspaceLoadEntry) => {
       if (entry.sessionId !== latest.current.sessionId) return;
@@ -117,7 +153,7 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
       operations.current.get(entry.id)?.abort();
       const abort = new AbortController();
       operations.current.set(entry.id, abort);
-      const pending: FileTab = { ...entry, failed: false };
+      const pending: FileTab = { ...entry, failure: undefined };
       update(current =>
         current.some(item => item.id === entry.id)
           ? current.map(item => (item.id === entry.id ? pending : item))
@@ -144,11 +180,13 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
           };
           // Fill the reserved tab without selecting it again after navigation.
           update(items => items.map(item => (item === pending ? ready : item)));
-        } catch {
-          if (current())
+        } catch (error) {
+          if (current()) {
+            const failure = fileLoadFailure(error);
             update(items =>
-              items.map(item => (item === pending ? { ...pending, failed: true } : item)),
+              items.map(item => (item === pending ? { ...pending, failure } : item)),
             );
+          }
         } finally {
           if (operations.current.get(entry.id) === abort) operations.current.delete(entry.id);
         }
@@ -178,17 +216,21 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
           !existing ||
           'attach' in existing ||
           ('load' in existing
-            ? existing.failed && existing.retryable !== false
-            : entry.retryable !== false &&
+            ? existing.failure && existing.retryable !== false
+            : entry.retryable !== false && !view?.hasLocalExport &&
               (!(view?.context ?? existing.context).isCurrent() || view?.error || view?.closed))
         )
           loadFile(entry);
       } else {
         if (!entry.context.isCurrent()) return;
         const previous = entriesRef.current.find(item => item.id === entry.id);
-        const reuse = previous && 'preview' in previous && previous.context.isCurrent() &&
-          previous.preview.viewId === entry.preview.viewId;
-        if (!reuse) {
+        if (previous && 'preview' in previous && previous.filePath &&
+          previous.filePath === entry.filePath && views.current.get(previous.id)?.hasLocalExport) {
+          // Consume this open without replacing the only copy of the user's edits.
+          if (entry.dispose !== previous.dispose) entry.dispose?.();
+          event.preventDefault();
+        } else if (!(previous && 'preview' in previous && previous.context.isCurrent() &&
+          previous.preview.viewId === entry.preview.viewId)) {
           if (previous && 'preview' in previous) previous.dispose?.();
           operations.current.get(entry.id)?.abort();
           update(current => [...current.filter(item => item.id !== entry.id), entry]);
@@ -297,6 +339,7 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
     },
     tabs,
     hasRetainedPanels: entries.some(entry => 'preview' in entry),
+    focusLocalExport,
     focusFile: (filePath: string, handlerId?: string) => {
       const entry = entriesRef.current.find(
         item =>
@@ -305,12 +348,13 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
           item.filePath === filePath &&
           (handlerId === undefined || item.fileHandlerId === handlerId) &&
           ('load' in item ||
+            views.current.get(item.id)?.hasLocalExport ||
             ((views.current.get(item.id)?.context ?? item.context).isCurrent() &&
               !views.current.get(item.id)?.error &&
               !views.current.get(item.id)?.closed)),
       );
       if (!entry) return false;
-      if ('load' in entry && entry.failed) loadFile(entry);
+      if ('load' in entry && entry.failure) loadFile(entry);
       select(entry.id);
       open();
       return true;
@@ -333,14 +377,10 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
               className="absolute inset-0 z-20 bg-background"
             >
               <div className="flex h-full items-center justify-center gap-3 p-4 text-xs text-secondary">
-                {entry.failed ? (
+                {entry.failure ? (
                   <>
                     <span role="alert">
-                      {i18nService.t(
-                        entry.retryable === false
-                          ? 'mcpAppsOperationUnknown'
-                          : 'mcpAppsUnavailable',
-                      )}
+                      {fileLoadMessage(entry.failure, entry.retryable)}
                     </span>
                     {entry.retryable !== false && (
                       <button type="button" className={APP_BUTTON} onClick={() => loadFile(entry)}>

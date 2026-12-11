@@ -220,7 +220,7 @@ export function McpAppsControls({
       if (ownedControls.current) closeWorkspaceAppControls(ownedControls.current);
     }
   };
-  const launch = (input: McpAppLaunchInput) => {
+  const launch = (input: McpAppLaunchInput, resourceUri: string) => {
     const allowed = () =>
       input.entrypointType === 'global' && !input.quickAction
         ? appActions.current.canOpenApp
@@ -245,7 +245,10 @@ export function McpAppsControls({
         if (!current()) throw new Error('App entry is no longer available');
         const context = await appActions.current.prepare();
         if (!current() || !context.isCurrent()) throw new Error('App session changed');
-        const preview = decodeMcpAppLaunch(await apps.launch(input, signal));
+        const result = await apps.launch(input, signal);
+        const preview = input.entrypointType === 'file'
+          ? decodeFileAppLaunch(result, { input, resourceUri }, context.sessionKey, apps)
+          : decodeMcpAppLaunch(result);
         if (!preview || !current() || !context.isCurrent())
           throw new Error('App launch was superseded');
         return { preview, context: withManualAppReopen({ context, preview, input, catalog }) };
@@ -352,7 +355,7 @@ export function McpAppsControls({
           const context = await appActions.current.prepare();
           if (!current() || !sameHandler() || signal?.aborted || !context.isCurrent())
             throw new Error('File App session changed');
-          const preview = decodeFileAppLaunch(await apps.launch(input, signal), handler, context.sessionKey);
+          const preview = decodeFileAppLaunch(await apps.launch(input, signal), handler, context.sessionKey, apps);
           if (!preview || !current() || !sameHandler() || signal?.aborted || !context.isCurrent())
             throw new Error('File App open was superseded');
           const fileContext = (base: McpAppViewContext): McpAppViewContext => ({
@@ -371,7 +374,7 @@ export function McpAppsControls({
                 : await appActions.current.prepare();
               if (!current() || !fresh.isCurrent() || fresh.sessionKey !== context.sessionKey)
                 throw new Error('File App session changed');
-              const next = decodeFileAppLaunch(await apps.launch(input, signal), handler, fresh.sessionKey);
+              const next = decodeFileAppLaunch(await apps.launch(input, signal), handler, fresh.sessionKey, apps);
               if (!next || !current() || !fresh.isCurrent())
                 throw new Error('File App reopen was superseded');
               return { preview: next, context: fileContext(fresh) };
@@ -391,46 +394,41 @@ export function McpAppsControls({
         return true;
       },
       items: [
-        ...(catalog?.servers
-          .filter(
-            server => menuEntries(server, filePath).length || server.settings || server.mentionTool,
-          )
-          .map(server => {
-            const visibleEntries = menuEntries(server, filePath);
-            const entry = visibleEntries[0];
-            const direct =
-              visibleEntries.length === 1 &&
-              !server.settings &&
-              !server.mentionTool &&
-              !(entry.entrypoint.type === 'global' && entry.entrypoint.quickAction);
-            const opensGlobalApp = direct && entry.entrypoint.type === 'global';
-            const fileUnavailable =
-              direct &&
-              entry.entrypoint.type === 'file' &&
-              (!filePath ||
-                !entry.entrypoint.extensions.some(extension =>
-                  filePath.toLowerCase().endsWith(extension.toLowerCase()),
-                ));
-            return {
+        ...(catalog?.servers.flatMap(server => {
+          const visibleEntries = menuEntries(server, filePath);
+          if (!visibleEntries.length && !server.settings && !server.mentionTool) return [];
+          const entry = visibleEntries[0];
+          const direct =
+            visibleEntries.length === 1 &&
+            !server.settings &&
+            !server.mentionTool &&
+            !(entry.entrypoint.type === 'global' && entry.entrypoint.quickAction);
+          const opensGlobalApp = direct && entry.entrypoint.type === 'global';
+          return [
+            {
               id: `mcp-app:${server.serverName}`,
               label: server.label,
               section: t('mcpAppsTitle'),
               icon: <McpAppIcon icons={entry?.icons ?? server.icons} label={server.label} />,
               opensGlobalApp,
-              disabled: busy || !(opensGlobalApp ? canOpenApp : draftAvailable) || fileUnavailable,
+              disabled: busy || !(opensGlobalApp ? canOpenApp : draftAvailable),
               onSelect: () => {
                 if (!isCurrent()) return;
                 if (direct)
-                  void menuActions.current.launch({
-                    serverName: server.serverName,
-                    toolName: entry.toolName,
-                    entrypointType: entry.entrypoint.type,
-                    ...(entry.entrypoint.type === 'file' ? { filePath } : {}),
-                  });
+                  void menuActions.current.launch(
+                    {
+                      serverName: server.serverName,
+                      toolName: entry.toolName,
+                      entrypointType: entry.entrypoint.type,
+                      ...(entry.entrypoint.type === 'file' ? { filePath } : {}),
+                    },
+                    entry.resourceUri,
+                  );
                 else if (canDraft()) menuActions.current.open(server.serverName);
               },
-            };
-          }) ?? []),
+            },
+          ];
+        }) ?? []),
         ...(catalog?.onboarding?.map(plugin => ({
           id: `mcp-app-setup:${plugin.pluginId}`,
           label: plugin.title,
@@ -673,72 +671,69 @@ export function McpAppsControls({
                               </button>
                             )}
                           </div>
-                          {menuEntries(server, filePath).map((entry, index) => {
-                            const unavailable =
-                              entry.entrypoint.type === 'file' &&
-                              (!filePath ||
-                                !entry.entrypoint.extensions.some(extension =>
-                                  filePath.toLowerCase().endsWith(extension.toLowerCase()),
-                                ));
-                            return (
-                              <div key={index} className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  className="group flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-40"
-                                  disabled={
-                                    busy ||
-                                    !(entry.entrypoint.type === 'global' ? canOpenApp : draftAvailable) ||
-                                    unavailable
-                                  }
-                                  title={unavailable ? t('mcpAppsFileRequired') : entry.title}
-                                  onClick={() =>
-                                    void launch({
+                          {menuEntries(server, filePath).map((entry, index) => (
+                            <div key={index} className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="group flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-40"
+                                disabled={
+                                  busy ||
+                                  !(entry.entrypoint.type === 'global' ? canOpenApp : draftAvailable)
+                                }
+                                title={entry.title}
+                                onClick={() =>
+                                  void launch(
+                                    {
                                       serverName: server.serverName,
                                       toolName: entry.toolName,
                                       entrypointType: entry.entrypoint.type,
                                       ...(entry.entrypoint.type === 'file' ? { filePath } : {}),
-                                    })
-                                  }
-                                >
-                                  {entry.entrypoint.type === 'file' ? (
-                                    <DocumentIcon
-                                      className="h-4 w-4 shrink-0 text-secondary"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <Squares2X2Icon
-                                      className="h-4 w-4 shrink-0 text-secondary"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                                  <ArrowUpRightIcon
-                                    className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-foreground"
+                                    },
+                                    entry.resourceUri,
+                                  )
+                                }
+                              >
+                                {entry.entrypoint.type === 'file' ? (
+                                  <DocumentIcon
+                                    className="h-4 w-4 shrink-0 text-secondary"
                                     aria-hidden="true"
                                   />
-                                </button>
-                                {entry.entrypoint.type === 'global' &&
-                                  entry.entrypoint.quickAction && (
-                                    <button
-                                      type="button"
-                                      className={APP_BUTTON}
-                                      disabled={busy || !canDraft()}
-                                      onClick={() =>
-                                        void launch({
+                                ) : (
+                                  <Squares2X2Icon
+                                    className="h-4 w-4 shrink-0 text-secondary"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+                                <ArrowUpRightIcon
+                                  className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-foreground"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                              {entry.entrypoint.type === 'global' &&
+                                entry.entrypoint.quickAction && (
+                                  <button
+                                    type="button"
+                                    className={APP_BUTTON}
+                                    disabled={busy || !canDraft()}
+                                    onClick={() =>
+                                      void launch(
+                                        {
                                           serverName: server.serverName,
                                           toolName: entry.toolName,
                                           entrypointType: 'global',
                                           quickAction: true,
-                                        })
-                                      }
-                                    >
-                                      <BoltIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                                      {entry.entrypoint.quickAction.title}
-                                    </button>
-                                  )}
-                              </div>
-                            );
-                          })}
+                                        },
+                                        entry.resourceUri,
+                                      )
+                                    }
+                                  >
+                                    <BoltIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    {entry.entrypoint.quickAction.title}
+                                  </button>
+                                )}
+                            </div>
+                          ))}
                           {searchServer === server.serverName && (
                             <div className="space-y-1 px-2 pb-1 pt-2">
                               <form

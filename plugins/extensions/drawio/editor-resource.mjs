@@ -4,9 +4,10 @@ import { lstat, open, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { SaxesParser } from 'saxes';
 
+import { DRAWIO_XML_MAX_BYTES } from './file-contracts.mjs';
+
 const URI = 'ui://drawio/editor';
 const MIME = 'text/html;profile=mcp-app';
-const MAX_XML_BYTES = 1024 * 1024;
 const MAX_PORT_ATTEMPTS = 32;
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
 // An OS-assigned port can still be forbidden to the embedded browser (e.g. X11/6000).
@@ -151,12 +152,12 @@ export async function startAssets(readAsset) {
 }
 
 export function validateDiagram(args) {
+  const xml = args?.xml;
   if (
-    !args ||
-    typeof args.xml !== 'string' ||
-    Buffer.byteLength(args.xml) > MAX_XML_BYTES ||
-    !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel)\b/.test(args.xml) ||
-    /<!DOCTYPE|<!ENTITY/i.test(args.xml)
+    typeof xml !== 'string' ||
+    Buffer.byteLength(xml) > DRAWIO_XML_MAX_BYTES ||
+    !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel)\b/.test(xml) ||
+    /<!DOCTYPE|<!ENTITY/i.test(xml)
   ) {
     throw new Error('Expected draw.io mxfile or mxGraphModel XML (maximum 1 MiB, no DTD).');
   }
@@ -169,12 +170,12 @@ export function validateDiagram(args) {
     depth--;
   });
   try {
-    parser.write(args.xml).close();
+    parser.write(xml).close();
   } catch {
     throw new Error('Invalid diagram XML; check closing tags, attributes and escaped labels.');
   }
   return {
-    xml: args.xml,
+    xml,
     title: typeof args.title === 'string' ? args.title.slice(0, 160) : 'Diagram',
   };
 }

@@ -24,6 +24,7 @@ function fixture(background = false) {
   let prepare!: () => Promise<unknown>;
   let suspend!: () => void;
   let notify!: (event: { event: string }) => void;
+  let runActivity: ((active: boolean) => void) | undefined;
   const request = vi.fn(async (input: Record<string, unknown>): Promise<unknown> =>
     input.action === 'prepare' ? { token: 'first' } : { operation: null },
   );
@@ -54,6 +55,11 @@ function fixture(background = false) {
       suspend = callback;
       return () => {};
     },
+    onPreparedRunActivity: (callback: (active: boolean) => void) => {
+      runActivity = callback;
+      callback(false);
+      return () => { runActivity = undefined; };
+    },
     subscribe: (callback: typeof notify) => {
       notify = callback;
       return () => {};
@@ -74,6 +80,7 @@ function fixture(background = false) {
     },
     resume: () => { active = true; },
     expireOwner: () => { ownerCurrent = false; },
+    setRunActive: (active: boolean) => runActivity?.(active),
     notify: () => notify({ event: DRAWIO_CANVAS_EVENT }),
     request,
     release,
@@ -87,6 +94,33 @@ afterEach(() => {
 });
 
 describe('diagram navigation lifecycle', () => {
+  it('polls for missed canvas events only during active prepared runs, even while retained off-screen', async () => {
+    const f = fixture(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await f.prepare();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(f.request).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+
+    f.setRunActive(true);
+    f.navigateAway();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(f.request).toHaveBeenLastCalledWith({ action: 'next', token: 'first' });
+    f.setRunActive(false);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(f.request).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+
+    f.resume();
+    await f.prepare();
+    f.setRunActive(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(f.request).toHaveBeenCalledTimes(4);
+    expect(f.request).toHaveBeenLastCalledWith({ action: 'next', token: 'first' });
+    f.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('finishes a pending take and acknowledgement in the hidden original editor without preparing another send', async () => {
     const f = fixture(true);
     await f.prepare();

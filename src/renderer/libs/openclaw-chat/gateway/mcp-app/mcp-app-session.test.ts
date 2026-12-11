@@ -7,9 +7,11 @@ import {
 } from '../../../../../../plugins/extensions/runtime-services/contracts/mcp-apps';
 import { EDITOR_ADMIT, EDITOR_OPERATION, EDITOR_REFRESH, EDITOR_RESTORE, EDITOR_SEND, EDITOR_SEND_NOT_ISSUED, editorAdapter, editorSource } from '../../../../../../tests/mcp-apps/editor-adapter-fixture';
 import { registerMcpAppAdapter } from '../../pipeline/mcp-app-adapters';
+import { decodeMcpAppLaunch } from '../../pipeline/native-mcp-app';
 import type { GatewayClient, GatewayEventFrame, GatewayRequestOptions } from '../client';
 import {
   hasMcpAppCanvasPreparations,
+  McpAppOpenedFileReopenRequired,
   McpAppSession,
   prepareMcpAppChatSend,
 } from './mcp-app-session';
@@ -417,6 +419,190 @@ describe('MCP App native session authority', () => {
     filePath: 'E:/workspace/预算.xlsx',
   };
 
+  const ticketPath = `/api/artifacts/download/12345678-1234-1234-1234-123456789abc/${'a'.repeat(43)}`;
+  const openedFileLaunch = () => ({
+    viewId: 'mcp-app-file',
+    preview: {
+      kind: 'canvas',
+      mcpApp: {
+        viewId: 'mcp-app-file', serverName: fileInput.serverName, toolName: 'open_editor',
+        uiResourceUri: 'ui://editor/main', originSessionKey: 'agent:a:conversation',
+        toolCallId: 'file-editor',
+      },
+      view: { id: 'mcp-app-file', title: 'File editor' },
+      presentation: { target: 'assistant_message', sandbox: 'scripts' },
+    },
+    openedFile: {
+      version: 1, maxBytes: 25 * 1024 * 1024, lifecycleRevision: 'file-r1',
+      workspace: {
+        sessionRoot: 'E:/workspace', spawnedCwd: null, spawnedWorkspaceDir: null,
+        worktreeId: null, sandboxMode: null,
+      },
+    },
+  });
+  const fileDownload = { filename: '预算.xlsx', url: ticketPath, expiresAt: '2099-01-01T00:00:00.000Z' };
+  const fileSession = { session: {
+    sessionId: 'native-incarnation', lifecycleRevision: 'file-r1', sessionRoot: 'E:/workspace',
+  } };
+
+  it('binds an original-file download to the exact admitted preview and session', async () => {
+    const { apps, request, client } = fixture();
+    const response = openedFileLaunch();
+    const input = { ...fileInput };
+    request.mockImplementationOnce(async () => {
+      input.filePath = 'E:/workspace/another.xlsx';
+      return response;
+    }).mockResolvedValueOnce(fileDownload).mockResolvedValueOnce(fileSession);
+    const openedFileBytes = vi.fn(async () => ({ success: true, value: { byteLength: 14_000_000 } }));
+    vi.stubGlobal('window', { electron: { mcpApps: { openedFileBytes } } });
+    try {
+      const launch = await apps.launch(input);
+      expect(request).toHaveBeenNthCalledWith(2, 'sessions.files.download', {
+        path: fileInput.filePath, sessionKey: 'agent:a:conversation', agentId: 'a',
+      }, expect.objectContaining({ timeoutMs: 10_000 }));
+      const preview = decodeMcpAppLaunch(launch)!;
+      expect(apps.openedFile(preview)).toBeUndefined();
+      apps.admitOpenedFile(launch, preview);
+      expect(openedFileBytes).toHaveBeenCalledExactlyOnceWith({
+        operation: 'stat', ticketPath, gatewayUrl: client.gatewayUrl,
+      });
+      expect(apps.openedFile(preview)).toEqual({
+        name: '预算.xlsx', byteLength: 14_000_000, read: expect.any(Function),
+      });
+      expect(apps.openedFile(decodeMcpAppLaunch(launch)!)).toBeUndefined();
+      apps.invalidate();
+      expect(apps.openedFile(preview)).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reacquires an unused expired download on demand, even after a canceled read', async () => {
+    const { apps, request, client } = fixture();
+    const expiredAt = Date.UTC(2026, 11, 11, 17, 5);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiredAt - 300_000);
+    const renewedPath = ticketPath.replace(/a{43}$/, 'b'.repeat(43));
+    const initial = { ...fileDownload, expiresAt: new Date(expiredAt).toISOString() };
+    const renewed = { ...fileDownload, url: renewedPath, expiresAt: new Date(expiredAt + 300_000).toISOString() };
+    const canceled = new AbortController();
+    request.mockResolvedValueOnce(openedFileLaunch())
+      .mockResolvedValueOnce(initial).mockResolvedValueOnce(fileSession)
+      .mockImplementationOnce(async () => { canceled.abort(); return renewed; })
+      .mockResolvedValueOnce(renewed).mockResolvedValueOnce(fileSession);
+    const bytes = Uint8Array.of(90, 133);
+    const metadata = { success: true, value: { byteLength: 4 } };
+    const openedFileBytes = vi.fn().mockResolvedValueOnce(metadata).mockResolvedValueOnce(metadata)
+      .mockResolvedValueOnce({ success: true, value: { byteLength: 4, bytes } });
+    vi.stubGlobal('window', { electron: { mcpApps: { openedFileBytes } } });
+    try {
+      const launch = await apps.launch(fileInput);
+      const preview = decodeMcpAppLaunch(launch)!;
+      apps.admitOpenedFile(launch, preview);
+      clock.mockReturnValue(expiredAt + 1);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(openedFileBytes).toHaveBeenCalledOnce();
+
+      await expect(apps.openedFile(preview)?.read(2, 2, canceled.signal)).rejects.toThrow();
+      expect(openedFileBytes).toHaveBeenCalledOnce();
+      await expect(apps.openedFile(preview)?.read(2, 2)).resolves.toEqual(bytes);
+      expect(request).toHaveBeenNthCalledWith(5, 'sessions.files.download', {
+        path: fileInput.filePath, sessionKey: 'agent:a:conversation', agentId: 'a',
+      }, expect.anything());
+      expect(openedFileBytes).toHaveBeenNthCalledWith(2, {
+        operation: 'stat', gatewayUrl: client.gatewayUrl, ticketPath: renewedPath,
+      });
+      expect(openedFileBytes).toHaveBeenNthCalledWith(3, {
+        operation: 'read', gatewayUrl: client.gatewayUrl, ticketPath: renewedPath,
+        offset: 2, length: 2, byteLength: 4,
+      });
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('requires explicit reopening after a download that supplied bytes expires', async () => {
+    const { apps, request, client } = fixture();
+    const expiredAt = Date.UTC(2026, 11, 11, 17, 5);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiredAt - 300_000);
+    request.mockResolvedValueOnce(openedFileLaunch())
+      .mockResolvedValueOnce({ ...fileDownload, expiresAt: new Date(expiredAt).toISOString() })
+      .mockResolvedValueOnce(fileSession);
+    const metadata = { success: true, value: { byteLength: 4 } };
+    const bytes = Uint8Array.of(90, 133);
+    const openedFileBytes = vi.fn().mockResolvedValueOnce(metadata)
+      .mockResolvedValueOnce({ success: true, value: { byteLength: 4, bytes } });
+    vi.stubGlobal('window', { electron: { mcpApps: { openedFileBytes } } });
+    try {
+      const launch = await apps.launch(fileInput);
+      const preview = decodeMcpAppLaunch(launch)!;
+      apps.admitOpenedFile(launch, preview);
+      const source = apps.openedFile(preview)!;
+      await expect(source.read(0, 2)).resolves.toEqual(bytes);
+      clock.mockReturnValue(expiredAt);
+
+      await expect(source.read(2, 2)).rejects.toThrow(McpAppOpenedFileReopenRequired);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(openedFileBytes).toHaveBeenCalledTimes(2);
+      expect(openedFileBytes).toHaveBeenLastCalledWith({
+        operation: 'read', gatewayUrl: client.gatewayUrl, ticketPath, offset: 0, length: 2, byteLength: 4,
+      });
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves an unavailable response while the issued download grant is still within its lifetime', async () => {
+    const { apps, request } = fixture();
+    request.mockResolvedValueOnce(openedFileLaunch()).mockResolvedValueOnce(fileDownload).mockResolvedValueOnce(fileSession);
+    const openedFileBytes = vi.fn().mockResolvedValueOnce({ success: true, value: { byteLength: 4 } })
+      .mockResolvedValueOnce({ success: false, error: 'Not found' });
+    vi.stubGlobal('window', { electron: { mcpApps: { openedFileBytes } } });
+    try {
+      const launch = await apps.launch(fileInput);
+      const preview = decodeMcpAppLaunch(launch)!;
+      apps.admitOpenedFile(launch, preview);
+      await expect(apps.openedFile(preview)?.read(0, 2)).rejects.toThrow('Opened App file is unavailable');
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(openedFileBytes).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reports the App size limit before offering the file to the editor', async () => {
+    const { apps, request } = fixture();
+    const response = openedFileLaunch();
+    request.mockResolvedValueOnce(response).mockResolvedValueOnce(fileDownload).mockResolvedValueOnce(fileSession);
+    vi.stubGlobal('window', { electron: { mcpApps: {
+      openedFileBytes: async () => ({ success: true, value: { byteLength: response.openedFile.maxBytes + 1 } }),
+    } } });
+    try {
+      await expect(apps.launch(fileInput)).rejects.toMatchObject({
+        gatewayCode: 'INVALID_REQUEST',
+        details: { type: 'mcp_app_file_too_large', maxBytes: response.openedFile.maxBytes },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([{ lifecycleRevision: 'file-r2' }, { spawnedCwd: 'E:/different-workspace' }])(
+    'does not inspect an original-file download across a native session change (%o)', async change => {
+    const { apps, request } = fixture();
+    request.mockResolvedValueOnce(openedFileLaunch()).mockResolvedValueOnce(fileDownload)
+      .mockResolvedValueOnce({ session: { ...fileSession.session, ...change } });
+    const openedFileBytes = vi.fn();
+    vi.stubGlobal('window', { electron: { mcpApps: { openedFileBytes } } });
+    try {
+      await expect(apps.launch(fileInput)).rejects.toThrow('file session changed');
+      expect(openedFileBytes).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('launches plugin file handlers with the captured native incarnation', async () => {
     const { apps, request } = fixture();
     request.mockResolvedValue({ viewId: 'mcp-app-file' });
@@ -433,46 +619,25 @@ describe('MCP App native session authority', () => {
     );
   });
 
-  it('falls back only after the native router proves the plugin handler is absent', async () => {
+  it('does not use the native file launch when an installed App lacks the plugin handler', async () => {
     const { apps, request } = fixture();
-    request.mockRejectedValueOnce(
-      Object.assign(new Error('unknown method: mcp-app-files.open.univer'), {
-        gatewayCode: 'INVALID_REQUEST',
-      }),
-    );
-    request.mockResolvedValueOnce(fileLaunchReceipt(fileInput.toolName));
-    await apps.launch(fileInput);
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
-      'mcp-app-files.open.univer',
-      McpAppMethod.Launch,
-    ]);
-    expect(request.mock.calls[1][1]).not.toHaveProperty('sessionId');
-  });
-
-  it('rejects a native fallback receipt for a different file tool', async () => {
-    const { apps, request } = fixture();
-    request.mockRejectedValueOnce(Object.assign(new Error('unknown method: mcp-app-files.open.univer'), {
+    const externalFile = { ...fileInput, serverName: 'third-party-editor' };
+    const error = Object.assign(new Error('unknown method: mcp-app-files.open.third-party-editor'), {
       gatewayCode: 'INVALID_REQUEST',
-    }));
-    request.mockResolvedValueOnce(fileLaunchReceipt('open_editor'));
-    await expect(apps.launch(fileInput)).rejects.toThrow('did not match the selected file tool');
+    });
+    request.mockRejectedValueOnce(error);
+    await expect(apps.launch(externalFile)).rejects.toBe(error);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['mcp-app-files.open.third-party-editor']);
   });
 
-  function fileLaunchReceipt(toolName: string) {
-    const viewId = 'mcp-app-file';
-    return {
-      viewId,
-      preview: {
-        kind: 'canvas',
-        view: { id: viewId, title: 'File' },
-        presentation: { target: 'assistant_message', sandbox: 'scripts' },
-        mcpApp: {
-          viewId, serverName: 'univer', toolName, toolCallId: 'file-open',
-          uiResourceUri: 'ui://sheets/app.html', originSessionKey: 'agent:a:conversation',
-        },
-      },
-    };
-  }
+  it('rejects direct native file launches and file servers that cannot name a plugin handler', async () => {
+    const { apps, request } = fixture();
+    await expect(apps.bind().request(McpAppMethod.Launch, fileInput))
+      .rejects.toThrow('File entries must use the plugin file RPC');
+    await expect(apps.launch({ ...fileInput, serverName: 'invalid.file.server' }))
+      .rejects.toThrow('Invalid file App server name');
+    expect(request).not.toHaveBeenCalled();
+  });
 
   it.each([
     new Error('request timeout'),

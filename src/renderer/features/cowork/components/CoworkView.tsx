@@ -1856,6 +1856,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     setPreferredDisplayTabId,
     setUnsupportedFilePreviews,
     openAppFile,
+    focusLocalAppFile: mcpAppTabs.focusLocalExport,
     trackResourcePreview,
   });
 

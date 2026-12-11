@@ -1,3 +1,36 @@
+/** Desktop AppBridge capability for the single file opened in the current view. */
+export const MCP_APP_READ_OPENED_FILE = 'ui/read-opened-file';
+
+export interface McpAppOpenedFileCapability {
+  version: 1;
+  name: string;
+  byteLength: number;
+  maxChunkBytes: number;
+}
+
+export interface McpAppOpenedFileRead {
+  offset: number;
+  length: number;
+}
+
+export type McpAppOpenedFileReadResult =
+  | { bytes: Uint8Array }
+  | { error: 'reopen_required' };
+
+/** Opt-in field in an authenticated file launch receipt. */
+export interface McpAppOpenedFileReceipt {
+  version: 1;
+  maxBytes: number;
+  lifecycleRevision: string | null;
+  workspace: {
+    sessionRoot: string | null;
+    spawnedCwd: string | null;
+    spawnedWorkspaceDir: string | null;
+    worktreeId: string | null;
+    sandboxMode: string | null;
+  };
+}
+
 /** Host-side integration of a trusted bundled MCP App. The sandbox has no access to this API. */
 export interface McpAppAdapterSource {
   serverName: string;
@@ -67,6 +100,8 @@ export interface McpAppAdapter {
     canvases: ReadonlyArray<Omit<McpAppPreparedCanvas, 'priority'> & { selected: boolean }>,
   ): Record<string, unknown>;
   readonly ownsReadOnlyNotice?: boolean;
+  /** A loaded local editor can keep its existing frame for Save As after transport loss. */
+  readonly localExportOnDisconnect?: boolean;
   /** A reviewed global entry whose explicit fresh launch only opens a blank editor. */
   readonly blankLaunch?: Readonly<{ pluginId: string; toolName: string }>;
   content(toolResult: unknown): { id: string; title?: string } | undefined;
@@ -91,6 +126,8 @@ export interface McpAppAdapter {
     release(method: string, params: Record<string, unknown>): Promise<unknown>;
     subscribe(listener: (event: { event: string }) => void): () => void;
     onSuspend(listener: () => void): () => void;
+    /** Fires initially and whenever a bound prepared run becomes active or settles. */
+    onPreparedRunActivity?(listener: (active: boolean) => void): () => void;
     registerPreparation(
       prepare: (signal: AbortSignal) => Promise<McpAppPreparedCanvas>,
     ): () => void;

@@ -31,6 +31,24 @@ describe('MCP App view presence', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  it('signals transport loss through a reconnect timeout while retiring native authority', async () => {
+    const { apps, request } = fixture();
+    const view = apps.bind('mcp-app-local');
+    await view.view();
+    const changes: unknown[] = [];
+    apps.subscribe(change => changes.push(change));
+    apps.invalidateTransport({ code: 1006, reason: '' });
+    apps.invalidateTransport({ code: 1008, reason: 'connect challenge timeout' });
+    expect(changes).toEqual(['transport-loss', 'transport-loss']);
+    expect(view.isCurrent()).toBe(false);
+    expect(apps.resume(view)).toBe(false);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    expect(request).toHaveBeenCalledOnce();
+
+    apps.invalidateTransport({ code: 1008, reason: 'invalid device identity' });
+    expect(changes.at(-1)).toBe('invalidate');
+  });
+
   it('keeps every loaded view on its original scope beyond the old fixed lifetime without reloading it', async () => {
     const f = fixture();
     const view = f.apps.bind('mcp-app-generic');

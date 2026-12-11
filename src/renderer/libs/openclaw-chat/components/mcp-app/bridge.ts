@@ -11,7 +11,9 @@ import {
 } from '@shared/plugins/mcpAppResourcePreview';
 import {
   MCP_APP_OPEN_MANAGED_FILE,
+  MCP_APP_OPENED_FILE_CHUNK_BYTES,
   MCP_APP_PREPARE_CONTEXT_META,
+  MCP_APP_READ_OPENED_FILE,
   MCP_APP_SHARED_HEADER,
   McpAppEvent,
   McpAppMethod,
@@ -21,7 +23,7 @@ import {
 } from '@shared/plugins/mcpApps';
 import { z } from 'zod';
 
-import type { McpAppSessionView } from '../../gateway/mcp-app/mcp-app-session';
+import { McpAppOpenedFileReopenRequired, type McpAppSessionView } from '../../gateway/mcp-app/mcp-app-session';
 import { readMcpAppResourcePreview } from './resource-preview';
 
 const recordSchema = z.record(z.string(), z.unknown());
@@ -57,6 +59,7 @@ export class McpAppHostBridge extends AppBridge {
       | 'resources/unsubscribe'
       | typeof MCP_APP_PREVIEW_RESOURCE
       | typeof MCP_APP_OPEN_MANAGED_FILE
+      | typeof MCP_APP_READ_OPENED_FILE
       | 'openai/files/open',
     handler: (
       params: Record<string, unknown>,
@@ -77,6 +80,12 @@ export interface McpAppBridgeHost {
   confirmDraft: (content: unknown[], target: 'active' | 'new') => Promise<boolean>;
   confirmFile: (path: string) => Promise<boolean>;
   openFile: (file: { path: string; name: string }) => Promise<boolean>;
+  openedFile?: {
+    name: string;
+    byteLength: number;
+    isCurrent: () => boolean;
+    read: (offset: number, length: number, signal: AbortSignal) => Promise<Uint8Array>;
+  };
   openManagedFile?: (
     relativePath: string,
     isCurrent: () => boolean,
@@ -98,6 +107,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
 } {
   const { session, payload } = host;
   const interactive = payload.messageSupported === true;
+  const openedFile = interactive ? host.openedFile : undefined;
   let disposed = false;
   let context: McpAppModelContext | null = null;
   let revision = 0;
@@ -167,6 +177,14 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
         : {}),
       experimental: {
         [MCP_APP_SHARED_HEADER]: { version: 1 },
+        ...(openedFile ? {
+          [MCP_APP_READ_OPENED_FILE]: {
+            version: 1,
+            name: openedFile.name,
+            byteLength: openedFile.byteLength,
+            maxChunkBytes: MCP_APP_OPENED_FILE_CHUNK_BYTES,
+          },
+        } : {}),
         ...(interactive && host.previewResource ? { [MCP_APP_PREVIEW_RESOURCE]: { version: 1 } } : {}),
         ...(interactive && host.openManagedFile ? { [MCP_APP_OPEN_MANAGED_FILE]: { version: 1 } } : {}),
         ...(payload.richModelContextSupported ? { 'openai/modelContext': {} } : {}),
@@ -305,6 +323,33 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       );
       if (typeof params.uri === 'string') subscriptions.delete(params.uri);
       return response;
+    });
+  }
+  if (openedFile) {
+    let readPending = false;
+    bridge.setExtension(MCP_APP_READ_OPENED_FILE, async ({ offset, length }, extra) => {
+      const signal = extra.mcpReq.signal;
+      const isCurrent = () =>
+        !disposed && !signal.aborted && session.isCurrent() && openedFile.isCurrent();
+      if (
+        readPending || !isCurrent() ||
+        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
+        typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1 ||
+        length > MCP_APP_OPENED_FILE_CHUNK_BYTES || offset > openedFile.byteLength - length
+      ) throw new Error('Opened file range is unavailable');
+      readPending = true;
+      try {
+        const bytes = await openedFile.read(offset, length, signal);
+        if (!isCurrent() || bytes.byteLength !== length)
+          throw new Error('Opened file range is unavailable');
+        return { bytes };
+      } catch (error) {
+        if (isCurrent() && error instanceof McpAppOpenedFileReopenRequired)
+          return { error: 'reopen_required' };
+        throw error;
+      } finally {
+        readPending = false;
+      }
     });
   }
   const previewResource = host.previewResource;

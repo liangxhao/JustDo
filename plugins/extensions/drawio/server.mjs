@@ -23,8 +23,10 @@ const ICONS = [
   },
 ];
 
-export function createDiagramServer(resource) {
+export function createDiagramServer(openResource) {
   const origins = new Map();
+  let resource;
+  let closed = false;
   const identify = (diagram, toolName) => {
     const diagramId = `diagram-${randomUUID()}`;
     if (origins.size >= 128) origins.delete(origins.keys().next().value);
@@ -39,6 +41,13 @@ export function createDiagramServer(resource) {
         'Create and edit diagrams locally with create_diagram. Supply uncompressed draw.io XML with positioned vertices and edges. The result displays an interactive editor in the conversation. All assets and exports work offline.',
     },
   );
+  server.onclose = () => {
+    if (closed) return;
+    closed = true;
+    origins.clear();
+    // The asset server may still be starting when the transport closes.
+    void resource?.then(editor => editor.close()).catch(() => undefined);
+  };
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
       {
@@ -75,23 +84,8 @@ export function createDiagramServer(resource) {
         name: 'open_file',
         title: 'draw.io',
         icons: ICONS,
-        description: 'Open an existing .drawio file in the offline editor.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            file: {
-              type: 'object',
-              properties: {
-                name: { type: 'string', maxLength: 255 },
-                resourceUri: { type: 'string', maxLength: 256 },
-              },
-              required: ['name', 'resourceUri'],
-              additionalProperties: false,
-            },
-          },
-          required: ['file'],
-          additionalProperties: false,
-        },
+        description: 'Advertise the authenticated Draw.io workspace file entrypoint.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
         _meta: {
           ui: { resourceUri: URI, visibility: ['app'] },
@@ -102,26 +96,11 @@ export function createDiagramServer(resource) {
   }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     if (params.name === 'open_file') {
-      const file = params.arguments?.file;
-      if (
-        !file ||
-        typeof file.name !== 'string' ||
-        file.name.length > 255 ||
-        !/^[^/\\]+\.drawio$/i.test(file.name) ||
-        typeof file.resourceUri !== 'string' ||
-        !/^openclaw-file:\/\/[a-f0-9-]{36}$/i.test(file.resourceUri)
-      )
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Invalid diagram file reference' }],
-        };
-      // The native file entrypoint owns this resource. The MCP process never reads a local path.
+      // Discovery only; the authenticated desktop file entrypoint launches the
+      // editor with a view-scoped source served by the host.
       return {
-        content: [],
-        structuredContent: identify(
-          { file: { name: file.name, resourceUri: file.resourceUri } },
-          'open_file',
-        ),
+        isError: true,
+        content: [{ type: 'text', text: 'Use the authenticated Draw.io file entrypoint.' }],
       };
     }
     if (params.name === 'open_editor') {
@@ -131,6 +110,7 @@ export function createDiagramServer(resource) {
           {
             title: 'draw.io',
             xml: '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>',
+            emptyEditor: true,
           },
           'open_editor',
         ),
@@ -159,19 +139,24 @@ export function createDiagramServer(resource) {
       };
     }
     if (params.uri !== URI) throw new Error('Unknown resource');
-    return resource.read();
+    if (closed) throw new Error('Diagram editor service is closed');
+    // Catalog discovery needs the tool metadata only. Start the local asset
+    // server when a host requests the editor, and share it across view reads.
+    resource ??= openResource().catch(error => {
+      resource = undefined;
+      throw error;
+    });
+    const editor = await resource;
+    if (closed) throw new Error('Diagram editor service is closed');
+    return editor.read();
   });
   return server;
 }
 
 export async function main() {
   // __dirname is provided by the CJS build; no source/node_modules are required at runtime.
-  const resource = await createEditorResource(__dirname);
-  const server = createDiagramServer(resource);
-  const close = () => {
-    resource.close();
-    void server.close();
-  };
+  const server = createDiagramServer(() => createEditorResource(__dirname));
+  const close = () => void server.close();
   process.once('SIGTERM', close);
   process.once('SIGINT', close);
   process.stdin.once('end', close);

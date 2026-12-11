@@ -95,6 +95,17 @@ export function connectAppContent(input: {
           priority,
           subscribe: listener => session.subscribeRetainedEditor(listener),
           onSuspend: listener => session.onSuspend(listener),
+          onPreparedRunActivity: listener => {
+            let active = session.hasPendingPreparedRun;
+            const stop = context.apps.subscribe(() => {
+              const next = session.hasPendingPreparedRun;
+              if (next === active) return;
+              active = next;
+              listener(active);
+            });
+            listener(active);
+            return stop;
+          },
           registerPreparation: prepare =>
             context.apps.registerCanvasPreparation(
               adapter,

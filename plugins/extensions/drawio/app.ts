@@ -2,6 +2,12 @@ import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextp
 import { z } from 'zod';
 
 import { DRAWIO_APPLY_TOOL, DRAWIO_SNAPSHOT_TOOL } from './contracts';
+import {
+  DRAWIO_FILE_LAUNCH_HINT,
+  DRAWIO_FILE_MAX_BYTES,
+  DRAWIO_XML_MAX_BYTES,
+  isDrawioFileName,
+} from './file-contracts.mjs';
 
 declare global {
   interface Window {
@@ -12,6 +18,17 @@ declare global {
 // Optional presentation only: a host can share this App's toolbar row without
 // taking ownership of its actions or exposing any host navigation to the App.
 const sharedHeaderKey = 'ui/shared-header';
+const readOpenedFileMethod = 'ui/read-opened-file';
+const openedFileSchema = z.object({
+  version: z.literal(1),
+  name: z.string().refine(isDrawioFileName),
+  byteLength: z.int().positive().max(DRAWIO_FILE_MAX_BYTES),
+  maxChunkBytes: z.int().positive(),
+});
+const openedFileChunkSchema = z.union([
+  z.object({ bytes: z.instanceof(Uint8Array) }),
+  z.object({ error: z.literal('reopen_required') }),
+]);
 const app = new App(
   { name: 'draw.io', version: '1.0.0' },
   { experimental: { [sharedHeaderKey]: { version: 1 } } },
@@ -28,6 +45,7 @@ let busy = false;
 let resultRevision = 0;
 let disposed = false;
 let diagramId = '';
+let fileRead: AbortController | undefined;
 const snapshots = new Map<string, { xml: string; generation: number }>();
 const appliedOperations = new Set<string>();
 let canvasRequest:
@@ -38,19 +56,49 @@ let canvasRequest:
       timer: ReturnType<typeof setTimeout>;
     }
   | undefined;
-const validXml = (value: unknown): value is string => {
-  if (
-    typeof value !== 'string' ||
-    new TextEncoder().encode(value).length > 1024 * 1024 ||
-    /<!DOCTYPE|<!ENTITY/i.test(value)
-  )
-    return false;
+const diagramRoot = (value: string) => {
+  if (/<!DOCTYPE|<!ENTITY/i.test(value)) return undefined;
   const document = new DOMParser().parseFromString(value, 'application/xml');
-  return (
-    !document.querySelector('parsererror') &&
-    ['mxfile', 'mxGraphModel'].includes(document.documentElement.localName)
-  );
+  const root = document.documentElement;
+  return !document.querySelector('parsererror') && ['mxfile', 'mxGraphModel'].includes(root.localName)
+    ? root
+    : undefined;
 };
+const fitsUtf8Budget = (value: string, maxBytes: number) =>
+  value.length <= maxBytes &&
+  (value.length * 3 <= maxBytes || new TextEncoder().encode(value).length <= maxBytes);
+const validXml = (value: unknown): value is string =>
+  typeof value === 'string' && fitsUtf8Budget(value, DRAWIO_XML_MAX_BYTES) && Boolean(diagramRoot(value));
+
+function assertDiagramDepth(element: Element, depth: number) {
+  if (depth > 256) throw new Error('Diagram XML is too deeply nested');
+  for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
+    assertDiagramDepth(child, depth + 1);
+  }
+}
+
+async function readWorkspaceXml(file: z.infer<typeof openedFileSchema>, signal: AbortSignal) {
+  const data = new Uint8Array(file.byteLength);
+  for (let offset = 0; offset < data.length;) {
+    const length = Math.min(file.maxChunkBytes, data.length - offset);
+    const chunk = await app.request(
+      { method: readOpenedFileMethod, params: { offset, length } },
+      openedFileChunkSchema,
+      { signal },
+    );
+    signal.throwIfAborted();
+    if ('error' in chunk) throw new Error('Opened diagram must be reopened');
+    const { bytes } = chunk;
+    if (bytes.byteLength !== length) throw new Error('Incomplete diagram file');
+    data.set(bytes, offset);
+    offset += length;
+  }
+  const value = new TextDecoder('utf-8', { fatal: true }).decode(data);
+  const root = diagramRoot(value);
+  if (!root) throw new Error('Invalid draw.io XML');
+  assertDiagramDepth(root, 1);
+  return value;
+}
 const requestCanvas = (action: string, data: Record<string, unknown> = {}) => {
   if (!ready || !xml || busy || pending || canvasRequest || disposed || !diagramId)
     throw new Error('Diagram is not ready');
@@ -116,8 +164,8 @@ const publishContext = async () => {
   clearTimeout(contextTimer);
   if (
     disposed ||
-    new TextEncoder().encode(xml).length > 1024 * 1024 ||
-    !app.getHostCapabilities()?.updateModelContext
+    !app.getHostCapabilities()?.updateModelContext ||
+    !fitsUtf8Budget(xml, DRAWIO_XML_MAX_BYTES)
   )
     throw new Error('Diagram context is unavailable');
   await app.updateModelContext({
@@ -127,7 +175,7 @@ const publishContext = async () => {
 const updateContext = () => {
   clearTimeout(contextTimer);
   if (
-    new TextEncoder().encode(xml).length > 1024 * 1024 ||
+    xml.length > DRAWIO_XML_MAX_BYTES ||
     !app.getHostCapabilities()?.updateModelContext
   )
     return;
@@ -185,7 +233,7 @@ window.addEventListener('message', event => {
   }
   if (
     (data.event === 'diagram-snapshot' || data.event === 'diagram-applied') &&
-    canvasRequest?.id === data.requestId
+    canvasRequest && canvasRequest.id === data.requestId
   ) {
     const request = canvasRequest;
     canvasRequest = undefined;
@@ -202,7 +250,7 @@ window.addEventListener('message', event => {
       .querySelector<HTMLButtonElement>(`#${data.format === 'drawio' ? 'save' : data.format}`)
       ?.click();
   } else if (data.event === 'autosave' || data.event === 'save') {
-    if (typeof data.xml !== 'string' || data.xml.length > 1024 * 1024) return;
+    if (typeof data.xml !== 'string') return;
     xml = data.xml;
     updateContext();
     if (data.event === 'save') void download('drawio', xml);
@@ -249,7 +297,11 @@ window.addEventListener('message', event => {
     } else if (format === 'drawio' && typeof data.xml === 'string') {
       xml = data.xml;
       void download(format, xml);
-    } else if (typeof data.data === 'string') void download(format, data.data);
+    } else if (format !== 'drawio' && typeof data.data === 'string') void download(format, data.data);
+    else {
+      updateButtons();
+      status.textContent = text('导出失败，请重试', 'Could not export. Try again.');
+    }
   }
 });
 
@@ -380,46 +432,31 @@ app.registerTool(
   },
 );
 app.ontoolresult = async result => {
+  fileRead?.abort();
+  fileRead = undefined;
   const revision = ++resultRevision;
   const diagram = result.structuredContent as Record<string, unknown> | undefined;
   diagramId = typeof diagram?.diagramId === 'string' ? diagram.diagramId : '';
   snapshots.clear();
-  if (diagram?.file) {
+  const deepLink = app.getHostContext()?.['openai/deepLink'] as { url?: unknown } | undefined;
+  const openedFile = app.getHostCapabilities()?.experimental?.[readOpenedFileMethod];
+  // A later tool result can supply edited XML under the same view. The source
+  // is only used to initialize the blank editor returned by a file launch.
+  if (
+    diagram?.emptyEditor === true &&
+    (openedFile !== undefined || deepLink?.url === DRAWIO_FILE_LAUNCH_HINT)
+  ) {
+    const read = new AbortController();
+    fileRead = read;
     xml = '';
     busy = true;
     updateButtons();
     status.textContent = text('正在打开图表…', 'Opening diagram…');
     try {
-      const file = diagram.file as Record<string, unknown>;
-      if (
-        typeof file.name !== 'string' ||
-        file.name.length > 255 ||
-        !/^[^/\\]+\.drawio$/i.test(file.name) ||
-        typeof file.resourceUri !== 'string' ||
-        !/^openclaw-file:\/\/[a-f0-9-]{36}$/i.test(file.resourceUri)
-      )
-        throw new Error('Invalid diagram file reference');
-      const resource = await app.readServerResource({
-        uri: file.resourceUri,
-        _meta: { 'openai/resource': { representation: 'text' } },
-      });
+      const file = openedFileSchema.parse(openedFile);
+      const value = await readWorkspaceXml(file, read.signal);
       if (disposed || revision !== resultRevision) return;
-      const content = resource.contents[0];
-      if (
-        resource.contents.length !== 1 ||
-        content?.uri !== file.resourceUri ||
-        !('text' in content) ||
-        new TextEncoder().encode(content.text).length > 1024 * 1024 ||
-        /<!DOCTYPE|<!ENTITY/i.test(content.text)
-      )
-        throw new Error('Invalid diagram file');
-      const document = new DOMParser().parseFromString(content.text, 'application/xml');
-      if (
-        document.querySelector('parsererror') ||
-        !['mxfile', 'mxGraphModel'].includes(document.documentElement.localName)
-      )
-        throw new Error('Invalid diagram XML');
-      xml = content.text;
+      xml = value;
       name = file.name.replace(/\.drawio$/i, '');
       title.textContent = file.name;
       status.textContent = '';
@@ -427,10 +464,11 @@ app.ontoolresult = async result => {
     } catch {
       if (!disposed && revision === resultRevision)
         status.textContent = text(
-          '无法打开图表，请确认文件有效且不超过 1 MiB',
-          'Could not open diagram. Check that it is valid and no larger than 1 MiB.',
+          '无法打开图表。请关闭此标签页，再重新打开文件。',
+          'Could not open diagram. Close this tab and reopen the file to try again.',
         );
     } finally {
+      if (fileRead === read) fileRead = undefined;
       if (!disposed && revision === resultRevision) {
         busy = false;
         updateButtons();
@@ -459,6 +497,8 @@ app.ontoolresult = async result => {
 app.onteardown = async () => {
   disposed = true;
   resultRevision++;
+  fileRead?.abort();
+  fileRead = undefined;
   clearTimeout(contextTimer);
   if (canvasRequest) {
     clearTimeout(canvasRequest.timer);

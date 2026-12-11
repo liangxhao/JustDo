@@ -6,14 +6,20 @@ import type {
 } from '@app-plugin/sdk/mcp-app';
 import type { McpAppContentReference } from '@shared/plugins/mcpAppReferences';
 import {
+  isMcpAppArtifactTicketPath,
   MCP_APP_FILE_OPEN_METHOD_PREFIX,
   MCP_APP_FILE_RESOURCE_METHOD_PREFIX,
+  MCP_APP_FILE_TOO_LARGE,
   type McpAppDescriptor,
   type McpAppDiscovery,
   type McpAppLaunchInput,
   McpAppMethod,
   type McpAppModelContext,
+  type McpAppOpenedFileSource,
+  type McpAppPreview,
+  mcpAppRecord,
   type McpAppViewPayload,
+  readMcpAppDescriptor,
 } from '@shared/plugins/mcpApps';
 
 import {
@@ -22,8 +28,8 @@ import {
 } from '../../../../../../plugins/extensions/runtime-services/contracts/mcp-apps';
 import { findMcpAppViewAdapter } from '../../pipeline/mcp-app-adapters';
 import { readAppReferenceAdapter } from '../../pipeline/native-app-reference';
-import { decodeMcpAppLaunch, readNativeMcpAppIdentity } from '../../pipeline/native-mcp-app';
-import type { GatewayClient, GatewayEventFrame } from '../client';
+import { readNativeMcpAppIdentity } from '../../pipeline/native-mcp-app';
+import type { GatewayClient, GatewayCloseInfo, GatewayEventFrame } from '../client';
 
 export interface McpAppSessionBinding {
   client: GatewayClient;
@@ -62,6 +68,12 @@ type CanvasRegistration = {
   available: () => boolean;
   prepare: (signal: AbortSignal) => Promise<McpAppPreparedCanvas>;
   retainRun?: RetainCanvasRun;
+};
+
+type OpenedFileAdmission = {
+  source: McpAppOpenedFileSource;
+  descriptor: McpAppDescriptor;
+  isCurrent: () => boolean;
 };
 
 export const hasMcpAppCanvasPreparations = (target: SendTarget) =>
@@ -155,6 +167,7 @@ export class McpAppSession {
   private readonly canvasPreparations = new Map<string, CanvasRegistration>();
   private epoch = 0;
   private readonly views = new Set<McpAppSessionView>();
+  private readonly openedFiles = new WeakMap<object, OpenedFileAdmission>();
   private readonly presentations = new Map<string, McpAppSessionView>();
   private readonly contexts = new Map<
     string,
@@ -167,7 +180,7 @@ export class McpAppSession {
       owner?: McpAppSessionView;
     }
   >();
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = new Set<(change?: 'invalidate' | 'transport-loss') => void>();
   private observedBinding?: McpAppSessionBinding;
   private bindingRevision = 0;
   private iconRevision = 0;
@@ -278,10 +291,27 @@ export class McpAppSession {
   }
 
   invalidate(preservePresentations = false): void {
+    this.invalidateViews(preservePresentations, false);
+  }
+
+  invalidateTransport(info?: GatewayCloseInfo): void {
+    // Preserve a local copy through transport loss, including our exact
+    // reconnect challenge timeout. Other authentication or policy closes retire it.
+    const transient = info?.code === 1006 || info?.code === 1011 || info?.code === 1012 ||
+      info?.code === 1013 || (info?.code === 1008 && info.reason === 'connect challenge timeout') ||
+      (info?.code === 4000 &&
+        (info.reason === 'tick timeout' || info.reason === 'event sequence gap'));
+    this.invalidateViews(false, transient);
+  }
+
+  private invalidateViews(preservePresentations: boolean, transientTransportLoss: boolean): void {
     this.epoch++;
     this.iconRevision++;
     this.discoveredIcons = undefined;
     this.bindingRevision++;
+    // Allow a trusted local frame to retain its pixels before close callbacks
+    // publish changes. The advanced epoch has already revoked every native call.
+    if (transientTransportLoss) for (const listener of this.listeners) listener('transport-loss');
     for (const view of [...this.views]) {
       if (preservePresentations && view.suspend()) continue;
       void view.close().catch(() => undefined);
@@ -292,10 +322,10 @@ export class McpAppSession {
       );
     }
     this.presentations.clear();
-    for (const listener of this.listeners) listener();
+    if (!transientTransportLoss) for (const listener of this.listeners) listener('invalidate');
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (change?: 'invalidate' | 'transport-loss') => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -432,8 +462,120 @@ export class McpAppSession {
     }
   }
 
-  launch(input: McpAppLaunchInput, signal?: AbortSignal): Promise<unknown> {
-    return this.bind().launch(input, signal);
+  async launch(input: McpAppLaunchInput, signal?: AbortSignal): Promise<unknown> {
+    const operation = this.bind();
+    const { entrypointType, filePath: path, serverName } = input;
+    const launched = await operation.launch(input, signal);
+    if (entrypointType !== 'file') return launched;
+
+    const result = mcpAppRecord(launched);
+    if (result?.openedFile === undefined) return launched;
+    const file = mcpAppRecord(result.openedFile);
+    const workspace = mcpAppRecord(file?.workspace);
+    const descriptor = readMcpAppDescriptor(mcpAppRecord(result.preview)?.mcpApp);
+    const gatewayUrl = operation.gatewayUrl;
+    if (
+      file?.version !== 1 ||
+      typeof file.maxBytes !== 'number' || !Number.isSafeInteger(file.maxBytes) || file.maxBytes < 1 ||
+      (file.lifecycleRevision !== null && typeof file.lifecycleRevision !== 'string') ||
+      !workspace ||
+      typeof path !== 'string' || !path || !gatewayUrl ||
+      !descriptor || descriptor.viewId !== result.viewId || descriptor.serverName !== serverName ||
+      descriptor.originSessionKey !== operation.sessionKey
+    ) throw new Error('Invalid opened App file');
+
+    const openedFileBytes = window.electron?.mcpApps?.openedFileBytes;
+    if (!openedFileBytes) throw new Error('Opened App file is unavailable');
+    const { lifecycleRevision } = file;
+    const placement = Object.freeze({ ...workspace });
+    const assertCurrent = (requestSignal?: AbortSignal) => {
+      requestSignal?.throwIfAborted();
+      if (!operation.isCurrent()) throw new Error('MCP App response superseded');
+    };
+    const authorize = async (requestSignal?: AbortSignal) => {
+      assertCurrent(requestSignal);
+      // Only the original WebSocket holds a redeemable download grant.
+      const download = await operation.authorizeOpenedFile(path, lifecycleRevision, placement, requestSignal);
+      const name = download?.filename;
+      const ticketPath = download?.url;
+      const expiresAt = typeof download?.expiresAt === 'string' ? Date.parse(download.expiresAt) : NaN;
+      if (
+        !isMcpAppArtifactTicketPath(ticketPath) || typeof name !== 'string' ||
+        !name || name.length > 255 || /[\\/]/u.test(name) || !Number.isFinite(expiresAt)
+      ) throw new Error('Invalid opened App file download');
+
+      const metadata = await openedFileBytes({ operation: 'stat', gatewayUrl, ticketPath });
+      assertCurrent(requestSignal);
+      if (!metadata?.success) throw new Error('Opened App file is unavailable');
+      return { name, byteLength: metadata.value.byteLength, ticketPath, expiresAt };
+    };
+
+    let ticket = await authorize(signal);
+    const { name, byteLength } = ticket;
+    if (byteLength > file.maxBytes) {
+      throw Object.assign(new Error('The file exceeds the editor size limit.'), {
+        gatewayCode: 'INVALID_REQUEST',
+        details: { type: MCP_APP_FILE_TOO_LARGE, maxBytes: file.maxBytes },
+      });
+    }
+    let readBytes = false;
+    this.openedFiles.set(result, {
+      source: Object.freeze({
+        name,
+        byteLength,
+        read: async (offset: number, length: number, requestSignal?: AbortSignal) => {
+          assertCurrent(requestSignal);
+          if (Date.now() >= ticket.expiresAt) {
+            // A new grant may refer to a different version with the same size.
+            // Once the App has any bytes, it must reopen instead of mixing versions.
+            if (readBytes) throw new McpAppOpenedFileReopenRequired();
+            const fresh = await authorize(requestSignal);
+            if (fresh.name !== name || fresh.byteLength !== byteLength || Date.now() >= fresh.expiresAt)
+              throw new McpAppOpenedFileReopenRequired();
+            ticket = fresh;
+          }
+          const result = await openedFileBytes({
+            operation: 'read', gatewayUrl, ticketPath: ticket.ticketPath, offset, length, byteLength,
+          });
+          assertCurrent(requestSignal);
+          const bytes = result.success ? result.value.bytes : undefined;
+          if (!(bytes instanceof Uint8Array)) throw new Error('Opened App file is unavailable');
+          readBytes = true;
+          return bytes;
+        },
+      }),
+      descriptor,
+      isCurrent: () => operation.isCurrent(),
+    });
+    return launched;
+  }
+
+  /** Move the grant to the exact preview admitted by the user-facing file launcher. */
+  admitOpenedFile(launch: unknown, preview: McpAppPreview): void {
+    const result = mcpAppRecord(launch);
+    const file = result && this.openedFiles.get(result);
+    if (!result || !file || !file.isCurrent() || !this.matchesOpenedFile(preview, file))
+      throw new Error('Opened App file no longer matches the launch');
+    this.openedFiles.delete(result);
+    this.openedFiles.set(preview, file);
+  }
+
+  openedFile(preview: McpAppPreview): McpAppOpenedFileSource | undefined {
+    const file = this.openedFiles.get(preview);
+    if (file?.isCurrent() && this.matchesOpenedFile(preview, file)) return file.source;
+  }
+
+  private matchesOpenedFile(preview: McpAppPreview, { descriptor }: OpenedFileAdmission) {
+    const identity = readNativeMcpAppIdentity(preview);
+    return !!identity && (Object.keys(descriptor) as Array<keyof McpAppDescriptor>)
+      .every(key => identity[key] === descriptor[key]);
+  }
+}
+
+/** The current App would otherwise combine bytes from two native file grants. */
+export class McpAppOpenedFileReopenRequired extends Error {
+  constructor() {
+    super('Opened App file must be reopened');
   }
 }
 
@@ -837,34 +979,52 @@ export class McpAppSessionView {
     signal?: AbortSignal,
   ): Promise<T> {
     if (!methods.has(method)) throw new Error('Invalid MCP App method');
+    if (method === McpAppMethod.Launch && input.entrypointType === 'file')
+      throw new Error('File entries must use the plugin file RPC');
     return this.dispatch(method, input, signal);
   }
 
   async launch(input: McpAppLaunchInput, signal?: AbortSignal): Promise<unknown> {
-    if (input.entrypointType === 'file' && /^[a-z0-9_-]{1,128}$/i.test(input.serverName)) {
-      if (!this.binding.sessionId) throw new Error('MCP App session identity is required');
-      const method = `${MCP_APP_FILE_OPEN_METHOD_PREFIX}${input.serverName}`;
-      try {
-        return await this.dispatch(method, { ...input }, signal, { includeIncarnation: true });
-      } catch (error) {
-        // Only the native router's exact non-admission permits a fallback. Unknown
-        // completion, denied access and transport failures must never replay work.
-        if (
-          !this.isCurrent() ||
-          signal?.aborted ||
-          (error as { gatewayCode?: string }).gatewayCode !== 'INVALID_REQUEST' ||
-          !(error instanceof Error) ||
-          error.message !== `unknown method: ${method}`
-        )
-          throw error;
-      }
-    }
-    const launched = await this.request(McpAppMethod.Launch, { ...input }, signal);
+    if (input.entrypointType !== 'file')
+      return this.request(McpAppMethod.Launch, { ...input }, signal);
+
+    if (!/^[a-z0-9_-]{1,128}$/i.test(input.serverName))
+      throw new Error('Invalid file App server name');
+    if (!this.binding.sessionId) throw new Error('MCP App session identity is required');
+    // The plugin owns file admission and its byte limit. The native launch file
+    // mode applies OpenClaw's inline preview budget and must not be a fallback.
+    const method = `${MCP_APP_FILE_OPEN_METHOD_PREFIX}${input.serverName}`;
+    return this.dispatch(method, { ...input }, signal, { includeIncarnation: true });
+  }
+
+  async authorizeOpenedFile(
+    path: string, lifecycleRevision: string | null, workspace: Record<string, unknown>, signal?: AbortSignal,
+  ) {
+    const download = await this.dispatch<{ filename: string; url: string; expiresAt: string }>(
+      'sessions.files.download', { path }, signal, { timeoutMs: 10_000 },
+    );
+    // The download method takes a session key only. Before using its grant,
+    // check that the native key still names the exact session the plugin checked.
+    const binding = this.binding;
+    const live = await binding.client.request<{ session: Record<string, unknown> | null }>('sessions.describe', {
+      key: binding.sessionKey,
+      ...(binding.agentId ? { agentId: binding.agentId } : {}),
+    }, { signal, timeoutMs: 10_000 });
+    const session = live?.session;
+    const placement = {
+      sessionRoot: session?.sessionRoot,
+      spawnedCwd: session?.spawnedCwd,
+      spawnedWorkspaceDir: session?.spawnedWorkspaceDir,
+      worktreeId: mcpAppRecord(session?.worktree)?.id,
+      sandboxMode: session?.sandboxMode,
+    };
     if (
-      input.entrypointType === 'file' &&
-      readNativeMcpAppIdentity(decodeMcpAppLaunch(launched))?.toolName !== input.toolName
-    ) throw new Error('MCP App launch did not match the selected file tool');
-    return launched;
+      signal?.aborted || !this.isCurrent() || this.binding !== binding ||
+      session?.sessionId !== binding.sessionId || (session?.lifecycleRevision ?? null) !== lifecycleRevision ||
+      session?.execNode || session?.repositoryWorkspaceId || session?.deviceFolder ||
+      Object.entries(placement).some(([key, value]) => (value ?? null) !== workspace[key])
+    ) throw new Error('Opened App file session changed');
+    return download;
   }
 
   private async dispatch<T = unknown>(

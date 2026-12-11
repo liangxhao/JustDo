@@ -14,6 +14,46 @@ must declare `@app-plugin/sdk` with a minimum version that includes it.
 
 For a step-by-step tutorial and a complete minimal example, start with the [app plugin development guide](app-plugin-development/README.md).
 
+## Opened workspace files
+
+A local file editor can declare a `file` entrypoint and implement `mcp-app-files.open.<serverName>`.
+Validate the caller, selected workspace path, and editor ownership as part of the
+plugin's open RPC. Return the normal native launch receipt plus
+`openedFile: { version: 1, maxBytes, lifecycleRevision, workspace }`. Set `maxBytes`
+to the editor's total file budget. Take `lifecycleRevision`, `sessionRoot`,
+`spawnedCwd`, `spawnedWorkspaceDir`, `worktreeId` (the native `worktree.id`) and
+`sandboxMode` from the authorized native entry, using `null` for absent fields.
+The desktop host uses the authenticated file-open connection and clicked path to
+request the original file, then checks the native session, workspace, and file size
+before mounting the view.
+
+The view receives `experimental['ui/read-opened-file']` with `version`, `name`,
+`byteLength`, and `maxChunkBytes`. Use the advertised version and limit to request
+one `{ offset, length }` at a time through AppBridge. Each response contains a
+`Uint8Array` in `bytes`. A viewer can read only the ranges it needs. An editor that
+loads a complete document can assemble the bytes and validate the format before loading it.
+If a download expires after returning bytes, the result is `{ error: 'reopen_required' }`.
+Discard any incomplete assembly and ask the user to reopen the file. An unused grant
+may be renewed on the first read after its deadline if the same session, workspace,
+name and size still match. A completed local document can stay open without refreshing its grant.
+Cancel outstanding work on editor teardown or replacement. A new file open obtains
+its own download. The browser sees the name and bytes, with the download ticket retained by the host.
+
+`@app-plugin/sdk/mcp-app` exports `MCP_APP_READ_OPENED_FILE`,
+`McpAppOpenedFileCapability`, `McpAppOpenedFileRead`, `McpAppOpenedFileReadResult`, and
+`McpAppOpenedFileReceipt`. This desktop capability is read-only. Use the existing
+save interface for modified output. A view without the advertised capability should
+surface an unavailable file if the plugin opened it as a file editor.
+
+A trusted bundled adapter may declare `localExportOnDisconnect` when its loaded editor
+can supply all export bytes without the Gateway. On a transient transport loss the
+desktop may retain the existing editor for explicit Save As in its owning session.
+The old view's native file, tool, and model-context operations are retired.
+
+Trusted browser adapters can subscribe to `onPreparedRunActivity` on the canvas
+host to start fallback status reads only while an exact prepared run is pending.
+The activity signal follows the owning view and its native run settlement.
+
 ## Build and package
 
 Use Node 24 as specified by the package metadata. React and ReactDOM are peer dependencies; a browser artifact uses the host's actual React instance.

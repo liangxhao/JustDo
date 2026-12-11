@@ -4,6 +4,7 @@ import path from 'node:path';
 import { mcpAppRecord } from '../../../shared/plugins/mcpApps';
 import { isWorkspaceFileName } from '../../../shared/preview/workspaceFiles';
 import { resolveActiveNativeMcpData } from '../data/nativeMcpData';
+import { isLocalMcpGatewayUrl, type LocalMcpGateway } from './localMcpGateway';
 
 export interface ManagedMcpFile {
   filePath: string;
@@ -16,17 +17,13 @@ export function managedMcpFileProvider(
   stateDirectory: string,
   configPath: string,
   raw: unknown,
-  gateway: { port: number; isCurrent(): boolean },
+  gateway: LocalMcpGateway,
 ) {
   const input = mcpAppRecord(raw);
   const serverName = input?.serverName;
-  if (!input || typeof serverName !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(serverName) ||
-      typeof input.gatewayUrl !== 'string' || input.gatewayUrl.length > 512)
+  if (!input || typeof serverName !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(serverName))
     throw new Error('Invalid managed App file');
-  const url = URL.parse(input.gatewayUrl);
-  if (!url || url.protocol !== 'ws:' || !['127.0.0.1', 'localhost'].includes(url.hostname) ||
-      Number(url.port || '80') !== gateway.port || url.pathname !== '/' ||
-      url.search || url.hash || url.username || url.password)
+  if (!isLocalMcpGatewayUrl(input.gatewayUrl, gateway.port))
     throw new Error('Managed App file requires the local Gateway');
   return () => {
     if (!gateway.isCurrent()) throw new Error('Managed App file Gateway changed');
@@ -38,7 +35,7 @@ export function resolveManagedMcpFile(
   stateDirectory: string,
   configPath: string,
   raw: unknown,
-  gateway: { port: number; isCurrent(): boolean },
+  gateway: LocalMcpGateway,
 ): ManagedMcpFile {
   const input = mcpAppRecord(raw);
   if (typeof input?.relativePath !== 'string' || Object.keys(input).length !== 3)

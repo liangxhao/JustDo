@@ -46,6 +46,7 @@ const question = (): NativeAppQuestion => ({
 function setup() {
   let allowMainAgentSwitch = true;
   const createSession = vi.fn(() => ({ id: 'created' }));
+  const getOpenedFileGateway = vi.fn(() => null);
   let current = {
     id: 'session',
     agentId: 'a',
@@ -63,6 +64,7 @@ function setup() {
         : {},
   );
   registerMcpAppHandlers({
+    getOpenedFileGateway,
     getCoworkStore: () =>
       ({
         getSession: (id: string) =>
@@ -90,6 +92,7 @@ function setup() {
     handlers.get(channel)!(event, input);
   return {
     request,
+    getOpenedFileGateway,
     setQuestion: (value: NativeAppQuestion) => {
       record = value;
     },
@@ -115,6 +118,22 @@ function setup() {
 beforeEach(() => {
   handlers.clear();
   choose.mockReset();
+});
+
+describe('opened App file bridge', () => {
+  it('keeps the native download capability in the designated application window', async () => {
+    const { invoke, getOpenedFileGateway } = setup();
+    const input = {
+      operation: 'stat',
+      gatewayUrl: 'ws://127.0.0.1:18789',
+      ticketPath: '/api/artifacts/download/7e603823-aafd-4d66-924e-3fa1e33d6caf/' + 'A'.repeat(43),
+    };
+    await expect(invoke(McpAppIpc.OpenedFileBytes, input)).resolves.toEqual({
+      success: false,
+      error: 'Untrusted application frame',
+    });
+    expect(getOpenedFileGateway).not.toHaveBeenCalled();
+  });
 });
 
 describe('native App question bridge', () => {

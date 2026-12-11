@@ -11,6 +11,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const pluginRoot = fileURLToPath(new URL('../../', import.meta.url));
+const { DRAWIO_FILE_LAUNCH_HINT, DRAWIO_FILE_MAX_BYTES } = await import(
+  new URL('../../file-contracts.mjs', import.meta.url)
+);
 const requestedHostRoot = process.env.APP_PLUGIN_HOST_ROOT?.trim();
 assert.ok(requestedHostRoot, 'Set APP_PLUGIN_HOST_ROOT to the host repository for this explicit integration probe.');
 assert.ok(path.isAbsolute(requestedHostRoot), 'APP_PLUGIN_HOST_ROOT must be an absolute host repository path.');
@@ -240,16 +243,9 @@ Object.assign(env, {
 });
 for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
 Object.assign(process.env, env);
-const clientModule = fs.readdirSync(path.join(runtime, 'dist')).flatMap(name => {
-  if (!/^client-.*\.mjs$/.test(name)) return [];
-  const source = fs.readFileSync(path.join(runtime, 'dist', name), 'utf8');
-  const alias = source.slice(source.lastIndexOf('\nexport {')).match(/\bGatewayClient as (\w+)\b/);
-  return alias ? [{ name, alias: alias[1] }] : [];
-});
-assert.equal(clientModule.length, 1);
-const GatewayClient = (
-  await import(pathToFileURL(path.join(runtime, 'dist', clientModule[0].name)).href)
-)[clientModule[0].alias];
+const { GatewayClient } = await import(
+  pathToFileURL(path.join(runtime, 'dist/plugin-sdk/gateway-runtime.js')).href
+);
 const keys = generateKeyPairSync('ed25519');
 const deviceIdentity = {
   deviceId: createHash('sha256')
@@ -374,6 +370,70 @@ try {
     permissionMode: 'full',
   });
   const scope = { sessionKey: created.key, sessionId: created.sessionId, agentId: 'main' };
+  const fileInput = filePath => ({
+    ...scope, serverName: 'drawio', toolName: 'open_file', entrypointType: 'file', filePath,
+  });
+  const download = file => browser.request('sessions.files.download', {
+    sessionKey: scope.sessionKey, agentId: scope.agentId, path: file,
+  });
+  const gatewayOrigin = `http://127.0.0.1:${port}`;
+  const fixtureXml = fs.readFileSync(path.join(pluginRoot, 'tests/fixture.xml'), 'utf8');
+  for (const size of [513 * 1024, DRAWIO_FILE_MAX_BYTES]) {
+    const file = path.join(workspace, `diagram-${size}.drawio`);
+    const commentSize = size - Buffer.byteLength(fixtureXml) - 7;
+    const contents = '"\\\n'.repeat(Math.ceil(commentSize / 3)).slice(0, commentSize);
+    const xml = Buffer.from(`${fixtureXml}<!--${contents}-->`, 'utf8');
+    fs.writeFileSync(file, xml);
+    const openedFile = await browser.request('mcp-app-files.open.drawio', fileInput(file));
+    assert.equal(openedFile.preview.mcpApp.toolName, 'open_editor');
+    const openedView = await browser.request('mcp.app.view', { ...scope, viewId: openedFile.viewId });
+    assert.equal(openedView.hostContext['openai/deepLink'].url, DRAWIO_FILE_LAUNCH_HINT);
+    const { filename, url } = await download(file);
+    const { session } = await browser.request('sessions.describe', { key: scope.sessionKey, agentId: scope.agentId });
+    assert.equal(session.sessionId, scope.sessionId);
+    assert.deepEqual(openedFile.openedFile, {
+      version: 1,
+      maxBytes: DRAWIO_FILE_MAX_BYTES,
+      lifecycleRevision: session.lifecycleRevision ?? null,
+      workspace: {
+        sessionRoot: session.sessionRoot ?? null,
+        spawnedCwd: session.spawnedCwd ?? null,
+        spawnedWorkspaceDir: session.spawnedWorkspaceDir ?? null,
+        worktreeId: session.worktree?.id ?? null,
+        sandboxMode: session.sandboxMode ?? null,
+      },
+    });
+    assert.equal(filename, path.basename(file));
+    assert.match(url, /^\/api\/artifacts\/download\/[^/]+\/[a-z0-9_-]{43}$/i);
+    const ticket = new URL(url, gatewayOrigin);
+    const metadata = await fetch(ticket, { method: 'HEAD' });
+    assert.equal(metadata.status, 200);
+    assert.equal(Number(metadata.headers.get('content-length')), size);
+    const range = await fetch(ticket, {
+      headers: { Range: 'bytes=524280-524296' },
+    });
+    assert.equal(range.status, 206);
+    assert.ok(Buffer.from(await range.arrayBuffer()).equals(xml.subarray(524280, 524297)));
+    const read = await fetch(ticket);
+    assert.equal(read.status, 200);
+    assert.ok(Buffer.from(await read.arrayBuffer()).equals(xml));
+  }
+  const oversized = path.join(workspace, 'over-limit.drawio');
+  fs.writeFileSync(oversized, fixtureXml + ' '.repeat(DRAWIO_FILE_MAX_BYTES + 1 - Buffer.byteLength(fixtureXml)));
+  const { openedFile: oversizedPolicy } = await browser.request('mcp-app-files.open.drawio', fileInput(oversized));
+  const oversizedDownload = await download(oversized);
+  const oversizedMetadata = await fetch(new URL(oversizedDownload.url, gatewayOrigin), { method: 'HEAD' });
+  assert.equal(Number(oversizedMetadata.headers.get('content-length')), oversizedPolicy.maxBytes + 1);
+  const outside = path.join(state, 'outside.drawio');
+  fs.writeFileSync(outside, fixtureXml);
+  await assert.rejects(browser.request('mcp-app-files.open.drawio', fileInput(outside)), /could not be opened/);
+  const linked = path.join(workspace, 'hardlinked.drawio');
+  fs.linkSync(outside, linked);
+  await assert.rejects(download(linked));
+  await assert.rejects(browser.request('mcp-app-files.open.drawio', {
+    ...fileInput(oversized), sessionId: randomUUID(),
+  }), /could not be opened/);
+  checks.push('authenticated file App reads 513 KiB and 25 MiB through native HTTP tickets and ranges, reports exact size, and refuses out-of-root, aliased and stale-session files');
   const opened = await browser.request('mcp.app.launch', {
     sessionKey: scope.sessionKey,
     agentId: 'main',

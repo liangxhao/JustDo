@@ -12,13 +12,16 @@ import { resolveTaskWorkingDirectory } from '../../core/filesystem/taskWorkspace
 import type { CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine/cowork/coworkEngineRouter';
 import { buildManagedSessionKey } from '../../openclaw/sessions/openclawSessionKeys';
+import type { LocalMcpGateway } from '../../plugins/mcp/localMcpGateway';
 import { saveMcpAppDownload } from '../../plugins/mcp/mcpAppDownload';
+import { McpAppOpenedFileBytes } from '../../plugins/mcp/mcpAppOpenedFileBytes';
 import { McpAppResourcePreviews } from '../../plugins/mcp/mcpAppResourcePreview';
 import { readQuestionUploadFiles } from '../../plugins/mcp/questionUpload';
 import { WorkspaceAppSessions } from '../../plugins/mcp/workspaceAppSession';
 
 interface Dependencies {
   isAllowedWorkspaceSender?: (event: IpcMainInvokeEvent) => boolean;
+  getOpenedFileGateway?: () => LocalMcpGateway | null;
   getCoworkStore: () => CoworkStore;
   getCoworkEngineRouter: () => CoworkEngineRouter;
   requestGateway?: <T>(method: string, params?: unknown) => Promise<T>;
@@ -32,6 +35,7 @@ export function registerMcpAppHandlers(deps: Dependencies): () => Promise<void> 
   const resourcePreviews = new McpAppResourcePreviews(
     event => deps.isAllowedWorkspaceSender?.(event) === true,
   );
+  const openedFileBytes = new McpAppOpenedFileBytes(deps.getOpenedFileGateway);
   const session = (id: unknown) => {
     if (!text(id)) throw new Error('Invalid application session');
     const current = deps.getCoworkStore().getSession(id);
@@ -97,6 +101,10 @@ export function registerMcpAppHandlers(deps: Dependencies): () => Promise<void> 
     });
   };
   handle(McpAppIpc.DownloadFile, saveMcpAppDownload);
+  handle(McpAppIpc.OpenedFileBytes, async (event, input) => {
+    if (deps.isAllowedWorkspaceSender?.(event) !== true) throw new Error('Untrusted application frame');
+    return openedFileBytes.request(event, input);
+  });
   handle(McpAppIpc.ResolveManagedFile, async (event, input) => {
     if (deps.isAllowedWorkspaceSender?.(event) !== true) throw new Error('Untrusted application frame');
     return workspaces.resolveManagedFile(event.sender, input);

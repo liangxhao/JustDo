@@ -1,6 +1,7 @@
-import type { McpAppDiscovery, McpAppLaunchInput } from '@shared/plugins/mcpApps';
+import { type McpAppDiscovery, type McpAppLaunchInput,mcpAppRecord } from '@shared/plugins/mcpApps';
 
 import type { ManagedMcpAppOpen, McpAppViewContext } from '@/libs/openclaw-chat/components/mcp-app/view';
+import type { McpAppSession } from '@/libs/openclaw-chat/gateway/mcp-app/mcp-app-session';
 import { McpWorkspaceSession } from '@/libs/openclaw-chat/gateway/mcp-app/mcp-workspace-session';
 import {
   decodeMcpAppLaunch,
@@ -86,7 +87,7 @@ export async function openManagedFileApp(
     const context = await workspace.prepare();
     if (!current()) return false;
     const launched = await workspace.apps.launch(handler.input, request.signal);
-    const preview = decodeFileAppLaunch(launched, handler, context.sessionKey);
+    const preview = decodeFileAppLaunch(launched, handler, context.sessionKey, workspace.apps);
     if (!current()) return false;
     if (!preview || !context.isCurrent()) throw new Error('Managed file viewer is unavailable');
     adopted = openWorkspaceApp({
@@ -109,12 +110,17 @@ export function decodeFileAppLaunch(
   response: unknown,
   handler: { input: { serverName: string }; resourceUri: string },
   sessionKey: string,
+  apps?: McpAppSession,
 ) {
   const preview = decodeMcpAppLaunch(response);
   const identity = readNativeMcpAppIdentity(preview);
-  return identity?.serverName === handler.input.serverName &&
-    identity.uiResourceUri === handler.resourceUri &&
-    identity.originSessionKey === sessionKey
-    ? preview
-    : undefined;
+  if (
+    !preview || identity?.serverName !== handler.input.serverName ||
+    identity.uiResourceUri !== handler.resourceUri || identity.originSessionKey !== sessionKey
+  ) return;
+  if (mcpAppRecord(response)?.openedFile !== undefined) {
+    if (!apps) throw new Error('Opened App file has no session owner');
+    apps.admitOpenedFile(response, preview);
+  }
+  return preview;
 }

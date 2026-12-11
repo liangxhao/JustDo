@@ -52,6 +52,7 @@ import {
   type AppSessionParticipants,
   cancelSessionPluginsWithoutWaiting,
 } from '../../plugins/app/sessionParticipants';
+import type { LocalMcpGateway } from '../../plugins/mcp/localMcpGateway';
 import type { WorkspaceAppSessions } from '../../plugins/mcp/workspaceAppSession';
 import { registerMcpAppHandlers } from '../plugins/mcpApps';
 import { registerAutomaticErrorRetryHandlers } from './automaticErrorRetry';
@@ -59,6 +60,7 @@ import { registerSessionWorkspaceHandler } from './sessionWorkspace';
 
 interface SessionHandlerDependencies {
   isAllowedWorkspaceSender?: (event: Electron.IpcMainInvokeEvent) => boolean;
+  getOpenedFileGateway?: () => LocalMcpGateway | null;
   getStartupEngineNotReadyResponse?: () => { success: boolean; code: string; error: string } | undefined;
   workspaceAppSessions?: WorkspaceAppSessions;
   getSessionPlugins?: () => AppSessionParticipants;
@@ -82,6 +84,7 @@ const isRestartCheckpoint = (timing: SessionRunTiming | undefined): boolean =>
 
 export const registerCoworkSessionHandlers = ({
   isAllowedWorkspaceSender,
+  getOpenedFileGateway,
   getStartupEngineNotReadyResponse,
   getCoworkStore,
   getCoworkEngineRouter,
@@ -113,6 +116,7 @@ export const registerCoworkSessionHandlers = ({
   });
   const disposeMcpAppResourcePreviews = registerMcpAppHandlers({
     isAllowedWorkspaceSender,
+    getOpenedFileGateway,
     getCoworkStore,
     getCoworkEngineRouter,
     requestGateway,

@@ -40,6 +40,7 @@ export const mcpAppAdapter: McpAppAdapter = {
   sendMethod: DRAWIO_SEND_METHOD,
   sendNotIssuedCode: DRAWIO_SEND_NOT_ISSUED,
   ownsReadOnlyNotice: true,
+  localExportOnDisconnect: true,
   blankLaunch: { pluginId: DRAWIO_SERVER, toolName: DRAWIO_OPEN_EDITOR_TOOL },
   content,
   readReference(result, toolCallId) {
@@ -139,6 +140,7 @@ export const mcpAppAdapter: McpAppAdapter = {
       release: token => host.release(DRAWIO_CANVAS_METHOD, { action: 'detach', token }),
       subscribe: host.subscribe,
       onSuspend: host.onSuspend,
+      onPreparedRunActivity: host.onPreparedRunActivity,
       register: host.registerPreparation,
     });
   },

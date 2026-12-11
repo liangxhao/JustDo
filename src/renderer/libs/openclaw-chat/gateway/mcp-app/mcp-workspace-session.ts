@@ -159,7 +159,7 @@ export class McpWorkspaceSession {
           }
           this.authenticatedGeneration = undefined;
           this.binding = undefined;
-          this.apps.invalidate();
+          this.apps.invalidateTransport({ code, reason });
           this.notifyConnection();
         },
       });
@@ -263,7 +263,7 @@ export class McpWorkspaceSession {
       this.binding.sessionId !== native.gatewaySessionId ||
       this.binding.sessionKey !== native.sessionKey
     ) {
-      this.apps.invalidate();
+      if (this.binding) this.apps.invalidate();
       const binding: McpAppSessionBinding = {
         client,
         generation,
@@ -309,6 +309,7 @@ export class McpWorkspaceSession {
           this.current() && binding.isCurrent() && this.host.canInteract?.() !== false,
         canDraft: () =>
           this.current() && binding.isCurrent() && this.host.canInteract?.() !== false,
+        isLocalExportOwner: () => this.current() && this.host.canInteract?.() !== false,
         addDraft: text =>
           this.current() && this.host.canInteract?.() !== false
             ? this.host.addDraft(text)

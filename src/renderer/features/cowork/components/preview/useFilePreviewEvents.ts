@@ -48,6 +48,7 @@ interface FilePreviewEventsOptions {
   setPreferredDisplayTabId: Dispatch<SetStateAction<string | null>>;
   setUnsupportedFilePreviews: Dispatch<SetStateAction<string[]>>;
   openAppFile?: OpenMcpAppFile;
+  focusLocalAppFile?: (filePath: string, handlerId?: string) => boolean;
   trackResourcePreview?: (id: string) => void;
 }
 
@@ -63,6 +64,7 @@ export function useFilePreviewEvents({
   setPreferredDisplayTabId,
   setUnsupportedFilePreviews,
   openAppFile,
+  focusLocalAppFile,
   trackResourcePreview,
 }: FilePreviewEventsOptions) {
   const openImage = useCallback(
@@ -147,9 +149,10 @@ export function useFilePreviewEvents({
       try {
         if (
           detail.appHandlerId ||
-          (!existingPreview && !browserPreviewKind && !fromSummary && openAppFile)
+          (!existingPreview && !browserPreviewKind && !fromSummary && (focusLocalAppFile || openAppFile))
         ) {
-          const opened = await openAppFile?.({
+          const alreadyOpen = !detail.managed && !fromSummary && focusLocalAppFile?.(filePath, detail.appHandlerId);
+          const opened = alreadyOpen || await openAppFile?.({
             filePath,
             isCurrent: requestIsCurrent,
             ...(detail.appHandlerId ? { handlerId: detail.appHandlerId } : {}),
@@ -285,6 +288,7 @@ export function useFilePreviewEvents({
       setPreferredDisplayTabId,
       setUnsupportedFilePreviews,
       openAppFile,
+      focusLocalAppFile,
       openImage,
     ],
   );

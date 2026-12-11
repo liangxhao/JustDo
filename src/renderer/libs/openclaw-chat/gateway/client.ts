@@ -29,7 +29,12 @@ export interface GatewayClientOptions {
   onHello?: (hello: GatewayHelloOk) => void;
   onEvent?: (event: GatewayEventFrame) => void;
   onGap?: (info: { expected: number; received: number }) => void;
-  onClose?: (info: { code: number; reason: string }) => void;
+  onClose?: (info: GatewayCloseInfo) => void;
+}
+
+export interface GatewayCloseInfo {
+  code: number;
+  reason: string;
 }
 
 export interface GatewayEventFrame {

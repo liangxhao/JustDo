@@ -1,5 +1,7 @@
 import type { McpAppAdapterPayload } from '@app-plugin/sdk/mcp-app';
 
+export { MCP_APP_READ_OPENED_FILE, type McpAppOpenedFileCapability } from '@app-plugin/sdk/mcp-app';
+
 /** Pure wire contracts. View identities are references, never tool grants. */
 export const McpAppMethod = {
   View: 'mcp.app.view',
@@ -46,6 +48,7 @@ export const McpAppIpc = {
   UploadQuestion: 'mcp-apps:questions:upload',
   QuestionsChanged: 'mcp-apps:questions:changed',
   DownloadFile: 'mcp-apps:file:download',
+  OpenedFileBytes: 'mcp-apps:opened-file:bytes',
   StageResourcePreview: 'mcp-apps:resource-preview:stage',
   ReleaseResourcePreview: 'mcp-apps:resource-preview:release',
 } as const;
@@ -109,6 +112,27 @@ export interface McpAppWorkspaceBinding {
   gatewaySessionId: string;
   agentId: string;
 }
+
+export const MCP_APP_OPENED_FILE_CHUNK_BYTES = 4 * 1024 * 1024;
+
+export function isMcpAppArtifactTicketPath(value: unknown): value is string {
+  // A Gateway connection ID and a 32-byte base64url artifact ticket. Accept no
+  // caller-supplied origin, query, fragment or alternate path.
+  return typeof value === 'string' &&
+    /^\/api\/artifacts\/download\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/[A-Za-z0-9_-]{43}(?![\s\S])/.test(value);
+}
+
+export interface McpAppOpenedFileSource {
+  name: string;
+  byteLength: number;
+  read(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array>;
+}
+
+export type McpAppOpenedFileBytesInput = { ticketPath: string; gatewayUrl: string } & (
+  | { operation: 'stat' }
+  | { operation: 'read'; offset: number; length: number; byteLength: number }
+);
+
 export interface McpAppHostApi {
   canOpenManagedFile: (input: { gatewayUrl: string; serverName: string }) => Promise<McpAppIpcResult<boolean>>;
   resolveManagedFile: (input: {
@@ -123,6 +147,9 @@ export interface McpAppHostApi {
   downloadFile: (
     input: import('./mcpAppDownload').McpAppDownloadInput,
   ) => Promise<McpAppIpcResult<{ canceled: boolean }>>;
+  openedFileBytes?: (
+    input: McpAppOpenedFileBytesInput,
+  ) => Promise<McpAppIpcResult<{ byteLength: number; bytes?: Uint8Array }>>;
   createSession: (input: {
     requestId: string;
     agentId: string;
@@ -244,9 +271,10 @@ export interface McpAppViewPayload extends McpAppAdapterPayload {
   workspaceFile?: { uri: string; name: string; writable: boolean };
 }
 
-/** Optional plugin RPC convention for bounded workspace file snapshots. */
+/** Plugins that open workspace files use this RPC to enforce their own file budget. */
 export const MCP_APP_FILE_OPEN_METHOD_PREFIX = 'mcp-app-files.open.';
 export const MCP_APP_FILE_RESOURCE_METHOD_PREFIX = 'mcp-app-files.resource.';
+export const MCP_APP_FILE_TOO_LARGE = 'mcp_app_file_too_large';
 
 export interface McpAppLaunchInput {
   serverName: string;
