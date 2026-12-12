@@ -1,4 +1,6 @@
 {
   "shutdown": "development:shutdown",
-  "released": "development:released"
+  "released": "development:released",
+  "repairRelaunch": "development:repair-relaunch",
+  "repairRelaunchVariable": "DESKTOP_DEV_REPAIR_RELAUNCH"
 }

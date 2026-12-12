@@ -130,7 +130,7 @@ type MainWindowFactoryOptions = {
   isWindows: boolean;
   onDidFinishLoad: (window: BrowserWindow) => void;
   onApplicationUrl?: (url: string | undefined) => void;
-  enterRepairMode?: () => boolean;
+  enterRepairMode?: () => boolean | Promise<boolean>;
   onReadyToShow: (window: BrowserWindow) => void;
   onWindowStateChanged: (window: BrowserWindow) => void;
   preloadPath: string;

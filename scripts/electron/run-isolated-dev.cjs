@@ -88,12 +88,20 @@ async function main() {
     stop(1);
     return;
   }
-  electron = launchElectron({ env });
-  electron.on('error', error => {
-    console.error(error.message);
-    stop(1);
-  });
-  electron.on('close', code => stop(code ?? 1));
+  const startElectron = (args = []) => {
+    const child = launchElectron({ env, args, onRepairRelaunch: next => {
+      if (!stopping) startElectron(next);
+    } });
+    electron = child;
+    child.on('error', error => {
+      console.error(error.message);
+      stop(1);
+    });
+    child.on('close', code => {
+      if (electron === child) stop(code ?? 1);
+    });
+  };
+  startElectron();
 }
 main().catch(error => {
   console.error(error.message);

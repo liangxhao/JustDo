@@ -1,13 +1,11 @@
-import path from 'node:path';
-
 import { app, type BrowserWindow } from 'electron';
 
 import { RepairMode, RepairModeIpc, RepairStartupVerificationOutcome } from '../../shared/app/repairMode';
-import { USER_DATA_DIRECTORY_NAME } from '../../shared/productMetadata';
 import { type AppShutdownController } from '../core/app/appShutdown';
 import { freezeStorageExecutionAdmission, isStorageExecutionFrozen } from '../storage/relocationAdmission';
 import { findStorageProcessIdentity, readStorageProcessIdentity } from '../storage/relocationProcessRetirement';
-import { readRelocationJournal, RelocationStage } from '../storage/relocationState';
+import { getStorageBootstrapContext, readRelocationJournal, RelocationStage } from '../storage/relocationState';
+import { getRepairEnvironment, relaunchRepairApplication } from './repairEnvironment';
 import {
   canRepairProfile,
   confirmRepairShutdown,
@@ -38,18 +36,19 @@ export function createRepairApplication(deps: {
   shutdown: AppShutdownController;
   getWindow: () => BrowserWindow | null;
   getLanguage: () => 'zh' | 'en';
+  getDevelopmentUrl: () => string | undefined;
   getTrustedUrl: () => string | undefined;
   getGatewayPid: () => number | null | undefined;
   getGatewayFailed: () => boolean;
 }) {
-  const available = process.platform === 'win32' && app.isPackaged;
-  const runtimeRoot = path.join(process.resourcesPath, 'cfmind');
-  const bootstrapRoot = path.join(app.getPath('appData'), USER_DATA_DIRECTORY_NAME);
+  const environment = getRepairEnvironment(deps.getDevelopmentUrl());
   const dataRoot = app.getPath('userData');
+  const bootstrapRoot = getStorageBootstrapContext()?.bootstrapRoot ?? dataRoot;
   const controlRoot = findRepairControlRoot(bootstrapRoot);
 
-  function enterMaintenance(plan?: RepairHandoffPlan): boolean {
-    if (!available || deps.shutdown.isQuitting() || isStorageExecutionFrozen()) return false;
+  async function enterMaintenance(plan?: RepairHandoffPlan): Promise<boolean> {
+    const currentEnvironment = getRepairEnvironment(deps.getDevelopmentUrl());
+    if (!currentEnvironment || deps.shutdown.isQuitting() || isStorageExecutionFrozen()) return false;
     if (plan && !canRepairProfile(dataRoot)) return false;
     const unfreeze = freezeStorageExecutionAdmission();
     let prepared: string | undefined;
@@ -67,7 +66,7 @@ export function createRepairApplication(deps: {
       });
       const id = prepared;
       // Even a failed cleanup may open diagnostics. Only its confirmed success can authorize the plan.
-      app.relaunch({ execPath: app.getPath('exe'), args: [REPAIR_MODE_SWITCH] });
+      await relaunchRepairApplication(currentEnvironment, [REPAIR_MODE_SWITCH]);
       deps.shutdown.quitForRepair(() => confirmRepairShutdown(directory, id));
       return true;
     } catch {
@@ -87,7 +86,8 @@ export function createRepairApplication(deps: {
       mode: RepairMode.Application,
       language: deps.getLanguage(),
       dataRoot,
-      runtimeRoot,
+      runtimeRoot: environment?.runtimeRoot,
+      developmentRuntime: !!environment?.devServerUrl,
       getGatewayFailed: deps.getGatewayFailed,
       onEnterMaintenance: enterMaintenance,
     });
@@ -100,7 +100,7 @@ export function createRepairApplication(deps: {
     });
     return service;
   };
-  if (available) {
+  if (environment) {
     registerRepairModeIpc({
       getService,
       getWindow: deps.getWindow,
@@ -148,7 +148,7 @@ export function createRepairApplication(deps: {
     }
   }
   return {
-    enterMaintenance: available ? () => enterMaintenance() : undefined,
+    enterMaintenance: environment ? () => enterMaintenance() : undefined,
     markWindowReady: () => {
       verificationWindowReady = true;
       evaluateVerification();

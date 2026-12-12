@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   setContext: vi.fn(),
   maintenance: vi.fn(),
   repairMaintenance: vi.fn(),
+  repairEnvironment: vi.fn(),
   readRepairHandoff: vi.fn(),
   ensureRepairControl: vi.fn(),
   beginStartupVerification: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock('../clients/cli/transport/agentBridgeProtocol', () => ({
   resolveAgentBridgeProfile: mocks.bridgeProfile,
 }));
 vi.mock('./storageMaintenance', () => ({ runStorageMaintenance: mocks.maintenance }));
+vi.mock('../repair/repairEnvironment', () => ({ getRepairEnvironment: mocks.repairEnvironment }));
 vi.mock('../repair/repairHandoff', () => ({
   REPAIR_MODE_SWITCH: '--repair-mode',
   findRepairControlRoot: (root: string) => path.join(root, 'repair-mode'),
@@ -92,6 +94,8 @@ beforeEach(() => {
   mocks.app.isPackaged = true;
   mocks.app.getPath.mockImplementation(name => (name === 'appData' ? appData : process.execPath));
   mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+  mocks.repairEnvironment.mockImplementation(() => mocks.app.isPackaged
+    ? { runtimeRoot: path.resolve('packaged-runtime') } : undefined);
   mocks.readLocator.mockReturnValue(null);
   mocks.readMetadata.mockReturnValue(null);
   mocks.readJournal.mockReturnValue(null);
@@ -180,6 +184,29 @@ test('the installation folder repair shortcut uses an isolated session before or
   }));
   expect(mocks.app.setPath).toHaveBeenCalledWith('sessionData', path.join(controlRoot, 'window-profile'));
   expect(mocks.application).not.toHaveBeenCalled();
+});
+
+test.each([false, true])('a Windows development relaunch opens repair against its normal profile (isolated=%s)', async isolated => {
+  mocks.app.isPackaged = false;
+  const dataRoot = isolated ? path.resolve('repair-development-profile') : bootstrap;
+  if (isolated) vi.stubEnv('JUSTDO_DEV_USER_DATA_DIR', dataRoot);
+  const environment = { devServerUrl: 'http://localhost:32123/', runtimeRoot: path.resolve('development-runtime') };
+  mocks.repairEnvironment.mockReturnValue(environment);
+  const original = process.argv;
+  process.argv = [...original, '--repair-mode'];
+  try {
+    await runStorageBootstrap();
+  } finally {
+    process.argv = original;
+  }
+
+  expect(mocks.app.requestSingleInstanceLock).toHaveBeenCalledBefore(mocks.repairMaintenance);
+  expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({
+    environment, dataRoot, controlRoot: path.join(dataRoot, 'repair-mode'), allowOrphanGatewayProbe: isolated,
+  }));
+  expect(mocks.app.setPath).toHaveBeenCalledWith('sessionData', path.join(dataRoot, 'repair-mode', 'window-profile'));
+  expect(mocks.application).not.toHaveBeenCalled();
+  if (isolated) expect(mocks.setContext).not.toHaveBeenCalled();
 });
 
 test('a normal second launch finds a pending repair before opening the original profile', async () => {

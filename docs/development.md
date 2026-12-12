@@ -18,6 +18,8 @@ Windows 普通开发启动与安装版共用固定 AppData 下的 `storage-locat
 
 需要独立测试数据时，继续使用 `electron:dev:isolated` 或显式设置 `JUSTDO_DEV_USER_DATA_DIR`。同生产 profile 的旧根或目标路径不视为独立目录，仍读取实际活动位置。开发版的数据迁移按钮与离线维护入口保持关闭，迁移仍由 Windows 安装版发起。
 
+Windows Electron 开发版可从「设置 → 应用管理 → 关于与帮助 → 开始诊断」测试修复模式。用于实际写入的验证请选择独立测试数据目录。[修复模式](features/app/repair-mode.md)
+
 `electron:dev` 和隔离开发入口都会先构建独立 App 插件，首次检出无需手工生成 `build/app-plugins/catalog.json`。修改插件源码后重新运行对应启动命令即可生成当前产物；运行中的应用仍遵守插件代次与重启契约。
 
 | 命令                                                                     | 用途                                        |

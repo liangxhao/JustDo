@@ -29,7 +29,7 @@ export function createInitializationWindow(options: {
   devServerPort: number;
   onReady: (window: BrowserWindow) => void;
   getEntryStartedAt?: () => number;
-  enterRepairMode?: () => boolean;
+  enterRepairMode?: () => boolean | Promise<boolean>;
 }): InitializationWindow {
   const window = new BrowserWindow({
     ...getMainWindowGeometry(),

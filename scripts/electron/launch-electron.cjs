@@ -1,6 +1,7 @@
 /** Launch Electron with Node mode cleared and an owned development IPC pipe. */
 const { spawn } = require('child_process');
 const path = require('path');
+const developmentParent = require('../../src/shared/app/developmentParent.json');
 const { prepareChromeExtensionDevHost } = require('../chrome/prepare-chrome-extension-dev-host.cjs');
 const { stopElectron, observeElectron } = require('./electron-shutdown.cjs');
 const { devServer: { port: devServerPort } } = require('../../package.json');
@@ -12,6 +13,8 @@ function launchElectron(options = {}) {
   const port = env.JUSTDO_DEV_SERVER_PORT || devServerPort;
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.CHROME_EXTENSION_NATIVE_HOST_EXECUTABLE;
+  delete env[developmentParent.repairRelaunchVariable];
+  if (options.onRepairRelaunch) env[developmentParent.repairRelaunchVariable] = '1';
   if (options.prepareChromeExtension) {
     try {
       const nativeHost = prepareChromeExtensionDevHost();
@@ -33,6 +36,20 @@ function launchElectron(options = {}) {
     windowsHide: false,
   });
   observeElectron(child);
+  if (options.onRepairRelaunch) {
+    let nextArgs;
+    child.on('message', message => {
+      if (nextArgs || message?.type !== developmentParent.repairRelaunch || !Array.isArray(message.args)) return;
+      const { args } = message;
+      if (args.length === 0 || (args.length === 1 && typeof args[0] === 'string' &&
+          /^(?:--repair-mode|--verify-repair-mode=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.test(args[0]))) {
+        nextArgs = args;
+      }
+    });
+    child.once('close', (_code, signal) => {
+      if (nextArgs && !signal) options.onRepairRelaunch(nextArgs);
+    });
+  }
   return child;
 }
 

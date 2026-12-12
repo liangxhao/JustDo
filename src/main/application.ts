@@ -526,6 +526,7 @@ const isLinux = process.platform === 'linux';
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
 let devServerUrl =
+  (isDev ? getDevServerUrlFromCommandLine(process.argv) : null) ||
   process.env.ELECTRON_START_URL ||
   `http://localhost:${process.env.JUSTDO_DEV_SERVER_PORT || packageJson.devServer.port}`;
 const enableVerboseLogging =
@@ -2496,12 +2497,16 @@ if (agentBridgeArgv) {
   let repairApplicationUrl: string | undefined;
   let repairDiagnosticsPending = false;
   const presentRequestedRepairDiagnostics = () => {
-    if (!repairDiagnosticsPending || !repairApplicationUrl || !mainWindow || mainWindow.isDestroyed() ||
-        mainWindow.webContents.isDestroyed() || mainWindow.webContents.getURL() !== repairApplicationUrl)
+    const url = getRepairApplicationUrl();
+    if (!repairDiagnosticsPending || !url || !mainWindow || mainWindow.isDestroyed() ||
+        mainWindow.webContents.isDestroyed() || mainWindow.webContents.getURL() !== url)
       return;
     mainWindow.webContents.send(RepairModeIpc.OpenDiagnostics);
     repairDiagnosticsPending = false;
   };
+  const getRepairApplicationUrl = () => isDev
+    ? getDevServerUrlFromCommandLine([DEV_SERVER_URL_SWITCH + '=' + devServerUrl]) ?? undefined
+    : repairApplicationUrl;
   const getTrayWindow = () => {
     if (appShutdown.isQuitting() || !mainWindow || startupWindowHandoff.requestShow(mainWindow)) return null;
     return mainWindow;
@@ -2761,7 +2766,8 @@ if (agentBridgeArgv) {
     shutdown: appShutdown,
     getWindow: () => mainWindow,
     getLanguage,
-    getTrustedUrl: () => repairApplicationUrl,
+    getDevelopmentUrl: () => isDev ? devServerUrl : undefined,
+    getTrustedUrl: getRepairApplicationUrl,
     getGatewayPid: () => openClawEngineManager?.getGatewayProcessId(),
     getGatewayFailed: () => openClawEngineManager?.getStatus().phase === EnginePhase.Error,
   });

@@ -17,7 +17,7 @@ export function registerAppWindowDiagnostics(
   contents: WebContents,
   label: string,
   canReportFailure?: (source: StartupFailure['source']) => boolean,
-  enterRepairMode?: () => boolean,
+  enterRepairMode?: () => boolean | Promise<boolean>,
 ): (error: unknown, onDismiss?: () => void) => void {
   let showing = false;
   const showFailure = async (failure: StartupFailure, onDismiss?: () => void) => {
@@ -52,7 +52,7 @@ export function registerAppWindowDiagnostics(
           app.relaunch();
           app.quit();
         }
-      } else if (!(enterRepairMode && response === 2 && enterRepairMode())) {
+      } else if (!(enterRepairMode && response === 2 && await enterRepairMode())) {
         onDismiss?.();
       }
     } catch (error) {

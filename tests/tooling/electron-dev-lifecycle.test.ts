@@ -145,6 +145,7 @@ describe('owned development process shutdown', () => {
     }) => electron);
     const modules: Record<string, unknown> = {
       child_process: { spawn }, path, electron: 'electron.exe',
+      '../../src/shared/app/developmentParent.json': developmentParent,
       '../chrome/prepare-chrome-extension-dev-host.cjs': {
         prepareChromeExtensionDevHost: () => ({ executablePath: helperPath }),
       },
@@ -171,7 +172,10 @@ function startRunner() {
   let ready!: () => void;
   const waiting = new Promise<void>(resolve => { ready = resolve; });
   const waitOn = vi.fn(() => waiting);
-  const launchElectron = vi.fn(() => electron);
+  const launchElectron = vi.fn((_options: {
+    args?: string[];
+    onRepairRelaunch?: (args: string[]) => void;
+  }) => electron);
   const host = Object.assign(new EventEmitter(), {
     env: {}, execPath: process.execPath, cwd: () => process.cwd(), exit: vi.fn(),
   });
@@ -195,6 +199,25 @@ function startRunner() {
 }
 
 describe('development runner', () => {
+  it('keeps Vite and shuts down the replacement Electron after repair handoff', async () => {
+    const h = startRunner();
+    h.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = child();
+    h.launchElectron.mockReturnValueOnce(replacement);
+    h.launchElectron.mock.calls[0][0].onRepairRelaunch?.(['--repair-mode']);
+    h.electron.emit('close', 0);
+    expect(h.launchElectron.mock.calls[1][0].args).toEqual(['--repair-mode']);
+    expect(h.vite.kill).not.toHaveBeenCalled();
+
+    h.host.emit('SIGINT');
+    expect(replacement.send).toHaveBeenCalledWith(developmentParent.shutdown, expect.any(Function));
+    expect(h.electron.send).not.toHaveBeenCalled();
+    replacement.emit('close', 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.vite.kill).toHaveBeenCalledOnce();
+  });
+
   it('keeps serving Vite after a successful single-instance handoff', async () => {
     const h = startRunner();
     h.ready();

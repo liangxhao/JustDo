@@ -11,12 +11,14 @@ import {
 } from '../../shared/app/repairMode';
 import { PRODUCT_NAME } from '../../shared/productMetadata';
 import { createInstallerShutdownListener } from '../core/app/installerShutdown';
+import { bindDevelopmentParentShutdown, createDevSessionLifecycle } from '../core/development/devSessionLifecycle';
 import {
   REPAIR_MODE_DOCUMENT,
   startApplicationRendererHost,
 } from '../core/window/renderer/applicationRendererHost';
 import { assertStorageProcessesRetired } from '../storage/relocationProcessRetirement';
 import { readStorageDirectoryIdentity } from '../storage/relocationState';
+import { relaunchRepairApplication, type RepairEnvironment } from './repairEnvironment';
 import {
   canRepairProfile,
   consumeRepairHandoffPlan,
@@ -33,13 +35,15 @@ import { probeRepairGatewayRetirement } from './repairProcessRetirement';
 import { RepairService } from './repairService';
 
 export async function runRepairMaintenanceWindow(options: {
+  environment: RepairEnvironment;
   controlRoot: string;
   dataRoot?: string;
   request: RepairHandoff | null;
   readActiveRoot: () => string | undefined;
   validRecord: boolean;
+  allowOrphanGatewayProbe: boolean;
 }): Promise<void> {
-  const { controlRoot, request, validRecord } = options;
+  const { controlRoot, environment, request, validRecord } = options;
   let dataRoot = options.dataRoot;
   const language = request?.language ?? (app.getSystemLocale().startsWith('zh') ? 'zh' : 'en');
   let profileIdentity: string | undefined;
@@ -49,8 +53,8 @@ export async function runRepairMaintenanceWindow(options: {
   let knownProcessesRetired = !request;
   let gatewayRetired = request?.cleanShutdown === true;
   let retirementCheck: Promise<void> | undefined;
-  let installQuitPending = false;
-  const runtimeRoot = path.join(process.resourcesPath, 'cfmind');
+  let quitPending = false;
+  const { devServerUrl, runtimeRoot } = environment;
   const refreshRetirement = async (): Promise<void> => {
     if (!validRecord || (knownProcessesRetired && gatewayRetired)) return;
     retirementCheck ??= (async () => {
@@ -62,7 +66,7 @@ export async function runRepairMaintenanceWindow(options: {
           // The user can recheck after the old process exits.
         }
       }
-      if (knownProcessesRetired && !gatewayRetired) {
+      if (knownProcessesRetired && !gatewayRetired && options.allowOrphanGatewayProbe) {
         gatewayRetired = await probeRepairGatewayRetirement(path.join(runtimeRoot, 'node-runtime', 'node.exe'));
       }
     })().finally(() => { retirementCheck = undefined; });
@@ -84,13 +88,15 @@ export async function runRepairMaintenanceWindow(options: {
     dataRoot,
     controlRoot,
     runtimeRoot,
+    developmentRuntime: !!devServerUrl,
     canWrite,
-    canStartRepair: () => !installQuitPending,
+    canStartRepair: () => !quitPending,
   });
   await app.whenReady();
-  const host = await startApplicationRendererHost(path.join(app.getAppPath(), 'dist', 'repair-mode'), {
-    entry: REPAIR_MODE_DOCUMENT,
-  });
+  const host = devServerUrl ? undefined : await startApplicationRendererHost(
+    path.join(app.getAppPath(), 'dist', 'repair-mode'), { entry: REPAIR_MODE_DOCUMENT },
+  );
+  const url = devServerUrl ? new URL(REPAIR_MODE_DOCUMENT, devServerUrl).href : host!.url;
   let window: BrowserWindow;
   try {
     window = new BrowserWindow({
@@ -112,14 +118,14 @@ export async function runRepairMaintenanceWindow(options: {
       },
     });
   } catch (error) {
-    await host.close();
+    await host?.close();
     throw error;
   }
   window.removeMenu();
   const contents = window.webContents;
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  contents.on('will-navigate', (event, url) => {
-    if (url !== host.url) event.preventDefault();
+  contents.on('will-navigate', (event, target) => {
+    if (target !== url) event.preventDefault();
   });
   contents.on('will-redirect', event => event.preventDefault());
   contents.on('will-attach-webview', event => event.preventDefault());
@@ -142,13 +148,13 @@ export async function runRepairMaintenanceWindow(options: {
   const busy = () => activeWork > 0;
   const closeAfterWork = () => {
     if (busy() || window.isDestroyed()) return;
-    if (rendererGone && !installQuitPending) {
+    if (rendererGone && !quitPending) {
       const detail = language === 'zh' ? '修复窗口无法显示。' : 'The repair window could not display.';
       dialog.showErrorBox(PRODUCT_NAME, `${detail}\n\n${repairFallbackHint(language)}`);
     }
-    if (rendererGone || installQuitPending) window.close();
+    if (rendererGone || quitPending) window.close();
   };
-  const runWork = async (operation: () => Promise<RepairStatus>): Promise<RepairStatus> => {
+  const runWork = async <T>(operation: () => Promise<T>): Promise<T> => {
     activeWork += 1;
     try {
       return await operation();
@@ -173,15 +179,18 @@ export async function runRepairMaintenanceWindow(options: {
       handoffRetired = true;
     }
   };
-  const installer = createInstallerShutdownListener(() => {
-    installQuitPending = true;
+  const requestQuit = () => {
+    quitPending = true;
     closeAfterWork();
-  });
-  void installer.ready.catch(() => {});
+  };
+  const installer = app.isPackaged ? createInstallerShutdownListener(requestQuit) : undefined;
+  let unbindDevParent: (() => void) | undefined;
+  const unparentedDevSession = devServerUrl && !process.connected ? createDevSessionLifecycle(requestQuit) : undefined;
+  void installer?.ready.catch(() => {});
   const unsubscribe = service.subscribe(status => {
     try { verificationId = scheduleVerification(status) ?? verificationId; }
     catch { console.warn('[RepairMode] Startup verification could not be scheduled.'); }
-    if (!window.isDestroyed() && !contents.isDestroyed() && contents.getURL() === host.url) {
+    if (!window.isDestroyed() && !contents.isDestroyed() && contents.getURL() === url) {
       try { contents.send(RepairModeIpc.Changed, status); }
       catch { /* The next current window reads the service status. */ }
     }
@@ -189,23 +198,22 @@ export async function runRepairMaintenanceWindow(options: {
   const unregister = registerRepairModeIpc({
     getWindow: () => window,
     getService: () => service,
-    isTrustedUrl: url => !installQuitPending && url === host.url,
+    isTrustedUrl: candidate => !quitPending && candidate === url,
     prepare: refreshRetirement,
     runWork,
-    startApplication: () => {
-      if (finishing || installQuitPending || busy() || !canReturnToApplication()) return false;
-      try {
-        removeHandoff();
-        app.relaunch({
-          execPath: app.getPath('exe'),
-          args: verificationId ? [`${REPAIR_VERIFICATION_SWITCH}=${verificationId}`] : [],
-        });
-        finishing = true;
-        window.close();
-        return true;
-      } catch {
-        return false;
-      }
+    startApplication: async () => {
+      if (finishing || quitPending || busy() || !canReturnToApplication()) return false;
+      return runWork(async () => {
+        try {
+          removeHandoff();
+          await relaunchRepairApplication(environment, verificationId ? [REPAIR_VERIFICATION_SWITCH + '=' + verificationId] : []);
+          finishing = true;
+          window.close();
+          return true;
+        } catch {
+          return false;
+        }
+      });
     },
   });
   window.on('close', event => {
@@ -220,20 +228,29 @@ export async function runRepairMaintenanceWindow(options: {
   window.once('closed', () => {
     unregister();
     unsubscribe();
-    installer.stop();
+    installer?.stop();
+    unbindDevParent?.();
+    unparentedDevSession?.stop();
     app.removeListener('second-instance', focus);
-    void host.close().finally(() => { if (!openingFailed) app.exit(0); });
+    const exit = () => { if (!openingFailed) app.exit(0); };
+    if (host) void host.close().finally(exit);
+    else exit();
   });
   contents.once('render-process-gone', () => {
     rendererGone = true;
     closeAfterWork();
   });
+  if (devServerUrl) {
+    unbindDevParent = bindDevelopmentParentShutdown(requestQuit);
+    unparentedDevSession?.follow(devServerUrl);
+  }
+  if (window.isDestroyed()) return;
   try {
-    await window.loadURL(host.url);
-    if (window.isDestroyed() || installQuitPending) return;
+    await window.loadURL(url);
+    if (window.isDestroyed() || quitPending) return;
     await runWork(async () => {
       await refreshRetirement();
-      if (installQuitPending) return service.getStatus();
+      if (quitPending) return service.getStatus();
       const plan = request && profileIdentity && canWrite()
         ? getAuthorizedRepairPlan(request, app.getVersion(), profileIdentity)
         : undefined;

@@ -26,7 +26,7 @@ createRoot(root).render(
           <div className="repair-overview" data-tone="attention" role="alert">
             <div className="repair-overview-text">
               <h2>{copy.repairModeConnectFailed}</h2>
-              <p>{copy.repairModeStandaloneUnavailable}</p>
+              <p>{import.meta.env.DEV ? copy.repairModeDevelopmentUnavailable : copy.repairModeStandaloneUnavailable}</p>
             </div>
           </div>
         </div>

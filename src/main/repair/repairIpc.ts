@@ -10,7 +10,7 @@ export function registerRepairModeIpc(deps: {
   isTrustedUrl: (url: string) => boolean;
   prepare?: () => Promise<void>;
   runWork?: (operation: () => Promise<RepairStatus>) => Promise<RepairStatus>;
-  startApplication?: () => boolean;
+  startApplication?: () => boolean | Promise<boolean>;
   takeStartupVerification?: () => RepairStartupVerificationOutcome | null;
 }): () => void {
   function assertCaller(event: IpcMainInvokeEvent): void {

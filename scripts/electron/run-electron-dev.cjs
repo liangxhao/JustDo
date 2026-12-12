@@ -26,6 +26,21 @@ const start = async () => {
 
   let electron;
   let stopping = false;
+  const startElectron = (args = []) => {
+    const child = launchElectron({ env, args, prepareChromeExtension: !args.includes('--repair-mode'), onRepairRelaunch: next => {
+      if (!stopping) startElectron(next);
+    } });
+    electron = child;
+    child.on('error', error => {
+      console.error('[Electron Dev] Failed to start Electron:', error.message);
+      void stop(1);
+    });
+    child.on('close', code => {
+      // A successful single-instance handoff also exits this child. Keep Vite
+      // serving the adopted window until the terminal ends, as before.
+      if (!stopping && electron === child && code !== 0) void stop(code || 1);
+    });
+  };
   let cancelStartup;
   const cancelled = new Promise(resolve => { cancelStartup = resolve; });
   const stop = async code => {
@@ -68,16 +83,7 @@ const start = async () => {
       cancelled,
     ]);
     if (!ready || stopping) return;
-    electron = launchElectron({ env, prepareChromeExtension: true });
-    electron.on('error', error => {
-      console.error('[Electron Dev] Failed to start Electron:', error.message);
-      void stop(1);
-    });
-    electron.on('close', code => {
-      // A successful single-instance handoff also exits this child. Keep Vite
-      // serving the adopted window until the terminal ends, as before.
-      if (!stopping && code !== 0) void stop(code || 1);
-    });
+    startElectron();
   } catch (error) {
     console.error('[Electron Dev] Startup readiness failed:', error.message);
     await stop(1);

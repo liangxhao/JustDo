@@ -42,6 +42,7 @@ type RepairServiceOptions = {
   dataRoot?: string;
   controlRoot?: string;
   runtimeRoot?: string;
+  developmentRuntime?: boolean;
   canWrite?: () => boolean;
   canStartRepair?: () => boolean;
   getGatewayFailed?: () => boolean;
@@ -50,11 +51,15 @@ type RepairServiceOptions = {
 
 const finding = (code: RepairFindingCode, automatic = false): RepairFinding => ({ code, automatic });
 
-function runtimePresent(root: string | undefined): boolean {
+function runtimePresent(root: string | undefined, development: boolean | undefined): boolean {
   if (!root) return false;
   try {
     if (process.platform === 'win32') {
-      resolvePreparedWindowsGatewayLauncher(root);
+      if (development) {
+        if (!repairFileStat(path.join(root, 'openclaw.mjs'))?.size) return false;
+      } else {
+        resolvePreparedWindowsGatewayLauncher(root);
+      }
       return !!repairFileStat(path.join(root, 'node-runtime', 'node.exe'))?.size;
     }
     return !!repairFileStat(path.join(root, 'node-runtime', 'bin', 'node'))?.size;
@@ -191,7 +196,8 @@ export class RepairService {
     if (product.finding) findings.push(finding(product.finding, !!productFingerprint));
 
     this.publish(RepairPhase.Scanning, [], { step: RepairScanStep.Runtime });
-    if (!runtimePresent(runtimeRoot)) findings.push(finding(RepairFindingCode.RuntimeUnavailable));
+    if (!runtimePresent(runtimeRoot, this.options.developmentRuntime))
+      findings.push(finding(RepairFindingCode.RuntimeUnavailable));
     else if (getGatewayFailed?.() && !config.finding) findings.push(finding(RepairFindingCode.GatewayFailed));
 
     if (this.options.mode === RepairMode.Maintenance && !this.authorized()) {
