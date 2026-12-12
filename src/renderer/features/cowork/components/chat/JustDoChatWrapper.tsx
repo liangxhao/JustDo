@@ -154,6 +154,7 @@ export interface JustDoChatWrapperRef {
   updateQueuedInputEditText: (inputId: string, expectedSessionKey: string, text: string) => void;
   editQueuedInput: (inputId: string, expectedSessionKey: string, action: QueuedInputEditAction,
     assertCurrent: (expectedPermissionMode: string | undefined) => void, executionRuntimeId?: string) => Promise<void>;
+  sendSteerNow: (inputId: string, expectedSessionKey: string) => Promise<void>;
   steerQueuedInput: (
     inputId: string, expectedSessionKey: string, expectedRunId: string | null, restore: boolean,
     assertCurrent: QueuedInputActionGuard,
@@ -772,6 +773,9 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
             ? queuedInputDetail(controller.state, inputId)
             : null;
         },
+        sendSteerNow: async (inputId, expectedSessionKey) => {
+          await controllerRef.current?.sendSteerNow(inputId, expectedSessionKey);
+        },
         steerQueuedInput: async (inputId, expectedSessionKey, expectedRunId, restore, assertCurrent) => {
           const controller = controllerRef.current;
           if (!controller) throw new Error(i18nService.t('coworkQueueSteerUnavailable'));
@@ -947,7 +951,9 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
 
     // Create the Lit element and controller on mount
     useEffect(() => {
-      const controller = new ChatController();
+      const controller = new ChatController({
+        isPendingInputQueueVisible: () => Boolean(queuedInputsCallback.current),
+      });
       if (inputAdmissionOwner) bindChatInputAdmissionOwner(controller.state, inputAdmissionOwner);
       controllerRef.current = controller;
       setController(controller);
@@ -1057,6 +1063,8 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
       let lastQueuedInputs = '';
       const unsubscribeState = controller.subscribe(() => {
         publishActivity();
+        const onQueueChange = queuedInputsCallback.current;
+        if (!onQueueChange) return;
         const snapshot = queuedInputSnapshot(
           controller.state,
           controller.getLoadedMessages() as GatewayMessage[],
@@ -1064,7 +1072,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
         const key = JSON.stringify(snapshot);
         if (key !== lastQueuedInputs) {
           lastQueuedInputs = key;
-          queuedInputsCallback.current?.(snapshot);
+          onQueueChange(snapshot);
         }
       });
       const unsubscribeStream = controller.onStream(publishActivity);
@@ -1286,6 +1294,8 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           className="flex-1 min-h-0"
           controller={controller}
           showHistoryEmptyState={Boolean(currentSessionId)}
+          pendingSteersInComposer={Boolean(onQueuedInputsChange && currentSession &&
+            !currentSession.branchCreationPending && !currentSession.external?.readOnly)}
           executionStart={currentSession?.external?.readOnly ? undefined : executionStart ?? null}
           subagentActivity={subagentActivity?.sessionKey === canonicalSessionKey ? subagentActivity : undefined}
           assistantName={assistantName}

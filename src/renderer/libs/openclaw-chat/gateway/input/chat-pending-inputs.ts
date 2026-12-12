@@ -1,5 +1,6 @@
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
 import {
+  CHAT_STEER_NOW_METHOD,
   filterNativePendingInputsByReceipts,
   type NativePendingInput,
   parseNativePendingInputs,
@@ -24,15 +25,20 @@ import {
   unconfirmedQueuedSteeringRunIds,
 } from './chat-queued-input-steering';
 
-type PendingView = {
-  revision: number;
+type PendingInputScope = {
   sessionKey: string;
   sessionId: string | null;
   generation: number;
   client: ChatState['client'];
   clientGeneration: number | undefined;
+};
+
+type PendingView = PendingInputScope & {
+  revision: number;
+  readVersion: number;
   items: NativePendingInput[];
   withdrawnRunIds: Set<string>;
+  steerNowRequests: Map<string, 'sending' | 'accepted' | number>;
   failed: boolean;
   suppressedOptimistic?: ChatState['pendingUserMessage'];
   consumedOptimistic?: { message: NonNullable<ChatState['pendingUserMessage']>; entryId: string };
@@ -40,6 +46,13 @@ type PendingView = {
 // Display-only native custody, not transcript entries or execution identities.
 // A new history snapshot replaces this view; nothing survives a renderer reload.
 const views = new WeakMap<ChatState, PendingView>();
+const steeringReads = new WeakMap<ChatState, { scope: PendingInputScope; refreshRequested: boolean }>();
+let pendingInputReadVersion = 0;
+
+export function beginNativePendingInputRead(): number {
+  return ++pendingInputReadVersion;
+}
+
 const QUEUE_CONFIRMATION_DELAYS_MS = [120, 240, 480, 960];
 const QUEUE_CONFIRMATION_TIMEOUT_MS = 1_500;
 // Native custody also stages ordinary sends before transcript persistence.
@@ -48,14 +61,68 @@ const QUEUE_CONFIRMATION_TIMEOUT_MS = 1_500;
 const isFollowupInput = (input: NativePendingInput): boolean =>
   input.state === 'queued' &&
   (input.queued === true || input.runId?.startsWith(QUEUED_INPUT_RUN_ID_PREFIX) === true);
-const isScopeCurrent = (state: ChatState, view: PendingView): boolean =>
-  views.get(state) === view &&
+const isPendingSteer = (input: NativePendingInput): input is NativePendingInput & {
+  runId: string;
+  steerNow: NonNullable<NativePendingInput['steerNow']>;
+} => input.state === 'queued' && input.runId !== undefined && input.steerNow !== undefined &&
+  input.message.display !== false;
+const isComposerPendingInput = (input: NativePendingInput): boolean =>
+  isFollowupInput(input) || isPendingSteer(input);
+
+const capturePendingScope = (state: ChatState): PendingInputScope => ({
+  sessionKey: state.sessionKey,
+  sessionId: state.currentSessionId,
+  generation: state.transcript.historyGeneration,
+  client: state.client,
+  clientGeneration: state.client?.generation,
+});
+const hasCurrentScope = (state: ChatState, view: PendingInputScope): boolean =>
   state.connected &&
   state.client === view.client &&
   state.client?.generation === view.clientGeneration &&
   state.sessionKey === view.sessionKey &&
   state.currentSessionId === view.sessionId &&
   state.transcript.historyGeneration === view.generation;
+const isScopeCurrent = (state: ChatState, view: PendingView): boolean =>
+  views.get(state) === view && hasCurrentScope(state, view);
+
+const supportsSteerNow = (state: ChatState): boolean =>
+  state.hello?.features?.methods?.includes(CHAT_STEER_NOW_METHOD) === true;
+
+function steerNowInputId(view: PendingView, input: NativePendingInput): string | undefined {
+  return isPendingSteer(input) && input.steerNow.status === 'available' &&
+    !view.steerNowRequests.has(input.runId) ? input.id : undefined;
+}
+
+export async function sendNativeSteerNow(
+  state: ChatState,
+  inputId: string,
+  onChange: () => void,
+  refresh: () => void,
+): Promise<void> {
+  const view = views.get(state);
+  if (!view?.sessionId || !view.client || !isScopeCurrent(state, view) || !supportsSteerNow(state)) return;
+  const input = view.items.find(item => item.id === inputId);
+  if (!input?.runId || !steerNowInputId(view, input)) return;
+  const { runId } = input;
+  view.steerNowRequests.set(runId, 'sending');
+  const request = view.client.request<{ status?: unknown }>(CHAT_STEER_NOW_METHOD, {
+    sessionKey: view.sessionKey,
+    sessionId: view.sessionId,
+    runId,
+  }).catch(() => undefined);
+  onChange();
+  const result = await request;
+  if (result?.status === 'interrupted' || result?.status === 'idle') {
+    view.steerNowRequests.set(runId, 'accepted');
+    return;
+  }
+  // A failed reply doesn't establish whether the tool was interrupted.
+  if (hasCurrentScope(state, view)) {
+    view.steerNowRequests.set(runId, pendingInputReadVersion);
+    refresh();
+  }
+}
 
 function hasUnseenConsumedInput(state: ChatState, receipt: Record<string, unknown> | null): boolean {
   return receipt?.state === 'consumed' && !state.chatMessages.some(
@@ -72,24 +139,103 @@ function committedInputsInReceiptBatch(messages: unknown, runIds: readonly strin
   });
 }
 
+function pendingReceiptRunIds(state: ChatState, items: readonly NativePendingInput[]): string[] {
+  return [...new Set([
+    ...items.flatMap(item => (item.runId ? [item.runId] : [])),
+    ...unconfirmedQueuedInputRunIds(state),
+    ...queuedSteeringReceiptIds(state),
+    ...(state.pendingUserMessage && state.chatRunId && state.chatRunId.length <= 256
+      ? [state.chatRunId]
+      : []),
+  ])];
+}
+
+function releaseSteerNowRetries(view: PendingView, readVersion: number): boolean {
+  let released = false;
+  for (const [runId, action] of view.steerNowRequests) {
+    if (typeof action === 'number' && action < readVersion) {
+      view.steerNowRequests.delete(runId);
+      released = true;
+    }
+  }
+  return released;
+}
+
+/** Merge notifications received during a native read into one follow-up read. */
+export async function refreshNativePendingSteering(
+  state: ChatState,
+  afterSettlement: boolean,
+  onChange: () => void,
+  onConsumed: (activeSteering?: boolean) => void,
+): Promise<void> {
+  if (!supportsSteerNow(state)) return;
+  const scope = capturePendingScope(state);
+  const { client, sessionId, sessionKey } = scope;
+  if (!state.connected || !client || !sessionId) return;
+  const inFlight = steeringReads.get(state);
+  if (inFlight && hasCurrentScope(state, inFlight.scope)) {
+    inFlight.refreshRequested = true;
+    return;
+  }
+  const view = views.get(state);
+  if (afterSettlement && !(view && isScopeCurrent(state, view) && view.items.some(isPendingSteer))) return;
+
+  const read = { scope, refreshRequested: false };
+  steeringReads.set(state, read);
+  try {
+    do {
+      read.refreshRequested = false;
+      const current = views.get(state);
+      const inputRunIds = pendingReceiptRunIds(
+        state, current && isScopeCurrent(state, current) ? current.items : [],
+      ).slice(0, 50);
+      const version = beginNativePendingInputRead();
+      try {
+        const response = asRecord(await client.request('chat.history', {
+          sessionKey,
+          limit: 20,
+          maxChars: 500_000,
+          maxBytes: 64 * 1024,
+          toolResultMaxChars: 2_000,
+          ...(inputRunIds.length > 0 && { inputRunIds }),
+        }));
+        if (!hasCurrentScope(state, scope)) return;
+        if (response?.sessionId === sessionId && response.pendingInputs !== undefined) {
+          await refreshNativePendingInputs(state, response, onChange, onConsumed, version, inputRunIds);
+          continue;
+        }
+        if (typeof response?.sessionId === 'string' && response.sessionId !== sessionId) return;
+      } catch {
+        // Keep the last native page if an auxiliary read fails.
+      }
+      const latest = views.get(state);
+      if (hasCurrentScope(state, scope) && latest && isScopeCurrent(state, latest) &&
+          releaseSteerNowRetries(latest, version)) onChange();
+    } while (read.refreshRequested && hasCurrentScope(state, scope));
+  } finally {
+    if (steeringReads.get(state) === read) steeringReads.delete(state);
+  }
+}
+
 export async function refreshNativePendingInputs(
   state: ChatState,
   response: unknown,
   onChange: () => void,
   onConsumed: (activeSteering?: boolean) => void,
+  readVersion = beginNativePendingInputRead(),
+  initialReceiptRunIds?: readonly string[],
 ): Promise<void> {
   const previous = views.get(state);
   const current = previous && isScopeCurrent(state, previous) ? previous : undefined;
+  if (current && current.readVersion > readVersion) return;
   const view: PendingView = {
-    revision: (previous?.revision ?? 0) + 1,
-    sessionKey: state.sessionKey,
-    sessionId: state.currentSessionId,
-    generation: state.transcript.historyGeneration,
-    client: state.client,
-    clientGeneration: state.client?.generation,
+    ...capturePendingScope(state),
+    revision: previous?.revision ?? 0,
+    readVersion,
     items: current?.items ?? [],
     withdrawnRunIds: current?.withdrawnRunIds ?? new Set(),
-    failed: false,
+    steerNowRequests: current?.steerNowRequests ?? new Map(),
+    failed: current?.failed ?? false,
   };
   if (current && state.pendingUserMessage) {
     if (current.suppressedOptimistic === state.pendingUserMessage)
@@ -113,12 +259,15 @@ export async function refreshNativePendingInputs(
     if (Array.isArray(history?.messages)) recoverQueuedInputsFromMessages(state, history.sessionId, history.messages);
     let page = parseNativePendingInputs(history?.pendingInputs);
     if (!page || !view.client) {
-      if (view.items.length) {
+      if (!initialReceiptRunIds && (view.items.length || view.failed)) {
         view.items = [];
+        view.failed = false;
+        view.revision += 1;
         onChange();
       }
       return;
     }
+    let completeFirstPage = page.nextBefore === undefined;
     const items = new Map<string, NativePendingInput>();
     let previousCursor = Infinity;
     for (;;) {
@@ -157,6 +306,7 @@ export async function refreshNativePendingInputs(
         : null;
       // Pending IDs are native display identities, not raw transcript offsets.
       // Never fall back to the transcript-only chunk/file bridge.
+      completeFirstPage = false;
       try {
         const result = asRecord(
           await view.client.request('chat.message.get', {
@@ -192,22 +342,23 @@ export async function refreshNativePendingInputs(
     // Query native receipts, rather than guessing from text or timestamps.
     const steeringIds = new Set(queuedSteeringReceiptIds(state));
     const awaitingQueue = new Set<string>();
-    const runIds = [
-      ...new Set([
-        ...recovered.flatMap(item => (item.runId ? [item.runId] : [])),
-        ...unconfirmedQueuedInputRunIds(state),
-        ...steeringIds,
-        ...(state.pendingUserMessage && state.chatRunId && state.chatRunId.length <= 256
-          ? [state.chatRunId]
-          : []),
-      ]),
-    ];
-    for (let offset = 0; offset < runIds.length; offset += 50) {
+    const runIds = pendingReceiptRunIds(state, recovered);
+    // A short read can collect the existing exact receipts together with the
+    // pending page. Re-read receipts if paging or hydration added a race window.
+    const batches: { runIds: readonly string[]; response?: Record<string, unknown> }[] = [];
+    let remainingRunIds = runIds;
+    if (completeFirstPage && initialReceiptRunIds?.length && history && Array.isArray(history.inputReceipts)) {
+      batches.push({ runIds: initialReceiptRunIds, response: history });
+      remainingRunIds = runIds.filter(runId => !initialReceiptRunIds.includes(runId));
+    }
+    for (let offset = 0; offset < remainingRunIds.length; offset += 50) {
+      batches.push({ runIds: remainingRunIds.slice(offset, offset + 50) });
+    }
+    for (const { runIds: batch, response: receiptResponse } of batches) {
       if (!isScopeCurrent(state, view)) return;
-      const batch = runIds.slice(offset, offset + 50);
       const optimisticMessage = state.pendingUserMessage;
       const optimisticRunId = state.chatRunId;
-      const latest = asRecord(
+      const latest = receiptResponse ?? asRecord(
         await view.client.request('chat.history', {
           sessionKey: view.sessionKey,
           limit: 1,
@@ -236,7 +387,7 @@ export async function refreshNativePendingInputs(
           if (receipt?.state !== 'pending' || receipt.cancelled || typeof receipt.runId !== 'string') continue;
           if (receipt.queued === true) liveQueuedIds.add(receipt.runId);
           if (steeringIds.has(receipt.runId) && !recovered.some(input =>
-            input.runId === receipt.runId && (input.queued || receipt.queued === true))) {
+            input.runId === receipt.runId && (input.queued || receipt.queued === true || isPendingSteer(input)))) {
             awaitingQueue.add(receipt.runId);
           }
         }
@@ -245,7 +396,9 @@ export async function refreshNativePendingInputs(
         }
         recoverQueuedInputAdmissions(state, receipts);
         activeSteering = reconcileQueuedSteering(state, receipts, batch, recovered, committed);
-        if (Array.isArray(latest.messages)) recoverQueuedInputsFromMessages(state, view.sessionId, latest.messages);
+        if (!receiptResponse && Array.isArray(latest.messages)) {
+          recoverQueuedInputsFromMessages(state, view.sessionId, latest.messages);
+        }
       }
       const retiredVisibleInput = beforeReceipts.some(
         input =>
@@ -277,15 +430,33 @@ export async function refreshNativePendingInputs(
     if (!isScopeCurrent(state, view)) return;
     view.items = recovered.filter(input => !input.runId || !view.withdrawnRunIds.has(input.runId));
     view.withdrawnRunIds.clear();
+    // A response already in flight when the acceleration reply failed
+    // cannot make the same action available again.
+    releaseSteerNowRetries(view, readVersion);
+    for (const [runId, action] of view.steerNowRequests) {
+      if (action === 'accepted' && !view.items.some(item => item.runId === runId)) {
+        view.steerNowRequests.delete(runId);
+      }
+    }
     for (const id of unconfirmedQueuedSteeringRunIds(state)) awaitingQueue.add(id);
+    for (const input of view.items) {
+      if (isPendingSteer(input)) awaitingQueue.delete(input.runId);
+    }
+    view.failed = false;
+    view.revision += 1;
     onChange();
     if (awaitingQueue.size) void confirmNativeQueueMembership(state, view, awaitingQueue, onChange, onConsumed);
   } catch {
-    if (isScopeCurrent(state, view)) {
-      view.items = [];
-      view.failed = true;
-      onChange();
+    if (!isScopeCurrent(state, view)) return;
+    if (initialReceiptRunIds) {
+      view.readVersion = current?.readVersion ?? 0;
+      if (releaseSteerNowRetries(view, readVersion)) onChange();
+      return;
     }
+    view.items = [];
+    view.failed = true;
+    view.revision += 1;
+    onChange();
   }
 }
 
@@ -336,14 +507,19 @@ async function confirmNativeQueueMembership(
             custodyChanged ||= Boolean(receipt);
             continue;
           }
-          if (receipt.queued !== true) continue;
+          const observedSteer = page?.items.find(input => input.runId === id && isPendingSteer(input));
+          if (receipt.queued !== true && !observedSteer) continue;
           const matches = (input: NativePendingInput) =>
-            input.runId === id && isFollowupInput(input) && input.message.display !== false;
+            input.runId === id && isComposerPendingInput(input) && input.message.display !== false;
           const existing = items.find(matches);
-          const item = existing ?? page?.items.find(matches);
+          const item = existing ?? observedSteer ?? page?.items.find(matches);
           if (!item) continue;
           awaiting.delete(id);
-          const confirmed = { ...item, queued: true as const };
+          const confirmed = {
+            ...item,
+            ...(receipt.queued === true && { queued: true as const }),
+            ...(observedSteer && { steerNow: observedSteer.steerNow }),
+          };
           items = existing ? items.map(input => input === existing ? confirmed : input) : [...items, confirmed];
         }
         const changed = items.length !== view.items.length || items.some((item, index) => item !== view.items[index]);
@@ -356,7 +532,9 @@ async function confirmNativeQueueMembership(
         // Missing evidence may mean admission or withdrawal is still in flight.
         const unconfirmed = new Set(unconfirmedQueuedSteeringRunIds(state));
         for (const id of unconfirmedBefore) {
-          if (unconfirmed.has(id)) awaiting.add(id);
+          if (unconfirmed.has(id) && !items.some(input => input.runId === id && isPendingSteer(input))) {
+            awaiting.add(id);
+          }
         }
         const unseenCommitted = [...committedKeys].some(key =>
           !state.chatMessages.some(message => readCommittedUserInputKey(message) === key));
@@ -407,11 +585,39 @@ export function nativePendingInputState(message: unknown): NativePendingInput['s
   return value === 'queued' || value === 'interrupted' || value === 'cancelled' ? value : undefined;
 }
 
+// The loaded history array keeps its identity until its contents change.
+const persistedInputsByHistory = new WeakMap<GatewayMessage[], {
+  runIds: Set<string>;
+  inputKeys: Set<string>;
+}>();
+
+function persistedInputs(history: GatewayMessage[]) {
+  let inputs = persistedInputsByHistory.get(history);
+  if (inputs) return inputs;
+  inputs = { runIds: new Set(), inputKeys: new Set() };
+  for (const message of history) {
+    if (message.role !== 'user') continue;
+    const key = message.idempotencyKey;
+    const nativeKey = message.__openclaw?.idempotencyKey;
+    const runId = readExplicitMessageRunId(message) ?? key;
+    if (typeof runId === 'string') inputs.runIds.add(runId);
+    if (typeof key === 'string') inputs.inputKeys.add(key);
+    if (typeof nativeKey === 'string') inputs.inputKeys.add(nativeKey);
+  }
+  persistedInputsByHistory.set(history, inputs);
+  return inputs;
+}
+
+function isPersistedInput(persisted: ReturnType<typeof persistedInputs> | undefined, runId: string): boolean {
+  return !!persisted && (persisted.runIds.has(runId) || persisted.inputKeys.has(`${runId}:user`));
+}
+
 export function projectNativePendingInputs(
   state: ChatState,
   visibleHistory: GatewayMessage[],
   loadedHistory: GatewayMessage[],
   includeQueued = true,
+  pendingSteersInComposer = false,
 ): { messages: GatewayMessage[]; suppressOptimistic: boolean } {
   const view = views.get(state);
   if (!view || !isScopeCurrent(state, view))
@@ -428,30 +634,18 @@ export function projectNativePendingInputs(
   if (!view.items.length) return { messages: visibleHistory, suppressOptimistic };
   const replacements = includeQueued ? queuedReplacementRunIds(state) : undefined;
   const inputs = view.items.filter(input => input.message.display !== false &&
-    (includeQueued || !isFollowupInput(input)) &&
+    (includeQueued || !(pendingSteersInComposer ? isComposerPendingInput(input) : isFollowupInput(input))) &&
     // The replacement remains represented by its source row until native custody takes over.
     !(input.state === 'queued' && input.runId && replacements?.has(input.runId)));
   if (!inputs.length) return { messages: visibleHistory, suppressOptimistic };
 
-  const persistedRunIds = new Set<string>();
-  const persistedInputKeys = new Set<string>();
-  if (inputs.some(input => input.runId)) {
-    for (const message of loadedHistory) {
-      if (message.role !== 'user') continue;
-      const key = message.idempotencyKey;
-      const nativeKey = message.__openclaw?.idempotencyKey;
-      const runId = readExplicitMessageRunId(message) ?? key;
-      if (typeof runId === 'string') persistedRunIds.add(runId);
-      if (typeof key === 'string') persistedInputKeys.add(key);
-      if (typeof nativeKey === 'string') persistedInputKeys.add(nativeKey);
-    }
-  }
+  const persisted = inputs.some(input => input.runId) ? persistedInputs(loadedHistory) : undefined;
   let messages = visibleHistory;
   for (const input of inputs.sort((a, b) => a.acceptedAt - b.acceptedAt)) {
     const runId = input.runId;
     const replacesOptimistic = Boolean(state.pendingUserMessage && runId && runId === state.chatRunId);
     const inputKey = `${runId}:user`;
-    if (runId && (persistedRunIds.has(runId) || persistedInputKeys.has(inputKey))) {
+    if (runId && isPersistedInput(persisted, runId)) {
       suppressOptimistic ||= replacesOptimistic && visibleHistory.some(message => {
         if (message.role !== 'user' || isHiddenNativeMessage(message)) return false;
         const key = asRecord(message)?.idempotencyKey;
@@ -489,6 +683,8 @@ export type QueuedInputCard = {
   canWithdraw: boolean;
   canSteer?: true;
   awaitingSteer?: true;
+  steerNowInputId?: string;
+  waitingSteer?: true;
   canEdit?: true;
   editing?: { movesBehindQueuedInputs: boolean; status: 'queued' | 'edit-stale' | 'withdrawn' | 'send-unknown' | 'withdrawal-unknown' };
   steeringStatus?: 'withdrawal-unknown' | 'withdrawn' | 'send-unknown';
@@ -502,7 +698,7 @@ export function queuedInputDetail(state: ChatState, inputId: string): QueuedInpu
   if (!view || !isScopeCurrent(state, view)) return null;
   const input = view.items.find(item =>
     (item.id === inputId || asRecord(item.message.__openclaw)?.id === inputId) &&
-    isFollowupInput(item) && item.message.display !== false,
+    isComposerPendingInput(item) && item.message.display !== false,
   );
   if (!input) return null;
   const message = projectGatewayHistoryForDisplay([input.message])[0] as GatewayMessage | undefined;
@@ -521,42 +717,66 @@ export function readLiveQueuedInput(state: ChatState, inputId: string) {
     item.id === inputId && item.queued === true && isFollowupInput(item) && item.message.display !== false,
   );
   if (!input?.runId) return null;
-  const message = projectGatewayHistoryForDisplay([input.message])[0] as GatewayMessage | undefined;
-  if (!message) return null;
-  return { id: input.id, runId: input.runId, text: queuedInputPreview(message) };
+  const text = queuedInputPreview(input.message);
+  return text === null ? null : { id: input.id, runId: input.runId, text };
 }
 
-function queuedInputPreview(message: GatewayMessage): string {
-  return (extractText(message) ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
+const queuedPreviews = new WeakMap<NativePendingInput['message'], string | null>();
+
+function queuedInputPreview(message: NativePendingInput['message']): string | null {
+  const cached = queuedPreviews.get(message);
+  if (cached !== undefined) return cached;
+  const projected = projectGatewayHistoryForDisplay([message])[0] as GatewayMessage | undefined;
+  const preview = projected ? (extractText(projected) ?? '').replace(/\s+/g, ' ').trim().slice(0, 240) : null;
+  queuedPreviews.set(message, preview);
+  return preview;
 }
 
 /** A bounded display summary; native history remains the only content authority. */
 export function queuedInputSnapshot(state: ChatState, history: GatewayMessage[]): QueuedInputSnapshot {
-  const view = views.get(state);
+  const nativeView = views.get(state);
+  const view = nativeView && isScopeCurrent(state, nativeView) ? nativeView : undefined;
   const recoveryRows = queuedSteeringRecoveryRows(state);
   const recoveryIds = new Set(recoveryRows.map(row => row.id));
   const queueRows: QueuedInputCard[] = [];
   const livePositions = new Map<string, number>();
-  for (const message of projectNativePendingInputs(state, [], history).messages) {
-    const id = String(message.justdoPendingInputId);
-    if (nativePendingInputState(message) !== 'queued' || !nativeQueuedInputRunId(state, id)) continue;
+  const steerView = view?.sessionId && supportsSteerNow(state) ? view : undefined;
+  const queue = view?.items.filter(input => input.runId && isComposerPendingInput(input) && input.message.display !== false);
+  const persisted = queue?.length ? persistedInputs(history) : undefined;
+  const replacements = queue?.length ? queuedReplacementRunIds(state) : undefined;
+  for (const input of queue?.sort((a, b) => a.acceptedAt - b.acceptedAt) ?? []) {
+    const { id, runId } = input;
+    if (!runId || replacements?.has(runId) || isPersistedInput(persisted, runId)) continue;
+    const text = queuedInputPreview(input.message);
+    if (text === null) continue;
     if (recoveryIds.has(id)) {
       livePositions.set(id, queueRows.length);
       continue;
     }
-    const row: QueuedInputCard = { id, text: queuedInputPreview(message), canWithdraw: true };
-    const input = view?.items.find(item => item.id === id);
-    if (input?.runId) {
-      if (canSteerQueuedInput(state, input.runId)) {
-        if (input.queued) row.canSteer = true;
-        else row.awaitingSteer = true;
-      }
-      if (input.queued && canEditQueuedInput(state, input.runId)) row.canEdit = true;
+    const steering = isPendingSteer(input);
+    const row: QueuedInputCard = { id, text, canWithdraw: !steering || input.queued === true };
+    if (steering) {
+      row.steeringAcknowledged = true;
+      if (!input.queued) row.waitingSteer = true;
+      const action = steerView && steerNowInputId(steerView, input);
+      if (action) row.steerNowInputId = action;
+    } else if (canSteerQueuedInput(state, runId)) {
+      if (input.queued) row.canSteer = true;
+      else row.awaitingSteer = true;
     }
+    if (input.queued && canEditQueuedInput(state, runId)) row.canEdit = true;
     queueRows.push(row);
   }
   const items = [...queueRows];
-  for (const { edit, position, ...row } of recoveryRows) {
+  for (const { edit, position, replacementRunId, ...recovery } of recoveryRows) {
+    const row: QueuedInputCard = recovery;
+    const replacement = replacementRunId ? view?.items.find(input => input.runId === replacementRunId) : undefined;
+    if (replacement && isPendingSteer(replacement)) {
+      row.steeringAcknowledged = true;
+      row.canWithdraw = false;
+      const action = steerView && steerNowInputId(steerView, replacement);
+      if (action) row.steerNowInputId = action;
+    }
     if (!position) {
       items.push(row);
       continue;
@@ -578,7 +798,7 @@ export function queuedInputSnapshot(state: ChatState, history: GatewayMessage[])
     sessionKey: state.sessionKey,
     // Full details are read on demand. Publish native view replacement even
     // when the bounded summary is unchanged (for example, recovered media).
-    revision: view && isScopeCurrent(state, view) ? view.revision : 0,
+    revision: view?.revision ?? 0,
     items,
   };
 }

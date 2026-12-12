@@ -26,7 +26,7 @@ function fixture() {
   const request = vi.fn(async (method: string, params: Record<string, unknown> = {}): Promise<unknown> =>
     method === 'chat.send' ? { runId: params.idempotencyKey, status: 'started' } : {},
   );
-  const controller = new ChatController();
+  const controller = new ChatController({ isPendingInputQueueVisible: () => true });
   controllers.push(controller);
   Object.assign(controller.state, {
     client: { request, stop: vi.fn() },
@@ -80,6 +80,63 @@ async function queuedSteeringFixture(
 }
 
 describe('guiding a queued input', () => {
+  test('refreshes a native steer on events without reloading the transcript or polling admission', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await queuedSteeringFixture();
+      const { controller } = f;
+      controller.state.hello = { type: 'hello-ok', protocol: 3, features: { methods: ['chat.steerNow'] } };
+      const emit = (reason: string, sessionId = 'native-one') =>
+        f.event('sessions.changed', { sessionKey, sessionId, reason });
+
+      emit('agent.input.settled');
+      expect(f.request).not.toHaveBeenCalled();
+      f.request.mockResolvedValueOnce({ ok: true, aborted: true, runIds: [f.runId] });
+      await f.steer();
+      const replacementRunId = f.request.mock.calls[1][1]?.idempotencyKey;
+      const pending = {
+        id: 'native-replacement', runId: replacementRunId, state: 'queued', acceptedAt: 2,
+        message: { role: 'user', content: 'Display-only projection' },
+      };
+      const receipt = { runId: replacementRunId, state: 'pending' };
+      const snapshot = (status: 'blocked' | 'available') => ({
+        sessionId: 'native-one', inputReceipts: [receipt],
+        pendingInputs: { total: 1, items: [{ ...pending, steerNow: { status } }] },
+      });
+      f.request.mockResolvedValueOnce({ sessionId: 'native-one', inputReceipts: [receipt] });
+      await refreshNativePendingInputs(controller.state, snapshot('blocked'), vi.fn(), vi.fn());
+      await vi.runAllTimersAsync();
+      expect(f.request).toHaveBeenCalledTimes(3);
+      expect(queuedInputSnapshot(controller.state, []).items[0]?.steerNowInputId).toBeUndefined();
+
+      const firstRead = Promise.withResolvers<unknown>();
+      f.request.mockClear().mockReturnValueOnce(firstRead.promise).mockResolvedValueOnce(snapshot('available'));
+      f.refresh.mockClear();
+      emit('agent.input.steering', 'old-physical');
+      expect(f.request).not.toHaveBeenCalled();
+      for (let index = 0; index < 3; index++) emit('agent.input.steering');
+      expect(f.request).toHaveBeenCalledExactlyOnceWith('chat.history', {
+        sessionKey, limit: 20, maxChars: 500_000, maxBytes: 64 * 1024,
+        toolResultMaxChars: 2_000, inputRunIds: [replacementRunId],
+      });
+      firstRead.resolve(snapshot('blocked'));
+      await vi.runAllTimersAsync();
+      expect(f.request).toHaveBeenCalledTimes(2);
+      expect(f.refresh).not.toHaveBeenCalled();
+      expect(queuedInputSnapshot(controller.state, []).items).toMatchObject([
+        { id: 'input', canWithdraw: false, steerNowInputId: 'native-replacement' },
+      ]);
+
+      f.request.mockClear().mockResolvedValueOnce({ status: 'interrupted' });
+      await controller.sendSteerNow('native-replacement', sessionKey);
+      expect(f.request).toHaveBeenCalledExactlyOnceWith('chat.steerNow', {
+        sessionKey, sessionId: 'native-one', runId: replacementRunId,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('enables steering when the exact pending input gains native queue membership after the send ACK', async () => {
     vi.useFakeTimers();
     try {

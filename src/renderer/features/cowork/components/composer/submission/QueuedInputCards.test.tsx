@@ -237,3 +237,16 @@ test('labels incomplete and unavailable details without presenting them as compl
   expect(screen.getByText(i18nService.t('coworkQueueDetailUnavailable'))).toBeTruthy();
   expect(screen.queryByText('Partial')).toBeNull();
 });
+
+test('sends the native pending steer identity from its original queue card', async () => {
+  const sendNow = vi.fn(async () => {});
+  render(<QueuedInputCards
+    items={[{ id: 'original', text: 'Correction', canWithdraw: true, steeringAcknowledged: true,
+      steeringStatus: 'send-unknown', steerNowInputId: 'native-replacement' }]}
+    onSendNow={sendNow}
+    onWithdraw={vi.fn()}
+  />);
+
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkQueueSendNow') }));
+  await waitFor(() => expect(sendNow).toHaveBeenCalledExactlyOnceWith('native-replacement'));
+});

@@ -240,6 +240,7 @@ export function queuedSteeringRecoveryRows(state: ChatState) {
     canWithdraw: !source.edit,
     steeringStatus: source.status === 'queued' || source.status === 'edit-stale' ? undefined : source.status,
     steeringAcknowledged: source.replacement?.acknowledged,
+    replacementRunId: source.replacement?.request.idempotencyKey,
     position: source.position,
     edit: source.edit && source.status,
   }] : []);

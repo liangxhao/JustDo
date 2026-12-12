@@ -173,7 +173,8 @@ import { i18nService } from '@/services/i18n';
 import { markNativeBoardRealtime } from '../pipeline/native-board';
 import type { GatewayMessage } from '../types';
 import {
-  hasNativePendingFollowup, nativeQueuedInputRunId, queuedInputSnapshot, readLiveQueuedInput, retireNativeQueuedInput,
+  hasNativePendingFollowup, nativeQueuedInputRunId, queuedInputSnapshot, readLiveQueuedInput,
+  refreshNativePendingSteering, retireNativeQueuedInput, sendNativeSteerNow,
 } from './input/chat-pending-inputs';
 import { hasUnconfirmedQueuedInput, matchInputForRecovery, sendQueuedInput } from './input/chat-queued-input';
 import {
@@ -342,6 +343,7 @@ export class ChatController {
   >();
   private readonly expectInitialHistory: boolean;
   private readonly expectInitialUserMessage: boolean;
+  private readonly isPendingInputQueueVisible?: () => boolean;
   private readonly initialMessageSubscriptionBarrierTimeoutMs: number;
   private readonly initialHistoryRetryDelaysMs: readonly number[];
   private readonly transcriptDependencies: TranscriptReducerDependencies = {
@@ -375,6 +377,7 @@ export class ChatController {
   constructor(options: ChatControllerOptions = {}) {
     this.expectInitialHistory = options.expectInitialHistory === true;
     this.expectInitialUserMessage = options.expectInitialUserMessage === true;
+    this.isPendingInputQueueVisible = options.isPendingInputQueueVisible;
     this.initialMessageSubscriptionBarrierTimeoutMs = Math.max(
       0,
       options.initialMessageSubscriptionBarrierTimeoutMs ??
@@ -2618,6 +2621,19 @@ export class ChatController {
     );
   }
 
+  private refreshPendingSteering(afterSettlement = false): void {
+    const { sessionKey } = this.state;
+    void refreshNativePendingSteering(this.state, afterSettlement, () => this.notify(), activeSteering => {
+      if (activeSteering) void this.loadHistory(true);
+      else this.scheduleDeferredHistoryReload(sessionKey, 'pending-input-consumed');
+    });
+  }
+
+  async sendSteerNow(inputId: string, expectedSessionKey: string): Promise<void> {
+    if (this.state.sessionKey !== expectedSessionKey) return;
+    await sendNativeSteerNow(this.state, inputId, () => this.notify(), () => this.refreshPendingSteering());
+  }
+
   async steerQueuedInput(
     inputId: string,
     expectedSessionKey: string,
@@ -2692,7 +2708,7 @@ export class ChatController {
 
   private readQueuedInputPosition(inputId: string) {
     const ids = queuedInputSnapshot(this.state, this.getLoadedMessages() as GatewayMessage[]).items
-      .filter(row => !row.steeringStatus).map(row => row.id);
+      .filter(row => !row.steeringStatus && !row.waitingSteer).map(row => row.id);
     const index = ids.indexOf(inputId);
     return index < 0 ? null : { index, previous: ids.slice(0, index).reverse(), next: ids.slice(index + 1) };
   }
@@ -3368,6 +3384,9 @@ export class ChatController {
       },
       claimActiveToolHistoryCatchUp: { get: () => this.claimActiveToolHistoryCatchUp.bind(this) },
       loadHistory: { get: () => this.loadHistory.bind(this) },
+      refreshPendingSteering: {
+        get: () => this.isPendingInputQueueVisible?.() ? this.refreshPendingSteering.bind(this) : undefined,
+      },
       hasPendingActiveToolHistoryCatchUp: {
         get: () => this.hasPendingActiveToolHistoryCatchUp.bind(this),
       },

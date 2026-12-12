@@ -131,6 +131,7 @@ export interface ChatControllerRecoveryContext {
   readonly observeCompactionHistoryMessage: (message: unknown) => boolean;
   readonly historyLoadsInFlight: Set<string>;
   readonly scheduleActiveToolHistoryCatchUp: (sessionKey: string, runId: string) => void;
+  readonly refreshPendingSteering?: (afterSettlement: boolean) => void;
   readonly claimActiveToolHistoryCatchUp: (sessionKey: string, sessionId: string | null) => boolean;
   readonly loadHistory: (
     queueIfBusy?: boolean,
@@ -1186,6 +1187,8 @@ export function handleTimelineEvent(
     const reason = typeof payload?.reason === 'string' ? payload.reason.trim().toLowerCase() : '';
     const nextSessionId = normalizeSessionId(payload?.sessionId ?? sessionSnapshot?.sessionId);
     const currentSessionId = this.state.currentSessionId ?? this.state.transcript.sessionId;
+    const pendingSteeringChanged = reason === 'agent.input.steering' || reason === 'agent.input.settled';
+    if (pendingSteeringChanged && nextSessionId && nextSessionId !== currentSessionId) return;
     const rotatesSessionIdentity = Boolean(
       nextSessionId && currentSessionId && nextSessionId !== currentSessionId,
     );
@@ -1264,6 +1267,9 @@ export function handleTimelineEvent(
       (previousContextUsage !== null && this.state.contextUsage === null)
     ) {
       this.notify();
+    }
+    if (pendingSteeringChanged) {
+      this.refreshPendingSteering?.(reason === 'agent.input.settled');
     }
     if (payload?.phase === 'message') {
       // New OpenClaw emits this invalidation when a committed batch,

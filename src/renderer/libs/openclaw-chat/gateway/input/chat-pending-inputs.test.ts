@@ -5,12 +5,15 @@ import type { GatewayMessage } from '../../types';
 import { ChatController } from '../chat-controller';
 import type { ChatState } from '../chat-controller-support';
 import {
+  beginNativePendingInputRead,
   nativePendingInputReadFailed,
   nativePendingInputState,
   projectNativePendingInputs,
   queuedInputDetail,
   queuedInputSnapshot,
   refreshNativePendingInputs,
+  refreshNativePendingSteering,
+  sendNativeSteerNow,
 } from './chat-pending-inputs';
 
 const input = (id: number, state: NativePendingInput['state'] = 'queued'): NativePendingInput => ({
@@ -504,5 +507,97 @@ describe('native accepted input recovery', () => {
       'chat.message.get',
       'chat.history',
     ]);
+  });
+});
+
+describe('native send now', () => {
+  const waitingSteer: NativePendingInput = {
+    ...input(2), queued: undefined, steerNow: { status: 'available' },
+  };
+  const hello: ChatState['hello'] = {
+    type: 'hello-ok', protocol: 3, features: { methods: ['chat.steerNow'] },
+  };
+
+  test('accelerates the exact pending steer once and waits for native consumption', async () => {
+    const f = fixture();
+    f.state.hello = hello;
+    await f.refresh(page([input(1), waitingSteer]));
+    expect(queuedInputSnapshot(f.state, []).items).toMatchObject([
+      { id: '1', canWithdraw: true },
+      { id: '2', canWithdraw: false, steeringAcknowledged: true, steerNowInputId: '2' },
+    ]);
+    expect(projectNativePendingInputs(f.state, [], [], false, true).messages).toEqual([]);
+    expect(projectNativePendingInputs(f.state, [], [], false).messages).toMatchObject([
+      { justdoPendingInputId: '2' },
+    ]);
+
+    const reply = Promise.withResolvers<unknown>();
+    const refreshHistory = vi.fn();
+    f.request.mockClear().mockReturnValueOnce(reply.promise);
+    const send = (id: string) => sendNativeSteerNow(f.state, id, f.changed, refreshHistory);
+    const sending = send('2');
+    await send('2');
+    await send('1');
+    expect(f.request).toHaveBeenCalledExactlyOnceWith('chat.steerNow', {
+      sessionKey: 'agent:main:justdo:one', sessionId: 'physical-one', runId: 'run-2',
+    });
+    reply.resolve({ status: 'interrupted', tools: ['process'] });
+    await sending;
+
+    expect(refreshHistory).not.toHaveBeenCalled();
+    await f.refresh(page([waitingSteer]));
+    expect(queuedInputSnapshot(f.state, []).items[0]).toMatchObject({ id: '2', steeringAcknowledged: true });
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBeUndefined();
+    await f.refresh(page([]));
+    expect(queuedInputSnapshot(f.state, []).items).toEqual([]);
+  });
+
+  test('requires restored capability after reconnect and discards a late failure', async () => {
+    const f = fixture();
+    const client = f.state.client!;
+    const refreshHistory = vi.fn();
+    const send = () => sendNativeSteerNow(f.state, '2', f.changed, refreshHistory);
+    Object.assign(client, { generation: 1 });
+    await f.refresh(page([waitingSteer]));
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBeUndefined();
+    f.state.hello = hello;
+    const reply = Promise.withResolvers<unknown>();
+    f.request.mockReturnValueOnce(reply.promise);
+    const sending = send();
+
+    Object.assign(client, { generation: 2 });
+    expect(queuedInputSnapshot(f.state, []).items).toEqual([]);
+    reply.reject(new Error('old connection'));
+    await sending;
+    expect(refreshHistory).not.toHaveBeenCalled();
+
+    await f.refresh(page([{ ...waitingSteer, steerNow: { status: 'blocked' } }]));
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBeUndefined();
+    await f.refresh(page([waitingSteer]));
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBe('2');
+  });
+
+  test('reopens the manual action after one check when the gateway reply is lost', async () => {
+    const f = fixture();
+    f.state.hello = hello;
+    await f.refresh(page([waitingSteer]));
+    const refreshHistory = vi.fn();
+    const olderRead = beginNativePendingInputRead();
+    f.request.mockRejectedValueOnce(new Error('timeout'));
+    await sendNativeSteerNow(f.state, '2', f.changed, refreshHistory);
+
+    expect(refreshHistory).toHaveBeenCalledOnce();
+    await refreshNativePendingInputs(f.state, page([waitingSteer]), f.changed, f.consumed, olderRead);
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBeUndefined();
+    f.request.mockRejectedValueOnce(new Error('session changed while reading history'));
+    await refreshNativePendingSteering(f.state, false, f.changed, f.consumed);
+    expect(queuedInputSnapshot(f.state, []).items[0]?.id).toBe('2');
+    expect(nativePendingInputReadFailed(f.state)).toBe(false);
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBe('2');
+
+    await f.refresh(page([waitingSteer]));
+    await refreshNativePendingInputs(f.state, page([]), f.changed, f.consumed, olderRead);
+    expect(queuedInputSnapshot(f.state, []).items[0]?.steerNowInputId).toBe('2');
+    expect(f.request.mock.calls.filter(([method]) => method === 'chat.steerNow')).toHaveLength(1);
   });
 });

@@ -365,6 +365,9 @@ export class JustDoChatElement extends LitElement {
   @property({ type: Boolean, attribute: false })
   declare showHistoryEmptyState: boolean;
 
+  @property({ type: Boolean, attribute: false })
+  declare pendingSteersInComposer: boolean;
+
   /** Native parent from the selected child session's ancestry. */
   @property({ type: String, attribute: false })
   declare subagentParentSessionKey: string;
@@ -585,6 +588,7 @@ export class JustDoChatElement extends LitElement {
     this.peerNames = {};
     this.peerPerspective = false;
     this.showHistoryEmptyState = false;
+    this.pendingSteersInComposer = false;
     this.subagentParentSessionKey = '';
     this.subagentTaskEntryId = '';
     this.workingDirectory = '';
@@ -990,6 +994,7 @@ export class JustDoChatElement extends LitElement {
         messages,
         loadedHistory,
         false,
+        this.pendingSteersInComposer,
       );
       messages = pending.messages;
       if (pending.suppressOptimistic) pendingMessage = null;

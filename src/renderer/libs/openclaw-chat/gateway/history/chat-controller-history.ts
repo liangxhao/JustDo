@@ -93,7 +93,7 @@ import {
   summarizeHistoryForDebug,
   toolResultCallIds,
 } from '../chat-controller-support';
-import { refreshNativePendingInputs } from '../input/chat-pending-inputs';
+import { beginNativePendingInputRead, refreshNativePendingInputs } from '../input/chat-pending-inputs';
 import { HistoryPreparationTimeoutError, readHistoryAfterPreparation } from './history-preparation';
 
 export interface ActiveToolHistoryOptions {
@@ -1223,6 +1223,7 @@ export async function loadHistory(
   this.historyLoadsInFlight.add(sessionKey);
   const previousMessages = this.state.chatMessages;
   const requestRunId = this.state.chatRunId;
+  let pendingInputReadVersion = 0;
   const requestTranscriptRevision = this.state.transcript.revision;
   debugLog('[ChatCtrl] loadHistory START', {
     seq: loadSeq,
@@ -1260,6 +1261,7 @@ export async function loadHistory(
           this.historyReloadRequested.delete(sessionKey);
           this.immediateHistoryReloadRequested.delete(sessionKey);
         }
+        pendingInputReadVersion = beginNativePendingInputRead();
         return client.request<ChatHistorySnapshot>(method, {
           sessionKey, limit: CHAT_HISTORY_INITIAL_LIMIT, maxChars: CHAT_HISTORY_MAX_CHARS,
         }, { signal });
@@ -1490,6 +1492,7 @@ export async function loadHistory(
           if (activeSteering) void this.loadHistory(true);
           else this.scheduleDeferredHistoryReload(sessionKey, 'pending-input-consumed');
         },
+        pendingInputReadVersion,
       );
     };
     let messages = this.projectLocalCompactionStatus(sessionKey, hydratedMessages);

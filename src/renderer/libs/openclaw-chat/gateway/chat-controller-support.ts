@@ -144,6 +144,8 @@ export interface ChatControllerOptions {
   expectInitialHistory?: boolean;
   /** Isolated external runs may use their first user row directly instead of a subagent envelope. */
   expectInitialUserMessage?: boolean;
+  /** Availability updates are only used by the current writable conversation's queue. */
+  isPendingInputQueueVisible?: () => boolean;
   /** Maximum time to hold the first history snapshot behind message subscription setup. */
   initialMessageSubscriptionBarrierTimeoutMs?: number;
   /** Test seam and bounded persistence catch-up policy. */

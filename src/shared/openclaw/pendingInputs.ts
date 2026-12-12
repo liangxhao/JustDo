@@ -1,5 +1,7 @@
-/** Native 9.8 accepted-input custody, separate from durable transcript messages. */
+/** Native accepted-input custody, separate from durable transcript messages. */
 export const QUEUED_INPUT_RUN_ID_PREFIX = 'justdo-queue-';
+
+export const CHAT_STEER_NOW_METHOD = 'chat.steerNow';
 
 export type NativePendingInput = {
   id: string;
@@ -8,6 +10,7 @@ export type NativePendingInput = {
   acceptedAt: number;
   state: 'queued' | 'cancelled' | 'interrupted';
   queued?: true;
+  steerNow?: { status: 'available' | 'blocked' };
 };
 export type NativePendingInputsPage = {
   items: NativePendingInput[];
@@ -39,7 +42,14 @@ export function parseNativePendingInputs(value: unknown): NativePendingInputsPag
       throw new Error('Invalid native pending input');
     }
     seen.add(item.id);
-    return item as NativePendingInput;
+    const steerNow = item.steerNow;
+    if (steerNow === undefined ||
+        (record(steerNow) && (steerNow.status === 'available' || steerNow.status === 'blocked'))) {
+      return item as NativePendingInput;
+    }
+    const pending = { ...item };
+    delete pending.steerNow;
+    return pending as NativePendingInput;
   });
   return { items, total: value.total,
     ...(value.queuedCount !== undefined ? { queuedCount: value.queuedCount as number } : {}),

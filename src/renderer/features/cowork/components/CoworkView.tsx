@@ -597,6 +597,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   }, []);
   const pendingMessageSubmissionsRef = useRef(new Map<string, SessionSubmission>());
   const pendingFollowupSubmissionsRef = useRef(new Map<string, SessionSubmission>());
+  const stoppingSessionsRef = useRef(new Map<string, object>());
   const hasPendingMessageSubmission = (sessionId: string) =>
     pendingMessageSubmissionsRef.current.has(sessionId) || pendingFollowupSubmissionsRef.current.has(sessionId);
   // Buffer for pending user message when JustDoChatWrapper isn't mounted yet
@@ -1620,6 +1621,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     const stopOwner = pendingSubmission ?? pendingFollowup;
     const additionalFollowup = pendingSubmission ? pendingFollowup : undefined;
     if (additionalFollowup) additionalFollowup.cancelled = true;
+    const stopRequest = {};
+    stoppingSessionsRef.current.set(currentSession.id, stopRequest);
     const stopping = stopSessionSubmission(stopOwner, async () => {
       const results = await Promise.allSettled([
         coworkService.stopSession(currentSession.id),
@@ -1639,6 +1642,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     // The UI has a bounded wait, while admission cancellation can finish later.
     // Retain its fence and apply its eventual receipt even after that UI wait.
     void (stopOwner?.stopCompletion ?? stopping).then(stopped => {
+      if (stoppingSessionsRef.current.get(currentSession.id) === stopRequest) {
+        stoppingSessionsRef.current.delete(currentSession.id);
+      }
       if (pendingFollowup && pendingFollowupSubmissionsRef.current.get(currentSession.id) === pendingFollowup) {
         pendingFollowupSubmissionsRef.current.delete(currentSession.id);
       }
@@ -3738,7 +3744,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               processSummariesExpanded={areProcessSummariesExpanded}
               onSearchMatchCountChange={handleSessionSearchMatchCountChange}
               onActivityChange={onActivityChange}
-              onQueuedInputsChange={setQueuedInputs}
+              onQueuedInputsChange={currentSession.branchCreationPending || currentSession.external?.readOnly
+                ? undefined : setQueuedInputs}
               onContextUsageChange={setContextUsage}
               onProgressCardChange={setProgressCardState}
               onSideChatConnectionChange={setSideChatConnection}
@@ -3796,6 +3803,14 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                             queuedInputs.sessionKey,
                           ) ?? null
                         }
+                        onSendNow={async inputId => {
+                          const sessionId = currentSession.id;
+                          const selected = store.getState().cowork.currentSession;
+                          if (selected?.id !== sessionId || selected.external?.readOnly ||
+                              selected.branchCreationPending || stoppingSessionsRef.current.has(sessionId) ||
+                              sessionTranscriptMutationRef.current?.sessionId === sessionId) return;
+                          await chatWrapperRef.current?.sendSteerNow(inputId, queuedInputs.sessionKey);
+                        }}
                         onSteer={(inputId, restore) => runQueuedInputAction((chat, sessionKey, assertCurrent) =>
                           chat.steerQueuedInput(inputId, sessionKey, nativeForegroundRunId, restore, assertCurrent)
                         )}

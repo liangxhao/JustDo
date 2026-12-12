@@ -11,6 +11,7 @@ export function QueuedInputCards({
   items,
   onWithdraw,
   onSteer,
+  onSendNow,
   onEdit,
   getEditText,
   onEditTextChange,
@@ -21,6 +22,7 @@ export function QueuedInputCards({
   items: QueuedInputCard[];
   onWithdraw: (id: string) => Promise<void>;
   onSteer?: (id: string, restore: boolean) => Promise<void>;
+  onSendNow?: (inputId: string) => Promise<void>;
   onEdit?: (id: string, action: QueuedInputEditAction) => Promise<void>;
   getEditText?: (id: string) => string | undefined;
   onEditTextChange?: (id: string, text: string) => void;
@@ -34,7 +36,9 @@ export function QueuedInputCards({
   const detailId = useId();
   const expanded = items.find(item => item.id === expandedId && !item.steeringStatus && !item.editing);
   const detail = expanded && getDetail ? getDetail(expanded.id) : null;
-  const queuedCount = items.filter(item => item.editing ? item.editing.status === 'queued' : !item.steeringStatus).length;
+  const queuedCount = items.filter(item =>
+    item.editing ? item.editing.status === 'queued' : !item.steeringStatus && !item.waitingSteer,
+  ).length;
   const isEditing = items.some(item => item.editing);
   if (!items.length) return null;
 
@@ -55,6 +59,21 @@ export function QueuedInputCards({
       pendingActions.current.delete(id);
       setBusy(new Map(pendingActions.current));
     }
+  };
+
+  const renderSendNow = ({ id, steerNowInputId }: QueuedInputCard) => {
+    if (!onSendNow || !steerNowInputId) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => void runAction(id, () => onSendNow(steerNowInputId))}
+        disabled={busy.has(id)}
+        title={i18nService.t('coworkQueueSendNowTitle')}
+        className="h-7 shrink-0 rounded px-1.5 text-xs text-primary transition-colors hover:bg-surface focus-visible:outline-primary disabled:opacity-40"
+      >
+        {i18nService.t('coworkQueueSendNow')}
+      </button>
+    );
   };
 
   return (
@@ -96,11 +115,12 @@ export function QueuedInputCards({
                 {item.text || i18nService.t('coworkQueuedAttachment')}
               </button>
             )}
-            {(item.steeringAcknowledged || busy.get(item.id) === 'steer') && (
+            {(!onSendNow || !item.steerNowInputId) && (item.steeringAcknowledged || busy.get(item.id) === 'steer') && (
               <span role="status" className="shrink-0 text-xs text-muted">
                 {i18nService.t(item.steeringAcknowledged ? 'coworkQueueSteering' : 'coworkQueueSending')}
               </span>
             )}
+            {renderSendNow(item)}
             {onSteer && (((item.canSteer || item.awaitingSteer) && hasActiveRun) || item.steeringStatus === 'withdrawn') && (
               <button
                 type="button"
