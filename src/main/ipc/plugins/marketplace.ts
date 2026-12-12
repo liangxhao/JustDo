@@ -21,6 +21,7 @@ import {
   type PluginOperationStage,
   toPluginOperationStage,
 } from '../../../shared/plugins/pluginOperation';
+import { t } from '../../core/i18n';
 import type { PluginManager } from '../../plugins';
 import { sanitizeInstallationFailureReason } from '../../plugins/installation/installationFailureReason';
 import { MarketplaceError } from '../../plugins/marketplace/types';
@@ -146,7 +147,6 @@ const publicInstallResult = (
   result: {
     success: boolean;
     pluginId?: string;
-    restartRequired?: boolean;
     installationCommitted?: true;
     installSourceInUse?: true;
     operationUnconfirmed?: true;
@@ -163,8 +163,14 @@ const publicInstallResult = (
     typeof result.pluginId === 'string' && result.pluginId.trim().length <= 256
       ? result.pluginId.trim() || undefined
       : undefined;
+  const failedStage = toPluginOperationStage(result.failedStage ?? '');
+  const publicReason = sanitizeInstallationFailureReason(
+    result.publicReason,
+    [],
+    kind === MarketplacePluginKind.EXTENSION ? { preserveLocalPaths: true } : undefined,
+  );
   if (!result.success) {
-    const failedStage = toPluginOperationStage(result.failedStage ?? '') ?? currentStage;
+    const stage = failedStage ?? currentStage;
     return {
       success: false,
       ...(result.installationCommitted
@@ -174,29 +180,26 @@ const publicInstallResult = (
       ...(result.operationUnconfirmed ? { operationUnconfirmed: true as const } : {}),
       ...(result.mutationCompleted ? { mutationCompleted: true as const } : {}),
       ...(result.runtimeRecoveryPending ? { runtimeRecoveryPending: true as const } : {}),
-      error:
-        sanitizeInstallationFailureReason(
-          result.publicReason,
-          [],
-          kind === MarketplacePluginKind.EXTENSION ? { preserveLocalPaths: true } : undefined,
-        ) || 'Marketplace installation failed',
+      error: publicReason || 'Marketplace installation failed',
       errorCode: MarketplaceErrorCode.INTERNAL,
-      ...(failedStage ? { failedStage } : {}),
+      ...(stage ? { failedStage: stage } : {}),
     };
   }
   return {
     success: true,
     ...(result.refreshWarning ? { refreshWarning: true as const } : {}),
+    ...(result.refreshWarning && failedStage ? { failedStage } : {}),
+    ...(result.refreshWarning && publicReason ? { error: publicReason } : {}),
     ...(result.mutationCompleted ? { mutationCompleted: true as const } : {}),
     ...(result.runtimeRecoveryPending ? { runtimeRecoveryPending: true as const } : {}),
     ...(pluginId ? { pluginId } : {}),
-    ...(typeof result.restartRequired === 'boolean'
-      ? { restartRequired: result.restartRequired }
-      : {}),
   };
 };
 
-export const registerMarketplaceHandlers = (pluginManager: PluginManager): void => {
+export const registerMarketplaceHandlers = (
+  pluginManager: PluginManager,
+  fileLockRecovery?: Pick<import('../../plugins/extensions/extensionFileLocks').ExtensionFileLockRecovery, 'recover'>,
+): void => {
   ipcMain.handle(
     MarketplaceIpc.ResolveInstalled,
     async (_event, request: unknown): Promise<MarketplaceResolveResponse> => {
@@ -360,7 +363,16 @@ export const registerMarketplaceHandlers = (pluginManager: PluginManager): void 
               context as PluginOperationContext,
             )
           : await pluginManager.installFromMarketplace(installRequest, onProgress);
-        return publicInstallResult(result, installRequest.kind, currentStage);
+        const receipt = publicInstallResult(result, installRequest.kind, currentStage);
+        if (receipt.success || installRequest.kind !== MarketplacePluginKind.EXTENSION || !result.fileLockTarget)
+          return receipt;
+        const recovery = await fileLockRecovery?.recover(event, result.fileLockTarget);
+        if (recovery?.offer) return { ...receipt, extensionFileLock: recovery.offer };
+        if (recovery?.released && !receipt.installationCommitted &&
+            !receipt.installSourceInUse && !receipt.operationUnconfirmed) {
+          return { ...receipt, error: `${t('extensionFileLockPreviousFailure')}\n${receipt.error}` };
+        }
+        return receipt;
       } catch (error) {
         logError('install', error);
         const failedStage =

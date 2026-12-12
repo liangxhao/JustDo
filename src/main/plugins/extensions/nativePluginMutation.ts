@@ -4,6 +4,8 @@ const NATIVE_PLUGIN_ADMISSION_BUSY_MESSAGE =
   'Another plugin or config operation is already running; retry when it completes.';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_ADMISSION_WAIT_MS = 30_000;
+// Native can spend up to 60 seconds draining previously admitted work.
+export const NATIVE_PLUGIN_RUNTIME_MUTATION_TIMEOUT_MS = 90_000;
 
 export type NativePluginMutationMethod =
   | 'plugins.install'

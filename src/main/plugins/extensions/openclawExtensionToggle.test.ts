@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { expect, it, vi } from 'vitest';
 
+import { PluginOperationStage } from '../../../shared/plugins/pluginOperation';
 import { t } from '../../core/i18n';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { OpenClawExtensionImportService } from './openclawExtensionImportService';
@@ -18,7 +19,7 @@ function fixture() {
   };
 
   let enabled = false;
-  const requestGateway = vi.fn(async (method: string, params?: { enabled?: boolean }) => {
+  const requestGateway = vi.fn(async (method: string, params?: { enabled?: boolean }): Promise<unknown> => {
     if (method === 'skills.update') enabled = params?.enabled === true;
     return method === 'config.get'
       ? {
@@ -133,9 +134,26 @@ it('does not silently replace hot reload with a restart when Native requests one
   f.requestGateway.mockResolvedValueOnce({ ok: true, restartRequired: true });
   expect(await new OpenClawExtensionImportService(f.deps).setEnabled('agent-team', true)).toEqual({
     success: false,
+    settingSaved: true,
+    failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
     error: t('extensionHotToggleRestartRequired'),
   });
   expect(f.requestGateway).toHaveBeenCalledOnce();
+  expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+  expect(f.runCommand).not.toHaveBeenCalled();
+});
+
+it('does not confirm or synchronize skills after an incomplete ordinary toggle receipt', async () => {
+  const f = fixture();
+  const requestGateway = vi.fn().mockResolvedValue({ ok: true });
+  const service = new OpenClawExtensionImportService({
+    ...f.deps, requiresHotToggle: () => false, requestGateway,
+  });
+
+  await expect(service.setEnabled('agent-team', true)).resolves.toMatchObject({
+    success: false, operationUnconfirmed: true,
+  });
+  expect(requestGateway).toHaveBeenCalledOnce();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   expect(f.runCommand).not.toHaveBeenCalled();
 });
@@ -158,6 +176,25 @@ it('preserves a native toggle restart requirement when the outbound policy also 
   expect(restartGatewayAfterMutation).toHaveBeenCalledExactlyOnceWith('extension-status-change', {
     networkPolicyChanged: true,
   });
+});
+
+it('reports a saved setting when Gateway restart fails after a native toggle receipt', async () => {
+  const requestGateway = vi.fn(async () => ({ ok: true, restartRequired: true }));
+  const restartGatewayAfterMutation = vi.fn().mockRejectedValue(new Error('Gateway did not restart'));
+  const service = new OpenClawExtensionImportService({
+    getOpenClawEngineManager: () => ({ getStatus: () => ({ phase: 'running' }) }) as OpenClawEngineManager,
+    requestGateway,
+    restartGatewayAfterMutation,
+  });
+
+  await expect(service.setEnabled('sample-plugin', false)).resolves.toEqual({
+    success: false,
+    settingSaved: true,
+    failedStage: PluginOperationStage.RESTARTING_GATEWAY,
+    error: 'Gateway did not restart',
+  });
+  expect(requestGateway).toHaveBeenCalledOnce();
+  expect(restartGatewayAfterMutation).toHaveBeenCalledOnce();
 });
 
 it.each([true, false])('hot-applies an App policy change on enable=%s through its existing network route', async enabled => {
@@ -221,8 +258,109 @@ it('does not converge the Gateway network when the Native hot toggle receipt is 
   await expect(service.setEnabled('swarm-workflow', true)).resolves.toMatchObject({
     success: false, operationUnconfirmed: true,
   });
-  expect(f.requestGateway).toHaveBeenCalledOnce();
+  expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+    'plugins.setEnabled', 'plugins.list',
+  ]);
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('verifies effective runtime state after a lost toggle response (enabled=%s)', async enabled => {
+  const f = fixture();
+  f.requestGateway
+    .mockRejectedValueOnce(Object.assign(new Error('Request timed out'), {
+      code: 'CLIENT_TIMEOUT', requestSent: true,
+    }))
+    .mockResolvedValueOnce({
+      plugins: [{ id: 'swarm-workflow', installed: true, enabled, runtime: { state: enabled ? 'active' : 'disabled' } }],
+    });
+
+  await expect(new OpenClawExtensionImportService(f.deps).setEnabled('swarm-workflow', enabled))
+    .resolves.toMatchObject({ success: true });
+  expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+    'plugins.setEnabled', 'plugins.list',
+  ]);
+  expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+  expect(f.runCommand).not.toHaveBeenCalled();
+});
+
+it('rejects matching runtime state from a superseded Gateway generation', async () => {
+  const f = fixture();
+  f.requestGateway
+    .mockResolvedValueOnce({ ok: true })
+    .mockImplementationOnce(async () => {
+      f.manager.getGatewayProcessGeneration.mockReturnValue(2);
+      return {
+        plugins: [{ id: 'swarm-workflow', installed: true, enabled: true, runtime: { state: 'active' } }],
+      };
+    });
+
+  await expect(new OpenClawExtensionImportService(f.deps).setEnabled('swarm-workflow', true))
+    .resolves.toMatchObject({ success: false, error: t('extensionToggleReceiptInvalid') });
+  expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+    'plugins.setEnabled', 'plugins.list',
+  ]);
+  expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+  expect(f.runCommand).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'lost response with retirement complete', retired: true },
+  { name: 'lost response with an instance still retiring', retired: false },
+  { name: 'explicit hot toggle restart requirement', restartRequired: true },
+])('resumes paused MCP only after confirmed disable ($name)', async ({ retired, restartRequired }) => {
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-toggle-mcp-'));
+  try {
+    const f = fixture();
+    const id = 'swarm-workflow';
+    const installedDir = path.join(stateDir, 'extensions', id);
+    fs.mkdirSync(installedDir, { recursive: true });
+    fs.writeFileSync(path.join(installedDir, 'openclaw.plugin.json'), JSON.stringify({ id }));
+    const manager = {
+      ...f.manager,
+      getStateDir: () => stateDir,
+      getConfigPath: () => path.join(stateDir, 'openclaw.json'),
+    } as unknown as OpenClawEngineManager;
+    const suspendNativeMcpData = vi.fn().mockResolvedValue(true);
+    const restoreNativeMcpData = vi.fn().mockResolvedValue(true);
+    f.requestGateway
+      .mockResolvedValueOnce({ ok: true, ...(restartRequired ? { restartRequired: true } : {}) })
+      .mockResolvedValueOnce({
+        plugins: [{ id, installed: true, enabled: false, runtime: { state: 'disabled' } }],
+      })
+      .mockResolvedValueOnce({
+        plugin: { id },
+        runtimeRetention: retired ? null : { predecessors: [{ generation: 1 }] },
+      });
+    const service = new OpenClawExtensionImportService({
+      ...f.deps,
+      getOpenClawEngineManager: () => manager,
+      runConfigMutationExclusive: operation => operation({ suspendNativeMcpData, restoreNativeMcpData }),
+    });
+
+    const result = await service.setEnabled(id, false);
+    if (restartRequired) {
+      expect(result).toEqual({
+        success: false,
+        settingSaved: true,
+        failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+        error: t('extensionHotToggleRestartRequired'),
+      });
+    } else {
+      expect(result).toMatchObject(retired
+        ? { success: true, skipNativeMcpDataSync: true }
+        : { success: false, error: t('extensionToggleReceiptInvalid'), operationUnconfirmed: true });
+    }
+    expect(suspendNativeMcpData).toHaveBeenCalledOnce();
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual(restartRequired
+      ? ['plugins.setEnabled'] : ['plugins.setEnabled', 'plugins.list', 'plugins.inspect']);
+    expect(restoreNativeMcpData).toHaveBeenCalledTimes(retired ? 1 : 0);
+    expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+    expect(f.runCommand).not.toHaveBeenCalled();
+  } finally {
+    platform.mockRestore();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 it('does not use a cold mutation when the hot-reload bridge is unavailable', async () => {
@@ -237,21 +375,28 @@ it('does not use a cold mutation when the hot-reload bridge is unavailable', asy
   expect(f.runCommand).not.toHaveBeenCalled();
 });
 
-it.each([false, true, undefined])(
-  'does not retry a transport failure with requestSent=%s',
-  async requestSent => {
+it.each([
+  { code: 'CLIENT_CLOSED', requestSent: false, message: 'extensionHotToggleUnavailable' },
+  { code: 'CLIENT_CLOSED', requestSent: true, message: 'extensionGatewayConnectionLost' },
+  { code: 'CLIENT_CLOSED', requestSent: undefined, message: 'extensionGatewayConnectionLost' },
+  { code: 'CLIENT_TIMEOUT', requestSent: true, message: 'extensionGatewayResponseTimedOut' },
+])(
+  'reports and does not retry $code with requestSent=$requestSent',
+  async ({ code, requestSent, message }) => {
     const f = fixture();
     f.requestGateway.mockRejectedValueOnce(
-      Object.assign(new Error('Gateway response lost'), { code: 'CLIENT_CLOSED', requestSent }),
+      Object.assign(new Error('Gateway response lost'), { code, requestSent }),
     );
     expect(await new OpenClawExtensionImportService(f.deps).setEnabled('agent-team', true)).toEqual(
       {
         success: false,
-        error: requestSent === false ? t('extensionHotToggleUnavailable') : 'Gateway response lost',
+        error: t(message),
         ...(requestSent !== false ? { operationUnconfirmed: true } : {}),
       },
     );
-    expect(f.requestGateway).toHaveBeenCalledOnce();
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual(
+      requestSent === false ? ['plugins.setEnabled'] : ['plugins.setEnabled', 'plugins.list'],
+    );
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
     expect(f.runCommand).not.toHaveBeenCalled();
   },
@@ -298,7 +443,12 @@ it.each(['process-generation', 'connection'])('does not continue the mutation in
     return result;
   });
   expect(await new OpenClawExtensionImportService(f.deps).setEnabled('agent-team', true))
-    .toEqual({ success: false, error: t('extensionSkillSyncFailed') });
+    .toEqual({
+      success: false,
+      settingSaved: true,
+      failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+      error: t('extensionSkillSyncFailed'),
+    });
   expect(f.requestGateway).toHaveBeenCalledOnce();
   expect(otherRequest).not.toHaveBeenCalled();
   expect(f.ordinaryRequest).not.toHaveBeenCalled();
@@ -311,6 +461,8 @@ it('reports skill-update failure without restarting or replaying plugin enableme
   f.requestGateway.mockRejectedValueOnce(new Error('Skill update failed'));
   expect(await new OpenClawExtensionImportService(f.deps).setEnabled('agent-team', true)).toEqual({
     success: false,
+    settingSaved: true,
+    failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
     error: t('extensionSkillSyncFailed'),
   });
   expect(f.requestGateway).toHaveBeenCalledTimes(2);

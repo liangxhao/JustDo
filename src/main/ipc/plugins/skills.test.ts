@@ -434,7 +434,7 @@ test('returns the authoritative same-name fallback from refreshed native discove
   expect(requestGateway).toHaveBeenNthCalledWith(
     2,
     'skills.status',
-    { agentId: 'main' },
+    { agentId: 'main', refresh: true },
     expect.any(Object),
   );
 });
@@ -482,7 +482,7 @@ test('does not restore a deleted skill from the native watcher cache before disc
   ).resolves.toMatchObject({ success: true, skills: [] });
   expect(deleteDirectory).toHaveBeenCalledExactlyOnceWith(removed.baseDir);
   expect(getStatus).toHaveBeenCalledTimes(2);
-  expect(getStatus).toHaveBeenLastCalledWith(undefined, { connectedOnly: true });
+  expect(getStatus).toHaveBeenLastCalledWith(undefined, { connectedOnly: true, refresh: true });
 });
 
 test('inventory reads use an existing connection without entering Gateway startup', async () => {
@@ -855,7 +855,9 @@ test('does not return the old switch state or admit a second mutation before nat
 
   expect(settled).not.toHaveBeenCalled();
   expect(deleteDirectory).not.toHaveBeenCalled();
-  expect(waitForEnabledStatus).toHaveBeenCalledWith(skill.skillKey, false);
+  expect(waitForEnabledStatus).toHaveBeenCalledWith(skill.skillKey, false, {
+    source: skill.source, baseDir: skill.baseDir,
+  });
   disabled = true;
   publish();
   await disabling;
@@ -970,8 +972,8 @@ test('serializes opposite toggles for the same skill until each native state is 
 
   expect(updateConfig).toHaveBeenCalledTimes(2);
   expect(waitForEnabledStatus.mock.calls).toEqual([
-    [skill.skillKey, false],
-    [skill.skillKey, true],
+    [skill.skillKey, false, { source: skill.source, baseDir: skill.baseDir }],
+    [skill.skillKey, true, { source: skill.source, baseDir: skill.baseDir }],
   ]);
 });
 
@@ -1024,15 +1026,25 @@ test('releases the mutation lane after failed confirmation without replaying the
   expect(waitForEnabledStatus).toHaveBeenCalledTimes(2);
 });
 
-test('recovers a transient confirmation read without asking for a refresh or repeating the native update', async () => {
+test.each([false, true])('reads back the exact skill without repeating the write when a response was lost (%s)', async lostResponse => {
   vi.useFakeTimers();
   const skill = createSkill('openclaw-managed');
-  const requestGateway = vi.fn(async (method: string) =>
-    method === 'skills.status' ? createStatus(skill) : { ok: true },
-  );
+  const requestGateway = vi.fn(async (method: string) => {
+    if (method === 'skills.status') return createStatus(skill);
+    if (lostResponse) throw Object.assign(new Error('Request timed out'), {
+      code: 'CLIENT_TIMEOUT', requestSent: true,
+    });
+    return { ok: true };
+  });
   const request = vi
     .fn()
     .mockRejectedValueOnce(new Error('Gateway disconnected'))
+    .mockResolvedValueOnce(createStatus({
+      ...skill,
+      source: 'openclaw-workspace',
+      baseDir: path.join(skill.baseDir, 'other'),
+      disabled: true,
+    }))
     .mockResolvedValueOnce(createStatus({ ...skill, disabled: true }));
   registerSkillHandlers({
     skillService: new OpenClawSkillService(
@@ -1054,7 +1066,29 @@ test('recovers a transient confirmation read without asking for a refresh or rep
     'skills.status',
     'skills.update',
   ]);
-  expect(request.mock.calls.map(call => call[0])).toEqual(['skills.status', 'skills.status']);
+  expect(request.mock.calls.map(call => call[0])).toEqual(['skills.status', 'skills.status', 'skills.status']);
+});
+
+test.each([
+  { gatewayCode: 'INVALID_REQUEST' },
+  { code: 'CLIENT_TIMEOUT', requestSent: false },
+])('preserves native refusal or a write that did not dispatch (%j)', async evidence => {
+  const skill = createSkill('openclaw-managed');
+  const error = Object.assign(new Error('Native update rejected'), evidence);
+  const waitForEnabledStatus = vi.fn();
+  const updateConfig = vi.fn().mockRejectedValue(error);
+  registerSkillHandlers({
+    skillService: {
+      getStatus: async () => createStatus(skill), updateConfig, waitForEnabledStatus,
+    } as unknown as OpenClawSkillService,
+    skillFileService: { deleteDirectory: vi.fn() },
+    installationService: new PluginInstallationService(),
+  });
+
+  await expect(handlers.get('skills:setEnabled')!(undefined, { id: skill.skillKey, enabled: false }))
+    .resolves.toEqual({ success: false, error: error.message, gatewayOffline: false, failedStage: 'disabling' });
+  expect(updateConfig).toHaveBeenCalledOnce();
+  expect(waitForEnabledStatus).not.toHaveBeenCalled();
 });
 
 test('keeps an enabled skill enabled when unrelated requirements are missing', async () => {

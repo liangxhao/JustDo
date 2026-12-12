@@ -19,6 +19,7 @@ const SUPPORTED_ARCHIVE_EXTENSIONS = ['.zip', '.tar', '.tar.gz', '.tgz'];
 export type LocalHookFileResult = {
   success: boolean;
   hookId?: string;
+  installPath?: string;
   error?: string;
 };
 
@@ -45,6 +46,9 @@ const readHookId = (hookDir: string): string | null => {
     return null;
   }
 };
+
+const hookPackageManifest = (source: string): string =>
+  JSON.stringify({ openclaw: { hooks: [`./${source}`] } });
 
 const isSupportedArchive = (filePath: string): boolean => {
   const lowerPath = filePath.toLowerCase();
@@ -147,6 +151,7 @@ export class OpenClawHookFiles {
           error: t('hookAlreadyInstalled', { hookId }),
         };
       }
+      const source = `source-${randomUUID()}`;
       replaceDirectoryTransactional({
         sourceDir,
         targetDir,
@@ -164,12 +169,19 @@ export class OpenClawHookFiles {
           ) {
             throw new Error(t('hookImportValidationFailed'));
           }
+          // Keep a stable package directory and give the entire module tree
+          // fresh URLs on every install, including relative imports.
+          const stagedSource = path.join(path.dirname(stagedDir), source);
+          fs.renameSync(stagedDir, stagedSource);
+          fs.mkdirSync(stagedDir);
+          fs.renameSync(stagedSource, path.join(stagedDir, source));
+          fs.writeFileSync(path.join(stagedDir, 'package.json'), hookPackageManifest(source), 'utf8');
         },
         onCleanupError: message => {
           console.warn('[OpenClawHookFiles] Failed to clean Hook transaction files:', message);
         },
       });
-      return { success: true, hookId };
+      return { success: true, hookId, installPath: path.join(targetDir, source) };
     } catch (error) {
       return {
         success: false,
@@ -188,19 +200,35 @@ export class OpenClawHookFiles {
   }
 
   stageDeleteDirectory(hookDirectory: string): StagedHookDeletion {
-    const managedRoot = path.resolve(this.managedHooksDir);
-    const targetDir = path.resolve(hookDirectory);
-    const relative = path.relative(managedRoot, targetDir);
+    let managedRoot: string;
+    let hookDir: string;
+    try {
+      managedRoot = fs.realpathSync.native(this.managedHooksDir);
+      hookDir = fs.realpathSync.native(hookDirectory);
+    } catch {
+      throw new Error('Invalid Hook directory');
+    }
+    const relative = path.relative(managedRoot, hookDir);
     if (
       !relative ||
       relative.startsWith('..') ||
-      path.isAbsolute(relative) ||
-      path.dirname(relative) !== '.'
+      path.isAbsolute(relative)
     ) {
       throw new Error('Invalid Hook directory');
     }
-    if (!fs.existsSync(path.join(targetDir, HOOK_FILE_NAME))) {
+    if (!fs.existsSync(path.join(hookDir, HOOK_FILE_NAME))) {
       throw new Error('Only custom Hooks can be deleted');
+    }
+    const parent = path.dirname(relative);
+    let targetDir = hookDir;
+    if (parent !== '.') {
+      const source = path.basename(hookDir);
+      const packageDir = path.dirname(hookDir);
+      if (path.dirname(parent) !== '.' || !/^source-[a-f0-9-]{36}$/.test(source) ||
+          fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8') !== hookPackageManifest(source)) {
+        throw new Error('Invalid Hook directory');
+      }
+      targetDir = packageDir;
     }
     const quarantineDir = path.join(
       path.dirname(managedRoot),

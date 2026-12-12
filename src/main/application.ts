@@ -345,6 +345,8 @@ import { startAppDevelopmentAssets } from './plugins/app/developmentAssets';
 import { AppPluginManager, discoverAppCandidates } from './plugins/app/manager';
 import { ensureAppPluginRuntimeReady } from './plugins/app/runtimeReadiness';
 import { appPluginStoragePaths } from './plugins/app/storage';
+import { ownedNativeMcpDataServerNames } from './plugins/data/nativeMcpData';
+import { createExtensionFileLockRecovery } from './plugins/extensions/extensionFileLocks';
 import { discoverPackageStdioMcpServers } from './plugins/mcp/extensionMcpDiscovery';
 import { managedMcpFileProvider, resolveManagedMcpFile } from './plugins/mcp/managedMcpFile';
 import { WorkspaceAppSessions } from './plugins/mcp/workspaceAppSession';
@@ -2043,8 +2045,17 @@ if (agentBridgeArgv) {
     onMarketplacePluginDeleted: (kind, runtimeId, installPath) =>
       pluginManager.forgetMarketplaceInstallation(kind, runtimeId, installPath),
   });
-  registerMarketplaceHandlers(pluginManager);
+  const fileLockRecovery = createExtensionFileLockRecovery({
+    isApplicationFrame: event =>
+      !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents &&
+      event.senderFrame === event.sender.mainFrame,
+    isProtectedProcess: pid =>
+      getOpenClawEngineManager().getGatewayProcessId() === pid ||
+      app.getAppMetrics().some(metric => metric.pid === pid),
+  });
+  registerMarketplaceHandlers(pluginManager, fileLockRecovery);
   registerExtensionHandlers({
+    fileLockRecovery,
     mutateAppPlugin: (id, enabled, operation) => getAppPlugins().mutate(id, enabled, operation),
     withExtensionPackageMutation: operation =>
       getAppPlugins().withExtensionPackageMutation(operation),
@@ -2060,6 +2071,12 @@ if (agentBridgeArgv) {
     getStore: getHookStore,
     requestGateway: <T>(method: string, params?: unknown) =>
       getCoworkEngineService().requestGateway<T>(method, params),
+    requestConnectedGateway: <T>(method: string, params?: unknown, options?: GatewayRequestOptions) => {
+      const client = getOpenClawRuntimeAdapter()?.getGatewayClient();
+      return client
+        ? client.request<T>(method, params, options)
+        : Promise.reject(new Error('Gateway not connected'));
+    },
     syncConfig: syncHookConfig,
     runConfigMutationExclusive: operation =>
       getOpenClawConfigSyncService().runConfigMutationExclusive(({ syncConfig }) =>
@@ -2120,8 +2137,10 @@ if (agentBridgeArgv) {
     getNativeMcpServerNames: strict =>
       readNativeMcpServerNames(getOpenClawEngineManager().getConfigPath(), strict),
     discoverExternalServers: async () => {
+      const manager = getOpenClawEngineManager();
+      const configPath = manager.getConfigPath();
       const extensionNames = await discoverExtensionMcpOverrideNames(
-        getOpenClawEngineManager(),
+        manager,
         new Set(
           getMcpStore()
             .listServers()
@@ -2129,9 +2148,9 @@ if (agentBridgeArgv) {
         ),
       );
       const discovered = discoverOpenClawManagedMcpServers(
-        getOpenClawEngineManager().getConfigPath(),
+        configPath,
         getMcpStore(),
-        extensionNames,
+        new Set([...extensionNames, ...ownedNativeMcpDataServerNames(configPath, manager.getStateDir())]),
       );
       if (discovered > 0) {
         console.log(`[OpenClawMcp] discovered ${discovered} externally installed server(s)`);

@@ -268,7 +268,7 @@ describe('OpenClawExtensionImportService', () => {
       );
       return { exitCode: 0, stdout: 'Installed plugin: market-extension', stderr: '' };
     });
-    const reason = 'Gateway activation response was lost';
+    const reason = t('extensionGatewayConnectionLost');
     const requestGateway = vi.fn().mockRejectedValue(
       Object.assign(new Error(reason), { code: 'CLIENT_CLOSED', requestSent: true }),
     );
@@ -375,6 +375,48 @@ describe('OpenClawExtensionImportService', () => {
       expect(result.installSourceInUse).toBe(exitCode === 0 ? undefined : true);
     },
   );
+
+  it('keeps the saved package identity when the successful install response lacks runtime state', async () => {
+    const sourceDir = path.join(fixtureRoot, 'source');
+    const stateDir = path.join(fixtureRoot, 'state');
+    const installedDir = path.join(stateDir, 'extensions', 'demo');
+    fs.mkdirSync(sourceDir);
+    fs.mkdirSync(path.dirname(installedDir), { recursive: true });
+    fs.writeFileSync(path.join(sourceDir, 'openclaw.plugin.json'), '{"id":"demo"}');
+    const requestGateway = vi.fn(async () => {
+      fs.cpSync(sourceDir, installedDir, { recursive: true });
+      return { ok: true, plugin: { id: 'demo' } };
+    });
+    const runCommand = vi.fn();
+    const service = createConnectedCatalogService({
+      getOpenClawEngineManager: () => ({
+        getBaseDir: () => stateDir,
+        getStateDir: () => stateDir,
+        getConfigPath: () => path.join(stateDir, 'openclaw.json'),
+        buildCliEnvironment: async () => ({
+          env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: stateDir },
+          runtimeRoot: fixtureRoot,
+          openclawEntry: path.join(fixtureRoot, 'openclaw.mjs'),
+        }),
+      }) as OpenClawEngineManager,
+      requestGateway,
+      runCommand,
+    });
+
+    await expect(service.importPath(sourceDir, undefined, {
+      applyPackageMutation: (_target, operation) => operation(ExtensionPackageLifecycleMode.HOT),
+    })).resolves.toMatchObject({
+      success: false,
+      extensionId: 'demo',
+      installPath: installedDir,
+      installationCommitted: true,
+      operationUnconfirmed: true,
+      operationFailedStage: PluginOperationStage.CONFIRMING,
+      error: t('extensionInstallReceiptIncomplete'),
+    });
+    expect(requestGateway).toHaveBeenCalledOnce();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
 
   it.each(['failure', 'timeout', 'throw', 'advisory-owner'])(
     'reports temporary source ownership after %s without assuming the native install stopped',
@@ -1256,7 +1298,7 @@ describe('OpenClawExtensionImportService', () => {
       pluginId: 'agent-team',
       enabled: true,
     }, { timeoutMs: 90_000 });
-    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {});
+    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {}, { timeoutMs: 90_000 });
     expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
     expect(runCommand.mock.invocationCallOrder[0]).toBeLessThan(
       requestGateway.mock.invocationCallOrder[1],
@@ -1279,6 +1321,8 @@ describe('OpenClawExtensionImportService', () => {
 
     await expect(service.setEnabled('agent-team', true)).resolves.toEqual({
       success: false,
+      settingSaved: true,
+      failedStage: PluginOperationStage.RESTARTING_GATEWAY,
       error: 'Skill publication restart failed',
     });
     await expect(service.setEnabled('agent-team', true)).resolves.toEqual({ success: true });
@@ -1314,7 +1358,7 @@ describe('OpenClawExtensionImportService', () => {
       expect(requestGateway).toHaveBeenNthCalledWith(1, 'plugins.uninstall', {
         pluginId: 'sample-extension',
       }, { timeoutMs: 600_000 });
-      expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {});
+      expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {}, { timeoutMs: 90_000 });
       if (restartRequired) {
         expect(restartGatewayAfterMutation).toHaveBeenCalledExactlyOnceWith('extension-delete');
       } else {
@@ -1323,11 +1367,13 @@ describe('OpenClawExtensionImportService', () => {
     },
   );
 
-  it('preserves necessary uninstall recovery when hot refresh fails', async () => {
+  it('retains a confirmed uninstall without restarting after a sent refresh timeout', async () => {
     const requestGateway = vi
       .fn()
       .mockResolvedValueOnce({ ok: true, restartRequired: true })
-      .mockRejectedValueOnce(new Error('Hot refresh unavailable'));
+      .mockRejectedValueOnce(Object.assign(new Error('Hot refresh reply timed out'), {
+        code: 'CLIENT_TIMEOUT', requestSent: true,
+      }));
     const restartGatewayAfterMutation = vi.fn().mockResolvedValue({ phase: 'running' });
     const service = new OpenClawExtensionImportService({
       getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
@@ -1340,9 +1386,13 @@ describe('OpenClawExtensionImportService', () => {
       restartGatewayAfterMutation,
     });
 
-    await expect(service.delete('sample-extension')).resolves.toEqual({ success: true });
+    await expect(service.delete('sample-extension')).resolves.toMatchObject({
+      success: true,
+      refreshWarning: true,
+      error: expect.stringContaining('Hot refresh reply timed out'),
+    });
     expect(requestGateway).toHaveBeenCalledTimes(2);
-    expect(restartGatewayAfterMutation).toHaveBeenCalledExactlyOnceWith('extension-delete');
+    expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
   });
 
   it('uses Gateway mutations and restarts only when OpenClaw requests it', async () => {
@@ -1375,7 +1425,7 @@ describe('OpenClawExtensionImportService', () => {
     }, { timeoutMs: 600_000 });
   });
 
-  it('reports a Gateway uninstall file lock without stopping the Gateway or retrying destructive commands', async () => {
+  it.each([false, true])('keeps the rejected uninstall directory during confirmation (directory replaced: %s)', async replaceDirectory => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const stateDir = path.join(fixtureRoot, 'state');
     const installedDir = path.join(stateDir, 'extensions', 'locked-extension');
@@ -1384,6 +1434,7 @@ describe('OpenClawExtensionImportService', () => {
       path.join(installedDir, 'openclaw.plugin.json'),
       JSON.stringify({ id: 'locked-extension' }),
     );
+    const original = fs.lstatSync(installedDir, { bigint: true });
     let phase = 'running';
     const stop = vi.fn(async () => {
       phase = 'ready';
@@ -1405,12 +1456,21 @@ describe('OpenClawExtensionImportService', () => {
     } as unknown as OpenClawEngineManager;
     const requestGateway = vi
       .fn()
-      .mockRejectedValueOnce({
-        code: 'UNAVAILABLE',
-        message: `Failed to remove plugin directory ${installedDir}; the plugin remains disabled and tracked so uninstall can be retried.`,
-      })
-      .mockResolvedValueOnce({
-        plugins: [{ id: 'locked-extension', installed: true }],
+      .mockRejectedValueOnce(Object.assign(
+        new Error([
+          `Failed to remove plugin directory ${installedDir}; the plugin remains disabled and tracked so uninstall can be retried.`,
+          'An earlier runtime change from this operation was applied in Gateway generation 12.',
+        ].join('\n')),
+        { code: 'UNAVAILABLE', gatewayCode: 'UNAVAILABLE' },
+      ))
+      .mockImplementationOnce(async () => {
+        if (replaceDirectory) {
+          const manifest = fs.readFileSync(path.join(installedDir, 'openclaw.plugin.json'));
+          fs.renameSync(installedDir, `${installedDir}-original`);
+          fs.mkdirSync(installedDir);
+          fs.writeFileSync(path.join(installedDir, 'openclaw.plugin.json'), manifest);
+        }
+        return { plugins: [{ id: 'locked-extension', installed: true }] };
       });
     const runCommand = vi.fn();
     const service = new OpenClawExtensionImportService({
@@ -1433,17 +1493,79 @@ describe('OpenClawExtensionImportService', () => {
       }),
     });
 
-    await expect(service.delete('locked-extension')).resolves.toMatchObject({ success: false });
+    const result = await service.delete('locked-extension');
+    expect(result).toMatchObject({ success: false });
+    expect(result.fileLockTarget).toMatchObject({ directory: installedDir, device: original.dev, inode: original.ino });
+    if (replaceDirectory) expect(fs.lstatSync(installedDir, { bigint: true }).ino).not.toBe(original.ino);
     expect(requestGateway).toHaveBeenNthCalledWith(1, 'plugins.uninstall', {
       pluginId: 'locked-extension',
     }, { timeoutMs: 600_000 });
-    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 5000 });
+    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: expect.any(Number) });
     expect(runCommand).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(phase).toBe('running');
     expect(fs.existsSync(path.join(installedDir, 'openclaw.plugin.json'))).toBe(true);
   });
+
+  it.each(['removed', 'still locked', 'unknown', 'replaced'] as const)(
+    'continues only a tracked Windows uninstall for the original directory (%s)',
+    async outcome => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const installedDir = path.join(fixtureRoot, 'extensions', 'locked-extension');
+      fs.mkdirSync(installedDir, { recursive: true });
+      const manifest = '{"id":"locked-extension"}';
+      fs.writeFileSync(path.join(installedDir, 'openclaw.plugin.json'), manifest);
+      const refusal = Object.assign(
+        new Error(`Failed to remove plugin directory ${installedDir}; the plugin remains disabled and tracked so uninstall can be retried.`),
+        { gatewayCode: 'UNAVAILABLE' },
+      );
+      const uninstall = vi.fn().mockRejectedValueOnce(refusal).mockImplementation(async () => {
+        if (outcome === 'unknown') {
+          throw Object.assign(new Error('gateway request timeout for plugins.uninstall'), {
+            code: 'CLIENT_TIMEOUT', requestSent: true,
+          });
+        }
+        if (outcome === 'still locked') throw refusal;
+        fs.rmSync(installedDir, { recursive: true });
+        return { ok: true, restartRequired: false };
+      });
+      const requestGateway = vi.fn().mockImplementation(async (method: string) => {
+        if (method === 'plugins.uninstall') return await uninstall();
+        if (method === 'plugins.list' && (outcome !== 'unknown' || uninstall.mock.calls.length === 1)) {
+          return { plugins: [{ id: 'locked-extension', installed: true }] };
+        }
+        return {};
+      });
+      const releaseFileLocks = vi.fn(async () => {
+        if (outcome === 'replaced') {
+          fs.renameSync(installedDir, `${installedDir}-original`);
+          fs.mkdirSync(installedDir);
+          fs.writeFileSync(path.join(installedDir, 'openclaw.plugin.json'), manifest);
+        }
+        return true;
+      });
+      const runCommand = vi.fn();
+      const service = createConnectedCatalogService({
+        getOpenClawEngineManager: () => ({
+          getStateDir: () => fixtureRoot,
+          getBaseDir: () => fixtureRoot,
+          getConfigPath: () => path.join(fixtureRoot, 'openclaw.json'),
+        }) as OpenClawEngineManager,
+        requestGateway,
+        runCommand,
+      });
+
+      const result = await service.delete('locked-extension', undefined, undefined, { releaseFileLocks });
+
+      expect(result.success).toBe(outcome === 'removed');
+      expect(Boolean(result.operationUnconfirmed)).toBe(outcome === 'unknown');
+      expect(uninstall).toHaveBeenCalledTimes(outcome === 'replaced' ? 1 : 2);
+      expect(releaseFileLocks).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ directory: installedDir }));
+      expect(runCommand).not.toHaveBeenCalled();
+      expect(fs.existsSync(installedDir)).toBe(outcome !== 'removed');
+    },
+  );
 
   it.each([
     Object.assign(new Error('gateway request timeout for plugins.uninstall'), {
@@ -1493,7 +1615,7 @@ describe('OpenClawExtensionImportService', () => {
       success: false,
       operationUnconfirmed: true,
     });
-    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 5000 });
+    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: expect.any(Number) });
     expect(manager.buildCliEnvironment).not.toHaveBeenCalled();
     expect(runCommand).not.toHaveBeenCalled();
     expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
@@ -1535,7 +1657,7 @@ describe('OpenClawExtensionImportService', () => {
       await expect(service.delete('pending-extension')).resolves.toMatchObject({
         success: readable,
       });
-      expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 5000 });
+      expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: expect.any(Number) });
       expect(runCommand).not.toHaveBeenCalled();
       expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
     },
@@ -1618,7 +1740,7 @@ describe('OpenClawExtensionImportService', () => {
       });
 
       await expect(service.delete('removed-extension')).resolves.toEqual({ success: true });
-      expect(requestGateway).toHaveBeenLastCalledWith('plugins.refresh', {});
+      expect(requestGateway).toHaveBeenLastCalledWith('plugins.refresh', {}, { timeoutMs: 90_000 });
       expect(restartGateway).not.toHaveBeenCalled();
     },
   );
@@ -1712,8 +1834,8 @@ describe('OpenClawExtensionImportService', () => {
     });
 
     await expect(service.delete('removed-extension')).resolves.toEqual({ success: true });
-    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 5000 });
-    expect(requestGateway).toHaveBeenLastCalledWith('plugins.refresh', {});
+    expect(requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: expect.any(Number) });
+    expect(requestGateway).toHaveBeenLastCalledWith('plugins.refresh', {}, { timeoutMs: 90_000 });
     expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
     expect(runCommand).not.toHaveBeenCalled();
   });
@@ -1779,6 +1901,7 @@ describe('OpenClawExtensionImportService', () => {
           { pluginId: extensionId, enabled: true, acknowledgeCapabilities: { reviewToken } },
           { timeoutMs: 90_000 },
         ]] : []),
+        ...(outcome === 'incomplete reply' ? [['plugins.list', {}, { timeoutMs: 2000 }]] : []),
       ]);
       if (outcome === 'changed again') expect(result.error).toBe('The capability declaration changed again');
       if (outcome === 'incomplete reply') expect(result.operationUnconfirmed).toBe(true);
@@ -2006,7 +2129,7 @@ describe('OpenClawExtensionImportService', () => {
 
     await expect(service.setEnabled('response-lost-extension', true)).resolves.toEqual({
       success: false,
-      error: 'Gateway response was lost',
+      error: t('extensionGatewayConnectionLost'),
       operationUnconfirmed: true,
     });
     expect(runCommand).not.toHaveBeenCalled();
@@ -2363,7 +2486,7 @@ describe('OpenClawExtensionImportService', () => {
 
           await expect(pending).resolves.toEqual({
             success: false,
-            error: unknown.message,
+            error: t(code === 'CLIENT_TIMEOUT' ? 'extensionGatewayResponseTimedOut' : 'extensionGatewayConnectionLost'),
             operationUnconfirmed: true,
           });
           expect(requestGateway).toHaveBeenCalledTimes(2);
@@ -2629,7 +2752,7 @@ describe('OpenClawExtensionImportService', () => {
       } else {
         expect(requestGateway).toHaveBeenCalledWith('plugins.reload', {
           plugins: [{ pluginId: 'hot-extension' }],
-        });
+        }, { timeoutMs: 90_000 });
       }
       expect(restartGateway).toHaveBeenCalledTimes(reloadAccepted ? 0 : 1);
     },
@@ -3115,48 +3238,58 @@ describe('OpenClawExtensionImportService', () => {
     expect(phase).toBe('running');
   });
 
-  it('reports an external owner before deleting any extension files', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    const stateDir = path.join(fixtureRoot, 'state');
-    const installedDir = path.join(stateDir, 'extensions', 'locked-extension');
-    const manifestPath = path.join(installedDir, 'openclaw.plugin.json');
-    fs.mkdirSync(installedDir, { recursive: true });
-    fs.writeFileSync(
-      manifestPath,
-      JSON.stringify({ id: 'locked-extension', name: 'Locked Extension' }),
-    );
-    const manager = {
-      getStateDir: vi.fn(() => stateDir),
-      getBaseDir: vi.fn(() => path.join(fixtureRoot, 'openclaw-home')),
-      getConfigPath: vi.fn(() => path.join(stateDir, 'openclaw.json')),
-      getStatus: vi.fn(() => ({ phase: 'running' })),
-      getGatewayProcessId: vi.fn(() => 4242),
-      buildCliEnvironment: vi.fn(),
-      stopGateway: vi.fn(),
-      startGateway: vi.fn(),
-      restartGateway: vi.fn(),
-    } as unknown as OpenClawEngineManager;
-    const runCommand = vi.fn();
-    const service = new OpenClawExtensionImportService({
-      getNativeSkillIds: id => (id === 'agent-team' ? ['agent-team'] : []),
-      getOpenClawEngineManager: () => manager,
-      runCommand,
-      directoryOperations: new ManagedDirectoryOperationCoordinator({
-        findLockingProcesses: vi.fn(async () => ({
-          available: true,
-          processes: [{ name: 'Typora', pid: 38412 }],
-        })),
-      }),
-    });
+  it.each(['unconfirmed release', 'released', 'new holder'] as const)(
+    'rechecks the original CLI uninstall preflight only after releasing its lock (%s)',
+    async outcome => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const installedDir = path.join(fixtureRoot, 'extensions', 'locked-extension');
+      fs.mkdirSync(installedDir, { recursive: true });
+      const manifestPath = path.join(installedDir, 'openclaw.plugin.json');
+      fs.writeFileSync(manifestPath, '{"id":"locked-extension"}');
+      const manager = {
+        getStateDir: () => fixtureRoot,
+        getBaseDir: () => fixtureRoot,
+        getConfigPath: () => path.join(fixtureRoot, 'openclaw.json'),
+        getStatus: () => ({ phase: 'ready' }),
+        buildCliEnvironment: vi.fn().mockResolvedValue({
+          env: { JUSTDO_ELECTRON_PATH: process.execPath, OPENCLAW_STATE_DIR: fixtureRoot },
+          runtimeRoot: fixtureRoot,
+          openclawEntry: path.join(fixtureRoot, 'openclaw.mjs'),
+        }),
+      } as unknown as OpenClawEngineManager;
+      const firstOwner = { name: 'python', pid: 38412 };
+      const nextOwner = { name: 'editor', pid: 48251 };
+      const findLockingProcesses = vi.fn()
+        .mockResolvedValueOnce({ available: true, processes: [firstOwner] })
+        .mockResolvedValue({ available: true, processes: outcome === 'new holder' ? [nextOwner] : [] });
+      const releaseFileLocks = vi.fn().mockResolvedValue(outcome !== 'unconfirmed release');
+      const runCommand = vi.fn(async () => {
+        fs.rmSync(installedDir, { recursive: true });
+        return { exitCode: 0, stdout: '', stderr: '' };
+      });
+      const service = new OpenClawExtensionImportService({
+        getOpenClawEngineManager: () => manager,
+        runCommand,
+        directoryOperations: new ManagedDirectoryOperationCoordinator({ findLockingProcesses }),
+      });
 
-    const result = await service.delete('locked-extension');
+      const result = await service.delete('locked-extension', undefined, undefined, { releaseFileLocks });
 
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('Typora (PID 38412)');
-    expect(runCommand).not.toHaveBeenCalled();
-    expect(fs.readFileSync(manifestPath, 'utf8')).toContain('locked-extension');
-    expect(fs.readdirSync(installedDir)).toEqual(['openclaw.plugin.json']);
-  });
+      expect(releaseFileLocks).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        directory: installedDir, processes: [firstOwner],
+      }));
+      expect(findLockingProcesses).toHaveBeenCalledTimes(outcome === 'unconfirmed release' ? 1 : 2);
+      expect(result.success).toBe(outcome === 'released');
+      expect(runCommand).toHaveBeenCalledTimes(outcome === 'released' ? 1 : 0);
+      expect(fs.existsSync(manifestPath)).toBe(outcome !== 'released');
+      if (outcome === 'released') {
+        expect(runCommand.mock.invocationCallOrder[0]).toBeGreaterThan(findLockingProcesses.mock.invocationCallOrder[1]);
+      } else {
+        expect(result.error).toBe(t('extensionDirectoryInUse'));
+        expect(result.fileLockTarget?.processes).toEqual([outcome === 'new holder' ? nextOwner : firstOwner]);
+      }
+    },
+  );
 
   it('diagnoses a CLI permission error without an error code as a directory lock', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -3247,7 +3380,7 @@ describe('OpenClawExtensionImportService', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('Typora (PID 38412)');
     expect(result.error).toContain(nativeError);
-    expect(findLockingProcesses).toHaveBeenCalledWith(installedDir);
+    expect(findLockingProcesses).toHaveBeenCalledWith(installedDir, { includeProcessIdentity: true });
     expect(findLockingProcesses.mock.invocationCallOrder[0])
       .toBeGreaterThan(runCommand.mock.invocationCallOrder[0]);
     expect(runCommand).toHaveBeenCalledOnce();
@@ -3383,9 +3516,9 @@ describe('OpenClawExtensionImportService', () => {
       expect(restartGateway).toHaveBeenCalledTimes(restartRequired ? 2 : 0);
       expect(requestGateway.mock.calls.filter(([method]) => method !== 'plugins.list')).toEqual([
         ['secrets.reload', {}],
-        ['plugins.reload', { plugins: [{ pluginId: 'typesafe' }] }],
+        ['plugins.reload', { plugins: [{ pluginId: 'typesafe' }] }, { timeoutMs: 90_000 }],
         ['secrets.reload', {}],
-        ['plugins.reload', { plugins: [{ pluginId: 'typesafe' }] }],
+        ['plugins.reload', { plugins: [{ pluginId: 'typesafe' }] }, { timeoutMs: 90_000 }],
       ]);
       expect(manager.waitForGatewayConfigReload).not.toHaveBeenCalled();
       expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual(saved);
@@ -3413,6 +3546,46 @@ describe('OpenClawExtensionImportService', () => {
       ).resolves.toMatchObject({ success: false });
     },
   );
+
+  it('keeps a saved credential when its connected Gateway retires during reload', async () => {
+    const state = path.join(fixtureRoot, 'state');
+    const plugin = path.join(fixtureRoot, 'runtime', 'dist', 'extensions', 'typesafe');
+    const configPath = path.join(state, 'openclaw.json');
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.mkdirSync(state);
+    fs.copyFileSync('plugins/extensions/typesafe/openclaw.plugin.json', path.join(plugin, 'openclaw.plugin.json'));
+    fs.writeFileSync(configPath, '{}');
+    let lifecycle = 1;
+    const manager = {
+      getStateDir: () => state,
+      getBaseDir: () => fixtureRoot,
+      getRuntimeRoot: () => path.join(fixtureRoot, 'runtime'),
+      getConfigPath: () => configPath,
+      getStatus: () => ({ phase: 'running' }),
+      getGatewayProcessId: () => 123,
+      getGatewayProcessGeneration: () => 1,
+      getGatewayLifecycleGeneration: () => lifecycle,
+    } as unknown as OpenClawEngineManager;
+    const connectedRequest = vi.fn(async () => { lifecycle++; return { ok: true }; });
+    const gateway = { request: connectedRequest } as unknown as ReturnType<NonNullable<ExtensionServiceDeps['getConnectedGatewayClient']>>;
+    const requestGateway = vi.fn();
+    const restartGatewayAfterMutation = vi.fn();
+    const service = new OpenClawExtensionImportService({
+      getOpenClawEngineManager: () => manager,
+      getConnectedGatewayClient: () => gateway,
+      requestGateway,
+      restartGatewayAfterMutation,
+    });
+
+    await expect(service.updateConfiguration('typesafe', { apiKey: 'synthetic-key' })).resolves.toEqual({
+      success: false, error: t('extensionRuntimeApplicationUnconfirmed'),
+    });
+
+    expect(connectedRequest).toHaveBeenCalledExactlyOnceWith('secrets.reload', {});
+    expect(requestGateway).not.toHaveBeenCalled();
+    expect(restartGatewayAfterMutation).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(state, 'extension-secrets.json'))).toBe(true);
+  });
 
   it.each(['config-write', 'restart-throws', 'restart-error'])(
     'retries the same rotated credential after %s fails',

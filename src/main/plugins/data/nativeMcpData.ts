@@ -11,19 +11,35 @@ export interface NativeMcpDataBinding {
   pluginId: string;
   servers: Record<string, Record<string, unknown>>;
 }
+export type NativeMcpDataDeclaration = { pluginId: string; names: readonly string[] };
 export type PackageStdioMcpServer = { name: string; owner: string };
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const declaration = { directory: 'managed-v1' } as const;
 const preparations = new Map<string, Promise<string>>();
 type Entry = { owner: string; name: string; hash: string } &
-  ({ kind: 'server' | 'config'; dataId: string } | { kind: 'suspension' });
+  ({ kind: 'server' | 'config' | 'disabled'; dataId: string } | { kind: 'suspension' });
 type Receipt = { version: 1; stateDirectory: string; configPath: string; entries: Entry[] };
 const receiptPath = (configPath: string) => `${configPath}.plugin-data.json`;
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) : record(value)
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(canonical(value)) ?? 'undefined').digest('hex');
+function matchesServerReceipt(entry: Entry, server: unknown, hash = digest(server)): boolean {
+  if (entry.hash === hash) return true;
+  if (entry.kind !== 'server' || !record(server) || typeof server.command !== 'string') return false;
+  const { enabled, ...definition } = server;
+  if (enabled !== undefined && typeof enabled !== 'boolean') return false;
+  // The independent native MCP switch owns only enabled. All launch fields
+  // and temporary suspension markers retain their exact receipt identity.
+  if (enabled === undefined) {
+    return digest({ ...definition, enabled: true }) === entry.hash ||
+      digest({ ...definition, enabled: false }) === entry.hash;
+  }
+  return digest(definition) === entry.hash || digest({ ...definition, enabled: !enabled }) === entry.hash;
+}
 const suspendedServer = { enabled: false } as const;
+const ownedServerKey = (owner: string, dataId: string, name: string): string =>
+  JSON.stringify([owner, dataId, name]);
 type SuspensionMarker = { enabled: false; suspensionId?: string };
 function isSuspensionMarker(value: unknown): value is SuspensionMarker {
   return record(value) && value.enabled === false && (Object.keys(value).length === 1 ||
@@ -73,7 +89,7 @@ function readReceipt(configPath: string, stateDirectory: string): Receipt | unde
       raw.version !== 1 || !Array.isArray(raw.entries) || raw.entries.length > 4096 ||
       typeof raw.stateDirectory !== 'string' || typeof raw.configPath !== 'string' || raw.entries.some(entry =>
         !record(entry) ||
-        !['server', 'config', 'suspension'].includes(String(entry.kind)) || typeof entry.owner !== 'string' ||
+        !['server', 'config', 'suspension', 'disabled'].includes(String(entry.kind)) || typeof entry.owner !== 'string' ||
         typeof entry.name !== 'string' ||
         (entry.kind === 'suspension' ? entry.dataId !== undefined : typeof entry.dataId !== 'string') ||
         typeof entry.hash !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.hash)))
@@ -133,7 +149,7 @@ export function ownedNativeMcpDataServerNames(configPath: string, stateDirectory
   const config: unknown = JSON5.parse(fs.readFileSync(configPath, 'utf8'));
   const servers = record(config) && record(config.mcp) && record(config.mcp.servers) ? config.mcp.servers : {};
   return new Set(receipt.entries.filter(entry => entry.kind !== 'config' &&
-    Object.hasOwn(servers, entry.name) && digest(servers[entry.name]) === entry.hash).map(entry => entry.name));
+    Object.hasOwn(servers, entry.name) && matchesServerReceipt(entry, servers[entry.name])).map(entry => entry.name));
 }
 
 /** Resolve only the active managed configuration projected for this server. */
@@ -149,10 +165,11 @@ export function resolveActiveNativeMcpData(configPath: string, stateDirectory: s
     throw new Error('Managed App data is unavailable');
   const serverHash = digest(server);
   const entries = receipt.entries.filter(entry =>
-    entry.kind === 'server' && entry.name === serverName && entry.hash === serverHash);
-  if (entries.length !== 1) throw new Error('Managed App data is unavailable');
-  const entry = entries[0];
-  if (entry.kind !== 'server') throw new Error('Managed App data is unavailable');
+    entry.kind === 'server' && entry.name === serverName && matchesServerReceipt(entry, server, serverHash));
+  const [entry] = entries;
+  if (entry?.kind !== 'server' || !entries.every(candidate => candidate.kind === 'server' &&
+    candidate.owner === entry.owner && candidate.dataId === entry.dataId))
+    throw new Error('Managed App data is unavailable');
   const plugin = record(plugins.entries) && Object.hasOwn(plugins.entries, entry.owner)
     ? plugins.entries[entry.owner] : undefined;
   const directory = nativeMcpDataDirectory(stateDirectory, entry.owner);
@@ -176,16 +193,17 @@ export function suspendNativeMcpDataServers(
   const servers: Record<string, unknown> = Object.assign(Object.create(null), record(mcp.servers) ? mcp.servers : {});
   const owned = new Map<string, Entry>();
   for (const entry of previous?.entries ?? []) {
-    if (entry.kind === 'config' || (options.packageOnly && entry.kind === 'server') ||
+    if (entry.kind === 'config' || entry.kind === 'disabled' || (options.packageOnly && entry.kind === 'server') ||
         !pluginIds.has(entry.owner) || userServerNames.has(entry.name) ||
-        !Object.hasOwn(servers, entry.name) || digest(servers[entry.name]) !== entry.hash) continue;
+        !Object.hasOwn(servers, entry.name) || !matchesServerReceipt(entry, servers[entry.name])) continue;
     if (!owned.has(entry.name)) owned.set(entry.name, entry);
   }
   const entries = (previous?.entries ?? []).filter(entry => entry.kind !== 'server' || !owned.has(entry.name));
   for (const entry of owned.values()) {
     if (entry.kind !== 'server') continue;
     entries.push(entry);
-    if (isSuspensionMarker(servers[entry.name])) continue;
+    const server = servers[entry.name];
+    if (record(server) && server.enabled === false) continue;
     const marker = options.packageSuspensionId === undefined ? suspendedServer :
       { ...suspendedServer, suspensionId: options.packageSuspensionId };
     servers[entry.name] = marker;
@@ -210,7 +228,12 @@ export function suspendNativeMcpDataServers(
 export function projectNativeMcpData(
   config: Record<string, unknown>, bindings: readonly NativeMcpDataBinding[], stateDirectory: string,
   configPath: string, userServerNames: ReadonlySet<string> = new Set(),
-  options: { restoreOwners?: ReadonlySet<string>; packageSuspensionId?: string; retirePackageSuspensions?: boolean } = {},
+  options: {
+    restoreOwners?: ReadonlySet<string>;
+    packageSuspensionId?: string;
+    retirePackageSuspensions?: boolean;
+    declarations?: readonly NativeMcpDataDeclaration[];
+  } = {},
 ): string | undefined {
   const previous = readReceipt(configPath, stateDirectory);
   if (!bindings.length && !previous) return;
@@ -219,6 +242,7 @@ export function projectNativeMcpData(
   const mcp = record(config.mcp) ? config.mcp : {};
   const servers: Record<string, unknown> = Object.assign(Object.create(null), record(mcp.servers) ? mcp.servers : {});
   const retained: Entry[] = [];
+  const disabledServers = new Map<string, Extract<Entry, { dataId: string }>>();
   const suspended = new Map<string, { entry: Extract<Entry, { dataId: string }>; marker: SuspensionMarker }>();
   const packageSuspensions: Entry[] = [];
   for (const entry of previous?.entries ?? []) {
@@ -233,8 +257,15 @@ export function projectNativeMcpData(
           packageSuspensions.push(entry);
         }
       }
+    } else if (entry.kind === 'disabled') {
+      if (!userServerNames.has(entry.name) && Object.hasOwn(servers, entry.name) &&
+          digest(servers[entry.name]) === entry.hash) {
+        retained.push(entry);
+        disabledServers.set(ownedServerKey(entry.owner, entry.dataId, entry.name), entry);
+        delete servers[entry.name];
+      }
     } else if (entry.kind === 'server') {
-      if (!userServerNames.has(entry.name) && Object.hasOwn(servers, entry.name) && digest(servers[entry.name]) === entry.hash) {
+      if (!userServerNames.has(entry.name) && Object.hasOwn(servers, entry.name) && matchesServerReceipt(entry, servers[entry.name])) {
         retained.push(entry);
         const marker = servers[entry.name];
         if (isSuspensionMarker(marker)) {
@@ -243,6 +274,8 @@ export function projectNativeMcpData(
               marker.suspensionId !== options.packageSuspensionId) continue;
           if (!options.retirePackageSuspensions || marker.suspensionId === undefined)
             suspended.set(entry.name, { entry, marker });
+        } else if (record(marker) && marker.enabled === false) {
+          disabledServers.set(ownedServerKey(entry.owner, entry.dataId, entry.name), entry);
         }
         delete servers[entry.name];
       }
@@ -277,10 +310,22 @@ export function projectNativeMcpData(
         next.entries.push(suspension.entry);
         continue;
       }
-      const server = { ...definition, env: { ...(record(definition.env) ? definition.env : {}), PLUGIN_DATA: directory } };
+      const server = {
+        ...definition,
+        ...(disabledServers.has(ownedServerKey(binding.pluginId, dataId, name)) ? { enabled: false } : {}),
+        env: { ...(record(definition.env) ? definition.env : {}), PLUGIN_DATA: directory },
+      };
       servers[name] = server;
       next.entries.push({ kind: 'server', owner: binding.pluginId, name, dataId, hash: digest(server) });
     }
+  }
+  // An inactive provider may still be installed. Preserve its user's switch as
+  // a native disable-only override until its matching launch definition returns.
+  for (const entry of disabledServers.values()) {
+    if (Object.hasOwn(servers, entry.name) || !options.declarations?.some(declaration =>
+      declaration.pluginId === entry.owner && declaration.names.includes(entry.name))) continue;
+    servers[entry.name] = suspendedServer;
+    next.entries.push({ ...entry, kind: 'disabled', hash: digest(suspendedServer) });
   }
   config.plugins = { ...plugins, entries };
   config.mcp = { ...mcp, servers };

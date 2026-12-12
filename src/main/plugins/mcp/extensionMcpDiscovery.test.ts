@@ -8,6 +8,7 @@ import {
   discoverExtensionMcpOverrideNames,
   discoverExtensionMcpServers,
   parseExtensionMcpInventory,
+  readNativeMcpServerNames,
 } from './extensionMcpDiscovery';
 
 it('does not prepare or inspect the native runtime when there are no extension overrides to retain', async () => {
@@ -27,6 +28,8 @@ it('does not prepare or inspect the native runtime when there are no extension o
       new Set(),
     );
     expect(discover).not.toHaveBeenCalled();
+    fs.writeFileSync(configPath, '{ /* authored configuration */ mcp: { servers: { user: { command: \'node\', }, }, }, }');
+    expect(readNativeMcpServerNames(configPath, true)).toEqual(new Set(['user']));
     fs.writeFileSync(configPath, '{ damaged JSON');
     expect(await discoverExtensionMcpOverrideNames(manager, new Set(), discover)).toEqual(
       new Set(),

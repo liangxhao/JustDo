@@ -17,6 +17,9 @@ const mutationFailureFixture = async () => {
     setEnabled: vi.fn(),
     syncConfig: vi.fn(),
     setExtensionEnabled: vi.fn(),
+    listExtensionServers: vi.fn(),
+    commitImport: vi.fn(),
+    readImportResult: vi.fn(),
   };
   Object.defineProperty(window, 'electron', {
     configurable: true,
@@ -26,6 +29,39 @@ const mutationFailureFixture = async () => {
   const { getPluginOperationOwner } = await import('../shared/pluginOperationService');
   return { service: mcpService, api, owner: getPluginOperationOwner() };
 };
+
+test.each([
+  { recorded: true, readable: true, error: undefined },
+  { recorded: false, readable: true, error: 'import-connection-lost' },
+  { recorded: false, readable: false, error: 'import-store-read-failed' },
+])('reads the import receipt and local inventory after a lost response ($recorded, $readable)', async ({
+  recorded,
+  readable,
+  error,
+}) => {
+  const { service, api } = await mutationFailureFixture();
+  const server = {
+    id: 'imported', name: 'Imported MCP', enabled: false, transportType: 'stdio', command: 'node',
+  } as const;
+  const input = { token: 'preview-token', selection: [{ index: 0 }] };
+  const saved = { success: true, value: { imported: [{ id: server.id, name: server.name }], skipped: 0 } };
+  api.commitImport.mockRejectedValue(new Error('IPC response lost'));
+  api.readImportResult.mockResolvedValue({
+    success: true,
+    value: { result: recorded ? saved : undefined, servers: readable ? [server] : undefined },
+  });
+
+  await expect(service.commitImport(input)).resolves.toEqual(
+    recorded ? saved : { success: false, code: error },
+  );
+
+  expect(api.readImportResult).toHaveBeenCalledExactlyOnceWith({
+    token: input.token, requestId: api.commitImport.mock.calls[0][1].requestId,
+  });
+  expect(api.commitImport).toHaveBeenCalledOnce();
+  expect(api.list).not.toHaveBeenCalled();
+  expect(service.getServers()).toEqual(readable ? [server] : []);
+});
 
 test.each(['create', 'update', 'delete', 'setEnabled', 'syncConfig'] as const)(
   'delivers one %s failure and its native phase outside a mounted MCP page',
@@ -64,7 +100,6 @@ test.each(['create', 'update', 'delete', 'setEnabled', 'syncConfig'] as const)(
 
 test('keeps confirmed MCP inventory when a completed mutation cannot refresh its list', async () => {
   const { service, api, owner } = await mutationFailureFixture();
-  const { isPluginOperationNotice } = await import('../shared/pluginOperationService');
   const server = {
     id: 'example',
     name: 'Example MCP',
@@ -84,25 +119,29 @@ test('keeps confirmed MCP inventory when a completed mutation cannot refresh its
     expect.objectContaining({
       state: 'refresh_failed',
       failedStage: PluginOperationStage.REFRESHING_INVENTORY,
+      inventoryRefreshOnly: true,
     }),
   ]);
-  expect(isPluginOperationNotice(reports[0])).toBe(true);
 });
 
-test('preserves an explicit unknown extension MCP result rather than claiming its write failed', async () => {
+test('reports an extension MCP timeout with its actual cause and refreshes the inventory', async () => {
   const { service, api, owner } = await mutationFailureFixture();
   api.setExtensionEnabled.mockResolvedValue({
     success: false,
-    code: 'unknown',
+    code: 'timed-out',
+    operationUnconfirmed: true,
     failedStage: PluginOperationStage.SAVING_CONFIGURATION,
   });
+  api.listExtensionServers.mockResolvedValue({ success: true, extensionServers: [] });
 
   await expect(
     service.setExtensionServerEnabled('extension:provider:example', true),
-  ).rejects.toThrow('mcpExtensionMutation.unknown');
+  ).rejects.toThrow('mcpExtensionMutation.timed-out');
+  expect(api.listExtensionServers).toHaveBeenCalledOnce();
   expect(owner.failureSnapshot()).toEqual([
     expect.objectContaining({
       state: 'unconfirmed',
+      message: expect.stringMatching(/超时|timed out/i),
       failedStage: PluginOperationStage.SAVING_CONFIGURATION,
     }),
   ]);

@@ -16,6 +16,7 @@ import PluginOperationFeedback from '@/features/plugins/shared/PluginOperationFe
 import { getPluginOperationOwner } from '@/features/plugins/shared/pluginOperationService';
 
 import { InstalledMarketplaceAction } from './MarketplaceActions';
+import { observeMarketplaceInventoryRead } from './marketplaceOperationOwner';
 import MarketplaceToolbar from './MarketplaceToolbar';
 import MarketplaceView, { MarketplaceResults } from './MarketplaceView';
 import { type InstalledMarketplacePlugin, usePluginMarketplace } from './usePluginMarketplace';
@@ -69,7 +70,6 @@ function setup() {
     install: vi.fn(async (): Promise<MarketplaceInstallResponse> => ({
       success: true,
       pluginId: 'writer',
-      restartRequired: false,
     })),
     detail: vi.fn(async () => ({ success: true, detail: writer })),
     listCategories: vi.fn(async () => ({
@@ -157,10 +157,8 @@ test('keeps completed marketplace installation with pending recovery nonblocking
   await screen.findByText('pluginOperationRecoveryPending');
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(screen.getAllByText('pluginOperationCompleted.install')).toHaveLength(1);
-  expect(screen.queryByRole('button', { name: 'marketplaceRefreshStatus' })).toBeNull();
   expect(getPluginOperationOwner().failureSnapshot()[0]).toMatchObject({
     mutationCompleted: true, runtimeRecoveryPending: true,
-    details: 'marketplaceRefreshAfterInstallFailed',
   });
   act(() => getPluginOperationOwner().confirmRuntimeRecovery([
     getPluginOperationOwner().failureSnapshot()[0].requestId,
@@ -169,7 +167,7 @@ test('keeps completed marketplace installation with pending recovery nonblocking
   expect(screen.getByText('marketplaceRefreshAfterInstallFailed').closest('details')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
   expect(screen.queryByText('pluginOperationRecoveryPending')).toBeNull();
-  const pending = screen.getByRole('button', { name: 'marketplaceStatusPending' });
+  const pending = screen.getByRole('button', { name: 'marketplaceInstalled' });
   expect(pending.hasAttribute('disabled')).toBe(true);
   fireEvent.click(pending);
   expect(api.install).toHaveBeenCalledOnce();
@@ -271,13 +269,14 @@ test('shows the full concrete installation reason in the result dialog while kee
     </>,
   );
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
-  const dialog = await screen.findByRole('alertdialog');
+  const card = await screen.findByRole('group', { name: 'pluginOperationFailureTitle.install' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(
-    within(dialog).getByText(
+    within(card).getByText(
       /Package validation failed:\s+The manifest openclaw\.plugin\.json is missing\./,
     ),
   ).toBeTruthy();
-  expect(within(dialog).getByText('pluginOperationStageLabel.validating')).toBeTruthy();
+  expect(within(card).getByText('pluginOperationStageLabel.validating')).toBeTruthy();
   expect(within(screen.getByRole('article')).queryByText(/manifest/)).toBeNull();
   expect(screen.queryByText('Marketplace installation failed')).toBeNull();
 });
@@ -380,11 +379,11 @@ test('the standalone marketplace explains a committed activation failure once', 
   });
   render(<MarketplaceView kind={PluginKind.SKILL} icon={<span>icon</span>} />);
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
-  const dialog = await screen.findByRole('alertdialog', {
+  const card = await screen.findByRole('group', {
     name: 'pluginOperationFailureTitle.install.committed',
   });
   expect(screen.getAllByText('marketplaceActivationIncomplete')).toEqual([
-    within(dialog).getByText('marketplaceActivationIncomplete'),
+    within(card).getByText('marketplaceActivationIncomplete'),
   ]);
   expect(screen.queryByRole('button', { name: 'marketplaceRefreshStatus' })).toBeNull();
   expect(getPluginOperationOwner().failureSnapshot()).toEqual([
@@ -483,6 +482,23 @@ test('a final successful inventory read resolves a native post-install refresh w
   expect(getPluginOperationOwner().failureSnapshot()).toEqual([]);
 });
 
+test('a successful inventory read preserves the failure to apply installed MCP settings', async () => {
+  api.install.mockResolvedValueOnce({
+    success: true, pluginId: 'writer', refreshWarning: true,
+    failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+    error: 'Managed MCP configuration reload failed',
+  });
+  const refresh = vi.fn(async () => undefined);
+  render(<><Harness kind={PluginKind.EXTENSION} onInstalled={refresh} /><PluginOperationFeedback /></>);
+  fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
+  const receipt = await screen.findByRole('group', { name: 'pluginOperationFailureTitle.install.committed' });
+
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(within(receipt).getByText('Managed MCP configuration reload failed')).toBeTruthy();
+  expect(screen.queryByText('marketplaceInstallSucceeded')).toBeNull();
+  expect(screen.getByRole('button', { name: 'marketplaceInstalled' }).hasAttribute('disabled')).toBe(true);
+});
+
 test('keeps committed installation protection after dismissing its failure result', async () => {
   api.install.mockResolvedValueOnce({
     success: false,
@@ -499,12 +515,11 @@ test('keeps committed installation protection after dismissing its failure resul
     message: 'Activation refused',
     failedStage: PluginOperationStage.ENABLING,
     state: 'committed',
-    details: 'marketplaceRefreshAfterInstallFailed',
   });
   act(() => owner.dismissFailure(owner.failureSnapshot()[0].requestId));
   expect(screen.queryByText(/Activation refused/)).toBeNull();
   expect(screen.getByText('marketplaceRefreshAfterInstallFailed')).toBeTruthy();
-  const pending = screen.getByRole('button', { name: 'marketplaceStatusPending' });
+  const pending = screen.getByRole('button', { name: 'marketplaceInstalled' });
   expect(pending.hasAttribute('disabled')).toBe(true);
   fireEvent.click(pending);
   expect(api.install).toHaveBeenCalledOnce();
@@ -526,10 +541,10 @@ test('switching between skill and extension pages does not restore a pending sta
   );
   const view = render(panel(PluginKind.SKILL));
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
-  const dialog = await screen.findByRole('alertdialog', {
-    name: 'pluginOperationFailureTitle.unconfirmed',
+  const card = await screen.findByRole('group', {
+    name: 'pluginOperationLabel.install',
   });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'pluginOperationFailureDismiss' }));
+  fireEvent.click(within(card).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
   expect(screen.queryByText('marketplaceStatusPending')).toBeNull();
   expect(screen.queryByRole('button', { name: 'marketplaceRefreshStatus' })).toBeNull();
 
@@ -577,12 +592,11 @@ test.each([false, true])(
       }),
     );
     await screen.findByTestId('local-writer');
-    const dialog = await screen.findByRole('alertdialog', {
+    const card = await screen.findByRole('group', {
       name: `pluginOperationFailureTitle.${updating ? 'update' : 'install'}.committed`,
     });
-    expect(within(dialog).getByText('pluginOperationInstallationOutcome.committed')).toBeTruthy();
-    expect(within(dialog).getByText('Required configuration is missing')).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'pluginOperationFailureDismiss' }));
+    expect(within(card).getByText('Required configuration is missing')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
     const installed = await screen.findByRole('button', { name: 'marketplaceInstalled' });
     expect(installed.hasAttribute('disabled')).toBe(true);
     fireEvent.click(installed);
@@ -605,21 +619,18 @@ test.each([false, true])('preserves an unknown outcome when manual refresh fails
     </>,
   );
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceUpdate' }));
-  const first = await screen.findByRole('alertdialog', {
-    name: committed ? 'pluginOperationFailureTitle.update.committed' : 'pluginOperationFailureTitle.unconfirmed',
+  const first = await screen.findByRole('group', {
+    name: committed ? 'pluginOperationFailureTitle.update.committed' : 'pluginOperationLabel.update',
   });
-  expect(within(first).getByText(committed
-    ? 'pluginOperationInstallationOutcome.committed'
-    : 'pluginOperationInstallationOutcome.unconfirmed')).toBeTruthy();
-  fireEvent.click(within(first).getByRole('button', { name: 'pluginOperationFailureDismiss' }));
+  expect(within(first).getByText('Installation receipt is unavailable')).toBeTruthy();
+  fireEvent.click(within(first).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
   fireEvent.click(screen.getByRole('button', { name: 'marketplaceRefreshStatus' }));
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
-  const dialog = await screen.findByRole('alertdialog', {
-    name: 'pluginOperationFailureTitle.unconfirmed',
-  });
-  expect(within(dialog).getByText('marketplaceRefreshAfterInstallFailed')).toBeTruthy();
+  expect(screen.queryByRole('group', {
+    name: 'pluginOperationLabel.update',
+  })).toBeNull();
+  expect(screen.getByText('marketplaceRefreshAfterInstallFailed')).toBeTruthy();
   expect(screen.queryByText('pluginOperationFailureNext.refresh_failed')).toBeNull();
-  expect(screen.queryByText('pluginOperationInstallationOutcome.committed')).toBeNull();
   expect(screen.getByTestId('local-writer')).toBeTruthy();
   expect(api.install).toHaveBeenCalledOnce();
 });
@@ -637,12 +648,11 @@ test('keeps a previous local entry without declaring a failed update saved', asy
     </>,
   );
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceUpdate' }));
-  const dialog = await screen.findByRole('alertdialog', {
+  const card = await screen.findByRole('group', {
     name: 'pluginOperationFailureTitle.update',
   });
-  expect(within(dialog).getByText('New package validation failed')).toBeTruthy();
+  expect(within(card).getByText('New package validation failed')).toBeTruthy();
   expect(screen.getByTestId('local-writer')).toBeTruthy();
-  expect(screen.queryByText('pluginOperationInstallationOutcome.committed')).toBeNull();
   expect(getPluginOperationOwner().failureSnapshot()[0].state).toBe('failed');
 });
 
@@ -737,7 +747,7 @@ test('does not offer updates for system-managed inventory even with a registry r
 });
 
 test('serializes duplicate clicks and blocks enable changes during an update', async () => {
-  let finish!: (value: { success: boolean; pluginId: string; restartRequired: boolean }) => void;
+  let finish!: (value: MarketplaceInstallResponse) => void;
   api.install.mockImplementation(
     () =>
       new Promise(resolve => {
@@ -750,7 +760,7 @@ test('serializes duplicate clicks and blocks enable changes during an update', a
   fireEvent.click(button);
   expect(api.install).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true);
-  await act(async () => finish({ success: true, pluginId: 'writer', restartRequired: false }));
+  await act(async () => finish({ success: true, pluginId: 'writer' }));
   await waitFor(() => expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(false));
 });
 
@@ -808,22 +818,6 @@ test('offers state refresh rather than reinstall after a committed installation 
   expect(api.install).toHaveBeenCalledTimes(1);
 });
 
-test.each([PluginKind.EXTENSION, PluginKind.SKILL, PluginKind.MCP])(
-  'keeps restart-required feedback outside %s cards without claiming immediate activation',
-  async kind => {
-    api.install.mockResolvedValue({ success: true, pluginId: 'writer', restartRequired: true });
-    api.search.mockResolvedValue({
-      success: true,
-      result: { items: [{ ...writer, kind }], nextCursor: undefined },
-    });
-    render(<Harness kind={kind} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
-    expect((await screen.findByText('marketplaceRestartRequired')).closest('article')).toBeNull();
-    expect(within(screen.getByRole('article')).queryByRole('status')).toBeNull();
-    expect(screen.queryByText('marketplaceInstallSucceeded')).toBeNull();
-  },
-);
-
 test('keeps a failed inventory refresh retryable after changing to a query with no cards', async () => {
   const refresh = vi.fn()
     .mockRejectedValueOnce(new Error('offline'))
@@ -846,15 +840,15 @@ test('keeps a failed inventory refresh retryable after changing to a query with 
   expect(api.install).toHaveBeenCalledOnce();
 });
 
-test('waits for marketplace inventory confirmation before showing installation feedback', async () => {
+test('shows a confirmed marketplace install before the inventory reflects it', async () => {
   const view = render(<MarketplaceView kind={PluginKind.SKILL} icon={<span>icon</span>} />);
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
-  const pending = await screen.findByRole('button', { name: 'marketplaceStatusPending' });
+  const pending = await screen.findByRole('button', { name: 'marketplaceInstalled' });
   expect(pending.hasAttribute('disabled')).toBe(true);
   expect(within(screen.getByRole('article')).queryByRole('status')).toBeNull();
   expect(screen.queryByText('marketplaceStatusPending')).toBeNull();
   expect(screen.queryByRole('button', { name: 'marketplaceRefreshStatus' })).toBeNull();
-  expect(screen.queryByText('marketplaceInstallSucceeded')).toBeNull();
+  expect(screen.getByText('marketplaceInstallSucceeded').closest('article')).toBeNull();
 
   view.rerender(
     <MarketplaceView kind={PluginKind.SKILL} icon={<span>icon</span>} installed={INSTALLED} />,
@@ -900,7 +894,6 @@ test.each([
     api.install.mockResolvedValue({
       success: false,
       pluginId: 'writer',
-      restartRequired: false,
       installationCommitted: true,
       error: 'Runtime activation failed after publishing',
     });
@@ -918,16 +911,16 @@ test.each([
         name: updating ? 'marketplaceUpdate' : 'marketplaceInstall',
       }),
     );
-    const dialog = await screen.findByRole('alertdialog', {
+    const card = await screen.findByRole('group', {
       name: `pluginOperationFailureTitle.${updating ? 'update' : 'install'}.committed`,
     });
     const reason = 'Runtime activation failed after publishing';
-    expect(screen.getAllByText(reason)).toEqual([within(dialog).getByText(reason)]);
+    expect(screen.getAllByText(reason)).toEqual([within(card).getByText(reason)]);
     expect(refresh).toHaveBeenCalledOnce();
     expect(screen.queryByText('marketplaceUpdateSucceeded')).toBeNull();
     expect(screen.queryByText('marketplaceInstallSucceeded')).toBeNull();
     expect(screen.queryByRole('button', { name: 'marketplaceRefreshStatus' })).toBeNull();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'pluginOperationFailureDismiss' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
     expect(screen.queryByText(reason)).toBeNull();
     if (updatesOnly) {
       vi.useFakeTimers();
@@ -938,7 +931,7 @@ test.each([
     }
     expect(screen.queryByRole('button', { name: 'marketplaceUpdate' })).toBeNull();
     if (!updating) {
-      const settled = screen.getByRole('button', { name: 'marketplaceStatusPending' });
+      const settled = screen.getByRole('button', { name: 'marketplaceInstalled' });
       expect(settled.hasAttribute('disabled')).toBe(true);
       fireEvent.click(settled);
     }
@@ -1114,7 +1107,7 @@ test('a newly installed item remains available when switching to the installed f
 });
 
 test('a late installation completion does not hide local results of a newer query', async () => {
-  let finish!: (value: { success: boolean; pluginId: string; restartRequired: boolean }) => void;
+  let finish!: (value: MarketplaceInstallResponse) => void;
   api.install.mockImplementation(
     () =>
       new Promise(resolve => {
@@ -1130,7 +1123,7 @@ test('a late installation completion does not hide local results of a newer quer
   api.search.mockResolvedValue({ success: true, result: { items: [], nextCursor: undefined } });
   view.rerender(<Harness query="writer" onInstalled={refresh} />);
   await waitFor(() => expect(api.search).toHaveBeenCalledTimes(2));
-  await act(async () => finish({ success: true, pluginId: 'writer', restartRequired: false }));
+  await act(async () => finish({ success: true, pluginId: 'writer' }));
   expect(await screen.findByTestId('local-writer')).toBeTruthy();
 });
 
@@ -1233,16 +1226,14 @@ test('keeps an updated card visible throughout a slow inventory refresh', async 
   fireEvent.click(await screen.findByRole('button', { name: /marketplaceFilter.updates/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceUpdate' }));
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 1900));
-  });
   expect(screen.getByTestId('local-writer')).toBeTruthy();
-  await act(async () => finish());
   expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(false);
   expect(screen.getByText('marketplaceUpdateSucceeded').closest('article')).toBeNull();
+  expect(getPluginOperationOwner().snapshot()).toHaveLength(0);
+  await act(async () => finish());
 });
 
-test('waits for fresh update confirmation and then briefly retains the updated card', async () => {
+test('retires update feedback while inventory identity confirmation is still delayed', async () => {
   render(<Harness installed={INSTALLED} />);
   fireEvent.click(screen.getByRole('button', { name: /marketplaceFilter.updates/ }));
   const update = await screen.findByRole('button', { name: 'marketplaceUpdate' });
@@ -1254,50 +1245,54 @@ test('waits for fresh update confirmation and then briefly retains the updated c
   );
   vi.useFakeTimers();
   await act(async () => fireEvent.click(update));
-  await act(async () => vi.advanceTimersByTimeAsync(5000));
   expect(screen.getByTestId('local-writer')).toBeTruthy();
+  expect(screen.getByText('marketplaceUpdateSucceeded').closest('article')).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(2999));
+  expect(screen.getByTestId('local-writer')).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(screen.queryByText('marketplaceUpdateSucceeded')).toBeNull();
-
   await act(async () => confirmUpdate());
-  expect(screen.getByText('marketplaceUpdateSucceeded').closest('article')).toBeNull();
-
-  await act(async () => vi.advanceTimersByTimeAsync(2000));
-  expect(screen.getByTestId('local-writer')).toBeTruthy();
-  expect(screen.getByText('marketplaceUpdateSucceeded').closest('article')).toBeNull();
-  await act(async () => vi.advanceTimersByTimeAsync(1000));
-  expect(screen.queryByText('marketplaceUpdateSucceeded')).toBeNull();
   expect(screen.queryByTestId('local-writer')).toBeNull();
   expect(screen.getByText('marketplaceNoKnownUpdates')).toBeTruthy();
   expect(api.install).toHaveBeenCalledTimes(1);
 });
 
-test.each(['refresh-failure', 'restart-required'])(
-  'keeps actionable update feedback visible: %s',
-  async reason => {
-    const refresh =
-      reason === 'refresh-failure'
-        ? vi.fn().mockRejectedValue(new Error('inventory offline'))
-        : vi.fn().mockResolvedValue(undefined);
-    api.install.mockResolvedValue({
-      success: true,
-      pluginId: 'writer',
-      restartRequired: reason === 'restart-required',
-    });
-    render(<Harness installed={INSTALLED} onInstalled={refresh} />);
-    fireEvent.click(screen.getByRole('button', { name: /marketplaceFilter.updates/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'marketplaceUpdate' }));
-    const message =
-      reason === 'refresh-failure'
-        ? 'marketplaceRefreshAfterInstallFailed'
-        : 'marketplaceRestartRequired';
-    await screen.findByText(message);
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 1900));
-    });
-    expect(screen.getByText(message)).toBeTruthy();
-    expect(screen.queryByText('marketplaceNoKnownUpdates')).toBeNull();
-  },
-);
+test('retires the refresh warning after a normal inventory recovery while keeping the saved update and activation error', async () => {
+  const reason = 'Runtime activation failed after publishing';
+  api.install.mockResolvedValueOnce({
+    success: false,
+    pluginId: 'writer',
+    installationCommitted: true,
+    failedStage: PluginOperationStage.ENABLING,
+    error: reason,
+  });
+  const refresh = vi.fn().mockRejectedValue(new Error('inventory offline'));
+  const panel = (inventoryReady: boolean, installed = INSTALLED) => (
+    <>
+      <Harness installed={installed} inventoryReady={inventoryReady} onInstalled={refresh} />
+      <PluginOperationFeedback />
+    </>
+  );
+  const view = render(panel(true));
+  const finishEarlierRead = observeMarketplaceInventoryRead(PluginKind.SKILL);
+  fireEvent.click(await screen.findByRole('button', { name: 'marketplaceUpdate' }));
+  await screen.findByText('marketplaceRefreshAfterInstallFailed');
+  view.rerender(panel(false));
+
+  await act(async () => finishEarlierRead?.());
+  expect(screen.getByText('marketplaceRefreshAfterInstallFailed')).toBeTruthy();
+
+  const finishFreshRead = observeMarketplaceInventoryRead(PluginKind.SKILL);
+  view.rerender(panel(true, [{ ...local, version: writer.version }]));
+  expect(screen.getByText('marketplaceRefreshAfterInstallFailed')).toBeTruthy();
+  await act(async () => finishFreshRead?.());
+  await waitFor(() => expect(screen.queryByText('marketplaceRefreshAfterInstallFailed')).toBeNull());
+  const card = screen.getByRole('group', { name: 'pluginOperationFailureTitle.update.committed' });
+  expect(within(card).getByText(reason)).toBeTruthy();
+  expect(screen.getByTestId('local-writer')).toBeTruthy();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(api.install).toHaveBeenCalledOnce();
+});
 
 test('shows source failures and retry even in the updates filter', async () => {
   api.listSources.mockRejectedValueOnce(new Error('offline'));
@@ -1310,7 +1305,7 @@ test('shows source failures and retry even in the updates filter', async () => {
 });
 
 test('keeps an in-flight install locked across unmount and remount and refreshes the current view', async () => {
-  let finish!: (value: { success: boolean; pluginId: string; restartRequired: boolean }) => void;
+  let finish!: (value: MarketplaceInstallResponse) => void;
   api.install.mockImplementation(
     () =>
       new Promise(resolve => {
@@ -1326,14 +1321,14 @@ test('keeps an in-flight install locked across unmount and remount and refreshes
   const busy = await screen.findByRole('button', { name: 'marketplaceInstalling' });
   fireEvent.click(busy);
   expect(api.install).toHaveBeenCalledTimes(1);
-  await act(async () => finish({ success: true, pluginId: 'writer', restartRequired: true }));
+  await act(async () => finish({ success: true, pluginId: 'writer' }));
   await waitFor(() => expect(currentRefresh).toHaveBeenCalledTimes(1));
   expect(oldRefresh).not.toHaveBeenCalled();
-  expect(await screen.findByText('marketplaceRestartRequired')).toBeTruthy();
+  expect(await screen.findByText('marketplaceInstallSucceeded')).toBeTruthy();
 });
 
 test('retains completed install feedback and reconciles when returning after completion', async () => {
-  let finish!: (value: { success: boolean; pluginId: string; restartRequired: boolean }) => void;
+  let finish!: (value: MarketplaceInstallResponse) => void;
   api.install.mockImplementation(
     () =>
       new Promise(resolve => {
@@ -1343,13 +1338,13 @@ test('retains completed install feedback and reconciles when returning after com
   const first = render(<Harness />);
   fireEvent.click(await screen.findByRole('button', { name: 'marketplaceInstall' }));
   first.unmount();
-  await act(async () => finish({ success: true, pluginId: 'writer', restartRequired: true }));
+  await act(async () => finish({ success: true, pluginId: 'writer' }));
   const refresh = vi.fn(async () => undefined);
   render(<Harness onInstalled={refresh} />);
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
-  expect(await screen.findByText('marketplaceRestartRequired')).toBeTruthy();
+  expect(await screen.findByText('marketplaceInstallSucceeded')).toBeTruthy();
   expect(
-    (await screen.findByRole('button', { name: 'marketplaceStatusPending' })).hasAttribute(
+    (await screen.findByRole('button', { name: 'marketplaceInstalled' })).hasAttribute(
       'disabled',
     ),
   ).toBe(true);
@@ -1363,8 +1358,7 @@ test('does not retire a committed update against a remounted view that has not l
   expect(screen.getByText('marketplaceUpdateSucceeded').closest('article')).toBeNull();
   first.unmount();
   const next = render(<Harness inventoryReady={false} />);
-  const pending = await screen.findByRole('button', { name: 'marketplaceStatusPending' });
-  expect(screen.queryByText('marketplaceUpdateSucceeded')).toBeNull();
+  const pending = await screen.findByRole('button', { name: 'marketplaceInstalled' });
   expect(pending.hasAttribute('disabled')).toBe(true);
   next.rerender(<Harness installed={INSTALLED} inventoryReady />);
   expect(await screen.findByTestId('local-writer')).toBeTruthy();

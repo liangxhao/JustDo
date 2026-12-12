@@ -50,7 +50,32 @@ test('waits for the exact managed installation instead of a same-name fallback',
 
   await expect(confirmation).resolves.toBe(installed);
   expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.map(([, params]) => params)).toEqual([
+    { agentId: 'main', refresh: true },
+    { agentId: 'main' },
+    { agentId: 'main' },
+  ]);
   expect(requestGateway).not.toHaveBeenCalled();
+});
+
+test('confirms an update at the same directory only after refreshing native discovery', async () => {
+  vi.useFakeTimers();
+  const installed = statusWith(false, {
+    source: 'openclaw-managed',
+    baseDir: 'C:/skills/example',
+    skillKey: 'updated-key',
+  });
+  const request = vi.fn()
+    .mockRejectedValueOnce(Object.assign(new Error('transient read timeout'), { code: 'CLIENT_TIMEOUT' }))
+    .mockImplementation(async (_method, params) => params.refresh
+      ? installed
+      : statusWith(false, { source: 'openclaw-managed', baseDir: 'C:/skills/example' }));
+  const { service } = createConfirmationService(request);
+  const confirmation = service.waitForInstalledStatus('C:/skills/example');
+
+  await vi.advanceTimersByTimeAsync(100);
+
+  await expect(confirmation).resolves.toBe(installed);
 });
 
 test('bounds installed identity discovery and cancels pending native reads', async () => {

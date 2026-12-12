@@ -256,6 +256,7 @@ import { type ExtensionMcpEnabledInput, ExtensionMcpIpc } from '../../shared/plu
 import {
   type McpExportPreviewInput,
   type McpImportCommitInput,
+  type McpImportResultQuery,
   type McpImportSource,
   McpTransferIpc,
 } from '../../shared/plugins/mcpTransfer';
@@ -445,6 +446,8 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(ExtensionIpc.DataInfo, request),
     delete: (request: ExtensionDeleteRequest, context?: PluginOperationContext) =>
       ipcRenderer.invoke(ExtensionIpc.Delete, request, context),
+    terminateLockingProcess: (token: string) =>
+      ipcRenderer.invoke(ExtensionIpc.TerminateLockingProcess, token),
     setEnabled: (request: ExtensionSetEnabledRequest, context?: PluginOperationContext) =>
       ipcRenderer.invoke(ExtensionIpc.SetEnabled, request, context),
     updateConfiguration: (
@@ -479,6 +482,8 @@ contextBridge.exposeInMainWorld('electron', {
     previewImport: (source: McpImportSource) => ipcRenderer.invoke(McpTransferIpc.PreviewImport, source),
     commitImport: (input: McpImportCommitInput, context?: PluginOperationContext) =>
       ipcRenderer.invoke(McpTransferIpc.CommitImport, input, context),
+    readImportResult: (query: McpImportResultQuery) =>
+      ipcRenderer.invoke(McpTransferIpc.ReadImportResult, query),
     listExport: () => ipcRenderer.invoke(McpTransferIpc.ListExport),
     previewExport: (input: McpExportPreviewInput) =>
       ipcRenderer.invoke(McpTransferIpc.PreviewExport, input),

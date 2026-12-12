@@ -180,15 +180,18 @@ describe('native Workshop inventory, versions and single mutations', () => {
     const { service, request } = setup();
     request.mockResolvedValueOnce({ change: invalid });
     await expect(service.archive({ agentId: 'main', name: 'release' })).rejects.toThrow(
-      'skillWorkshopMutationUnconfirmed',
+      'skillWorkshopInvalidResponse',
     );
     expect(request).toHaveBeenCalledOnce();
   });
-  test.each(['timeout', 'disconnected'])('does not replay an uncertain %s write', async message => {
+  test.each([
+    ['CLIENT_TIMEOUT', 'skillWorkshopChangeTimedOut'],
+    ['CLIENT_CLOSED', 'skillWorkshopChangeDisconnected'],
+  ])('does not replay a write after %s', async (code, error) => {
     const { service, request } = setup();
-    request.mockRejectedValueOnce(new Error(message));
+    request.mockRejectedValueOnce(Object.assign(new Error(code), { code, requestSent: true }));
     await expect(service.archive({ agentId: 'main', name: 'release' })).rejects.toThrow(
-      'skillWorkshopMutationUnconfirmed',
+      error,
     );
     await service.list('main');
     await service.changes({ agentId: 'main' });
@@ -204,9 +207,10 @@ describe('native Workshop inventory, versions and single mutations', () => {
     request.mockRejectedValueOnce(
       Object.assign(new Error('not allowed'), { gatewayCode: 'FORBIDDEN' }),
     );
-    await expect(service.archive({ agentId: 'main', name: 'release' })).rejects.toThrow(
-      'skillWorkshopChangeRejected',
-    );
+    await expect(service.archive({ agentId: 'main', name: 'release' })).rejects.toMatchObject({
+      message: 'skillWorkshopChangeRejected',
+      detail: 'not allowed',
+    });
   });
   test('serializes archive and restore for the same skill without duplicate submission', async () => {
     const { service, request } = setup();

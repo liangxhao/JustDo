@@ -3,9 +3,9 @@ import { PRODUCT_NAME } from '@shared/productMetadata';
 export const pluginsTranslations = {
   zh: {
     marketplaceValidationReasonUnavailable:
-      '插件校验未能完成，安装服务没有返回具体原因。请复制错误详情，联系插件提供方检查安装包。',
+      '插件校验未能完成，安装服务没有返回具体原因。',
     marketplaceFailureReasonUnavailable:
-      '安装服务没有返回具体失败原因。请复制错误详情和操作编号，联系插件提供方排查。',
+      '安装服务没有返回具体失败原因。',
     marketplaceActivationIncomplete: '插件已保存，但未能完成启用；安装服务没有返回具体原因。',
     'marketplacePreparationFailure.fetching_metadata':
       '无法从插件市场获取插件信息。请检查市场服务和网络连接后重试。',
@@ -13,8 +13,7 @@ export const pluginsTranslations = {
       '插件安装包下载失败。请检查市场服务和网络连接后重试。',
     'marketplacePreparationFailure.extracting':
       '无法解压插件安装包。请重新下载；如果仍然失败，请联系插件提供方检查文件。',
-    pluginOperationRefreshFailed:
-      '操作已提交，但未能读取最新插件状态。请关闭提示后重新进入对应插件分类核对结果。',
+    pluginOperationRefreshFailed: '未能读取最新的插件清单。',
     'pluginOperationFailureTitle.install': '安装未完成',
     'pluginOperationFailureTitle.install.committed': '安装内容已保存，但{problem}',
     'pluginOperationFailureTitle.update.committed': '更新内容已保存，但{problem}',
@@ -23,42 +22,34 @@ export const pluginsTranslations = {
     'pluginOperationCompleted.install': '插件已安装',
     'pluginOperationCompleted.update': '插件已更新',
     'pluginOperationCompleted.remove': '插件已卸载',
-    extensionRemovalConfirmed: '卸载结果已确认，插件列表已自动更新。',
-    pluginOperationRemovalUnconfirmedNext: '卸载结果仍待确认；在系统核对最新状态并确认成功前，不要重复提交卸载。',
     'pluginOperationCompleted.enable': '启用设置已保存',
     'pluginOperationCompleted.disable': '关闭设置已保存',
     'pluginOperationCompleted.save': '配置已保存',
     'pluginOperationCompleted.sync': '配置已同步',
     pluginOperationCompletedRefreshWarning: '{outcome}，清单未能立即刷新',
-    pluginOperationCompletedRefreshNext: '重新进入对应的插件分类可刷新清单。',
-    pluginOperationRecoveryPending: 'AI 引擎状态待确认',
-    pluginOperationRecoveryPendingNext: '请查看标题栏的 AI 引擎状态，无需重复操作插件。',
-    pluginOperationPendingStage: '待确认环节',
+    pluginOperationRecoveryPending: '正在等待 AI 引擎就绪',
+    pluginOperationPendingStage: '后续步骤',
     pluginOperationNoticeDismiss: '关闭提示',
     pluginOperationReportDetails: '查看详情',
     pluginOperationReportCopy: '复制详情',
     'pluginOperationFailureTitle.batch': '插件操作未全部完成',
     'pluginOperationFailureProblem.stage': '“{stage}”未完成',
-    'pluginOperationFailureProblem.confirming': '无法确认插件状态',
+    'pluginOperationFailureProblem.confirming': '读取插件状态未完成',
     'pluginOperationFailureProblem.missingStage': '服务未返回出错步骤',
-    'pluginOperationFailureProblem.unconfirmed': '最终结果仍待确认',
+    'pluginOperationFailureProblem.unconfirmed': '插件服务未报告后续操作已完成',
     'pluginOperationFailureTitle.refresh': '插件状态刷新失败',
-    'pluginOperationInstallationOutcome.committed': '内容已保存，无需重复安装；插件状态仍需核对。',
-    'pluginOperationInstallationOutcome.unconfirmed':
-      '列表中出现插件不能证明本次操作已完成；确认前不要重复提交。',
     'pluginOperationFailureTitle.update': '更新未完成',
     'pluginOperationFailureTitle.remove': '卸载未完成',
     'pluginOperationFailureTitle.remove.recovery_failed': '插件已卸载，运行环境恢复失败',
     'pluginOperationFailureTitle.remove.data_cleanup_failed': '插件已卸载，数据清理未完成',
     'pluginOperationFailureTitle.remove.followup_failed': '插件已卸载，但{problem}',
     'pluginOperationFailureTitle.enable': '启用未完成',
-    'pluginOperationFailureTitle.enable.followup_failed': '启用设置已保存，但无法确认插件状态',
+    'pluginOperationFailureTitle.enable.followup_failed': '启用设置已保存，但读取插件状态未完成',
     'pluginOperationFailureTitle.disable': '关闭未完成',
-    'pluginOperationFailureTitle.disable.followup_failed': '关闭设置已保存，但无法确认插件状态',
+    'pluginOperationFailureTitle.disable.followup_failed': '关闭设置已保存，但读取插件状态未完成',
     'pluginOperationFailureTitle.save': '配置保存未完成',
     'pluginOperationFailureTitle.sync': '配置同步未完成',
     'pluginOperationFailureTitle.committed': '更改已保存，但{problem}',
-    'pluginOperationFailureTitle.unconfirmed': '操作状态待确认',
     'pluginOperationFailureTitle.refresh_failed': '插件状态读取失败',
     'pluginOperationLabel.install': '安装插件',
     'pluginOperationLabel.update': '更新插件',
@@ -72,80 +63,25 @@ export const pluginsTranslations = {
     pluginOperationFailureStageUnavailable: '未收到步骤信息',
     pluginOperationFailureStagesInItems: '详见下方各项',
     pluginOperationFailureDuration: '操作耗时',
-    pluginOperationFailureReason: '具体原因',
-    pluginOperationFailureReasonUnavailable:
-      '服务没有返回具体错误原因。请点击“复制错误详情”，将操作编号和已知步骤交给管理员或插件提供方排查。',
+    pluginOperationFailureReasonUnavailable: '服务没有返回具体错误原因。',
     pluginOperationFailureNextStep: '接下来可以做什么',
-    'pluginOperationFailureNext.unconfirmed':
-      '目前无法确认最终结果。关闭提示后，重新进入对应插件分类核对最新状态。确认前不要重复提交相同操作。',
-    'pluginOperationFailureGuidance.connection':
-      '请检查与插件市场的网络连接，并确认市场服务可访问；仍无法连接时，复制错误详情联系管理员。',
-    'pluginOperationFailureGuidance.package':
-      '请点击“复制错误详情”，联系插件提供方核对格式、安全校验或兼容性，并取得修正后的安装包。',
-    'pluginOperationFailureGuidance.dependencies':
-      '按上方原因核对插件所需依赖和安装目录的访问权限；无法自行处理时，复制错误详情联系管理员或插件提供方。',
-    'pluginOperationFailureGuidance.enable':
-      '先查看插件详情中的依赖说明；如提供可编辑的配置入口，按上方原因修正配置。核对插件仍未启用后，再手动启用；无需重新安装。',
-    'pluginOperationFailureGuidance.configuration':
-      '请按上方原因检查配置。如插件详情提供可编辑入口，修正后保存；没有入口或仍失败时，复制错误详情联系管理员或插件提供方。',
-    'pluginOperationFailureGuidance.runtime':
-      '关闭提示后，查看标题栏（最小化、最大化按钮旁）的 AI 引擎状态。启动中请等待；启动失败时点“查看原因”，按提示处理。仅在提供“启动 AI 引擎”按钮时手动启动；若仍无法使用插件，请复制错误详情联系管理员或插件提供方。',
-    'pluginOperationFailureGuidance.status':
-      '关闭提示后，重新进入对应插件分类，核对版本、开关和可用状态。若仍无法读取或与本次操作不符，请复制错误详情联系管理员或插件提供方；确认前不要重复提交。',
-    'pluginOperationFailureGuidance.removal':
-      '请按上方具体原因处理：如提示文件被占用，关闭正在使用该插件的相应程序；如提示无权限，复制错误详情联系管理员。若原因涉及 AI 引擎，查看标题栏状态，启动失败时点“查看原因”。处理后核对插件仍在列表中，再手动卸载。',
-    'pluginOperationFailureGuidance.removalRuntime':
-      '插件已卸载，无需再次卸载。关闭提示后，查看标题栏（最小化、最大化按钮旁）的 AI 引擎状态；启动中请等待，启动失败时点“查看原因”。仅在提供“启动 AI 引擎”按钮时手动启动；若引擎仍无法就绪，请复制错误详情联系管理员或插件提供方。',
-    'pluginOperationFailureGuidance.removalPolicy':
-      '插件已卸载，无需再次卸载。请复制错误详情，联系管理员核对卸载后的网络策略或运行配置。',
-    'pluginOperationFailureGuidance.removalConfiguration':
-      '插件已卸载，无需再次卸载。请复制错误详情，联系管理员核对卸载后的插件允许加载列表及剩余配置。',
-    'pluginOperationFailureGuidance.removalData': '请复制错误详情，联系管理员处理剩余插件数据。',
-    'pluginOperationFailureGuidance.recovery':
-      '请复制错误详情，联系管理员处理临时文件或配置恢复问题。不要通过重复安装、卸载或手动删除插件目录尝试修复。',
-    'pluginOperationFailureGuidance.missingStage':
-      '服务未返回出错步骤，无法给出针对该环节的处理办法。请点击“复制错误详情”，将操作编号和现有原因交给管理员或插件提供方排查。',
-    'pluginOperationFailureGuidance.support':
-      '请根据上方具体原因处理；无法确定如何处理时，点击“复制错误详情”，将操作编号和错误内容交给管理员或插件提供方。',
-    'pluginOperationFailureGuidance.saved':
-      '安装或更新内容已经保存，核对结果前不要再次安装或卸载。',
-    'pluginOperationFailureGuidance.batch':
-      '请逐项查看下面的失败步骤、原因和处理建议。已保存的项目不要重新安装；结果待确认的项目先核对状态，不要重复提交。',
-    'pluginOperationFailureShortNext.unconfirmed': '请先核对最新状态，确认前不要重复提交。',
-    'pluginOperationFailureShortNext.connection': '请检查插件市场服务和网络连接。',
     'pluginOperationFailureShortNext.package': '请复制错误详情，联系插件提供方检查安装包。',
-    'pluginOperationFailureShortNext.dependencies': '请按具体原因核对所需依赖和安装目录权限。',
-    'pluginOperationFailureShortNext.enable':
-      '请在插件详情核对依赖及可用的配置入口，无需重新安装。',
-    'pluginOperationFailureShortNext.configuration':
-      '如插件详情提供配置入口，请按具体原因修正后保存。',
     'pluginOperationFailureShortNext.runtime':
-      '请查看标题栏的 AI 引擎状态；启动失败时点“查看原因”。',
-    'pluginOperationFailureShortNext.status':
-      '请重新进入对应插件分类核对状态，确认前不要重复提交。',
-    'pluginOperationFailureShortNext.removal': '请按具体原因处理后，核对插件仍在列表中再手动卸载。',
-    'pluginOperationFailureShortNext.removalRuntime':
-      '无需再次卸载。请查看标题栏的 AI 引擎状态；启动失败时点“查看原因”。',
+      '可在标题栏的 AI 引擎状态中打开“查看原因”。',
     'pluginOperationFailureShortNext.removalPolicy':
-      '无需再次卸载。请复制错误详情，联系管理员检查网络策略或运行配置。',
+      '请复制错误详情，联系管理员处理卸载后的网络策略或运行配置。',
     'pluginOperationFailureShortNext.removalConfiguration':
-      '无需再次卸载。请复制错误详情，联系管理员检查插件允许加载列表及剩余配置。',
+      '请复制错误详情，联系管理员处理插件允许加载列表及剩余配置。',
     'pluginOperationFailureShortNext.removalData': '请联系管理员处理剩余插件数据。',
-    'pluginOperationFailureShortNext.recovery':
-      '请复制错误详情，联系管理员处理；不要重复安装、卸载或手动删除目录。',
-    'pluginOperationFailureShortNext.missingStage':
-      '服务未返回出错步骤，请复制错误详情和操作编号联系管理员。',
-    'pluginOperationFailureShortNext.support': '请复制错误详情和操作编号，联系管理员或插件提供方。',
-    'pluginOperationFailureShortNext.batch': '请逐项核对结果；已保存或待确认的项目不要重复提交。',
+    'pluginOperationFailureShortNext.recovery': '请复制错误详情，联系管理员处理清理或回滚失败。',
     pluginOperationFailureDetails: '查看错误详情',
     pluginOperationFailureCopy: '复制错误详情',
     pluginOperationFailureCopied: '已复制',
     pluginOperationFailureCopyFailed: '复制失败，请手动选择错误信息复制',
     pluginOperationFailureReference: '操作编号',
     pluginOperationFailureDismiss: '知道了',
-    pluginOperationFailureItemCommitted: '安装已保存，请核对插件状态，不要重复安装。',
-    pluginOperationFailureItemUnconfirmed:
-      '结果待确认，请重新进入对应插件分类核对状态，不要重复操作。',
+    pluginOperationFailureItemCommitted: '安装内容已保存。',
+    pluginOperationCompletionResponseMissing: '插件服务未报告操作完成。',
     'pluginOperationStageLabel.queued': '等待前面的操作完成',
     'pluginOperationStageLabel.preparing': '读取插件信息和当前状态',
     'pluginOperationStageLabel.preparing_package': '获取信息并准备安装包',
@@ -213,13 +149,14 @@ export const pluginsTranslations = {
     skills: '技能',
     searchSkills: '搜索技能',
     noSkillsAvailable: '暂无可用技能',
+    skillLoadFailed: '技能列表读取失败。',
     skillInstalled: '已安装',
     'marketplaceFilter.all': '全部',
     'marketplaceFilter.installed': '已安装',
     'marketplaceFilter.updates': '可更新',
     marketplaceSignInRequired: '登录后即可浏览和安装插件市场中的内容',
     marketplaceSearchEmpty: '没有找到匹配的插件',
-    marketplaceStatusPending: '状态待确认',
+    marketplaceStatusPending: '暂不能重复提交',
     marketplaceRetry: '重试',
     marketplaceUpdating: '更新中…',
     marketplaceCheckUpdates: '检查更新',
@@ -227,7 +164,6 @@ export const pluginsTranslations = {
     marketplaceCheckFailed: '暂无法检查更新，已安装的插件仍可正常管理。',
     marketplaceNoKnownUpdates: '暂无已确认的可用更新。',
     marketplaceLocalConflict: '已存在本地插件',
-    marketplaceRestartRequired: '“{name}”安装完成，重启后生效。',
     marketplaceRefreshStatus: '刷新状态',
     marketplaceSearchKind: '搜索已安装和市场中的{kind}',
     marketplaceSearchPlaceholder: '搜索市场',
@@ -247,7 +183,7 @@ export const pluginsTranslations = {
     marketplaceInstallFailed: '安装插件失败',
     marketplaceInstallSucceeded: '“{name}”已安装。',
     marketplaceUpdateSucceeded: '“{name}”已更新。',
-    marketplaceRefreshAfterInstallFailed: '插件状态刷新失败，请稍后重试。',
+    marketplaceRefreshAfterInstallFailed: '插件状态刷新失败。',
     openExtensionDetails: '查看扩展“{name}”的详情',
     marketplaceDetailFailed: '加载插件详情失败',
     marketplaceRequirements: '运行要求',
@@ -323,7 +259,6 @@ export const pluginsTranslations = {
     mcpCreateFailed: '创建 MCP 服务失败',
     mcpUpdateFailed: '更新 MCP 服务失败',
     mcpBridgeSyncing: '正在同步 MCP 配置...',
-    mcpBridgeSyncDone: 'MCP 配置同步完成',
     mcpBridgeSyncError: '同步失败',
     mcpNameRequired: '请填写服务名称',
     mcpCommandRequired: 'stdio 类型需要填写命令',
@@ -351,17 +286,19 @@ export const pluginsTranslations = {
     mcpExtensionToggleUnavailable:
       '由扩展「{name}」提供；所属扩展未启用、连接不可用或应用管理规则限制了此处的切换',
     'mcpExtensionMutation.invalid': 'MCP 参数无效或未通过配置校验。',
-    'mcpExtensionMutation.forbidden': '此 MCP 当前不允许修改，请检查所属扩展的状态和管理来源。',
-    'mcpExtensionMutation.conflict': 'MCP 配置已发生变化，已保留现有配置，请重新检查后再操作。',
-    'mcpExtensionMutation.unavailable':
-      '暂时无法确认 MCP 设置，已刷新列表，请检查连接状态后再操作。',
-    'mcpExtensionMutation.apply-failed': 'MCP 设置的运行态尚未确认，已重新读取当前状态。',
-    'mcpExtensionMutation.unknown': 'MCP 开关操作未能确认，已重新读取当前状态。',
+    'mcpExtensionMutation.forbidden': '此 MCP 连接当前不允许修改。',
+    'mcpExtensionMutation.conflict': 'MCP 配置已发生变化，本次操作保留了现有配置。',
+    'mcpExtensionMutation.unavailable': '无法连接插件服务。',
+    'mcpExtensionMutation.timed-out': '等待 MCP 配置变更超时。',
+    'mcpExtensionMutation.invalid-response': '插件服务返回的 MCP 配置响应格式无效。',
+    'mcpExtensionMutation.read-failed': '无法读取扩展提供的 MCP 设置。',
+    'mcpExtensionMutation.saved-not-applied': 'AI 引擎尚未应用当前 MCP 配置版本。',
+    'mcpExtensionMutation.apply-failed': '插件服务未能应用 MCP 设置。',
     mcpExtensionUnsupported: '当前不支持',
     mcpTestServer: '测试 MCP 服务',
     mcpTestSavedConfiguration: '测试已保存的配置',
     mcpTestShort: '测试',
-    mcpLoadFailed: 'MCP 服务列表加载失败，请重新打开此页面重试。',
+    mcpLoadFailed: '无法读取 MCP 服务列表。',
     mcpTestingServer: '正在测试 MCP 连接…',
     mcpTestAll: '全部测试',
     mcpTestAllTitle: '全部测试 MCP',
@@ -446,6 +383,15 @@ export const pluginsTranslations = {
     extensionDeleting: '删除中',
     extensionDeleteConfirm: '确定删除扩展“{name}”吗？扩展文件和相关配置项将一并移除。',
     extensionDeleteSuccess: '扩展 {name} 已删除',
+    extensionFileLockProcesses: '发现进程正在使用扩展文件',
+    extensionFileLockEndWarning: '结束进程会中断该程序正在运行的任务。',
+    extensionFileLockEndProcess: '结束进程',
+    extensionFileLockEndNamedProcess: '结束进程 {name}（PID {pid}）',
+    extensionFileLockEndingProcess: '正在结束…',
+    extensionFileLockProcessEnded: '已结束',
+    extensionFileLockProcessEndUnconfirmed: '结束进程失败',
+    extensionFileLockProcessEndFailed: '无法结束该进程。',
+    extensionFileLockRetry: '文件占用解除后，可重试刚才的操作。',
     extensionDeleteFailed: '删除扩展失败',
     extensionDeleteData: '同时删除插件数据',
     extensionDataSize: '预计可释放 {size}',
@@ -478,7 +424,6 @@ export const pluginsTranslations = {
     hookUpdateFailed: '更新 Hook 失败',
     hookMissingRequirements: 'Hook 缺少依赖',
     hookManagedByPlugin: '启停由所属扩展统一管理',
-    hookRestartRequired: 'Hook 配置已更新，重启 AI 引擎后生效。',
     hookEvents: '触发事件',
     hookMissingBins: '命令',
     hookMissingAnyBins: '任一命令',
@@ -495,7 +440,7 @@ export const pluginsTranslations = {
     selectHookArchives: '选择压缩文件',
     selectHookArchivesDescription: '支持 ZIP、TAR、TAR.GZ 和 TGZ，可一次选择多个文件',
     hookArchiveFiles: 'Hook 压缩文件',
-    hookImportSuccess: 'Hook {hookId} 导入成功，启用后生效',
+    hookImportSuccess: 'Hook {hookId} 导入成功',
     hookImportFailed: 'Hook 导入失败',
     deleteHook: '删除 Hook',
     hookDeleting: '删除中',
@@ -506,9 +451,9 @@ export const pluginsTranslations = {
   },
   en: {
     marketplaceValidationReasonUnavailable:
-      'Plugin validation did not complete, and the installation service returned no specific reason. Copy the error details and ask the plugin provider to check the package.',
+      'Plugin validation did not complete, and the installation service returned no specific reason.',
     marketplaceFailureReasonUnavailable:
-      'The installation service returned no specific failure reason. Copy the error details and operation reference and contact the plugin provider.',
+      'The installation service returned no specific failure reason.',
     marketplaceActivationIncomplete:
       'The plugin was saved, but activation did not complete; the installation service returned no specific reason.',
     'marketplacePreparationFailure.fetching_metadata':
@@ -517,8 +462,7 @@ export const pluginsTranslations = {
       'The plugin package could not be downloaded. Check the marketplace service and your connection, then try again.',
     'marketplacePreparationFailure.extracting':
       'The plugin package could not be extracted. Download it again; if the problem continues, ask the plugin provider to check the package.',
-    pluginOperationRefreshFailed:
-      'The operation was submitted, but the latest plugin status could not be read. Close this notice and reopen its plugin category to check the result.',
+    pluginOperationRefreshFailed: 'The latest plugin list could not be loaded.',
     'pluginOperationFailureTitle.install': 'Installation incomplete',
     'pluginOperationFailureTitle.install.committed': 'Installation saved, but {problem}',
     'pluginOperationFailureTitle.update.committed': 'Update saved, but {problem}',
@@ -527,31 +471,22 @@ export const pluginsTranslations = {
     'pluginOperationCompleted.install': 'Plugin installed',
     'pluginOperationCompleted.update': 'Plugin updated',
     'pluginOperationCompleted.remove': 'Plugin uninstalled',
-    extensionRemovalConfirmed: 'Removal confirmed. The plugin list has been updated automatically.',
-    pluginOperationRemovalUnconfirmedNext: 'The removal result remains unconfirmed. Do not submit another uninstall before the system confirms the latest status.',
     'pluginOperationCompleted.enable': 'Enable setting saved',
     'pluginOperationCompleted.disable': 'Disable setting saved',
     'pluginOperationCompleted.save': 'Configuration saved',
     'pluginOperationCompleted.sync': 'Configuration synchronized',
     pluginOperationCompletedRefreshWarning: '{outcome}. The plugin list could not be refreshed immediately.',
-    pluginOperationCompletedRefreshNext: 'Reopen the plugin category to refresh the list.',
-    pluginOperationRecoveryPending: 'AI engine status needs confirmation',
-    pluginOperationRecoveryPendingNext:
-      'Check the AI engine status in the title bar. Do not repeat the plugin operation.',
-    pluginOperationPendingStage: 'Pending confirmation',
+    pluginOperationRecoveryPending: 'Waiting for the AI engine to be ready',
+    pluginOperationPendingStage: 'Follow-up step',
     pluginOperationNoticeDismiss: 'Dismiss notification',
     pluginOperationReportDetails: 'View details',
     pluginOperationReportCopy: 'Copy details',
     'pluginOperationFailureTitle.batch': 'Some plugin operations are incomplete',
     'pluginOperationFailureProblem.stage': 'the step “{stage}” did not complete',
-    'pluginOperationFailureProblem.confirming': 'plugin status could not be confirmed',
+    'pluginOperationFailureProblem.confirming': 'reading plugin status did not complete',
     'pluginOperationFailureProblem.missingStage': 'the service did not report which step failed',
-    'pluginOperationFailureProblem.unconfirmed': 'the final result is still unconfirmed',
+    'pluginOperationFailureProblem.unconfirmed': 'the plugin service did not report completing the follow-up',
     'pluginOperationFailureTitle.refresh': 'Plugin status refresh failed',
-    'pluginOperationInstallationOutcome.committed':
-      'Content was saved. Check plugin status without installing it again.',
-    'pluginOperationInstallationOutcome.unconfirmed':
-      'An entry in the list does not confirm this operation completed. Check its status before submitting it again.',
     'pluginOperationFailureTitle.update': 'Update incomplete',
     'pluginOperationFailureTitle.remove': 'Removal incomplete',
     'pluginOperationFailureTitle.remove.recovery_failed':
@@ -560,14 +495,13 @@ export const pluginsTranslations = {
     'pluginOperationFailureTitle.remove.followup_failed': 'Plugin uninstalled, but {problem}',
     'pluginOperationFailureTitle.enable': 'Enabling incomplete',
     'pluginOperationFailureTitle.enable.followup_failed':
-      'Enable setting saved, but plugin status could not be confirmed',
+      'Enable setting saved, but reading plugin status did not complete',
     'pluginOperationFailureTitle.disable': 'Disabling incomplete',
     'pluginOperationFailureTitle.disable.followup_failed':
-      'Disable setting saved, but plugin status could not be confirmed',
+      'Disable setting saved, but reading plugin status did not complete',
     'pluginOperationFailureTitle.save': 'Configuration save incomplete',
     'pluginOperationFailureTitle.sync': 'Configuration sync incomplete',
     'pluginOperationFailureTitle.committed': 'Changes saved, but {problem}',
-    'pluginOperationFailureTitle.unconfirmed': 'Operation status needs confirmation',
     'pluginOperationFailureTitle.refresh_failed': 'Plugin status could not be read',
     'pluginOperationLabel.install': 'Install plugin',
     'pluginOperationLabel.update': 'Update plugin',
@@ -581,89 +515,26 @@ export const pluginsTranslations = {
     pluginOperationFailureStageUnavailable: 'No step information received',
     pluginOperationFailureStagesInItems: 'See each item below',
     pluginOperationFailureDuration: 'Elapsed time',
-    pluginOperationFailureReason: 'Reported reason',
-    pluginOperationFailureReasonUnavailable:
-      'The service did not return a specific reason. Click “Copy error details” and share the operation ID and reported step with your administrator or the plugin provider.',
+    pluginOperationFailureReasonUnavailable: 'The service did not return a specific error reason.',
     pluginOperationFailureNextStep: 'What you can do next',
-    'pluginOperationFailureNext.unconfirmed':
-      'The final result could not be confirmed. Close this notice and reopen the corresponding plugin category to check its latest status before submitting the same operation again.',
-    'pluginOperationFailureGuidance.connection':
-      'Check your connection to the plugin marketplace and whether its service is accessible. If it remains unavailable, copy the error details and contact your administrator.',
-    'pluginOperationFailureGuidance.package':
-      'Click “Copy error details” and ask the plugin provider to check package format, safety checks or compatibility and supply a corrected package.',
-    'pluginOperationFailureGuidance.dependencies':
-      'Use the reason above to check required dependencies and access to the installation folder. If you cannot resolve it, copy the error details and contact your administrator or the plugin provider.',
-    'pluginOperationFailureGuidance.enable':
-      'Check the dependencies listed in plugin details. If editable configuration is available, correct it using the reason above. Check that the plugin is still disabled before enabling it manually; do not reinstall it.',
-    'pluginOperationFailureGuidance.configuration':
-      'Check the configuration against the reason above. If plugin details offer editable settings, correct and save them. If there is no editor or the error persists, copy the error details and contact your administrator or the plugin provider.',
-    'pluginOperationFailureGuidance.runtime':
-      'Close this notice and check the AI engine status in the title bar beside the minimize and maximize buttons. Wait while it starts; if startup fails, click “View reason” and follow the reported advice. Start it manually only if a “Start AI engine” button is offered. If the plugin still cannot be used, copy the error details and contact your administrator or the plugin provider.',
-    'pluginOperationFailureGuidance.status':
-      'Close this notice and reopen the corresponding plugin category to check its version, switch and availability. If status cannot be read or does not match the requested operation, copy the error details and contact your administrator or the plugin provider. Do not repeat the operation before confirming its result.',
-    'pluginOperationFailureGuidance.removal':
-      'Follow the reported reason: if a file is in use, close the program using this plugin; if access is denied, copy the error details and contact your administrator. For an AI engine issue, check its status in the title bar and click “View reason” if startup failed. After resolving the reported issue, confirm the plugin is still installed before removing it manually.',
-    'pluginOperationFailureGuidance.removalRuntime':
-      'The plugin was uninstalled; do not remove it again. Close this notice and check the AI engine status in the title bar beside the minimize and maximize buttons. Wait while it starts; if startup fails, click “View reason”. Start it manually only if a “Start AI engine” button is offered. If the engine still cannot become ready, copy the error details and contact your administrator or the plugin provider.',
-    'pluginOperationFailureGuidance.removalPolicy':
-      'The plugin was uninstalled; do not remove it again. Copy the error details and ask your administrator to check network policy or runtime configuration after removal.',
-    'pluginOperationFailureGuidance.removalConfiguration':
-      'The plugin was uninstalled; do not remove it again. Copy the error details and ask your administrator to check the allowed-plugin list and remaining configuration after removal.',
-    'pluginOperationFailureGuidance.removalData':
-      'Copy the error details and ask your administrator to handle the remaining plugin data.',
-    'pluginOperationFailureGuidance.recovery':
-      'Copy the error details and ask your administrator to handle temporary-file cleanup or configuration recovery. Do not try to repair this by reinstalling, removing or manually deleting plugin folders.',
-    'pluginOperationFailureGuidance.missingStage':
-      'The service did not report the failed step, so step-specific advice is unavailable. Click “Copy error details” and share the operation ID and reported reason with your administrator or the plugin provider.',
-    'pluginOperationFailureGuidance.support':
-      'Follow the specific reason above. If you are unsure how to resolve it, click “Copy error details” and share the operation ID and error with your administrator or the plugin provider.',
-    'pluginOperationFailureGuidance.saved':
-      'Installation or update content was saved. Do not install or remove it again before confirming the result.',
-    'pluginOperationFailureGuidance.batch':
-      'Review the failed step, reason and advice for each item below. Do not reinstall saved items; check the status of unconfirmed items before repeating an operation.',
-    'pluginOperationFailureShortNext.unconfirmed':
-      'Check the latest status before submitting the operation again.',
-    'pluginOperationFailureShortNext.connection':
-      'Check the plugin marketplace service and your network connection.',
     'pluginOperationFailureShortNext.package':
       'Copy error details and ask the plugin provider to check the package.',
-    'pluginOperationFailureShortNext.dependencies':
-      'Use the reported reason to check dependencies and installation-folder access.',
-    'pluginOperationFailureShortNext.enable':
-      'Check dependencies and any editable configuration in plugin details. Do not reinstall it.',
-    'pluginOperationFailureShortNext.configuration':
-      'If plugin details offer editable settings, correct and save them using the reported reason.',
     'pluginOperationFailureShortNext.runtime':
-      'Check the AI engine status in the title bar. If startup failed, click “View reason”.',
-    'pluginOperationFailureShortNext.status':
-      'Reopen the corresponding plugin category to check its status before repeating the operation.',
-    'pluginOperationFailureShortNext.removal':
-      'Resolve the reported issue, then confirm the plugin is still installed before removing it manually.',
-    'pluginOperationFailureShortNext.removalRuntime':
-      'Do not remove it again. Check the AI engine status in the title bar; if startup failed, click “View reason”.',
+      'Use “View reason” in the AI engine status in the title bar for startup diagnostics.',
     'pluginOperationFailureShortNext.removalPolicy':
-      'Do not remove it again. Copy error details and ask your administrator to check network policy or runtime configuration.',
+      'Copy error details for the administrator who maintains the network policy or runtime configuration.',
     'pluginOperationFailureShortNext.removalConfiguration':
-      'Do not remove it again. Copy error details and ask your administrator to check the allowed-plugin list and remaining configuration.',
+      'Copy error details for the administrator who maintains the plugin allowlist and configuration.',
     'pluginOperationFailureShortNext.removalData': 'Ask your administrator to handle the remaining plugin data.',
-    'pluginOperationFailureShortNext.recovery':
-      'Copy error details for your administrator. Do not reinstall, remove or manually delete plugin folders.',
-    'pluginOperationFailureShortNext.missingStage':
-      'The failed step was not reported. Copy error details and the operation ID for your administrator.',
-    'pluginOperationFailureShortNext.support':
-      'Copy error details and the operation ID for your administrator or plugin provider.',
-    'pluginOperationFailureShortNext.batch':
-      'Check each result. Do not repeat saved or unconfirmed operations.',
+    'pluginOperationFailureShortNext.recovery': 'Copy error details for the administrator handling the failed cleanup or rollback.',
     pluginOperationFailureDetails: 'View error details',
     pluginOperationFailureCopy: 'Copy error details',
     pluginOperationFailureCopied: 'Copied',
     pluginOperationFailureCopyFailed: 'Copy failed. Select the error text to copy it manually.',
     pluginOperationFailureReference: 'Operation ID',
     pluginOperationFailureDismiss: 'Got it',
-    pluginOperationFailureItemCommitted:
-      'Installation was saved. Check plugin status before installing again.',
-    pluginOperationFailureItemUnconfirmed:
-      'The result needs confirmation. Reopen its plugin category to check the status before repeating the operation.',
+    pluginOperationFailureItemCommitted: 'Installation saved.',
+    pluginOperationCompletionResponseMissing: 'The plugin service did not report completing the operation.',
     'pluginOperationStageLabel.queued': 'Wait for earlier operations',
     'pluginOperationStageLabel.preparing': 'Read plugin information and current status',
     'pluginOperationStageLabel.preparing_package': 'Fetch information and prepare the package',
@@ -739,13 +610,14 @@ export const pluginsTranslations = {
     skills: 'Skills',
     searchSkills: 'Search skills',
     noSkillsAvailable: 'No skills available',
+    skillLoadFailed: 'The skill list could not be loaded.',
     skillInstalled: 'Installed',
     'marketplaceFilter.all': 'All',
     'marketplaceFilter.installed': 'Installed',
     'marketplaceFilter.updates': 'Updates',
     marketplaceSignInRequired: 'Sign in to browse and install content from the plugin marketplace',
     marketplaceSearchEmpty: 'No matching plugins found',
-    marketplaceStatusPending: 'Status pending',
+    marketplaceStatusPending: 'Cannot submit again yet',
     marketplaceRetry: 'Retry',
     marketplaceUpdating: 'Updating…',
     marketplaceCheckUpdates: 'Check for updates',
@@ -753,7 +625,6 @@ export const pluginsTranslations = {
     marketplaceCheckFailed: 'Updates could not be checked. Installed plugins remain available.',
     marketplaceNoKnownUpdates: 'No known updates available.',
     marketplaceLocalConflict: 'Local plugin exists',
-    marketplaceRestartRequired: '“{name}” was installed. Restart to apply changes.',
     marketplaceRefreshStatus: 'Refresh status',
     marketplaceSearchKind: 'Search installed and marketplace {kind}',
     marketplaceSearchPlaceholder: 'Search marketplace',
@@ -774,7 +645,7 @@ export const pluginsTranslations = {
     marketplaceInstallFailed: 'Failed to install plugin',
     marketplaceInstallSucceeded: '“{name}” was installed.',
     marketplaceUpdateSucceeded: '“{name}” was updated.',
-    marketplaceRefreshAfterInstallFailed: 'Plugin status could not be refreshed. Try again later.',
+    marketplaceRefreshAfterInstallFailed: 'Plugin status could not be refreshed.',
     openExtensionDetails: 'View details for extension “{name}”',
     marketplaceDetailFailed: 'Failed to load plugin details',
     marketplaceRequirements: 'Requirements',
@@ -853,7 +724,6 @@ export const pluginsTranslations = {
     mcpCreateFailed: 'Failed to create MCP server',
     mcpUpdateFailed: 'Failed to update MCP server',
     mcpBridgeSyncing: 'Syncing MCP configuration...',
-    mcpBridgeSyncDone: 'MCP configuration synced',
     mcpBridgeSyncError: 'Sync failed',
     mcpNameRequired: 'Server name is required',
     mcpCommandRequired: 'Command is required for stdio transport',
@@ -881,21 +751,19 @@ export const pluginsTranslations = {
     mcpExtensionToggleUnavailable:
       'Provided by "{name}"; its parent extension is disabled, the connection is unavailable, or application policy prevents switching here',
     'mcpExtensionMutation.invalid': 'Invalid MCP parameters or configuration validation failed.',
-    'mcpExtensionMutation.forbidden':
-      'Changes to this MCP are currently restricted. Check its parent extension and management source.',
-    'mcpExtensionMutation.conflict':
-      'The MCP configuration changed. Existing settings were preserved; review them before making another change.',
-    'mcpExtensionMutation.unavailable':
-      'MCP settings could not be confirmed. The inventory was refreshed; check the connection before trying again.',
-    'mcpExtensionMutation.apply-failed':
-      'Runtime application of the MCP setting is not confirmed. The current state has been read again.',
-    'mcpExtensionMutation.unknown':
-      'The MCP switch outcome could not be confirmed. The current state has been read again.',
+    'mcpExtensionMutation.forbidden': 'This MCP connection cannot be changed here.',
+    'mcpExtensionMutation.conflict': 'The MCP configuration changed. This operation preserved the current settings.',
+    'mcpExtensionMutation.unavailable': 'The plugin service could not be reached.',
+    'mcpExtensionMutation.timed-out': 'Waiting for the MCP configuration change timed out.',
+    'mcpExtensionMutation.invalid-response': 'The plugin service returned an invalid MCP configuration response.',
+    'mcpExtensionMutation.read-failed': 'Could not read the extension’s MCP settings.',
+    'mcpExtensionMutation.saved-not-applied': 'The AI engine has yet to apply the current MCP configuration revision.',
+    'mcpExtensionMutation.apply-failed': 'The plugin service could not apply the MCP setting.',
     mcpExtensionUnsupported: 'Currently unsupported',
     mcpTestServer: 'Test MCP Server',
     mcpTestSavedConfiguration: 'Test saved configuration',
     mcpTestShort: 'Test',
-    mcpLoadFailed: 'Failed to load MCP servers. Reopen this page to try again.',
+    mcpLoadFailed: 'Could not load the MCP server list.',
     mcpTestingServer: 'Testing MCP connection…',
     mcpTestAll: 'Test All',
     mcpTestAllTitle: 'Test All MCP Servers',
@@ -984,6 +852,15 @@ export const pluginsTranslations = {
     extensionDeleteConfirm:
       'Delete extension “{name}”? Its files and related configuration entry will also be removed.',
     extensionDeleteSuccess: 'Extension {name} deleted',
+    extensionFileLockProcesses: 'Processes using extension files',
+    extensionFileLockEndWarning: 'Ending a process interrupts any tasks it is running.',
+    extensionFileLockEndProcess: 'End process',
+    extensionFileLockEndNamedProcess: 'End process {name} (PID {pid})',
+    extensionFileLockEndingProcess: 'Ending…',
+    extensionFileLockProcessEnded: 'Ended',
+    extensionFileLockProcessEndUnconfirmed: 'Could not end process',
+    extensionFileLockProcessEndFailed: 'Could not end this process.',
+    extensionFileLockRetry: 'You can retry the previous operation after the files are released.',
     extensionDeleteFailed: 'Failed to delete extension',
     extensionDeleteData: 'Also delete plugin data',
     extensionDataSize: 'Estimated space to free: {size}',
@@ -1018,7 +895,6 @@ export const pluginsTranslations = {
     hookUpdateFailed: 'Failed to update hook',
     hookMissingRequirements: 'Hook requirements are missing',
     hookManagedByPlugin: 'Enable or disable in the parent extension',
-    hookRestartRequired: 'Hook configuration updated. Restart the AI engine to apply it.',
     hookEvents: 'Trigger events',
     hookMissingBins: 'Binaries',
     hookMissingAnyBins: 'Any binary',
@@ -1036,7 +912,7 @@ export const pluginsTranslations = {
     selectHookArchivesDescription:
       'Supports ZIP, TAR, TAR.GZ, and TGZ; multiple files can be selected',
     hookArchiveFiles: 'Hook archives',
-    hookImportSuccess: 'Hook {hookId} imported. Enable it to activate it',
+    hookImportSuccess: 'Hook {hookId} imported',
     hookImportFailed: 'Failed to import Hook',
     deleteHook: 'Delete Hook',
     hookDeleting: 'Deleting',

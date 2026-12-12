@@ -59,6 +59,7 @@ export interface PluginOperationProgress extends PluginOperationContext {
 /** Outcome evidence is returned by the mutation; progress cannot establish it. */
 export interface PluginOperationFeedback {
   failedStage?: PluginOperationStage;
+  extensionFileLock?: import('./extensions').ExtensionFileLockOffer;
   /** The install persisted even though a later step did not complete. */
   installationCommitted?: true;
   /** A native install was admitted but its result remains unconfirmed. */

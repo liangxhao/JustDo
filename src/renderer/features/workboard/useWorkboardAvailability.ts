@@ -23,9 +23,13 @@ export function useWorkboardAvailability(initialized: boolean): boolean {
       }
     };
     const stopExtensions = window.electron.extensions.onChanged(event => {
-      if (event.extensionId !== OpenClawExtensionId.WORKBOARD) return;
+      if (!active || event.extensionId !== OpenClawExtensionId.WORKBOARD) return;
+      if (event.enabled === undefined) {
+        void refresh();
+        return;
+      }
       revision += 1;
-      if (active) setEnabled(event.enabled);
+      setEnabled(event.enabled);
     });
     const stopWorkboard = window.electron.workboard.onChanged(() => void refresh());
     void refresh();

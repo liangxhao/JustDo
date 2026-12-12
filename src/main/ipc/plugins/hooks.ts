@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 import path from 'path';
 
@@ -14,7 +16,9 @@ import {
   PluginOperationStage,
   toPluginOperationStage,
 } from '../../../shared/plugins/pluginOperation';
+import type { GatewayRequestOptions } from '../../engine/types';
 import { DEFAULT_MANAGED_AGENT_ID } from '../../openclaw/sessions/openclawSessionKeys';
+import { NATIVE_PLUGIN_RUNTIME_MUTATION_TIMEOUT_MS } from '../../plugins/extensions/nativePluginMutation';
 import { OpenClawHookFiles, type OpenClawHookStore } from '../../plugins/hooks';
 import type { PluginInstallationService } from '../../plugins/installation';
 import { PluginInstallOrigin } from '../../plugins/installation';
@@ -22,7 +26,8 @@ import { createPluginOperationReporter } from './pluginOperationProgress';
 
 interface HookHandlerDependencies {
   getStore: () => OpenClawHookStore;
-  requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
+  requestGateway: <T>(method: string, params?: unknown, options?: GatewayRequestOptions) => Promise<T>;
+  requestConnectedGateway?: HookHandlerDependencies['requestGateway'];
   syncConfig: () => Promise<{ hooks: number; error?: string }>;
   runConfigMutationExclusive?: <T>(
     operation: (syncConfig: HookHandlerDependencies['syncConfig']) => Promise<T>,
@@ -85,6 +90,7 @@ const refreshHookReportAfterMutation = async (
 export const registerHookHandlers = ({
   getStore,
   requestGateway,
+  requestConnectedGateway = requestGateway,
   syncConfig,
   runConfigMutationExclusive,
   installationService,
@@ -108,26 +114,27 @@ export const registerHookHandlers = ({
     }
   };
   const refreshHookRuntime = async (): Promise<void> => {
-    const refreshed = await requestGateway<{ ok?: boolean; restartRequired?: boolean }>(
+    const refreshed = await requestConnectedGateway<{ ok?: boolean; restartRequired?: boolean }>(
       'plugins.refresh',
       {},
+      { timeoutMs: NATIVE_PLUGIN_RUNTIME_MUTATION_TIMEOUT_MS },
     );
-    if (refreshed.ok !== true || refreshed.restartRequired !== false) {
+    if (refreshed?.ok !== true || refreshed.restartRequired !== false) {
       throw new Error('Imported Hook runtime refresh did not complete');
     }
   };
-  const readNativeHookReport = (): Promise<HookReport> =>
-    requestGateway<HookReport>('hooks.status', {
+  const readNativeHookReport = (request = requestGateway): Promise<HookReport> =>
+    request<HookReport>('hooks.status', {
       agentId: DEFAULT_MANAGED_AGENT_ID,
     });
   const buildAuthoritativeHookReport = async (): Promise<HookReport> => {
-    const report = await readNativeHookReport();
+    const report = await readNativeHookReport(requestConnectedGateway);
     const pluginScopes = new Map<string, PluginHubScope>();
     if (
       report.hooks.some(hook => hook.managedByPlugin === true && typeof hook.pluginId === 'string')
     ) {
       try {
-        const inventory = await requestGateway<{
+        const inventory = await requestConnectedGateway<{
           plugins: Array<{ id: string; origin?: string }>;
         }>('plugins.list', {});
         for (const plugin of inventory.plugins) {
@@ -212,23 +219,24 @@ export const registerHookHandlers = ({
         const files = new OpenClawHookFiles(currentReport.managedHooksDir, bundledHookIds);
         report(PluginOperationStage.INSTALLING);
         const result = await files.importPath(request.payload.sourcePath);
-        if (!result.success || !result.hookId) {
+        if (!result.success || !result.hookId || !result.installPath) {
           return { success: false, error: result.error || 'Failed to import Hook' };
         }
 
-        const installedPath = path.resolve(currentReport.managedHooksDir, result.hookId);
+        const installedPath = result.installPath;
         let hookId = result.hookId;
         let previousState: ReturnType<OpenClawHookStore['getHook']> = null;
         let stateChanged = false;
         try {
           report(PluginOperationStage.CONFIRMING);
+          const canonicalPath = fs.realpathSync.native(installedPath);
           const importedReport = await readNativeHookReport();
           const hook = importedReport.hooks.find(
             entry =>
               entry.source === 'openclaw-managed' &&
               entry.managedByPlugin !== true &&
               typeof entry.baseDir === 'string' &&
-              path.resolve(entry.baseDir) === installedPath,
+              path.resolve(entry.baseDir) === canonicalPath,
           );
           if (!hook) throw new Error('Imported Hook is unavailable in the Gateway inventory');
           hookId =
@@ -246,7 +254,7 @@ export const registerHookHandlers = ({
           // metadata lifecycle refresh also republishes internal Hook handlers.
           report(PluginOperationStage.CONFIRMING);
           await refreshHookRuntime();
-          return { success: true, pluginId: hookId, restartRequired: false };
+          return { success: true, pluginId: hookId };
         } catch (error) {
           report(PluginOperationStage.ROLLING_BACK);
           const rollbackErrors: string[] = [];
@@ -351,7 +359,6 @@ export const registerHookHandlers = ({
         return {
           success: true,
           hookId: result.pluginId,
-          restartRequired: false,
           ...(await refreshHookReportAfterMutation(buildAuthoritativeHookReport)),
         };
       } catch (error) {
@@ -444,7 +451,6 @@ export const registerHookHandlers = ({
           report(PluginOperationStage.REFRESHING_INVENTORY);
           return {
             success: true,
-            restartRequired: false,
             ...(await refreshHookReportAfterMutation(buildAuthoritativeHookReport)),
           };
         } catch (error) {
@@ -524,7 +530,6 @@ export const registerHookHandlers = ({
           report(PluginOperationStage.REFRESHING_INVENTORY);
           return {
             success: true,
-            restartRequired: false,
             ...(await refreshHookReportAfterMutation(buildAuthoritativeHookReport)),
           };
         } catch (error) {

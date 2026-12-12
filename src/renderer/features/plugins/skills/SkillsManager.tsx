@@ -23,8 +23,9 @@ import {
 } from '@/features/plugins/marketplace/usePluginMarketplace';
 import { observeDeferredInventoryRefresh } from '@/features/plugins/shared/deferredInventoryRefresh';
 import ExtensionBadge from '@/features/plugins/shared/ExtensionBadge';
-import OperationResultModal, {
+import {
   type OperationResult,
+  OperationResultNotice,
 } from '@/features/plugins/shared/OperationResultModal';
 import { getPluginArtworkTone } from '@/features/plugins/shared/pluginArtwork';
 import PluginCard, { PluginCardGrid } from '@/features/plugins/shared/PluginCard';
@@ -100,7 +101,8 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
 
   // Gateway offline state
   const [gatewayOffline, setGatewayOffline] = useState(false);
-  const [inventoryReady, setInventoryReady] = useState(false);
+  const [inventoryStatus, setInventoryStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const inventoryReady = inventoryStatus === 'ready';
 
   useEffect(() => {
     if (selectedSkillId && !skills.some(skill => skill.id === selectedSkillId)) {
@@ -119,14 +121,14 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
       if (!isActive || generation !== inventoryReadGeneration.current) return;
       dispatch(setSkills(loadedSkills));
       setGatewayOffline(skillService.isGatewayOffline());
-      setInventoryReady(!skillService.hasInventoryReadFailed());
+      setInventoryStatus(skillService.hasInventoryReadFailed() ? 'failed' : 'ready');
     };
     const stopInventoryUpdates = skillService.subscribeInventory(loadedSkills => {
       if (!isActive) return;
       inventoryReadGeneration.current += 1;
       dispatch(setSkills(loadedSkills));
       setGatewayOffline(skillService.isGatewayOffline());
-      setInventoryReady(!skillService.hasInventoryReadFailed());
+      setInventoryStatus(skillService.hasInventoryReadFailed() ? 'failed' : 'ready');
     });
     loadSkills();
     const refresh = observeDeferredInventoryRefresh(() => {
@@ -153,7 +155,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
     if (!mounted.current || generation !== inventoryReadGeneration.current) return success;
     dispatch(setSkills(loadedSkills));
     setGatewayOffline(skillService.isGatewayOffline());
-    setInventoryReady(!skillService.hasInventoryReadFailed());
+    setInventoryStatus(success ? 'ready' : 'failed');
     return success;
   };
 
@@ -583,6 +585,11 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
           {i18nService.t('gatewayOfflineSkillsUnavailable')}
         </div>
       )}
+      {!gatewayOffline && inventoryStatus === 'failed' && (
+        <p role="status" className="text-sm text-secondary">
+          {i18nService.t('skillLoadFailed')}
+        </p>
+      )}
 
       <MarketplaceToolbar controller={marketplace} hasLocalMatches={filteredSkills.length > 0} />
       {visibility !== 'available' &&
@@ -619,9 +626,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
                             {importSkillAction}
                             {!readOnly && (
                               <SkillWorkshopPanel
-                                onSkillsChanged={async () => {
-                                  await refreshSkillList({ force: true });
-                                }}
+                                onSkillsChanged={() => refreshSkillList({ force: true })}
                               />
                             )}
                           </div>
@@ -632,9 +637,11 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
                       forceExpanded={Boolean(skillSearchQuery.trim())}
                     >
                       {group.skills.length === 0 ? (
-                        <p className="px-2 py-3 text-xs text-secondary">
-                          {i18nService.t('noSkillsAvailable')}
-                        </p>
+                        inventoryReady && (
+                          <p className="px-2 py-3 text-xs text-secondary">
+                            {i18nService.t('noSkillsAvailable')}
+                          </p>
+                        )
                       ) : (
                         <PluginCardGrid>
                           {group.skills.map(renderInstalledCard)}
@@ -842,7 +849,9 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({
           document.body,
         )}
 
-      <OperationResultModal result={actionOutcome} onClose={() => setActionOutcome(null)} />
+      {actionOutcome && (
+        <OperationResultNotice result={actionOutcome} onClose={() => setActionOutcome(null)} />
+      )}
     </div>
   );
 };

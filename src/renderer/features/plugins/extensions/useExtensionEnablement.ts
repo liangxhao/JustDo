@@ -82,6 +82,10 @@ function startObserving(): void {
   };
   const stop = window.electron.extensions.onChanged(event => {
     if (!active) return;
+    if (event.enabled === undefined) {
+      void refresh();
+      return;
+    }
     changes.set(event.extensionId, { revision: ++changeRevision, enabled: event.enabled });
     publishSettings({
       loaded: settingsSnapshot.loaded,

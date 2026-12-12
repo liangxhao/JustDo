@@ -51,7 +51,13 @@ export function McpTransferModal({
 
   const commit = async (input: McpImportCommitInput) => {
     const result = await onImport(input);
-    if (result.success || result.operationUnconfirmed) setImportRevision(revision => revision + 1);
+    if (
+      result.success ||
+      result.code === 'import-connection-lost' ||
+      result.code === 'import-store-read-failed'
+    ) {
+      setImportRevision(revision => revision + 1);
+    }
     return result;
   };
 

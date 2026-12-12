@@ -29,12 +29,12 @@ import { t } from '../../core/i18n';
 import type { Agent, CoworkConfig } from '../../data/coworkStore';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import {
-  type NativeMcpDataBinding, type PackageStdioMcpServer, planPackageMcpSuspensionWithdrawal,
+  type PackageStdioMcpServer, planPackageMcpSuspensionWithdrawal,
   projectNativeMcpData, publishNativeMcpDataReceipt, suspendNativeMcpDataServers,
 } from '../../plugins/data/nativeMcpData';
 import type { OpenClawHookRecord } from '../../plugins/hooks';
 import type { McpServerRecord } from '../../plugins/mcp';
-import type { NativeConfigSourceRevision } from '../../plugins/mcp/extensionMcpDiscovery';
+import type { NativeConfigSourceRevision, NativeMcpDataDiscovery } from '../../plugins/mcp/extensionMcpDiscovery';
 import { getActiveBuiltinModelCredentialBinding } from '../../providers/builtinModelCredential';
 import {
   findModelRequestParamsConflict,
@@ -175,7 +175,7 @@ type OpenClawConfigSyncDeps = {
   getAgentRuntimeSettings?: () => AgentRuntimeSettings;
   getExternalAgentSettings?: () => ExternalAgentSettings;
   getMcpServers?: () => McpServerRecord[];
-  getNativeMcpDataBindings?: () => readonly NativeMcpDataBinding[];
+  getNativeMcpData?: () => NativeMcpDataDiscovery | undefined;
   getHooks?: () => OpenClawHookRecord[];
   getAgents?: () => Agent[];
   getAppPluginEntries?: () => Record<string, unknown>;
@@ -219,7 +219,9 @@ type WorkingDirectoryConfigPublication = {
 };
 
 export type NativeMcpDataConfigChange =
-  | { bindings: readonly NativeMcpDataBinding[]; restoreSuspendedOwners?: ReadonlySet<string>; packageSuspensionId?: string }
+  | (Pick<NativeMcpDataDiscovery, 'bindings' | 'declarations'> & {
+      restoreSuspendedOwners?: ReadonlySet<string>; packageSuspensionId?: string;
+    })
   | { suspendOwners: ReadonlySet<string>; packageServers: readonly PackageStdioMcpServer[];
       packageSuspensionId?: string; packageOnly?: boolean };
 
@@ -375,7 +377,7 @@ export class OpenClawConfigSync {
   private readonly getAgentRuntimeSettings: () => AgentRuntimeSettings;
   private readonly getExternalAgentSettings: () => ExternalAgentSettings;
   private readonly getMcpServers?: () => McpServerRecord[];
-  private readonly getNativeMcpDataBindings?: () => readonly NativeMcpDataBinding[];
+  private readonly getNativeMcpData?: () => NativeMcpDataDiscovery | undefined;
   private nativeMcpDataReceipt?: string;
   private readonly getHooks?: () => OpenClawHookRecord[];
   private readonly getAgents?: () => Agent[];
@@ -402,7 +404,7 @@ export class OpenClawConfigSync {
     this.getExternalAgentSettings =
       deps.getExternalAgentSettings ?? createDefaultExternalAgentSettings;
     this.getMcpServers = deps.getMcpServers;
-    this.getNativeMcpDataBindings = deps.getNativeMcpDataBindings;
+    this.getNativeMcpData = deps.getNativeMcpData;
     this.getHooks = deps.getHooks;
     this.getAgents = deps.getAgents;
     this.getAppPluginDefaults = deps.getAppPluginDefaults ?? (() => ({}));
@@ -855,6 +857,7 @@ export class OpenClawConfigSync {
     const receipt = 'bindings' in change
       ? projectNativeMcpData(next, change.bindings, stateDirectory, configPath, userNames, {
           restoreOwners: change.restoreSuspendedOwners, packageSuspensionId: change.packageSuspensionId,
+          declarations: change.declarations,
         })
       : suspension?.receipt;
     if (receipt === undefined) return;
@@ -925,9 +928,11 @@ export class OpenClawConfigSync {
     retrySettings: Pick<AgentRuntimeSettings, 'automaticErrorRetry' | 'toolCallRecovery'>,
     previousConfig?: Record<string, unknown> | null,
   ): void {
-    this.nativeMcpDataReceipt = projectNativeMcpData(config, this.getNativeMcpDataBindings?.() ?? [],
+    const nativeMcpData = this.getNativeMcpData?.();
+    this.nativeMcpDataReceipt = projectNativeMcpData(config, nativeMcpData?.bindings ?? [],
       this.engineManager.getStateDir(), configPath,
       new Set(this.getMcpServers?.().map(server => server.name)), {
+        declarations: nativeMcpData?.declarations,
         retirePackageSuspensions: this.engineManager.getGatewayProcessId?.() === null &&
           !['starting', 'running'].includes(this.engineManager.getStatus().phase),
       });

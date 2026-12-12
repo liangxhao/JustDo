@@ -62,6 +62,15 @@ type ManagedDirectoryOperationCoordinatorDeps = {
   ownsAppProcess?: (pid: number) => boolean;
 };
 
+type ManagedDirectoryOperationOptions<T> = {
+  operation: () => Promise<ManagedDirectoryAttempt<T>>;
+  resourceName: string;
+  targetPath: string | (() => string);
+  manageRuntimeOnLock?: boolean;
+  preflightLockCheck?: boolean;
+  includeProcessIdentity?: boolean;
+};
+
 export type ReplaceDirectoryOptions = {
   sourceDir: string;
   targetDir: string;
@@ -502,13 +511,7 @@ export class ManagedDirectoryOperationCoordinator {
 
   constructor(private readonly deps: ManagedDirectoryOperationCoordinatorDeps = {}) {}
 
-  execute<T>(options: {
-    operation: () => Promise<ManagedDirectoryAttempt<T>>;
-    resourceName: string;
-    targetPath: string | (() => string);
-    manageRuntimeOnLock?: boolean;
-    preflightLockCheck?: boolean;
-  }): Promise<ManagedDirectoryOperationResult<T>> {
+  execute<T>(options: ManagedDirectoryOperationOptions<T>): Promise<ManagedDirectoryOperationResult<T>> {
     return this.runExclusive(() => this.executeInternal(options));
   }
 
@@ -521,16 +524,13 @@ export class ManagedDirectoryOperationCoordinator {
     return result;
   }
 
-  private async executeInternal<T>(options: {
-    operation: () => Promise<ManagedDirectoryAttempt<T>>;
-    resourceName: string;
-    targetPath: string | (() => string);
-    manageRuntimeOnLock?: boolean;
-    preflightLockCheck?: boolean;
-  }): Promise<ManagedDirectoryOperationResult<T>> {
+  private async executeInternal<T>(options: ManagedDirectoryOperationOptions<T>): Promise<ManagedDirectoryOperationResult<T>> {
     const resolveTargetPath = (): string =>
       typeof options.targetPath === 'function' ? options.targetPath() : options.targetPath;
     const findLockingProcesses = this.deps.findLockingProcesses ?? findWindowsLockingProcesses;
+    const lookupLocks = (targetPath: string) => options.includeProcessIdentity
+      ? findLockingProcesses(targetPath, { includeProcessIdentity: true })
+      : findLockingProcesses(targetPath);
     const configuredRuntime = this.deps.runtime;
     const runtime = options.manageRuntimeOnLock ? configuredRuntime : undefined;
     const isAppManagedProcess = (pid: number): boolean =>
@@ -544,7 +544,7 @@ export class ManagedDirectoryOperationCoordinator {
     let targetPath = options.preflightLockCheck ? resolveTargetPath() : '';
     let attempt: ManagedDirectoryAttempt<T>;
     if (options.preflightLockCheck) {
-      const diagnostic = await findLockingProcesses(targetPath);
+      const diagnostic = await lookupLocks(targetPath);
       if (diagnostic.available && diagnostic.processes.length > 0) {
         attempt = managedDirectoryFailure({
           reason: 'locked',
@@ -581,12 +581,12 @@ export class ManagedDirectoryOperationCoordinator {
     ): Promise<ManagedDirectoryFailure> => {
       let diagnostic = failure.lockingProcesses
         ? { available: true, processes: failure.lockingProcesses }
-        : await findLockingProcesses(targetPath);
+        : await lookupLocks(targetPath);
       if (diagnostic.available && diagnostic.processes.length === 0) {
         // Directory handles can disappear and reappear while Explorer, editors, or
         // antivirus scanners refresh. Recheck once before reporting an unknown owner.
         await waitForLockDiagnosticRetry();
-        diagnostic = await findLockingProcesses(targetPath);
+        diagnostic = await lookupLocks(targetPath);
       }
       const reason =
         diagnostic.available &&

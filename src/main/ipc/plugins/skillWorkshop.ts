@@ -8,7 +8,7 @@ import {
   type SkillWorkshopRestoreInput,
   type SkillWorkshopResult,
 } from '../../../shared/plugins/skillWorkshop';
-import type { SkillWorkshopService } from '../../plugins/skills/skillWorkshopService';
+import { SkillWorkshopMutationError, type SkillWorkshopService } from '../../plugins/skills/skillWorkshopService';
 
 export function registerSkillWorkshopHandlers(service: SkillWorkshopService): void {
   const run = async <T>(operation: () => Promise<T>): Promise<SkillWorkshopResult<T>> => {
@@ -18,6 +18,7 @@ export function registerSkillWorkshopHandlers(service: SkillWorkshopService): vo
       return {
         success: false,
         error: error instanceof Error ? error.message : 'skillWorkshopUnavailable',
+        ...(error instanceof SkillWorkshopMutationError && error.detail ? { detail: error.detail } : {}),
       };
     }
   };

@@ -44,12 +44,40 @@ test('imports a valid Hook folder into the managed directory', async () => {
   const source = path.join(root, 'source');
   createHook(source);
 
-  await expect(new OpenClawHookFiles(managed).importPath(source)).resolves.toEqual({
+  const result = await new OpenClawHookFiles(managed).importPath(source);
+  expect(result).toMatchObject({
     success: true,
     hookId: 'demo-hook',
+    installPath: expect.any(String),
   });
-  expect(fs.existsSync(path.join(managed, 'demo-hook', 'HOOK.md'))).toBe(true);
-  expect(fs.existsSync(path.join(managed, 'demo-hook', 'handler.js'))).toBe(true);
+  const pkg = path.join(managed, 'demo-hook');
+  const manifest = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8'));
+  expect(path.resolve(pkg, manifest.openclaw.hooks[0])).toBe(result.installPath);
+  expect(fs.existsSync(path.join(result.installPath!, 'HOOK.md'))).toBe(true);
+  expect(fs.existsSync(path.join(result.installPath!, 'handler.js'))).toBe(true);
+});
+
+test('reimports a Hook with a new module path and keeps the same installed package identity', async () => {
+  const source = path.join(root, 'source');
+  createHook(source);
+  fs.writeFileSync(path.join(source, 'companion.mjs'), 'export default 1;');
+  const files = new OpenClawHookFiles(managed);
+  const original = await files.importPath(source);
+  const installPath = original.installPath!;
+  const packagePath = path.dirname(installPath);
+  const staged = files.stageDeleteDirectory(installPath);
+  expect(fs.existsSync(packagePath)).toBe(false);
+  staged.rollback();
+  expect(fs.existsSync(path.join(installPath, 'companion.mjs'))).toBe(true);
+  files.deleteDirectory(installPath);
+  fs.writeFileSync(path.join(source, 'companion.mjs'), 'export default 2;');
+
+  const replacement = await files.importPath(source);
+
+  expect(replacement.hookId).toBe(original.hookId);
+  expect(path.dirname(replacement.installPath!)).toBe(packagePath);
+  expect(replacement.installPath).not.toBe(installPath);
+  expect(fs.readFileSync(path.join(replacement.installPath!, 'companion.mjs'), 'utf8')).toBe('export default 2;');
 });
 
 test.each(['EPERM', 'ENOSPC'])(
@@ -85,11 +113,12 @@ test.each(['EPERM', 'ENOSPC'])(
     expect(fs.readdirSync(root).some(name => name.startsWith('.hook-stage-'))).toBe(false);
 
     copy.mockRestore();
-    await expect(files.importPath(source)).resolves.toEqual({
+    const imported = await files.importPath(source);
+    expect(imported).toMatchObject({
       success: true,
       hookId: 'demo-hook',
     });
-    expect(fs.readFileSync(path.join(managed, 'demo-hook', 'payload.txt'), 'utf8')).toBe(
+    expect(fs.readFileSync(path.join(imported.installPath!, 'payload.txt'), 'utf8')).toBe(
       'Hook companion',
     );
   },
@@ -199,7 +228,7 @@ test.each(['hook', 'empty-directory', 'directory-link'])(
     copy.mockRestore();
     if (kind === 'directory-link') fs.unlinkSync(target);
     else fs.rmSync(target, { recursive: true });
-    await expect(files.importPath(source)).resolves.toEqual({
+    await expect(files.importPath(source)).resolves.toMatchObject({
       success: true,
       hookId: 'demo-hook',
     });
@@ -245,7 +274,7 @@ test('accepts the latest TypeScript handler entrypoint', async () => {
   createHook(source, 'typescript-hook');
   fs.renameSync(path.join(source, 'handler.js'), path.join(source, 'handler.ts'));
 
-  await expect(new OpenClawHookFiles(managed).importPath(source)).resolves.toEqual({
+  await expect(new OpenClawHookFiles(managed).importPath(source)).resolves.toMatchObject({
     success: true,
     hookId: 'typescript-hook',
   });
@@ -260,8 +289,8 @@ test('imports a zipped Hook package with one wrapper directory', async () => {
 
   const result = await new OpenClawHookFiles(managed).importPath(archivePath);
 
-  expect(result).toEqual({ success: true, hookId: 'zipped-hook' });
-  expect(fs.existsSync(path.join(managed, 'zipped-hook', 'handler.js'))).toBe(true);
+  expect(result).toMatchObject({ success: true, hookId: 'zipped-hook' });
+  expect(fs.existsSync(path.join(result.installPath!, 'handler.js'))).toBe(true);
 });
 
 test('rejects an imported Hook that conflicts with a built-in Hook', async () => {

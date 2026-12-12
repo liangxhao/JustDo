@@ -67,7 +67,7 @@ function setup() {
       ),
   };
   Object.defineProperty(window, 'electron', { configurable: true, value: { skillWorkshop: api } });
-  const onSkillsChanged = vi.fn().mockResolvedValue(undefined);
+  const onSkillsChanged = vi.fn().mockResolvedValue(true);
   const mount = () => {
     const result = render(<SkillWorkshopPanel onSkillsChanged={onSkillsChanged} />);
     fireEvent.click(screen.getByRole('button', { name: 'Skill Workshop' }));
@@ -205,7 +205,7 @@ test('restores an explicitly inspected version; returned backup is not reused as
       versionId: 'before-patch',
     }),
   );
-  await screen.findByText('The runtime confirmed the skill change.');
+  await screen.findByText('The selected skill version was restored.');
   expect(fixture.onSkillsChanged).toHaveBeenCalledOnce();
 });
 test('archive confirmation submits once, retains dialog while pending and accepts optional reason', async () => {
@@ -243,33 +243,94 @@ test('uncertain write clears selection, reconciles read-only and is never replay
   const fixture = setup();
   fixture.api.archive.mockResolvedValue({
     success: false,
-    error: 'skillWorkshopMutationUnconfirmed',
+    error: 'skillWorkshopChangeDisconnected',
   });
   fixture.mount();
   await current();
   fireEvent.click(await screen.findByRole('button', { name: 'Archive skill' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm change' }));
-  expect(await screen.findByRole('alert')).toHaveProperty(
-    'textContent',
-    expect.stringContaining('may have taken effect'),
-  );
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('The connection to the skill service was interrupted');
+  expect(alert.textContent).toContain('A current copy of the skill is available.');
+  expect(alert.textContent).not.toMatch(/refresh|check/i);
   expect(screen.queryByRole('button', { name: 'Archive skill' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await waitFor(() => expect(fixture.api.list.mock.calls.length).toBeGreaterThan(2));
   expect(fixture.api.archive).toHaveBeenCalledOnce();
   expect(fixture.api.restore).not.toHaveBeenCalled();
 });
-test('keeps a confirmed mutation distinct from a failed product-list refresh', async () => {
+test('reports an observed archive while history loads and reports history failure separately', async () => {
   const fixture = setup();
-  fixture.onSkillsChanged.mockRejectedValue(new Error('offline'));
+  fixture.api.archive.mockResolvedValueOnce({ success: false, error: 'skillWorkshopChangeTimedOut' });
+  fixture.api.list
+    .mockResolvedValueOnce(success(inventory))
+    .mockResolvedValueOnce(success({
+      ...inventory,
+      skills: [],
+      archived: [
+        { name: 'release', live: false, versions: [
+          { id: 'archive-version', action: 'archive', createdAtMs: 11 },
+        ] },
+        inventory.archived[1],
+      ],
+    }));
+  let rejectHistory!: (reason: Error) => void;
+  fixture.api.changes
+    .mockResolvedValueOnce(success([change]))
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectHistory = reject; }));
   fixture.mount();
   await current();
   fireEvent.click(await screen.findByRole('button', { name: 'Archive skill' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm change' }));
-  await screen.findByText('The runtime confirmed the skill change.');
+
+  expect(await screen.findByText('The skill is archived and its saved versions are available.')).toBeTruthy();
+  expect(fixture.onSkillsChanged).toHaveBeenCalledOnce();
+  expect(fixture.api.archive).toHaveBeenCalledOnce();
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled).toBe(false));
+  await act(async () => rejectHistory(new Error('history offline')));
+  expect((await screen.findByRole('alert')).textContent).toBe('Skill Workshop could not load the change history.');
+  expect(screen.queryByText('No changes yet.')).toBeNull();
+});
+test.each([false, true])('preserves restore diagnostics and refreshes for a newly live skill (%s)', async becameLive => {
+  const fixture = setup();
+  if (becameLive) {
+    fixture.api.list.mockResolvedValueOnce(success({
+      ...inventory,
+      skills: [],
+      archived: [{ ...inventory.archived[0], live: false }, inventory.archived[1]],
+    }));
+  }
+  fixture.api.restore.mockResolvedValueOnce({
+    success: false,
+    error: 'skillWorkshopChangeFailed',
+    detail: 'Could not read the selected copy.',
+  });
+  fixture.api.changes
+    .mockResolvedValueOnce(success([change]))
+    .mockResolvedValueOnce(success([{ ...change, actor: 'user', action: 'restore' }]));
+  fixture.mount();
+  fireEvent.click(await screen.findByRole('button', { name: /before-patch$/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore this version' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm change' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Could not read the selected copy.');
+  expect(alert.textContent).toContain('A current copy of the skill is available.');
+  expect(screen.queryByText('The selected skill version was restored.')).toBeNull();
+  expect(fixture.api.restore).toHaveBeenCalledOnce();
+  expect(fixture.onSkillsChanged).toHaveBeenCalledTimes(becameLive ? 1 : 0);
+});
+test('keeps a confirmed mutation distinct from a failed product-list refresh', async () => {
+  const fixture = setup();
+  fixture.onSkillsChanged.mockResolvedValue(false);
+  fixture.mount();
+  await current();
+  fireEvent.click(await screen.findByRole('button', { name: 'Archive skill' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm change' }));
+  await screen.findByText('Skill archived and its previous copy saved.');
   expect(await screen.findByRole('alert')).toHaveProperty(
     'textContent',
-    expect.stringContaining('without repeating'),
+    expect.stringContaining('The Skills page could not load its list'),
   );
   expect(fixture.api.archive).toHaveBeenCalledOnce();
 });

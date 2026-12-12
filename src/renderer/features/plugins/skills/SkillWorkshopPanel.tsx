@@ -33,13 +33,20 @@ import { i18nService } from '@/services/i18n';
 import Modal from '@/shared/components/ui/Modal';
 
 const t = (key: string) => i18nService.t(key);
+class WorkshopRequestError extends Error {
+  constructor(key: string, readonly detail?: string) {
+    super(key);
+  }
+}
 const unwrap = <T,>(result: SkillWorkshopResult<T>): T => {
-  if (!result.success) throw new Error(result.error);
+  if (!result.success) throw new WorkshopRequestError(result.error, result.detail);
   return result.value;
 };
 const errorText = (error: unknown) => {
   const key = error instanceof Error ? error.message : '';
-  return t(key.startsWith('skillWorkshop') ? key : 'skillWorkshopUnavailable');
+  const message = t(key.startsWith('skillWorkshop') ? key : 'skillWorkshopUnavailable');
+  return error instanceof WorkshopRequestError && error.detail
+    ? message + '\n' + error.detail : message;
 };
 const button =
   'rounded-md border border-border px-3 py-1.5 text-sm hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-50 disabled:cursor-not-allowed';
@@ -99,7 +106,7 @@ const shortDate = (timestamp: number) =>
   });
 type Selection = { name: string; versionId?: string };
 interface Props {
-  onSkillsChanged: () => Promise<void>;
+  onSkillsChanged: () => Promise<boolean>;
 }
 
 /** Reads only while open; native files and history remain authoritative. */
@@ -150,7 +157,7 @@ function WorkshopDialog({
   const generation = useRef(0);
   const readGeneration = useRef(0);
   const [inventory, setInventory] = useState<SkillWorkshopInventory | null>(null);
-  const [changes, setChanges] = useState<SkillWorkshopChange[]>([]);
+  const [changes, setChanges] = useState<SkillWorkshopChange[] | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [file, setFile] = useState<SkillWorkshopFile | null>(null);
   const [confirm, setConfirm] = useState<'archive' | 'restore' | null>(null);
@@ -159,6 +166,8 @@ function WorkshopDialog({
   const [loading, setLoading] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
+  const [inventoryReadFailed, setInventoryReadFailed] = useState(false);
+  const [historyReadFailed, setHistoryReadFailed] = useState(false);
   const [notice, setNotice] = useState('');
   const invalidateReads = useCallback(() => {
     generation.current++;
@@ -201,28 +210,31 @@ function WorkshopDialog({
     setReading(false);
     setConfirm(null);
     setLoading(true);
-    try {
-      const api = window.electron.skillWorkshop;
-      const [next, recent] = await Promise.all([
-        api.list(MAIN_USER_AGENT_ID).then(unwrap),
-        api.changes({ agentId: MAIN_USER_AGENT_ID, limit: 200 }).then(unwrap),
-      ]);
-      if (!mounted.current || token !== generation.current) return;
-      setInventory(next);
-      setChanges(recent);
-      setError('');
-      if (initialSelection.current) {
-        initialSelection.current = false;
-        if (next.skills[0]) void read({ name: next.skills[0].name });
-      }
-    } catch (failure) {
-      if (!mounted.current || token !== generation.current) return;
-      setInventory(null);
-      setChanges([]);
-      setError(errorText(failure));
-    } finally {
-      if (mounted.current && token === generation.current) setLoading(false);
+    setError('');
+    setInventoryReadFailed(false);
+    setHistoryReadFailed(false);
+    setChanges(null);
+    const isCurrent = () => mounted.current && token === generation.current;
+    void Promise.resolve()
+      .then(() => window.electron.skillWorkshop.changes({ agentId: MAIN_USER_AGENT_ID, limit: 200 }))
+      .then(unwrap)
+      .then(
+        recent => { if (isCurrent()) setChanges(recent); },
+        () => { if (isCurrent()) setHistoryReadFailed(true); },
+      );
+    const next = await Promise.resolve()
+      .then(() => window.electron.skillWorkshop.list(MAIN_USER_AGENT_ID))
+      .then(unwrap)
+      .catch(() => null);
+    if (!isCurrent()) return null;
+    setInventory(next);
+    setInventoryReadFailed(next === null);
+    setLoading(false);
+    if (next && initialSelection.current) {
+      initialSelection.current = false;
+      if (next.skills[0]) void read({ name: next.skills[0].name });
     }
+    return next;
   }, [read]);
 
   useEffect(() => {
@@ -249,6 +261,7 @@ function WorkshopDialog({
     const selected = { ...selection };
     const kind = confirm;
     if (kind === 'restore' && !selected.versionId) return;
+    const previouslyLive = inventory?.skills.some(skill => skill.name === selected.name);
     mutation.current = true;
     setBusy(true);
     setError('');
@@ -257,46 +270,71 @@ function WorkshopDialog({
     setSelection(null);
     setFile(null);
     setConfirm(null);
-    let receipt: SkillWorkshopChange | null = null;
-    let failureMessage = '';
     try {
-      receipt = unwrap(
-        kind === 'archive'
-          ? await window.electron.skillWorkshop.archive({
-              agentId: MAIN_USER_AGENT_ID,
-              name: selected.name,
-              ...(reason.trim() ? { reason: reason.trim() } : {}),
-            })
-          : await window.electron.skillWorkshop.restore({
-              agentId: MAIN_USER_AGENT_ID,
-              name: selected.name,
-              versionId: selected.versionId!,
-            }),
+      let confirmed = false;
+      let failure: unknown;
+      try {
+        unwrap(
+          kind === 'archive'
+            ? await window.electron.skillWorkshop.archive({
+                agentId: MAIN_USER_AGENT_ID,
+                name: selected.name,
+                ...(reason.trim() ? { reason: reason.trim() } : {}),
+              })
+            : await window.electron.skillWorkshop.restore({
+                agentId: MAIN_USER_AGENT_ID,
+                name: selected.name,
+                versionId: selected.versionId!,
+              }),
+        );
+        confirmed = true;
+      } catch (error) {
+        failure = error;
+      }
+      if (!mounted.current) return;
+      const refreshed = await refresh();
+      if (!mounted.current) return;
+      const liveNow = refreshed?.skills.some(skill => skill.name === selected.name);
+      const archivedNow = !liveNow && refreshed?.archived.some(
+        skill => skill.name === selected.name && !skill.live && skill.versions.length > 0,
       );
-    } catch (failure) {
-      failureMessage = errorText(failure);
-    }
-    // Read-only reconciliation never resubmits an uncertain mutation.
-    if (mounted.current) {
-      await refresh();
-      if (receipt) {
-        setNotice(t('skillWorkshopChangeConfirmed'));
-        try {
-          await onSkillsChanged();
-        } catch {
-          setError(t('skillWorkshopRefreshAfterChangeFailed'));
+      const refusal = failure instanceof WorkshopRequestError &&
+        ['skillWorkshopChangeRejected', 'skillWorkshopChangeNotSent'].includes(failure.message);
+      const observedArchive = kind === 'archive' && archivedNow && !refusal;
+      const liveStateChanged = liveNow !== undefined && previouslyLive !== undefined && liveNow !== previouslyLive;
+      const warnings: string[] = [];
+      if (confirmed) {
+        setNotice(t(kind === 'archive' ? 'skillWorkshopArchiveDone' : 'skillWorkshopRestoreDone'));
+      } else if (observedArchive) {
+        setNotice(t('skillWorkshopObservedArchive'));
+        if (failure instanceof WorkshopRequestError && failure.detail) {
+          warnings.push(errorText(failure));
         }
       } else {
-        setError(failureMessage);
+        const currentState = liveNow ? t('skillWorkshopObservedLive')
+          : archivedNow ? t('skillWorkshopObservedArchive') : undefined;
+        warnings.push(errorText(failure));
+        if (currentState) warnings.push(currentState);
       }
+      if ((confirmed || observedArchive || liveStateChanged) &&
+          !await onSkillsChanged().catch(() => false)) {
+        warnings.push(t('skillWorkshopRefreshAfterChangeFailed'));
+      }
+      if (mounted.current) setError(warnings.join('\n'));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setBusy(false);
     }
-    mutation.current = false;
-    if (mounted.current) setBusy(false);
   };
   const live =
     !!selection &&
     !selection.versionId &&
     inventory?.skills.some(skill => skill.name === selection.name);
+  const errors = [
+    error,
+    inventoryReadFailed && t('skillWorkshopInventoryReadFailed'),
+    historyReadFailed && t('skillWorkshopChangesReadFailed'),
+  ].filter(Boolean).join('\n');
   return (
     <div
       ref={dialog}
@@ -378,12 +416,12 @@ function WorkshopDialog({
             {notice}
           </p>
         )}
-        {error && (
+        {errors && (
           <p
             role="alert"
             className="whitespace-pre-wrap rounded-lg border border-red-500/30 p-3 text-sm text-red-500"
           >
-            {error}
+            {errors}
           </p>
         )}
         <div className="grid items-start gap-6 md:grid-cols-[224px_minmax(0,1fr)]">
@@ -627,7 +665,7 @@ function WorkshopDialog({
             )}
           </article>
         </div>
-        <section className="space-y-2 border-t border-border pt-4">
+        <section className="space-y-2 border-t border-border pt-4" aria-busy={changes === null && !historyReadFailed}>
           <h3 className="flex items-center gap-2 text-xs font-medium text-secondary">
             <ClockIcon className="h-4 w-4 text-blue-500" aria-hidden="true" />
             {t('skillWorkshopChanges')}
@@ -640,11 +678,11 @@ function WorkshopDialog({
               {t('skillWorkshopChangesLimit')}
             </span>
           </h3>
-          {changes.length === 0 && (
+          {changes?.length === 0 && (
             <p className="text-sm text-secondary">{t('skillWorkshopNoChanges')}</p>
           )}
           <ul className="max-h-44 divide-y divide-border overflow-y-auto">
-            {changes.map(change => (
+            {changes?.map(change => (
               <li key={change.id} className="space-y-1.5 py-3 text-sm">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <ActionIcon action={change.action} />

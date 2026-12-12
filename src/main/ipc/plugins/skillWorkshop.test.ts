@@ -49,10 +49,16 @@ test.each([SkillWorkshopIpc.Read, SkillWorkshopIpc.Archive, SkillWorkshopIpc.Res
   },
 );
 
-test('an IPC mutation with a lost reply reports uncertainty once, including post-file INVALID_REQUEST', async () => {
-  const request = vi.fn().mockRejectedValue(Object.assign(new Error('record failed'), { gatewayCode: 'INVALID_REQUEST' }));
+test('returns the sanitized native reason for a failure after publishing files', async () => {
+  const request = vi.fn().mockRejectedValue(
+    Object.assign(new Error('Could not record workshop history. access_token=secret-token'), { gatewayCode: 'INVALID_REQUEST' }),
+  );
   registerSkillWorkshopHandlers(new SkillWorkshopService(request));
   await expect(handlers.get(SkillWorkshopIpc.Archive)!({}, { agentId: 'main', name: 'release' }))
-    .resolves.toEqual({ success: false, error: 'skillWorkshopMutationUnconfirmed' });
+    .resolves.toEqual({
+      success: false,
+      error: 'skillWorkshopChangeFailed',
+      detail: 'Could not record workshop history. access_token=[REDACTED]',
+    });
   expect(request).toHaveBeenCalledOnce();
 });

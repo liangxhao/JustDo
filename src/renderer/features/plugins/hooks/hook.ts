@@ -36,7 +36,6 @@ export interface HookListResult extends PluginOperationFeedback {
   managedHooksDir?: string;
   error?: string;
   gatewayOffline?: boolean;
-  restartRequired?: boolean;
   hookId?: string;
 }
 import type { PluginHubScope, PluginManagementCapabilities } from '@shared/plugins/management';

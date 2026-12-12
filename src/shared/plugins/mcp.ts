@@ -60,7 +60,15 @@ export type ExtensionMcpSettingsResult =
   | { success: true; value: ExtensionMcpSettingsSnapshot }
   | { success: false; code: ExtensionMcpMutationError };
 export type ExtensionMcpMutationError =
-  'invalid' | 'forbidden' | 'conflict' | 'unavailable' | 'apply-failed' | 'unknown';
+  | 'invalid'
+  | 'forbidden'
+  | 'conflict'
+  | 'unavailable'
+  | 'timed-out'
+  | 'invalid-response'
+  | 'read-failed'
+  | 'saved-not-applied'
+  | 'apply-failed';
 export type ExtensionMcpMutationResult =
   | { success: true; extensionServers: ExtensionProvidedMcpServer[] }
   | ({

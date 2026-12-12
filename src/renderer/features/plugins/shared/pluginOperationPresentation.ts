@@ -23,31 +23,18 @@ type FailureContext = Pick<
 >;
 type PresentationContext = FailureContext & Pick<PluginOperationFailure, 'items'>;
 
-const guidanceByStage: Partial<Record<PluginOperationStage, string>> = {
-  [PluginOperationStage.FETCHING_METADATA]: 'connection',
-  [PluginOperationStage.DOWNLOADING]: 'connection',
+const nextStepByStage: Partial<Record<PluginOperationStage, string>> = {
   [PluginOperationStage.EXTRACTING]: 'package',
   [PluginOperationStage.CONVERTING]: 'package',
   [PluginOperationStage.VALIDATING]: 'package',
-  [PluginOperationStage.INSTALLING]: 'dependencies',
-  [PluginOperationStage.INSTALLING_DEPENDENCIES]: 'dependencies',
   [PluginOperationStage.PREPARING_RUNTIME]: 'runtime',
   [PluginOperationStage.RESTARTING_GATEWAY]: 'runtime',
-  [PluginOperationStage.ENABLING]: 'enable',
-  [PluginOperationStage.SAVING_CONFIGURATION]: 'configuration',
-  [PluginOperationStage.APPLYING_CONFIGURATION]: 'configuration',
-  [PluginOperationStage.DISABLING]: 'status',
-  [PluginOperationStage.UNINSTALLING]: 'status',
-  [PluginOperationStage.CONFIRMING]: 'status',
-  [PluginOperationStage.REFRESHING_INVENTORY]: 'status',
   [PluginOperationStage.CLEANING_PLUGIN_DATA]: 'removalData',
   [PluginOperationStage.CLEANING_UP]: 'recovery',
   [PluginOperationStage.ROLLING_BACK]: 'recovery',
 };
 
-const removalFollowupGuidanceByStage: Partial<Record<PluginOperationStage, string>> = {
-  [PluginOperationStage.PREPARING_RUNTIME]: 'removalRuntime',
-  [PluginOperationStage.RESTARTING_GATEWAY]: 'removalRuntime',
+const removalConfigurationNextStep: Partial<Record<PluginOperationStage, string>> = {
   [PluginOperationStage.APPLYING_CONFIGURATION]: 'removalPolicy',
   [PluginOperationStage.SAVING_CONFIGURATION]: 'removalConfiguration',
 };
@@ -59,82 +46,49 @@ export const pluginOperationNeedsConfirmation = (
   operation.operationUnconfirmed === true ||
   operation.installSourceInUse === true;
 
-const operationGuidanceKey = (operation: FailureContext) => {
-  let guidance = operation.failedStage ? guidanceByStage[operation.failedStage] : undefined;
-  if (operation.action === PluginOperationAction.REMOVE) {
-    if (operation.state === PluginOperationFailureState.REFRESH_FAILED && operation.failedStage) {
-      guidance = removalFollowupGuidanceByStage[operation.failedStage] ?? guidance;
-    } else if (
-      operation.state === PluginOperationFailureState.FAILED &&
-      operation.failedStage === PluginOperationStage.UNINSTALLING
-    ) {
-      guidance = 'removal';
-    }
-  }
-  // Closing/removing a plugin must never recommend enabling it as a repair.
-  if (
-    (operation.action === PluginOperationAction.DISABLE ||
-      operation.action === PluginOperationAction.REMOVE) &&
-    (guidance === 'enable' || guidance === 'configuration')
-  )
-    guidance = 'status';
-  return guidance ?? (operation.failedStage ? 'support' : 'missingStage');
+const operationNextStep = (operation: FailureContext) => {
+  const stage = operation.failedStage;
+  if (!stage || pluginOperationNeedsConfirmation(operation)) return;
+  const removalFollowup =
+    operation.action === PluginOperationAction.REMOVE &&
+    operation.state === PluginOperationFailureState.REFRESH_FAILED;
+  const key =
+    (removalFollowup ? removalConfigurationNextStep[stage] : undefined) ?? nextStepByStage[stage];
+  if (key === 'package' && operation.action !== PluginOperationAction.INSTALL &&
+      operation.action !== PluginOperationAction.UPDATE) return;
+  return key ? i18nService.t(`pluginOperationFailureShortNext.${key}`) : undefined;
 };
-
-export function pluginOperationFailureGuidance(operation: FailureContext): string {
-  if (pluginOperationNeedsConfirmation(operation)) {
-    return i18nService.t(operation.action === PluginOperationAction.REMOVE
-      ? 'pluginOperationRemovalUnconfirmedNext'
-      : 'pluginOperationFailureNext.unconfirmed');
-  }
-  const next = i18nService.t(`pluginOperationFailureGuidance.${operationGuidanceKey(operation)}`);
-  return operation.state === PluginOperationFailureState.COMMITTED
-    ? `${next} ${i18nService.t('pluginOperationFailureGuidance.saved')}`
-    : next;
-}
 
 export const pluginOperationHasPendingRecovery = isPluginOperationRecoveryPending;
 
-export function pluginOperationFailurePresentation(operation: PresentationContext) {
+export function pluginOperationFailurePresentation(operation: PresentationContext): {
+  title: string;
+  nextStep?: string;
+} {
   if (operation.action === PluginOperationAction.REMOVE && operation.removalConfirmed) {
-    const nextStep = i18nService.t('extensionRemovalConfirmed');
-    return {
-      title: i18nService.t('pluginOperationCompleted.remove'),
-      guidance: nextStep,
-      nextStep,
-    };
+    return { title: i18nService.t('pluginOperationCompleted.remove') };
   }
   if (pluginOperationHasPendingRecovery(operation)) {
-    return {
-      title: i18nService.t(`pluginOperationCompleted.${operation.action}`),
-      guidance: i18nService.t('pluginOperationRecoveryPendingNext'),
-      nextStep: i18nService.t('pluginOperationRecoveryPendingNext'),
-    };
+    return { title: i18nService.t(`pluginOperationCompleted.${operation.action}`) };
   }
   if (isPluginOperationCompletedRefreshFailure(operation)) {
-    const nextStep = i18nService.t('pluginOperationCompletedRefreshNext');
     return {
       title: i18nService.t('pluginOperationCompletedRefreshWarning')
         .replace('{outcome}', i18nService.t(`pluginOperationCompleted.${operation.action}`)),
-      guidance: nextStep,
-      nextStep,
     };
   }
   if ((operation.items?.length ?? 0) > 1) {
-    return {
-      title: i18nService.t('pluginOperationFailureTitle.batch'),
-      guidance: i18nService.t('pluginOperationFailureGuidance.batch'),
-      nextStep: i18nService.t('pluginOperationFailureShortNext.batch'),
-    };
+    return { title: i18nService.t('pluginOperationFailureTitle.batch') };
   }
-  let titleKey = `pluginOperationFailureTitle.${operation.state}`;
   if (
     pluginOperationNeedsConfirmation(operation) &&
     (operation.state !== PluginOperationFailureState.COMMITTED ||
       operation.action === PluginOperationAction.REMOVE)
   ) {
-    titleKey = 'pluginOperationFailureTitle.unconfirmed';
-  } else if (operation.state === PluginOperationFailureState.COMMITTED) {
+    return { title: i18nService.t(`pluginOperationLabel.${operation.action}`) };
+  }
+  let titleKey = `pluginOperationFailureTitle.${operation.state}`;
+  if (operation.state === PluginOperationFailureState.COMMITTED) {
     if (
       operation.action === PluginOperationAction.INSTALL ||
       operation.action === PluginOperationAction.UPDATE
@@ -146,6 +100,16 @@ export function pluginOperationFailurePresentation(operation: PresentationContex
       }`;
     }
   } else if (operation.state === PluginOperationFailureState.REFRESH_FAILED) {
+    if (
+      operation.mutationCompleted &&
+      (operation.action === PluginOperationAction.ENABLE ||
+        operation.action === PluginOperationAction.DISABLE)
+    ) {
+      return {
+        title: i18nService.t(`pluginOperationCompleted.${operation.action}`),
+        nextStep: operationNextStep(operation),
+      };
+    }
     if (
       operation.mutationCompleted &&
       (operation.action === PluginOperationAction.INSTALL ||
@@ -198,15 +162,6 @@ export function pluginOperationFailurePresentation(operation: PresentationContex
             );
   return {
     title: i18nService.t(titleKey).replace('{problem}', problem),
-    guidance: pluginOperationFailureGuidance(operation),
-    nextStep: operation.action === PluginOperationAction.REMOVE && pluginOperationNeedsConfirmation(operation)
-      ? i18nService.t('pluginOperationRemovalUnconfirmedNext')
-      : i18nService.t(
-      `pluginOperationFailureShortNext.${
-        pluginOperationNeedsConfirmation(operation)
-          ? 'unconfirmed'
-          : operationGuidanceKey(operation)
-      }`,
-    ),
+    nextStep: operationNextStep(operation),
   };
 }

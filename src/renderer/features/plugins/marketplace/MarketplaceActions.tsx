@@ -44,9 +44,7 @@ export function MarketplaceAction({
       : operation?.unconfirmed
         ? 'marketplaceStatusPending'
         : completed || alreadyInstalled
-          ? local
-            ? 'marketplaceInstalled'
-            : 'marketplaceStatusPending'
+          ? 'marketplaceInstalled'
           : conflict
             ? 'marketplaceLocalConflict'
             : unavailable
@@ -86,7 +84,7 @@ export function MarketplaceAction({
     >
       {operation?.busy ? (
         <ArrowPathIcon className="h-4 w-4 animate-spin" />
-      ) : operation?.unconfirmed || (completed && !local) ? (
+      ) : operation?.unconfirmed ? (
         <ClockIcon className="h-4 w-4" />
       ) : completed || alreadyInstalled ? (
         <CheckIcon className="h-4 w-4" />

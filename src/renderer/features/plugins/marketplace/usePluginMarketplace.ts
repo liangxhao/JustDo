@@ -14,10 +14,10 @@ import { PluginOperationAction, PluginOperationStage } from '@shared/plugins/plu
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import {
-  PluginOperationFailureState,
-  reportPluginOperationFailure,
-  startPluginOperation,
-} from '@/features/plugins/shared/pluginOperationService';
+  hasPluginOperationFollowupIssue,
+  pluginOperationFailure,
+} from '@/features/plugins/shared/pluginMutationFeedback';
+import { startPluginOperation } from '@/features/plugins/shared/pluginOperationService';
 import { i18nService } from '@/services/i18n';
 
 import { getMarketplaceOperationOwner } from './marketplaceOperationOwner';
@@ -84,9 +84,6 @@ export interface MarketplaceOperation {
   warning?: string;
   message?: string;
   version?: string;
-  restartRequired?: boolean;
-  /** Presentation is owned by the shared operation notice; version guards remain here. */
-  runtimeRecoveryPending?: true;
 }
 export const marketplaceKey = (item: Pick<MarketplacePlugin, 'sourceId' | 'id'>) =>
   JSON.stringify([item.sourceId, item.id]);
@@ -175,8 +172,7 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
         (!operation.busy &&
           !operation.message &&
           !operation.failed &&
-          !operation.warning &&
-          !operation.restartRequired)
+          !operation.warning)
       );
     });
     if (!expired.length) return;
@@ -407,7 +403,7 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
     const operation = operationFor(id);
     const needsAttention = Boolean(
       (operation?.committed || operation?.unconfirmed) &&
-      (operation.failed || operation.warning || operation.restartRequired),
+      (operation.failed || operation.warning),
     );
     return (
       !(query && filter === MarketplaceFilter.ALL && pinnedIds.has(id)) &&
@@ -426,30 +422,7 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
     filter === MarketplaceFilter.ALL
       ? items.filter(item => discovering || !localFor(item) || pinnedKeys.has(marketplaceKey(item)))
       : [];
-  const refreshInventory = async (
-    key: string,
-    operation?: ReturnType<typeof startPluginOperation>,
-  ) => {
-    try {
-      await owner.refresh(key);
-      return Boolean(optionsRef.current.onInstalled) && !owner.hasPendingRefresh(key);
-    } catch {
-      const failure = {
-        message: i18nService.t('marketplaceRefreshAfterInstallFailed'),
-        failedStage: PluginOperationStage.REFRESHING_INVENTORY,
-        state: 'refresh_failed' as const,
-      };
-      if (operation) {
-        operation.fail(failure);
-      } else if (owner.operations[key]?.unconfirmed) {
-        reportPluginOperationFailure(
-          { kind, action: PluginOperationAction.SYNC, label: owner.operations[key].label || i18nService.t('plugins') },
-          { ...failure, state: PluginOperationFailureState.UNCONFIRMED },
-        );
-      }
-      return false;
-    }
-  };
+  const refreshInventory = (key: string) => owner.refresh(key).catch((): void => undefined);
   const install = async (item: MarketplacePlugin) => {
     const local = localFor(item);
     const candidate = local ? updateById.get(local.id) : item;
@@ -477,10 +450,6 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
       action: local ? PluginOperationAction.UPDATE : PluginOperationAction.INSTALL,
       label: item.name,
     });
-    const refreshAfterOperation = (appendToFailure = true) => {
-      operation.stage(PluginOperationStage.REFRESHING_INVENTORY);
-      return refreshInventory(key, appendToFailure ? operation : undefined);
-    };
     let responseReceived = false;
     try {
       const response = await window.electron.marketplace.install(
@@ -498,10 +467,18 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
       responseReceived = true;
       const unconfirmed =
         !response.success && (response.installSourceInUse || response.operationUnconfirmed);
+      const followupFailed = response.success && hasPluginOperationFollowupIssue(response);
+      if (followupFailed) {
+        operation.fail({
+          ...pluginOperationFailure(response, i18nService.t('pluginOperationRefreshFailed')),
+          installationCommitted: true,
+        });
+      }
       if (!response.success) {
         operation.fail({
           ...installFailurePresentation(response),
           failedStage: response.failedStage,
+          extensionFileLock: response.extensionFileLock,
           installationCommitted: response.installationCommitted,
           installSourceInUse: response.installSourceInUse,
           operationUnconfirmed: response.operationUnconfirmed,
@@ -517,7 +494,7 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
               ...(unconfirmed ? { unconfirmed: true, version: candidate.version } : {}),
             },
           }));
-          if (unconfirmed) await refreshAfterOperation();
+          if (unconfirmed) void refreshInventory(key);
           return;
         }
       }
@@ -532,40 +509,18 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
           busy: true,
           committed: true,
           version: candidate.version,
-          restartRequired: response.restartRequired,
           ...(unconfirmed ? { unconfirmed: true } : {}),
-          ...(response.mutationCompleted && response.runtimeRecoveryPending &&
-              !response.operationUnconfirmed && !response.installSourceInUse
-            ? { runtimeRecoveryPending: true as const }
-            : {}),
-          ...(response.success
+          ...(response.success && !followupFailed
             ? {
                 message: i18nService
-                  .t(
-                    response.restartRequired
-                      ? 'marketplaceRestartRequired'
-                      : local
-                        ? 'marketplaceUpdateSucceeded'
-                        : 'marketplaceInstallSucceeded',
-                  )
+                  .t(local ? 'marketplaceUpdateSucceeded' : 'marketplaceInstallSucceeded')
                   .replace('{name}', item.name),
               }
             : { failed: true }),
         },
       }));
-      // The marketplace owner already retains the retryable refresh card.
-      const refreshed = await refreshAfterOperation(!response.success);
-      if (response.refreshWarning && !refreshed) {
-        const message = i18nService.t('marketplaceRefreshAfterInstallFailed');
-        if (!response.success) {
-          operation.fail({
-            message,
-            failedStage: PluginOperationStage.REFRESHING_INVENTORY,
-            state: 'refresh_failed',
-          });
-        }
-        setOperations(current => ({ ...current, [key]: { ...current[key], warning: message } }));
-      }
+      // The completed version prevents duplicates while inventory catches up.
+      void refreshInventory(key);
     } catch (error) {
       const unconfirmed = !responseReceived;
       operation.fail({
@@ -580,7 +535,7 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
           failed: true,
         },
       }));
-      if (unconfirmed || owner.operations[key]?.unconfirmed) await refreshAfterOperation();
+      if (unconfirmed || owner.operations[key]?.unconfirmed) void refreshInventory(key);
     } finally {
       operation.finish();
       locks.delete(key);
@@ -637,8 +592,6 @@ export function usePluginMarketplace(options: MarketplaceOptions) {
     checking,
     localFor,
     installedVersionFor: (id: string) => identityReady ? installedVersions.get(id) : undefined,
-    isInstalledKey: (key: string) =>
-      identityReady && mapped.has(key) && !owner.hasPendingRefresh(key),
     conflicts,
     matchesInstalled,
     operationFor,

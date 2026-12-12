@@ -18,6 +18,8 @@ import McpManager from './McpManager';
 import { mcpService } from './mcpService';
 import mcpReducer from './mcpSlice';
 
+const marketplaceOperations = vi.hoisted(() => vi.fn());
+
 vi.mock('@/app/shell/startup/routing/useEngineReadiness', () => ({
   getEngineReadinessSnapshot: () => ({ ready: true }),
   subscribeEngineReadiness: () => vi.fn(),
@@ -57,7 +59,7 @@ vi.mock('@/features/plugins/marketplace/usePluginMarketplace', async importOrigi
       source: null,
       query: '',
       updateById: new Map(),
-      operations: {},
+      operations: marketplaceOperations() ?? {},
       matchesInstalled: (_id: string, matches: boolean) => matches,
       operationFor: () => undefined,
       installedVersionFor: (id: string) => (id === 'market-server' ? 'stable-4' : undefined),
@@ -84,10 +86,12 @@ const demoServer = (scope: 'personal' | 'system', enabled = true): ExtensionProv
 
 beforeEach(() => {
   vi.clearAllMocks();
+  marketplaceOperations.mockReset();
   vi.mocked(mcpService.setExtensionServerEnabled).mockReset();
   vi.mocked(mcpService.readExtensionSettings).mockReset();
   vi.mocked(mcpService.getExtensionServers).mockReset().mockReturnValue(null);
   vi.mocked(mcpService.loadServers).mockReset().mockResolvedValue([]);
+  vi.mocked(mcpService.hasServerLoadFailed).mockReset().mockReturnValue(false);
   vi.mocked(mcpService.setServerEnabled).mockReset();
   vi.mocked(mcpService.getServers).mockReset().mockReturnValue([]);
   vi.mocked(mcpService.getAppSupport).mockReset().mockReturnValue(undefined);
@@ -135,7 +139,7 @@ const findCardProbe = async (name = 'personal-mcp') => {
 
 const isInventoryLoading = () => document.querySelector('section[aria-busy="true"]') !== null;
 
-test('moves sync activity to the corner while retaining the full-window pointer gate until completion', async () => {
+test('shows configuration sync in the corner without blocking other controls', async () => {
   renderManager();
   await screen.findByText('personal-mcp');
   const startCalls = vi.mocked(mcpService.onConfigSyncStart).mock.calls;
@@ -146,21 +150,16 @@ test('moves sync activity to the corner while retaining the full-window pointer 
   act(() => syncStart());
 
   const activity = screen.getByText('mcpBridgeSyncing');
-  const pointerGate = document.querySelector('[aria-hidden="true"].fixed.inset-0.z-50');
   expect(activity.closest('.fixed.bottom-4.right-4')).toBeTruthy();
-  expect(pointerGate).toBeTruthy();
-  expect(pointerGate?.contains(activity)).toBe(false);
-  expect(pointerGate?.textContent).toBe('');
-  expect(pointerGate?.querySelector('svg')).toBeNull();
+  expect(document.querySelector('.fixed.inset-0')).toBeNull();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
 
   act(() => syncDone({ tools: 0 }));
 
-  expect(pointerGate?.isConnected).toBe(false);
   expect(screen.queryByText('mcpBridgeSyncing')).toBeNull();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
-test('configuration sync succeeds silently and reports failures in a dismissible dialog', async () => {
+test('configuration sync succeeds silently and reports failures in a dismissible card', async () => {
   renderManager();
   await screen.findByText('personal-mcp');
   const startCalls = vi.mocked(mcpService.onConfigSyncStart).mock.calls;
@@ -170,15 +169,37 @@ test('configuration sync succeeds silently and reports failures in a dismissible
 
   act(() => syncStart());
   act(() => syncDone({ tools: 0 }));
-  expect(screen.queryByText(/mcpBridgeSyncDone/)).toBeNull();
+  expect(screen.queryByText('mcpBridgeSyncing')).toBeNull();
   expect(screen.queryByRole('alertdialog')).toBeNull();
 
   act(() => syncStart());
   act(() => syncDone({ tools: 0, error: 'Connection refused' }));
-  const dialog = screen.getByRole('alertdialog', { name: 'mcpBridgeSyncError' });
-  expect(within(dialog).getByText('Connection refused')).toBeTruthy();
-  fireEvent.click(within(dialog).getByRole('button', { name: 'close' }));
+  const card = screen.getByRole('group', { name: 'mcpBridgeSyncError' });
+  expect(within(card).getByText('Connection refused')).toBeTruthy();
   expect(screen.queryByRole('alertdialog')).toBeNull();
+  fireEvent.click(within(card).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
+  expect(screen.queryByRole('group', { name: 'mcpBridgeSyncError' })).toBeNull();
+});
+
+test('slow MCP synchronization keeps progress until Main reports its outcome', async () => {
+  renderManager();
+  await screen.findByText('personal-mcp');
+  const start = vi.mocked(mcpService.onConfigSyncStart).mock.lastCall![0];
+  const done = vi.mocked(mcpService.onConfigSyncDone).mock.lastCall![0];
+  vi.useFakeTimers();
+  try {
+    act(() => start());
+    act(() => vi.advanceTimersByTime(40_000));
+
+    expect(screen.queryByRole('group', { name: 'mcpBridgeSyncError' })).toBeNull();
+    expect(screen.getByText('mcpBridgeSyncing')).toBeTruthy();
+    act(() => done({ tools: 0 }));
+    expect(screen.queryByText('mcpBridgeSyncing')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'mcpBridgeSyncError' })).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('deduplicates matching sync failures including late events while keeping unrelated broadcasts', async () => {
@@ -194,21 +215,22 @@ test('deduplicates matching sync failures including late events while keeping un
     label: 'Example',
   });
   act(() => start(operation.context));
+  expect(screen.queryByText('mcpBridgeSyncing')).toBeNull();
   act(() => done({ tools: 0, error: 'Native sync failed', ...operation.context }));
-  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('group', { name: 'mcpBridgeSyncError' })).toBeNull();
   act(() => {
     operation.fail({ message: 'Native sync failed' });
     operation.finish();
     done({ tools: 0, error: 'Late duplicate', ...operation.context });
   });
-  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('group', { name: 'mcpBridgeSyncError' })).toBeNull();
   expect(getPluginOperationOwner().failureSnapshot()).toHaveLength(1);
 
   act(() => {
     start();
     done({ tools: 0, error: 'Unrelated background sync failed' });
   });
-  expect(screen.getByRole('alertdialog', { name: 'mcpBridgeSyncError' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'mcpBridgeSyncError' })).toBeTruthy();
 });
 
 const customServer: McpServerConfig = {
@@ -1036,6 +1058,43 @@ test('does not claim an empty inventory when extension discovery failed', async 
   await screen.findByText('mcpLoadFailed');
   expect(screen.queryByText('mcpNoInstalledServers')).toBeNull();
 });
+
+test('a provider switch does not finish an outstanding user MCP list read', async () => {
+  const server = editableExtensionServer();
+  let finishUserRead!: (servers: McpServerConfig[]) => void;
+  vi.mocked(mcpService.loadServers).mockReturnValueOnce(
+    new Promise(resolve => { finishUserRead = resolve; }),
+  );
+  vi.mocked(mcpService.loadExtensionServers).mockResolvedValue([server]);
+  vi.mocked(mcpService.setExtensionServerEnabled).mockResolvedValue([{ ...server, enabled: false }]);
+  renderManager();
+
+  fireEvent.click(await screen.findByRole('switch', { name: 'disableMcpServer' }));
+  await screen.findByRole('switch', { name: 'enableMcpServer' });
+  expect(isInventoryLoading()).toBe(true);
+
+  await act(async () => finishUserRead([]));
+  expect(isInventoryLoading()).toBe(false);
+});
+
+test.each([false, true])(
+  'reports a marketplace refresh failure once while preserving a separate provider failure (%s)',
+  async providerFailed => {
+    vi.mocked(mcpService.hasServerLoadFailed).mockReturnValue(true);
+    if (providerFailed) {
+      vi.mocked(mcpService.loadExtensionServers).mockRejectedValue(new Error('Provider read failed'));
+    }
+    marketplaceOperations.mockReturnValue({
+      install: { label: 'Saved MCP', warning: 'Installed MCP list read failed' },
+    });
+
+    renderManager();
+    await screen.findByText('Installed MCP list read failed');
+    await waitFor(() => expect(isInventoryLoading()).toBe(false));
+
+    expect(screen.queryAllByText('mcpLoadFailed')).toHaveLength(providerFailed ? 1 : 0);
+  },
+);
 
 test('a successful user switch preserves a provider error until provider discovery recovers', async () => {
   const disabled = { ...customServer, enabled: false };

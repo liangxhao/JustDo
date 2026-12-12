@@ -84,6 +84,8 @@ type ExtensionImportRequest = import('../../shared/plugins/extensions').Extensio
 type ExtensionImportResult = import('../../shared/plugins/extensions').ExtensionImportResult;
 type ExtensionDeleteRequest = import('../../shared/plugins/extensions').ExtensionDeleteRequest;
 type ExtensionDeleteResult = import('../../shared/plugins/extensions').ExtensionDeleteResult;
+type ExtensionLockProcessTerminationResult =
+  import('../../shared/plugins/extensions').ExtensionLockProcessTerminationResult;
 type ExtensionSetEnabledRequest =
   import('../../shared/plugins/extensions').ExtensionSetEnabledRequest;
 type ExtensionSetEnabledResult =
@@ -437,6 +439,8 @@ import type {
   McpImportCommitInput,
   McpImportCommitReceipt,
   McpImportPreview,
+  McpImportResultQuery,
+  McpImportResultRead,
   McpImportSource,
   McpTransferResult,
 } from '@shared/plugins/mcpTransfer';
@@ -641,6 +645,7 @@ interface IElectronAPI {
       request: ExtensionDeleteRequest,
       context?: PluginOperationContext,
     ) => Promise<ExtensionDeleteResult>;
+    terminateLockingProcess: (token: string) => Promise<ExtensionLockProcessTerminationResult>;
     setEnabled: (
       request: ExtensionSetEnabledRequest,
       context?: PluginOperationContext,
@@ -686,7 +691,6 @@ interface IElectronAPI {
         hooks?: HookEntryIPC[];
         workspaceDir?: string;
         managedHooksDir?: string;
-        restartRequired?: boolean;
         error?: string;
       }
     >;
@@ -699,7 +703,6 @@ interface IElectronAPI {
         hooks?: HookEntryIPC[];
         workspaceDir?: string;
         managedHooksDir?: string;
-        restartRequired?: boolean;
         error?: string;
         gatewayOffline?: boolean;
       }
@@ -734,6 +737,7 @@ interface IElectronAPI {
       input: McpImportCommitInput,
       context?: PluginOperationContext,
     ) => Promise<McpTransferResult<McpImportCommitReceipt>>;
+    readImportResult: (query: McpImportResultQuery) => Promise<McpTransferResult<McpImportResultRead>>;
     listExport: () => Promise<McpTransferResult<McpExportRow[]>>;
     previewExport: (input: McpExportPreviewInput) => Promise<McpTransferResult<McpExportPreview>>;
     saveExport: (token: string) => Promise<McpTransferResult<McpExportSaveReceipt>>;

@@ -376,6 +376,22 @@ test('ordinary package changes keep the Gateway, App epoch and assets active', a
   expect(await readAppAsset(original.presentationEntry!.slice(1))).not.toBeNull();
 });
 
+test('native-only changes finish while an unrelated companion handshake is still waiting', async () => {
+  const f = await fixture();
+  let resume!: () => void;
+  f.delayRead(new Promise<void>(resolve => { resume = resolve; }));
+  const reading = f.manager.refresh();
+  try {
+    await expect(f.manager.mutate('native-only', false, async () => 'disabled')).resolves.toBe('disabled');
+    await expect(f.manager.withExtensionPackageMutation(apply => apply({
+      nativePluginIds: ['native-only'],
+    }, async () => 'updated'))).resolves.toBe('updated');
+  } finally {
+    resume();
+    await reading;
+  }
+});
+
 test('a disconnected but still owned Gateway is left for hot admission to reject before send', async () => {
   const f = await fixture();
   f.disconnect();

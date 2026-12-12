@@ -14,41 +14,26 @@ import { i18nService } from '@/services/i18n';
 import Modal from '@/shared/components/ui/Modal';
 import { isDomHTMLElement, isDomNode, useOwnerDocument } from '@/shared/dom/ownerDocument';
 
+import ExtensionFileLockActions from '../extensions/ExtensionFileLockActions';
 import {
   pluginOperationFailurePresentation,
   pluginOperationHasPendingRecovery,
   pluginOperationNeedsConfirmation,
 } from './pluginOperationPresentation';
 import {
+  isPluginOperationCompletedRefreshFailure,
   type PluginOperationFailure,
   type PluginOperationFailureItem,
   PluginOperationFailureState,
 } from './pluginOperationService';
 import { PluginOperationStatusContent } from './PluginOperationStatusSlot';
 
-export type OperationResultItem = PluginOperationFailureItem;
-
 export type OperationResult = {
   type: 'success' | 'error';
   title: string;
   message?: string;
-  items?: OperationResultItem[];
   persistent?: true;
 };
-
-interface OperationResultModalProps {
-  result: OperationResult | null;
-  onClose: () => void;
-  operation?: PluginOperationFailure;
-}
-
-type DialogLayer = { token: symbol; priority: number; element: HTMLDivElement | null };
-const dialogStacks = new WeakMap<Document, DialogLayer[]>();
-const topDialog = (stack: DialogLayer[]) =>
-  stack.reduce<DialogLayer | undefined>(
-    (top, layer) => (!top || layer.priority >= top.priority ? layer : top),
-    undefined,
-  );
 
 const operationStageLabel = (operation: PluginOperationFailure) =>
   (operation.items?.length ?? 0) > 1
@@ -63,26 +48,27 @@ const operationStageLabel = (operation: PluginOperationFailure) =>
         ? i18nService.t('pluginOperationFailureStagesInItems')
         : i18nService.t('pluginOperationFailureStageUnavailable');
 
-const operationItemPresentation = (
+const operationItemNextStep = (
   action: PluginOperationAction,
   item: PluginOperationFailureItem,
-) =>
-  pluginOperationFailurePresentation({
+  runtimeRecovered?: true,
+) => {
+  if (item.type === 'success' || runtimeRecovered) return;
+  return pluginOperationFailurePresentation({
     action,
     state:
-      item.operationUnconfirmed || item.installSourceInUse
-        ? PluginOperationFailureState.UNCONFIRMED
-        : item.mutationCompleted && item.runtimeRecoveryPending
-          ? PluginOperationFailureState.REFRESH_FAILED
-          : item.installationCommitted
-            ? PluginOperationFailureState.COMMITTED
-            : PluginOperationFailureState.FAILED,
+      item.mutationCompleted && item.runtimeRecoveryPending
+        ? PluginOperationFailureState.REFRESH_FAILED
+        : item.installationCommitted
+          ? PluginOperationFailureState.COMMITTED
+          : PluginOperationFailureState.FAILED,
     failedStage: item.failedStage,
     operationUnconfirmed: item.operationUnconfirmed,
     installSourceInUse: item.installSourceInUse,
     mutationCompleted: item.mutationCompleted,
     runtimeRecoveryPending: item.runtimeRecoveryPending,
-  });
+  }).nextStep;
+};
 
 const operationItemStageDescription = (item: PluginOperationFailureItem, runtimeRecovered?: true) =>
   i18nService.t(
@@ -98,6 +84,16 @@ const operationDuration = (operation: PluginOperationFailure) =>
     .t('pluginOperationElapsed')
     .replace('{seconds}', String(Math.max(0, Math.floor(operation.elapsedMs / 1000))));
 
+const operationReason = (operation: PluginOperationFailure) => {
+  const message = operation.message.trim();
+  if (message) return `${message.slice(0, 480)}${message.length > 480 ? '…' : ''}`;
+  return i18nService.t(
+    pluginOperationNeedsConfirmation(operation)
+      ? 'pluginOperationCompletionResponseMissing'
+      : 'pluginOperationFailureReasonUnavailable',
+  );
+};
+
 const operationStageDescription = (operation: PluginOperationFailure, runtimeRecovered?: true) =>
   i18nService.t(
     runtimeRecovered || pluginOperationNeedsConfirmation(operation)
@@ -107,18 +103,62 @@ const operationStageDescription = (operation: PluginOperationFailure, runtimeRec
         : 'pluginOperationFailureStage',
   );
 
+const operationItemReceipts = (item: PluginOperationFailureItem) => [
+  ...(item.installationCommitted ? [i18nService.t('pluginOperationFailureItemCommitted')] : []),
+  ...(!item.message.trim() && (item.operationUnconfirmed || item.installSourceInUse)
+    ? [i18nService.t('pluginOperationCompletionResponseMissing')]
+    : []),
+];
+
+const OperationFailureItems: React.FC<{
+  operation: PluginOperationFailure;
+  runtimeRecovered?: true;
+}> = ({ operation, runtimeRecovered }) => {
+  const { extensionFileLock, items } = operation;
+  return (
+    <>
+      {extensionFileLock && !items?.some(item => item.extensionFileLock === extensionFileLock) && (
+        <ExtensionFileLockActions offer={extensionFileLock} />
+      )}
+      {items?.map((item, index) => {
+        const nextStep = operationItemNextStep(operation.action, item, runtimeRecovered);
+        return (
+          <div
+            key={`${item.label}:${index}`}
+            className="space-y-1 break-words border-t border-border pt-2 text-xs leading-5 [overflow-wrap:anywhere]"
+          >
+            <p className="font-medium text-foreground">{item.label}</p>
+            {item.failedStage && (
+              <p className="text-secondary">
+                {operationItemStageDescription(item, runtimeRecovered)} ·{' '}
+                {i18nService.t(`pluginOperationStageLabel.${item.failedStage}`)}
+              </p>
+            )}
+            {operationItemReceipts(item).map(receipt => (
+              <p key={receipt} className="text-amber-700 dark:text-amber-300">{receipt}</p>
+            ))}
+            {item.message && <p className="whitespace-pre-wrap text-secondary">{item.message}</p>}
+            {item.extensionFileLock && <ExtensionFileLockActions offer={item.extensionFileLock} />}
+            {nextStep && <p className="text-secondary">{nextStep}</p>}
+          </div>
+        );
+      })}
+    </>
+  );
+};
+
 const OperationReportDetails: React.FC<{
   operation: PluginOperationFailure;
   visibleReason?: string;
   runtimeRecovered?: true;
-}> = ({ operation, visibleReason, runtimeRecovered }) => {
+  includeItems?: true;
+}> = ({ operation, visibleReason, runtimeRecovered, includeItems }) => {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyGeneration = useRef(0);
   const errorDetails = [
     ...new Set([operation.message, operation.details?.trim()].filter(Boolean)),
   ].join('\n\n');
-  const guidance = pluginOperationFailurePresentation(operation).guidance;
-  const nextStep = pluginOperationFailurePresentation(operation).nextStep;
+  const { title, nextStep } = pluginOperationFailurePresentation(operation);
 
   useEffect(() => {
     copyGeneration.current += 1;
@@ -130,32 +170,26 @@ const OperationReportDetails: React.FC<{
 
   const copyDetails = async () => {
     const generation = ++copyGeneration.current;
+    const actionLabel = i18nService.t(`pluginOperationLabel.${operation.action}`);
     const text = [
-      pluginOperationFailurePresentation(operation).title,
+      title,
       operation.label,
-      i18nService.t(`pluginOperationLabel.${operation.action}`),
+      title !== actionLabel && actionLabel,
       `${operationStageDescription(operation, runtimeRecovered)}: ${operationStageLabel(operation)}`,
       operationDuration(operation),
       errorDetails,
-      ...(!runtimeRecovered ? [...(nextStep !== guidance ? [nextStep] : []), guidance] : []),
-      ...(operation.items ?? [])
-        .flatMap(item => [
-          item.label,
-          item.failedStage
-            ? `${operationItemStageDescription(item, runtimeRecovered)}: ${i18nService.t(`pluginOperationStageLabel.${item.failedStage}`)}`
-            : '',
-          item.message,
-          item.type === 'success' || runtimeRecovered
-            ? ''
-            : operationItemPresentation(operation.action, item).guidance,
-          item.installationCommitted ? i18nService.t('pluginOperationFailureItemCommitted') : '',
-          item.operationUnconfirmed || item.installSourceInUse
-            ? i18nService.t('pluginOperationFailureItemUnconfirmed')
-            : '',
-        ])
-        .filter(Boolean),
+      !runtimeRecovered && nextStep,
+      ...(operation.items ?? []).flatMap(item => [
+        item.label,
+        item.failedStage
+          ? `${operationItemStageDescription(item, runtimeRecovered)}: ${i18nService.t(`pluginOperationStageLabel.${item.failedStage}`)}`
+          : '',
+        ...operationItemReceipts(item),
+        item.message,
+        operationItemNextStep(operation.action, item, runtimeRecovered),
+      ]),
       `${i18nService.t('pluginOperationFailureReference')}: ${operation.requestId}`,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
     try {
       await navigator.clipboard.writeText(text);
       if (generation === copyGeneration.current) setCopyState('copied');
@@ -197,29 +231,11 @@ const OperationReportDetails: React.FC<{
             {errorDetails}
           </pre>
         )}
-        {pluginOperationHasPendingRecovery(operation) && (operation.items?.length ?? 0) > 1 && (
+        {includeItems && (operation.items?.length || operation.extensionFileLock) ? (
           <div className="max-h-48 space-y-3 overflow-y-auto">
-            {operation.items?.map((item, index) => (
-              <div
-                key={`${item.label}:${index}`}
-                className="break-words text-xs leading-5 [overflow-wrap:anywhere]"
-              >
-                <p className="font-medium text-foreground">{item.label}</p>
-                {item.failedStage && (
-                  <p className="text-secondary">
-                    {i18nService.t(
-                      runtimeRecovered
-                        ? 'pluginOperationFailureLastStage'
-                        : 'pluginOperationPendingStage',
-                    )}{' '}
-                    · {i18nService.t(`pluginOperationStageLabel.${item.failedStage}`)}
-                  </p>
-                )}
-                <p className="whitespace-pre-wrap text-secondary">{item.message}</p>
-              </div>
-            ))}
+            <OperationFailureItems operation={operation} runtimeRecovered={runtimeRecovered} />
           </div>
-        )}
+        ) : null}
         <p className="break-all text-[11px] text-secondary">
           {i18nService.t('pluginOperationFailureReference')}: {operation.requestId}
         </p>
@@ -252,116 +268,23 @@ const OperationReportDetails: React.FC<{
 const OperationFailureContent: React.FC<{ operation: PluginOperationFailure }> = ({
   operation,
 }) => {
-  const nativeReason = operation.message.trim();
-  const reason = nativeReason
-    ? `${nativeReason.slice(0, 480)}${nativeReason.length > 480 ? '…' : ''}`
-    : i18nService.t('pluginOperationFailureReasonUnavailable');
-  const installationOutcome =
-    !(operation.mutationCompleted && !pluginOperationNeedsConfirmation(operation)) &&
-    (operation.items?.length ?? 0) < 2 &&
-    (operation.action === PluginOperationAction.INSTALL ||
-      operation.action === PluginOperationAction.UPDATE) &&
-    (operation.state === 'committed' || operation.state === 'unconfirmed')
-      ? i18nService.t(`pluginOperationInstallationOutcome.${operation.state}`)
-      : undefined;
+  const reason = operationReason(operation);
+  const { nextStep } = pluginOperationFailurePresentation(operation);
   return (
     <div className="space-y-3">
       <p className="break-words text-sm font-medium text-secondary [overflow-wrap:anywhere]">
         {operation.label}
       </p>
-      {installationOutcome && (
-        <p className="text-xs leading-5 text-secondary">{installationOutcome}</p>
-      )}
       <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-foreground [overflow-wrap:anywhere]">
         {reason}
       </p>
-      <div className="text-xs leading-5 text-secondary">
-        <h3 className="sr-only">{i18nService.t('pluginOperationFailureNextStep')}</h3>
-        <p>{pluginOperationFailurePresentation(operation).nextStep}</p>
-      </div>
+      {nextStep && (
+        <div className="text-xs leading-5 text-secondary">
+          <h3 className="sr-only">{i18nService.t('pluginOperationFailureNextStep')}</h3>
+          <p>{nextStep}</p>
+        </div>
+      )}
       <OperationReportDetails operation={operation} visibleReason={reason} />
-    </div>
-  );
-};
-
-const StructuredMessage: React.FC<{ message: string; type: OperationResult['type'] }> = ({
-  message,
-  type,
-}) => {
-  const blocks = message
-    .split(/\n{2,}/)
-    .map(block => block.trim())
-    .filter(Boolean);
-
-  return (
-    <div className="space-y-3">
-      {blocks.map((block, blockIndex) => {
-        const lines = block
-          .split('\n')
-          .map(line => line.trim())
-          .filter(Boolean);
-        const listItems = lines.slice(1).filter(line => /^•\s*/.test(line));
-
-        if (lines.length > 1 && listItems.length === lines.length - 1) {
-          const processGroups = new Map<string, string[]>();
-          for (const item of listItems) {
-            const label = item.replace(/^•\s*/, '');
-            const match = label.match(/^(.*?)\s+\(PID\s+(\d+)\)$/i);
-            const name = match?.[1] || label;
-            const pids = processGroups.get(name) ?? [];
-            if (match?.[2]) pids.push(match[2]);
-            processGroups.set(name, pids);
-          }
-
-          return (
-            <div key={`${block}:${blockIndex}`}>
-              <div className="mb-2 text-[11px] font-medium text-secondary">{lines[0]}</div>
-              <div className="flex flex-wrap gap-1.5">
-                {[...processGroups.entries()].map(([name, pids]) => (
-                  <span
-                    key={name}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-foreground shadow-sm"
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        type === 'error' ? 'bg-red-400' : 'bg-green-400'
-                      }`}
-                    />
-                    <span className="font-medium">{name}</span>
-                    {pids.length > 0 && (
-                      <span className="text-[10px] text-secondary">PID {pids.join(' · ')}</span>
-                    )}
-                  </span>
-                ))}
-              </div>
-            </div>
-          );
-        }
-
-        if (lines.length > 1) {
-          return (
-            <div key={`${block}:${blockIndex}`}>
-              <div className="mb-1.5 text-[11px] font-medium text-secondary">{lines[0]}</div>
-              <div className="rounded-lg bg-surface-raised px-3 py-2 font-mono text-[11px] leading-5 text-secondary [overflow-wrap:anywhere]">
-                {lines.slice(1).join('\n')}
-              </div>
-            </div>
-          );
-        }
-
-        return (
-          <div
-            key={`${block}:${blockIndex}`}
-            className={`rounded-lg px-3 py-2.5 text-xs leading-5 ${
-              type === 'error'
-                ? 'bg-red-500/[0.06] text-secondary'
-                : 'bg-green-500/[0.06] text-secondary'
-            }`}
-          >
-            {block}
-          </div>
-        );
-      })}
     </div>
   );
 };
@@ -371,30 +294,46 @@ export const OperationResultNotice: React.FC<{
   onClose: () => void;
   operation?: PluginOperationFailure;
   runtimeRecovered?: true;
-}> = ({ result, onClose, operation, runtimeRecovered }) => {
+  showRecoveryWait?: boolean;
+}> = ({ result, onClose, operation, runtimeRecovered, showRecoveryWait = true }) => {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const paused = hovered || focused;
   const isWarning = result.type === 'error';
   const NoticeIcon = isWarning ? ExclamationTriangleIcon : CheckCircleIcon;
-  const recoveryPending = operation && pluginOperationHasPendingRecovery(operation) && !runtimeRecovered;
+  const recoveryPending =
+    operation && pluginOperationHasPendingRecovery(operation) && !runtimeRecovered;
+  const reason =
+    operation &&
+    !recoveryPending &&
+    !runtimeRecovered &&
+    !operation.removalConfirmed &&
+    !isPluginOperationCompletedRefreshFailure(operation)
+      ? operationReason(operation)
+      : result.message;
+  const nextStep = operation && !runtimeRecovered
+    ? pluginOperationFailurePresentation(operation).nextStep
+    : undefined;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
     if (
       (operation && (!runtimeRecovered || operation.details?.trim())) ||
       result.persistent ||
+      isWarning ||
       paused
     )
       return;
     const timer = window.setTimeout(() => onCloseRef.current(), 3000);
     return () => window.clearTimeout(timer);
-  }, [operation, runtimeRecovered, paused, result.title, result.message, result.persistent]);
+  }, [operation, runtimeRecovered, paused, result.title, result.message, result.persistent, isWarning]);
 
   return (
     <PluginOperationStatusContent>
       <div
         className="rounded-xl border border-border bg-surface px-4 py-3 shadow-lg animate-fade-in-up"
+        role="group"
+        aria-label={result.title}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onFocusCapture={() => setFocused(true)}
@@ -419,12 +358,12 @@ export const OperationResultNotice: React.FC<{
                 {operation.label}
               </p>
             )}
-            {result.message && (
+            {reason && (
               <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-5 text-secondary [overflow-wrap:anywhere]">
-                {result.message}
+                {reason}
               </p>
             )}
-            {recoveryPending && (
+            {recoveryPending && showRecoveryWait && (
               <p className="mt-2 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300">
                 <ClockIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 {i18nService.t('pluginOperationRecoveryPending')}
@@ -440,27 +379,25 @@ export const OperationResultNotice: React.FC<{
             <XMarkIcon aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
-        {result.items?.map((item, index) => (
-          <p
-            key={`${item.label}:${index}`}
-            className="mt-2 break-words text-xs leading-5 text-secondary [overflow-wrap:anywhere]"
-          >
-            <span className="font-medium">{item.label}</span> · {item.message}
-          </p>
-        ))}
         {operation && (
           <div className="mt-3 space-y-3">
-            {!runtimeRecovered && (
-              <p className="text-xs leading-5 text-secondary">
-                {pluginOperationFailurePresentation(operation).nextStep}
-              </p>
+            {nextStep && (
+              <div className="text-xs leading-5 text-secondary">
+                <h3 className="sr-only">{i18nService.t('pluginOperationFailureNextStep')}</h3>
+                <p>{nextStep}</p>
+              </div>
             )}
             {runtimeRecovered && operation.details?.trim() && (
               <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-5 text-amber-700 dark:text-amber-300 [overflow-wrap:anywhere]">
                 {operation.details}
               </p>
             )}
-            <OperationReportDetails operation={operation} runtimeRecovered={runtimeRecovered} />
+            <OperationReportDetails
+              operation={operation}
+              visibleReason={reason}
+              runtimeRecovered={runtimeRecovered}
+              includeItems
+            />
           </div>
         )}
       </div>
@@ -468,49 +405,24 @@ export const OperationResultNotice: React.FC<{
   );
 };
 
-const OperationResultModal: React.FC<OperationResultModalProps> = ({
-  result,
-  onClose,
-  operation,
-}) => {
+const ExtensionFileLockModal: React.FC<{
+  operation: PluginOperationFailure;
+  onClose: () => void;
+}> = ({ operation, onClose }) => {
   const ownerDocument = useOwnerDocument();
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
-  const isSuccessNotice =
-    result?.type === 'success' &&
-    !operation &&
-    !(result.items ?? []).some(
-      item =>
-        item.type === 'error' ||
-        item.operationUnconfirmed ||
-        item.installSourceInUse ||
-        item.failedStage ||
-        (item.installationCommitted && !item.mutationCompleted),
-    );
-  const isOpen = result !== null && !isSuccessNotice;
-  const operationId = operation?.requestId;
+  const { title, nextStep } = pluginOperationFailurePresentation(operation);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!isOpen) return;
     const previousFocus = isDomHTMLElement(ownerDocument.activeElement)
       ? ownerDocument.activeElement
       : null;
-    const stack = dialogStacks.get(ownerDocument) ?? [];
-    const dialogToken = Symbol();
-    const layer = {
-      token: dialogToken,
-      priority: operationId ? 80 : 50,
-      element: dialogRef.current,
-    };
-    stack.push(layer);
-    dialogStacks.set(ownerDocument, stack);
-    if (topDialog(stack)?.token === dialogToken)
-      dialogRef.current?.querySelector<HTMLElement>('[data-primary-action]')?.focus();
+    dialogRef.current?.querySelector<HTMLElement>('[data-primary-action]')?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (topDialog(stack)?.token !== dialogToken) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -556,27 +468,15 @@ const OperationResultModal: React.FC<OperationResultModalProps> = ({
     keyTarget.addEventListener('keydown', handleKeyDown as EventListener, true);
     return () => {
       keyTarget.removeEventListener('keydown', handleKeyDown as EventListener, true);
-      const wasTopmost = topDialog(stack)?.token === dialogToken;
-      const index = stack.indexOf(layer);
-      if (index >= 0) stack.splice(index, 1);
-      if (!stack.length) dialogStacks.delete(ownerDocument);
-      if (wasTopmost) {
-        const nextDialog = topDialog(stack)?.element;
-        if (previousFocus?.isConnected && (!nextDialog || nextDialog.contains(previousFocus)))
-          previousFocus.focus();
-        else nextDialog?.querySelector<HTMLElement>('[data-primary-action]')?.focus();
-      }
+      if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [isOpen, operationId, ownerDocument]);
-
-  if (!result) return null;
-  if (isSuccessNotice) return <OperationResultNotice result={result} onClose={onClose} />;
+  }, [ownerDocument]);
 
   return createPortal(
     <Modal
       onClose={onClose}
       closeOnBackdrop={false}
-      overlayClassName={`fixed inset-0 ${operation ? 'z-[80]' : 'z-50'} flex items-center justify-center bg-black/50 backdrop-blur-[2px]`}
+      overlayClassName="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 backdrop-blur-[2px]"
       className="mx-4 w-full max-w-md overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl animate-fade-in-up"
     >
       <div
@@ -584,32 +484,18 @@ const OperationResultModal: React.FC<OperationResultModalProps> = ({
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        aria-describedby={operation ? descriptionId : undefined}
+        aria-describedby={descriptionId}
         tabIndex={-1}
       >
         <div className="flex items-start gap-3 px-5 pb-3 pt-5">
-          <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-              result.type === 'success'
-                ? 'bg-green-500/10'
-                : operation && operation.state !== 'failed'
-                  ? 'bg-amber-500/10'
-                  : 'bg-red-500/10'
-            }`}
-          >
-            {result.type === 'success' ? (
-              <CheckCircleIcon className="h-5 w-5 text-green-500" />
-            ) : (
-              <ExclamationTriangleIcon
-                className={`h-5 w-5 ${operation && operation.state !== 'failed' ? 'text-amber-500' : 'text-red-500'}`}
-              />
-            )}
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-500/10">
+            <ExclamationTriangleIcon aria-hidden="true" className="h-5 w-5 text-amber-500" />
           </div>
           <div
             id={titleId}
             className="min-w-0 flex-1 pt-1 text-base font-semibold leading-6 text-foreground"
           >
-            {result.title}
+            {title}
           </div>
           <button
             type="button"
@@ -621,60 +507,13 @@ const OperationResultModal: React.FC<OperationResultModalProps> = ({
           </button>
         </div>
 
-        {operation && (
-          <p id={descriptionId} className="sr-only">
-            {operation.label}. {pluginOperationFailurePresentation(operation).nextStep}
-          </p>
-        )}
+        <p id={descriptionId} className="sr-only">
+          {operation.label}. {nextStep}
+        </p>
 
-        <div className="max-h-[60vh] overflow-y-auto px-5 pb-4">
-          <div className="space-y-3">
-            {operation ? (
-              <OperationFailureContent key={operation.requestId} operation={operation} />
-            ) : (
-              result.message && <StructuredMessage message={result.message} type={result.type} />
-            )}
-            {result.items?.map((item, index) => (
-              <div key={`${item.label}:${index}`} className="border-t border-border pt-3">
-                <div className="mb-3 flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      (item.type ?? result.type) === 'success' ? 'bg-green-500' : 'bg-red-500'
-                    }`}
-                  />
-                  <div
-                    className="truncate text-sm font-semibold text-foreground"
-                    title={item.label}
-                  >
-                    {item.label}
-                  </div>
-                </div>
-                {item.failedStage && (
-                  <p className="mb-2 text-xs text-secondary">
-                    {operationItemStageDescription(item)} ·{' '}
-                    {i18nService.t(`pluginOperationStageLabel.${item.failedStage}`)}
-                  </p>
-                )}
-                {(item.installationCommitted ||
-                  item.operationUnconfirmed ||
-                  item.installSourceInUse) && (
-                  <p className="mb-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
-                    {i18nService.t(
-                      item.installationCommitted
-                        ? 'pluginOperationFailureItemCommitted'
-                        : 'pluginOperationFailureItemUnconfirmed',
-                    )}
-                  </p>
-                )}
-                <StructuredMessage message={item.message} type={item.type ?? result.type} />
-                {operation && (item.type ?? result.type) === 'error' && (
-                  <p className="mt-2 text-xs leading-5 text-secondary">
-                    {operationItemPresentation(operation.action, item).nextStep}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
+        <div className="max-h-[60vh] space-y-3 overflow-y-auto px-5 pb-4">
+          <OperationFailureContent operation={operation} />
+          <OperationFailureItems operation={operation} />
         </div>
 
         <div className="flex justify-end px-5 pb-5">
@@ -684,7 +523,7 @@ const OperationResultModal: React.FC<OperationResultModalProps> = ({
             data-primary-action
             className="min-w-20 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-all hover:brightness-105 active:scale-[0.98]"
           >
-            {i18nService.t(operation ? 'pluginOperationFailureDismiss' : 'confirm')}
+            {i18nService.t('pluginOperationFailureDismiss')}
           </button>
         </div>
       </div>
@@ -693,4 +532,4 @@ const OperationResultModal: React.FC<OperationResultModalProps> = ({
   );
 };
 
-export default OperationResultModal;
+export default ExtensionFileLockModal;

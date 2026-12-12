@@ -464,7 +464,8 @@ export class AppPluginManager {
     const next = this.refreshLane
       .catch((): void => undefined)
       .then(async () => {
-        if (this.disposed || this.packageMutation || this.packageRepairPending) return;
+        if (this.disposed || invalidation !== this.invalidation ||
+            this.packageMutation || this.packageRepairPending) return;
         if (!this.dependencies.isGatewayConnected()) {
           this.withdrawNativeProof();
           return;
@@ -742,7 +743,7 @@ export class AppPluginManager {
             ...(this.states.get(nativeId) ?? { enabled: false, confirmed: false }),
             configurationEnabled: this.dependencies.readDesiredEnabled(nativeId),
           });
-          await this.refresh();
+          if (selected || this.selected.has(nativeId)) await this.refresh();
         }
       }),
     );
@@ -839,6 +840,7 @@ export class AppPluginManager {
     let entered = false;
     let reconciled = false;
     let unchanged = false;
+    let needsCompanionRefresh: boolean;
     let outcome: { value: T } | { error: unknown };
     const clearProof = () => {
       for (const id of ids) {
@@ -890,17 +892,26 @@ export class AppPluginManager {
           this.nativeIdentities.delete(id);
         }
       }
+      needsCompanionRefresh = hadCompanion || affected.some(id => this.selected.has(id));
+      // Any prior read may carry the previous native registration, even when
+      // the replacement retained the same App artifact and source digest.
+      if (needsCompanionRefresh) {
+        this.clearNativeRefresh();
+        this.invalidation += 1;
+      }
       this.hotPackageMutation = undefined;
     }
-    try {
-      await this.refresh();
-      if ('value' in outcome && reconciled && (this.registry.snapshot().some(item =>
-        ids.has(item.id) && item.state === 'blocked') || affected.some(id =>
-        this.selected.has(id) && !this.selected.get(id)!.cleanupOnly &&
-        this.dependencies.readDesiredEnabled(id) === true &&
-        (!this.states.get(id)?.confirmed || !this.states.get(id)?.enabled))))
-        throw new Error(AppPluginError.Unavailable);
-    } catch (error) { if ('value' in outcome) throw error; }
+    if (needsCompanionRefresh) {
+      try {
+        await this.refresh();
+        if ('value' in outcome && reconciled && (this.registry.snapshot().some(item =>
+          ids.has(item.id) && item.state === 'blocked') || affected.some(id =>
+          this.selected.has(id) && !this.selected.get(id)!.cleanupOnly &&
+          this.dependencies.readDesiredEnabled(id) === true &&
+          (!this.states.get(id)?.confirmed || !this.states.get(id)?.enabled))))
+          throw new Error(AppPluginError.Unavailable);
+      } catch (error) { if ('value' in outcome) throw error; }
+    }
     if ('error' in outcome) throw outcome.error;
     return outcome.value;
   }

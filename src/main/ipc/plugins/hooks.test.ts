@@ -134,6 +134,12 @@ const createHookImportHarness = (
     restoreHook: vi.fn((record: OpenClawHookRecord) => records.set(record.id, record)),
   };
   const refreshPlugins = vi.fn(async () => ({ ok: true, restartRequired: false }));
+  const getInstalledSource = () => {
+    const manifestPath = path.join(installedPath, 'package.json');
+    return fs.existsSync(manifestPath)
+      ? path.resolve(installedPath, JSON.parse(fs.readFileSync(manifestPath, 'utf8')).openclaw.hooks[0])
+      : installedPath;
+  };
   const requestGateway = vi.fn(async (method: string) =>
     method === 'plugins.refresh'
       ? refreshPlugins()
@@ -148,7 +154,7 @@ const createHookImportHarness = (
                     name: 'demo-hook',
                     hookKey,
                     source: 'openclaw-managed',
-                    baseDir: installedPath,
+                    baseDir: fs.realpathSync.native(getInstalledSource()),
                     enabledByConfig: records.get(hookKey)?.enabled ?? true,
                     requirementsSatisfied: true,
                   },
@@ -178,6 +184,7 @@ const createHookImportHarness = (
   return {
     sourcePath,
     installedPath,
+    getInstalledSource,
     records,
     store,
     requestGateway,
@@ -250,7 +257,7 @@ test('waits for native handler publication when reimporting an already enabled H
   await vi.waitFor(() => expect(harness.refreshPlugins).toHaveBeenCalledOnce());
   expect(finished).toBe(false);
   expect(harness.records.get('demo-hook')?.enabled).toBe(true);
-  expect(harness.requestGateway).toHaveBeenCalledWith('plugins.refresh', {});
+  expect(harness.requestGateway).toHaveBeenCalledWith('plugins.refresh', {}, { timeoutMs: 90_000 });
 
   release({ ok: true, restartRequired: false });
   await expect(importing).resolves.toMatchObject({ success: true });
@@ -468,7 +475,7 @@ test('deletes a custom Hook and returns the refreshed native inventory without a
 
   const result = await handlers.get(HookIpc.Delete)?.(undefined, 'native-hook-key');
 
-  expect(result).toMatchObject({ success: true, restartRequired: false });
+  expect(result).toMatchObject({ success: true });
   expect(fs.existsSync(harness.installedPath)).toBe(false);
   expect(harness.records.has('native-hook-key')).toBe(false);
   expect(
@@ -495,7 +502,7 @@ test('restores the Hook files and enabled record when deletion cannot be applied
     success: false,
     error: 'Hot reload failed',
   });
-  expect(fs.existsSync(path.join(harness.installedPath, 'HOOK.md'))).toBe(true);
+  expect(fs.existsSync(path.join(harness.getInstalledSource(), 'HOOK.md'))).toBe(true);
   expect(harness.records.get('demo-hook')).toEqual(previous);
   expect(harness.syncConfig).toHaveBeenCalledTimes(2);
 });
@@ -510,7 +517,6 @@ test('marks committed Hook deletion refresh failure without relabeling the mutat
 
   await expect(handlers.get(HookIpc.Delete)?.(undefined, 'demo-hook')).resolves.toMatchObject({
     success: true,
-    restartRequired: false,
     refreshWarning: true,
   });
   expect(fs.existsSync(harness.installedPath)).toBe(false);
@@ -531,6 +537,24 @@ test('uses hooks.status as the authoritative hook inventory', async () => {
     ...hookReport,
   });
   expect(requestGateway).toHaveBeenCalledWith('hooks.status', { agentId: 'main' });
+});
+
+test('an unavailable Hook inventory does not start or recover the Gateway', async () => {
+  const requestGateway = vi.fn();
+  const requestConnectedGateway = vi.fn().mockRejectedValue(new Error('Gateway not connected'));
+  registerHookHandlers({
+    getStore: vi.fn(),
+    requestGateway,
+    requestConnectedGateway,
+    syncConfig: vi.fn(),
+    installationService: new PluginInstallationService(),
+  });
+
+  await expect(handlers.get(HookIpc.List)?.()).resolves.toMatchObject({
+    success: false, gatewayOffline: true,
+  });
+  expect(requestConnectedGateway).toHaveBeenCalledOnce();
+  expect(requestGateway).not.toHaveBeenCalled();
 });
 
 test('projects plugin-managed Hook grouping from native parent origins without unlocking actions', async () => {

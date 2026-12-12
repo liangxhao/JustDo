@@ -11,6 +11,7 @@ import {
   PluginOperationIpc,
   PluginOperationStage,
 } from '../../../shared/plugins/pluginOperation';
+import { t } from '../../core/i18n';
 import type { PluginManager } from '../../plugins';
 import { PluginInstallationService } from '../../plugins/installation/pluginInstallationService';
 import { PluginInstallOrigin } from '../../plugins/installation/types';
@@ -250,7 +251,6 @@ test('projects successful install results onto the public response contract', as
   expect(response).toEqual({
     success: true,
     pluginId: 'writer-runtime',
-    restartRequired: false,
   });
 });
 
@@ -279,6 +279,66 @@ test.each([PluginKind.EXTENSION, PluginKind.SKILL])('does not expose raw install
     failedStage: PluginOperationStage.INSTALLING,
   });
   expect(JSON.stringify(response)).not.toContain('private-download');
+});
+
+test('exposes only the renderer-bound process offer for a locked extension update', async () => {
+  const manager = createPluginManager();
+  const event = {};
+  const path = 'C:/plugins/demo';
+  const fileLockTarget = { directory: path, device: 1n, inode: 2n };
+  const extensionFileLock = {
+    processes: [{ name: 'python', pid: 42, path, token: 'opaque-token' }],
+  };
+  const recovery = {
+    recover: vi.fn(async () => ({ released: false, offer: extensionFileLock })),
+    terminate: vi.fn(),
+  };
+  vi.mocked(manager.installFromMarketplace).mockResolvedValue({
+    success: false,
+    publicReason: 'Windows refused the directory replacement',
+    fileLockTarget,
+  });
+  registerMarketplaceHandlers(manager, recovery);
+
+  const response = await handlers.get(MarketplaceIpc.Install)!(event, {
+    sourceId: 'enterprise',
+    pluginId: 'demo',
+    operation: MarketplaceInstallOperation.UPDATE,
+    kind: PluginKind.EXTENSION,
+  });
+
+  expect(response).toMatchObject({ success: false, extensionFileLock });
+  expect(response).not.toHaveProperty('fileLockTarget');
+  expect(recovery.recover).toHaveBeenCalledExactlyOnceWith(event, fileLockTarget);
+  expect(recovery.terminate).not.toHaveBeenCalled();
+});
+
+test.each([false, true])('reports a prior file-use failure only when safe to retry (source active: %s)', async sourceActive => {
+  const manager = createPluginManager();
+  const error = 'Native directory replacement failed';
+  const fileLockTarget = { directory: 'C:/plugins/demo', device: 1n, inode: 2n };
+  const recover = vi.fn(async () => ({ released: true }));
+  vi.mocked(manager.installFromMarketplace).mockResolvedValue({
+    success: false,
+    publicReason: error,
+    fileLockTarget,
+    ...(sourceActive ? { installSourceInUse: true as const } : {}),
+  });
+  registerMarketplaceHandlers(manager, { recover });
+
+  const response = await handlers.get(MarketplaceIpc.Install)!({}, {
+    sourceId: 'enterprise',
+    pluginId: 'demo',
+    operation: MarketplaceInstallOperation.UPDATE,
+    kind: PluginKind.EXTENSION,
+  });
+
+  expect(response).toMatchObject({
+    success: false,
+    error: sourceActive ? error : `${t('extensionFileLockPreviousFailure')}\n${error}`,
+  });
+  expect(response).not.toHaveProperty('extensionFileLock');
+  expect(manager.installFromMarketplace).toHaveBeenCalledOnce();
 });
 
 test('shows an explicitly public host validation reason while keeping private result fields internal', async () => {
@@ -439,6 +499,36 @@ test.each([true, false])('preserves completed mutation and pending recovery evid
 
   expect(response).toMatchObject({ success, mutationCompleted: true, runtimeRecoveryPending: true });
   expect(manager.installFromMarketplace).toHaveBeenCalledOnce();
+});
+
+test('publishes the managed MCP follow-up error after recording a successful extension install', async () => {
+  const service = new PluginInstallationService();
+  service.registerInstaller({
+    kind: PluginKind.EXTENSION,
+    install: async () => ({
+      success: true, pluginId: 'writer', refreshWarning: true,
+      failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+      error: 'Managed MCP configuration reload failed; accessCode=fixture-private-secret',
+    }),
+  });
+  const manager = createPluginManager();
+  vi.mocked(manager.installFromMarketplace).mockImplementation(() => service.install({
+    operation: MarketplaceInstallOperation.UPDATE,
+    origin: PluginInstallOrigin.MARKETPLACE,
+    payload: { kind: PluginKind.EXTENSION, sourcePath: 'C:/source' },
+  }));
+  registerMarketplaceHandlers(manager);
+  const response = await handlers.get(MarketplaceIpc.Install)?.({}, {
+    sourceId: 'enterprise', pluginId: 'writer', kind: PluginKind.EXTENSION,
+    operation: MarketplaceInstallOperation.UPDATE,
+  });
+
+  expect(response).toMatchObject({
+    success: true, pluginId: 'writer', refreshWarning: true,
+    failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+    error: expect.stringContaining('Managed MCP configuration reload failed'),
+  });
+  expect(JSON.stringify(response)).not.toContain('fixture-private-secret');
 });
 
 test('keeps the reported failure phase after cleanup progresses', async () => {

@@ -1,3 +1,4 @@
+import { EnginePhase } from '@shared/openclaw/engineStatus';
 import { useEffect, useSyncExternalStore } from 'react';
 
 import {
@@ -6,20 +7,19 @@ import {
   useEngineReadiness,
 } from '@/app/shell/startup/routing/useEngineReadiness';
 
-import OperationResultModal, { OperationResultNotice } from './OperationResultModal';
+import ExtensionFileLockModal, { OperationResultNotice } from './OperationResultModal';
 import {
   pluginOperationFailurePresentation,
   pluginOperationHasPendingRecovery,
 } from './pluginOperationPresentation';
-import { getPluginOperationOwner, isPluginOperationNotice } from './pluginOperationService';
+import { getPluginOperationOwner, hasExtensionFileLockAction } from './pluginOperationService';
 
 const PluginOperationFeedback = () => {
   const engine = useEngineReadiness();
   const owner = getPluginOperationOwner();
   const failures = useSyncExternalStore(owner.subscribeFailures, owner.failureSnapshot);
-  const notices = failures.filter(isPluginOperationNotice);
-  const failure = failures.find(operation => !isPluginOperationNotice(operation));
-  const title = failure ? pluginOperationFailurePresentation(failure).title : '';
+  const notices = failures.filter(operation => !hasExtensionFileLockAction(operation));
+  const lock = failures.find(hasExtensionFileLockAction);
 
   useEffect(() => {
     const requestIds = failures
@@ -55,16 +55,17 @@ const PluginOperationFeedback = () => {
           }}
           operation={operation}
           runtimeRecovered={operation.runtimeRecovered}
+          showRecoveryWait={engine.status?.phase !== EnginePhase.Error}
           onClose={() => owner.dismissFailure(operation.requestId)}
         />
       ))}
-      <OperationResultModal
-        result={failure ? { type: 'error', title, items: failure.items } : null}
-        operation={failure}
-        onClose={() => {
-          if (failure) owner.dismissFailure(failure.requestId);
-        }}
-      />
+      {lock && (
+        <ExtensionFileLockModal
+          key={lock.requestId}
+          operation={lock}
+          onClose={() => owner.dismissFailure(lock.requestId)}
+        />
+      )}
     </>
   );
 };

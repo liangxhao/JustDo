@@ -73,6 +73,40 @@ test('does not duplicate per-file Hook errors when a batch owns their result', a
   expect(getPluginOperationOwner().failureSnapshot()).toEqual([]);
 });
 
+test.each([true, false])('shows a saved Hook switch even when the native inventory read fails (%s)', async enabled => {
+  api.list.mockResolvedValueOnce({
+    success: true,
+    hooks: [
+      {
+        ...nativeHook('removed'),
+        disabled: enabled,
+        blockedReason: enabled ? 'disabled in config' : 'missing requirements',
+      },
+      nativeHook('retained'),
+    ],
+  });
+  api.setEnabled.mockResolvedValue({ success: true, refreshWarning: true });
+  const { hookService } = await import('./hookService');
+  const { getPluginOperationOwner } = await import('../shared/pluginOperationService');
+  await hookService.loadHooks();
+
+  await expect(hookService.setHookEnabled('removed', enabled)).resolves.toMatchObject({
+    success: true,
+    refreshWarning: true,
+    hooks: [
+      expect.objectContaining({
+        id: 'removed', enabled, blockedReason: enabled ? undefined : 'missing requirements',
+      }),
+      expect.objectContaining({ id: 'retained', enabled: true }),
+    ],
+  });
+  expect(hookService.hasHookLoadFailed()).toBe(true);
+  expect(api.setEnabled).toHaveBeenCalledOnce();
+  expect(getPluginOperationOwner().failureSnapshot()).toEqual([
+    expect.objectContaining({ state: 'refresh_failed', inventoryRefreshOnly: true }),
+  ]);
+});
+
 test('propagates a failed fresh read after Hook deletion as a refresh warning', async () => {
   let resolve!: (value: { success: boolean; hooks: ReturnType<typeof nativeHook>[] }) => void;
   api.delete.mockReturnValue(
@@ -81,7 +115,7 @@ test('propagates a failed fresh read after Hook deletion as a refresh warning', 
     }),
   );
   const { hookService } = await import('./hookService');
-  const { getPluginOperationOwner, isPluginOperationNotice } = await import('../shared/pluginOperationService');
+  const { getPluginOperationOwner } = await import('../shared/pluginOperationService');
   await hookService.loadHooks();
   const deletion = hookService.deleteHook('removed');
   await hookService.loadHooks({ force: true });
@@ -91,8 +125,9 @@ test('propagates a failed fresh read after Hook deletion as a refresh warning', 
 
   await expect(deletion).resolves.toMatchObject({ success: true, refreshWarning: true });
   const reports = getPluginOperationOwner().failureSnapshot();
-  expect(reports).toEqual([expect.objectContaining({ state: 'refresh_failed' })]);
-  expect(isPluginOperationNotice(reports[0])).toBe(true);
+  expect(reports).toEqual([
+    expect.objectContaining({ state: 'refresh_failed', inventoryRefreshOnly: true }),
+  ]);
 });
 
 test.each([false, true])(

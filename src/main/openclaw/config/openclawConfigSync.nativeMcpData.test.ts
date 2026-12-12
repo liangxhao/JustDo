@@ -99,10 +99,37 @@ function fixture({ offline = false, unavailable = false } = {}) {
   };
 }
 
+const writeNativePackage = (state: string, pluginId: string, mcpServers?: Record<string, unknown>) => {
+  const installPath = path.join(state, 'extensions', pluginId);
+  fs.mkdirSync(installPath, { recursive: true });
+  fs.writeFileSync(path.join(installPath, 'package.json'), JSON.stringify({
+    name: pluginId, openclaw: { extensions: ['./index.mjs'] },
+  }));
+  fs.writeFileSync(path.join(installPath, 'openclaw.plugin.json'), JSON.stringify({
+    id: pluginId, configSchema: { type: 'object' }, ...(mcpServers ? { mcpServers } : {}),
+  }));
+  return installPath;
+};
+
+it.skipIf(process.platform !== 'win32')('skips workspace discovery for a single native package without an MCP declaration', async () => {
+  const f = fixture();
+  const installPath = writeNativePackage(f.state, 'plain-extension');
+
+  await expect(f.service.runConfigMutationExclusive(({ suspendNativeMcpData }) =>
+    suspendNativeMcpData(['plain-extension'], () => true, { installPath, suspensionId: 'attempt' }),
+  )).resolves.toBe(false);
+
+  expect(f.discoverPackageServers).not.toHaveBeenCalled();
+  expect(f.waitForReload).not.toHaveBeenCalled();
+  expect(f.read()).toEqual(f.original);
+});
+
 it.skipIf(process.platform !== 'win32')('pauses a plain package launch and preserves the operator override', async () => {
   const f = fixture();
   f.discover.mockResolvedValue({ bindings: [] });
-  const installPath = path.join(f.state, 'extensions', 'plain-extension');
+  const installPath = writeNativePackage(f.state, 'plain-extension', {
+    workbench: { command: 'node', cwd: '.' },
+  });
   const owners = ['plain-extension'];
   const first = { installPath, suspensionId: 'prior-attempt' };
 
@@ -185,6 +212,7 @@ it.skipIf(process.platform !== 'win32').each(['changed configuration', 'unavaila
 it('suspends only the package-owned launch and keeps it suspended across ordinary sync', async () => {
   const f = fixture();
   await f.service.syncNativeMcpDataAfterMutation();
+  const installPath = writeNativePackage(f.state, binding.pluginId);
   const original = f.read();
   f.request.mockClear();
   f.discover.mockClear();
@@ -192,16 +220,17 @@ it('suspends only the package-owned launch and keeps it suspended across ordinar
   await f.service.runConfigMutationExclusive(async ({ suspendNativeMcpData }) => {
     await expect(suspendNativeMcpData(['unrelated-app'], () => true)).resolves.toBe(false);
     expect(f.request).not.toHaveBeenCalled();
-    await expect(suspendNativeMcpData([binding.pluginId], () => true)).resolves.toBe(true);
+    await expect(suspendNativeMcpData([binding.pluginId], () => true, { installPath, suspensionId: 'retire-generated' })).resolves.toBe(true);
   });
   expect(f.discover).not.toHaveBeenCalled();
+  expect(f.discoverPackageServers).not.toHaveBeenCalled();
   expect(f.read()).toEqual({
     ...original,
-    mcp: { ...original.mcp, servers: { ...original.mcp.servers, documents: { enabled: false } } },
+    mcp: { ...original.mcp, servers: { ...original.mcp.servers, documents: { enabled: false, suspensionId: 'retire-generated' } } },
   });
 
   await expect(f.service.syncNativeMcpDataAfterMutation()).resolves.toBe(false);
-  expect(f.read().mcp.servers.documents).toEqual({ enabled: false });
+  expect(f.read().mcp.servers.documents).toEqual({ enabled: false, suspensionId: 'retire-generated' });
   await expect(f.service.runConfigMutationExclusive(({ restoreNativeMcpData }) =>
     restoreNativeMcpData([binding.pluginId], () => true))).resolves.toBe(true);
   expect(f.read()).toEqual(original);

@@ -136,19 +136,55 @@ afterEach(() => {
 
 test('does not authorize marketplace inventory or confirm refresh after an online read failure', async () => {
   vi.mocked(skillService.hasInventoryReadFailed).mockReturnValue(true);
+  vi.mocked(skillService.loadSkills).mockResolvedValue([]);
   const store = configureStore({ reducer: { skill: skillReducer } });
   render(
     <Provider store={store}>
       <SkillsManager />
     </Provider>,
   );
-  await waitFor(() => expect(store.getState().skill.skills).toEqual([skill]));
+  await screen.findByText('skillLoadFailed');
+  expect(screen.queryByText('noSkillsAvailable')).toBeNull();
 
   const calls = vi.mocked(usePluginMarketplace).mock.calls;
   const options = calls[calls.length - 1][0];
   expect(options.runtimeUnavailable).toBe(false);
   expect(options.inventoryReady).toBe(false);
   await expect(options.onInstalled?.()).rejects.toThrow('Inventory unavailable');
+});
+
+test('reports a failed Skills page read after a successful Workshop archive', async () => {
+  const archive = vi.fn().mockResolvedValue({ success: true, value: { id: 'archive-receipt' } });
+  vi.stubGlobal('electron', {
+    extensions: extensionEvents,
+    skillWorkshop: {
+      list: vi.fn().mockResolvedValue({
+        success: true,
+        value: {
+          mode: 'off',
+          skills: [{ name: 'release', description: 'Release checklist' }],
+          archived: [],
+        },
+      }),
+      changes: vi.fn().mockResolvedValue({ success: true, value: [] }),
+      read: vi.fn().mockResolvedValue({
+        success: true,
+        value: { name: 'release', filePath: 'SKILL.md', content: 'Checklist', files: ['SKILL.md'] },
+      }),
+      archive,
+    },
+  });
+  const store = configureStore({ reducer: { skill: skillReducer } });
+  render(<Provider store={store}><SkillsManager /></Provider>);
+  await waitFor(() => expect(store.getState().skill.skills).toEqual([skill]));
+  fireEvent.click(screen.getByRole('button', { name: 'skillWorkshopTitle' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'skillWorkshopArchive' }));
+  vi.mocked(skillService.hasInventoryReadFailed).mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'skillWorkshopConfirm' }));
+
+  expect(await screen.findByText('skillWorkshopArchiveDone')).toBeTruthy();
+  expect(await screen.findByText('skillWorkshopRefreshAfterChangeFailed')).toBeTruthy();
+  expect(archive).toHaveBeenCalledOnce();
 });
 
 test('reconciles an extension change missed before mounting and ignores updates after leaving', async () => {
@@ -672,14 +708,16 @@ test.each(['folders', 'archives'] as const)(
 
     const store = await startImport(paths, sourceType);
 
-    const dialog = await screen.findByRole('alertdialog', {
+    const card = await screen.findByRole('group', {
       name: 'pluginOperationFailureTitle.batch',
     });
-    expect(within(dialog).getByText('1 succeeded and 1 failed.')).toBeTruthy();
-    expect(within(dialog).getByText(`invalid-skill${suffix}`)).toBeTruthy();
-    expect(within(dialog).getByText('SKILL.md is missing')).toBeTruthy();
-    expect(within(dialog).getByText(importedSkill.id)).toBeTruthy();
-    expect(within(dialog).getByText('pluginImportItemSuccess')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(within(card).getByText('1 succeeded and 1 failed.')).toBeTruthy();
+    fireEvent.click(within(card).getByText('pluginOperationFailureDetails'));
+    expect(within(card).getByText(`invalid-skill${suffix}`)).toBeTruthy();
+    expect(within(card).getByText('SKILL.md is missing')).toBeTruthy();
+    expect(within(card).getByText(importedSkill.id)).toBeTruthy();
+    expect(within(card).getByText('pluginImportItemSuccess')).toBeTruthy();
     await screen.findByRole('button', { name: 'subtaskShowInfo: imported-skill' });
     expect(store.getState().skill.skills).toEqual([skill, importedSkill]);
     expect(skillService.importSkill).toHaveBeenNthCalledWith(1, paths[0], { reportFailure: false });
@@ -739,14 +777,15 @@ test('shows every failure and keeps the list when all imports and the follow-up 
 
   const store = await startImport(['C:/imports/missing-skill', 'C:/imports/invalid-skill']);
 
-  const dialog = await screen.findByRole('alertdialog', {
+  const card = await screen.findByRole('group', {
     name: 'pluginOperationFailureTitle.batch',
   });
-  expect(within(dialog).getByText('missing-skill')).toBeTruthy();
-  expect(within(dialog).getByText('SKILL.md is missing')).toBeTruthy();
-  expect(within(dialog).getByText('invalid-skill')).toBeTruthy();
-  expect(within(dialog).getByText('Invalid skill name')).toBeTruthy();
-  expect(within(dialog).queryByText('pluginOperationRefreshFailed')).toBeNull();
+  fireEvent.click(within(card).getByText('pluginOperationFailureDetails'));
+  expect(within(card).getByText('missing-skill')).toBeTruthy();
+  expect(within(card).getByText('SKILL.md is missing')).toBeTruthy();
+  expect(within(card).getByText('invalid-skill')).toBeTruthy();
+  expect(within(card).getByText('Invalid skill name')).toBeTruthy();
+  expect(within(card).queryByText('pluginOperationRefreshFailed')).toBeNull();
   expect(store.getState().skill.skills).toEqual([skill]);
   expect(skillService.loadSkills).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('button', { name: 'importSkill' }).hasAttribute('disabled')).toBe(false);

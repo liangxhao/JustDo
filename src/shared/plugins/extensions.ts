@@ -13,6 +13,7 @@ export const ExtensionIpc = {
   List: 'extensions:list',
   Import: 'extensions:import',
   Delete: 'extensions:delete',
+  TerminateLockingProcess: 'extensions:terminate-locking-process',
   DataInfo: 'extensions:data-info',
   SetEnabled: 'extensions:set-enabled',
   UpdateConfiguration: 'extensions:update-configuration',
@@ -20,9 +21,21 @@ export const ExtensionIpc = {
   RemovalConfirmed: 'extensions:removal-confirmed',
 } as const;
 
+export type ExtensionFileLockOffer = {
+  processes: readonly {
+    pid: number;
+    name: string;
+    path: string;
+    token?: string;
+  }[];
+};
+
+export type ExtensionLockProcessTerminationResult = { success: boolean; error?: string };
+
 export type ExtensionChangedEvent = {
   extensionId: string;
-  enabled: boolean;
+  /** Present when the mutation returned an authoritative enabled state. */
+  enabled?: boolean;
 };
 
 /** Main confirmed the original removal against its captured native identity and path. */
@@ -97,6 +110,8 @@ export type ExtensionSetEnabledRequest = {
 
 export type ExtensionSetEnabledResult = import('./pluginOperation').PluginOperationFeedback & {
   success: boolean;
+  /** The requested setting was saved before a subsequent step failed. */
+  settingSaved?: true;
   error?: string;
   warnings?: string[];
 };
@@ -149,6 +164,7 @@ export type ExtensionInstallProgress = {
 export type ExtensionImportResult = {
   success: boolean;
   extensionId?: string;
+  extensionFileLock?: ExtensionFileLockOffer;
   error?: string;
   failedStage?: import('./pluginOperation').PluginOperationStage | ExtensionImportStage;
   installationCommitted?: true;

@@ -135,6 +135,40 @@ test('keeps user selection when a name conflict is refreshed at commit', async (
   expect(screen.queryByRole('button', { name: 'Import 1' })).toBeNull();
 });
 
+test('reports an interrupted connection and refreshes the export list without repeating the import', async () => {
+  bridge.listExport
+    .mockResolvedValueOnce({ success: true, value: [] })
+    .mockResolvedValueOnce({
+      success: true,
+      value: [{ id: 'imported', name: 'local', transportType: 'stdio' }],
+    });
+  bridge.previewExport.mockResolvedValue({
+    success: true,
+    value: { token: 'export', json: 'exported configuration' },
+  });
+  bridge.previewImport.mockResolvedValue({
+    success: true,
+    value: {
+      token: 'preview',
+      format: 'mcpServers',
+      rows: [{ index: 0, name: 'local', transportType: 'stdio' }],
+    },
+  });
+  onImport.mockResolvedValue({ success: false, code: 'import-connection-lost' });
+  open();
+  fireEvent.click(screen.getByRole('tab', { name: 'mcpTransferExport' }));
+  await screen.findByText('mcpTransferExportEmpty');
+  fireEvent.click(screen.getByRole('tab', { name: 'mcpTransferImport' }));
+  fireEvent.click(screen.getByRole('button', { name: /mcpTransferChooseFile/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Import 1' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('mcpTransfer.error.import-connection-lost');
+  expect(screen.queryByRole('button', { name: 'mcpTransferEditSource' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: 'mcpTransferExport' }));
+  await screen.findByRole('checkbox', { name: 'Select local' });
+  expect(onImport).toHaveBeenCalledOnce();
+});
+
 test('saves the JSON preview for the current export selection and preserves it when cancelled', async () => {
   bridge.listExport.mockResolvedValue({
     success: true,

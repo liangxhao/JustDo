@@ -644,27 +644,32 @@ describe('extension removal receipts and package lifecycle', () => {
       expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
         'plugins.uninstall', 'plugins.list', 'plugins.list', 'plugins.refresh',
       ]);
-      expect(f.requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 5000 });
+      expect(f.requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 2000 });
       expect(f.runCommand).not.toHaveBeenCalled();
       expect(f.recoveringGateway).not.toHaveBeenCalled();
       expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
     },
   );
 
-  it('bounds confirmation and keeps removal unconfirmed when its original directory remains', async () => {
+  it.each([
+    { code: 'CLIENT_TIMEOUT', reason: 'extensionGatewayResponseTimedOut' },
+    { code: 'CLIENT_CLOSED', reason: 'extensionGatewayConnectionLost' },
+  ])('bounds removal confirmation and reports $code when the original directory remains', async ({ code, reason }) => {
     vi.useFakeTimers();
     const f = fixture({ connectedOnly: true });
     f.requestGateway
-      .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code: 'CLIENT_TIMEOUT' }))
+      .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code }))
       .mockResolvedValue({ plugins: [] });
     let settled = false;
 
     const pending = f.service.delete('network-plugin').finally(() => { settled = true; });
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(1999);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
-    await expect(pending).resolves.toMatchObject({ success: false, operationUnconfirmed: true });
+    await expect(pending).resolves.toMatchObject({
+      success: false, operationUnconfirmed: true, error: t(reason),
+    });
     expect(f.requestGateway.mock.calls.filter(([method]) => method === 'plugins.uninstall')).toHaveLength(1);
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
@@ -673,16 +678,24 @@ describe('extension removal receipts and package lifecycle', () => {
   it('continues a timed-out removal observation after the original result without replaying any mutation', async () => {
     vi.useFakeTimers();
     const f = fixture({ connectedOnly: true });
+    let publishStaleInventory!: (inventory: unknown) => void;
+    const staleInventory = new Promise(resolve => { publishStaleInventory = resolve; });
+    let holdFirstInventory = true;
     f.requestGateway
       .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code: 'CLIENT_TIMEOUT' }))
-      .mockImplementation(async () => ({
-        plugins: fs.existsSync(f.installedDir) ? [{ id: 'network-plugin', installed: true }] : [],
-      }));
+      .mockImplementation(async (_method: string, _params?: unknown, options?: unknown) => {
+        if (holdFirstInventory && !options) {
+          holdFirstInventory = false;
+          return staleInventory;
+        }
+        return { plugins: fs.existsSync(f.installedDir) ? [{ id: 'network-plugin', installed: true }] : [] };
+      });
     const onRemovalUnconfirmed = vi.fn();
     const pending = f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(2000);
     await expect(pending).resolves.toMatchObject({ success: false, operationUnconfirmed: true });
     const [confirm, isCurrent] = onRemovalUnconfirmed.mock.calls[0] as [() => Promise<boolean>, () => boolean];
+    const previousCatalog = f.service.listCatalog();
     const confirmation = confirm();
     expect(confirm()).toBe(confirmation);
     await vi.advanceTimersByTimeAsync(1000);
@@ -691,6 +704,9 @@ describe('extension removal receipts and package lifecycle', () => {
 
     await expect(confirmation).resolves.toBe(true);
     expect(isCurrent()).toBe(true);
+    await expect(f.service.listCatalog()).resolves.toEqual([]);
+    publishStaleInventory({ plugins: [{ id: 'network-plugin', installed: true, enabled: false }] });
+    await expect(previousCatalog).resolves.toMatchObject([{ id: 'network-plugin' }]);
     expect(onRemovalUnconfirmed).toHaveBeenCalledOnce();
     expect(f.requestGateway.mock.calls.filter(([method]) => method !== 'plugins.list')).toEqual([
       ['plugins.uninstall', { pluginId: 'network-plugin' }, { timeoutMs: 600_000 }],
@@ -708,7 +724,7 @@ describe('extension removal receipts and package lifecycle', () => {
       .mockResolvedValue({ plugins: [] });
     const onRemovalUnconfirmed = vi.fn();
     const pending = f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(2000);
     await pending;
     const confirm = onRemovalUnconfirmed.mock.calls[0][0] as () => Promise<boolean>;
     let settled = false;
@@ -733,7 +749,7 @@ describe('extension removal receipts and package lifecycle', () => {
       .mockResolvedValue({ plugins: [] });
     const onRemovalUnconfirmed = vi.fn();
     const pending = f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(2000);
     await pending;
     const [confirm, isCurrent] = onRemovalUnconfirmed.mock.calls[0] as [() => Promise<boolean>, () => boolean];
     const confirmation = confirm();
@@ -862,7 +878,7 @@ describe('extension removal receipts and package lifecycle', () => {
       warnings: ['Native removal warning'],
     });
     expect(result.error).toContain('Outbound policy config is not writable');
-    expect(result.error).toContain(t('extensionRemovalPolicyCleanupFailed'));
+    expect(result.error).toContain(t('extensionRemovalRuntimeApplyFailed'));
     expect(f.requestGateway).toHaveBeenCalledExactlyOnceWith('plugins.uninstall', {
       pluginId: 'network-plugin',
     }, { timeoutMs: 600_000 });
@@ -961,10 +977,29 @@ describe('extension removal receipts and package lifecycle', () => {
       failedStage: PluginOperationStage.CONFIRMING,
       error: t('extensionUninstallReceiptInvalid'),
     });
-    expect(f.requestGateway).toHaveBeenCalledOnce();
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+      'plugins.uninstall', 'plugins.list',
+    ]);
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
     expect(fs.existsSync(f.installedDir)).toBe(true);
+  });
+
+  it('verifies removal when a completed uninstall returns an incomplete acknowledgement', async () => {
+    const f = fixture({ connectedOnly: true });
+    f.requestGateway
+      .mockImplementationOnce(async () => {
+        fs.rmSync(f.installedDir, { recursive: true });
+        return { ok: true };
+      })
+      .mockResolvedValueOnce({ plugins: [] });
+
+    await expect(f.service.delete('network-plugin')).resolves.toEqual({ success: true });
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+      'plugins.uninstall', 'plugins.list', 'plugins.refresh',
+    ]);
+    expect(f.runCommand).not.toHaveBeenCalled();
+    expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
@@ -980,7 +1015,7 @@ describe('extension removal receipts and package lifecycle', () => {
 
       await expect(f.service.delete('network-plugin')).resolves.toEqual({ success: true });
 
-      expect(f.requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {});
+      expect(f.requestGateway).toHaveBeenNthCalledWith(2, 'plugins.refresh', {}, { timeoutMs: 90_000 });
       expect(f.restartGatewayAfterMutation.mock.calls).toEqual([
         refreshRequiresRestart
           ? ['extension-delete', { networkPolicyChanged: true }]
@@ -1048,7 +1083,8 @@ describe('extension removal receipts and package lifecycle', () => {
     expect(result).toMatchObject({
       success: false,
       failedStage: PluginOperationStage.PREPARING_RUNTIME,
-      error: expect.stringContaining('Fixture Editor'),
+      error: t('extensionDirectoryInUse'),
+      fileLockTarget: { processes: [{ name: 'Fixture Editor', pid: 4242 }] },
     });
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(f.requestGateway).not.toHaveBeenCalled();

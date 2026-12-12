@@ -9,12 +9,9 @@ export default function MarketplaceOperationFeedback({
   controller: PluginMarketplaceController;
 }) {
   const entries = Object.entries(controller.operations).flatMap(([key, operation]) => {
-    if (operation.busy || operation.runtimeRecoveryPending) return [];
+    if (operation.busy) return [];
     const warning = operation.warning;
-    const message =
-      operation.restartRequired || (!warning && controller.isInstalledKey(key))
-        ? operation.message
-        : undefined;
+    const message = operation.message;
     return message || warning ? [{ key, operation, warning, message }] : [];
   });
   if (!entries.length) return null;
@@ -29,14 +26,7 @@ export default function MarketplaceOperationFeedback({
             {operation.label || i18nService.t('plugins')}
           </p>
           {message && (
-            <p
-              role="status"
-              className={
-                operation.restartRequired
-                  ? 'text-amber-700 dark:text-amber-300'
-                  : 'text-emerald-700 dark:text-emerald-300'
-              }
-            >
+            <p role="status" className="text-emerald-700 dark:text-emerald-300">
               {message}
             </p>
           )}

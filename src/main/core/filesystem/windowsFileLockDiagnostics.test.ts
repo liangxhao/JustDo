@@ -3,7 +3,11 @@ import { EventEmitter } from 'events';
 import fs from 'fs';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { findWindowsLockingProcesses } from './windowsFileLockDiagnostics';
+import {
+  findWindowsLockingProcesses,
+  terminateWindowsBlockingProcesses,
+  terminateWindowsLockingProcess,
+} from './windowsFileLockDiagnostics';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -166,6 +170,116 @@ test('process records require a name and numeric PID and are deduplicated across
   await expect(findWindowsLockingProcesses('C:\\profile\\openclaw')).resolves.toEqual({
     available: true, processes: [{ name: 'ObservedApp', pid: 4321 }],
   });
+});
+
+test('directory diagnostics preserve physical handle evidence and the full process creation time', async () => {
+  const observedPath = 'C:\\extensions\\demo\\task.py';
+  const creationTime = '134416223400000001';
+  const execFile = mockLookupOutput([
+    JSON.stringify({ name: 'Restart Manager label', pid: 4321, serviceName: 'service' }),
+    JSON.stringify({ name: 'python', pid: 4321, path: observedPath, creationTime }),
+    '{"complete":true}',
+  ].join('\n'));
+  vi.stubEnv('FILE_LOCK_OPERATION', 'terminate');
+  await expect(findWindowsLockingProcesses('C:\\extensions\\demo', { includeProcessIdentity: true })).resolves.toEqual({
+    available: true,
+    processes: [{ name: 'python', pid: 4321, serviceName: 'service', path: observedPath, creationTime }],
+  });
+  expect(execFile).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({
+    env: expect.objectContaining({ FILE_LOCK_OPERATION: 'scan', FILE_LOCK_INCLUDE_IDENTITY: '1' }),
+  }), expect.any(Function));
+});
+
+test('ordinary diagnostics return only the display fields', async () => {
+  const execFile = mockLookupOutput(JSON.stringify({
+    name: 'python',
+    pid: 4321,
+    path: 'C:\\profile\\private.sql',
+    creationTime: '134416223400000001',
+  }));
+  vi.stubEnv('FILE_LOCK_INCLUDE_IDENTITY', '1');
+
+  await expect(findWindowsLockingProcesses('C:\\profile')).resolves.toEqual({
+    available: true,
+    processes: [{ name: 'python', pid: 4321 }],
+  });
+  expect(execFile).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({
+    env: expect.objectContaining({ FILE_LOCK_INCLUDE_IDENTITY: '0' }),
+  }), expect.any(Function));
+});
+
+test('only accepts a confirmed termination for the selected path and process instance', async () => {
+  const target = 'C:\\extensions\\demo';
+  const physicalTarget = 'C:\\physical\\demo';
+  const owner = {
+    name: 'python', pid: 4321, path: `${physicalTarget}\\task.py`, creationTime: '134416223400000001',
+  };
+  const expectedDirectory = { device: 2890422711n, inode: 57983845203423804n };
+  vi.spyOn(fs.realpathSync, 'native').mockReturnValue(physicalTarget);
+  const execFile = mockLookupOutput('{"terminated":true}\n');
+
+  await expect(terminateWindowsLockingProcess(target, owner, expectedDirectory)).resolves.toBe(true);
+  expect(execFile).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({
+    env: expect.objectContaining({
+      FILE_LOCK_OPERATION: 'terminate',
+      JUSTDO_LOCK_TARGET: physicalTarget,
+      FILE_LOCK_DIRECTORY: '\\\\?\\C:\\extensions\\demo',
+      FILE_LOCK_DIRECTORY_DEVICE: '2890422711',
+      FILE_LOCK_DIRECTORY_INODE: '57983845203423804',
+      FILE_LOCK_OBSERVED_PATH: owner.path,
+      FILE_LOCK_OWNER_PID: String(owner.pid),
+      FILE_LOCK_CREATION_TIME: owner.creationTime,
+    }),
+  }), expect.any(Function));
+  mockLookupOutput('');
+  await expect(terminateWindowsLockingProcess(target, owner, expectedDirectory)).resolves.toBe(false);
+});
+
+test('rejects PID-only, current process, service, and paths outside the target without starting the helper', async () => {
+  const target = 'C:\\extensions\\demo';
+  const owner = { name: 'python', pid: 4321, path: `${target}\\task.py`, creationTime: '134416223400000001' };
+  vi.spyOn(fs.realpathSync, 'native').mockReturnValue(target);
+  const execFile = mockLookupOutput('{"terminated":true}');
+
+  for (const unconfirmed of [
+    { name: owner.name, pid: owner.pid },
+    { ...owner, pid: process.pid },
+    { ...owner, serviceName: 'service' },
+    { ...owner, path: 'C:\\extensions\\demo-other\\task.py' },
+  ]) {
+    await expect(terminateWindowsLockingProcess(target, unconfirmed, { device: 1n, inode: 2n })).resolves.toBe(false);
+  }
+  expect(execFile).not.toHaveBeenCalled();
+});
+
+test('runs one blocking-process helper and retains only matching confirmed exits', async () => {
+  const target = 'C:\\extensions\\demo';
+  const creationTime = '134416223400000001';
+  const selected = { name: 'cmd', pid: 4321, path: `${target}\\script.cmd`, creationTime };
+  const possible = { name: 'editor', pid: 4322, path: `${target}\\document.txt`, creationTime };
+  const actualBlocker = `${target}\\data.json`;
+  const execFile = mockLookupOutput([
+    JSON.stringify({ pid: selected.pid, path: actualBlocker }),
+    JSON.stringify({ pid: possible.pid, path: 'C:\\extensions\\demo-other\\unconfirmed.cjs' }),
+    JSON.stringify({ pid: 9999, path: selected.path }),
+    '{"pid":',
+  ].join('\n'), Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+  vi.spyOn(fs.realpathSync, 'native').mockImplementation(filename => String(filename));
+
+  await expect(terminateWindowsBlockingProcesses(target, [selected, possible, {
+    name: 'no identity', pid: 4323,
+  }, {
+    ...selected, name: 'service', pid: 4324, serviceName: 'scanner',
+  }], { device: 1n, inode: 2n })).resolves.toEqual(new Set([selected.pid]));
+  expect(execFile).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
+    env: expect.objectContaining({
+      FILE_LOCK_OPERATION: 'terminate-blockers',
+      FILE_LOCK_PROCESS_OWNERS: JSON.stringify([
+        { pid: selected.pid, path: selected.path, creationTime },
+        { pid: possible.pid, path: possible.path, creationTime },
+      ]),
+    }),
+  }), expect.any(Function));
 });
 
 test('an already cancelled lookup never starts a diagnostic child', async () => {

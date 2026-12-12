@@ -38,6 +38,7 @@ import {
 } from '@/features/plugins/extensions/extensionGroups';
 import { getExtensionManagementLabel } from '@/features/plugins/extensions/extensionManagementLabel';
 import { InstalledMarketplaceAction } from '@/features/plugins/marketplace/MarketplaceActions';
+import { observeMarketplaceInventoryRead } from '@/features/plugins/marketplace/marketplaceOperationOwner';
 import MarketplaceToolbar from '@/features/plugins/marketplace/MarketplaceToolbar';
 import { MarketplaceResults } from '@/features/plugins/marketplace/MarketplaceView';
 import {
@@ -45,7 +46,7 @@ import {
   usePluginMarketplace,
 } from '@/features/plugins/marketplace/usePluginMarketplace';
 import { observeDeferredInventoryRefresh } from '@/features/plugins/shared/deferredInventoryRefresh';
-import OperationResultModal, {
+import {
   type OperationResult,
   OperationResultNotice,
 } from '@/features/plugins/shared/OperationResultModal';
@@ -181,7 +182,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
   const [deletePluginData, setDeletePluginData] = useState(false);
   const [deletingExtensionId, setDeletingExtensionId] = useState<string | null>(null);
   const [togglingExtensionId, setTogglingExtensionId] = useState<string | null>(null);
-  const toggleAwaitingMain = useRef(false);
+  const mutationAwaitingMain = useRef(false);
   const [selectedExtension, setSelectedExtension] = useState<InstalledOpenClawExtension | null>(
     null,
   );
@@ -219,9 +220,17 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
     togglingExtensionId !== null ||
     savingConfiguration;
 
+  const applyEnabled = useCallback((id: string, enabled: boolean) => {
+    setExtensions(current => current.map(extension =>
+      extension.id === id ? { ...extension, enabled } : extension,
+    ));
+    setSelectedExtension(current => current?.id === id ? { ...current, enabled } : current);
+  }, []);
+
   const loadExtensions = useCallback(
     (options: { reportFailure?: boolean } = {}): Promise<InstalledOpenClawExtension[] | null> => {
       const generation = ++inventoryGeneration.current;
+      const confirmMarketplaceRead = observeMarketplaceInventoryRead(PluginKind.EXTENSION);
       const isCurrent = () =>
         inventoryMounted.current && generation === inventoryGeneration.current;
       const pending = (async () => {
@@ -231,6 +240,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
             throw new Error(result.error || i18nService.t('extensionListFailed'));
           if (!isCurrent())
             return inventoryMounted.current ? latestInventoryRead.current : result.extensions;
+          confirmMarketplaceRead?.();
           if (inventoryUnavailable.current) setInventoryError(null);
           inventoryUnavailable.current = false;
           setExtensions(result.extensions);
@@ -269,14 +279,8 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
     });
     const stop = window.electron.extensions.onChanged(event => {
       if (!inventoryMounted.current) return;
-      setExtensions(current =>
-        current.map(extension =>
-          extension.id === event.extensionId ? { ...extension, enabled: event.enabled } : extension,
-        ),
-      );
-      // The open toggle reads the full catalog after Main completes. A change
-      // received before that read is already covered by it.
-      if (!toggleAwaitingMain.current) refresh.request();
+      if (event.enabled !== undefined) applyEnabled(event.extensionId, event.enabled);
+      if (!mutationAwaitingMain.current) refresh.request();
     });
     const stopReadiness = window.electron.appPlugins?.onChanged(() => {
       if (inventoryUnavailable.current) void loadExtensions();
@@ -290,7 +294,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
       refresh.dispose();
       stopReadiness?.();
     };
-  }, [loadExtensions]);
+  }, [applyEnabled, loadExtensions]);
 
   const previouslyActive = useRef(isActive);
   useEffect(() => {
@@ -382,15 +386,9 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
         error: error instanceof Error ? error.message : i18nService.t('extensionImportFailed'),
       }));
   };
-  const refreshAfterImport = () => {
-    importOperation.current?.stage(PluginOperationStage.REFRESHING_INVENTORY);
-    return loadExtensions({ reportFailure: false });
-  };
-
   const finishImportBatch = (
     completed: PluginOperationFailureItem[],
     failures: PluginOperationFailureItem[],
-    refreshFailed: boolean,
     startedAt: number,
   ) => {
     const completedLabels = completed.map(item => item.label);
@@ -407,7 +405,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
           state: PluginOperationFailureState.REFRESH_FAILED,
           mutationCompleted: true,
           runtimeRecoveryPending: true,
-          ...(refreshFailed ? { details: i18nService.t('pluginOperationRefreshFailed') } : {}),
           elapsedMs: Date.now() - startedAt,
           items: completed.map(item => ({ ...item, type: 'success' as const })),
         },
@@ -433,9 +430,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
                   .replace('{successCount}', String(completedLabels.length))
                   .replace('{failureCount}', String(failures.length))
               : failures[0].message || i18nService.t('extensionImportFailed'),
-          ...(refreshFailed && completed.length > 0
-            ? { details: i18nService.t('pluginOperationRefreshFailed') }
-            : {}),
           elapsedMs: Date.now() - startedAt,
           items: [
             ...completed.map(item => ({
@@ -449,7 +443,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
           ],
         },
       );
-    } else if (completed.length > 0 && (refreshFailed || warnings.length > 0)) {
+    } else if (warnings.length > 0) {
       reportPluginOperationFailure(
         {
           kind: PluginKind.EXTENSION,
@@ -457,11 +451,9 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
           label: completed.length === 1 ? completed[0].label : i18nService.t('importExtension'),
         },
         {
-          ...(warnings.length === 0
-            ? pluginOperationRefreshAfterSuccess()
-            : pluginOperationRefreshFailure()),
+          ...pluginOperationRefreshFailure(),
           ...(warnings.length === 1 && completed.length === 1 ? warnings[0] : {}),
-          ...(warnings.length > 0 ? { items: completed } : {}),
+          items: completed,
           elapsedMs: Date.now() - startedAt,
         },
       );
@@ -513,6 +505,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
         return;
       }
 
+      mutationAwaitingMain.current = true;
       const results = [];
       for (const [index, sourcePath] of result.paths.entries()) {
         const requestId = `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`;
@@ -528,12 +521,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
       if (succeeded.length > 0 || results.some(item => item.installationCommitted)) {
         marketplace.checkUpdates();
       }
-      // Reconcile with disk even when a later installer step reports failure. OpenClaw
-      // may have already published the extension before its CLI or Gateway restart fails.
-      const inventory = await refreshAfterImport();
-      const inventoryNeedsRefresh = !inventory && inventoryUnavailable.current;
-      if (inventoryNeedsRefresh && succeeded.length > 0 && inventoryMounted.current)
-        setInventoryError(null);
       finishImportBatch(
         succeeded.map(item => ({
           label: item.extensionId || pluginSourceLabel(item.sourcePath),
@@ -545,7 +532,6 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
           label: pluginSourceLabel(item.sourcePath),
           ...pluginOperationFailure(item, i18nService.t('extensionImportFailed')),
         })),
-        inventoryNeedsRefresh,
         startedAt,
       );
     } catch (error) {
@@ -561,9 +547,12 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
         },
       );
     } finally {
+      const shouldRefresh = mutationAwaitingMain.current;
+      mutationAwaitingMain.current = false;
       importOperation.current?.finish();
       importOperation.current = null;
       setImporting(false);
+      if (shouldRefresh && inventoryMounted.current) void loadExtensions();
     }
   };
 
@@ -589,18 +578,31 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
       label: extension.name,
       targetId: extension.id,
     });
-    let mutationResult: Awaited<ReturnType<typeof window.electron.extensions.delete>> | undefined;
     try {
       setDeletingExtensionId(extension.id);
+      mutationAwaitingMain.current = true;
       setActionOutcome(null);
       const result = await window.electron.extensions.delete(
         { extensionId: extension.id, ...(deletePluginData ? { deleteData: true } : {}) },
         operation.context,
       );
-      mutationResult = result;
       if (!result.success) {
         operation.fail(pluginOperationFailure(result, i18nService.t('extensionDeleteFailed')));
         return;
+      }
+      const followupReported = reportFollowupAfterSuccess(operation, result, false);
+      if (inventoryMounted.current) {
+        const isRemoved = (item: InstalledOpenClawExtension) =>
+          item.id === extension.id && item.installPath === extension.installPath;
+        setExtensions(current => current.filter(item => !isRemoved(item)));
+        setSelectedExtension(current => current && isRemoved(current) ? null : current);
+        if (!followupReported) {
+          setActionOutcome({
+            type: 'success',
+            title: i18nService.t('extensionDelete'),
+            message: i18nService.t('extensionDeleteSuccess').replace('{name}', extension.name),
+          });
+        }
       }
     } catch (error) {
       operation.fail({
@@ -610,27 +612,10 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
             : i18nService.t('extensionDeleteFailed'),
       });
     } finally {
-      operation.stage(PluginOperationStage.REFRESHING_INVENTORY);
-      const latestExtensions = await loadExtensions({ reportFailure: false });
-      if (mutationResult?.success) {
-        const { operationUnconfirmed } = mutationResult;
-        const inventoryNeedsRefresh = !latestExtensions && inventoryUnavailable.current;
-        if (inventoryNeedsRefresh && inventoryMounted.current && !operationUnconfirmed) {
-          // A confirmed removal invalidates the stale entry until the next catalog read.
-          setExtensions(current => current.filter(item =>
-            item.id !== extension.id || item.installPath !== extension.installPath,
-          ));
-        }
-        if (!reportFollowupAfterSuccess(operation, mutationResult, inventoryNeedsRefresh) && inventoryMounted.current) {
-          setActionOutcome({
-            type: 'success',
-            title: i18nService.t('extensionDelete'),
-            message: i18nService.t('extensionDeleteSuccess').replace('{name}', extension.name),
-          });
-        }
-      }
+      mutationAwaitingMain.current = false;
       setDeletingExtensionId(null);
       operation.finish();
+      if (inventoryMounted.current) void loadExtensions();
     }
   };
 
@@ -640,25 +625,40 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
       kind: PluginKind.EXTENSION,
       action: extension.enabled ? PluginOperationAction.DISABLE : PluginOperationAction.ENABLE,
       label: extension.name,
+      targetId: extension.id,
     });
-    let mutationResult:
-      Awaited<ReturnType<typeof window.electron.extensions.setEnabled>> | undefined;
+    const enabled = !extension.enabled;
     try {
       setTogglingExtensionId(extension.id);
-      toggleAwaitingMain.current = true;
+      mutationAwaitingMain.current = true;
       setActionOutcome(null);
       const result = await window.electron.extensions.setEnabled(
         {
           extensionId: extension.id,
-          enabled: !extension.enabled,
+          enabled,
         },
         operation.context,
       );
-      mutationResult = result;
+      if (result.settingSaved) {
+        operation.fail({ ...pluginOperationRefreshAfterSuccess(result), mutationCompleted: true });
+        if (inventoryMounted.current) applyEnabled(extension.id, enabled);
+        return;
+      }
       if (!result.success) {
         operation.fail(
           pluginOperationFailure(result, i18nService.t('extensionStatusUpdateFailed')),
         );
+      } else {
+        const followupReported = reportFollowupAfterSuccess(operation, result, false);
+        if (!inventoryMounted.current) return;
+        applyEnabled(extension.id, enabled);
+        if (!followupReported && result.warnings?.length) {
+          setActionOutcome({
+            type: 'success',
+            title: i18nService.t('extensionStatusUpdatedWithWarnings'),
+            message: result.warnings.join('\n'),
+          });
+        }
       }
     } catch (error) {
       operation.fail({
@@ -668,21 +668,10 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
             : i18nService.t('extensionStatusUpdateFailed'),
       });
     } finally {
-      toggleAwaitingMain.current = false;
-      operation.stage(PluginOperationStage.REFRESHING_INVENTORY);
-      const inventory = await loadExtensions({ reportFailure: false });
-      if (mutationResult?.success) {
-        const followupReported = reportFollowupAfterSuccess(operation, mutationResult, !inventory && inventoryUnavailable.current);
-        if (!followupReported && mutationResult.warnings?.length && inventoryMounted.current) {
-          setActionOutcome({
-            type: 'success',
-            title: i18nService.t('extensionStatusUpdatedWithWarnings'),
-            message: mutationResult.warnings.join('\n'),
-          });
-        }
-      }
+      mutationAwaitingMain.current = false;
       setTogglingExtensionId(null);
       operation.finish();
+      if (inventoryMounted.current) void loadExtensions();
     }
   };
 
@@ -1353,7 +1342,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
         )}
 
       <AppExtensionDialog selection={appAction} onClose={() => setAppAction(null)} />
-      <OperationResultModal result={actionOutcome} onClose={() => setActionOutcome(null)} />
+      {actionOutcome && <OperationResultNotice result={actionOutcome} onClose={() => setActionOutcome(null)} />}
       {inventoryError && (
         <OperationResultNotice
           result={{ type: 'error', title: i18nService.t('extensionListFailed'), message: inventoryError, persistent: true }}

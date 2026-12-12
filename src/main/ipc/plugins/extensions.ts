@@ -5,6 +5,7 @@ import {
   type ExtensionDataInfoRequest,
   type ExtensionDataInfoResult,
   type ExtensionDeleteRequest,
+  type ExtensionFileLockOffer,
   type ExtensionImportRequest,
   ExtensionIpc,
   type ExtensionRemovalConfirmedEvent,
@@ -24,6 +25,7 @@ import {
 import { t } from '../../core/i18n';
 import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
 import type { OpenClawExtensionImportService } from '../../plugins/extensions';
+import type { ExtensionFileLockRecovery, ExtensionFileLockTarget } from '../../plugins/extensions/extensionFileLocks';
 import { setExtensionEnabled } from '../../plugins/extensions/extensionMutation';
 import type { WithExtensionPackageMutation } from '../../plugins/extensions/extensionPackageLifecycle';
 import { type PluginInstallationService, PluginInstallOrigin } from '../../plugins/installation';
@@ -34,12 +36,10 @@ import {
   withPluginOperationFailure,
 } from './pluginOperationProgress';
 
-const REMOVAL_BACKGROUND_REFRESH_TIMEOUT_MS = 60_000;
-const REMOVAL_BACKGROUND_REFRESH_INTERVAL_MS = 1000;
-
 type ExtensionHandlerDependencies = {
   extensionImportService: OpenClawExtensionImportService;
   installationService: PluginInstallationService;
+  fileLockRecovery?: ExtensionFileLockRecovery;
   onMarketplacePluginDeleted?: (kind: typeof PluginKind.EXTENSION, runtimeId: string) => void;
   mutateAppPlugin?: <T>(id: string, enabled: boolean, operation: () => Promise<T>) => Promise<T>;
   withExtensionPackageMutation: WithExtensionPackageMutation;
@@ -53,12 +53,16 @@ type ExtensionHandlerDependencies = {
 export const registerExtensionHandlers = ({
   extensionImportService,
   installationService,
+  fileLockRecovery,
   onMarketplacePluginDeleted,
   mutateAppPlugin,
   withExtensionPackageMutation,
   approveInstalledAppPackage,
   syncNativeMcpData,
 }: ExtensionHandlerDependencies): void => {
+  if (fileLockRecovery) {
+    ipcMain.handle(ExtensionIpc.TerminateLockingProcess, fileLockRecovery.terminate);
+  }
   const applyNativeMcpData = async <T extends {
     success: boolean;
     error?: string;
@@ -88,38 +92,20 @@ export const registerExtensionHandlers = ({
     }
   };
 
-  // Mutations can persist before reporting a restart error. Publish observed state,
-  // including installs/removals, and keep catalog notifications in completion order.
-  let stateNotification = Promise.resolve();
-  const publishExtensionState = (
-    extensionId: string,
-    isCurrent = () => true,
-  ): Promise<boolean> => {
-    const notification = stateNotification.then(async () => {
+  const publishExtensionState = (extensionId: string, enabled?: boolean): void => {
+    const change: ExtensionChangedEvent = {
+      extensionId,
+      ...(enabled !== undefined ? { enabled } : {}),
+    };
+    for (const window of BrowserWindow.getAllWindows()) {
       try {
-        if (!isCurrent()) return false;
-        const extensions = await extensionImportService.listCatalog();
-        if (!isCurrent()) return false;
-        const change: ExtensionChangedEvent = {
-          extensionId,
-          enabled: extensions.find(extension => extension.id === extensionId)?.enabled ?? false,
-        };
-        for (const window of BrowserWindow.getAllWindows()) {
-          if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-            window.webContents.send(ExtensionIpc.Changed, change);
-          }
+        if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send(ExtensionIpc.Changed, change);
         }
-        return true;
-      } catch (error) {
-        console.warn(
-          '[Extensions] Failed to refresh extension state after mutation:',
-          error instanceof Error ? error.message : String(error),
-        );
-        return false;
+      } catch {
+        // A window closing during publication cannot affect the mutation or its peers.
       }
-    });
-    stateNotification = notification.then((): void => undefined);
-    return notification;
+    }
   };
 
   installationService.registerInstaller({
@@ -205,11 +191,7 @@ export const registerExtensionHandlers = ({
         // A local replacement no longer belongs to the previous marketplace installation.
         onMarketplacePluginDeleted?.(PluginKind.EXTENSION, result.extensionId);
       }
-      let refreshWarning = false;
-      if (result.extensionId) {
-        request.onProgress?.({ stage: PluginOperationStage.REFRESHING_INVENTORY, percent: 0 });
-        refreshWarning = !(await publishExtensionState(result.extensionId));
-      }
+      if (result.extensionId) publishExtensionState(result.extensionId);
       let installPath: string | undefined = result.installPath;
       if ((result.success || result.installationCommitted) && result.extensionId) {
         try {
@@ -229,9 +211,10 @@ export const registerExtensionHandlers = ({
         ...(result.runtimeRecoveryPending ? { runtimeRecoveryPending: true as const } : {}),
         pluginId: result.extensionId,
         installPath,
+        ...(result.fileLockTarget ? { fileLockTarget: result.fileLockTarget } : {}),
         failedStage: result.operationFailedStage ?? result.failedStage,
         error: result.error,
-        ...(refreshWarning || result.refreshWarning ? { refreshWarning: true as const } : {}),
+        ...(result.refreshWarning ? { refreshWarning: true as const } : {}),
       };
     },
   });
@@ -298,17 +281,23 @@ export const registerExtensionHandlers = ({
             if (stage) operationProgress?.report(stage);
           },
         });
+        const recovery = await fileLockRecovery?.recover(event, result.fileLockTarget);
+        const canRetry = recovery?.released && !recovery.offer && !result.success &&
+          !result.installationCommitted && !result.installSourceInUse && !result.operationUnconfirmed;
         return withPluginOperationFailure(progress, {
           success: result.success,
           extensionId: result.pluginId,
           failedStage: result.failedStage,
-          error: result.error,
+          error: canRetry
+            ? [t('extensionFileLockPreviousFailure'), result.error].filter(Boolean).join('\n')
+            : result.error,
           ...(result.installationCommitted ? { installationCommitted: true as const } : {}),
           ...(result.installSourceInUse ? { installSourceInUse: true as const } : {}),
           ...(result.operationUnconfirmed ? { operationUnconfirmed: true as const } : {}),
           ...(result.mutationCompleted ? { mutationCompleted: true as const } : {}),
           ...(result.runtimeRecoveryPending ? { runtimeRecoveryPending: true as const } : {}),
           ...(result.refreshWarning ? { refreshWarning: true as const } : {}),
+          ...(recovery?.offer ? { extensionFileLock: recovery.offer } : {}),
         });
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : 'Failed to import extension';
@@ -352,15 +341,24 @@ export const registerExtensionHandlers = ({
           isCurrent: () => boolean;
           reconcileMcp?: () => Promise<boolean>;
         } | undefined;
+        let recoveredTarget: ExtensionFileLockTarget | undefined;
+        let remainingLocks: ExtensionFileLockOffer | undefined;
         const removalOptions = {
           ...(request.deleteData === true ? { deleteData: true } : {}),
+          ...(fileLockRecovery ? {
+            releaseFileLocks: async (target: ExtensionFileLockTarget) => {
+              const recovery = await fileLockRecovery.recover(event, target);
+              recoveredTarget = target;
+              remainingLocks = recovery?.offer;
+              return recovery?.released === true;
+            },
+          } : {}),
           onRemovalUnconfirmed: (confirm: () => Promise<boolean>, isCurrent: () => boolean,
             reconcileMcp?: () => Promise<boolean>) => {
             pendingConfirmation = { confirm, isCurrent, reconcileMcp };
           },
         };
         let result;
-        let refreshWarning = false;
         try {
           const reportProgress = progress.report;
           result = await withExtensionPackageMutation(apply =>
@@ -371,13 +369,11 @@ export const registerExtensionHandlers = ({
           } else {
             result = await applyNativeMcpData(result, reportProgress);
           }
-          progress.result(result);
         } catch (error) {
           progress.captureFailure();
           throw error;
         } finally {
-          progress.report(PluginOperationStage.REFRESHING_INVENTORY);
-          refreshWarning = !(await publishExtensionState(extensionId));
+          publishExtensionState(extensionId, result?.success ? false : undefined);
         }
         if (result.success) onMarketplacePluginDeleted?.(PluginKind.EXTENSION, extensionId);
         if (result.operationUnconfirmed && pendingConfirmation) {
@@ -385,7 +381,6 @@ export const registerExtensionHandlers = ({
           // Continue only their captured observation, never the original mutation.
           const confirmation = pendingConfirmation;
           void (async () => {
-            const deadline = Date.now() + REMOVAL_BACKGROUND_REFRESH_TIMEOUT_MS;
             if (!await confirmation.confirm() || !confirmation.isCurrent()) return;
             onMarketplacePluginDeleted?.(PluginKind.EXTENSION, extensionId);
             const reconcileMcp = confirmation.reconcileMcp ?? (syncNativeMcpData &&
@@ -394,35 +389,27 @@ export const registerExtensionHandlers = ({
               // This reconciliation acquires a new config turn and cannot delay
               // publication of the already confirmed native removal.
               void reconcileMcp().then(changed => {
-                if (changed) return publishExtensionState(extensionId, confirmation.isCurrent);
+                if (changed && confirmation.isCurrent()) publishExtensionState(extensionId);
               }).catch(() => {
                 console.warn('[Extensions] Managed MCP data could not be reconciled after confirmed removal');
               });
             }
-            while (confirmation.isCurrent() && Date.now() < deadline) {
-              const published = await publishExtensionState(extensionId, confirmation.isCurrent);
-              if (!confirmation.isCurrent()) return;
-              if (published) {
-                if (!context || event.sender.isDestroyed()) return;
-                const confirmed: ExtensionRemovalConfirmedEvent = {
-                  requestId: context.requestId,
-                  extensionId,
-                };
-                event.sender.send(ExtensionIpc.RemovalConfirmed, confirmed);
-                return;
-              }
-              const remaining = deadline - Date.now();
-              if (remaining <= 0) return;
-              await new Promise(resolve => setTimeout(resolve,
-                Math.min(REMOVAL_BACKGROUND_REFRESH_INTERVAL_MS, remaining)));
-            }
+            if (!confirmation.isCurrent()) return;
+            publishExtensionState(extensionId, false);
+            if (!context || event.sender.isDestroyed()) return;
+            const confirmed: ExtensionRemovalConfirmedEvent = { requestId: context.requestId, extensionId };
+            event.sender.send(ExtensionIpc.RemovalConfirmed, confirmed);
           })().catch(() => {
             // A lost observation or closing window cannot change the original result.
           });
         }
+        const { fileLockTarget, ...receipt } = result;
+        const extensionFileLock = fileLockTarget === recoveredTarget
+          ? remainingLocks
+          : await fileLockRecovery?.offer(event, fileLockTarget, !recoveredTarget);
         return progress.result({
-          ...result,
-          ...(refreshWarning ? { refreshWarning: true as const } : {}),
+          ...receipt,
+          ...(extensionFileLock ? { extensionFileLock } : {}),
         });
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : 'Failed to delete extension';
@@ -460,7 +447,6 @@ export const registerExtensionHandlers = ({
         const extensionId = request.extensionId.trim();
         const mutate = async () => {
           let result;
-          let refreshWarning = false;
           try {
             const { skipNativeMcpDataSync, ...toggleResult } = await extensionImportService.setEnabled(
               extensionId,
@@ -468,18 +454,13 @@ export const registerExtensionHandlers = ({
               progress?.report,
             );
             result = skipNativeMcpDataSync ? toggleResult : await applyNativeMcpData(toggleResult, progress?.report);
-            withPluginOperationFailure(progress, result);
           } catch (error) {
             progress?.captureFailure();
             throw error;
           } finally {
-            progress?.report(PluginOperationStage.REFRESHING_INVENTORY);
-            refreshWarning = !(await publishExtensionState(extensionId));
+            publishExtensionState(extensionId, result?.success ? request.enabled : undefined);
           }
-          return withPluginOperationFailure(progress, {
-            ...result,
-            ...(refreshWarning ? { refreshWarning: true as const } : {}),
-          });
+          return withPluginOperationFailure(progress, result);
         };
         const apply = () => extensionId === OpenClawExtensionId.TYPESAFE
           ? enqueueAppConfigUpdate(mutate)

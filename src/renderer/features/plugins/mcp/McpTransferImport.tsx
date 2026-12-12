@@ -70,8 +70,13 @@ export function McpTransferImport({
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [choices, setChoices] = useState<Record<number, ImportChoice>>({});
   const [error, setError] = useState<McpTransferError>();
-  const [unconfirmed, setUnconfirmed] = useState(false);
   const [receipt, setReceipt] = useState<McpImportCommitReceipt>();
+  const connectionLost = error === 'import-connection-lost';
+  const credentialsNeeded = receipt?.imported.filter(item => item.missingCredentials?.length).length ?? 0;
+  const importSummary = [
+    receipt?.skipped ? transferText('mcpTransferImportSkipped', { count: receipt.skipped }) : null,
+    credentialsNeeded ? transferText('mcpTransferImportCredentialsCount', { count: credentialsNeeded }) : null,
+  ].filter(Boolean).join(' · ');
 
   const applyPreview = (value: McpImportPreview) => {
     setPreview(value);
@@ -116,7 +121,6 @@ export function McpTransferImport({
     setBusy(true);
     setView('committing');
     setError(undefined);
-    setUnconfirmed(false);
     try {
       const result = await onImport({
         token: preview.token,
@@ -154,13 +158,10 @@ export function McpTransferImport({
       } else {
         setView('failed');
         setError(result.code);
-        setUnconfirmed(result.operationUnconfirmed === true);
-        if (result.operationUnconfirmed) setSource('');
       }
     } catch {
       setView('failed');
-      setUnconfirmed(true);
-      setSource('');
+      setError('import-connection-lost');
     } finally {
       setBusy(false);
     }
@@ -310,7 +311,6 @@ export function McpTransferImport({
           <TransferResult
             kind="pending"
             title={i18nService.t('mcpTransferImportPending')}
-            detail={i18nService.t('mcpTransferImportPendingDetail')}
           />
         </section>
       )}
@@ -319,21 +319,15 @@ export function McpTransferImport({
           <section className={transferBodyClass}>
             <TransferResult
               kind="error"
-              title={i18nService.t(
-                unconfirmed ? 'mcpTransferImportUnconfirmed' : 'mcpTransferImportFailed',
-              )}
-              detail={i18nService.t(
-                unconfirmed
-                  ? 'mcpTransferImportUnconfirmedDetail'
-                  : `mcpTransfer.error.${error ?? 'unavailable'}`,
-              )}
+              title={i18nService.t(connectionLost ? 'mcpTransfer.error.import-connection-lost' : 'mcpTransferImportFailed')}
+              detail={connectionLost ? undefined : i18nService.t(`mcpTransfer.error.${error ?? 'unavailable'}`)}
             />
           </section>
           <TransferFooter>
             <button type="button" className={transferQuietButtonClass} onClick={onClose}>
               {i18nService.t('close')}
             </button>
-            {!unconfirmed && (
+            {!connectionLost && (
               <button
                 type="button"
                 className={transferPrimaryButtonClass}
@@ -356,6 +350,9 @@ export function McpTransferImport({
               title={transferText('mcpTransferImportDone', { count: receipt.imported.length })}
               detail={i18nService.t('mcpTransferImportDoneDetail')}
             />
+            {receipt.configurationSyncFailed && (
+              <TransferNotice error>{i18nService.t('mcpTransferImportConfigSyncFailed')}</TransferNotice>
+            )}
             <div className={transferListClass}>
               {receipt.imported.map(item => (
                 <div key={item.id} className="flex items-start justify-between gap-2 px-3 py-2.5">
@@ -392,14 +389,7 @@ export function McpTransferImport({
                 </div>
               ))}
             </div>
-            <TransferNotice>
-              {[
-                transferText('mcpTransferImportSkipped', { count: receipt.skipped }),
-                transferText('mcpTransferImportCredentialsCount', {
-                  count: receipt.imported.filter(item => item.missingCredentials?.length).length,
-                }),
-              ].join(' · ')}
-            </TransferNotice>
+            {importSummary && <TransferNotice>{importSummary}</TransferNotice>}
           </section>
           <TransferFooter>
             <button type="button" className={transferPrimaryButtonClass} onClick={onClose}>

@@ -36,8 +36,9 @@ async function fixture() {
   const config: Config = { plugins: { entries: { sample: { enabled: true, config: { other: 'retained' } } } }, mcp: { servers: {} } };
   const project = (value = config, bindings: NativeMcpDataBinding[] = [binding], userNames = new Set<string>()) =>
     projectNativeMcpData(value, bindings, state, file, userNames);
-  const save = (value = config, bindings = [binding]) => {
-    const next = project(value, bindings);
+  const save = (value = config, bindings = [binding],
+    options?: Parameters<typeof projectNativeMcpData>[5]) => {
+    const next = projectNativeMcpData(value, bindings, state, file, new Set(), options);
     publishNativeMcpDataReceipt(file, next, () => fs.writeFileSync(file, JSON.stringify(value)));
     return next;
   };
@@ -153,6 +154,32 @@ test('operator-managed names win even if their values equal a previous generated
   const expected = structuredClone(f.config.mcp.servers.sample);
   f.project(f.config, [], new Set(['sample']));
   expect(f.config.mcp.servers.sample).toEqual(expected);
+});
+
+test('keeps an independently disabled managed MCP owned across suspension, replacement and removal', async () => {
+  const f = await fixture();
+  f.save();
+  const disabled = { ...f.config.mcp.servers.sample as Record<string, unknown>, enabled: false };
+  fs.writeFileSync(f.file, JSON.stringify({ ...f.config, mcp: { servers: { sample: disabled } } }));
+  f.config.mcp.servers.sample = disabled;
+
+  expect(ownedNativeMcpDataServerNames(f.file, f.state)).toEqual(new Set(['sample']));
+  const suspension = suspendNativeMcpDataServers(f.config, new Set(['sample']), f.state, f.file, new Set());
+  expect(suspension?.names).toEqual(['sample']);
+  expect(f.config.mcp.servers.sample).toEqual(disabled);
+  f.binding.servers.sample.args = ['next-version.cjs'];
+  f.save();
+  expect(f.config.mcp.servers.sample).toMatchObject({ enabled: false, args: ['next-version.cjs'] });
+
+  const declarations = [{ pluginId: 'sample', names: ['sample'] }];
+  f.save(f.config, [], { declarations });
+  expect(f.config.mcp.servers.sample).toEqual({ enabled: false });
+  f.save(f.config, [f.binding], { declarations });
+  expect(f.config.mcp.servers.sample).toMatchObject({ enabled: false, args: ['next-version.cjs'] });
+
+  f.save(f.config, [], { declarations: [] });
+
+  expect(f.config.mcp.servers).toEqual({});
 });
 
 test('keeps a suspension associated with the currently selected owner of a shared server name', async () => {

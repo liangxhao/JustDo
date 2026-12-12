@@ -142,20 +142,21 @@ if (mode === 'package-stdio') {
       server.env?.PLUGIN_DATA === '\${PLUGIN_DATA}').map(([name]) => name);
     return names.length ? [{ pluginId: plugin.id, names }] : [];
   });
-  const readBindings = async () => {
-    if (!candidates.length) return [];
-    const loadMcp = await load('bundle-mcp-', 'loadEnabledBundleMcpConfig');
-    const bundle = loadMcp({ cfg, manifestRegistry, workspaceDir });
-    return candidates.flatMap(({ pluginId, names }) => {
-      const owned = names.filter(name => bundle.pluginIdsByServer[name] === pluginId);
-      return owned.length ? [{ pluginId,
-        servers: Object.fromEntries(owned.map(name => [name, bundle.config.mcpServers[name]])) }] : [];
-    });
-  };
-  const bindings = await readBindings();
+  const bundle = candidates.length
+    ? (await load('bundle-mcp-', 'loadEnabledBundleMcpConfig'))({ cfg, manifestRegistry, workspaceDir })
+    : null;
+  const bindings = candidates.flatMap(({ pluginId, names }) => {
+    const owned = names.filter(name => bundle.pluginIdsByServer[name] === pluginId);
+    return owned.length ? [{ pluginId,
+      servers: Object.fromEntries(owned.map(name => [name, bundle.config.mcpServers[name]])) }] : [];
+  });
+  const declarations = candidates.flatMap(({ pluginId, names }) => {
+    const retained = names.filter(name => !bundle.pluginIdsByServer[name] || bundle.pluginIdsByServer[name] === pluginId);
+    return retained.length ? [{ pluginId, names: retained }] : [];
+  });
   process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(mode === 'config-sync-data'
-    ? { bindings, coldStorageDefaultSource }
-    : { bindings }));
+    ? { bindings, declarations, coldStorageDefaultSource }
+    : { bindings, declarations }));
 } else {
   await runServerOperation();
 }

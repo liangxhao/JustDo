@@ -110,6 +110,7 @@ class HookService {
       const current = await this.loadHooks({ force: true });
       return {
         ...result,
+        refreshWarning: current.success && !current.refreshWarning ? undefined : true,
         hooks: current.hooks ?? this.hooks,
         workspaceDir: current.workspaceDir ?? result.workspaceDir,
         managedHooksDir: current.managedHooksDir ?? result.managedHooksDir,
@@ -126,7 +127,7 @@ class HookService {
   }
 
   hasHookLoadFailed(): boolean {
-    return !this.lastResult.success;
+    return !this.lastResult.success || this.lastResult.refreshWarning === true;
   }
 
   private async reconcileFailedMutation(operation: ReturnType<typeof startPluginOperation>) {
@@ -148,9 +149,17 @@ class HookService {
         operation.context,
       );
       if (result.success) {
-        const applied = await this.applyMutationResult(result, generation);
-        if (result.refreshWarning || this.hasHookLoadFailed())
-          operation.fail(pluginOperationRefreshAfterSuccess(result));
+        const applied = await this.applyMutationResult(
+          result,
+          generation,
+          this.hooks.map(hook => hook.id === id && hook.enabled !== enabled ? {
+            ...hook,
+            enabled,
+            blockedReason: enabled && (hook.blockedReason === 'disabled in config' ||
+              hook.blockedReason === 'workspace hook (disabled by default)') ? undefined : hook.blockedReason,
+          } : hook),
+        );
+        if (applied.refreshWarning) operation.fail(pluginOperationRefreshAfterSuccess(applied));
         return applied;
       }
       if (generation === this.loadGeneration) this.gatewayOffline = result.gatewayOffline || false;
@@ -184,7 +193,7 @@ class HookService {
       );
       if (result.success) {
         const applied = await this.applyMutationResult(result, generation);
-        const refreshFailed = result.refreshWarning || this.hasHookLoadFailed();
+        const refreshFailed = applied.refreshWarning || this.hasHookLoadFailed();
         if (refreshFailed && options.reportFailure !== false)
           operation.fail(pluginOperationRefreshAfterSuccess(result));
         return { ...applied, ...(refreshFailed ? { refreshWarning: true as const } : {}) };
@@ -224,7 +233,7 @@ class HookService {
         generation,
         this.hooks.filter(hook => hook.id !== id),
       );
-      const refreshFailed = result.refreshWarning || this.hasHookLoadFailed();
+      const refreshFailed = applied.refreshWarning || this.hasHookLoadFailed();
       if (refreshFailed) operation.fail(pluginOperationRefreshAfterSuccess(result));
       return { ...applied, ...(refreshFailed ? { refreshWarning: true as const } : {}) };
     } catch (error) {

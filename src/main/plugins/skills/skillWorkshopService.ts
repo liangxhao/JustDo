@@ -11,6 +11,7 @@ import {
   type SkillWorkshopReadInput,
   type SkillWorkshopRestoreInput,
 } from '../../../shared/plugins/skillWorkshop';
+import { sanitizeInstallationFailureReason } from '../installation/installationFailureReason';
 
 type Request = <T>(method: string, params?: unknown) => Promise<T>;
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -25,6 +26,24 @@ const action = (value: unknown) =>
 const assertResponse: (condition: unknown) => asserts condition = condition => {
   if (!condition) throw new Error('skillWorkshopInvalidResponse');
 };
+
+export class SkillWorkshopMutationError extends Error {
+  readonly detail?: string;
+
+  constructor(cause: unknown) {
+    const { gatewayCode, code, requestSent } = object(cause) ? cause : {};
+    let message = 'skillWorkshopChangeFailed';
+    if (gatewayCode === 'FORBIDDEN') message = 'skillWorkshopChangeRejected';
+    else if (typeof gatewayCode !== 'string') {
+      if (requestSent === false) message = 'skillWorkshopChangeNotSent';
+      else if (code === 'CLIENT_TIMEOUT') message = 'skillWorkshopChangeTimedOut';
+      else if (code === 'CLIENT_CLOSED') message = 'skillWorkshopChangeDisconnected';
+    }
+    super(message, { cause });
+    if (typeof gatewayCode === 'string' && cause instanceof Error)
+      this.detail = sanitizeInstallationFailureReason(cause.message);
+  }
+}
 function isChange(value: unknown): value is SkillWorkshopChange {
   return (
     object(value) &&
@@ -178,7 +197,11 @@ export class SkillWorkshopService {
     if (this.mutations.has(key)) throw new Error('skillWorkshopBusy');
     this.mutations.add(key);
     try {
-      const result = await this.request<unknown>('skills.workshop.' + kind, input);
+      const result = await this.request<unknown>('skills.workshop.' + kind, input).catch(error => {
+        // A failed write may already have published files. Keep the native cause
+        // for the readback and avoid repeating the request.
+        throw new SkillWorkshopMutationError(error);
+      });
       assertResponse(
         object(result) &&
           isChange(result.change) &&
@@ -188,13 +211,6 @@ export class SkillWorkshopService {
           result.change.actor === 'user',
       );
       return result.change;
-    } catch (error) {
-      // A missing/malformed reply can follow committed effects. Never replay or compensate.
-      const code = object(error) ? error.gatewayCode : undefined;
-      throw new Error(
-        code === 'FORBIDDEN' ? 'skillWorkshopChangeRejected' : 'skillWorkshopMutationUnconfirmed',
-        { cause: error },
-      );
     } finally {
       this.mutations.delete(key);
     }

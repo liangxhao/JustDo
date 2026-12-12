@@ -255,7 +255,7 @@ test('records recovery only for the confirmed completed request and preserves un
   expect(owner.failureSnapshot()).toBe(recovered);
 });
 
-test('keeps the displayed blocking error when pending notices precede it in bounded presentation history', () => {
+test('retains the displayed file-lock action as older cards expire', () => {
   const { owner } = setup();
   const pending = owner.start(options);
   pending.fail({
@@ -266,7 +266,12 @@ test('keeps the displayed blocking error when pending notices precede it in boun
   });
   pending.finish();
   const displayed = owner.start(options);
-  displayed.fail({ message: 'The error currently shown in the dialog' });
+  displayed.fail({
+    message: 'A package directory is still in use',
+    extensionFileLock: {
+      processes: [{ pid: 49, name: 'node.exe', path: 'C:/plugins/example/tool.js', token: 'end' }],
+    },
+  });
   displayed.finish();
   for (let index = 0; index < 100; index += 1) {
     const following = owner.start(options);
@@ -275,6 +280,8 @@ test('keeps the displayed blocking error when pending notices precede it in boun
   }
   expect(owner.failureSnapshot()).toHaveLength(100);
   expect(owner.failureSnapshot()[0].requestId).toBe(displayed.context.requestId);
+  expect(owner.failureSnapshot().some(result => result.requestId === pending.context.requestId))
+    .toBe(false);
   expect(owner.failureSnapshot().at(-1)?.message).toBe('Later error 99');
 });
 

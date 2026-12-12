@@ -1,4 +1,5 @@
 import type { MarketplaceInstallOperation, PluginKind } from '../../../shared/plugins/marketplace';
+import type { ExtensionFileLockTarget } from '../extensions/extensionFileLocks';
 import type { McpServerFormData } from '../mcp';
 
 export const PluginInstallOrigin = {
@@ -41,6 +42,7 @@ export interface PluginInstallResult {
   pluginId?: string;
   /** Main-only install identity, omitted as an IPC field; local error text may name its directory. */
   installPath?: string;
+  fileLockTarget?: ExtensionFileLockTarget;
   restartRequired?: boolean;
   failedStage?: string;
   error?: string;

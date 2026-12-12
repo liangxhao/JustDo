@@ -5,6 +5,7 @@ import {
   PluginOperationStage,
 } from '@shared/plugins/pluginOperation';
 
+import { observeMarketplaceInventoryRead } from '@/features/plugins/marketplace/marketplaceOperationOwner';
 import {
   pluginOperationFailure,
   pluginOperationRefreshAfterSuccess,
@@ -194,6 +195,7 @@ class SkillService {
   }
 
   private async fetchSkills(generation: number): Promise<Skill[]> {
+    const confirmMarketplaceRead = observeMarketplaceInventoryRead(PluginKind.SKILL);
     try {
       const result: SkillListResult = await window.electron.skills.list();
       if (generation !== this.loadGeneration) return this.loadPromise ?? this.skills;
@@ -203,6 +205,7 @@ class SkillService {
         this.inventoryReadFailed = false;
         if (this.inventoryRecoveryTimer) clearTimeout(this.inventoryRecoveryTimer);
         this.inventoryRecoveryTimer = null;
+        confirmMarketplaceRead?.();
       } else {
         this.gatewayOffline = result.gatewayOffline || false;
         this.inventoryReadFailed = true;
@@ -298,6 +301,9 @@ class SkillService {
         this.invalidateListRead();
         this.skills = this.projectConfirmedDeletions(result.skills);
         this.gatewayOffline = false;
+        this.inventoryReadFailed = false;
+        if (this.inventoryRecoveryTimer) clearTimeout(this.inventoryRecoveryTimer);
+        this.inventoryRecoveryTimer = null;
         if (result.refreshWarning) operation.fail(pluginOperationRefreshAfterSuccess(result));
         return this.skills;
       }

@@ -421,22 +421,54 @@ test('requires the current main frame and commits one reviewed batch with correl
   });
   expect(harness.store.createDisabledServers).not.toHaveBeenCalled();
   const input = { token, selection: [{ index: 3 }, selection[1]] };
-  await expect(commit(event, input, { requestId: 'mcp-import-batch' })).resolves.toMatchObject({
+  const readResult = handlers.get(McpTransferIpc.ReadImportResult)!;
+  const context = { requestId: 'mcp-import-batch' };
+  const query = { token, requestId: context.requestId };
+  const original = commit(event, input, context);
+  const duplicate = commit(event, input, context);
+  const pendingRead = readResult(event, query);
+  const receipt = {
     success: true,
-    value: { skipped: 3, imported: [{ name: 'Local' }, { name: 'Remote' }] },
-  });
+    value: {
+      skipped: 3,
+      imported: [{ id: 'imported-0', name: 'Local' }, { id: 'imported-1', name: 'Remote' }],
+    },
+  };
+  await expect(original).resolves.toMatchObject(receipt);
+  await expect(duplicate).resolves.toMatchObject(receipt);
+  await expect(pendingRead).resolves.toMatchObject({ success: true, value: { result: receipt } });
   expect(harness.records.get('imported-0')).toMatchObject({ enabled: false });
   expect(harness.records.get('imported-1')).toMatchObject({ enabled: false, transportType: 'sse' });
   expect(harness.store.createDisabledServers).toHaveBeenCalledOnce();
   expect(harness.syncConfig).toHaveBeenCalledExactlyOnceWith(
     [],
-    { requestId: 'mcp-import-batch' },
+    context,
     ['native-claimed', 'Local copy'],
   );
+  await expect(readResult({ ...event, senderFrame: {} }, query)).resolves.toEqual({
+    success: false, code: 'forbidden',
+  });
+  await expect(readResult(event, { ...query, requestId: 'different-batch' })).resolves.toMatchObject({
+    success: true, value: { result: undefined },
+  });
+  const first = harness.records.get('imported-0')!;
+  harness.records.delete(first.id);
+  harness.records.set('replacement', { ...first, id: 'replacement' });
+  const read = await readResult(event, query);
+  expect(read).toMatchObject({ success: true, value: {
+    result: receipt,
+    servers: expect.arrayContaining([expect.objectContaining({ id: 'replacement', name: 'Local' })]),
+  } });
+  expect(JSON.stringify((read as { value: { result: unknown } }).value.result)).not.toContain('private-token');
+  expect(harness.discoverExternalServers).not.toHaveBeenCalled();
   await expect(commit(event, input)).resolves.toMatchObject({ success: false, code: 'expired' });
+  expect(harness.store.createDisabledServers).toHaveBeenCalledOnce();
 });
 
-test('removes the entire imported batch after an apply error and compensates once', async () => {
+test.each([
+  { compensationFailed: false, code: 'apply-failed' },
+  { compensationFailed: true, code: 'import-config-restore-failed' },
+])('removes the entire batch on apply failure and reports $code', async ({ compensationFailed, code }) => {
   const { window, event } = createTransferWindow();
   const harness = createMutationHarness(undefined, { configured: ['external'] }, () => window);
   const prepared = await handlers.get(McpTransferIpc.PreviewImport)!(event, {
@@ -445,13 +477,16 @@ test('removes the entire imported batch after an apply error and compensates onc
   });
   const token = (prepared as { value: { token: string } }).value.token;
   harness.syncConfig.mockResolvedValueOnce({ tools: 0, error: 'Native apply failed' });
+  if (compensationFailed) {
+    harness.syncConfig.mockResolvedValueOnce({ tools: 0, error: 'Native restore failed' });
+  }
 
   await expect(handlers.get(McpTransferIpc.CommitImport)!(event, {
     token,
     selection: [{ index: 0 }, { index: 1 }],
   })).resolves.toMatchObject({
     success: false,
-    code: 'apply-failed',
+    code,
     failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
   });
   expect([...harness.records.values()]).toEqual([harness.original]);
@@ -460,6 +495,29 @@ test('removes the entire imported batch after an apply error and compensates onc
     [[], undefined, ['external']],
     [['First', 'Second'], undefined, ['external']],
   ]);
+});
+
+test('reports the saved disabled connections and original apply error if storage rollback fails', async () => {
+  const { window, event } = createTransferWindow();
+  const harness = createMutationHarness(undefined, {}, () => window);
+  const prepared = await handlers.get(McpTransferIpc.PreviewImport)!(event, {
+    kind: 'text', text: '{"mcpServers":{"First":{"command":"node"}}}',
+  });
+  const token = (prepared as { value: { token: string } }).value.token;
+  harness.syncConfig.mockResolvedValueOnce({ tools: 0, error: 'Native apply failed' });
+  harness.store.deleteServers.mockImplementationOnce(() => { throw new Error('Database read only'); });
+
+  await expect(handlers.get(McpTransferIpc.CommitImport)!(event, {
+    token, selection: [{ index: 0 }],
+  })).resolves.toMatchObject({
+    success: true,
+    value: {
+      imported: [{ id: 'imported-0', name: 'First' }],
+      configurationSyncFailed: true,
+      servers: expect.arrayContaining([expect.objectContaining({ id: 'imported-0', enabled: false })]),
+    },
+  });
+  expect(harness.discoverExternalServers).not.toHaveBeenCalled();
 });
 
 test('previews only the native dialog selection and enforces the import byte limit', async () => {
@@ -873,6 +931,14 @@ test.each(['delete', 'update'])(
     }
   },
 );
+
+test('preserves directly configured native connections when a product MCP is removed', async () => {
+  const harness = createMutationHarness(undefined, { configured: ['Docs', 'Native connection'] });
+
+  await expect(handlers.get('mcp:delete')?.(undefined, 'server')).resolves.toMatchObject({ success: true });
+
+  expect(harness.syncConfig).toHaveBeenCalledExactlyOnceWith(['Docs'], undefined, ['Native connection']);
+});
 
 test.each(['create', 'update'])(
   'retires colliding native connections introduced by a failed %s before rollback',

@@ -21,6 +21,7 @@ export const pluginOperationFailure = (result: PluginOperationResult, fallback: 
   ...(result.failedStage && toPluginOperationStage(result.failedStage)
     ? { failedStage: toPluginOperationStage(result.failedStage) }
     : {}),
+  ...(result.extensionFileLock ? { extensionFileLock: result.extensionFileLock } : {}),
   ...(result.installationCommitted ? { installationCommitted: true as const } : {}),
   ...(result.installSourceInUse ? { installSourceInUse: true as const } : {}),
   ...(result.operationUnconfirmed ? { operationUnconfirmed: true as const } : {}),

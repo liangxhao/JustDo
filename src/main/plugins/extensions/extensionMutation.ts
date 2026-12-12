@@ -87,10 +87,10 @@ export function installExtensionPackage(
   });
 }
 
-export function removeExtensionPackage(
-  operation: () => Promise<ExtensionDeleteResult>,
+export function removeExtensionPackage<T extends ExtensionDeleteResult>(
+  operation: () => Promise<T>,
   mutate?: ExtensionMutation,
-): Promise<ExtensionDeleteResult> {
+): Promise<T> {
   return observeExtensionMutation(operation, mutate, (result, error) => {
     const completedFeedback = completedRecoveryFeedback(result, error);
     const recovery = recoveryMessage(

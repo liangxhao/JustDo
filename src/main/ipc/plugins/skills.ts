@@ -2,6 +2,7 @@ import { ipcMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
 
+import { isGatewayRequestOutcomeUnknown } from '../../../shared/openclaw/gatewayRequestOutcome';
 import { MarketplaceInstallOperation, PluginKind } from '../../../shared/plugins/marketplace';
 import {
   PluginOperationAction,
@@ -96,6 +97,28 @@ export const registerSkillHandlers = ({
     );
     return pending;
   };
+  const applySkillEnabled = async (
+    { skillKey, source, baseDir }: GatewaySkillEntry,
+    enabled: boolean,
+    onReadback: () => void,
+  ) => {
+    let transportFailure: unknown;
+    const result = await skillService.updateConfig({ skillKey, enabled }).catch((error): undefined => {
+      if (!isGatewayRequestOutcomeUnknown(error)) throw error;
+      transportFailure = error;
+      return undefined;
+    });
+    if (!transportFailure && result?.ok !== true)
+      throw new Error(result?.error || 'Failed to update skill');
+    onReadback();
+    const identity = { source, baseDir };
+    if (!transportFailure) return skillService.waitForEnabledStatus(skillKey, enabled, identity);
+    // Read the exact skill through the existing connected status path. The
+    // original mutation is already dispatched and must not be repeated.
+    return skillService.waitForEnabledStatus(skillKey, enabled, identity, 2000).catch(() => {
+      throw transportFailure;
+    });
+  };
   installationService.registerInstaller({
     kind: PluginKind.SKILL,
     install: request =>
@@ -148,17 +171,7 @@ export const registerSkillHandlers = ({
                 throw new Error('Installed skill is unavailable in the Gateway inventory.');
               if (!isGatewaySkillEnabled(installed)) {
                 report(PluginOperationStage.ENABLING);
-                const update = await skillService.updateConfig({
-                  skillKey: installed.skillKey,
-                  enabled: true,
-                });
-                if (!update.ok)
-                  throw new Error(update.error || 'Installed skill could not be enabled.');
-                report(PluginOperationStage.CONFIRMING);
-                await skillService.waitForEnabledStatus(installed.skillKey, true, {
-                  source: installed.source,
-                  baseDir: installed.baseDir,
-                });
+                await applySkillEnabled(installed, true, () => report(PluginOperationStage.CONFIRMING));
               }
             }
           } catch (error) {
@@ -223,7 +236,7 @@ export const registerSkillHandlers = ({
         );
         progress.report(PluginOperationStage.QUEUED);
         return await runSkillMutation(async () => {
-          let configurationApplied = false;
+          let checkingAppliedState = false;
           try {
             if (
               typeof options?.id !== 'string' ||
@@ -255,27 +268,18 @@ export const registerSkillHandlers = ({
             progress?.report(
               options.enabled ? PluginOperationStage.ENABLING : PluginOperationStage.DISABLING,
             );
-            const result = await skillService.updateConfig({
-              skillKey: options.id.trim(),
-              enabled: options.enabled,
+            const status = await applySkillEnabled(currentSkill, options.enabled, () => {
+              checkingAppliedState = true;
+              progress?.report(PluginOperationStage.CONFIRMING);
             });
-            if (!result.ok) {
-              return { success: false, error: result.error || 'Failed to update skill' };
-            }
-            configurationApplied = true;
-            progress?.report(PluginOperationStage.CONFIRMING);
-            const status = await skillService.waitForEnabledStatus(
-              options.id.trim(),
-              options.enabled,
-            );
-            configurationApplied = false;
+            checkingAppliedState = false;
             return { success: true, skills: status.skills.map(mapSkill) };
           } catch (error) {
             const errorMsg = error instanceof Error ? error.message : 'Failed to update skill';
             return {
               success: false,
               error: errorMsg,
-              ...(configurationApplied ? { operationUnconfirmed: true as const } : {}),
+              ...(checkingAppliedState ? { operationUnconfirmed: true as const } : {}),
               gatewayOffline:
                 (error instanceof SkillStateConfirmationError && error.gatewayOffline) ||
                 errorMsg.includes('not connected'),
@@ -371,6 +375,7 @@ export const registerSkillHandlers = ({
               progress?.report(PluginOperationStage.REFRESHING_INVENTORY);
               const updatedStatus = await skillService.getStatus(undefined, {
                 connectedOnly: true,
+                refresh: true,
               });
               return {
                 success: true,

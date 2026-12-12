@@ -13,9 +13,8 @@ class MarketplaceOperationOwner {
   readonly locks = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private readonly refreshers = new Set<() => Promise<void>>();
-  private readonly pendingRefresh = new Set<string>();
+  private readonly pendingRefresh = new Map<string, symbol>();
   private readonly observedInstalled = new Set<string>();
-  private readonly confirmedFeedback = new Set<string>();
   private readonly feedbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   subscribe = (listener: () => void) => {
@@ -26,7 +25,7 @@ class MarketplaceOperationOwner {
   };
   snapshot = () => this.operations;
   begin = (key: string, label: string) => {
-    this.confirmedFeedback.delete(key);
+    this.pendingRefresh.delete(key);
     this.update(current => ({ ...current, [key]: { busy: true, label } }));
   };
   update = (
@@ -41,7 +40,6 @@ class MarketplaceOperationOwner {
       delete this.operations[key];
       this.pendingRefresh.delete(key);
       this.observedInstalled.delete(key);
-      this.confirmedFeedback.delete(key);
     }
     this.syncFeedbackTimers();
     for (const listener of this.listeners) listener();
@@ -52,7 +50,6 @@ class MarketplaceOperationOwner {
       if (!operation.committed || operation.unconfirmed) continue;
       if (installedKeys.has(key)) {
         this.observedInstalled.add(key);
-        if (!this.pendingRefresh.has(key)) this.confirmedFeedback.add(key);
       } else if (!operation.busy && this.observedInstalled.has(key)) {
         retired.push(key);
       }
@@ -66,7 +63,6 @@ class MarketplaceOperationOwner {
       for (const key of retired) {
         delete next[key];
         this.observedInstalled.delete(key);
-        this.confirmedFeedback.delete(key);
         this.pendingRefresh.delete(key);
       }
       return next;
@@ -80,11 +76,24 @@ class MarketplaceOperationOwner {
     };
   };
   refresh = async (key: string) => {
-    this.pendingRefresh.add(key);
-    this.syncFeedbackTimers();
+    this.pendingRefresh.set(key, Symbol());
     await this.refreshPending();
   };
-  hasPendingRefresh = (key: string) => this.pendingRefresh.has(key);
+  snapshotPendingInventory = () => new Map(this.pendingRefresh);
+  completeInventoryRefresh = (requests: ReadonlyMap<string, symbol>) => {
+    const keys = this.currentRefreshKeys(requests);
+    for (const key of keys) this.pendingRefresh.delete(key);
+    if (!keys.some(key => this.operations[key]?.warning)) return;
+    this.update(current => {
+      const next = { ...current };
+      for (const key of keys) if (next[key]?.warning) next[key] = { ...next[key], warning: undefined };
+      return next;
+    });
+  };
+  private currentRefreshKeys = (requests: ReadonlyMap<string, symbol>) =>
+    [...requests]
+      .filter(([key, request]) => this.pendingRefresh.get(key) === request)
+      .map(([key]) => key);
   private syncFeedbackTimers = () => {
     const canDismiss = (key: string) => {
       const operation = this.operations[key];
@@ -92,11 +101,7 @@ class MarketplaceOperationOwner {
         operation?.committed &&
         operation.message &&
         !operation.busy &&
-        !operation.failed &&
-        !operation.warning &&
-        !operation.restartRequired &&
-        this.confirmedFeedback.has(key) &&
-        !this.pendingRefresh.has(key)
+        !operation.failed
       );
     };
     for (const [key, timer] of this.feedbackTimers) {
@@ -123,13 +128,14 @@ class MarketplaceOperationOwner {
     const refreshers = [...this.refreshers];
     const refresh = refreshers[refreshers.length - 1];
     if (!refresh) return;
-    const keys = [...this.pendingRefresh];
+    const requests = this.snapshotPendingInventory();
     try {
       await refresh();
     } catch (error) {
+      if (!this.refreshers.has(refresh)) return;
       this.update(current => {
         const next = { ...current };
-        for (const key of keys)
+        for (const key of this.currentRefreshKeys(requests))
           if (next[key])
             next[key] = {
               ...next[key],
@@ -141,16 +147,20 @@ class MarketplaceOperationOwner {
     }
     // A callback may finish after its view unmounts; keep reconciliation pending.
     if (!this.refreshers.has(refresh)) return;
-    for (const key of keys) this.pendingRefresh.delete(key);
-    this.update(current => {
-      const next = { ...current };
-      for (const key of keys) if (next[key]) next[key] = { ...next[key], warning: undefined };
-      return next;
-    });
+    this.completeInventoryRefresh(requests);
   };
 }
 
 const owners = new WeakMap<object, Map<MarketplacePluginKind, MarketplaceOperationOwner>>();
+export function observeMarketplaceInventoryRead(kind: MarketplacePluginKind) {
+  const bridge = window.electron?.marketplace;
+  const owner = bridge && owners.get(bridge)?.get(kind);
+  if (!owner) return;
+  // Capture at dispatch so a read cannot clear a warning for a later mutation.
+  const requests = owner.snapshotPendingInventory();
+  return () => owner.completeInventoryRefresh(requests);
+}
+
 export function getMarketplaceOperationOwner(bridge: object, kind: MarketplacePluginKind) {
   let kinds = owners.get(bridge);
   if (!kinds) {

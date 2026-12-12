@@ -353,7 +353,7 @@ test('finishes each selected source once and retains accumulated failures after 
   ]);
   expect(getPluginOperationOwner().snapshot()).toEqual([]);
   render(<PluginOperationFeedback />);
-  expect(screen.getByRole('alertdialog', { name: 'pluginOperationFailureTitle.batch' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'pluginOperationFailureTitle.batch' })).toBeTruthy();
   cleanup();
 });
 
@@ -437,11 +437,34 @@ describe('ExtensionsManager extension toggle', () => {
     render(<><ExtensionsManager /><PluginOperationFeedback /></>);
     fireEvent.click(await screen.findByRole('switch', { name: enabled ? 'extensionEnable' : 'extensionDisable' }));
 
-    await screen.findByRole('alertdialog', { name: `pluginOperationFailureTitle.${enabled ? 'enable' : 'disable'}.followup_failed` });
+    await screen.findByRole('group', { name: `pluginOperationFailureTitle.${enabled ? 'enable' : 'disable'}.followup_failed` });
     expect(screen.getByText('Toggle setting saved; companion status confirmation failed.')).toBeTruthy();
     expect(screen.getByText(/pluginOperationStageLabel.confirming/)).toBeTruthy();
     expect(screen.getByRole('switch', { name: enabled ? 'extensionDisable' : 'extensionEnable' }).getAttribute('aria-checked')).toBe(String(enabled));
     expect(screen.queryByText('Native warning that must not replace the error')).toBeNull();
+    expect(setEnabled).toHaveBeenCalledOnce();
+  });
+
+  test('reports a saved toggle while the runtime and optional inventory refresh lag behind', async () => {
+    const list = vi.fn()
+      .mockResolvedValueOnce({ success: true, extensions: [{ ...extension, enabled: true }] })
+      .mockImplementation(() => new Promise(() => undefined));
+    const setEnabled = vi.fn(async () => ({
+      success: false,
+      settingSaved: true,
+      failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+      error: 'The AI engine needs to restart to apply this change.',
+    }));
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      value: { extensions: { list, setEnabled, onChanged: () => () => undefined } },
+    });
+    render(<><ExtensionsManager /><PluginOperationFeedback /></>);
+    fireEvent.click(await screen.findByRole('switch', { name: 'extensionDisable' }));
+
+    const card = await screen.findByRole('group', { name: 'pluginOperationCompleted.disable' });
+    expect(within(card).getByText('The AI engine needs to restart to apply this change.')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'extensionEnable' }).getAttribute('aria-checked')).toBe('false');
     expect(setEnabled).toHaveBeenCalledOnce();
   });
 
@@ -471,7 +494,8 @@ describe('ExtensionsManager extension toggle', () => {
     });
     render(<><ExtensionsManager /><PluginOperationFeedback /></>);
     fireEvent.click(await screen.findByRole('switch', { name: enabled ? 'extensionEnable' : 'extensionDisable' }));
-    const notice = (await screen.findByText('pluginOperationFailureTitle.unconfirmed')).closest('[role="status"]');
+    const title = `pluginOperationLabel.${enabled ? 'enable' : 'disable'}`;
+    const notice = (await screen.findByText(title)).closest('[role="status"]');
     expect(notice?.closest('.fixed')?.className).toContain('bottom-4 right-4');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     const summary = screen.getByText('pluginOperationFailureDetails');
@@ -485,7 +509,7 @@ describe('ExtensionsManager extension toggle', () => {
     ]);
     expect(setEnabled).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
-    expect(screen.queryByText('pluginOperationFailureTitle.unconfirmed')).toBeNull();
+    expect(screen.queryByText(title)).toBeNull();
   });
 
   test('recovers an unavailable catalog on Native readiness without clearing observed cards', async () => {
@@ -874,14 +898,14 @@ describe('ExtensionsManager extension toggle', () => {
     try {
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'delete' })));
 
-      const title = inventoryAvailable ? 'Extension "Sample Extension" deleted' : 'pluginOperationCompletedRefreshWarning';
+      const title = 'Extension "Sample Extension" deleted';
       expect(screen.getByText(title).closest('[role="status"]')).toBeTruthy();
       expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(screen.queryByRole('button', { name: 'subtaskShowInfo: Sample Extension' })).toBeNull();
       expect(screen.queryByText('extensionDeleteFailed')).toBeNull();
-      expect(screen.queryByText(/unavailable/i)).toBeNull();
+      expect(Boolean(screen.queryByText('extensionListFailed'))).toBe(!inventoryAvailable);
       expect(screen.queryByText(/cleanup failed \(instance\)/i)).toBeNull();
-      expect(getPluginOperationOwner().failureSnapshot()).toHaveLength(inventoryAvailable ? 0 : 1);
+      expect(getPluginOperationOwner().failureSnapshot()).toHaveLength(0);
       expect(deleteExtension).toHaveBeenCalledWith(
         { extensionId: extension.id },
         { requestId: expect.any(String) },
@@ -973,15 +997,13 @@ describe('ExtensionsManager extension toggle', () => {
       failedStage: PluginOperationStage.PREPARING_RUNTIME,
       title: 'pluginOperationFailureTitle.remove.recovery_failed',
       error: 'Plugin uninstalled; runtime environment recovery failed.',
-      notice: false,
     },
     {
       failedStage: PluginOperationStage.CLEANING_PLUGIN_DATA,
       title: 'pluginOperationFailureTitle.remove.data_cleanup_failed',
       error: 'Plugin uninstalled; plugin data could not be fully removed.',
-      notice: true,
     },
-  ])('reports $failedStage after confirmed removal without offering another removal', async ({ failedStage, title, error, notice }) => {
+  ])('reports $failedStage after confirmed removal without offering another removal', async ({ failedStage, title, error }) => {
     let installed = true;
     const deleteExtension = vi.fn(async () => {
       installed = false;
@@ -1007,18 +1029,14 @@ describe('ExtensionsManager extension toggle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'extensionDelete' }));
     fireEvent.click(screen.getByRole('button', { name: 'delete' }));
 
-    if (notice) {
-      const titleElement = await screen.findByText(title);
-      expect(titleElement.closest('[role="status"]')).toBeTruthy();
-      expect(screen.queryByRole('alertdialog')).toBeNull();
-      expect(screen.queryByText('pluginOperationRecoveryPending')).toBeNull();
-      const summary = screen.getByText('pluginOperationFailureDetails');
-      fireEvent.click(summary);
-      expect(summary.closest('details')?.open).toBe(true);
-      expect(screen.getByRole('button', { name: 'pluginOperationFailureCopy' })).toBeTruthy();
-    } else {
-      await screen.findByRole('alertdialog', { name: title });
-    }
+    const card = await screen.findByRole('group', { name: title });
+    expect(card.closest('.fixed.bottom-4.right-4')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByText('pluginOperationRecoveryPending')).toBeNull();
+    const summary = screen.getByText('pluginOperationFailureDetails');
+    fireEvent.click(summary);
+    expect(summary.closest('details')?.open).toBe(true);
+    expect(screen.getByRole('button', { name: 'pluginOperationFailureCopy' })).toBeTruthy();
     expect(screen.getByText(error)).toBeTruthy();
     expect(screen.getByText(`pluginOperationStageLabel.${failedStage}`)).toBeTruthy();
     expect(screen.queryByText('Extension "Sample Extension" deleted')).toBeNull();
@@ -1084,19 +1102,20 @@ describe('ExtensionsManager extension toggle', () => {
       if (success) {
         expect(screen.getByText('Extension "Sample Extension" deleted')).toBeTruthy();
       } else if (outcome === 'unconfirmed') {
-        const notice = screen.getByText('pluginOperationFailureTitle.unconfirmed');
+        const notice = screen.getByText('pluginOperationLabel.remove');
         expect(notice.closest('[role="status"]')).toBeTruthy();
         expect(screen.queryByRole('alertdialog')).toBeNull();
         expect(getPluginOperationOwner().failureSnapshot()[0]).toMatchObject({ operationUnconfirmed: true });
       } else {
         expect(screen.getByText('Delete refused')).toBeTruthy();
         expect(getPluginOperationOwner().failureSnapshot()[0]?.details).toBeUndefined();
-        expect(screen.getByRole('alertdialog')).toBeTruthy();
       }
+      expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(screen.queryByRole('button', { name: 'delete' })).toBeNull();
-      fireEvent.click(screen.getByRole('button', {
-        name: outcome === 'failure' ? 'pluginOperationFailureDismiss' : 'pluginOperationNoticeDismiss',
-      }));
+      const receipt = screen.getByText(success ? 'Extension "Sample Extension" deleted' : error);
+      const notice = receipt.closest<HTMLElement>('[role="group"]');
+      expect(notice).toBeTruthy();
+      fireEvent.click(within(notice!).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
       expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(screen.queryByRole('button', { name: 'delete' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'cancel' })).toBeNull();
@@ -1138,12 +1157,12 @@ describe('ExtensionsManager extension toggle', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'subtaskShowInfo: Sample Extension' }));
       fireEvent.click(screen.getByRole('button', { name: 'extensionDelete' }));
       fireEvent.click(screen.getByRole('button', { name: 'delete' }));
-      await screen.findByText('pluginOperationFailureTitle.unconfirmed');
+      await screen.findByText('pluginOperationLabel.remove');
       await waitFor(() => expect(getPluginOperationOwner().snapshot()).toHaveLength(0));
       const requestId = deleteExtension.mock.calls[0][1].requestId;
       const initialReceipt = getPluginOperationOwner().failureSnapshot()[0];
       expect(initialReceipt).toMatchObject({ requestId, targetId: extension.id, operationUnconfirmed: true });
-      const notice = screen.getByText('pluginOperationFailureTitle.unconfirmed').closest('.rounded-xl');
+      const notice = screen.getByText('pluginOperationLabel.remove').closest('.rounded-xl');
       if (categoryLeft) category.unmount();
 
       await act(async () => {
@@ -1158,7 +1177,6 @@ describe('ExtensionsManager extension toggle', () => {
         name: 'subtaskShowInfo: Sample Extension',
       })).toBeNull());
       expect(screen.getByText('pluginOperationCompleted.remove').closest('.rounded-xl')).toBe(notice);
-      expect(screen.getByText('extensionRemovalConfirmed')).toBeTruthy();
       expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(screen.queryByRole('button', { name: 'delete' })).toBeNull();
       expect(getPluginOperationOwner().failureSnapshot()).toEqual([
@@ -1240,24 +1258,13 @@ describe('ExtensionsManager extension toggle', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  test('animates toward the requested state while the change is being applied', async () => {
-    let enabled = false;
+  test('shows the pending toggle and releases it on the receipt before inventory finishes', async () => {
     const request = deferred<ExtensionSetEnabledResult>();
-    const setEnabled = vi.fn(
-      async ({
-        enabled: nextEnabled,
-      }: {
-        enabled: boolean;
-      }): Promise<ExtensionSetEnabledResult> => {
-        const result = await request.promise;
-        if (result.success) enabled = nextEnabled;
-        return result;
-      },
-    );
-    const list = vi.fn(async () => ({
-      success: true,
-      extensions: [{ ...extension, enabled }],
-    }));
+    const inventory = deferred<{ success: true; extensions: InstalledOpenClawExtension[] }>();
+    const setEnabled = vi.fn(() => request.promise);
+    const list = vi.fn()
+      .mockResolvedValueOnce({ success: true, extensions: [extension] })
+      .mockReturnValueOnce(inventory.promise);
 
     Object.defineProperty(window, 'electron', {
       configurable: true,
@@ -1295,10 +1302,13 @@ describe('ExtensionsManager extension toggle', () => {
     });
 
     await waitFor(() => expect(toggle.getAttribute('aria-busy')).toBeNull());
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(getPluginOperationOwner().snapshot()).toHaveLength(0);
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(toggle.getAttribute('aria-label')).toBe('extensionDisable');
     expect(toggle.querySelector('.animate-shimmer')).toBeNull();
     expect(toggle.querySelector('.animate-spin')).toBeNull();
+    await act(async () => inventory.resolve({ success: true, extensions: [{ ...extension, enabled: true }] }));
   });
 
   test('shows policy locks without fake switches or unavailable delete actions', async () => {

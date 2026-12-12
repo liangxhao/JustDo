@@ -158,7 +158,7 @@ export function TransferResult({
 }: {
   kind: keyof typeof resultIcons;
   title: string;
-  detail: string;
+  detail?: string;
 }) {
   const Icon = resultIcons[kind];
   return (
@@ -176,7 +176,7 @@ export function TransferResult({
       </span>
       <div className="min-w-0 [overflow-wrap:anywhere]">
         <h3 className="text-base font-semibold text-foreground">{title}</h3>
-        <p className="mt-0.5 text-xs text-secondary">{detail}</p>
+        {detail && <p className="mt-0.5 text-xs text-secondary">{detail}</p>}
       </div>
     </div>
   );

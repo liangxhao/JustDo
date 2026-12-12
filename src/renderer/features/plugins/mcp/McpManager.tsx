@@ -34,12 +34,14 @@ import { setMcpServers } from '@/features/plugins/mcp/mcpSlice';
 import { McpTransferModal } from '@/features/plugins/mcp/McpTransferModal';
 import { MCP_TRANSPORT_BADGE_COLORS } from '@/features/plugins/mcp/mcpTransport';
 import { observeDeferredInventoryRefresh } from '@/features/plugins/shared/deferredInventoryRefresh';
+import { OperationResultNotice } from '@/features/plugins/shared/OperationResultModal';
 import PluginActivityStatus from '@/features/plugins/shared/PluginActivityStatus';
 import { getPluginArtworkTone } from '@/features/plugins/shared/pluginArtwork';
 import { PluginCardGrid } from '@/features/plugins/shared/PluginCard';
 import PluginGroupSection from '@/features/plugins/shared/PluginGroupSection';
 import type { PluginHubManagerProps } from '@/features/plugins/shared/pluginHubTypes';
 import PluginMarkdownDescription from '@/features/plugins/shared/PluginMarkdownDescription';
+import { pluginOperationErrorMessage } from '@/features/plugins/shared/pluginMutationFeedback';
 import { getPluginOperationOwner } from '@/features/plugins/shared/pluginOperationService';
 import { comparePluginNames } from '@/features/plugins/shared/pluginOrdering';
 import PluginStateButton from '@/features/plugins/shared/PluginStateButton';
@@ -47,7 +49,6 @@ import { i18nService } from '@/services/i18n';
 import ClockIcon from '@/shared/components/icons/ClockIcon';
 import ConnectorIcon from '@/shared/components/icons/ConnectorIcon';
 import SearchIcon from '@/shared/components/icons/SearchIcon';
-import ErrorMessage from '@/shared/components/ui/ErrorMessage';
 import Modal from '@/shared/components/ui/Modal';
 import { RootState } from '@/store';
 
@@ -157,20 +158,21 @@ const McpManager: React.FC<McpManagerProps> = ({
   const [extensionServers, setExtensionServers] = useState<ExtensionProvidedMcpServer[]>(
     () => mcpService.getExtensionServers() ?? [],
   );
-  const [isLoadingServers, setIsLoadingServers] = useState(true);
+  const [isLoadingUserServers, setIsLoadingUserServers] = useState(true);
+  const [isLoadingProviderServers, setIsLoadingProviderServers] = useState(true);
+  const isLoadingServers = isLoadingUserServers || isLoadingProviderServers;
   const [serverLoadFailed, setServerLoadFailed] = useState(false);
   const [providerLoadFailed, setProviderLoadFailed] = useState(false);
   const inventoryGeneration = useRef(0);
   const probeRequests = useRef(new Map<string, symbol>());
   const inventoryReadGeneration = useRef(0);
   const providerReadGeneration = useRef(0);
-  const providerReadPending = useRef(false);
   const formGeneration = useRef(0);
   const mounted = useRef(false);
   const detailGeneration = useRef(0);
   const [localSearchQuery, setLocalSearchQuery] = useState('');
   const searchQuery = sharedSearchQuery ?? localSearchQuery;
-  const [actionError, setActionError] = useState('');
+  const [inventoryWarningDismissed, setInventoryWarningDismissed] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [updatingServerIds, setUpdatingServerIds] = useState<Set<string>>(() => new Set());
@@ -234,53 +236,50 @@ const McpManager: React.FC<McpManagerProps> = ({
   useEffect(() => {
     mounted.current = true;
     let isActive = true;
-    const loadServers = async () => {
+    const loadServers = () => {
       const generation = ++inventoryReadGeneration.current;
       const providerGeneration = ++providerReadGeneration.current;
       const isCurrent = () => isActive && generation === inventoryReadGeneration.current;
       const isProviderCurrent = () =>
         isActive && providerGeneration === providerReadGeneration.current;
-      providerReadPending.current = true;
-      setIsLoadingServers(true);
+      setIsLoadingUserServers(true);
+      setIsLoadingProviderServers(true);
       setServerLoadFailed(false);
-      setActionError('');
-      await Promise.all([
-        mcpService.loadServers().then(loaded => {
+      setInventoryWarningDismissed(false);
+      void mcpService.loadServers()
+        .then(loaded => {
           if (isCurrent()) {
             dispatch(setMcpServers(loaded));
-            if (mcpService.hasServerLoadFailed()) {
-              setServerLoadFailed(true);
-              setActionError(i18nService.t('mcpLoadFailed'));
-            }
+            setServerLoadFailed(mcpService.hasServerLoadFailed());
           }
-        }),
-        mcpService
-          .loadExtensionServers()
-          .then(loaded => {
-            if (isProviderCurrent()) {
-              providerReadPending.current = false;
-              setProviderLoadFailed(false);
-              setExtensionServers(loaded);
-              if (!isCurrent()) setIsLoadingServers(false);
-            }
-          })
-          .catch(() => {
-            if (isProviderCurrent()) {
-              providerReadPending.current = false;
-              setProviderLoadFailed(true);
-              if (!isCurrent()) setIsLoadingServers(false);
-            }
-          }),
-      ]);
-      if (isCurrent() || isProviderCurrent()) setIsLoadingServers(false);
+        })
+        .catch(() => {
+          if (isCurrent()) setServerLoadFailed(true);
+        })
+        .finally(() => {
+          if (isCurrent()) setIsLoadingUserServers(false);
+        });
+      void mcpService.loadExtensionServers()
+        .then(loaded => {
+          if (isProviderCurrent()) {
+            setProviderLoadFailed(false);
+            setExtensionServers(loaded);
+          }
+        })
+        .catch(() => {
+          if (isProviderCurrent()) setProviderLoadFailed(true);
+        })
+        .finally(() => {
+          if (isProviderCurrent()) setIsLoadingProviderServers(false);
+        });
     };
-    void loadServers();
+    loadServers();
     const refresh = observeDeferredInventoryRefresh(() => {
       if (isActive) {
         invalidateConnectionResults();
         setExtensionServers([]);
         setParameterServer(null);
-        void loadServers();
+        loadServers();
       }
     });
     const stop = window.electron.extensions.onChanged(refresh.request);
@@ -289,7 +288,6 @@ const McpManager: React.FC<McpManagerProps> = ({
       mounted.current = false;
       inventoryReadGeneration.current += 1;
       providerReadGeneration.current += 1;
-      providerReadPending.current = false;
       formGeneration.current += 1;
       inventoryGeneration.current += 1;
       stop();
@@ -351,7 +349,7 @@ const McpManager: React.FC<McpManagerProps> = ({
   const marketplace = usePluginMarketplace({
     kind: PluginKind.MCP,
     installed: installedMarketplaceServers,
-    inventoryReady: !isLoadingServers && !serverLoadFailed,
+    inventoryReady: !isLoadingUserServers && !serverLoadFailed,
     searchQuery: searchQuery,
     onInstalled: async () => {
       invalidateConnectionResults();
@@ -361,6 +359,11 @@ const McpManager: React.FC<McpManagerProps> = ({
       if (mcpService.hasServerLoadFailed()) throw new Error('Inventory unavailable');
     },
   });
+  const marketplaceInventoryWarning = Object.values(marketplace.operations).some(
+    operation => !operation.busy && Boolean(operation.warning),
+  );
+  const showInventoryWarning = !inventoryWarningDismissed &&
+    (providerLoadFailed || (serverLoadFailed && !marketplaceInventoryWarning));
 
   const filteredInstalled = servers.filter(server =>
     marketplace.matchesInstalled(
@@ -408,7 +411,6 @@ const McpManager: React.FC<McpManagerProps> = ({
       await mcpService.setServerEnabled(serverId, !targetServer.enabled);
       if (!mounted.current) return;
       dispatch(setMcpServers(mcpService.getServers()));
-      setActionError('');
     } catch {
       await reconcileFailedMutation(generation);
     } finally {
@@ -419,8 +421,8 @@ const McpManager: React.FC<McpManagerProps> = ({
           next.delete(serverId);
           return next;
         });
-        if (generation === inventoryReadGeneration.current && !providerReadPending.current) {
-          setIsLoadingServers(false);
+        if (generation === inventoryReadGeneration.current) {
+          setIsLoadingUserServers(false);
         }
       }
     }
@@ -429,7 +431,6 @@ const McpManager: React.FC<McpManagerProps> = ({
   const handleToggleExtensionEnabled = async (server: ExtensionProvidedMcpServer) => {
     if (updatingServerIds.has(server.id)) return;
     const generation = ++providerReadGeneration.current;
-    providerReadPending.current = false;
     invalidateConnectionResults();
     setParameterServer(null);
     setUpdatingServerIds(current => new Set(current).add(server.id));
@@ -438,9 +439,7 @@ const McpManager: React.FC<McpManagerProps> = ({
       const loaded = await mcpService.setExtensionServerEnabled(server.id, !server.enabled);
       if (isCurrent()) {
         setExtensionServers(loaded);
-        setIsLoadingServers(false);
         setProviderLoadFailed(false);
-        setActionError('');
       }
     } catch {
       const loaded = mcpService.getExtensionServers();
@@ -451,6 +450,7 @@ const McpManager: React.FC<McpManagerProps> = ({
         } else setProviderLoadFailed(true);
       }
     } finally {
+      if (isCurrent()) setIsLoadingProviderServers(false);
       if (mounted.current) {
         invalidateConnectionResults();
         setUpdatingServerIds(current => {
@@ -464,7 +464,6 @@ const McpManager: React.FC<McpManagerProps> = ({
 
   const handleRequestDelete = (server: McpServerConfig) => {
     if (marketplace.operationFor(server.id)?.busy) return;
-    setActionError('');
     setPendingDelete(server);
   };
 
@@ -478,7 +477,6 @@ const McpManager: React.FC<McpManagerProps> = ({
     invalidateConnectionResults();
     const generation = ++inventoryReadGeneration.current;
     setIsDeleting(true);
-    setActionError('');
     try {
       const result = await mcpService.deleteServer(pendingDelete.id);
       if (!mounted.current) return;
@@ -494,8 +492,8 @@ const McpManager: React.FC<McpManagerProps> = ({
       if (mounted.current) {
         invalidateConnectionResults();
         setIsDeleting(false);
-        if (generation === inventoryReadGeneration.current && !providerReadPending.current) {
-          setIsLoadingServers(false);
+        if (generation === inventoryReadGeneration.current) {
+          setIsLoadingUserServers(false);
         }
       }
     }
@@ -533,7 +531,6 @@ const McpManager: React.FC<McpManagerProps> = ({
     invalidateConnectionResults();
     const generation = ++inventoryReadGeneration.current;
     const formRevision = formGeneration.current;
-    setActionError('');
     try {
       const result = editingServer?.id
         ? await mcpService.updateServer(editingServer.id, data)
@@ -545,12 +542,8 @@ const McpManager: React.FC<McpManagerProps> = ({
       return result;
     } finally {
       if (mounted.current) invalidateConnectionResults();
-      if (
-        mounted.current &&
-        generation === inventoryReadGeneration.current &&
-        !providerReadPending.current
-      ) {
-        setIsLoadingServers(false);
+      if (mounted.current && generation === inventoryReadGeneration.current) {
+        setIsLoadingUserServers(false);
       }
     }
   };
@@ -572,16 +565,14 @@ const McpManager: React.FC<McpManagerProps> = ({
       const result = await mcpService.commitImport(input);
       if (mounted.current && generation === inventoryReadGeneration.current) {
         dispatch(setMcpServers(mcpService.getServers()));
-        const failed = mcpService.hasServerLoadFailed();
-        setServerLoadFailed(failed);
-        setActionError(failed ? i18nService.t('mcpLoadFailed') : '');
+        setServerLoadFailed(mcpService.hasServerLoadFailed());
       }
       return result;
     } finally {
       if (mounted.current) {
         invalidateConnectionResults();
-        if (generation === inventoryReadGeneration.current && !providerReadPending.current) {
-          setIsLoadingServers(false);
+        if (generation === inventoryReadGeneration.current) {
+          setIsLoadingUserServers(false);
         }
       }
     }
@@ -664,7 +655,6 @@ const McpManager: React.FC<McpManagerProps> = ({
   const handleOpenBulkProbe = async () => {
     if (testableServers.length === 0 || isBulkProbing) return;
     const generation = inventoryGeneration.current;
-    setActionError('');
     setIsBulkProbeOpen(true);
     setIsBulkProbing(true);
     setBulkProbeResults({});
@@ -810,45 +800,27 @@ const McpManager: React.FC<McpManagerProps> = ({
    * Main process broadcasts syncStart/syncDone after server config changes.
    */
   useEffect(() => {
-    let syncTimeout: ReturnType<typeof setTimeout> | null = null;
-    let reportedByOperation = false;
+    const owner = getPluginOperationOwner();
+    const isReportedByOperation = (requestId?: string) =>
+      Boolean(
+        requestId &&
+        (owner.snapshot().some(operation => operation.requestId === requestId) ||
+          owner.failureSnapshot().some(operation => operation.requestId === requestId)),
+      );
 
     const cleanupStart = mcpService.onConfigSyncStart(data => {
-      reportedByOperation = Boolean(
-        data?.requestId &&
-        [
-          ...getPluginOperationOwner().snapshot(),
-          ...getPluginOperationOwner().failureSnapshot(),
-        ].some(operation => operation.requestId === data.requestId),
-      );
-      setBridgeSyncing(true);
+      setBridgeSyncing(!isReportedByOperation(data?.requestId));
       setBridgeSyncError('');
-      // Fallback: auto-clear overlay after 40s to prevent permanent lock
-      if (syncTimeout) clearTimeout(syncTimeout);
-      syncTimeout = setTimeout(() => {
-        setBridgeSyncing(false);
-        if (!reportedByOperation) setBridgeSyncError(i18nService.t('mcpBridgeSyncError'));
-      }, 40_000);
     });
     const cleanupDone = mcpService.onConfigSyncDone(data => {
-      if (syncTimeout) {
-        clearTimeout(syncTimeout);
-        syncTimeout = null;
-      }
       setBridgeSyncing(false);
-      const mutationActive = Boolean(
-        data.requestId &&
-        [
-          ...getPluginOperationOwner().snapshot(),
-          ...getPluginOperationOwner().failureSnapshot(),
-        ].some(operation => operation.requestId === data.requestId),
+      setBridgeSyncError(
+        !isReportedByOperation(data.requestId) && data.error ? pluginOperationErrorMessage(data.error) : '',
       );
-      setBridgeSyncError(mutationActive ? '' : data.error || '');
     });
     return () => {
       cleanupStart();
       cleanupDone();
-      if (syncTimeout) clearTimeout(syncTimeout);
     };
   }, []);
 
@@ -929,53 +901,29 @@ const McpManager: React.FC<McpManagerProps> = ({
 
   return (
     <div className="relative space-y-4">
-      {/* Keep the full-window pointer gate while showing sync activity in the status slot. */}
       {bridgeSyncing && (
-        <>
-          <div aria-hidden="true" className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px]" />
-          <PluginActivityStatus
-            title={i18nService.t('mcpServers')}
-            message={i18nService.t('mcpBridgeSyncing')}
-          />
-        </>
-      )}
-
-      {(actionError || providerLoadFailed) && (
-        <ErrorMessage
-          message={actionError || i18nService.t('mcpLoadFailed')}
-          onClose={actionError ? () => setActionError('') : undefined}
+        <PluginActivityStatus
+          title={i18nService.t('mcpServers')}
+          message={i18nService.t('mcpBridgeSyncing')}
         />
       )}
 
-      {!bridgeSyncing && bridgeSyncError && (
-        <Modal
+      {showInventoryWarning && (
+        <OperationResultNotice
+          result={{ type: 'error', title: i18nService.t('mcpLoadFailed') }}
+          onClose={() => setInventoryWarningDismissed(true)}
+        />
+      )}
+
+      {bridgeSyncError && (
+        <OperationResultNotice
+          result={{
+            type: 'error',
+            title: i18nService.t('mcpBridgeSyncError'),
+            message: bridgeSyncError,
+          }}
           onClose={() => setBridgeSyncError('')}
-          className="w-full max-w-sm mx-4 rounded-2xl bg-surface border border-border shadow-2xl p-5"
-        >
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="mcp-sync-error-title"
-            aria-describedby="mcp-sync-error-description"
-          >
-            <h2 id="mcp-sync-error-title" className="text-lg font-semibold text-foreground">
-              {i18nService.t('mcpBridgeSyncError')}
-            </h2>
-            <p id="mcp-sync-error-description" className="mt-2 break-words text-sm text-red-500">
-              {bridgeSyncError}
-            </p>
-            <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                autoFocus
-                onClick={() => setBridgeSyncError('')}
-                className="px-3 py-1.5 text-xs rounded-lg border border-border text-secondary hover:bg-surface-raised transition-colors"
-              >
-                {i18nService.t('close')}
-              </button>
-            </div>
-          </div>
-        </Modal>
+        />
       )}
 
       <div>
@@ -1139,7 +1087,6 @@ const McpManager: React.FC<McpManagerProps> = ({
           <p className="mt-2 text-sm text-secondary">
             {i18nService.t('mcpDeleteConfirm').replace('{name}', pendingDelete.name)}
           </p>
-          {actionError && <div className="mt-3 text-xs text-red-500">{actionError}</div>}
           <div className="mt-4 flex items-center justify-end gap-2">
             <button
               type="button"

@@ -94,7 +94,7 @@ export interface SkillWorkshopChangesInput {
   beforeMs?: number;
 }
 export type SkillWorkshopResult<T> =
-  { success: true; value: T } | { success: false; error: string };
+  { success: true; value: T } | { success: false; error: string; detail?: string };
 
 export interface SkillWorkshopApi {
   list: (agentId: string) => Promise<SkillWorkshopResult<SkillWorkshopInventory>>;

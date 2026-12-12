@@ -1,3 +1,4 @@
+import { isGatewayRequestOutcomeUnknown } from '../../../shared/openclaw/gatewayRequestOutcome';
 import {
   allowedPluginAction,
   blockedPluginAction,
@@ -51,7 +52,9 @@ const nativeErrorCode = (
   if (/baseHash|conflict|changed since/i.test(message)) return 'conflict';
   if (/forbidden|unauthorized|permission|scope/i.test(message)) return 'forbidden';
   if (/invalid|validation|schema|unrecognized/i.test(message)) return 'invalid';
-  if (/disconnect|not connected|not running|unavailable|timeout|ENGINE_NOT_READY/i.test(message))
+  if ((isRecord(error) && error.code === 'CLIENT_TIMEOUT') || /^(?:request timeout:|gateway request timed out)/i.test(message))
+    return 'timed-out';
+  if (isGatewayRequestOutcomeUnknown(error) || /disconnect|not connected|not running|unavailable|timeout|ENGINE_NOT_READY/i.test(message))
     return 'unavailable';
   return fallback;
 };
@@ -66,6 +69,8 @@ export class ExtensionMcpSettingsService {
       config?: unknown;
       sourceConfig?: unknown;
       hash?: string;
+      configRevisionHash?: string;
+      appliedConfigHash?: string;
     }>('config.get', {});
     if (
       snapshot.valid !== true ||
@@ -73,12 +78,18 @@ export class ExtensionMcpSettingsService {
       typeof snapshot.hash !== 'string' ||
       !snapshot.hash
     ) {
-      throw new Error('Native MCP configuration unavailable');
+      throw new Error('Could not read native MCP configuration');
     }
     const config = isRecord(snapshot.sourceConfig) ? snapshot.sourceConfig : snapshot.config;
     const mcp = isRecord(config.mcp) ? config.mcp : {};
     const configured = isRecord(mcp.servers) ? mcp.servers : {};
-    return { configured, revision: snapshot.hash };
+    return {
+      configured,
+      revision: snapshot.hash,
+      applied: typeof snapshot.configRevisionHash === 'string' &&
+        snapshot.configRevisionHash.length > 0 &&
+        snapshot.configRevisionHash === snapshot.appliedConfigHash,
+    };
   }
 
   async readSettings(id: unknown): Promise<ExtensionMcpSettingsResult> {
@@ -104,13 +115,12 @@ export class ExtensionMcpSettingsService {
         },
       };
     } catch (error) {
-      return { success: false, code: nativeErrorCode(error, 'unknown') };
+      return { success: false, code: nativeErrorCode(error, 'read-failed') };
     }
   }
 
   async setEnabled(
     input: unknown,
-    syncConfig: () => Promise<{ error?: string }>,
     onProgress?: (stage: PluginOperationStage) => void,
   ): Promise<ExtensionMcpMutationResult> {
     if (
@@ -122,7 +132,7 @@ export class ExtensionMcpSettingsService {
     ) {
       return { success: false, code: 'invalid' };
     }
-    let failure: ExtensionMcpMutationError = 'unknown';
+    let failure: ExtensionMcpMutationError = 'read-failed';
     try {
       onProgress?.(PluginOperationStage.VALIDATING);
       const snapshot = await this.snapshot();
@@ -137,35 +147,63 @@ export class ExtensionMcpSettingsService {
       if (current !== undefined && !isRecord(current)) {
         return { success: false, code: 'conflict' };
       }
-      if (server.enabled !== input.enabled) {
-        onProgress?.(PluginOperationStage.SAVING_CONFIGURATION);
-        await this.deps.request('config.patch', {
-          baseHash: snapshot.revision,
-          raw: JSON.stringify({
-            mcp: {
-              servers: {
-                [server.name]: input.enabled
-                  ? isRecord(current) && Object.keys(current).some(key => key !== 'enabled')
-                    ? { enabled: true }
-                    : null
-                  : { enabled: false },
-              },
-            },
-          }),
-        });
-      }
-      // Use the existing application/reload confirmation, including global config serialization.
-      // An uncertain native write is never replayed or compensated by an inverse write.
       failure = 'apply-failed';
-      onProgress?.(PluginOperationStage.APPLYING_CONFIGURATION);
-      const applied = await syncConfig();
-      if (applied.error) return { success: false, code: failure };
-      onProgress?.(PluginOperationStage.CONFIRMING);
-      const confirmed = await this.deps.listServers();
-      if (confirmed.find(entry => entry.id === input.id)?.enabled !== input.enabled) {
-        return { success: false, code: failure };
+      if (server.enabled === input.enabled) {
+        if (!snapshot.applied) return { success: false, code: failure };
+        // Discovery is separate from config.get, which can still serve a cached
+        // revision after an outside file edit. This checks the live source without writing.
+        const receipt = await this.deps.request<{ ok?: boolean; noop?: boolean }>('config.patch', {
+          baseHash: snapshot.revision, raw: '{}', response: 'summary',
+        });
+        return receipt?.ok === true && receipt.noop === true
+          ? { success: true, extensionServers: servers }
+          : { success: false, code: failure };
       }
-      return { success: true, extensionServers: confirmed };
+      const onlyEnable = input.enabled && (!current || Object.keys(current).every(key => key === 'enabled'));
+      const override = onlyEnable ? null : { enabled: input.enabled };
+      onProgress?.(PluginOperationStage.SAVING_CONFIGURATION);
+      // Native config.patch applies hot MCP changes before responding.
+      const replyFailure = await this.deps
+        .request<{ ok?: boolean }>('config.patch', {
+          baseHash: snapshot.revision,
+          raw: JSON.stringify({ mcp: { servers: { [server.name]: override } } }),
+          response: 'summary',
+        })
+        .then(
+          (saved): ExtensionMcpMutationError | undefined =>
+            saved?.ok === true ? undefined : 'invalid-response',
+          error => {
+            if (!isGatewayRequestOutcomeUnknown(error)) throw error;
+            return nativeErrorCode(error, 'unavailable');
+          },
+        );
+      onProgress?.(PluginOperationStage.CONFIRMING);
+      let code = replyFailure ?? failure;
+      try {
+        const applied = await this.snapshot();
+        const appliedOverride = Object.hasOwn(applied.configured, server.name)
+          ? applied.configured[server.name]
+          : undefined;
+        const matches = override === null
+          ? appliedOverride === undefined
+          : isRecord(appliedOverride) && appliedOverride.enabled === override.enabled;
+        if (matches) {
+          if (!applied.applied) {
+            return { success: false, code: 'saved-not-applied', mutationCompleted: true };
+          }
+          const confirmed = await this.deps.listServers();
+          if (confirmed.find(entry => entry.id === input.id)?.enabled === input.enabled) {
+            return { success: true, extensionServers: confirmed };
+          }
+        }
+      } catch {
+        code = replyFailure ?? 'read-failed';
+      }
+      return {
+        success: false,
+        code,
+        ...(replyFailure ? { operationUnconfirmed: true as const } : { mutationCompleted: true as const }),
+      };
     } catch (error) {
       return { success: false, code: nativeErrorCode(error, failure) };
     }

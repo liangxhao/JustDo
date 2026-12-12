@@ -4,6 +4,7 @@ import type { PluginOperationFeedback } from './pluginOperation';
 export const McpTransferIpc = {
   PreviewImport: 'mcp:transfer:previewImport',
   CommitImport: 'mcp:transfer:commitImport',
+  ReadImportResult: 'mcp:transfer:readImportResult',
   ListExport: 'mcp:transfer:listExport',
   PreviewExport: 'mcp:transfer:previewExport',
   SaveExport: 'mcp:transfer:saveExport',
@@ -22,6 +23,10 @@ export type McpTransferError =
   | 'expired'
   | 'conflict'
   | 'unavailable'
+  | 'import-connection-lost'
+  | 'import-store-write-failed'
+  | 'import-store-read-failed'
+  | 'import-config-restore-failed'
   | 'apply-failed'
   | 'write-failed'
   | 'forbidden';
@@ -76,6 +81,17 @@ export interface McpImportCommitReceipt {
   skipped: number;
   servers?: McpServerConfig[];
   refreshWarning?: true;
+  configurationSyncFailed?: true;
+}
+
+export interface McpImportResultQuery {
+  token: string;
+  requestId: string;
+}
+
+export interface McpImportResultRead {
+  result?: McpTransferResult<McpImportCommitReceipt>;
+  servers?: McpServerConfig[];
 }
 
 export interface McpExportRow {

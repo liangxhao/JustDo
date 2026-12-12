@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { hookService } from '@/features/plugins/hooks/hookService';
 import PluginOperationFeedback from '@/features/plugins/shared/PluginOperationFeedback';
+import { pluginsTranslations } from '@/services/i18n/pluginsTranslations';
 
 import type { HookEntry } from './hook';
 import HookManager from './HookManager';
@@ -31,7 +32,8 @@ vi.mock('@/features/plugins/hooks/hookService', () => ({
 
 vi.mock('@/services/i18n', () => ({
   i18nService: {
-    t: (key: string) => (key === 'hookDeleteSuccess' ? 'Hook "{name}" deleted' : key),
+    t: (key: string) => key === 'hookDeleteSuccess' || key === 'hookImportSuccess'
+      ? pluginsTranslations.en[key] : key,
     getLanguage: () => 'en',
   },
 }));
@@ -65,6 +67,22 @@ test('loads hooks without a floating status card or a premature empty state', as
 
   await act(async () => finish({ success: true, hooks: [] }));
   expect(screen.getByText('noHooksAvailable')).toBeTruthy();
+});
+
+test('shows a Hook inventory failure in a dismissible corner card', async () => {
+  vi.mocked(hookService.loadHooks).mockResolvedValueOnce({
+    success: false,
+    error: 'Hook directory could not be read',
+  });
+  render(<HookManager />);
+
+  const card = await screen.findByRole('group', { name: 'hookLoadFailed' });
+  expect(card.closest('.fixed.bottom-4.right-4')).toBeTruthy();
+  expect(within(card).getByText('Hook directory could not be read')).toBeTruthy();
+  expect(screen.queryByText('noHooksAvailable')).toBeNull();
+  fireEvent.click(within(card).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
+  expect(screen.queryByRole('group', { name: 'hookLoadFailed' })).toBeNull();
+  expect(screen.queryByText('noHooksAvailable')).toBeNull();
 });
 
 test('reloads provider Hooks on an extension change and ignores an older failed list', async () => {
@@ -106,6 +124,22 @@ test('reloads provider Hooks on an extension change and ignores an older failed 
   expect(screen.getByText('Provider Hook')).toBeTruthy();
   expect(screen.queryByText('Old read failed')).toBeNull();
   expect(hookService.loadHooks).toHaveBeenLastCalledWith({ force: true });
+});
+
+test('reloads a previously unavailable Hook inventory when the Gateway reconnects', async () => {
+  const onChanged = vi.fn<(listener: () => void) => () => void>(() => vi.fn());
+  Object.defineProperty(window.electron, 'appPlugins', { value: { onChanged } });
+  vi.mocked(hookService.isGatewayOffline).mockReturnValueOnce(true).mockReturnValueOnce(true);
+  vi.mocked(hookService.loadHooks).mockResolvedValueOnce({
+    success: false, gatewayOffline: true, error: 'Gateway not connected',
+  });
+  render(<HookManager />);
+  await screen.findByText('gatewayOfflineHooksUnavailable');
+
+  await act(async () => onChanged.mock.calls[0][0]());
+
+  expect(hookService.loadHooks).toHaveBeenLastCalledWith({ force: true });
+  expect(screen.queryByText('gatewayOfflineHooksUnavailable')).toBeNull();
 });
 
 test('keeps Hooks local without exposing an unsupported marketplace', async () => {
@@ -165,7 +199,7 @@ test('confirms custom Hook deletion and removes its row without an unavailable w
   fireEvent.click(screen.getByRole('button', { name: 'deleteHook' }));
   fireEvent.click(screen.getByRole('button', { name: 'delete' }));
 
-  await screen.findByText('Hook "custom-hook" deleted');
+  await screen.findByText(pluginsTranslations.en.hookDeleteSuccess.replace('{name}', 'custom-hook'));
   expect(screen.queryByText('custom-hook')).toBeNull();
   expect(screen.queryByText('hookDeleteFailed')).toBeNull();
   expect(screen.queryByText(/unavailable/i)).toBeNull();
@@ -223,23 +257,18 @@ const customHook: HookEntry = {
   ...getHookManagement({ source: 'openclaw-managed' }),
 };
 
-test('keeps Hook operation notices outside the card after changing enabled state', async () => {
+test('updates the Hook switch after a hot-applied change', async () => {
   const disabled = { ...customHook, enabled: false };
   vi.mocked(hookService.loadHooks).mockResolvedValue({ success: true, hooks: [customHook] });
   vi.mocked(hookService.getHooks).mockReturnValue([disabled]);
   vi.mocked(hookService.setHookEnabled).mockResolvedValueOnce({
     success: true,
     hooks: [disabled],
-    restartRequired: true,
   });
   render(<HookManager />);
   fireEvent.click(await screen.findByRole('switch', { name: 'disableHook' }));
-  expect((await screen.findByText('hookRestartRequired')).closest('article')).toBeNull();
-  const card = screen.getByRole('article');
-  expect(within(card).queryByRole('status')).toBeNull();
-  expect(
-    within(card).getByRole('switch', { name: 'enableHook' }).getAttribute('aria-checked'),
-  ).toBe('false');
+  expect((await screen.findByRole('switch', { name: 'enableHook' })).getAttribute('aria-checked')).toBe('false');
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 test('a read consumed during a switch cannot restore the old Hook state or leave loading active', async () => {
@@ -396,6 +425,26 @@ test('cancelling the Hook picker leaves the in-flight provider refresh eligible'
   expect(hookService.loadHooks).toHaveBeenCalledTimes(2);
   expect(hookService.importHook).not.toHaveBeenCalled();
   expect(isInventoryLoading()).toBe(false);
+});
+
+test('a later full Hook inventory clears an earlier batch read failure and shows the import result', async () => {
+  const installed = [{ ...customHook, id: 'first' }, { ...customHook, id: 'second' }];
+  vi.mocked(hookService.loadHooks).mockResolvedValueOnce({ success: false, error: 'Inventory unavailable' });
+  vi.mocked(hookService.getHooks).mockReturnValue(installed);
+  vi.mocked(hookService.importHook)
+    .mockResolvedValueOnce({ success: true, hookId: 'first', refreshWarning: true })
+    .mockResolvedValueOnce({ success: true, hookId: 'second', hooks: installed });
+  window.electron.dialog = {
+    selectFolders: vi.fn().mockResolvedValue({ success: true, paths: ['C:/hooks/first', 'C:/hooks/second'] }),
+  } as unknown as typeof window.electron.dialog;
+  render(<><HookManager /><PluginOperationFeedback /></>);
+  await screen.findByRole('group', { name: 'hookLoadFailed' });
+  fireEvent.click(screen.getByRole('button', { name: 'importHook' }));
+  fireEvent.click(screen.getByRole('button', { name: /selectHookFolders selectHookFoldersDescription/ }));
+
+  expect(await screen.findByText('Hook first, second imported')).toBeTruthy();
+  expect(screen.queryByRole('group', { name: 'hookLoadFailed' })).toBeNull();
+  expect(screen.queryByText('pluginOperationCompletedRefreshWarning')).toBeNull();
 });
 
 test.each(['toggle', 'delete'] as const)(

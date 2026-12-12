@@ -13,6 +13,7 @@ import { enqueueAppConfigUpdate } from '../../data/appConfigUpdateQueue';
 import { EnginePreparationPendingCode, EnginePreparationPendingError } from '../../engine/enginePreparationError';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { OpenClawExtensionImportService } from '../../plugins/extensions';
+import type { ExtensionFileLockRecovery } from '../../plugins/extensions/extensionFileLocks';
 import { installExtensionPackage, removeExtensionPackage } from '../../plugins/extensions/extensionMutation';
 import {
   type ApplyExtensionPackageMutation,
@@ -51,6 +52,7 @@ function fixture(
   approveInstalledAppPackage?: (input: { nativePluginId: string; installPath: string }) => Promise<void>,
   withExtensionPackageMutation?: WithExtensionPackageMutation,
   syncNativeMcpData?: (isCurrent?: () => boolean) => Promise<boolean>,
+  fileLockRecovery?: ExtensionFileLockRecovery,
 ) {
   const sender = { isDestroyed: vi.fn(() => false), send: vi.fn() };
   const peer = { isDestroyed: vi.fn(() => false), send: vi.fn() };
@@ -96,6 +98,7 @@ function fixture(
   registerExtensionHandlers({
     extensionImportService: extensionService as unknown as OpenClawExtensionImportService,
     installationService: installation as unknown as PluginInstallationService,
+    fileLockRecovery,
     withExtensionPackageMutation: withExtensionPackageMutation ?? (operation => operation(apply)),
     approveInstalledAppPackage,
     syncNativeMcpData,
@@ -232,7 +235,7 @@ test.each(['before-toggle', 'after-plugin-write'] as const)(
     expect(result).toMatchObject({ success: false, error: expect.any(String) });
     // Loss after a committed write remains unconfirmed; neither notification
     // nor a subsequent renderer reload may fabricate a disabled/empty catalog.
-    expect(f.sender.send).not.toHaveBeenCalled();
+    expect(f.sender.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, { extensionId: 'agent-team' });
     expect(await handlers.get(ExtensionIpc.List)!(f.event)).toMatchObject({
       success: false,
       error: expect.any(String),
@@ -248,11 +251,11 @@ test.each(['before-toggle', 'after-plugin-write'] as const)(
     expect(f.manager.withStoppedGatewayForMutation).not.toHaveBeenCalled();
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
     expect(f.runCommand).not.toHaveBeenCalled();
-    expect(f.sender.send).not.toHaveBeenCalled();
+    expect(f.sender.send).toHaveBeenCalledOnce();
   },
 );
 
-test('publishes the actual disabled setting even if a saved toggle reports a restart failure', async () => {
+test('invalidates inventory without publishing an assumed setting after a restart failure', async () => {
   const f = fixture();
   const failure = { success: false, error: 'Saved, but restart failed' };
   f.service.setEnabled.mockResolvedValue(failure);
@@ -262,12 +265,30 @@ test('publishes the actual disabled setting even if a saved toggle reports a res
       enabled: false,
     }),
   ).toEqual({ ...failure, failedStage: 'queued' });
-  const expected = [ExtensionIpc.Changed, { extensionId: 'feature-plugin', enabled: false }];
+  const expected = [ExtensionIpc.Changed, { extensionId: 'feature-plugin' }];
   expect(f.sender.send).toHaveBeenCalledWith(...expected);
   expect(f.peer.send).toHaveBeenCalledWith(...expected);
 });
 
-test('reports native stages to the requester while publishing observed state to all windows', async () => {
+test('carries the saved setting receipt without synchronizing MCP or announcing runtime enablement', async () => {
+  const sync = vi.fn(async () => true);
+  const f = fixture(undefined, undefined, undefined, undefined, undefined, sync);
+  const receipt = {
+    success: false,
+    settingSaved: true as const,
+    failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
+    error: 'The setting was saved but the runtime did not apply it.',
+  };
+  f.service.setEnabled.mockResolvedValue(receipt);
+
+  await expect(handlers.get(ExtensionIpc.SetEnabled)!(f.event, {
+    extensionId: 'feature-plugin', enabled: true,
+  })).resolves.toEqual(receipt);
+  expect(sync).not.toHaveBeenCalled();
+  expect(f.peer.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, { extensionId: 'feature-plugin' });
+});
+
+test('reports native stages to the requester and publishes the receipt without reading the catalog', async () => {
   const f = fixture();
   f.service.setEnabled.mockImplementation(async (_id, _enabled, report) => {
     report('enabling');
@@ -275,6 +296,7 @@ test('reports native stages to the requester while publishing observed state to 
     return { success: true };
   });
 
+  f.service.listCatalog.mockImplementation(() => new Promise(() => undefined));
   await handlers.get(ExtensionIpc.SetEnabled)!(
     f.event,
     { extensionId: 'feature-plugin', enabled: true },
@@ -286,10 +308,12 @@ test('reports native stages to the requester while publishing observed state to 
     'queued',
     'enabling',
     'restarting_gateway',
-    'refreshing_inventory',
   ]);
   expect(events.every(call => call[1].requestId === 'extension-operation')).toBe(true);
-  expect(f.peer.send.mock.calls.every(call => call[0] === ExtensionIpc.Changed)).toBe(true);
+  expect(f.peer.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, {
+    extensionId: 'feature-plugin', enabled: true,
+  });
+  expect(f.service.listCatalog).not.toHaveBeenCalled();
 });
 
 test('rejects invalid progress context before starting an extension mutation', async () => {
@@ -307,7 +331,7 @@ test('rejects invalid progress context before starting an extension mutation', a
   expect(f.service.listCatalog).not.toHaveBeenCalled();
 });
 
-test('a rejected enable request publishes the observed setting instead of the requested value', async () => {
+test('a rejected enable request triggers a read without publishing the requested state', async () => {
   const f = fixture();
   f.service.setEnabled.mockResolvedValue({ success: false, error: 'Consent required' });
   await handlers.get(ExtensionIpc.SetEnabled)!(f.event, {
@@ -316,7 +340,6 @@ test('a rejected enable request publishes the observed setting instead of the re
   });
   expect(f.sender.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
     extensionId: 'feature-plugin',
-    enabled: false,
   });
 });
 
@@ -378,19 +401,18 @@ test.each([true, false])('preserves the toggle outcome when managed MCP data can
     success: false, operationUnconfirmed: true, error: 'The toggle acknowledgement was unavailable.',
   });
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
-    extensionId: 'feature-plugin', enabled: false,
+    extensionId: 'feature-plugin',
+    ...(confirmed ? { enabled: true } : {}),
   });
 });
 
 test('uninstalling a plugin clears its menu entries in every open window', async () => {
   const f = fixture();
   f.service.delete.mockResolvedValue({ success: true });
-  f.service.listCatalog.mockResolvedValue([]);
   await handlers.get(ExtensionIpc.Delete)!(f.event, { extensionId: 'feature-plugin' });
-  expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
-    extensionId: 'feature-plugin',
-    enabled: false,
-  });
+  const removed = { extensionId: 'feature-plugin', enabled: false };
+  expect(f.sender.send).toHaveBeenCalledWith(ExtensionIpc.Changed, removed);
+  expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, removed);
 });
 
 test.each([true, false])(
@@ -444,7 +466,7 @@ test.each([true, false])(
   },
 );
 
-test.each(['not confirmed', 'new mutation before cleanup', 'new mutation during publication'])(
+test.each(['not confirmed', 'new mutation before cleanup'])(
   'does not publish a stale removal confirmation after %s',
   async interruption => {
     let current = true;
@@ -458,28 +480,20 @@ test.each(['not confirmed', 'new mutation before cleanup', 'new mutation during 
       options.onRemovalUnconfirmed(confirm, () => current);
       return { success: false, operationUnconfirmed: true };
     });
-    if (interruption === 'new mutation during publication') {
-      f.service.listCatalog.mockResolvedValueOnce([]).mockImplementationOnce(async () => {
-        current = false;
-        return [];
-      });
-    }
-
     await handlers.get(ExtensionIpc.Delete)!(
       f.event, { extensionId: 'feature-plugin' }, { requestId: 'pending-removal' },
     );
 
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect(f.sender.send.mock.calls.some(([channel]) => channel === ExtensionIpc.RemovalConfirmed)).toBe(false);
-    expect(f.forgetMarketplace).toHaveBeenCalledTimes(interruption === 'new mutation during publication' ? 1 : 0);
-    if (interruption !== 'new mutation during publication') expect(sync).not.toHaveBeenCalled();
+    expect(f.forgetMarketplace).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
     expect(f.service.delete).toHaveBeenCalledOnce();
   },
 );
 
-test('retries a failed confirmed-removal publication before announcing success', async () => {
+test('publishes a confirmed removal even when the full catalog cannot be read', async () => {
   vi.useFakeTimers();
-  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   let resolveConfirmation!: (confirmed: boolean) => void;
   const confirmation = new Promise<boolean>(resolve => { resolveConfirmation = resolve; });
   const confirm = vi.fn(() => confirmation);
@@ -493,20 +507,12 @@ test('retries a failed confirmed-removal publication before announcing success',
   );
   f.sender.send.mockClear();
   f.peer.send.mockClear();
-  f.service.listCatalog
-    .mockRejectedValueOnce(new Error('Inventory temporarily unavailable'))
-    .mockResolvedValue([]);
+  f.service.listCatalog.mockRejectedValue(new Error('Inventory temporarily unavailable'));
 
   resolveConfirmation(true);
   await vi.advanceTimersByTimeAsync(0);
 
   expect(f.forgetMarketplace).toHaveBeenCalledExactlyOnceWith(PluginKind.EXTENSION, 'feature-plugin');
-  expect(f.peer.send).not.toHaveBeenCalled();
-  expect(f.sender.send).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(999);
-  expect(f.sender.send).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-
   expect(f.peer.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, {
     extensionId: 'feature-plugin', enabled: false,
   });
@@ -515,45 +521,8 @@ test('retries a failed confirmed-removal publication before announcing success',
   });
   expect(confirm).toHaveBeenCalledOnce();
   expect(f.service.delete).toHaveBeenCalledOnce();
-  expect(f.forgetMarketplace).toHaveBeenCalledOnce();
+  expect(f.service.listCatalog).not.toHaveBeenCalled();
 });
-
-test.each(['deadline elapsed', 'new mutation'])(
-  'stops confirmed-removal publication retries after %s',
-  async interruption => {
-    vi.useFakeTimers();
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    let current = true;
-    let resolveConfirmation!: (confirmed: boolean) => void;
-    const confirmation = new Promise<boolean>(resolve => { resolveConfirmation = resolve; });
-    const confirm = vi.fn(() => confirmation);
-    const f = fixture();
-    f.service.delete.mockImplementation(async (_id, _report, _apply, options) => {
-      options.onRemovalUnconfirmed(confirm, () => current);
-      return { success: false, operationUnconfirmed: true };
-    });
-    await handlers.get(ExtensionIpc.Delete)!(
-      f.event, { extensionId: 'feature-plugin' }, { requestId: 'pending-removal' },
-    );
-    f.sender.send.mockClear();
-    f.peer.send.mockClear();
-    f.service.listCatalog.mockRejectedValue(new Error('Inventory temporarily unavailable'));
-    if (interruption === 'deadline elapsed') await vi.advanceTimersByTimeAsync(59_000);
-
-    resolveConfirmation(true);
-    await vi.advanceTimersByTimeAsync(0);
-    const readsAfterFirstPublication = f.service.listCatalog.mock.calls.length;
-    if (interruption === 'new mutation') current = false;
-    await vi.advanceTimersByTimeAsync(1000);
-    await vi.advanceTimersByTimeAsync(10_000);
-
-    expect(f.service.listCatalog).toHaveBeenCalledTimes(readsAfterFirstPublication);
-    expect(f.sender.send).not.toHaveBeenCalled();
-    expect(f.peer.send).not.toHaveBeenCalled();
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(f.service.delete).toHaveBeenCalledOnce();
-  },
-);
 
 test('installations notify consumers through the shared installer used by custom and marketplace installs', async () => {
   const f = fixture();
@@ -572,8 +541,8 @@ test('installations notify consumers through the shared installer used by custom
   });
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
     extensionId: 'feature-plugin',
-    enabled: true,
   });
+  expect(f.service.listCatalog).not.toHaveBeenCalled();
 });
 
 test('installs a local extension once inside the package mutation owner', async () => {
@@ -704,6 +673,27 @@ test('preserves an unknown local installation without repeating it', async () =>
   expect(f.forgetMarketplace).not.toHaveBeenCalled();
 });
 
+test('reports a past file-use failure when no lock action remains on a local import', async () => {
+  const fileLockTarget = { directory: 'C:/installed/feature-plugin', device: 1n, inode: 2n };
+  const recovery = {
+    recover: vi.fn(async () => ({ released: true })),
+    offer: vi.fn(),
+    terminate: vi.fn(),
+  };
+  const f = fixture(undefined, undefined, undefined, undefined, undefined, undefined, recovery);
+  f.installation.install.mockResolvedValue({ success: false, error: 'Native directory replacement failed', fileLockTarget });
+
+  const result = await handlers.get(ExtensionIpc.Import)!(f.event, { requestId: 'import', sourcePath: 'C:/source' });
+
+  expect(result).toMatchObject({
+    success: false,
+    error: `${t('extensionFileLockPreviousFailure')}\nNative directory replacement failed`,
+  });
+  expect(result).not.toHaveProperty('extensionFileLock');
+  expect(recovery.recover).toHaveBeenCalledExactlyOnceWith(f.event, fileLockTarget);
+  expect(f.installation.install).toHaveBeenCalledOnce();
+});
+
 test('approves only the committed app package inside the existing stopped-Gateway installation owner', async () => {
   const sequence: string[] = [];
   let packageMutationActive = false;
@@ -747,7 +737,6 @@ test('approves only the committed app package inside the existing stopped-Gatewa
   expect(onProgress.mock.calls.map(([progress]) => progress.stage)).toEqual([
     PluginOperationStage.VALIDATING,
     PluginOperationStage.PREPARING_RUNTIME,
-    PluginOperationStage.REFRESHING_INVENTORY,
   ]);
   expect(f.service.importPath).toHaveBeenCalledOnce();
   expect(f.service.listInstalled).not.toHaveBeenCalled();
@@ -897,21 +886,6 @@ test.each(['install', 'update'])(
   },
 );
 
-test('failed catalog reads preserve the mutation result and do not invent an enabled state', async () => {
-  const f = fixture();
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  f.service.setEnabled.mockResolvedValue({ success: true });
-  f.service.listCatalog.mockRejectedValue(new Error('unavailable'));
-  expect(
-    await handlers.get(ExtensionIpc.SetEnabled)!(f.event, {
-      extensionId: 'feature-plugin',
-      enabled: false,
-    }),
-  ).toEqual({ success: true, refreshWarning: true });
-  expect(f.sender.send).not.toHaveBeenCalled();
-  warn.mockRestore();
-});
-
 test('local import preserves committed failure evidence without exposing installation paths', async () => {
   const f = fixture();
   f.installation.install.mockResolvedValue({
@@ -944,7 +918,6 @@ test('a partially installed extension still invalidates attached capabilities wh
     extensionId: 'feature-plugin',
     error: 'restart failed',
   });
-  f.service.listCatalog.mockResolvedValue([{ id: 'feature-plugin', enabled: true }]);
   const installer = f.installation.registerInstaller.mock.calls[0][0];
 
   await expect(
@@ -955,7 +928,6 @@ test('a partially installed extension still invalidates attached capabilities wh
   ).resolves.toMatchObject({ success: false, pluginId: 'feature-plugin', error: 'restart failed' });
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
     extensionId: 'feature-plugin',
-    enabled: true,
   });
 });
 
@@ -1015,7 +987,7 @@ test('retains the native installation receipt when package recovery rejects afte
   expect(mutate).toHaveBeenCalledOnce();
   expect(f.service.importPath).toHaveBeenCalledOnce();
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
-    extensionId: 'feature-plugin/child', enabled: false,
+    extensionId: 'feature-plugin/child',
   });
 });
 
@@ -1074,6 +1046,31 @@ test('carries confirmed installation and pending recovery through both custom im
     requestId: 'completed-import', sourcePath: 'C:/source',
   })).toMatchObject({ mutationCompleted: true, runtimeRecoveryPending: true });
   expect(f.service.importPath).toHaveBeenCalledOnce();
+});
+
+test.each([false, true])('uninstall only resumes automatic cleanup once (retried: %s)', async retried => {
+  const target = { directory: 'C:/installed/feature-plugin', device: 1n, inode: 2n };
+  const finalTarget = retried ? { ...target } : target;
+  const offer = { processes: [{ pid: 120, name: 'node', path: 'C:/installed/feature-plugin/tool.js' }] };
+  const recovery = {
+    recover: vi.fn(async () => ({ released: retried, offer })),
+    offer: vi.fn(async () => offer),
+    terminate: vi.fn(),
+  };
+  const f = fixture(undefined, undefined, undefined, undefined, undefined, undefined, recovery);
+  f.service.delete.mockImplementationOnce(async (...args: Parameters<OpenClawExtensionImportService['delete']>) => {
+    expect(await args[3]?.releaseFileLocks?.(target)).toBe(retried);
+    return { success: false, error: 'Directory is in use.', fileLockTarget: finalTarget };
+  });
+
+  const result = await handlers.get(ExtensionIpc.Delete)!(f.event, { extensionId: 'feature-plugin' });
+
+  expect(result).toMatchObject({ success: false, extensionFileLock: offer });
+  expect(result).not.toHaveProperty('fileLockTarget');
+  expect(recovery.recover).toHaveBeenCalledExactlyOnceWith(f.event, target);
+  if (retried) expect(recovery.offer).toHaveBeenCalledExactlyOnceWith(f.event, finalTarget, false);
+  else expect(recovery.offer).not.toHaveBeenCalled();
+  expect(f.service.delete).toHaveBeenCalledOnce();
 });
 
 test('keeps a confirmed removal successful when only its recovery observation is pending', async () => {
@@ -1244,35 +1241,7 @@ test('exposes unconfirmed source ownership without exposing the temporary source
   expect(response).toHaveProperty('installSourceInUse', true);
 });
 
-test('serialized notifications prevent an older catalog response from arriving after a newer one', async () => {
-  const f = fixture();
-  let resolve!: (catalog: Array<{ id: string; enabled: boolean }>) => void;
-  f.service.setEnabled.mockResolvedValue({ success: true });
-  f.service.listCatalog
-    .mockImplementationOnce(
-      () =>
-        new Promise(done => {
-          resolve = done;
-        }),
-    )
-    .mockResolvedValueOnce([{ id: 'feature-plugin', enabled: true }]);
-  const first = handlers.get(ExtensionIpc.SetEnabled)!(f.event, {
-    extensionId: 'feature-plugin',
-    enabled: false,
-  });
-  await vi.waitFor(() => expect(f.service.listCatalog).toHaveBeenCalledOnce());
-  const second = handlers.get(ExtensionIpc.SetEnabled)!(f.event, {
-    extensionId: 'feature-plugin',
-    enabled: true,
-  });
-  expect(f.service.setEnabled).toHaveBeenCalledOnce();
-  expect(f.service.listCatalog).toHaveBeenCalledOnce();
-  resolve([{ id: 'feature-plugin', enabled: false }]);
-  await Promise.all([first, second]);
-  expect(f.peer.send.mock.calls.map(call => call[1].enabled)).toEqual([false, true]);
-});
-
-test('successful mutations still publish the catalog state and skip destroyed web contents', async () => {
+test('publishes the confirmed setting and skips destroyed web contents', async () => {
   const f = fixture();
   f.service.setEnabled.mockResolvedValue({ success: true });
   f.sender.isDestroyed.mockReturnValue(true);
@@ -1283,11 +1252,11 @@ test('successful mutations still publish the catalog state and skip destroyed we
   expect(f.sender.send).not.toHaveBeenCalled();
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
     extensionId: 'feature-plugin',
-    enabled: false,
+    enabled: true,
   });
 });
 
-test('a thrown mutation error still refreshes persisted state without losing the original error', async () => {
+test('a thrown mutation error still invalidates the inventory and retains the original error', async () => {
   const f = fixture();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   f.service.setEnabled.mockRejectedValue(new Error('Restart failed'));
@@ -1299,7 +1268,6 @@ test('a thrown mutation error still refreshes persisted state without losing the
   ).toEqual({ success: false, error: 'Restart failed', failedStage: 'queued' });
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
     extensionId: 'feature-plugin',
-    enabled: false,
   });
 });
 
@@ -1416,7 +1384,7 @@ test.each([true, false])('preserves a confirmed toggle when lifecycle completion
   expect(f.service.setEnabled).toHaveBeenCalledOnce();
   expect(mutate).toHaveBeenCalledOnce();
   expect(f.peer.send).toHaveBeenCalledWith(ExtensionIpc.Changed, {
-    extensionId: 'feature-plugin', enabled: false,
+    extensionId: 'feature-plugin', enabled,
   });
 });
 

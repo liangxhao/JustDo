@@ -1,10 +1,11 @@
 import fs from 'fs';
 import JSON5 from 'json5';
+import path from 'path';
 
 import { getExtensionManagement, PluginHubScope } from '../../../shared/plugins/management';
 import type { ExtensionProvidedMcpServer } from '../../../shared/plugins/mcp';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
-import type { NativeMcpDataBinding, PackageStdioMcpServer } from '../data/nativeMcpData';
+import type { NativeMcpDataBinding, NativeMcpDataDeclaration, PackageStdioMcpServer } from '../data/nativeMcpData';
 import { type ExtensionMcpCommandRunner, runExtensionMcpOperation } from './extensionMcpRuntime';
 
 type PluginInspectEntry = {
@@ -119,6 +120,7 @@ export type NativeConfigSourceRevision = {
 
 export type NativeMcpDataDiscovery = {
   bindings: readonly NativeMcpDataBinding[];
+  declarations?: readonly NativeMcpDataDeclaration[];
   coldStorageDefaultSource?: NativeConfigSourceRevision;
 };
 
@@ -127,6 +129,33 @@ export const discoverNativeMcpDataBindings = (
   purpose?: 'config-sync',
 ): Promise<NativeMcpDataDiscovery> =>
   runExtensionMcpOperation(manager, purpose === 'config-sync' ? 'config-sync-data' : 'data');
+
+/** A single explicit native entry is resolved before OpenClaw tries bundle discovery. */
+export const isNativePackageWithoutMcp = (
+  stateDirectory: string,
+  installPath: string,
+  pluginIds: readonly string[],
+): boolean => {
+  if (pluginIds.length !== 1) return false;
+  try {
+    const root = fs.realpathSync(path.join(stateDirectory, 'extensions'));
+    const directory = fs.realpathSync(installPath);
+    if (path.relative(root, path.dirname(directory)) !== '' || !fs.lstatSync(installPath).isDirectory())
+      return false;
+    const packagePath = path.join(directory, 'package.json');
+    const manifestPath = path.join(directory, 'openclaw.plugin.json');
+    if (!fs.lstatSync(packagePath).isFile() || !fs.lstatSync(manifestPath).isFile()) return false;
+    const pkg: unknown = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    const manifest: unknown = JSON5.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const entries = isRecord(pkg) && isRecord(pkg.openclaw) ? pkg.openclaw.extensions : undefined;
+    return Array.isArray(entries) && entries.length === 1 &&
+      typeof entries[0] === 'string' && Boolean(entries[0].trim()) &&
+      isRecord(manifest) && manifest.id === pluginIds[0] && isRecord(manifest.configSchema) &&
+      !Object.hasOwn(manifest, 'mcpServers');
+  } catch {
+    return false;
+  }
+};
 
 export const discoverPackageStdioMcpServers = (
   manager: OpenClawEngineManager,
@@ -139,7 +168,7 @@ export const readNativeMcpServerNames = (configPath: string, strict = false): Re
   let config: unknown;
   try {
     const content = fs.readFileSync(configPath, 'utf8');
-    config = strict ? JSON.parse(content) : JSON5.parse(content);
+    config = JSON5.parse(content);
   } catch (error) {
     if (strict && (error as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
     // Preserve the existing configuration recovery path for syntactically damaged files.

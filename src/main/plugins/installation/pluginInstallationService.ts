@@ -28,7 +28,8 @@ export class PluginInstallationService {
       };
     }
     const result = await installer.install(request);
-    if (result.success || request.origin !== PluginInstallOrigin.MARKETPLACE) return result;
+    if (request.origin !== PluginInstallOrigin.MARKETPLACE ||
+        (result.success && (!result.refreshWarning || !result.error))) return result;
     const sourcePath = 'sourcePath' in request.payload ? request.payload.sourcePath : undefined;
     return {
       ...result,

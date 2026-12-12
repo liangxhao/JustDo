@@ -110,6 +110,7 @@ export class OpenClawSkillService {
     skillKey: string,
     enabled: boolean,
     identity?: Pick<GatewaySkillEntry, 'source' | 'baseDir'>,
+    timeoutMs = SKILL_STATE_CONFIRM_TIMEOUT_MS,
   ): Promise<GatewaySkillStatus> {
     // skills.update acknowledges the saved entry before the asynchronous native
     // config publication. Only a matching status proves the switch has applied.
@@ -124,14 +125,14 @@ export class OpenClawSkillService {
         );
         return Boolean(entry && isGatewaySkillEnabled(entry) === enabled);
       },
-      SKILL_STATE_CONFIRM_TIMEOUT_MS,
+      timeoutMs,
     );
   }
 
   async waitForInstalledStatus(installPath: string): Promise<GatewaySkillStatus> {
     try {
-      // Windows directory polling can take 30 seconds. Read native discovery
-      // without restarting it or guessing a key from a local manifest.
+      // An existing directory may be an update. Refresh native discovery before
+      // accepting it so the previous version's cached entry cannot confirm it.
       return await OpenClawSkillService.waitForStatus(
         this,
         status =>
@@ -140,6 +141,7 @@ export class OpenClawSkillService {
               entry.source === 'openclaw-managed' && matchesSkillDirectory(entry, installPath),
           ),
         SKILL_DISCOVERY_CONFIRM_TIMEOUT_MS,
+        true,
       );
     } catch (cause) {
       throw new Error('Skill installed, but its native identity could not be confirmed.', {
@@ -152,20 +154,23 @@ export class OpenClawSkillService {
     service: Pick<OpenClawSkillService, 'getStatus'>,
     matches: (status: GatewaySkillStatus) => boolean,
     timeoutMs: number,
+    refreshBeforeConfirm = false,
   ): Promise<GatewaySkillStatus> {
     const deadline = Date.now() + timeoutMs;
     let interval = SKILL_STATE_CONFIRM_INTERVAL_MS;
     let lastError: unknown;
+    let refresh = refreshBeforeConfirm ? true as const : undefined;
     while (true) {
       const remainingBeforeRead = deadline - Date.now();
       if (remainingBeforeRead <= 0) throw new SkillStateConfirmationError(lastError);
-      const timeoutMs = Math.min(SKILL_STATE_READ_TIMEOUT_MS, remainingBeforeRead);
+      const timeoutMs = refresh ? remainingBeforeRead : Math.min(SKILL_STATE_READ_TIMEOUT_MS, remainingBeforeRead);
       const controller = new AbortController();
       let readTimeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const status = await Promise.race([
           service.getStatus(undefined, {
             connectedOnly: true,
+            refresh,
             timeoutMs,
             signal: controller.signal,
           }),
@@ -173,6 +178,7 @@ export class OpenClawSkillService {
             readTimeout = setTimeout(() => reject(new SkillStatusReadTimeoutError()), timeoutMs);
           }),
         ]);
+        refresh = undefined;
         lastError = undefined;
         if (matches(status)) return status;
       } catch (error) {

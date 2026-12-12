@@ -147,7 +147,7 @@ const createConfigurationFixture = (
     getAgents: () => agents,
     getExternalAgentSettings: () => externalSettings,
     getEmbeddingModelCategory,
-    getNativeMcpDataBindings: () => bindings,
+    getNativeMcpData: () => ({ bindings }),
   } as never);
   return { appConfig, configPath, stateDir, sync, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
 };

@@ -57,7 +57,11 @@ interface McpHandlerDependencies {
 }
 
 class McpMutationApplyError extends Error {
-  constructor(message: string, readonly rollbackIncomplete: boolean) {
+  constructor(
+    message: string,
+    readonly storageRestored: boolean,
+    readonly configurationRestored: boolean,
+  ) {
     super(message);
   }
 }
@@ -82,12 +86,13 @@ export const registerMcpHandlers = ({
   ): Promise<T> =>
     runConfigMutationExclusive(syncConfig => {
       const projectionNames = new Set(getStore().listServers().map(server => server.name));
-      return operation((_retiredNames, context, preservedNames) => {
+      return operation((_retiredNames, context) => {
         const currentNames = new Set(getStore().listServers().map(server => server.name));
         // A rollback must also retire names projected by the failed attempt.
         for (const name of currentNames) projectionNames.add(name);
         const retiredNames = [...projectionNames].filter(name => !currentNames.has(name));
-        if (preservedNames?.length) return syncConfig(retiredNames, context, preservedNames);
+        const nativeNames = [...getNativeMcpServerNames()].filter(name => !projectionNames.has(name));
+        if (nativeNames.length) return syncConfig(retiredNames, context, nativeNames);
         return context ? syncConfig(retiredNames, context) : syncConfig(retiredNames);
       });
     });
@@ -104,8 +109,11 @@ export const registerMcpHandlers = ({
     } catch (error) {
       report?.(PluginOperationStage.ROLLING_BACK);
       const rollbackErrors: string[] = [];
+      let storageRestored = false;
+      let configurationRestored = false;
       try {
         rollback();
+        storageRestored = true;
       } catch (rollbackError) {
         rollbackErrors.push(
           rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
@@ -114,6 +122,7 @@ export const registerMcpHandlers = ({
       try {
         const result = await synchronize();
         if (result.error) throw new Error(result.error);
+        configurationRestored = true;
       } catch (rollbackError) {
         rollbackErrors.push(
           rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
@@ -129,7 +138,8 @@ export const registerMcpHandlers = ({
             ? [`Rollback incomplete: ${rollbackErrors.join('; ')}`]
             : []),
         ].join(' '),
-        rollbackErrors.length > 0,
+        storageRestored,
+        configurationRestored,
       );
     }
   };
@@ -151,9 +161,8 @@ export const registerMcpHandlers = ({
     progress.report(PluginOperationStage.QUEUED);
     return runMcpMutationExclusive(syncConfig => {
       progress.report(PluginOperationStage.VALIDATING);
-      return operation(async (retiredNames, _context, preservedNames) => {
+      return operation(async retiredNames => {
         if (!rollingBack) progress.report(PluginOperationStage.APPLYING_CONFIGURATION);
-        if (preservedNames?.length) return syncConfig(retiredNames, context, preservedNames);
         return context ? syncConfig(retiredNames, context) : syncConfig(retiredNames);
       }, report);
     })
@@ -205,59 +214,71 @@ export const registerMcpHandlers = ({
       const extensionServers = await listExtensionServers();
       const storeNames = new Set(getStore().listServers().map(server => server.name));
       const nativeNames = getNativeMcpServerNames(true);
-      return {
-        occupied: new Set([...storeNames, ...nativeNames, ...extensionServers.map(server => server.name)]),
-        preserved: [...nativeNames].filter(name => !storeNames.has(name)),
-      };
+      return new Set([...storeNames, ...nativeNames, ...extensionServers.map(server => server.name)]);
     };
     registerMcpTransferHandlers({
       getMainWindow,
       service,
-      readNames: () => runConfigMutationExclusive(async () => (await readNames()).occupied),
+      readNames: () => runConfigMutationExclusive(readNames),
       readServers: () => runConfigMutationExclusive(async () => getStore().listServers()),
       commit: (event, owner, input, context) => runMcpMutationWithProgress<McpTransferResult<McpImportCommitReceipt>>(
         event,
         context,
         PluginOperationAction.INSTALL,
         async (syncConfig, report) => {
-          let preservedNames: readonly string[] = [];
-          const plan = await service.planImport(owner, input, async () => {
-            const names = await readNames();
-            preservedNames = names.preserved;
-            return names.occupied;
-          });
+          const plan = await service.planImport(owner, input, readNames);
           if (plan.success === false) return plan;
           const store = getStore();
+          let ids: string[];
+          report(PluginOperationStage.SAVING_CONFIGURATION);
           try {
-            report(PluginOperationStage.SAVING_CONFIGURATION);
-            const ids = store.createDisabledServers(plan.value.servers.map(server => server.config));
-            await syncMcpMutation(
-              (retired, syncContext) => syncConfig(retired, syncContext, preservedNames),
-              () => store.deleteServers(ids),
-              report,
-            );
+            ids = store.createDisabledServers(plan.value.servers.map(server => server.config));
+          } catch {
+            return { success: false, code: 'import-store-write-failed' };
+          }
+          const imported = plan.value.servers.map((server, index) => ({
+            id: ids[index],
+            name: server.config.name,
+            missingCredentials: server.missingCredentials,
+          }));
+          const saved = (
+            rows = imported,
+            configurationSyncFailed?: true,
+          ): McpTransferResult<McpImportCommitReceipt> => {
             report(PluginOperationStage.REFRESHING_INVENTORY);
             return {
               success: true,
               value: {
-                imported: plan.value.servers.map((server, index) => ({
-                  id: ids[index],
-                  name: server.config.name,
-                  missingCredentials: server.missingCredentials,
-                })),
-                skipped: plan.value.skipped,
+                imported: rows,
+                skipped: plan.value.skipped + imported.length - rows.length,
+                ...(configurationSyncFailed ? { configurationSyncFailed } : {}),
                 ...refreshServersAfterMutation(),
               },
             };
+          };
+          try {
+            await syncMcpMutation(
+              syncConfig,
+              () => store.deleteServers(ids),
+              report,
+            );
           } catch (error) {
+            if (!(error instanceof McpMutationApplyError)) throw error;
+            if (!error.storageRestored) {
+              let remaining: typeof imported;
+              try {
+                remaining = imported.filter(item => store.getServer(item.id));
+              } catch {
+                return { success: false, code: 'import-store-read-failed' };
+              }
+              if (remaining.length) return saved(remaining, true);
+            }
             return {
               success: false,
-              code: 'apply-failed',
-              ...(error instanceof McpMutationApplyError && error.rollbackIncomplete
-                ? { operationUnconfirmed: true }
-                : {}),
+              code: error.configurationRestored ? 'apply-failed' : 'import-config-restore-failed',
             };
           }
+          return saved();
         },
       ),
     });
@@ -421,17 +442,20 @@ export const registerMcpHandlers = ({
 
   ipcMain.handle(
     ExtensionMcpIpc.SetEnabled,
-    (event, input: unknown, context?: PluginOperationContext) =>
-      runMcpMutationWithProgress(
+    (event, input: unknown, context?: PluginOperationContext) => {
+      const progress = createPluginOperationReporter(
         event,
         context,
+        PluginKind.MCP,
         (input as { enabled?: unknown } | null)?.enabled === true
           ? PluginOperationAction.ENABLE
           : PluginOperationAction.DISABLE,
-        (syncConfig, report) => {
-          return extensionSettings.setEnabled(input, syncConfig, report);
-        },
-      ),
+      );
+      progress.report(PluginOperationStage.QUEUED);
+      return runConfigMutationExclusive(() => extensionSettings.setEnabled(input, progress.report))
+        .then(progress.result)
+        .finally(progress.finish);
+    },
   );
   ipcMain.handle(ExtensionMcpIpc.ReadSettings, (_event, id: unknown) =>
     runConfigMutationExclusive(() => extensionSettings.readSettings(id)),

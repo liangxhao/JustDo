@@ -618,7 +618,8 @@ test('diagnoses an explicit native update rejection after dispatch and keeps its
   expect(result.error).toContain('explorer (PID 12996)');
   expect(result.installationCommitted).not.toBe(true);
   expect(result.installSourceInUse).not.toBe(true);
-  expect(findLockingProcesses).toHaveBeenCalledExactlyOnceWith(f.installed);
+  expect(result.fileLockTarget).toBeUndefined();
+  expect(findLockingProcesses).toHaveBeenCalledExactlyOnceWith(f.installed, { includeProcessIdentity: true });
   expect(fs.readFileSync(path.join(f.installed, 'openclaw.plugin.json'), 'utf8')).toBe(oldManifest);
   expect(fs.readFileSync(path.join(backupPath, 'openclaw.plugin.json'), 'utf8')).toBe(oldManifest);
   expect(fs.readFileSync(f.configPath, 'utf8')).toBe(originalConfig);
@@ -671,21 +672,26 @@ test('retains both ends of a long native update failure while redacting credenti
     expect(output).not.toContain('\u001b[31m');
   }
   expect(errorLog).toHaveBeenCalledOnce();
-  expect(findLockingProcesses).toHaveBeenCalledExactlyOnceWith(f.installed);
+  expect(findLockingProcesses).toHaveBeenCalledExactlyOnceWith(f.installed, { includeProcessIdentity: true });
   expect(f.connectedRequest).toHaveBeenCalledOnce();
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
 });
 
-test('redacts a JSON-encoded native credential before diagnostics and preserves its directory', async () => {
-  const findLockingProcesses = vi.fn(async () => ({
-    available: true, processes: [{ name: 'explorer', pid: 12996 }],
-  }));
+test.each([false, true])('redacts credentials and pins the directory before the update diagnostic (directory replaced: %s)', async replaceDirectory => {
+  const findLockingProcesses = vi.fn(async () => {
+    if (replaceDirectory) {
+      fs.renameSync(f.installed, `${f.installed}-original`);
+      fs.mkdirSync(f.installed);
+    }
+    return { available: true, processes: [{ name: 'explorer', pid: 12996 }] };
+  });
   const f = routedFixture({
     directoryOperations: new ManagedDirectoryOperationCoordinator({ findLockingProcesses }),
   });
   fs.mkdirSync(f.installed, { recursive: true });
   fs.writeFileSync(path.join(f.installed, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
+  const original = fs.lstatSync(f.installed, { bigint: true });
   const message = `EPERM: ${JSON.stringify({
     message: String.raw`--token "C:\fixture-private\私密 credential-tail\secret"`,
     directory: f.installed,
@@ -701,12 +707,21 @@ test('redacts a JSON-encoded native credential before diagnostics and preserves 
   expect(result).toMatchObject({ success: false, failedStage: 'installing' });
   expect(result.error).toContain('EPERM:');
   expect(result.error).toContain(JSON.stringify(f.installed));
-  expect(result.error).toContain('explorer (PID 12996)');
+  if (process.platform === 'win32') {
+    expect(result.error).not.toContain('explorer (PID 12996)');
+    expect(result.fileLockTarget).toMatchObject({
+      directory: f.installed,
+      device: original.dev,
+      inode: original.ino,
+      processes: [{ name: 'explorer', pid: 12996 }],
+    });
+    if (replaceDirectory) expect(fs.lstatSync(f.installed, { bigint: true }).ino).not.toBe(original.ino);
+  }
   for (const text of [result.error!, errorLog.mock.calls.flat().join('\n')]) {
     expect(text).not.toContain('fixture-private');
     expect(text).not.toContain('credential-tail');
   }
-  expect(findLockingProcesses).toHaveBeenCalledExactlyOnceWith(f.installed);
+  expect(findLockingProcesses).toHaveBeenCalledExactlyOnceWith(f.installed, { includeProcessIdentity: true });
   expect(f.connectedRequest).toHaveBeenCalledOnce();
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
@@ -741,9 +756,10 @@ test('keeps a lost update reply unknown when its transport message includes file
 
   expect(result).toMatchObject({
     success: false, installSourceInUse: true,
-    error: 'Native update response lost while reporting EPERM rename',
+    error: t('extensionGatewayResponseTimedOut'),
   });
   expect(result.installationCommitted).not.toBe(true);
+  expect(result.fileLockTarget).toBeUndefined();
   expect(findLockingProcesses).not.toHaveBeenCalled();
   expect(restoreNativeMcpData).not.toHaveBeenCalled();
   expect(f.connectedRequest).toHaveBeenCalledOnce();
@@ -1156,7 +1172,7 @@ test.each([
   expect(f.runCommand).not.toHaveBeenCalled();
 });
 
-test('preserves a committed install and unknown activation while honoring its required restart once', async () => {
+test('checks a missing activation receipt and still honors the installed package restart once', async () => {
   const f = routedFixture({ restartRequired: true, marketplaceDisabled: true, activationUnknown: true });
   const result = await f.service.importPath(f.source, undefined, {
     enableOnFirstInstall: true,
@@ -1164,10 +1180,10 @@ test('preserves a committed install and unknown activation while honoring its re
   });
   expect(result).toMatchObject({
     success: false, installationCommitted: true, operationUnconfirmed: true,
-    operationFailedStage: PluginOperationStage.ENABLING,
+    operationFailedStage: PluginOperationStage.CONFIRMING,
   });
   expect(f.connectedRequest.mock.calls.map(([method]) => method))
-    .toEqual(['plugins.install', 'plugins.setEnabled']);
+    .toEqual(['plugins.install', 'plugins.setEnabled', 'plugins.list']);
   expect(f.restartGatewayAfterMutation).toHaveBeenCalledExactlyOnceWith('extension-import');
   expect(f.runCommand).not.toHaveBeenCalled();
 });

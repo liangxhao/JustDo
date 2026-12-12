@@ -214,7 +214,6 @@ export interface MarketplaceInstallResponse extends PluginOperationFeedback {
   /** Installation persisted; an unsuccessful response still requires inventory reconciliation. */
   installationCommitted?: true;
   pluginId?: string;
-  restartRequired?: boolean;
   failedStage?: import('./pluginOperation').PluginOperationStage;
   error?: string;
   errorCode?: MarketplaceErrorCode;

@@ -98,7 +98,7 @@ test.each([
     const declaration = { command: 'node', env: { PLUGIN_DATA: '${PLUGIN_DATA}' } };
     const nativePlugins = managed ? [
       { id: 'selected', mcpServers: { shared: declaration, disabled: declaration } },
-      { id: 'unselected', mcpServers: { shared: declaration } },
+      { id: 'unselected', mcpServers: { shared: declaration, inactive: declaration } },
     ] : [{ id: 'ordinary', mcpServers: { plain: { command: 'node' } } }];
     writeModule('manifest-registry-test', `export const loadPluginManifestRegistryCore = () => ({ plugins: ${JSON.stringify(nativePlugins)} });`);
     if (managed) writeModule('bundle-mcp-test', `export function loadEnabledBundleMcpConfig({ manifestRegistry }) {
@@ -112,6 +112,10 @@ test.each([
 
     expect(output).toBe(`JUSTDO_EXTENSION_MCP=${JSON.stringify({
       bindings: managed ? [{ pluginId: 'selected', servers: { shared: { command: 'node', args: ['resolved'] } } }] : [],
+      declarations: managed ? [
+        { pluginId: 'selected', names: ['shared', 'disabled'] },
+        { pluginId: 'unselected', names: ['inactive'] },
+      ] : [],
       coldStorageDefaultSource,
     })}`);
   } finally {

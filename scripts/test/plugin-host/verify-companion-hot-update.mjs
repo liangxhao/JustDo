@@ -101,7 +101,8 @@ try {
   fs.writeFileSync(configPath, JSON.stringify({ gateway: { mode: 'local', port, auth: { mode: 'token', token } },
     logging: { file: path.join(work, 'gateway.log') }, update: { checkOnStart: false, auto: { enabled: false } },
     discovery: { mdns: { mode: 'off' } }, models: { mode: 'replace', catalogRefresh: { enabled: false }, providers: {} },
-    agents: { entries: { main: {} }, defaults: { workspace: path.join(work, 'workspace'), skipBootstrap: true, heartbeat: { every: '0m' } } },
+    agents: { entries: { main: {} }, defaults: { workspace: path.join(work, 'workspace'), skipBootstrap: true } },
+    meta: { migrations: { skillWorkshopPlugin: true } },
     plugins: { slots: { memory: 'none' }, allow: [id], entries: { acpx: { enabled: false } } } }));
   const { buildOpenClawCompileCacheEnvironment, GATEWAY_READY_MESSAGE } = require(path.join(repo, 'src/main/openclaw/runtime/openclawGatewayBundleLauncher.cjs'));
   async function startGateway() {
@@ -112,13 +113,8 @@ try {
     for (const stream of [gateway.stdout, gateway.stderr]) stream.on('data', bytes => { output = (output + bytes).slice(-24000); });
     await wait(async () => { if (gateway.exitCode !== null) throw new Error('Gateway exited before ready');
       try { return (await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; } }, 'Gateway ready');
-    let GatewayClient;
-    for (const file of fs.readdirSync(path.join(runtime, 'dist')).filter(name => /^client-.*\.mjs$/.test(name))) {
-      const text = fs.readFileSync(path.join(runtime, 'dist', file), 'utf8');
-      const match = text.slice(text.lastIndexOf('\nexport {')).match(/\bGatewayClient(?: as (\w+))?\s*[,}]/);
-      if (match) { GatewayClient = (await import(pathToFileURL(path.join(runtime, 'dist', file)).href))[match[1] ?? 'GatewayClient']; break; }
-    }
-    client = new GatewayClient({ url: `ws://127.0.0.1:${port}`, token, env, clientName: 'gateway-client', mode: 'backend',
+    const { GatewayClient } = await import(pathToFileURL(path.join(runtime, 'dist/plugin-sdk/gateway-runtime.js')).href);
+    client = new GatewayClient({ url: `ws://127.0.0.1:${port}`, token, env, deviceIdentity: null, clientName: 'gateway-client', mode: 'backend',
       scopes: ['operator.admin'], onHelloOk: () => { hello++; }, onEvent: value => electron?.connected && electron.send({ kind: 'event', value }) });
     client.start(); await wait(() => hello === 1, 'authenticated connection', 30000); gateway.send(GATEWAY_READY_MESSAGE);
     for (const file of fs.readdirSync(path.join(runtime, 'dist')).filter(name => /^openclaw-state-db-cache-.*\.mjs$/.test(name))) {

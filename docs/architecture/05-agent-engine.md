@@ -333,7 +333,7 @@ Windows 下 Main 通过随运行时提供的 Koffi 调用 `K32GetPerformanceInfo
 | 输入框语言模型选择及默认值回滚                               | 原生会话选择与模型字段热更新；默认确认不占用发送准入队列，未确认不触发停止或重启                                                               |
 | 普通设置、模型目录、MCP、Hook、技能变更                      | 原生配置热更新；仅凭据值变化使用 `secrets.reload`；热更新未完成才请求原生协调重启                                                              |
 | 可选扩展启停                                                 | 原生插件运行时回执；技能变更按原生独立更新回执确认；仅原生要求或网络策略变化才重启                                                             |
-| 扩展安装、卸载及离线 CLI 回退                                | 优先使用原生运行时回执、`plugins.reload` / `plugins.refresh`；Windows 真实目录锁恢复仍保留暂停、停止、重试、恢复流程                           |
+| 扩展安装、卸载及离线 CLI 回退                                | 优先使用原生运行时回执、`plugins.reload` / `plugins.refresh`。Windows 文件锁独立清理，按原生回执处理可安全续做的卸载 |
 | 扩展普通配置或 SecretRef 凭据轮换                            | 优先配置 reload ACK；无环境变量变更时可刷新 native secrets 后定向 `plugins.reload`，只有原生不能热应用才重启；凭据刷新失败保留待刷新并报告错误 |
 | 非浏览器代理偏好切换                                         | 核对当前真实子进程的代理 URL/capability、CA、NO_PROXY 环境与活动本地代理一致后，使用动态上游，无需重启；未使用该路由时仍需完整重启刷新继承环境 |
 | 浏览器网页代理、链接打开偏好                                 | 只更新网页 session 或 UI 偏好，不重启 Gateway                                                                                                  |

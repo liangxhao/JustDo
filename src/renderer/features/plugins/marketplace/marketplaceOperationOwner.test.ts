@@ -79,10 +79,6 @@ test('dismisses confirmed success after three seconds without clearing the commi
   vi.useFakeTimers();
   const owner = getMarketplaceOperationOwner({}, PluginKind.SKILL);
   owner.update(() => ({ writer: { committed: true, version: '2', message: 'Installed' } }));
-  vi.advanceTimersByTime(5000);
-  expect(owner.snapshot().writer.message).toBe('Installed');
-
-  owner.reconcile(new Set(['writer']));
   vi.advanceTimersByTime(2999);
   expect(owner.snapshot().writer.message).toBe('Installed');
   vi.advanceTimersByTime(1);
@@ -90,7 +86,7 @@ test('dismisses confirmed success after three seconds without clearing the commi
   expect(owner.snapshot().writer).toMatchObject({ committed: true, version: '2' });
 });
 
-test('waits for inventory refresh to finish and keeps the dismissal timer across navigation', async () => {
+test('keeps the success dismissal timer across navigation and slow inventory refresh', async () => {
   vi.useFakeTimers();
   const owner = getMarketplaceOperationOwner({}, PluginKind.SKILL);
   let finish!: () => void;
@@ -103,23 +99,46 @@ test('waits for inventory refresh to finish and keeps the dismissal timer across
   owner.update(() => ({ writer: { committed: true, message: 'Installed' } }));
   owner.reconcile(new Set(['writer']));
   const refresh = owner.refresh('writer');
-  vi.advanceTimersByTime(5000);
+  detach();
+  vi.advanceTimersByTime(2999);
   expect(owner.snapshot().writer.message).toBe('Installed');
+  vi.advanceTimersByTime(1);
+  expect(owner.snapshot().writer.message).toBeUndefined();
 
   finish();
   await refresh;
-  detach();
-  vi.advanceTimersByTime(3000);
-  expect(owner.snapshot().writer.message).toBeUndefined();
-  owner.attachRefresh(async () => undefined);
+  const current = vi.fn(async () => undefined);
+  owner.attachRefresh(current);
+  expect(current).toHaveBeenCalledOnce();
   expect(owner.snapshot().writer.committed).toBe(true);
+});
+
+test('a late refresh failure belongs to its original marketplace operation', async () => {
+  const owner = getMarketplaceOperationOwner({}, PluginKind.SKILL);
+  const previous = Promise.withResolvers<void>();
+  const current = Promise.withResolvers<void>();
+  owner.attachRefresh(vi.fn()
+    .mockReturnValueOnce(previous.promise)
+    .mockReturnValueOnce(current.promise));
+
+  owner.begin('writer', 'Writer');
+  const earlierRefresh = owner.refresh('writer').catch(() => undefined);
+  const earlierInventory = owner.snapshotPendingInventory();
+  owner.begin('writer', 'Writer');
+  const nextRefresh = owner.refresh('writer').catch(() => undefined);
+  owner.completeInventoryRefresh(earlierInventory);
+  previous.reject(new Error('Earlier read failed'));
+  await earlierRefresh;
+  expect(owner.snapshot().writer.warning).toBeUndefined();
+
+  current.reject(new Error('New read failed'));
+  await nextRefresh;
+  expect(owner.snapshot().writer.warning).toBe('marketplaceRefreshAfterInstallFailed');
 });
 
 test.each([
   { busy: true },
-  { warning: 'Inventory refresh failed' },
   { failed: true },
-  { restartRequired: true },
 ])('retains actionable feedback beyond the success timeout: %o', extra => {
   vi.useFakeTimers();
   const owner = getMarketplaceOperationOwner({}, PluginKind.SKILL);

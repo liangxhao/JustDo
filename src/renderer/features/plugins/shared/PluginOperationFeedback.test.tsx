@@ -14,7 +14,7 @@ import {
   type PluginOperationProgress,
   PluginOperationStage,
 } from '@shared/plugins/pluginOperation';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -26,7 +26,7 @@ import {
 import { i18nService } from '@/services/i18n';
 import { pluginsTranslations } from '@/services/i18n/pluginsTranslations';
 
-import OperationResultModal, { OperationResultNotice } from './OperationResultModal';
+import { OperationResultNotice } from './OperationResultModal';
 import { pluginOperationRefreshAfterSuccess } from './pluginMutationFeedback';
 import PluginOperationFeedback from './PluginOperationFeedback';
 import { pluginOperationFailurePresentation } from './pluginOperationPresentation';
@@ -171,7 +171,7 @@ test.each(['zh', 'en'] as const)(
     operation.finish();
     const originalReceipt = owner.failureSnapshot()[0];
     render(<PluginOperationFeedback />);
-    const notice = screen.getByText(i18nService.t('pluginOperationFailureTitle.unconfirmed'))
+    const notice = screen.getByText(i18nService.t('pluginOperationLabel.remove'))
       .closest('.rounded-xl');
     expect(notice).toBeTruthy();
 
@@ -179,7 +179,6 @@ test.each(['zh', 'en'] as const)(
 
     expect(screen.getByText(i18nService.t('pluginOperationCompleted.remove')).closest('.rounded-xl'))
       .toBe(notice);
-    expect(screen.getByText(i18nService.t('extensionRemovalConfirmed'))).toBeTruthy();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(owner.failureSnapshot()).toEqual([{ ...originalReceipt, removalConfirmed: true }]);
     openReportDetails();
@@ -207,7 +206,7 @@ test('keeps a later-confirmed removal notice and its unresolved package recovery
   });
   operation.finish();
   render(<PluginOperationFeedback />);
-  const notice = screen.getByText('pluginOperationFailureTitle.unconfirmed').closest('.rounded-xl');
+  const notice = screen.getByText('pluginOperationLabel.remove').closest('.rounded-xl');
 
   act(() => notifyRemoval({ ...operation.context, extensionId: 'library-tool' }));
   act(() => vi.advanceTimersByTime(10_000));
@@ -223,33 +222,31 @@ test('keeps a later-confirmed removal notice and its unresolved package recovery
   expect(owner.failureSnapshot()).toEqual([]);
 });
 
-function showRemovalFailure(input: PluginOperationFailureInput) {
+function showRemovalFailure(input: PluginOperationFailureInput, title: string | RegExp) {
   const { owner } = setup();
   const operation = owner.start({ ...options, action: PluginOperationAction.REMOVE });
   operation.fail(input);
   operation.finish();
   render(<PluginOperationFeedback />);
-  return { dialog: screen.getByRole('alertdialog'), requestId: operation.context.requestId };
+  return { card: screen.getByRole('group', { name: title }), requestId: operation.context.requestId };
 }
 
 test('explains a confirmed removal separately from a failed engine restart and copies the reason and advice', async () => {
   useActualTranslations('zh');
   const reason = '原生卸载已完成。\n恢复引擎连接时本地服务退出。';
-  const { dialog, requestId } = showRemovalFailure({
+  const { card, requestId } = showRemovalFailure({
     message: reason,
     state: PluginOperationFailureState.REFRESH_FAILED,
     failedStage: PluginOperationStage.RESTARTING_GATEWAY,
-  });
-  expect(screen.getByRole('alertdialog', { name: '插件已卸载，运行环境恢复失败' })).toBe(dialog);
+  }, '插件已卸载，运行环境恢复失败');
   expect(screen.getByText(reason, { normalizer: value => value })).toBeTruthy();
   const guidance = screen.getByRole('heading', { name: '接下来可以做什么' }).nextElementSibling!
     .textContent!;
-  expect(guidance).toContain('无需再次卸载');
   expect(guidance).toContain('标题栏');
   expect(guidance).toContain('查看原因');
   expect(guidance).not.toContain('启动 AI 引擎');
   expect(guidance).not.toMatch(/设置|通用|重新安装|启用插件|仍无法使用插件/);
-  expect(dialog.textContent).not.toContain('pluginOperation');
+  expect(card.textContent).not.toContain('pluginOperation');
 
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -259,7 +256,7 @@ test('explains a confirmed removal separately from a failed engine restart and c
   expect(writeText.mock.calls[0][0]).toContain(reason);
   expect(writeText.mock.calls[0][0]).toContain(guidance);
   expect(writeText.mock.calls[0][0]).toContain(requestId);
-  expect(writeText.mock.calls[0][0]).toContain('仅在提供“启动 AI 引擎”按钮时');
+  expect(writeText.mock.calls[0][0].match(/查看原因/g)).toHaveLength(1);
 });
 
 test('describes both explicit runtime recovery stages as a completed removal in English', () => {
@@ -274,12 +271,8 @@ test('describes both explicit runtime recovery stages as a completed removal in 
       failedStage,
     });
     expect(presentation.title).toBe('Plugin uninstalled; runtime recovery failed');
-    expect(presentation.guidance).toContain('do not remove it again');
-    expect(presentation.guidance).toContain('title bar');
-    expect(presentation.guidance).toContain('only if a “Start AI engine” button is offered');
-    expect(presentation.guidance).not.toMatch(
-      /Settings|General|enable the plugin|plugin still cannot be used/,
-    );
+    expect(presentation.nextStep).toContain('“View reason”');
+    expect(presentation.nextStep).toContain('title bar');
   }
 });
 
@@ -289,32 +282,28 @@ test.each([
     failedStage: PluginOperationStage.APPLYING_CONFIGURATION,
     title: /插件已卸载.*应用配置并等待运行环境/,
     advice: '网络策略或运行配置',
-    saved: '无需再次卸载',
     copy: '复制错误详情',
   },
   {
     language: 'en' as const,
     failedStage: PluginOperationStage.SAVING_CONFIGURATION,
     title: /Plugin uninstalled.*Save plugin configuration/,
-    advice: 'allowed-plugin list',
-    saved: 'Do not remove it again',
+    advice: 'plugin allowlist',
     copy: 'Copy error details',
   },
 ])(
   'names the unfinished removal configuration step and offers administrator help: $failedStage',
-  async ({ language, failedStage, title, advice, saved, copy }) => {
+  async ({ language, failedStage, title, advice, copy }) => {
     useActualTranslations(language);
     const reason = 'Native removal finished. Configuration cleanup failed.';
-    const { dialog, requestId } = showRemovalFailure({
+    const { requestId } = showRemovalFailure({
       message: reason,
       state: PluginOperationFailureState.REFRESH_FAILED,
       failedStage,
-    });
-    expect(screen.getByRole('alertdialog', { name: title })).toBe(dialog);
+    }, title);
     const nextStep = pluginsTranslations[language].pluginOperationFailureNextStep;
     const guidance = screen.getByRole('heading', { name: nextStep }).nextElementSibling!
       .textContent!;
-    expect(guidance).toContain(saved);
     expect(guidance).toContain(advice);
     expect(guidance).toMatch(/管理员|administrator/);
     expect(guidance).not.toMatch(/设置|Settings|手动卸载|removing it manually|手动启用/);
@@ -330,19 +319,15 @@ test.each([
   },
 );
 
-test('offers conditional file-use and permission remedies for a known uninstall failure', async () => {
+test('copies the actual uninstall failure without speculative remedies', async () => {
   useActualTranslations('zh');
   const reason = '无法移除插件文件：目标文件仍被相关程序占用。';
-  const { dialog } = showRemovalFailure({
+  showRemovalFailure({
     message: reason,
     failedStage: PluginOperationStage.UNINSTALLING,
-  });
-  expect(screen.getByRole('alertdialog', { name: '卸载未完成' })).toBe(dialog);
-  const guidance = screen.getByRole('heading', { name: '接下来可以做什么' }).nextElementSibling!
-    .textContent!;
-  expect(guidance).toContain('按具体原因处理');
-  expect(guidance).toContain('核对插件仍在列表中再手动卸载');
-  expect(guidance).not.toMatch(/启用|设置|核对版本、开关/);
+  }, '卸载未完成');
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '接下来可以做什么' })).toBeNull();
 
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -350,9 +335,7 @@ test('offers conditional file-use and permission remedies for a known uninstall 
   fireEvent.click(screen.getByRole('button', { name: '复制错误详情' }));
   await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
   expect(writeText.mock.calls[0][0]).toContain(reason);
-  expect(writeText.mock.calls[0][0]).toContain(guidance);
-  expect(writeText.mock.calls[0][0]).toContain('如提示文件被占用');
-  expect(writeText.mock.calls[0][0]).toContain('如提示无权限');
+  expect(writeText.mock.calls[0][0]).not.toMatch(/无权限|重新进入|核对|手动卸载/);
 });
 
 test.each([
@@ -371,7 +354,7 @@ test.each([
     installSourceInUse: true as const,
   },
 ])(
-  'shows unknown removal as a notice without claiming completion: $state / $failedStage',
+  'shows the missing removal receipt in a card: $state / $failedStage',
   async input => {
     useActualTranslations('zh');
     const { owner } = setup();
@@ -381,9 +364,10 @@ test.each([
     const initialReceipt = owner.failureSnapshot()[0];
     render(<PluginOperationFeedback />);
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    const notice = screen.getByText('操作状态待确认').closest('[role="status"]')!;
+    const notice = screen.getByText('卸载插件').closest('[role="status"]')!;
     expect(notice).toBeTruthy();
     expect(notice.closest('.fixed')?.className).toContain('bottom-4 right-4');
+    expect(within(notice).getByText('尚未收到原生卸载的最终回执。')).toBeTruthy();
     expect(screen.getByText('最后已知步骤')).toBeTruthy();
     expect(document.body.textContent).not.toContain('插件已卸载');
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -392,9 +376,7 @@ test.each([
     fireEvent.click(screen.getByRole('button', { name: '复制错误详情' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
     expect(writeText.mock.calls[0][0]).toContain('尚未收到原生卸载的最终回执。');
-    expect(writeText.mock.calls[0][0]).toContain('核对最新状态');
-    expect(writeText.mock.calls[0][0]).toContain('不要重复提交');
-    expect(writeText.mock.calls[0][0]).not.toContain('重新进入');
+    expect(writeText.mock.calls[0][0]).not.toMatch(/请检查|查看该插件|重新进入/);
     expect(owner.failureSnapshot()[0]).toBe(initialReceipt);
     fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
     expect(owner.failureSnapshot()).toEqual([]);
@@ -462,17 +444,16 @@ test('replaces running feedback with one result after final reconciliation and p
   expect(screen.getByText('pluginOperationStage.refreshing_inventory')).toBeTruthy();
 
   act(() => operation.finish());
-  const dialog = screen.getByRole('alertdialog', {
+  const card = screen.getByRole('group', {
     name: 'pluginOperationFailureTitle.install.committed',
   });
-  expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
-  expect(screen.getByText('pluginOperationStageLabel.enabling')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(within(card).getByText('pluginOperationStageLabel.enabling')).toBeTruthy();
   expect(screen.getByText('Required configuration is missing')).toBeTruthy();
-  expect(screen.getByText('pluginOperationInstallationOutcome.committed')).toBeTruthy();
   expect(screen.queryByText('pluginOperationStage.refreshing_inventory')).toBeNull();
-  expect(screen.getByText('pluginOperationFailureShortNext.enable')).toBeTruthy();
+  expect(within(card).queryByRole('heading')).toBeNull();
   expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
-  expect(dialog.closest('[data-workspace-overlay]')?.className).toContain('z-[80]');
+  expect(card.closest('.fixed.bottom-4.right-4')).toBeTruthy();
 });
 
 test('retains failures across category unmounts and dismisses only the displayed result', () => {
@@ -487,16 +468,68 @@ test('retains failures across category unmounts and dismisses only the displayed
   second.finish();
 
   render(<PluginOperationFeedback />);
-  expect(screen.getByText('First failure')).toBeTruthy();
-  expect(screen.queryByText('Second failure')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureDismiss' }));
-  expect(
-    screen.getByRole('alertdialog', { name: 'pluginOperationFailureTitle.unconfirmed' }),
-  ).toBeTruthy();
-  expect(screen.getByText('Second failure')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureDismiss' }));
+  const firstCard = screen.getByRole('group', { name: 'pluginOperationFailureTitle.install' });
+  const secondCard = screen.getByRole('group', { name: 'pluginOperationLabel.install' });
+  expect(within(firstCard).getByText('First failure')).toBeTruthy();
+  expect(within(secondCard).getByText('Second failure')).toBeTruthy();
+  fireEvent.click(within(firstCard).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
+  expect(owner.failureSnapshot().map(result => result.requestId)).toEqual([second.context.requestId]);
+  expect(secondCard.isConnected).toBe(true);
+  fireEvent.click(within(secondCard).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
   expect(owner.failureSnapshot()).toEqual([]);
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+const confirmedFileLock = {
+  processes: [{ pid: 41, name: 'python.exe', path: 'C:/plugins/library/skill.py', token: 'one' }],
+};
+
+test('allows ending only a selected lock holder and preserves the original package failure', async () => {
+  useActualTranslations('zh');
+  const { bridge, owner } = setup();
+  const terminateLockingProcess = vi.fn()
+    .mockResolvedValueOnce({ success: false, error: 'Selection has expired' })
+    .mockResolvedValueOnce({ success: true });
+  const deleteExtension = vi.fn();
+  const importPath = vi.fn();
+  Object.assign(bridge.extensions, { terminateLockingProcess, delete: deleteExtension, importPath });
+  const extensionFileLock = {
+    processes: [
+      { pid: 41, name: 'python.exe', path: 'C:/plugins/library/skill.py', token: 'one' },
+      { pid: 82, name: 'powershell.exe', path: 'C:/plugins/library/asset.txt' },
+      { pid: 93, name: 'node.exe', path: 'C:/plugins/library/tool.js', token: 'two' },
+    ],
+  };
+  const operation = owner.start(options);
+  operation.fail({
+    message: 'Windows refused the directory update',
+    extensionFileLock,
+    items: [{ label: 'Library tool', message: 'File in use', extensionFileLock }],
+  });
+  operation.finish();
+  const receipt = owner.failureSnapshot()[0];
+
+  render(<PluginOperationFeedback />);
+
+  expect(screen.getByRole('alertdialog').closest('[data-workspace-overlay]')?.className)
+    .toContain('z-[80]');
+  expect(screen.getAllByRole('region', { name: i18nService.t('extensionFileLockProcesses') })).toHaveLength(1);
+  expect(screen.getByText('C:/plugins/library/skill.py')).toBeTruthy();
+  expect(screen.getByText('powershell.exe · PID 82')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /powershell.exe/ })).toBeNull();
+  expect(terminateLockingProcess).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: /node.exe.*93/ }));
+  expect(await screen.findByText('Selection has expired')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /node.exe.*93/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /python.exe.*41/ }));
+  expect(await screen.findByText(i18nService.t('extensionFileLockProcessEnded'))).toBeTruthy();
+  expect(screen.getByText(i18nService.t('extensionFileLockRetry'))).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /python.exe.*41/ })).toBeNull();
+  expect(terminateLockingProcess.mock.calls).toEqual([['two'], ['one']]);
+  expect(deleteExtension).not.toHaveBeenCalled();
+  expect(importPath).not.toHaveBeenCalled();
+  expect(owner.failureSnapshot()[0]).toBe(receipt);
 });
 
 test('keeps long details collapsed and copies the original error, supplemental note and batch items', async () => {
@@ -520,7 +553,8 @@ test('keeps long details collapsed and copies the original error, supplemental n
   render(<PluginOperationFeedback />);
   const details = screen.getByText('pluginOperationFailureDetails').closest('details')!;
   expect(details.open).toBe(false);
-  expect(screen.getByText('pluginOperationFailureItemUnconfirmed')).toBeTruthy();
+  expect(screen.getByText('Another package failed')).toBeTruthy();
+  expect(screen.queryByText('pluginOperationCompletionResponseMissing')).toBeNull();
   openReportDetails();
   fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureCopy' }));
   await waitFor(() => expect(screen.getByText('pluginOperationFailureCopied')).toBeTruthy());
@@ -569,7 +603,7 @@ test.each([true, false])(
   },
 );
 
-test('a clipboard failure retains the error dialog and reports how to copy manually', async () => {
+test('a clipboard failure retains the result card and reports how to copy manually', async () => {
   const { owner } = setup();
   const writeText = vi.fn().mockRejectedValue(new Error('Clipboard unavailable'));
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -581,11 +615,11 @@ test('a clipboard failure retains the error dialog and reports how to copy manua
   openReportDetails();
   fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureCopy' }));
   await waitFor(() => expect(screen.getByText('pluginOperationFailureCopyFailed')).toBeTruthy());
-  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'pluginOperationFailureTitle.install' })).toBeTruthy();
   expect(owner.failureSnapshot()).toHaveLength(1);
 });
 
-test('Escape closes only the top error and restores an underlying editor without changing its input', () => {
+test('Escape closes the file-lock dialog and restores an underlying editor without changing its input', () => {
   const { owner } = setup();
   render(<input aria-label="Unsaved configuration" defaultValue="keep this value" />);
   const input = screen.getByRole('textbox');
@@ -593,7 +627,7 @@ test('Escape closes only the top error and restores an underlying editor without
   const underlyingEscape = vi.fn();
   document.addEventListener('keydown', underlyingEscape, true);
   const operation = owner.start(options);
-  operation.fail({ message: 'Save was refused' });
+  operation.fail({ message: 'Save was refused', extensionFileLock: confirmedFileLock });
   operation.finish();
   render(<PluginOperationFeedback />);
   const dismiss = screen.getByRole('button', { name: 'pluginOperationFailureDismiss' });
@@ -611,49 +645,48 @@ test('Escape closes only the top error and restores an underlying editor without
   document.removeEventListener('keydown', underlyingEscape, true);
 });
 
-test('keeps legacy successful and partially successful batch results compatible', () => {
-  render(
-    <OperationResultModal
-      result={{
-        type: 'error',
-        title: 'Some imports were incomplete',
-        message: 'One imported; one failed',
-        items: [
-          { label: 'Good package', message: 'Imported successfully', type: 'success' },
-          {
-            label: 'Saved package',
-            message: 'Enabling refused',
-            failedStage: PluginOperationStage.ENABLING,
-            installationCommitted: true,
-          },
-        ],
-      }}
-      onClose={vi.fn()}
-    />,
-  );
-  expect(screen.getByRole('alertdialog', { name: 'Some imports were incomplete' })).toBeTruthy();
-  expect(screen.getByText('Imported successfully')).toBeTruthy();
-  expect(screen.getByText('pluginOperationFailureItemCommitted')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'confirm' })).toBeTruthy();
+test('reports an unresolved file lock without taking focus when no process action is available', () => {
+  const { owner } = setup();
+  render(<input aria-label="Plugin search" />);
+  const input = screen.getByRole('textbox');
+  input.focus();
+  const operation = owner.start(options);
+  operation.fail({
+    message: 'Windows retained a lock on the package directory',
+    extensionFileLock: {
+      processes: [{ pid: 82, name: 'powershell.exe', path: 'C:/plugins/library/asset.txt' }],
+    },
+  });
+  operation.finish();
+  render(<PluginOperationFeedback />);
+
+  const card = screen.getByRole('group', { name: 'pluginOperationFailureTitle.install' });
+  expect(card.closest('.fixed.bottom-4.right-4')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(card.querySelector('details')?.open).toBe(false);
+  openReportDetails();
+  expect(within(card).getByText('powershell.exe · PID 82')).toBeTruthy();
+  expect(within(card).queryByRole('button', { name: /powershell.exe/ })).toBeNull();
 });
 
-test('a later legacy result cannot take keyboard ownership from the higher error layer', () => {
+test('a later completion card keeps keyboard focus in the file-lock dialog', () => {
   const { owner } = setup();
   const operation = owner.start(options);
-  operation.fail({ message: 'Visible top failure' });
+  operation.fail({ message: 'A package file is in use', extensionFileLock: confirmedFileLock });
   operation.finish();
   render(<PluginOperationFeedback />);
   const dismiss = screen.getByRole('button', { name: 'pluginOperationFailureDismiss' });
-  const closeLegacy = vi.fn();
+  const closeNotice = vi.fn();
   render(
-    <OperationResultModal
+    <OperationResultNotice
       result={{ type: 'success', title: 'Another operation completed' }}
-      onClose={closeLegacy}
+      onClose={closeNotice}
     />,
   );
   expect(document.activeElement).toBe(dismiss);
   fireEvent.keyDown(dismiss, { key: 'Escape' });
-  expect(closeLegacy).not.toHaveBeenCalled();
+  expect(closeNotice).not.toHaveBeenCalled();
   expect(owner.failureSnapshot()).toEqual([]);
   expect(screen.getByRole('status').textContent).toContain('Another operation completed');
   expect(document.activeElement).not.toBe(
@@ -682,9 +715,9 @@ test('shows a completed removal with pending engine recovery without blocking or
 
   expect(screen.queryByRole('alertdialog')).toBeNull();
   const noticeStatus = screen.getByText('插件已卸载').closest('[role="status"]')!;
-  expect(noticeStatus.textContent).toContain('AI 引擎状态待确认');
+  expect(noticeStatus.textContent).toContain('正在等待 AI 引擎就绪');
   expect(document.activeElement).toBe(input);
-  expect(screen.getByText('请查看标题栏的 AI 引擎状态，无需重复操作插件。')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '接下来可以做什么' })).toBeNull();
   expect(document.querySelector('.animate-spin')).toBeNull();
   expect(screen.queryByRole('button', { name: /重试|卸载|启动|刷新/ })).toBeNull();
   const details = screen.getByText('查看详情').closest('details')!;
@@ -696,7 +729,7 @@ test('shows a completed removal with pending engine recovery without blocking or
   fireEvent.click(screen.getByRole('button', { name: '复制详情' }));
   await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
   expect(writeText.mock.calls[0][0]).toContain(reason);
-  expect(writeText.mock.calls[0][0]).toContain('待确认环节');
+  expect(writeText.mock.calls[0][0]).toContain('后续步骤');
   expect(writeText.mock.calls[0][0]).toContain('已用时 3 秒');
   expect(writeText.mock.calls[0][0]).toContain(operation.context.requestId);
   fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
@@ -748,7 +781,6 @@ test('waits for fresh Main admission before retiring pending recovery and then c
     runtimeRecovered: true,
   });
   expect(screen.queryByText('pluginOperationRecoveryPending')).toBeNull();
-  expect(screen.queryByText('pluginOperationRecoveryPendingNext')).toBeNull();
   expect(screen.getByText('pluginOperationFailureLastStage')).toBeTruthy();
   expect(screen.queryByRole('alertdialog')).toBeNull();
   act(() => vi.advanceTimersByTime(2999));
@@ -758,6 +790,32 @@ test('waits for fresh Main admission before retiring pending recovery and then c
   expect(screen.queryByText('A later unrelated engine failure')).toBeNull();
   act(() => vi.advanceTimersByTime(1));
   expect(owner.failureSnapshot()).toEqual([]);
+});
+
+test('keeps the saved receipt and stops showing the wait when the current engine reports an error', async () => {
+  const { owner, bridge } = setup();
+  const engine = setupEngineReadiness(bridge);
+  const operation = owner.start(options);
+  const originalReason = 'Native installation completed; recovery observation was replaced.';
+  operation.fail({
+    message: originalReason,
+    state: PluginOperationFailureState.COMMITTED,
+    failedStage: PluginOperationStage.PREPARING_RUNTIME,
+    mutationCompleted: true,
+    runtimeRecoveryPending: true,
+  });
+  operation.finish();
+  render(<PluginOperationFeedback />);
+  const card = screen.getByRole('group', { name: 'pluginOperationCompleted.install' });
+  expect(within(card).getByText('pluginOperationRecoveryPending')).toBeTruthy();
+
+  await act(async () => engine.fail('The current engine stopped.'));
+
+  expect(within(card).queryByText('pluginOperationRecoveryPending')).toBeNull();
+  expect(within(card).queryByText('The current engine stopped.')).toBeNull();
+  expect(owner.failureSnapshot()[0].runtimeRecovered).toBeUndefined();
+  openReportDetails();
+  expect(within(card).getByText(originalReason)).toBeTruthy();
 });
 
 test.each([false, true])(
@@ -891,7 +949,6 @@ test('keeps verbatim supplemental information after recovery and preserves its h
   expect(writeText.mock.calls[0][0]).toContain(supplement);
   expect(writeText.mock.calls[0][0]).toContain('pluginOperationFailureLastStage');
   expect(writeText.mock.calls[0][0]).not.toContain('pluginOperationPendingStage');
-  expect(writeText.mock.calls[0][0]).not.toContain('pluginOperationRecoveryPendingNext');
 
   act(() => engine.fail('A later unrelated failure'));
   view.unmount();
@@ -965,7 +1022,7 @@ test.each([
   {
     name: 'an unconfirmed mutation',
     failure: { mutationCompleted: true, runtimeRecoveryPending: true, operationUnconfirmed: true },
-    title: 'pluginOperationFailureTitle.unconfirmed',
+    title: 'pluginOperationLabel.install',
   },
   {
     name: 'a prior business failure',
@@ -989,7 +1046,7 @@ test.each([
     title: 'pluginOperationFailureTitle.batch',
   },
 ])(
-  'keeps $name in the result modal even when engine recovery is pending',
+  'keeps $name visible in the result card even when engine recovery is pending',
   async ({ failure, title }) => {
     const { owner, bridge } = setup();
     setupEngineReadiness(bridge, true);
@@ -1003,7 +1060,8 @@ test.each([
     operation.finish();
     render(<PluginOperationFeedback />);
     await waitFor(() => expect(getEngineReadinessSnapshot().ready).toBe(true));
-    expect(screen.getByRole('alertdialog', { name: title })).toBeTruthy();
+    expect(screen.getByRole('group', { name: title })).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.queryByText('pluginOperationRecoveryPending')).toBeNull();
     expect(owner.failureSnapshot()[0].runtimeRecovered).toBeUndefined();
   },
@@ -1044,13 +1102,11 @@ test.each([
   });
   failed.finish();
   render(<PluginOperationFeedback />);
-  expect(
-    screen.getByRole('alertdialog', { name: 'pluginOperationFailureTitle.install' }),
-  ).toBeTruthy();
+  const failure = screen.getByRole('group', { name: 'pluginOperationFailureTitle.install' });
   const notice = screen.getByText(title).closest('[role="status"]');
   expect(notice?.closest('.fixed')?.classList.contains('bottom-4')).toBe(true);
   expect(notice?.closest('.fixed')?.classList.contains('right-4')).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'pluginOperationFailureDismiss' }));
+  fireEvent.click(within(failure).getByRole('button', { name: 'pluginOperationNoticeDismiss' }));
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(owner.failureSnapshot().map(result => result.requestId)).toEqual([
     removal.context.requestId,
@@ -1059,7 +1115,7 @@ test.each([
   expect(owner.failureSnapshot()).toEqual([]);
 });
 
-test('a completed install with a real engine error remains a warning modal with its original reason', () => {
+test('a completed install with a real engine error shows its original reason in the warning card', () => {
   const { owner } = setup();
   const operation = owner.start(options);
   operation.fail({
@@ -1071,7 +1127,7 @@ test('a completed install with a real engine error remains a warning modal with 
   operation.finish();
   render(<PluginOperationFeedback />);
   expect(
-    screen.getByRole('alertdialog', { name: 'pluginOperationFailureTitle.install.completed' }),
+    screen.getByRole('group', { name: 'pluginOperationFailureTitle.install.completed' }),
   ).toBeTruthy();
   expect(screen.getByText('The engine process exited during preparation')).toBeTruthy();
   expect(screen.queryByText('pluginOperationRecoveryPending')).toBeNull();
@@ -1149,7 +1205,7 @@ test('clean success preserves source information in a brief shared notice withou
   const close = vi.fn();
   const message = 'Skill removed.\nThe active source is now the bundled copy.';
   render(
-    <OperationResultModal
+    <OperationResultNotice
       result={{ type: 'success', title: 'Skill removed', message }}
       onClose={close}
     />,
@@ -1175,7 +1231,7 @@ test('an explicit success advisory remains available until dismissed', () => {
   setup();
   const close = vi.fn();
   render(
-    <OperationResultModal
+    <OperationResultNotice
       result={{
         type: 'success',
         title: 'Skill removed',

@@ -15,6 +15,7 @@ import { HookEntry, HookListResult } from '@/features/plugins/hooks/hook';
 import { hookService } from '@/features/plugins/hooks/hookService';
 import { observeDeferredInventoryRefresh } from '@/features/plugins/shared/deferredInventoryRefresh';
 import ExtensionBadge from '@/features/plugins/shared/ExtensionBadge';
+import { OperationResultNotice } from '@/features/plugins/shared/OperationResultModal';
 import { getPluginArtworkTone } from '@/features/plugins/shared/pluginArtwork';
 import PluginCard, { PluginCardGrid } from '@/features/plugins/shared/PluginCard';
 import {
@@ -27,6 +28,7 @@ import PluginGroupSection from '@/features/plugins/shared/PluginGroupSection';
 import type { PluginHubManagerProps } from '@/features/plugins/shared/pluginHubTypes';
 import PluginMarkdownDescription from '@/features/plugins/shared/PluginMarkdownDescription';
 import {
+  pluginOperationErrorMessage,
   pluginOperationFailure,
   pluginOperationRefreshAfterSuccess,
 } from '@/features/plugins/shared/pluginMutationFeedback';
@@ -40,7 +42,6 @@ import { i18nService } from '@/services/i18n';
 import ConnectorIcon from '@/shared/components/icons/ConnectorIcon';
 import SearchIcon from '@/shared/components/icons/SearchIcon';
 import TrashIcon from '@/shared/components/icons/TrashIcon';
-import ErrorMessage from '@/shared/components/ui/ErrorMessage';
 import Modal from '@/shared/components/ui/Modal';
 import Tooltip from '@/shared/components/ui/Tooltip';
 
@@ -76,7 +77,8 @@ const HookManager: React.FC<HookManagerProps> = ({
   const [managedHooksDir, setManagedHooksDir] = useState('');
   const [localSearchQuery, setLocalSearchQuery] = useState('');
   const searchQuery = sharedSearchQuery ?? localSearchQuery;
-  const [actionError, setActionError] = useState('');
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [inventoryReady, setInventoryReady] = useState(false);
   const [gatewayOffline, setGatewayOffline] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [updatingHookIds, setUpdatingHookIds] = useState<Set<string>>(() => new Set());
@@ -84,7 +86,6 @@ const HookManager: React.FC<HookManagerProps> = ({
   const [detailArtworkTone, setDetailArtworkTone] = useState(() =>
     getPluginArtworkTone('hooks:user'),
   );
-  const [restartNotice, setRestartNotice] = useState(false);
   const [importPickerOpen, setImportPickerOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importSuccess, setImportSuccess] = useState('');
@@ -107,7 +108,8 @@ const HookManager: React.FC<HookManagerProps> = ({
       setWorkspaceDir(result.workspaceDir ?? '');
       setManagedHooksDir(result.managedHooksDir ?? '');
       setGatewayOffline(hookService.isGatewayOffline());
-      setActionError(result.success ? '' : result.error || i18nService.t('hookLoadFailed'));
+      setInventoryError(result.success ? null : pluginOperationErrorMessage(result.error ?? ''));
+      setInventoryReady(result.success);
       setIsLoading(false);
     };
     loadHooks();
@@ -117,11 +119,15 @@ const HookManager: React.FC<HookManagerProps> = ({
     const stop = window.electron.extensions.onChanged(() => {
       refresh.request();
     });
+    const stopReadiness = window.electron.appPlugins?.onChanged(() => {
+      if (hookService.isGatewayOffline() || hookService.hasHookLoadFailed()) refresh.request();
+    });
     return () => {
       isActive = false;
       mounted.current = false;
       inventoryReadGeneration.current += 1;
       stop();
+      stopReadiness?.();
       refresh.dispose();
     };
   }, []);
@@ -163,6 +169,11 @@ const HookManager: React.FC<HookManagerProps> = ({
     });
   };
 
+  const acceptMutationInventory = (ready: boolean) => {
+    setInventoryError(null);
+    setInventoryReady(ready);
+  };
+
   const reconcileFailedMutation = async (generation: number) => {
     const result = await hookService.loadHooks({ force: true });
     if (!mounted.current || generation !== inventoryReadGeneration.current) return;
@@ -172,6 +183,7 @@ const HookManager: React.FC<HookManagerProps> = ({
     setWorkspaceDir(result.workspaceDir ?? workspaceDir);
     setManagedHooksDir(result.managedHooksDir ?? managedHooksDir);
     setGatewayOffline(hookService.isGatewayOffline());
+    if (result.success) acceptMutationInventory(true);
   };
 
   const handleToggleHook = async (hook: HookEntry) => {
@@ -196,7 +208,6 @@ const HookManager: React.FC<HookManagerProps> = ({
       return;
     }
 
-    setActionError('');
     const generation = ++inventoryReadGeneration.current;
     setHookUpdating(hook.id, true);
     try {
@@ -207,7 +218,7 @@ const HookManager: React.FC<HookManagerProps> = ({
       setGatewayOffline(hookService.isGatewayOffline());
       setWorkspaceDir(result.workspaceDir ?? workspaceDir);
       setManagedHooksDir(result.managedHooksDir ?? managedHooksDir);
-      setRestartNotice(Boolean(result.restartRequired));
+      acceptMutationInventory(!result.refreshWarning);
       setSelectedHook(current =>
         current?.id === hook.id
           ? (currentHooks.find(item => item.id === hook.id) ?? null)
@@ -215,8 +226,11 @@ const HookManager: React.FC<HookManagerProps> = ({
       );
     } catch {
       if (!mounted.current || generation !== inventoryReadGeneration.current) return;
-      setHooks(hookService.getHooks());
+      const currentHooks = hookService.getHooks();
+      setHooks(currentHooks);
+      setSelectedHook(current => currentHooks.find(item => item.id === current?.id) ?? null);
       setGatewayOffline(hookService.isGatewayOffline());
+      if (!hookService.hasHookLoadFailed()) acceptMutationInventory(true);
     } finally {
       if (mounted.current) {
         setHookUpdating(hook.id, false);
@@ -246,7 +260,6 @@ const HookManager: React.FC<HookManagerProps> = ({
     try {
       setImportPickerOpen(false);
       setImporting(true);
-      setActionError('');
       setImportSuccess('');
 
       const selection =
@@ -282,6 +295,7 @@ const HookManager: React.FC<HookManagerProps> = ({
           setHooks(hookService.getHooks());
           setWorkspaceDir(result.workspaceDir ?? workspaceDir);
           setManagedHooksDir(result.managedHooksDir ?? managedHooksDir);
+          acceptMutationInventory(!result.refreshWarning);
         }
       }
       if (results.some(result => !result.success)) await reconcileFailedMutation(generation);
@@ -291,8 +305,8 @@ const HookManager: React.FC<HookManagerProps> = ({
         .map(result => result.hookId)
         .filter((id): id is string => Boolean(id));
       const failed = results.filter(result => !result.success);
-      const refreshFailed =
-        results.some(result => result.refreshWarning) || hookService.hasHookLoadFailed();
+      const refreshFailed = hookService.hasHookLoadFailed() ||
+        (failed.length === 0 && Boolean(succeeded[succeeded.length - 1]?.refreshWarning));
       if (importedIds.length > 0 && failed.length === 0 && !refreshFailed && mounted.current) {
         setImportSuccess(importedIds.join(', '));
         setTimeout(() => setImportSuccess(''), 5000);
@@ -352,7 +366,6 @@ const HookManager: React.FC<HookManagerProps> = ({
     if (!hookPendingDelete || deleting) return;
     const generation = ++inventoryReadGeneration.current;
     setDeleting(true);
-    setActionError('');
     try {
       const result = await hookService.deleteHook(hookPendingDelete.id);
       if (!mounted.current) return;
@@ -360,7 +373,7 @@ const HookManager: React.FC<HookManagerProps> = ({
       setGatewayOffline(hookService.isGatewayOffline());
       setWorkspaceDir(result.workspaceDir ?? workspaceDir);
       setManagedHooksDir(result.managedHooksDir ?? managedHooksDir);
-      setRestartNotice(Boolean(result.restartRequired));
+      acceptMutationInventory(!result.refreshWarning);
       if (!result.refreshWarning) setDeleteSuccess(hookPendingDelete.name);
       setHookPendingDelete(null);
       setTimeout(() => setDeleteSuccess(''), 5000);
@@ -368,6 +381,7 @@ const HookManager: React.FC<HookManagerProps> = ({
       if (!mounted.current || generation !== inventoryReadGeneration.current) return;
       setHooks(hookService.getHooks());
       setGatewayOffline(hookService.isGatewayOffline());
+      if (!hookService.hasHookLoadFailed()) acceptMutationInventory(true);
     } finally {
       if (mounted.current) {
         setDeleting(false);
@@ -422,9 +436,18 @@ const HookManager: React.FC<HookManagerProps> = ({
         </div>
       )}
 
-      {actionError && <ErrorMessage message={actionError} onClose={() => setActionError('')} />}
+      {inventoryError !== null && !gatewayOffline && (
+        <OperationResultNotice
+          result={{
+            type: 'error',
+            title: i18nService.t('hookLoadFailed'),
+            message: inventoryError || undefined,
+          }}
+          onClose={() => setInventoryError(null)}
+        />
+      )}
 
-      {(importSuccess || deleteSuccess || restartNotice) && (
+      {(importSuccess || deleteSuccess) && (
         <PluginOperationStatusContent>
           {importSuccess && (
             <div
@@ -444,21 +467,6 @@ const HookManager: React.FC<HookManagerProps> = ({
             </div>
           )}
 
-          {restartNotice && (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm text-yellow-700 shadow-lg dark:text-yellow-300"
-            >
-              <span>{i18nService.t('hookRestartRequired')}</span>
-              <button
-                type="button"
-                onClick={() => setRestartNotice(false)}
-                className="rounded-lg px-2 py-1 text-xs transition-colors hover:bg-yellow-500/10"
-              >
-                {i18nService.t('dismiss')}
-              </button>
-            </div>
-          )}
         </PluginOperationStatusContent>
       )}
 
@@ -478,11 +486,11 @@ const HookManager: React.FC<HookManagerProps> = ({
                 />
               </div>
             )}
-            {isLoading ? null : filteredHooks.length === 0 && searchQuery.trim() ? (
+            {isLoading && hooks.length === 0 ? null : filteredHooks.length === 0 && searchQuery.trim() ? (
               <div className="py-8 text-center text-sm text-secondary">
                 {gatewayOffline
                   ? i18nService.t('gatewayOffline')
-                  : i18nService.t('noHooksAvailable')}
+                  : inventoryReady ? i18nService.t('noHooksAvailable') : null}
               </div>
             ) : (
               <div className="space-y-5">
@@ -497,9 +505,11 @@ const HookManager: React.FC<HookManagerProps> = ({
                     forceExpanded={Boolean(searchQuery.trim())}
                   >
                     {group.hooks.length === 0 ? (
-                      <p className="px-2 py-3 text-xs text-secondary">
-                        {i18nService.t('noHooksAvailable')}
-                      </p>
+                      inventoryReady && (
+                        <p className="px-2 py-3 text-xs text-secondary">
+                          {i18nService.t('noHooksAvailable')}
+                        </p>
+                      )
                     ) : (
                       <PluginCardGrid>
                         {group.hooks.map((hook, visualIndex) => {

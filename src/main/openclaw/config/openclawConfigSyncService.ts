@@ -25,11 +25,11 @@ import type {
   OpenClawEngineManager,
   OpenClawEngineStatus,
 } from '../../openclaw/runtime/openclawEngineManager';
-import { type NativeMcpDataBinding, nativeMcpDataDirectory, ownedNativeMcpDataServerNames, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
+import { nativeMcpDataDirectory, ownedNativeMcpDataServerNames, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
 import type { OpenClawHookStore } from '../../plugins/hooks';
 import type { McpStore } from '../../plugins/mcp';
 import { discoverOpenClawManagedMcpServers } from '../../plugins/mcp';
-import type { discoverPackageStdioMcpServers, NativeConfigSourceRevision, NativeMcpDataDiscovery } from '../../plugins/mcp/extensionMcpDiscovery';
+import { type discoverPackageStdioMcpServers, isNativePackageWithoutMcp, type NativeConfigSourceRevision, type NativeMcpDataDiscovery } from '../../plugins/mcp/extensionMcpDiscovery';
 import {
   BuiltinModelAuthDiagnosticEvent,
   BuiltinModelAuthDiagnosticReason,
@@ -320,7 +320,7 @@ export const resolveDeferredGatewayRestartAction = (options: {
     : 'discard';
 
 export class OpenClawConfigSyncService {
-  private nativeMcpDataBindings: readonly NativeMcpDataBinding[] = [];
+  private nativeMcpData?: NativeMcpDataDiscovery;
   private readonly deps: OpenClawConfigSyncServiceDeps;
   private readonly computerHostPreparation = new ComputerHostPreparation();
   private configSync: OpenClawConfigSync | null = null;
@@ -455,14 +455,16 @@ export class OpenClawConfigSyncService {
       assertOwner();
       if (fs.readFileSync(configPath, 'utf8') !== original) throw unconfirmed();
     };
-    const bindings = !suspending && discover ? (await discover()).bindings : [];
+    const discovery = !suspending && discover ? await discover() : undefined;
+    const bindings = discovery?.bindings ?? [];
     if (!suspending) assertSource();
     const online = phase === EnginePhase.Running && pid !== null && pid > 0 ? client : null;
     const offline = phase !== EnginePhase.Starting && phase !== EnginePhase.Running &&
       pid === null && client === null;
     let packageServers: Awaited<ReturnType<typeof discoverPackageStdioMcpServers>> = [];
     if (suspending && online && process.platform === 'win32' && operation.target?.installPath &&
-        this.deps.discoverPackageStdioMcpServers) {
+        this.deps.discoverPackageStdioMcpServers &&
+        !isNativePackageWithoutMcp(stateDirectory, operation.target.installPath, operation.suspend)) {
       try {
         const store = this.deps.getCoworkStore();
         const existingConfig = JSON5.parse(original);
@@ -500,7 +502,8 @@ export class OpenClawConfigSyncService {
         suspending
           ? { suspendOwners: new Set(operation.suspend), packageServers,
               packageSuspensionId: operation.target?.suspensionId, packageOnly: operation.target?.packageOnly }
-          : { bindings, restoreSuspendedOwners: new Set(operation.restore), packageSuspensionId: operation.packageSuspensionId });
+          : { bindings, declarations: discovery?.declarations,
+              restoreSuspendedOwners: new Set(operation.restore), packageSuspensionId: operation.packageSuspensionId });
     } catch (error) {
       if (!suspending) throw error;
       // Without a usable projection, let the native uninstall handle the package.
@@ -982,7 +985,7 @@ export class OpenClawConfigSyncService {
         catch { return true; }
       }).map(binding => binding.pluginId);
       if (missing.length) await prepareNativeMcpData(engineManager.getStateDir(), missing);
-      this.nativeMcpDataBindings = bindings;
+      this.nativeMcpData = discovery;
     } catch (error) {
       return { success: false, changed: false, configSynced: false,
         error: error instanceof Error ? error.message : 'Plugin data is unavailable.' };
@@ -2567,7 +2570,7 @@ export class OpenClawConfigSyncService {
         getExternalAgentSettings: () =>
           this.deps.getCoworkStore().getExternalAgentSettings(),
         getMcpServers: () => this.deps.getMcpStore().listServers(),
-        getNativeMcpDataBindings: () => this.nativeMcpDataBindings,
+        getNativeMcpData: () => this.nativeMcpData,
         getHooks: () => this.deps.getHookStore().listHooks(),
         getAgents: () => this.deps.getCoworkStore().listAgents(),
         getAppPluginEntries: this.deps.getAppPluginEntries,

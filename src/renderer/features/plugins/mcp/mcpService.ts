@@ -11,6 +11,7 @@ import {
   PluginOperationStage,
 } from '@shared/plugins/pluginOperation';
 
+import { observeMarketplaceInventoryRead } from '@/features/plugins/marketplace/marketplaceOperationOwner';
 import {
   ExtensionProvidedMcpServer,
   McpProbeResult,
@@ -124,6 +125,7 @@ class McpService {
   }
 
   private async fetchServers(generation: number): Promise<McpServerConfig[]> {
+    const confirmMarketplaceRead = observeMarketplaceInventoryRead(PluginKind.MCP);
     try {
       const result = await window.electron.mcp.list();
       if (generation !== this.serverGeneration) return this.serverLoad ?? this.servers;
@@ -131,6 +133,7 @@ class McpService {
         this.pruneAppSupport(result.servers, false);
         this.servers = result.servers;
         this.serverLoadFailed = false;
+        confirmMarketplaceRead?.();
       } else {
         this.serverLoadFailed = true;
       }
@@ -233,19 +236,36 @@ class McpService {
       action: enabled ? PluginOperationAction.ENABLE : PluginOperationAction.DISABLE,
       label: this.extensionServers?.find(server => server.id === id)?.name || id,
     });
+    const reconcile = async (error: unknown): Promise<never> => {
+      if (generation === this.extensionGeneration) this.extensionServers = null;
+      operation.stage(PluginOperationStage.REFRESHING_INVENTORY);
+      try {
+        await this.loadExtensionServers();
+      } catch {
+        operation.fail(pluginOperationRefreshFailure());
+      }
+      throw error;
+    };
     try {
       const result = await window.electron.mcp.setExtensionEnabled(
         { id, enabled },
         operation.context,
-      );
-      if (!result.success) {
-        if (generation === this.extensionGeneration) this.extensionServers = null;
+      ).catch((error: unknown) => {
         operation.fail({
-          ...pluginOperationFailure(result, i18nService.t(`mcpExtensionMutation.${result.code}`)),
-          message: i18nService.t(`mcpExtensionMutation.${result.code}`),
-          ...(result.code === 'unknown' ? { operationUnconfirmed: true as const } : {}),
+          message: error instanceof Error ? pluginOperationErrorMessage(error.message)
+            : i18nService.t('mcpExtensionMutation.unavailable'),
         });
-        throw new Error(`mcpExtensionMutation.${result.code}`);
+        return reconcile(error);
+      });
+      if (!result.success) {
+        const key = `mcpExtensionMutation.${result.code}`;
+        const message = i18nService.t(key);
+        operation.fail(
+          result.mutationCompleted
+            ? pluginOperationRefreshFailure({ ...result, error: message })
+            : pluginOperationFailure(result, message),
+        );
+        return await reconcile(new Error(key));
       }
       if (generation !== this.extensionGeneration) {
         try {
@@ -257,20 +277,6 @@ class McpService {
       }
       this.extensionServers = result.extensionServers;
       return result.extensionServers;
-    } catch (error) {
-      operation.fail({
-        message:
-          error instanceof Error
-            ? pluginOperationErrorMessage(error.message)
-            : i18nService.t('mcpExtensionMutation.unknown'),
-      });
-      operation.stage(PluginOperationStage.REFRESHING_INVENTORY);
-      try {
-        await this.loadExtensionServers();
-      } catch {
-        operation.fail(pluginOperationRefreshFailure());
-      }
-      throw error;
     } finally {
       this.invalidateAppSupport();
       operation.finish();
@@ -292,28 +298,42 @@ class McpService {
       label: i18nService.t('mcpTransferTitle'),
     });
     try {
-      const result = await window.electron.mcp
-        .commitImport(input, operation.context)
-        .catch((): McpTransferResult<McpImportCommitReceipt> => ({
-          success: false,
-          code: 'unavailable',
-          operationUnconfirmed: true,
-        }));
-      if (!result.success) return result;
-      const receipt = result.value;
+      let result: McpTransferResult<McpImportCommitReceipt>;
+      let recovered = false;
+      let servers: McpServerConfig[] | undefined;
       try {
-        if (receipt.servers) {
-          await this.applyMutationServers(receipt.servers, generation);
+        result = await window.electron.mcp.commitImport(input, operation.context);
+        if (result.success) servers = result.value.servers;
+      } catch {
+        operation.stage(PluginOperationStage.CONFIRMING);
+        recovered = true;
+        const read = await window.electron.mcp.readImportResult({
+          token: input.token,
+          requestId: operation.context.requestId,
+        }).catch((): undefined => undefined);
+        if (read?.success) {
+          servers = read.value.servers;
+          result = read.value.result ?? {
+            success: false,
+            code: servers ? 'import-connection-lost' : 'import-store-read-failed',
+          };
         } else {
+          result = { success: false, code: 'import-connection-lost' };
+        }
+      }
+      try {
+        if (servers && (!recovered || generation === this.serverGeneration)) {
+          await this.applyMutationServers(servers, generation);
+        } else if (!recovered && result.success) {
           operation.stage(PluginOperationStage.REFRESHING_INVENTORY);
           await this.loadServers();
         }
       } catch {
         this.serverLoadFailed = true;
       }
-      if (this.serverLoadFailed) {
+      if (result.success && (this.serverLoadFailed || (recovered && !servers))) {
         operation.fail(pluginOperationRefreshAfterSuccess());
-        return { success: true, value: { ...receipt, refreshWarning: true } };
+        return { success: true, value: { ...result.value, refreshWarning: true } };
       }
       return result;
     } finally {

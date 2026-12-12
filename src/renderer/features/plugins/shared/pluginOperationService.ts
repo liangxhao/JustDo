@@ -1,5 +1,8 @@
 import { redactLogText } from '@shared/diagnostics/redaction';
-import type { ExtensionRemovalConfirmedEvent } from '@shared/plugins/extensions';
+import type {
+  ExtensionFileLockOffer,
+  ExtensionRemovalConfirmedEvent,
+} from '@shared/plugins/extensions';
 import { PluginKind } from '@shared/plugins/marketplace';
 import {
   PluginOperationAction,
@@ -43,6 +46,7 @@ export type PluginOperationFailureItem = {
   message: string;
   type?: 'success' | 'error';
   failedStage?: PluginOperationStage;
+  extensionFileLock?: ExtensionFileLockOffer;
   installationCommitted?: true;
   installSourceInUse?: true;
   operationUnconfirmed?: true;
@@ -56,6 +60,7 @@ export type PluginOperationFailureInput = {
   /** Measured by a batch coordinator when it owns several individual requests. */
   elapsedMs?: number;
   failedStage?: PluginOperationStage;
+  extensionFileLock?: ExtensionFileLockOffer;
   installationCommitted?: true;
   installSourceInUse?: true;
   operationUnconfirmed?: true;
@@ -74,6 +79,7 @@ export type PluginOperationFailure = PluginOperationOptions & {
   failedStage?: PluginOperationStage;
   elapsedMs: number;
   state: (typeof PluginOperationFailureState)[keyof typeof PluginOperationFailureState];
+  extensionFileLock?: ExtensionFileLockOffer;
   installationCommitted?: true;
   installSourceInUse?: true;
   operationUnconfirmed?: true;
@@ -126,21 +132,12 @@ export const isPluginOperationCompletedRefreshFailure = (
   !operation.installSourceInUse &&
   !operation.items?.length;
 
-export const isPluginOperationNotice = (operation: PluginOperationFailure) =>
-  (operation.kind === PluginKind.EXTENSION &&
-    (operation.action === PluginOperationAction.REMOVE ||
-      operation.action === PluginOperationAction.ENABLE ||
-      operation.action === PluginOperationAction.DISABLE) &&
-    (operation.state === PluginOperationFailureState.UNCONFIRMED ||
-      operation.operationUnconfirmed === true ||
-      operation.installSourceInUse === true)) ||
-  isPluginOperationRecoveryPending(operation) ||
-  isPluginOperationCompletedRefreshFailure(operation) ||
-  (operation.action === PluginOperationAction.REMOVE &&
-    operation.state === PluginOperationFailureState.REFRESH_FAILED &&
-    operation.failedStage === PluginOperationStage.CLEANING_PLUGIN_DATA &&
-    !operation.operationUnconfirmed &&
-    !operation.installSourceInUse);
+const canEndLockingProcess = (offer?: ExtensionFileLockOffer) =>
+  offer?.processes.some(process => Boolean(process.token)) === true;
+
+export const hasExtensionFileLockAction = (result: PluginOperationFailure) =>
+  canEndLockingProcess(result.extensionFileLock) ||
+  result.items?.some(item => canEndLockingProcess(item.extensionFileLock)) === true;
 
 const FAILURE_HISTORY_LIMIT = 100;
 const safeText = (value: string, limit: number) => redactLogText(value).slice(0, limit);
@@ -349,6 +346,7 @@ class PluginOperationOwner {
               : input.installSourceInUse || input.operationUnconfirmed
                 ? PluginOperationFailureState.UNCONFIRMED
                 : PluginOperationFailureState.FAILED),
+          ...(input.extensionFileLock ? { extensionFileLock: input.extensionFileLock } : {}),
           ...(input.installationCommitted ? { installationCommitted: true as const } : {}),
           ...(input.installSourceInUse ? { installSourceInUse: true as const } : {}),
           ...(input.operationUnconfirmed ? { operationUnconfirmed: true as const } : {}),
@@ -364,6 +362,7 @@ class PluginOperationOwner {
                   ...(item.failedStage && toPluginOperationStage(item.failedStage)
                     ? { failedStage: item.failedStage }
                     : {}),
+                  ...(item.extensionFileLock ? { extensionFileLock: item.extensionFileLock } : {}),
                   ...(item.installationCommitted ? { installationCommitted: true as const } : {}),
                   ...(item.installSourceInUse ? { installSourceInUse: true as const } : {}),
                   ...(item.operationUnconfirmed ? { operationUnconfirmed: true as const } : {}),
@@ -385,19 +384,14 @@ class PluginOperationOwner {
           this.operations.filter(operation => operation.requestId !== context.requestId),
         );
         if (failure) {
-          // Keep the currently displayed result when bounding settled presentation data.
-          const displayed =
-            this.failures.find(result => !isPluginOperationNotice(result)) ??
-            this.failures[0];
-          const retained =
-            this.failures.length >= FAILURE_HISTORY_LIMIT
-              ? [
-                  displayed,
-                  ...this.failures
-                    .filter(result => result !== displayed)
-                    .slice(-(FAILURE_HISTORY_LIMIT - 2)),
-                ]
-              : this.failures;
+          let retained = this.failures;
+          if (retained.length >= FAILURE_HISTORY_LIMIT) {
+            const oldest = retained[0];
+            // Keep any visible file-lock action when aging out ordinary feedback.
+            retained = hasExtensionFileLockAction(oldest)
+              ? [oldest, ...retained.slice(2)]
+              : retained.slice(1);
+          }
           this.publishFailures([...retained, failure]);
         }
         if (!this.operations.length) {
