@@ -191,6 +191,11 @@ agent schema 为 45，支持从已发布的 shared 20 与 agent 24、25 向前�
 维护先取得原生 Gateway 排他锁。需要更新 shared schema 时，原生只读检查确认旧 agent writer
 已退休，在锁内为全部数据库建立一致性备份，然后调用原生 Doctor 更新 shared schema，再取得
 agent 维护租约更新和复验其余数据库。只有 agent schema 待更新时，在 agent 租约内完成备份与更新。
+
+共享库版本提交与资料表更新分属两个事务。正常升级及中断重试时，若现有身份表缺少
+`verified_email_json`，在同一组备份保护下调用原生 `ensureUserProfilesSchema` 补齐并复验，
+避免首次记录会话参与者时提前读取缺失的列。
+
 备份组保留首次更新前原件，
 重试不覆盖；不能把它描述成每次重试都包含后来外部写入的新快照。
 跨数据库不是一个整体事务，失败或取消后可能部分数据库已到目标结构；重启先按原生

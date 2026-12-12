@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 
 import cliRuntimeFiles from '../../../src/shared/openclaw/cliRuntimeFiles.json';
 
@@ -965,9 +965,8 @@ describe('OpenClaw runtime patch manifest', () => {
     expect(() => verifyOpenClawPatchManifest(runtimeRoot, { repoRoot })).toThrow(/selected-owner proof/);
   });
 
-  test('locks both canonical preparation owners into the twenty-owner producer proof', () => {
+  test('locks canonical preparation and participant profile owners into the producer proof', () => {
     const target = JSON.parse(fs.readFileSync(path.resolve('src/main/startup/upgrade/nativeDatabaseContract.json'), 'utf8'));
-    expect(Object.keys(target.modules)).toHaveLength(20);
     expect(target.modules.canonicalValidation).toEqual({
       path: 'dist/session-canonical-validation-readiness-CrNNFYs_.mjs',
       sha256: '5d7ec48d39559f8025407d4d43da4b2a27253cef94d4a0d8d9fa2ae6d8ff79ba',
@@ -981,8 +980,7 @@ describe('OpenClaw runtime patch manifest', () => {
     const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
     const { manifestPath } = writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    expect(manifest.nativeDatabaseOwners.modules).toHaveLength(20);
-    for (const role of ['canonicalValidation', 'canonicalWorker']) {
+    for (const role of ['canonicalValidation', 'canonicalWorker', 'stateReadOnly', 'stateSchema', 'userProfiles']) {
       expect(manifest.nativeDatabaseOwners.modules.find((owner: { role: string }) => owner.role === role))
         .toMatchObject({ role, path: target.modules[role].path, exports: target.modules[role].exports });
     }

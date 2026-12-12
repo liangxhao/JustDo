@@ -159,6 +159,27 @@
       "exports": {
         "openDoctorStateSchemaReadAdmission": "n"
       }
+    },
+    "stateReadOnly": {
+      "path": "dist/openclaw-state-db-readonly-PO4Bjnfg.mjs",
+      "sha256": "89477d5be12172ed2f9d16561035e6f4937159b09f07a58405b294ce9c94d80c",
+      "exports": {
+        "withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync": "m"
+      }
+    },
+    "stateSchema": {
+      "path": "dist/openclaw-state-db-schema-helpers-DwVrW8ro.mjs",
+      "sha256": "c2f0b042d1dc41276548b8461b94085414bc1a379f97e0d098c27c477e868c5a",
+      "exports": {
+        "readTableColumns": "i"
+      }
+    },
+    "userProfiles": {
+      "path": "dist/user-profiles-internal-DpFu_pOJ.mjs",
+      "sha256": "ead2e2ee5d88868ef8c5d9f75095feb8e31e7e0fd9e139c1b1e1eec23c09bf8b",
+      "exports": {
+        "ensureUserProfilesSchema": "M"
+      }
     }
   }
 }

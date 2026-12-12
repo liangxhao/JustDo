@@ -87,6 +87,17 @@ const readScope = await native('readScope', 'withSqliteReadOnlyWorkerScope');
 const closeAgents = await native('agentLifecycle', 'closeOpenClawAgentDatabasesAsync');
 const closeState = await native('stateLifecycle', 'closeOpenClawStateDatabaseAsync');
 const statePath = (await native('paths', 'resolveOpenClawStateSqlitePath'))(process.env);
+const stateOptions = { path: statePath, env: process.env };
+// Doctor allows this first-write column to be absent, but a session participant
+// alias lookup reads it before the first profile write. Leave unused tables lazy.
+async function needsProfileSchema() {
+  const read = await native('stateReadOnly', 'withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync');
+  const columns = await native('stateSchema', 'readTableColumns');
+  return await read(({ db }) => {
+    const names = columns(db, 'user_profile_identities');
+    return names.size > 0 && !names.has('verified_email_json');
+  }, stateOptions) ?? false;
+}
 let configBytes;
 let cfg;
 const assertConfig = () => {
@@ -225,10 +236,11 @@ try {
     async () => {
       const initial = await inspect(false);
       if (operation === 'inspect') {
+        const needsUpgrade = initial.needsUpgrade || await needsProfileSchema();
         result = {
-          needsUpgrade: initial.needsUpgrade,
+          needsUpgrade,
           inventory: initial.inventory,
-          verified: !initial.needsUpgrade,
+          verified: !needsUpgrade,
         };
         return;
       }
@@ -386,12 +398,13 @@ try {
             return;
           }
           const sharedMigration = locked.report.pendingMigrations?.find((row) => row.kind === 'state');
-          if (sharedMigration) {
+          const sharedWork = !!sharedMigration || await needsProfileSchema();
+          if (sharedWork) {
             // Agent maintenance opens shared state as a writer. Protect the original
             // shared schema under the offline Gateway lock before admitting that lease.
             const assertDrained = await native('agentLeases', 'assertNoOpenClawAgentDatabaseLeasesReadOnly');
             const readAdmission = await native('stateReadAdmission', 'openDoctorStateSchemaReadAdmission');
-            assert.equal(path.resolve(sharedMigration.path), path.resolve(statePath));
+            if (sharedMigration) assert.equal(path.resolve(sharedMigration.path), path.resolve(statePath));
             assertSource();
             await assertDrained({ env: process.env }, readAdmission, cancelled.signal);
             assertSource();
@@ -399,14 +412,23 @@ try {
             await assertDrained({ env: process.env }, readAdmission, cancelled.signal);
             assertSource();
             progress('nativeUpgrade');
-            const repair = await native('state', 'repairDoctorStateSchemaAsync');
-            const migrated = await repair({ path: statePath, env: process.env, integrityCheck: 'quick' }, 'version');
-            assert.deepEqual(migrated.warnings, [], 'Native shared schema migration did not settle.');
-            assertSource();
-            const prepare = await native('state', 'prepareOpenClawStateDatabaseSchema');
-            const prepared = await prepare({ path: statePath, env: process.env, integrityCheck: 'quick' }, 'doctor-preparation');
-            assert.deepEqual(prepared.warnings, [], 'Native shared schema preparation did not settle.');
-            assertSource();
+            if (sharedMigration) {
+              const repair = await native('state', 'repairDoctorStateSchemaAsync');
+              const migrated = await repair({ ...stateOptions, integrityCheck: 'quick' }, 'version');
+              assert.deepEqual(migrated.warnings, [], 'Native shared schema migration did not settle.');
+              assertSource();
+              const prepare = await native('state', 'prepareOpenClawStateDatabaseSchema');
+              const prepared = await prepare({ ...stateOptions, integrityCheck: 'quick' }, 'doctor-preparation');
+              assert.deepEqual(prepared.warnings, [], 'Native shared schema preparation did not settle.');
+              assertSource();
+            }
+            if (!sharedMigration || await needsProfileSchema()) {
+              const ensureProfiles = await native('userProfiles', 'ensureUserProfilesSchema');
+              assertSource();
+              ensureProfiles(stateOptions);
+              assertSource();
+              assert.equal(await needsProfileSchema(), false, 'Native participant profile schema is not ready.');
+            }
           }
           const maintain = async (maintenance) => {
             const admitted = await inspect(false);
@@ -419,7 +441,7 @@ try {
             authority.assertCurrent();
             maintenance?.assertOwned();
             if (admitted.needsUpgrade) {
-              if (!sharedMigration) {
+              if (!sharedWork) {
                 await saveBackups(() => { assertSource(); maintenance.assertOwned(); });
                 progress('nativeUpgrade');
               }

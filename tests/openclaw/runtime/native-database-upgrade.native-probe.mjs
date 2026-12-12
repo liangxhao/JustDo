@@ -72,17 +72,40 @@ const closeState = await owner(path.basename(contract.modules.stateLifecycle.pat
 const schema = contract.schemaVersions;
 // v2026.12.6 dropped these legacy fixtures. Read their exact bytes from the
 // previous app runtime's source commit while keeping the target checkout intact.
-const legacyFixture = (version, hash) => {
+const legacyFixture = (file, hash) => {
   const bytes = execFileSync('git', ['show',
-    '157d8c2bc3ea2fa183afdc11088e69690bf8e64e:test/fixtures/sqlite/openclaw-agent-schema-v' + version + '.sql'],
+    '157d8c2bc3ea2fa183afdc11088e69690bf8e64e:' + file],
   { cwd: upstream, windowsHide: true, timeout: 30_000 });
   assert.equal(digest(bytes), hash);
   return bytes.toString('utf8');
 };
 const agentFixtures = {
-  22: legacyFixture(22, '23f2a1e85494a512bce3f32623aed2beaf4e82bbeeb4362f6cc33d5dd3b8a6ea'),
-  24: legacyFixture(24, 'dde8e6165f12b428f9fdbae0e8e4ce4d76802fc2f6f0443232b7a303bd6fe087'),
+  22: legacyFixture('test/fixtures/sqlite/openclaw-agent-schema-v22.sql', '23f2a1e85494a512bce3f32623aed2beaf4e82bbeeb4362f6cc33d5dd3b8a6ea'),
+  24: legacyFixture('test/fixtures/sqlite/openclaw-agent-schema-v24.sql', 'dde8e6165f12b428f9fdbae0e8e4ce4d76802fc2f6f0443232b7a303bd6fe087'),
+  25: legacyFixture('src/state/openclaw-agent-schema.sql', '287a109afc7b49a9f6cb9d9789674d143d7ce78bbef8d3ef0dce8c8723ec8470'),
 };
+function seedLegacyProfiles(p) {
+  const shared = legacyFixture('src/state/openclaw-state-schema.sql', '9bf78cfeeb62c36796d3c3eac9e5db904058d919c8ed2fd3c184c269721e137b');
+  const feature = legacyFixture('src/state/user-profiles-schema.ts', 'fcd294fbb316777f1134683736e2efc6750733403334200a7efef39889f047e4');
+  p.shared = path.join(p.root, 'state/openclaw.sqlite');
+  fs.mkdirSync(path.dirname(p.shared), { recursive: true });
+  const db = new DatabaseSync(p.shared);
+  try {
+    db.exec(shared);
+    db.exec(feature.slice(feature.indexOf('CREATE TABLE IF NOT EXISTS user_profiles'), feature.indexOf('${extractSqliteTableSchema')));
+    db.exec(`PRAGMA user_version=20;
+      INSERT INTO schema_meta(meta_key,role,schema_version,created_at,updated_at) VALUES('primary','global',20,1,1);
+      INSERT INTO user_profiles(id,display_name,created_at,updated_at) VALUES('gateway-owner','Local owner',1,1);
+      INSERT INTO user_profile_identities(provider,subject,profile_id,created_at) VALUES('gateway.local','owner','gateway-owner',1)`);
+  } finally { db.close(); }
+}
+function assertOwnerIdentity(p) {
+  const db = new DatabaseSync(p.shared, { readOnly: true });
+  try {
+    const owner = db.prepare("SELECT verified_email_json FROM user_profile_identities WHERE provider='gateway.local' AND profile_id='gateway-owner'").get();
+    assert.equal(owner?.verified_email_json, null);
+  } finally { db.close(); }
+}
 function adapter(p, extra = {}) {
   const deps = { getRuntimeRoot: () => runtimeRoot, stateDir: p.root, configPath: p.config, gatewayStopped: () => true,
     spawn: (...args) => {
@@ -99,14 +122,17 @@ function adapter(p, extra = {}) {
 }
 async function seed(version = 24) {
   const p = profile(); fs.writeFileSync(p.config, JSON.stringify(currentConfig));
-  const shared = openState({ env: p.env }); p.shared = shared.path;
-  await closeState();
+  if (version === 25) seedLegacyProfiles(p);
+  else {
+    const shared = openState({ env: p.env }); p.shared = shared.path;
+    await closeState();
+  }
   p.agent = path.join(p.root, 'agents/main/agent/openclaw-agent.sqlite'); fs.mkdirSync(path.dirname(p.agent), { recursive: true });
   const db = new DatabaseSync(p.agent);
   try {
     db.exec(agentFixtures[version]); db.exec('PRAGMA user_version=' + version);
     db.prepare("INSERT INTO schema_meta(meta_key,role,schema_version,agent_id,created_at,updated_at) VALUES('primary','agent',?,'main',1,1)").run(version);
-    db.exec(`INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at) VALUES('agent:main:main','fixture-history','{"sessionId":"fixture-history","updatedAt":1}',1);
+    db.exec(`INSERT INTO session_nodes(session_key,current_session_id,entry_json,entry_valid,updated_at) VALUES('agent:main:main','fixture-history','{"sessionId":"fixture-history","updatedAt":1}',1,1);
       INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES('fixture-history','agent:main:main',1,1)`);
     db.prepare('INSERT INTO transcript_events(session_id,seq,event_json,created_at) VALUES(?,?,?,?)').run('fixture-history', 0,
       JSON.stringify({ type: 'message', id: 'synthetic-message', parentId: null, message: { role: 'assistant', content: [{ type: 'text', text: 'synthetic preserved database history' }] } }), 1);
@@ -149,6 +175,51 @@ try {
   const reopened = openAgent({ env: fresh.env, agentId: 'main' }); assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version, schema.agent);
   await closeAgents(); await closeState();
   report.checks.push(`fresh no-write inspect; native create state${schema.state}/agent${schema.agent}; joined close, actual startup readiness and reopen`);
+
+  const legacy = await seed(25);
+  const legacyBytes = fs.readFileSync(legacy.shared);
+  const legacyUpgrade = adapter(legacy);
+  assert.deepEqual(await legacyUpgrade.inspect(), { needsUpgrade: true });
+  assert.ok(fs.readFileSync(legacy.shared).equals(legacyBytes));
+  const legacyActivities = [];
+  await legacyUpgrade.upgrade(activity => legacyActivities.push(activity));
+  assert.equal(legacyActivities.filter(activity => activity === 'nativeBackup').length, 1);
+  assert.deepEqual(await adapter(legacy).inspect(), { needsUpgrade: false });
+  assertOwnerIdentity(legacy);
+  assert.deepEqual(inspectSeed(legacy), expectedCurrent);
+  await adapter(legacy).prepareCanonical();
+  const recordParticipant = await owner('session-accessor-DxZc_7c7.mjs', 'recordSessionParticipantInWorker');
+  const scope = { env: legacy.env, agentId: 'main', sessionKey: 'agent:main:main',
+    storePath: path.join(legacy.root, 'agents/main/sessions/sessions.json') };
+  const contribution = { identity: { type: 'profile', id: 'gateway-owner' }, sessionAgentId: 'main' };
+  assert.equal(await recordParticipant(scope, contribution), 'inserted');
+  assert.equal(await recordParticipant(scope, contribution), 'updated');
+  await closeAgents(); await closeState();
+  report.checks.push('shared20/agent25 upgrade preserves the owner and history, then records native participant contributions');
+
+  // With no agent database, only the missing column can signal work after the version commit.
+  const partial = profile();
+  fs.writeFileSync(partial.config, JSON.stringify(currentConfig));
+  seedLegacyProfiles(partial);
+  const setup = new DatabaseSync(partial.shared);
+  try {
+    setup.exec(`INSERT INTO user_profile_emails(email,profile_id,created_at) VALUES('test@example.invalid','gateway-owner',1);
+      CREATE TRIGGER fail_binding BEFORE UPDATE OF binding_id ON user_profile_emails
+      BEGIN SELECT RAISE(ABORT, 'controlled profile interruption'); END;`);
+  } finally { setup.close(); }
+  const firstAttempt = adapter(partial);
+  await firstAttempt.inspect();
+  await assert.rejects(() => firstAttempt.upgrade(), /controlled profile interruption/);
+  const interruptedState = new DatabaseSync(partial.shared);
+  try {
+    assert.equal(interruptedState.prepare('PRAGMA user_version').get().user_version, schema.state);
+    interruptedState.exec('DROP TRIGGER fail_binding');
+  } finally { interruptedState.close(); }
+  const resume = adapter(partial);
+  assert.deepEqual(await resume.inspect(), { needsUpgrade: true });
+  await resume.upgrade();
+  assertOwnerIdentity(partial);
+  report.checks.push('an interrupted profile transaction resumes after the shared version commit without pending agent migrations');
 
   const old = await seed(); const configBefore = fs.readFileSync(old.config); const oldBytes = fs.readFileSync(old.agent);
   const upgrade = adapter(old); assert.deepEqual(await upgrade.inspect(), { needsUpgrade: true });
@@ -257,5 +328,5 @@ try {
   if (errors.length) report.cleanupFailures = errors;
   fs.writeFileSync(path.join(evidenceDir, 'result.json'), JSON.stringify(report, null, 2));
   console.log('NATIVE_DATABASE_UPGRADE=' + JSON.stringify({ evidenceDir, ...report }));
-  if (errors.length) throw new Error('Native database fixture cleanup failed.');
 }
+if (!report.cleanClose) throw new Error('Native database fixture cleanup failed.');
