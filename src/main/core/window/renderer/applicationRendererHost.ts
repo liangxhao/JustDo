@@ -8,6 +8,21 @@ import { buildApplicationContentSecurityPolicy, inlineApplicationScriptHashes } 
 
 const LOOPBACK_HOST = '127.0.0.1';
 export const SESSION_DIAGRAM_DOCUMENT = 'session-diagram.html';
+export const REPAIR_MODE_DOCUMENT = 'repair-mode.html';
+const REPAIR_MODE_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'none'",
+  "worker-src 'none'",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
 export const SESSION_DIAGRAM_CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -90,7 +105,7 @@ const allowedPackagedAsset = (relative: string): boolean => {
   )
     return false;
   if (
-    ['index.html', 'storage-maintenance.html', 'image-preview.html', 'workspace.html', 'widget-viewer.html', 'embed-viewer.html', SESSION_DIAGRAM_DOCUMENT].includes(relative)
+    ['index.html', 'storage-maintenance.html', 'image-preview.html', 'workspace.html', 'widget-viewer.html', 'embed-viewer.html', SESSION_DIAGRAM_DOCUMENT, REPAIR_MODE_DOCUMENT].includes(relative)
   )
     return true;
   const extension = path.extname(relative).toLowerCase();
@@ -214,6 +229,7 @@ const collectPackagedAssets = async (
     }
     const resource = relative.split(path.sep).join('/');
     if (!stats.isFile() || !allowedPackagedAsset(resource) || stats.size > MAX_ASSET_BYTES) return;
+    if (entry === REPAIR_MODE_DOCUMENT && resource !== entry && !resource.startsWith('assets/')) return;
     if (assets.size >= MAX_ASSETS) throw new Error('Too many packaged renderer assets');
     const metadata = { absolutePath: candidate, size: stats.size, modifiedAt: stats.mtimeMs };
     const bytes = await readPackagedAsset(root, metadata);
@@ -228,13 +244,16 @@ const collectPackagedAssets = async (
 /** A read-only artifact server: no workspace roots, routes, credentials or IPC endpoints. */
 export const startApplicationRendererHost = async (
   directory: string,
-  options: { entry?: 'storage-maintenance.html' } = {},
+  options: { entry?: 'storage-maintenance.html' | typeof REPAIR_MODE_DOCUMENT } = {},
 ): Promise<ApplicationRendererHost> => {
   const entry = options.entry ?? 'index.html';
   const { root, assets } = await collectPackagedAssets(directory, entry);
   const index = await readPackagedAsset(root, assets.get(entry)!);
   const inlineScriptHashes = inlineApplicationScriptHashes(index.toString('utf8'));
-  const policy = buildApplicationContentSecurityPolicy({ isDev: false, inlineScriptHashes });
+  const repairMode = entry === REPAIR_MODE_DOCUMENT;
+  const policy = repairMode
+    ? REPAIR_MODE_CSP
+    : buildApplicationContentSecurityPolicy({ isDev: false, inlineScriptHashes });
   let origin = '';
   let closed = false;
   const reject = (response: ServerResponse, status: number): void => {
@@ -268,6 +287,10 @@ export const startApplicationRendererHost = async (
     }
     const relative = requestAssetPath(request.url);
     if (relative?.startsWith('assets/app-plugins/')) {
+      if (repairMode) {
+        reject(response, 404);
+        return;
+      }
       const bytes = await readAppAsset(relative);
       if (!bytes || closed || response.destroyed) {
         reject(response, 404);

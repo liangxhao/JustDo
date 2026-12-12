@@ -13,6 +13,7 @@ export type AppShutdownController = {
   isQuitting: () => boolean;
   quitAndInstall: (installUpdate: () => void) => void;
   quitForMaintenance: (afterCleanup: () => void, afterTimeout: () => void) => void;
+  quitForRepair: (afterCleanup: () => void) => void;
 };
 
 export const registerAppShutdown = ({
@@ -117,5 +118,10 @@ export const registerAppShutdown = ({
         afterCleanup();
         app.exit(0);
       }, afterTimeout),
+    quitForRepair: afterCleanup =>
+      beginCleanup('Preparing offline repair', () => {
+        afterCleanup();
+        app.exit(0);
+      }),
   };
 };

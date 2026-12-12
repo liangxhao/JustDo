@@ -27,6 +27,11 @@ const mocks = vi.hoisted(() => ({
   bridgeProfile: vi.fn(),
   setContext: vi.fn(),
   maintenance: vi.fn(),
+  repairMaintenance: vi.fn(),
+  readRepairHandoff: vi.fn(),
+  ensureRepairControl: vi.fn(),
+  beginStartupVerification: vi.fn(),
+  interruptedRepair: vi.fn(),
   application: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: mocks.app }));
@@ -55,6 +60,15 @@ vi.mock('../clients/cli/transport/agentBridgeProtocol', () => ({
   resolveAgentBridgeProfile: mocks.bridgeProfile,
 }));
 vi.mock('./storageMaintenance', () => ({ runStorageMaintenance: mocks.maintenance }));
+vi.mock('../repair/repairHandoff', () => ({
+  REPAIR_MODE_SWITCH: '--repair-mode',
+  findRepairControlRoot: (root: string) => path.join(root, 'repair-mode'),
+  readRepairHandoff: mocks.readRepairHandoff,
+  ensureRepairControlRoot: mocks.ensureRepairControl,
+  beginRepairStartupVerification: mocks.beginStartupVerification,
+}));
+vi.mock('../repair/repairModePaths', () => ({ hasInterruptedRepair: mocks.interruptedRepair }));
+vi.mock('../repair/repairMaintenanceWindow', () => ({ runRepairMaintenanceWindow: mocks.repairMaintenance }));
 vi.mock('../browser/authentication/browserAuthenticationTransport', () => ({
   prepareBrowserAuthenticationTransport: mocks.prepareBrowserAuthenticationTransport,
 }));
@@ -83,6 +97,7 @@ beforeEach(() => {
   mocks.readJournal.mockReturnValue(null);
   mocks.assertCanonical.mockImplementation(directory => directory);
   mocks.lstat.mockReturnValue(undefined);
+  mocks.ensureRepairControl.mockImplementation(root => path.join(root, 'repair-mode'));
   mocks.parseBridge.mockReturnValue(null);
   vi.spyOn(process, 'chdir').mockImplementation(() => {});
 });
@@ -129,8 +144,8 @@ test.each([true, false])('re-reads the active root after a locator commits durin
     locked = true;
     return true;
   });
-  mocks.lstat.mockImplementation(() => {
-    if (locked) return {};
+  mocks.lstat.mockImplementation(filename => {
+    if (locked && filename !== path.join(bootstrap, 'repair-mode')) return {};
     return undefined;
   });
   mocks.readLocator.mockImplementation(() =>
@@ -144,8 +159,54 @@ test.each([true, false])('re-reads the active root after a locator commits durin
   expect(mocks.maintenance).not.toHaveBeenCalled();
   expect(mocks.app.setPath).toHaveBeenCalledWith('userData', target);
   expect(mocks.app.setPath).toHaveBeenCalledWith('sessionData', target);
+  if (isPackaged) expect(mocks.beginStartupVerification).toHaveBeenCalledBefore(mocks.application);
   expect(mocks.prepareBrowserAuthenticationTransport).toHaveBeenCalledBefore(mocks.application);
   expect(mocks.application).toHaveBeenCalledOnce();
+});
+
+test('the installation folder repair shortcut uses an isolated session before ordinary application import', async () => {
+  const original = process.argv;
+  process.argv = [...original, '--repair-mode'];
+  try {
+    await runStorageBootstrap();
+  } finally {
+    process.argv = original;
+  }
+  const controlRoot = path.join(bootstrap, 'repair-mode');
+  expect(mocks.repairMaintenance).toHaveBeenCalledOnce();
+  expect(mocks.app.requestSingleInstanceLock).toHaveBeenCalledBefore(mocks.repairMaintenance);
+  expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({
+    controlRoot, dataRoot: bootstrap, validRecord: true,
+  }));
+  expect(mocks.app.setPath).toHaveBeenCalledWith('sessionData', path.join(controlRoot, 'window-profile'));
+  expect(mocks.application).not.toHaveBeenCalled();
+});
+
+test('a normal second launch finds a pending repair before opening the original profile', async () => {
+  const controlRoot = path.join(bootstrap, 'repair-mode');
+  mocks.lstat.mockImplementation(filename => filename === controlRoot ? {} : undefined);
+  mocks.readRepairHandoff.mockReturnValue({ cleanShutdown: false });
+
+  await runStorageBootstrap();
+
+  expect(mocks.app.requestSingleInstanceLock).toHaveBeenCalledBefore(mocks.readRepairHandoff);
+  expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({ controlRoot, dataRoot: bootstrap }));
+  expect(mocks.application).not.toHaveBeenCalled();
+});
+
+test.each([false, true])('an unreadable handoff fences ordinary startup only when recovery is pending (%s)', async interrupted => {
+  mocks.readRepairHandoff.mockImplementation(() => { throw new Error('The handoff cannot be read.'); });
+  mocks.interruptedRepair.mockReturnValue(interrupted);
+
+  await runStorageBootstrap();
+
+  if (interrupted) {
+    expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({ validRecord: false, request: null }));
+    expect(mocks.application).not.toHaveBeenCalled();
+  } else {
+    expect(mocks.repairMaintenance).not.toHaveBeenCalled();
+    expect(mocks.application).toHaveBeenCalledOnce();
+  }
 });
 
 test('does not open either profile if another process retains the bootstrap lock', async () => {

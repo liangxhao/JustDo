@@ -366,6 +366,8 @@ import {
 import { createIpcSubscription } from './ipcSubscription';
 import { createMcpAppPreloadApi } from './mcpApps';
 import { createPluginOperationSubscription } from './pluginOperations';
+import { REPAIR_MODE_AVAILABLE_ARGUMENT } from './repairModeArguments';
+import { createApplicationRepairMode } from './repairModeBridge';
 import { createWebpageEmbedApi } from './webpageEmbed';
 
 const subscribeSessionExportProgress = createIpcSubscription(
@@ -1449,6 +1451,7 @@ contextBridge.exposeInMainWorld('electron', {
   serviceDiagnostics: {
     run: action => ipcRenderer.invoke(ServiceDiagnosticsIpc.Run, action),
   } satisfies ServiceDiagnosticsApi,
+  ...(process.argv.includes(REPAIR_MODE_AVAILABLE_ARGUMENT) ? { repairMode: createApplicationRepairMode() } : {}),
   storageDirectory: {
     info: () => ipcRenderer.invoke(StorageDirectoryIpc.Info),
     scan: () => ipcRenderer.invoke(StorageDirectoryIpc.Scan),

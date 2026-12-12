@@ -1,7 +1,7 @@
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { build as viteBuild, defineConfig } from 'vite';
 import electron from 'vite-plugin-electron';
 import renderer from 'vite-plugin-electron-renderer';
 
@@ -26,27 +26,53 @@ const escapedProductName = packageJson.productName.replace(
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] ??
     character,
 );
+const productNameHtml = {
+  name: 'product-name-html',
+  transformIndexHtml(html: string) {
+    return html.replaceAll('%PRODUCT_NAME%', escapedProductName);
+  },
+};
 
 export default defineConfig({
   root: rendererRoot,
   envDir: projectRoot,
   plugins: [
     appPluginAssetsPlugin(projectRoot),
-    {
-      name: 'product-name-html',
-      transformIndexHtml(html) {
-        return html.replaceAll('%PRODUCT_NAME%', escapedProductName);
-      },
-    },
+    productNameHtml,
     startupPresentationPlugin(rendererRoot),
     createApplicationLicensePlugin({ repoRoot: projectRoot, scope: 'renderer' }),
     reactHooksRefreshPlugin(projectRoot),
     react(),
+    {
+      name: 'repair-mode-assets',
+      apply: 'build',
+      async closeBundle() {
+        await viteBuild({
+          configFile: false,
+          root: rendererRoot,
+          base: './',
+          publicDir: false,
+          plugins: [
+            productNameHtml,
+            react(),
+            createApplicationLicensePlugin({ repoRoot: projectRoot, scope: 'repairModeRenderer' }),
+          ],
+          resolve: { alias: { '@shared': path.join(projectRoot, 'src/shared'), '@': rendererRoot } },
+          build: {
+            outDir: path.join(projectRoot, 'dist', 'repair-mode'),
+            emptyOutDir: true,
+            minify: isProductionBuild ? 'esbuild' : false,
+            rollupOptions: { input: path.join(rendererRoot, 'repair-mode.html') },
+          },
+        });
+      },
+    },
     electron([
       {
         // 主进程入口文件
         entry: {
           main: 'src/main/main.ts',
+          repairProductDatabaseWorker: 'src/main/repair/repairProductDatabaseWorker.ts',
           application: 'src/main/application.ts',
           extensionInventoryWorker: 'src/main/openclaw/config/plugins/extensionInventoryWorker.cjs',
         },
@@ -154,6 +180,20 @@ export default defineConfig({
         vite: {
           root: projectRoot,
           plugins: [createApplicationLicensePlugin({ repoRoot: projectRoot, scope: 'storageMaintenancePreload' })],
+          build: {
+            outDir: 'dist-electron',
+            sourcemap: !isProductionBuild,
+            minify: isProductionBuild ? 'esbuild' : false,
+            rollupOptions: { checks: { pluginTimings: false } },
+          },
+        },
+        onstart() {},
+      },
+      {
+        entry: { repairModePreload: 'src/main/preload/repairModePreload.ts' },
+        vite: {
+          root: projectRoot,
+          plugins: [createApplicationLicensePlugin({ repoRoot: projectRoot, scope: 'repairModePreload' })],
           build: {
             outDir: 'dist-electron',
             sourcemap: !isProductionBuild,

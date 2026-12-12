@@ -151,7 +151,7 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     label: 'settingsAboutHelpTitle',
     description: 'settingsDescription_help',
     group: 'application',
-    keywords: ['help'],
+    keywords: ['help', 'repairModeTitle', 'repairModeSearchTerms'],
   },
 ];
 

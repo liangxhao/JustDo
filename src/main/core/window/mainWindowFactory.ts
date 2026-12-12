@@ -64,6 +64,7 @@ import { trackBrowserHistory } from '../../browser/history/browserHistoryTrackin
 import { createWebpageEmbedMounts, type WebpageEmbedConnection } from '../../chat/embed/webpageEmbedMounts';
 import { registerWebpageEmbedSettingsHandlers } from '../../chat/embed/webpageEmbedSettingsIpc';
 import { WebpageEmbedSettingsService } from '../../chat/embed/webpageEmbedSettingsService';
+import { REPAIR_MODE_AVAILABLE_ARGUMENT } from '../../preload/repairModeArguments';
 import { t } from '../i18n';
 import { registerBrowserProxySession } from '../network/systemProxyPreference';
 import { registerAppWindowDiagnostics } from './appWindowFailure';
@@ -127,6 +128,8 @@ type MainWindowFactoryOptions = {
   isQuitting: () => boolean;
   isWindows: boolean;
   onDidFinishLoad: (window: BrowserWindow) => void;
+  onApplicationUrl?: (url: string | undefined) => void;
+  enterRepairMode?: () => boolean;
   onReadyToShow: (window: BrowserWindow) => void;
   onWindowStateChanged: (window: BrowserWindow) => void;
   preloadPath: string;
@@ -163,11 +166,10 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
     icon: options.getIconPath(),
     ...getWindowChromeOptions(options.isMac, options.isWindows, options.getTitleBarOverlay()),
     webPreferences: {
-      additionalArguments: initializationWindowArguments(
-        options.firstLaunch,
-        false,
-        options.startupPresentation,
-      ),
+      additionalArguments: [
+        ...initializationWindowArguments(options.firstLaunch, false, options.startupPresentation),
+        ...(options.enterRepairMode ? [REPAIR_MODE_AVAILABLE_ARGUMENT] : []),
+      ],
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
       contextIsolation: true,
@@ -197,6 +199,7 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
     mainWindow.webContents,
     'MainWindow',
     source => initialRendererLoaded || source !== StartupFailureSource.Page,
+    options.enterRepairMode,
   );
   if (options.isMac && options.isDev) {
     const iconPath = path.join(__dirname, '../resources/icons/png/512x512.png');
@@ -1106,6 +1109,7 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
       path.join(__dirname, '../dist'),
       url => {
         mainNavigationOptions.applicationUrl = url;
+        options.onApplicationUrl?.(url);
         if (url) prepareWorkspaceWindow(url);
       },
     ).then(loaded => {

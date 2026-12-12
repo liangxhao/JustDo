@@ -1614,6 +1614,10 @@ FunctionEnd
     "本机配置已保存" \
     "Local configuration saved"
 
+  ; Fallback for installations whose normal window cannot load.
+  CreateShortCut "$INSTDIR\Repair Mode.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "--repair-mode"
+  ClearErrors
+
   ; Clean up the unpack script — no longer needed after installation
   FileWrite $2 "delete-unpack-script: start$\r$\n"
   Delete "$INSTDIR\resources\unpack-cfmind.cjs"

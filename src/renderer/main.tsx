@@ -4,6 +4,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 
 import { registerRendererDiagnostics } from '@/app/rendererDiagnostics';
+import RepairModeDialogHost from '@/app/shell/repair/RepairModeDialogHost';
 import { RendererStartupActivity } from '@/app/shell/startup/routing/startupPresentation';
 import { rendererPreferences } from '@/services/rendererPreferences';
 
@@ -48,6 +49,7 @@ async function startRenderer(): Promise<void> {
       <Gate>
         <Application />
       </Gate>
+      <RepairModeDialogHost />
     </React.StrictMode>,
   );
 }

@@ -18,6 +18,7 @@ import { mcpAppsTranslations } from './mcpAppsTranslations';
 import { mcpTransferTranslations } from './mcpTransferTranslations';
 import { memoryTranslations } from './memoryTranslations';
 import { pluginsTranslations } from './pluginsTranslations';
+import { repairModeTranslations } from './repairModeTranslations';
 import { scheduledTaskTranslations } from './scheduledTaskTranslations';
 import { sessionDiagnosticsTranslations } from './sessionDiagnosticsTranslations';
 import { sessionReviewTranslations } from './sessionReviewTranslations';
@@ -51,6 +52,7 @@ export const translations: Record<LanguageType, Record<string, string>> = {
     ...mcpAppsTranslations.zh,
     ...mcpTransferTranslations.zh,
     ...pluginsTranslations.zh,
+    ...repairModeTranslations.zh,
     ...scheduledTaskTranslations.zh,
     ...sessionDiagnosticsTranslations.zh,
     ...sessionReviewTranslations.zh,
@@ -82,6 +84,7 @@ export const translations: Record<LanguageType, Record<string, string>> = {
     ...mcpAppsTranslations.en,
     ...mcpTransferTranslations.en,
     ...pluginsTranslations.en,
+    ...repairModeTranslations.en,
     ...scheduledTaskTranslations.en,
     ...sessionDiagnosticsTranslations.en,
     ...sessionReviewTranslations.en,

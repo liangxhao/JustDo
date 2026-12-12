@@ -145,6 +145,7 @@ import {
 import { AppearancePreferences } from './preferences/AppearancePreferences';
 import { GeneralSettingsPage } from './preferences/GeneralSettingsPage';
 import { PetSettingsPage } from './preferences/PetSettingsPage';
+import RepairDiagnosticsCard from './repair/RepairDiagnosticsCard';
 import { SETTINGS_PAGES, type SettingsTab } from './settingsCatalog';
 import { SettingsFeedbackDialog } from './SettingsFeedbackDialog';
 import { SettingsNavigation } from './SettingsNavigation';
@@ -1794,6 +1795,7 @@ const Settings: React.FC<SettingsProps> = ({
       case 'help': {
         return (
           <div className="space-y-8">
+            <RepairDiagnosticsCard />
             <section className="space-y-3">
               <h3 className="text-lg font-semibold text-foreground">{i18nService.t('about')}</h3>
               <div className="relative overflow-hidden rounded-2xl border border-border/60 bg-surface-raised/50 p-5 shadow-subtle">

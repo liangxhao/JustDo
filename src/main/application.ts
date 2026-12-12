@@ -30,6 +30,7 @@ import {
   AppInitializationTask,
   AppInitializationTaskStatus,
 } from '../shared/app/initialization';
+import { RepairModeIpc } from '../shared/app/repairMode';
 import { ServiceDiagnosticStatus } from '../shared/app/serviceDiagnostics';
 import { type ShortcutActionEvent, ShortcutIpc } from '../shared/app/shortcuts';
 import { SHUTDOWN_BUDGET_MS } from '../shared/app/shutdownPolicy';
@@ -378,6 +379,9 @@ import {
   setStoreGetter,
   validateConfiguredOpenClawProviderNames,
 } from './providers/providerApiConfig';
+import { createRepairApplication } from './repair/repairApplication';
+import { REPAIR_MODE_SWITCH } from './repair/repairHandoff';
+import { offerRepairAfterStartupFailure } from './repair/repairNativeDialog';
 import { WindowsSandboxService } from './security/windowsSandboxService';
 import { LocalSpeechModelService } from './speech/localSpeechModelService';
 import { advanceSpeechConfigurationRevision } from './speech/speechConfigurationRevision';
@@ -2489,6 +2493,15 @@ if (agentBridgeArgv) {
     onCancelled: () => app.quit(),
   });
   let mainWindowCreationReady = false;
+  let repairApplicationUrl: string | undefined;
+  let repairDiagnosticsPending = false;
+  const presentRequestedRepairDiagnostics = () => {
+    if (!repairDiagnosticsPending || !repairApplicationUrl || !mainWindow || mainWindow.isDestroyed() ||
+        mainWindow.webContents.isDestroyed() || mainWindow.webContents.getURL() !== repairApplicationUrl)
+      return;
+    mainWindow.webContents.send(RepairModeIpc.OpenDiagnostics);
+    repairDiagnosticsPending = false;
+  };
   const getTrayWindow = () => {
     if (appShutdown.isQuitting() || !mainWindow || startupWindowHandoff.requestShow(mainWindow)) return null;
     return mainWindow;
@@ -2568,7 +2581,11 @@ if (agentBridgeArgv) {
       isMac,
       isQuitting: appShutdown.isQuitting,
       isWindows,
+      enterRepairMode: repairApplication.enterMaintenance,
+      onApplicationUrl: url => { repairApplicationUrl = url; },
       onDidFinishLoad: window => {
+        repairApplication.markWindowReady();
+        presentRequestedRepairDiagnostics();
         emitWindowState(window);
         if (openClawEngineManager && !window.isDestroyed()) {
           window.webContents.send('openclaw:engine:onProgress', openClawEngineManager.getStatus());
@@ -2740,6 +2757,14 @@ if (agentBridgeArgv) {
       destroyTray();
     },
   });
+  const repairApplication = createRepairApplication({
+    shutdown: appShutdown,
+    getWindow: () => mainWindow,
+    getLanguage,
+    getTrustedUrl: () => repairApplicationUrl,
+    getGatewayPid: () => openClawEngineManager?.getGatewayProcessId(),
+    getGatewayFailed: () => openClawEngineManager?.getStatus().phase === EnginePhase.Error,
+  });
   let storageRelocation: StorageRelocationController | undefined;
   registerStorageRelocationHandlers({
     getMainWindow: () => mainWindow,
@@ -2820,6 +2845,12 @@ if (agentBridgeArgv) {
     if (commandLine.includes(INSTALLER_QUIT_SWITCH)) {
       console.log('[Main] Installer requested a graceful shutdown.');
       app.quit();
+      return;
+    }
+    if (repairApplication.enterMaintenance && commandLine.includes(REPAIR_MODE_SWITCH)) {
+      repairDiagnosticsPending = true;
+      createWindow();
+      presentRequestedRepairDiagnostics();
       return;
     }
     if (commandLine.includes(CHROME_EXTENSION_RESTART_SWITCH)) {
@@ -2959,6 +2990,7 @@ if (agentBridgeArgv) {
       isDev,
       devServerUrl,
       devServerPort: Number(process.env.JUSTDO_DEV_SERVER_PORT || packageJson.devServer.port),
+      enterRepairMode: repairApplication.enterMaintenance,
       onReady: window => {
         emitWindowState(window);
         startupWindowHandoff.present(window);
@@ -3588,12 +3620,28 @@ if (agentBridgeArgv) {
           completeEnginePreparation();
         startupCoordinator.complete();
         await initialization.complete();
+        repairApplication.markInitializationReady(() => { getCoworkStore().listSessionDirectory(); });
         // The same preparation remains owned by cleanup; its domain failure does not close the shell.
         if (startupEnginePreparation && !initialization.getState().firstLaunch)
           await startupEnginePreparation;
+        const manager = openClawEngineManager;
+        repairApplication.markGatewayFinished(!!manager && manager.getStatus().phase === EnginePhase.Running &&
+          startupExecutionGeneration === manager.getGatewayProcessGeneration() &&
+          (startupEnginePreparationController?.isReady() ?? true));
       }
     })
     .catch(error => {
+      repairApplication.markInitializationFailed();
+      if (!initialization) {
+        console.error('[AppInitialization] Startup could not be prepared:', error);
+        if (!appShutdown.isQuitting()) {
+          void offerRepairAfterStartupFailure(
+            t('startupWindowFailed'),
+            repairApplication.enterMaintenance ?? (() => false),
+          ).then(entered => { if (!entered) app.quit(); });
+        }
+        return;
+      }
       if (appShutdown.isQuitting()) {
         console.error(
           '[AppInitialization] Startup failed during shutdown:',

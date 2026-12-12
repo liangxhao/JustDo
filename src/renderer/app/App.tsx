@@ -1,4 +1,5 @@
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
+import { RepairStartupVerificationOutcome } from '@shared/app/repairMode';
 import type { AppShortcutAction } from '@shared/app/shortcuts';
 import type { CoworkSessionMessageSearchMatch } from '@shared/cowork/sessionSearch';
 import { BuiltinModelIpc } from '@shared/providers/builtinModels';
@@ -715,6 +716,21 @@ const InitializedApp: React.FC = () => {
     window.addEventListener('app:showToast', handler);
     return () => window.removeEventListener('app:showToast', handler);
   }, [showToast]);
+
+  useEffect(() => {
+    if (!isInitialized || initError) return;
+    return window.electron.repairMode?.onStartupVerification(outcome => {
+      const messages = {
+        [RepairStartupVerificationOutcome.Passed]: 'repairModeStartupVerified',
+        [RepairStartupVerificationOutcome.Failed]: 'repairModeStartupVerificationFailed',
+        [RepairStartupVerificationOutcome.Unconfirmed]: 'repairModeStartupVerificationUnconfirmed',
+      } as const;
+      showToast({
+        message: i18nService.t(messages[outcome]),
+        tone: outcome === RepairStartupVerificationOutcome.Passed ? 'success' : 'warning',
+      });
+    });
+  }, [initError, isInitialized, showToast]);
 
   // 监听托盘菜单打开设置的 IPC 事件
   useEffect(() => {

@@ -1299,6 +1299,13 @@ fs.rmSync = (target, options) => {
 });
 
 describe('Windows installer presentation', () => {
+  it('adds the repair shortcut only inside the installation directory', () => {
+    const shortcuts = nsisScript.split('\n').filter(line => line.includes('CreateShortCut') && line.includes('--repair-mode'));
+    expect(shortcuts).toEqual([
+      '  CreateShortCut "$INSTDIR\\Repair Mode.lnk" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" "--repair-mode"',
+    ]);
+  });
+
   it('offers destructive user-data removal as an unchecked uninstall option', () => {
     expect(builderConfig.nsis?.deleteAppDataOnUninstall).toBe(false);
     expect(nsisScript).toContain('!macro customUnInstallSection');

@@ -29,6 +29,7 @@ export function createInitializationWindow(options: {
   devServerPort: number;
   onReady: (window: BrowserWindow) => void;
   getEntryStartedAt?: () => number;
+  enterRepairMode?: () => boolean;
 }): InitializationWindow {
   const window = new BrowserWindow({
     ...getMainWindowGeometry(),
@@ -60,7 +61,7 @@ export function createInitializationWindow(options: {
   const reportWindowFailure = registerAppWindowDiagnostics(window.webContents, 'AppInitialization', source => {
     if (!pageLoaded && source === StartupFailureSource.Preload) preloadFailed = true;
     return pageLoaded;
-  });
+  }, options.enterRepairMode);
   const markLoaded = registerStartupWindowPresentation(window, options.onReady);
   const navigation = {
     isDev: options.isDev,

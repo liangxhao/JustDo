@@ -3,6 +3,10 @@ import type {
   AppInitializationWindowContext,
 } from '../../shared/app/initialization';
 import type {
+  ApplicationRepairModeApi,
+  MaintenanceRepairModeApi,
+} from '../../shared/app/repairMode';
+import type {
   ShortcutActionEvent,
   ShortcutSaveResult,
   ShortcutSettingsDraft,
@@ -978,6 +982,7 @@ interface IElectronAPI {
     send: (channel: string, ...args: unknown[]) => void;
     on: (channel: string, func: (...args: unknown[]) => void) => () => void;
   };
+  repairMode?: ApplicationRepairModeApi;
   window: {
     minimize: () => void;
     toggleMaximize: () => void;
@@ -1788,6 +1793,7 @@ interface IElectronAPI {
 declare global {
   interface Window {
     electron: IElectronAPI;
+    repairMode?: MaintenanceRepairModeApi;
     /** Playback-only bridge in the fixed workspace document, without the app preload. */
     mediaPlayback?: import('../../shared/openclaw/assistantMedia').MediaPlaybackBridge;
     /** Present only in the fixed native widget viewer's minimal preload. */

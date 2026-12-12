@@ -1,10 +1,11 @@
 import { LOGIN_STORAGE_CONFIG } from '../../config/loginStorage';
 import { AGENT_CLI_BRIDGE_DIRECTORY } from '../../shared/integrations/agentCli';
 import { UPGRADE_BACKUP_DIRECTORY } from '../../shared/storage/storageDirectory';
+import { REPAIR_CONTROL_DIRECTORY } from '../repair/repairModePaths';
 import { BROWSER_CACHE_DIRECTORIES } from './browserCachePaths';
 import { StorageRelocationFile } from './relocationState';
 
-const fixedDirectories = [LOGIN_STORAGE_CONFIG.directoryName, 'outbound-header-proxy'];
+const fixedDirectories = [LOGIN_STORAGE_CONFIG.directoryName, 'outbound-header-proxy', REPAIR_CONTROL_DIRECTORY];
 const generatedDirectories = [AGENT_CLI_BRIDGE_DIRECTORY, 'chrome-extension'];
 const cachesToRebuild = [...BROWSER_CACHE_DIRECTORIES] as const;
 const controlEntries = [

@@ -46,8 +46,9 @@ Main 可在公共类型之上保留自己的存储字段，不能借此扩大公
 | `browserGuestPreload.ts`  | 内置网页的受控检查、录制、凭据及缩放交互 |
 | `widgetViewerPreload.ts`  | 固定 Widget 外壳的 viewer 桥             |
 | `webpageEmbedPreload.ts`  | 固定托管网页外壳的 viewer 桥             |
+| `repairModePreload.ts`    | 独立修复窗口的诊断、授权和重开桥         |
 
-六个入口分别构建为独立单文件；主入口在 Vite 中以 `preload` 显式命名，产物仍为 `dist-electron/preload.js`，其余保留各自基名及许可证 scope。Main 的窗口加载路径使用这些 Vite 产物，不加载 TypeScript 分模块输出。辅助模块与入口同目录，不改变各窗口的 context isolation、sandbox、CSP、会话或 frame 准入；普通外部网页和内部原生 sandbox 不继承应用桥。
+各入口分别构建为独立单文件；主入口在 Vite 中以 `preload` 显式命名，产物仍为 `dist-electron/preload.js`，其余保留各自基名及许可证 scope。Main 的窗口加载路径使用这些 Vite 产物，不加载 TypeScript 分模块输出。辅助模块与入口同目录，不改变各窗口的 context isolation、sandbox、CSP、会话或 frame 准入；普通外部网页和内部原生 sandbox 不继承应用桥。
 
 ### 安装版页面的本机静态宿主
 

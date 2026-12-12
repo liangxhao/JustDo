@@ -15,6 +15,7 @@ import {
   engineLogCoverageText,
 } from './engineDiagnosticsPresentation';
 import { engineMemoryAdvice } from './engineMemoryAdvice';
+import { openRepairDiagnostics } from './repair/repairModeNavigation';
 
 interface Props {
   status: OpenClawEngineStatus;
@@ -256,6 +257,17 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
           >
             {t('engineDiagnosticsCopy')}
           </button>
+          {window.electron?.repairMode && (
+            <button
+              className={button}
+              onClick={() => {
+                onClose();
+                openRepairDiagnostics();
+              }}
+            >
+              {t('repairModeTitle')}
+            </button>
+          )}
           {status.canRetry && (
             <button
               type="button"

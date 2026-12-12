@@ -11,6 +11,14 @@ import {
 } from '../clients/cli/transport/agentBridgeProtocol';
 import { resolveDevelopmentDataDirectory } from '../core/development/developmentDataDirectory';
 import {
+  beginRepairStartupVerification,
+  ensureRepairControlRoot,
+  findRepairControlRoot,
+  readRepairHandoff,
+  REPAIR_MODE_SWITCH,
+} from '../repair/repairHandoff';
+import { hasInterruptedRepair } from '../repair/repairModePaths';
+import {
   assertCanonicalDirectory,
   readRelocationJournal,
   readStorageLocator,
@@ -89,6 +97,7 @@ export async function runStorageBootstrap(): Promise<void> {
   }
   app.setName(USER_DATA_DIRECTORY_NAME);
   const bootstrapRoot = path.join(app.getPath('appData'), USER_DATA_DIRECTORY_NAME);
+  const repairRequested = app.isPackaged && process.argv.includes(REPAIR_MODE_SWITCH);
   const bridge = parseAgentBridgeArgv(process.argv);
   const bridgeProfile = bridge ? resolveAgentBridgeProfile(process.argv) : undefined;
   const developmentDirectory = bridgeProfile ? undefined : resolveDevelopmentDataDirectory({
@@ -160,8 +169,42 @@ export async function runStorageBootstrap(): Promise<void> {
     failure = error;
     pending = true;
   }
+  if (app.isPackaged && (!pending || (repairRequested && !!failure))) {
+    const controlRoot = findRepairControlRoot(bootstrapRoot);
+    let request: ReturnType<typeof readRepairHandoff> = null;
+    let validRecord = true;
+    try {
+      request = readRepairHandoff(controlRoot);
+    } catch {
+      validRecord = false;
+    }
+    if (repairRequested || request || hasInterruptedRepair(controlRoot)) {
+      ensureRepairControlRoot(bootstrapRoot);
+      const sessionRoot = path.join(controlRoot, 'window-profile');
+      if (!fs.lstatSync(sessionRoot, { throwIfNoEntry: false }))
+        fs.mkdirSync(sessionRoot, { mode: 0o700 });
+      assertCanonicalDirectory(sessionRoot);
+      process.chdir(path.dirname(app.getPath('exe')));
+      app.setPath('userData', sessionRoot);
+      app.setPath('sessionData', sessionRoot);
+      const { runRepairMaintenanceWindow } = await import('../repair/repairMaintenanceWindow');
+      await runRepairMaintenanceWindow({
+        controlRoot,
+        dataRoot: legacy ? bootstrapRoot : activeRoot,
+        request,
+        validRecord,
+        readActiveRoot: () => {
+          if (!hasStorageControlArtifacts(bootstrapRoot)) return bootstrapRoot;
+          if (journalPending(readRelocationJournal(bootstrapRoot))) return undefined;
+          return resolveStorageRoot(bootstrapRoot);
+        },
+      });
+      return;
+    }
+  }
   if (legacy) {
     // No context: later normal startup must retain its original alias/path behavior.
+    if (app.isPackaged) beginRepairStartupVerification(bootstrapRoot, bootstrapRoot, () => app.getVersion());
     await prepareBrowserAuthenticationTransport();
     await import('../application');
     return;
@@ -195,6 +238,7 @@ export async function runStorageBootstrap(): Promise<void> {
     app.setPath('userData', activeRoot);
     app.setPath('sessionData', activeRoot);
   });
+  if (app.isPackaged) beginRepairStartupVerification(bootstrapRoot, activeRoot, () => app.getVersion());
   await prepareBrowserAuthenticationTransport();
   await import('../application');
 }

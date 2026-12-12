@@ -7,7 +7,8 @@ import {
   startupFailureText,
 } from '../../../shared/app/startupFailure';
 import { PRODUCT_NAME } from '../../../shared/productMetadata';
-import { t } from '../i18n';
+import { repairEntryLabel } from '../../repair/repairNativeDialog';
+import { getLanguage, t } from '../i18n';
 import { getLogFilePath } from '../logging/logger';
 import { registerWindowDiagnostics } from './windowDiagnostics';
 
@@ -16,6 +17,7 @@ export function registerAppWindowDiagnostics(
   contents: WebContents,
   label: string,
   canReportFailure?: (source: StartupFailure['source']) => boolean,
+  enterRepairMode?: () => boolean,
 ): (error: unknown, onDismiss?: () => void) => void {
   let showing = false;
   const showFailure = async (failure: StartupFailure, onDismiss?: () => void) => {
@@ -26,14 +28,18 @@ export function registerAppWindowDiagnostics(
       context: { ...failure.context, logPath: getLogFilePath() },
     });
     try {
+      const buttons = [t('startupWindowCopy'), t('startupWindowRestart')];
+      if (enterRepairMode) buttons.push(repairEntryLabel(getLanguage()));
+      buttons.push(t('windowClose'));
+      const closeId = buttons.length - 1;
       const options = {
         type: 'error' as const,
         title: PRODUCT_NAME,
         message: t('startupWindowFailed'),
         detail,
-        buttons: [t('startupWindowCopy'), t('startupWindowRestart'), t('windowClose')],
-        defaultId: 2,
-        cancelId: 2,
+        buttons,
+        defaultId: closeId,
+        cancelId: closeId,
         noLink: true,
       };
       const owner = BrowserWindow.fromWebContents(contents);
@@ -46,7 +52,7 @@ export function registerAppWindowDiagnostics(
           app.relaunch();
           app.quit();
         }
-      } else {
+      } else if (!(enterRepairMode && response === 2 && enterRepairMode())) {
         onDismiss?.();
       }
     } catch (error) {

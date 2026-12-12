@@ -1,9 +1,12 @@
 import { basename } from 'node:path';
 
-import { app, dialog } from 'electron';
+import { app } from 'electron';
 
+import { RepairStartupVerificationOutcome } from '../shared/app/repairMode';
 import { PRODUCT_NAME } from '../shared/productMetadata';
 import { BROWSER_AUTHENTICATION_EXECUTABLE } from './browser/authentication/browserAuthenticationConfig';
+import { finishBootRepairVerification } from './repair/repairHandoff';
+import { offerRepairAfterStartupFailure } from './repair/repairNativeDialog';
 import { runStorageBootstrap } from './storage/storageBootstrap';
 import { formatStorageStartupFailure } from './storage/storageStartupFailure';
 
@@ -17,10 +20,11 @@ if (authenticationAlias) {
   app.exit(0);
 } else {
   // Keep the production profile unopened until locator and maintenance routing are resolved.
-  void runStorageBootstrap().catch(error => {
+  void runStorageBootstrap().catch(async error => {
+    try { finishBootRepairVerification(RepairStartupVerificationOutcome.Failed); }
+    catch { /* The durable attempted state records an inconclusive start on the next open. */ }
     if (app.isPackaged) {
-      dialog.showErrorBox(
-        PRODUCT_NAME,
+      await offerRepairAfterStartupFailure(
         formatStorageStartupFailure(error, app.getSystemLocale().startsWith('zh') ? 'zh' : 'en'),
       );
     }

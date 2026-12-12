@@ -122,6 +122,20 @@ describe('packaged application renderer host', () => {
     expect((await read(host, '/storage-maintenance.html')).status).toBe(404);
   });
 
+  it('serves repair assets with offline CSP and no ordinary or plugin page routes', async () => {
+    await writeFile(path.join(dist, 'repair-mode.html'), '<html><script src="./assets/main.js"></script></html>');
+    host = await startApplicationRendererHost(dist, { entry: 'repair-mode.html' });
+
+    const page = await read(host, '/repair-mode.html');
+    expect(page.status).toBe(200);
+    expect(page.headers['content-security-policy']).toContain("connect-src 'none'");
+    expect((await read(host, '/assets/main.js')).status).toBe(200);
+    expect((await read(host, '/index.html')).status).toBe(404);
+    expect((await read(host, '/storage-maintenance.html')).status).toBe(404);
+    expect((await read(host, '/repair-mode.html?source=untrusted')).status).toBe(404);
+    expect((await read(host, '/assets/app-plugins/tool.js')).status).toBe(404);
+  });
+
   it('serves the immutable widget viewer with only its bounded mount query', async () => {
     host = await startApplicationRendererHost(dist);
     const mount = '2e4ec192-521e-4b76-b132-e34598e41bb2';

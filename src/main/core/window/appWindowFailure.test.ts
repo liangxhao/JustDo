@@ -67,6 +67,20 @@ test('reports renderer host preparation errors before any navigation event exist
   expect(mocks.dialog.mock.calls[0][0].detail).toContain('rendererHost');
 });
 
+test('opens the dedicated repair handoff from a native renderer failure dialog', async () => {
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const enterRepair = vi.fn(() => true);
+  const dismiss = vi.fn();
+  mocks.dialog.mockResolvedValue({ response: 2 });
+  const report = registerAppWindowDiagnostics(contents as unknown as WebContents, 'MainWindow', undefined, enterRepair);
+
+  report(new Error('Renderer asset unavailable'), dismiss);
+
+  await vi.waitFor(() => expect(enterRepair).toHaveBeenCalledOnce());
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(mocks.relaunch).not.toHaveBeenCalled();
+});
+
 test('keeps a failed first navigation in the logs until the load owner reports a terminal failure', async () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   mocks.dialog.mockResolvedValue({ response: 2 });

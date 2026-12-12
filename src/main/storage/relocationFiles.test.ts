@@ -46,6 +46,7 @@ test('copies ordinary entries and skips protected top-level directories without 
   file(source, 'account/user.json', 'private fixed fixture');
   file(source, 'outbound-header-proxy/config.json', 'fixed policy');
   file(source, 'outbound-header-proxy/certs/ca.pem', 'certificate fixture');
+  file(source, 'repair-mode/configuration-backup.json', 'fixed private backup fixture');
   file(source, 'storage-location.json', 'control fixture');
   fs.mkdirSync(path.join(source, 'empty'));
 
@@ -61,6 +62,8 @@ test('copies ordinary entries and skips protected top-level directories without 
   expect(fs.existsSync(path.join(target, 'account'))).toBe(false);
   expect(fs.existsSync(path.join(target, 'storage-location.json'))).toBe(false);
   expect(fs.existsSync(path.join(target, 'outbound-header-proxy'))).toBe(false);
+  expect(fs.existsSync(path.join(target, 'repair-mode'))).toBe(false);
+  expect(fs.readFileSync(path.join(source, 'repair-mode/configuration-backup.json'), 'utf8')).toBe('fixed private backup fixture');
   expect(fs.existsSync(path.join(target, 'empty'))).toBe(true);
   expect(restrictCredentialDirectory).toHaveBeenCalledWith(target, expect.objectContaining({ replaceWindowsAccess: true }));
   // No per-file or per-child-directory ACL subprocesses are needed: all target
