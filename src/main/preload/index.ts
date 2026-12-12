@@ -267,8 +267,11 @@ import {
 import type { PluginOperationContext } from '../../shared/plugins/pluginOperation';
 import type { OpenClawSkillSource } from '../../shared/plugins/skills';
 import {
+  type SkillWorkshopApplyDraftInput,
   type SkillWorkshopArchiveInput,
   type SkillWorkshopChangesInput,
+  type SkillWorkshopDraftInput,
+  type SkillWorkshopDraftPreviewInput,
   SkillWorkshopIpc,
   type SkillWorkshopReadInput,
   type SkillWorkshopRestoreInput,
@@ -427,6 +430,12 @@ contextBridge.exposeInMainWorld('electron', {
     changes: (input: SkillWorkshopChangesInput) =>
       ipcRenderer.invoke(SkillWorkshopIpc.Changes, input),
     read: (input: SkillWorkshopReadInput) => ipcRenderer.invoke(SkillWorkshopIpc.Read, input),
+    previewDraft: (input: SkillWorkshopDraftPreviewInput) =>
+      ipcRenderer.invoke(SkillWorkshopIpc.PreviewDraft, input),
+    applyDraft: (input: SkillWorkshopApplyDraftInput) =>
+      ipcRenderer.invoke(SkillWorkshopIpc.ApplyDraft, input),
+    discardDraft: (input: SkillWorkshopDraftInput) =>
+      ipcRenderer.invoke(SkillWorkshopIpc.DiscardDraft, input),
     archive: (input: SkillWorkshopArchiveInput) =>
       ipcRenderer.invoke(SkillWorkshopIpc.Archive, input),
     restore: (input: SkillWorkshopRestoreInput) =>

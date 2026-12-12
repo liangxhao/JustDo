@@ -2,6 +2,9 @@ export const SkillWorkshopIpc = {
   List: 'skills:workshop:list',
   Changes: 'skills:workshop:changes',
   Read: 'skills:workshop:read',
+  PreviewDraft: 'skills:workshop:previewDraft',
+  ApplyDraft: 'skills:workshop:applyDraft',
+  DiscardDraft: 'skills:workshop:discardDraft',
   Archive: 'skills:workshop:archive',
   Restore: 'skills:workshop:restore',
 } as const;
@@ -58,12 +61,21 @@ export const SkillWorkshopMode = {
 } as const;
 export type SkillWorkshopMode = (typeof SkillWorkshopMode)[keyof typeof SkillWorkshopMode];
 
+export interface SkillWorkshopDraft {
+  id: string;
+  skillName: string;
+  summary: string;
+  createdAtMs: number;
+}
+
 export interface SkillWorkshopInventory {
   agentId: string;
   mode: SkillWorkshopMode;
   root: string;
   skills: SkillWorkshopSkill[];
   archived: SkillWorkshopHistory[];
+  /** Older Gateways omit drafts. An empty list means the drafts capability is available. */
+  drafts?: SkillWorkshopDraft[];
 }
 export interface SkillWorkshopReadInput {
   agentId: string;
@@ -76,6 +88,36 @@ export interface SkillWorkshopFile {
   filePath: string;
   content: string;
   files: string[];
+}
+export interface SkillWorkshopDraftInput {
+  agentId: string;
+  name: string;
+  draftId: string;
+}
+export interface SkillWorkshopDraftPreviewInput extends SkillWorkshopDraftInput {
+  filePath?: string;
+  /** Reuse the draft inventory while opening a different file in this review. */
+  context?: SkillWorkshopDraftPreviewContext;
+}
+export interface SkillWorkshopDraftPreviewContext {
+  live: boolean;
+  /** Reason from the native inventory that opened the review. */
+  summary: string;
+  files: string[];
+  /** Current-copy paths affected by this draft. */
+  liveFiles: string[];
+  revision: string;
+}
+export interface SkillWorkshopDraftPreview {
+  context: SkillWorkshopDraftPreviewContext;
+  filePath: string;
+  content: string;
+  before: string | null;
+  /** Binds this file's text comparison to its draft revision. */
+  fingerprint: string;
+}
+export interface SkillWorkshopApplyDraftInput extends SkillWorkshopDraftInput {
+  files: { filePath: string; fingerprint: string }[];
 }
 export interface SkillWorkshopArchiveInput {
   agentId: string;
@@ -102,6 +144,15 @@ export interface SkillWorkshopApi {
     input: SkillWorkshopChangesInput,
   ) => Promise<SkillWorkshopResult<SkillWorkshopChange[]>>;
   read: (input: SkillWorkshopReadInput) => Promise<SkillWorkshopResult<SkillWorkshopFile>>;
+  previewDraft: (
+    input: SkillWorkshopDraftPreviewInput,
+  ) => Promise<SkillWorkshopResult<SkillWorkshopDraftPreview>>;
+  applyDraft: (
+    input: SkillWorkshopApplyDraftInput,
+  ) => Promise<SkillWorkshopResult<SkillWorkshopChange[]>>;
+  discardDraft: (
+    input: SkillWorkshopDraftInput,
+  ) => Promise<SkillWorkshopResult<SkillWorkshopChange[]>>;
   archive: (input: SkillWorkshopArchiveInput) => Promise<SkillWorkshopResult<SkillWorkshopChange>>;
   restore: (input: SkillWorkshopRestoreInput) => Promise<SkillWorkshopResult<SkillWorkshopChange>>;
 }

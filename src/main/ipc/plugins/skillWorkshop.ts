@@ -1,8 +1,11 @@
 import { ipcMain } from 'electron';
 
 import {
+  type SkillWorkshopApplyDraftInput,
   type SkillWorkshopArchiveInput,
   type SkillWorkshopChangesInput,
+  type SkillWorkshopDraftInput,
+  type SkillWorkshopDraftPreviewInput,
   SkillWorkshopIpc,
   type SkillWorkshopReadInput,
   type SkillWorkshopRestoreInput,
@@ -30,6 +33,15 @@ export function registerSkillWorkshopHandlers(service: SkillWorkshopService): vo
   );
   ipcMain.handle(SkillWorkshopIpc.Read, (_event, input: SkillWorkshopReadInput) =>
     run(() => service.read(input)),
+  );
+  ipcMain.handle(SkillWorkshopIpc.PreviewDraft, (_event, input: SkillWorkshopDraftPreviewInput) =>
+    run(() => service.previewDraft(input)),
+  );
+  ipcMain.handle(SkillWorkshopIpc.ApplyDraft, (_event, input: SkillWorkshopApplyDraftInput) =>
+    run(() => service.applyDraft(input)),
+  );
+  ipcMain.handle(SkillWorkshopIpc.DiscardDraft, (_event, input: SkillWorkshopDraftInput) =>
+    run(() => service.discardDraft(input)),
   );
   ipcMain.handle(SkillWorkshopIpc.Archive, (_event, input: SkillWorkshopArchiveInput) =>
     run(() => service.archive(input)),

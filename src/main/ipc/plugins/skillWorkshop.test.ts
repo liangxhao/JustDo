@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 
-import { SkillWorkshopIpc } from '../../../shared/plugins/skillWorkshop';
+import { type SkillWorkshopDraftPreview, SkillWorkshopIpc } from '../../../shared/plugins/skillWorkshop';
 import { SkillWorkshopService } from '../../plugins/skills/skillWorkshopService';
 import { registerSkillWorkshopHandlers } from './skillWorkshop';
 
@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
 }));
 beforeEach(() => handlers.clear());
 
-test('all five typed Workshop IPC operations reach only their supported native method', async () => {
+test('existing Workshop IPC operations reach only their supported native method', async () => {
   const change = { id: 'c1', agentId: 'main', skillName: 'release', action: 'archive',
     actor: 'user', summary: '', createdAtMs: 1 };
   const request = vi.fn(async (method: string) => {
@@ -33,8 +33,55 @@ test('all five typed Workshop IPC operations reach only their supported native m
     'skills.workshop.list', 'skills.workshop.changes', 'skills.workshop.read',
     'skills.workshop.archive', 'skills.workshop.restore',
   ]);
-  expect(handlers.size).toBe(5);
+  expect(handlers.size).toBe(8);
 });
+
+test('draft IPC previews one file at a time and forwards confirmation with only its native identity', async () => {
+  const selection = { agentId: 'main', name: 'release', draftId: 'release-12345678' };
+  const files = ['SKILL.md', 'references/example.md'];
+  const request = vi.fn(async (method: string, params?: unknown) => {
+    if (method.endsWith('.list')) return {
+      agentId: 'main', root: '/native', mode: 'off', skills: [], archived: [],
+      drafts: [{ id: selection.draftId, skillName: 'release', summary: '', createdAtMs: 1 }],
+    };
+    if (method.endsWith('.read')) return {
+      name: 'release', filePath: (params as { filePath: string }).filePath, content: 'Draft', files,
+    };
+    return { changes: [] };
+  });
+  registerSkillWorkshopHandlers(new SkillWorkshopService(request as never));
+
+  const preview = await handlers.get(SkillWorkshopIpc.PreviewDraft)!({}, selection);
+  expect(preview).toMatchObject({ success: true, value: {
+    context: { live: false, files }, filePath: 'SKILL.md', content: 'Draft', before: null,
+  } });
+  const { value: { fingerprint, context } } = preview as { value: SkillWorkshopDraftPreview };
+  const supportInput = { ...selection, filePath: 'references/example.md' };
+  request.mockClear();
+  await expect(handlers.get(SkillWorkshopIpc.PreviewDraft)!({}, { ...supportInput, context }))
+    .resolves.toMatchObject({ success: true, value: { filePath: supportInput.filePath, context } });
+  expect(request).toHaveBeenCalledExactlyOnceWith('skills.workshop.read', supportInput);
+  await expect(handlers.get(SkillWorkshopIpc.ApplyDraft)!({}, {
+    ...selection, files: [{ filePath: 'SKILL.md', fingerprint }],
+  }))
+    .resolves.toEqual({ success: true, value: [] });
+  expect(request).toHaveBeenLastCalledWith('skills.workshop.applyDraft', selection);
+  await expect(handlers.get(SkillWorkshopIpc.DiscardDraft)!({}, selection))
+    .resolves.toEqual({ success: true, value: [] });
+  expect(request).toHaveBeenLastCalledWith('skills.workshop.discardDraft', selection);
+});
+
+test.each([SkillWorkshopIpc.PreviewDraft, SkillWorkshopIpc.ApplyDraft, SkillWorkshopIpc.DiscardDraft])(
+  '%s rejects a foreign agent or unsafe draft identity before using the Gateway', async channel => {
+    const request = vi.fn();
+    registerSkillWorkshopHandlers(new SkillWorkshopService(request));
+    await expect(handlers.get(channel)!({}, { agentId: 'other', name: 'release', draftId: 'release-12345678' }))
+      .resolves.toEqual({ success: false, error: 'skillWorkshopMainOnly' });
+    await expect(handlers.get(channel)!({}, { agentId: 'main', name: 'release', draftId: '../outside' }))
+      .resolves.toEqual({ success: false, error: 'skillWorkshopInvalidInput' });
+    expect(request).not.toHaveBeenCalled();
+  },
+);
 
 test.each([SkillWorkshopIpc.Read, SkillWorkshopIpc.Archive, SkillWorkshopIpc.Restore])(
   '%s validates untrusted IPC payloads before any native access', async channel => {

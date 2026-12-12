@@ -55,6 +55,8 @@ const inventory = { agentId: 'main', mode: 'off', root: '/native/skills',
   archived: [{ name: 'release', live: true, versions: [{ id: 'saved', action: 'patch', createdAtMs: 9 }] }] };
 const change = { id: 'c1', agentId: 'main', skillName: 'release', action: 'restore',
   actor: 'user', summary: 'Restored', versionId: 'backup-current', createdAtMs: 11 };
+const draft = { id: 'release-draft', skillName: 'release', summary: 'Stage the release', createdAtMs: 12 };
+const rejectedDraft = { id: 'release-second', skillName: 'release', summary: 'Add notes', createdAtMs: 13 };
 
 function getWorkshopScopes() {
   const file = path.join(upstream!, 'extensions/skill-workshop/src/gateway-methods.ts');
@@ -80,7 +82,7 @@ function getWorkshopScopes() {
   return scopes;
 }
 
-nativeTest('the locked target closed Workshop validators accept all five product RPCs and reject old proposal fields', async () => {
+nativeTest('the locked target closed Workshop validators accept product RPCs and reject old proposal fields', async () => {
   const values: Record<string, unknown> = {
     List: { agentId: 'main' }, Changes: { agentId: 'main', limit: 200, beforeMs: 10 },
     Read: { agentId: 'main', name: 'release', filePath: 'SKILL.md', versionId: 'saved' },
@@ -93,7 +95,10 @@ nativeTest('the locked target closed Workshop validators accept all five product
     expect(native.check('SkillsWorkshop' + name + 'ParamsSchema', { ...params as object, correlationId: 'old-client' }), name + ' rejects old receipt').toBe(false);
   }
   expect(native.check('SkillsWorkshopListResultSchema', inventory)).toBe(true);
-  expect(native.check('SkillsWorkshopListResultSchema', { ...inventory, mode: 'propose', drafts: [] })).toBe(true);
+  expect(native.check('SkillsWorkshopListResultSchema', { ...inventory, mode: 'propose', drafts: [draft] })).toBe(true);
+  expect(native.check('SkillsWorkshopReadParamsSchema', {
+    agentId: 'main', name: draft.skillName, draftId: draft.id,
+  })).toBe(true);
   expect(native.check('SkillsWorkshopListResultSchema', { proposals: [] })).toBe(false);
   expect(native.check('SkillsWorkshopChangeResultSchema', { change })).toBe(true);
   expect(native.check('SkillsWorkshopChangesResultSchema', { changes: [change] })).toBe(true);
@@ -123,15 +128,31 @@ nativeTest('the native tool execution timeout passes its real schema and retains
 
 nativeTest('service outgoing requests and parsed receipts pass the actual target schemas, including the restore backup distinction', async () => {
   const requests: string[] = [];
+  let drafts = [draft, rejectedDraft];
   const service = new SkillWorkshopService(async (method, params) => {
-    const operation = method.split('.').at(-1)!;
+    const target = params as { draftId?: string; filePath?: string };
+    const results = {
+      list: { ...inventory, drafts },
+      read: {
+        name: 'release', filePath: target.filePath,
+        files: target.draftId ? ['SKILL.md', 'references/check.md'] : ['SKILL.md'],
+        content: target.draftId ? 'Proposed' : 'Complete',
+      },
+      changes: { changes: [change] },
+      applyDraft: { changes: [{ ...change, action: 'write_file' }] },
+      discardDraft: { changes: [] },
+      archive: { change: { ...change, action: 'archive' } },
+      restore: { change },
+    };
+    const operation = method.split('.').at(-1)! as keyof typeof results;
     const stem = operation[0].toUpperCase() + operation.slice(1);
-    expect(native.check('SkillsWorkshop' + stem + 'ParamsSchema', params)).toBe(true);
+    const decision = operation === 'applyDraft' || operation === 'discardDraft';
+    expect(native.check('SkillsWorkshop' + (decision ? 'Read' : stem) + 'ParamsSchema', params)).toBe(true);
     requests.push(method);
-    const result = operation === 'list' ? inventory : operation === 'changes' ? { changes: [change] }
-      : operation === 'read' ? { name: 'release', filePath: 'SKILL.md', files: ['SKILL.md'], content: 'Complete' }
-        : { change: { ...change, action: operation } };
-    expect(native.check('SkillsWorkshop' + (operation === 'archive' || operation === 'restore' ? 'Change' : stem) + 'ResultSchema', result)).toBe(true);
+    if (decision) drafts = drafts.filter(item => item.id !== target.draftId);
+    const result = results[operation];
+    const resultStem = decision ? 'Changes' : operation === 'archive' || operation === 'restore' ? 'Change' : stem;
+    expect(native.check('SkillsWorkshop' + resultStem + 'ResultSchema', result)).toBe(true);
     return result as never;
   });
   await service.list('main'); await service.changes({ agentId: 'main' });
@@ -139,6 +160,23 @@ nativeTest('service outgoing requests and parsed receipts pass the actual target
   await service.archive({ agentId: 'main', name: 'release' });
   expect((await service.restore({ agentId: 'main', name: 'release', versionId: 'saved' })).versionId).toBe('backup-current');
   expect(requests).toEqual(['skills.workshop.list', 'skills.workshop.changes', 'skills.workshop.read', 'skills.workshop.archive', 'skills.workshop.restore']);
+  const selection = { agentId: 'main', name: draft.skillName, draftId: draft.id };
+  const preview = await service.previewDraft(selection);
+  expect(preview).toMatchObject({
+    filePath: 'SKILL.md', context: { files: ['SKILL.md', 'references/check.md'] }, content: 'Proposed', before: 'Complete',
+  });
+  const support = await service.previewDraft({ ...selection, filePath: 'references/check.md', context: preview.context });
+  expect(support).toMatchObject({ filePath: 'references/check.md', content: 'Proposed', before: null });
+  await expect(service.applyDraft({
+    ...selection,
+    files: [preview, support].map(({ filePath, fingerprint }) => ({ filePath, fingerprint })),
+  })).resolves.toMatchObject([
+    { action: 'write_file', versionId: 'backup-current' },
+  ]);
+  await expect(service.discardDraft({ ...selection, draftId: rejectedDraft.id })).resolves.toEqual([]);
+  expect(requests.filter(method => method.endsWith('Draft'))).toEqual([
+    'skills.workshop.applyDraft', 'skills.workshop.discardDraft',
+  ]);
 });
 
 nativeTest('retired RPCs still appear in the catalog but the actual native handlers reject them with INVALID_REQUEST', async () => {
@@ -158,6 +196,8 @@ nativeTest('the native Workshop extension registers reads and writes with their 
   expect(scopes.get('skills.workshop.changes')).toBe('operator.read');
   expect(scopes.get('skills.workshop.archive')).toBe('operator.admin');
   expect(scopes.get('skills.workshop.restore')).toBe('operator.admin');
+  expect(scopes.get('skills.workshop.applyDraft')).toBe('operator.admin');
+  expect(scopes.get('skills.workshop.discardDraft')).toBe('operator.admin');
 });
 
 nativeTest.each([

@@ -3,10 +3,12 @@ import {
   ArrowPathIcon,
   ArrowUturnLeftIcon,
   CheckCircleIcon,
+  CheckIcon,
   ClockIcon,
   DocumentPlusIcon,
   DocumentTextIcon,
   EyeIcon,
+  InboxIcon,
   PencilSquareIcon,
   PlusIcon,
   SparklesIcon,
@@ -16,7 +18,10 @@ import {
 } from '@heroicons/react/24/outline';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 import type {
+  SkillWorkshopApplyDraftInput,
   SkillWorkshopChange,
+  SkillWorkshopDraftPreview,
+  SkillWorkshopDraftPreviewContext,
   SkillWorkshopFile,
   SkillWorkshopInventory,
   SkillWorkshopResult,
@@ -31,6 +36,8 @@ import { createPortal } from 'react-dom';
 
 import { i18nService } from '@/services/i18n';
 import Modal from '@/shared/components/ui/Modal';
+
+import SkillWorkshopDraftFiles, { isDraftPreviewUnavailable } from './SkillWorkshopDraftFiles';
 
 const t = (key: string) => i18nService.t(key);
 class WorkshopRequestError extends Error {
@@ -97,14 +104,37 @@ function ActionIcon({ action }: { action: SkillWorkshopChange['action'] }) {
   );
 }
 
-const shortDate = (timestamp: number) =>
-  new Date(timestamp).toLocaleString(undefined, {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-type Selection = { name: string; versionId?: string };
+const shortDateFormat = new Intl.DateTimeFormat(undefined, {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+const shortDate = (timestamp: number) => {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? date.toLocaleString() : shortDateFormat.format(date);
+};
+const primaryDraftPath = 'SKILL.md';
+type SkillSelection = { name: string; versionId?: string; draftId?: never };
+type DraftSelection = { name: string; draftId: string; versionId?: never };
+type Selection = SkillSelection | DraftSelection;
+type DraftObservation = SkillWorkshopApplyDraftInput['files'][number] & { unavailable: boolean };
+type DisplayedSelection =
+  | { selection: SkillSelection; file: SkillWorkshopFile }
+  | { selection: DraftSelection; draft: SkillWorkshopDraftPreview; reviewedFiles: DraftObservation[] }
+  | { selection: DraftSelection; draft: null; reviewedFiles?: never };
+type ReadOptions = {
+  filePath?: string;
+  preserveFeedback?: boolean;
+  reviewedFiles?: DraftObservation[];
+  context?: SkillWorkshopDraftPreviewContext;
+};
+const DraftDecision = {
+  Apply: 'applyDraft',
+  Discard: 'discardDraft',
+} as const;
+type DraftDecision = (typeof DraftDecision)[keyof typeof DraftDecision];
+type Confirmation = typeof SkillWorkshopAction.Archive | typeof SkillWorkshopAction.Restore | DraftDecision;
 interface Props {
   onSkillsChanged: () => Promise<boolean>;
 }
@@ -151,16 +181,22 @@ function WorkshopDialog({
   titleId,
 }: Props & { onClose: () => void; titleId: string }) {
   const dialog = useRef<HTMLDivElement>(null);
+  const applyButton = useRef<HTMLButtonElement>(null);
+  const discardButton = useRef<HTMLButtonElement>(null);
+  const cancelReviewButton = useRef<HTMLButtonElement>(null);
+  const returnToReviewAction = useRef<DraftDecision | null>(null);
   const mounted = useRef(false);
   const mutation = useRef(false);
   const initialSelection = useRef(true);
   const generation = useRef(0);
+  const refreshing = useRef<number | null>(null);
   const readGeneration = useRef(0);
+  const pendingDraftRead = useRef<{ token: number; draftId: string; filePath: string } | null>(null);
+  const historyGeneration = useRef(0);
   const [inventory, setInventory] = useState<SkillWorkshopInventory | null>(null);
   const [changes, setChanges] = useState<SkillWorkshopChange[] | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null);
-  const [file, setFile] = useState<SkillWorkshopFile | null>(null);
-  const [confirm, setConfirm] = useState<'archive' | 'restore' | null>(null);
+  const [displayed, setDisplayed] = useState<DisplayedSelection | null>(null);
+  const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -169,64 +205,108 @@ function WorkshopDialog({
   const [inventoryReadFailed, setInventoryReadFailed] = useState(false);
   const [historyReadFailed, setHistoryReadFailed] = useState(false);
   const [notice, setNotice] = useState('');
+  const selection = displayed?.selection;
+  const file = displayed && 'file' in displayed ? displayed.file : null;
+  const selectedDraft = displayed && 'draft' in displayed ? displayed : null;
+  const draft = selectedDraft?.draft;
+  const reviewedFiles = selectedDraft?.reviewedFiles;
+  const drafts = inventory?.drafts ?? [];
   const invalidateReads = useCallback(() => {
     generation.current++;
     readGeneration.current++;
+    historyGeneration.current++;
   }, []);
 
-  const read = useCallback(async (next: Selection, filePath = 'SKILL.md') => {
+  const read = useCallback(async (
+    next: Selection,
+    { filePath = primaryDraftPath, preserveFeedback = false, reviewedFiles: previouslyReviewed, context }: ReadOptions = {},
+  ) => {
+    const pending = pendingDraftRead.current;
+    if (pending?.token === readGeneration.current && pending.draftId === next.draftId &&
+      pending.filePath === filePath) return;
     const token = ++readGeneration.current;
+    if (next.draftId !== undefined) pendingDraftRead.current = { token, draftId: next.draftId, filePath };
     // Keep the committed identity and document together until the replacement is ready.
     // Removing the document here collapses the centered dialog during every read.
     setConfirm(null);
     setReason('');
-    setError('');
-    setNotice('');
+    if (!preserveFeedback) {
+      setError('');
+      setNotice('');
+    }
     setReading(true);
     try {
-      const result = unwrap(
-        await window.electron.skillWorkshop.read({
-          agentId: MAIN_USER_AGENT_ID,
-          ...next,
-          filePath,
-        }),
-      );
-      if (mounted.current && token === readGeneration.current) {
-        setSelection(next);
-        setFile(result);
+      const api = window.electron.skillWorkshop;
+      if (next.draftId === undefined) {
+        const selectedFile = unwrap(await api.read({ agentId: MAIN_USER_AGENT_ID, ...next, filePath }));
+        if (mounted.current && token === readGeneration.current) setDisplayed({ selection: next, file: selectedFile });
+      } else {
+        const preview = unwrap(await api.previewDraft({
+          agentId: MAIN_USER_AGENT_ID, ...next, filePath, ...(context ? { context } : {}),
+        }));
+        if (!mounted.current || token !== readGeneration.current) return;
+        const observed = previouslyReviewed?.filter(item => item.filePath !== filePath) ?? [];
+        observed.push({
+          filePath: preview.filePath,
+          fingerprint: preview.fingerprint,
+          unavailable: isDraftPreviewUnavailable(preview),
+        });
+        setDisplayed({ selection: next, draft: preview, reviewedFiles: observed });
       }
     } catch (failure) {
-      if (mounted.current && token === readGeneration.current) setError(errorText(failure));
+      if (mounted.current && token === readGeneration.current) {
+        // Discard is bound to the pending draft identity and does not need readable files.
+        if (next.draftId !== undefined && (!context || (failure instanceof WorkshopRequestError &&
+          failure.message === 'skillWorkshopDraftStale'))) {
+          setDisplayed({ selection: next, draft: null });
+        }
+        setError(previous => [previous, errorText(failure)].filter(Boolean).join('\n'));
+      }
     } finally {
+      if (pendingDraftRead.current?.token === token) pendingDraftRead.current = null;
       if (mounted.current && token === readGeneration.current) setReading(false);
     }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (previousRoot?: string) => {
     const token = ++generation.current;
+    refreshing.current = token;
     readGeneration.current++;
-    setSelection(null);
-    setFile(null);
+    setDisplayed(null);
     setReading(false);
     setConfirm(null);
     setLoading(true);
     setError('');
     setInventoryReadFailed(false);
-    setHistoryReadFailed(false);
-    setChanges(null);
     const isCurrent = () => mounted.current && token === generation.current;
-    void Promise.resolve()
-      .then(() => window.electron.skillWorkshop.changes({ agentId: MAIN_USER_AGENT_ID, limit: 200 }))
-      .then(unwrap)
-      .then(
-        recent => { if (isCurrent()) setChanges(recent); },
-        () => { if (isCurrent()) setHistoryReadFailed(true); },
-      );
+    const refreshHistory = () => {
+      const historyToken = ++historyGeneration.current;
+      setHistoryReadFailed(false);
+      setChanges(null);
+      const currentHistory = () => mounted.current && historyToken === historyGeneration.current;
+      void Promise.resolve()
+        .then(() => window.electron.skillWorkshop.changes({ agentId: MAIN_USER_AGENT_ID, limit: 200 }))
+        .then(unwrap)
+        .then(
+          recent => { if (currentHistory()) setChanges(recent); },
+          () => { if (currentHistory()) setHistoryReadFailed(true); },
+        );
+    };
+    if (previousRoot === undefined) refreshHistory();
     const next = await Promise.resolve()
       .then(() => window.electron.skillWorkshop.list(MAIN_USER_AGENT_ID))
       .then(unwrap)
       .catch(() => null);
+    if (refreshing.current === token) refreshing.current = null;
     if (!isCurrent()) return null;
+    if (previousRoot !== undefined && next?.root !== previousRoot) {
+      if (next) refreshHistory();
+      else {
+        historyGeneration.current++;
+        setChanges(null);
+        setHistoryReadFailed(false);
+      }
+    }
     setInventory(next);
     setInventoryReadFailed(next === null);
     setLoading(false);
@@ -242,7 +322,7 @@ function WorkshopDialog({
     dialog.current?.focus();
     void refresh();
     const onFocus = () => {
-      if (!mutation.current) void refresh();
+      if (!mutation.current && refreshing.current === null) void refresh();
     };
     window.addEventListener('focus', onFocus);
     return () => {
@@ -253,74 +333,134 @@ function WorkshopDialog({
   }, [refresh, invalidateReads]);
 
   useEffect(() => {
+    if (confirm === DraftDecision.Apply || confirm === DraftDecision.Discard) {
+      cancelReviewButton.current?.focus();
+      return;
+    }
+    if (returnToReviewAction.current) {
+      const button = returnToReviewAction.current === DraftDecision.Apply ? applyButton : discardButton;
+      returnToReviewAction.current = null;
+      button.current?.focus();
+    }
     if (document.activeElement === document.body) dialog.current?.focus();
   }, [selection, confirm, busy]);
 
+  const cancelDraftDecision = () => {
+    if (confirm !== DraftDecision.Apply && confirm !== DraftDecision.Discard) return;
+    returnToReviewAction.current = confirm;
+    setConfirm(null);
+  };
+
   const mutate = async () => {
-    if (mutation.current || reading || loading || !selection || !confirm || !file) return;
+    if (mutation.current || reading || loading || !selection || !confirm) return;
     const selected = { ...selection };
     const kind = confirm;
-    if (kind === 'restore' && !selected.versionId) return;
+    const isDraftDecision = kind === DraftDecision.Apply || kind === DraftDecision.Discard;
+    if (isDraftDecision ? !selected.draftId : !file || selected.draftId !== undefined) return;
+    if (kind === DraftDecision.Apply && !reviewedFiles) return;
+    if (kind === SkillWorkshopAction.Restore && !selected.versionId) return;
     const previouslyLive = inventory?.skills.some(skill => skill.name === selected.name);
     mutation.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     readGeneration.current++;
-    setSelection(null);
-    setFile(null);
+    if (!isDraftDecision) setDisplayed(null);
     setConfirm(null);
     try {
       let confirmed = false;
+      let applied: SkillWorkshopChange | undefined;
       let failure: unknown;
       try {
-        unwrap(
-          kind === 'archive'
-            ? await window.electron.skillWorkshop.archive({
-                agentId: MAIN_USER_AGENT_ID,
-                name: selected.name,
-                ...(reason.trim() ? { reason: reason.trim() } : {}),
-              })
-            : await window.electron.skillWorkshop.restore({
-                agentId: MAIN_USER_AGENT_ID,
-                name: selected.name,
-                versionId: selected.versionId!,
-              }),
-        );
+        const api = window.electron.skillWorkshop;
+        const target = { agentId: MAIN_USER_AGENT_ID, name: selected.name };
+        if (kind === DraftDecision.Apply && reviewedFiles && selected.draftId !== undefined) {
+          [applied] = unwrap(await api.applyDraft({
+            ...target,
+            draftId: selected.draftId,
+            files: reviewedFiles.map(({ filePath, fingerprint }) => ({ filePath, fingerprint })),
+          }));
+        } else if (kind === DraftDecision.Discard && selected.draftId !== undefined) {
+          unwrap(await api.discardDraft({ ...target, draftId: selected.draftId }));
+        } else if (kind === SkillWorkshopAction.Archive) {
+          unwrap(await api.archive({
+            ...target,
+            ...(reason.trim() ? { reason: reason.trim() } : {}),
+          }));
+        } else if (selected.versionId !== undefined) {
+          unwrap(await api.restore({ ...target, versionId: selected.versionId }));
+        } else {
+          return;
+        }
         confirmed = true;
       } catch (error) {
         failure = error;
       }
       if (!mounted.current) return;
-      const refreshed = await refresh();
+      if (confirmed && (kind === DraftDecision.Discard || (kind === DraftDecision.Apply && !applied && draft?.context.live))) {
+        // The native receipt consumed this draft without changing a skill or its history.
+        setInventory(current => current?.drafts
+          ? { ...current, drafts: current.drafts.filter(item => item.id !== selected.draftId) }
+          : current);
+        setDisplayed(null);
+        setNotice(t(kind === DraftDecision.Discard ? 'skillWorkshopDraftDiscarded' : 'skillWorkshopDraftUnchanged'));
+        return;
+      }
+      const code = failure instanceof WorkshopRequestError ? failure.message : undefined;
+      const refusal = code !== undefined && [
+        'skillWorkshopChangeRejected', 'skillWorkshopChangeNotSent', 'skillWorkshopDraftStale',
+        'skillWorkshopDraftReviewNotSent', 'skillWorkshopBusy', 'skillWorkshopInvalidInput', 'skillWorkshopMainOnly',
+      ].includes(code);
+      const draftResultUnknown = isDraftDecision && !confirmed && !refusal;
+      const refreshProductSkills = isDraftDecision && kind === DraftDecision.Apply && (confirmed || draftResultUnknown);
+      const draftSkillsRefresh = refreshProductSkills ? onSkillsChanged().catch(() => false) : undefined;
+      const shouldRefresh = !isDraftDecision || refreshProductSkills || draftResultUnknown || code === 'skillWorkshopDraftStale';
+      const refreshed = shouldRefresh
+        ? await refresh(!isDraftDecision || refreshProductSkills ? undefined : inventory?.root)
+        : undefined;
       if (!mounted.current) return;
       const liveNow = refreshed?.skills.some(skill => skill.name === selected.name);
       const archivedNow = !liveNow && refreshed?.archived.some(
         skill => skill.name === selected.name && !skill.live && skill.versions.length > 0,
       );
-      const refusal = failure instanceof WorkshopRequestError &&
-        ['skillWorkshopChangeRejected', 'skillWorkshopChangeNotSent'].includes(failure.message);
-      const observedArchive = kind === 'archive' && archivedNow && !refusal;
+      const observedArchive = kind === SkillWorkshopAction.Archive && archivedNow && !refusal;
       const liveStateChanged = liveNow !== undefined && previouslyLive !== undefined && liveNow !== previouslyLive;
       const warnings: string[] = [];
       if (confirmed) {
-        setNotice(t(kind === 'archive' ? 'skillWorkshopArchiveDone' : 'skillWorkshopRestoreDone'));
+        if (draft && applied && applied.action !== (draft.context.live ? SkillWorkshopAction.WriteFile : SkillWorkshopAction.Create)) {
+          warnings.push(t('skillWorkshopDraftAppliedAfterChange'));
+        }
+        setNotice(t(kind === DraftDecision.Apply ? applied ? 'skillWorkshopDraftApplied' : 'skillWorkshopDraftUnchanged'
+          : kind === SkillWorkshopAction.Archive ? 'skillWorkshopArchiveDone' : 'skillWorkshopRestoreDone'));
       } else if (observedArchive) {
         setNotice(t('skillWorkshopObservedArchive'));
         if (failure instanceof WorkshopRequestError && failure.detail) {
           warnings.push(errorText(failure));
         }
+      } else if (draftResultUnknown) {
+        warnings.push(t('skillWorkshopDraftResultUnknown'));
+        if (failure instanceof WorkshopRequestError) {
+          if (failure.message !== 'skillWorkshopChangeFailed') warnings.push(errorText(failure));
+          else if (failure.detail) warnings.push(failure.detail);
+        }
       } else {
-        const currentState = liveNow ? t('skillWorkshopObservedLive')
-          : archivedNow ? t('skillWorkshopObservedArchive') : undefined;
         warnings.push(errorText(failure));
-        if (currentState) warnings.push(currentState);
+        if (!isDraftDecision) {
+          const currentState = liveNow ? t('skillWorkshopObservedLive')
+            : archivedNow ? t('skillWorkshopObservedArchive') : undefined;
+          if (currentState) warnings.push(currentState);
+        }
       }
-      if ((confirmed || observedArchive || liveStateChanged) &&
-          !await onSkillsChanged().catch(() => false)) {
+      const refreshLibrarySkills = !isDraftDecision && (confirmed || observedArchive || liveStateChanged);
+      const skillsUpdated = draftSkillsRefresh ?? (refreshLibrarySkills ? onSkillsChanged().catch(() => false) : true);
+      if (!await skillsUpdated) {
         warnings.push(t('skillWorkshopRefreshAfterChangeFailed'));
       }
-      if (mounted.current) setError(warnings.join('\n'));
+      if (!mounted.current) return;
+      setError(warnings.join('\n'));
+      if (confirmed && kind === DraftDecision.Apply && liveNow) {
+        void read({ name: selected.name }, { preserveFeedback: true });
+      }
     } finally {
       mutation.current = false;
       if (mounted.current) setBusy(false);
@@ -329,6 +469,7 @@ function WorkshopDialog({
   const live =
     !!selection &&
     !selection.versionId &&
+    !selection.draftId &&
     inventory?.skills.some(skill => skill.name === selection.name);
   const errors = [
     error,
@@ -346,6 +487,10 @@ function WorkshopDialog({
       onKeyDown={event => {
         if (event.key === 'Escape') {
           event.stopPropagation();
+          if (confirm === DraftDecision.Apply || confirm === DraftDecision.Discard) {
+            cancelDraftDecision();
+            return;
+          }
           if (!mutation.current) onClose();
         }
         if (event.key !== 'Tab') return;
@@ -373,19 +518,10 @@ function WorkshopDialog({
         }
       }}
     >
-      <header className="sticky top-0 z-10 flex items-start justify-between gap-6 border-b border-border bg-surface px-6 py-4">
-        <div className="min-w-0">
-          <h2 id={titleId} className="text-lg font-semibold tracking-tight">
-            {t('skillWorkshopTitle')}
-          </h2>
-          <p className="mt-1 text-xs leading-5 text-secondary">
-            {t(
-              inventory?.mode === SkillWorkshopMode.Propose
-                ? 'skillWorkshopProposeIntro'
-                : 'skillWorkshopIntro',
-            )}
-          </p>
-        </div>
+      <header className="sticky top-0 z-10 flex items-center justify-between gap-6 border-b border-border bg-surface px-6 py-3">
+        <h2 id={titleId} className="text-lg font-semibold tracking-tight">
+          {t('skillWorkshopTitle')}
+        </h2>
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
@@ -426,6 +562,50 @@ function WorkshopDialog({
         )}
         <div className="grid items-start gap-6 md:grid-cols-[224px_minmax(0,1fr)]">
           <aside className="max-h-[52vh] space-y-6 overflow-y-auto md:border-r md:border-border md:pr-5 max-md:border-b max-md:border-border max-md:pb-4">
+            {inventory?.drafts && (drafts.length > 0 || inventory.mode === SkillWorkshopMode.Propose) && (
+              <section className="space-y-2">
+                <h3 className="flex items-center gap-2 px-3 text-xs font-medium text-secondary">
+                  <InboxIcon className="h-4 w-4 text-blue-500" aria-hidden="true" />
+                  {t('skillWorkshopPendingDrafts')}
+                  <span className="ml-auto rounded bg-blue-500/10 px-1.5 tabular-nums text-primary">
+                    {drafts.length}
+                  </span>
+                </h3>
+                {drafts.map(item => {
+                  const isUpdate = inventory?.skills.some(skill => skill.name === item.skillName);
+                  const selected = selection?.draftId === item.id;
+                  const Icon = isUpdate ? PencilSquareIcon : PlusIcon;
+                  const action = t(isUpdate ? 'skillWorkshopUpdateDraft' : 'skillWorkshopNewDraft');
+                  const date = shortDate(item.createdAtMs);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={listButton + ' flex items-start gap-2 ' + (selected ? 'bg-blue-500/10' : '')}
+                      aria-label={item.skillName + ' · ' + action + ' · ' + date}
+                      aria-pressed={selected}
+                      disabled={busy || loading}
+                      title={action}
+                      onClick={() => {
+                        if (!reading && selected && draft?.filePath === primaryDraftPath) return;
+                        void read({ name: item.skillName, draftId: item.id }, selected && draft
+                          ? { reviewedFiles, context: draft.context }
+                          : undefined);
+                      }}
+                    >
+                      <Icon
+                        className={'mt-0.5 h-4 w-4 shrink-0 ' + (isUpdate ? 'text-blue-500' : 'text-emerald-500')}
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block break-words font-medium">{item.skillName}</span>
+                        <span className="block text-xs tabular-nums text-secondary">{date}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </section>
+            )}
             <section className="space-y-2">
               <h3 className="flex items-center gap-2 px-3 text-xs font-medium text-secondary">
                 <SparklesIcon className="h-4 w-4 text-blue-500" aria-hidden="true" />
@@ -441,11 +621,11 @@ function WorkshopDialog({
                   className={
                     listButton +
                     ' ' +
-                    (selection?.name === skill.name && !selection.versionId
+                    (selection?.name === skill.name && !selection.versionId && !selection.draftId
                       ? 'bg-blue-500/10 text-foreground'
                       : 'text-secondary')
                   }
-                  aria-pressed={selection?.name === skill.name && !selection.versionId}
+                  aria-pressed={selection?.name === skill.name && !selection.versionId && !selection.draftId}
                   disabled={busy || loading}
                   onClick={() => void read({ name: skill.name })}
                 >
@@ -543,7 +723,8 @@ function WorkshopDialog({
             {reading && (
               <p
                 role="status"
-                className="pointer-events-none absolute right-0 top-0 rounded bg-surface px-2 py-1 text-xs text-secondary"
+                className={'pointer-events-none absolute rounded bg-surface px-2 py-1 text-xs text-secondary ' +
+                  (selection?.draftId ? 'bottom-2 right-2' : 'right-0 top-0')}
               >
                 {t('skillWorkshopFileLoading')}
               </p>
@@ -552,11 +733,93 @@ function WorkshopDialog({
               <div className="flex min-h-52 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
                 <DocumentTextIcon className="h-7 w-7 text-secondary" aria-hidden="true" />
                 <p className="max-w-xs text-xs leading-6 text-secondary">
-                  {t('skillWorkshopSelectHint')}
+                  {t(drafts.length > 0 ? 'skillWorkshopSelectDraftHint' : 'skillWorkshopSelectHint')}
                 </p>
               </div>
             )}
-            {selection && (
+            {selection?.draftId && (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="min-w-0 break-all text-lg font-semibold">{selection.name}</h3>
+                  {!confirm && (
+                    <div className="flex shrink-0 gap-1" role="group" aria-label={t('skillWorkshopDraftActions')}>
+                      <button
+                        ref={discardButton}
+                        type="button"
+                        className={iconButton + ' hover:!text-red-500'}
+                        aria-label={t('skillWorkshopDiscardDraft')}
+                        title={t('skillWorkshopDiscardDraft')}
+                        disabled={busy || loading || reading}
+                        onClick={() => setConfirm(DraftDecision.Discard)}
+                      >
+                        <TrashIcon className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      {reviewedFiles && (
+                        <button
+                          ref={applyButton}
+                          type="button"
+                          className={iconButton + ' bg-primary/10 !text-primary'}
+                          aria-label={t('skillWorkshopApplyDraft')}
+                          title={t('skillWorkshopApplyDraft')}
+                          disabled={busy || loading || reading}
+                          onClick={() => setConfirm(DraftDecision.Apply)}
+                        >
+                          <CheckIcon className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {draft?.context.summary && (
+                  <p className="mt-1 break-words text-xs text-secondary">{draft.context.summary}</p>
+                )}
+                {(confirm === DraftDecision.Apply || confirm === DraftDecision.Discard) && (
+                  <section
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-1.5"
+                    aria-label={t('skillWorkshopConfirmTitle')}
+                  >
+                    <p className="text-xs text-secondary">
+                      {t(confirm === DraftDecision.Apply
+                        ? draft?.context.live ? 'skillWorkshopApplyUpdateConfirm' : 'skillWorkshopApplyNewConfirm'
+                        : 'skillWorkshopDiscardConfirm')}
+                      {confirm === DraftDecision.Apply && draft && reviewedFiles &&
+                        (reviewedFiles.length !== draft.context.files.length || reviewedFiles.some(item => item.unavailable)) && (
+                        <> {t('skillWorkshopDraftPartialPreview')}</>
+                      )}
+                    </p>
+                    <div className="ml-auto flex flex-wrap gap-2">
+                      <button
+                        ref={cancelReviewButton}
+                        type="button"
+                        className={button + ' !px-2 !py-1 !text-xs'}
+                        disabled={busy || loading || reading}
+                        onClick={cancelDraftDecision}
+                      >
+                        {t('skillWorkshopCancel')}
+                      </button>
+                      <button
+                        type="button"
+                        className={button + ' border-primary/40 bg-primary/10 !px-2 !py-1 !text-xs ' +
+                          (confirm === DraftDecision.Apply ? 'text-primary' : 'text-red-500')}
+                        disabled={busy || loading || reading}
+                        onClick={() => void mutate()}
+                      >
+                        {t(confirm === DraftDecision.Apply ? 'skillWorkshopConfirmApply' : 'skillWorkshopConfirmDiscard')}
+                      </button>
+                    </div>
+                  </section>
+                )}
+                {draft && (
+                  <SkillWorkshopDraftFiles
+                    key={selection.draftId}
+                    draft={draft}
+                    disabled={busy || loading || reading}
+                    onFileChange={filePath => void read(selection, { filePath, reviewedFiles, context: draft.context })}
+                  />
+                )}
+              </>
+            )}
+            {selection && !selection.draftId && (
               <>
                 <div className="min-h-16 space-y-1 pb-4 pr-28">
                   <h3 className="break-all text-lg font-semibold">{selection.name}</h3>
@@ -575,7 +838,7 @@ function WorkshopDialog({
                         className="min-w-0 max-w-full rounded-md border border-border bg-surface px-2 py-1.5 font-mono text-xs text-foreground focus-visible:outline-primary"
                         value={file.filePath}
                         disabled={busy || reading}
-                        onChange={event => void read(selection, event.target.value)}
+                        onChange={event => void read(selection, { filePath: event.target.value })}
                       >
                         {file.files.map(path => (
                           <option key={path} value={path}>
@@ -594,7 +857,7 @@ function WorkshopDialog({
                             type="button"
                             className={button}
                             disabled={busy || loading || reading}
-                            onClick={() => setConfirm('archive')}
+                            onClick={() => setConfirm(SkillWorkshopAction.Archive)}
                           >
                             {t('skillWorkshopArchive')}
                           </button>
@@ -604,7 +867,7 @@ function WorkshopDialog({
                             type="button"
                             className={button}
                             disabled={busy || loading || reading}
-                            onClick={() => setConfirm('restore')}
+                            onClick={() => setConfirm(SkillWorkshopAction.Restore)}
                           >
                             {t('skillWorkshopRestore')}
                           </button>

@@ -2034,8 +2034,17 @@ if (agentBridgeArgv) {
     getGatewayClient: () => getOpenClawRuntimeAdapter()?.getGatewayClient() ?? null,
     policies: [justDoSlashCommandPolicy],
   });
-  const skillWorkshopService = new SkillWorkshopService(<T>(method: string, params?: unknown) =>
-    getCoworkEngineService().requestGateway<T>(method, params),
+  const skillWorkshopService = new SkillWorkshopService(
+    <T>(method: string, params?: unknown, options?: GatewayRequestOptions) =>
+      getCoworkEngineService().requestGateway<T>(method, params, options),
+    () => {
+      const adapter = getOpenClawRuntimeAdapter();
+      const client = adapter?.getGatewayClient();
+      if (!adapter || !client) return undefined;
+      const generation = adapter.getGatewayClientGeneration();
+      return () => getOpenClawRuntimeAdapter() === adapter &&
+        adapter.getGatewayClient() === client && adapter.getGatewayClientGeneration() === generation;
+    },
   );
   registerSkillWorkshopHandlers(skillWorkshopService);
   registerSkillHandlers({
