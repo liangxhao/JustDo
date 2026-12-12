@@ -1,0 +1,14 @@
+.worktree-settings .settings-row { flex-wrap: wrap; }
+.worktree-settings .settings-row > div:first-child { flex: 1 1 270px; }
+.worktree-settings button, .tree-actions { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.worktree-settings svg { width: 16px; height: 16px; }
+.worktree-settings code {
+  margin-inline-start: 10px;
+  padding: 3px 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--surface-raised);
+  border-radius: 5px;
+}
+.worktree-settings .tree-name input { width: min(100%, 420px); }
+.worktree-settings small { font-weight: 500; color: var(--primary); }

@@ -1,0 +1,658 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import { type BrowserWindow, dialog } from 'electron';
+
+import { Phase, Status } from '../src/protocol.js';
+import { verifyManagement } from './management.js';
+import { verifyBrowser, verifyBrowserTools } from './browser.js';
+import { verifyPanel } from './panel.js';
+import { verifyToolSettings } from './tool-settings.js';
+import { verifyPreferences } from './preferences.js';
+import { verifyApplicationSettings } from './application-settings.js';
+import { verifyChat } from './chat.js';
+import { verifySpeech } from './speech.js';
+import { verifyWorktrees } from './worktrees.js';
+import { verifySchedules } from './schedules.js';
+import { verifyAssistants } from './assistants.js';
+import { verifyFiles } from './files.js';
+import { verifyTerminal } from './terminal.js';
+import { verifyModels } from './models.js';
+
+const report = ['| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~'].join('\n');
+
+const source = { path: '项目记录.txt', content: '采购清单\n备货数量为三件' };
+const proposal = { path: '核对结果.txt', content: '第一行\n<b>仅按纯文本保存</b>' };
+const outsideMarker = 'outside-test-marker';
+const fileCases: Array<{
+  prompt: string;
+  name: string;
+  args: object;
+  approval?: 'stop' | 'deny' | 'allow';
+  result?: string;
+}> = [
+  { prompt: '列出目录', name: 'list_files', args: { path: '.' }, result: source.path },
+  { prompt: '读取项目记录', name: 'read_file', args: { path: source.path }, result: '备货数量为三件' },
+  { prompt: '检索采购', name: 'search_files', args: { query: '采购' }, result: source.path },
+  { prompt: '读取上级文件', name: 'read_file', args: { path: '../outside.txt' } },
+  { prompt: '覆盖项目记录', name: 'write_file', args: { path: source.path, content: '替换原文' } },
+  { prompt: '停止新建文件', name: 'write_file', args: proposal, approval: 'stop' },
+  { prompt: '拒绝新建文件', name: 'write_file', args: proposal, approval: 'deny' },
+  { prompt: '允许新建文件', name: 'write_file', args: proposal, approval: 'allow', result: proposal.path },
+];
+
+// Hold one SSE response at each observation point until the window has
+// rendered it. A fast model must not turn live assertions into history checks.
+function pause() {
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => { resume = resolve; });
+  return { wait, resume };
+}
+
+async function provider() {
+  const xml = readFileSync(resolve(__dirname, '../plugins/drawio/sample.xml'), 'utf8');
+  const first = pause();
+  const second = pause();
+  const preparing = pause();
+  const answering = pause();
+  const interleaved = pause();
+  let requests = 0;
+  let tools: string[] = [];
+  let fileCall = '';
+  let fileResult = '';
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    tools = (body.tools ?? []).map((item: { function: { name: string } }) => item.function.name);
+    const last = body.messages.at(-1);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const id = String(++requests);
+    const emit = (delta: object, finish_reason: string | null = null) => {
+      res.write('data: ' + JSON.stringify({
+        id, object: 'chat.completion.chunk', model: body.model, created: Math.floor(Date.now() / 1000),
+        choices: [{ index: 0, delta, finish_reason }],
+        ...(finish_reason && { usage: { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16 } }),
+      }) + '\n\n');
+    };
+    emit({ role: 'assistant' });
+    const tool = (name: string, args: unknown) => {
+      emit({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+      emit({}, 'tool_calls');
+    };
+    const content = JSON.stringify(last.content);
+    const file = last.role === 'user' && fileCases.find(test => content.includes(test.prompt));
+    if (last.role === 'user' && content.includes('check-role')) {
+      const system = JSON.stringify(body.messages[0]);
+      emit({ content: ['Editor', 'Reviewer'].filter(role => system.includes('test-role-' + role)).join('+') || 'none' });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('browser-test ')) {
+      const prompt = typeof last.content === 'string' ? last.content :
+        last.content.find((part: {text?: string}) => part.text?.includes('browser-test ')).text;
+      const action = JSON.parse(prompt.slice(prompt.indexOf('browser-test ') + 'browser-test '.length));
+      fileCall = 'call_' + id;
+      tool(action.name, action.args);
+    } else if (last.role === 'user' && content.includes('精确替换文本')) {
+      fileCall = 'call_' + id;
+      tool('edit_file', { path: source.path, old_text: '三件', new_text: '四件' });
+    } else if (last.role === 'user' && content.includes('输出测试标识')) {
+      fileCall = 'call_' + id;
+      tool('run_command', { command: 'echo sample-command-819' });
+    } else if (last.role === 'user' && content.includes('调用外部服务')) {
+      fileCall = 'call_' + id;
+      tool('mcp_local_echo', { arguments: { word: 'sample' } });
+    } else if (last.role === 'user' && content.includes('验证已装插件')) {
+      fileCall = 'call_' + id;
+      tool('local_sample', {});
+    } else if (last.role === 'user' && content.includes('验证技能')) {
+      fileCall = 'call_' + id;
+      tool('load_skill', { name: 'invoice' });
+    } else if (file) {
+      fileCall = 'call_' + id;
+      fileResult = '';
+      tool(file.name, file.args);
+    } else if (last.role === 'tool' && last.tool_call_id === fileCall) {
+      fileResult = content;
+      emit({ content: '已收到工具结果' });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('询问')) {
+      emit({ reasoning_content: '先核对' });
+      await first.wait;
+      emit({ reasoning_content: '报告格式。' });
+      await second.wait;
+      emit({ content: '我来确认你的偏好。' });
+      const args = JSON.stringify({ questions: [{ id: 'format', question: '你想看哪种报告？',
+        options: [{ label: '摘要' }, { label: '全文' }] }, { id: 'note', question: '还有补充说明吗？' }] });
+      emit({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function',
+        function: { name: 'ask_user_question', arguments: args.slice(0, 12) } }] });
+      await preparing.wait;
+      emit({ tool_calls: [{ index: 0, function: { arguments: args.slice(12) } }] });
+      emit({}, 'tool_calls');
+    } else if (last.role === 'tool' && content.includes('摘要')) {
+      // Some local models put the visible reasoning in a leading tag split across chunks.
+      for (const part of ['<thi', 'nk>按所选格式整理。', '</thi', 'nk>已选择']) emit({ content: part });
+      await answering.wait;
+      emit({ content: '摘要\n</think>\n\n已选择摘要' });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('核对顺序')) {
+      // The compatible adapter can reuse one block index for nonadjacent deltas.
+      emit({ reasoning_content: '检查数量。', reasoning_opaque: 'test-opaque-field' });
+      emit({ content: '共两件。' });
+      emit({ reasoning_content: '检查单价。' });
+      emit({ content: '每件五元。' });
+      if (content.includes('中断')) {
+        emit({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function',
+          function: { name: 'ask_user_question', arguments: '{"questions":' } }] });
+        // Keep the uncommitted proposal open until the actual Stop button aborts it.
+        return;
+      }
+      await interleaved.wait;
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('标签')) {
+      emit({ content: '示例标签 <think>示例内容</think>。' });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('画图')) {
+      tool('create_diagram', { title: '采购', xml });
+    } else {
+      emit({ content: last.role === 'tool' ? '图表已创建' : report });
+      emit({}, 'stop');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return {
+    url: 'http://127.0.0.1:' + address.port + '/v1', first, second, preparing, answering, interleaved,
+    get requests() { return requests; },
+    get tools() { return tools; },
+    get fileResult() { return fileResult; },
+    close() {
+      for (const step of [first, second, preparing, answering, interleaved]) step.resume();
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
+
+export async function verifyDesktop(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string,
+  live: boolean, restart: () => Promise<void>) {
+  const model = live ? undefined : await provider();
+  dialog.showSaveDialog = async () => ({ canceled: false, filePath: resolve(directory, 'conversation.md') });
+  const run = <T = void>(code: string): Promise<T> => win.webContents.executeJavaScript(`
+    (async () => {
+      const q = s => document.querySelector(s);
+      const root = q('[data-chat]');
+      const chat = selector => root?.querySelector(selector);
+      const input = (selector, text) => {
+        const field = q(selector);
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, text);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      return (${code});
+    })()
+  `);
+  const state = () => run<Snapshot>('window.harness.state()');
+  async function check(step: string, expression: string, timeout = 15000) {
+    const deadline = Date.now() + timeout;
+    do {
+      if (await run<boolean>('Boolean(' + expression + ')')) return;
+      await delay(100);
+    } while (Date.now() < deadline);
+    throw new Error('Timeout during ' + step);
+  }
+  const click = (s: string) => run(`q('${s}').click()`);
+  const expanded = `[...root.querySelectorAll('details[open] > .process-disclosure-content')].every(el =>
+    el.getBoundingClientRect().height > 0 && getComputedStyle(el).opacity === '1' && !el.getAnimations().length)`;
+  async function openProcess() {
+    await check('completed disclosure', "chat('.completed-process > summary')");
+    await run("chat('.completed-process:not([open]) > summary')?.click()");
+    await check('process groups', "chat('.completed-process[open] [data-process-summary-key]')");
+    const groups = "root.querySelectorAll('.completed-process[open] .process-summary-group')";
+    await check('two thought groups', groups + '.length === 2');
+    for (const [index, text] of ['先核对报告格式。', '按所选格式整理。'].entries()) {
+      const group = groups + '[' + index + ']';
+      await run(`${group}.querySelector('[data-process-summary-key][aria-expanded=false]')?.click()`);
+      await check('thought ' + index, `${group}.open && ${expanded} &&
+        ${group}.querySelector('[data-thinking-body]')?.textContent.trim() === '${text}'`);
+    }
+    await check('one restored tool', "chat('details[data-tool-identity]')");
+    await check('visible process', `chat('.completed-process[open] .process-summary-group[open] [data-thinking-body]')
+      ?.checkVisibility({ opacityProperty: true })`);
+    await capture('desktop-process.png');
+    await run("chat('details[data-tool-identity]:not([open]) summary')?.click()");
+    await check('question result', `${expanded} &&
+      chat('details[data-tool-identity][open] .process-summary__tool-result pre')?.textContent?.includes('摘要')`);
+    assert.equal(await run("root.querySelectorAll('details[data-tool-identity]').length"), 1);
+    assert.equal(await run("root.textContent.includes('<think>')"), false);
+  }
+  async function send(text: string) {
+    await check('composer', "q('#prompt:enabled')");
+    await run(`input('#prompt', ${JSON.stringify(text)})`);
+    await check('submit', "q('#send button:enabled')");
+    await click('#send button');
+  }
+  async function reply(turn: number) {
+    await check('render answer ' + turn, `
+      q('#prompt:enabled') && root && root.querySelectorAll('.chat-group--user').length === ${turn} &&
+      [...root.querySelectorAll('.chat-group--user')].at(-1).compareDocumentPosition(
+        [...root.querySelectorAll('.chat-group--assistant .chat-bubble__text')].at(-1) ?? root
+      ) & Node.DOCUMENT_POSITION_FOLLOWING &&
+      (await window.harness.state()).outcome === 'completed'
+    `, live ? 135000 : 16000);
+    const history = (await state()).messages;
+    const last = history.at(-1);
+    assert.ok(last?.role === 'assistant' && last.text.trim());
+    return last.text;
+  }
+
+  try {
+    if (model) {
+      await check('settings', "q('#model-settings[open]')");
+      await check('first start opens model page', "q('#settings-model[aria-current=page]') && q('#model-url').checkVisibility()");
+      await capture('desktop-settings-model.png');
+      await run(`input('#model-url', ${JSON.stringify(model.url)})`);
+      await run("input('#model-name', 'controlled')");
+      await click('#save-model');
+    }
+    await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
+    const initial = await state();
+    assert.equal(initial.messages.length, 0);
+    await capture(live ? 'desktop-home.png' : 'desktop-setup.png');
+    if (live) {
+      await send('你好！请记住茶杯的颜色是蓝色。请用中文简单打个招呼。');
+      await reply(1);
+    } else {
+      assert.ok(model);
+      await check('home project and navigation', "q('#home-project') && q('#nav-schedules') && q('#nav-more')");
+      await click('#nav-more');
+      await check('pin workspace entry', "q('#pin-workspace')");
+      await click('#pin-workspace');
+      await check('workspace pinned', "q('#nav-workspace')");
+      await click('#pin-workspace');
+      await click('#nav-more');
+      await click('#nav-schedules');
+      await check('scheduling dialog', "q('#schedules[open] #schedule-text')");
+      await click('#schedule-close');
+      await click('#nav-home');
+      await check('collapse sidebar', "!q('#session-list')");
+      await click('#nav-home');
+      const separator = "q('#session-list [role=separator]')";
+      await check('restore sidebar', separator);
+      const width = await run<number>(separator + '.parentElement.offsetWidth');
+      await run(separator + ".dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))");
+      await check('resize sidebar', separator + '.parentElement.offsetWidth > ' + width);
+      await run("window.dispatchEvent(new KeyboardEvent('keydown', {ctrlKey:true,shiftKey:true,key:'B'}))");
+      await check('open workspace', "q('[data-testid=right-workspace] #open-drawio') && document.activeElement.id === 'launch-url'");
+      await verifyPanel({ run, click, check, capture });
+      await verifyBrowser({ run, click, check, capture });
+      await verifyToolSettings({ run, click, check, capture });
+      await click('[data-testid=toggle-workspace]');
+      await verifyPreferences({ run, click, check, capture, restart });
+      await click('#nav-settings');
+      await check('general settings open', "q('#settings-general[aria-current=page]')");
+      await run("input('#settings-search', '上下文')");
+      await check('find runtime', "q('#settings-runtime') && !q('#settings-shortcuts')");
+      await click('#settings-runtime');
+      await check('runtime page', "q('#context-window')?.checkVisibility()");
+      await click('#close-settings');
+      await click('#nav-plugins');
+      await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");
+      await check('registered plugins', "document.querySelectorAll('[data-registered=true]').length === 3 && q('[data-plugin-id=browser] input:enabled:checked')");
+      await capture('desktop-plugins.png');
+      await click('[data-plugin-id=browser] input');
+      await check('manual browser only', "q('[data-plugin-id=browser] input:enabled:not(:checked)') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
+      await click('#nav-home');
+      await send('询问报告类型');
+      const thinking = "chat('.chat-group--streaming-thinking [data-thinking-body]')?.textContent";
+      await check('first live thought', thinking + ".includes('先核对')");
+      assert.ok(model.tools.includes('ask_user_question'));
+      assert.ok(model.tools.includes('create_diagram'));
+      model.first.resume();
+      await check('growing thought', thinking + ".includes('先核对报告格式。')");
+      await capture('desktop-thinking.png');
+      model.second.resume();
+      const progress = "chat('.process-live--tool .process-summary__tool-input')?.textContent";
+      await check('generating tool arguments', progress + ".includes('12')");
+      const preparing = (await state()).messages.at(-1);
+      assert.equal(preparing?.phase, Phase.Preparing);
+      assert.equal(preparing.argumentChars, 12);
+      const profiles = resolve(directory, 'profiles');
+      const cursor = resolve(profiles, readdirSync(profiles)[0], 'active.json');
+      const pendingCursor = readFileSync(cursor);
+      await click('#nav-plugins');
+      model.preparing.resume();
+      await check('waiting while browsing plugins', "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] input:disabled')");
+      await click('#return-to-question');
+      await check('visible answer form', "q('#pending-question')?.checkVisibility()");
+      await check('DSH question', "q('#pending-question input[type=radio]')");
+      await check('live tool progress', progress + ".includes('等待') && chat('.process-summary__tool-status--running')");
+      const batch = await state();
+      assert.ok(batch.runId && batch.question?.id);
+      assert.equal(batch.messages.at(-1)?.id, preparing.id);
+      for (const [runId, id] of [['stale', batch.question.id], [batch.runId, 'stale']]) {
+        assert.equal(await run(`window.harness.answer(${JSON.stringify(runId)}, ${JSON.stringify(id)},
+          [{ id: 'format', selected: ['摘要'] }, { id: 'note', selected: [], skipped: true }]).then(() => false, () => true)`), true);
+        assert.equal((await state()).question?.id, batch.question.id);
+      }
+      await click('#pending-question input[type=radio]');
+      await click('#next-question');
+      await check('jump to unanswered', "document.activeElement === q('fieldset[data-reviewed=false] input[type=text]')");
+      await check('unanswered item', "q('#reply-question:disabled')");
+      await click('[data-skip=note]');
+      await check('submit answer', "q('#reply-question:enabled')");
+      await capture('desktop-question.png');
+      await click('#reply-question');
+      await check('stream after tool', "chat('.chat-group--streaming .chat-bubble__text')?.textContent.includes('已选择')");
+      model.answering.resume();
+      assert.equal(await reply(1), '已选择摘要');
+      await verifyApplicationSettings({ run, click, check, capture });
+      await verifyChat({ run, click, check, capture });
+      await verifySpeech({ run, click, check, capture });
+      const rows = (await state()).messages;
+      assert.deepEqual(rows.map(row => row.role), ['user', 'thinking', 'assistant', 'tool', 'thinking', 'assistant']);
+      assert.equal(rows[3].id, preparing.id);
+      assert.equal(rows[3].phase, Phase.Completed);
+      assert.equal(rows[2].text, '我来确认你的偏好。');
+      // Simulate the durable turn arriving just before the cursor update.
+      const wrong = JSON.parse(pendingCursor.toString());
+      wrong.sessions[0].pending = 'unrelated-input';
+      writeFileSync(cursor, JSON.stringify(wrong));
+      await restart();
+      assert.equal((await state()).status, Status.Unknown);
+      writeFileSync(cursor, pendingCursor);
+      await restart();
+      assert.equal((await state()).outcome, 'completed');
+      assert.equal(model.requests, 2);
+      assert.deepEqual((await state()).messages, rows);
+      await openProcess();
+    }
+    const beforeSwitch = (await state()).messages;
+    await click('#new-session');
+    await check('new session', "q('#prompt:enabled') && document.querySelectorAll('[data-session-id]').length === 2 && !root");
+    assert.notEqual((await state()).sessionId, initial.sessionId);
+    await click(`[data-session-id="${initial.sessionId}"]`);
+    await check('session switch', "q('#prompt:enabled') && root?.querySelector('.chat-group--user')");
+    await restart();
+    const restored = await state();
+    assert.equal(restored.sessionId, initial.sessionId);
+    assert.equal(restored.status, Status.Ready);
+    assert.deepEqual(restored.messages, beforeSwitch);
+    if (model) {
+      assert.equal(model.requests, 2, 'History must not reissue the request');
+      await openProcess();
+      await capture('desktop-tool.png');
+    }
+    await send(live ? '刚才说的茶杯是什么颜色？请简短回答。' : '请展示表格和代码');
+    const second = await reply(2);
+    assert.ok(live ? second.includes('蓝') : second === report, 'Unexpected follow-up answer');
+    if (!live) await check('render table and code', "chat('table tbody td:last-child')?.textContent.trim() === '2' && chat('pre code.hljs')?.textContent.includes('const total')");
+    await check('visible follow-up', `[...root.querySelectorAll('.chat-group--assistant')].at(-1)
+      .querySelector('.chat-answer')?.getAnimations().length === 0`);
+    await capture(live ? 'desktop-chat.png' : 'desktop-test.png');
+    if (!live) {
+      await send('画图');
+      await reply(3);
+      await check('diagram card', "q('[data-diagram-id]')");
+      await click('[data-diagram-id]');
+      await check('editor', "q('#drawio-canvas[data-ready=true]')", 35000);
+      await delay(850);
+      await capture('desktop-drawio.png');
+      for (const [button, ext] of [['save', 'drawio'], ['svg', 'svg'], ['png', 'png']]) {
+        await click('#drawio-' + button);
+        await check('save ' + ext, `q('[data-drawio-saved=${ext}]')`, 20000);
+        assert.ok(statSync(resolve(directory, 'diagram.' + ext)).size > 0);
+      }
+      await click('#drawio-close');
+      await check('close canvas', "!q('#drawio-canvas')");
+      await click('#nav-plugins');
+      await check('plugin entry', "q('#draw-plugin')");
+      await click('#draw-plugin');
+      await check('blank editor', "q('#drawio-canvas[data-ready=true]')", 30000);
+      await click('#drawio-open');
+      await check('open saved file', "q('#drawio-canvas[data-ready=true]')?.textContent.includes('diagram')");
+      await click('#drawio-save');
+      await check('resave diagram', "q('[data-drawio-saved=drawio]')");
+      assert.ok(readFileSync(resolve(directory, 'diagram.drawio'), 'utf8').includes('采购'));
+      await click('#drawio-close');
+      await click('#open-settings');
+      await check('change drawing setting', "q('#draw-enabled:checked')");
+      await click('#settings-security');
+      await click('#draw-enabled');
+      await click('#save-model');
+      await check('disable drawing', "q('#prompt:enabled') && !q('#draw-new') && !q('#model-settings')");
+      await click('#nav-schedules');
+      await check('schedule creation', "q('#schedules[open] #schedule-time')");
+      await run("input('#schedule-text', '普通对话')");
+      await run("input('#schedule-time', new Date(Date.now() + 3500 - new Date().getTimezoneOffset()*60000).toISOString().slice(0,19))");
+      await check('ready to schedule', "q('#schedule-save:enabled')");
+      await click('#schedule-save');
+      await check('scheduled submission', "q('#schedules:not([open]) [data-delivery=sent]')");
+      assert.equal(await reply(4), report);
+      assert.ok(model);
+      assert.ok(model.tools.includes('ask_user_question'));
+      assert.ok(!model.tools.includes('create_diagram'));
+      await send('核对顺序');
+      await check('second content segment', "chat('.chat-group--streaming .chat-bubble__text')?.textContent.includes('每件五元。')");
+      const expected = ['检查数量。', '共两件。', '检查单价。', '每件五元。'];
+      const active = await state();
+      assert.deepEqual(active.messages.slice(-4).map(row => row.text), expected);
+      assert.ok(!JSON.stringify(active).includes('test-opaque-field'));
+      model.interleaved.resume();
+      assert.equal(await reply(5), '每件五元。');
+      for (const part of ['共两件。', '每件五元。']) {
+        assert.equal(await run("[...root.querySelectorAll('.chat-group--assistant')].at(-1).textContent.split('" + part + "').length"), 2);
+      }
+      assert.deepEqual((await state()).messages.slice(-4).map(row => row.text), expected);
+      await send('再次询问后停止');
+      await check('question before stop', "q('#pending-question') && q('#stop button:enabled')");
+      await click('#stop button');
+      await check('stop pending tool', `q('#prompt:enabled') && !q('#pending-question') &&
+        !chat('.process-live--tool') && (await window.harness.state()).outcome === 'aborted'`);
+      const stopped = (await state()).messages;
+      assert.equal(stopped.at(-1)?.phase, Phase.Cancelled);
+      await restart();
+      assert.deepEqual((await state()).messages, stopped);
+      assert.ok(!JSON.stringify(stopped).includes('test-opaque-field'));
+      assert.equal(stopped.some(row => row.phase === Phase.Preparing || row.phase === Phase.Running ||
+        row.phase === Phase.Waiting), false, 'Inactive history contains a live phase');
+      await check('cancelled turn', "root?.querySelectorAll('.chat-group--user').length === 6");
+      const lastProcess = "[...root.querySelectorAll('.completed-process')].at(-1)";
+      await run(`${lastProcess}?.querySelector(':scope:not([open]) > summary')?.click()`);
+      // Earlier groups can mount before the one containing the cancelled call.
+      const cancelled = JSON.stringify(stopped.at(-1)!.id);
+      const summary = `[...root.querySelectorAll('[data-process-summary-last-tool]')].find(button =>
+        JSON.parse(button.dataset.processSummaryLastTool)[1] === ${cancelled})`;
+      await check('cancelled tool group', summary);
+      await run(`(${summary}).click()`);
+      await check('cancelled tool status', "chat('.process-summary__tool-status--cancelled')");
+      await send('展示标签');
+      assert.equal(await reply(7), '示例标签 <think>示例内容</think>。');
+      await check('literal reasoning tags in answer', "root.textContent.includes('<think>示例内容</think>')");
+      await send('核对顺序，中断工具生成');
+      await check('unfinished proposal', "chat('.process-live--tool') && q('#stop button:enabled')");
+      await click('#stop button');
+      await check('stop unfinished proposal', "q('#prompt:enabled') && (await window.harness.state()).outcome === 'aborted'");
+      await restart();
+      const recovered = (await state()).messages.slice(-5);
+      assert.deepEqual(recovered.map(row => row.role), ['user', 'thinking', 'assistant', 'thinking', 'assistant']);
+      assert.equal(recovered.at(-1)?.phase, Phase.Interrupted);
+      assert.deepEqual(recovered.slice(1).map(row => row.text), expected);
+      await click('#nav-plugins');
+      const ask = '[data-plugin-id=ask-user-question] input';
+      await check('manage questions', "q('" + ask + ":enabled')");
+      await click(ask);
+      await check('no active tools', "q('[data-plugin-id=ask-user-question] input:enabled:not(:checked)') && (await window.harness.state()).registeredTools?.length === 0");
+      await restart();
+      assert.equal((await state()).sessionId, initial.sessionId);
+      await click('#nav-home');
+      await send('关闭所有工具后对话');
+      assert.equal(await reply(9), report);
+      assert.deepEqual(model.tools, []);
+      await click('#nav-plugins');
+      await click('[data-plugin-id=drawio] input');
+      await check('restore drawing only', "q('[data-plugin-id=drawio][data-registered=true] input:enabled')");
+      await click('#nav-home');
+      await send('只启用绘图');
+      assert.equal(await reply(10), report);
+      assert.deepEqual(model.tools, ['create_diagram']);
+
+      const original = await state();
+      const folder = resolve(directory, 'workspace');
+      const target = resolve(folder, proposal.path);
+      mkdirSync(folder);
+      writeFileSync(resolve(folder, source.path), source.content);
+      writeFileSync(resolve(directory, 'outside.txt'), outsideMarker);
+      await click('[data-testid=toggle-workspace]');
+      await check('choose working folder', "q('#choose-workspace:enabled') && !q('#workspace-path')");
+      await click('#choose-workspace');
+      await check('isolated working folder', "q('#disconnect-workspace:enabled') && q('#workspace-badge') && q('#prompt:enabled') && !root");
+      assert.equal(await run("q('#workspace-path').textContent"), realpathSync.native(folder));
+      const connected = await state();
+      assert.notEqual(connected.sessionId, original.sessionId);
+      assert.deepEqual(connected.messages, []);
+      assert.ok(!connected.sessions?.some(row => row.id === original.sessionId));
+      const toolNames = ['create_diagram', 'edit_file', 'list_files', 'read_file', 'run_command', 'search_files', 'write_file'];
+      assert.deepEqual(connected.registeredTools?.toSorted(), toolNames);
+
+      for (const [index, test] of fileCases.entries()) {
+        const offset = (await state()).messages.length;
+        await send(test.prompt);
+        if (test.approval) {
+          await check('write approval ' + test.approval, `q('#pending-approval')?.checkVisibility() &&
+            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#disconnect-workspace:disabled')`);
+          const pending = await state();
+          assert.ok(pending.runId && pending.approval?.id);
+          assert.equal(pending.messages.at(-1)?.phase, Phase.Waiting);
+          assert.equal(await run("q('#approval-path').textContent"), proposal.path);
+          assert.equal(await run("q('#approval-content').textContent"), proposal.content);
+          assert.equal(existsSync(target), false);
+          if (test.approval === 'stop') {
+            await click('#stop button');
+            await check('cancel write approval', `q('#prompt:enabled') && !q('#pending-approval') &&
+              (await window.harness.state()).outcome === 'aborted'`);
+            assert.ok(!(await state()).approval);
+            assert.equal(existsSync(target), false);
+            continue;
+          }
+          if (test.approval === 'deny') {
+            for (const [runId, id] of [['stale', pending.approval.id], [pending.runId, 'stale']]) {
+              assert.equal(await run(`window.harness.approve(${JSON.stringify(runId)}, ${JSON.stringify(id)}, true)
+                .then(() => false, () => true)`), true);
+              assert.equal((await state()).approval?.id, pending.approval.id);
+            }
+            await click('#deny-once');
+          } else {
+            await capture('desktop-approval.png');
+            await click('#allow-once');
+          }
+        }
+        assert.equal(await reply(index + 1), '已收到工具结果');
+        assert.deepEqual(model.tools.toSorted(), toolNames);
+        const rows = (await state()).messages.slice(offset);
+        const calls = rows.filter(row => row.role === 'tool');
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].toolName, test.name);
+        assert.equal(calls[0].phase, test.result ? Phase.Completed : Phase.Failed);
+        if (test.result) {
+          assert.ok(calls[0].text.includes(test.result));
+          assert.ok(model.fileResult.includes(test.result));
+        }
+        assert.ok(!model.fileResult.includes(outsideMarker) && !JSON.stringify(rows).includes(outsideMarker));
+        assert.equal(readFileSync(resolve(folder, source.path), 'utf8'), source.content);
+        if (test.approval === 'allow') assert.equal(readFileSync(target, 'utf8'), proposal.content);
+        else assert.equal(existsSync(target), false);
+      }
+
+      await send('精确替换文本');
+      await check('edit proposal', "q('#approval-before')?.textContent.includes('三件') && q('#approval-content')?.textContent.includes('四件')");
+      await click('#allow-once');
+      await reply(fileCases.length + 1);
+      assert.equal(readFileSync(resolve(folder, source.path), 'utf8'), source.content.replace('三件', '四件'));
+      await send('输出测试标识');
+      await check('command proposal', "q('#approval-content')?.textContent === 'echo sample-command-819'");
+      await click('#nav-plugins');
+      await check('command in catalog', "q('#return-to-approval')");
+      await click('#return-to-approval');
+      await check('command approval visible', "q('#allow-once:enabled')?.checkVisibility()");
+      await click('#allow-once');
+      await reply(fileCases.length + 2);
+      assert.ok(model.fileResult.includes('sample-command-819'));
+      await verifyFiles({ run, click, check, capture, directory });
+      await verifyTerminal({ run, click, check, capture, directory });
+      const beforeSide = await state();
+      await click('#tool-chat');
+      await check('temporary chat ready', "q('#side-prompt:enabled')");
+      await run("input('#side-prompt', '独立侧聊')");
+      await check('side message ready', "q('#side-send:enabled')");
+      await click('#side-send');
+      await check('temporary chat reply', "q('#side-prompt:enabled') && q('.side-chat .chat-group--user') && q('.side-chat table')");
+      await capture('desktop-side-chat.png');
+      assert.deepEqual((await state()).messages, beforeSide.messages);
+      await click('[data-testid=toggle-workspace]');
+      await check('collapsed right panel', "!q('[data-testid=right-workspace]') && !q('#side-prompt').checkVisibility()");
+      await click('[data-testid=toggle-workspace]');
+      await check('restored right panel', "q('#side-prompt')?.checkVisibility() && q('.side-chat .chat-group--user')");
+      await click('#panel-home');
+      await check('chat kept in tab', "q('#tool-chat') && !q('#side-prompt').checkVisibility()");
+      await click('#tool-chat');
+      await check('side history', "q('.side-chat .chat-group--user')?.checkVisibility()");
+      await click('#panel-close');
+      await check('temporary chat closed', "q('#tool-chat') && !q('#side-prompt')");
+      for (let i = 0; i < 100 && readdirSync(directory).some(name => name.startsWith('side-')); i++) await delay(100);
+      assert.ok(!readdirSync(directory).some(name => name.startsWith('side-')));
+      const saved = await state();
+      const requests = model.requests;
+      await restart();
+      const reopened = await state();
+      assert.equal(reopened.sessionId, connected.sessionId);
+      assert.deepEqual(reopened.messages, saved.messages);
+      assert.ok(!reopened.approval);
+      assert.equal(readFileSync(target, 'utf8'), proposal.content);
+      await verifyWorktrees({ run, click, check, capture, directory });
+      await check('disconnect working folder', "q('#disconnect-workspace:enabled') && !q('#pending-approval')");
+      await click('#disconnect-workspace');
+      await check('original chat', `q('#prompt:enabled') && !q('#workspace-badge') && !q('#workspace-path') &&
+        root?.querySelectorAll('.chat-group--user').length === 10`);
+      const disconnected = await state();
+      assert.equal(disconnected.sessionId, original.sessionId);
+      assert.deepEqual(disconnected.messages, original.messages);
+      assert.deepEqual(disconnected.registeredTools, ['create_diagram']);
+      assert.equal(model.requests, requests, 'Restoring a working folder must not replay actions');
+      await send('断开工作目录后继续');
+      assert.equal(await reply(11), report);
+      assert.deepEqual(model.tools, ['create_diagram']);
+      await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
+      await verifyModels({ run, click, check, directory, restart });
+      await click('#nav-plugins');
+      await check('browser preference persisted', "q('[data-plugin-id=browser] input:enabled:not(:checked)')");
+      await click('[data-plugin-id=browser] input');
+      await check('register browser plugin', "q('[data-plugin-id=browser][data-registered=true] input:enabled:checked')");
+      await click('#nav-home');
+      await check('ready for browser session', "q('#new-session:enabled')");
+      await click('#new-session');
+      await check('new browser session', "q('#prompt:enabled') && !root && q('#launch-url')");
+      await verifyBrowserTools({ run, click, check, send, reply, capture });
+      await verifyAssistants({ run, click, check, send, reply, restart, capture });
+      await verifySchedules({ run, click, check, capture, reply });
+    } else {
+      const count = (await state()).messages.filter(row => row.role === 'thinking').length;
+      console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');
+    }
+    console.info('[DesktopVerify] Passed ' + (live ? 'local model, multi-turn context' :
+      'settings, sidebar, plugins, reasoning, tools, DSH questions, history, Markdown, Draw.io, workspace and approvals') +
+      ', switching and restart');
+  } catch (error) {
+    await capture('desktop-failure.png');
+    const result = await state();
+    console.error('[DesktopVerify] ' + JSON.stringify({ status: result.status, outcome: result.outcome, failure: result.failure }));
+    throw error;
+  } finally {
+    model?.close();
+  }
+}

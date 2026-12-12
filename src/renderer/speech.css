@@ -1,0 +1,10 @@
+.speech-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(265px,100%),1fr)); gap: 12px 18px; margin-top: 16px; }
+.speech-fields label { min-width: 0; font-size: 13px; }
+.speech-fields input:not([type=checkbox]) { display: block; margin-top: 5px; width: 100%; }
+.speech-form footer { align-items: center; }
+.speak-button, #dictate, #cancel-dictation { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 7px; }
+.speak-button svg, #dictate svg, #cancel-dictation svg { width: 17px; height: 17px; }
+#dictate, #cancel-dictation { padding: 5px; }
+#dictate:hover, #cancel-dictation:hover { background: var(--surface-raised); }
+#dictate[data-phase=recording], .speak-button[aria-pressed=true] { color: var(--primary); }
+.controls:has(#cancel-dictation) { flex-wrap: wrap; }

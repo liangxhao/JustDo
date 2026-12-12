@@ -1,0 +1,21 @@
+.extension-manager { margin: 30px 0 18px; border: 0; padding: 0; min-width: 0; }
+.extension-manager legend { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+.extension-manager button, .extension-manager input:not([type=checkbox]) {
+  background: var(--surface); border: 1px solid var(--border); padding: 7px 12px;
+  color: var(--foreground); border-radius: 9px; font-size: 13px;
+}
+.extension-manager input:not([type=checkbox]) { display: block; width: 100%; margin-top: 4px; }
+.extension-manager input { accent-color: var(--primary); }
+.extension-manager button:hover:enabled { border-color: var(--primary); color: var(--primary); }
+.extension-manager :disabled { opacity: .65; }
+.extension-buttons, .extension-manager article, .extension-manager form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.extension-manager form { align-items: end; margin: 16px 0; }
+.extension-manager form label:nth-child(2), .extension-manager article div { flex: 1; min-width: 180px; }
+.extension-manager form p { flex-basis: 100%; }
+.extension-manager article { margin-top: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 14px; overflow-wrap: anywhere; }
+.extension-manager label, .extension-manager p, .extension-manager small { font-size: 13px; color: var(--text-secondary); }
+.extension-manager p { margin-top: 10px; }
+.extension-manager [role=alert] { color: var(--destructive); }
+.extension-filters { display: flex; gap: 10px; margin-top: 15px; align-items: baseline; }
+.extension-filters select { padding: 7px 10px; font-size: 13px; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; }
+.extension-filters input { min-width: 0; }

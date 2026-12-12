@@ -1,0 +1,54 @@
+#drawio-canvas {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  color: var(--foreground);
+  background: var(--background);
+}
+#drawio-canvas > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+#drawio-canvas strong {
+  overflow: hidden;
+  flex: 1 1 70px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#drawio-canvas button {
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+#drawio-canvas button:hover:enabled { background: var(--surface-raised); }
+#drawio-canvas button:disabled { opacity: .45; }
+#drawio-canvas #drawio-save { color: white; background: var(--primary); }
+#drawio-canvas #drawio-close { font-size: 19px; line-height: 17px; }
+#drawio-canvas [role="alert"] {
+  margin: auto;
+  padding: 16px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+#drawio-canvas #drawio-retry {
+  display: block;
+  margin: 12px auto 0;
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+#drawio-canvas #drawio-retry:hover:enabled { background: var(--primary-hover); }
+#drawio-canvas[data-ready=false] iframe { visibility: hidden; }
+#drawio-canvas [role="status"] {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--surface-raised);
+}
+#drawio-canvas iframe { flex: 1; min-height: 0; width: 100%; border: 0; }

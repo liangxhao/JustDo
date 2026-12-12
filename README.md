@@ -1,229 +1,74 @@
 # JustDo
 
-### An AI workspace for turning ideas into finished work.
+基于 DeepSeek Harness 的桌面助手。可以在同一个窗口管理会话、查看流式回复和工具执行过程、回答助手的问题、编辑和导出 Draw.io 图表。执行引擎在本机运行，模型服务由用户指定。
 
-**Bring your files. Describe the outcome. Work with AI from the first plan to the final deliverable.**
+Windows 用户可直接阅读[安装与首次对话指南](docs/getting-started.md)。下文的 Node 和 npm 命令仅用于源码运行和开发验收。
 
-[简体中文](README_zh.md) · **English** · [Explore the features](docs/features/README.md) · [Development guide](docs/development.md)
+## 在 Windows 运行
 
----
+已有依赖和构建产物时，双击根目录的 **启动对话.cmd**，或在项目根目录执行 `npm start`。修改源码后用 `npm run dev` 重新构建并启动。
 
-![A conceptual illustration of a connected AI workspace, with conversations, project files, browser pages, diagrams, and deliverables.](docs/assets/readme/workspace-concept.png)
+第一次从源码运行需要 Node.js 24 和 npm。具体版本见 [.nvmrc](.nvmrc) 和 [package.json](package.json)。按[离线资源清单](docs/offline-downloads.md)准备 Draw.io 源码包，然后在项目根目录执行以下命令。
 
-_Workspace concept illustration. The panels represent product capabilities, rather than an application screenshot._
-
-A report to prepare, a folder of documents to review, a website to work through, a project with several moving parts. Useful AI work needs context, tools, and a place to bring the results together.
-
-JustDo is a local-first desktop AI assistant that brings conversations, project files, browser tasks, and extensible tools into one workspace. Powered by OpenClaw, it can work with the materials you provide, use the capabilities you configure, and show its progress as the task develops. You can review a plan, answer a question, inspect an output, or step in when your judgment is needed.
-
-Start with a single request. Build up to dedicated assistants, team discussions, scheduled work, and multi-stage workflows as your needs grow.
-
-## From a request to something you can use
-
-Bring the context, describe the outcome, and keep working with the assistant as the result takes shape. The workspace keeps materials, execution, and review close together.
-
-```mermaid
-flowchart LR
-  Goal["Describe the outcome"] --> Work["Plan and use tools"]
-  Context["Files and project context"] --> Work
-  Work --> Review["Inspect the result"]
-  Review --> Deliver["Use the deliverable"]
-  Review -->|Refine| Work
-  Work <-->|When needed| Human["Your answers and approvals"]
-  classDef input fill:#eef2ff,stroke:#818cf8,color:#1e293b
-  classDef work fill:#eff6ff,stroke:#60a5fa,color:#1e293b
-  classDef result fill:#ecfdf5,stroke:#34d399,color:#1e293b
-  class Goal,Context,Human input
-  class Work,Review work
-  class Deliver result
+```powershell
+npm ci
+npm run setup:electron
+npm run dev
 ```
 
-**The deliverable can take the form the task needs:** a document to share, a spreadsheet to examine, an editable diagram, a project change, or a comparison that helps you make a decision.
+依赖安装和 Electron 二进制准备属于开发环境配置。隔离网络中应提前准备 npm 缓存和 Electron 下载缓存，或在可访问内部镜像的构建机上完成以上步骤。缓存齐全时可用 `npm ci --offline`。应用启动时不会下载插件或模型。运行源码版需要保留 Node、`node_modules`、`resources` 和 `dist`。
 
-## What would you like to get done?
+## 开始对话
 
-| Your next task                                | How JustDo can help                                                                                                 |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Turn a pile of material into something useful | Review documents, compare findings, analyze data, and prepare reports or presentations with the bundled skills.     |
-| Work through a browser task                   | Open the page alongside the conversation, follow the assistant's actions, and step in before asking it to continue. |
-| Explain a complicated idea                    | Ask for an editable diagram, a comparison table, a chart, or an interactive explanation.                            |
-| Give a project sustained attention            | Set a goal and let the assistant continue across rounds within the configured budget and execution limits.          |
-| Bring several perspectives to a decision      | Invite specialized assistants to collaborate or discuss a topic, with you participating in the conversation.        |
-| Run a process across many inputs              | Use a workflow with dependencies, batch progress, individual results, and review stages.                            |
-| Make room for recurring work                  | Schedule a task and review its results in the application's inbox.                                                  |
+1. 在设置中填写兼容 Chat Completions 的服务基址和模型 ID。基址包含版本路径，如 `http://127.0.0.1:1234/v1`，省略末尾的 `/chat/completions`。请按实际服务修改端口。
+2. 本机回环服务允许密钥留空。其他地址需提供密钥，建议使用受信任的内网 HTTPS 服务。保存后等输入框就绪。
+3. 按 Enter 发送，Shift+Enter 换行。侧边栏可新建、搜索和切换对话。需要补充信息时，可以直接在问题卡片里选择或输入答案。
+4. 模型返回可展示的推理时，窗口显示 Thinking。支持工具调用的模型可以发起交互问答或创建图表。在插件页可分别开关交互问答和绘图、查看实际注册工具，也可以直接打开空白画布。
+5. 需要操作文件时，打开右上角工作区，选择一个允许当前模型读取的目录。可以试试“搜索所有包含采购的文本行，把结论整理为新的 summary.md”。读取内容和搜索结果会传给模型服务。新建文件、精确编辑和命令执行逐次审批。命令使用当前用户的系统权限，可以访问目录以外的资源及网络，请仔细核对命令。
+6. 在首页用 Ctrl+N 新建对话，用 Ctrl+K 搜索标题和历史内容。点“对话分组”右侧的加号新建分组，拖动对话即可归组。最近对话可以按时间或当前工作区查看。
+7. 右键对话或点击悬停时的省略号，可重命名、置顶、移动、复制、导出 Markdown、查看会话详情、复制 ID 或批量删除。删除后可在“最近删除”恢复，原生记录仍会保留。
+8. 左侧时钟管理当前对话的[定时任务](docs/features/schedules.md)，只有原会话打开且空闲时才能发送。更多菜单可固定工作区和绘图入口。插件页支持安装和更新本地 Harness 插件、导入技能以及连接 MCP 服务。
 
-These are examples to adapt to your work. Available actions depend on your model, connected tools, enabled plugins, and permissions.
+工作目录仅在本次运行中有效。断开后会回到无目录的会话列表。重新选择相同目录可恢复对应会话。已读取的内容可能保留在本机会话历史和模型服务中。详见[文件工具](docs/plugins/workspace.md)。
 
-## One workspace, from request to result
+模型由服务端提供，实际支持的推理和工具能力取决于服务。更换服务地址、模型或密钥会切换对应的会话列表。
 
-### Work with the files that matter
+## 设置
 
-Choose a project directory, attach the relevant material, and explain the result you want. Your conversation stays close to the files you are working on, so you can move between the request, the execution, and the output.
+左下角齿轮或默认快捷键 Ctrl+, 打开[设置中心](docs/features/settings.md)。在搜索框输入“字号”“上下文”或“MCP”可快速定位。通用、外观和快捷键选项自动保存在本机。模型、运行设置、权限与安全共用一份草稿，点“保存并连接”一起生效。助手管理可以创建独立的角色和会话列表。
 
-Bundled skills cover **Word documents, spreadsheets, presentations, PDFs, data analysis, frontend design, and diagrams**. Use them to prepare a draft, examine a dataset, structure a report, or develop a visual explanation.
+可以通过进程环境指定 `HARNESS_BASE_URL`、`HARNESS_MODEL` 以及需要时的 `HARNESS_API_KEY`。配置环境变量后启动的窗口使用只读连接配置。请勿将密钥写入脚本、源码或测试数据。
 
-The workspace provides a file tree and previews for PDFs, Markdown, images, audio, video, and source files. Supported text formats can be edited in place; Office and other specialized formats can use compatible file apps when installed. Open the workspace in a separate window when you want more room to inspect the results.
+在对话内按 Ctrl+F 可[查找消息、思考和工具结果](docs/features/chat.md)。可复制思考片段、展开全部过程、引用消息到草稿。在[语音设置](docs/features/speech.md)配置服务后，还可录音转写和朗读助手回复。
 
-> “Review the materials in this folder, summarize the main findings, and prepare a presentation with the questions we still need to resolve.”
+## 右侧工作区
 
-### Keep the plan and progress in view
+点主对话右上角的面板按钮，或在空白首页点“选择项目”。用右侧加号返回工具列表，已有标签会保留。拖动分隔条调整宽度，右上角可展开和还原。收起工作区仍会保留终端进程和侧边聊天。点标签上的叉号关闭工具。
 
-A task can involve several tool calls, questions, and revisions. JustDo brings the working conversation together with execution details, plan review, and permission requests, so you can follow what the assistant is doing and decide when to intervene.
+- 在主窗口按 Ctrl+Shift+B 聚焦地址栏，输入 HTTP(S) 地址打开[内置浏览器](docs/features/browser.md)。网页可以多标签并存，默认上限 20 个。最近访问最多列出 8 项，可以重新打开、固定或删除。
+- 选择本地 Git 仓库根目录后，在「设置 → [Git 工作树](docs/features/worktrees.md)」查看或创建检出、切换工作目录。需要本机已安装 Git。
+- 新建模型时默认勾选“浏览器操作”。打开网页并保持标签可见，即可让助手读取、导航、滚动、点击、填写、按键或选择下拉项，每次都需确认。地址栏右侧星光按钮可打开插件页，已有模型保留原开关。
+- Ctrl+Shift+G 打开审阅，Ctrl+P 打开文件，Ctrl 加反引号打开终端，Ctrl+Alt+S 打开侧边聊天。
+- 选择工作目录后，可在“文件”浏览目录和预览内容，在“审阅”核对选择目录以来的文件差异，在“终端”手动启动本地 shell。终端具有当前用户权限，请仅输入可信命令。
+- “侧边聊天”使用当前模型，保留独立的临时上下文。关闭标签、切换主会话或重新配置模型和插件前，请复制需要保留的内容。
+- “应用”提供 Draw.io、插件管理和已连接的 MCP 服务。选择服务中的工具会将工具名称加入主对话草稿，可补充要求再发送。支持 MCP Apps 的工具还可以打开隔离的交互界面，每次调用服务都需要审批。
 
-For work that takes several rounds, **Goal mode** gives the assistant an explicit objective and supports continued progress within token budgets and automatic continuation limits. You can pause, stop, or continue the goal as needed.
+## 开发和验收
 
-This is useful for tasks such as investigating a project, working through a review, or refining a deliverable against your requirements.
+| 命令 | 用途 |
+| --- | --- |
+| `npm run check` | 严格 TypeScript 检查 |
+| `npm run lint` | 检查应用、插件、脚本和测试 |
+| `npm run build` | 构建桌面应用、执行主机和离线编辑器 |
+| `npm test` | 重新构建，在隔离目录中运行 Electron 和本机测试模型服务，验证完整对话与绘图流程 |
+| `npm run test:workspace` | 检查工作目录授权、文件冲突、命令取消、写入串行化和 Windows 文件占用 |
+| `npm run test:live` | 用设置中保存的本机回环模型验证两轮对话与上下文恢复，使用独立测试会话 |
 
-> “Review this project, propose a plan for the issues you find, and work through the approved changes while checking the results.”
+验收截图、测试会话与导出文件保存在 `build/tests/`，不要提交这些文件。`npm run test:workspace` 独立验证编辑和命令审批。Windows 开发机可使用 `npm run package:win` 构建安装包，并通过 `npm run verify:win` 验收。详见[安装程序说明](docs/windows-installer.md)。
 
-### Work together on a real web page
-
-The built-in browser places the live page beside your conversation. You can watch the task develop, stop the current execution, take over to complete a login or adjust the page, and then explicitly ask the assistant to continue.
-
-When a process is easier to demonstrate than describe, record your browser actions, review the steps and screenshots, and send the demonstration as context for the assistant.
-
-JustDo also offers isolated browser, user Chrome, and Chrome extension connection modes, so you can choose the setup that suits your environment. Browser automation follows the selected execution mode and permissions.
-
-```mermaid
-flowchart LR
-  AI["Assistant works on the page"] --> Stop["Stop and confirm"]
-  Stop --> You["You log in or adjust the page"]
-  You --> Continue["Explicitly ask to continue"]
-  Continue --> AI
-  classDef browser fill:#eff6ff,stroke:#60a5fa,color:#1e293b
-  classDef human fill:#fff7ed,stroke:#fb923c,color:#1e293b
-  class AI browser
-  class Stop,You,Continue human
-```
-
-> “Use this page to compare the available options. I'll handle the login, then you can continue with the comparison.”
-
-### Shape the output together
-
-Some ideas are easier to understand as a diagram, a table, or a small interactive view. JustDo supports visual responses alongside the conversation, including comparison cards, charts, forms, and step-by-step explanations.
-
-The built-in **draw.io** integration takes diagrams further: ask for a flowchart, system architecture, UML, or an entity relationship diagram, then edit the shapes, text, and connections yourself. Continue asking the assistant to revise the current canvas and save the source or export PNG and SVG.
-
-The draw.io editor is bundled locally. You can keep refining the diagram in the application without opening a public drawing service.
-
-> “Draw an editable purchase approval flow. Separate the employee, manager, and finance responsibilities, then help me simplify the handoffs.”
-
-### Build assistants around the way you work
-
-Create persistent assistants with their own roles and working instructions. A research assistant, a writing partner, and a project reviewer can each bring a different approach to a task.
-
-When you need several perspectives, enable the optional **Agent Team** extension:
-
-- **Task collaboration** lets the source assistant organize work among members. Explore the collaboration graph and open a member's execution history.
-- **Group discussion** gives assistants a shared discussion timeline. Join directly, add material, mention members, and receive a summary in the source conversation.
-
-You can ask the source assistant to organize the team in natural language. The team view gives you a way to inspect the work and participate as it develops.
-
-The example below shows one possible division of work. Choose the roles to suit your task; you can also join a group discussion directly.
-
-```mermaid
-flowchart TB
-  You["You: goal, materials, and judgment"] <-->|Discuss and clarify| Lead["Source assistant: organize and summarize"]
-  Lead <-->|Delegate and return findings| Research["Research assistant: evidence"]
-  Lead <-->|Delegate and return findings| Writer["Writing assistant: draft"]
-  Lead <-->|Delegate and return findings| Reviewer["Reviewer: gaps and risks"]
-  classDef human fill:#fff7ed,stroke:#fb923c,color:#1e293b
-  classDef lead fill:#eef2ff,stroke:#818cf8,color:#1e293b
-  classDef member fill:#eff6ff,stroke:#60a5fa,color:#1e293b
-  class You human
-  class Lead lead
-  class Research,Writer,Reviewer member
-```
-
-> “Ask a product reviewer, an engineer, and a user advocate to discuss this proposal. Compare the tradeoffs and summarize the decisions I need to make.”
-
-### Give complex work a visible structure
-
-Enable the optional **Swarm Workflow** plugin when a task needs explicit stages, dependencies, and review. It turns a request into a workflow that includes planning, work stages, independent acceptance checks, and delivery.
-
-The graph shows how the stages connect. Open a node to inspect its result or failure, pause new dispatches, supply additional direction, and retry confirmed failed stages while retaining completed work.
-
-For repeated work across a file collection or a JSONL manifest, batch stages provide progress tracking, search and filtering, individual result details, and separate execution directories. Shared concurrency limits keep dispatch bounded.
-
-**Agent Team organizes collaboration around roles; Swarm Workflow organizes work around stages, dependencies, and acceptance.** Choose the mode that fits the task.
-
-For example, a report workflow can gather evidence and analyze data in parallel, then bring those results into drafting and acceptance. The actual stages are planned for your request.
-
-```mermaid
-flowchart LR
-  Plan["Plan the work"] --> Research["Gather evidence"]
-  Plan --> Analyze["Analyze data"]
-  Research --> Draft["Prepare the report"]
-  Analyze --> Draft
-  Draft --> Check["Independent acceptance"]
-  Check --> Deliver["Final delivery"]
-  classDef plan fill:#eef2ff,stroke:#818cf8,color:#1e293b
-  classDef work fill:#eff6ff,stroke:#60a5fa,color:#1e293b
-  classDef result fill:#ecfdf5,stroke:#34d399,color:#1e293b
-  class Plan plan
-  class Research,Analyze,Draft work
-  class Check,Deliver result
-```
-
-> “Review each document in this folder against the same checklist, collect the individual findings, and produce a summary after all items pass review.”
-
-### Put recurring work on the calendar
-
-Create one-time or recurring tasks, choose an assistant and, when needed, a task-specific model. Run a task manually to check its behavior, then review subsequent results in the application's inbox.
-
-Use scheduled work for recurring material reviews, project summaries, or routine checks against sources your assistant can access. Results remain available to open and inspect after execution.
-
-Scheduling runs through the local runtime, so keep the application and its execution environment available when the work needs to run.
-
-> “Every Friday, review this project's weekly notes and prepare a summary of progress, open questions, and next actions.”
-
-### Connect the capabilities you need
-
-Manage **skills, MCP servers, hooks, and extensions** from the plugin interface. Add task expertise, connect an existing service, or enable a specialized workflow as your work evolves.
-
-Model settings let you configure providers and endpoints, choose an application default, and select a model for a conversation or a dedicated assistant. Speech, image, and video capabilities are available through their supported adapters when configured; voice input and reply playback offer another way to work with the assistant.
-
-This makes JustDo useful for setups built around internal model endpoints and company services, as well as individually configured tools.
-
-## Local-first, with choices you control
-
-Your project files, application settings, and managed runtime live on your machine. Conversation history is managed by the local OpenClaw runtime. You choose the model endpoints, connected services, plugins, and execution permissions used for your work.
-
-**Local-first describes where the workspace lives.** Model requests and tool calls may still send data to the services you configure. Fully offline use depends on the model and tools you supply.
-
-That gives you a practical place to work with local projects while connecting to the capabilities available in your environment.
-
-## Start with one useful task
-
-1. **Open JustDo and configure a model.** Set the endpoint and authentication for the service you use.
-2. **Bring in the context.** Start a conversation, choose a project directory, and attach the material that matters.
-3. **Describe the outcome.** Explain what you want to receive, along with any constraints or review requirements.
-4. **Work through the result.** Follow the execution, answer questions, review approvals, and inspect the files or pages produced.
-5. **Expand when you need to.** Add a dedicated assistant, connect tools, enable a team or workflow, or schedule recurring work.
-
-Agent Team and Swarm Workflow are optional and disabled by default. Start with ordinary conversations and enable them from the plugin settings when you need them.
-
-For a source checkout, environment setup and launch instructions are in the [development guide](docs/development.md).
-
-## Explore further
-
-Most detailed project documentation is currently in Chinese.
-
-| Learn more about                    | Read                                                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Product capabilities and boundaries | [Product overview](docs/architecture/01-overview.md)                                                                                            |
-| Available features                  | [Feature guide](docs/features/README.md)                                                                                                        |
-| Assistants and team collaboration   | [Assistant profiles](docs/features/assistants/profiles-and-subagents.md) · [Agent Team](docs/plugins/extensions/agent-team/guide.md)            |
-| Multi-stage and batch work          | [Swarm Workflow](docs/plugins/extensions/swarm-workflow/workflows.md) · [Batch execution](docs/plugins/extensions/swarm-workflow/batches.md)    |
-| Browser tasks and demonstrations    | [Browser modes](docs/features/browser/browser-settings-design.md) · [Operation recording](docs/features/browser/browser-operation-recording.md) |
-| Visual answers and diagrams         | [Interactive answers](docs/features/chat/interactive-answers.md) · [draw.io](docs/plugins/extensions/drawio/offline-editor.md)                  |
-| Models and extensions               | [Model settings](docs/features/models/model-management.md) · [Plugin Hub](docs/features/plugins/plugin-hub.md)                                |
-| Development and troubleshooting     | [Development guide](docs/development.md) · [Documentation index](docs/README.md)                                                                |
-
-## Contribute
-
-Help improve the experience, report a reproducible issue, refine the documentation, or contribute a capability. Start with the [development guide](docs/development.md) for setup, building, testing, and troubleshooting, and [AGENTS.md](AGENTS.md) for repository conventions.
-
-## License
-
-[MIT](LICENSE)
+- [功能入口、服务依赖和验收范围](docs/features/capabilities.md)
+- [架构、会话数据和运行状态](docs/architecture/desktop.md)
+- [管理多个模型、发送图片和文本附件](docs/features/models-and-attachments.md)
+- [安装和接入 DeepSeek Harness 插件](docs/plugins/harness.md)
+- [Draw.io 资源与文件边界](docs/plugins/drawio/editor.md)
+- [开发约定](AGENTS.md)

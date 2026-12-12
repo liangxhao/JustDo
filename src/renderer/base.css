@@ -1,0 +1,58 @@
+:root {
+  color-scheme: light;
+  --primary: #4f78e6;
+  --primary-hover: #3d67d5;
+  --primary-muted: rgb(79 120 230 / 10%);
+  --primary-foreground: white;
+  --background: #f8f9fa;
+  --foreground: #1d2026;
+  --surface: white;
+  --surface-raised: #f1f2f4;
+  --chrome: var(--surface-raised);
+  --text-secondary: #69717d;
+  --text-muted: #98a0ab;
+  --border: rgb(207 211 218 / 64%);
+  --destructive: #c63838;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, 'Segoe UI', sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --primary-muted: rgb(59 130 246 / 12%);
+  --background: #181818;
+  --foreground: #e6e6e6;
+  --surface: #202020;
+  --surface-raised: #292929;
+  --chrome: #191b1f;
+  --text-secondary: #a0a0a0;
+  --text-muted: #858585;
+  --border: #303030;
+  --destructive: #ff7575;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; overflow: hidden; }
+body { font-size: 14px; color: var(--foreground); background: var(--chrome); }
+button, input, textarea, fieldset, legend, h1, h2, h3, p {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+button, input, textarea { font: inherit; color: inherit; background: transparent; }
+button:not(:disabled) { cursor: pointer; }
+button:focus-visible, [role=separator]:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+input::placeholder, textarea::placeholder { color: var(--text-muted); }
+input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
+fieldset { min-width: 0; }
+svg, img { display: block; }
+[hidden] { display: none !important; }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-thumb { border-radius: 10px; background: color-mix(in srgb, var(--text-secondary) 34%, transparent); }
+::-webkit-scrollbar-thumb:hover { background: var(--text-secondary); }

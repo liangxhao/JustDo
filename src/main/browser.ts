@@ -1,0 +1,333 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { app, type BrowserWindow, session, WebContentsView } from 'electron';
+
+import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, webAddress } from '../browser.js';
+import { browserTools } from './browser-tools.js';
+import { withJsonFile } from './replace-file.js';
+
+type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
+const limit = 8;
+
+function visit(url: unknown, title: unknown, pinned: unknown): BrowserVisit | undefined {
+  const address = webAddress(url);
+  if (!address || address.length > 4096) return;
+  const site = new URL(address);
+  // Do not keep common login redirects and signed URLs in the launcher.
+  const sensitive = /^(?:(?:access[_-]?|id[_-]?|refresh[_-]?)?token|password|secret|code|api[_-]?key|(?:x-amz-|x-goog-)?signature|sig)$/i;
+  const fragment = new URLSearchParams(site.hash.slice(1).replace(/\?/g, '&'));
+  for (const key of [...site.searchParams.keys(), ...fragment.keys()]) if (sensitive.test(key)) return;
+  const text = typeof title === 'string' ? title.replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, '').trim().slice(0, 180) : '';
+  return { url: address, title: text || site.host, pinned: pinned === true };
+}
+
+function recentSites(entries: BrowserVisit[]) {
+  return entries.toSorted((a, b) => Number(b.pinned) - Number(a.pinned)).slice(0, limit);
+}
+
+function readVisits(file: string) {
+  const items = new Map<string, BrowserVisit>();
+  try {
+    if (existsSync(file)) {
+      const records = JSON.parse(readFileSync(file, 'utf8'));
+      if (Array.isArray(records)) for (const item of records) {
+        const valid = visit(item?.url, item?.title, item?.pinned);
+        if (valid && !items.has(valid.url)) items.set(valid.url, valid);
+      }
+    }
+  } catch {
+    // A damaged optional history must not block the desktop.
+  }
+  return recentSites([...items.values()]);
+}
+
+function viewport(input: unknown): BrowserBounds | undefined {
+  const area = input as BrowserBounds | null;
+  if (!area || ![area.x, area.y, area.width, area.height].every(Number.isFinite) || area.width <= 0 || area.height <= 0) return;
+  return area;
+}
+
+interface Tab {
+  id: string;
+  url: string;
+  title: string;
+  view?: WebContentsView;
+  error?: BrowserState['error'];
+}
+
+export function connectBrowser(win: BrowserWindow, listen: Listen, testing: boolean, language: () => string, tabLimit: () => number) {
+  const file = resolve(app.getPath('userData'), 'browser-visits.json');
+  const isolated = session.fromPartition('embedded-browser');
+  isolated.setPermissionRequestHandler((_sender, _permission, respond) => respond(false));
+  isolated.setPermissionCheckHandler(() => false);
+  isolated.setDevicePermissionHandler(() => false);
+  isolated.on('will-download', event => event.preventDefault());
+  isolated.webRequest.onBeforeRequest((details, next) => {
+    const frame = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+    next({ cancel: frame && !webAddress(details.url) });
+  });
+
+  let recent = readVisits(file);
+  const tabs = new Map<string, Tab>();
+  let active: Tab | undefined;
+  let bounds: BrowserBounds | undefined;
+  let capacity = false;
+  const tools = browserTools({
+    testing, get zh() { return language() === 'zh'; },
+    navigate: address => !!active && navigate(active, address),
+    address: value => visit(value, '', false)?.url,
+    current() {
+      const view = active?.view;
+      if (!active || !view || !bounds || active.error || win.isDestroyed() || win.isMinimized() || (!testing && !win.isVisible()) ||
+          !view.getVisible()) return;
+      const page = view.webContents;
+      if (!page.isDestroyed() && !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
+    },
+  });
+
+  function snapshot(): BrowserState {
+    const page = active?.view?.webContents;
+    const history = page?.navigationHistory;
+    return {
+      tabs: [...tabs.values()].map(({ id, url, title }) => ({ id, url, title })),
+      activeId: active?.id, capacity, recent,
+      url: active?.url ?? '', title: active?.title ?? '', error: active?.error,
+      loading: !!page?.isLoadingMainFrame(),
+      canBack: !!history?.canGoBack(), canForward: !!history?.canGoForward(),
+    };
+  }
+  function publish() {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(BrowserChannel.Update, snapshot());
+  }
+  function save(change: (items: BrowserVisit[]) => BrowserVisit[] | undefined) {
+    return withJsonFile(file, async commit => {
+      const items = change(recent);
+      if (!items) return;
+      const next = recentSites(items);
+      await commit(next);
+      recent = next;
+      publish();
+    });
+  }
+  function remember({ url, title }: Tab) {
+    const current = visit(url, title, false);
+    if (!current) return;
+    void save(items => {
+      const existing = items.find(item => item.url === url);
+      const entry = { ...current, pinned: existing?.pinned ?? false };
+      if (existing && existing === items[0] && existing.title === entry.title) return;
+      return [entry, ...items.filter(item => item.url !== url)];
+    }).catch(() => console.warn('[Browser] Could not save recent visit'));
+  }
+  function position() {
+    const view = active?.view;
+    if (!view || win.isDestroyed()) return;
+    const frame = win.getContentBounds();
+    const zoom = win.webContents.getZoomFactor();
+    let visible = false;
+    if (bounds && !active?.error) {
+      const x = Math.max(0, Math.ceil(bounds.x * zoom));
+      const y = Math.max(0, Math.ceil(bounds.y * zoom));
+      const width = Math.min(frame.width, Math.floor((bounds.x + bounds.width) * zoom)) - x;
+      const height = Math.min(frame.height, Math.floor((bounds.y + bounds.height) * zoom)) - y;
+      if (width > 0 && height > 0) {
+        view.setBounds({ x, y, width, height });
+        visible = true;
+      }
+    }
+    if (!visible && view.getVisible()) tools.invalidate();
+    view.setVisible(visible);
+    view.webContents.setAudioMuted(!visible);
+    if (!visible && view.webContents.isFocused()) win.webContents.focus();
+  }
+  // Only the newly selected tab can receive its next viewport. Delayed layout
+  // messages from another tab cannot expose a different WebContentsView.
+  function select(tab?: Tab) {
+    capacity = false;
+    if (tab === active) return;
+    bounds = undefined;
+    tools.invalidate();
+    position();
+    active = tab;
+  }
+  function release(tab: Tab) {
+    const view = tab.view;
+    tab.view = undefined;
+    if (!view) return;
+    if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
+  }
+  function dispose() {
+    select(undefined);
+    for (const tab of tabs.values()) release(tab);
+    tabs.clear();
+  }
+  function createPage(tab: Tab) {
+    const current = new WebContentsView({ webPreferences: {
+      session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
+      webSecurity: true, allowRunningInsecureContent: false, navigateOnDragDrop: false,
+      disableDialogs: true, autoplayPolicy: 'document-user-activation-required',
+    } });
+    tab.view = current;
+    current.setVisible(false);
+    win.contentView.addChildView(current);
+    const page = current.webContents;
+    page.setAudioMuted(true);
+    page.on('destroyed', () => {
+      if (tab.view !== current) return;
+      if (tab === active) tools.invalidate();
+      tab.view = undefined;
+      if (!win.isDestroyed()) win.contentView.removeChildView(current);
+      tab.error = 'crash';
+      publish();
+    });
+    page.setWindowOpenHandler(details => {
+      const address = webAddress(details.url);
+      const allowed = () => tab === active && tab.view === current && current.getVisible() &&
+        !win.isDestroyed() && !win.isMinimized() && (testing || win.isVisible());
+      if (address && !details.postBody && allowed()) {
+        queueMicrotask(() => { if (allowed()) open(address, details.disposition === 'background-tab'); });
+      }
+      return { action: 'deny' };
+    });
+    page.on('will-frame-navigate', event => { if (!webAddress(event.url)) event.preventDefault(); });
+    page.on('will-redirect', event => { if (!webAddress(event.url)) event.preventDefault(); });
+    page.on('will-prevent-unload', event => event.preventDefault());
+    page.on('did-start-navigation', event => {
+      if (tab.view !== current || !event.isMainFrame) return;
+      if (tab === active) tools.invalidate();
+      const address = webAddress(event.url);
+      if (!address) return;
+      tab.url = address;
+      if (!event.isSameDocument) tab.title = '';
+      tab.error = undefined;
+      if (tab === active) position();
+      publish();
+    });
+    function committed() {
+      if (tab.view !== current || tab.error) return;
+      const address = webAddress(page.getURL());
+      if (!address) return;
+      tab.url = address;
+      tab.title = page.getTitle();
+      remember(tab);
+      publish();
+    }
+    page.on('did-finish-load', committed);
+    page.on('did-navigate-in-page', (_event, _url, main) => {
+      if (!main || tab.view !== current) return;
+      if (tab === active) tools.invalidate();
+      committed();
+    });
+    page.on('did-stop-loading', () => {
+      if (tab.view !== current) return;
+      if (!tab.error) tab.url = webAddress(page.getURL()) ?? tab.url;
+      publish();
+    });
+    page.on('did-fail-load', (_event, code, _description, _url, main) => {
+      if (tab.view !== current || !main || code === -3) return;
+      tab.error = 'load';
+      if (tab === active) position();
+      publish();
+    });
+    page.on('render-process-gone', () => {
+      if (tab.view !== current) return;
+      tab.error = 'crash';
+      if (tab === active) position();
+      publish();
+    });
+    return current;
+  }
+  function navigate(tab: Tab, value: unknown) {
+    const address = webAddress(value);
+    if (!address) return false;
+    if (tab === active) tools.invalidate();
+    const view = tab.view ?? createPage(tab);
+    tab.url = address;
+    tab.error = undefined;
+    if (tab === active) position();
+    // did-fail-load reports failures. A superseding navigation also rejects this promise.
+    void view.webContents.loadURL(address).catch(() => {});
+    return true;
+  }
+  function open(value: unknown, background = false) {
+    const url = webAddress(value);
+    if (!url || win.isDestroyed()) return false;
+    if (tabs.size >= tabLimit()) {
+      capacity = true;
+      publish();
+      return false;
+    }
+    const tab: Tab = { id: randomUUID(), url, title: '' };
+    tabs.set(tab.id, tab);
+    if (!background) select(tab);
+    navigate(tab, url);
+    publish();
+    return true;
+  }
+
+  listen(BrowserChannel.State, snapshot);
+  listen(BrowserChannel.Open, url => open(url));
+  listen(BrowserChannel.Navigate, (url, id) => !!active && active.id === id && navigate(active, url));
+  listen(BrowserChannel.Layout, (id, value) => {
+    if (!active || id !== active.id) return;
+    bounds = viewport(value);
+    position();
+  });
+  listen(BrowserChannel.Action, (action, id) => {
+    if (action === 'dispose') {
+      dispose();
+      publish();
+      return;
+    }
+    const tab = typeof id === 'string' ? tabs.get(id) : undefined;
+    if (!tab) return;
+    if (action === 'select') {
+      select(tab);
+      publish();
+      return;
+    }
+    if (action === 'close') {
+      const order = [...tabs.values()];
+      const index = order.indexOf(tab);
+      if (tab === active) select(order[index + 1] ?? order[index - 1]);
+      tabs.delete(tab.id);
+      release(tab);
+      capacity = false;
+      publish();
+      return;
+    }
+    if (tab !== active) return;
+    if (action === 'reload' && tab.error) {
+      navigate(tab, tab.url);
+      return;
+    }
+    const page = tab.view?.webContents;
+    if (!page) return;
+    const history = page.navigationHistory;
+    if (action === 'back' && history.canGoBack()) history.goBack();
+    if (action === 'forward' && history.canGoForward()) history.goForward();
+    if (action === 'stop') page.stop();
+    if (action === 'reload') page.reload();
+  });
+  listen(BrowserChannel.History, (url, action) => {
+    if (typeof url !== 'string' || (action !== 'delete' && action !== 'pin' && action !== 'unpin'))
+      throw new Error('Invalid visit');
+    return save(items => {
+      const entry = items.find(item => item.url === url);
+      if (!entry) return;
+      const others = items.filter(item => item !== entry);
+      return action === 'delete' ? others : [{ ...entry, pinned: action === 'pin' }, ...others];
+    });
+  });
+  win.on('closed', dispose);
+  win.on('hide', tools.invalidate);
+  win.on('minimize', tools.invalidate);
+  win.webContents.on('render-process-gone', dispose);
+  win.webContents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) dispose();
+  });
+  return { prepare: tools.prepare, execute: tools.execute, cancel: tools.cancel };
+}

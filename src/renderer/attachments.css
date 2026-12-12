@@ -1,0 +1,49 @@
+#attach-files, .attachment-preview button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+#attach-files svg, .attachment-preview svg, .attachment-list svg { flex: none; width: 17px; height: 17px; }
+#attach-files:hover:enabled, .attachment-preview button:hover { color: var(--primary); background: var(--primary-muted); }
+#attach-files:disabled { opacity: .5; }
+.attachment-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0; max-width: 100%; }
+.attachment-list[data-attachments=draft] { max-height: 96px; overflow: auto; }
+.attachment-list > div {
+  display: flex;
+  max-width: min(100%, 220px);
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+.attachment-list button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  border-radius: 9px;
+}
+.attachment-list button:hover:enabled { color: var(--primary); background: var(--primary-muted); }
+.attachment-list button[data-remove]:hover:enabled { color: var(--destructive); }
+.attachment-list span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.attachment-list img { flex: none; width: 32px; height: 32px; border-radius: 5px; object-fit: cover; }
+.attachment-note { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+.attachment-preview {
+  max-width: min(90vw, 1050px);
+  max-height: 88vh;
+  color: var(--foreground);
+  background: var(--surface);
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.attachment-preview::backdrop { background: rgb(15 23 42 / 32%); }
+.attachment-preview header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.attachment-preview header strong { overflow-wrap: anywhere; flex: 1; }
+.attachment-preview pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; }
+.attachment-preview img { margin: auto; max-width: 100%; max-height: 65vh; object-fit: contain; }

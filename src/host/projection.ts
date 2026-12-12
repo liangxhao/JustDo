@@ -1,0 +1,295 @@
+import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent';
+import { BlockAssembler, type ContentBlock, type StreamChunk } from '@deepseek-ai/dsh-llm';
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
+
+import { Phase, type SessionView } from '../protocol.js';
+import { diagramXml } from '../../plugins/drawio/tool.js';
+import { COMPLETIONS_PROVIDER, responseRanges } from './model.js';
+import { userContent } from './attachments.js';
+
+type Row = SessionView['messages'][number];
+type Step = { turn: number; step: number };
+type Call = SessionEvent<'tool/call'>;
+type Part = { order: number; timestamp: number; from: number; to: number; endedAt?: number };
+type Trace = {
+  ordinal: number;
+  kind: string;
+  text: string;
+  finalText?: string;
+  parts: Part[];
+  callId?: string;
+  argumentChars?: number;
+};
+type Attempt = Step & {
+  id: string;
+  revision: number;
+  assembler: BlockAssembler;
+  order: StreamOrder;
+};
+
+function key(step: Step, callId: string) {
+  return [step.turn, step.step, callId].join(':');
+}
+
+// Completions can alternate two persistent indexes: R1, T1, R2, T2. DSH
+// commits R1+R2 and T1+T2. Keep offsets into each block in arrival order.
+class StreamOrder {
+  private readonly traces = new Map<number, Trace>();
+  private latest?: Part;
+  private position = 0;
+  private truncated = false;
+
+  private observe(index: number, kind: string, time: number, text = '') {
+    let trace = this.traces.get(index);
+    if (!trace) {
+      trace = { ordinal: this.traces.size, kind, text: '', parts: [] };
+      this.traces.set(index, trace);
+    }
+    let part = trace.parts.at(-1);
+    if (!part || (text && part !== this.latest)) {
+      if (this.latest) this.latest.endedAt ??= time;
+      part = { order: this.position++, timestamp: time, from: trace.text.length, to: trace.text.length };
+      trace.parts.push(part);
+      this.latest = part;
+    }
+    trace.text += text;
+    part.to = trace.text.length;
+    return trace;
+  }
+
+  push(chunk: StreamChunk, time: number) {
+    switch (chunk.type) {
+      case 'block-start':
+        this.observe(chunk.index, chunk.blockType, time);
+        break;
+      case 'text-delta':
+      case 'reasoning-delta':
+        this.observe(chunk.index, chunk.type === 'text-delta' ? 'text' : 'reasoning', time, chunk.text);
+        break;
+      case 'tool-call-delta': {
+        const trace = this.observe(chunk.index, 'tool-call', time);
+        trace.callId = chunk.id || undefined;
+        trace.argumentChars = (trace.argumentChars ?? 0) + chunk.argumentsDelta.length;
+        break;
+      }
+      case 'block-end': {
+        const trace = this.observe(chunk.index, chunk.block.type, time);
+        trace.parts.at(-1)!.endedAt ??= time;
+        if (chunk.block.type === 'tool-call') trace.callId = chunk.block.id;
+        if (chunk.block.type === 'text' || chunk.block.type === 'reasoning') trace.finalText = chunk.block.text;
+        break;
+      }
+      case 'finish': this.truncated = chunk.reason.kind === 'max-tokens'; break;
+    }
+  }
+
+  static committed(scope: string, { data, time }: SessionEvent<'assistant/message'>) {
+    const order = new StreamOrder();
+    // Packed runs never cross indexes. Tool argument bytes can be large and
+    // are intentionally not expanded or concatenated on a history read.
+    for (const record of data.stream) {
+      if (record.type === 'chunk') order.push(record.chunk, record.time);
+      else if (record.type === 'tool-call-chunks') order.observe(record.index, 'tool-call', record.time0);
+      else order.observe(record.index, record.type === 'text-chunks' ? 'text' : 'reasoning',
+        record.time0, record.texts.join(''));
+    }
+    return order.rows(scope, data.message.content, data.message.source.provider === COMPLETIONS_PROVIDER,
+      { time, interrupted: data.interrupted });
+  }
+
+  rows(scope: string, blocks: readonly ContentBlock[], publicReasoning: boolean,
+    commit?: { time: number; interrupted?: true }) {
+    const items: { order: number; row: Row }[] = [];
+    // Match DSH interruptedBlocks() and max-token truncation before aligning.
+    // Keep original ordinals so dropping a proposal cannot renumber later rows.
+    const traces = [...this.traces.values()].filter(trace => {
+      if (commit?.interrupted) return (trace.kind === 'text' || trace.kind === 'reasoning') &&
+        (trace.finalText ?? trace.text).trim().length > 0;
+      return !this.truncated || trace.kind !== 'tool-call';
+    });
+    const aligned = traces.length === blocks.length && blocks.every((block, index) => traces[index].kind === block.type);
+    let firstText = true;
+    for (const [index, block] of blocks.entries()) {
+      const trace = aligned ? traces[index] : undefined;
+      const first = trace?.parts[0];
+      const id = scope + ':' + (trace?.ordinal ?? index);
+      if (block.type === 'tool-call') {
+        // A streamed proposal is not evidence of dispatch.
+        items.push({ order: first?.order ?? index, row: {
+          id: id + ':tool', role: 'tool', text: '', phase: Phase.Preparing,
+          timestamp: first?.timestamp ?? commit?.time, callId: commit ? block.id : trace?.callId,
+          toolName: block.name || undefined, argumentChars: trace?.argumentChars ?? block.arguments.length,
+        } });
+        continue;
+      }
+      if (block.type !== 'text' && !(publicReasoning && block.type === 'reasoning')) continue;
+      // Always slice the authoritative content. A block-end revision, removed
+      // block, or incomplete delta sequence must never resurrect discarded text.
+      const parts = trace?.text === block.text ? trace.parts : [{
+        order: first?.order ?? index, timestamp: first?.timestamp ?? commit?.time,
+        endedAt: trace?.parts.at(-1)?.endedAt, from: 0, to: block.text.length,
+      }];
+      const ranges = firstText && block.type === 'text' && publicReasoning
+        ? responseRanges(block.text, !commit && !parts.at(-1)?.endedAt, blocks[0]?.type === 'reasoning')
+        : [{ role: block.type === 'reasoning' ? 'thinking' as const : 'assistant' as const,
+          from: 0, to: block.text.length }];
+      if (block.type === 'text') firstText = false;
+      for (const [position, part] of parts.entries()) {
+        for (const range of ranges) {
+          const text = block.text.slice(Math.max(range.from, part.from), Math.min(range.to, part.to));
+          if (!text.trim()) continue;
+          const endedAt = part.endedAt ?? commit?.time;
+          const closed = endedAt !== undefined || ('closed' in range && range.closed);
+          const incomplete = commit?.interrupted && trace?.finalText === undefined && position === parts.length - 1;
+          const phase = incomplete ? Phase.Interrupted :
+            closed ? Phase.Completed : Phase.Running;
+          items.push({ order: part.order, row: {
+            id: [id, position, range.role].join(':'), role: range.role, text, phase,
+            timestamp: part.timestamp,
+          } });
+        }
+      }
+    }
+    return items.sort((a, b) => a.order - b.order).map(item => item.row);
+  }
+}
+
+function resultPhase({ error, message }: SessionEvent<'tool/result'>['data']) {
+  if (error?.code === 'TOOL_OUTCOME_UNKNOWN') return Phase.Unknown;
+  if (error?.code === 'TOOL_NOT_STARTED') return Phase.Interrupted;
+  if (error?.code === 'ABORTED' || error?.code === 'ABORTED_BEFORE_DISPATCH' ||
+      error?.code === 'ASK_ABORTED') return Phase.Cancelled;
+  return message.isError ? Phase.Failed : Phase.Completed;
+}
+
+// Only expose inputs understood by the desktop. Diagram XML goes through
+// diagramXml on successful dispatch, never through a live argument preview.
+function publicArguments(call: Call['data']) {
+  if (['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'run_command'].includes(call.name)) {
+    try {
+      const { path, query } = JSON.parse(call.arguments);
+      return JSON.stringify({
+        path: typeof path === 'string' ? path : '.',
+        query: call.name === 'search_files' && typeof query === 'string' ? query : undefined,
+      });
+    } catch {
+      return;
+    }
+  }
+  if (call.name !== 'ask_user_question') return;
+  try {
+    const { questions } = JSON.parse(call.arguments);
+    if (Array.isArray(questions)) return JSON.stringify({ questions }, [
+      'questions', 'id', 'question', 'header', 'options', 'label', 'description', 'multi_select',
+    ]);
+  } catch {
+    // Invalid arguments are reported separately by the execution result.
+  }
+}
+
+// Transient projection only. Live frames replace the current attempt's tail;
+// on commit, exactly the same durable event reducer as a cold read takes over.
+export class MessageProjection {
+  private readonly rows: Row[];
+  private readonly tools = new Map<string, { index: number; call?: Call }>();
+  private stream?: Attempt;
+
+  constructor(private readonly sessionId: string, private readonly provider: string, history: Row[] = []) {
+    this.rows = history.slice();
+  }
+
+  private scope(step: Step) {
+    return [this.sessionId, step.turn, step.step].join(':');
+  }
+
+  snapshot() {
+    return this.rows.slice();
+  }
+
+  frame(frame: AssistantStreamFrame): Row[] | undefined {
+    if (frame.type === 'start') {
+      this.stream = {
+        id: frame.attemptId, revision: frame.revision, turn: frame.turn, step: frame.step,
+        assembler: new BlockAssembler(), order: new StreamOrder(),
+      };
+      return;
+    }
+    const stream = this.stream;
+    if (!stream || frame.attemptId !== stream.id || frame.revision <= stream.revision) return;
+    stream.revision = frame.revision;
+    if (frame.type === 'end') {
+      this.stream = undefined;
+      if (frame.outcome.kind === 'abandoned' || frame.outcome.eventType === 'assistant/attempt') return this.snapshot();
+      return;
+    }
+    const { chunk, time } = frame;
+    if (chunk.type === 'finish' || chunk.type === 'usage') return;
+    stream.assembler.push(chunk);
+    stream.order.push(chunk, time);
+    const tail = stream.order.rows(this.scope(stream), stream.assembler.blocks(), this.provider === COMPLETIONS_PROVIDER);
+    return [...this.rows, ...tail];
+  }
+
+  append(event: SessionEvent) {
+    if (event.type === 'user/message') {
+      const input = userContent(event.data.content);
+      if (input.text || input.attachments) this.rows.push({ id: event.data.id, role: 'user', ...input, timestamp: event.time });
+    } else if (event.type === 'assistant/message') {
+      for (const row of StreamOrder.committed(this.scope(event.data), event)) {
+        if (row.role === 'tool' && row.callId) {
+          this.tools.set(key(event.data, row.callId), { index: this.rows.length });
+        }
+        this.rows.push(row);
+      }
+    } else if (event.type === 'tool/call') {
+      const { callId, name } = event.data;
+      const identity = key(event.data, callId);
+      const index = this.tools.get(identity)?.index ?? this.rows.length;
+      const proposal = this.rows[index];
+      this.tools.set(identity, { index, call: event });
+      this.rows[index] = {
+        id: proposal?.id ?? this.scope(event.data) + ':call:' + event.seq,
+        role: 'tool', text: '', timestamp: proposal?.timestamp ?? event.time,
+        toolName: name, callId, args: publicArguments(event.data), phase: Phase.Running,
+      };
+    } else if (event.type === 'tool/result') {
+      const { message, error } = event.data;
+      const identity = key(event.data, message.toolCallId);
+      const pending = this.tools.get(identity);
+      if (!pending) return false;
+      const { index, call } = pending;
+      if (call && !event.sourceEventSeqs?.includes(call.seq)) return false;
+      if (!call && error?.code !== 'TOOL_NOT_STARTED') return false;
+      const text = message.content.map(block => block.type === 'text' ? block.text : '').join('');
+      this.rows[index] = {
+        ...this.rows[index], phase: resultPhase(event.data), argumentChars: undefined,
+        text: message.isError ? error?.code ?? '' : text, isError: message.isError,
+        diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),
+      };
+      this.tools.delete(identity);
+    } else return false;
+    return true;
+  }
+
+  waiting(callId: string, waiting: boolean) {
+    for (const { index, call } of this.tools.values()) {
+      if (call?.data.callId !== callId) continue;
+      this.rows[index] = { ...this.rows[index], phase: waiting ? Phase.Waiting : Phase.Running };
+      break;
+    }
+    return this.snapshot();
+  }
+
+  finish() {
+    // Scan all rows, including malformed duplicate call ids with no unique match.
+    return this.rows.map(row => row.role === 'tool' &&
+      (row.phase === Phase.Preparing || row.phase === Phase.Running || row.phase === Phase.Waiting)
+      ? { ...row, phase: Phase.Unknown, argumentChars: undefined } : row);
+  }
+}
+
+export function project(sessionId: string, events: readonly SessionEvent[]) {
+  const projection = new MessageProjection(sessionId, '');
+  for (const event of events) projection.append(event);
+  return projection.finish();
+}

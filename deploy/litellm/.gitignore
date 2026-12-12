@@ -1,8 +1,0 @@
-.env
-groups.json
-.pytest_cache/
-__pycache__/
-.venv/
-*.pyc
-activity.env
-*.log

@@ -1,0 +1,28 @@
+.mcp-ui { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.mcp-ui-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+}
+.mcp-ui-bar svg { flex: none; width: 16px; height: 16px; }
+.mcp-ui-bar span { flex: 1; }
+.mcp-ui-bar button { border-radius: 5px; padding: 5px; }
+.mcp-ui-bar button:hover { color: var(--foreground); background: var(--surface-raised); }
+#mcp-ui-viewport { flex: 1; min-height: 0; display: grid; place-content: center; background: var(--surface); }
+#mcp-ui-viewport p { margin: 12px 16px; color: var(--text-secondary); font-size: 13px; }
+#mcp-resources { color: var(--primary); flex: none; white-space: nowrap; }
+#mcp-resource-dialog ul {
+  list-style: none;
+  background: var(--background);
+  border-radius: 8px;
+  padding: 10px 12px;
+  max-height: 32vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font: 12px/1.7 Consolas, monospace;
+}

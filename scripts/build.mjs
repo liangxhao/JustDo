@@ -1,0 +1,25 @@
+import { build as bundle } from 'esbuild';
+import { build } from 'vite';
+
+await Promise.all([
+  bundle({
+    entryPoints: { main: 'src/main/main.ts', preload: 'src/main/preload/index.ts' },
+    bundle: true, platform: 'node', external: ['electron'], outdir: 'dist', outExtension: { '.js': '.cjs' },
+  }),
+  bundle({
+    entryPoints: ['src/main/terminal-pty.ts'], platform: 'node', bundle: true,
+    external: ['node-pty'], format: 'cjs', outfile: 'dist/terminal.cjs',
+  }),
+  bundle({
+    entryPoints: ['src/host/index.ts'], platform: 'node', bundle: true,
+    packages: 'external', format: 'esm', outfile: 'dist/host.mjs',
+  }),
+  build({
+    root: 'src/renderer', base: './', publicDir: false, envDir: false,
+    resolve: { alias: { mermaid: 'mermaid/dist/mermaid.core.mjs' } },
+    build: {
+      outDir: '../../dist/renderer', emptyOutDir: true, reportCompressedSize: false,
+      target: 'es2023', chunkSizeWarningLimit: 2500,
+    },
+  }),
+]);

@@ -1,5 +1,0 @@
-{
-  "defaultMaxContinuations": 20,
-  "maxContinuations": 50,
-  "delayScheduleMs": [5000, 5000, 10000]
-}

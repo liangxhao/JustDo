@@ -1,0 +1,114 @@
+import { execFileSync } from 'node:child_process';
+import {
+  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  renameSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+
+import { installer, metadata, product, root, sha256 } from './product.mjs';
+import { hostPackages, stageNotices, stageTerminal } from './runtime.mjs';
+
+const cache = resolve(process.env.ELECTRON_BUILDER_CACHE || join(process.env.LOCALAPPDATA, 'electron-builder', 'Cache'));
+function tool(variable, folder, file) {
+  const path = process.env[variable] || join(cache, folder, file);
+  if (!existsSync(path)) throw new Error('Set ' + variable + ' to a local copy of ' + file);
+  return path;
+}
+const makensis = tool('MAKENSIS', 'nsis/nsis-3.0.4.1', 'makensis.exe');
+const rcedit = tool('RCEDIT', 'winCodeSign/winCodeSign-2.6.0', 'rcedit-x64.exe');
+
+function execute(program, args) {
+  execFileSync(program, args, { cwd: root, stdio: 'inherit', windowsHide: true });
+}
+
+function manifest(stage, packages) {
+  // Include from the build inputs directly. Never recurse over user files on uninstall.
+  let longest = 0;
+  const files = [];
+  const remove = [];
+  const directories = new Set();
+  const quote = value => value.replaceAll('$', () => '$$');
+  function visit(source, dir, dependency) {
+    const items = readdirSync(source, { withFileTypes: true });
+    const children = [];
+    files.push('SetOutPath "$INSTDIR\\' + quote(dir) + '"');
+    for (let folder = dir; folder !== '.' && !directories.has(folder); folder = dirname(folder)) directories.add(folder);
+    for (const item of items) {
+      if (dependency && (item.name === 'node_modules' || /(\.map|\.d\.[cm]?ts)$/i.test(item.name))) continue;
+      const path = join(dir, item.name);
+      if (item.isSymbolicLink()) throw new Error('Cannot package link ' + path);
+      longest = Math.max(longest, path.length);
+      if (item.isDirectory()) children.push(item.name);
+      else {
+        files.push('File "' + quote(join(source, item.name)) + '"');
+        remove.push('Delete "$INSTDIR\\' + quote(path) + '"');
+      }
+    }
+    for (const child of children) visit(join(source, child), join(dir, child), dependency);
+  }
+  visit(join(stage, 'payload'), '.', false);
+  for (const key of packages) visit(resolve(root, key), join('resources/app', key), true);
+  for (const path of [...directories].sort((a, b) => b.length - a.length)) remove.push('RMDir "$INSTDIR\\' + quote(path) + '"');
+  writeFileSync(join(stage, 'files.nsh'), '\ufeff' + files.join('\r\n'));
+  writeFileSync(join(stage, 'remove.nsh'), '\ufeff' + remove.join('\r\n'));
+  return 258 - longest;
+}
+
+async function packageWindows(stage) {
+  const nodeVersion = readFileSync(resolve(root, '.nvmrc'), 'utf8').trim();
+  if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node !== nodeVersion)
+    throw new Error('Use Windows x64 and Node.js ' + nodeVersion);
+  const electron = resolve(root, 'node_modules/electron/dist');
+  if (readFileSync(join(electron, 'version'), 'utf8').trim() !== metadata.devDependencies.electron)
+    throw new Error('Run npm run setup:electron to prepare the pinned runtime');
+  const payload = join(stage, 'payload');
+  const resources = join(payload, 'resources');
+  const app = join(resources, 'app');
+  const icon = join(stage, 'desktop.ico');
+  const executable = join(payload, product + '.exe');
+  const srcIcon = resolve(root, 'resources/icons/logo.png');
+  const { name, version, description, main, type, author, license } = metadata;
+  cpSync(electron, payload, { recursive: true, filter: file => basename(file) !== 'default_app.asar' });
+  renameSync(join(payload, 'electron.exe'), executable);
+  execute(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
+    '-NoProfile', '-NonInteractive', '-File', join(import.meta.dirname, 'icon.ps1'),
+    '-Source', srcIcon, '-Output', icon,
+  ]);
+  execute(rcedit, [
+    executable, '--set-icon', icon, '--set-file-version', version, '--set-product-version', version,
+    '--set-version-string', 'ProductName', product, '--set-version-string', 'FileDescription', product,
+    '--set-version-string', 'CompanyName', author.name, '--set-version-string', 'InternalName', name,
+    '--set-version-string', 'OriginalFilename', basename(executable),
+  ]);
+  cpSync(process.execPath, join(resources, 'node/node.exe'));
+  cpSync(join(dirname(process.execPath), 'LICENSE'), join(resources, 'node/LICENSE'));
+  cpSync(srcIcon, join(app, 'resources/icons/logo.png'));
+  cpSync(resolve(root, 'LICENSE'), join(app, 'LICENSE'));
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name, version, productName: product, description, main, type, author, license }));
+  for (const file of ['main.cjs', 'preload.cjs', 'host.mjs', 'terminal.cjs', 'renderer', 'drawio']) {
+    cpSync(resolve(root, 'dist', file), join(app, 'dist', file), { recursive: true });
+  }
+  const packages = await hostPackages(app);
+  stageTerminal(app);
+  stageNotices(app);
+  const maxPath = manifest(stage, packages);
+  const output = join(stage, 'desktop-package.exe');
+  execute(makensis, [
+    '/V2', '/INPUTCHARSET', 'UTF8', '/DPRODUCT=' + product, '/DVERSION=' + version,
+    '/DPUBLISHER=' + author.name, '/DSTAGE=' + stage, '/DMAXROOT=' + maxPath,
+    join(import.meta.dirname, 'installer.nsi'),
+  ]);
+  const digest = sha256(readFileSync(output));
+  renameSync(output, installer);
+  writeFileSync(installer + '.sha256', digest + '  ' + basename(installer) + '\n');
+  console.info('[Packaging] ' + installer + ' SHA-256 ' + digest);
+}
+
+const build = resolve(root, 'build');
+mkdirSync(build, { recursive: true });
+const stage = mkdtempSync(join(build, 'windows-'));
+try {
+  await packageWindows(stage);
+} finally {
+  if (dirname(stage) === build) rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
+}

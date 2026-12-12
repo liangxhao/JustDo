@@ -1,0 +1,199 @@
+export const Status = {
+  Starting: 'starting', Ready: 'ready', Running: 'running', Stopping: 'stopping', Unknown: 'unknown', Error: 'error',
+} as const;
+
+export type RunStatus = typeof Status[keyof typeof Status];
+
+// A timeline item can finish while the enclosing turn is still running.
+export const Phase = {
+  Preparing: 'preparing', Running: 'running', Waiting: 'waiting', Completed: 'completed',
+  Failed: 'failed', Cancelled: 'cancelled', Interrupted: 'interrupted', Unknown: 'unknown',
+} as const;
+export type MessagePhase = typeof Phase[keyof typeof Phase];
+
+export interface QuestionBatch {
+  id: string;
+  questions: Array<{
+    id: string;
+    question: string;
+    header?: string;
+    options?: Array<{ label: string; description?: string }>;
+    multiSelect?: boolean;
+  }>;
+}
+
+export interface AnswerItem {
+  id: string;
+  selected: string[];
+  skipped?: boolean;
+  custom?: string;
+}
+
+export interface ModelSummary {
+  execution?: import('./model-probe.js').ExecutionOptions;
+  baseURL: string;
+  model: string;
+  hasKey: boolean;
+  askEnabled: boolean;
+  drawEnabled: boolean;
+  browserEnabled: boolean;
+}
+
+export interface ModelInfo extends ModelSummary {
+  assistants: import('./assistants.js').Assistant[];
+  assistantId?: string;
+  workspace?: string;
+  fromEnv: boolean;
+  activeId?: string;
+  profiles: Array<ModelSummary & { id: string }>;
+}
+
+export interface ModelInput {
+  execution?: import('./model-probe.js').ExecutionOptions;
+  id?: string;
+  baseURL: string;
+  model: string;
+  apiKey?: string;
+  askEnabled?: boolean;
+  drawEnabled?: boolean;
+  browserEnabled?: boolean;
+}
+
+export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string } | import('./assistants.js').AssistantChange;
+
+export const MAX_ATTACHMENTS = 4;
+export type Attachment = { name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp' };
+export type Upload = Attachment & { data: string };
+export type SelectedAttachment = Upload & { token: string };
+
+export interface SessionView {
+  usage?: import('./application-settings.js').ReportedUsage;
+  apps?: PanelApp[];
+  sessionId: string;
+  status: RunStatus;
+  registeredTools?: string[];
+  deletedSessions?: Array<{ id: string; title: string }>;
+  runId?: string;
+  sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
+  question?: QuestionBatch;
+  approval?: { id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | 'browser'; before?: string };
+  extensionErrors?: string[];
+  failure?: 'connection' | 'auth' | 'model' | 'limit' | 'unknown';
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant' | 'thinking' | 'tool';
+    text: string;
+    attachments?: Attachment[];
+    timestamp?: number;
+    phase?: MessagePhase;
+    argumentChars?: number;
+    toolName?: string;
+    callId?: string;
+    args?: string;
+    isError?: boolean;
+    diagramXml?: string;
+  }>;
+  outcome?: 'completed' | 'aborted' | 'error' | 'blocked';
+}
+
+export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
+  { type: 'delete' | 'restore' | 'duplicate' };
+export type SessionMatch = { id: string; snippet: string };
+
+export interface AppPermission { id: string; server: string; name: string; content: string }
+
+export interface PanelApp {
+  id: string;
+  name: string;
+  tools: { name: string; label: string; description: string; ui?: boolean }[];
+}
+
+export interface ExtensionInfo {
+  id: string;
+  name: string;
+  kind: 'plugin' | 'skill' | 'mcp';
+  enabled: boolean;
+  description: string;
+}
+
+export type ExtensionChange =
+  | { type: 'import'; kind: 'plugin' | 'skill'; id?: string }
+  | { type: 'connect'; name: string; url: string; id?: string }
+  | { type: 'toggle' | 'remove'; id: string };
+
+export type BrowserJob = { browserJob: string; runId: string; sessionId: string } &
+  ({ step: 'prepare'; input: unknown } | { step: 'execute' | 'cancel'; ticket: string });
+export type BrowserAnswer = { type: 'browserAnswer'; id: string; result?: string;
+  proposal?: { id: string; path: string; content: string } };
+
+export type Command =
+  | BrowserAnswer
+  | { type: 'appView'; sessionId: string; appId: string; tool: string }
+  | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
+  | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
+  | { type: 'search'; sessionId: string; query: string }
+  | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en' }
+  | { type: 'read' }
+  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[] }
+  | { type: 'preview'; sessionId: string; messageId: string; index: number }
+  | { type: 'stop'; runId: string }
+  | { type: 'approve'; runId: string; id: string; allow: boolean }
+  | { type: 'select'; sessionId: string; targetId: string }
+  | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] }
+  | { type: 'new'; sessionId: string }
+  | { type: 'close' };
+
+export interface Reply {
+  appResult?: unknown;
+  preview?: Upload;
+  matches?: SessionMatch[];
+  document?: { title: string; markdown: string };
+  requestId: number;
+  accepted: boolean;
+  state: SessionView;
+}
+
+export interface ChatGroup {
+  id: string;
+  name: string;
+  color: string;
+  members: string[];
+}
+
+export const Channel = {
+  SpeechSettings: 'speech:settings',
+  Microphone: 'speech:microphone',
+  Transcribe: 'speech:transcribe',
+  Synthesize: 'speech:synthesize',
+  SpeechStop: 'speech:stop',
+  Preferences: 'preferences:update',
+  AutoLaunch: 'preferences:auto-launch',
+  ModelProbe: 'model:probe',
+  AppPermission: 'app-ui:permission',
+  AppDecision: 'app-ui:decision',
+  Side: 'chat:side',
+  SideUpdate: 'chat:side-update',
+  Groups: 'harness:groups',
+  Read: 'harness:read',
+  Update: 'harness:update',
+  Send: 'harness:send',
+  Stop: 'harness:stop',
+  New: 'harness:new',
+  Select: 'harness:select',
+  Manage: 'harness:manage',
+  Search: 'harness:search',
+  Export: 'harness:export',
+  Extensions: 'harness:extensions',
+  Install: 'harness:install',
+  Answer: 'harness:answer',
+  ModelInfo: 'harness:model-info',
+  Attach: 'harness:attach',
+  Detach: 'harness:detach',
+  Preview: 'harness:preview',
+  Configure: 'harness:configure',
+  Workspace: 'harness:workspace',
+  Approve: 'harness:approve',
+  DrawURL: 'diagram:url',
+  DrawOpen: 'diagram:open',
+  DrawSave: 'diagram:save',
+} as const;

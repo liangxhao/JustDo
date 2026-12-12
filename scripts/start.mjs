@@ -1,0 +1,39 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const marker = 'node_modules/electron/path.txt';
+const executable = existsSync(marker) && resolve('node_modules/electron/dist', readFileSync(marker, 'utf8').trim());
+if (!executable || !existsSync(executable)) {
+  console.error('[Desktop] Prepare Electron first. See README.md and run npm run setup:electron.');
+  process.exit(1);
+}
+const env = { ...process.env, HARNESS_NODE: process.execPath };
+delete env.ELECTRON_RUN_AS_NODE;
+const live = process.argv.includes('--live-test');
+const testing = live || process.argv.includes('--verify');
+const assets = ['renderer/index.html', 'main.cjs', 'preload.cjs', 'host.mjs', 'terminal.cjs',
+  'drawio/public.pack', 'drawio/integrity.json'];
+const buildEnv = { ...env };
+for (const key of ['HARNESS_API_KEY', 'HARNESS_MODEL', 'HARNESS_BASE_URL']) delete buildEnv[key];
+if (!assets.every(asset => existsSync(resolve('dist', asset)))) {
+  const result = spawnSync(process.execPath, [process.env.npm_execpath, 'run', 'build'], {
+    env: buildEnv, stdio: 'inherit', windowsHide: true,
+  });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+// Keep the test runner and its controlled HTTP provider out of the app bundle.
+if (testing) {
+  const { build } = await import('esbuild');
+  await build({
+    entryPoints: ['tests/run.ts'], platform: 'node', bundle: true, external: ['electron'],
+    outfile: 'dist/verify.cjs',
+  });
+}
+const entry = resolve(testing ? 'dist/verify.cjs' : 'dist/main.cjs');
+const flags = testing ? ['--lang=zh-CN', ...(live ? ['--live-test'] : [])] : [];
+const child = spawn(executable, [entry, ...flags], {
+  env: testing ? buildEnv : env, stdio: 'inherit', windowsHide: testing,
+});
+child.on('exit', code => { process.exitCode = code ?? 1; });

@@ -1,0 +1,65 @@
+.rail button { flex: none; }
+#nav-more { anchor-name: --rail-more; }
+#nav-more[aria-expanded=true] { color: var(--foreground); background: var(--surface); }
+#rail-menu {
+  position: fixed;
+  position-anchor: --rail-more;
+  top: anchor(top);
+  left: calc(anchor(right) + 10px);
+  z-index: 60;
+  width: 240px;
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 6px;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 15%);
+}
+#rail-menu h2, #rail-menu p {
+  padding: 6px 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+#rail-menu > div, #rail-menu button { display: flex; align-items: center; gap: 10px; border-radius: 8px; }
+#rail-menu > div:hover { background: var(--surface-raised); }
+#rail-menu button:first-child { flex: 1; padding: 8px 10px; }
+#rail-menu button[aria-pressed] { padding: 6px; margin-right: 4px; }
+#rail-menu button[aria-pressed]:hover { background: var(--surface); }
+#rail-menu button[aria-pressed=true] { color: var(--primary); }
+#rail-menu svg { flex: none; width: 16px; height: 16px; }
+
+#nav-schedules { position: relative; }
+#nav-schedules span {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  padding-inline: 4px;
+  font-size: 9px;
+  line-height: 14px;
+  font-weight: 600;
+  border-radius: 12px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+#schedules { width: min(490px, 90vw); overflow: auto; }
+#schedules form, #schedules article, #schedules .setting-row { margin-top: 12px; }
+#schedules textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  border-radius: 9px;
+  resize: vertical;
+}
+#schedules .setting-row { align-items: flex-end; flex-wrap: wrap; gap: 14px; }
+#schedules .setting-row label:last-child { padding-block: 8px; }
+#schedules article { padding-top: 12px; border-top: 1px solid var(--border); }
+#schedules article > div:first-child { overflow-wrap: anywhere; white-space: pre-wrap; }
+#schedules .schedule-actions { display: flex; gap: 4px; margin-top: 8px; justify-content: flex-end; }
+#schedules article button { color: var(--primary); font-size: 13px; padding: 5px 10px; }
+#schedules article button:last-child, #schedules [data-delivery=unknown], #rail-menu p { color: var(--destructive); }

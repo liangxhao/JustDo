@@ -1,0 +1,38 @@
+import { browserTabLimit } from './browser.js';
+import type { Shortcuts } from './shortcuts.js';
+
+export type Language = 'zh' | 'en';
+
+export interface Appearance {
+  theme: 'system' | 'dark' | 'light';
+  accent: 'blue' | 'violet' | 'teal' | 'orange';
+  layout: 'document' | 'bubble';
+  density: 'compact' | 'comfortable' | 'spacious';
+  fontFamily: 'system' | 'sans' | 'serif' | 'monospace';
+  fontSize: number;
+  contentWidth: number;
+  wrapCode: boolean;
+}
+
+export interface Preferences extends Appearance {
+  browserTabLimit: number;
+  language: Language | 'system';
+  preventSleep: boolean;
+  shortcuts: Shortcuts;
+}
+
+export interface PreferenceState extends Preferences {
+  resolvedLanguage: Language;
+  autoLaunch: boolean;
+  canAutoLaunch: boolean;
+}
+
+export const appearanceDefaults: Appearance = {
+  theme: 'system', accent: 'blue', layout: 'document', density: 'comfortable',
+  fontFamily: 'system', fontSize: 16, contentWidth: 60, wrapCode: false,
+};
+
+export const preferenceDefaults: Preferences = {
+  browserTabLimit: browserTabLimit.initial,
+  ...appearanceDefaults, language: 'system', preventSleep: false, shortcuts: {},
+};

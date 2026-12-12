@@ -1,0 +1,184 @@
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDownIcon, ChatBubbleLeftEllipsisIcon, UserIcon } from '@heroicons/react/24/outline';
+import { SparklesIcon } from '@heroicons/react/24/solid';
+
+import { Status } from '../protocol.js';
+import { AttachmentList } from './attachments';
+import { useLanguage } from './i18n';
+import { CopyButton } from './chat/markdown';
+import { ChatActions } from './chat/find';
+import { answerStart, ProcessMode, Timeline } from './chat/process';
+import { SpeakButton } from './speech';
+import './chat/chat.css';
+
+type Row = Snapshot['messages'][number];
+type Turn = { id: string; user?: Row; rows: Row[] };
+
+function turnsOf(messages: Row[]) {
+  const turns: Turn[] = [];
+  for (const row of messages) {
+    const turn = turns.at(-1);
+    if (row.role === 'user') turns.push({ id: row.id, user: row, rows: [] });
+    else if (!turn) turns.push({ id: row.id, rows: [row] });
+    else turn.rows.push(row);
+  }
+  return turns;
+}
+
+type Quote = (text: string) => void;
+
+function Attribution({ user, row, text, onQuote }: { user?: boolean; row: Row; text: string; onQuote?: Quote }) {
+  const zh = useLanguage() === 'zh';
+  const quote = zh ? '引用到输入框' : 'Quote in composer';
+  const date = row.timestamp == null ? undefined : new Date(row.timestamp);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    <div className="chat-meta">
+      <span>{user ? (zh ? '你' : 'You') : (zh ? '助手' : 'Assistant')}</span>
+      {date && <time dateTime={date.toISOString()}>
+        {' · ' + date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+          ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())}
+      </time>}
+      {text && <CopyButton text={text} />}
+      {text && onQuote && <button type="button" aria-label={quote} title={quote} className="chat-quote"
+        onMouseDown={event => event.preventDefault()}
+        onClick={event => {
+          const selection = window.getSelection();
+          const selected = selection && !selection.isCollapsed && selection.rangeCount === 1 &&
+            [...event.currentTarget.closest('.chat-content')!.querySelectorAll('.chat-plain, .chat-answer .chat-bubble__text')]
+              .some(body => body.contains(selection.anchorNode) && body.contains(selection.focusNode));
+          const excerpt = selected && selection.toString().trim() || text;
+          onQuote(excerpt.split(/\r\n?|\n/).map(line => '> ' + line).join('\n') + '\n\n');
+        }}>
+        <ChatBubbleLeftEllipsisIcon width={15} />
+      </button>}
+      {!user && text && onQuote && <SpeakButton text={text} />}
+    </div>
+  );
+}
+
+function Working({ started, stopping }: { started?: number; stopping: boolean }) {
+  const zh = useLanguage() === 'zh';
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = started ?? Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.max(0, Math.floor((Date.now() - start) / 1000))), 1000);
+    return () => window.clearInterval(timer);
+  }, [started]);
+  return (
+    <div className="chat-meta">
+      <span className="chat-pulse" />
+      {stopping ? (zh ? '正在停止…' : 'Stopping…')
+        : zh ? '处理中 · ' + seconds + ' 秒' : 'Working for ' + seconds + 's'}
+    </div>
+  );
+}
+
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote }: {
+  turn: Turn; active: boolean; stopping: boolean; sessionId: string; onQuote?: Quote;
+}) {
+  const { user, rows } = turn;
+  const last = rows.at(-1);
+  const start = active ? 0 : answerStart(rows);
+  const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
+  return (
+    <article className="chat-turn">
+      {user && (
+        <section className="chat-group--user" data-message-id={user.id}>
+          <div className="chat-avatar"><UserIcon width={17} /></div>
+          <div className="chat-content">
+            {user.text && <div className="chat-plain">{user.text}</div>}
+            {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
+            <Attribution user row={user} text={user.text} onQuote={onQuote} />
+          </div>
+        </section>
+      )}
+      {(active || last) && (
+        <section className="chat-group--assistant" aria-busy={active}>
+          <div className="chat-avatar"><SparklesIcon width={16} /></div>
+          <div className="chat-content">
+            <Timeline rows={rows} active={active} turnId={turn.id} start={start} />
+            {active ? <Working started={user?.timestamp} stopping={stopping} />
+              : last && <Attribution row={last} text={answer} onQuote={onQuote} />}
+          </div>
+        </section>
+      )}
+    </article>
+  );
+});
+
+export function Conversation({ state, onQuote }: { state: Snapshot; onQuote?: Quote }) {
+  const zh = useLanguage() === 'zh';
+  const turns = useMemo(() => turnsOf(state.messages), [state.messages]);
+  const latest = turns.at(-1)?.id;
+  const running = state.status === Status.Running || state.status === Status.Stopping;
+  const view = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const [away, setAway] = useState(false);
+  const [expanded, expand] = useState(false);
+  const [query, search] = useState('');
+  const beforeSearch = useRef(0);
+  const searching = !!query;
+  const mode = useMemo(() => ({ expanded, searching }), [expanded, searching]);
+  const hasProcess = state.messages.some(row => row.role === 'thinking' || row.role === 'tool');
+  useLayoutEffect(() => {
+    const el = view.current!;
+    if (searching) { follow.current = false; return; }
+    follow.current = true;
+    el.scrollTop = el.scrollHeight;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+      const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (gap <= 1) follow.current = true;
+      setAway(gap >= 40);
+    });
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, [state.sessionId, latest, searching]);
+
+  return (
+    <div data-chat="" data-searching={searching}>
+      <div className="chat-scroll" ref={view}
+        onClickCapture={event => {
+          // Keep the selected disclosure in place while it grows.
+          if ((event.target as Element).closest('summary, button[aria-expanded]')) follow.current = false;
+        }}
+        onScroll={event => {
+          const el = event.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          setAway(!follow.current);
+        }}>
+        <div className="chat-list"><ProcessMode.Provider value={mode}>
+          {turns.map(turn => (
+            <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={running && !!state.runId && turn.user?.id === state.runId}
+              stopping={state.status === Status.Stopping} onQuote={onQuote} />
+          ))}
+        </ProcessMode.Provider></div>
+      </div>
+      {onQuote && <ChatActions view={view} expanded={expanded} toggle={() => expand(!expanded)}
+        query={query} hasProcess={hasProcess} change={text => {
+          const el = view.current!;
+          if (!query && text) beforeSearch.current = el.scrollTop;
+          if (query && !text) requestAnimationFrame(() => {
+            if (el.isConnected) {
+              el.scrollTop = beforeSearch.current;
+              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+              setAway(!follow.current);
+            }
+          });
+          search(text);
+        }} />}
+      {away && !query && (
+        <button type="button" className="chat-scroll-down" aria-label={zh ? '回到底部' : 'Jump to latest'}
+          onClick={() => {
+            const el = view.current!;
+            follow.current = true;
+            el.scrollTop = el.scrollHeight;
+          }}>
+          <ArrowDownIcon width={17} />
+        </button>
+      )}
+    </div>
+  );
+}

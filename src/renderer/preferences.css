@@ -1,0 +1,99 @@
+:root[data-accent=violet], .pref-accents [data-accent=violet] { --primary: #8057d2; }
+:root[data-accent=teal], .pref-accents [data-accent=teal] { --primary: #098279; }
+:root[data-accent=orange], .pref-accents [data-accent=orange] { --primary: #cc5c26; }
+.pref-accents [data-accent=blue] { --primary: #4f78e6; }
+:root.dark[data-accent=violet], .dark .pref-accents [data-accent=violet] { --primary: #b595ff; }
+:root.dark[data-accent=teal], .dark .pref-accents [data-accent=teal] { --primary: #47c2b4; }
+:root.dark[data-accent=orange], .dark .pref-accents [data-accent=orange] { --primary: #ff9867; }
+:root.dark[data-accent]:not([data-accent=blue]) { --primary-foreground: #131619; }
+:root[data-accent]:not([data-accent=blue]) {
+  --primary-hover: color-mix(in srgb, var(--primary), var(--foreground) 13%);
+  --primary-muted: color-mix(in srgb, var(--primary) 13%, transparent);
+}
+
+:root[data-font=sans] { --chat-font: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+:root[data-font=serif] { --chat-font: Georgia, 'Noto Serif CJK SC', SimSun, serif; }
+:root[data-font=monospace] { --chat-font: Consolas, 'Courier New', monospace; }
+:root[data-layout] .chat-list {
+  width: min(100%, max(680px, var(--chat-width)));
+  max-width: none;
+  font-size: var(--chat-size);
+  font-family: var(--chat-font, inherit);
+}
+:root[data-layout] .thread[data-empty=false] .composer {
+  width: min(100% - 36px, max(680px, var(--chat-width)));
+}
+:root[data-font] #prompt {
+  font-size: var(--chat-size);
+  font-family: var(--chat-font, inherit);
+  line-height: 1.5;
+}
+:root[data-density=compact] .chat-turn + .chat-turn { margin-top: 14px; }
+:root[data-density=compact] .chat-group--user + .chat-group--assistant { margin-top: 8px; }
+:root[data-density=spacious] .chat-turn + .chat-turn { margin-top: 36px; }
+:root[data-density=spacious] .chat-group--user + .chat-group--assistant { margin-top: 22px; }
+
+.pref-switch {
+  flex: none;
+  display: inline-flex;
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--text-muted) 55%, var(--surface));
+  transition: background-color .18s;
+}
+.pref-switch:enabled { cursor: pointer; }
+.pref-switch:checked { background: var(--primary); }
+.pref-switch::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 4px #0002;
+  transition: transform .18s;
+}
+.pref-switch:checked::before { transform: translateX(16px); }
+.pref-accents, .pref-layouts, .pref-range, .pref-themes { display: flex; align-items: center; gap: 12px; flex: none; }
+.pref-range { font-variant-numeric: tabular-nums; }
+.pref-range input { width: clamp(135px, 18vw, 230px); accent-color: var(--primary); cursor: pointer; }
+.pref-range output { min-width: 48px; text-align: right; }
+.settings-body .pref-accents button {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  background: var(--primary);
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+}
+.settings-body .pref-accents button:enabled:hover { background: var(--primary); transform: scale(1.1); }
+.pref-accents button[aria-pressed=true] { box-shadow: 0 0 0 2px var(--primary); }
+.pref-layouts { padding: 3px; background: var(--background); border-radius: 10px; gap: 2px; }
+.settings-body .pref-layouts button { background: transparent; border: 0; padding: 6px 18px; color: var(--text-secondary); }
+.settings-body .pref-layouts button[aria-pressed=true] {
+  background: var(--surface); color: var(--primary); box-shadow: 0 1px 4px #0002;
+}
+.settings-body .pref-themes button { padding: 4px 4px 6px; color: var(--text-secondary); }
+.settings-body .pref-themes button[aria-pressed=true] {
+  color: var(--primary); border-color: var(--primary); background: var(--primary-muted);
+}
+.pref-sample {
+  display: grid;
+  gap: 5px;
+  align-content: center;
+  width: clamp(75px, 10vw, 122px);
+  height: 62px;
+  margin-bottom: 5px;
+  padding-left: 31%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: linear-gradient(90deg, #e6e9ef 24%, #fff 24%);
+}
+.pref-sample i { width: 70%; height: 4px; border-radius: 4px; background: #a2adbd80; }
+.pref-sample i:first-child { background: var(--primary); width: 41%; }
+.pref-sample i:last-child { width: 56%; }
+#theme-dark .pref-sample { background: linear-gradient(90deg, #1d2025 24%, #2c3038 24%); }
+#theme-system .pref-sample { background: linear-gradient(90deg, #e6e9ef 24%, #fff 24% 50%, #2c3038 50%); }

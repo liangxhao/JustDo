@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+import { installer, product, root, sha256 } from './product.mjs';
+
+async function wait(label, probe, timeout = 40000) {
+  const deadline = Date.now() + timeout;
+  do {
+    const result = await probe();
+    if (result) return result;
+    await delay(200);
+  } while (Date.now() < deadline);
+  throw new Error('Timed out waiting for ' + label);
+}
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+async function verifyTerminal(node, app, cwd, env) {
+  const helper = spawn(node, [join(app, 'dist/terminal.cjs')], {
+    cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], timeout: 20000,
+  });
+  let output = '';
+  helper.stdout.setEncoding('utf8').on('data', text => { output += text; });
+  helper.stdin.on('error', () => { /* A missing native runtime is reported by the exit check. */ });
+  const exited = once(helper, 'close');
+  helper.stdin.write(JSON.stringify({ cols: 86, rows: 17 }) + '\n');
+  helper.stdin.write(JSON.stringify(
+    "Write-Output ('终端-'+[Console]::WindowWidth+'-'+[Console]::WindowHeight+'-'+[Console]::IsOutputRedirected); exit\r",
+  ) + '\n');
+  const [code] = await exited;
+  assert.equal(code, 0, 'Installed terminal helper failed');
+  assert.ok(output.includes('终端-86-17-False'), 'Expected a resized native console in the installed runtime');
+  console.info('[PackagingVerify] Bundled terminal and native console resize passed');
+}
+
+// Runs in the real installed window, using its normal preload and composer.
+async function exercise(baseURL, restore) {
+  const until = async (label, probe) => {
+    const deadline = Date.now() + 35000;
+    do {
+      if (await probe()) return;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    } while (Date.now() < deadline);
+    throw new Error('Timed out: ' + label);
+  };
+  const query = selector => document.querySelector(selector);
+  function enter(selector, value) {
+    const input = query(selector);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  }
+  if (!restore) {
+    await until('first-run settings', () => query('#model-settings[open] #model-url:enabled'));
+    enter('#model-url', baseURL);
+    enter('#model-name', 'local');
+    await until('save connection', () => query('#save-model:enabled'));
+    query('#save-model').click();
+  }
+  await until('composer', () => query('#prompt:enabled') && !query('#model-settings'));
+  const model = await window.harness.modelInfo();
+  if ((await window.harness.preferences()).canAutoLaunch) throw new Error('Extract-only build exposed login settings');
+  if (model.fromEnv || model.model !== 'local' || model.baseURL !== baseURL || model.profiles.length !== 1)
+    throw new Error('Connection was not saved');
+  if (restore) {
+    await until('restored native history', () => query('[data-chat]')?.textContent.includes('Offline check complete') &&
+      query('[data-chat]')?.textContent.includes('Smoke check'));
+    query('#nav-settings').click();
+    await until('settings navigation', () => query('#settings-general[aria-current=page]'));
+    query('#settings-integrations').click();
+    await until('installed plugin controls', () => query('#import-plugin:enabled') && query('#add-mcp:enabled'));
+    query('#close-settings').click();
+    return (await window.harness.state()).sessionId;
+  }
+  enter('#prompt', 'Smoke check');
+  await until('send', () => query('#send button:enabled'));
+  query('#send button').click();
+  await until('answer', async () => query('[data-chat]')?.textContent.includes('Offline check complete') &&
+    (await window.harness.state()).outcome === 'completed');
+  query('#draw-new').click();
+  await until('Draw.io', () => query('#drawio-canvas[data-ready=true]'));
+  query('#drawio-close').click();
+  await until('canvas closed', () => !query('#drawio-canvas') && query('#draw-new'));
+  return (await window.harness.state()).sessionId;
+}
+
+async function exerciseWindow(child, port, page, baseURL, restore) {
+  const url = await wait('installed renderer', async () => {
+    if (child.exitCode !== null) throw new Error('Installed app exited before startup');
+    const targets = await fetch('http://127.0.0.1:' + port + '/json/list')
+      .then(response => response.json()).catch(() => []);
+    // Chromium advertises the target URL while its initial blank context is
+    // still being replaced. Desktop sets this title only after hydration.
+    return targets.find(target => target.type === 'page' && target.url === page &&
+      target.title === product)?.webSocketDebuggerUrl;
+  });
+  const socket = new globalThis.WebSocket(url);
+  await once(socket, 'open');
+  let sessionId;
+  try {
+    const reply = new Promise((resolve, reject) => {
+      socket.onmessage = event => {
+        const message = JSON.parse(event.data);
+        if (message.id !== 1) return;
+        const problem = message.result?.exceptionDetails?.exception?.description ?? message.error?.message;
+        if (problem) reject(new Error(problem));
+        else resolve(message.result.result.value);
+      };
+      socket.onclose = () => reject(new Error('Window closed during verification'));
+    });
+    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: {
+      expression: '(' + exercise.toString() + ')(' + JSON.stringify(baseURL) + ',' + restore + ')',
+      awaitPromise: true, returnByValue: true, timeout: 110000,
+    } }));
+    sessionId = await reply;
+    assert.ok(typeof sessionId === 'string' && sessionId.length > 0);
+    console.info(restore ? '[PackagingVerify] Restored saved model, conversation and integration controls' :
+      '[PackagingVerify] Configured model through first-run settings, verified conversation and canvas');
+    socket.send(JSON.stringify({ id: 2, method: 'Page.close' }));
+    await wait('application exit', () => child.exitCode !== null || child.signalCode !== null, 35000);
+  } finally {
+    socket.close();
+  }
+  assert.equal(child.exitCode, 0);
+  return sessionId;
+}
+
+async function verify() {
+  const digest = readFileSync(installer + '.sha256', 'utf8').split(' ')[0];
+  assert.equal(sha256(readFileSync(installer)), digest);
+  // Install outside the checkout so Node cannot find dependencies in the build tree.
+  const temp = mkdtempSync(join(tmpdir(), '离线验证 '));
+  const target = join(temp, '桌面 应用');
+  const app = join(target, 'resources/app');
+  const build = resolve(root, 'build/tests');
+  mkdirSync(build, { recursive: true });
+  const profile = mkdtempSync(join(build, '安装验收 '));
+  const { SystemRoot, SystemDrive, ComSpec } = process.env;
+  const env = {
+    SystemRoot, SystemDrive, ComSpec, WINDIR: SystemRoot, PATH: join(SystemRoot, 'System32'),
+    TEMP: temp, TMP: temp, APPDATA: profile, LOCALAPPDATA: profile, USERPROFILE: profile,
+  };
+  console.info('[PackagingVerify] Extracting to ' + target);
+  const options = { env, windowsVerbatimArguments: true, windowsHide: true, timeout: 240000 };
+  const args = ['/S', '/EXTRACT', '/D=' + target];
+  execFileSync(installer, args, options);
+  assert.ok(!existsSync(join(app, 'dist/verify.cjs')));
+  for (const file of ['LICENSE', 'LICENSES.chromium.html', 'resources/node/LICENSE',
+    'resources/app/LICENSE', 'resources/app/THIRD-PARTY-NOTICES.txt', 'resources/app/dist/drawio/LICENSE']) {
+    assert.ok(existsSync(join(target, file)), 'Missing ' + file);
+  }
+  assert.ok(readFileSync(join(app, 'dist/main.cjs'), 'utf8').includes('user-data-dir'),
+    'This package does not support an isolated profile');
+  const probe = [
+    "import sharp from 'sharp';",
+    "import '@modelcontextprotocol/sdk/client/index.js';",
+    "import '@deepseek-ai/dsh-attachment-local';",
+    "const icon = await sharp('resources/icons/logo.png').resize(16).png().toBuffer();",
+    "if (!icon.length) throw new Error('Missing native image support');",
+  ].join('\n');
+  execFileSync(join(target, 'resources/node/node.exe'), ['--input-type=module', '-e', probe], {
+    cwd: app, env, windowsHide: true, timeout: 30000,
+  });
+  console.info('[PackagingVerify] Bundled Node, native image codec and MCP loaded');
+  await verifyTerminal(join(target, 'resources/node/node.exe'), app, temp, env);
+
+  let requests = 0;
+  const model = createServer((req, res) => {
+    req.resume();
+    requests++;
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const [delta, finish_reason] of [[{ role: 'assistant', content: 'Offline check complete' }, null], [{}, 'stop']]) {
+      res.write('data: ' + JSON.stringify({
+        id: 'check', model: 'local', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000),
+        choices: [{ index: 0, delta, finish_reason }],
+      }) + '\n\n');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  const modelPort = await listen(model);
+  async function launch(restore) {
+    const reserve = createServer();
+    const port = await listen(reserve);
+    reserve.close();
+    await once(reserve, 'close');
+    const child = spawn(join(target, product + '.exe'), [
+      '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port,
+    ], { cwd: target, windowsHide: true, stdio: 'ignore', env });
+    try {
+      return await exerciseWindow(child, port, pathToFileURL(join(app, 'dist/renderer/index.html')).href,
+        'http://127.0.0.1:' + modelPort + '/v1', restore);
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  }
+  try {
+    const original = await launch(false);
+    assert.ok(existsSync(join(profile, product, 'harness-desktop/model.json')));
+    assert.equal(await launch(true), original, 'Installed app opened a different conversation after restart');
+    assert.equal(requests, 1);
+    assert.ok(existsSync(join(profile, product, 'harness-desktop/profiles')));
+  } finally {
+    model.closeAllConnections();
+    model.close();
+  }
+  console.info('[PackagingVerify] Installed conversation and offline Draw.io passed');
+
+  const sentinel = join(target, 'user-note.txt');
+  writeFileSync(sentinel, 'keep');
+  const repeated = spawnSync(installer, args, options);
+  assert.ok(repeated.status !== null && repeated.status !== 0, 'A non-empty folder must be rejected');
+  const uninstaller = join(target, 'Uninstall.exe');
+  execFileSync(uninstaller, ['/S'], { env, windowsHide: true, timeout: 180000 });
+  await wait('manifest uninstall', () => !existsSync(uninstaller) && !existsSync(join(target, 'resources')), 240000);
+  assert.equal(readFileSync(sentinel, 'utf8'), 'keep');
+  unlinkSync(sentinel);
+  rmdirSync(target);
+  console.info('[PackagingVerify] Uninstaller preserved the extra file. Verified ' + digest);
+}
+
+await verify();

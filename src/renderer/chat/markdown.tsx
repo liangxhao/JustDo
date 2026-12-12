@@ -1,0 +1,163 @@
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
+import DOMPurify from 'dompurify';
+import MarkdownIt from 'markdown-it';
+import texmath from 'markdown-it-texmath';
+import * as katex from 'katex';
+import 'katex/dist/katex.min.css';
+import hljs from 'highlight.js/lib/common';
+import { useLanguage } from '../i18n';
+import { usePreferences } from '../preferences-store';
+
+const labels = {
+  zh: { copy: '复制', copied: '已复制', failed: '复制失败' },
+  en: { copy: 'Copy', copied: 'Copied', failed: 'Copy failed' },
+};
+
+export function CopyButton({ text }: { text: string }) {
+  const [status, setStatus] = useState<keyof typeof labels.zh>('copy');
+  const label = labels[useLanguage()][status];
+  const timer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const Icon = status === 'copy' ? ClipboardIcon : status === 'copied' ? CheckIcon : ExclamationTriangleIcon;
+  return (
+    <button type="button" title={label} aria-label={label} className="chat-copy" onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setStatus('copied');
+      } catch {
+        setStatus('failed');
+      }
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setStatus('copy'), 1800);
+    }}>
+      <Icon width={15} />
+    </button>
+  );
+}
+
+function highlight(text: string, language: string) {
+  if (language && text.length < 64000 && hljs.getLanguage(language)) {
+    return hljs.highlight(text, { language, ignoreIllegals: true }).value;
+  }
+  return '';
+}
+
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
+md.use(texmath, {
+  engine: katex,
+  delimiters: ['dollars', 'brackets'],
+  katexOptions: { trust: false, throwOnError: false, maxExpand: 500, maxSize: 30, strict: 'ignore' },
+});
+// Chat is offline. Never fetch images, follow model-supplied URLs or load raw HTML.
+md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
+md.renderer.rules.link_open = (tokens, i) =>
+  '<span class="chat-link" title="' + md.utils.escapeHtml(tokens[i].attrGet('href') ?? '') + '">';
+md.renderer.rules.link_close = () => '</span>';
+
+let chartId = 0;
+function Chart({ source }: { source: string }) {
+  const zh = useLanguage() === 'zh';
+  const [url, setUrl] = useState<string>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let disposed = false;
+    async function render() {
+      const { default: mermaid } = await import('mermaid');
+      if (disposed) return;
+      mermaid.initialize({
+        startOnLoad: false, securityLevel: 'strict',
+        theme: document.documentElement.classList.contains('dark') ? 'dark' : 'default',
+        flowchart: { htmlLabels: false },
+      });
+      // Keep even a syntax-error drawing out of the document after rendering.
+      const host = document.createElement('div');
+      host.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none;';
+      document.body.append(host);
+      const { svg } = await mermaid.render('chart-' + ++chartId, source, host).finally(() => host.remove());
+      if (disposed) return;
+      const safe = DOMPurify.sanitize(svg, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        FORBID_TAGS: ['script', 'foreignObject', 'image', 'use', 'animate', 'animateTransform', 'set'],
+      });
+      setUrl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(safe));
+    }
+    void render().catch(() => { if (!disposed) setError(true); });
+    return () => { disposed = true; };
+  }, [source]);
+  if (error) return <p role="alert">{zh ? '无法绘制图表，请查看源码。' : 'Unable to render chart. Check the source.'}</p>;
+  return url ? <img alt={zh ? '图表' : 'Diagram'} src={url} /> : <p>{zh ? '绘制中…' : 'Rendering…'}</p>;
+}
+
+const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
+  source: string;
+  language: string;
+  complete: boolean;
+}) {
+  const { wrapCode, resolvedLanguage } = usePreferences();
+  const zh = resolvedLanguage === 'zh';
+  const [override, setWrap] = useState<boolean>();
+  useEffect(() => setWrap(undefined), [wrapCode]);
+  const wrap = override ?? wrapCode;
+  const [preview, setPreview] = useState(false);
+  const chart = language === 'mermaid' && complete;
+  const highlighted = highlight(source, language);
+  return (
+    <div className="chat-code">
+      <div className="chat-code__header">
+        <span>{language || 'text'}</span>
+        {chart && (
+          <button type="button" aria-pressed={preview} onClick={() => setPreview(!preview)}>
+            {preview ? (zh ? '源码' : 'Source') : (zh ? '图表' : 'Diagram')}
+          </button>
+        )}
+        {!preview && (
+          <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
+            {zh ? '换行' : 'Wrap'}
+          </button>
+        )}
+        <CopyButton text={source} />
+      </div>
+      {preview && chart ? <Chart source={source} /> : (
+        <pre className={wrap ? 'chat-pre--wrap' : undefined}>
+          {highlighted
+            ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+            : <code>{source}</code>}
+        </pre>
+      )}
+    </div>
+  );
+});
+
+function markdown(text: string, streaming: boolean) {
+  const env = {};
+  const tokens = md.parse(text, env);
+  const nodes: ReactNode[] = [];
+  let start = 0;
+  function append(end: number) {
+    if (start === end) return;
+    const html = md.renderer.render(tokens.slice(start, end), md.options, env);
+    const safe = DOMPurify.sanitize(html, {
+      FORBID_TAGS: ['img', 'iframe', 'object', 'script', 'style', 'form'],
+    });
+    nodes.push(<div className="chat-markdown" key={start} dangerouslySetInnerHTML={{ __html: safe }} />);
+  }
+  for (const [index, token] of tokens.entries()) {
+    if (token.level || (token.type !== 'fence' && token.type !== 'code_block')) continue;
+    append(index);
+    const language = token.info.trim().split(/\s+/)[0].toLowerCase();
+    nodes.push(<CodeBlock key={index} language={language} source={token.content}
+      complete={!streaming || index < tokens.length - 1} />);
+    start = index + 1;
+  }
+  append(tokens.length);
+  return nodes;
+}
+
+export const Markdown = memo(function Markdown({ text, streaming }: { text: string; streaming: boolean }) {
+  try {
+    return <>{markdown(text, streaming)}</>;
+  } catch {
+    return <div className="chat-plain">{text}</div>;
+  }
+});

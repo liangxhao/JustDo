@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+
+import { ModelProfile } from '../src/main/profile.js';
+import type { ModelInfo } from '../src/protocol.js';
+
+interface Controls {
+  run<T = void>(code: string): Promise<T>;
+  click(selector: string): Promise<void>;
+  check(step: string, expression: string, timeout?: number): Promise<void>;
+  restart(): Promise<void>;
+  directory: string;
+}
+
+export async function verifyModels({ run, click, check, restart, directory }: Controls) {
+  const initial = await run<ModelInfo>('window.harness.modelInfo()');
+  const previous = await run<Snapshot>('window.harness.state()');
+  assert.ok(initial.activeId && !initial.workspace);
+  const key = randomUUID();
+  const text = '<b>订单文本 7381</b>';
+  const files = resolve(directory, 'attachments');
+  mkdirSync(files);
+  writeFileSync(resolve(files, '1-清单.md'), text);
+  copyFileSync(resolve(__dirname, '../resources/icons/logo.png'), resolve(files, '2-image.png'));
+  writeFileSync(resolve(files, '3-remove.txt'), 'discarded-content');
+
+  let sent = false;
+  let probes = 0;
+  let requests = 0;
+  const server = createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      if (req.headers.authorization !== 'Bearer ' + key) return res.writeHead(401).end();
+      return res.end(JSON.stringify({ data: [{ id: 'local-vision' }, { id: 'local-vision' }] }));
+    }
+    if (req.url === '/changed/models') return res.writeHead(req.headers.authorization ? 500 : 401).end();
+    requests++;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parts = body.messages.at(-1)?.content;
+    if (parts === 'Reply OK.' && body.messages.length === 1 && req.headers.authorization === 'Bearer ' + key) probes++;
+    sent = body.model === 'local-vision' && req.headers.authorization === 'Bearer ' + key &&
+      JSON.stringify(body.messages[0]).includes('settings-verification') &&
+      Array.isArray(parts) && parts.some(part => part.text?.includes(text)) &&
+      parts.some(part => part.image_url?.url?.startsWith('data:image/')) &&
+      !JSON.stringify(parts).includes('discarded-content') && !JSON.stringify(parts).includes(directory);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: ' + JSON.stringify({
+      id: 'receipt', object: 'chat.completion.chunk', model: body.model, created: Math.floor(Date.now() / 1000),
+      choices: [{ index: 0, delta: { role: 'assistant', content: '附件已收到' }, finish_reason: 'stop' }],
+    }) + '\n\ndata: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const open = async () => {
+    await click('#open-settings');
+    await check('model profile selector', "q('#model-profiles:enabled')");
+  };
+  const select = async (id: string) => {
+    await run(`(q('#model-profiles').value = ${JSON.stringify(id)},
+      q('#model-profiles').dispatchEvent(new Event('change', { bubbles: true })))`);
+    await check('model selection', "q('#activate-model:enabled')");
+  };
+  try {
+    await open();
+    await click('#new-model');
+    await check('blank model form', "!q('#model-name').value && !q('#model-url').value && !q('#model-key').value");
+    await run(`input('#model-url', 'http://127.0.0.1:${address.port}/v1')`);
+    await run("input('#model-name', 'local-vision')");
+    await run(`input('#model-key', ${JSON.stringify(key)})`);
+    await click('#fetch-models');
+    await check('discover model', "q('#available-models option')?.value === 'local-vision' && q('#test-model:enabled')");
+    await click('#test-model');
+    await check('probe completed', "q('#probe-result') && q('#save-model:enabled')");
+    assert.equal(probes, 1);
+    await click('#settings-runtime');
+    await run("input('#request-timeout', '1')");
+    await click('#settings-model');
+    await click('#save-model');
+    await check('invalid field visible', "q('#request-timeout:invalid')?.checkVisibility()");
+    await run("input('#context-window', '65536')");
+    await run("input('#request-timeout', '120')");
+    await run("input('#instructions', 'settings-verification')");
+    await click('#settings-security');
+    await run("(q('#workspace-access').value = 'read', q('#workspace-access').dispatchEvent(new Event('change', { bubbles: true })))");
+    await click('#settings-model');
+    await check('model draft preserved', "q('#model-key').value.length > 0 && q('#save-model:enabled')");
+    await click('#save-model');
+    await check('connect second model', "!q('#model-settings') && q('#attach-files:enabled') && !root");
+    const active = await run<ModelInfo>('window.harness.modelInfo()');
+    assert.ok(active.activeId && active.hasKey && active.profiles.length === initial.profiles.length + 1);
+    assert.equal(active.execution?.contextWindow, 65536);
+    assert.equal(active.execution?.timeoutSeconds, 120);
+    assert.equal(active.execution?.workspaceAccess, 'read');
+    const probe = await run<{error: string}>(`window.harness.modelProbe({ action: 'list', id: ${JSON.stringify(active.activeId)},
+      baseURL: 'http://127.0.0.1:${address.port}/changed', model: 'local-vision' })`);
+    assert.equal(probe.error, 'auth');
+    assert.ok(!JSON.stringify(active).includes(key) && !readFileSync(resolve(directory, 'model.json'), 'utf8').includes(key));
+    assert.deepEqual(JSON.parse(JSON.stringify(new ModelProfile(directory, {}).info())), JSON.parse(JSON.stringify(active)));
+    const isolated = resolve(directory, 'unavailable-credential');
+    mkdirSync(isolated);
+    const broken = JSON.parse(readFileSync(resolve(directory, 'model.json'), 'utf8'));
+    broken.profiles.find((item: { id: string }) => item.id === active.activeId).encryptedKey = Buffer.from('invalid').toString('base64');
+    writeFileSync(resolve(isolated, 'model.json'), JSON.stringify(broken));
+    const repair = new ModelProfile(isolated, {});
+    assert.equal(repair.info().model, '');
+    assert.equal(repair.info().profiles.length, active.profiles.length);
+    await repair.save({ type: 'activate', id: initial.activeId });
+    assert.equal(new ModelProfile(isolated, {}).info().activeId, initial.activeId);
+    assert.ok(await run<boolean>("window.harness.send('', (await window.harness.state()).sessionId, ['unissued-token']).then(() => false, () => true)"));
+    await click('#attach-files');
+    await check('selected image and files', "q('[data-attachments=draft] img')?.naturalWidth && q('[data-remove=\"2\"]:enabled')");
+    await click('[data-preview="0"]');
+    await check('plain text attachment', `q('.attachment-preview pre')?.textContent === ${JSON.stringify(text)} && !q('.attachment-preview b')`);
+    await click('.attachment-preview button');
+    await click('[data-remove="2"]');
+    await check('remove file', "!q('[data-remove=\"2\"]') && q('#send button:enabled')");
+    await click('#send button');
+    await check('attachment completion', "q('#prompt:enabled') && chat('[data-attachments=history]') && " +
+      "!q('[data-attachments=draft]') && (await window.harness.state()).outcome === 'completed'");
+    assert.ok(sent);
+    await restart();
+    await check('restored attachments', "(await window.harness.state()).status === 'ready' && chat('[data-preview=\"1\"]')");
+    await click('[data-attachments=history] [data-preview="1"]');
+    await check('restored image preview', "q('.attachment-preview img')?.naturalWidth");
+    await click('.attachment-preview button');
+    await open();
+    await select(initial.activeId);
+    await click('#activate-model');
+    await check('return to first model', `!q('#model-settings') && q('#prompt:enabled') &&
+      (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
+    await open();
+    await select(active.activeId);
+    await click('#remove-model');
+    await check('delete confirmation', "q('#confirm-remove-model:enabled')");
+    await click('#confirm-remove-model');
+    await check('configuration removed', "!q('#model-settings') && q('#prompt:enabled')");
+    const retained = await run<ModelInfo>('window.harness.modelInfo()');
+    assert.deepEqual(retained, initial);
+    assert.equal(requests, 2);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}

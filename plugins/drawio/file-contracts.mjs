@@ -1,0 +1,2 @@
+export const DRAWIO_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const DRAWIO_XML_MAX_BYTES = 1024 * 1024;

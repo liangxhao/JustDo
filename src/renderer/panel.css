@@ -1,0 +1,83 @@
+.panel { position: relative; overflow: hidden; min-width: 0; }
+.panel-grip { position: absolute; left: 0; top: 0; bottom: 0; z-index: 5; width: 5px; touch-action: none; cursor: col-resize; }
+.panel-grip:hover, .panel-grip:active { background: var(--primary-muted); }
+.workbench:has(.panel[data-full=true]) .room { display: none; }
+.panel[data-full=true] { flex: 1; }
+.panel .panel-tabs { min-height: 35px; padding: 3px 7px; flex: none; gap: 4px; }
+.panel-tabs > div { flex: 1; display: flex; overflow-x: auto; scrollbar-width: thin; gap: 4px; }
+.panel-tabs button, .panel-tabs span { display: flex; align-items: center; border-radius: 6px; white-space: nowrap; }
+.panel-tabs button { padding: 5px 7px; font-size: 12px; color: var(--text-secondary); max-width: 142px; overflow: hidden; }
+.panel-tabs button:hover, .panel-tabs span[data-selected=true], .panel-tabs [aria-pressed=true] { background: var(--surface-raised); }
+.panel-tabs [data-selected=true] button:first-child { color: var(--foreground); font-weight: 600; }
+.panel-tabs svg, .panel-tools svg { width: 16px; height: 16px; color: var(--text-secondary); }
+.panel-tabs span svg { width: 12px; height: 12px; }
+.panel-launcher { flex: 1; min-height: 0; overflow-y: auto; container: launcher / inline-size; }
+.panel-launcher-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 36px; margin: auto; max-width: 768px; padding: 28px 24px; }
+.panel-launcher h2, .panel-prompt h2 { font-size: 12px; font-weight: 600; margin-bottom: 12px; }
+.panel-tools { display: grid; gap: 6px 12px; grid-template-columns: minmax(0, 1fr); }
+.panel-tools button, .panel-apps > button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-weight: 500;
+  transition: background-color .15s;
+}
+.panel-tools button { height: 40px; gap: 10px; padding: 0 12px; border-radius: 8px; background: var(--surface-raised); }
+.panel-tools button:hover:enabled { background: color-mix(in srgb, var(--foreground) 8%, var(--surface-raised)); }
+.panel-tools svg { flex: none; }
+.panel-tools kbd {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 6px;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 400;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  border-radius: 20px;
+}
+.panel-apps, .panel-app-loading > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.panel-apps > button { flex-direction: column; gap: 12px; padding: 12px 8px; font-size: 12px; border-radius: 12px; }
+.panel-apps > button:hover:enabled { background: var(--surface-raised); }
+.panel-tools span, .panel-apps span, .side-input span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-apps small { color: var(--text-secondary); font-size: 12px; margin-top: -8px; overflow-wrap: anywhere; }
+.panel-apps > button svg { height: 40px; width: 40px; padding: 9px; color: var(--primary); background: var(--primary-muted); border-radius: 12px; }
+#open-drawio svg { color: #d98018; background: #f59e0b1a; }
+.panel-app-failed, .panel-app-loading { grid-column: 1/-1; font-size: 12px; color: var(--text-secondary); }
+.panel-app-failed { padding: 12px; border-radius: 10px; background: var(--surface-raised); overflow-wrap: anywhere; }
+.panel-app-failed p { display: flex; gap: 8px; }
+.panel-app-failed svg { flex: none; width: 16px; height: 16px; }
+.panel-app-failed button { color: var(--primary); margin: 8px 0 0 24px; }
+.panel-app-loading i { justify-self: center; width: 40px; height: 40px; border-radius: 12px; margin: 12px; background: var(--surface-raised); animation: panel-load 1.4s ease-in-out infinite; }
+.panel-app-loading i:nth-child(n+3) { display: none; }
+@keyframes panel-load { 50% { opacity: .4; } }
+.panel-launcher .web-sites { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.panel-launcher .web-site { flex: 0 0 calc((100% - 24px) / 4); }
+.panel-launcher .recent-open { padding: 12px 8px; gap: 12px; font-weight: 500; }
+.panel-launcher .recent-open b { width: 40px; height: 40px; border-radius: 12px; }
+.panel-launcher section:has(.web-sites) h2 { margin-bottom: 16px; }
+.panel-page { flex: 1; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.panel-prompt { padding: 20px; overflow-y: auto; }
+.panel-prompt > p, .side-chat > p:first-child { font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; }
+.panel-prompt article { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.panel-prompt article p { font-size: 13px; color: var(--text-secondary); }
+.panel-prompt article > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.panel-prompt article button { font-size: 12px; color: var(--primary); background: var(--primary-muted); border-radius: 8px; padding: 7px 10px; }
+.panel-prompt article button:hover:enabled { background: var(--surface-raised); }
+#back-to-app { text-align: left; font-size: 13px; padding: 9px 14px; color: var(--primary); border-bottom: 1px solid var(--border); }
+.model-settings .approval-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.side-chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.side-chat > p { padding: 12px 16px 0; }
+.side-chat > [role=alert] { color: var(--destructive); }
+.side-input { margin: 12px; padding: 10px 12px; background: var(--surface); border-radius: 14px; border: 1px solid var(--border); }
+.side-input textarea { resize: none; width: 100%; outline: none; }
+.side-input footer { display: flex; align-items: center; justify-content: space-between; color: var(--text-secondary); font-size: 12px; }
+.side-input button { flex: none; color: white; background: var(--primary); border-radius: 12px; padding: 4px 12px; }
+.panel button:disabled { opacity: .5; }
+@container launcher (min-width: 440px) {
+  .panel-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .panel-apps, .panel-app-loading > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .panel-app-loading i:nth-child(n+3) { display: block; }
+}

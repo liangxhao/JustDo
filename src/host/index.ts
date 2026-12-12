@@ -1,0 +1,502 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+import { type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
+import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
+import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
+import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions';
+
+import { type AnswerItem, type Command, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
+import { modelFailure } from './model.js';
+import { replaceFileSync } from '../storage/replacement.js';
+import { MessageProjection, project } from './projection.js';
+import { reportedUsage } from './usage.js';
+import { createRuntime } from './runtime.js';
+import { answerBrowser, browse } from './browser.js';
+import { admit, preview, userContent } from './attachments.js';
+import { exportMarkdown, forkData, searchSessions, storedMessages } from './session-history.js';
+
+const cursorPath = 'active.json';
+interface Entry { id: string; title: string; updatedAt: number; pinned?: boolean; deleted?: boolean; pending?: string; offset?: number }
+let entries: Entry[] = [];
+let directoryReady = false;
+
+function readDirectory(): Entry | undefined {
+  let source: string;
+  try {
+    source = readFileSync(cursorPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const cursor = JSON.parse(source);
+  const rows: Entry[] = cursor.sessions;
+  if (!Array.isArray(rows) || rows.some(row => typeof row.id !== 'string' || !row.id ||
+      typeof row.title !== 'string' || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
+      (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending))) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('Invalid session directory');
+  const active = rows.find(row => row.id === cursor.sessionId);
+  if (!active || active.deleted) throw new Error('Invalid active session');
+  entries = rows;
+  return active;
+}
+
+function sessionList() {
+  return entries.filter(row => !row.deleted).map(({ id, title, updatedAt, pinned }) => ({ id, title, updatedAt, pinned }));
+}
+
+// A pending identity stays with its own session, including while another is active.
+// Only replace the in-memory directory after the atomic file replacement succeeds.
+function persist(entry: Entry, sessionId = entry.id, trashId?: string) {
+  const sessions = [entry, ...entries.filter(row => row.id !== entry.id)
+    .map(row => row.id === trashId ? { ...row, deleted: true } : row)]
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt);
+  if (!sessions.some(row => row.id === sessionId && !row.deleted)) throw new Error('Missing active session');
+  writeFileSync(cursorPath + '.tmp', JSON.stringify({ sessionId, sessions }), { flush: true });
+  replaceFileSync(cursorPath + '.tmp', cursorPath);
+  entries = sessions;
+  return sessionList();
+}
+
+function titleOf(text: string) {
+  return text.trim().replace(/\s+/g, ' ').slice(0, 60);
+}
+
+// This Host has one producer, one input and no background or child agents.
+// A completed model step, a stop acknowledgement or idle alone is insufficient.
+function accountedFor(events: readonly SessionEvent[], runId: string): Pick<SessionView, 'outcome' | 'failure'> {
+  const inputs = events.filter(e => e.type === 'user/message');
+  const starts = events.filter(e => e.type === 'turn/start');
+  const { end, droppedUnrun } = foldConsumedWork(events);
+  if (droppedUnrun || !end || starts.length !== 1 || starts[0].data.turn !== end.data.turn ||
+      inputs.length !== 1 || inputs[0].data.id !== runId) return {};
+  const reason = end.data.reason;
+  switch (reason.kind) {
+    case 'completed':
+    case 'aborted':
+    case 'blocked': return { outcome: reason.kind };
+    case 'error': return { outcome: 'error', failure: modelFailure(reason.error) };
+    case 'max-tokens': return { outcome: 'error', failure: 'limit' };
+    default: return {};
+  }
+}
+
+const { ctx, agentOptions, extensionErrors, apps, appServices } = await createRuntime(requestApproval, (input, signal) => {
+  if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active browser request');
+  return browse(input, signal, state.sessionId, state.runId, (path, content, id) =>
+    requestApproval(path, content, signal, 'browser', undefined, id));
+}).catch(() => process.exit(1));
+let projection: MessageProjection | undefined;
+let handle: AgentHandle | undefined;
+let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps };
+let pending: Promise<void> | undefined;
+let closing = false;
+let searchId = 0;
+
+function publish(update: Partial<SessionView>) {
+  state = { ...state, ...update };
+  if (update.sessions) state.deletedSessions = entries.filter(row => row.deleted).map(({ id, title }) => ({ id, title }));
+  if (process.connected) process.send?.(state);
+}
+
+async function open(entry?: Entry, trashId?: string) {
+  const id = SessionId(entry?.id ?? randomUUID());
+  const status = state.status;
+  const previous = handle;
+  if (trashId) publish({ status: Status.Starting });
+  else {
+    publish({
+      sessionId: id, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
+      runId: undefined, outcome: undefined, failure: undefined, question: undefined, approval: undefined, messages: [], usage: undefined,
+    });
+    await previous?.dispose();
+    handle = undefined;
+  }
+  // A failed trash commit must leave the user in the original, usable session.
+  let next: AgentHandle | undefined;
+  let view: SessionView;
+  try {
+    const recovered = await recoverPending(id, entry);
+    if (entry && recovered.status === Status.Unknown) {
+      view = { ...recovered, sessions: persist(entry, id, trashId) };
+    } else {
+      next = entry
+        ? await ctx.agents.resume({ resumeSessionId: id, agentOptions })
+        : await ctx.agents.create({ sessionId: id, agentOptions });
+      view = { ...await ready(next, entry, trashId), ...recovered };
+    }
+  } catch (error) {
+    if (trashId) publish({ status });
+    await next?.dispose();
+    throw error;
+  }
+  handle = next;
+  publish({
+    registeredTools: undefined, runId: undefined, outcome: undefined, failure: undefined,
+    question: undefined, approval: undefined, ...view,
+  });
+  if (trashId) {
+    // A cleanup failure cannot reverse a committed directory update.
+    try { await previous?.dispose(); }
+    catch { console.warn('[SessionStore] Previous session cleanup failed'); }
+  }
+}
+
+async function recoverPending(id: SessionId, entry?: Entry) {
+  let recovered: Pick<SessionView, 'outcome' | 'failure'> = {};
+  if (entry?.pending) {
+    // Never resume a session which might still have a queued turn.
+    const reader = await ctx.sessionPersistence.open(id, 'read');
+    try {
+      const { events } = await reader.read();
+      // A crash can occur between the native flush and the directory replacement.
+      if (entry.offset !== undefined && Number.isSafeInteger(entry.offset) && entry.offset >= 0) {
+        const tail = events.slice(entry.offset);
+        const queued = tail.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : []);
+        if (queued.length === 1 && queued[0].id === entry.pending &&
+            tail.filter(event => event.type === 'turn/end').length === 1) {
+          recovered = accountedFor(tail, entry.pending);
+        }
+      }
+      if (!recovered.outcome) {
+        return { sessionId: id, status: Status.Unknown, messages: project(id, events), usage: reportedUsage(events) } as const;
+      }
+    } finally {
+      await reader.close();
+    }
+  }
+
+  return { ...recovered, status: Status.Ready };
+}
+
+async function ready(active: AgentHandle, entry?: Entry, trashId?: string): Promise<SessionView> {
+  const { session } = active.agent;
+  const id = session.id;
+  if (!await ctx.sessions.flush(session)) throw new Error('Persistence unavailable');
+  const events = await session.readEvents();
+  const messages = project(id, events);
+  const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
+  const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
+  const sessions = persist({ id, title, pinned: entry?.pinned, updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, trashId);
+  return { sessionId: id, status: Status.Ready, sessions, messages, registeredTools, usage: reportedUsage(events) };
+}
+
+async function duplicate(target: Entry, language: 'zh' | 'en') {
+  if (target.pending) throw new Error('Pending conversation');
+  const status = state.status;
+  publish({ status: Status.Starting });
+  const id = randomUUID();
+  const suffix = language === 'zh' ? '（副本）' : ' (copy)';
+  const title = (target.title || (language === 'zh' ? '新对话' : 'New chat')).slice(0, 120 - suffix.length) + suffix;
+  let child: AgentHandle | undefined;
+  let view: SessionView;
+  try {
+    const data = await forkData(ctx, target.id, id);
+    child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions })
+      : await ctx.agents.create({ sessionId: SessionId(id), meta: { parentSession: SessionId(target.id) }, agentOptions });
+    view = await ready(child, { id, title, updatedAt: Date.now() });
+  } catch (error) {
+    await child?.dispose();
+    publish({ status });
+    throw error;
+  }
+  const previous = handle;
+  handle = child;
+  await previous?.dispose();
+  publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined });
+}
+
+function visibleMessages(id: string) {
+  return id === state.sessionId ? Promise.resolve(state.messages) : storedMessages(ctx, id);
+}
+
+ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+  if (state.status !== Status.Running || agent !== handle?.agent) return;
+  const messages = projection?.frame(frame);
+  if (messages) publish({ messages });
+}, { global: true });
+
+ctx.on('session/event', (session, event) => {
+  if (state.status !== Status.Running || handle?.agent.session !== session || !projection) return;
+  // The accepted user row is already on screen, keyed by the native input ID.
+  if (event.type !== 'user/message' && projection.append(event)) publish({ messages: projection.snapshot() });
+}, { global: true });
+
+// The blocking user-questions request has no call ID of its own. Scope the
+// exact invocation instead of guessing from the latest pending tool row.
+const interactiveCall = new AsyncLocalStorage<string>();
+ctx.on('tools/execute', (exec, next) =>
+  exec.agent === handle?.agent
+    ? interactiveCall.run(exec.callId, next) : next(), { global: true });
+
+// Parallel proposals are presented individually. A decision only settles the visible request.
+const approvals = new Map<string, { request: NonNullable<SessionView['approval']>; finish(allow: boolean): void }>();
+
+function requestApproval(path: string, content: string, signal: AbortSignal,
+  kind: NonNullable<SessionView['approval']>['kind'] = 'create', before?: string, id: string = randomUUID()): Promise<boolean> {
+  const callId = interactiveCall.getStore();
+  const current = projection;
+  if (!callId || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const request = { id, path, content, kind, before };
+    const abort = () => finish(false);
+    const finish = (allow: boolean) => {
+      signal.removeEventListener('abort', abort);
+      approvals.delete(request.id);
+      if (projection === current) publish({
+        approval: approvals.values().next().value?.request,
+        messages: current.waiting(callId, false),
+      });
+      resolve(allow && projection === current && state.status === Status.Running && !signal.aborted);
+    };
+    approvals.set(request.id, { request, finish });
+    signal.addEventListener('abort', abort, { once: true });
+    publish({ approval: state.approval ?? request, messages: current.waiting(callId, true) });
+  });
+}
+
+function cancelApprovals() {
+  for (const item of approvals.values()) item.finish(false);
+}
+
+let respond: ((answers: AnswerItem[]) => void) | undefined;
+ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
+  const callId = interactiveCall.getStore();
+  const current = projection;
+  if (!callId || !current || !agent || agent !== handle?.agent || state.status !== Status.Running || respond || !signal ||
+      questions.some(question => question.intent) || new Set(questions.map(q => q.id)).size !== questions.length) {
+    return next();
+  }
+  signal.throwIfAborted();
+  return new Promise<AskUserQuestionAnswer>((resolve, reject) => {
+    const abort = () => finish();
+    const finish = (answers?: AnswerItem[]) => {
+      signal.removeEventListener('abort', abort);
+      respond = undefined;
+      if (projection === current) publish({ question: undefined, messages: current.waiting(callId, false) });
+      if (answers) resolve({ answers: answers.map(({ id, selected, custom }) => ({ id, selected, custom })) });
+      else reject(new Error('Question cancelled'));
+    };
+    respond = finish;
+    signal.addEventListener('abort', abort, { once: true });
+    const question: QuestionBatch = {
+      id: randomUUID(),
+      questions: questions.map(({ id, question, header, multiSelect, options }) => ({
+        id, question, header, multiSelect,
+        options: options?.map(({ label, description }) => ({ label, description })),
+      })),
+    };
+    publish({ question, messages: current.waiting(callId, true) });
+  });
+}, { global: true });
+
+function validAnswers(batch: QuestionBatch, answers: AnswerItem[]) {
+  if (!Array.isArray(answers) || answers.length !== batch.questions.length) return false;
+  return batch.questions.every(question => {
+    const answer = answers.find(item => item?.id === question.id);
+    if (!answer || !Array.isArray(answer.selected)) return false;
+    const { selected, custom } = answer;
+    if (custom !== undefined && typeof custom !== 'string') return false;
+    const count = selected.length + (custom?.trim() ? 1 : 0);
+    if (answer.skipped === true) return count === 0;
+    return count > 0 && (question.multiSelect || count === 1) && new Set(selected).size === selected.length &&
+      selected.every(label => question.options?.some(option => option.label === label));
+  });
+}
+
+async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
+  const { session } = agent;
+  const offset = session.seq;
+  const message = createUserMessage({ content, source: { kind: 'user' } });
+  const input = userContent(content);
+  const text = input.text || input.attachments?.[0]?.name || '';
+  const runId = message.id;
+  const previous = entries.find(row => row.id === session.id);
+  const entry = { id: session.id, title: previous?.title || titleOf(text), pinned: previous?.pinned, updatedAt: Date.now() };
+  const sessions = persist({ ...entry, pending: runId, offset });
+  const messages: SessionView['messages'] = [
+    ...state.messages, { id: runId, role: 'user', ...input, timestamp: entry.updatedAt },
+  ];
+  projection = new MessageProjection(session.id, agentOptions.provider, messages);
+  agent.followup(message);
+  publish({
+    sessions, status: Status.Running, runId, outcome: undefined, failure: undefined,
+    messages,
+  });
+  await agent.whenIdle();
+  if (!await ctx.sessions.flush(session)) throw new Error('Could not flush the session');
+  const events = await session.readEvents();
+  const { outcome, failure } = accountedFor(events.slice(offset), runId);
+  projection = undefined;
+  publish({
+    messages: project(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
+    registeredTools: outcome ? state.registeredTools : undefined,
+    sessions: outcome ? persist(entry) : sessions, status: outcome ? Status.Ready : Status.Unknown,
+  });
+}
+
+function stop(runId: string) {
+  if (state.status !== Status.Running || runId !== state.runId) return;
+  publish({ status: Status.Stopping });
+  handle?.agent.cancel({ kind: 'user' });
+  cancelApprovals();
+}
+
+async function close() {
+  if (closing) return;
+  closing = true;
+  if (state.runId) stop(state.runId);
+  await pending;
+  await handle?.dispose();
+  await ctx.fiber.dispose();
+  if (process.connected) process.disconnect();
+}
+
+function failed() {
+  cancelApprovals();
+  const messages = projection?.finish() ?? state.messages;
+  projection = undefined;
+  publish({
+    messages,
+    registeredTools: undefined, status: state.runId ? Status.Unknown : Status.Error, runId: undefined, failure: 'unknown',
+    question: undefined,
+  });
+}
+
+try {
+  const active = readDirectory();
+  directoryReady = true;
+  await open(active);
+} catch {
+  failed();
+}
+process.on('disconnect', () => void close());
+process.on('message', (command: Command & { requestId?: number }) => {
+  if (closing) return;
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'> = {}) => {
+    if (command.requestId !== undefined && process.connected)
+      process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
+  };
+  let accepted = true;
+  switch (command.type) {
+    case 'browserAnswer': answerBrowser(command); return;
+    case 'appView':
+    case 'appCall': {
+      const service = appServices.get(command.appId);
+      const current = () => !closing && command.sessionId === state.sessionId;
+      if (!service || !current() || state.status !== Status.Ready) return reply(false);
+      const result = command.type === 'appView' ? service.load(command.tool) :
+        service.call(command.tool, command.name, command.args);
+      void result.then(appResult => current() ? reply(true, { appResult }) : reply(false)).catch(() => reply(false));
+      return;
+    }
+    case 'read': break;
+    case 'search': {
+      if (command.sessionId !== state.sessionId || !directoryReady) return reply(false);
+      const id = ++searchId;
+      const current = () => !closing && id === searchId && command.sessionId === state.sessionId;
+      void searchSessions(sessionList(), command.query, visibleMessages, current).then(matches => {
+        if (!current()) return reply(true, { matches: [] });
+        const visible = new Set(sessionList().map(row => row.id));
+        reply(true, { matches: matches.filter(match => visible.has(match.id)) });
+      }).catch(() => reply(false));
+      return;
+    }
+    case 'export': {
+      const target = entries.find(row => row.id === command.targetId && !row.deleted);
+      const current = () => !closing && command.sessionId === state.sessionId && !state.runId &&
+        state.status !== Status.Starting;
+      if (!target || !current()) return reply(false);
+      void visibleMessages(target.id).then(messages => {
+        if (!current() || !entries.includes(target)) return reply(false);
+        reply(true, { document: exportMarkdown(target, messages, command.language) });
+      }).catch(() => reply(false));
+      return;
+    }
+    case 'preview': {
+      if (!handle || command.sessionId !== state.sessionId) return reply(false);
+      const session = handle.agent.session;
+      void session.readEvents().then(async events => {
+        const event = events.find(row => row.type === 'user/message' && row.data.id === command.messageId);
+        if (event?.type !== 'user/message') return reply(false);
+        const file = await preview(ctx.attachments, event.data.content, command.index);
+        reply(handle?.agent.session === session, { preview: file });
+      }).catch(() => reply(false));
+      return;
+    }
+    case 'send': {
+      if (command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle) {
+        accepted = false;
+        break;
+      }
+      const active = handle;
+      if (command.uploads?.length) {
+        publish({ status: Status.Starting });
+        pending = admit(ctx.attachments, command.text, command.uploads).then(content => {
+          if (closing) return reply(false);
+          const turn = run(active, content).catch(failed);
+          reply(!!state.runId);
+          return turn;
+        }, () => {
+          publish({ status: Status.Ready });
+          reply(false);
+        });
+        return;
+      }
+      pending = run(active, [{ type: 'text', text: command.text }]).catch(failed);
+      accepted = !!state.runId;
+      break;
+    }
+    case 'approve': {
+      const item = approvals.get(command.id);
+      if (!item || state.approval?.id !== command.id || command.runId !== state.runId ||
+          state.status !== Status.Running || typeof command.allow !== 'boolean') accepted = false;
+      else item.finish(command.allow);
+      break;
+    }
+    case 'answer': {
+      const { question } = state;
+      if (!respond || !question || state.status !== Status.Running || state.runId !== command.runId ||
+          question.id !== command.questionId || !validAnswers(question, command.answers)) accepted = false;
+      else respond(command.answers);
+      break;
+    }
+    case 'stop': stop(command.runId); break;
+    case 'manage': {
+      const { action, targetId, sessionId } = command;
+      const target = entries.find(row => row.id === targetId);
+      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId ||
+          state.status === Status.Starting || !!target.deleted !== (action.type === 'restore')) {
+        accepted = false;
+        break;
+      }
+      const change = async () => {
+        if (action.type === 'duplicate') return duplicate(target, command.language);
+        if (action.type === 'delete' && targetId === sessionId) {
+          // Publish the replacement and move the previous session to trash in one directory commit.
+          return open(entries.find(row => row.id !== targetId && !row.deleted), targetId);
+        }
+        const patch = action.type === 'rename' ? { title: action.title.trim() } :
+          action.type === 'pin' ? { pinned: action.pinned } : { deleted: action.type === 'delete' };
+        publish({ sessions: persist({ ...target, ...patch }, state.sessionId) });
+      };
+      pending = change();
+      pending = pending.then(() => reply(true), () => {
+        if (state.status === Status.Starting) failed();
+        reply(false);
+      });
+      return;
+    }
+    case 'new':
+    case 'select': {
+      const target = command.type === 'select' ? entries.find(row => !row.deleted && row.id === command.targetId) : undefined;
+      accepted = directoryReady && command.sessionId === state.sessionId && !state.runId &&
+        state.status !== Status.Starting && (command.type === 'new' || !!target);
+      if (accepted) pending = open(target).catch(failed);
+      break;
+    }
+    case 'close': void close(); break;
+  }
+  reply(accepted);
+});

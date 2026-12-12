@@ -1,0 +1,495 @@
+import { type ChildProcess, fork } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+
+import { createDrawioHost } from '../drawio/main.js';
+import { ExtensionStore } from './extensions.js';
+import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, type SessionView, Status } from '../protocol.js';
+import { PRODUCT_NAME } from '../shared/productMetadata.js';
+import { isLoopback, ModelProfile } from './profile.js';
+import { Attachments } from './attachments.js';
+import { saveConversation } from './session-export.js';
+import { flushFileWrites, replaceFile } from './replace-file.js';
+import { sessionGroups } from './groups.js';
+import { connectBrowser } from './browser.js';
+import { connectTerminal } from './terminal.js';
+import { connectFiles } from './files.js';
+import { connectWorktrees } from './worktrees.js';
+import { SideChat } from './side-chat.js';
+import { browserJobs } from './browser-jobs.js';
+import { connectMcpUi } from './mcp-ui.js';
+import { appPermission } from './app-permission.js';
+import { connectSpeech } from './speech.js';
+import { connectApplication } from './application-settings.js';
+import { PreferenceStore } from './preferences.js';
+import type { McpUiDocument } from '../mcp-ui.js';
+import type { BrowserJob } from '../protocol.js';
+
+interface DesktopTest {
+  live: boolean;
+  run(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string, live: boolean,
+    restart: () => Promise<void>): Promise<void>;
+}
+
+const page = resolve(__dirname, 'renderer/index.html');
+const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME, 'harness-desktop');
+let workspace: string;
+let testing = false;
+let win: BrowserWindow;
+let host: ChildProcess | undefined;
+let terminal: ReturnType<typeof connectTerminal> | undefined;
+const side = new SideChat();
+let jobs: ReturnType<typeof browserJobs>;
+let ui: ReturnType<typeof connectMcpUi> | undefined;
+let uiOwner: string | undefined;
+let closing = false;
+let switching = false;
+let models: ModelProfile;
+let extensions: ExtensionStore;
+let preferences: PreferenceStore;
+let editor: ReturnType<typeof createDrawioHost> | undefined;
+
+function withBrand(state: SessionView): Snapshot {
+  return { productName: PRODUCT_NAME, ...state };
+}
+
+function offline(): Snapshot {
+  return withBrand({ sessionId: '', status: Status.Error, messages: [] });
+}
+
+const pendingExports = new Set<{ sessionId: string; targetId: string; title?: string }>();
+
+function forward(state: Snapshot) {
+  // Switching away and back cannot revive an export waiting on a dialog or file lock.
+  for (const job of pendingExports) {
+    const target = state.sessions?.find(row => row.id === job.targetId);
+    if (state.sessionId !== job.sessionId || state.runId || state.status === Status.Starting ||
+        !target || (job.title !== undefined && target.title !== job.title)) pendingExports.delete(job);
+  }
+  if (uiOwner && state.sessionId !== uiOwner) {
+    ui?.close();
+    uiOwner = undefined;
+  }
+  terminal?.sync(state.sessionId);
+  side.sync(state.sessionId);
+  if (win && !win.isDestroyed()) win.webContents.send(Channel.Update, state);
+}
+
+let sequence = 0;
+function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'>> {
+  const requestId = ++sequence;
+  return new Promise((accept, reject) => {
+    function finish(reply?: Reply) {
+      child.off('close', exited);
+      child.off('message', receive);
+      if (reply?.accepted && (child === host || side.owns(child))) accept({
+        ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document, appResult: reply.appResult,
+      });
+      else reject(new Error('Host did not accept this request'));
+    }
+    function receive(message: Reply | SessionView) {
+      if ('requestId' in message && message.requestId === requestId) finish(message);
+    }
+    const exited = () => finish();
+    child.once('close', exited);
+    child.on('message', receive);
+    child.send({ ...command, requestId }, error => { if (error) finish(); });
+  });
+}
+
+function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, profile: string, temporary: boolean) {
+  mkdirSync(profile, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...selected.env, DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
+    HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
+  if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0' });
+  for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return fork(resolve(__dirname, 'host.mjs'), [], {
+    execPath: app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE,
+    execArgv: [], cwd: profile, env, windowsHide: true,
+    stdio: ['ignore', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
+  });
+}
+
+function launch() {
+  if (closing || host) return;
+  const selected = models.launch(workspace);
+  if (!selected) return;
+  const child = spawnHost(selected, selected.directory, false);
+  host = child;
+  let started = false;
+  // A local module can hang even its own event loop. Keep the settings UI available for removal.
+  const startup = setTimeout(() => {
+    if (host === child && !started) child.kill();
+  }, 25000);
+  child.on('message', (state: SessionView | Reply | BrowserJob) => {
+    if (host !== child || 'requestId' in state) return;
+    if ('browserJob' in state) {
+      if (selected.env.HARNESS_BROWSER === '1') void jobs.handle(child, state);
+      return;
+    }
+    jobs.sync(child, state);
+    clearTimeout(startup);
+    if (state.status === Status.Ready) started = true;
+    forward(withBrand(state));
+  });
+  child.once('error', () => {
+    if (host === child) forward(offline());
+  });
+  child.once('close', () => {
+    clearTimeout(startup);
+    if (host !== child) return;
+    jobs.sync();
+    terminal?.close();
+    void side.close();
+    host = undefined;
+    forward(offline());
+    if (started && !closing) launch();
+  });
+}
+
+async function shutdown() {
+  ui?.close();
+  uiOwner = undefined;
+  jobs?.sync();
+  terminal?.close();
+  await side.close();
+  const child = host;
+  if (!child) return;
+  host = undefined;
+  const done = new Promise<void>(accept => child.once('close', () => accept()));
+  const timer = setTimeout(() => child.kill(), 5000);
+  try {
+    if (child.connected) child.send({ type: 'close' }, () => {});
+    await done;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function listen(channel: string, handler: (input: unknown, sessionId: unknown) => unknown) {
+  ipcMain.handle(channel, (event, value: unknown, sessionId: unknown) => {
+    if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
+      event.senderFrame.url !== pathToFileURL(page).href) throw new Error('Invalid caller');
+    return handler(value, sessionId);
+  });
+}
+
+function connectRenderer() {
+  connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
+  listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
+  listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
+  listen(Channel.ModelProbe, input => models.probe(input));
+  jobs = browserJobs(connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit()));
+  const confirm = appPermission(win, listen);
+  ui = connectMcpUi(win, listen, {
+    language: () => preferences.language(),
+    async load({ sessionId, appId, tool }) {
+      if (closing || switching || !host?.connected) throw new Error('No app host');
+      uiOwner = sessionId;
+      const result = await request(host, { type: 'appView', sessionId, appId, tool });
+      return result.appResult as McpUiDocument;
+    },
+    async call({ sessionId, appId, tool }, server, name, args, signal) {
+      const child = host;
+      const entry = extensions.list().find(item => item.id === appId && item.enabled && item.kind === 'mcp');
+      if (!child?.connected || !entry || closing || switching || uiOwner !== sessionId ||
+          !await confirm(server, name, args, signal) || signal.aborted ||
+          closing || switching || child !== host || uiOwner !== sessionId) throw new Error('App call declined');
+      return (await request(child, { type: 'appCall', sessionId, appId, tool, name, args })).appResult;
+    },
+  });
+  const files = connectFiles(win, listen, () => models.info().workspace);
+  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.info().workspace : undefined);
+  win.webContents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) void side.close();
+  });
+  win.webContents.on('render-process-gone', () => { void side.close(); });
+  listen(Channel.Side, async payload => {
+    const { id, action, value } = (payload ?? {}) as Record<string, unknown>;
+    if (typeof id !== 'string' || !id || id.length > 100) return false;
+    if (action === 'close') return side.dismiss(id);
+    if (closing || switching || !host?.connected) return false;
+    if (action === 'open') {
+      const selected = models.launch(workspace);
+      if (!selected) return false;
+      return side.open(id, workspace, path => spawnHost(selected, path, true), state => {
+        if (!win.isDestroyed()) win.webContents.send(Channel.SideUpdate, id, withBrand(state));
+      });
+    }
+    if (typeof value !== 'string' || !value.trim() || (action !== 'send' && action !== 'stop')) return false;
+    return side.dispatch(id, action, value, request);
+  });
+  const attachments = new Attachments();
+  win.webContents.on('did-finish-load', () => attachments.clear());
+  const owner = (id: string) => models.partition() + ':' + id;
+  listen(Channel.Groups, async (value, id) => {
+    const directory = models.launch(workspace)?.directory;
+    if (!directory || switching || !host?.connected || typeof id !== 'string' || !id) throw new Error('Inactive session');
+    const state = await request(host, { type: 'read' });
+    if (state.sessionId !== id) throw new Error('Inactive session');
+    const ids = new Set([...(state.sessions ?? []), ...(state.deletedSessions ?? [])].map(row => row.id));
+    return sessionGroups(directory, value, ids);
+  });
+  listen(Channel.Read, () => host?.connected ? request(host, { type: 'read' }) : offline());
+  listen(Channel.Attach, async sessionId => {
+    if (switching || !host?.connected || typeof sessionId !== 'string') throw new Error('Not connected');
+    const active = await request(host, { type: 'read' });
+    if (active.status !== Status.Ready || active.sessionId !== sessionId || switching) throw new Error('Not ready');
+    return attachments.pick(win, owner(sessionId), testing ? resolve(workspace, 'attachments') : undefined);
+  });
+  listen(Channel.Detach, token => {
+    if (typeof token !== 'string') throw new Error('Invalid attachment');
+    attachments.discard(token);
+  });
+  listen(Channel.Preview, async payload => {
+    const { sessionId, messageId, index } = (payload ?? {}) as Extract<Command, { type: 'preview' }>;
+    if (switching || !host?.connected || typeof sessionId !== 'string' || typeof messageId !== 'string' ||
+        !Number.isSafeInteger(index) || index < 0) throw new Error('Invalid preview');
+    const result = await request(host, { type: 'preview', sessionId, messageId, index });
+    if (!result.preview) throw new Error('Preview unavailable');
+    return result.preview;
+  });
+  listen(Channel.Send, async (value, sessionId) => {
+    const { text, tokens } = (value ?? {}) as { text: string; tokens: string[] };
+    if (switching || !host?.connected || typeof text !== 'string' ||
+        typeof sessionId !== 'string') throw new Error('Cannot send input');
+    const uploads = attachments.resolve(owner(sessionId), tokens);
+    if (!uploads || (!text.trim() && !uploads.length)) return false;
+    await request(host, { type: 'send', text: text.trim(), sessionId, uploads });
+    for (const token of tokens) attachments.discard(token);
+    return true;
+  });
+  listen(Channel.Stop, async runId => {
+    if (host?.connected && typeof runId === 'string') await request(host, { type: 'stop', runId });
+  });
+  listen(Channel.New, async (_value, sessionId) => {
+    if (switching || closing) throw new Error('Changing model');
+    if (!host) launch();
+    else if (host.connected && typeof sessionId === 'string') await request(host, { type: 'new', sessionId });
+  });
+  listen(Channel.Select, async (targetId, sessionId) => {
+    if (switching || !host?.connected || typeof targetId !== 'string' || typeof sessionId !== 'string')
+      throw new Error('Cannot switch sessions');
+    await request(host, { type: 'select', sessionId, targetId });
+  });
+  listen(Channel.Search, async payload => {
+    const { sessionId, query } = (payload ?? {}) as Extract<Command, { type: 'search' }>;
+    if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof query !== 'string')
+      throw new Error('Invalid search');
+    const result = await request(host, { type: 'search', sessionId, query });
+    return result.matches ?? [];
+  });
+  listen(Channel.Export, async payload => {
+    const { sessionId, targetId } = (payload ?? {}) as Extract<Command, { type: 'export' }>;
+    if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string')
+      throw new Error('Invalid export');
+    const current = host;
+    const job = { sessionId, targetId, title: undefined as string | undefined };
+    pendingExports.add(job);
+    try {
+      const { document, sessions } = await request(current, { type: 'export', sessionId, targetId, language: preferences.language() });
+      const target = sessions?.find(row => row.id === targetId);
+      if (!document || !target) throw new Error('No conversation to export');
+      job.title = target.title;
+      return await saveConversation(win, document, () => pendingExports.has(job) && current === host &&
+        current.connected && !switching && !closing && !win.isDestroyed());
+    } finally {
+      pendingExports.delete(job);
+    }
+  });
+  listen(Channel.Manage, async payload => {
+    const { sessionId, targetId, action } = (payload ?? {}) as Extract<Command, { type: 'manage' }>;
+    if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
+        !action || !(action.type === 'delete' || action.type === 'restore' || action.type === 'duplicate' ||
+          (action.type === 'pin' && typeof action.pinned === 'boolean') ||
+          (action.type === 'rename' && typeof action.title === 'string' && action.title.trim() && action.title.length <= 120)))
+      throw new Error('Invalid session action');
+    await request(host, { type: 'manage', sessionId, targetId, action, language: preferences.language() });
+  });
+  listen(Channel.Answer, async payload => {
+    const { runId, questionId, answers } = (payload ?? {}) as { runId: string; questionId: string; answers: AnswerItem[] };
+    if (!host?.connected || typeof runId !== 'string' || typeof questionId !== 'string' ||
+        !Array.isArray(answers) || !answers.every(answer => typeof answer?.id === 'string' &&
+          (answer.skipped === undefined || typeof answer.skipped === 'boolean') &&
+          Array.isArray(answer.selected) && answer.selected.every(item => typeof item === 'string') &&
+          (answer.custom === undefined || typeof answer.custom === 'string'))) throw new Error('Invalid answer');
+    return request(host, { type: 'answer', runId, questionId, answers }).then(() => true, () => false);
+  });
+  listen(Channel.ModelInfo, () => models.info());
+  listen(Channel.Extensions, () => extensions.list());
+  listen(Channel.Install, async change => {
+    await reconfigure(() => extensions.change(win, change));
+    return extensions.list();
+  });
+  listen(Channel.Approve, async payload => {
+    const { runId, id, allow } = (payload ?? {}) as { runId: string; id: string; allow: boolean };
+    if (!host?.connected || typeof runId !== 'string' || typeof id !== 'string' || typeof allow !== 'boolean')
+      throw new Error('Invalid decision');
+    jobs.decide(runId, id, allow);
+    return request(host, { type: 'approve', runId, id, allow }).then(() => true, () => false);
+  });
+  listen(Channel.Configure, input => reconfigure(() => models.save(input as ModelChange)));
+  connectWorktrees(win, listen, workspace, testing, {
+    workspace: () => models.info().workspace, language: () => preferences.language(),
+    reconfigure, select: selectFolder,
+  });
+  listen(Channel.Workspace, enabled => reconfigure(async () => {
+    if (typeof enabled !== 'boolean' || !models.info().model) throw new Error('Invalid workspace selection');
+    let folder: string | undefined;
+    if (enabled) {
+      const selected = testing ? resolve(workspace, 'workspace') :
+        (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0];
+      if (!selected || closing) return false;
+      folder = realpathSync.native(selected);
+      if (!statSync(folder).isDirectory()) throw new Error('Invalid directory');
+    }
+    return selectFolder(folder);
+  }));
+  function selectFolder(folder?: string) {
+    if (closing || folder === models.info().workspace) return false;
+    models.selectFolder(folder);
+    return true;
+  }
+  async function reconfigure(change: () => boolean | Promise<boolean>) {
+    if (switching || closing) throw new Error('Cannot configure the model');
+    switching = true;
+    try {
+      if (host?.connected) {
+        const active = await request(host, { type: 'read' });
+        if (active.runId || active.status === Status.Starting) throw new Error('Busy');
+      }
+      if (!await change()) return models.info();
+      await shutdown();
+      await files.sync();
+      if (closing) throw new Error('Closing');
+      forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
+      launch();
+      return models.info();
+    } finally {
+      switching = false;
+    }
+  }
+  const drawing = () => {
+    if (!models.info().drawEnabled || !editor) throw new Error('Drawing is disabled');
+    return editor;
+  };
+  listen(Channel.DrawURL, () => drawing().url());
+  listen(Channel.DrawOpen, () => drawing().open());
+  listen(Channel.DrawSave, input => drawing().save(input));
+}
+
+async function quit(code: number) {
+  if (closing) return;
+  closing = true;
+  editor?.close();
+  try {
+    await Promise.all([shutdown(), preferences?.close(), flushFileWrites()]);
+  } finally {
+    app.exit(code);
+  }
+}
+
+app.on('before-quit', event => {
+  event.preventDefault();
+  if (win && !win.isDestroyed()) win.close();
+  else void quit(0);
+});
+app.on('window-all-closed', () => void quit(0));
+
+
+async function start(test?: DesktopTest) {
+  testing = !!test;
+  const config: NodeJS.ProcessEnv = {};
+  for (const key of ['HARNESS_BASE_URL', 'HARNESS_MODEL', 'HARNESS_API_KEY']) {
+    if (!test && process.env[key] !== undefined) config[key] = process.env[key];
+    delete process.env[key];
+  }
+  const evidence = resolve(__dirname, '../build/tests');
+  if (test) mkdirSync(evidence, { recursive: true });
+  workspace = test ? mkdtempSync(resolve(evidence, '验收 profile-')) : appRoot;
+  const data = resolve(workspace, 'desktop');
+  mkdirSync(data, { recursive: true });
+  app.setPath('userData', data);
+  app.setPath('sessionData', data);
+  app.commandLine.appendSwitch('disable-background-networking');
+  if (!app.requestSingleInstanceLock()) return app.exit(0);
+  app.on('second-instance', () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+  await app.whenReady();
+  preferences = new PreferenceStore(workspace, testing);
+  extensions = new ExtensionStore(workspace, testing, () => preferences.language());
+  try {
+    models = new ModelProfile(test?.live ? appRoot : workspace, config);
+  } catch {
+    if (test || Object.keys(config).length) throw new Error('Invalid model configuration');
+    const file = resolve(workspace, 'model.json');
+    await replaceFile(file, file + '.' + Date.now() + '.bak');
+    models = new ModelProfile(workspace, {});
+  }
+  if (test?.live && (!models.info().model || !isLoopback(models.info().baseURL)))
+    throw new Error('Live tests require a configured local model');
+  win = new BrowserWindow({
+    icon: resolve(__dirname, '../resources/icons/logo.png'),
+    title: PRODUCT_NAME, width: 1440, height: 900, minWidth: 900, minHeight: 520,
+    show: false, autoHideMenuBar: true,
+    webPreferences: {
+      backgroundThrottling: !testing,
+      preload: resolve(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-prevent-unload', event => {
+    const zh = preferences.language() === 'zh';
+    const result = dialog.showMessageBoxSync(win, {
+      type: 'warning', title: PRODUCT_NAME,
+      message: zh ? '当前图表尚未保存，确定放弃更改并关闭吗？' : 'Discard unsaved diagram changes and close?',
+      buttons: zh ? ['继续编辑', '放弃更改'] : ['Keep editing', 'Discard changes'],
+      defaultId: 0, cancelId: 0,
+    });
+    if (result === 1) event.preventDefault();
+  });
+  if (test) {
+    win.webContents.on('console-message', details => {
+      if (details.level === 'error') console.error('[Desktop] ' + JSON.stringify(details.message.slice(0, 240)));
+    });
+  }
+  win.webContents.on('will-navigate', event => event.preventDefault());
+  connectSpeech(win.webContents, pathToFileURL(page).href, workspace, listen);
+  editor = createDrawioHost(win, workspace, testing);
+  connectRenderer();
+  launch();
+  await win.loadFile(page);
+  if (!test) {
+    win.show();
+    return;
+  }
+  const capture = async (name: string) => {
+    await win.webContents.executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    writeFileSync(resolve(evidence, name), (await win.webContents.capturePage()).toPNG());
+  };
+  await test.run(win, capture, workspace, test.live, async () => {
+    await shutdown();
+    launch();
+  });
+  await quit(0);
+}
+
+export function runDesktop(test?: DesktopTest) {
+  void start(test).catch(error => {
+    if (test) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
+    else dialog.showErrorBox(PRODUCT_NAME, app.isReady() && app.getLocale().startsWith('zh')
+      ? '启动失败，请检查模型配置和安装文件。'
+      : 'Unable to start. Check the model configuration and application files.');
+    void quit(1);
+  });
+}

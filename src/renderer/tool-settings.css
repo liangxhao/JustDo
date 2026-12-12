@@ -1,0 +1,13 @@
+.tool-settings .settings-row > button { white-space: nowrap; }
+.tool-settings input[type=search] { flex: 0 0 max(35%, 145px); }
+.tool-settings .tool-settings-buttons { display: flex; flex: none; align-items: center; gap: 5px; }
+.tool-settings .tool-settings-buttons button { min-height: 30px; padding: 5px; }
+.tool-settings-buttons svg { width: 16px; height: 16px; }
+.tool-settings-buttons kbd { display: block; min-width: 94px; padding-inline: 3px; font: inherit; }
+.tool-settings button[aria-pressed=true], .tool-settings button:hover:enabled {
+  color: var(--primary); border-color: var(--primary); background: var(--primary-muted);
+}
+.tool-settings .history-pin[aria-pressed=true] svg { fill: currentColor; }
+.tool-settings .history-remove:hover:enabled { color: var(--destructive); border-color: var(--destructive); }
+.tool-settings .extension-manager { margin: 0; padding: 0 0 16px; }
+.tool-settings .extension-manager form label { display: block; }

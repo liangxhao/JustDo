@@ -1,0 +1,47 @@
+.app-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+.app-metrics > div {
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--background);
+}
+.app-metrics strong, #usage-total {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  margin-top: 4px;
+}
+#usage-total { color: var(--primary); font-size: 24px; }
+.app-token-bar { display: flex; margin-top: 12px; overflow: hidden; height: 9px; border-radius: 8px; }
+.app-token-legend { display: grid; margin: 12px 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; }
+.app-token-legend span { display: flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: 12px; }
+.app-token-legend i { width: 8px; height: 8px; border-radius: 4px; flex: none; }
+.app-token-legend b { font-weight: 500; margin-left: auto; color: var(--foreground); }
+#application-directory { overflow-wrap: anywhere; user-select: text; }
+#storage-refresh, #storage-open, #storage-export, #copy-build, .app-deleted button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex: none;
+}
+:is(#storage-refresh, #storage-open, #copy-build) svg { width: 16px; height: 16px; }
+#storage-conversations { width: 100%; margin: 6px 0; text-overflow: ellipsis; }
+.app-deleted, .app-help details { padding-block: 12px; border-top: 1px solid var(--border); }
+.settings-card:has(.app-token-legend, #usage-unreported, #application-directory, .app-deleted) > p:last-child { margin-bottom: 14px; }
+.app-deleted { margin-top: 8px; }
+.app-deleted summary, .app-help summary { cursor: pointer; font-weight: 500; }
+.app-deleted .settings-row > div { min-width: 0; overflow-wrap: anywhere; }
+.settings-card .app-build { display: grid; grid-template-columns: auto auto; column-gap: 13px; align-items: center; }
+.app-build img { grid-row: span 2; width: 48px; height: 48px; object-fit: contain; }
+.settings-card .app-build strong { font-size: 18px; }
+.settings-card .app-build p { margin: 0; }
+#app-version { user-select: text; font-variant-numeric: tabular-nums; }
