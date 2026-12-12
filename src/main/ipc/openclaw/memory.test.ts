@@ -1,6 +1,3 @@
-import { EventEmitter } from 'node:events';
-
-import { spawn } from 'child_process';
 import { ipcMain } from 'electron';
 import fs from 'fs';
 import os from 'os';
@@ -8,25 +5,15 @@ import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MemoryIndexHealth, MemoryIpc } from '../../../shared/openclaw/memory';
+import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import {
-  OpenClawCliNetworkMode,
-  type OpenClawEngineManager,
-} from '../../openclaw/runtime/openclawEngineManager';
-import {
-  buildMemoryCliEnvironment,
-  buildMemoryRebuildCliEnvironment,
   normalizeMemoryIndexStatus,
-  normalizeSearchHits,
   registerOpenClawMemoryHandlers,
   resolveMemoryWorkspace,
   scanMemoryDocuments,
 } from './memory';
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
-vi.mock('child_process', async importOriginal => ({
-  ...(await importOriginal<typeof import('child_process')>()),
-  spawn: vi.fn(),
-}));
 
 const temporaryDirectories: string[] = [];
 
@@ -45,7 +32,7 @@ afterEach(() => {
 });
 
 describe('scanMemoryDocuments', () => {
-  it('groups profile, long-term, daily, and dreaming Markdown without including unrelated files', () => {
+  it('groups profile, long-term, daily, and dreaming Markdown without including unrelated files', async () => {
     const workspace = createTemporaryDirectory();
     fs.mkdirSync(path.join(workspace, 'memory', 'dreaming', 'deep'), { recursive: true });
     fs.writeFileSync(path.join(workspace, 'MEMORY.md'), '# Durable facts\n\n- Prefer TypeScript.');
@@ -55,7 +42,7 @@ describe('scanMemoryDocuments', () => {
     );
     fs.writeFileSync(
       path.join(workspace, 'memory', '2026-07-19-project.md'),
-      '# Project update\n\nThe release is ready.',
+      '# ***\r\n# **Project update**\r\n\r\nThe release is ready.',
     );
     fs.writeFileSync(
       path.join(workspace, 'memory', 'dreaming', 'deep', '2026-07-19.md'),
@@ -63,8 +50,9 @@ describe('scanMemoryDocuments', () => {
     );
     fs.writeFileSync(path.join(workspace, 'notes.md'), '# Not memory');
 
-    const documents = scanMemoryDocuments(workspace);
+    const documents = await scanMemoryDocuments(workspace);
 
+    expect(documents).toHaveLength(4);
     expect(documents.map(document => [document.relativePath, document.kind])).toEqual(
       expect.arrayContaining([
         ['USER.md', 'profile'],
@@ -109,95 +97,13 @@ describe('resolveMemoryWorkspace', () => {
   });
 });
 
-describe('buildMemoryCliEnvironment', () => {
-  it('routes memory embedding commands through the outbound header proxy environment', async () => {
-    const cli = {
-      env: { JUSTDO_ELECTRON_PATH: process.execPath,},
-      runtimeRoot: 'runtime',
-      openclawEntry: 'openclaw.mjs',
-      port: 1234,
-      token: 'token',
-    };
-    const buildCliEnvironment = vi.fn().mockResolvedValue(cli);
-    const manager = { buildCliEnvironment } as unknown as OpenClawEngineManager;
-
-    await expect(buildMemoryCliEnvironment(manager)).resolves.toBe(cli);
-    expect(buildCliEnvironment).toHaveBeenCalledWith({
-      networkMode: OpenClawCliNetworkMode.OutboundProxy,
-    });
-  });
-
-  it('uses the normal proxied CLI environment for native forced rebuilds', async () => {
-    const cli = {
-      env: { JUSTDO_ELECTRON_PATH: process.execPath, EXISTING_VALUE: 'kept' },
-      runtimeRoot: 'runtime',
-      openclawEntry: 'openclaw.mjs',
-      port: 1234,
-      token: 'token',
-    };
-    const buildCliEnvironment = vi.fn().mockResolvedValue(cli);
-    const manager = { buildCliEnvironment } as unknown as OpenClawEngineManager;
-
-    await expect(buildMemoryRebuildCliEnvironment(manager)).resolves.toBe(cli);
-    expect(cli.env).toEqual({ JUSTDO_ELECTRON_PATH: process.execPath, EXISTING_VALUE: 'kept' });
-    expect(buildCliEnvironment).toHaveBeenCalledWith({
-      networkMode: OpenClawCliNetworkMode.OutboundProxy,
-    });
-  });
-});
-
-describe('normalizeMemoryIndexStatus', () => {
-  it('normalizes the JSON output from openclaw memory status', () => {
-    expect(
-      normalizeMemoryIndexStatus([
-        {
-          agentId: 'main',
-          status: {
-            backend: 'builtin',
-            files: 3,
-            chunks: 7,
-            dirty: false,
-            provider: 'builtin_models',
-            model: 'embedding-model',
-            fts: { enabled: true, available: true },
-            vector: { enabled: true, dims: 1024 },
-            custom: { searchMode: 'hybrid' },
-          },
-        },
-      ]),
-    ).toEqual({
-      available: true,
-      chunks: 7,
-      dirty: false,
-      health: MemoryIndexHealth.Unknown,
-    });
-  });
-});
-
-describe('normalizeSearchHits', () => {
-  it('keeps canonical memory files and excludes paths outside the workspace', () => {
-    const workspace = path.join(createTemporaryDirectory(), 'workspace');
-    const results = normalizeSearchHits(
-      {
-        results: [
-          { path: 'memory/2026-07-19.md', snippet: 'inside', score: 0.8 },
-          { path: '../private.md', snippet: 'outside', score: 0.9 },
-          { path: 'notes.md', snippet: 'not memory', score: 0.7 },
-        ],
-      },
-      workspace,
-    );
-
-    expect(results).toEqual([
-      expect.objectContaining({ path: 'memory/2026-07-19.md', snippet: 'inside' }),
-    ]);
-  });
-});
-
-const nativeStatus = (overrides: Record<string, unknown> = {}) => [
-  {
-    agentId: 'main',
-    status: {
+const nativeStatus = (overrides: Record<string, unknown> = {}, agentId = 'main') => ({
+  version: 2,
+  agentId,
+  providerId: 'memory-core',
+  status: 'ready',
+  details: {
+    legacy: {
       backend: 'builtin',
       provider: 'runtime-services',
       chunks: 7,
@@ -207,64 +113,83 @@ const nativeStatus = (overrides: Record<string, unknown> = {}) => [
       ...overrides,
     },
   },
-];
+});
+
+const nativeSearch = (hits: unknown[] = [], agentId = 'main', providerId = 'memory-core') => ({
+  version: 2,
+  agentId,
+  providerId,
+  hits,
+});
+
+const nativeHit = (
+  id: string,
+  excerpt: string,
+  source = 'memory',
+  providerId = 'memory-core',
+) => ({
+  reference: { providerId, id, fragment: 'L1-L2' },
+  excerpt,
+  source,
+  score: 0.8,
+  citations: [{ label: id, startLine: 1, endLine: 2 }],
+});
 
 describe('memory health diagnostics', () => {
   it('distinguishes semantic readiness, keyword-only recall, stale identity and unprobed vectors', () => {
-    expect(normalizeMemoryIndexStatus(nativeStatus()).health).toBe(MemoryIndexHealth.Ready);
+    expect(normalizeMemoryIndexStatus(nativeStatus(), 'main')).toMatchObject({
+      health: MemoryIndexHealth.Ready,
+      chunks: 7,
+    });
     expect(
       normalizeMemoryIndexStatus(
-        nativeStatus({
-          provider: 'none',
-          vector: { enabled: true, semanticAvailable: false },
-          custom: { searchMode: 'fts-only' },
-        }),
+        nativeStatus({ provider: 'none', vector: { enabled: false } }),
+        'main',
       ).health,
     ).toBe(MemoryIndexHealth.KeywordOnly);
     expect(
       normalizeMemoryIndexStatus(
-        nativeStatus({
-          custom: {
-            indexIdentity: {
-              status: 'mismatched',
-              reason: 'model changed',
-            },
-          },
-        }),
+        nativeStatus({ custom: { indexIdentity: { status: 'mismatched', reason: 'model changed' } } }),
+        'main',
       ),
     ).toMatchObject({ health: MemoryIndexHealth.Stale, warning: 'model changed' });
     expect(
-      normalizeMemoryIndexStatus(nativeStatus({ lastSyncError: 'sync failed' })),
+      normalizeMemoryIndexStatus(nativeStatus({ lastSyncError: 'sync failed' }), 'main'),
     ).toMatchObject({ health: MemoryIndexHealth.Stale, warning: 'sync failed' });
-    expect(normalizeMemoryIndexStatus(nativeStatus({ vector: { available: true } })).health).toBe(
-      MemoryIndexHealth.Unknown,
-    );
-    for (const malformed of [{}, [], [{ agentId: 'other', status: nativeStatus()[0].status }]]) {
-      expect(normalizeMemoryIndexStatus(malformed).available).toBe(false);
-    }
+    expect(
+      normalizeMemoryIndexStatus(nativeStatus({ vector: { available: true } }), 'main').health,
+    ).toBe(MemoryIndexHealth.Unknown);
   });
 
-  it('keeps authorized session and extra-path snippets without granting file preview access', () => {
-    const root = createTemporaryDirectory();
-    fs.mkdirSync(path.join(root, 'memory'));
-    fs.writeFileSync(path.join(root, 'memory', 'daily.md'), 'fact');
-    const hits = normalizeSearchHits(
-      {
-        results: [
-          { path: 'memory/daily.md', source: 'memory', snippet: 'fact' },
-          { path: '../extra/notes.md', source: 'memory', snippet: 'extra' },
-          { path: 'sessions/example.jsonl', source: 'sessions', snippet: 'session' },
-        ],
-      },
-      root,
+  it('distinguishes stored vectors from an incomplete index and honors native degradation', () => {
+    const vector = { enabled: true, index: { state: 'complete' } };
+    const custom = { indexIdentity: { status: 'valid' } };
+    expect(normalizeMemoryIndexStatus(nativeStatus({ vector, custom }), 'main').health).toBe(
+      MemoryIndexHealth.Indexed,
     );
-    expect(hits.map(hit => [hit.source, hit.previewable])).toEqual([
-      ['memory', true],
-      ['memory', false],
-      ['sessions', false],
-    ]);
+    expect(
+      normalizeMemoryIndexStatus(
+        nativeStatus({ vector: { ...vector, index: { state: 'incomplete' } }, custom }),
+        'main',
+      ).health,
+    ).toBe(MemoryIndexHealth.Unknown);
+    expect(
+      normalizeMemoryIndexStatus(
+        {
+          ...nativeStatus({ vector: { semanticAvailable: true, loadError: 'Vector warning' } }),
+          status: 'degraded',
+          message: 'Indexing is pending',
+        },
+        'main',
+      ),
+    ).toMatchObject({
+      health: MemoryIndexHealth.Degraded,
+      warning: 'Indexing is pending\nVector warning',
+    });
   });
+});
 
+describe('resolveMemoryWorkspace native fallback', () => {
   it('delegates implicit, home and relative workspace resolution to the native owner', async () => {
     const root = createTemporaryDirectory();
     const configPath = path.join(root, 'config.json');
@@ -296,8 +221,9 @@ describe('memory health diagnostics', () => {
 });
 
 function registerHandlers(
-  gateway = vi.fn().mockResolvedValue({ results: [] }),
+  gateway = vi.fn().mockResolvedValue(nativeSearch()),
   setup?: (root: string) => void,
+  connectedGateway: typeof gateway | null = gateway,
 ) {
   const root = createTemporaryDirectory();
   const configPath = path.join(root, 'config.json');
@@ -308,10 +234,10 @@ function registerHandlers(
   setup?.(root);
   registerOpenClawMemoryHandlers({
     isAgentAvailable: id => id === 'main' || id === 'research',
+    getConnectedGatewayClient: () => (connectedGateway ? { request: connectedGateway } : null),
     getManager: () =>
       ({
         getConfigPath: () => configPath,
-        buildCliEnvironment: vi.fn().mockResolvedValue({ env: { JUSTDO_ELECTRON_PATH: process.execPath,}, openclawEntry: 'fixture.mjs' }),
       }) as unknown as OpenClawEngineManager,
     requestGateway: gateway,
   });
@@ -322,85 +248,135 @@ function registerHandlers(
   };
 }
 
-function mockCommand(stdout: string, stderr = '', code = 0) {
-  vi.mocked(spawn).mockImplementationOnce(() => {
-    const child = Object.assign(new EventEmitter(), {
-      stdout: new EventEmitter(),
-      stderr: new EventEmitter(),
-    });
-    queueMicrotask(() => {
-      child.stdout.emit('data', stdout);
-      child.stderr.emit('data', stderr);
-      child.emit('close', code);
-    });
-    return child as ReturnType<typeof spawn>;
-  });
-}
+describe('memory Gateway IPC', () => {
+  it('reads online status for the selected assistant without resolving a workspace', async () => {
+    const gateway = vi.fn().mockResolvedValue(nativeStatus({}, 'research'));
+    const get = registerHandlers(gateway);
 
-describe('memory IPC regression cases', () => {
-  it('preserves stale search diagnostics and executable guidance while redacting credentials', async () => {
-    const get = registerHandlers(
-      vi.fn().mockResolvedValue({
-        results: [],
-        stale: true,
-        searchMode: 'fts-only',
-        warning: 'sync failed token=secret-value',
-        action: 'Run openclaw memory status --index --agent main',
-      }),
-    );
+    expect(await get(MemoryIpc.GetIndexStatus)({} as never, 'research')).toMatchObject({
+      success: true,
+      index: { health: MemoryIndexHealth.Ready, chunks: 7 },
+    });
+    expect(gateway).toHaveBeenCalledExactlyOnceWith('memory.status', { agentId: 'research' });
+  });
+
+  it('keeps local memory files available without starting a disconnected Gateway for status', async () => {
+    const requestGateway = vi.fn();
+    const get = registerHandlers(requestGateway, root => {
+      fs.writeFileSync(path.join(root, 'MEMORY.md'), 'local memory');
+    }, null);
+
+    expect(await get(MemoryIpc.GetOverview)({} as never)).toMatchObject({
+      success: true,
+      overview: { documents: [{ relativePath: 'MEMORY.md' }] },
+    });
+    expect(await get(MemoryIpc.GetIndexStatus)({} as never)).toMatchObject({ success: false });
+    expect(await get(MemoryIpc.GetDocument)({} as never, 'MEMORY.md')).toMatchObject({
+      success: true,
+      document: { content: 'local memory' },
+    });
+    expect(requestGateway).not.toHaveBeenCalled();
+  });
+
+  it('reports provider health without inventing index metrics', async () => {
+    const gateway = vi.fn().mockResolvedValue({
+      version: 2,
+      agentId: 'main',
+      providerId: 'provider-fixture',
+      status: 'degraded',
+      message: 'Pending sync token=secret-value',
+    });
+    const get = registerHandlers(gateway);
+
+    expect(await get(MemoryIpc.GetIndexStatus)({} as never)).toEqual({
+      success: true,
+      index: {
+        available: true,
+        dirty: false,
+        health: MemoryIndexHealth.Degraded,
+        providerId: 'provider-fixture',
+        warning: 'Pending sync token=***',
+      },
+    });
+  });
+
+  it('distinguishes Gateway errors, wrong assistant status, and invalid search envelopes from empty results', async () => {
+    const gateway = vi.fn()
+      .mockRejectedValueOnce(new Error('Unavailable token=secret-value'))
+      .mockResolvedValueOnce(nativeStatus({}, 'research'))
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce(nativeSearch([nativeHit('MEMORY.md', 'mismatched', 'memory', 'other')]));
+    const get = registerHandlers(gateway);
+
+    expect(await get(MemoryIpc.GetIndexStatus)({} as never)).toMatchObject({
+      success: false,
+      error: 'Unavailable token=***',
+    });
+    expect(await get(MemoryIpc.GetIndexStatus)({} as never)).toMatchObject({ success: false });
+    expect(await get(MemoryIpc.Search)({} as never, 'preference')).toMatchObject({ success: false });
+    expect(await get(MemoryIpc.Search)({} as never, 'preference')).toMatchObject({ success: false });
+  });
+
+  it('preserves partial coverage and previews only canonical workspace memory files', async () => {
+    const gateway = vi.fn().mockResolvedValue({
+      ...nativeSearch([
+        nativeHit('memory/daily.md', 'local fact'),
+        nativeHit('memory/daily.md', 'another local fact'),
+        nativeHit('../extra/notes.md', 'authorized extra-path snippet'),
+        nativeHit('memory/daily.md', 'authorized session snippet', 'sessions'),
+      ]),
+      coverage: 'partial',
+      warning: 'sync failed token=secret-value',
+    });
+    const get = registerHandlers(gateway, root => {
+      fs.mkdirSync(path.join(root, 'memory'));
+      fs.writeFileSync(path.join(root, 'memory', 'daily.md'), 'local fact');
+    });
+
     const result = await get(MemoryIpc.Search)({} as never, 'preference');
     expect(result).toMatchObject({
       success: true,
-      hits: [],
-      stale: true,
-      searchMode: 'fts-only',
+      coverage: 'partial',
       warning: 'sync failed token=***',
-      action: 'Run openclaw memory status --index --agent main',
+      hits: [
+        {
+          label: 'memory/daily.md', documentPath: 'memory/daily.md', source: 'memory',
+          startLine: 1, endLine: 2, score: 0.8, snippet: 'local fact',
+        },
+        { documentPath: 'memory/daily.md', source: 'memory', snippet: 'another local fact' },
+        { source: 'memory', snippet: 'authorized extra-path snippet' },
+        { source: 'sessions', snippet: 'authorized session snippet' },
+      ],
     });
+    expect(result.hits.slice(2).map((hit: {documentPath?: string}) => hit.documentPath)).toEqual([
+      undefined, undefined,
+    ]);
   });
 
-  it('does not claim a rebuild succeeded when memory was disabled', async () => {
-    const get = registerHandlers();
-    mockCommand('Memory search disabled.');
-    mockCommand('Memory search disabled.\n[]');
-    const result = await get(MemoryIpc.RebuildIndex)({} as never);
-    expect(result).toMatchObject({ success: false, index: { health: MemoryIndexHealth.Disabled } });
-  });
-
-  it('returns a warning when indexing succeeds but semantic recall is degraded', async () => {
-    const get = registerHandlers();
-    mockCommand('Indexed', 'Vector recall degraded.');
-    mockCommand(
-      JSON.stringify(nativeStatus({ provider: 'none', vector: { semanticAvailable: false } })),
+  it('displays opaque provider results without a file preview or fabricated score', async () => {
+    const providerId = 'provider-fixture';
+    const hit = nativeHit('MEMORY.md', 'record', 'knowledge', providerId);
+    const gateway = vi.fn().mockResolvedValue(
+      nativeSearch([{ ...hit, citations: [{ label: 'Project decision' }] }], 'main', providerId),
     );
-    const result = await get(MemoryIpc.RebuildIndex)({} as never);
-    expect(result).toMatchObject({
-      success: true,
-      warning: 'Vector recall degraded.',
-      index: { health: MemoryIndexHealth.KeywordOnly },
+    const get = registerHandlers(gateway, root => {
+      fs.writeFileSync(path.join(root, 'MEMORY.md'), 'local file');
     });
-  });
 
-  it('fails verification if the post-rebuild status cannot be read', async () => {
-    const get = registerHandlers();
-    mockCommand('Indexed');
-    mockCommand('invalid JSON');
-    expect(await get(MemoryIpc.RebuildIndex)({} as never)).toMatchObject({ success: false });
-  });
-
-  it('reports a verified rebuild without warnings for healthy semantic indexes', async () => {
-    const get = registerHandlers();
-    mockCommand('Indexed');
-    mockCommand(JSON.stringify(nativeStatus()));
-    const result = await get(MemoryIpc.RebuildIndex)({} as never);
-    expect(result).toMatchObject({ success: true, index: { health: MemoryIndexHealth.Ready } });
-    expect(result.warning).toBeUndefined();
+    expect(await get(MemoryIpc.Search)({} as never, 'decision')).toEqual({
+      success: true,
+      hits: [{ label: 'Project decision', snippet: 'record' }],
+    });
+    expect(gateway).toHaveBeenCalledTimes(1);
   });
 });
 
 it('rejects preview reads outside canonical workspace memory even after an authorized search hit', async () => {
+  const outside = createTemporaryDirectory();
+  fs.writeFileSync(path.join(outside, 'external.md'), 'private outside content');
   const get = registerHandlers(undefined, root => {
     fs.mkdirSync(path.join(root, 'memory'));
+    fs.symlinkSync(outside, path.join(root, 'memory', 'external'), 'junction');
     fs.writeFileSync(path.join(root, 'private.md'), 'private workspace content');
     fs.writeFileSync(path.join(root, 'memory', 'allowed.md'), 'allowed memory');
   });
@@ -409,6 +385,7 @@ it('rejects preview reads outside canonical workspace memory even after an autho
     'sessions/example.jsonl',
     'memory/../../private.md',
     'memory/../private.md',
+    'memory/external/external.md',
   ]) {
     expect(await get(MemoryIpc.GetDocument)({} as never, target)).toMatchObject({ success: false });
   }
@@ -418,57 +395,38 @@ it('rejects preview reads outside canonical workspace memory even after an autho
   });
 });
 
-it('returns failure when the indexing process itself fails', async () => {
-  const get = registerHandlers();
-  mockCommand('', 'index failed', 1);
-  expect(await get(MemoryIpc.RebuildIndex)({} as never)).toMatchObject({ success: false });
-  expect(spawn).toHaveBeenCalledTimes(1);
-});
-
-it('does not treat an unresolved index identity after rebuilding as success', async () => {
-  const get = registerHandlers();
-  mockCommand('Indexed');
-  mockCommand(
-    JSON.stringify(
-      nativeStatus({
-        custom: {
-          indexIdentity: {
-            status: 'mismatched',
-            reason: 'model changed',
-          },
-        },
-      }),
-    ),
-  );
-  expect(await get(MemoryIpc.RebuildIndex)({} as never)).toMatchObject({
-    success: false,
-    index: { health: MemoryIndexHealth.Stale },
+it('lists oversized memory files but keeps explicit previews within the established byte limit', async () => {
+  const get = registerHandlers(undefined, root => {
+    const filePath = path.join(root, 'MEMORY.md');
+    fs.writeFileSync(filePath, '# Large memory');
+    fs.truncateSync(filePath, 2 * 1024 * 1024 + 1);
   });
-});
 
-it('recognizes a complete persisted index without claiming a live semantic probe', async () => {
-  const status = nativeStatus({
-    vector: { enabled: true, index: { state: 'complete' } },
-    custom: { indexIdentity: { status: 'valid' }, searchMode: 'hybrid' },
+  expect(await get(MemoryIpc.GetOverview)({} as never)).toMatchObject({
+    success: true,
+    overview: { documents: [{ relativePath: 'MEMORY.md', title: 'Large memory' }] },
   });
-  expect(normalizeMemoryIndexStatus(status).health).toBe(MemoryIndexHealth.Indexed);
-  const get = registerHandlers();
-  mockCommand('Indexed');
-  mockCommand(JSON.stringify(status));
-  const result = await get(MemoryIpc.RebuildIndex)({} as never);
-  expect(result).toMatchObject({ success: true, index: { health: MemoryIndexHealth.Indexed } });
-  expect(result.warning).toBeUndefined();
+  expect(await get(MemoryIpc.GetDocument)({} as never, 'MEMORY.md')).toMatchObject({ success: false });
 });
 
-it('keeps an incomplete unprobed vector index unconfirmed', () => {
-  expect(
-    normalizeMemoryIndexStatus(
-      nativeStatus({
-        vector: { enabled: true, index: { state: 'incomplete' } },
-        custom: { indexIdentity: { status: 'valid' } },
-      }),
-    ).health,
-  ).toBe(MemoryIndexHealth.Unknown);
+it('does not read a replacement that appears after preview path validation', async () => {
+  const get = registerHandlers(undefined, root => {
+    fs.writeFileSync(path.join(root, 'MEMORY.md'), 'original memory');
+  });
+  const nativeOpen = fs.promises.open;
+  const open = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (file, flags) => {
+    const filePath = String(file);
+    fs.renameSync(filePath, `${filePath}.previous`);
+    fs.writeFileSync(filePath, 'replacement memory');
+    return nativeOpen(file, flags);
+  });
+
+  try {
+    const result = await get(MemoryIpc.GetDocument)({} as never, 'MEMORY.md');
+    expect(result).toMatchObject({ success: false });
+  } finally {
+    open.mockRestore();
+  }
 });
 
 it('rejects unavailable assistants before searching the gateway', async () => {
@@ -479,19 +437,23 @@ it('rejects unavailable assistants before searching the gateway', async () => {
   expect(gateway).not.toHaveBeenCalled();
 });
 
-it('routes searches to the requested assistant workspace and index', async () => {
-  const gateway = vi
-    .fn()
-    .mockImplementation(async (method: string) =>
-      method === 'agents.files.list' ? { workspace: path.resolve('/research') } : { results: [] },
-    );
+it('routes search to the selected assistant and retains snippets if its workspace is unavailable', async () => {
+  const gateway = vi.fn()
+    .mockResolvedValueOnce(nativeSearch([nativeHit('MEMORY.md', 'research fact')], 'research'))
+    .mockRejectedValueOnce(new Error('workspace unavailable'));
   const handler = registerHandlers(gateway)(MemoryIpc.Search);
+
   const result = await handler({} as never, 'preference', 'research');
-  expect(result.success).toBe(true);
-  expect(gateway).toHaveBeenCalledWith('agents.files.list', { agentId: 'research' });
-  expect(gateway).toHaveBeenCalledWith('memory.search', {
+  expect(result).toMatchObject({
+    success: true,
+    hits: [{ label: 'MEMORY.md', snippet: 'research fact' }],
+  });
+  expect(result.hits[0]).not.toHaveProperty('documentPath');
+  expect(gateway).toHaveBeenNthCalledWith(1, 'memory.search', {
+    version: 2,
     query: 'preference',
     agentId: 'research',
     maxResults: 20,
   });
+  expect(gateway).toHaveBeenNthCalledWith(2, 'agents.files.list', { agentId: 'research' });
 });

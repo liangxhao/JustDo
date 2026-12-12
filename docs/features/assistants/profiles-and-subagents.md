@@ -139,7 +139,15 @@ Gateway 的显示历史可能剥除首次委派的内部封装。普通后台委
 
 ## 记忆与历史
 
-记忆面板提供独立的助手选择，默认 main；可查看未删除助手（包括已禁用助手）的历史记忆。文件浏览、搜索、索引状态和重建均按所选助手的原生 workspace 隔离；切换助手会清空预览、搜索结果和提示，旧请求不会更新新助手视图。索引重建按助手去重，后台任务不因切换视图而取消。原生长期记忆整理继续按配置中的各助手工作区分别处理。
+记忆面板提供独立的助手选择，默认 main，可查看未删除助手（包括已禁用助手）的历史记忆。文件浏览使用所选助手的原生工作区。切换助手会清空预览、搜索结果和提示，旧请求不会更新新助手视图。原生长期记忆整理继续按各助手的工作区处理。
+
+搜索和索引状态通过受认证的 Gateway `memory.search` v2 和 `memory.status` 读取，均显式指定助手。概览显示提供方健康状态，Memory Core 返回索引详情时显示分块数与可确认的检索状态。Gateway 未连接或关闭记忆搜索时，面板可继续浏览能够解析工作区的本地记忆文件，索引状态显示不可用。搜索保留提供方报告的部分覆盖提示。只有 Memory Core 命中所选工作区内允许预览的记忆文件时才提供文件预览。其他来源显示原生返回的检索片段。
+
+Gateway 按原生配置同步索引。面板的「刷新」重新读取文档和状态。强制重建属于离线维护，在停止持有状态目录的 Gateway 后，从同一配置和状态目录运行 `openclaw memory index --force --agent <id>`。此命令维护 Memory Core 的索引。参见 [OpenClaw 记忆维护](https://github.com/openclaw/openclaw/blob/v2026.12.6/docs/cli/memory.md#memory-index)。
+
+应用随包保留 Knowledge 和 Memory Wiki，用户可在扩展页显式选择。启用 Knowledge 会切换 Gateway 的主记忆提供方，历史记忆的导入需另行发起。Memory Wiki 可在任一记忆提供方旁独立启用，资料来源与助手之间的共享范围分别配置。参见 [Knowledge](https://github.com/openclaw/openclaw/blob/v2026.12.6/docs/plugins/knowledge.md) 和 [Memory Wiki](https://github.com/openclaw/openclaw/blob/v2026.12.6/docs/plugins/memory-wiki.md)。
+
+桌面面板的「知识记录」和「Memory Wiki」页签跟随当前助手。知识记录支持浏览、关键词搜索、阅读正文、证据片段、修订历史及关联记录。Wiki 支持总览、库内搜索、阅读页面和跳转到库内关联页。进入页签先加载列表，点选条目后读取正文。翻页只保留当前结果，正文续读沿用当前记录已取得的证据和修订。切换助手、页签或搜索会丢弃旧读取结果。关闭扩展、Gateway 未连接和资料库空白各有提示。
 
 ## 维护与验证边界
 

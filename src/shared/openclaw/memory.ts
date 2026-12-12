@@ -3,7 +3,8 @@ export const MemoryIpc = {
   GetIndexStatus: 'openclaw:memory:getIndexStatus',
   GetDocument: 'openclaw:memory:getDocument',
   Search: 'openclaw:memory:search',
-  RebuildIndex: 'openclaw:memory:rebuildIndex',
+  BrowseLibrary: 'openclaw:memory:browseLibrary',
+  ReadLibraryEntry: 'openclaw:memory:readLibraryEntry',
 } as const;
 
 export type MemoryDocumentKind = 'profile' | 'longTerm' | 'daily' | 'dream' | 'dreaming';
@@ -13,7 +14,8 @@ export const MemoryIndexHealth = {
   Indexed: 'indexed',
   KeywordOnly: 'keyword-only',
   Stale: 'stale',
-  Disabled: 'disabled',
+  ProviderReady: 'provider-ready',
+  Degraded: 'degraded',
   Unavailable: 'unavailable',
   Unknown: 'unknown',
 } as const;
@@ -30,7 +32,6 @@ export interface MemoryDocumentSummary {
   modifiedAt: number;
   size: number;
   preview: string;
-  headings: string[];
 }
 
 export interface MemoryDocument extends MemoryDocumentSummary {
@@ -40,18 +41,16 @@ export interface MemoryDocument extends MemoryDocumentSummary {
 
 export interface MemoryDocumentCounts {
   total: number;
-  profile: number;
   longTerm: number;
   daily: number;
-  dream: number;
-  dreaming: number;
 }
 
 export interface MemoryIndexStatus {
   health?: MemoryIndexHealth;
   warning?: string;
   available: boolean;
-  chunks: number;
+  chunks?: number;
+  providerId?: string;
   dirty: boolean;
   loading?: boolean;
   error?: string;
@@ -61,16 +60,15 @@ export interface MemoryOverview {
   documents: MemoryDocumentSummary[];
   counts: MemoryDocumentCounts;
   index: MemoryIndexStatus;
-  loadedAt: number;
 }
 
 export interface MemorySearchHit {
   source?: 'memory' | 'sessions';
-  previewable?: boolean;
-  path: string;
-  startLine: number;
-  endLine: number;
-  score: number;
+  label: string;
+  documentPath?: string;
+  startLine?: number;
+  endLine?: number;
+  score?: number;
   snippet: string;
 }
 
@@ -93,19 +91,9 @@ export interface MemoryDocumentResult {
 }
 
 export interface MemorySearchResult {
-  searchMode?: 'hybrid' | 'fts-only';
-  stale?: boolean;
+  coverage?: 'complete' | 'partial';
   warning?: string;
-  action?: string;
   success: boolean;
   hits?: MemorySearchHit[];
-  error?: string;
-}
-
-export interface MemoryRebuildResult {
-  warning?: string;
-  success: boolean;
-  index?: MemoryIndexStatus;
-  durationMs?: number;
   error?: string;
 }

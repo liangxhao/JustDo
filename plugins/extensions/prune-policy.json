@@ -8,6 +8,7 @@
     "browser",
     "cua-computer",
     "document-extract",
+    "knowledge",
     "llm-task",
     "logbook",
     "memory-core",
@@ -63,8 +64,8 @@
     },
     {
       "category": "unused-agent-capabilities",
-      "reason": "The desktop application does not configure the optional advisor, shared guidance, Auto Review, Deep Research, knowledge vault or reranking integrations.",
-      "extensions": ["advisor", "agent-guidance", "autoreview", "deep-research", "knowledge", "rerank"]
+      "reason": "The desktop application does not configure the optional advisor, shared guidance, Auto Review, Deep Research or reranking integrations.",
+      "extensions": ["advisor", "agent-guidance", "autoreview", "deep-research", "rerank"]
     },
     {
       "category": "migration-tools",

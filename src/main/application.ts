@@ -1953,6 +1953,7 @@ if (agentBridgeArgv) {
       return Boolean(agent && !agent.deletedAt);
     },
     getManager: getOpenClawEngineManager,
+    getConnectedGatewayClient: () => getOpenClawRuntimeAdapter()?.getGatewayClient() ?? null,
     requestGateway: <T>(method: string, params?: unknown) =>
       getCoworkEngineService().requestGateway<T>(method, params),
   });

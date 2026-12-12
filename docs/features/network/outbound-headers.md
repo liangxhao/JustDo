@@ -8,9 +8,8 @@ Extension 启停、卸载和运行时重载见[策略生命周期](#6-策略变�
 ## 1. 适用范围与安全边界
 
 OpenClaw Gateway、其支持的 tool 子进程，以及显式 opt-in 的 OpenClaw one-shot CLI 访问指定
-远端 URL 时，应用可以注入一组共享校验 Header。当前 memory index CLI 会 opt-in，搜索使用 Gateway RPC，
-使查询和重建索引产生的 embedding 请求与 Gateway 请求使用同一 URL policy。典型用途是让远端
-服务识别来自本地 Agent 环境的授权请求。
+远端 URL 时，应用可以注入一组共享校验 Header。记忆搜索与在线索引同步由 Gateway 处理，
+相关 embedding 请求遵循 Gateway 的 URL policy。典型用途是让远端服务识别来自本地 Agent 环境的授权请求。
 
 真正的授权必须由远端服务验证 Header 并拒绝缺失/无效值。本地代理只是注入机制，不是防火墙，也不能约束主动忽略代理环境的网络程序。
 
@@ -226,9 +225,9 @@ sequenceDiagram
 
 ### 子进程环境与显式 opt-in
 
-环境只传给 Gateway/后代和显式 opt-in CLI，不写回 Main `process.env`。Memory search 走 Gateway
-原生 RPC，memory index CLI 显式 opt-in，memory status 保持普通继承环境。CA bundle 通过 Node、Python 等常见环境变量进入受支持
-客户端；OpenClaw embedding provider 由 `runtime-services` 让 guarded fetch 使用 eligible
+环境只传给 Gateway/后代和显式 opt-in CLI，不写回 Main `process.env`。记忆面板通过 Gateway
+RPC 查询索引状态和搜索记忆。CA bundle 通过 Node、Python 等常见环境变量进入受支持客户端。
+OpenClaw embedding provider 由 `runtime-services` 让 guarded fetch 使用 eligible
 env proxy。未配置代理、命中 `NO_PROXY` 或未命中 Header URL 白名单时，分别保持直连、bypass 或
 不注入业务 Header。
 
@@ -245,10 +244,6 @@ Gateway、Node/npm 启动脚本及 MCP 显式 `--require` 共用的用户目录 
 共用 preload 保留系统信任，并只加载传输层实际收到的显式额外 CA，不能绕过原生环境策略。
 随包引擎仍可能打印原生路径加载 warning；release 验证以真实本地 TLS 受信成功、
 不受信失败及系统根保留为准。
-
-### 记忆索引不另建传输通道
-
-手动“重建索引”通过 OpenClaw 原生 `force: true`、`reason: "cli"` 意图触发，缓存与重建由原生运行时处理。是否需要重建按真实原生回执判断，不从代理收到请求与否推断成功。
 
 ## 5. 一个请求如何匹配和注入
 
@@ -445,7 +440,7 @@ Proxy 日志中的 `injected` 说明代理已为本次转发填入非空值。�
 - TLS：候选 MITM、非候选 raw tunnel、authority mismatch、CA trust；
 - concurrency：同 origin 首次 3/100 并发、不同 origin、慢请求与 stop；
 - upstream：direct、固定 HTTP/HTTPS proxy、NO_PROXY 冲突、代理失败；
-- scope：Main fetch 与 Renderer 不被注入，Gateway 子进程及 memory index CLI 被注入；
+- scope：Main 普通 fetch 与 Renderer 不被注入，Gateway 子进程与显式 opt-in CLI 按白名单注入；
 - clients：Node fetch/https、curl、bundled Python、OpenClaw network tool；
 - secrets：日志和错误不含 Header 值、密码、capability。
 

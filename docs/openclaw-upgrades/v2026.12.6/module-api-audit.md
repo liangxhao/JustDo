@@ -36,6 +36,8 @@
   禁用胜出版本时的行为、沙盒连同支持文件的复制和删除后的逐层回退。
 - 预备运行包的工作区准备诊断使用实际 Main loader 和原生响应相关性 owner，检查预读待定后恢复、未相关错误和创建发出后不重放。
   原生 Worktree 维护诊断使用隔离临时目录和受控调度、清理操作，验证同任务排队、运行、完成和失败回执。
+- Windows 工作树的生产构建连接预备运行包，通过正常桌面入口读取合成的 Knowledge 记录、已核验证据和修订历史，
+  并从 Memory Wiki 综合页跳到原始资料页。默认隔离配置验证两个扩展关闭时的提示与 `MEMORY.md` 预览。
 
 ## 模块对照
 
@@ -48,7 +50,8 @@
 | Agent Team | `src/plugin-sdk/agent-runtime.ts` 的 `resolveDefaultModelForAgent` 在无配置模型时返回 `undefined`。`gateway-method-runtime.ts` 与原生子任务结算仍需对应业务权威。 | 群聊使用实际默认模型，缺失时在 RPC 前用现有错误收敛。SDK 与群聊单测覆盖作用域，当前原生回环入口见复核记录。外部代理 CLI、多人实用和资料量需业务环境。 |
 | Swarm Workflow | `runtime.subagent`、`chat.send` 和原生会话存储。 | 目标注册、提交工具、结果预算、读取与清理在独立插件套件验证。生产主会话 Gateway 的回环探针与真实长批次分别记录。 |
 | cron | `schema/cron.ts`、`cron.types.ts`。原生增加按事件、时段及闲置的调度，并扩展执行位置。 | 保留已配置的高级字段。原生 schema、权限清除、任务入口和结果收件箱聚焦回归通过。企业投递及长时调度需服务端实测。 |
-| Workboard、记忆、资源和进度 | `extensions/workboard/src/gateway.ts` 的卡片与面板列表为游标分页，`src/gateway/server-methods/artifacts.ts` 管理资源读取。 | 原生 Workboard handler 与 SQLite adapter 通过，覆盖游标、同版本并发及高水位读取。首轮实时进度及认证 Widget 资源已跑。真实记忆库和长任务产物另行验收。 |
+| Workboard、资源和进度 | `extensions/workboard/src/gateway.ts` 的卡片与面板列表为游标分页，`src/gateway/server-methods/artifacts.ts` 管理资源读取。 | 原生 Workboard handler 与 SQLite adapter 通过，覆盖游标、同版本并发及高水位读取。首轮实时进度及认证 Widget 资源已跑。长任务产物另行验收。 |
+| 记忆 | `src/gateway/server-methods/memory-provider.ts` 提供按助手读取的 `memory.status` 和 `memory.search` v2。`extensions/memory-core/src/cli.ts` 的 `status`、`index` 要求离线持有本机状态。 | 在线面板改走 Gateway。Windows 准备包用两名合成助手核对关键词命中、部分覆盖、分块状态与跨助手隔离，确认两条旧 CLI 在 Gateway 持有状态时拒绝执行。保留 Knowledge 和 Memory Wiki 后重新准备 Windows 运行包，使用隔离数据验证两个插件的运行状态、Knowledge 记忆槽和 Wiki 导入及原文回读。企业向量服务与真实用户记忆库另行验收。 |
 | 技能与 Workshop | `src/config/skill-workshop-plugin-migration.ts`、`extensions/skill-workshop/src/workshop-list.ts`。原生插件模式接受 `off/propose/auto`，默认 `auto`。 | 宿主保留产品默认关闭，支持 `propose`。实际原生版本、文件、归档和恢复探针及项目技能 Worker 优先级已验证。 |
 | 插件管理与权限 | 目标发布插件清单和 `schema/plugins.ts`。`allowPromptInjection` 已改为 `allowPromptModification`；目标 Doctor 保留布尔 grant 并拒绝冲突。本机扩展归属与 MCP 元数据从内部同步 `getRuntimeConfig` 切换到公开的 `openclaw/plugin-sdk/runtime-config-snapshot` 中的 `captureRuntimeConfigAsyncReader`。 | 配置同步保留已有 grant。原生安装、归属和本机注册回查接缝已验证，聚焦验证覆盖已停用扩展和同名包。真实企业市场签名服务另行验收。 |
 | SDK 与 Worker | 目标源码 376 个 package exports 中仍有扫描发现的 93 个应用 SDK 子路径。 | 原生模块 gate 通过实际 SDK 注册、Worktree 维护、运行时配置和 SQLite owner 接缝。各独立 Worker 仍使用原始 dist 归属，相关产物检查见验证记录。 |

@@ -411,9 +411,15 @@ import type {
   MemoryDocumentResult,
   MemoryIndexStatusResult,
   MemoryOverviewResult,
-  MemoryRebuildResult,
   MemorySearchResult,
 } from '@shared/openclaw/memory';
+import type {
+  MemoryLibraryBrowse,
+  MemoryLibraryBrowseRequest,
+  MemoryLibraryDetail,
+  MemoryLibraryReadRequest,
+  MemoryLibraryResult,
+} from '@shared/openclaw/memoryLibrary';
 import type {
   MarketplaceCategoriesResponse,
   MarketplaceCategoryRequest,
@@ -959,7 +965,8 @@ interface IElectronAPI {
       getIndexStatus: (agentId?: string) => Promise<MemoryIndexStatusResult>;
       getDocument: (relativePath: string, agentId?: string) => Promise<MemoryDocumentResult>;
       search: (query: string, agentId?: string) => Promise<MemorySearchResult>;
-      rebuildIndex: (agentId?: string) => Promise<MemoryRebuildResult>;
+      browseLibrary: (request: MemoryLibraryBrowseRequest) => Promise<MemoryLibraryResult<MemoryLibraryBrowse>>;
+      readLibraryEntry: (request: MemoryLibraryReadRequest) => Promise<MemoryLibraryResult<MemoryLibraryDetail>>;
     };
     usage: {
       getDaily: (

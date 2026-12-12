@@ -739,7 +739,7 @@ Manager 将配置触发的重启排在正在进行的启动之后，不能先停
 
 ## 9. 网络与日志
 
-Gateway 环境由 Manager 按 generation 构造，包含系统 CA、依赖工具与受控出站代理。仅显式 opt-in 的 one-shot CLI 使用该代理环境；例如 memory index 与普通命令不能因全局 env 污染意外改变网络行为。
+Gateway 环境由 Manager 按 generation 构造，包含系统 CA、依赖工具与受控出站代理。仅显式 opt-in 的 one-shot CLI 使用该代理环境。Manager 将环境传给对应的子进程。
 
 embedding host 关闭 Bonjour、shell snapshot、自重生和非产品 channel；不要开启没有配套工具资源的全局 offline 假设。摘要日志会压缩高频消息，完整事件诊断必须对照原生 JSON 日志，见[日志排障](../development.md)。
 
@@ -826,22 +826,27 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 选择切换使旧请求失效；助手禁用不隐藏其已有记忆，已删除助手不再作为新选择。
 显式绝对工作区可离线浏览；用户目录、相对路径和隐式工作区通过原生
 `agents.files.list` 取得实际路径，避免复制 OpenClaw 的默认身份和目录推导规则。
+本地列表有界并发读取文件前缀。打开预览时核对实际路径与打开的文件身份，并从同一文件句柄读取正文。
 
 “设置 → 模型 → 向量模型”保存记忆的默认向量模型。Main 将该选择投影到 OpenClaw 的原生记忆配置。
-搜索经 `memory.search` 返回原生结果与 `searchMode / stale / warning / action`。
-页面保留会话和额外目录来源的检索片段，只有通过工作区内规范记忆文件校验的命中
-可打开本地预览；片段来源不扩大文件读取权限。过期或失败诊断不能伪装成普通空结果。
+搜索经认证的 Gateway `memory.search` v2 返回当前助手和提供方的 `hits`、`coverage` 与 `warning`。
+Main 核对助手与结果引用的提供方身份，保留会话、额外目录和其他提供方的检索片段。
+只有 Memory Core 命中且路径通过工作区内规范记忆文件校验时才开放本地预览。
+部分覆盖和读取失败保留各自的诊断。
 
-索引状态来自 `memory status --agent <agentId> --json`，区分语义就绪、仅关键词、过期、
-关闭、不可用与尚未确认；原生 `vector.index.state=complete` 且索引身份有效时，
-单独标为“索引完整、服务未探测”，可确认索引重建完成，但不证明实时服务健康。
-读取到状态或存在分块不证明语义向量可用；需检查
-`vector.semanticAvailable`、FTS、索引身份与同步错误。未执行深度探测时不宣称
-embedding 服务实时健康。原生诊断经过脱敏后展示，操作建议保留原始命令。
+概览可见时通过已连接的 Gateway 读取 `memory.status`，同一份文档结果只发起一次状态读取。
+状态报告选定助手的提供方健康，Memory Core 内置后端通过 `details.legacy`
+补充分块数与索引细节。面板根据 `vector.semanticAvailable`、FTS、索引身份和同步错误展示状态。
+有效身份下的完整向量索引可以在服务未探测时单独报告。原生诊断经过脱敏后展示。
 
-强制重建继续使用原生 `memory index --force --agent <agentId>`，保留原生原子发布语义。
-退出码为零后还需检查关闭/不支持重建提示与重建后的索引状态。状态无法确认时返回
-失败；仅关键词、未能确认索引完整性或命令告警时明确提示，不能显示无条件成功。
+Knowledge 和 Memory Wiki 的桌面读面通过两个定型 IPC 使用现有 Gateway 连接。
+Knowledge 的固定原生查询始终显式传入当前助手。列表和详情核对助手的私有库身份，
+列表和检索翻页分别核对原生目录和索引快照，正文续读核对记录哈希。未初始化的库显示为空，读取失败单独反馈。
+面板按用户操作读取列表和详情。正文续读只请求正文窗口，沿用本次阅读取得的证据、修订与关联记录。
+Wiki 总览使用原生编译页面目录，搜索和详情固定在 Wiki 资料库，详情使用精确页路径和有界行窗口。
+Wiki 正文中的站内 Markdown 链接只形成同一助手范围内的原生页面查找。证据、参考资料和正文跨度保留来源与有界预览信息。
+
+Gateway 负责在线索引同步。强制重建的离线维护要求见[助手记忆](../features/assistants/profiles-and-subagents.md#记忆与历史)。
 文档统计只统计 Markdown 文件，不等价于原生 SQLite 短期召回、整理信号或记忆条目数量。
 
 计划任务的记忆总开关表示配置意愿，原生任务的 enabled 和调度记录表示任务状态。

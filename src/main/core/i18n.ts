@@ -189,8 +189,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     extensionCredentialStoreWriteFailed: '无法安全保存扩展凭据，请检查本地文件访问权限。',
     memoryWorkspaceUnavailable: '无法确定记忆工作区，请检查服务连接。',
     memoryStatusUnavailable: '无法读取记忆索引状态。',
-    memoryRebuildUnverified: '索引未完成重建，或无法验证重建后的状态。',
-    memoryRebuildDegraded: '索引命令已完成，但语义检索尚未确认可用，请检查索引状态。',
+    memorySearchUnavailable: '无法读取记忆搜索结果。',
 
     sessionDiagnosticsExport: '导出会话诊断',
     selectedModelUnavailable: '所选模型已停用或移除，请重新选择可用模型。',
@@ -466,10 +465,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     memoryWorkspaceUnavailable:
       'The memory workspace could not be resolved. Check the service connection.',
     memoryStatusUnavailable: 'Memory index status is unavailable.',
-    memoryRebuildUnverified:
-      'The index was not rebuilt or its resulting status could not be verified.',
-    memoryRebuildDegraded:
-      'The indexing command completed, but semantic retrieval is not confirmed. Check index status.',
+    memorySearchUnavailable: 'Memory search results are unavailable.',
 
     sessionDiagnosticsExport: 'Export session diagnostics',
     selectedModelUnavailable:

@@ -23,11 +23,12 @@ import type {
   MemoryDocument,
   MemoryDocumentKind,
   MemoryDocumentSummary,
+  MemoryIndexStatus,
   MemoryOverview,
-  MemorySearchHit,
   MemorySearchResult,
 } from '@shared/openclaw/memory';
 import { MemoryIndexHealth } from '@shared/openclaw/memory';
+import { MemoryLibrary } from '@shared/openclaw/memoryLibrary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { toSanitizedMarkdownHtml } from '@/libs/openclaw-chat/components/markdown/markdown';
@@ -35,9 +36,13 @@ import { i18nService } from '@/services/i18n';
 import ComposeIcon from '@/shared/components/icons/ComposeIcon';
 import SidebarToggleIcon from '@/shared/components/icons/SidebarToggleIcon';
 
-type MemoryTab = 'overview' | 'search' | 'timeline' | 'files';
+import { MemoryLibraryView } from './MemoryLibraryView';
 
-const MEMORY_TABS: MemoryTab[] = ['overview', 'search', 'timeline', 'files'];
+type MemoryTab = 'overview' | 'search' | 'timeline' | 'files' | MemoryLibrary;
+
+const MEMORY_TABS: MemoryTab[] = [
+  'overview', 'search', MemoryLibrary.Knowledge, MemoryLibrary.Wiki, 'timeline', 'files',
+];
 
 const kindOrder: MemoryDocumentKind[] = ['profile', 'longTerm', 'daily', 'dream', 'dreaming'];
 
@@ -112,6 +117,10 @@ const AgentMemoryView: React.FC<
   MemoryViewProps & { agentId: string; selector: React.ReactNode }
 > = ({ agentId, selector, isSidebarCollapsed, onToggleSidebar, onNewChat }) => {
   const [activeTab, setActiveTab] = useState<MemoryTab>('overview');
+  const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const library = activeTab === MemoryLibrary.Knowledge || activeTab === MemoryLibrary.Wiki
+    ? activeTab
+    : null;
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -120,15 +129,11 @@ const AgentMemoryView: React.FC<
   const [documentAction, setDocumentAction] = useState<'open' | 'reveal' | null>(null);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
-  const [searchHits, setSearchHits] = useState<MemorySearchHit[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchDiagnostics, setSearchDiagnostics] = useState<MemorySearchResult | null>(null);
+  const [searchResult, setSearchResult] = useState<MemorySearchResult | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
-  const [rebuilding, setRebuilding] = useState(false);
-  const [noticeWarning, setNoticeWarning] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
-  const indexRequestRef = useRef(0);
+  const pendingIndexDocuments = useRef<MemoryDocumentSummary[] | undefined>(undefined);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -137,53 +142,6 @@ const AgentMemoryView: React.FC<
     };
   }, []);
   const locale = i18nService.getLanguage() === 'zh' ? 'zh-CN' : 'en-US';
-
-  const loadIndexStatus = useCallback(async () => {
-    const requestId = ++indexRequestRef.current;
-    setOverview(current =>
-      current ? { ...current, index: { ...current.index, loading: true } } : current,
-    );
-    try {
-      const result = await window.electron.openclaw.memory.getIndexStatus(agentId);
-      if (requestId !== indexRequestRef.current) return;
-      setOverview(current =>
-        current
-          ? {
-              ...current,
-              index:
-                result.success && result.index
-                  ? { ...result.index, loading: false }
-                  : {
-                      available: false,
-                      chunks: 0,
-                      dirty: false,
-                      loading: false,
-                      error: result.error,
-                    },
-            }
-          : current,
-      );
-    } catch (statusError) {
-      if (requestId !== indexRequestRef.current) return;
-      setOverview(current =>
-        current
-          ? {
-              ...current,
-              index: {
-                available: false,
-                chunks: 0,
-                dirty: false,
-                loading: false,
-                error:
-                  statusError instanceof Error
-                    ? statusError.message
-                    : i18nService.t('memoryIndexUnavailable'),
-              },
-            }
-          : current,
-      );
-    }
-  }, [agentId]);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -196,21 +154,50 @@ const AgentMemoryView: React.FC<
         return;
       }
       setOverview(result.overview);
-      void loadIndexStatus();
     } catch (loadError) {
       if (!mounted.current) return;
       setError(loadError instanceof Error ? loadError.message : i18nService.t('memoryLoadFailed'));
     } finally {
       setLoading(false);
     }
-  }, [agentId, loadIndexStatus]);
+  }, [agentId]);
 
   useEffect(() => {
     void loadOverview();
-    return () => {
-      indexRequestRef.current += 1;
-    };
   }, [loadOverview]);
+
+  const indexDocuments =
+    activeTab === 'overview' && !loading && overview?.index.loading ? overview.documents : undefined;
+  useEffect(() => {
+    if (!indexDocuments || pendingIndexDocuments.current === indexDocuments) return;
+    pendingIndexDocuments.current = indexDocuments;
+
+    void (async () => {
+      let index: MemoryIndexStatus;
+      try {
+        const result = await window.electron.openclaw.memory.getIndexStatus(agentId);
+        index = result.success && result.index
+          ? { ...result.index, loading: false }
+          : { available: false, dirty: false, loading: false, error: result.error };
+      } catch (statusError) {
+        index = {
+          available: false,
+          dirty: false,
+          loading: false,
+          error:
+            statusError instanceof Error
+              ? statusError.message
+              : i18nService.t('memoryIndexUnavailable'),
+        };
+      }
+      if (pendingIndexDocuments.current !== indexDocuments) return;
+      pendingIndexDocuments.current = undefined;
+      if (!mounted.current) return;
+      setOverview(current =>
+        current?.documents === indexDocuments ? { ...current, index } : current,
+      );
+    })();
+  }, [agentId, indexDocuments]);
 
   const openDocument = useCallback(
     async (relativePath: string) => {
@@ -272,26 +259,22 @@ const AgentMemoryView: React.FC<
   };
 
   const searchMemory = async (normalizedQuery: string) => {
-    if (!normalizedQuery || searching || rebuilding) return;
+    if (!normalizedQuery || searching) return;
     setActiveTab('search');
     setSearching(true);
     setHasSearched(true);
     setSearchError(null);
-    setSearchDiagnostics(null);
-    setSearchHits([]);
+    setSearchResult(null);
     try {
       const result = await window.electron.openclaw.memory.search(normalizedQuery, agentId);
       if (!mounted.current) return;
       if (!result.success) {
-        setSearchHits([]);
         setSearchError(result.error || i18nService.t('memorySearchFailed'));
         return;
       }
-      setSearchHits(result.hits || []);
-      setSearchDiagnostics(result);
+      setSearchResult(result);
     } catch (searchFailure) {
       if (!mounted.current) return;
-      setSearchHits([]);
       setSearchError(
         searchFailure instanceof Error
           ? searchFailure.message
@@ -312,48 +295,13 @@ const AgentMemoryView: React.FC<
     void searchMemory(suggestion);
   };
 
-  const handleRebuild = async () => {
-    if (rebuilding || searching) return;
-    setRebuilding(true);
-    setNotice(null);
-    setError(null);
-    try {
-      const result = await window.electron.openclaw.memory.rebuildIndex(agentId);
-      if (!mounted.current) return;
-      if (result.index) {
-        ++indexRequestRef.current;
-        const index = result.index;
-        setOverview(current =>
-          current ? { ...current, index: { ...index, loading: false } } : current,
-        );
-      }
-      if (!mounted.current) return;
-      if (!result.success) {
-        setError(result.error || i18nService.t('memoryRebuildFailed'));
-        return;
-      }
-      setNoticeWarning(Boolean(result.warning));
-      setNotice(
-        result.warning
-          ? `${i18nService.t('memoryRebuildDegraded')} ${result.warning}`
-          : i18nService.t('memoryRebuildSucceeded'),
-      );
-      await loadOverview();
-    } catch (rebuildError) {
-      if (!mounted.current) return;
-      setError(
-        rebuildError instanceof Error ? rebuildError.message : i18nService.t('memoryRebuildFailed'),
-      );
-    } finally {
-      setRebuilding(false);
-    }
-  };
-
   const tabLabels: Record<MemoryTab, string> = {
     overview: i18nService.t('memoryOverviewTab'),
     search: i18nService.t('memorySearchTab'),
     timeline: i18nService.t('memoryTimelineTab'),
     files: i18nService.t('memoryFilesTab'),
+    [MemoryLibrary.Knowledge]: i18nService.t('memoryKnowledgeTab'),
+    [MemoryLibrary.Wiki]: i18nService.t('memoryWikiTab'),
   };
 
   const kindLabels: Record<MemoryDocumentKind, string> = {
@@ -380,26 +328,21 @@ const AgentMemoryView: React.FC<
     [locale],
   );
 
-  const profileMemory = overview?.documents.find(document => document.kind === 'profile');
-  const longTermMemory = overview?.documents.find(document => document.kind === 'longTerm');
-  const recentDocuments =
-    overview?.documents
-      .filter(document => document.kind !== 'profile' && document.kind !== 'longTerm')
-      .slice(0, 5) || [];
+  const timelineDocuments = activeTab === 'timeline' ? overview?.documents : undefined;
   const timelineGroups = useMemo(() => {
+    if (!timelineDocuments?.length) return [];
+    const monthFormatter = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' });
     const groups = new Map<string, MemoryDocumentSummary[]>();
-    for (const document of overview?.documents || []) {
+    for (const document of timelineDocuments) {
       if (document.kind === 'profile' || document.kind === 'longTerm') continue;
-      const sourceDate = document.date
-        ? new Date(`${document.date}T00:00:00`)
-        : new Date(document.modifiedAt);
-      const key = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(
-        sourceDate,
-      );
-      groups.set(key, [...(groups.get(key) || []), document]);
+      const dated = document.date ? Date.parse(`${document.date}T00:00:00`) : NaN;
+      const key = monthFormatter.format(Number.isFinite(dated) ? dated : document.modifiedAt);
+      const group = groups.get(key);
+      if (group) group.push(document);
+      else groups.set(key, [document]);
     }
     return Array.from(groups.entries());
-  }, [locale, overview]);
+  }, [locale, timelineDocuments]);
 
   const markdownHtml = useMemo(
     () =>
@@ -461,18 +404,20 @@ const AgentMemoryView: React.FC<
 
   const renderOverview = () => {
     if (!overview) return null;
+    const profileMemory = overview.documents.find(document => document.kind === 'profile');
+    const longTermMemory = overview.documents.find(document => document.kind === 'longTerm');
+    const recentDocuments: MemoryDocumentSummary[] = [];
+    for (const document of overview.documents) {
+      if (document.kind === 'profile' || document.kind === 'longTerm') continue;
+      recentDocuments.push(document);
+      if (recentDocuments.length === 5) break;
+    }
     const stats = [
       {
         label: i18nService.t('memoryStatDocuments'),
         value: overview.counts.total,
         detail: i18nService.t('memoryStatDocumentsDetail'),
         icon: DocumentTextIcon,
-      },
-      {
-        label: i18nService.t('memoryStatChunks'),
-        value: overview.index.loading ? '…' : overview.index.chunks,
-        detail: i18nService.t('memoryStatChunksDetail'),
-        icon: CircleStackIcon,
       },
       {
         label: i18nService.t('memoryStatDaily'),
@@ -492,7 +437,8 @@ const AgentMemoryView: React.FC<
       [MemoryIndexHealth.Indexed]: 'memoryIndexStored',
       [MemoryIndexHealth.KeywordOnly]: 'memoryIndexKeywordOnly',
       [MemoryIndexHealth.Stale]: 'memoryIndexStale',
-      [MemoryIndexHealth.Disabled]: 'memoryIndexDisabled',
+      [MemoryIndexHealth.ProviderReady]: 'memoryProviderReady',
+      [MemoryIndexHealth.Degraded]: 'memoryProviderDegraded',
       [MemoryIndexHealth.Unavailable]: 'memoryIndexUnavailable',
       [MemoryIndexHealth.Unknown]: 'memoryIndexUnknown',
     };
@@ -554,13 +500,27 @@ const AgentMemoryView: React.FC<
               <span className="font-semibold tabular-nums text-foreground">{stat.value}</span>
             </div>
           ))}
+          {overview.index.chunks !== undefined && (
+            <div
+              className="flex items-center gap-1.5"
+              title={i18nService.t('memoryStatChunksDetail')}
+            >
+              <CircleStackIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              <span className="text-secondary">{i18nService.t('memoryStatChunks')}</span>
+              <span className="font-semibold tabular-nums text-foreground">
+                {overview.index.chunks}
+              </span>
+            </div>
+          )}
           <div
             className="flex items-center gap-1.5 text-secondary"
             title={i18nService.t('memoryIndexHealth')}
           >
             {overview.index.loading ? (
               <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-primary" />
-            ) : overview.index.health === MemoryIndexHealth.Ready && !overview.index.dirty ? (
+            ) : (overview.index.health === MemoryIndexHealth.Ready ||
+                overview.index.health === MemoryIndexHealth.ProviderReady) &&
+              !overview.index.dirty ? (
               <CheckCircleIcon
                 aria-hidden="true"
                 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
@@ -572,6 +532,9 @@ const AgentMemoryView: React.FC<
               />
             )}
             <span>{indexStatusDetail}</span>
+            {!overview.index.loading && overview.index.providerId && (
+              <span className="text-muted">· {overview.index.providerId}</span>
+            )}
           </div>
         </section>
 
@@ -681,57 +644,55 @@ const AgentMemoryView: React.FC<
             {searchError}
           </div>
         )}
-        {searchDiagnostics &&
-          (searchDiagnostics.stale ||
-            searchDiagnostics.warning ||
-            searchDiagnostics.action ||
-            searchDiagnostics.searchMode === 'fts-only') && (
-            <div
-              role="status"
-              className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-secondary"
-            >
-              {searchDiagnostics.stale && <p>{i18nService.t('memoryIndexStale')}</p>}
-              {searchDiagnostics.searchMode === 'fts-only' && (
-                <p>{i18nService.t('memoryIndexKeywordOnly')}</p>
-              )}
-              {searchDiagnostics.warning && (
-                <p className="whitespace-pre-line">{searchDiagnostics.warning}</p>
-              )}
-              {searchDiagnostics.action && (
-                <p className="whitespace-pre-line">{searchDiagnostics.action}</p>
-              )}
-            </div>
-          )}
-        {searchHits.map(hit => (
+        {(searchResult?.coverage === 'partial' || searchResult?.warning) && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-secondary"
+          >
+            <p className="whitespace-pre-line">
+              {searchResult.warning || i18nService.t('memorySearchPartial')}
+            </p>
+          </div>
+        )}
+        {searchResult?.hits?.map((hit, index) => (
           <button
-            key={`${hit.path}:${hit.startLine}:${hit.endLine}`}
+            key={`${hit.label}:${hit.startLine}:${index}`}
             type="button"
-            disabled={!hit.previewable}
-            onClick={() => hit.previewable && void openDocument(hit.path)}
+            disabled={!hit.documentPath}
+            onClick={() => hit.documentPath && void openDocument(hit.documentPath)}
             className="group w-full rounded-2xl border border-border bg-surface p-4 text-left shadow-sm transition-all hover:border-primary/40 hover:shadow-md"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <DocumentTextIcon className="h-4 w-4 shrink-0 text-primary" />
                 <span className="truncate text-xs font-semibold text-foreground group-hover:text-primary">
-                  {hit.path}
+                  {hit.label}
                 </span>
-                <span className="shrink-0 text-[10px] text-muted">
-                  {hit.startLine > 0 ? `L${hit.startLine}–${hit.endLine}` : ''}
-                </span>
+                {hit.startLine !== undefined && (
+                  <span className="shrink-0 text-[10px] text-muted">
+                    L{hit.startLine}
+                    {hit.endLine !== undefined && hit.endLine > hit.startLine && `–${hit.endLine}`}
+                  </span>
+                )}
               </div>
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
-                {Math.round(hit.score * 100)}%
-              </span>
+              {hit.score !== undefined && (
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                  {Math.round(hit.score * 100)}%
+                </span>
+              )}
             </div>
             <p className="mt-3 whitespace-pre-line text-sm leading-6 text-secondary">
               {hit.snippet}
             </p>
             <p className="mt-2 text-xs text-muted">
               {i18nService.t(
-                hit.source === 'sessions' ? 'memorySourceSession' : 'memorySourceDocument',
+                hit.source === 'sessions'
+                  ? 'memorySourceSession'
+                  : hit.documentPath
+                    ? 'memorySourceDocument'
+                    : 'memorySourceEntry',
               )}
-              {!hit.previewable && ` · ${i18nService.t('memorySnippetOnly')}`}
+              {!hit.documentPath && ` · ${i18nService.t('memorySnippetOnly')}`}
             </p>
           </button>
         ))}
@@ -745,9 +706,9 @@ const AgentMemoryView: React.FC<
         {hasSearched &&
           !searching &&
           !searchError &&
-          !searchDiagnostics?.stale &&
-          !searchDiagnostics?.warning &&
-          searchHits.length === 0 &&
+          searchResult?.coverage !== 'partial' &&
+          !searchResult?.warning &&
+          !searchResult?.hits?.length &&
           renderEmpty(
             i18nService.t('memorySearchEmpty'),
             i18nService.t('memorySearchEmptyDescription'),
@@ -893,45 +854,44 @@ const AgentMemoryView: React.FC<
               {selector}
               <button
                 type="button"
-                onClick={() => void loadOverview()}
-                disabled={loading || overview?.index.loading || rebuilding || searching}
+                onClick={() => {
+                  if (library) setLibraryRefresh(value => value + 1);
+                  else void loadOverview();
+                }}
+                disabled={
+                  !library &&
+                  (loading || searching || (activeTab === 'overview' && overview?.index.loading))
+                }
                 className="memory-toolbar-control inline-flex items-center gap-2 px-3.5 text-xs font-medium"
               >
-                <ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                <ArrowPathIcon className={`h-4 w-4 ${!library && loading ? 'animate-spin' : ''}`} />
                 {i18nService.t('memoryRefresh')}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleRebuild()}
-                disabled={loading || overview?.index.loading || rebuilding || searching}
-                className="memory-toolbar-control inline-flex items-center gap-2 px-3.5 text-xs font-medium"
-              >
-                <CircleStackIcon className={`h-4 w-4 ${rebuilding ? 'animate-pulse' : ''}`} />
-                {rebuilding ? i18nService.t('memoryRebuilding') : i18nService.t('memoryRebuild')}
               </button>
             </div>
           </div>
 
-          <form onSubmit={handleSearch} className="memory-search mt-5 flex gap-2">
-            <label className="relative min-w-0 flex-1">
-              <MagnifyingGlassIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-              <input
-                value={query}
-                onChange={event => setQuery(event.target.value)}
-                aria-label={i18nService.t('memorySearchAction')}
-                placeholder={i18nService.t('memorySearchPlaceholder')}
-                className="h-11 w-full rounded-xl border border-border bg-surface/90 pl-10 pr-3 text-sm text-foreground shadow-sm outline-none transition-all placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={!query.trim() || searching || rebuilding}
-              className="inline-flex h-11 items-center gap-2 rounded-xl bg-foreground px-5 text-sm font-semibold text-background shadow-sm transition-all hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {searching && <ArrowPathIcon className="h-4 w-4 animate-spin" />}
-              {i18nService.t('memorySearchAction')}
-            </button>
-          </form>
+          {!library && (
+            <form onSubmit={handleSearch} className="memory-search mt-5 flex gap-2">
+              <label className="relative min-w-0 flex-1">
+                <MagnifyingGlassIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  value={query}
+                  onChange={event => setQuery(event.target.value)}
+                  aria-label={i18nService.t('memorySearchAction')}
+                  placeholder={i18nService.t('memorySearchPlaceholder')}
+                  className="h-11 w-full rounded-xl border border-border bg-surface/90 pl-10 pr-3 text-sm text-foreground shadow-sm outline-none transition-all placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/15"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={!query.trim() || searching}
+                className="inline-flex h-11 items-center gap-2 rounded-xl bg-foreground px-5 text-sm font-semibold text-background shadow-sm transition-all hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {searching && <ArrowPathIcon className="h-4 w-4 animate-spin" />}
+                {i18nService.t('memorySearchAction')}
+              </button>
+            </form>
+          )}
 
           <nav className="memory-tabs mt-5 flex gap-1" aria-label={i18nService.t('memoryTitle')}>
             {MEMORY_TABS.map(tab => (
@@ -952,6 +912,8 @@ const AgentMemoryView: React.FC<
                     search: MagnifyingGlassIcon,
                     timeline: CalendarDaysIcon,
                     files: FolderOpenIcon,
+                    [MemoryLibrary.Knowledge]: DocumentTextIcon,
+                    [MemoryLibrary.Wiki]: BookOpenIcon,
                   }[tab],
                   { className: 'h-4 w-4 shrink-0', 'aria-hidden': true },
                 )}
@@ -981,30 +943,15 @@ const AgentMemoryView: React.FC<
 
       <main className="sidebar-panel-scroll memory-content min-h-0 flex-1 overflow-y-auto py-6">
         <div className="sidebar-panel-content">
-          {notice && (
-            <div
-              role="status"
-              className={`mb-4 flex items-center gap-2 rounded-xl border px-4 py-3 text-xs ${
-                noticeWarning
-                  ? 'border-amber-500/30 bg-amber-500/5 text-secondary'
-                  : 'border-emerald-500/25 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              {noticeWarning ? (
-                <ExclamationTriangleIcon className="h-4 w-4" />
-              ) : (
-                <CheckCircleIcon className="h-4 w-4" />
-              )}
-              {notice}
-            </div>
-          )}
-          {error && (
+          {error && !library && (
             <div className="mb-4 flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 text-xs text-danger">
               <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
               <span className="min-w-0 break-words">{error}</span>
             </div>
           )}
-          {loading && !overview ? (
+          {library ? (
+            <MemoryLibraryView key={library} agentId={agentId} library={library} refresh={libraryRefresh} />
+          ) : loading && !overview ? (
             <div className="flex flex-wrap gap-3">
               {[0, 1, 2, 3, 4].map(item => (
                 <div key={item} className="h-5 w-28 animate-pulse rounded bg-surface" />

@@ -220,6 +220,10 @@ import {
 import { EngineIpc } from '../../shared/openclaw/engineStatus';
 import { OpenClawHistoryIpc } from '../../shared/openclaw/historyIpc';
 import { MemoryIpc } from '../../shared/openclaw/memory';
+import type {
+  MemoryLibraryBrowseRequest,
+  MemoryLibraryReadRequest,
+} from '../../shared/openclaw/memoryLibrary';
 import { OpenClawModelsIpc } from '../../shared/openclaw/models';
 import {
   SessionStorageIpc,
@@ -852,7 +856,10 @@ contextBridge.exposeInMainWorld('electron', {
         ipcRenderer.invoke(MemoryIpc.GetDocument, relativePath, agentId),
       search: (query: string, agentId?: string) =>
         ipcRenderer.invoke(MemoryIpc.Search, query, agentId),
-      rebuildIndex: (agentId?: string) => ipcRenderer.invoke(MemoryIpc.RebuildIndex, agentId),
+      browseLibrary: (request: MemoryLibraryBrowseRequest) =>
+        ipcRenderer.invoke(MemoryIpc.BrowseLibrary, request),
+      readLibraryEntry: (request: MemoryLibraryReadRequest) =>
+        ipcRenderer.invoke(MemoryIpc.ReadLibraryEntry, request),
     },
     usage: {
       getDaily: (options: UsageStatsOptions) => ipcRenderer.invoke(UsageStatsIpc.GetDaily, options),

@@ -1,4 +1,5 @@
-import { spawn } from 'child_process';
+import type { FileHandle } from 'node:fs/promises';
+
 import { ipcMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
@@ -15,37 +16,30 @@ import {
   MemoryIpc,
   type MemoryOverview,
   type MemoryOverviewResult,
-  type MemoryRebuildResult,
   type MemorySearchHit,
   type MemorySearchResult,
 } from '../../../shared/openclaw/memory';
 import { t } from '../../core/i18n';
-import { requireOpenClawCliExecutable } from '../../openclaw/runtime/launch/cliNodeRuntime';
-import {
-  type OpenClawCliEnvironment,
-  OpenClawCliNetworkMode,
-  type OpenClawEngineManager,
-} from '../../openclaw/runtime/openclawEngineManager';
+import type { GatewayClientLike } from '../../engine/gateway/types';
+import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
+import { registerMemoryLibraryHandlers } from './memoryLibrary';
 
 const MEMORY_AGENT_ID = 'main';
+const MEMORY_CORE_PROVIDER = 'memory-core';
+const MEMORY_API_VERSION = 2;
+const MAX_SEARCH_RESULTS = 20;
 const MAX_MEMORY_DOCUMENTS = 2_000;
 const MAX_PREVIEW_BYTES = 64 * 1024;
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
-const MAX_COMMAND_OUTPUT_CHARS = 2 * 1024 * 1024;
-const STATUS_TIMEOUT_MS = 30_000;
-const REBUILD_TIMEOUT_MS = 15 * 60_000;
+const PREVIEW_READ_CONCURRENCY = 4;
+const MEMORY_READ_FLAGS = fs.constants.O_RDONLY |
+  (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
 
 interface MemoryHandlerDependencies {
   getManager: () => OpenClawEngineManager;
+  getConnectedGatewayClient: () => Pick<GatewayClientLike, 'request'> | null;
   isAgentAvailable: (agentId: string) => boolean;
   requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
-}
-
-interface CommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
 }
 
 type OpenClawConfig = {
@@ -87,26 +81,29 @@ export const resolveMemoryWorkspace = async (
   return result.workspace;
 };
 
-const readFilePrefix = (filePath: string, maxBytes: number): string => {
-  const descriptor = fs.openSync(filePath, 'r');
-  try {
-    const buffer = Buffer.alloc(maxBytes);
-    const bytesRead = fs.readSync(descriptor, buffer, 0, maxBytes, 0);
-    return buffer.subarray(0, bytesRead).toString('utf8').replace(/\0/g, '');
-  } finally {
-    fs.closeSync(descriptor);
+const readFilePrefix = async (file: FileHandle, maxBytes: number): Promise<Buffer> => {
+  const buffer = Buffer.allocUnsafe(maxBytes);
+  let length = 0;
+  while (length < maxBytes) {
+    const { bytesRead } = await file.read(buffer, length, maxBytes - length, length);
+    if (bytesRead === 0) break;
+    length += bytesRead;
   }
+  return buffer.subarray(0, length);
 };
 
-const extractHeadings = (content: string): string[] =>
-  content
-    .split(/\r?\n/)
-    .flatMap(line => {
-      const match = /^#{1,4}\s+(.+?)\s*$/.exec(line);
-      return match ? [match[1].replace(/[*_`]/g, '').trim()] : [];
-    })
-    .filter(Boolean)
-    .slice(0, 8);
+const readMemoryText = (bytes: Buffer): string => bytes.toString('utf8').replace(/\0/g, '');
+
+const matchesMemoryFile = (opened: fs.BigIntStats, expected: fs.BigIntStats): boolean =>
+  opened.isFile() && opened.dev === expected.dev && opened.ino === expected.ino;
+
+const firstHeading = (content: string): string | undefined => {
+  for (const match of content.matchAll(/(?:^|\n)#{1,4}[^\S\n]+(.+?)[^\S\n]*(?=\n|$)/g)) {
+    const heading = match[1].replace(/[*_`]/g, '').trim();
+    if (heading) return heading;
+  }
+  return undefined;
+};
 
 const extractPreview = (content: string): string => {
   const preview = content
@@ -123,12 +120,11 @@ const extractPreview = (content: string): string => {
 const classifyMemoryDocument = (
   relativePath: string,
 ): { kind: MemoryDocumentKind; date?: string } => {
-  const normalized = relativePath.replace(/\\/g, '/');
-  if (/^USER\.md$/i.test(normalized)) return { kind: 'profile' };
-  if (/^MEMORY\.md$/i.test(normalized)) return { kind: 'longTerm' };
-  if (/^DREAMS\.md$/i.test(normalized)) return { kind: 'dream' };
-  if (/^memory\/dreaming\//i.test(normalized)) return { kind: 'dreaming' };
-  const date = /(?:^|\/)(\d{4}-\d{2}-\d{2})(?:-[^/]*)?\.md$/i.exec(normalized)?.[1];
+  if (/^USER\.md$/i.test(relativePath)) return { kind: 'profile' };
+  if (/^MEMORY\.md$/i.test(relativePath)) return { kind: 'longTerm' };
+  if (/^DREAMS\.md$/i.test(relativePath)) return { kind: 'dream' };
+  if (/^memory\/dreaming\//i.test(relativePath)) return { kind: 'dreaming' };
+  const date = /(?:^|\/)(\d{4}-\d{2}-\d{2})(?:-[^/]*)?\.md$/i.exec(relativePath)?.[1];
   return { kind: 'daily', ...(date ? { date } : {}) };
 };
 
@@ -139,175 +135,127 @@ const isAllowedMemoryRelativePath = (relativePath: string): boolean =>
   isTopLevelMemoryFile(relativePath) ||
   (relativePath.toLowerCase().startsWith('memory/') && relativePath.toLowerCase().endsWith('.md'));
 
-const walkMarkdownFiles = (directory: string, output: string[]): void => {
-  if (output.length >= MAX_MEMORY_DOCUMENTS || !fs.existsSync(directory)) return;
+const walkMarkdownFiles = async (directory: string, output: string[]): Promise<void> => {
+  if (output.length >= MAX_MEMORY_DOCUMENTS) return;
   let entries: fs.Dirent[];
   try {
-    if (fs.lstatSync(directory).isSymbolicLink()) return;
-    entries = fs.readdirSync(directory, { withFileTypes: true });
+    if (!(await fs.promises.lstat(directory)).isDirectory()) return;
+    entries = await fs.promises.readdir(directory, { withFileTypes: true });
   } catch {
     return;
   }
   for (const entry of entries) {
     if (output.length >= MAX_MEMORY_DOCUMENTS) return;
     const entryPath = path.join(directory, entry.name);
-    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      walkMarkdownFiles(entryPath, output);
+      await walkMarkdownFiles(entryPath, output);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
       output.push(entryPath);
     }
   }
 };
 
-const summarizeMemoryFile = (
+const buildDocumentSummary = (
+  relativePath: string,
+  fileName: string,
+  stats: fs.BigIntStats,
+  content: string,
+): MemoryDocumentSummary => {
+  const classification = classifyMemoryDocument(relativePath);
+  return {
+    id: relativePath,
+    relativePath,
+    fileName,
+    title: firstHeading(content) || classification.date || path.basename(fileName, path.extname(fileName)),
+    kind: classification.kind,
+    ...(classification.date ? { date: classification.date } : {}),
+    modifiedAt: Number(stats.mtimeNs) / 1_000_000,
+    size: Number(stats.size),
+    preview: extractPreview(content),
+  };
+};
+
+const summarizeMemoryFile = async (
   workspaceDir: string,
   filePath: string,
-): MemoryDocumentSummary | null => {
+): Promise<MemoryDocumentSummary | null> => {
   try {
-    const stats = fs.statSync(filePath);
-    const relativePath = path.relative(workspaceDir, filePath).replace(/\\/g, '/');
-    const content = readFilePrefix(filePath, MAX_PREVIEW_BYTES);
-    const headings = extractHeadings(content);
-    const classification = classifyMemoryDocument(relativePath);
-    return {
-      id: relativePath,
-      relativePath,
-      fileName: path.basename(filePath),
-      title: headings[0] || classification.date || path.basename(filePath, path.extname(filePath)),
-      kind: classification.kind,
-      ...(classification.date ? { date: classification.date } : {}),
-      modifiedAt: stats.mtimeMs,
-      size: stats.size,
-      preview: extractPreview(content),
-      headings,
-    };
+    const [expected, realFile] = await Promise.all([
+      fs.promises.lstat(filePath, { bigint: true }),
+      fs.promises.realpath(filePath),
+    ]);
+    // Traversal starts in the canonical workspace and only follows real directories.
+    if (!expected.isFile() || path.relative(filePath, realFile) !== '') return null;
+    const file = await fs.promises.open(realFile, MEMORY_READ_FLAGS);
+    try {
+      const stats = await file.stat({ bigint: true });
+      if (!matchesMemoryFile(stats, expected)) return null;
+      const preview = await readFilePrefix(file, Math.min(Number(stats.size), MAX_PREVIEW_BYTES));
+      const relativePath = path.relative(workspaceDir, filePath).replace(/\\/g, '/');
+      return buildDocumentSummary(relativePath, path.basename(filePath), stats, readMemoryText(preview));
+    } finally {
+      await file.close();
+    }
   } catch {
     return null;
   }
 };
 
-export const scanMemoryDocuments = (workspaceDir: string): MemoryDocumentSummary[] => {
+export const scanMemoryDocuments = async (workspaceDir: string): Promise<MemoryDocumentSummary[]> => {
+  let root: string;
+  try {
+    root = await fs.promises.realpath(workspaceDir);
+  } catch {
+    return [];
+  }
   const filePaths: string[] = [];
   for (const fileName of ['USER.md', 'MEMORY.md', 'DREAMS.md', 'dreams.md']) {
-    const filePath = path.join(workspaceDir, fileName);
+    const filePath = path.join(root, fileName);
     try {
-      if (fs.statSync(filePath).isFile() && !fs.lstatSync(filePath).isSymbolicLink()) {
+      if ((await fs.promises.lstat(filePath)).isFile()) {
         filePaths.push(filePath);
       }
     } catch {
       // The optional top-level memory file does not exist or changed during the scan.
     }
   }
-  walkMarkdownFiles(path.join(workspaceDir, 'memory'), filePaths);
+  await walkMarkdownFiles(path.join(root, 'memory'), filePaths);
 
-  const uniqueFilePaths = Array.from(
-    new Map(
-      filePaths.map(filePath => {
-        const resolvedPath = path.resolve(filePath);
-        return [process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath, filePath];
-      }),
-    ).values(),
-  );
-
-  return uniqueFilePaths
-    .slice(0, MAX_MEMORY_DOCUMENTS)
-    .flatMap(filePath => {
-      const summary = summarizeMemoryFile(workspaceDir, filePath);
-      return summary ? [summary] : [];
-    })
-    .sort((left, right) => {
-      if (left.kind === 'profile' && right.kind !== 'profile') return -1;
-      if (right.kind === 'profile' && left.kind !== 'profile') return 1;
-      if (left.kind === 'longTerm' && right.kind !== 'longTerm') return -1;
-      if (right.kind === 'longTerm' && left.kind !== 'longTerm') return 1;
-      return right.modifiedAt - left.modifiedAt;
-    });
-};
-
-const countDocuments = (documents: MemoryDocumentSummary[]): MemoryDocumentCounts => ({
-  total: documents.length,
-  profile: documents.filter(document => document.kind === 'profile').length,
-  longTerm: documents.filter(document => document.kind === 'longTerm').length,
-  daily: documents.filter(document => document.kind === 'daily').length,
-  dream: documents.filter(document => document.kind === 'dream').length,
-  dreaming: documents.filter(document => document.kind === 'dreaming').length,
-});
-
-const terminateProcess = (child: ReturnType<typeof spawn>): void => {
-  if (!child.pid) return;
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-  } else {
-    child.kill('SIGKILL');
+  const uniquePaths = new Map<string, string>();
+  for (const filePath of filePaths) {
+    const resolvedPath = path.resolve(filePath);
+    uniquePaths.set(process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath, filePath);
   }
-};
-
-const removeEngineBrand = (value: string): string => value.replace(/openclaw/gi, 'memory service');
-
-const toPublicMemoryError = (error: unknown, fallback: string): string =>
-  removeEngineBrand(error instanceof Error ? error.message : fallback);
-
-const runOpenClawCommand = (
-  cli: OpenClawCliEnvironment,
-  args: string[],
-  timeoutMs: number,
-  cwd: string,
-): Promise<CommandResult> =>
-  new Promise((resolve, reject) => {
-    const executable = requireOpenClawCliExecutable(cli.env);
-    const child = spawn(executable, [cli.openclawEntry, ...args], {
-      cwd,
-      env: { ...cli.env, ELECTRON_RUN_AS_NODE: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    const finish = (result: CommandResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      resolve(result);
-    };
-    child.stdout?.on('data', chunk => {
-      stdout = `${stdout}${String(chunk)}`.slice(-MAX_COMMAND_OUTPUT_CHARS);
-    });
-    child.stderr?.on('data', chunk => {
-      stderr = `${stderr}${String(chunk)}`.slice(-MAX_COMMAND_OUTPUT_CHARS);
-    });
-    child.once('error', error => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      reject(error);
-    });
-    child.once('close', code => finish({ exitCode: code ?? 1, stdout, stderr, timedOut: false }));
-    const timeout = setTimeout(() => {
-      terminateProcess(child);
-      finish({ exitCode: 124, stdout, stderr, timedOut: true });
-    }, timeoutMs);
+  const paths = [...uniquePaths.values()];
+  const documents: MemoryDocumentSummary[] = [];
+  for (let offset = 0; offset < paths.length; offset += PREVIEW_READ_CONCURRENCY) {
+    const summaries = await Promise.all(
+      paths.slice(offset, offset + PREVIEW_READ_CONCURRENCY).map(filePath =>
+        summarizeMemoryFile(root, filePath),
+      ),
+    );
+    for (const summary of summaries) {
+      if (summary) documents.push(summary);
+    }
+  }
+  return documents.sort((left, right) => {
+    if (left.kind === 'profile' && right.kind !== 'profile') return -1;
+    if (right.kind === 'profile' && left.kind !== 'profile') return 1;
+    if (left.kind === 'longTerm' && right.kind !== 'longTerm') return -1;
+    if (right.kind === 'longTerm' && left.kind !== 'longTerm') return 1;
+    return right.modifiedAt - left.modifiedAt;
   });
-
-const sanitizeCommandError = (result: CommandResult): string => {
-  if (result.timedOut) return 'Memory service command timed out';
-  const output = (result.stderr || result.stdout)
-    .replace(/\u001b\[[0-9;]*m/g, '')
-    .replace(/((?:api[_-]?key|token|secret)\s*[=:]\s*)\S+/gi, '$1***')
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1***:***@')
-    .trim();
-  return (
-    removeEngineBrand(output.slice(-1_500)) ||
-    `Memory service command exited with code ${result.exitCode}`
-  );
 };
 
-const readNumber = (value: unknown): number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+const countDocuments = (documents: MemoryDocumentSummary[]): MemoryDocumentCounts => {
+  let longTerm = 0;
+  let daily = 0;
+  for (const document of documents) {
+    if (document.kind === 'longTerm') longTerm += 1;
+    if (document.kind === 'daily') daily += 1;
+  }
+  return { total: documents.length, longTerm, daily };
+};
 
 const sanitizeMemoryDiagnostic = (value: string): string =>
   value
@@ -318,22 +266,49 @@ const sanitizeMemoryDiagnostic = (value: string): string =>
     .trim()
     .slice(-1_500);
 
+const toPublicMemoryError = (error: unknown, fallback: string): string => {
+  const message = error instanceof Error ? sanitizeMemoryDiagnostic(error.message) : '';
+  return message.replace(/openclaw/gi, 'memory service') || fallback;
+};
+
+const hasProviderIdentity = (
+  value: unknown,
+  agentId: string,
+): value is Record<string, unknown> & { providerId: string } =>
+  isRecord(value) &&
+  value.version === MEMORY_API_VERSION &&
+  value.agentId === agentId &&
+  typeof value.providerId === 'string' &&
+  Boolean(value.providerId.trim());
+
 export const normalizeMemoryIndexStatus = (
   value: unknown,
-  agentId = MEMORY_AGENT_ID,
+  agentId: string,
 ): MemoryIndexStatus => {
-  const root = Array.isArray(value)
-    ? value.find(entry => isRecord(entry) && entry.agentId === agentId)
-    : value;
-  const item = isRecord(root) && isRecord(root.status) ? root.status : root;
+  if (
+    !hasProviderIdentity(value, agentId) ||
+    (value.status !== 'ready' && value.status !== 'degraded' && value.status !== 'unavailable')
+  ) {
+    throw new Error(t('memoryStatusUnavailable'));
+  }
+  const message = typeof value.message === 'string' ? sanitizeMemoryDiagnostic(value.message) : '';
+  const providerStatus: MemoryIndexStatus = {
+    providerId: value.providerId,
+    available: value.status !== 'unavailable',
+    dirty: false,
+    health: {
+      ready: MemoryIndexHealth.ProviderReady,
+      degraded: MemoryIndexHealth.Degraded,
+      unavailable: MemoryIndexHealth.Unavailable,
+    }[value.status],
+    ...(message && (value.status === 'unavailable' ? { error: message } : { warning: message })),
+  };
+  if (value.providerId !== MEMORY_CORE_PROVIDER || !providerStatus.available) {
+    return providerStatus;
+  }
+  const item = isRecord(value.details) ? value.details.legacy : undefined;
   if (!isRecord(item) || typeof item.provider !== 'string' || item.backend !== 'builtin') {
-    return {
-      available: false,
-      chunks: 0,
-      dirty: false,
-      health: MemoryIndexHealth.Unavailable,
-      error: t('memoryStatusUnavailable'),
-    };
+    return providerStatus;
   }
   const vector = isRecord(item.vector) ? item.vector : {};
   const fts = isRecord(item.fts) ? item.fts : {};
@@ -362,135 +337,119 @@ export const normalizeMemoryIndexStatus = (
           : fts.available === false && keywordOnly
             ? MemoryIndexHealth.Unavailable
             : MemoryIndexHealth.Unknown;
-  const warning = [identity.reason, item.lastSyncError, vector.loadError, fts.error]
+  const warnings = [message, identity.reason, item.lastSyncError, vector.loadError, fts.error]
     .filter((entry): entry is string => typeof entry === 'string' && Boolean(entry.trim()))
     .map(sanitizeMemoryDiagnostic)
-    .join('\n');
+    .filter(Boolean);
   return {
-    health,
-    ...(warning ? { warning } : {}),
-    available: true,
-    chunks: readNumber(item.chunks),
+    ...providerStatus,
+    health: value.status === 'degraded' && health === MemoryIndexHealth.Ready
+      ? MemoryIndexHealth.Degraded
+      : health,
+    ...(warnings.length ? { warning: [...new Set(warnings)].join('\n') } : {}),
+    ...(typeof item.chunks === 'number' && Number.isSafeInteger(item.chunks) && item.chunks >= 0
+      ? { chunks: item.chunks }
+      : {}),
     dirty: item.dirty === true,
   };
 };
 
-const loadIndexStatus = async (
-  manager: OpenClawEngineManager,
-  workspaceDir: string,
-  agentId: string,
-): Promise<MemoryIndexStatus> => {
-  try {
-    const cli = await manager.buildCliEnvironment();
-    const result = await runOpenClawCommand(
-      cli,
-      ['memory', 'status', '--agent', agentId, '--json'],
-      STATUS_TIMEOUT_MS,
-      workspaceDir,
-    );
-    if (result.exitCode !== 0) throw new Error(sanitizeCommandError(result));
-    if (result.stdout.trim().startsWith('Memory search disabled.')) {
-      return { available: false, chunks: 0, dirty: false, health: MemoryIndexHealth.Disabled };
-    }
-    return normalizeMemoryIndexStatus(JSON.parse(result.stdout), agentId);
-  } catch (error) {
-    return {
-      available: false,
-      chunks: 0,
-      dirty: false,
-      error: toPublicMemoryError(error, 'Failed to load memory index status'),
-    };
-  }
-};
-
-export const buildMemoryCliEnvironment = (
-  manager: OpenClawEngineManager,
-): Promise<OpenClawCliEnvironment> =>
-  manager.buildCliEnvironment({
-    networkMode: OpenClawCliNetworkMode.OutboundProxy,
-  });
-
-export const buildMemoryRebuildCliEnvironment = async (
-  manager: OpenClawEngineManager,
-): Promise<OpenClawCliEnvironment> => buildMemoryCliEnvironment(manager);
-
-const buildOverview = (workspaceDir: string): MemoryOverview => {
-  const documents = scanMemoryDocuments(workspaceDir);
+const buildOverview = async (workspaceDir: string): Promise<MemoryOverview> => {
+  const documents = await scanMemoryDocuments(workspaceDir);
   return {
     documents,
     counts: countDocuments(documents),
-    index: { available: false, chunks: 0, dirty: false, loading: true },
-    loadedAt: Date.now(),
+    index: { available: false, dirty: false, loading: true },
   };
 };
 
 const resolveDocumentPath = (
   workspaceDir: string,
   relativePath: string,
-): { filePath: string; relativePath: string } | null => {
+): { filePath: string; relativePath: string; realFilePath: string; stats: fs.BigIntStats } | null => {
   const normalized = relativePath.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!normalized || path.isAbsolute(normalized) || normalized.includes('\0')) return null;
-  if (!isAllowedMemoryRelativePath(normalized)) return null;
+  if (normalized.includes('\0') || !isAllowedMemoryRelativePath(normalized)) return null;
   const workspaceRoot = path.resolve(workspaceDir);
   const filePath = path.resolve(workspaceRoot, normalized);
   const canonicalRelativePath = path.relative(workspaceRoot, filePath).replace(/\\/g, '/');
   if (!isAllowedMemoryRelativePath(canonicalRelativePath)) return null;
-  if (filePath !== workspaceRoot && !filePath.startsWith(`${workspaceRoot}${path.sep}`))
-    return null;
   try {
-    if (!fs.statSync(filePath).isFile() || fs.lstatSync(filePath).isSymbolicLink()) return null;
+    const stats = fs.lstatSync(filePath, { bigint: true });
+    if (!stats.isFile()) return null;
     const realWorkspace = fs.realpathSync(workspaceRoot);
     const realFile = fs.realpathSync(filePath);
-    if (!realFile.startsWith(`${realWorkspace}${path.sep}`)) return null;
     const realRelativePath = path.relative(realWorkspace, realFile).replace(/\\/g, '/');
     if (!isAllowedMemoryRelativePath(realRelativePath)) return null;
+    return { filePath, relativePath: canonicalRelativePath, realFilePath: realFile, stats };
   } catch {
     return null;
   }
-  return { filePath, relativePath: canonicalRelativePath };
 };
 
-export const normalizeSearchHits = (value: unknown, workspaceDir: string): MemorySearchHit[] => {
-  if (!isRecord(value) || !Array.isArray(value.results)) return [];
-  return value.results.slice(0, 20).flatMap(result => {
+const readLineNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+const normalizeSearchHits = (
+  hits: unknown[],
+  providerId: string,
+  workspaceDir?: string,
+): MemorySearchHit[] => {
+  const documentPaths = new Map<string, string | null>();
+  return hits.map(hit => {
     if (
-      !isRecord(result) ||
-      typeof result.path !== 'string' ||
-      typeof result.snippet !== 'string'
+      !isRecord(hit) ||
+      !isRecord(hit.reference) ||
+      hit.reference.providerId !== providerId ||
+      typeof hit.reference.id !== 'string' ||
+      !hit.reference.id.trim() ||
+      typeof hit.excerpt !== 'string'
     ) {
-      return [];
+      throw new Error(t('memorySearchUnavailable'));
     }
-    const workspaceRoot = path.resolve(workspaceDir);
-    const absolutePath = path.isAbsolute(result.path)
-      ? path.resolve(result.path)
-      : path.resolve(workspaceRoot, result.path);
-    const displayPath = path.relative(workspaceRoot, absolutePath).replace(/\\/g, '/');
-    if (result.source !== undefined && result.source !== 'memory' && result.source !== 'sessions')
-      return [];
-    const source = result.source === 'sessions' ? 'sessions' : 'memory';
-    // Gateway authorizes scope; snippets do not grant arbitrary file access.
-    if (!result.source && !isAllowedMemoryRelativePath(displayPath)) return [];
-    return [
-      {
-        path: displayPath,
-        source,
-        previewable: source === 'memory' && resolveDocumentPath(workspaceDir, displayPath) !== null,
-        startLine: readNumber(result.startLine),
-        endLine: readNumber(result.endLine),
-        score: typeof result.score === 'number' && Number.isFinite(result.score) ? result.score : 0,
-        snippet: result.snippet.slice(0, 8_000),
-      },
-    ];
+    const source = hit.source === 'memory' || hit.source === 'sessions' ? hit.source : undefined;
+    const citation = Array.isArray(hit.citations) && isRecord(hit.citations[0])
+      ? hit.citations[0]
+      : undefined;
+    const id = hit.reference.id;
+    const localMemory = providerId === MEMORY_CORE_PROVIDER && source === 'memory';
+    let documentPath: string | null | undefined;
+    if (workspaceDir && localMemory) {
+      documentPath = documentPaths.get(id);
+      if (documentPath === undefined) {
+        const locator = path.isAbsolute(id) ? path.relative(workspaceDir, id) : id;
+        documentPath = resolveDocumentPath(workspaceDir, locator)?.relativePath ?? null;
+        documentPaths.set(id, documentPath);
+      }
+    }
+    const label = documentPath ?? (localMemory ? id : citation?.label);
+    const startLine = readLineNumber(citation?.startLine);
+    const endLine = readLineNumber(citation?.endLine);
+    const score =
+      providerId === MEMORY_CORE_PROVIDER &&
+      typeof hit.score === 'number' && hit.score >= 0 && hit.score <= 1
+        ? hit.score
+        : undefined;
+    return {
+      ...(source ? { source } : {}),
+      label: (typeof label === 'string' && label.trim() ? label : id).slice(0, 1_000),
+      ...(documentPath ? { documentPath } : {}),
+      ...(startLine !== undefined ? { startLine } : {}),
+      ...(endLine !== undefined && startLine !== undefined && endLine >= startLine
+        ? { endLine }
+        : {}),
+      ...(score !== undefined ? { score } : {}),
+      snippet: hit.excerpt.slice(0, 8_000),
+    };
   });
 };
 
 export const registerOpenClawMemoryHandlers = ({
   getManager,
+  getConnectedGatewayClient,
   isAgentAvailable,
   requestGateway,
 }: MemoryHandlerDependencies): void => {
-  const rebuilds = new Map<string, Promise<MemoryRebuildResult>>();
-  const workspace = async (agentId: string) => {
+  const assertAgentAvailable = (agentId: string) => {
     if (
       typeof agentId !== 'string' ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId) ||
@@ -498,14 +457,19 @@ export const registerOpenClawMemoryHandlers = ({
     ) {
       throw new Error(t('agentUnavailable'));
     }
+  };
+  const workspace = async (agentId: string) => {
+    assertAgentAvailable(agentId);
     return resolveMemoryWorkspace(getManager(), requestGateway, agentId);
   };
+
+  registerMemoryLibraryHandlers({ assertAgentAvailable, getConnectedGatewayClient });
 
   ipcMain.handle(
     MemoryIpc.GetOverview,
     async (_event, agentId = MEMORY_AGENT_ID): Promise<MemoryOverviewResult> => {
       try {
-        return { success: true, overview: buildOverview(await workspace(agentId)) };
+        return { success: true, overview: await buildOverview(await workspace(agentId)) };
       } catch (error) {
         return {
           success: false,
@@ -519,15 +483,15 @@ export const registerOpenClawMemoryHandlers = ({
     MemoryIpc.GetIndexStatus,
     async (_event, agentId = MEMORY_AGENT_ID): Promise<MemoryIndexStatusResult> => {
       try {
-        const manager = getManager();
-        return {
-          success: true,
-          index: await loadIndexStatus(manager, await workspace(agentId), agentId),
-        };
+        assertAgentAvailable(agentId);
+        const client = getConnectedGatewayClient();
+        if (!client) return { success: false, error: t('memoryStatusUnavailable') };
+        const result = await client.request<unknown>('memory.status', { agentId });
+        return { success: true, index: normalizeMemoryIndexStatus(result, agentId) };
       } catch (error) {
         return {
           success: false,
-          error: toPublicMemoryError(error, 'Failed to load memory index status'),
+          error: toPublicMemoryError(error, t('memoryStatusUnavailable')),
         };
       }
     },
@@ -544,18 +508,37 @@ export const registerOpenClawMemoryHandlers = ({
         const workspaceDir = await workspace(agentId);
         const resolved = resolveDocumentPath(workspaceDir, relativePath);
         if (!resolved) return { success: false, error: 'Memory document was not found' };
-        const stats = fs.statSync(resolved.filePath);
-        if (stats.size > MAX_DOCUMENT_BYTES) {
-          return { success: false, error: 'Memory document is too large to preview' };
+        const file = await fs.promises.open(resolved.realFilePath, MEMORY_READ_FLAGS);
+        try {
+          const stats = await file.stat({ bigint: true });
+          if (!matchesMemoryFile(stats, resolved.stats)) {
+            return { success: false, error: 'Memory document was not found' };
+          }
+          const size = Number(stats.size);
+          if (size > MAX_DOCUMENT_BYTES) {
+            return { success: false, error: 'Memory document is too large to preview' };
+          }
+          let bytes = await readFilePrefix(file, size + 1);
+          // Read a growing file through the same descriptor within the existing preview limit.
+          if (bytes.length > size && size < MAX_DOCUMENT_BYTES) {
+            bytes = await readFilePrefix(file, MAX_DOCUMENT_BYTES + 1);
+          }
+          if (bytes.length > MAX_DOCUMENT_BYTES) {
+            return { success: false, error: 'Memory document is too large to preview' };
+          }
+          const content = readMemoryText(bytes);
+          const preview = bytes.length <= MAX_PREVIEW_BYTES
+            ? content
+            : readMemoryText(bytes.subarray(0, MAX_PREVIEW_BYTES));
+          const document: MemoryDocument = {
+            ...buildDocumentSummary(resolved.relativePath, path.basename(resolved.filePath), stats, preview),
+            filePath: resolved.filePath,
+            content,
+          };
+          return { success: true, document };
+        } finally {
+          await file.close();
         }
-        const summary = summarizeMemoryFile(workspaceDir, resolved.filePath);
-        if (!summary) return { success: false, error: 'Memory document was not found' };
-        const document: MemoryDocument = {
-          ...summary,
-          filePath: resolved.filePath,
-          content: fs.readFileSync(resolved.filePath, 'utf8').replace(/\0/g, ''),
-        };
-        return { success: true, document };
       } catch (error) {
         return {
           success: false,
@@ -571,105 +554,38 @@ export const registerOpenClawMemoryHandlers = ({
       const normalizedQuery = typeof query === 'string' ? query.trim().slice(0, 500) : '';
       if (!normalizedQuery) return { success: true, hits: [] };
       try {
-        const workspaceDir = await workspace(agentId);
+        assertAgentAvailable(agentId);
         const result = await requestGateway<unknown>('memory.search', {
+          version: MEMORY_API_VERSION,
           query: normalizedQuery,
           agentId,
-          maxResults: 20,
+          maxResults: MAX_SEARCH_RESULTS,
         });
-        if (!isRecord(result) || !Array.isArray(result.results)) {
-          throw new Error(t('memoryStatusUnavailable'));
+        if (!hasProviderIdentity(result, agentId) || !Array.isArray(result.hits)) {
+          throw new Error(t('memorySearchUnavailable'));
         }
+        const hits = result.hits.slice(0, MAX_SEARCH_RESULTS);
+        const workspaceDir =
+          result.providerId === MEMORY_CORE_PROVIDER &&
+          hits.some(hit => isRecord(hit) && hit.source === 'memory')
+            ? await workspace(agentId).catch((): undefined => undefined)
+            : undefined;
         return {
           success: true,
-          hits: normalizeSearchHits(result, workspaceDir),
-          ...(result.searchMode === 'hybrid' || result.searchMode === 'fts-only'
-            ? { searchMode: result.searchMode }
+          hits: normalizeSearchHits(hits, result.providerId, workspaceDir),
+          ...(result.coverage === 'partial' || result.coverage === 'complete'
+            ? { coverage: result.coverage }
             : {}),
-          stale: result.stale === true,
           ...(typeof result.warning === 'string'
             ? { warning: sanitizeMemoryDiagnostic(result.warning) }
-            : {}),
-          ...(typeof result.action === 'string'
-            ? { action: sanitizeMemoryDiagnostic(result.action) }
             : {}),
         };
       } catch (error) {
         return {
           success: false,
-          error: toPublicMemoryError(error, 'Failed to search memory'),
+          error: toPublicMemoryError(error, t('memorySearchUnavailable')),
         };
       }
-    },
-  );
-
-  ipcMain.handle(
-    MemoryIpc.RebuildIndex,
-    async (_event, agentId = MEMORY_AGENT_ID): Promise<MemoryRebuildResult> => {
-      const existing = rebuilds.get(agentId);
-      if (existing) return existing;
-      const rebuildPromise = (async () => {
-        const startedAt = Date.now();
-        try {
-          const manager = getManager();
-          const workspaceDir = await workspace(agentId);
-          const cli = await buildMemoryRebuildCliEnvironment(manager);
-          const result = await runOpenClawCommand(
-            cli,
-            ['memory', 'index', '--force', '--agent', agentId],
-            REBUILD_TIMEOUT_MS,
-            workspaceDir,
-          );
-          if (result.exitCode !== 0) {
-            return {
-              success: false,
-              durationMs: Date.now() - startedAt,
-              error: sanitizeCommandError(result),
-            };
-          }
-          const index = await loadIndexStatus(manager, workspaceDir, agentId);
-          const skipped =
-            result.stdout.includes('Memory search disabled.') ||
-            result.stdout.includes('Memory backend does not support manual reindex.');
-          if (
-            skipped ||
-            !index.available ||
-            index.health === MemoryIndexHealth.Unavailable ||
-            index.health === MemoryIndexHealth.Stale
-          ) {
-            return {
-              success: false,
-              index,
-              durationMs: Date.now() - startedAt,
-              error: index.error || index.warning || t('memoryRebuildUnverified'),
-            };
-          }
-          const warning = result.stderr.trim()
-            ? sanitizeMemoryDiagnostic(result.stderr)
-            : index.warning ||
-              ((index.health !== MemoryIndexHealth.Ready &&
-                index.health !== MemoryIndexHealth.Indexed) ||
-              index.dirty
-                ? t('memoryRebuildDegraded')
-                : undefined);
-          return {
-            success: true,
-            index,
-            ...(warning ? { warning } : {}),
-            durationMs: Date.now() - startedAt,
-          };
-        } catch (error) {
-          return {
-            success: false,
-            durationMs: Date.now() - startedAt,
-            error: toPublicMemoryError(error, 'Failed to rebuild memory index'),
-          };
-        } finally {
-          rebuilds.delete(agentId);
-        }
-      })();
-      rebuilds.set(agentId, rebuildPromise);
-      return rebuildPromise;
     },
   );
 };
