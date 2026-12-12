@@ -420,12 +420,23 @@ Windows 原生回归测试使用打包 Electron 和合成站点，核对整页�
 
 带 `dialogId` 的回复必须匹配仍待处理的对话框；已关闭或不匹配时返回过期错误。点击后在导航等待内出现的对话框与页面关闭一并反映在动作结果中。
 
-前台普通 HTTP(S) 新窗口链接可交给应用侧栏新 Tab，继续前须通过 `tabs` 确认新 target 和
+前台网页中的独立弹窗（Chromium 的 `new-window`）可保留原生窗口关系。来源和目标须为 HTTPS
+或回环 HTTP，来源与宿主均有焦点，且不在 Agent 控制中。左键按下或 Enter、空格按键后五秒内，
+首次开窗请求可使用该次输入。此判断仅用于交互路由，不能证明用户身份。每个来源同时最多一个
+临时子窗口。Main 用 BaseWindow 和 WebContentsView 承接原生窗口，标题显示已提交来源，
+保留 opener、postMessage 和同一 profile 的站点存储。子窗口无应用 preload、工具目标、嵌套弹窗、
+下载或设备权限。来源跨文档导航、销毁或所属窗口关闭会释放弹窗。
+
+运行 `node scripts/test/browser/verify-login-popup.cjs` 可用两个回环端口验证跨源回调、
+Cookie 共享与隔离及窗口清理。隐藏宿主的焦点由探针模拟。此验证不涵盖真实 Google 帐号、
+站点风控或禁止嵌入式浏览器的身份提供方。
+
+其余前台普通 HTTP(S) 新窗口链接可交给应用侧栏新 Tab，继续前须通过 `tabs` 确认新 target 和
 profile；携带 POST 的弹窗被拒绝，后台 `window.open` 也被拒绝。显式 `open` 适用于已观察到的
 普通地址，不能视为恢复原弹窗的 opener、POST 或标签内登录状态。SSO 依赖这些状态时使用
 站点提供的同标签方式或人工登录；不能重建认证请求、搬运凭据或换外部浏览器兜底。
 [Playwright 也将 popup 视作独立页面身份](https://playwright.dev/docs/pages#handling-popups)，
-此处沿用本应用既有弹窗与 profile 边界，不增加 popup 接管能力。
+临时子窗口仅供用户操作，不支持 Agent 接管。
 
 ## 6. 文件、下载与 PDF
 

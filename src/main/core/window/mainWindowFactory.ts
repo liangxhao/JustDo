@@ -79,6 +79,7 @@ import {
   shouldOpenMainWindowLinkExternally,
   shouldPromptBrowserPanelPermission,
 } from './browserPanelSecurity';
+import { createBrowserPopupHandler } from './browserPopup';
 import { getMainWindowGeometry } from './mainWindowGeometry';
 import {
   shouldAllowAudioMediaCheck,
@@ -649,7 +650,14 @@ export const createMainWindow = (options: MainWindowFactoryOptions): BrowserWind
             externalProtocolPromptPending = false;
           });
       };
+      const handlePopup = createBrowserPopupHandler(
+        guestContents,
+        () => workspaceManager?.presentationWindow(host.id) ?? mainWindow,
+        () => options.isBrowserGuestAutomating?.(guestContents.id) ?? false,
+      );
       guestContents.setWindowOpenHandler(details => {
+        const popup = handlePopup(details);
+        if (popup) return popup;
         const { url } = details;
         if (isAllowedExternalBrowserUrl(url)) {
           requestExternalProtocol(url);
