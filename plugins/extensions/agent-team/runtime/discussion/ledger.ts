@@ -40,7 +40,7 @@ export class DiscussionLedger {
   constructor(
     private readonly directory: string,
     private readonly preserveInterrupted = false,
-    private readonly onWrite?: (receipt: DiscussionReceipt) => void,
+    private readonly onWrite?: (receipt: DiscussionReceipt) => Promise<void> | undefined,
   ) {}
 
   private prepareDirectory(): void {
@@ -117,19 +117,22 @@ export class DiscussionLedger {
       // Losing the dispatcher owner proves neither native settlement nor tool
       // cleanup. Preserve the exact admission and every unresolved execution.
       receipt.state = 'unknown';
-      if (persistRecovery) this.write(receipt);
+      if (persistRecovery) this.writeLocal(receipt);
     }
     return receipt;
   }
-  write(receipt: DiscussionReceipt): void {
+  writeLocal(receipt: DiscussionReceipt): void {
     const target = this.file(receipt.discussionId);
     this.prepareDirectory();
     const temporary = `${target}.${this.owner}.tmp`;
     writeFileSync(temporary, JSON.stringify(receipt), { mode: 0o600 });
     renameSync(temporary, target);
+  }
+  write(receipt: DiscussionReceipt): Promise<void> | undefined {
+    this.writeLocal(receipt);
     // A native acceptance callback can arrive just as the generic writer retires.
     // Keep its exact local cancellation locator even when publication fails;
     // the error still prevents callers from continuing or replaying admission.
-    if (receipt.owner === this.owner) this.onWrite?.(receipt);
+    if (receipt.owner === this.owner) return this.onWrite?.(receipt);
   }
 }

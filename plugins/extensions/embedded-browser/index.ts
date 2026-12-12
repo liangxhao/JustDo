@@ -8,7 +8,8 @@ import {
   readAppExecutionSourceBinding,
 } from '@app-plugin/sdk/execution-source';
 import type { OpenClawPluginApi, OpenClawPluginGatewayEvents } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
   type BrowserExecutionRun,
@@ -222,7 +223,10 @@ const appendPageSource = (
 class EmbeddedBrowserRequestManager {
   private readonly pending = new Map<string, PendingRequest>();
   readonly admission = new BrowserRunAdmission(
-    sessionKey => getSessionEntry({ sessionKey, readConsistency: 'latest' }),
+    sessionKey => captureSessionEntryCurrentCheckAsync({
+      agentId: /^agent:([^:]+):/u.exec(sessionKey)?.[1] ?? 'main',
+      sessionKey,
+    }),
     event => this.publishRelease(event),
     event => this.publishRevocation(event),
   );
@@ -556,17 +560,11 @@ const plugin = {
                   toolCallId,
                   context.assertInvocationCurrent,
                 );
-                const entry = getSessionEntry({ sessionKey, readConsistency: 'latest' });
-                if (
-                  !entry ||
-                  entry.sessionId !== sessionId ||
-                  (entry.lifecycleRevision ?? null) !== (call.run.lifecycleRevision ?? null)
-                )
-                  throw new Error('The native browser incarnation is no longer current.');
+                signal?.throwIfAborted();
                 const sourceIdentity = {
                   sessionKey,
                   nativeSessionId: sessionId,
-                  lifecycleRevision: entry?.lifecycleRevision ?? null,
+                  lifecycleRevision: call.run.lifecycleRevision ?? null,
                 };
                 let executionSource = readAppExecutionSourceBinding(
                   context.toolBindings,
@@ -578,14 +576,6 @@ const plugin = {
                   !executionSource
                 )
                   throw new Error('The execution source binding is no longer current.');
-                if (!executionSource && entry.pluginOwnerId)
-                  executionSource = readAppExecutionSourceBinding(
-                    createAppExecutionSourceBindings({
-                      ...sourceIdentity,
-                      ownerPluginId: entry.pluginOwnerId,
-                    }),
-                    sourceIdentity,
-                  );
                 if (
                   context.browser?.allowHostControl === false ||
                   (context.sandboxed === true && context.browser?.allowHostControl !== true) ||
@@ -633,6 +623,23 @@ const plugin = {
                   throw new Error(
                     'Scheduled browser tasks must run in the background (headless=true).',
                   );
+                if (!executionSource) {
+                  const entry = await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' });
+                  if (
+                    !entry ||
+                    entry.sessionId !== sessionId ||
+                    (entry.lifecycleRevision ?? null) !== sourceIdentity.lifecycleRevision
+                  )
+                    throw new Error('The native browser incarnation is no longer current.');
+                  if (entry.pluginOwnerId)
+                    executionSource = readAppExecutionSourceBinding(
+                      createAppExecutionSourceBindings({
+                        ...sourceIdentity,
+                        ownerPluginId: entry.pluginOwnerId,
+                      }),
+                      sourceIdentity,
+                    );
+                }
                 const command = call.run.trigger === 'cron' ? { ...input, headless: true } : input;
                 const deviceName =
                   readString(input.action) === 'emulate' ? readString(input.device) : '';

@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
 
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: vi.fn() }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () =>
+  (await import('./fixtures/sessionBinding')).sessionBindingFixture(() => undefined),
+);
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: vi.fn() }));
 
 import {
   assertDiscussionRuntime,

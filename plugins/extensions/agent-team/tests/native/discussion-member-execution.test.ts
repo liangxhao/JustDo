@@ -1,8 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({ entries: new Map<string, Record<string, unknown>>() }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () =>
+  (await import('./fixtures/sessionBinding')).sessionBindingFixture(input => native.entries.get(input.sessionKey.toLowerCase())),
+);
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => native.entries.get(sessionKey.toLowerCase()),
+  getSessionEntryAsync: ({ sessionKey }: { sessionKey: string }) => native.entries.get(sessionKey.toLowerCase()),
   prepareSessionEntryPatch: vi.fn(async (input: {
     sessionKey: string;
     authority: { source(): void };
@@ -14,17 +17,7 @@ vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
     native.entries.set(input.sessionKey.toLowerCase(), patched);
     return patched;
   }),
-  patchSessionEntry: vi.fn(async (input: { sessionKey: string; update: (entry: unknown) => unknown; assertCommitAllowed: () => void }) => {
-    input.assertCommitAllowed();
-    const key = input.sessionKey.toLowerCase();
-    const current = native.entries.get(key)!;
-    native.entries.set(key, { ...current, ...await input.update(current) as object });
-  }),
-}));
-vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
-  composeSessionEntryCommitGuards: (guards: Array<() => void>) => () => {
-    for (const guard of guards) guard();
-  },
+
 }));
 vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
   // This unit verifies composition and metadata; the prepared-host probe owns native matcher/tool behavior.
@@ -33,7 +26,7 @@ vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
 vi.mock('openclaw/plugin-sdk/agent-runtime', () => ({ resolveDefaultModelForAgent: vi.fn() }));
 
 import { resolveDefaultModelForAgent } from 'openclaw/plugin-sdk/agent-runtime';
-import { patchSessionEntry, prepareSessionEntryPatch } from 'openclaw/plugin-sdk/session-store-runtime';
+import { prepareSessionEntryPatch } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { prepareDiscussionMemberExecution, prepareFrozenBuiltinDiscussionMemberExecution, resolveDiscussionExecution } from '../../discussion/discussion-member-execution';
 
@@ -46,7 +39,6 @@ const entry = () => ({ sessionId: 'native-member', lifecycleRevision: 'member-re
   authProfileOverride: 'member-account', toolOverrides: { skills: { member: false } } });
 beforeEach(() => {
   native.entries.clear();
-  vi.mocked(patchSessionEntry).mockClear();
   vi.mocked(prepareSessionEntryPatch).mockClear();
 });
 
@@ -68,7 +60,7 @@ function fixture(useCases = ['conversation', 'discussion']) {
   });
   const source = { entry: { sessionId: 'native-source', permissionMode: 'full', modelOverride: 'source-model',
     agentRuntimeOverride: 'openclaw', authProfileOverride: 'source-account',
-    toolOverrides: { skills: { source: false }, webSearch: false } }, assertCurrent: vi.fn(), assertExecutionCurrent: vi.fn() };
+    toolOverrides: { skills: { source: false }, webSearch: false } }, assertCurrent: vi.fn(), release: vi.fn() };
   const room = { id: 'room', cwd: '/project', permissionMode: 'full', summarySource: { agentId: 'main' },
     members: [{ agentId: 'member' }] };
   const api = { runtime: { config: { current: () => cfg }, gateway: { request } } };
@@ -88,7 +80,7 @@ it('rejects a managed key that native routing would canonicalize before qualific
   })).rejects.toThrow('teamDiscussionSessionChanged');
   expect(f.request).not.toHaveBeenCalled();
   expect(beforeCreate).not.toHaveBeenCalled();
-  expect(patchSessionEntry).not.toHaveBeenCalled();
+  expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
 });
 
 it.each(['alias-key', 'missing-key', 'different-session'] as const)(
@@ -102,7 +94,7 @@ it.each(['alias-key', 'missing-key', 'different-session'] as const)(
         sessionId: mismatch === 'different-session' ? 'different-native' : entry().sessionId };
     });
     await expect(f.prepare()).rejects.toThrow('teamDiscussionSessionChanged');
-    expect(patchSessionEntry).not.toHaveBeenCalled();
+    expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
   },
 );
 
@@ -207,7 +199,7 @@ it.each([
   expect(native.entries.get(key)).toMatchObject({ providerOverride: 'internal', modelOverride: 'vendor/model',
     modelOverrideSource: 'user', modelOverrideRouteResolution: 'resolved' });
   expect(request).toHaveBeenCalledOnce();
-  expect(prepareSessionEntryPatch).toHaveBeenCalledOnce();
+  expect(prepareSessionEntryPatch).toHaveBeenCalledTimes(2);
 });
 
 it('does not pin a model different from the default route in the create receipt', async () => {

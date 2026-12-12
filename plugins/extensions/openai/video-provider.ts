@@ -14,6 +14,7 @@ import {
 import { fetchWithSsrFGuard } from 'openclaw/plugin-sdk/ssrf-runtime';
 import type {
   VideoGenerationProvider,
+  VideoGenerationProviderConfiguredContext,
   VideoGenerationRequest,
 } from 'openclaw/plugin-sdk/video-generation';
 
@@ -116,19 +117,21 @@ function readJob(
 }
 
 export function buildIntranetVideoProvider(): VideoGenerationProvider {
+  const isConfigured = ({ cfg }: VideoGenerationProviderConfiguredContext) => {
+    try {
+      validateBaseUrl(cfg?.models?.providers?.[PROVIDER_ID]?.baseUrl);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   return {
     id: PROVIDER_ID,
     label: LABEL,
     defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
     // Model IDs are supplied by Settings, with no vendor catalog or public-service defaults.
-    isConfigured: ({ cfg }) => {
-      try {
-        validateBaseUrl(cfg?.models?.providers?.[PROVIDER_ID]?.baseUrl);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    isConfigured,
+    isConfiguredAsync: async context => isConfigured(context),
     capabilities: {
       maxVideos: 1,
       supportsSize: true,

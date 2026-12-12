@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { resolveExplicitTtsOverrides, synthesizeSpeech } from 'openclaw/plugin-sdk/tts-runtime';
+import { resolveExplicitTtsOverridesAsync, synthesizeSpeech } from 'openclaw/plugin-sdk/tts-runtime';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SPEECH_SYNTHESIS_METHOD } from '../contracts/speech';
@@ -9,7 +9,7 @@ import { registerSpeechSynthesis } from '../speech';
 
 vi.mock('openclaw/plugin-sdk/tts-runtime', () => ({
   synthesizeSpeech: vi.fn(),
-  resolveExplicitTtsOverrides: vi.fn(() => ({ provider: 'openai' })),
+  resolveExplicitTtsOverridesAsync: vi.fn(async () => ({ provider: 'openai' })),
 }));
 vi.mock('openclaw/plugin-sdk/secret-input', () => ({
   normalizeResolvedSecretInputString: ({ value }: { value: unknown }) => {
@@ -66,7 +66,7 @@ function fixture() {
 }
 
 beforeEach(() => {
-  vi.mocked(resolveExplicitTtsOverrides).mockReset().mockReturnValue({ provider: 'openai' });
+  vi.mocked(resolveExplicitTtsOverridesAsync).mockReset().mockResolvedValue({ provider: 'openai' });
   vi.mocked(synthesizeSpeech).mockReset().mockResolvedValue({
     success: true,
     audioBuffer: audio,
@@ -119,7 +119,7 @@ describe('managed reply speech RPC', () => {
     });
     expect(vi.mocked(synthesizeSpeech).mock.calls[0][0].cfg.tts).not.toHaveProperty('prefsPath');
     expect(f.cfg).toEqual(original);
-    expect(resolveExplicitTtsOverrides).toHaveBeenCalledWith(
+    expect(resolveExplicitTtsOverridesAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: 'openai',
         modelId: 'reader-model',
@@ -143,7 +143,7 @@ describe('managed reply speech RPC', () => {
       f.resolveStateDir.mockReturnValue(value);
       await f.invoke();
       expect(synthesizeSpeech).not.toHaveBeenCalled();
-      expect(resolveExplicitTtsOverrides).not.toHaveBeenCalled();
+      expect(resolveExplicitTtsOverridesAsync).not.toHaveBeenCalled();
       expect(f.respond.mock.calls[0]).toEqual([
         false,
         undefined,
@@ -196,7 +196,7 @@ describe('managed reply speech RPC', () => {
     await f.invoke(request);
 
     expect(synthesizeSpeech).not.toHaveBeenCalled();
-    expect(resolveExplicitTtsOverrides).not.toHaveBeenCalled();
+    expect(resolveExplicitTtsOverridesAsync).not.toHaveBeenCalled();
     expect(f.respond.mock.calls[0][0]).toBe(false);
 
     Object.assign(f.cfg.plugins.entries['runtime-services'].config.replySpeech, {
@@ -210,7 +210,7 @@ describe('managed reply speech RPC', () => {
     await f.invoke(request);
 
     expect(synthesizeSpeech).toHaveBeenCalledOnce();
-    expect(resolveExplicitTtsOverrides).toHaveBeenCalledWith(
+    expect(resolveExplicitTtsOverridesAsync).toHaveBeenCalledWith(
       expect.objectContaining({ voiceId: 'next-reader-voice' }),
     );
     expect(vi.mocked(synthesizeSpeech).mock.calls[0][0].cfg.tts?.providers).toEqual({
@@ -237,7 +237,7 @@ describe('managed reply speech RPC', () => {
       expect(f.respond.mock.calls[0][0]).toBe(false);
     }
     expect(synthesizeSpeech).not.toHaveBeenCalled();
-    expect(resolveExplicitTtsOverrides).not.toHaveBeenCalled();
+    expect(resolveExplicitTtsOverridesAsync).not.toHaveBeenCalled();
   });
   it('does not delegate a profile missing its explicit model, endpoint or voice', async () => {
     for (const fields of [
@@ -253,7 +253,7 @@ describe('managed reply speech RPC', () => {
       expect(f.respond.mock.calls[0][0]).toBe(false);
     }
     expect(synthesizeSpeech).not.toHaveBeenCalled();
-    expect(resolveExplicitTtsOverrides).not.toHaveBeenCalled();
+    expect(resolveExplicitTtsOverridesAsync).not.toHaveBeenCalled();
   });
 
   it('does not invoke a provider when authority has been revoked', async () => {
@@ -271,7 +271,7 @@ describe('managed reply speech RPC', () => {
     request.abort();
     await pending;
 
-    expect(resolveExplicitTtsOverrides).not.toHaveBeenCalled();
+    expect(resolveExplicitTtsOverridesAsync).not.toHaveBeenCalled();
     expect(synthesizeSpeech).not.toHaveBeenCalled();
     expect(f.respond).toHaveBeenCalledWith(
       false,
@@ -321,7 +321,7 @@ describe('managed reply speech RPC', () => {
 
   it('fails before synthesis when the explicitly requested adapter is unavailable', async () => {
     const f = fixture();
-    vi.mocked(resolveExplicitTtsOverrides).mockImplementation(() => {
+    vi.mocked(resolveExplicitTtsOverridesAsync).mockImplementation(async () => {
       throw new Error('Unknown TTS provider');
     });
     await f.invoke();

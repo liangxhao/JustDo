@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 
-import { resolveAgentDir } from 'openclaw/plugin-sdk/agent-scope-runtime';
 import {
   getPluginToolMeta,
   prepareHarnessNativeMcpAppPreview,
   type SessionMcpRuntime,
 } from 'openclaw/plugin-sdk/agent-harness-runtime';
+import { resolveAgentDir } from 'openclaw/plugin-sdk/agent-scope-runtime';
 import type { materializeStaticMcpToolsForHarnessRun } from 'openclaw/plugin-sdk/codex-mcp-projection';
 import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 import { readVisibleSessionTranscriptMessageEntries } from 'openclaw/plugin-sdk/session-transcript-runtime';
 
 import { MCP_APP_HISTORY_TOOL_METHOD, MCP_APP_HISTORY_VIEW_METHOD } from './contracts/mcp-apps';
@@ -21,6 +22,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
     api.registerGatewayMethod(
       method,
       async ({ params, respond, client, signal, hasCurrentClientAuthority }) => {
+        let releaseSource: (() => void) | undefined;
         let tools: Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>> | undefined;
         try {
           const { sessionKey, sessionId, agentId, viewId } = params;
@@ -47,9 +49,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
               JSON.stringify(params.arguments ?? {}).length > 65536)
           )
             throw new Error('Invalid historical App tool input');
-          const initial = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
-          const policyFingerprint = () => {
-            const cfg = api.runtime.config.current();
+          const policyFingerprint = (cfg: OpenClawConfig) => {
             return JSON.stringify([
               cfg.mcp,
               cfg.tools,
@@ -58,33 +58,48 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
               cfg.gateway?.roles,
             ]);
           };
-          const initialPolicy = policyFingerprint();
-          const assertCurrent = () => {
-            const cfg = api.runtime.config.current();
-            const entry = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
+          const requestConfig = api.runtime.config.current() as OpenClawConfig;
+          const initialPolicy = policyFingerprint(requestConfig);
+          const assertRequest = () => {
+            const cfg = api.runtime.config.current() as OpenClawConfig;
             if (
+              api.lifecycle.signal?.aborted ||
               signal?.aborted ||
               client?.connectionSignal?.aborted ||
               hasCurrentClientAuthority?.() === false ||
               cfg.mcp?.apps?.enabled !== true ||
               cfg.plugins?.enabled === false ||
               cfg.plugins?.entries?.['runtime-services']?.enabled === false ||
-              initial?.sessionId !== sessionId ||
-              entry?.sessionId !== sessionId ||
-              initial.lifecycleRevision !== entry.lifecycleRevision ||
-              initial.spawnedCwd !== entry.spawnedCwd ||
-              initial.sessionRoot !== entry.sessionRoot ||
-              initial.permissionMode !== entry.permissionMode ||
-              initial.sandboxMode !== entry.sandboxMode ||
-              policyFingerprint() !== initialPolicy ||
-              JSON.stringify(initial.toolOverrides) !== JSON.stringify(entry.toolOverrides)
+              policyFingerprint(cfg) !== initialPolicy
             )
               throw new Error('App history session changed');
           };
+          const source = await captureSessionEntryCurrentCheckAsync({
+            sessionKey,
+            agentId,
+            config: requestConfig,
+            fields: ['sessionRoot', 'permissionMode', 'sandboxMode', 'toolOverrides'],
+            isActive: () => { assertRequest(); return true; },
+          });
+          let sourceOwners = 1;
+          const release = () => { if (--sourceOwners === 0) source.release(); };
+          releaseSource = release;
+          const initial = source.entry;
+          if (initial?.sessionId !== sessionId) throw new Error('App history session changed');
+          const assertPrepared = source.source;
+          // The SDK retains the session policy fields above. It does not retain
+          // spawnedCwd, which selects the workspace used by the resource tools.
+          const assertWorkspaceCurrent = async () => {
+            const entry = await getSessionEntryAsync({ sessionKey, agentId, readConsistency: 'latest' });
+            assertPrepared();
+            if (entry?.sessionId !== sessionId || entry.lifecycleRevision !== initial.lifecycleRevision ||
+                entry.spawnedCwd !== initial.spawnedCwd)
+              throw new Error('App history session changed');
+          };
           const dispatch = async (method: string, input: Record<string, unknown>) => {
-            assertCurrent();
+            assertPrepared();
             const result = await dispatchGatewayMethod(method, input);
-            assertCurrent();
+            assertPrepared();
             if (!result.ok) throw new Error('App history access unavailable');
             return result.payload as Record<string, unknown>;
           };
@@ -96,7 +111,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
             sessionId,
             agentId,
           });
-          assertCurrent();
+          assertPrepared();
           const original = selectMcpAppHistoryResult(
             entries.map(entry => entry.message),
             viewId,
@@ -110,7 +125,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
           const { materializeStaticMcpToolsForHarnessRun } = await import(
             'openclaw/plugin-sdk/codex-mcp-projection'
           );
-          assertCurrent();
+          await assertWorkspaceCurrent();
           // Public SDK borrows the native MCP manager and applies current tool policy.
           // Only its resources_read operation is used; business tools are never called.
           tools = await materializeStaticMcpToolsForHarnessRun({
@@ -141,7 +156,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
               modelId: initial.model,
             },
           });
-          assertCurrent();
+          assertPrepared();
           const reader = tools.tools.find(tool => {
             const mcp = getPluginToolMeta(tool)?.mcp;
             return mcp?.serverName === original.serverName && mcp.operation === 'resources_read';
@@ -169,16 +184,17 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
             const borrowed = tools;
             tools = undefined;
             await borrowed.dispose();
-            assertCurrent();
+            await assertWorkspaceCurrent();
             respond(true, original.toolResult);
             return;
           }
+          await assertWorkspaceCurrent();
           const resource = await reader.execute(
             `app-history-${randomUUID()}`,
             { uri: original.uiResourceUri },
             signal,
           );
-          assertCurrent();
+          assertPrepared();
           const text = resource.content.find(item => item.type === 'text');
           if (!text || text.type !== 'text' || text.text.length > 4 * 1024 * 1024)
             throw new Error('App resource unavailable');
@@ -196,16 +212,21 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
             mcpAppModelContextRevoked: true,
             createdAt: Date.now(),
             lastUsedAt: Date.now(),
-            assertOwnerCurrent: assertCurrent,
+            assertOwnerCurrent: assertPrepared,
+            acquireLease() {
+              assertPrepared();
+              sourceOwners++;
+              return release;
+            },
             getCatalog: async () => catalog,
             peekCatalog: () => catalog,
-            markUsed: assertCurrent,
+            markUsed: assertPrepared,
             callTool: denied,
             dispose: async () => {},
             canReadLocalFiles: () => false,
             readResource: async (server, uri) => {
-              assertCurrent();
               if (server !== original.serverName || uri !== original.uiResourceUri) return denied();
+              assertPrepared();
               return htmlResource;
             },
           };
@@ -228,7 +249,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
           const borrowed = tools;
           tools = undefined;
           await borrowed.dispose();
-          assertCurrent();
+          await assertWorkspaceCurrent();
           respond(true, {
             viewId: descriptor.viewId,
             payload: {
@@ -245,6 +266,7 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
             message: 'Original App view could not be restored.',
           });
         } finally {
+          releaseSource?.();
           if (tools)
             await tools
               .dispose()

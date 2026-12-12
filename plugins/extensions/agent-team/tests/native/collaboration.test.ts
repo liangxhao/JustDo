@@ -11,6 +11,7 @@ import { Check } from 'typebox/value';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { prepareTeamPluginData } from './fixtures/pluginData';
+import { sessionBindingFixture } from './fixtures/sessionBinding';
 
 const nativeRequire = createRequire(import.meta.url);
 const pluginRoot = path.resolve(import.meta.dirname, '../..');
@@ -46,6 +47,19 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
   let nativePolicy: Record<string, unknown> = {};
   let nativeConfig: Record<string, unknown> = {};
   const nativeEntries = new Map<string, Record<string, unknown> | null>();
+  const readNative = ({ sessionKey }: { sessionKey: string }) => nativeEntries.has(sessionKey)
+    ? nativeEntries.get(sessionKey) ?? undefined
+    : { ...nativePolicy, sessionId: nativeSessionId };
+  let pausedRead: { key: string; started(): void; released: Promise<void> } | undefined;
+  const getSessionEntryAsync = async (input: { sessionKey: string }) => {
+    if (pausedRead?.key === input.sessionKey) {
+      const pause = pausedRead;
+      pausedRead = undefined;
+      pause.started();
+      await pause.released;
+    }
+    return readNative(input);
+  };
   const gatewayResponses = new Map<string, (params: any) => unknown>();
   const trustedPolicies = new Map<string, { evaluate(event: any, ctx: any): Promise<unknown> }>();
   let proofPublished = true;
@@ -126,14 +140,12 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
                 isAcpSessionKey: (key: string) => /^(?:agent:[^:]+:)?acp:/i.test(key.trim()),
               }
             : name === 'openclaw/plugin-sdk/session-store-runtime'
-              ? {
-                  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => nativeEntries.has(sessionKey)
-                    ? nativeEntries.get(sessionKey)
-                    : { ...nativePolicy, sessionId: nativeSessionId },
-                }
+              ? { getSessionEntryAsync }
+              : name === 'openclaw/plugin-sdk/session-binding-runtime'
+                ? sessionBindingFixture(readNative)
               : name === 'openclaw/plugin-sdk/codex-session-transcript-runtime'
                 ? {
-                    withCodexSessionTranscriptMirrorWriteLock: vi.fn(async (target, run) => {
+                    withCodexSessionTranscriptMirrorWrite: vi.fn(async (target, run) => {
                       if (target.sessionId !== nativeSessionId)
                         throw new Error('Incorrect physical transcript ID');
                       return run({
@@ -299,6 +311,12 @@ async function fixture(teamEnabled = true, separateHooks = false, existingStateD
     trustedPolicies,
     setNativeConfig: (value: Record<string, unknown>) => { nativeConfig = value; },
     setNativeEntry: (key: string, entry: Record<string, unknown> | null) => { nativeEntries.set(key, entry); },
+    pauseNextSessionRead(key: string) {
+      const started = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      pausedRead = { key, started: started.resolve, released: released.promise };
+      return { started: started.promise, resume: released.resolve };
+    },
     setGatewayResponse: (name: string, response: (params: any) => unknown) => { gatewayResponses.set(name, response); },
     start: () => service?.start({ gatewayEvents: { emit } }),
     setTeamEnabled: (enabled: boolean) => {
@@ -475,7 +493,7 @@ it('does not repair an existing anchor whose Required receipt is missing', async
   expect(h.subjectOwners.has(ownedPeerKey)).toBe(false);
 });
 
-it.each(['before-ack', 'release-window', 'after-ack'])('fences a delegated run on source revocation: %s', async phase => {
+it.each(['before-ack', 'release-window', 'during-ack', 'after-ack'])('fences a delegated run on source revocation: %s', async phase => {
   const h = await fixture(true, true);
   const sourceKey = 'agent:main:justdo:a';
   const peerKey = 'agent:peer:justdo:b';
@@ -505,9 +523,30 @@ it.each(['before-ack', 'release-window', 'after-ack'])('fences a delegated run o
   expect(admitted).toMatchObject({ params: { sessionKey: peerKey } });
   const policy = h.trustedPolicies.get('collaboration-source-ceiling')!;
   const ctx = { sessionKey: peerKey, sessionId: peer.sessionId, runId: 'peer-run' };
-  if (phase === 'after-ack') await h.hooks.get('after_tool_call')!({ toolName: 'sessions_send',
+  const report = () => h.hooks.get('after_tool_call')!({ toolName: 'sessions_send',
     result: { details: { status: 'accepted', runId: ctx.runId } } },
   { sessionKey: sourceKey, sessionId: source.sessionId, runId: 'source-run', toolCallId: 'actual-source-tool' });
+  const capture = () => h.hooks.get('before_prompt_build')!({}, { ...ctx, inputProvenance: { kind: 'inter_session',
+    sourceSessionKey: sourceKey, sourceTool: 'sessions_send' } });
+  if (phase === 'during-ack') {
+    const pause = h.pauseNextSessionRead(peerKey);
+    const reporting = report();
+    await pause.started;
+    try {
+      await capture();
+      h.setGatewayResponse('acpx.agentRuntimes.describeRun', params => ({ ...params, lifecycleRevision: 'peer-revision',
+        active: true, proven: true, ownerGeneration: 'real-adapter-generation', modelRef: 'acp-claude/sonnet',
+        verifiedUseCases: ['conversation'] }));
+      // A recipient that reached the prompt while the acknowledgement is
+      // suspended still requires the delegated collaboration qualification.
+      expect(await policy.evaluate({ toolName: 'read' }, ctx)).toMatchObject({ allow: false });
+    } finally {
+      pause.resume();
+      await reporting;
+    }
+    return;
+  }
+  if (phase === 'after-ack') await report();
   else {
     // A native-admitted unrelated run gets the subject ceiling, not Team origin.
     expect(await policy.evaluate({ toolName: 'read' }, { ...ctx, runId: 'unbound-before-prompt' })).toBeUndefined();
@@ -515,8 +554,7 @@ it.each(['before-ack', 'release-window', 'after-ack'])('fences a delegated run o
       sessionKey: sourceKey, runId: 'source-run', toolCallId: 'actual-source-tool',
     });
   }
-  await h.hooks.get('before_prompt_build')!({}, { ...ctx, inputProvenance: { kind: 'inter_session',
-    sourceSessionKey: sourceKey, sourceTool: 'sessions_send' } });
+  await capture();
   expect(await policy.evaluate({ toolName: 'read' }, ctx)).toBeUndefined();
   h.setNativeEntry(sourceKey, { ...source, inheritedToolDeny: ['read'] });
   expect(await policy.evaluate({ toolName: 'read' }, ctx)).toMatchObject({ allow: false });

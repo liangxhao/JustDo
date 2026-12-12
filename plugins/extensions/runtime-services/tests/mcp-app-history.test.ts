@@ -4,7 +4,9 @@ import { MCP_APP_HISTORY_TOOL_METHOD, MCP_APP_HISTORY_VIEW_METHOD } from '../con
 import { registerMcpAppHistory } from '../mcp-app-history';
 
 const sdk = vi.hoisted(() => ({
+  currentEntry: vi.fn(),
   session: vi.fn(),
+  releaseSource: vi.fn(),
   transcript: vi.fn(),
   dispatch: vi.fn(),
   materialize: vi.fn(),
@@ -19,7 +21,28 @@ vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({
   dispatchGatewayMethod: sdk.dispatch,
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.session }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: sdk.session }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async ({ fields, isActive }) => {
+    let active = true;
+    const expected = sdk.currentEntry();
+    return {
+      entry: expected,
+      source() {
+        if (!active) throw new Error('Session source released');
+        isActive();
+        const current = sdk.currentEntry();
+        expect(current?.sessionId).toBe(expected.sessionId);
+        expect(current?.lifecycleRevision).toBe(expected.lifecycleRevision);
+        for (const field of fields) expect(current?.[field]).toEqual(expected[field]);
+      },
+      release() {
+        active = false;
+        sdk.releaseSource();
+      },
+    };
+  },
+}));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
   readVisibleSessionTranscriptMessageEntries: sdk.transcript,
 }));
@@ -46,12 +69,14 @@ function fixture() {
   let authorized = true;
   const methods = new Map<string, (input: Invocation) => Promise<void>>();
   registerMcpAppHistory({
+    lifecycle: { signal: new AbortController().signal },
     runtime: { config: { current: () => cfg } },
     registerGatewayMethod: (name: string, handler: (input: Invocation) => Promise<void>) =>
       methods.set(name, handler),
     logger: { warn: vi.fn() },
   } as never);
-  sdk.session.mockImplementation(() => entry);
+  sdk.currentEntry.mockImplementation(() => entry);
+  sdk.session.mockImplementation(() => sdk.currentEntry());
   const original = {
     role: 'custom',
     customType: 'openclaw.nested-tool.v1',
@@ -169,9 +194,10 @@ describe('authenticated MCP App history recovery', () => {
     );
     expect(sdk.transcript).not.toHaveBeenCalled();
     expect(sdk.materialize).not.toHaveBeenCalled();
+    expect(sdk.session).not.toHaveBeenCalled();
   });
 
-  it.each(['incarnation', 'lifecycle', 'permission', 'policy', 'authority', 'connection'])(
+  it.each(['incarnation', 'lifecycle', 'permission', 'workspace path', 'policy', 'authority', 'connection'])(
     'rejects a %s change while reading native history',
     async change => {
       const f = fixture();
@@ -179,6 +205,7 @@ describe('authenticated MCP App history recovery', () => {
         if (change === 'incarnation') f.changeEntry({ sessionId: 'replacement' });
         if (change === 'lifecycle') f.changeEntry({ lifecycleRevision: 'replacement' });
         if (change === 'permission') f.changeEntry({ permissionMode: 'guarded' });
+        if (change === 'workspace path') f.changeEntry({ spawnedCwd: '/replacement' });
         if (change === 'policy') f.cfg.mcp.apps.enabled = false;
         if (change === 'authority') f.revoke();
         if (change === 'connection') f.connection.abort();
@@ -239,6 +266,7 @@ describe('authenticated MCP App history recovery', () => {
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.read).not.toHaveBeenCalled();
     expect(f.dispose).toHaveBeenCalledOnce();
+    expect(sdk.session).toHaveBeenCalledTimes(2);
   });
 
   it.each([{ toolName: 'write' }, { toolName: 'show', arguments: { rows: 4 } }])(
@@ -257,8 +285,13 @@ describe('authenticated MCP App history recovery', () => {
     },
   );
 
-  it('creates a view with no tool, file or context authority and an exact resource reader', async () => {
+  it('retains the exact resource owner for the native view lifetime without granting tool or file access', async () => {
     const f = fixture();
+    let releaseView!: () => void;
+    sdk.preview.mockImplementation(async ({ runtime }) => {
+      releaseView = runtime.acquireLease();
+      return { mcpAppPreview: { mcpApp: { viewId: 'mcp-app-recovered' } } };
+    });
     const respond = await f.invoke(MCP_APP_HISTORY_VIEW_METHOD);
     expect(respond).toHaveBeenLastCalledWith(true, {
       viewId: 'mcp-app-recovered',
@@ -271,6 +304,7 @@ describe('authenticated MCP App history recovery', () => {
       },
     });
     const { runtime, allowedAppToolNames } = sdk.preview.mock.calls[0][0];
+    expect(sdk.releaseSource).not.toHaveBeenCalled();
     expect(allowedAppToolNames.size).toBe(0);
     expect(runtime.mcpAppModelContextRevoked).toBe(true);
     expect(runtime.canReadLocalFiles()).toBe(false);
@@ -286,6 +320,8 @@ describe('authenticated MCP App history recovery', () => {
     });
     f.revoke();
     expect(() => runtime.assertOwnerCurrent()).toThrow('session changed');
+    releaseView();
+    expect(sdk.releaseSource).toHaveBeenCalledOnce();
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.dispose).toHaveBeenCalledOnce();
   });

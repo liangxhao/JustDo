@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { getSessionEntry, patchSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync, prepareSessionEntryPatch } from 'openclaw/plugin-sdk/session-store-runtime';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { TeamDiscussionGateway } from '../../contracts/teamDiscussion';
@@ -31,9 +31,12 @@ vi.mock('../../discussion/discussion-channel', () => ({
   discussionChannel: {},
   bindDiscussionTransport: () => () => {},
 }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () =>
+  (await import('./fixtures/sessionBinding')).sessionBindingFixture(input => vi.mocked(getSessionEntryAsync)(input) as never),
+);
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: vi.fn(),
-  patchSessionEntry: vi.fn(),
+  getSessionEntryAsync: vi.fn(),
+  prepareSessionEntryPatch: vi.fn(),
 }));
 vi.mock('openclaw/plugin-sdk/channel-inbound', () => ({ getGroupThreadDeliverySession: vi.fn() }));
 
@@ -89,13 +92,13 @@ async function sourcePolicyFixture(policy: Record<string, unknown> = {}, partici
       },
     ]),
   );
-  vi.mocked(getSessionEntry).mockImplementation(({ agentId }) =>
+  vi.mocked(getSessionEntryAsync).mockImplementation(({ agentId }) =>
     agentId === 'main' ? (sourceEntry as never) : (entries.get(agentId!) as never),
   );
-  vi.mocked(patchSessionEntry).mockImplementation(async params => {
+  vi.mocked(prepareSessionEntryPatch).mockImplementation(async params => {
     const entry = entries.get(params.agentId!)!;
-    const patch = await params.update(entry as never, { existingEntry: entry as never });
-    params.assertCommitAllowed?.();
+    const patch = await params.prepare(entry as never, { existingEntry: entry as never });
+    if (params.authority?.kind === 'source') params.authority.source();
     const updated = { ...entry, ...patch };
     entries.set(params.agentId!, updated);
     return updated as never;
@@ -280,7 +283,7 @@ it.each([
   expect(existsSync(path.join(f.root, 'plugin-data/agent-team/discussion-receipts/batch.json'))).toBe(false);
   expect(custody.writeExecutionReceipt).not.toHaveBeenCalled();
   expect(sdk.execute).not.toHaveBeenCalled();
-  expect(patchSessionEntry).not.toHaveBeenCalled();
+  expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
   expect(f.gateway).not.toHaveBeenCalled();
 });
 
@@ -496,7 +499,7 @@ it('refreshes existing member policy from the exact source without replacing ses
     ]),
   });
   expect(fixture.gateway).not.toHaveBeenCalled();
-  expect(patchSessionEntry).toHaveBeenCalledTimes(2);
+  expect(prepareSessionEntryPatch).toHaveBeenCalledTimes(2);
   expect(fixture.entries.get('alice')).toMatchObject({
     permissionMode: 'full',
     execHost: 'node',
@@ -559,35 +562,52 @@ it('creates independent members and copies source selection without linking its 
     modelOverrideSource: 'user',
     toolOverrides: { webSearch: false },
   });
-  expect(patchSessionEntry).toHaveBeenCalledTimes(2);
+  expect(prepareSessionEntryPatch).toHaveBeenCalledTimes(2);
+});
+
+it('waits for the shared receipt before dispatching an admitted discussion', async () => {
+  const fixture = await sourcePolicyFixture();
+  let commit!: () => void;
+  custody.writeExecutionReceipt.mockImplementationOnce(() => new Promise<void>(resolve => { commit = resolve; }));
+  const respond = vi.fn();
+  const start = fixture.methods.get(TeamDiscussionGateway.Start)!({ params: fixture.params, respond });
+  await vi.waitFor(() => expect(commit).toBeTypeOf('function'));
+  expect(sdk.execute).not.toHaveBeenCalled();
+  expect(respond).not.toHaveBeenCalled();
+  commit();
+  await start;
+  expect(sdk.execute).toHaveBeenCalledOnce();
+  expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ state: 'running' }));
 });
 
 it('preserves source tools and model config while retaining each member role workspace', async () => {
   const fixture = await sourcePolicyFixture({ toolOverrides: { webSearch: false } });
+  sdk.execute.mockImplementationOnce(async options => {
+    expect(options.cfg.agents.entries.alice).toMatchObject({
+      workspace: '/roles/alice',
+      model: 'internal/source-model',
+      tools: { allow: ['read', 'exec'] },
+    });
+    expect(fixture.config.agents.entries.alice.tools).toEqual({ allow: ['read'] });
+    fixture.changeSource({
+      authProfileOverride: 'automatically-selected-profile',
+      authProfileOverrideSource: 'auto',
+      authProfileOverrideCompactionCount: 0,
+      providerOverride: 'internal',
+      modelOverride: 'fallback-model',
+      modelOverrideSource: 'auto',
+      modelOverrideFallbackOriginProvider: 'internal',
+      modelOverrideFallbackOriginModel: 'source-model',
+    });
+    expect(() => options.assertSourceCurrent()).not.toThrow();
+    fixture.changeSource({ toolOverrides: { webSearch: true } });
+    expect(() => options.assertSourceCurrent()).toThrow('teamDiscussionSessionChanged');
+  });
   await fixture.methods.get(TeamDiscussionGateway.Start)!({
     params: fixture.params,
     respond: vi.fn(),
   });
-  const options = sdk.execute.mock.calls[0][0];
-  expect(options.cfg.agents.entries.alice).toMatchObject({
-    workspace: '/roles/alice',
-    model: 'internal/source-model',
-    tools: { allow: ['read', 'exec'] },
-  });
-  expect(fixture.config.agents.entries.alice.tools).toEqual({ allow: ['read'] });
-  fixture.changeSource({
-    authProfileOverride: 'automatically-selected-profile',
-    authProfileOverrideSource: 'auto',
-    authProfileOverrideCompactionCount: 0,
-    providerOverride: 'internal',
-    modelOverride: 'fallback-model',
-    modelOverrideSource: 'auto',
-    modelOverrideFallbackOriginProvider: 'internal',
-    modelOverrideFallbackOriginModel: 'source-model',
-  });
-  expect(() => options.assertSourceCurrent()).not.toThrow();
-  fixture.changeSource({ toolOverrides: { webSearch: true } });
-  expect(() => options.assertSourceCurrent()).toThrow('teamDiscussionSessionChanged');
+  expect(sdk.execute).toHaveBeenCalledOnce();
 });
 
 it('continues a linked discussion after the default cwd changes and still checks the source root', async () => {
@@ -681,13 +701,13 @@ it('rejects a replaced member during policy refresh without creating another inc
     expect.objectContaining({ message: 'teamDiscussionSessionChanged' }),
   );
   expect(fixture.gateway).not.toHaveBeenCalled();
-  expect(patchSessionEntry).not.toHaveBeenCalled();
+  expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
 });
 
 it('does not adopt a retained member identity from the retired channel namespace', async () => {
   const fixture = await sourcePolicyFixture();
-  const readCurrent = vi.mocked(getSessionEntry).getMockImplementation()!;
-  vi.mocked(getSessionEntry).mockImplementation(params => {
+  const readCurrent = vi.mocked(getSessionEntryAsync).getMockImplementation()!;
+  vi.mocked(getSessionEntryAsync).mockImplementation(params => {
     if (params.agentId === 'main') return readCurrent(params);
     return params.sessionKey === 'agent:alice:justdo-team:group:room'
       ? (fixture.entries.get('alice') as never)
@@ -699,24 +719,24 @@ it('does not adopt a retained member identity from the retired channel namespace
     undefined,
     expect.objectContaining({ message: 'teamDiscussionSessionChanged' }),
   );
-  expect(getSessionEntry).toHaveBeenCalledWith(
+  expect(getSessionEntryAsync).toHaveBeenCalledWith(
     expect.objectContaining({
       agentId: 'alice',
       sessionKey: 'agent:alice:agent-team:group:room',
     }),
   );
   expect(fixture.gateway).not.toHaveBeenCalled();
-  expect(patchSessionEntry).not.toHaveBeenCalled();
+  expect(prepareSessionEntryPatch).not.toHaveBeenCalled();
 });
 
 it('rejects source drift while a member policy update waits for its commit', async () => {
   const fixture = await sourcePolicyFixture();
   fixture.changeSource({ inheritedToolDeny: ['exec'] });
-  vi.mocked(patchSessionEntry).mockImplementationOnce(async params => {
+  vi.mocked(prepareSessionEntryPatch).mockImplementationOnce(async params => {
     const current = fixture.entries.get('alice')!;
-    const patch = await params.update(current as never, { existingEntry: current as never });
+    const patch = await params.prepare(current as never, { existingEntry: current as never });
     fixture.changeSource({ inheritedToolDeny: ['write'] });
-    params.assertCommitAllowed?.();
+    if (params.authority?.kind === 'source') params.authority.source();
     return { ...current, ...patch } as never;
   });
   const prepared = await fixture.prepare();
@@ -787,7 +807,7 @@ it('reads an existing receipt after source policy changes without launching it a
     respond: vi.fn(),
   });
   fixture.changeSource({ sandbox: 'required' });
-  vi.mocked(getSessionEntry).mockClear();
+  vi.mocked(getSessionEntryAsync).mockClear();
   const replay = vi.fn();
   await fixture.methods.get(TeamDiscussionGateway.Start)!({
     params: fixture.params,
@@ -795,7 +815,7 @@ it('reads an existing receipt after source policy changes without launching it a
   });
   expect(replay).toHaveBeenCalledWith(true, expect.objectContaining({ state: 'completed' }));
   expect(sdk.execute).toHaveBeenCalledOnce();
-  expect(getSessionEntry).not.toHaveBeenCalled();
+  expect(getSessionEntryAsync).not.toHaveBeenCalled();
 });
 
 it.each(['before-rejection', 'after-rejection'] as const)(

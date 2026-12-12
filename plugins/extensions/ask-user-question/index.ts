@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { OpenClawPluginApi, OpenClawPluginGatewayEvents } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
 import * as Type from 'typebox/type';
 
 import {
@@ -495,8 +495,11 @@ const plugin = {
                   isError: true,
                 };
               }
+              const serviceOwner = runtime.serviceOwner;
+              let invocation: Awaited<ReturnType<typeof scopes.claim>> | undefined;
               try {
-                const invocation = scopes.claim(
+                if (!serviceOwner) throw new Error('Gateway event delivery is unavailable.');
+                invocation = await scopes.claim(
                   {
                     sessionKey,
                     sessionId,
@@ -505,11 +508,17 @@ const plugin = {
                     assertInvocationCurrent: ctx.assertInvocationCurrent,
                   },
                   toolCallId,
-                  () => getSessionEntry({ sessionKey, readConsistency: 'latest' }),
+                  () => captureSessionEntryCurrentCheckAsync({
+                    agentId: /^agent:([^:]+):/u.exec(sessionKey)?.[1] ?? ctx.agentId ?? 'main',
+                    sessionKey,
+                  }),
                 );
                 const signals = [signal, invocation.signal].filter((value): value is AbortSignal =>
                   Boolean(value),
                 );
+                if (runtime.serviceOwner !== serviceOwner)
+                  throw new Error('Gateway event delivery is unavailable.');
+                invocation.assertCurrent();
                 const response = await manager.request(
                   questions,
                   waitPolicy,
@@ -544,6 +553,8 @@ const plugin = {
                   details: undefined,
                   isError: true,
                 };
+              } finally {
+                invocation?.release();
               }
             },
           };

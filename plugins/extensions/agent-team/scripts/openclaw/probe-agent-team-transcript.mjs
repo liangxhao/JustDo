@@ -1,5 +1,5 @@
 import probePaths from '../probe-paths.cjs';
-const { hostRoot, pluginRoot, hostRequire } = probePaths;
+const { hostRoot } = probePaths;
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
@@ -54,7 +54,6 @@ const cfg = {
     defaults: {
       workspace,
       skipBootstrap: true,
-      heartbeat: { every: '0m' },
       model: { primary: 'fixture/answer' },
       models: { 'fixture/answer': { agentRuntime: { id: 'openclaw' } } },
       blockStreamingDefault: 'off',
@@ -87,6 +86,8 @@ const cfg = {
   broadcast: { 'agent-team:probe': { agents: ['alice', 'bob'], maxRounds: 1, maxTurns: 2 } },
 };
 await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+const { captureRuntimeConfigAsyncReader } = await sdk('runtime-config-snapshot');
+await captureRuntimeConfigAsyncReader()();
 const deliveries = [];
 const nativeRuns = new Map();
 try {
@@ -125,7 +126,7 @@ try {
       deliver: async (payload, info) => {
         const identity = inbound.getGroupThreadDeliverySession();
         assert.ok(identity);
-        const entry = sessions.getSessionEntry({
+        const entry = await sessions.getSessionEntryAsync({
           agentId: identity.agentId,
           sessionKey: identity.sessionKey,
         });
@@ -151,11 +152,11 @@ try {
       },
     },
   });
-  const transcripts = ['alice', 'bob'].map(agentId => {
+  const transcripts = await Promise.all(['alice', 'bob'].map(async agentId => {
     const key = `agent:${agentId}:agent-team:group:probe`;
-    const entry = sessions.getSessionEntry({ agentId, sessionKey: key });
+    const entry = await sessions.getSessionEntryAsync({ agentId, sessionKey: key });
     const events = entry
-      ? sessions.loadTranscriptEventsSync({ agentId, sessionId: entry.sessionId, sessionKey: key })
+      ? await sessions.loadTranscriptEvents({ agentId, sessionId: entry.sessionId, sessionKey: key })
       : [];
     return {
       agentId,
@@ -170,7 +171,7 @@ try {
           deliveryMirror: event.message?.openclawDeliveryMirror,
         })),
     };
-  });
+  }));
   console.log(
     JSON.stringify(
       {

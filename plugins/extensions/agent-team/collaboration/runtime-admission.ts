@@ -1,6 +1,6 @@
 import { AgentExecutionRuntimeId, AgentExecutionUseCase } from '@app-plugin/sdk/agent-execution';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { assertTeamRuntimeUseCase, type TeamRuntimeEvidence } from '../contracts/runtimeAdmission';
 
@@ -11,9 +11,10 @@ export async function assertNativeTeamRuntime(
   api: OpenClawPluginApi,
   identity: { sessionKey: string; sessionId?: string; runId: string },
   useCase: AgentExecutionUseCase,
+  observedEntry?: SessionEntry,
 ): Promise<TeamRuntimeEvidence> {
-  const read = () => getSessionEntry({ sessionKey: identity.sessionKey, readConsistency: 'latest' });
-  const entry = read();
+  const read = () => getSessionEntryAsync({ sessionKey: identity.sessionKey, readConsistency: 'latest' });
+  const entry = observedEntry ?? await read();
   const agentId = identity.sessionKey.split(':')[1];
   const config = api.runtime.config.current();
   const agent = config.agents?.entries?.[agentId];
@@ -34,7 +35,7 @@ export async function assertNativeTeamRuntime(
   const producer = await api.runtime.gateway.request<Record<string, unknown>>('acpx.agentRuntimes.describeRun', {
     runtimeId, sessionKey: identity.sessionKey, sessionId: identity.sessionId, runId: identity.runId,
   }, { scopes: ['operator.read'] });
-  const current = read();
+  const current = await read();
   const producerUseCases = producer.verifiedUseCases;
   if (producer.active !== true || producer.proven !== true || typeof producer.ownerGeneration !== 'string' ||
       !producer.ownerGeneration || producer.runtimeId !== runtimeId ||

@@ -30,7 +30,7 @@ function verifyNativeSnapshot(
   delete publicEntry.lastRunId;
   delete publicEntry.lifecycleRunId;
   fs.writeFileSync(path.join(sdk, 'session-store-runtime.js'),
-    `export const getSessionEntry = () => (${JSON.stringify(publicEntry)});`);
+    `export const getSessionEntryAsync = async () => (${JSON.stringify(publicEntry)});`);
   const planFile = path.join(directory, 'import-plan.json');
   fs.writeFileSync(planFile, JSON.stringify({
     agents: [{ agentId: 'main', entries: { [childKey]: expected } }], conversations: [],

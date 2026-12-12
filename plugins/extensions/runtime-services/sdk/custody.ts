@@ -96,8 +96,8 @@ export interface ExecutionReceiptUpdate {
   subjects: ExecutionReceiptSubject[];
   cleanupComplete: boolean;
 }
-/** Internal synchronous metadata port, fixed to a successfully proven owner scope. */
+/** Internal metadata port, fixed to a successfully proven owner scope. */
 export interface CustodyProviderPort {
   isCurrent(): boolean;
-  writeExecutionReceipt(ownerToken: string, input: ExecutionReceiptUpdate): void;
+  writeExecutionReceipt(ownerToken: string, input: ExecutionReceiptUpdate): Promise<void>;
 }

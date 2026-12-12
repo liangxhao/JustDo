@@ -106,7 +106,7 @@ afterEach(() => {
 });
 
 describe('intranet video provider', () => {
-  it('registers the native provider and requires an explicit endpoint without public defaults', () => {
+  it('registers the native provider and requires an explicit endpoint without public defaults', async () => {
     const provider = buildIntranetVideoProvider();
     expect(provider.id).toBe(PROVIDER_ID);
     expect(provider.models).toBeUndefined();
@@ -117,6 +117,8 @@ describe('intranet video provider', () => {
       }),
     ).toBe(false);
     expect(provider.isConfigured({ cfg: config() })).toBe(true);
+    await expect(provider.isConfiguredAsync?.({ cfg: {} })).resolves.toBe(false);
+    await expect(provider.isConfiguredAsync?.({ cfg: config() })).resolves.toBe(true);
   });
 
   it('submits multipart data once, polls and downloads under one deadline using isolated credentials', async () => {

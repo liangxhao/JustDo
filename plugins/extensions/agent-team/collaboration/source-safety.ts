@@ -1,25 +1,25 @@
 import { createHash } from 'node:crypto';
 
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
-import { parseCollaborationSourceSafety, type CollaborationSourceSafety } from '../contracts/collaborationSourceSafety';
+import { type CollaborationSourceSafety,parseCollaborationSourceSafety } from '../contracts/collaborationSourceSafety';
 
 const builtin = (id: unknown) => id === undefined || id === '' || ['openclaw', 'auto', 'default'].includes(String(id));
 const empty = (value: unknown) => value === undefined ||
   (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
 /** Independent collaboration currently supports only the common full local source ceiling. */
-export function assertSimpleCollaborationSourceSafety(api: OpenClawPluginApi, sessionKey: string,
-  expected?: CollaborationSourceSafety): CollaborationSourceSafety {
+export async function assertSimpleCollaborationSourceSafety(api: OpenClawPluginApi, sessionKey: string,
+  expected?: CollaborationSourceSafety): Promise<CollaborationSourceSafety> {
   const unsupported = (): never => {
     if (expected) api.logger.warn('[AgentTeam] Could not confirm the original collaboration source policy.');
     throw new Error('teamCollaborationSourcePolicyUnsupported');
   };
   if (!/^agent:[^:]+:justdo:[^:]+$/u.test(sessionKey)) return unsupported();
   const agentId = sessionKey.split(':')[1];
+  const entry = await getSessionEntryAsync({ sessionKey, agentId, readConsistency: 'latest' });
   const cfg = api.runtime.config.current();
   const agent = cfg.agents?.entries?.[agentId];
-  const entry = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
   const sourceTools = agent?.tools;
   const sourceSandbox = agent?.sandbox;
   if (!agent || !entry?.sessionId || entry.archivedAt !== undefined || entry.permissionMode !== 'full' ||

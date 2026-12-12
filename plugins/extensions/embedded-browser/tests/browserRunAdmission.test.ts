@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { prepareTestSessionEntry } from '../../../../tests/plugins/host/prepareTestSessionEntry';
 import { type BrowserExecutionRun } from '../browserExecutionContract';
 import { BrowserRunAdmission, isBrowserSessionCandidate } from '../browserRunAdmission';
 
@@ -26,7 +27,8 @@ function fixture(identity = desktop) {
   const readEntry = vi.fn(() => entry);
   const released = vi.fn();
   const revoked = vi.fn();
-  const admission = new BrowserRunAdmission(readEntry, released, revoked);
+  const prepareEntry = vi.fn(async () => prepareTestSessionEntry(readEntry));
+  const admission = new BrowserRunAdmission(prepareEntry, released, revoked);
   const assertInvocationCurrent = vi.fn();
   const authority = { allows: vi.fn(() => true), assertActive: vi.fn() };
   const signal = new AbortController();
@@ -37,7 +39,7 @@ function fixture(identity = desktop) {
     authority,
     released,
     revoked,
-    readEntry,
+    prepareEntry,
     signal,
     toolContext,
     assertInvocationCurrent,
@@ -57,15 +59,15 @@ function fixture(identity = desktop) {
   };
 }
 
-describe('embedded browser native run admission', () => {
+describe('embedded browser native run admission', async () => {
   it.each(['agent:worker:subagent:work', 'agent:worker:agent-team:group:room'])(
     'admits %s only with finalized authority and an exact current native call',
-    sessionKey => {
+    async sessionKey => {
       const identity = { ...desktop, sessionKey };
       const f = fixture(identity);
       expect(isBrowserSessionCandidate(sessionKey)).toBe(true);
       expect(() => f.prepare()).toThrow('authority');
-      f.observe();
+      await f.observe();
       f.prepare();
       const call = f.claim();
       expect(call.run).toEqual({ ...identity, lifecycleRevision: 'generation-one' });
@@ -73,14 +75,16 @@ describe('embedded browser native run admission', () => {
       expect(() => call.assertCurrent()).toThrow('authority');
     },
   );
-  it.each([desktop, cron])('binds the trusted $trigger run and its exact tool call', identity => {
+  it.each([desktop, cron])('binds the trusted $trigger run and its exact tool call', async identity => {
     const f = fixture(identity);
-    f.observe();
+    await f.observe();
+    await f.observe({ lifecycleRevision: undefined });
+    expect(f.prepareEntry).toHaveBeenCalledOnce();
     f.prepare();
     const call = f.claim();
     expect(call.run).toEqual(identity);
     expect(call.signal).toBe(f.signal.signal);
-    expect(f.authority.allows).toHaveBeenCalledExactlyOnceWith('browser');
+    expect(f.authority.allows).toHaveBeenCalledWith('browser');
     expect(f.assertInvocationCurrent).toHaveBeenCalledOnce();
     call.assertCurrent();
     expect(f.assertInvocationCurrent).toHaveBeenCalledTimes(2);
@@ -89,13 +93,13 @@ describe('embedded browser native run admission', () => {
     expect(() => call.assertCurrent()).toThrow('authority');
   });
 
-  it('treats cron key shapes as directory candidates without granting execution', () => {
+  it('treats cron key shapes as directory candidates without granting execution', async () => {
     const f = fixture(cron);
     expect(isBrowserSessionCandidate(cron.sessionKey)).toBe(true);
     expect(() => f.prepare()).toThrow('authority');
-    f.observe({ trigger: 'user', jobId: undefined });
+    await f.observe({ trigger: 'user', jobId: undefined });
     expect(() => f.prepare()).toThrow('authority');
-    f.observe({ trigger: 'cron', jobId: undefined });
+    await f.observe({ trigger: 'cron', jobId: undefined });
     expect(() => f.prepare()).toThrow('authority');
   });
 
@@ -106,19 +110,19 @@ describe('embedded browser native run admission', () => {
     { sessionId: 'foreign-incarnation' },
     { workspaceDir: undefined },
     { toolAuthority: undefined },
-  ])('rejects missing or mismatched trusted run context %j', overrides => {
+  ])('rejects missing or mismatched trusted run context %j', async overrides => {
     const f = fixture();
-    f.observe(overrides);
+    await f.observe(overrides);
     expect(() => f.prepare()).toThrow('authority');
   });
 
-  it('requires finalized browser authority and does not retain the hook capability', () => {
+  it('requires finalized browser authority and does not retain the hook capability', async () => {
     const f = fixture();
     f.authority.allows.mockReturnValue(false);
-    f.observe();
+    await f.observe();
     expect(() => f.prepare()).toThrow('authority');
     f.authority.allows.mockReturnValue(true);
-    f.observe();
+    await f.observe();
     f.authority.assertActive.mockImplementation(() => {
       throw new Error('hook has returned');
     });
@@ -126,11 +130,11 @@ describe('embedded browser native run admission', () => {
     expect(() => f.claim()).not.toThrow();
   });
 
-  it('revokes a previously admitted run if its final tool surface changes', () => {
+  it('revokes a previously admitted run if its final tool surface changes', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.authority.allows.mockReturnValue(false);
-    f.observe();
+    await f.observe();
     expect(() => f.prepare()).toThrow('authority');
     expect(f.released).toHaveBeenCalledExactlyOnceWith({
       run: desktop,
@@ -143,9 +147,9 @@ describe('embedded browser native run admission', () => {
     { sessionId: 'replacement', lifecycleRevision: 'generation-one' },
     { sessionId: desktop.sessionId, lifecycleRevision: 'generation-two' },
     undefined,
-  ])('checks native incarnation and lifecycle generation again at execution', replacement => {
+  ])('checks native incarnation and lifecycle generation again at execution', async replacement => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     f.setEntry(replacement);
     expect(() => f.claim()).toThrow('authority');
@@ -156,9 +160,9 @@ describe('embedded browser native run admission', () => {
     });
   });
 
-  it('rejects mismatched, duplicate, finished and aborted tool calls', () => {
+  it('rejects mismatched, duplicate, finished and aborted tool calls', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     expect(() => f.admission.prepareToolCall({ ...f.toolContext, runId: 'other-run' })).toThrow();
     expect(() =>
       f.admission.prepareToolCall({ ...f.toolContext, sessionId: 'other-session' }),
@@ -176,9 +180,9 @@ describe('embedded browser native run admission', () => {
     expect(() => f.claim()).toThrow();
   });
 
-  it('checks the native final-effect guard and rejects retained invocations', () => {
+  it('checks the native final-effect guard and rejects retained invocations', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     const call = f.claim();
     f.assertInvocationCurrent.mockImplementation(() => {
@@ -187,9 +191,9 @@ describe('embedded browser native run admission', () => {
     expect(() => call.assertCurrent()).toThrow('native dispatch closed');
   });
 
-  it('revokes effects after the tool result without requiring a settled terminal', () => {
+  it('revokes effects after the tool result without requiring a settled terminal', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     const call = f.claim();
     call.release();
@@ -202,7 +206,7 @@ describe('embedded browser native run admission', () => {
     expect(f.released).not.toHaveBeenCalled();
     expect(() => f.prepare()).toThrow();
     // A new final prompt hook permits a new attempt, never the old signal.
-    f.observe();
+    await f.observe();
     expect(() => f.prepare()).toThrow();
     const nextSignal = new AbortController();
     const nextContext = {
@@ -224,9 +228,9 @@ describe('embedded browser native run admission', () => {
     );
   });
 
-  it('requires fresh active native authority before an aborted attempt can continue', () => {
+  it('requires fresh active native authority before an aborted attempt can continue', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     f.signal.abort();
     const next = {
@@ -238,20 +242,20 @@ describe('embedded browser native run admission', () => {
     f.authority.assertActive.mockImplementation(() => {
       throw new Error('native run stopped');
     });
-    f.observe();
+    await f.observe();
     expect(() => f.admission.prepareToolCall(next)).toThrow('authority');
   });
 
-  it('keeps prepared old call IDs consumed and isolates the next attempt from retired signals', () => {
+  it('keeps prepared old call IDs consumed and isolates the next attempt from retired signals', async () => {
     const f = fixture();
     const lateSource = new AbortController();
-    f.observe();
+    await f.observe();
     f.prepare();
     const call = f.claim();
     call.retainCancellation(lateSource.signal);
     f.admission.prepareToolCall({ ...f.toolContext, toolCallId: 'unclaimed' });
     f.signal.abort();
-    f.observe();
+    await f.observe();
     const next = { ...f.toolContext, abortSignal: new AbortController().signal };
     expect(() => f.admission.prepareToolCall({ ...next, toolCallId: 'unclaimed' })).toThrow(
       'authority',
@@ -274,9 +278,9 @@ describe('embedded browser native run admission', () => {
     expect(() => call.assertCurrent()).toThrow('authority');
   });
 
-  it('retains concurrent native cancellation sources and removes all on revocation', () => {
+  it('retains concurrent native cancellation sources and removes all on revocation', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     const second = new AbortController();
     const executeSource = new AbortController();
     const removeFirst = vi.spyOn(f.signal.signal, 'removeEventListener');
@@ -308,9 +312,9 @@ describe('embedded browser native run admission', () => {
 
   it.each(['settled', 'stopped'] as const)(
     'removes cancellation listeners when the run is %s',
-    reason => {
+    async reason => {
       const f = fixture();
-      f.observe();
+      await f.observe();
       const remove = vi.spyOn(f.signal.signal, 'removeEventListener');
       f.prepare();
       f.claim().release();
@@ -324,7 +328,7 @@ describe('embedded browser native run admission', () => {
       expect(remove).toHaveBeenCalledTimes(1);
       const newRun = { ...desktop, runId: 'replacement-run' };
       f.admission.activate();
-      f.admission.observeRun({ ...newRun, toolAuthority: f.authority });
+      await f.admission.observeRun({ ...newRun, toolAuthority: f.authority });
       f.released.mockClear();
 
       f.signal.abort();
@@ -336,9 +340,9 @@ describe('embedded browser native run admission', () => {
     },
   );
 
-  it('rejects an already-aborted source without binding it to the live admission', () => {
+  it('rejects an already-aborted source without binding it to the live admission', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.signal.abort();
 
     expect(() => f.prepare()).toThrow();
@@ -348,9 +352,9 @@ describe('embedded browser native run admission', () => {
     expect(() => f.claim()).toThrow('authority');
   });
 
-  it('releases only an exact whole-run settled terminal, never agent final or attempt end', () => {
+  it('releases only an exact whole-run settled terminal, never agent final or attempt end', async () => {
     const f = fixture(cron);
-    f.observe();
+    await f.observe();
     const terminal = {
       ...cron,
       stream: 'lifecycle',
@@ -373,15 +377,15 @@ describe('embedded browser native run admission', () => {
       reason: 'settled',
       discardPages: false,
     });
-    f.observe();
+    await f.observe();
     expect(() => f.prepare()).toThrow();
     f.admission.observeLifecycle(terminal);
     expect(f.released).toHaveBeenCalledTimes(1);
   });
 
-  it('service revocation closes admission and all retained calls without claiming settlement', () => {
+  it('service revocation closes admission and all retained calls without claiming settlement', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     const call = f.claim();
     f.admission.revokeAll();
@@ -391,17 +395,52 @@ describe('embedded browser native run admission', () => {
       discardPages: true,
     });
     expect(() => call.assertCurrent()).toThrow();
-    f.observe();
+    await f.observe();
     expect(() => f.prepare()).toThrow();
   });
+
+  it.each(['exact terminal', 'hook deadline'] as const)(
+    'discards asynchronously prepared admission after %s',
+    async retirement => {
+      const f = fixture();
+      const prepared = Promise.withResolvers<{
+        entry: { sessionId: string; lifecycleRevision: string };
+        source(): void;
+        release(): void;
+      }>();
+      const release = vi.fn();
+      const assertHookActive = vi.fn();
+      f.prepareEntry.mockReturnValueOnce(prepared.promise);
+      const observation = f.observe({ hookInvocation: { assertActive: assertHookActive } });
+      if (retirement === 'exact terminal') {
+        f.admission.observeLifecycle({
+          ...desktop,
+          stream: 'lifecycle',
+          data: { phase: 'end', executionSettled: true },
+        });
+      } else {
+        assertHookActive.mockImplementation(() => { throw new Error('Hook timed out'); });
+      }
+      prepared.resolve({
+        entry: { sessionId: desktop.sessionId, lifecycleRevision: 'generation-one' },
+        source() {},
+        release,
+      });
+
+      await observation;
+      if (retirement === 'exact terminal') await f.observe();
+      expect(() => f.prepare()).toThrow('authority');
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [{ phase: 'end', executionSettled: true, aborted: false }, false],
     [{ phase: 'end', executionSettled: true, aborted: true }, true],
     [{ phase: 'error', executionSettled: true, aborted: false }, true],
-  ])('retains revoked run identity until exact terminal %j', (data, discardPages) => {
+  ])('retains revoked run identity until exact terminal %j', async (data, discardPages) => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     f.claim().release();
 
@@ -410,7 +449,7 @@ describe('embedded browser native run admission', () => {
 
     expect(f.revoked).toHaveBeenCalledExactlyOnceWith({ run: desktop, admissionRevision: 1 });
     expect(f.released).not.toHaveBeenCalled();
-    f.observe();
+    await f.observe();
     expect(() => f.prepare()).toThrow();
     f.admission.observeLifecycle({ ...desktop, stream: 'lifecycle', data: { phase: 'end' } });
     expect(f.released).not.toHaveBeenCalled();
@@ -429,7 +468,7 @@ describe('embedded browser native run admission', () => {
       reason: 'settled',
       discardPages,
     });
-    f.observe();
+    await f.observe();
     expect(() =>
       f.admission.prepareToolCall({
         ...f.toolContext,
@@ -439,9 +478,9 @@ describe('embedded browser native run admission', () => {
     ).toThrow('authority');
   });
 
-  it('finally releases an already source-revoked run when its service stops', () => {
+  it('finally releases an already source-revoked run when its service stops', async () => {
     const f = fixture();
-    f.observe();
+    await f.observe();
     f.prepare();
     f.signal.abort();
 

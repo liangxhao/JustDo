@@ -1,6 +1,8 @@
 import path from 'node:path';
 
+import { isAppExecutionSessionQuery } from '@app-plugin/sdk/execution-source';
 import { permissionFingerprint } from '@runtime-services/sdk/filesystem';
+
 import {
   DEFAULT_FLOW_AGENT,
   FLOW_LIMITS,
@@ -14,18 +16,20 @@ import { parentPolicy } from '../execution/policy';
 import { swarmWorkflowSettings } from '../settings';
 import type { WorkflowContext } from './context';
 import { readWorkflowExecutionSession } from './execution-session';
-import { isAppExecutionSessionQuery } from '@app-plugin/sdk/execution-source';
-import { entry, managed } from './native-context';
+import { managed, readEntry } from './native-context';
 import type { StartAdmission } from './state';
 
 export function registerWorkflowGateway(context: WorkflowContext): void {
   const { api, state, ensure, assertParent, assertParentIdentity, availableAgents, nativeSubagent } = context;
   api.registerGatewayMethod(
     FLOW_RPC.executionSession,
-    async ({ params, respond }) => {
+    async ({ params, respond, signal, hasCurrentClientAuthority }) => {
       try {
         if (!isAppExecutionSessionQuery(params)) throw new Error('Invalid execution identity.');
-        respond(true, { executionSession: await readWorkflowExecutionSession(context, params) });
+        const isCallerCurrent = () => !signal?.aborted && hasCurrentClientAuthority?.() !== false;
+        const executionSession = await readWorkflowExecutionSession(context, params, isCallerCurrent);
+        if (!isCallerCurrent()) throw new Error('Execution source caller changed.');
+        respond(true, { executionSession });
       } catch {
         respond(false, undefined, {
           code: 'swarm_workflow_error',
@@ -77,8 +81,13 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
   );
   api.registerGatewayMethod(
     FLOW_RPC.start,
-    async ({ params, respond }) => {
+    async ({ params, respond, signal, hasCurrentClientAuthority }) => {
       try {
+        const assertCaller = () => {
+          signal?.throwIfAborted();
+          if (hasCurrentClientAuthority?.() === false) throw new Error('Flow request caller changed.');
+        };
+        assertCaller();
         nativeSubagent();
         if (
           !managed(params.parentKey) ||
@@ -98,22 +107,21 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
           !['auto', 'research', 'review'].includes(String(params.mode))
         )
           throw new Error('Invalid flow request.');
-        const parent = entry(params.parentKey);
-        if (
-          !parent ||
-          typeof parent.sessionId !== 'string' ||
-          typeof parent.sessionRoot !== 'string' ||
-          !path.isAbsolute(parent.sessionRoot) ||
-          !['read-only', 'workspace', 'guarded', 'full'].includes(String(parent.permissionMode))
-        )
-          throw new Error('Parent session is not ready for flow execution.');
-        const current = ensure();
+        const parentKey = params.parentKey;
         const generation = state.generation;
-        const parentSnapshot = {
-          id: parent.sessionId,
-          cwd: parent.sessionRoot,
-          permissionMode: String(parent.permissionMode),
-          policy: parentPolicy(parent),
+        const readParent = async () => {
+          const parent = await readEntry(parentKey);
+          if (!parent || typeof parent.sessionId !== 'string' || typeof parent.sessionRoot !== 'string' ||
+            !path.isAbsolute(parent.sessionRoot) ||
+            !['read-only', 'workspace', 'guarded', 'full'].includes(String(parent.permissionMode)))
+            throw new Error('Parent session is not ready for flow execution.');
+          return {
+            parentId: parent.sessionId,
+            parentRevision: parent.lifecycleRevision,
+            cwd: parent.sessionRoot,
+            permissionMode: String(parent.permissionMode),
+            policy: parentPolicy(parent),
+          };
         };
         let admission: StartAdmission | undefined;
         if (params.admission !== undefined) {
@@ -122,8 +130,7 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
           state.startAdmissions.delete(params.admission);
           if (
             !admission ||
-            admission.parentKey !== params.parentKey ||
-            admission.parentId !== parent.sessionId ||
+            admission.parentKey !== parentKey ||
             admission.requestId !== params.requestId ||
             admission.goal !== params.goal ||
             admission.mode !== params.mode ||
@@ -134,7 +141,17 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
             throw new Error('Native flow admission expired or does not match the request.');
           admission.assertCurrent();
         }
+        // Tool requests already carry the parent snapshot from admission.
+        const parentSnapshot = admission ?? await readParent();
+        if (generation !== state.generation)
+          throw new Error('Swarm Workflow service changed before flow creation.');
+        if (!admission) assertCaller();
+        const current = ensure();
         const agents = await availableAgents();
+        if (!agents.some(agent => agent.id === DEFAULT_FLOW_AGENT))
+          throw new Error('The default main agent is unavailable.');
+        assertCaller();
+        const latestParent = await readParent();
         if (generation !== state.generation)
           throw new Error('Swarm Workflow service changed before flow creation.');
         if (admission && admission.expiresAt <= Date.now())
@@ -146,26 +163,24 @@ export function registerWorkflowGateway(context: WorkflowContext): void {
             admission.filesystem.policy
         )
           throw new Error('Native filesystem permissions changed before flow creation.');
-        const latestParent = entry(params.parentKey);
         if (
-          !latestParent ||
-          latestParent.sessionId !== parentSnapshot.id ||
-          latestParent.sessionRoot !== parentSnapshot.cwd ||
+          latestParent.parentId !== parentSnapshot.parentId ||
+          latestParent.parentRevision !== parentSnapshot.parentRevision ||
+          latestParent.cwd !== parentSnapshot.cwd ||
           latestParent.permissionMode !== parentSnapshot.permissionMode ||
-          parentPolicy(latestParent) !== parentSnapshot.policy
+          latestParent.policy !== parentSnapshot.policy
         )
           throw new Error('Parent changed before flow creation.');
-        if (!agents.some(agent => agent.id === DEFAULT_FLOW_AGENT))
-          throw new Error('The default main agent is unavailable.');
+        assertCaller();
         const result = current.engine.create({
           requestId: params.requestId,
-          parentKey: params.parentKey,
-          parentId: parentSnapshot.id,
-          agentId: params.parentKey.split(':')[1],
+          parentKey,
+          parentId: latestParent.parentId,
+          agentId: parentKey.split(':')[1],
           agents,
-          cwd: parentSnapshot.cwd,
-          permissionMode: parentSnapshot.permissionMode,
-          policy: parentSnapshot.policy,
+          cwd: latestParent.cwd,
+          permissionMode: latestParent.permissionMode,
+          policy: latestParent.policy,
           goal: params.goal,
           assignmentRequest:
             typeof params.assignmentRequest === 'string' ? params.assignmentRequest : params.goal,

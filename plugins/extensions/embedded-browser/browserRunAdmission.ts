@@ -11,9 +11,15 @@ const MAX_CALLS = 8_192;
 const UNAVAILABLE = 'The browser call has no current native execution authority.';
 
 type NativeEntry = { sessionId?: string; lifecycleRevision?: string };
+type PreparedEntry = {
+  entry: NativeEntry | undefined;
+  source(): void;
+  release(): void;
+};
 type RunContext = Omit<Partial<BrowserExecutionRun>, 'trigger'> & {
   trigger?: string;
   toolAuthority?: { allows(name: string): boolean; assertActive(): void };
+  hookInvocation?: { assertActive(): void };
 };
 type ToolContext = {
   sessionKey?: string;
@@ -23,12 +29,11 @@ type ToolContext = {
   abortSignal?: AbortSignal;
 };
 type Run = {
-  identity: BrowserExecutionRun;
+  identity: BrowserExecutionRun & { lifecycleRevision: string | null };
   admissionRevision: number;
-  lifecycleRevision: string | null;
   usedCallIds: Set<string>;
   cancellationListeners: Map<AbortSignal, () => void>;
-  effectsRevoked: boolean;
+  prepared?: Pick<PreparedEntry, 'source' | 'release'>;
 };
 type Call = {
   run: Run;
@@ -67,9 +72,10 @@ export class BrowserRunAdmission {
   private readonly runs = new Map<string, Run>();
   private readonly calls = new Map<string, Call>();
   private readonly closedRuns = new Set<string>();
+  private readonly preparing = new Map<string, object>();
 
   constructor(
-    private readonly readNativeEntry: (sessionKey: string) => NativeEntry | undefined,
+    private readonly prepareNativeEntry: (sessionKey: string) => Promise<PreparedEntry>,
     private readonly onRelease: (event: BrowserReleasedEvent) => void,
     private readonly onRevoke: (event: BrowserRevokedEvent) => void,
   ) {}
@@ -80,23 +86,64 @@ export class BrowserRunAdmission {
 
   revokeAll(): void {
     this.active = false;
+    this.preparing.clear();
     for (const run of [...this.runs.values()]) this.closeRun(run, 'revoked');
     this.calls.clear();
   }
 
-  observeRun(context: RunContext): void {
+  async observeRun(context: RunContext): Promise<void> {
     if (!this.active) return;
     const observed = readBrowserExecutionRun(context);
     if (!observed || !isBrowserSessionCandidate(observed.sessionKey)) return;
     if (observed.trigger === 'user' && /^agent:[^:]+:cron:/u.test(observed.sessionKey)) return;
     const key = runKey(observed);
     if (this.closedRuns.has(key)) return;
+    const hookIsCurrent = () => {
+      try {
+        context.hookInvocation?.assertActive();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!hookIsCurrent()) return;
+    const assertToolAuthority = () => {
+      const authority = context.toolAuthority;
+      authority?.assertActive();
+      if (!authority?.allows(TOOL_NAME)) throw new Error(UNAVAILABLE);
+    };
+    const matchesRun = (run: Run) =>
+      run.identity.trigger === observed.trigger &&
+      run.identity.workspaceDir === observed.workspaceDir &&
+      run.identity.jobId === observed.jobId &&
+      (observed.lifecycleRevision === undefined ||
+        run.identity.lifecycleRevision === observed.lifecycleRevision);
     const previous = this.runs.get(key);
+    if (previous?.prepared) {
+      try {
+        assertToolAuthority();
+        if (!matchesRun(previous)) throw new Error(UNAVAILABLE);
+        this.assertRunCurrent(previous);
+      } catch {
+        this.closeRun(previous, 'revoked');
+      }
+      return;
+    }
+    if (
+      (this.runs.size >= MAX_RUNS && !previous) ||
+      (this.preparing.size >= MAX_RUNS && !this.preparing.has(key))
+    ) return;
+    const preparation = {};
+    this.preparing.set(key, preparation);
+    let prepared: PreparedEntry | undefined;
     try {
       // This capability closes at hook return. Do not retain it for execution.
-      context.toolAuthority?.assertActive();
-      if (!context.toolAuthority?.allows(TOOL_NAME)) throw new Error(UNAVAILABLE);
-      const entry = this.readNativeEntry(observed.sessionKey);
+      assertToolAuthority();
+      prepared = await this.prepareNativeEntry(observed.sessionKey);
+      if (this.preparing.get(key) !== preparation || !hookIsCurrent()) return;
+      assertToolAuthority();
+      const { entry, source, release } = prepared;
+      source();
       if (entry?.sessionId !== observed.sessionId) throw new Error(UNAVAILABLE);
       if (
         observed.lifecycleRevision !== undefined &&
@@ -108,31 +155,27 @@ export class BrowserRunAdmission {
       const identity = { ...observed, lifecycleRevision: entry.lifecycleRevision ?? null };
       if (
         previous &&
-        (previous.lifecycleRevision !== (entry.lifecycleRevision ?? null) ||
-          JSON.stringify(previous.identity) !== JSON.stringify(identity))
+        (previous.identity.lifecycleRevision !== identity.lifecycleRevision || !matchesRun(previous))
       )
         throw new Error(UNAVAILABLE);
       if (this.runs.size >= MAX_RUNS && !previous) throw new Error(UNAVAILABLE);
-      const admissionRevision = previous
-        ? previous.admissionRevision + (previous.effectsRevoked ? 1 : 0)
-        : 1;
+      const admissionRevision = previous ? previous.admissionRevision + 1 : 1;
       if (!Number.isSafeInteger(admissionRevision)) throw new Error(UNAVAILABLE);
-      this.runs.set(
-        key,
-        previous && !previous.effectsRevoked
-          ? previous
-          : {
-              identity,
-              admissionRevision,
-              lifecycleRevision: entry.lifecycleRevision ?? null,
-              // A new authorized attempt must never replay an earlier invocation.
-              usedCallIds: previous?.usedCallIds ?? new Set(),
-              cancellationListeners: new Map(),
-              effectsRevoked: false,
-            },
-      );
+      this.runs.set(key, {
+        identity,
+        admissionRevision,
+        // A new authorized attempt must never replay an earlier invocation.
+        usedCallIds: previous?.usedCallIds ?? new Set(),
+        cancellationListeners: new Map(),
+        prepared: { source, release },
+      });
+      prepared = undefined;
     } catch {
-      if (previous) this.closeRun(previous, 'revoked');
+      const previous = this.runs.get(key);
+      if (previous && this.preparing.get(key) === preparation) this.closeRun(previous, 'revoked');
+    } finally {
+      prepared?.release();
+      if (this.preparing.get(key) === preparation) this.preparing.delete(key);
     }
   }
 
@@ -141,7 +184,6 @@ export class BrowserRunAdmission {
     context.abortSignal?.throwIfAborted();
     const run = this.findRun(context);
     this.assertRunCurrent(run);
-    this.retainRunCancellation(run, context.abortSignal);
     const toolCallId = context.toolCallId;
     if (!toolCallId || toolCallId.length > 512 || /[\u0000-\u001f\u007f]/u.test(toolCallId))
       throw new Error(UNAVAILABLE);
@@ -153,6 +195,7 @@ export class BrowserRunAdmission {
       this.calls.size >= MAX_CALLS
     )
       throw new Error(UNAVAILABLE);
+    this.retainRunCancellation(run, context.abortSignal);
     run.usedCallIds.add(toolCallId);
     this.calls.set(key, { run, toolCallId, signal: context.abortSignal, claimed: false });
   }
@@ -211,8 +254,12 @@ export class BrowserRunAdmission {
     )
       return;
     const run = this.findRunOrNull(event);
-    if (run)
+    if (run) {
       this.closeRun(run, 'settled', event.data.phase === 'error' || event.data.aborted === true);
+    } else if (event.sessionKey && event.sessionId && event.runId) {
+      const key = runKey({ sessionKey: event.sessionKey, sessionId: event.sessionId, runId: event.runId });
+      if (this.preparing.has(key)) this.retireKey(key);
+    }
   }
 
   private findRunOrNull(context: ToolContext): Run | undefined {
@@ -234,20 +281,17 @@ export class BrowserRunAdmission {
   }
 
   private assertRunCurrent(run: Run): void {
-    if (!this.active || run.effectsRevoked || this.runs.get(runKey(run.identity)) !== run)
+    if (!this.active || !run.prepared || this.runs.get(runKey(run.identity)) !== run)
       throw new Error(UNAVAILABLE);
-    const entry = this.readNativeEntry(run.identity.sessionKey);
-    if (
-      entry?.sessionId !== run.identity.sessionId ||
-      (entry.lifecycleRevision ?? null) !== run.lifecycleRevision
-    ) {
+    try {
+      run.prepared.source();
+    } catch {
       this.closeRun(run, 'revoked');
       throw new Error(UNAVAILABLE);
     }
   }
 
   private retainRunCancellation(run: Run, signal?: AbortSignal): void {
-    this.assertRunCurrent(run);
     if (!signal) return;
     // An armed upload/dialog can outlive the tool response. Its native source
     // cancellation must still revoke Main's effect authority before a terminal
@@ -263,11 +307,13 @@ export class BrowserRunAdmission {
       revoke();
       signal.throwIfAborted();
     }
-    this.assertRunCurrent(run);
   }
 
   private invalidateEffects(run: Run): void {
-    run.effectsRevoked = true;
+    const prepared = run.prepared;
+    if (!prepared) return;
+    run.prepared = undefined;
+    prepared.release();
     for (const remove of run.cancellationListeners.values()) remove();
     run.cancellationListeners.clear();
     for (const [key, call] of this.calls) {
@@ -276,7 +322,7 @@ export class BrowserRunAdmission {
   }
 
   private revokeEffects(run: Run): void {
-    if (run.effectsRevoked || this.runs.get(runKey(run.identity)) !== run) return;
+    if (!run.prepared || this.runs.get(runKey(run.identity)) !== run) return;
     this.invalidateEffects(run);
     this.onRevoke({ run: run.identity, admissionRevision: run.admissionRevision });
   }
@@ -286,6 +332,12 @@ export class BrowserRunAdmission {
     if (this.runs.get(key) !== run) return;
     this.runs.delete(key);
     this.invalidateEffects(run);
+    this.retireKey(key);
+    this.onRelease({ run: run.identity, reason, discardPages });
+  }
+
+  private retireKey(key: string): void {
+    this.preparing.delete(key);
     this.closedRuns.add(key);
     // Tombstones are an additional replay guard, not the retained invocation
     // authority. Native v2 still rejects every effect after its run closes.
@@ -293,6 +345,5 @@ export class BrowserRunAdmission {
       const oldest = this.closedRuns.values().next().value;
       if (oldest) this.closedRuns.delete(oldest);
     }
-    this.onRelease({ run: run.identity, reason, discardPages });
   }
 }

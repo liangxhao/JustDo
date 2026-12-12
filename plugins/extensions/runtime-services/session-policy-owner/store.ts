@@ -217,17 +217,31 @@ export class SessionPolicyRunStore {
   readonly directory: string;
   private readonly known = new Set<string>();
   private readonly uncertain = new Set<string>();
+  private readonly retired = new Set<string>();
   constructor(stateDir: string) {
     this.directory = path.join(stateDir, 'runtime-services', 'session-policy-owner-runs');
   }
-  private file(identity: SessionPolicyRunIdentity, retired = false): string {
-    const value = runIdentity(identity);
-    return path.join(
-      this.directory,
-      createHash('sha256')
-        .update(JSON.stringify([value.sessionKey, value.sessionId, value.runId]))
-        .digest('hex') + (retired ? '.retired.json' : '.json'),
-    );
+  private key(identity: SessionPolicyRunIdentity): string {
+    return createHash('sha256').update(JSON.stringify([identity.sessionKey, identity.sessionId, identity.runId])).digest('hex');
+  }
+  private file(key: string, retired = false): string {
+    return path.join(this.directory, key + (retired ? '.retired.json' : '.json'));
+  }
+  private rememberRetired(key: string) {
+    // The deny-only digest survives loss of both files in this registration.
+    // A retired run needs neither a live observation nor two cached paths.
+    this.retired.add(key);
+    for (const file of [this.file(key), this.file(key, true)]) {
+      this.known.delete(file);
+      this.uncertain.delete(file);
+    }
+    return { present: true, retired: true, durablyRetired: true } as const;
+  }
+  private matchesRetirement(value: unknown, identity: SessionPolicyRunIdentity): boolean {
+    const record = value as Record<string, unknown> | undefined;
+    return !!record && exactKeys(record, ['version', 'sessionKey', 'sessionId', 'runId', 'retired']) &&
+      record.version === 1 && record.retired === true && record.sessionKey === identity.sessionKey &&
+      record.sessionId === identity.sessionId && record.runId === identity.runId;
   }
   private readFile(target: string): { present: boolean; value?: unknown } {
     if (this.uncertain.has(target)) return { present: true };
@@ -251,35 +265,33 @@ export class SessionPolicyRunStore {
     present: boolean;
     capture?: SessionPolicyRunCapture;
     retired: boolean;
+    durablyRetired?: true;
   } {
     try {
-      const first = this.readFile(this.file(identity));
-      const terminal = this.readFile(this.file(identity, true));
+      const key = this.key(runIdentity(identity));
+      if (this.retired.has(key)) return { present: true, retired: true, durablyRetired: true };
+      const terminal = this.readFile(this.file(key, true));
       if (terminal.present) {
-        const value = terminal.value as Record<string, unknown> | undefined;
-        if (
-          !value ||
-          !exactKeys(value, ['version', 'sessionKey', 'sessionId', 'runId', 'retired']) ||
-          value.version !== 1 ||
-          value.retired !== true ||
-          !sameRun(runIdentity(value), identity)
-        )
-          return { present: true, retired: true };
+        return this.matchesRetirement(terminal.value, identity)
+          ? this.rememberRetired(key)
+          : { present: true, retired: true };
       }
-      if (!first.present) return { present: terminal.present, retired: terminal.present };
+      const first = this.readFile(this.file(key));
+      if (!first.present) return { present: false, retired: false };
       const capture = parseCapture(first.value);
       if (!sameRun(capture, identity)) return { present: true, retired: true };
-      return { present: true, capture, retired: terminal.present || capture.retired };
+      if (capture.retired) return this.rememberRetired(key);
+      return { present: true, capture, retired: false };
     } catch {
       return { present: true, retired: true };
     }
   }
-  private create(target: string, value: object, remember = true): boolean {
-    mkdirSync(this.directory, { recursive: true });
+  private create(target: string, value: object): boolean {
     const temporary = `${target}.${randomUUID()}.tmp`;
     let descriptor: number | undefined;
     let created = false;
     try {
+      mkdirSync(this.directory, { recursive: true });
       descriptor = openSync(temporary, 'wx', 0o600);
       writeFileSync(descriptor, JSON.stringify(value));
       fsyncSync(descriptor);
@@ -293,20 +305,20 @@ export class SessionPolicyRunStore {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
-      if (remember) this.known.add(target);
+      this.known.add(target);
     } catch (error) {
-      if (remember) this.uncertain.add(target);
+      this.uncertain.add(target);
       throw error;
     } finally {
       try {
         if (descriptor !== undefined) closeSync(descriptor);
       } catch {
-        if (remember) this.uncertain.add(target);
+        this.uncertain.add(target);
       }
       try {
         unlinkSync(temporary);
       } catch (error) {
-        if (remember && (error as NodeJS.ErrnoException).code !== 'ENOENT')
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
           this.uncertain.add(target);
       }
     }
@@ -314,25 +326,29 @@ export class SessionPolicyRunStore {
   }
   capture(value: SessionPolicyRunCapture) {
     const capture = parseCapture(value);
-    const recorded = !this.read(capture).present && this.create(this.file(capture), capture);
+    const previous = this.read(capture);
+    if (previous.present) return { ...previous, recorded: false };
+    const recorded = this.create(this.file(this.key(capture)), capture);
     return { ...this.read(capture), recorded };
   }
-  retire(identity: SessionPolicyRunIdentity, remember = true): void {
+  retire(identity: SessionPolicyRunIdentity): boolean {
     const value = runIdentity(identity);
-    const target = this.file(value, true);
-    // Any existing retirement record is a negative fence, including a corrupt
-    // one. Repeated terminal/disposal observations must not fsync it again.
-    if (remember && (this.known.has(target) || this.uncertain.has(target))) return;
-    try {
-      lstatSync(target);
-      if (remember) this.known.add(target);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        if (remember) this.uncertain.add(target);
-        throw error;
+    const key = this.key(value);
+    if (this.retired.has(key)) return true;
+    const target = this.file(key, true);
+    const previous = this.readFile(target);
+    if (previous.present) {
+      // Uncertain and corrupt records remain fences. Release a live slot only
+      // when the exact retirement has been persisted.
+      if (!this.matchesRetirement(previous.value, value)) {
+        this.uncertain.add(target);
+        return false;
       }
+    } else if (!this.create(target, { version: 1, ...value, retired: true })) {
+      if (!this.matchesRetirement(this.readFile(target).value, value)) return false;
     }
-    this.create(target, { version: 1, ...value, retired: true }, remember);
+    if (this.uncertain.has(target)) return false;
+    this.rememberRetired(key);
+    return true;
   }
 }

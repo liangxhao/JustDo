@@ -1,7 +1,7 @@
 import { createAppExecutionSourceBindings } from '@app-plugin/sdk/execution-source';
 import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import type { ReplyPayload } from 'openclaw/plugin-sdk/reply-payload';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync, type SessionEntry, type SessionEntrySourceAuthority } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { type DiscussionResources, parseDiscussionResources } from '../contracts/agentTeamSettings';
 import {
@@ -18,10 +18,14 @@ import {
 import { DiscussionPermits } from './discussion-permits';
 import {
   assertDiscussionRuntime,
+  captureDiscussionSession,
+  composeDiscussionAuthority,
+  discussionExecutionPolicyFields,
   discussionExecutionPolicyFingerprint,
 } from './discussion-source-policy';
 
 type ChannelRuntime = OpenClawPluginApi['runtime']['channel'];
+type MemberSession = Awaited<ReturnType<typeof captureDiscussionSession>>;
 export interface PreparedDiscussionMember {
   agentId: string;
   sessionId: string;
@@ -42,6 +46,7 @@ export interface DiscussionExecutionOptions {
   initiator?: TeamDiscussionInitiator;
   discussionId: string;
   members: PreparedDiscussionMember[];
+  memberProofs?: ReadonlyMap<string, { entry: SessionEntry; memberSource: MemberSession['source'] }>;
   channelRuntime: ChannelRuntime;
   signal: AbortSignal;
   assertSourceCurrent?: () => void;
@@ -92,6 +97,39 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
   if (channelRuntime.commands.isControlCommandMessage(send.message, options.cfg)) {
     throw new Error('teamDiscussionCommandsUnavailable');
   }
+  const selected = new Map<string, Pick<MemberSession, 'entry' | 'source'>>();
+  const owned: MemberSession[] = [];
+  try {
+    for (const member of members) {
+      signal.throwIfAborted();
+      const sessionKey = discussionMemberSessionKey(room, member.agentId);
+      const prepared = options.memberProofs?.get(sessionKey);
+      if (prepared) {
+        selected.set(member.agentId, { entry: prepared.entry, source: prepared.memberSource });
+        continue;
+      }
+      const retained = await captureDiscussionSession({ agentId: member.agentId, sessionKey }, [
+        'sessionRoot',
+        ...(room.members.find(item => item.agentId === member.agentId)?.ownership !== 'source' ? ['permissionMode'] as const : []),
+        ...(member.frozenBuiltinModelRef ? ['agentRuntimeOverride', 'providerOverride', 'modelOverride'] as const : []),
+        ...(options.sourceSessionPolicy !== undefined && !member.runtimeId ? discussionExecutionPolicyFields : []),
+      ]);
+      owned.push(retained);
+      selected.set(member.agentId, retained);
+    }
+    await dispatchGroupDiscussion(options, send, resources, selected);
+  } finally {
+    for (const entry of owned) entry.release();
+  }
+}
+
+async function dispatchGroupDiscussion(
+  options: DiscussionExecutionOptions,
+  send: TeamDiscussionSend,
+  resources: DiscussionResources,
+  selected: ReadonlyMap<string, Pick<MemberSession, 'entry' | 'source'>>,
+): Promise<void> {
+  const { room, members, signal, channelRuntime } = options;
   const assertMember = (agentId: string) => {
     signal.throwIfAborted();
     options.assertSourceCurrent?.();
@@ -100,8 +138,9 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
       throw new Error('teamDiscussionInvalidMembers');
     const member = members.find(candidate => candidate.agentId === agentId);
     const sessionKey = discussionMemberSessionKey(room, agentId);
-    const entry = getSessionEntry({ agentId, sessionKey });
-    if (room.summarySource && !member?.runtimeId) assertDiscussionRuntime(options.cfg, agentId, entry);
+    const retained = selected.get(agentId);
+    retained?.source();
+    const entry = retained?.entry;
     if (
       !member ||
       !entry ||
@@ -120,6 +159,46 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
     }
     return { member, sessionKey };
   };
+  const assertRuntime = (agentId: string, entry: SessionEntry | undefined) => {
+    if (room.summarySource && !members.find(member => member.agentId === agentId)?.runtimeId)
+      assertDiscussionRuntime(options.cfg, agentId, entry);
+  };
+  const assertMemberForDispatch = async (agentId: string) => {
+    if (room.summarySource && !members.find(member => member.agentId === agentId)?.runtimeId) {
+      const sessionKey = discussionMemberSessionKey(room, agentId);
+      const entry = await getSessionEntryAsync({ agentId, sessionKey, readConsistency: 'latest' });
+      assertDiscussionRuntime(options.cfg, agentId, entry);
+    }
+    return assertMember(agentId);
+  };
+  const withAppendSource = async <T>(
+    agentIds: string[], append: (source: SessionEntrySourceAuthority) => Promise<T>,
+  ): Promise<T> => {
+    const distinctIds = [...new Set(agentIds)];
+    const retained = [];
+    try {
+      for (const agentId of distinctIds) {
+        if (!room.summarySource || members.find(member => member.agentId === agentId)?.runtimeId) continue;
+        const sessionKey = discussionMemberSessionKey(room, agentId);
+        const current = await captureDiscussionSession({ agentId, sessionKey }, [
+          'agentHarnessId', 'agentRuntimeOverride', 'acp',
+        ]);
+        retained.push(current);
+        assertRuntime(agentId, current.entry);
+      }
+      const source = composeDiscussionAuthority(
+        [options.assertSourceCurrent, ...distinctIds.map(agentId => selected.get(agentId)?.source),
+          ...retained.map(current => current.source)],
+        () => {
+          signal.throwIfAborted();
+          for (const agentId of distinctIds) options.assertMemberCurrent?.(agentId);
+        },
+      );
+      return await append(source);
+    } finally {
+      for (const current of retained) current.release();
+    }
+  };
   const [
     {
       dispatchChannelInboundTurn,
@@ -129,13 +208,16 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
       runGroupThread,
     },
     { dispatchReplyWithBufferedBlockDispatcher, SILENT_REPLY_TOKEN },
-    { appendSessionTranscriptMessageByIdentity },
+    { appendSessionTranscriptMessageByIdentityStrict },
   ] = await Promise.all([
     import('openclaw/plugin-sdk/channel-inbound'),
     import('openclaw/plugin-sdk/reply-runtime'),
     import('openclaw/plugin-sdk/session-transcript-runtime'),
   ]);
-  for (const member of members) assertMember(member.agentId);
+  for (const member of members) {
+    assertRuntime(member.agentId, selected.get(member.agentId)?.entry);
+    assertMember(member.agentId);
+  }
   const cfg: OpenClawConfig = {
     ...options.cfg,
     // Per-inbound projection preserves the global strategy and other channels.
@@ -232,7 +314,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
         const agentId = params.ctx.AgentId;
         if (!agentId) throw new Error('teamDiscussionMissingIdentity');
         if (agentId !== participant.agentId) throw new Error('teamDiscussionInvalidMembers');
-        const { member, sessionKey: memberKey } = assertMember(agentId);
+        const { member, sessionKey: memberKey } = await assertMemberForDispatch(agentId);
         // Core deliberately strips root-session pinning when it fans out. Restore
         // each participant's own exact identity at the public dispatcher boundary.
         dispatchIssued = true;
@@ -383,7 +465,8 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
           }
           const identity = getGroupThreadDeliverySession();
           if (!identity) throw new Error('teamDiscussionMissingIdentity');
-          const { sessionKey: memberKey } = assertMember(identity.agentId);
+          const speaker = assertMember(identity.agentId);
+          const { sessionKey: memberKey } = speaker;
           const execution = executions.get(identity.agentId);
           if (!execution || identity.sessionKey !== memberKey)
             throw new Error('teamDiscussionMissingIdentity');
@@ -395,7 +478,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
             room.members.find(item => item.agentId === identity.agentId)?.ownership === 'source'
               ? room.members.find(item => item.ownership !== 'source')!.agentId
               : identity.agentId;
-          const publicTarget = assertMember(publicAgentId);
+          const publicTarget = publicAgentId === identity.agentId ? speaker : assertMember(publicAgentId);
           const text = payload.text ?? '';
           const mediaUrls = payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []);
           const message = {
@@ -418,25 +501,22 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
             openclawDeliveryMirror: { kind: 'channel-final', sourceMessageId: eventId },
             openclawDelivery: { mediaUrls, speakerAgentId: identity.agentId },
           };
-          const persisted = await appendSessionTranscriptMessageByIdentity({
+          // The turn writer retains the linked organizer's authority across stores.
+          const persisted = await withAppendSource([identity.agentId, publicAgentId], source => appendSessionTranscriptMessageByIdentityStrict({
             agentId: publicAgentId,
             sessionKey: publicTarget.sessionKey,
             sessionId: publicTarget.member.sessionId,
             config: cfg,
             message,
             idempotencyLookup: 'scan',
-            // The generic public append exposes a synchronous commit fence.
-            beforeFreshMessageCommit: () => {
-              assertMember(identity.agentId);
-              assertMember(publicAgentId);
-            },
-          });
-          if (!persisted) throw new Error('teamDiscussionHistoryUnavailable');
+            preparation: { source },
+          }));
+          if (persisted.kind !== 'result') throw new Error('teamDiscussionHistoryUnavailable');
           options.onReference({
             agentId: publicAgentId,
             sessionKey: publicTarget.sessionKey,
             sessionId: publicTarget.member.sessionId,
-            entryId: persisted.messageId,
+            entryId: persisted.result.messageId,
             sourceId: eventId,
             sequence: ordinal,
             runId: execution.runId,
@@ -466,15 +546,13 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
       )
     ) {
       const target = assertMember(root.agentId);
-      const publicInput = await appendSessionTranscriptMessageByIdentity({
+      const publicInput = await withAppendSource([root.agentId], source => appendSessionTranscriptMessageByIdentityStrict({
         agentId: root.agentId,
         sessionKey: target.sessionKey,
         sessionId: target.member.sessionId,
         config: cfg,
         idempotencyLookup: 'scan',
-        beforeFreshMessageCommit: () => {
-          assertMember(root.agentId);
-        },
+        preparation: { source },
         message: {
           role: 'user',
           content: [{ type: 'text', text: send.message }],
@@ -483,8 +561,8 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
           openclawDeliveryMirror: { kind: 'channel-input', sourceMessageId: sourceId },
           openclawDelivery: { mediaUrls: send.attachmentPaths ?? [] },
         },
-      });
-      if (!publicInput) throw new Error('teamDiscussionHistoryUnavailable');
+      }));
+      if (publicInput.kind !== 'result') throw new Error('teamDiscussionHistoryUnavailable');
     }
     // Each native participant owns its dispatcher and final-delivery custody.
     // A shared dispatcher serializes cross-agent database cold starts at delivery.
@@ -518,13 +596,15 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
           executionUnknown: false,
         };
         let release: (() => void) | undefined;
+        let participantPrepared = false;
         try {
           // Admission covers Native inbound recording as well as execution and
           // final delivery; queued participants must not contend for its workers.
           release = await permits.acquire();
           permits.assertOpen();
           await options.beforeParticipant?.(participant.agentId);
-          const { sessionKey: key } = assertMember(participant.agentId);
+          participantPrepared = true;
+          const { sessionKey: key } = await assertMemberForDispatch(participant.agentId);
           const dispatchReplyFromConfig = dispatchParticipant(execution);
           if (
             room.members.find(item => item.agentId === participant.agentId)?.ownership !== 'source'
@@ -571,7 +651,7 @@ export async function executeGroupDiscussion(options: DiscussionExecutionOptions
             },
           });
         } finally {
-          options.afterParticipant?.(participant.agentId);
+          if (participantPrepared) options.afterParticipant?.(participant.agentId);
           if ([...execution.startedRunIds].some(id => !settledRuns.has(id)))
             markExecutionUnknown(execution);
           // Dispatch completion includes channel custody and buffered delivery.

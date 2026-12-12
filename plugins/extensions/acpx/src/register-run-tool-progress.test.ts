@@ -1,11 +1,11 @@
-import { captureSessionEntryCurrentCheck } from 'openclaw/plugin-sdk/session-binding-runtime';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
 import { expect, it, vi } from 'vitest';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
 import { registerRunToolProgress } from './register-run-tool-progress.js';
 import { appendRunToolHistory } from './run-tool-history.js';
 
-vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({ captureSessionEntryCurrentCheck: vi.fn() }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({ captureSessionEntryCurrentCheckAsync: vi.fn() }));
 vi.mock('./run-tool-history.js', () => ({ appendRunToolHistory: vi.fn() }));
 
 const session = { sessionKey: 'agent:main:acp:child', sessionId: 'physical' };
@@ -14,14 +14,20 @@ const opaqueCallId = expect.stringMatching(/^acp-tool:/u);
 
 function setup() {
   vi.mocked(appendRunToolHistory).mockReset().mockResolvedValue(undefined);
-  vi.mocked(captureSessionEntryCurrentCheck).mockReset().mockImplementation(async ({ isActive }) => ({
-    isCurrent: () => isActive?.() ?? true,
-    assertCurrent: () => {
-      if (isActive?.() === false) throw new Error('Fixture transport changed');
-    },
-  }));
   const nativeEntry = { sessionId: session.sessionId, lifecycleRevision: 'revision' };
-  const readEntry = vi.fn(() => nativeEntry);
+  const readEntry = vi.fn(async (_scope: { agentId: string; sessionKey?: string }) => ({ ...nativeEntry }));
+  vi.mocked(captureSessionEntryCurrentCheckAsync).mockReset().mockImplementation(async ({ isActive, agentId, sessionKey, storePath }) => {
+    const entry = storePath ? { ...nativeEntry } : await readEntry({ agentId, sessionKey });
+    return {
+      entry,
+      source: () => {
+        if (isActive?.() === false) throw new Error('Fixture transport changed');
+        if (entry.sessionId !== nativeEntry.sessionId || entry.lifecycleRevision !== nativeEntry.lifecycleRevision)
+          throw new Error('Fixture session changed');
+      },
+      release: vi.fn(),
+    } as never;
+  });
   const onAgentEvent = vi.fn<OpenClawPluginApi['runtime']['events']['onAgentEvent']>(() => () => {});
   const onDispose = vi.fn<NonNullable<OpenClawPluginApi['lifecycle']['onDispose']>>(() => () => {});
   const register = vi.fn<OpenClawPluginApi['registerGatewayMethod']>();
@@ -31,7 +37,7 @@ function setup() {
   const readConfig = vi.fn(() => config);
   const capture = registerRunToolProgress({
     lifecycle: { onDispose },
-    runtime: { agent: { session: { getSessionEntry: readEntry } }, config: { current: readConfig },
+    runtime: { agent: { session: { getSessionEntry: () => ({ ...nativeEntry }) } }, config: { current: readConfig },
       events: { onAgentEvent } },
     registerGatewayMethod: register,
   } as never, backendOwner, () => [], () => false);
@@ -40,9 +46,9 @@ function setup() {
   expect(method).toBe('acpx.runProgress.read');
   expect(options).toEqual({ scope: 'operator.admin', profileAccess: 'required' });
   const [emit] = onAgentEvent.mock.calls[0];
-  const read = async (params: unknown = identity) => {
+  const read = async (params: unknown = identity, hasCurrentClientAuthority?: () => boolean) => {
     const respond = vi.fn();
-    await handler({ params, respond } as never);
+    await handler({ params, respond, hasCurrentClientAuthority } as never);
     return respond.mock.calls[0];
   };
   const event = (seq: number, stream: string, data: Record<string, unknown>,
@@ -108,8 +114,8 @@ it('reads compact in-flight ACP tools by verified run and stops exposing them af
   expect(await read({ ...identity, sessionId: 'wrong' })).toEqual([true, { snapshot: null }]);
   expect(await read({ ...identity, runId: 'wrong' })).toEqual([true, { snapshot: null }]);
   expect(await read({ ...identity, agentId: 'main' })).toMatchObject([false, undefined, { code: 'INVALID_REQUEST' }]);
-  expect(readEntry).toHaveBeenCalledExactlyOnceWith({ sessionKey: session.sessionKey, readConsistency: 'latest' });
-  expect(readConfig).toHaveBeenCalledOnce();
+  expect(readEntry).toHaveBeenCalledExactlyOnceWith({ agentId: 'main', sessionKey: session.sessionKey });
+  expect(readConfig).toHaveBeenCalledTimes(2);
 
   event(1, 'lifecycle', { phase: 'end', executionSettled: true }, { sessionId: session.sessionId });
   event(3, 'lifecycle', { phase: 'end' }, { sessionId: session.sessionId });
@@ -225,12 +231,12 @@ it('cannot append a completed Tool after the observed session changes during wri
   const tool = { type: 'tool_call' as const, toolCallId: 'completed-read', kind: 'read' as const,
     status: 'completed', text: '', rawInput: { path: 'fixture.md' } };
   observer.observe(tool);
-  const prepared = Promise.withResolvers<Awaited<ReturnType<typeof captureSessionEntryCurrentCheck>>>();
-  vi.mocked(captureSessionEntryCurrentCheck).mockReturnValueOnce(prepared.promise);
+  const prepared = Promise.withResolvers<Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>>>();
+  vi.mocked(captureSessionEntryCurrentCheckAsync).mockReturnValueOnce(prepared.promise);
   const closed = observer.close();
-  await vi.waitFor(() => expect(captureSessionEntryCurrentCheck).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(captureSessionEntryCurrentCheckAsync).toHaveBeenCalledOnce());
   nativeEntry.lifecycleRevision = 'successor';
-  prepared.resolve({ isCurrent: () => false, assertCurrent: vi.fn() });
+  prepared.resolve({ entry: { ...nativeEntry }, source: vi.fn(), release: vi.fn() } as never);
   await closed;
   expect(appendRunToolHistory).not.toHaveBeenCalled();
 });
@@ -252,6 +258,31 @@ it('does not restore a tool observation whose owner denied history before settle
 
   expect(appendRunToolHistory).not.toHaveBeenCalled();
   expect(await read({ ...identity, includeRetired: true })).toEqual([true, { snapshot: null }]);
+});
+
+it.each(['caller', 'session', 'run set'] as const)('withholds progress when the %s changes during the worker read', async changed => {
+  const { read, readEntry, event, claimTransport, nativeEntry } = setup();
+  event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId });
+  expect(claimTransport()).toBeDefined();
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof nativeEntry>();
+  readEntry.mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  let authorized = true;
+  const response = read(session, () => authorized);
+  await started.promise;
+  const originalEntry = { ...nativeEntry };
+  if (changed === 'caller') authorized = false;
+  else if (changed === 'session') nativeEntry.lifecycleRevision = 'successor';
+  else {
+    event(1, 'lifecycle', { phase: 'start' }, { sessionId: session.sessionId, runId: 'second' });
+    expect(claimTransport('second')).toBeDefined();
+  }
+  pending.resolve(originalEntry);
+  expect(await response).toEqual([true, { snapshot: null }]);
+  expect(readEntry).toHaveBeenCalledOnce();
 });
 
 it('rejects ambiguous current runs and retires snapshots across revision, owner and plugin lifecycle changes', async () => {

@@ -4,8 +4,8 @@ import path from 'node:path';
 import { Value } from 'typebox/value';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: vi.fn(),
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: vi.fn(),
 }));
 
 import {

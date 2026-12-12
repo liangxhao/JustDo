@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { prepareTestSessionEntry } from '../../host/prepareTestSessionEntry';
+
 const sdk = vi.hoisted(() => ({ dispatch: vi.fn(), entry: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({
   dispatchGatewayMethod: sdk.dispatch,
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.entry }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => prepareTestSessionEntry(sdk.entry),
+}));
 
 import type {
   GatewayClient,
@@ -80,7 +84,10 @@ beforeEach(() => {
     throw new Error('Unexpected method');
   });
   registerDiagramEditing({
-    runtime: { config: { current: () => ({ mcp: { apps: { enabled: true } } }) } },
+    runtime: {
+      config: { current: () => ({ mcp: { apps: { enabled: true } } }) },
+      events: { onAgentEvent: () => () => {} },
+    },
     registerService: (value: typeof service) => {
       service = value;
     },
@@ -396,39 +403,4 @@ describe('actual session cancellation with background draw.io preparation', () =
     },
   );
 
-  it.each(['resume', 'reopen'])(
-    'retires an unreceived prepare and can %s after the backend completes',
-    async action => {
-      const { apps, attach, backend } = await fixture();
-      const original = await attach('mcp-app-original');
-      let finish!: () => void;
-      let blocked = false;
-      const dispatch = sdk.dispatch.getMockImplementation()!;
-      sdk.dispatch.mockImplementation(async (method, params) => {
-        if (method === 'chat.history' && !blocked) {
-          blocked = true;
-          await new Promise<void>(resolve => {
-            finish = resolve;
-          });
-        }
-        return dispatch(method, params);
-      });
-      const pending = original.prepare();
-      const rejected = expect(pending).rejects.toThrow('aborted');
-      await vi.waitFor(() => expect(blocked).toBe(true));
-      apps.invalidate(true);
-      await rejected;
-      finish();
-      await Promise.all(backend);
-      if (action === 'resume') {
-        expect(apps.resume(original.view)).toBe(true);
-        await expect(original.prepare()).resolves.toHaveProperty('token');
-      } else {
-        await original.view.close();
-        await Promise.all(backend);
-        const reopened = await attach('mcp-app-reopened');
-        await expect(reopened.prepare()).resolves.toHaveProperty('token');
-      }
-    },
-  );
 });

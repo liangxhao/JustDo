@@ -71,6 +71,10 @@ function fixture() {
               if (identityReadFails) throw new Error('Native identity unavailable');
               return parent;
             },
+            getSessionEntryAsync: async () => {
+              if (identityReadFails) throw new Error('Native identity unavailable');
+              return parent;
+            },
           }
         : nativeRequire(name),
   });

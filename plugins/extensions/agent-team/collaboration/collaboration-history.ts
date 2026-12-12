@@ -1,5 +1,5 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 const managed = (key?: string) => Boolean(key && /^agent:[^:]+:justdo:[^:]+$/.test(key));
 
@@ -62,7 +62,7 @@ export function registerCollaborationHistory(api: OpenClawPluginApi): void {
           group.push(item);
           groups.set(item.sessionKey, group);
         }
-        const { withCodexSessionTranscriptMirrorWriteLock } = await import(
+        const { withCodexSessionTranscriptMirrorWrite } = await import(
           'openclaw/plugin-sdk/codex-session-transcript-runtime'
         );
         assertCurrent();
@@ -70,16 +70,17 @@ export function registerCollaborationHistory(api: OpenClawPluginApi): void {
           const first = group[0];
           // The UUID in a managed session key is the product conversation ID,
           // not OpenClaw's physical transcript ID. Resolve the native owner.
-          const nativeEntry = getSessionEntry({
+          const nativeEntry = await getSessionEntryAsync({
             sessionKey: first.sessionKey,
             readConsistency: 'latest',
           });
+          assertCurrent();
           if (!nativeEntry?.sessionId) {
             results.push(...group.map(item => ({ deliveryId: item.deliveryId })));
             continue;
           }
           const keys = group.flatMap(item => [item.receiptId, `${item.receiptId}:user`]);
-          const anchors = await withCodexSessionTranscriptMirrorWriteLock(
+          const anchors = await withCodexSessionTranscriptMirrorWrite(
             {
               agentId: first.sessionKey.split(':')[1],
               sessionId: nativeEntry.sessionId,
@@ -92,6 +93,7 @@ export function registerCollaborationHistory(api: OpenClawPluginApi): void {
             }) =>
               (await locked.readMessageFacts({ idempotencyKeys: keys })).anchorsByIdempotencyKey,
           );
+          assertCurrent();
           const resolved = await Promise.all(
             group.map(async lookup => {
               const anchor =
@@ -119,6 +121,7 @@ export function registerCollaborationHistory(api: OpenClawPluginApi): void {
           );
           results.push(...resolved);
         }
+        assertCurrent();
         respond(true, { messages: results });
       } catch (error) {
         respond(false, undefined, {

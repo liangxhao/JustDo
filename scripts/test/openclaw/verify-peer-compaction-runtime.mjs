@@ -494,7 +494,7 @@ try {
   const transcript = await import(
     pathToFileURL(path.join(runtime, 'dist/plugin-sdk/session-transcript-runtime.js'))
   );
-  const entry = store.getSessionEntry({
+  const entry = await store.getSessionEntryAsync({
     agentId: 'researcher',
     sessionKey: key,
     readConsistency: 'latest',
@@ -504,7 +504,7 @@ try {
     path.join(base, 'bindings.json'),
     JSON.stringify({
       [key]: entry.sessionId,
-      [sourceKey]: store.getSessionEntry({ agentId: 'main', sessionKey: sourceKey }).sessionId,
+      [sourceKey]: (await store.getSessionEntryAsync({ agentId: 'main', sessionKey: sourceKey })).sessionId,
     }),
   );
   for (let index = 0; index < 6; index++) {

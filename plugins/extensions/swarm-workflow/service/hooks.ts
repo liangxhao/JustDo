@@ -11,7 +11,7 @@ import { MANAGEMENT_GUIDANCE } from '../management/tools';
 import { parseSwarmWorkflowRequest } from '../prompt/request';
 import { START_LIMITS, START_TOOL, startInstructions } from '../prompt/start';
 import type { WorkflowContext } from './context';
-import { entry, managed } from './native-context';
+import { entry, managed, readEntry } from './native-context';
 import { resultBudgetAttempt } from './result-budget';
 import { readLatestWorkflowUser } from './source-request';
 
@@ -52,14 +52,15 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
       };
     if (event.toolName === START_TOOL && ctx.sessionKey && ctx.runId) {
       if (intake) {
-        try {
-          const parent = entry(ctx.sessionKey);
+        return readEntry(ctx.sessionKey).then(parent => {
           if (
             ctx.abortSignal?.aborted ||
             intake.generation !== state.generation ||
             intake.expiresAt <= Date.now() ||
+            state.startTurns.get(ctx.sessionKey + '\n' + ctx.runId) !== intake ||
             !parent ||
             parent.sessionId !== intake.parentId ||
+            parent.lifecycleRevision !== intake.parentRevision ||
             parent.sessionRoot !== intake.cwd ||
             parent.permissionMode !== intake.permissionMode ||
             parentPolicy(parent) !== intake.policy ||
@@ -71,9 +72,7 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
           // The native hook binds an omitted optional argument to this admitted
           // turn. A model-supplied different request is never silently replaced.
           return { params: { ...event.params, sourceRequestId: intake.requestId } };
-        } catch (error) {
-          return { block: true, blockReason: String(error) };
-        }
+        }).catch(error => ({ block: true, blockReason: String(error) }));
       }
     }
     if (
@@ -232,42 +231,35 @@ export function registerWorkflowExecutionHooks(context: WorkflowContext): void {
               )
           )
             return;
-          const parent = entry(ctx.sessionKey);
+          const parent = await readEntry(ctx.sessionKey);
           if (
             !parent ||
             parent.sessionId !== intake.parentId ||
+            parent.lifecycleRevision !== intake.parentRevision ||
             parent.sessionRoot !== intake.cwd ||
             parent.permissionMode !== intake.permissionMode ||
             parentPolicy(parent) !== intake.policy
           )
             return;
+          const assertCurrent = () => {
+            ctx.hookInvocation?.assertActive();
+            if (intake.generation !== state.generation || intake.expiresAt <= Date.now() ||
+              state.startTurns.get(ctx.sessionKey + '\n' + ctx.runId) !== intake)
+              throw new Error('The Swarm Workflow launch turn admission changed.');
+          };
           const latest = await readLatestWorkflowUser({
             sessionKey: ctx.sessionKey,
+            sessionId: intake.parentId,
             rpc,
-            assertCurrent: () => {
-              ctx.hookInvocation?.assertActive();
-              const source = entry(ctx.sessionKey!);
-              if (
-                intake.generation !== state.generation ||
-                intake.expiresAt <= Date.now() ||
-                state.startTurns.get(ctx.sessionKey + '\n' + ctx.runId) !== intake ||
-                !source ||
-                source.sessionId !== intake.parentId ||
-                source.sessionRoot !== intake.cwd ||
-                source.permissionMode !== intake.permissionMode ||
-                parentPolicy(source) !== intake.policy
-              )
-                throw new Error('The Swarm Workflow launch turn admission changed.');
-            },
+            assertCurrent,
           });
-          const after = entry(ctx.sessionKey);
+          if (latest?.idempotencyKey !== intake.requestId) return;
+          const after = await readEntry(ctx.sessionKey);
+          assertCurrent();
           if (
-            latest?.idempotencyKey !== intake.requestId ||
-            intake.generation !== state.generation ||
-            intake.expiresAt <= Date.now() ||
-            state.startTurns.get(ctx.sessionKey + '\n' + ctx.runId) !== intake ||
             !after ||
             after.sessionId !== intake.parentId ||
+            after.lifecycleRevision !== parent.lifecycleRevision ||
             after.sessionRoot !== intake.cwd ||
             after.permissionMode !== intake.permissionMode ||
             parentPolicy(after) !== intake.policy
@@ -357,18 +349,18 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
     let message = event.currentUserMessage;
     let requestId = event.currentUserMessageId;
     const startGeneration = state.generation;
-    let sourceSessionId: unknown;
     const sourceSessionKey = ctx.sessionKey;
-    let sourceCaptured = false;
-    const captureSource = () => {
-      sourceSessionId = entry(sourceSessionKey)?.sessionId;
+    let source: { sessionId: string; revision: string | null | undefined } | undefined;
+    const readSource = async () => {
+      const parent = await readEntry(sourceSessionKey);
       if (
-        typeof sourceSessionId !== 'string' ||
-        !sourceSessionId ||
-        (ctx.sessionId !== undefined && ctx.sessionId !== sourceSessionId)
+        !parent?.sessionId ||
+        (ctx.sessionId !== undefined && ctx.sessionId !== parent.sessionId) ||
+        (source && (parent.sessionId !== source.sessionId || parent.lifecycleRevision !== source.revision))
       )
         throw new Error('The native workflow source identity is unconfirmed.');
-      sourceCaptured = true;
+      source ??= { sessionId: parent.sessionId, revision: parent.lifecycleRevision };
+      return parent;
     };
     const pendingStart = ctx.runId
       ? state.startTurns.get(ctx.sessionKey + '\n' + ctx.runId)
@@ -377,7 +369,6 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
       ctx.hookInvocation?.assertActive();
       if (
         startGeneration !== state.generation ||
-        (sourceCaptured && entry(ctx.sessionKey!)?.sessionId !== sourceSessionId) ||
         (pendingStart &&
           (pendingStart.generation !== startGeneration ||
             pendingStart.expiresAt <= Date.now() ||
@@ -391,9 +382,10 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
       (event.prompt?.includes('<swarm-workflow ') || pendingStart)
     ) {
       try {
-        captureSource();
+        const { sessionId } = await readSource();
         const admitted = await readLatestWorkflowUser({
           sessionKey: ctx.sessionKey,
+          sessionId,
           rpc,
           assertCurrent: assertStartTurnCurrent,
         });
@@ -424,7 +416,7 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
     }
     try {
       if (!requestId) throw new Error('Missing stable native request identity.');
-      if (!sourceCaptured) captureSource();
+      const parent = await readSource();
       assertStartTurnCurrent();
       if (ctx.runId) {
         const key = ctx.sessionKey + '\n' + ctx.runId;
@@ -434,7 +426,6 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
           if (value.expiresAt <= Date.now()) state.startTurns.delete(key);
         if (!state.startTurns.has(key) && state.startTurns.size >= START_LIMITS.pending)
           throw new Error('Too many pending Swarm Workflow launch turns.');
-        const parent = entry(ctx.sessionKey!);
         if (
           !parent ||
           typeof parent.sessionId !== 'string' ||
@@ -449,6 +440,7 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
             prior.expiresAt <= Date.now() ||
             prior.generation !== state.generation ||
             prior.parentId !== parent.sessionId ||
+            prior.parentRevision !== parent.lifecycleRevision ||
             prior.cwd !== parent.sessionRoot ||
             prior.permissionMode !== parent.permissionMode ||
             prior.policy !== parentPolicy(parent))
@@ -459,6 +451,7 @@ export function registerWorkflowPromptHooks(context: WorkflowContext): void {
             requestId,
             mode: marker.mode,
             parentId: parent.sessionId,
+            parentRevision: parent.lifecycleRevision,
             cwd: parent.sessionRoot,
             permissionMode: String(parent.permissionMode),
             policy: parentPolicy(parent),

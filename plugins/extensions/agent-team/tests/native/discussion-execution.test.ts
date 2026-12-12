@@ -6,7 +6,7 @@ import { discussionExecutionPolicyFingerprint } from '../../discussion/discussio
 
 const sdk = vi.hoisted(() => ({
   dispatch: vi.fn(),
-  getSessionEntry: vi.fn(),
+  getSessionEntryAsync: vi.fn(),
   group: vi.fn(),
   reply: vi.fn(),
   append: vi.fn(),
@@ -23,11 +23,17 @@ vi.mock('openclaw/plugin-sdk/reply-runtime', () => ({
   dispatchReplyWithBufferedBlockDispatcher: sdk.reply,
   SILENT_REPLY_TOKEN: 'NO_REPLY',
 }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () =>
+  (await import('./fixtures/sessionBinding')).sessionBindingFixture(sdk.getSessionEntryAsync),
+);
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: sdk.getSessionEntry,
+  getSessionEntryAsync: sdk.getSessionEntryAsync,
 }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
-  appendSessionTranscriptMessageByIdentity: sdk.append,
+  appendSessionTranscriptMessageByIdentityStrict: async input => {
+    const result = await sdk.append(input);
+    return result ? { kind: 'result', result } : { kind: 'suppressed' };
+  },
 }));
 
 beforeEach(() => {
@@ -39,7 +45,7 @@ beforeEach(() => {
   });
   sdk.dispatch.mockResolvedValue(undefined);
   sdk.reply.mockResolvedValue(undefined);
-  sdk.getSessionEntry.mockImplementation(({ agentId }) => ({
+  sdk.getSessionEntryAsync.mockImplementation(({ agentId }) => ({
     sessionId: agentId,
     lifecycleRevision: 'rev',
     sessionRoot: '/project',
@@ -97,7 +103,7 @@ it('keeps group context and normal tools on the exact borrowed source while wait
       ? { ownership: 'source' as const, sessionKey: 'agent:main:justdo:source' }
       : {}),
   }));
-  sdk.getSessionEntry.mockImplementation(({ agentId }) => ({
+  sdk.getSessionEntryAsync.mockImplementation(({ agentId }) => ({
     sessionId: agentId,
     lifecycleRevision: 'rev',
     sessionRoot: '/project',
@@ -226,7 +232,7 @@ it.each(['automatic-selection', 'tool-policy'] as const)(
       return { failedTurns: 0 };
     });
     let current = { ...entry } as Record<string, unknown>;
-    sdk.getSessionEntry.mockImplementation(({ agentId }) =>
+    sdk.getSessionEntryAsync.mockImplementation(({ agentId }) =>
       agentId === 'alice'
         ? current
         : {
@@ -237,7 +243,7 @@ it.each(['automatic-selection', 'tool-policy'] as const)(
     let lifecycle!: (event: never) => void;
     let nativeTurn: never;
     sdk.append.mockImplementation(async input => {
-      input.beforeFreshMessageCommit();
+      input.preparation.source();
       return { messageId: 'public-result' };
     });
     sdk.dispatch.mockImplementation(async turn => {
@@ -413,7 +419,7 @@ it('preserves accepted native ownership when the start callback rejects a change
   const onOutcome = vi.fn();
   const dispatcher = vi.fn(async params => {
     sdk.identity = { agentId: 'alice', sessionKey: 'agent:alice:agent-team:group:room' };
-    sdk.getSessionEntry.mockReturnValue({
+    sdk.getSessionEntryAsync.mockReturnValue({
       sessionId: 'replacement',
       lifecycleRevision: 'changed',
       sessionRoot: '/project',
@@ -594,8 +600,8 @@ it.each(['cancelled', 'invited-peer', 'identity-changed'] as const)(
     }));
     sdk.append.mockImplementation(async input => {
       if (outcome === 'identity-changed')
-        sdk.getSessionEntry.mockReturnValue({ sessionId: 'replaced' });
-      input.beforeFreshMessageCommit();
+        sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'replaced' });
+      input.preparation.source();
       return { messageId: 'question' };
     });
     sdk.group.mockImplementation(async ({ runTurn }) => {

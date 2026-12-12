@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { captureSessionEntryCurrentCheckAsync, composeSessionEntryCommitGuards } from 'openclaw/plugin-sdk/session-binding-runtime';
+import type { SessionEntry, SessionEntrySourceAuthority } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { TeamDiscussionRoom } from '../contracts/teamDiscussion';
 
@@ -10,7 +11,7 @@ export function hasUnsupportedDiscussionSourcePolicy(value: unknown): boolean {
   return entry.sandbox === 'required';
 }
 
-const executionPolicyKeys = [
+export const discussionExecutionPolicyFields = [
   'permissionMode',
   'toolOverrides',
   'inheritedToolPolicyVersion',
@@ -26,7 +27,7 @@ const executionPolicyKeys = [
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 const sessionPolicyKeys = [
-  ...executionPolicyKeys,
+  ...discussionExecutionPolicyFields,
   'providerOverride',
   'modelOverride',
   'modelOverrideSource',
@@ -154,7 +155,7 @@ export function discussionSessionPolicyFingerprint(entry: SessionEntry): string 
 
 /** Native auth rotation and model fallback may update selection while a run executes. */
 export function discussionExecutionPolicyFingerprint(entry: SessionEntry): string {
-  return JSON.stringify(Object.fromEntries(executionPolicyKeys.map(key => [key, entry[key]])));
+  return JSON.stringify(Object.fromEntries(discussionExecutionPolicyFields.map(key => [key, entry[key]])));
 }
 
 function sourceConfigPolicy(cfg: OpenClawConfig, agentId: string) {
@@ -192,14 +193,39 @@ export function inheritDiscussionConfig(
   return { ...cfg, agents: { ...cfg.agents, entries } };
 }
 
-/** Source settings can change without rotating the native lifecycle revision. */
-export function captureDiscussionSourcePolicy(
+/** Keep the host check and the worker's prepared row predicates in one authority. */
+export function composeDiscussionAuthority(
+  sources: readonly ((() => void) | undefined)[],
+  assertHost: () => void,
+): SessionEntrySourceAuthority {
+  // The locked bundled JS facade infers its scoped (possibly empty) preparation
+  // in the general method's return type, although the unscoped preparation is total.
+  return composeSessionEntryCommitGuards(sources, (assertSources: () => void) => {
+    assertHost();
+    assertSources();
+  }) as SessionEntrySourceAuthority;
+}
+
+/** Retain full session-entry fields on the source checked by the mutation worker. */
+export function captureDiscussionSession(
+  coordinates: { agentId: string; sessionKey: string },
+  fields: readonly (keyof SessionEntry)[],
+) {
+  // The bundled SDK's entry-current type is shared with the narrower
+  // admission projection. This source uses the owner's full entry.
+  return captureSessionEntryCurrentCheckAsync({
+    ...coordinates,
+    fields: fields as Parameters<typeof captureSessionEntryCurrentCheckAsync>[0]['fields'],
+    errorMessage: 'teamDiscussionSessionChanged',
+  });
+}
+
+export async function captureDiscussionSourcePolicy(
   cfg: OpenClawConfig,
   room: Pick<TeamDiscussionRoom, 'cwd' | 'sourceSessionId' | 'summarySource'>,
   currentConfig: () => OpenClawConfig = () => cfg,
-):
-  | { entry: SessionEntry; assertCurrent: () => void; assertExecutionCurrent: () => void }
-  | undefined {
+  phase: 'prepare' | 'execute' = 'prepare',
+) {
   const source = room.summarySource;
   if (!source) return undefined;
   if (
@@ -208,12 +234,26 @@ export function captureDiscussionSourcePolicy(
     !cfg.agents?.entries?.[source.agentId]
   )
     throw new Error('teamDiscussionSessionChanged');
-  const read = () => {
-    const entry = getSessionEntry({
-      agentId: source.agentId,
-      sessionKey: source.sessionKey,
-      readConsistency: 'latest',
-    });
+  const coordinates = { agentId: source.agentId, sessionKey: source.sessionKey };
+  const runtimeFields = [
+    'sessionRoot', 'archivedAt', 'agentRuntimeOverride', 'acp', 'sandbox',
+  ] as const satisfies readonly (keyof SessionEntry)[];
+  const policyConfig = () => {
+    const config = currentConfig();
+    // The source and member sessions already have an explicit room root.
+    const { cwd: _cwd, ...defaults } = config.agents?.defaults ?? {};
+    return JSON.stringify([sourceConfigPolicy(config, source.agentId), defaults, config.tools]);
+  };
+  const expectedConfig = policyConfig();
+  const assertConfig = () => {
+    if (policyConfig() !== expectedConfig) throw new Error('teamDiscussionSessionChanged');
+  };
+  const fields = phase === 'execute'
+    ? [...runtimeFields, ...discussionExecutionPolicyFields]
+    : [...runtimeFields, 'agentHarnessId', ...sessionPolicyKeys] as const;
+  const selected = await captureDiscussionSession(coordinates, fields);
+  try {
+    const entry = selected.entry;
     if (
       !entry ||
       entry.sessionId !== source.sessionId ||
@@ -223,34 +263,14 @@ export function captureDiscussionSourcePolicy(
     )
       throw new Error('teamDiscussionSessionChanged');
     assertDiscussionRuntime(currentConfig(), source.agentId, entry);
-    if (hasUnsupportedDiscussionSourcePolicy(entry))
-      throw new Error('teamDiscussionSourcePolicyUnsupported');
-    return entry;
-  };
-  const fingerprint = (entry: SessionEntry, executing = false) => {
-    const config = currentConfig();
-    // The source and member sessions already have an explicit room root.
-    const { cwd: _cwd, ...defaults } = config.agents?.defaults ?? {};
-    return JSON.stringify([
-      executing ? discussionExecutionPolicyFingerprint(entry) : discussionSessionPolicy(entry),
-      sourceConfigPolicy(config, source.agentId),
-      defaults,
-      config.tools,
-    ]);
-  };
-  const entry = structuredClone(read());
-  const policy = fingerprint(entry);
-  const executionPolicy = fingerprint(entry, true);
-  return {
-    entry,
-    assertCurrent: () => {
-      if (fingerprint(read()) !== policy) throw new Error('teamDiscussionSessionChanged');
-    },
-    assertExecutionCurrent: () => {
-      if (fingerprint(read(), true) !== executionPolicy)
-        throw new Error('teamDiscussionSessionChanged');
-    },
-  };
+    if (hasUnsupportedDiscussionSourcePolicy(entry)) throw new Error('teamDiscussionSourcePolicyUnsupported');
+    const assertCurrent = composeDiscussionAuthority([selected.source], assertConfig);
+    assertCurrent();
+    return { entry, assertCurrent, release: selected.release };
+  } catch (error) {
+    selected.release();
+    throw error;
+  }
 }
 
 /** Only the embedded OpenClaw runtime has a verified per-turn tool boundary. */

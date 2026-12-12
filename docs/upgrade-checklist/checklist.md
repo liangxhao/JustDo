@@ -42,6 +42,12 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
 - [ ] 阅读旧版到目标版之间的 release notes、breaking changes 与实际代码差异。
       若使用上游 checkout，核对 tag/commit 与目标 npm 包；同时比较发布包的 dist、
       worker、CLI、SDK exports 和 manifest，不能只依据源码或发布说明。
+- [ ] 跨越 2026 年 12 月 31 日的同步 SQLite SDK 兼容期时，逐项核对
+      [上游替换表](https://github.com/openclaw/openclaw/blob/v2026.12.6/docs/plugins/sdk-migration/sqlite-async.md)。
+      在目标实际发布包中验证常规启动、历史回读，以及开启可选执行插件后的准入和终态。
+      [Goal 工具](../features/execution/goal-mode.md)、[ACPX 独立委派](../plugins/extensions/acpx/adapters.md#工具进度)、
+      [失败回执](../plugins/extensions/runtime-services/services.md#精确执行失败代码) 和
+      [Swarm Workflow](../plugins/extensions/swarm-workflow/workflows.md#验证范围) 仍有同步边界，须在移除旧 SDK 前完成等价替换。
 - [ ] 为 Gateway 方法/事件、SDK API、插件注册、原生配置、存储格式、浏览器扩展和
       模型协议分别建立变化列表，关联下文受影响领域及产品调用方。
 - [ ] 为每项原有补丁或本地差异明确选择：原生已覆盖、移到应用层、移到普通插件、

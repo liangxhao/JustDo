@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [runtimeRoot, stateDir, planFile] = process.argv.slice(1);
 const sdk = await import(pathToFileURL(path.join(runtimeRoot, 'dist/plugin-sdk/session-store-runtime.js')).href);
-if (typeof sdk.getSessionEntry !== 'function') throw new Error('The bundled native history reader is unavailable.');
+if (typeof sdk.getSessionEntryAsync !== 'function') throw new Error('The bundled native history reader is unavailable.');
 const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
 const expected = new Map();
 function add(agentId, key, sessionId, spawnedBy, terminal) {
@@ -25,7 +25,7 @@ for (const agent of plan.agents) for (const [key, entry] of Object.entries(agent
 for (const row of plan.conversations) add(row.agentId, row.sessionKey, row.nativeSessionId);
 let parentLinks = 0;
 for (const row of expected.values()) {
-  const entry = sdk.getSessionEntry({ agentId: row.agentId, sessionKey: row.key,
+  const entry = await sdk.getSessionEntryAsync({ agentId: row.agentId, sessionKey: row.key,
     storePath: path.join(stateDir, 'agents', row.agentId, 'sessions', 'sessions.json') });
   if (entry?.sessionId !== row.sessionId) throw new Error('An imported native conversation identity could not be verified.');
   if (row.spawnedBy !== undefined) {

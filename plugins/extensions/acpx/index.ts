@@ -54,7 +54,7 @@ const plugin = {
     );
     registerAgentRuntimeCandidates(api, agentRuntimes);
     captureProgress = registerRunToolProgress(
-      api, backendOwner, agentRuntimes.readRunToolProgress, agentRuntimes.isProgressEnabled,
+      api, backendOwner, agentRuntimes.findRunToolProgress, agentRuntimes.isProgressEnabled,
     );
     api.registerGatewayMethod(
       'acpx.agent.doctor',

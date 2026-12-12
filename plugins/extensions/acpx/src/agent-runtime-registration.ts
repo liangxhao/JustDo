@@ -20,7 +20,6 @@ import {
   matchesRunToolProgressRequest,
   retainRunToolProgress,
   type RunToolProgressRequest,
-  type RunToolProgressSnapshot,
   type RunToolProgressSource,
 } from './run-tool-progress.js';
 import type { CompleteAcpxRuntime } from './runtime-proxy.js';
@@ -274,24 +273,13 @@ export function registerManagedAgentHarnesses(
       const state = states.find(candidate => candidate.runtimeId === runtimeId);
       return Boolean(state && enabled(state) && qualification(state).supported);
     },
-    readRunToolProgress(
-      request: RunToolProgressRequest,
-      readCurrentRevision: () => string | null | undefined,
-    ): RunToolProgressSnapshot[] {
+    *findRunToolProgress(request: RunToolProgressRequest): Generator<ActiveHarnessRun, void> {
       const owner = backendOwner();
       const runs = owner && runsByOwner.get(owner);
-      const snapshots: RunToolProgressSnapshot[] = [];
-      if (!runs) return snapshots;
-      for (const proof of runs.values()) {
-        const { run } = proof;
-        if (
-          !matchesRunToolProgressRequest(run, request) || !run.isToolProgressCurrent() ||
-          run.lifecycleRevision !== readCurrentRevision()
-        ) continue;
-        snapshots.push(run.toolProgress.snapshot(run));
-        if (snapshots.length > 1) break;
+      if (!runs) return;
+      for (const { run } of runs.values()) {
+        if (matchesRunToolProgressRequest(run, request) && run.isToolProgressCurrent()) yield run;
       }
-      return snapshots;
     },
     describeRun(request: {
       runtimeId: string;

@@ -91,7 +91,7 @@ function fixture(
     sessionId: subject.sessionId,
     lifecycleRevision: subject.lifecycleRevision,
   };
-  const readNative = vi.fn(() => nativePresent ? native : undefined);
+  const readNative = vi.fn(async () => nativePresent ? { ...native } : undefined);
   const methods = new Map<string, any>();
   const hooks = new Map<string, any>();
   const hookOptions = new Map<string, any>();
@@ -104,7 +104,7 @@ function fixture(
   });
   loadRegistration(output, output.exports, (name: string) =>
       name === 'openclaw/plugin-sdk/session-store-runtime'
-        ? { getSessionEntry: readNative }
+        ? { getSessionEntryAsync: readNative }
         : name === 'openclaw/plugin-sdk/routing'
           ? routingFixture
         : name === 'node:fs'
@@ -207,7 +207,7 @@ function fixture(
     };
   };
   const initial = newOwner();
-  const call = (
+  const call = async (
     operation: string,
     params: Record<string, unknown> = {},
     options: {
@@ -216,10 +216,9 @@ function fixture(
       noAuthority?: boolean;
       signal?: AbortSignal;
     } = {},
-    onResponse?: (result: any) => void,
   ) => {
     let result: any;
-    methods.get(SESSION_POLICY_OWNER_METHOD)!({
+    await methods.get(SESSION_POLICY_OWNER_METHOD)!({
       params: { ...(operation === 'reserve' ? { sessionKey: subject.sessionKey } : subject),
         operation, providerScope: scope, ownerToken: initial.token, ...params },
       signal: options.signal,
@@ -229,7 +228,6 @@ function fixture(
         : () => options.authority !== false,
       respond: (ok: boolean, payload: unknown, error: unknown) => {
         result = { ok, payload, error };
-        onResponse?.(result);
       },
     });
     return result;
@@ -244,16 +242,6 @@ function fixture(
     initial,
     newOwner,
     call,
-    callAsync: (
-      operation: string,
-      params: Record<string, unknown> = {},
-      options: {
-        authority?: boolean;
-        backend?: boolean;
-        noAuthority?: boolean;
-        signal?: AbortSignal;
-      } = {},
-    ) => new Promise<any>(resolve => call(operation, params, options, resolve)),
     stop: () => controller.abort(),
     dispose: () => onDispose(),
     scope,
@@ -299,135 +287,151 @@ function fixture(
   };
 }
 
-it('leaves unenrolled native sessions untouched without allocating storage', () => {
+it('leaves unenrolled native sessions untouched without allocating storage', async () => {
   const f = fixture();
-  expect(f.call('inspect').payload).toEqual({ state: 'unmanaged', generation: 0 });
-  f.capture();
-  expect(f.policy()).toBeUndefined();
+  expect((await f.call('inspect')).payload).toEqual({ state: 'unmanaged', generation: 0 });
+  await f.capture();
+  expect(await f.policy()).toBeUndefined();
   expect(fs.readdirSync(f.directory)).toEqual([]);
 });
 
-it('retires a captured tool run when its native revision changes', () => {
+it('does not publish a new capture after its prompt hook expires during the native read', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  f.capture('changed-revision');
+  await f.call('enroll', { expectedGeneration: 0 });
+  const nativeRead = Promise.withResolvers<typeof f.native>();
+  f.readNative.mockReturnValueOnce(nativeRead.promise);
+  let active = true;
+  const capturing = f.capture('expired-hook', {
+    hookInvocation: { assertActive: () => { if (!active) throw new Error('Hook expired.'); } },
+  });
+  active = false;
+  nativeRead.resolve({ ...f.native });
+  await expect(capturing).rejects.toThrow('Hook expired.');
+  expect(fs.existsSync(f.runFile('expired-hook'))).toBe(false);
+  expect(await f.policy('expired-hook')).toMatchObject({ allow: false });
+});
+
+it('retires a captured tool run when its native revision changes', async () => {
+  const f = fixture();
+  await f.call('enroll', { expectedGeneration: 0 });
+  await f.capture('changed-revision');
   f.native.lifecycleRevision = 'replacement';
-  expect(f.policy('changed-revision')).toMatchObject({ allow: false });
+  expect(await f.policy('changed-revision')).toMatchObject({ allow: false });
   f.native.lifecycleRevision = subject.lifecycleRevision;
-  expect(f.policy('changed-revision')).toMatchObject({ allow: false });
+  expect(await f.policy('changed-revision')).toMatchObject({ allow: false });
 });
 
 it.each(['agent:example:chat:Owned', 'AGENT:EXAMPLE:chat:owned', 'agent:example:agent-team:group:RoomABC', 'main'])(
-  'rejects noncanonical reservation target %s without native reads or persistent side effects', sessionKey => {
+  'rejects noncanonical reservation target %s without native reads or persistent side effects', async sessionKey => {
     const f = fixture(); f.setNativePresent(false);
-    expect(f.call('reserve', { sessionKey }).ok).toBe(false);
+    expect((await f.call('reserve', { sessionKey })).ok).toBe(false);
     expect(f.readNative).not.toHaveBeenCalled();
     expect(fs.readdirSync(f.directory)).toEqual([]);
   },
 );
 
-it('finds a canonical reservation through native aliases only to deny them', () => {
+it('finds a canonical reservation through native aliases only to deny them', async () => {
   const f = fixture(); f.setNativePresent(false);
-  const reservation = f.call('reserve').payload;
+  const reservation = (await f.call('reserve')).payload;
   f.setNativePresent(true);
   const alias = 'agent:example:chat:Owned';
-  expect(f.call('inspect', { sessionKey: alias }).payload).toEqual({ state: 'unknown' });
-  expect(f.call('enroll', { sessionKey: alias, expectedGeneration: 0 }).ok).toBe(false);
-  expect(f.call('enroll', { sessionKey: alias, expectedGeneration: 0, reservationId: reservation.id }).ok).toBe(false);
-  f.capture('pending-alias', { sessionKey: alias });
-  expect(f.policy('pending-alias', { sessionKey: alias })).toMatchObject({ allow: false });
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id }).ok).toBe(true);
-  f.capture('canonical-active');
-  expect(f.policy('canonical-active')).toBeUndefined();
-  f.capture('active-alias', { sessionKey: alias });
-  expect(f.policy('active-alias', { sessionKey: alias })).toMatchObject({ allow: false });
+  expect((await f.call('inspect', { sessionKey: alias })).payload).toEqual({ state: 'unknown' });
+  expect((await f.call('enroll', { sessionKey: alias, expectedGeneration: 0 })).ok).toBe(false);
+  expect((await f.call('enroll', { sessionKey: alias, expectedGeneration: 0, reservationId: reservation.id })).ok).toBe(false);
+  await f.capture('pending-alias', { sessionKey: alias });
+  expect(await f.policy('pending-alias', { sessionKey: alias })).toMatchObject({ allow: false });
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id })).ok).toBe(true);
+  await f.capture('canonical-active');
+  expect(await f.policy('canonical-active')).toBeUndefined();
+  await f.capture('active-alias', { sessionKey: alias });
+  expect(await f.policy('active-alias', { sessionKey: alias })).toMatchObject({ allow: false });
   f.initial.retire();
-  expect(f.policy('canonical-active')).toMatchObject({ allow: false });
+  expect(await f.policy('canonical-active')).toMatchObject({ allow: false });
   const restarted = fixture(f.directory);
-  restarted.capture('after-restart');
-  restarted.capture('alias-after-restart', { sessionKey: alias });
-  expect(restarted.policy('after-restart')).toMatchObject({ allow: false });
-  expect(restarted.policy('alias-after-restart', { sessionKey: alias })).toMatchObject({ allow: false });
+  await restarted.capture('after-restart');
+  await restarted.capture('alias-after-restart', { sessionKey: alias });
+  expect(await restarted.policy('after-restart')).toMatchObject({ allow: false });
+  expect(await restarted.policy('alias-after-restart', { sessionKey: alias })).toMatchObject({ allow: false });
 });
 
 it.each([
   'agent:example:signal:group:AbC123=',
   'agent:example:matrix:group:!RoomAbC:example.org:thread:$EvEntAbC',
-])('preserves distinct provider-owned opaque bytes in %s', sessionKey => {
+])('preserves distinct provider-owned opaque bytes in %s', async sessionKey => {
   const f = fixture(); f.setNativePresent(false);
   const otherKey = sessionKey.replace('AbC', 'abc');
-  const first = f.call('reserve', { sessionKey });
-  const other = f.call('reserve', { sessionKey: otherKey });
+  const first = await f.call('reserve', { sessionKey });
+  const other = await f.call('reserve', { sessionKey: otherKey });
   expect(first.ok).toBe(true); expect(other.ok).toBe(true);
   expect(first.payload.sessionKey).toBe(sessionKey);
   expect(other.payload.sessionKey).toBe(otherKey);
   expect(first.payload.id).not.toBe(other.payload.id);
   expect(fs.readdirSync(path.join(f.directory, 'runtime-services/session-policy-owner-reservations'))).toHaveLength(2);
   f.setNativePresent(true);
-  expect(f.policy('opaque-first', { sessionKey })).toMatchObject({ allow: false });
-  expect(f.policy('opaque-other', { sessionKey: otherKey })).toMatchObject({ allow: false });
+  expect(await f.policy('opaque-first', { sessionKey })).toMatchObject({ allow: false });
+  expect(await f.policy('opaque-other', { sessionKey: otherKey })).toMatchObject({ allow: false });
 });
 
-it('keeps existing raw-key enrollment semantics when no reservation exists', () => {
+it('keeps existing raw-key enrollment semantics when no reservation exists', async () => {
   const f = fixture();
   const sessionKey = 'agent:example:chat:Owned';
-  expect(f.call('enroll', { sessionKey, expectedGeneration: 0 }).ok).toBe(true);
-  expect(f.call('inspect', { sessionKey }).payload).toMatchObject({ state: 'active', receipt: { sessionKey } });
-  expect(f.call('inspect').payload).toEqual({ state: 'unmanaged', generation: 0 });
-  f.capture('legacy-raw', { sessionKey });
-  expect(f.policy('legacy-raw', { sessionKey })).toBeUndefined();
+  expect((await f.call('enroll', { sessionKey, expectedGeneration: 0 })).ok).toBe(true);
+  expect((await f.call('inspect', { sessionKey })).payload).toMatchObject({ state: 'active', receipt: { sessionKey } });
+  expect((await f.call('inspect')).payload).toEqual({ state: 'unmanaged', generation: 0 });
+  await f.capture('legacy-raw', { sessionKey });
+  expect(await f.policy('legacy-raw', { sessionKey })).toBeUndefined();
 });
 
-it('reserves an absent key before creation and requires the creator proof for its first exact enrollment', () => {
+it('reserves an absent key before creation and requires the creator proof for its first exact enrollment', async () => {
   const f = fixture();
-  expect(f.call('reserve').ok).toBe(false); // Existing native sessions cannot be claimed through reserve.
+  expect((await f.call('reserve')).ok).toBe(false); // Existing native sessions cannot be claimed through reserve.
   f.setNativePresent(false);
-  expect(f.call('reserve', { ownerToken: 'forged' }).ok).toBe(false);
-  expect(f.call('reserve', {}, { backend: false }).ok).toBe(false);
-  expect(f.call('reserve', {}, { authority: false }).ok).toBe(false);
-  expect(f.call('reserve', { sessionId: subject.sessionId }).ok).toBe(false);
-  const reservation = f.call('reserve').payload;
+  expect((await f.call('reserve', { ownerToken: 'forged' })).ok).toBe(false);
+  expect((await f.call('reserve', {}, { backend: false })).ok).toBe(false);
+  expect((await f.call('reserve', {}, { authority: false })).ok).toBe(false);
+  expect((await f.call('reserve', { sessionId: subject.sessionId })).ok).toBe(false);
+  const reservation = (await f.call('reserve')).payload;
   expect(reservation).toMatchObject({ version: 1, sessionKey: subject.sessionKey,
     owner: { pluginId: 'example-owner', registrationId: f.initial.owner.registrationId, providerScope: f.scope } });
   expect(reservation).not.toHaveProperty('sessionId');
   expect(JSON.stringify(reservation)).not.toContain('token-');
-  expect(f.call('reserve').ok).toBe(false); // Lost ACK does not authorize retry or a second create.
-  expect(f.call('inspect').payload).toEqual({ state: 'unknown' });
+  expect((await f.call('reserve')).ok).toBe(false); // Lost ACK does not authorize retry or a second create.
+  expect((await f.call('inspect')).payload).toEqual({ state: 'unknown' });
   f.setNativePresent(true);
-  expect(f.policy('created-before-enroll')).toMatchObject({ allow: false });
-  expect(f.call('enroll', { expectedGeneration: 0 }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: 'forged' }).ok).toBe(false);
+  expect(await f.policy('created-before-enroll')).toMatchObject({ allow: false });
+  expect((await f.call('enroll', { expectedGeneration: 0 })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: 'forged' })).ok).toBe(false);
   const sibling = f.newOwner();
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id, ownerToken: sibling.token }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id, sessionId: 'replacement' }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id }).payload)
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id, ownerToken: sibling.token })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id, sessionId: 'replacement' })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id })).payload)
     .toMatchObject({ ...subject, generation: 1 });
-  f.capture('new-explicit-turn');
-  expect(f.policy('new-explicit-turn')).toBeUndefined();
-  expect(f.policy('created-before-enroll')).toMatchObject({ allow: false });
+  await f.capture('new-explicit-turn');
+  expect(await f.policy('new-explicit-turn')).toBeUndefined();
+  expect(await f.policy('created-before-enroll')).toMatchObject({ allow: false });
 });
 
-it('does not adopt a pending reservation after creator disable, re-registration or Gateway restart', () => {
+it('does not adopt a pending reservation after creator disable, re-registration or Gateway restart', async () => {
   const f = fixture();
   f.setNativePresent(false);
-  const reservation = f.call('reserve').payload;
+  const reservation = (await f.call('reserve')).payload;
   f.setNativePresent(true);
-  f.capture('pending-captured');
+  await f.capture('pending-captured');
   f.initial.retire();
   const next = f.newOwner();
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id, ownerToken: next.token }).ok).toBe(false);
-  expect(f.policy('pending-captured')).toMatchObject({ allow: false });
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id, ownerToken: next.token })).ok).toBe(false);
+  expect(await f.policy('pending-captured')).toMatchObject({ allow: false });
   const restarted = fixture(f.directory);
   restarted.setNativePresent(false);
-  expect(restarted.call('reserve').ok).toBe(false);
+  expect((await restarted.call('reserve')).ok).toBe(false);
   restarted.setNativePresent(true);
-  expect(restarted.call('enroll', { expectedGeneration: 0, reservationId: reservation.id }).ok).toBe(false);
-  restarted.capture('new-after-restart');
-  expect(restarted.policy('new-after-restart')).toMatchObject({ allow: false });
-  expect(restarted.call('inspect').payload).toEqual({ state: 'unknown' });
+  expect((await restarted.call('enroll', { expectedGeneration: 0, reservationId: reservation.id })).ok).toBe(false);
+  await restarted.capture('new-after-restart');
+  expect(await restarted.policy('new-after-restart')).toMatchObject({ allow: false });
+  expect((await restarted.call('inspect')).payload).toEqual({ state: 'unknown' });
 });
 
-it('publishes only complete fsynced reservations and never ACKs a retired or revoked creator', () => {
+it('publishes only complete fsynced reservations and never ACKs a retired or revoked creator', async () => {
   const f = fixture();
   f.setNativePresent(false);
   const observations: Array<[string, boolean]> = [];
@@ -440,97 +444,97 @@ it('publishes only complete fsynced reservations and never ACKs a retired or rev
       f.initial.retire();
     }
   });
-  const result = f.call('reserve');
+  const result = await f.call('reserve');
   expect(result.ok).toBe(false);
   expect(result.payload).toBeUndefined();
   expect(observations).toEqual([
     ['before-fsync', false], ['after-fsync', false], ['before-link', false], ['after-link', true],
   ]);
   f.setNativePresent(true);
-  expect(f.call('inspect', { ownerToken: undefined, providerScope: undefined }).payload.state).toBe('unknown');
-  expect(f.policy('retired')).toMatchObject({ allow: false });
+  expect((await f.call('inspect', { ownerToken: undefined, providerScope: undefined })).payload.state).toBe('unknown');
+  expect(await f.policy('retired')).toMatchObject({ allow: false });
   const revoked = fixture();
   revoked.setNativePresent(false);
   const options = { authority: true };
   revoked.observeReservationPublication(phase => { if (phase === 'after-link') options.authority = false; });
-  expect(revoked.call('reserve', {}, options).ok).toBe(false);
-  expect(revoked.call('reserve').ok).toBe(false);
+  expect((await revoked.call('reserve', {}, options)).ok).toBe(false);
+  expect((await revoked.call('reserve')).ok).toBe(false);
 });
 
-it('restores only a previously exact enrollment while keeping pending and old captured runs inert', () => {
+it('restores only a previously exact enrollment while keeping pending and old captured runs inert', async () => {
   const f = fixture();
   f.setNativePresent(false);
-  const reservation = f.call('reserve').payload;
+  const reservation = (await f.call('reserve')).payload;
   f.setNativePresent(true);
-  f.capture('pending-before-first-bind');
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id }).ok).toBe(true);
-  f.capture('old-active');
+  await f.capture('pending-before-first-bind');
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id })).ok).toBe(true);
+  await f.capture('old-active');
   f.initial.retire();
   const restarted = fixture(f.directory);
-  expect(restarted.call('inspect').payload.state).toBe('retired');
-  expect(restarted.call('enroll', { expectedGeneration: 1 }).payload.generation).toBe(2);
-  restarted.capture('old-active');
-  restarted.capture('pending-before-first-bind');
-  expect(restarted.policy('old-active')).toMatchObject({ allow: false });
-  expect(restarted.policy('pending-before-first-bind')).toMatchObject({ allow: false });
-  restarted.capture('fresh');
-  expect(restarted.policy('fresh')).toBeUndefined();
+  expect((await restarted.call('inspect')).payload.state).toBe('retired');
+  expect((await restarted.call('enroll', { expectedGeneration: 1 })).payload.generation).toBe(2);
+  await restarted.capture('old-active');
+  await restarted.capture('pending-before-first-bind');
+  expect(await restarted.policy('old-active')).toMatchObject({ allow: false });
+  expect(await restarted.policy('pending-before-first-bind')).toMatchObject({ allow: false });
+  await restarted.capture('fresh');
+  expect(await restarted.policy('fresh')).toBeUndefined();
   expect(fs.existsSync(restarted.reservationFile())).toBe(true);
 });
 
-it('keeps corrupt, missing-after-observation, conflicting and failed reservation writes negative', () => {
+it('keeps corrupt, missing-after-observation, conflicting and failed reservation writes negative', async () => {
   const f = fixture();
   f.setNativePresent(false);
-  const reservation = f.call('reserve').payload;
+  const reservation = (await f.call('reserve')).payload;
   f.setNativePresent(true);
   fs.writeFileSync(f.reservationFile(), '{bad-json');
-  expect(f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id }).ok).toBe(false);
-  expect(f.call('inspect').payload.state).toBe('unknown');
-  f.capture('bad');
-  expect(f.policy('bad')).toMatchObject({ allow: false });
+  expect((await f.call('enroll', { expectedGeneration: 0, reservationId: reservation.id })).ok).toBe(false);
+  expect((await f.call('inspect')).payload.state).toBe('unknown');
+  await f.capture('bad');
+  expect(await f.policy('bad')).toMatchObject({ allow: false });
   fs.rmSync(f.reservationFile());
-  expect(f.call('inspect').payload.state).toBe('unknown');
-  expect(f.policy('unrelated', { sessionKey: 'agent:other:chat:ordinary' })).toBeUndefined();
+  expect((await f.call('inspect')).payload.state).toBe('unknown');
+  expect(await f.policy('unrelated', { sessionKey: 'agent:other:chat:ordinary' })).toBeUndefined();
   const conflict = fixture();
-  conflict.call('enroll', { expectedGeneration: 0 });
+  await conflict.call('enroll', { expectedGeneration: 0 });
   conflict.setNativePresent(false);
-  expect(conflict.call('reserve').ok).toBe(false);
+  expect((await conflict.call('reserve')).ok).toBe(false);
   const failed = fixture();
   failed.setNativePresent(false);
   failed.failReservationWrite();
-  expect(failed.call('reserve').ok).toBe(false);
-  expect(failed.call('inspect').payload.state).toBe('unknown');
-  expect(failed.call('reserve').ok).toBe(false);
+  expect((await failed.call('reserve')).ok).toBe(false);
+  expect((await failed.call('inspect')).payload.state).toBe('unknown');
+  expect((await failed.call('reserve')).ok).toBe(false);
   failed.setNativePresent(true);
-  failed.capture('failed');
-  expect(failed.policy('failed')).toMatchObject({ allow: false });
+  await failed.capture('failed');
+  expect(await failed.policy('failed')).toMatchObject({ allow: false });
 });
 
-it('requires the original proven owner scope, exact native incarnation and revision CAS', () => {
+it('requires the original proven owner scope, exact native incarnation and revision CAS', async () => {
   const f = fixture();
-  expect(f.call('enroll', { expectedGeneration: 0, ownerToken: 'forged' }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0, providerScope: 'other' }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0 }, { authority: false }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0 }, { backend: false }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 0, sessionId: 'replacement' }).ok).toBe(false);
-  const first = f.call('enroll', { expectedGeneration: 0 }, { noAuthority: true }).payload;
+  expect((await f.call('enroll', { expectedGeneration: 0, ownerToken: 'forged' })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0, providerScope: 'other' })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0 }, { authority: false })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0 }, { backend: false })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 0, sessionId: 'replacement' })).ok).toBe(false);
+  const first = (await f.call('enroll', { expectedGeneration: 0 }, { noAuthority: true })).payload;
   expect(first).toMatchObject({ ...subject, generation: 1, owner: { pluginId: 'example-owner' } });
   expect(JSON.stringify(first)).not.toContain('token-');
-  expect(f.call('enroll', { expectedGeneration: 0 }).ok).toBe(false);
-  expect(f.call('enroll', { expectedGeneration: 1 }).payload).toEqual(first);
+  expect((await f.call('enroll', { expectedGeneration: 0 })).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 1 })).payload).toEqual(first);
   const other = f.newOwner('foreign-owner');
-  expect(f.call('inspect', { ownerToken: other.token }).payload.receipt.owner.pluginId).toBe(
+  expect((await f.call('inspect', { ownerToken: other.token })).payload.receipt.owner.pluginId).toBe(
     'example-owner',
   );
-  expect(f.call('enroll', { expectedGeneration: 1, ownerToken: other.token }).ok).toBe(false);
+  expect((await f.call('enroll', { expectedGeneration: 1, ownerToken: other.token })).ok).toBe(false);
 });
 
-it('allows an exact member turn observed by a different registration in the same Gateway state', () => {
+it('allows an exact member turn observed by a different registration in the same Gateway state', async () => {
   const gateway = fixture();
   gateway.setNativePresent(false);
-  const reservation = gateway.call('reserve').payload;
+  const reservation = (await gateway.call('reserve')).payload;
   gateway.setNativePresent(true);
-  const enrollment = gateway.call('enroll', {
+  const enrollment = await gateway.call('enroll', {
     expectedGeneration: 0,
     reservationId: reservation.id,
   });
@@ -538,66 +542,66 @@ it('allows an exact member turn observed by a different registration in the same
   const observer = fixture(gateway.directory, gateway.realm);
   expect(observer.scope).not.toBe(gateway.scope);
 
-  observer.capture('member-turn');
+  await observer.capture('member-turn');
 
-  expect(observer.policy('member-turn')).toBeUndefined();
-  expect(observer.call('enroll', {
+  expect(await observer.policy('member-turn')).toBeUndefined();
+  expect((await observer.call('enroll', {
     expectedGeneration: 1,
     ownerToken: gateway.initial.token,
     providerScope: gateway.scope,
-  }).ok).toBe(false);
+  })).ok).toBe(false);
 });
 
-it('keeps previous observations and uncaptured turns fenced after an owner retirement and rebind', () => {
+it('keeps previous observations and uncaptured turns fenced after an owner retirement and rebind', async () => {
   const gateway = fixture();
-  expect(gateway.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
+  expect((await gateway.call('enroll', { expectedGeneration: 0 })).ok).toBe(true);
   const observer = fixture(gateway.directory, gateway.realm);
-  observer.capture('admitted-turn');
-  expect(observer.policy('admitted-turn')).toBeUndefined();
-  expect(observer.policy('uncaptured-turn')).toMatchObject({ allow: false });
+  await observer.capture('admitted-turn');
+  expect(await observer.policy('admitted-turn')).toBeUndefined();
+  expect(await observer.policy('uncaptured-turn')).toMatchObject({ allow: false });
 
   gateway.initial.retire();
   expect(fs.existsSync(observer.runFile('admitted-turn', true))).toBe(true);
-  expect(observer.policy('admitted-turn')).toMatchObject({ allow: false });
+  expect(await observer.policy('admitted-turn')).toMatchObject({ allow: false });
   const next = gateway.newOwner();
-  expect(gateway.call('enroll', { expectedGeneration: 1, ownerToken: next.token }).payload.generation)
+  expect((await gateway.call('enroll', { expectedGeneration: 1, ownerToken: next.token })).payload.generation)
     .toBe(2);
 
   const nextObserver = fixture(gateway.directory, gateway.realm);
   for (const runId of ['admitted-turn', 'uncaptured-turn']) {
-    nextObserver.capture(runId);
-    expect(nextObserver.policy(runId)).toMatchObject({ allow: false });
+    await nextObserver.capture(runId);
+    expect(await nextObserver.policy(runId)).toMatchObject({ allow: false });
   }
-  nextObserver.capture('fresh-turn');
-  expect(nextObserver.policy('fresh-turn')).toBeUndefined();
+  await nextObserver.capture('fresh-turn');
+  expect(await nextObserver.policy('fresh-turn')).toBeUndefined();
 });
 
-it('requires the original live lease object when a writer replaces it under the same receipt', () => {
+it('requires the original live lease object when a writer replaces it under the same receipt', async () => {
   const gateway = fixture();
-  const first = gateway.call('enroll', { expectedGeneration: 0 }).payload;
+  const first = (await gateway.call('enroll', { expectedGeneration: 0 })).payload;
   const observer = fixture(gateway.directory, gateway.realm);
-  observer.capture('first-lease-turn');
-  expect(observer.policy('first-lease-turn')).toBeUndefined();
+  await observer.capture('first-lease-turn');
+  expect(await observer.policy('first-lease-turn')).toBeUndefined();
 
   const { pluginId, registrationId } = gateway.initial.owner;
   const replacement = gateway.newOwner(pluginId, registrationId);
-  expect(gateway.call('enroll', { expectedGeneration: 1, ownerToken: replacement.token }).payload)
+  expect((await gateway.call('enroll', { expectedGeneration: 1, ownerToken: replacement.token })).payload)
     .toEqual(first);
   expect(gateway.initial.owner.isCurrent()).toBe(true);
 
-  expect(observer.policy('first-lease-turn')).toMatchObject({ allow: false });
-  observer.capture('replacement-lease-turn');
-  expect(observer.policy('replacement-lease-turn')).toBeUndefined();
+  expect(await observer.policy('first-lease-turn')).toMatchObject({ allow: false });
+  await observer.capture('replacement-lease-turn');
+  expect(await observer.policy('replacement-lease-turn')).toBeUndefined();
   gateway.initial.retire();
-  expect(observer.policy('replacement-lease-turn')).toBeUndefined();
+  expect(await observer.policy('replacement-lease-turn')).toBeUndefined();
 });
 
-it('rejects an exact-looking receipt copied into a different native state directory', () => {
+it('rejects an exact-looking receipt copied into a different native state directory', async () => {
   const gateway = fixture();
   gateway.setNativePresent(false);
-  const reservation = gateway.call('reserve').payload;
+  const reservation = (await gateway.call('reserve')).payload;
   gateway.setNativePresent(true);
-  expect(gateway.call('enroll', { expectedGeneration: 0, reservationId: reservation.id }).ok)
+  expect((await gateway.call('enroll', { expectedGeneration: 0, reservationId: reservation.id })).ok)
     .toBe(true);
   const otherState = fixture(undefined, gateway.realm);
   for (const file of [gateway.receiptFile(), gateway.reservationFile()]) {
@@ -606,116 +610,116 @@ it('rejects an exact-looking receipt copied into a different native state direct
     fs.copyFileSync(file, copy);
   }
 
-  otherState.capture('copied-state-turn');
+  await otherState.capture('copied-state-turn');
 
-  expect(otherState.policy('copied-state-turn')).toMatchObject({ allow: false });
+  expect(await otherState.policy('copied-state-turn')).toMatchObject({ allow: false });
 });
 
-it('does not let another observer adopt an existing run capture while the same owner is active', () => {
+it('does not let another observer adopt an existing run capture while the same owner is active', async () => {
   const gateway = fixture();
-  expect(gateway.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
+  expect((await gateway.call('enroll', { expectedGeneration: 0 })).ok).toBe(true);
   const first = fixture(gateway.directory, gateway.realm);
   const other = fixture(gateway.directory, gateway.realm);
-  first.capture('existing-turn');
-  expect(first.policy('existing-turn')).toBeUndefined();
+  await first.capture('existing-turn');
+  expect(await first.policy('existing-turn')).toBeUndefined();
   const captured = fs.readFileSync(first.runFile('existing-turn'));
 
-  other.capture('existing-turn');
+  await other.capture('existing-turn');
 
   expect(fs.readFileSync(first.runFile('existing-turn'))).toEqual(captured);
-  expect(other.policy('existing-turn')).toMatchObject({ allow: false });
+  expect(await other.policy('existing-turn')).toMatchObject({ allow: false });
 });
 
-it('retires the observed run when its observer is disposed while the writer stays active', () => {
+it('retires the observed run when its observer is disposed while the writer stays active', async () => {
   const gateway = fixture();
-  expect(gateway.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
+  expect((await gateway.call('enroll', { expectedGeneration: 0 })).ok).toBe(true);
   const observer = fixture(gateway.directory, gateway.realm);
-  observer.capture('observer-turn');
-  expect(observer.policy('observer-turn')).toBeUndefined();
+  await observer.capture('observer-turn');
+  expect(await observer.policy('observer-turn')).toBeUndefined();
   const captured = fs.readFileSync(observer.runFile('observer-turn'));
 
   observer.dispose();
 
   expect(fs.existsSync(observer.runFile('observer-turn', true))).toBe(true);
   expect(fs.readFileSync(observer.runFile('observer-turn'))).toEqual(captured);
-  expect(gateway.call('inspect').payload).toMatchObject({ state: 'active', generation: 1 });
+  expect((await gateway.call('inspect')).payload).toMatchObject({ state: 'active', generation: 1 });
   const nextObserver = fixture(gateway.directory, gateway.realm);
-  nextObserver.capture('observer-turn');
-  expect(nextObserver.policy('observer-turn')).toMatchObject({ allow: false });
-  nextObserver.capture('fresh-turn');
-  expect(nextObserver.policy('fresh-turn')).toBeUndefined();
+  await nextObserver.capture('observer-turn');
+  expect(await nextObserver.policy('observer-turn')).toMatchObject({ allow: false });
+  await nextObserver.capture('fresh-turn');
+  expect(await nextObserver.policy('fresh-turn')).toBeUndefined();
 });
 
-it('keeps all new runs inert after disable and permits only a newly captured run after fresh same-owner CAS rebind', () => {
+it('keeps all new runs inert after disable and permits only a newly captured run after fresh same-owner CAS rebind', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  expect(f.policy('never-captured')).toMatchObject({ allow: false });
-  f.capture();
-  expect(f.policy()).toBeUndefined();
+  await f.call('enroll', { expectedGeneration: 0 });
+  expect(await f.policy('never-captured')).toMatchObject({ allow: false });
+  await f.capture();
+  expect(await f.policy()).toBeUndefined();
   expect(f.hookOptions.get('before_prompt_build')).toEqual({
     priority: SESSION_POLICY_OWNER_CAPTURE_PRIORITY,
   });
   f.initial.retire();
-  expect(f.policy()).toMatchObject({ allow: false });
-  f.capture('disabled-run');
-  expect(f.policy('disabled-run')).toMatchObject({ allow: false });
+  expect(await f.policy()).toMatchObject({ allow: false });
+  await f.capture('disabled-run');
+  expect(await f.policy('disabled-run')).toMatchObject({ allow: false });
   const next = f.newOwner();
-  expect(f.call('inspect', { ownerToken: next.token }).payload.state).toBe('retired');
+  expect((await f.call('inspect', { ownerToken: next.token })).payload.state).toBe('retired');
   expect(
-    f.call('enroll', { ownerToken: next.token, expectedGeneration: 1 }).payload.generation,
+    (await f.call('enroll', { ownerToken: next.token, expectedGeneration: 1 })).payload.generation,
   ).toBe(2);
-  f.capture();
-  f.capture('disabled-run');
-  expect(f.policy()).toMatchObject({ allow: false });
-  expect(f.policy('disabled-run')).toMatchObject({ allow: false });
-  f.capture('new-human-run');
-  expect(f.policy('new-human-run')).toBeUndefined();
+  await f.capture();
+  await f.capture('disabled-run');
+  expect(await f.policy()).toMatchObject({ allow: false });
+  expect(await f.policy('disabled-run')).toMatchObject({ allow: false });
+  await f.capture('new-human-run');
+  expect(await f.policy('new-human-run')).toBeUndefined();
 });
 
-it('retains the exact subject after restart and refuses to borrow a replacement SID or revision', () => {
+it('retains the exact subject after restart and refuses to borrow a replacement SID or revision', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
+  await f.call('enroll', { expectedGeneration: 0 });
   const restarted = fixture(f.directory);
-  expect(restarted.call('inspect').payload.state).toBe('retired');
-  restarted.capture('before-rebind');
-  expect(restarted.policy('before-rebind')).toMatchObject({ allow: false });
-  expect(restarted.call('enroll', { expectedGeneration: 1 }).payload.generation).toBe(2);
-  restarted.capture('fresh');
-  expect(restarted.policy('fresh')).toBeUndefined();
+  expect((await restarted.call('inspect')).payload.state).toBe('retired');
+  await restarted.capture('before-rebind');
+  expect(await restarted.policy('before-rebind')).toMatchObject({ allow: false });
+  expect((await restarted.call('enroll', { expectedGeneration: 1 })).payload.generation).toBe(2);
+  await restarted.capture('fresh');
+  expect(await restarted.policy('fresh')).toBeUndefined();
   restarted.native.sessionId = 'replacement';
-  expect(restarted.call('inspect', { sessionId: 'replacement' }).payload.state).toBe('unknown');
-  expect(restarted.call('enroll', { sessionId: 'replacement', expectedGeneration: 2 }).ok).toBe(
+  expect((await restarted.call('inspect', { sessionId: 'replacement' })).payload.state).toBe('unknown');
+  expect((await restarted.call('enroll', { sessionId: 'replacement', expectedGeneration: 2 })).ok).toBe(
     false,
   );
-  restarted.capture('replacement', { sessionId: 'replacement' });
-  expect(restarted.policy('replacement', { sessionId: 'replacement' })).toMatchObject({
+  await restarted.capture('replacement', { sessionId: 'replacement' });
+  expect(await restarted.policy('replacement', { sessionId: 'replacement' })).toMatchObject({
     allow: false,
   });
   restarted.native.sessionId = subject.sessionId;
   restarted.native.lifecycleRevision = 'replacement-revision';
   expect(
-    restarted.call('enroll', { lifecycleRevision: 'replacement-revision', expectedGeneration: 2 })
+    (await restarted.call('enroll', { lifecycleRevision: 'replacement-revision', expectedGeneration: 2 }))
       .ok,
   ).toBe(false);
 });
 
-it('never recaptures an old logical run under a fresh owner after Required restart', () => {
+it('never recaptures an old logical run under a fresh owner after Required restart', async () => {
   const first = fixture();
-  first.call('enroll', { expectedGeneration: 0 });
-  first.capture('old-logical-run');
-  expect(first.policy('old-logical-run')).toBeUndefined();
+  await first.call('enroll', { expectedGeneration: 0 });
+  await first.capture('old-logical-run');
+  expect(await first.policy('old-logical-run')).toBeUndefined();
   first.stop();
   const restarted = fixture(first.directory);
-  expect(restarted.call('enroll', { expectedGeneration: 1 }).payload.generation).toBe(2);
-  restarted.capture('old-logical-run');
-  expect(restarted.policy('old-logical-run')).toMatchObject({ allow: false });
-  restarted.capture('new-logical-run');
-  expect(restarted.policy('new-logical-run')).toBeUndefined();
+  expect((await restarted.call('enroll', { expectedGeneration: 1 })).payload.generation).toBe(2);
+  await restarted.capture('old-logical-run');
+  expect(await restarted.policy('old-logical-run')).toMatchObject({ allow: false });
+  await restarted.capture('new-logical-run');
+  expect(await restarted.policy('new-logical-run')).toBeUndefined();
 });
 
-it('publishes first capture to another materialized reader only after complete fsync and never overwrites it', () => {
+it('publishes first capture to another materialized reader only after complete fsync and never overwrites it', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
+  await f.call('enroll', { expectedGeneration: 0 });
   const observer = new SessionPolicyRunStore(f.directory);
   const identity = {
     sessionKey: subject.sessionKey,
@@ -729,7 +733,7 @@ it('publishes first capture to another materialized reader only after complete f
     if (phase === 'after-link') expect(value.capture).toMatchObject({ ...identity, generation: 1 });
     else expect(value.present).toBe(false);
   });
-  f.capture(identity.runId);
+  await f.capture(identity.runId);
   expect(phases).toEqual(['before-fsync', 'after-fsync', 'before-link', 'after-link']);
   f.observeRunPublication(() => undefined);
   const original = fs.readFileSync(f.runFile(identity.runId), 'utf8');
@@ -742,29 +746,29 @@ it('publishes first capture to another materialized reader only after complete f
   expect(fs.readFileSync(f.runFile(identity.runId), 'utf8')).toBe(original);
 });
 
-it('persists exact terminal-before-capture and denied-run tombstones across restart without rewriting first capture', () => {
+it('persists exact terminal-before-capture and denied-run tombstones across restart without rewriting first capture', async () => {
   const first = fixture();
-  first.call('enroll', { expectedGeneration: 0 });
-  first.capture('settled');
+  await first.call('enroll', { expectedGeneration: 0 });
+  await first.capture('settled');
   const initialCapture = fs.readFileSync(first.runFile('settled'), 'utf8');
   first.event('settled');
   first.event('early-terminal');
-  expect(first.policy('tool-before-capture')).toMatchObject({ allow: false });
+  expect(await first.policy('tool-before-capture')).toMatchObject({ allow: false });
   first.initial.retire();
   expect(fs.readFileSync(first.runFile('settled'), 'utf8')).toBe(initialCapture);
   const restarted = fixture(first.directory);
-  restarted.call('enroll', { expectedGeneration: 1 });
+  await restarted.call('enroll', { expectedGeneration: 1 });
   for (const run of ['settled', 'early-terminal', 'tool-before-capture']) {
-    restarted.capture(run);
-    expect(restarted.policy(run)).toMatchObject({ allow: false });
+    await restarted.capture(run);
+    expect(await restarted.policy(run)).toMatchObject({ allow: false });
   }
   expect(fs.readFileSync(first.runFile('settled'), 'utf8')).toBe(initialCapture);
 });
 
-it('does not fsync an existing retirement marker again on repeated terminal or owner retirement', () => {
+it('does not fsync an existing retirement marker again on repeated terminal or owner retirement', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  f.capture('settled-once');
+  await f.call('enroll', { expectedGeneration: 0 });
+  await f.capture('settled-once');
   const phases: string[] = [];
   f.observeRunPublication(phase => phases.push(phase));
   f.event('settled-once');
@@ -773,99 +777,108 @@ it('does not fsync an existing retirement marker again on repeated terminal or o
   f.event('settled-once');
   f.initial.retire();
   expect(phases).toEqual([]);
-  expect(f.policy('settled-once')).toMatchObject({ allow: false });
+  expect(await f.policy('settled-once')).toMatchObject({ allow: false });
 });
 
-it('fails closed for corrupt or disappearing run metadata and capture writes', () => {
+it('fails closed for corrupt or disappearing run metadata and capture writes', async () => {
   const first = fixture();
-  first.call('enroll', { expectedGeneration: 0 });
-  first.capture('corrupt');
+  await first.call('enroll', { expectedGeneration: 0 });
+  await first.capture('corrupt');
   fs.writeFileSync(first.runFile('corrupt'), '{bad-json');
   const restarted = fixture(first.directory);
-  restarted.call('enroll', { expectedGeneration: 1 });
-  restarted.capture('corrupt');
-  expect(restarted.policy('corrupt')).toMatchObject({ allow: false });
-  restarted.capture('disappearing');
+  await restarted.call('enroll', { expectedGeneration: 1 });
+  await restarted.capture('corrupt');
+  expect(await restarted.policy('corrupt')).toMatchObject({ allow: false });
+  await restarted.capture('disappearing');
   fs.rmSync(restarted.runFile('disappearing'));
-  expect(restarted.policy('disappearing')).toMatchObject({ allow: false });
-  restarted.capture('bad-terminal');
+  expect(await restarted.policy('disappearing')).toMatchObject({ allow: false });
+  await restarted.capture('bad-terminal');
   fs.writeFileSync(restarted.runFile('bad-terminal', true), '{bad-json');
-  expect(restarted.policy('bad-terminal')).toMatchObject({ allow: false });
+  expect(await restarted.policy('bad-terminal')).toMatchObject({ allow: false });
   const failed = fixture();
-  failed.call('enroll', { expectedGeneration: 0 });
+  await failed.call('enroll', { expectedGeneration: 0 });
   failed.setRunWriteFailure(true);
-  failed.capture('failed-write');
-  expect(failed.policy('failed-write')).toMatchObject({ allow: false });
+  await failed.capture('failed-write');
+  expect(await failed.policy('failed-write')).toMatchObject({ allow: false });
 });
 
-it('fences corrupt, disappearing, unreadable and failed writes without applying a fence to unrelated keys', () => {
+it('fences corrupt, disappearing, unreadable and failed writes without applying a fence to unrelated keys', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  f.capture();
+  await f.call('enroll', { expectedGeneration: 0 });
+  await f.capture();
   const file = f.receiptFile();
   fs.writeFileSync(file, '{bad-json');
-  expect(f.call('inspect').payload.state).toBe('unknown');
-  expect(f.policy()).toMatchObject({ allow: false });
+  expect((await f.call('inspect')).payload.state).toBe('unknown');
+  expect(await f.policy()).toMatchObject({ allow: false });
   fs.rmSync(file);
-  expect(f.call('inspect').payload.state).toBe('unknown');
-  expect(f.policy('unrelated', { sessionKey: 'agent:other:chat:ordinary' })).toBeUndefined();
+  expect((await f.call('inspect')).payload.state).toBe('unknown');
+  expect(await f.policy('unrelated', { sessionKey: 'agent:other:chat:ordinary' })).toBeUndefined();
   const read = fixture();
-  read.call('enroll', { expectedGeneration: 0 });
+  await read.call('enroll', { expectedGeneration: 0 });
   read.failRead('ENOENT');
-  expect(read.call('inspect').payload.state).toBe('unknown');
+  expect((await read.call('inspect')).payload.state).toBe('unknown');
   const io = fixture();
-  io.call('enroll', { expectedGeneration: 0 });
+  await io.call('enroll', { expectedGeneration: 0 });
   io.failRead('EACCES');
-  expect(io.call('inspect').payload.state).toBe('unknown');
+  expect((await io.call('inspect')).payload.state).toBe('unknown');
   const inconsistent = fixture();
-  const captured = inconsistent.call('enroll', { expectedGeneration: 0 }).payload;
+  const captured = (await inconsistent.call('enroll', { expectedGeneration: 0 })).payload;
   fs.writeFileSync(
     inconsistent.receiptFile(),
     JSON.stringify({ ...captured, owner: { ...captured.owner, pluginId: 'other-owner' } }),
   );
-  expect(inconsistent.call('inspect').payload.state).toBe('retired');
-  inconsistent.capture();
-  expect(inconsistent.policy()).toMatchObject({ allow: false });
+  expect((await inconsistent.call('inspect')).payload.state).toBe('retired');
+  await inconsistent.capture();
+  expect(await inconsistent.policy()).toMatchObject({ allow: false });
   const write = fixture();
   write.failWrite();
-  expect(write.call('enroll', { expectedGeneration: 0 }).ok).toBe(false);
-  expect(write.call('inspect').payload.state).toBe('unknown');
+  expect((await write.call('enroll', { expectedGeneration: 0 })).ok).toBe(false);
+  expect((await write.call('inspect')).payload.state).toBe('unknown');
 });
 
-it('uses only exact settled lifecycle terminals and never revives a terminal that precedes prompt capture', () => {
+it('uses only exact settled lifecycle terminals and never revives a terminal that precedes prompt capture', async () => {
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
-  f.capture();
+  await f.call('enroll', { expectedGeneration: 0 });
+  await f.capture();
   f.event('run-one', { phase: 'end', executionSettled: false });
-  expect(f.policy()).toBeUndefined();
+  expect(await f.policy()).toBeUndefined();
   f.event();
-  expect(f.policy()).toMatchObject({ allow: false });
-  f.capture();
-  expect(f.policy()).toMatchObject({ allow: false });
+  expect(await f.policy()).toMatchObject({ allow: false });
+  await f.capture();
+  expect(await f.policy()).toMatchObject({ allow: false });
   f.event('early-terminal');
-  f.capture('early-terminal');
-  expect(f.policy('early-terminal')).toMatchObject({ allow: false });
+  await f.capture('early-terminal');
+  expect(await f.policy('early-terminal')).toMatchObject({ allow: false });
   // Management/cleanup requests remain available after writer retirement.
   f.initial.retire();
-  expect(f.call('inspect', { ownerToken: undefined, providerScope: undefined }).ok).toBe(true);
+  expect((await f.call('inspect', { ownerToken: undefined, providerScope: undefined })).ok).toBe(true);
 });
 
-it('fails closed at the run observation bound rather than reusing an earlier run', () => {
+it('frees a durably retired run slot while preserving the deny fence if both files disappear', async () => {
   const f = fixture();
-  expect(f.call('enroll', { expectedGeneration: 0 }).ok).toBe(true);
+  expect((await f.call('enroll', { expectedGeneration: 0 })).ok).toBe(true);
   const capacity = 4096;
-  f.capture('first');
-  // Failed writes still count as retired observations. Keep real disk writes at the boundary.
+  await f.capture('first');
+  // Unconfirmed writes still occupy slots. Keep real disk writes at the boundary.
   f.setRunWriteFailure(true);
-  for (let i = 1; i < capacity - 1; i++) f.capture(`retired-${i}`);
+  for (let i = 1; i < capacity - 1; i++) await f.capture(`retired-${i}`);
   f.setRunWriteFailure(false);
-  f.capture('last');
-  f.capture('overflow');
-  expect(f.policy('overflow')).toMatchObject({
+  await f.capture('last');
+  await f.capture('overflow');
+  expect(await f.policy('overflow')).toMatchObject({
     allow: false, reason: expect.stringContaining('run registry is full'),
   });
-  expect(f.policy('first')).toBeUndefined();
-  expect(f.policy('last')).toBeUndefined();
+  expect(await f.policy('first')).toBeUndefined();
+  expect(await f.policy('last')).toBeUndefined();
+  f.event('first');
+  fs.unlinkSync(f.runFile('first'));
+  fs.unlinkSync(f.runFile('first', true));
+  await f.capture('first');
+  expect(await f.policy('first')).toMatchObject({ allow: false });
+  await f.capture('overflow');
+  expect(await f.policy('overflow')).toMatchObject({ allow: false });
+  await f.capture('new-run');
+  expect(await f.policy('new-run')).toBeUndefined();
 }, 35_000);
 
 const waitForOwner = { waitForActive: true, ownerToken: undefined, providerScope: undefined };
@@ -873,66 +886,68 @@ const waitForOwner = { waitForActive: true, ownerToken: undefined, providerScope
 it('resolves a read-only readiness barrier only after the exact subject is enrolled with a live lease', async () => {
   vi.useFakeTimers();
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
+  await f.call('enroll', { expectedGeneration: 0 });
   f.initial.retire();
-  const pending = f.callAsync('inspect', waitForOwner);
+  const pending = f.call('inspect', waitForOwner);
   let replied = false;
   void pending.then(() => {
     replied = true;
   });
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(replied).toBe(false);
   expect(vi.getTimerCount()).toBe(1);
-  expect(f.call('inspect', { ownerToken: undefined, providerScope: undefined }).payload.state).toBe(
+  expect((await f.call('inspect', { ownerToken: undefined, providerScope: undefined })).payload.state).toBe(
     'retired',
   );
   const next = f.newOwner();
-  expect(f.call('enroll', { expectedGeneration: 1, ownerToken: next.token }).ok).toBe(true);
+  f.readNative.mockClear();
+  expect((await f.call('enroll', { expectedGeneration: 1, ownerToken: next.token })).ok).toBe(true);
   expect(await pending).toMatchObject({
     ok: true,
     payload: { state: 'active', generation: 2, receipt: subject },
   });
+  expect(f.readNative).toHaveBeenCalledTimes(2);
   expect(vi.getTimerCount()).toBe(0);
-  expect(f.policy('never-started')).toMatchObject({ allow: false });
+  expect(await f.policy('never-started')).toMatchObject({ allow: false });
 });
 
 it('does not wait for missing, unknown or mismatched subjects or accept writer-side wait flags', async () => {
   vi.useFakeTimers();
   const absent = fixture();
-  expect((await absent.callAsync('inspect', waitForOwner)).ok).toBe(false);
+  expect((await absent.call('inspect', waitForOwner)).ok).toBe(false);
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
+  await f.call('enroll', { expectedGeneration: 0 });
   f.initial.retire();
-  expect((await f.callAsync('inspect', { ...waitForOwner, sessionId: 'replacement' })).ok).toBe(
+  expect((await f.call('inspect', { ...waitForOwner, sessionId: 'replacement' })).ok).toBe(
     false,
   );
   expect(
-    (await f.callAsync('inspect', { ...waitForOwner, lifecycleRevision: 'replacement' })).ok,
+    (await f.call('inspect', { ...waitForOwner, lifecycleRevision: 'replacement' })).ok,
   ).toBe(false);
   const current = f.newOwner();
   expect(
-    (await f.callAsync('inspect', { waitForActive: true, ownerToken: current.token })).ok,
+    (await f.call('inspect', { waitForActive: true, ownerToken: current.token })).ok,
   ).toBe(false);
   fs.writeFileSync(f.receiptFile(), '{bad');
-  expect((await f.callAsync('inspect', waitForOwner)).ok).toBe(false);
+  expect((await f.call('inspect', waitForOwner)).ok).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
 });
 
 it('bounds disabled-owner waits and removes timed-out or disconnected waiters without reactivating input', async () => {
   vi.useFakeTimers();
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
+  await f.call('enroll', { expectedGeneration: 0 });
   f.initial.retire();
-  const timeout = f.callAsync('inspect', waitForOwner);
+  const timeout = f.call('inspect', waitForOwner);
   await vi.advanceTimersByTimeAsync(SESSION_POLICY_OWNER_READY_TIMEOUT_MS);
   expect((await timeout).ok).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
   const disconnected = new AbortController();
-  const cancelled = f.callAsync('inspect', waitForOwner, { signal: disconnected.signal });
+  const cancelled = f.call('inspect', waitForOwner, { signal: disconnected.signal });
   disconnected.abort();
   expect((await cancelled).ok).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
-  const lifetime = f.callAsync('inspect', waitForOwner);
+  const lifetime = f.call('inspect', waitForOwner);
   f.stop();
   expect((await lifetime).ok).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
@@ -941,20 +956,20 @@ it('bounds disabled-owner waits and removes timed-out or disconnected waiters wi
 it('rechecks backend authority when an enrollment wakes a waiter and bounds concurrent waits', async () => {
   vi.useFakeTimers();
   const f = fixture();
-  f.call('enroll', { expectedGeneration: 0 });
+  await f.call('enroll', { expectedGeneration: 0 });
   f.initial.retire();
   const options = { authority: true };
-  const revoked = f.callAsync('inspect', waitForOwner, options);
+  const revoked = f.call('inspect', waitForOwner, options);
   options.authority = false;
   const next = f.newOwner();
-  f.call('enroll', { expectedGeneration: 1, ownerToken: next.token });
+  await f.call('enroll', { expectedGeneration: 1, ownerToken: next.token });
   expect((await revoked).ok).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
   next.retire();
   const waiting = Array.from({ length: SESSION_POLICY_OWNER_READY_WAIT_CAPACITY }, () =>
-    f.callAsync('inspect', waitForOwner),
+    f.call('inspect', waitForOwner),
   );
-  expect((await f.callAsync('inspect', waitForOwner)).ok).toBe(false);
+  expect((await f.call('inspect', waitForOwner)).ok).toBe(false);
   f.stop();
   expect((await Promise.all(waiting)).every(result => result.ok === false)).toBe(true);
   expect(vi.getTimerCount()).toBe(0);

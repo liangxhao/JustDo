@@ -13,7 +13,12 @@ type Entry = { sessionId?: string; lifecycleRevision?: string };
 type Identity = { sessionKey: string; sessionId: string; lifecycleRevision: string | null; runId: string };
 type TerminalFailureIdentity = Identity & { endedAt: number };
 type TerminalFailureReceipt = TerminalFailureIdentity & { stopReason?: 'error'; errorFingerprint?: string };
-type TerminalFailure = TerminalFailureIdentity & { code: TerminalFailureCode; observedAt: number; errorFingerprint?: string };
+type TerminalFailure = TerminalFailureIdentity & {
+  sequence: number;
+  code: TerminalFailureCode;
+  observedAt: number;
+  errorFingerprint?: string;
+};
 type Dependencies = {
   readEntry(sessionKey: string): Promise<Entry | undefined>;
   readMessages(identity: Identity): Promise<readonly { message: unknown }[]>;
@@ -42,6 +47,11 @@ export async function readExecutionFailureObservation(value: unknown, dependenci
     sessionKey: params.sessionKey, sessionId: params.sessionId,
     lifecycleRevision: params.lifecycleRevision as string | null, runId: params.runId,
   };
+  const receipt: TerminalFailureReceipt | undefined = timestamp(params.endedAt) ? {
+    ...identity, endedAt: params.endedAt,
+    ...(params.stopReason === 'error' ? { stopReason: params.stopReason } : {}),
+    ...(fingerprint(params.errorFingerprint) ? { errorFingerprint: params.errorFingerprint } : {}),
+  } : undefined;
   const matches = (entry: Entry | undefined) => entry?.sessionId === identity.sessionId &&
     (entry.lifecycleRevision ?? null) === identity.lifecycleRevision;
   if (!matches(await dependencies.readEntry(identity.sessionKey))) {
@@ -49,13 +59,7 @@ export async function readExecutionFailureObservation(value: unknown, dependenci
   }
   // A matched whole-run terminal is authoritative. Reading the full transcript
   // here could time out precisely when an oversized history needs recovery.
-  const terminalFailureCode = timestamp(params.endedAt)
-    ? dependencies.readTerminalFailure?.({
-        ...identity, endedAt: params.endedAt,
-        ...(params.stopReason === 'error' ? { stopReason: params.stopReason } : {}),
-        ...(fingerprint(params.errorFingerprint) ? { errorFingerprint: params.errorFingerprint } : {}),
-      })
-    : undefined;
+  const terminalFailureCode = receipt && dependencies.readTerminalFailure?.(receipt);
   if (terminalFailureCode) {
     return { ...identity, identityMatched: true, errorCode: null, terminalFailureCode };
   }
@@ -97,29 +101,50 @@ export function registerExecutionFailureObservation(api: OpenClawPluginApi): voi
     if (event.data.executionSettled !== true || (event.data.phase !== 'end' && event.data.phase !== 'error')) return;
     const code = readSettledRunFailureCode(event.data);
     const { endedAt } = event.data;
+    const previous = terminalFailures.get(event.runId);
+    if (code && previous?.sequence === event.seq && previous.sessionKey === event.sessionKey &&
+        previous.sessionId === event.sessionId && previous.endedAt === endedAt && previous.code === code) return;
     terminalFailures.delete(event.runId);
     if (!code || !timestamp(endedAt) || !identifier(event.sessionId)) return;
+    const { sessionKey, sessionId, runId } = event;
+    let entry: Entry | undefined;
     try {
-      const entry = getSessionEntry({ sessionKey: event.sessionKey, readConsistency: 'latest' });
-      if (entry?.sessionId !== event.sessionId) return;
-      const copy = normalizeExecutionFailureCopy(event.data.error);
-      terminalFailures.set(event.runId, {
-        sessionKey: event.sessionKey, sessionId: event.sessionId, lifecycleRevision: entry.lifecycleRevision ?? null,
-        runId: event.runId, endedAt, code, observedAt: Date.now(),
-        ...(copy === undefined ? {} : { errorFingerprint: createHash('sha256').update(copy).digest('hex') }),
-      });
-      if (terminalFailures.size > MAX_TERMINAL_FAILURES) {
-        const oldest = terminalFailures.keys().next().value;
-        if (oldest !== undefined) terminalFailures.delete(oldest);
-      }
+      // The native terminal carries the run's SID but omits its lifecycle revision.
+      // A worker read could bind this evidence to a same-SID reset after delivery.
+      entry = getSessionEntry({ sessionKey, readConsistency: 'latest' });
     } catch {
-      // An unavailable native identity leaves this terminal unclassified.
+      return;
     }
+    if (entry?.sessionId !== sessionId) return;
+    const copy = normalizeExecutionFailureCopy(event.data.error);
+    const terminal: TerminalFailure = {
+      sessionKey, sessionId, lifecycleRevision: entry.lifecycleRevision ?? null,
+      runId, endedAt, code, sequence: event.seq, observedAt: Date.now(),
+      ...(copy === undefined ? {} : { errorFingerprint: createHash('sha256').update(copy).digest('hex') }),
+    };
+    if (terminalFailures.size >= MAX_TERMINAL_FAILURES) {
+      const oldest = terminalFailures.keys().next().value;
+      if (oldest !== undefined) terminalFailures.delete(oldest);
+    }
+    terminalFailures.set(runId, terminal);
   });
   api.lifecycle.onDispose?.(() => {
     stopEvents();
     terminalFailures.clear();
   });
+  const readTerminalFailure = (receipt: TerminalFailureReceipt) => {
+    const proof = terminalFailures.get(receipt.runId);
+    if (!proof) return;
+    if (Date.now() - proof.observedAt > TERMINAL_FAILURE_TTL_MS) {
+      terminalFailures.delete(receipt.runId);
+      return;
+    }
+    // The Gateway can use a later publication time for the same RPC failure.
+    if (proof.sessionKey === receipt.sessionKey && proof.sessionId === receipt.sessionId &&
+        proof.lifecycleRevision === receipt.lifecycleRevision &&
+        (receipt.endedAt === proof.endedAt || (receipt.endedAt > proof.endedAt &&
+          (receipt.stopReason === 'error' || (!!receipt.errorFingerprint && receipt.errorFingerprint === proof.errorFingerprint))))) return proof.code;
+  };
   api.registerGatewayMethod(METHOD, async ({ params, respond }) => {
     try {
       const observation = await readExecutionFailureObservation(params, {
@@ -127,19 +152,7 @@ export function registerExecutionFailureObservation(api: OpenClawPluginApi): voi
         readMessages: identity => readVisibleSessionTranscriptMessageEntries({
           sessionKey: identity.sessionKey, sessionId: identity.sessionId,
         }),
-        readTerminalFailure: receipt => {
-          const proof = terminalFailures.get(receipt.runId);
-          // The Gateway can use a later publication time for the same RPC failure.
-          if (!proof || proof.sessionKey !== receipt.sessionKey || proof.sessionId !== receipt.sessionId ||
-              proof.lifecycleRevision !== receipt.lifecycleRevision || receipt.endedAt < proof.endedAt ||
-              (receipt.endedAt > proof.endedAt && receipt.stopReason !== 'error' &&
-                (!receipt.errorFingerprint || receipt.errorFingerprint !== proof.errorFingerprint))) return;
-          if (Date.now() - proof.observedAt > TERMINAL_FAILURE_TTL_MS) {
-            terminalFailures.delete(receipt.runId);
-            return;
-          }
-          return proof.code;
-        },
+        readTerminalFailure,
       });
       respond(true, observation);
     } catch {

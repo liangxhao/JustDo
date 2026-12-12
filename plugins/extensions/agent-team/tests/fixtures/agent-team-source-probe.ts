@@ -6,7 +6,7 @@ import {
 } from 'openclaw/plugin-sdk/channel-inbound';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { dispatchReplyWithBufferedBlockDispatcher } from 'openclaw/plugin-sdk/reply-runtime';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { discussionChannel } from '../../discussion/discussion-channel';
 
@@ -31,8 +31,8 @@ export default {
           sourceKey?: string;
         }
       | undefined;
-    const snapshot = (key = sourceKey) => {
-      const entry = getSessionEntry({ sessionKey: key, readConsistency: 'latest' });
+    const snapshot = async (key = sourceKey) => {
+      const entry = await getSessionEntryAsync({ sessionKey: key, readConsistency: 'latest' });
       if (!entry) throw new Error('missing source');
       return {
         sessionId: entry.sessionId,
@@ -44,9 +44,9 @@ export default {
     };
     api.registerGatewayMethod(
       'sourceProbe.status',
-      ({ params, respond }) => {
+      async ({ params, respond }) => {
         respond(true, {
-          source: snapshot(typeof params.key === 'string' ? params.key : pending?.sourceKey),
+          source: await snapshot(typeof params.key === 'string' ? params.key : pending?.sourceKey),
           state: pending?.state,
           error: pending?.error,
           runs: pending?.runs,
@@ -99,7 +99,7 @@ export default {
         const group = resolveGroupThreadConfig({ cfg, channel, peerId });
         if (!group) throw new Error('group unavailable');
         const runInternal = async () => {
-          const entry = getSessionEntry({
+          const entry = await getSessionEntryAsync({
             sessionKey: currentSourceKey,
             readConsistency: 'latest',
           });
@@ -178,7 +178,7 @@ export default {
                   turn.agentId === 'alice'
                     ? currentSourceKey
                     : `agent:bob:${channel}:group:${peerId}`;
-                const entry = getSessionEntry({
+                const entry = await getSessionEntryAsync({
                   agentId: turn.agentId,
                   sessionKey,
                   readConsistency: 'latest',

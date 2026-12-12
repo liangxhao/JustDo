@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { createCustodyClient } from '@runtime-services/sdk/custody-client';
 import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
   isTeamDiscussionId,
@@ -16,7 +16,7 @@ import {
 import { agentTeamDataDirectory } from '../runtime/data-directory';
 import { DiscussionLedger, type DiscussionReceipt } from '../runtime/discussion/ledger';
 import { discussionReceiptWriter } from '../runtime/discussion/receipt-runtime';
-import { assertDiscussionRuntime } from './discussion-source-policy';
+import { assertDiscussionRuntime, captureDiscussionSession } from './discussion-source-policy';
 
 /** One consumed native admission per batch. Receipts never contain result text. */
 export function registerDiscussionSummary(api: OpenClawPluginApi): void {
@@ -49,7 +49,7 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
   };
   const active = new Map<
     string,
-    { controller: AbortController; promise: Promise<void>; receipt: DiscussionReceipt }
+    { controller: AbortController; promise: Promise<void>; receipt: DiscussionReceipt; unsubscribe(): void }
   >();
   const snapshot = (receipt: DiscussionReceipt | undefined) => ({
     state:
@@ -80,12 +80,15 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
       serviceRevision++;
       for (const run of active.values()) run.controller.abort();
       await Promise.allSettled([...active.values()].map(run => run.promise));
+      for (const run of active.values()) run.unsubscribe();
+      active.clear();
     },
   });
   api.registerGatewayMethod(
     TeamDiscussionGateway.Summary,
     async request => {
       const { params, respond } = request;
+      let retained: Awaited<ReturnType<typeof captureDiscussionSession>> | undefined;
       try {
         if (params.operation === 'source') {
           if (
@@ -93,7 +96,7 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
             !/^agent:[a-z0-9_-]+:justdo:[a-zA-Z0-9_-]+$/.test(params.sessionKey)
           )
             throw new Error('teamDiscussionInvalidInput');
-          const entry = getSessionEntry({
+          const entry = await getSessionEntryAsync({
             sessionKey: params.sessionKey,
             readConsistency: 'latest',
           });
@@ -154,15 +157,20 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
         const fingerprint = createHash('sha256')
           .update(JSON.stringify([roomId, id, source]))
           .digest('hex');
-        if (previous) {
-          if (
-            previous.fingerprint !== fingerprint &&
-            previous.fingerprint !== 'cancelled-before-admission'
-          )
+        const respondPrevious = (existing: DiscussionReceipt | undefined): boolean => {
+          if (!existing) return false;
+          if (existing.roomId !== roomId ||
+              (existing.fingerprint !== fingerprint && existing.fingerprint !== 'cancelled-before-admission'))
             throw new Error('teamDiscussionRequestConflict');
-          respond(true, snapshot(previous));
-          return;
-        }
+          respond(true, snapshot(existing));
+          return true;
+        };
+        if (respondPrevious(previous)) return;
+        retained = await captureDiscussionSession(source, [
+          'sessionRoot', 'agentRuntimeOverride', 'acp',
+        ]);
+        admission?.assertRequestCurrent();
+        if (respondPrevious(active.get(id)?.receipt ?? ledger.read(id))) return;
         const assertSource = () => {
           admission?.assertServiceCurrent();
           if (
@@ -171,11 +179,8 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
             groups?.isRoomClosed(roomId)
           )
             throw new Error('teamDiscussionDisabled');
-          const entry = getSessionEntry({
-            agentId: source.agentId,
-            sessionKey: source.sessionKey,
-            readConsistency: 'latest',
-          });
+          retained!.source();
+          const entry = retained!.entry;
           assertDiscussionRuntime(api.runtime.config.current(), source.agentId, entry);
           if (
             !entry ||
@@ -185,6 +190,13 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
           )
             throw new Error('teamDiscussionSessionChanged');
           return entry;
+        };
+        const assertSourceRuntime = async () => {
+          const latest = await getSessionEntryAsync({ ...source, readConsistency: 'latest' });
+          assertDiscussionRuntime(api.runtime.config.current(), source.agentId, latest);
+          assertSource();
+          if (latest?.sessionId !== source.sessionId || latest.lifecycleRevision !== source.lifecycleRevision)
+            throw new Error('teamDiscussionSessionChanged');
         };
         assertSource();
         // Only settled native group receipts may initiate a summary.
@@ -203,15 +215,37 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
           settledRunIds: [],
           cleanupComplete: false,
         };
-        ledger.write(receipt);
-        const run = { controller, receipt, promise: Promise.resolve() };
+        const receiptLedger = ledger;
+        const firstWrite = receiptLedger.write(receipt);
+        let unsubscribe: (() => void) | undefined;
+        const run = {
+          controller, receipt, promise: Promise.resolve(),
+          unsubscribe() { unsubscribe?.(); unsubscribe = undefined; },
+        };
         active.set(id, run);
+        let write = firstWrite;
+        let publicationFailed = false;
+        const failPublication = () => {
+          if (publicationFailed) return;
+          publicationFailed = true;
+          controller.abort();
+          receipt.state = 'unknown';
+          receipt.cleanupComplete = false;
+          receiptLedger.writeLocal(receipt);
+        };
+        const persist = (localOnly = false) => {
+          if (localOnly || publicationFailed) {
+            receiptLedger.writeLocal(receipt);
+            return;
+          }
+          write = receiptLedger.write(receipt);
+          return write?.catch(failPublication);
+        };
         let visible = false;
         let failed = false;
         let deferred = false;
-        let unsubscribe: (() => void) | undefined;
-        const finish = () => {
-          if (!receipt.cleanupComplete) return;
+        const finish = (publishCleanup = false) => {
+          if (publicationFailed || !receipt.cleanupComplete) return;
           if (
             receipt.executions.some(execution => !receipt.settledRunIds!.includes(execution.runId))
           ) {
@@ -222,11 +256,10 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
               : visible && !failed && (receipt.outputEntryIds?.length ?? 0) > 0
                 ? 'completed'
                 : 'failed';
-            unsubscribe?.();
-            unsubscribe = undefined;
+            run.unsubscribe();
             active.delete(id);
           }
-          ledger!.write(receipt);
+          return persist(!publishCleanup);
         };
         unsubscribe = api.runtime.events.onAgentEvent(event => {
           const execution = receipt.executions.find(item => item.runId === event.runId);
@@ -248,11 +281,15 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
                 : 'completed';
           failed ||= execution.outcome !== 'completed';
           receipt.settledRunIds!.push(execution.runId);
-          ledger!.write(receipt);
-          finish();
+          if (receipt.cleanupComplete) finish();
+          else persist(true);
         });
         run.promise = (async () => {
           try {
+            await firstWrite?.catch(failPublication);
+            controller.signal.throwIfAborted();
+            admission?.assertRequestCurrent();
+            assertSource();
             const members = room.members
               .filter(member => member.ownership !== 'source')
               .map(member => ({ agentId: member.agentId, sessionId: member.sessionId }));
@@ -297,7 +334,8 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
               import('openclaw/plugin-sdk/session-transcript-runtime'),
             ]);
             controller.signal.throwIfAborted();
-            assertSource();
+            await assertSourceRuntime();
+            controller.signal.throwIfAborted();
             const dispatched = await dispatchInboundMessageWithBufferedDispatcher({
               cfg: structuredClone(api.runtime.config.current()) as OpenClawConfig,
               ctx: {
@@ -329,14 +367,15 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
                 expectedExistingSessionId: source.sessionId,
                 pinExpectedExistingSession: true,
                 onPreparedAgentRunStart: ({ runId }) => {
-                  if (!receipt.executions.some(execution => execution.runId === runId))
+                  if (!receipt.executions.some(execution => execution.runId === runId)) {
                     receipt.executions.push({
                       discussionId: id,
                       ...source,
                       runId,
                       outcome: 'running',
                     });
-                  ledger!.write(receipt);
+                    persist();
+                  }
                   // The native turn has already been accepted at this callback.
                   // A changed source or stop request cannot erase its identity.
                   assertSource();
@@ -348,16 +387,12 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
               },
               dispatcherOptions: {
                 deliver: async (payload, info) => {
-                  assertSource();
+                  if (info.kind !== 'final' || !payload.text?.trim() || payload.isError ||
+                      payload.isReasoning || payload.text.trim() === 'NO_REPLY') return;
+                  await write;
+                  await assertSourceRuntime();
                   controller.signal.throwIfAborted();
-                  if (
-                    info.kind === 'final' &&
-                    payload.text?.trim() &&
-                    !payload.isError &&
-                    !payload.isReasoning &&
-                    payload.text.trim() !== 'NO_REPLY'
-                  )
-                    visible = true;
+                  visible = true;
                 },
               },
             });
@@ -388,20 +423,29 @@ export function registerDiscussionSummary(api: OpenClawPluginApi): void {
           } finally {
             // Dispatcher cleanup and exact whole-run evidence are independent.
             // Visible output, an abort request or a final callback cannot release admission.
-            receipt.cleanupComplete = !deferred;
+            receipt.cleanupComplete = !deferred && !publicationFailed;
             if (deferred) {
               receipt.state = 'unknown';
-              ledger!.write(receipt);
-            } else finish();
+              persist(true);
+              await write?.catch(failPublication);
+            } else await finish(true);
           }
         })();
-        respond(true, snapshot(receipt));
-        await run.promise;
+        try {
+          await firstWrite;
+          admission?.assertRequestCurrent();
+          respond(true, snapshot(receipt));
+        } finally {
+          await run.promise;
+        }
       } catch (error) {
         respond(false, undefined, {
           code: 'invalid_request',
           message: error instanceof Error ? error.message : 'teamDiscussionUnavailable',
         });
+      } finally {
+        retained?.release();
+        retained = undefined;
       }
     },
     { scope: 'operator.admin' },

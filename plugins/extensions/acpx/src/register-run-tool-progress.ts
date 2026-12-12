@@ -1,11 +1,14 @@
 import { isAcpSessionKey, normalizeAgentId, resolveAgentIdFromSessionKey } from 'openclaw/plugin-sdk/routing';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
+import { resolveStorePath } from 'openclaw/plugin-sdk/session-store-paths';
 
 import type { OpenClawPluginApi } from '../runtime-api.js';
+import type { ActiveHarnessRun } from './harness/managed-harness.js';
 import {
   createRunToolProgress,
+  findRetiredRunToolProgress,
   forgetRetiredRunToolProgress,
   matchesRunToolProgressRequest,
-  readRetiredRunToolProgress,
   retainRunToolProgress,
   type RetiredRunToolProgress,
   type RunToolProgressIdentity,
@@ -23,12 +26,14 @@ type AgentEvent = Parameters<Parameters<OpenClawPluginApi['runtime']['events']['
 interface StandaloneRun {
   owner: object;
   identity: RunToolProgressIdentity;
-  lifecycleRevision: string | undefined;
+  lifecycleRevision: string | null;
   lifecycleGeneration: string;
   startSeq: number;
   progress: ReturnType<typeof createRunToolProgress>;
   transport?: { agent: string; signal?: AbortSignal };
 }
+
+type ActiveProgress = Pick<StandaloneRun, 'identity' | 'progress'>;
 
 function isIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 1024 && value === value.trim();
@@ -51,24 +56,36 @@ function parseRequest(params: unknown): RunToolProgressRequest | null {
 export function registerRunToolProgress(
   api: OpenClawPluginApi,
   backendOwner: () => object | undefined,
-  readManaged: (
-    request: RunToolProgressRequest,
-    readCurrentRevision: () => string | null | undefined,
-  ) => RunToolProgressSnapshot[],
+  findManaged: (request: RunToolProgressRequest) => Iterable<ActiveHarnessRun>,
   isManagedProgressEnabled: (runtimeId: string) => boolean,
 ): CaptureAcpTurnProgress {
   const standalone = new Map<string, StandaloneRun>();
   const source: RunToolProgressSource = { active: true, signal: api.lifecycle.signal };
-  // Lifecycle start and its native revision must be observed in the same frame.
-  const readEntry = (sessionKey: string) => api.runtime.agent.session.getSessionEntry({
-    sessionKey,
-    readConsistency: 'latest',
-  });
   const isAgentAllowed = (agent: string, config = api.runtime.config.current()) => {
-    const allowedAgents = (config.acp?.allowedAgents ?? []).map(normalizeAgentId).filter(Boolean);
+    const allowedAgents = config.acp?.allowedAgents;
     return config.plugins?.enabled !== false && config.plugins?.entries?.acpx?.enabled !== false &&
-      config.acp?.enabled === true && (allowedAgents.length === 0 || allowedAgents.includes(agent));
+      config.acp?.enabled === true && (!allowedAgents?.length ||
+        allowedAgents.some(candidate => normalizeAgentId(candidate) === agent));
   };
+  function* findActive(
+    owner: object,
+    request: RunToolProgressRequest,
+    revision?: string | null,
+  ): Generator<ActiveProgress, void> {
+    const runs = request.runId ? [standalone.get(request.runId)] : standalone.values();
+    let config: ReturnType<typeof api.runtime.config.current> | undefined;
+    for (const run of runs) {
+      if (!run || run.owner !== owner || !run.transport || run.transport.signal?.aborted ||
+        !matchesRunToolProgressRequest(run.identity, request)) continue;
+      config ??= api.runtime.config.current();
+      if (!isAgentAllowed(run.transport.agent, config)) standalone.delete(run.identity.runId);
+      else if (revision === undefined || run.lifecycleRevision === revision) yield run;
+    }
+    for (const run of findManaged(request)) {
+      if (revision === undefined || run.lifecycleRevision === revision)
+        yield { identity: run, progress: run.toolProgress };
+    }
+  }
   const observe = (event: AgentEvent) => {
     if (
       event.stream !== 'lifecycle' || 'pluginId' in event.data ||
@@ -84,8 +101,10 @@ export function registerRunToolProgress(
         !isIdentifier(sessionKey) || !isIdentifier(sessionId) || !isAcpSessionKey(sessionKey)
       ) return;
       const owner = backendOwner();
-      if (!owner || known?.owner === owner) return;
-      const entry = readEntry(sessionKey);
+      if (!owner || !source.active || known?.owner === owner) return;
+      // The start frame has no entry revision. Read in the same frame so a
+      // delayed worker result cannot bind this run to a successor revision.
+      const entry = api.runtime.agent.session.getSessionEntry({ sessionKey, readConsistency: 'latest' });
       if (entry?.sessionId !== sessionId) return;
       if (!known && standalone.size === MAX_STANDALONE_RUNS) {
         const oldest = standalone.keys().next().value;
@@ -94,7 +113,7 @@ export function registerRunToolProgress(
       standalone.set(runId, {
         owner,
         identity: { sessionKey, sessionId, runId },
-        lifecycleRevision: entry.lifecycleRevision,
+        lifecycleRevision: entry.lifecycleRevision ?? null,
         lifecycleGeneration: event.lifecycleGeneration,
         startSeq: event.seq,
         progress: createRunToolProgress(runId),
@@ -107,10 +126,11 @@ export function registerRunToolProgress(
       event.data.executionSettled !== true || (event.data.phase !== 'end' && event.data.phase !== 'error')
     ) return;
     standalone.delete(event.runId);
-    if (known.owner === backendOwner() && known.transport && !known.transport.signal?.aborted &&
-      isAgentAllowed(known.transport.agent)) {
-      retainRunToolProgress(known.owner, source, known.lifecycleRevision ?? null,
-        known.progress.retired(known.identity), known.transport.agent);
+    const transport = known.transport;
+    if (known.owner === backendOwner() && transport && !transport.signal?.aborted &&
+      isAgentAllowed(transport.agent)) {
+      retainRunToolProgress(known.owner, source, known.lifecycleRevision,
+        known.progress.retired(known.identity), transport.agent);
     }
   };
   if (api.lifecycle.onDispose) {
@@ -129,7 +149,7 @@ export function registerRunToolProgress(
       standalone.clear();
     });
   }
-  api.registerGatewayMethod(METHOD, ({ params, respond }) => {
+  api.registerGatewayMethod(METHOD, async ({ params, respond, signal, hasCurrentClientAuthority }) => {
     const request = parseRequest(params);
     if (!request) {
       respond(false, undefined, { code: 'INVALID_REQUEST', message: 'An exact session identity is required.' });
@@ -137,51 +157,52 @@ export function registerRunToolProgress(
     }
     let snapshot: RunToolProgressSnapshot | null = null;
     let retired: RetiredRunToolProgress | undefined;
+    let selected: Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>> | undefined;
     try {
-      if (!api.lifecycle.signal?.aborted) {
-        // Validate the current row only when a matching active observation exists.
-        let currentEntry: ReturnType<typeof readEntry> | null = null;
-        const readCurrentEntry = () => {
-          if (currentEntry === null) {
-            currentEntry = readEntry(request.sessionKey);
-          }
-          return currentEntry?.sessionId === request.sessionId ? currentEntry : undefined;
-        };
-        const readCurrentRevision = () => {
-          const entry = readCurrentEntry();
-          return entry ? entry.lifecycleRevision ?? null : undefined;
-        };
-        const candidates = readManaged(request, readCurrentRevision);
-        const owner = backendOwner();
-        const runs = request.runId ? [standalone.get(request.runId)] : standalone.values();
-        const currentStandalone: StandaloneRun[] = [];
-        let config: ReturnType<typeof api.runtime.config.current> | undefined;
-        for (const run of runs) {
-          if (!run || run.owner !== owner || !run.transport || run.transport.signal?.aborted ||
-            !matchesRunToolProgressRequest(run.identity, request)) continue;
-          if (!isAgentAllowed(run.transport.agent, config ??= api.runtime.config.current())) {
-            standalone.delete(run.identity.runId);
-            continue;
-          }
-          if (readCurrentRevision() === (run.lifecycleRevision ?? null)) currentStandalone.push(run);
-        }
-        if (currentStandalone.length <= 1) {
-          const [run] = currentStandalone;
-          if (run) candidates.push(run.progress.snapshot(run.identity));
-          if (candidates.length === 1) snapshot = candidates[0];
-        }
-        if (owner && candidates.length === 0 && currentStandalone.length === 0 && request.includeRetired && request.runId) {
-          retired = readRetiredRunToolProgress(owner, { ...request, runId: request.runId },
+      const owner = backendOwner();
+      const callerCurrent = () => source.active && !source.signal?.aborted && !signal?.aborted &&
+        hasCurrentClientAuthority?.() !== false;
+      if (owner && callerCurrent()) {
+        const findRetired = () => request.includeRetired && request.runId
+          ? findRetiredRunToolProgress(owner, { ...request, runId: request.runId },
             (receiptSource, standaloneAgent) => receiptSource.runtimeId
               ? isManagedProgressEnabled(receiptSource.runtimeId)
-              : Boolean(standaloneAgent && isAgentAllowed(standaloneAgent)),
-            readCurrentRevision);
+              : Boolean(standaloneAgent && isAgentAllowed(standaloneAgent)))
+          : undefined;
+        // Empty observations need no native read. Reselect live candidates after
+        // the one worker read so starts, retirement and revocations are visible.
+        if (!findActive(owner, request).next().done || findRetired()) {
+          selected = await captureSessionEntryCurrentCheckAsync({
+            agentId: resolveAgentIdFromSessionKey(request.sessionKey),
+            sessionKey: request.sessionKey,
+          });
+          if (selected.entry?.sessionId === request.sessionId && backendOwner() === owner && callerCurrent()) {
+            const revision = selected.entry.lifecycleRevision ?? null;
+            const active = findActive(owner, request, revision);
+            const result = active.next();
+            if (result.done) {
+              const receipt = findRetired();
+              if (receipt?.revision === revision) {
+                selected.source();
+                retired = receipt.view;
+              }
+            } else if (active.next().done) {
+              selected.source();
+              snapshot = result.value.progress.snapshot(result.value.identity);
+            }
+          }
         }
       }
     } catch {
       // A missing or unverifiable source has no snapshot.
+      snapshot = null;
+      retired = undefined;
     }
-    respond(true, { snapshot, ...(retired ? { retired } : {}) });
+    try {
+      respond(true, { snapshot, ...(retired ? { retired } : {}) });
+    } finally {
+      selected?.release();
+    }
   }, { scope: 'operator.admin', profileAccess: 'required' });
   return (owner, { handle, requestId, signal }, agent) => {
     const run = standalone.get(requestId);
@@ -230,22 +251,20 @@ export function registerRunToolProgress(
         };
         const config = api.runtime.config.current();
         if (!isActive(config)) return;
-        const [{ captureSessionEntryCurrentCheck }, { resolveStorePath }, { appendRunToolHistory }] =
-          await Promise.all([
-            import('openclaw/plugin-sdk/session-binding-runtime'),
-            import('openclaw/plugin-sdk/session-store-runtime'),
-            import('./run-tool-history.js'),
-          ]);
+        const { appendRunToolHistory } = await import('./run-tool-history.js');
         if (!isActive()) return;
         const { sessionKey, sessionId } = run.identity;
         const agentId = resolveAgentIdFromSessionKey(sessionKey);
         const storePath = resolveStorePath(config.session?.store, { agentId });
-        const current = await captureSessionEntryCurrentCheck({ agentId, sessionKey, storePath, isActive });
-        const entry = api.runtime.agent.session.getSessionEntry({ agentId, sessionKey, storePath,
-          readConsistency: 'latest' });
-        if (entry?.sessionId !== sessionId || entry.lifecycleRevision !== run.lifecycleRevision) return;
-        await appendRunToolHistory({ ...run.identity, agentId, storePath, config,
-          source: current.assertCurrent, tools });
+        const current = await captureSessionEntryCurrentCheckAsync({ agentId, sessionKey, storePath, isActive });
+        try {
+          if (current.entry?.sessionId !== sessionId || (current.entry.lifecycleRevision ?? null) !== run.lifecycleRevision) return;
+          current.source();
+          await appendRunToolHistory({ ...run.identity, agentId, storePath, config,
+            source: current.source, tools });
+        } finally {
+          current.release();
+        }
       },
     };
   };

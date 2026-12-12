@@ -49,6 +49,7 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
     sessionKey: string,
     assertCurrent: () => void,
     editor: Resource,
+    acquireLease: () => () => void,
   ): SessionMcpRuntime => {
     const catalog = { version: 1, generatedAt: Date.now(), servers: {}, tools: [] };
     return {
@@ -61,6 +62,7 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       assertOwnerCurrent: assertCurrent,
+      acquireLease,
       getCatalog: async () => catalog,
       peekCatalog: () => catalog,
       markUsed: assertCurrent,
@@ -94,6 +96,7 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
     api.registerGatewayMethod(
       method,
       async ({ params, respond, client, hasCurrentClientAuthority, signal }) => {
+        let releaseOwner: (() => void) | undefined;
         try {
           const epoch = serviceEpoch;
           const { sessionKey, sessionId, viewId, agentId } = params;
@@ -126,11 +129,11 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
           assertRequestAvailable();
           const [
             { dispatchGatewayMethod },
-            { getSessionEntry },
+            { captureSessionEntryCurrentCheckAsync },
             { readVisibleSessionTranscriptMessageEntries },
           ] = await Promise.all([
             import('openclaw/plugin-sdk/gateway-method-runtime'),
-            import('openclaw/plugin-sdk/session-store-runtime'),
+            import('openclaw/plugin-sdk/session-binding-runtime'),
             import('openclaw/plugin-sdk/session-transcript-runtime'),
           ]);
           assertRequestAvailable();
@@ -143,19 +146,28 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
             identity.sessionKey !== sessionKey
           )
             throw new Error('Diagram session unavailable');
-          const initial = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
-          if (initial?.sessionId !== sessionId) throw new Error('Diagram session changed');
-          const lifecycleRevision = initial.lifecycleRevision;
+          const prepared = await captureSessionEntryCurrentCheckAsync({ sessionKey, agentId });
+          let owners = 1;
+          const release = () => {
+            owners--;
+            if (!owners) prepared.release();
+          };
+          releaseOwner = release;
           const assertCurrent = () => {
             assertAvailable();
-            const entry = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
-            if (entry?.sessionId !== sessionId || entry.lifecycleRevision !== lifecycleRevision)
-              throw new Error('Diagram session changed');
+            prepared.source();
+          };
+          // Native preview views retain the exact runtime after this request returns.
+          const acquireLease = (): (() => void) => {
+            assertCurrent();
+            owners++;
+            return release;
           };
           const assertRequestCurrent = (assertOwner = assertCurrent) => {
             signal?.throwIfAborted();
             assertOwner();
           };
+          if (prepared.entry?.sessionId !== sessionId) throw new Error('Diagram session changed');
           assertRequestCurrent();
           const entries = await readVisibleSessionTranscriptMessageEntries({
             sessionKey,
@@ -197,7 +209,7 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
                 await import('openclaw/plugin-sdk/agent-harness-runtime');
               assertRequestCurrent(assertSourceCurrent);
               const preview = await prepareHarnessNativeMcpAppPreview({
-                runtime: resourceRuntime(sessionId, sessionKey, assertSourceCurrent, editor),
+                runtime: resourceRuntime(sessionId, sessionKey, assertSourceCurrent, editor, acquireLease),
                 agentId,
                 serverName: DRAWIO_SERVER,
                 toolName: DRAWIO_TOOL,
@@ -282,7 +294,7 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
           assertRequestCurrent();
           // This plugin-owned adapter serves its own immutable UI only. It never
           // reconnects MCP, executes create_diagram, or reinstates old tool grants.
-          const runtime = resourceRuntime(sessionId, sessionKey, assertCurrent, editor);
+          const runtime = resourceRuntime(sessionId, sessionKey, assertCurrent, editor, acquireLease);
           const { prepareHarnessNativeMcpAppPreview } =
             await import('openclaw/plugin-sdk/agent-harness-runtime');
           assertRequestCurrent();
@@ -328,6 +340,8 @@ export function registerDiagramRecovery(api: OpenClawPluginApi) {
             code: 'UNAVAILABLE',
             message: 'Original diagram could not be restored.',
           });
+        } finally {
+          releaseOwner?.();
         }
       },
       { scope: 'operator.admin' },

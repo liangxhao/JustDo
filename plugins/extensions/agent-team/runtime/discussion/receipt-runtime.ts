@@ -11,10 +11,11 @@ export function discussionReceiptWriter(api: OpenClawPluginApi, kind: 'discussio
       if (receipt.executions.length) throw new Error('teamDiscussionExecutionConflict');
       return;
     }
-    custody.writeExecutionReceipt({
+    const update = {
       operationId: discussionOperationId(kind, receipt.discussionId), inputSha256: receipt.fingerprint,
       subjects: receipt.executions.map(({ agentId, sessionKey, sessionId, lifecycleRevision, runId }) => ({ agentId, sessionKey, sessionId, lifecycleRevision, runId })),
       cleanupComplete: receipt.cleanupComplete === true,
-    });
+    };
+    return custody.writeExecutionReceipt(update);
   };
 }

@@ -25,7 +25,10 @@ const sdk = vi.hoisted(() => ({
 vi.mock('openclaw/plugin-sdk/reply-runtime', () => ({
   dispatchInboundMessageWithBufferedDispatcher: sdk.dispatch,
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.session }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () =>
+  (await import('./fixtures/sessionBinding')).sessionBindingFixture(sdk.session),
+);
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: sdk.session }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
   readVisibleSessionTranscriptMessageEntries: sdk.transcript,
 }));

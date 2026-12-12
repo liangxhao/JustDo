@@ -12,6 +12,11 @@ type NativeEntry = {
   lifecycleRevision?: string;
   pluginOwnerId?: string;
 };
+type PreparedEntry = {
+  entry: NativeEntry | undefined;
+  source(): void;
+  release(): void;
+};
 type ToolContext = {
   sessionId?: string;
   runId?: string;
@@ -62,7 +67,7 @@ export class AskUserInvocationScopes {
     this.calls.get(key(context.sessionId, context.toolCallId))?.get(context.runId)?.release();
   }
 
-  claim(
+  async claim(
     context: {
       sessionKey: string;
       sessionId: string;
@@ -71,52 +76,55 @@ export class AskUserInvocationScopes {
       assertInvocationCurrent(): void;
     },
     toolCallId: string,
-    readEntry: () => NativeEntry | undefined,
-  ): { source: AskUserSource; signal?: AbortSignal; assertCurrent(): void } {
+    prepareEntry: () => Promise<PreparedEntry>,
+  ): Promise<{ source: AskUserSource; signal?: AbortSignal; assertCurrent(): void; release(): void }> {
     const runs = this.calls.get(key(context.sessionId, toolCallId));
     if (runs?.size !== 1) throw unavailable();
     const [call] = runs.values();
     call.release();
+    const { runId, signal } = call;
     const withinInvocation = AsyncLocalStorage.snapshot();
     context.assertInvocationCurrent();
-    const entry = readEntry();
-    if (entry?.sessionId !== context.sessionId) throw unavailable();
-    const source = {
-      sessionKey: context.sessionKey,
-      nativeSessionId: context.sessionId,
-      runId: call.runId,
-      toolCallId,
-      lifecycleRevision: entry.lifecycleRevision ?? null,
-    };
-    const assertCurrent = (): void =>
-      withinInvocation(() => {
-        context.assertInvocationCurrent();
-        const current = readEntry();
-        if (
-          call.signal?.aborted ||
-          current?.sessionId !== source.nativeSessionId ||
-          (current.lifecycleRevision ?? null) !== source.lifecycleRevision
-        ) {
-          throw unavailable();
-        }
-      });
-    const binding = readAppExecutionSourceBinding(context.toolBindings, source);
-    if (
-      context.toolBindings &&
-      typeof context.toolBindings === 'object' &&
-      Object.hasOwn(context.toolBindings, APP_EXECUTION_SOURCE_BINDING) &&
-      !binding
-    )
-      throw unavailable();
-    const ownerPluginId = binding?.ownerPluginId ?? entry?.pluginOwnerId;
-    return {
-      source: {
-        ...source,
-        ...(context.agentId ? { agentId: context.agentId } : {}),
-        ...(ownerPluginId ? { ownerPluginId } : {}),
-      },
-      signal: call.signal,
-      assertCurrent,
-    };
+    if (signal?.aborted) throw unavailable();
+    const { entry, source: assertSourceCurrent, release } = await prepareEntry();
+    try {
+      if (entry?.sessionId !== context.sessionId) throw unavailable();
+      const source = {
+        sessionKey: context.sessionKey,
+        nativeSessionId: context.sessionId,
+        runId,
+        toolCallId,
+        lifecycleRevision: entry.lifecycleRevision ?? null,
+      };
+      const assertCurrent = (): void =>
+        withinInvocation(() => {
+          context.assertInvocationCurrent();
+          if (signal?.aborted) throw unavailable();
+          assertSourceCurrent();
+        });
+      assertCurrent();
+      const binding = readAppExecutionSourceBinding(context.toolBindings, source);
+      if (
+        context.toolBindings &&
+        typeof context.toolBindings === 'object' &&
+        Object.hasOwn(context.toolBindings, APP_EXECUTION_SOURCE_BINDING) &&
+        !binding
+      )
+        throw unavailable();
+      const ownerPluginId = binding?.ownerPluginId ?? entry.pluginOwnerId;
+      return {
+        source: {
+          ...source,
+          ...(context.agentId ? { agentId: context.agentId } : {}),
+          ...(ownerPluginId ? { ownerPluginId } : {}),
+        },
+        signal,
+        assertCurrent,
+        release,
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 }

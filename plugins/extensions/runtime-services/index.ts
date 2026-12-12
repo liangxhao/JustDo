@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { redactSensitiveText } from 'openclaw/plugin-sdk/logging-core';
 import {
-  getSessionEntry,
-  loadTranscriptEventsSync,
+  getSessionEntryAsync,
+  loadTranscriptEvents,
 } from 'openclaw/plugin-sdk/session-store-runtime';
 import { readVisibleSessionTranscriptMessageEntries } from 'openclaw/plugin-sdk/session-transcript-runtime';
 import {
@@ -341,7 +341,7 @@ const plugin = {
         }
         const sessionKey = params.sessionKey.trim();
         const expectedSessionId = params.sessionId;
-        const entry = getSessionEntry({ sessionKey, readConsistency: 'latest' });
+        const entry = await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' });
         if (expectedSessionId !== undefined && entry?.sessionId !== expectedSessionId) {
           respond(true, { status: 'changed' });
           return;
@@ -357,15 +357,14 @@ const plugin = {
         const compactionDetails: CompactionDetailLookup = {};
         const failureDetails: FailureDetailLookup = Object.create(null);
         let partialContentBudget = HISTORY_FAILURE_PARTIAL_BATCH_MAX_CHARS;
-        if (toolCallIds.size > 0 || failureMessageIds.size > 0) {
+        let hasPartialContent = false;
+        const needsVisibleMessages = toolCallIds.size > 0 || failureMessageIds.size > 0;
+        if (needsVisibleMessages) {
           const visibleMessages = await readVisibleSessionTranscriptMessageEntries({
             sessionKey,
             sessionId: entry.sessionId,
           });
-          const includePartialContent =
-            params.includeFailurePartialContent === true &&
-            getSessionEntry({ sessionKey, readConsistency: 'latest' })?.sessionId ===
-              entry.sessionId;
+          const includePartialContent = params.includeFailurePartialContent === true;
           if (toolCallIds.size > 0) {
             collectHistoryDetails(
               visibleMessages.map(item => item.message),
@@ -403,6 +402,7 @@ const plugin = {
                 partialContentBudget,
               );
               if (partialContent) {
+                hasPartialContent = true;
                 partialContentBudget -= partialContent.content.reduce(
                   (sum, block) =>
                     sum + (block.type === 'text' ? block.text.length : block.thinking.length),
@@ -415,7 +415,7 @@ const plugin = {
         }
         if (compactionEntryIds.size > 0) {
           collectHistoryDetails(
-            loadTranscriptEventsSync({ sessionKey, sessionId: entry.sessionId }),
+            await loadTranscriptEvents({ sessionKey, sessionId: entry.sessionId }),
             new Set(),
             compactionEntryIds,
             toolInputs,
@@ -424,7 +424,8 @@ const plugin = {
         }
         if (expectedSessionId !== undefined) {
           if (
-            getSessionEntry({ sessionKey, readConsistency: 'latest' })?.sessionId !==
+            (needsVisibleMessages || compactionEntryIds.size > 0) &&
+            (await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' }))?.sessionId !==
             expectedSessionId
           ) {
             respond(true, { status: 'changed' });
@@ -452,6 +453,9 @@ const plugin = {
             truncated,
           });
           return;
+        }
+        if (hasPartialContent && (await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' }))?.sessionId !== entry.sessionId) {
+          for (const details of Object.values(failureDetails)) delete details.partialContent;
         }
         respond(true, { toolInputs, compactionDetails, failureDetails });
       },
@@ -499,7 +503,7 @@ const plugin = {
           respond(false, undefined, { code: 'INVALID_REQUEST', message: 'Invalid history range' });
           return;
         }
-        const entry = getSessionEntry({ sessionKey, readConsistency: 'latest' });
+        const entry = await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' });
         if (
           !entry?.sessionId ||
           (params.sessionId !== undefined && params.sessionId !== entry.sessionId)
@@ -507,9 +511,12 @@ const plugin = {
           respond(true, { ok: false, unavailableReason: 'not_found' });
           return;
         }
-        pruneHistoryMessageTransfers();
         let transferId = requestedTransferId;
         let transfer = transferId ? historyMessageTransfers.get(transferId) : undefined;
+        if (transfer && transfer.createdAt < Date.now() - HISTORY_MESSAGE_TRANSFER_TTL_MS) {
+          historyMessageTransfers.delete(transferId);
+          transfer = undefined;
+        }
         if (
           transfer &&
           (transfer.sessionKey !== sessionKey ||
@@ -535,7 +542,6 @@ const plugin = {
               sessionId: entry.sessionId,
               sessionKey,
             };
-            historyMessageTransfers.set(transferId, transfer);
           }
         }
         const serialized = transfer?.serialized ?? null;
@@ -548,6 +554,10 @@ const plugin = {
           cursor + Math.min(requestedMaxChars, MAX_HISTORY_MESSAGE_CHUNK_CHARS),
         );
         const complete = end === serialized.length;
+        if (!complete && !historyMessageTransfers.has(transferId) && transfer) {
+          pruneHistoryMessageTransfers();
+          historyMessageTransfers.set(transferId, transfer);
+        }
         respond(true, {
           ok: true,
           transferId,

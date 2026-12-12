@@ -1,16 +1,16 @@
 import { AgentExecutionRuntimeId, AgentExecutionUseCase,   type ExecutionBindingConfirmation,parseAgentExecutionSelectionShape } from '@app-plugin/sdk/agent-execution';
 import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
-import { getSessionEntry, patchSessionEntry, prepareSessionEntryPatch, type SessionEntry, type SessionEntrySourceAuthority } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync, prepareSessionEntryPatch, type SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { DiscussionMemberExecution } from '../contracts/discussionExecution';
 import { assertTeamRuntimeUseCase, resolveTeamRuntimeSelection } from '../contracts/runtimeAdmission';
 import { type TeamDiscussionRoom,teamDiscussionSessionKey } from '../contracts/teamDiscussion';
 import type { PreparedDiscussionMember } from './discussion-execution';
-import { captureDiscussionSourcePolicy, discussionExecutionPolicyFingerprint,
+import { captureDiscussionSourcePolicy, composeDiscussionAuthority, discussionExecutionPolicyFingerprint,
   discussionSessionPolicy, discussionSessionPolicyFingerprint, resolveDiscussionMemberSecurity } from './discussion-source-policy';
 
-type SourcePolicy = ReturnType<typeof captureDiscussionSourcePolicy>;
+type SourcePolicy = Awaited<ReturnType<typeof captureDiscussionSourcePolicy>>;
 type MemberPreparation = {
   room: TeamDiscussionRoom;
   selection: DiscussionMemberExecution;
@@ -123,15 +123,17 @@ async function createDiscussionMember(
   api: OpenClawPluginApi,
   input: MemberPreparation,
   key: string,
-  read: () => SessionEntry | undefined,
+  read: () => Promise<SessionEntry | undefined>,
 ): Promise<SessionEntry> {
   const { room, selection } = input;
+  input.assertCurrent();
   const created = await rpc<MemberCreation>(api, 'sessions.create', {
     key, agentId: selection.agentId, cwd: room.cwd, permissionMode: input.permissionMode,
     model: selection.modelRef, agentRuntime: selection.selection.runtimeId,
   });
   input.assertCurrent();
-  const entry = read();
+  const entry = await read();
+  input.assertCurrent();
   const sessionId = created?.sessionId;
   if (created?.key !== key.toLowerCase() || !sessionId || entry?.sessionId !== sessionId)
     throw new Error('teamDiscussionSessionChanged');
@@ -150,17 +152,15 @@ async function createDiscussionMember(
     current.agentRuntimeOverride === AgentExecutionRuntimeId.OpenClaw;
   if (!matchesIdentity(entry)) throw new Error('teamDiscussionSessionChanged');
 
-  const { composeSessionEntryCommitGuards } = await import('openclaw/plugin-sdk/session-binding-runtime');
   input.assertCurrent();
-  // The bundled binding SDK exposes this prepared source through a JS facade.
-  const source = composeSessionEntryCommitGuards([input.assertCurrent]) as SessionEntrySourceAuthority;
   const pinned = await prepareSessionEntryPatch({
     agentId: selection.agentId,
     sessionKey: key,
     preserveActivity: true,
     requireWriteSuccess: true,
-    authority: { kind: 'source', source },
+    authority: { kind: 'source', source: composeDiscussionAuthority([input.source?.assertCurrent], input.assertCurrent) },
     prepare(current) {
+      input.assertCurrent();
       if (!matchesIdentity(current) || !isDefaultModel(current))
         throw new Error('teamDiscussionSessionChanged');
       return {
@@ -172,7 +172,8 @@ async function createDiscussionMember(
     },
   });
   input.assertCurrent();
-  const current = read();
+  const current = await read();
+  input.assertCurrent();
   if (!pinned || !matchesIdentity(current)) throw new Error('teamDiscussionSessionChanged');
   return current;
 }
@@ -184,17 +185,17 @@ export async function prepareDiscussionMemberExecution(api: OpenClawPluginApi, i
   const { room, selection } = input;
   const key = teamDiscussionSessionKey(room.id, selection.agentId);
   assertCanonicalDiscussionSessionKey(key);
-  const read = () => getSessionEntry({ agentId: selection.agentId, sessionKey: key, readConsistency: 'latest' });
+  const read = () => getSessionEntryAsync({ agentId: selection.agentId, sessionKey: key, readConsistency: 'latest' });
   input.assertCurrent();
   if (selection.selection.authProfileRef || room.members?.some(member => member.agentId === selection.agentId && member.ownership === 'source'))
     throw new Error('teamExecutionSelectionInvalid');
-  let entry = read();
+  let entry = await read();
   await verifyDiscussionMemberRuntime(api, selection.selection.runtimeId, selection.modelRef, input.permissionMode, input.assertCurrent);
   input.assertCurrent();
   if (!entry && selection.create) {
     await input.beforeCreate?.(key);
     input.assertCurrent();
-    if (read()) throw new Error('teamDiscussionSessionChanged');
+    if (await read()) throw new Error('teamDiscussionSessionChanged');
     entry = await createDiscussionMember(api, input, key, read);
   }
   if (!entry?.sessionId || !entry.lifecycleRevision || entry.sessionRoot !== room.cwd || entry.archivedAt !== undefined ||
@@ -208,23 +209,24 @@ export async function prepareDiscussionMemberExecution(api: OpenClawPluginApi, i
   input.assertCurrent();
   if (selection.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw &&
       (security.patch.permissionMode ?? entry.permissionMode) !== 'full') throw new Error('teamExecutionRuntimeNotVerified');
-  const assertCurrent = () => {
-    input.assertCurrent();
-    const current = read();
+  const assertCurrent = (current: SessionEntry | undefined) => {
     if (!current || current.sessionId !== original.sessionId || current.lifecycleRevision !== original.lifecycleRevision ||
         current.sessionRoot !== room.cwd || current.agentRuntimeOverride !== selection.selection.runtimeId ||
         modelRef(current) !== selection.modelRef) throw new Error('teamDiscussionSessionChanged');
   };
   if (Object.entries(security.patch).some(([name, value]) => JSON.stringify(entry![name as keyof SessionEntry]) !== JSON.stringify(value)))
-    await patchSessionEntry({ agentId: selection.agentId, sessionKey: key, preserveActivity: true,
-      requireWriteSuccess: true, assertCommitAllowed: assertCurrent, update: current => {
-        assertCurrent();
+    await prepareSessionEntryPatch({ agentId: selection.agentId, sessionKey: key, preserveActivity: true,
+      requireWriteSuccess: true, authority: { kind: 'source', source: composeDiscussionAuthority([input.source?.assertCurrent], input.assertCurrent) }, prepare(current) {
+        input.assertCurrent();
+        assertCurrent(current);
         if (discussionSessionPolicyFingerprint(current) !== discussionSessionPolicyFingerprint(original))
           throw new Error('teamDiscussionSessionChanged');
         return structuredClone(security.patch);
       } });
-  assertCurrent();
-  entry = read()!;
+  input.assertCurrent();
+  entry = (await read())!;
+  input.assertCurrent();
+  assertCurrent(entry);
   const confirmation = { sessionKey: key, sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision!,
     runtimeId: selection.selection.runtimeId, modelRef: selection.modelRef };
   return { agentId: selection.agentId, sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision!,
@@ -246,9 +248,9 @@ export async function prepareFrozenBuiltinDiscussionMemberExecution(
   if (selection.selection.runtimeId !== AgentExecutionRuntimeId.OpenClaw || selection.selection.model.kind === 'native' || selection.selection.authProfileRef)
     throw new Error('teamExecutionSelectionInvalid');
   const key = teamDiscussionSessionKey(room.id, selection.agentId);
-  const read = () => getSessionEntry({ agentId: selection.agentId, sessionKey: key, readConsistency: 'latest' });
+  const read = () => getSessionEntryAsync({ agentId: selection.agentId, sessionKey: key, readConsistency: 'latest' });
   input.assertCurrent();
-  let entry = read();
+  let entry = await read();
   if (!entry && selection.create) entry = await createDiscussionMember(api, input, key, read);
   if (!entry?.sessionId || !entry.lifecycleRevision || entry.sessionRoot !== room.cwd || entry.archivedAt !== undefined ||
       entry.agentRuntimeOverride !== AgentExecutionRuntimeId.OpenClaw || modelRef(entry) !== selection.modelRef ||
@@ -261,23 +263,25 @@ export async function prepareFrozenBuiltinDiscussionMemberExecution(
   for (const name of ['agentRuntimeOverride', 'providerOverride', 'modelOverride', 'modelOverrideSource',
     'modelOverrideRouteResolution', 'modelOverrideFallbackOriginProvider', 'modelOverrideFallbackOriginModel',
     'authProfileOverride', 'authProfileOverrideSource', 'authProfileOverrideCompactionCount'] as const) delete policy[name];
-  const assertCurrent = () => {
-    input.assertCurrent();
-    const current = read();
+  const assertCurrent = (current: SessionEntry | undefined) => {
     if (!current || current.sessionId !== original.sessionId || current.lifecycleRevision !== original.lifecycleRevision ||
         current.sessionRoot !== room.cwd || current.agentRuntimeOverride !== AgentExecutionRuntimeId.OpenClaw ||
         modelRef(current) !== selection.modelRef) throw new Error('teamDiscussionSessionChanged');
   };
   if (input.source && entry.sandbox === 'required') throw new Error('teamDiscussionSourcePolicyUnsupported');
   if (Object.entries(policy).some(([name, value]) => JSON.stringify(entry![name as keyof SessionEntry]) !== JSON.stringify(value)))
-    await patchSessionEntry({ agentId: selection.agentId, sessionKey: key, preserveActivity: true,
-      requireWriteSuccess: true, assertCommitAllowed: assertCurrent, update: current => {
-        assertCurrent();
+    await prepareSessionEntryPatch({ agentId: selection.agentId, sessionKey: key, preserveActivity: true,
+      requireWriteSuccess: true, authority: { kind: 'source', source: composeDiscussionAuthority([input.source?.assertCurrent], input.assertCurrent) }, prepare(current) {
+        input.assertCurrent();
+        assertCurrent(current);
         if (discussionSessionPolicyFingerprint(current) !== discussionSessionPolicyFingerprint(original))
           throw new Error('teamDiscussionSessionChanged');
         return structuredClone(policy);
       } });
-  assertCurrent(); entry = read()!;
+  input.assertCurrent();
+  entry = (await read())!;
+  input.assertCurrent();
+  assertCurrent(entry);
   return { agentId: selection.agentId, sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision!,
     sessionRoot: entry.sessionRoot!, permissionMode: entry.permissionMode!, frozenBuiltinModelRef: selection.modelRef,
     executionBinding: { sessionKey: key, sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision!,

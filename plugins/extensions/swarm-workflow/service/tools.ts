@@ -13,7 +13,7 @@ import { SUBMISSION_LIMITS, validateSubmission } from '../execution/submission';
 import { createManagementTools } from '../management/tools';
 import { parseSwarmWorkflowRequest } from '../prompt/request';
 import type { WorkflowContext } from './context';
-import { entry, managed, object } from './native-context';
+import { managed, object, readEntry } from './native-context';
 import { readLatestWorkflowUser } from './source-request';
 
 export function registerWorkflowSubmissionTools(context: WorkflowContext): void {
@@ -218,6 +218,7 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
       contextVersion: 2,
       create: ctx => {
         if (!managed(ctx.sessionKey)) return null;
+        const sessionKey = ctx.sessionKey;
         const projection = runtimeServices.captureExecutionAdmission();
         if (!projection) {
           // Only prepare a read binding. A later native factory can capture it;
@@ -227,7 +228,7 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
         }
         const hasExecutionAdmissionConflict = () =>
           projection.readExecutionAdmission({
-            sessionKey: ctx.sessionKey!,
+            sessionKey,
             sessionId: ctx.sessionId,
           }).state !== 'clear';
         if (hasExecutionAdmissionConflict()) return null;
@@ -257,40 +258,36 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
             if (signal?.aborted) throw new Error('Flow request cancelled.');
             if (!object(input)) throw new Error('Invalid flow request.');
             const generation = state.generation;
-            const parent = entry(ctx.sessionKey!);
+            const parent = await readEntry(sessionKey);
             if (!parent || parent.sessionId !== ctx.sessionId)
               throw new Error('Native parent identity changed.');
             const snapshot = {
               sessionId: parent.sessionId,
+              revision: parent.lifecycleRevision,
               cwd: parent.sessionRoot,
               permissionMode: parent.permissionMode,
               policy: parentPolicy(parent),
             };
-            const intakeFor = (requestId: unknown) =>
-              [...state.startTurns.entries()].find(
-                ([key, turn]) =>
-                  key.startsWith(ctx.sessionKey + '\n') && turn.requestId === requestId,
-              );
+            const intakeFor = (requestId: unknown) => {
+              if (typeof requestId !== 'string') return;
+              const prefix = sessionKey + '\n';
+              for (const pair of state.startTurns) {
+                if (pair[0].startsWith(prefix) && pair[1].requestId === requestId) return pair;
+              }
+            };
             let intake = intakeFor(input.sourceRequestId);
             const assertCurrent = () => {
               signal?.throwIfAborted();
               ctx.assertInvocationCurrent();
               if (!projection.isCurrent()) throw new Error('Runtime Services capability is retired.');
-              if (hasExecutionAdmissionConflict())
-                throw new Error('Another execution admission is holding this source.');
-              const current = entry(ctx.sessionKey!);
               if (
                 generation !== state.generation ||
-                !current ||
-                current.sessionId !== snapshot.sessionId ||
-                current.sessionRoot !== snapshot.cwd ||
-                current.permissionMode !== snapshot.permissionMode ||
-                parentPolicy(current) !== snapshot.policy ||
                 (intake &&
                   (state.startTurns.get(intake[0]) !== intake[1] ||
                     intake[1].generation !== generation ||
                     intake[1].expiresAt <= Date.now() ||
                     intake[1].parentId !== snapshot.sessionId ||
+                    intake[1].parentRevision !== snapshot.revision ||
                     intake[1].cwd !== snapshot.cwd ||
                     intake[1].permissionMode !== snapshot.permissionMode ||
                     intake[1].policy !== snapshot.policy ||
@@ -298,8 +295,15 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
               )
                 throw new Error('Swarm Workflow source changed before flow creation.');
             };
+            const assertStart = () => {
+              assertCurrent();
+              if (hasExecutionAdmissionConflict())
+                throw new Error('Another execution admission is holding this source.');
+            };
+            assertStart();
             const latestUser = await readLatestWorkflowUser({
-              sessionKey: ctx.sessionKey!,
+              sessionKey,
+              sessionId: snapshot.sessionId,
               rpc,
               assertCurrent,
             });
@@ -325,7 +329,12 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
               throw new Error('The source Swarm Workflow mode does not match.');
             const assignmentRequest = sourceMarker ? sourceMarker.request : content;
             intake = intakeFor(sourceRequestId);
-            assertCurrent();
+            const current = await readEntry(sessionKey);
+            assertStart();
+            if (!current || current.sessionId !== snapshot.sessionId ||
+              current.lifecycleRevision !== snapshot.revision || current.sessionRoot !== snapshot.cwd ||
+              current.permissionMode !== snapshot.permissionMode || parentPolicy(current) !== snapshot.policy)
+              throw new Error('Swarm Workflow source changed before flow creation.');
             let filesystem: FilesystemAdmission | undefined;
             if (ctx.fsPolicy && !ctx.sandboxed && parent.permissionMode !== 'read-only')
               filesystem = captureFilesystemAdmission(
@@ -340,26 +349,30 @@ export function registerWorkflowStartTool(context: WorkflowContext): void {
               throw new Error('Too many pending flow admissions.');
             const token = randomUUID();
             state.startAdmissions.set(token, {
-              parentKey: ctx.sessionKey!,
+              parentKey: sessionKey,
               parentId: String(parent.sessionId),
+              parentRevision: snapshot.revision,
+              cwd: snapshot.cwd,
+              permissionMode: snapshot.permissionMode,
+              policy: snapshot.policy,
               requestId: sourceRequestId,
               goal: String(input.goal),
               mode: String(input.mode),
               concurrency: input.concurrency as number | undefined,
               generation,
               expiresAt: Date.now() + 30000,
-              assertCurrent,
+              assertCurrent: assertStart,
               filesystem,
             });
             const flow = await rpc(FLOW_RPC.start, {
-              parentKey: ctx.sessionKey,
+              parentKey: sessionKey,
               requestId: sourceRequestId,
               assignmentRequest,
               goal: input.goal,
               mode: input.mode,
               concurrency: input.concurrency,
               admission: token,
-            });
+            }).finally(() => state.startAdmissions.delete(token));
             // Keep this run's selected-mode fence after acceptance. Only its
             // exact native whole-run terminal (or expiry/stop) retires it.
             return {

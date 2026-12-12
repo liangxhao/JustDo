@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
 import { expect, test, vi } from 'vitest';
 
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: vi.fn(),
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: vi.fn(),
 }));
 
 import plugin, { type AskUserInvocation, AskUserQuestionManager } from '../index';
@@ -144,7 +144,7 @@ test('a prepared tool registry publishes questions through the current Gateway s
     expect(tool.name).toBe('ask_user_question');
 
     const before = prepared.on.mock.calls.find(([name]) => name === 'before_tool_call')![1];
-    const readSession = vi.mocked(getSessionEntry);
+    const readSession = vi.mocked(captureSessionEntryCurrentCheckAsync);
     readSession.mockReturnValue(undefined);
     expect(
       before(
@@ -153,12 +153,18 @@ test('a prepared tool registry publishes questions through the current Gateway s
       ),
     ).toBeUndefined();
     expect(readSession).not.toHaveBeenCalled();
-    readSession.mockReturnValue({ sessionId, lifecycleRevision: 'revision' } as never);
+    const release = vi.fn();
+    readSession.mockResolvedValue({
+      entry: { sessionId, lifecycleRevision: 'revision' },
+      source() {},
+      release,
+    } as never);
 
     const answer = nativeInvocation.run(toolCallId, () =>
       tool.execute(toolCallId, { questions: [question] }),
     );
     expect(readSession).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith('requested', expect.anything(), expect.anything()));
     const request = emit.mock.calls.find(([name]) => name === 'requested')?.[1];
     expect(request?.source).toEqual({
       sessionKey,
@@ -184,6 +190,7 @@ test('a prepared tool registry publishes questions through the current Gateway s
     await expect(answer).resolves.toMatchObject({
       details: { askUserQuestion: { response: { status: 'answered' } } },
     });
+    expect(release).toHaveBeenCalledOnce();
   } finally {
     gatewayService.stop();
   }

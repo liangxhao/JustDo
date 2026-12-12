@@ -75,12 +75,15 @@ if (!process.argv.includes('--worker')) {
       {
         name: 'locked-public-sdk',
         setup(builder) {
-          builder.onResolve({ filter: /^openclaw\/plugin-sdk\/session-store-runtime$/ }, () => ({
+          builder.onResolve({ filter: /^openclaw\/plugin-sdk\/session-binding-runtime$/ }, () => ({
             path: 'isolated-session',
             namespace: 'fixture',
           }));
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-            contents: `export const getSessionEntry = () => (${JSON.stringify({ sessionId: 'native-host-fixture', lifecycleRevision: 'revision-one', permissionMode: 'full', sessionRoot: workspace })});`,
+            contents: `export const captureSessionEntryCurrentCheckAsync = async () => ({
+              entry: ${JSON.stringify({ sessionId: 'native-host-fixture', lifecycleRevision: 'revision-one', permissionMode: 'full', sessionRoot: workspace })},
+              source() {}, release() {},
+            });`,
             loader: 'js',
           }));
           builder.onResolve({ filter: /^openclaw\/plugin-sdk\// }, args => ({

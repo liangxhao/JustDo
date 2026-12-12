@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { prepareTestSessionEntry } from '../../../../tests/plugins/host/prepareTestSessionEntry';
+
 const f = vi.hoisted(() => ({
   dispatch: vi.fn(),
   entry: vi.fn(),
@@ -12,7 +14,9 @@ vi.mock('node:module', () => ({
   createRequire: () => () => ({ createEditorResource: f.createResource }),
 }));
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({ dispatchGatewayMethod: f.dispatch }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: f.entry }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => prepareTestSessionEntry(f.entry),
+}));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
   readVisibleSessionTranscriptMessageEntries: f.history,
 }));
@@ -85,6 +89,11 @@ afterEach(async () => {
 
 describe('admitted diagram editor asset lifetime', () => {
   it('serves the matching native sandbox and immutable shell without replacing diagram authority', async () => {
+    let releaseView!: () => void;
+    f.preview.mockImplementationOnce(async ({ runtime }) => {
+      releaseView = runtime.acquireLease();
+      return { mcpAppPreview: { mcpApp: { viewId: 'mcp-app-resource' } } };
+    });
     const result = await current();
     expect(result).toEqual({ diagram: null, readOnly: false, editorResource: shell });
     expect(f.admission).toHaveBeenCalledWith({
@@ -94,6 +103,9 @@ describe('admitted diagram editor asset lifetime', () => {
     const preparation = f.preview.mock.calls[0][0];
     expect(preparation.allowedAppToolNames.size).toBe(0);
     expect(preparation.runtime.mcpAppModelContextRevoked).toBe(true);
+    expect(() => preparation.runtime.assertOwnerCurrent()).not.toThrow();
+    releaseView();
+    expect(() => preparation.runtime.assertOwnerCurrent()).toThrow('Native session changed');
     await expect(preparation.runtime.callTool()).rejects.toThrow('cannot call tools');
     await preparation.runtime.dispose();
     expect(editor.close).not.toHaveBeenCalled();

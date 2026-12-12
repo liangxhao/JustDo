@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 
-const sdk = vi.hoisted(() => ({ getSessionEntry: vi.fn(), patchSessionEntry: vi.fn() }));
+const sdk = vi.hoisted(() => ({ getSessionEntryAsync: vi.fn(), prepareSessionEntryPatch: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => sdk);
 
 import { SESSION_DISPLAY_NAME_METHOD } from '../contracts/session-display-name';
@@ -31,12 +31,12 @@ function fixture() {
     ],
   ]);
   const registerGatewayMethod = vi.fn();
-  sdk.getSessionEntry.mockReset().mockImplementation(({ sessionKey }) => entries.get(sessionKey));
-  sdk.patchSessionEntry
+  sdk.getSessionEntryAsync.mockReset().mockImplementation(async ({ sessionKey }) => entries.get(sessionKey));
+  sdk.prepareSessionEntryPatch
     .mockReset()
-    .mockImplementation(({ sessionKey, assertCommitAllowed, update }) => {
-      const next = { ...entries.get(sessionKey), ...update(entries.get(sessionKey)) };
-      assertCommitAllowed();
+    .mockImplementation(async ({ sessionKey, authority, prepare }) => {
+      const next = { ...entries.get(sessionKey), ...await prepare(entries.get(sessionKey)) };
+      authority.assertCurrent();
       entries.set(sessionKey, next);
       return next;
     });
@@ -108,5 +108,5 @@ test('confirmation reads the stored name without writing a missing value', async
   const { entries, write } = fixture();
   expect(await write('one', {}, true)).toHaveBeenCalledWith(false, undefined, expect.anything());
   expect(entries.get('agent:main:justdo:one')?.displayName).toBe('One');
-  expect(sdk.patchSessionEntry).not.toHaveBeenCalled();
+  expect(sdk.prepareSessionEntryPatch).not.toHaveBeenCalled();
 });

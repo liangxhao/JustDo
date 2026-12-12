@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({ entry: undefined as Record<string, unknown> | undefined }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: () => native.entry }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: () => native.entry }));
 
 import { assertNativeTeamRuntime } from '../../collaboration/runtime-admission';
 

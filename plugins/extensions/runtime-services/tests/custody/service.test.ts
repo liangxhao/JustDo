@@ -9,8 +9,12 @@ import { registerCustody } from '../../custody/service';
 import { CUSTODY_RPC as RPC, INERT_CUSTODY_HARNESS } from '../../sdk/custody';
 import { CUSTODY_PROVIDER_KEY, custodyResourceId } from '../../sdk/custody-client';
 
-const sdk = vi.hoisted(() => ({ append: vi.fn(), read: vi.fn(), dispatch: vi.fn() }));
+const sdk = vi.hoisted(() => ({ append: vi.fn(), patch: vi.fn(), read: vi.fn(), dispatch: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({ appendSessionTranscriptMessageByIdentity: sdk.append, readSessionTranscriptRawDelta: sdk.read }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async ({ isActive }) => ({ source: isActive, release() {} }),
+}));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ prepareSessionEntryPatch: sdk.patch }));
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({ dispatchGatewayMethod: sdk.dispatch }));
 const roots: string[] = [];
 const stops: Array<() => void> = [];
@@ -37,24 +41,38 @@ function fixture() {
   const owner = { pluginId: 'example', registrationId: randomUUID(), isCurrent: () => active,
     assertCurrent: () => { if (!active) throw new Error('Retired writer'); }, onRetire: () => () => undefined };
   sdk.append.mockReset().mockImplementation(async params => {
-    await before?.promise; params.beforeFreshMessageCommit();
+    await before?.promise;
     const events = rows.get(params.sessionKey) ?? [];
     const previous = events.find(row => row.message.idempotencyKey === params.message.idempotencyKey);
     if (previous) return { appended: false, messageId: previous.id, message: previous.message };
+    await params.preparation.prepareMessage(params.message);
+    params.preparation.source();
     const id = 'entry-' + ++sequence;
     events.push({ type: 'message', id, message: structuredClone(params.message) }); rows.set(params.sessionKey, events);
     await after?.promise; return { appended: true, messageId: id, message: params.message };
   });
   sdk.read.mockReset().mockImplementation(async params => ({ kind: 'page', events: (rows.get(params.sessionKey) ?? []).map((value, seq) => ({ event: value, seq })), cursor: 'end', hasMore: false, serializedBytes: 1 }));
   sdk.dispatch.mockReset().mockResolvedValue({ ok: true, payload: { status: 'aborted' } });
+  sdk.patch.mockReset().mockImplementation(async params => {
+    const current = entries.get(params.sessionKey);
+    const patch = await params.prepare(current);
+    params.authority.assertCurrent();
+    Object.assign(current, patch);
+    current.lifecycleRevision += '-unlock';
+    return { ...current };
+  });
+  const createSessionEntry = vi.fn(async (params: any) => {
+    await creating?.promise;
+    entries.set(params.key, { ...params.initialEntry, sessionId: 'native-' + ++sequence, lifecycleRevision: 'revision-' + sequence, sessionRoot: params.sessionRoot, permissionMode: params.permissionMode });
+  });
+  const readNative = vi.fn(async ({ sessionKey }: { sessionKey: string }) => entries.get(sessionKey));
   const harness = vi.fn(); const hooks = new Map<string, any>();
   registerCustody({
     id: 'runtime-services', lifecycle: { signal: lifecycle.signal, runInBackgroundContext: (run: () => unknown) => run() },
     logger: { error: vi.fn() }, runtime: { config: { current: () => ({}) }, events: { onAgentEvent: (listener: typeof event) => { event = listener; return () => { event = () => undefined; }; } },
       agent: { session: {
-        getSessionEntry: ({ sessionKey }: any) => entries.get(sessionKey),
-        createSessionEntry: async (params: any) => { await creating?.promise; entries.set(params.key, { ...params.initialEntry, sessionId: 'native-' + ++sequence, lifecycleRevision: 'revision-' + sequence, sessionRoot: params.sessionRoot, permissionMode: params.permissionMode }); },
-        patchSessionEntry: async (params: any) => { const current = entries.get(params.sessionKey); Object.assign(current, params.update(current)); current.lifecycleRevision += '-unlock'; },
+        getSessionEntryAsync: readNative,
+        createSessionEntry,
       } },
     }, registerAgentHarness: harness, on: (name: string, listener: any) => hooks.set(name, listener),
     registerService: (value: typeof service) => { service = value; }, registerGatewayMethod: (name: string, callback: any) => methods.set(name, callback),
@@ -71,15 +89,21 @@ function fixture() {
   const append = (identity: any, payload = 'PRIVATE_OPAQUE_BODY', operationId = 'input') => call(RPC.append, { ...writer, identity, payload, operationId, sha256: sha(payload) }, { noAuthority: true });
   const locator = (identity: any, payload = 'PRIVATE_OPAQUE_BODY', operationId = 'input') => ({ identity, resourceId, epoch: identity.epoch, operationId, sha256: sha(payload) });
   const port = () => (Reflect.get(globalThis, Symbol.for(CUSTODY_PROVIDER_KEY)) as Map<string, any>).get(scope);
-  return { root, scope, resourceId, writer, prepare, append, locator, call, entries, rows, service, harness, hooks, owner, port, emit: (value: any) => event(value),
+  return { root, scope, resourceId, writer, prepare, createSessionEntry, append, locator, call, entries, rows, readNative, service, harness, hooks, owner, port, emit: (value: any) => event(value),
     retire: () => { active = false; }, before: (value: ReturnType<typeof barrier>) => { before = value; }, after: (value: ReturnType<typeof barrier>) => { after = value; }, creating: (value: ReturnType<typeof barrier>) => { creating = value; } };
 }
 
 test('stores opaque body only in native inert storage and checks exact readback without a second append', async () => {
-  const f = fixture(); const identity = await f.prepare(); const receipt = await f.append(identity);
+  const f = fixture(); const identity = await f.prepare();
+  f.readNative.mockClear();
+  expect(await f.prepare()).toEqual(identity);
+  expect(f.readNative).toHaveBeenCalledOnce();
+  const receipt = await f.append(identity);
   expect(receipt.state).toBe('saved');
+  f.readNative.mockClear();
   const saved = await f.call(RPC.read, { ...f.writer, ...f.locator(identity) }, { noAuthority: true });
   expect(saved.payload).toBe('PRIVATE_OPAQUE_BODY');
+  expect(f.readNative).toHaveBeenCalledTimes(2);
   const harness = f.harness.mock.calls[0][0];
   expect(harness.id).toBe(INERT_CUSTODY_HARNESS);
   expect(harness.supports({})).toEqual({ supported: false, reason: 'Inert storage cannot execute.' });
@@ -131,13 +155,17 @@ test('borrowed and replacement native identities cannot be read or unlocked', as
 
 test('close waits for late native preparation and only unlocks its exact archived incarnation', async () => {
   const f = fixture(); const wait = barrier(); f.creating(wait);
-  const pending = f.prepare(); await vi.waitFor(() => expect(f.entries.size).toBe(0));
+  const pending = f.prepare(); await vi.waitFor(() => expect(f.createSessionEntry).toHaveBeenCalledOnce());
   const closing = f.call(RPC.close, { resourceId: f.resourceId }); wait.release();
   await expect(pending).rejects.toThrow(); const closed = await closing;
   expect(closed.identities).toHaveLength(1); const value = closed.identities[0];
   await expect(f.call(RPC.unlock, { identity: value })).rejects.toThrow();
   f.entries.get(value.sessionKey).archivedAt = 1;
   const unlocked = await f.call(RPC.unlock, { identity: value }); expect(unlocked.identity.lifecycleRevision).toContain('unlock');
+  f.readNative.mockClear();
+  await expect(f.call(RPC.unlock, unlocked)).resolves.toEqual(unlocked);
+  expect(f.readNative).toHaveBeenCalledOnce();
+  expect(sdk.patch).toHaveBeenCalledOnce();
   await expect(f.prepare(2)).rejects.toThrow();
 });
 
@@ -152,19 +180,82 @@ test('execution facts require exact whole-run terminal, current incarnation and 
   const f = fixture(); const operationId = sha('operation'); const subject = { agentId: 'main', sessionKey: 'agent:main:source', sessionId: 'source-native', lifecycleRevision: 'r1', runId: 'run' };
   f.entries.set(subject.sessionKey, { sessionId: subject.sessionId, lifecycleRevision: subject.lifecycleRevision });
   const write = (cleanupComplete: boolean, subjects = [subject]) => f.port().writeExecutionReceipt('writer', { operationId, inputSha256: sha('input'), subjects, cleanupComplete });
-  write(false);
+  await write(false);
   f.emit({ seq: -1, stream: 'lifecycle', runId: 'run', sessionKey: subject.sessionKey, sessionId: subject.sessionId, data: { phase: 'end', executionSettled: true } });
   expect((await f.call(RPC.receiptInspect, { ownerId: 'example', operationId })).receipt.settledRunIds).toEqual([]);
-  f.emit({ seq: 1, stream: 'lifecycle', runId: 'run', sessionKey: subject.sessionKey, sessionId: subject.sessionId, data: { phase: 'end', executionSettled: true } });
+  f.readNative.mockClear();
+  const terminal = { seq: 1, stream: 'lifecycle', ...subject, data: { phase: 'end', executionSettled: true } };
+  f.emit(terminal);
+  f.emit(terminal);
   expect((await f.call(RPC.receiptInspect, { ownerId: 'example', operationId })).receipt.state).toBe('open');
-  write(true); expect((await f.call(RPC.receiptInspect, { ownerId: 'example', operationId })).receipt).toMatchObject({ state: 'settled', subjects: [{ outcome: 'completed' }] });
-  expect(() => write(true, [subject, { ...subject, runId: 'other' }])).toThrow('cannot be extended');
+  expect(f.readNative).toHaveBeenCalledOnce();
+  await write(true); expect((await f.call(RPC.receiptInspect, { ownerId: 'example', operationId })).receipt).toMatchObject({ state: 'settled', subjects: [{ outcome: 'completed' }] });
+  await expect(write(true, [subject, { ...subject, runId: 'other' }])).rejects.toThrow('cannot be extended');
+});
+
+test('reconciles exact terminal events while a receipt is being validated or waiting behind another write', async () => {
+  const f = fixture();
+  const operationId = sha('enrollment-ordering');
+  const first = { agentId: 'main', sessionKey: 'agent:main:first', sessionId: 'first', lifecycleRevision: 'r1', runId: 'first-run' };
+  const second = { agentId: 'main', sessionKey: 'agent:main:second', sessionId: 'second', lifecycleRevision: 'r2', runId: 'second-run' };
+  f.entries.set(first.sessionKey, first);
+  f.entries.set(second.sessionKey, second);
+  const validationStarted = Promise.withResolvers<void>();
+  const resumeValidation = Promise.withResolvers<void>();
+  f.readNative.mockImplementationOnce(async () => {
+    validationStarted.resolve();
+    await resumeValidation.promise;
+    return first;
+  });
+  const write = (subjects: typeof first[], cleanupComplete: boolean) => f.port().writeExecutionReceipt('writer', {
+    operationId, inputSha256: sha('enrollment-input'), subjects, cleanupComplete,
+  });
+  const writing = write([first], false);
+  await validationStarted.promise;
+  const queued = write([first, second], true);
+  const emit = (subject: typeof first, phase: 'end' | 'error', executionSettled = true) => {
+    f.emit({ ...subject, seq: 1, stream: 'lifecycle', data: { phase, executionSettled } });
+  };
+  emit({ ...second, sessionId: 'other-incarnation' }, 'end');
+  emit(second, 'end', false);
+  emit(second, 'error');
+  emit(first, 'end');
+  const inspecting = f.call(RPC.receiptInspect, { ownerId: 'example', operationId });
+  resumeValidation.resolve();
+  await Promise.all([writing, queued]);
+  expect((await inspecting).receipt)
+    .toMatchObject({
+      state: 'settled',
+      settledRunIds: [first.runId, second.runId],
+      subjects: [{ ...first, outcome: 'completed' }, { ...second, outcome: 'failed' }],
+    });
+});
+
+test('a rejected receipt writer leaves the next valid submission eligible', async () => {
+  const f = fixture();
+  const operationId = sha('queued-after-refusal');
+  const subject = { agentId: 'main', sessionKey: 'agent:main:source', sessionId: 'native', lifecycleRevision: 'r1', runId: 'run' };
+  f.entries.set(subject.sessionKey, subject);
+  const check = barrier();
+  f.readNative.mockImplementationOnce(async () => { await check.promise; return subject; });
+  const write = (subjects: typeof subject[]) => f.port().writeExecutionReceipt('writer', {
+    operationId, inputSha256: sha('input'), subjects, cleanupComplete: false,
+  });
+  const refused = expect(write([{ ...subject, lifecycleRevision: 'stale' }])).rejects.toThrow('incarnation changed');
+  const others = [subject, { ...subject, runId: 'next' }];
+  const queued = write(others);
+  check.release();
+  await refused;
+  await queued;
+  const result = await f.call(RPC.receiptInspect, { ownerId: 'example', operationId });
+  expect(result.receipt.subjects).toEqual(others);
+  expect(f.readNative).toHaveBeenCalledTimes(2);
 });
 
 test('maintenance cancellation uses enrolled exact native runs under the original operator and never fabricates settlement', async () => {
   const f = fixture(); const operationId = sha('cancel'); const subject = { agentId: 'main', sessionKey: 'agent:main:source', sessionId: 'native', lifecycleRevision: 'r1', runId: 'exact-run' };
   f.entries.set(subject.sessionKey, { sessionId: 'native', lifecycleRevision: 'r1' });
-  f.port().writeExecutionReceipt('writer', { operationId, inputSha256: sha('input'), subjects: [subject], cleanupComplete: false });
+  await f.port().writeExecutionReceipt('writer', { operationId, inputSha256: sha('input'), subjects: [subject], cleanupComplete: false });
   f.retire(); const result = await f.call(RPC.receiptCancel, { ownerId: 'example', operationId });
   expect(sdk.dispatch).toHaveBeenCalledExactlyOnceWith('sessions.abort', { key: subject.sessionKey, runId: 'exact-run' });
   expect(result.receipt).toMatchObject({ state: 'unknown', cancelRequested: true, settledRunIds: [], cleanupComplete: false });

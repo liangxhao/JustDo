@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import { buildSync } from 'esbuild';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { buildSync } from 'esbuild';
 import { expect, onTestFinished, test } from 'vitest';
 
 const runtime = path.resolve(
@@ -159,6 +159,10 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
         const image=registrations.get('registerImageGenerationProvider')[0];
         assert.equal(image.isConfigured({cfg}),true);
         assert.equal(image.isConfigured({cfg:{models:{providers:{openai:cfg.models.providers.openai}}}}),false);
+        if (${mode === 'source'}) {
+          assert.equal(await image.isConfiguredAsync({cfg}),true);
+          assert.equal(await image.isConfiguredAsync({cfg:{models:{providers:{openai:cfg.models.providers.openai}}}}),false);
+        }
         const imageRequest={cfg,provider:'openai',model:'internal-image',prompt:'synthetic',timeoutMs:3000};
         assert.equal((await image.generateImage(imageRequest)).images.length,1);
         assert.equal((await image.generateImage({...imageRequest,inputImages:[{buffer:Buffer.from('input'),mimeType:'image/png'}]})).images.length,1);

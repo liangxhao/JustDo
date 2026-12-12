@@ -21,7 +21,7 @@ import {
   resolveBootstrapFilesForRun,
   setActiveEmbeddedRun,
 } from 'openclaw/plugin-sdk/agent-harness-runtime';
-import { createNativeSessionBindingAuthority } from 'openclaw/plugin-sdk/agent-harness-session-runtime';
+import { createNativeSessionBindingScope } from 'openclaw/plugin-sdk/agent-harness-session-runtime';
 import type { AgentHarnessMessagingDeliveryFacts } from 'openclaw/plugin-sdk/agent-harness-tool-runtime';
 import { resolveAgentWorkspaceDir } from 'openclaw/plugin-sdk/agent-runtime';
 import { buildSessionContext, SessionManager } from 'openclaw/plugin-sdk/agent-sessions';
@@ -248,7 +248,7 @@ export async function runManagedAcpHarnessAttempt(params: {
             idempotencyKey: `hook-block:before_agent_run:user:${input.runId}`,
             __openclaw: { beforeAgentRunBlocked: { blockedBy, blockedAt: Date.now(),
               admittedUserEntryId: admission.entryId } } },
-          preparation: { source: createNativeSessionBindingAuthority([], assertActive).assertLegacyCurrent },
+          preparation: { source: createNativeSessionBindingScope(assertActive).assertCurrent },
         }).catch(() => undefined);
         if (disposition?.kind === 'result') {
           const committed = Reflect.get(disposition.result.message, '__openclaw');
@@ -302,7 +302,7 @@ export async function runManagedAcpHarnessAttempt(params: {
     };
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
-    const source = createNativeSessionBindingAuthority([], assertActive).assertLegacyCurrent;
+    const source = createNativeSessionBindingScope(assertActive).assertCurrent;
     const thinkingBlocks: Array<{ type: 'thinking'; thinking: string }> = [];
     let liveReasoning = '';
     let reasoningSegment = 1;
@@ -463,10 +463,10 @@ export async function runManagedAcpHarnessAttempt(params: {
       if (!progress?.isCurrent()) return;
       const tools = progress.history();
       if (!tools.length) return;
-      const toolSource = createNativeSessionBindingAuthority([], () => {
+      const toolSource = createNativeSessionBindingScope(() => {
         assertActive();
         if (!progress.isCurrent()) throw new Error('The ACP tool observation is no longer current.');
-      }).assertLegacyCurrent;
+      }).assertCurrent;
       await appendRunToolHistory({ ...transcript, config: input.config, runId: input.runId, source: toolSource, tools });
     });
     finishThinking();

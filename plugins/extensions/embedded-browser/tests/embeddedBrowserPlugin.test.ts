@@ -1,12 +1,16 @@
 import { createAppExecutionSourceBindings } from '@app-plugin/sdk/execution-source';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { prepareTestSessionEntry } from '../../../../tests/plugins/host/prepareTestSessionEntry';
 import type { BrowserExecutionRun } from '../browserExecutionContract';
 import { BrowserToolSchema } from '../browserToolContract';
 import plugin from '../index';
 
-const sdk = vi.hoisted(() => ({ session: vi.fn(), saveMedia: vi.fn() }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.session }));
+const sdk = vi.hoisted(() => ({ session: vi.fn(), readSession: vi.fn(), saveMedia: vi.fn() }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: sdk.readSession }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => prepareTestSessionEntry(sdk.session),
+}));
 vi.mock('openclaw/plugin-sdk/media-store', () => ({ saveMediaBuffer: sdk.saveMedia }));
 
 let sequence = 0;
@@ -36,6 +40,7 @@ function fixture(
     ...(trigger === 'cron' ? { jobId: 'job' } : {}),
   };
   sdk.session.mockReturnValue({ sessionId: run.sessionId, lifecycleRevision: 'one' });
+  sdk.readSession.mockClear().mockImplementation(async () => sdk.session());
   sdk.saveMedia.mockResolvedValue({ path: 'E:\\media\\outbound.png' });
   const hooks = new Map<string, { handler: (...args: any[]) => any; options: any }>();
   const methods = new Map<string, (...args: any[]) => any>();
@@ -131,7 +136,7 @@ describe('embedded browser trusted execution integration', () => {
   it('delivers host capacity guidance as a tool error without retrying or closing pages', async () => {
     const f = fixture();
     f.autoRespond(false);
-    f.prompt();
+    await f.prompt();
     f.prepare();
     const pending = f.tool.execute('call', { action: 'open', url: 'https://example.test/' });
     await vi.waitFor(() => expect(f.requested()).toHaveLength(1));
@@ -157,7 +162,7 @@ describe('embedded browser trusted execution integration', () => {
       lifecycleRevision: 'one',
       pluginOwnerId: 'swarm-workflow',
     });
-    f.prompt();
+    await f.prompt();
     f.prepare();
     await f.tool.execute('call', { action: 'status', headless: true, ownerPluginId: 'forged' });
     expect(f.requested()[0].executionSource).toEqual({
@@ -168,6 +173,7 @@ describe('embedded browser trusted execution integration', () => {
       lifecycleRevision: 'one',
     });
     expect(f.requested()[0].command).not.toHaveProperty('ownerPluginId');
+    expect(sdk.readSession).toHaveBeenCalledOnce();
   });
   it('forwards only the exact initiator binding and rejects a retained foreign incarnation', async () => {
     const sessionKey = 'agent:worker:agent-team:group:room';
@@ -178,7 +184,7 @@ describe('embedded browser trusted execution integration', () => {
       lifecycleRevision: 'one',
     });
     const f = fixture('user', true, { toolBindings }, sessionKey);
-    f.prompt();
+    await f.prompt();
     expect(f.prepare()).toBeUndefined();
     await f.tool.execute('call', {
       action: 'status',
@@ -191,6 +197,7 @@ describe('embedded browser trusted execution integration', () => {
       run: { sessionKey, sessionId: 'native-session', lifecycleRevision: 'one' },
     });
     expect(f.requested()[0].command).not.toHaveProperty('executionSource');
+    expect(sdk.readSession).not.toHaveBeenCalled();
     const stale = fixture(
       'user',
       true,
@@ -204,12 +211,13 @@ describe('embedded browser trusted execution integration', () => {
       },
       sessionKey,
     );
-    stale.prompt();
+    await stale.prompt();
     stale.prepare();
     expect(await stale.tool.execute('call', { action: 'status', headless: true })).toMatchObject({
       isError: true,
     });
     expect(stale.requested()).toHaveLength(0);
+    expect(sdk.readSession).not.toHaveBeenCalled();
   });
   it('keeps one browser tool and foreground schema default, with post-policy and v2 guards', async () => {
     const f = fixture();
@@ -220,7 +228,7 @@ describe('embedded browser trusted execution integration', () => {
     expect(f.hooks.get('before_tool_call')!.options).toEqual({ matcher: ['browser'] });
     expect((await f.tool.execute('call', { action: 'open' })).isError).toBe(true);
     expect(f.requested()).toEqual([]);
-    f.prompt();
+    await f.prompt();
     expect(f.prepare()).toBeUndefined();
     expect(
       (await f.tool.execute('call', { action: 'open', url: 'https://example.test/' })).isError,
@@ -236,7 +244,7 @@ describe('embedded browser trusted execution integration', () => {
 
   it('preserves explicit ordinary background mode and strips forged execution identity', async () => {
     const f = fixture();
-    f.prompt();
+    await f.prompt();
     f.prepare();
     await f.tool.execute('call', {
       action: 'open',
@@ -251,7 +259,7 @@ describe('embedded browser trusted execution integration', () => {
 
   it('forces cron background mode and rejects explicit foreground without issuing a request', async () => {
     const f = fixture('cron');
-    f.prompt();
+    await f.prompt();
     f.prepare('automatic');
     await f.tool.execute('automatic', { action: 'open' });
     expect(f.requested()[0].command).toEqual({ action: 'open', headless: true });
@@ -263,7 +271,7 @@ describe('embedded browser trusted execution integration', () => {
 
   it('rejects mismatched event identity and a retained native invocation', async () => {
     const f = fixture();
-    f.prompt();
+    await f.prompt();
     expect(
       f.hooks
         .get('before_tool_call')!
@@ -280,10 +288,11 @@ describe('embedded browser trusted execution integration', () => {
   it('cancels with exact native identity and ignores late responses', async () => {
     const f = fixture('cron');
     f.autoRespond(false);
-    f.prompt();
+    await f.prompt();
     const controller = new AbortController();
     f.prepare('call', controller.signal);
     const result = f.tool.execute('call', { action: 'open' });
+    await vi.waitFor(() => expect(f.requested()).toHaveLength(1));
     controller.abort();
     expect((await result).isError).toBe(true);
     expect(f.emit.mock.calls.find(([name]) => name === 'cancelled')?.[1]).toMatchObject({
@@ -300,7 +309,7 @@ describe('embedded browser trusted execution integration', () => {
 
   it('releases only a current exact settled native lifecycle and revokes on owner stop', async () => {
     const f = fixture('cron');
-    f.prompt();
+    await f.prompt();
     const terminal = {
       ...f.run,
       stream: 'lifecycle',
@@ -328,7 +337,7 @@ describe('embedded browser trusted execution integration', () => {
     { fsPolicy: { workspaceOnly: true, root: 'E:\\different-root' } },
   ])('does not widen native host or filesystem constraints %j', async nativeContext => {
     const f = fixture('user', true, nativeContext);
-    f.prompt();
+    await f.prompt();
     f.prepare();
     await expect(
       f.tool.execute('call', { action: 'open', url: 'https://example.test', headless: true }),
@@ -340,7 +349,7 @@ describe('embedded browser trusted execution integration', () => {
     const f = fixture('user', true, {
       fsPolicy: { workspaceOnly: true, root: 'E:\\workspace\\task' },
     });
-    f.prompt();
+    await f.prompt();
     f.prepare();
     await expect(
       f.tool.execute('call', { action: 'snapshot', policy: { allowLocalFiles: true } }),
@@ -357,7 +366,7 @@ describe('embedded browser trusted execution integration', () => {
 
   it('keeps screenshots visible to the model and preserves explicit outbound sharing and untrusted metadata', async () => {
     const f = fixture();
-    f.prompt();
+    await f.prompt();
     f.prepare();
     const image = { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' };
     f.setResponse({
@@ -380,7 +389,7 @@ describe('embedded browser trusted execution integration', () => {
   it('connects a prepared registry tool to the separate live Gateway service', async () => {
     const serviceRegistry = fixture();
     const toolRegistry = fixture('cron', false);
-    toolRegistry.prompt();
+    await toolRegistry.prompt();
     toolRegistry.prepare();
     const result = await toolRegistry.tool.execute('call', { action: 'status' });
     expect(result.isError).toBeUndefined();
@@ -399,7 +408,7 @@ describe('embedded browser trusted execution integration', () => {
 
   it('separates native successful tool cleanup from the exact settled run release', async () => {
     const f = fixture();
-    f.prompt();
+    await f.prompt();
     const source = new AbortController();
     f.prepare('armed', source.signal);
     await f.tool.execute('armed', { action: 'dialog', accept: true });
@@ -413,7 +422,7 @@ describe('embedded browser trusted execution integration', () => {
       { scope: 'operator.read' },
     );
     expect(f.emit.mock.calls.filter(([name]) => name === 'released')).toEqual([]);
-    f.prompt();
+    await f.prompt();
     expect(f.prepare('later', new AbortController().signal)).toBeUndefined();
     expect((await f.tool.execute('later', { action: 'status' })).isError).toBeUndefined();
     expect(f.requested().at(-1)).toMatchObject({ admissionRevision: 2 });

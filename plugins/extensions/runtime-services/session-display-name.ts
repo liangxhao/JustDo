@@ -1,5 +1,5 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry, patchSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync, prepareSessionEntryPatch } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
   normalizeSessionDisplayName,
@@ -50,7 +50,8 @@ export function registerSessionDisplayName(api: OpenClawPluginApi): void {
           throw new Error('Invalid native session title request.');
         }
         const target = { sessionKey, agentId: key.agentId };
-        const initial = getSessionEntry({ ...target, readConsistency: 'latest' });
+        const initial = await getSessionEntryAsync({ ...target, readConsistency: 'latest' });
+        assertCurrent();
         const assertIdentity = (entry: typeof initial) => {
           if (
             !entry ||
@@ -75,18 +76,19 @@ export function registerSessionDisplayName(api: OpenClawPluginApi): void {
         )
           throw new Error('Native session title changed.');
 
-        const updated = await patchSessionEntry({
+        const updated = await prepareSessionEntryPatch({
           ...target,
           preserveActivity: true,
           requireWriteSuccess: true,
-          assertCommitAllowed: assertCurrent,
-          update: entry => {
+          authority: { kind: 'host', assertCurrent },
+          prepare: entry => {
             assertIdentity(entry);
             if (entry.displayName !== initialDisplayName)
               throw new Error('Native session title changed.');
             return { displayName };
           },
         });
+        assertCurrent();
         assertIdentity(updated ?? undefined);
         if (updated?.displayName !== displayName)
           throw new Error('Native session title unavailable.');

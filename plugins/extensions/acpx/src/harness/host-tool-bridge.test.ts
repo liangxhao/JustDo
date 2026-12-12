@@ -16,7 +16,9 @@ const { entry } = vi.hoisted(() => ({
     sessionRoot: '/project',
   },
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: () => entry }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => ({ entry, source: () => {}, release: () => {} }),
+}));
 vi.mock('openclaw/plugin-sdk/agent-harness-runtime', async original => {
   const actual = await original<typeof import('openclaw/plugin-sdk/agent-harness-runtime')>();
   return {

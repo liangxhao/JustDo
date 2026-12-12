@@ -1,4 +1,5 @@
 import type { FilesystemAdmission } from '@runtime-services/sdk/filesystem-contract';
+
 import type { FlowStore } from '../data/store';
 import type { FlowEngine } from '../execution/engine';
 import type { FlowNotifier } from '../management/notifications';
@@ -13,6 +14,10 @@ type SubmissionCall = {
 export type StartAdmission = {
   parentKey: string;
   parentId: string;
+  parentRevision?: string | null;
+  cwd?: string;
+  permissionMode?: string;
+  policy: string;
   requestId: string;
   goal: string;
   mode: string;
@@ -26,6 +31,7 @@ type StartTurn = {
   requestId: string;
   mode: string;
   parentId: string;
+  parentRevision?: string | null;
   cwd: string;
   permissionMode: string;
   policy: string;

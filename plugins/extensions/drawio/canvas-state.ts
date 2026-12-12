@@ -23,7 +23,13 @@ type Canvas = {
   snapshot: DiagramSnapshot;
 };
 type Prepared = { canvas: Canvas; snapshot: DiagramSnapshot; selected: boolean };
-type Run = { owner: CanvasOwner; canvases: Prepared[]; unknown: boolean };
+type Run = {
+  owner: CanvasOwner;
+  canvases: Prepared[];
+  calls: Set<string>;
+  unknown: boolean;
+  release?: () => void;
+};
 type Operation = {
   id: string;
   run: Run;
@@ -37,6 +43,11 @@ type Operation = {
   resolve: (value: DiagramUpdateReceipt) => void;
   reject: (error: Error) => void;
 };
+type OperationReceipt = {
+  runId: string;
+  token: string;
+  state: 'applied' | 'rejected' | 'unknown';
+};
 const sameSession = (
   a: CanvasOwner,
   b: Pick<CanvasOwner, 'sessionKey' | 'sessionId' | 'agentId'>,
@@ -45,9 +56,11 @@ const sameSession = (
 /** Bounded live routing only. Native tool results remain the durable authority. */
 export class DiagramCanvasState {
   private canvases = new Map<string, Canvas>();
-  private runs = new Map<string, Run>();
+  // Released send authority keeps its idempotency key.
+  private runs = new Map<string, Run | null>();
   private operations = new Map<string, Operation>();
-  private calls = new Set<string>();
+  private receipts = new Map<string, OperationReceipt>();
+  private callCount = 0;
   emit?: (viewId: string) => void;
 
   prepare(
@@ -101,7 +114,7 @@ export class DiagramCanvasState {
 
   private canvas(owner: CanvasOwner, token: string) {
     owner.assertCurrent();
-    const canvas = [...this.canvases.values()].find(item => item.token === token);
+    const canvas = this.findCanvas(token);
     if (
       !canvas ||
       !sameSession(canvas.owner, owner) ||
@@ -109,11 +122,15 @@ export class DiagramCanvasState {
       canvas.owner.connectionId !== owner.connectionId
     )
       throw new Error('Diagram editor unavailable');
-    canvas.owner.assertCurrent();
     return canvas;
   }
 
-  freeze(owner: CanvasOwner, runId: string, selected: PreparedDiagramCanvas[]) {
+  private findCanvas(token: string) {
+    for (const canvas of this.canvases.values())
+      if (canvas.token === token) return canvas;
+  }
+
+  freeze(owner: CanvasOwner, runId: string, selected: PreparedDiagramCanvas[], release?: () => void) {
     owner.assertCurrent();
     if (this.runs.has(runId)) throw new Error('Diagram send already issued; do not retry');
     if (!selected.length || selected.length > 16) throw new Error('Invalid diagram preparation');
@@ -121,7 +138,7 @@ export class DiagramCanvasState {
       // Homepage adoption may use a second authenticated desktop connection.
       // The private host token transfers this exact preparation, while both
       // the original editor and submitting connection retain their own guards.
-      const canvas = [...this.canvases.values()].find(value => value.token === item.token);
+      const canvas = this.findCanvas(item.token);
       if (!canvas || !sameSession(canvas.owner, owner) || canvas.owner.viewId !== item.viewId)
         throw new Error('Diagram send owner mismatch');
       canvas.owner.assertCurrent();
@@ -131,25 +148,57 @@ export class DiagramCanvasState {
       throw new Error('Duplicate diagram target');
     // Eviction only removes authority. It cannot redirect an older run to a new snapshot.
     if (this.runs.size >= 16) {
-      const oldest = [...this.runs].find(
-        ([, value]) =>
-          ![...this.operations.values()].some(
-            op => op.run === value && (op.state === 'pending' || op.state === 'dispatched'),
-          ),
-      );
-      if (!oldest) throw new Error('Too many pending diagram sends');
-      this.runs.delete(oldest[0]);
+      const pending = new Set<string>();
+      for (const { runId, state } of this.operations.values())
+        if (state === 'pending' || state === 'dispatched') pending.add(runId);
+      const oldest = [...this.runs.keys()].find(id => !pending.has(id));
+      if (oldest === undefined) throw new Error('Too many pending diagram sends');
+      const retired = this.runs.get(oldest);
+      if (retired) this.releaseRun(oldest, retired);
+      this.runs.delete(oldest);
       for (const [key, operation] of this.operations)
-        if (operation.run === oldest[1]) this.operations.delete(key);
-      for (const key of this.calls)
-        if (key.startsWith(`${oldest[1].owner.sessionId}/${oldest[0]}/`)) this.calls.delete(key);
+        if (operation.runId === oldest) this.operations.delete(key);
+      for (const [key, receipt] of this.receipts)
+        if (receipt.runId === oldest) this.receipts.delete(key);
     }
-    this.runs.set(runId, { owner, canvases, unknown: false });
+    this.runs.set(runId, { owner, canvases, calls: new Set(), unknown: false, release });
   }
 
   markUnknown(runId: string) {
     const run = this.runs.get(runId);
-    if (run) run.unknown = true;
+    if (!run) return;
+    run.unknown = true;
+    this.releaseUnknownRun(runId, run);
+  }
+
+  settle(sessionKey: string, sessionId: string, runId: string) {
+    const run = this.runs.get(runId);
+    if (!run || run.owner.sessionKey !== sessionKey || run.owner.sessionId !== sessionId) return;
+    this.releaseRun(runId, run);
+    for (const operation of this.operations.values()) {
+      if (
+        operation.run === run &&
+        (operation.state === 'pending' || operation.state === 'dispatched')
+      ) {
+        operation.state = operation.state === 'dispatched' ? 'unknown' : 'rejected';
+        operation.reject(new Error('The diagram run settled; do not replay its update'));
+      }
+    }
+  }
+
+  private releaseRun(runId: string, run: Run) {
+    this.runs.set(runId, null);
+    run.release?.();
+    this.callCount -= run.calls.size;
+    run.calls.clear();
+  }
+
+  private releaseUnknownRun(runId: string, run: Run) {
+    if (!run.unknown || this.runs.get(runId) !== run) return;
+    for (const operation of this.operations.values())
+      if (operation.runId === runId && (operation.state === 'pending' || operation.state === 'dispatched'))
+        return;
+    this.releaseRun(runId, run);
   }
 
   read(
@@ -171,8 +220,8 @@ export class DiagramCanvasState {
           .map(item => `${item.snapshot.title} (${item.snapshot.diagramId})`)
           .join(', ')}`,
       );
-    targets[0].canvas.owner.assertCurrent();
-    this.canvas(targets[0].canvas.owner, targets[0].canvas.token);
+    const current = this.canvas(targets[0].canvas.owner, targets[0].canvas.token);
+    if (current !== targets[0].canvas) current.owner.assertCurrent();
     return targets[0];
   }
 
@@ -186,32 +235,26 @@ export class DiagramCanvasState {
   ) {
     assertInvocationCurrent();
     const prepared = this.read(runId, identity, input.diagramId);
-    const call = `${identity.sessionId}/${runId}/${toolCallId}`;
-    if (this.calls.has(call)) throw new Error('Diagram operation already issued; do not replay');
+    const run = this.runs.get(runId)!;
+    if (run.calls.has(toolCallId)) throw new Error('Diagram operation already issued; do not replay');
     if (input.baseContentStamp !== prepared.snapshot.contentStamp)
       throw new Error(
         'Stale diagram preparation; no update was dispatched. Use drawio_diagram action=read ' +
         'to read this run\'s prepared snapshot, then regenerate the update using its contentStamp. ' +
         'Do not reuse the rejected XML.',
       );
-    if (
-      [...this.operations.values()].some(
-        op =>
-          op.prepared.canvas.token === prepared.canvas.token &&
-          ['pending', 'dispatched'].includes(op.state),
-      )
-    )
-      throw new Error('Diagram update is already pending');
-    if (this.operations.size >= 128) {
-      const settled = [...this.operations].find(
-        ([, operation]) => !['pending', 'dispatched'].includes(operation.state),
-      );
-      if (settled) this.operations.delete(settled[0]);
-      else throw new Error('Too many pending diagram updates');
+    for (const op of this.operations.values()) {
+      if (op.prepared.canvas.token === prepared.canvas.token && (op.state === 'pending' || op.state === 'dispatched'))
+        throw new Error('Diagram update is already pending');
     }
-    if (this.calls.size >= 512) throw new Error('Diagram operation limit reached for these runs');
-    const run = this.runs.get(runId)!;
-    this.calls.add(call);
+    if (this.callCount >= 512) throw new Error('Diagram operation limit reached for these runs');
+    if (this.operations.size + this.receipts.size >= 128) {
+      const oldest = this.receipts.keys().next().value;
+      if (oldest === undefined) throw new Error('Too many pending diagram updates');
+      this.receipts.delete(oldest);
+    }
+    run.calls.add(toolCallId);
+    this.callCount++;
     let operation!: Operation;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abort = () => {
@@ -263,31 +306,40 @@ export class DiagramCanvasState {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      // Keep only a bounded operation tombstone, never a second XML history.
-      if (operation) {
-        operation.xml = '';
-        operation.title = '';
+      // Late duplicate acknowledgements need the token and outcome only.
+      if (
+        operation && this.operations.get(operation.id) === operation &&
+        operation.state !== 'pending' && operation.state !== 'dispatched'
+      ) {
+        this.operations.delete(operation.id);
+        this.receipts.set(operation.id, {
+          runId,
+          token: operation.prepared.canvas.token,
+          state: operation.state,
+        });
       }
+      this.releaseUnknownRun(runId, run);
     }
   }
 
   take(owner: CanvasOwner, token: string) {
     const canvas = this.canvas(owner, token);
-    const operation = [...this.operations.values()].find(
-      op => op.prepared.canvas.token === canvas.token && op.state === 'pending',
-    );
-    if (!operation) return null;
-    operation.run.owner.assertCurrent();
-    operation.assertInvocationCurrent();
-    if (operation.run.unknown) throw new Error('Diagram send outcome unknown');
-    operation.state = 'dispatched';
-    return {
-      operationId: operation.id,
-      diagramId: canvas.source.diagramId,
-      baseContentStamp: operation.prepared.snapshot.contentStamp,
-      xml: operation.xml,
-      title: operation.title,
-    };
+    for (const operation of this.operations.values()) {
+      if (operation.prepared.canvas.token !== token || operation.state !== 'pending') continue;
+      canvas.owner.assertCurrent();
+      operation.run.owner.assertCurrent();
+      operation.assertInvocationCurrent();
+      if (operation.run.unknown) throw new Error('Diagram send outcome unknown');
+      operation.state = 'dispatched';
+      return {
+        operationId: operation.id,
+        diagramId: canvas.source.diagramId,
+        baseContentStamp: operation.prepared.snapshot.contentStamp,
+        xml: operation.xml,
+        title: operation.title,
+      };
+    }
+    return null;
   }
 
   acknowledge(
@@ -298,11 +350,14 @@ export class DiagramCanvasState {
   ) {
     const canvas = this.canvas(owner, token);
     const operation = this.operations.get(operationId);
-    if (!operation || operation.prepared.canvas.token !== canvas.token)
+    const completed = this.receipts.get(operationId);
+    if ((operation?.prepared.canvas.token ?? completed?.token) !== canvas.token)
       throw new Error('Unknown diagram operation');
-    if (operation.state === 'applied' || operation.state === 'rejected') return;
-    if (operation.state !== 'dispatched')
+    const state = operation?.state ?? completed?.state;
+    if (state === 'applied' || state === 'rejected') return;
+    if (!operation || state !== 'dispatched')
       throw new Error('Diagram result is unknown or was not dispatched');
+    canvas.owner.assertCurrent();
     operation.run.owner.assertCurrent();
     operation.assertInvocationCurrent();
     if (result.status !== 'applied') {
@@ -368,9 +423,11 @@ export class DiagramCanvasState {
     for (const op of this.operations.values())
       op.reject(new Error('Diagram service stopped; do not replay'));
     this.canvases.clear();
+    for (const run of this.runs.values()) run?.release?.();
     this.runs.clear();
     this.operations.clear();
-    this.calls.clear();
+    this.receipts.clear();
+    this.callCount = 0;
     this.emit = undefined;
   }
 }

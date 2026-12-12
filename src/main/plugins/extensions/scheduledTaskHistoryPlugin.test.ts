@@ -7,7 +7,7 @@ vi.mock('openclaw/plugin-sdk/session-store-paths', () => ({
   resolveStorePath: sdk.storePath,
 }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  resolveTranscriptSessionKeyBySessionId: sdk.resolve,
+  resolveTranscriptSessionKeyBySessionIdAsync: sdk.resolve,
 }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
   readVisibleSessionTranscriptMessageEntries: sdk.read,

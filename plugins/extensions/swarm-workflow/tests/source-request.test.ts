@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { readLatestWorkflowUser } from '../service/source-request';
 
 const sessionKey = 'agent:main:justdo:source-request';
+const sessionId = 'native-source';
 const user = (id: string) => ({ role: 'user', content: id, idempotencyKey: id });
 const preparations = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
@@ -20,7 +21,7 @@ function fixture(messages: Array<Record<string, unknown>>) {
       hasMore: start > 0,
       ...(start > 0 ? { nextOffset: messages.length - start } : {}),
       totalMessages: messages.length,
-      sessionId: 'native-source',
+      sessionId,
     };
   };
   const rpc = vi.fn(async (_method: string, params: Record<string, unknown>) => page(params));
@@ -30,7 +31,7 @@ function fixture(messages: Array<Record<string, unknown>>) {
     page,
     rpc,
     assertCurrent,
-    read: () => readLatestWorkflowUser({ sessionKey, rpc, assertCurrent }),
+    read: () => readLatestWorkflowUser({ sessionKey, sessionId, rpc, assertCurrent }),
   };
 }
 
@@ -67,7 +68,7 @@ it('returns no user only after all available pages have been read', async () => 
 it('accepts a complete single page without requiring pagination metadata', async () => {
   const rpc = vi.fn(async () => ({ messages: [] }));
 
-  expect(await readLatestWorkflowUser({ sessionKey, rpc, assertCurrent: vi.fn() })).toBeUndefined();
+  expect(await readLatestWorkflowUser({ sessionKey, sessionId, rpc, assertCurrent: vi.fn() })).toBeUndefined();
   expect(rpc).toHaveBeenCalledTimes(1);
 });
 
@@ -82,7 +83,7 @@ it.each([undefined, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 100]
     }));
 
     await expect(
-      readLatestWorkflowUser({ sessionKey, rpc, assertCurrent: vi.fn() }),
+      readLatestWorkflowUser({ sessionKey, sessionId, rpc, assertCurrent: vi.fn() }),
     ).rejects.toThrow('pagination offset');
     expect(rpc).toHaveBeenCalledTimes(1);
   },
@@ -110,7 +111,7 @@ it.each([undefined, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
     }));
 
     await expect(
-      readLatestWorkflowUser({ sessionKey, rpc, assertCurrent: vi.fn() }),
+      readLatestWorkflowUser({ sessionKey, sessionId, rpc, assertCurrent: vi.fn() }),
     ).rejects.toThrow('stable message count');
     expect(rpc).toHaveBeenCalledTimes(1);
   },
@@ -124,6 +125,14 @@ it('rejects a changed total in an older page', async () => {
   }));
 
   await expect(f.read()).rejects.toThrow('history changed');
+});
+
+it('refuses history that belongs to a replacement native session', async () => {
+  const f = fixture([user('current')]);
+  f.rpc.mockImplementation(async (_method, params) => ({ ...f.page(params), sessionId: 'replacement' }));
+
+  await expect(f.read()).rejects.toThrow('history changed');
+  expect(f.rpc).toHaveBeenCalledOnce();
 });
 
 it('rechecks the live head before returning a user when a new user arrives during pagination', async () => {
@@ -194,7 +203,7 @@ it.each([null, {}, { messages: [null] }, { messages: [], hasMore: 'true' }])(
     const rpc = vi.fn(async () => response);
 
     await expect(
-      readLatestWorkflowUser({ sessionKey, rpc, assertCurrent: vi.fn() }),
+      readLatestWorkflowUser({ sessionKey, sessionId, rpc, assertCurrent: vi.fn() }),
     ).rejects.toThrow('history page');
   },
 );

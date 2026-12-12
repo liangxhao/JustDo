@@ -17,7 +17,7 @@ const registerPolicy = (
     runtime: {
       agent: {
         session: {
-          getSessionEntry: vi.fn(() => (permissionMode ? { permissionMode } : undefined)),
+          getSessionEntryAsync: vi.fn(async () => (permissionMode ? { permissionMode } : undefined)),
         },
       },
     },

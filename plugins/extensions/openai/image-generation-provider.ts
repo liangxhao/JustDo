@@ -1,23 +1,16 @@
-import {
-  imageConfig,
-  hasServiceBaseUrl,
-  requireServiceBaseUrl,
-  resolveServiceApiKey,
-} from './intranet-config.js';
 import path from 'node:path';
+
 import { bufferToBlobPart } from 'openclaw/plugin-sdk/blob-runtime';
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
 import type {
   ImageGenerationOutputFormat,
   ImageGenerationProvider,
+  ImageGenerationProviderConfiguredContext,
   ImageGenerationResult,
 } from 'openclaw/plugin-sdk/image-generation';
 import type { resolveClosestSize } from 'openclaw/plugin-sdk/media-generation-runtime';
 import { extensionForMime } from 'openclaw/plugin-sdk/media-mime';
 import { resolveIntegerOption } from 'openclaw/plugin-sdk/number-runtime';
-import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
-import type { AuthProfileStore } from 'openclaw/plugin-sdk/provider-auth';
-import type { resolveApiKeyForProvider } from 'openclaw/plugin-sdk/provider-auth-runtime';
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -25,18 +18,23 @@ import {
 import { isPrivateNetworkOptInEnabled } from 'openclaw/plugin-sdk/ssrf-policy';
 import { filterStringRecord } from 'openclaw/plugin-sdk/string-coerce-runtime';
 import { truncateUtf16Safe } from 'openclaw/plugin-sdk/text-utility-runtime';
+
 import {
   canonicalizeCodexResponsesBaseUrl,
-  isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
 } from './base-url.js';
+import { OpenAiCompatibleMediaConfigProviderIds } from './contracts/media-config.js';
 import {
   OPENAI_CODEX_DEFAULT_MODEL,
   OPENAI_DEFAULT_IMAGE_MODEL as DEFAULT_OPENAI_IMAGE_MODEL,
 } from './default-models.js';
-import { resolveModelAuthPolicy } from './provider-policy-api.js';
+import {
+  hasServiceBaseUrl,
+  imageConfig,
+  requireServiceBaseUrl,
+  resolveServiceApiKey,
+} from './intranet-config.js';
 import { resolveConfiguredOpenAIBaseUrl } from './shared.js';
-import { OpenAiCompatibleMediaConfigProviderIds } from './contracts/media-config.js';
 
 const DEFAULT_OPENAI_IMAGE_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_OPENAI_CODEX_IMAGE_BASE_URL = OPENAI_CODEX_RESPONSES_BASE_URL;
@@ -305,128 +303,6 @@ function shouldAllowPrivateImageEndpoint(req: {
   return process.env.OPENCLAW_QA_ALLOW_LOCAL_IMAGE_PROVIDER === '1';
 }
 
-type OpenAIImageModelAuth = Pick<
-  OpenClawPluginApi['runtime']['modelAuth'],
-  'ensureAuthProfileStore' | 'listProfilesForProvider' | 'isProviderApiKeyConfigured'
->;
-
-function resolveRequestAuthStore(
-  req: { authStore?: AuthProfileStore; agentDir?: string },
-  modelAuth: OpenAIImageModelAuth,
-): AuthProfileStore | undefined {
-  if (req.authStore) {
-    return req.authStore;
-  }
-  const agentDir = req.agentDir?.trim();
-  if (!agentDir) {
-    return undefined;
-  }
-  return modelAuth.ensureAuthProfileStore(agentDir, {
-    allowKeychainPrompt: false,
-  });
-}
-
-function hasDirectOpenAIImageApiKeyAuth(
-  params: { cfg?: OpenClawConfig; agentDir?: string },
-  modelAuth: OpenAIImageModelAuth,
-): boolean {
-  if (hasExplicitOpenAIImageApiKeyConfig(params.cfg)) {
-    return true;
-  }
-  if (process.env.OPENAI_API_KEY?.trim()) {
-    return true;
-  }
-  const store = params.agentDir
-    ? modelAuth.ensureAuthProfileStore(params.agentDir, {
-        allowKeychainPrompt: false,
-      })
-    : undefined;
-  if (!store) {
-    return false;
-  }
-  const profileIds = modelAuth.listProfilesForProvider(store, 'openai');
-  if (profileIds.length === 0) {
-    return false;
-  }
-  return profileIds.some(profileId => store.profiles[profileId]?.type === 'api_key');
-}
-
-function hasCodexResponseTransportProfileConfigured(
-  req: { authStore?: AuthProfileStore; agentDir?: string },
-  modelAuth: OpenAIImageModelAuth,
-): boolean {
-  const store = resolveRequestAuthStore(req, modelAuth);
-  if (!store) {
-    return false;
-  }
-  return modelAuth.listProfilesForProvider(store, 'openai').some(profileId => {
-    const credential = store.profiles[profileId];
-    return (
-      (credential?.type === 'oauth' || credential?.type === 'token') &&
-      resolveModelAuthPolicy({
-        provider: 'openai',
-        mode: credential.type,
-        authFlow: credential.type === 'oauth' ? credential.authFlow : undefined,
-        capability: 'image-generation',
-      })?.compatible === true
-    );
-  });
-}
-
-function hasExplicitOpenAIImageApiKeyConfig(cfg: OpenClawConfig | undefined): boolean {
-  const providerConfig = cfg?.models?.providers?.openai;
-  return providerConfig?.apiKey !== undefined || providerConfig?.auth === 'api-key';
-}
-
-function hasExplicitDirectOpenAIImageConfig(cfg: OpenClawConfig | undefined): boolean {
-  const providerConfig = cfg?.models?.providers?.openai;
-  if (!providerConfig) {
-    return false;
-  }
-  return (
-    hasExplicitOpenAIImageApiKeyConfig(cfg) ||
-    providerConfig.headers !== undefined ||
-    providerConfig.authHeader !== undefined ||
-    providerConfig.request !== undefined ||
-    (providerConfig.api !== undefined && providerConfig.api !== 'openai-chatgpt-responses')
-  );
-}
-
-function hasChatGPTImageRouteConfig(cfg: OpenClawConfig | undefined): boolean {
-  const providerConfig = cfg?.models?.providers?.openai;
-  return (
-    isOpenAICodexBaseUrl(resolveConfiguredOpenAIBaseUrl(cfg)) ||
-    providerConfig?.api === 'openai-chatgpt-responses'
-  );
-}
-
-function forceOpenAIImageApiKeyAuth(cfg: OpenClawConfig | undefined): OpenClawConfig | undefined {
-  if (!hasExplicitOpenAIImageApiKeyConfig(cfg)) {
-    return cfg;
-  }
-  const providerConfig = cfg?.models?.providers?.openai;
-  if (!providerConfig) {
-    return cfg;
-  }
-  return {
-    ...cfg,
-    models: {
-      ...cfg?.models,
-      providers: {
-        ...cfg?.models?.providers,
-        openai: {
-          ...providerConfig,
-          auth: 'api-key',
-        },
-      },
-    },
-  };
-}
-
-function isCodexSubscriptionAuthMode(mode: unknown): boolean {
-  return mode === 'oauth' || mode === 'token';
-}
-
 function inferImageUploadFileName(params: {
   fileName?: string;
   mimeType?: string;
@@ -441,29 +317,6 @@ function inferImageUploadFileName(params: {
   return `image-${params.index + 1}.${ext}`;
 }
 
-async function resolveOptionalImageAuth(req: OpenAIImageRequest, apiKeyOnly = false) {
-  const { resolveApiKeyForProvider } = await import('openclaw/plugin-sdk/provider-auth-runtime');
-  try {
-    return await resolveApiKeyForProvider({
-      provider: 'openai',
-      capability: 'image-generation',
-      cfg: apiKeyOnly ? forceOpenAIImageApiKeyAuth(req.cfg) : req.cfg,
-      agentDir: req.agentDir,
-      store: req.authStore,
-      ...(apiKeyOnly ? { credentialPrecedence: 'env-first' } : {}),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '';
-    if (!message.startsWith('No API key found for provider "openai".')) {
-      throw error;
-    }
-    return null;
-  }
-}
-
-// ChatGPT plans do not all offer the Codex default model. The default stays first so
-// working installs keep their route; configured OpenAI models are the recovery order
-// when the account rejects the model that hosts the image_generation tool.
 function resolveCodexImageResponsesModels(cfg: OpenClawConfig | undefined): [string, ...string[]] {
   const agentModel = cfg?.agents?.defaults?.model;
   const retryModels = new Set<string>();
@@ -662,6 +515,8 @@ async function generateOpenAICodexImage(params: {
 }
 
 export function buildOpenAIImageGenerationProvider(): ImageGenerationProvider {
+  const isConfigured = ({ cfg }: ImageGenerationProviderConfiguredContext) =>
+    hasServiceBaseUrl(imageConfig(cfg).models?.providers?.openai?.baseUrl);
   return {
     id: 'openai',
     label: 'OpenAI',
@@ -696,8 +551,8 @@ export function buildOpenAIImageGenerationProvider(): ImageGenerationProvider {
         backgrounds: [...OPENAI_BACKGROUNDS],
       },
     },
-    isConfigured: ({ cfg }) =>
-      hasServiceBaseUrl(imageConfig(cfg).models?.providers?.openai?.baseUrl),
+    isConfigured,
+    isConfiguredAsync: async context => isConfigured(context),
     async generateImage(request) {
       const req = { ...request, cfg: imageConfig(request.cfg) };
       const inputImages = req.inputImages ?? [];

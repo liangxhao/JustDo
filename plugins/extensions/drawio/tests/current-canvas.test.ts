@@ -94,6 +94,24 @@ afterEach(() => {
 });
 
 describe('diagram navigation lifecycle', () => {
+  it('coalesces notifications received during a fetch without starting a timer', async () => {
+    const f = fixture();
+    await f.prepare();
+
+    const held = Promise.withResolvers<unknown>();
+    f.request.mockImplementationOnce(() => held.promise);
+    f.notify();
+    f.notify();
+    f.notify();
+    expect(f.request).toHaveBeenCalledTimes(2);
+
+    held.resolve({ operation: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.request).toHaveBeenCalledTimes(3);
+    expect(f.request).toHaveBeenLastCalledWith({ action: 'next', token: 'first' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('polls for missed canvas events only during active prepared runs, even while retained off-screen', async () => {
     const f = fixture(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -117,6 +135,10 @@ describe('diagram navigation lifecycle', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(f.request).toHaveBeenCalledTimes(4);
     expect(f.request).toHaveBeenLastCalledWith({ action: 'next', token: 'first' });
+    f.expireOwner();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(f.request).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
     f.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });

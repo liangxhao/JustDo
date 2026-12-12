@@ -97,11 +97,22 @@ const admissionKey = (owner: AdmissionOwner, diagramId: string) =>
     diagramId,
   ]);
 
+function findDiagramAdmission(admissions: DiagramEditingState['admissions'], key: string) {
+  const admission = admissions.get(key);
+  if (!admission) return;
+  try {
+    admission.owner.assertCurrent();
+    return admission;
+  } catch {
+    admissions.delete(key);
+    admission.dispose();
+  }
+}
+
 /** Provenance of one live local editor; grants no native MCP tool or context access. */
 export function readAdmittedDiagramSource(owner: AdmissionOwner, diagramId: string) {
-  const admission = getDiagramEditingState().admissions.get(admissionKey(owner, diagramId));
+  const admission = findDiagramAdmission(getDiagramEditingState().admissions, admissionKey(owner, diagramId));
   if (!admission) throw new Error('Diagram source is not admitted');
-  admission.owner.assertCurrent();
   return admission.source;
 }
 
@@ -114,15 +125,29 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
   const loadValidator = async () =>
     (validateDiagram ??= (await import('./editor-resource.mjs')).validateDiagram);
   let serviceOwner: symbol | undefined;
+  let stopEvents: (() => void) | undefined;
   api.registerService({
     id: 'drawio-canvas',
     start(ctx) {
+      stopEvents?.();
       serviceOwner = Symbol('drawio-canvas-service');
       state.owner = serviceOwner;
       state.canvases.emit = viewId =>
         ctx.gatewayEvents?.emit('canvas-changed', { viewId }, { scope: 'operator.admin' });
+      const epoch = serviceOwner;
+      stopEvents = api.runtime.events.onAgentEvent(event => {
+        if (
+          state.owner !== epoch || event.stream !== 'lifecycle' ||
+          event.data?.executionSettled !== true ||
+          (event.data.phase !== 'end' && event.data.phase !== 'error') ||
+          !event.sessionKey || !event.sessionId || !event.runId
+        ) return;
+        state.canvases.settle(event.sessionKey, event.sessionId, event.runId);
+      });
     },
     stop() {
+      stopEvents?.();
+      stopEvents = undefined;
       if (!serviceOwner || state.owner !== serviceOwner) return;
       preparations.clear();
       for (const admission of state.admissions.values()) admission.dispose();
@@ -139,15 +164,15 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
     message: 'Diagram operation unavailable. Reopen or prepare the current canvas.',
   };
   type Invocation = Parameters<Parameters<OpenClawPluginApi['registerGatewayMethod']>[1]>[0];
-  async function ownerFor(invocation: Invocation, viewId: string) {
-    const { params, client, hasCurrentClientAuthority, signal } = invocation;
+  function requestOwner(invocation: Invocation, viewId: string): CanvasOwner {
+    const { params, client, hasCurrentClientAuthority } = invocation;
     const sessionKey = text(params.sessionKey);
     const sessionId = text(params.sessionId);
     const agentId = text(params.agentId, 128);
     if (!sessionKey.startsWith(`agent:${agentId}:`) || !sessionId || !agentId || !client?.connId)
       throw new Error('Invalid diagram owner');
     const invocationOwner = serviceOwner;
-    const assertAvailable = () => {
+    const assertCurrent = () => {
       const cfg = api.runtime.config.current();
       if (
         !invocationOwner ||
@@ -161,14 +186,14 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
       )
         throw new Error('Diagram owner changed');
     };
-    const assertRequestAvailable = () => {
-      signal?.throwIfAborted();
-      assertAvailable();
-    };
-    assertRequestAvailable();
-    const [{ dispatchGatewayMethod }, { getSessionEntry }] = await Promise.all([
+    return { sessionKey, sessionId, agentId, connectionId: client.connId, viewId, assertCurrent };
+  }
+
+  async function prepareOwner(owner: CanvasOwner, assertRequestAvailable: () => void) {
+    const { sessionKey, agentId, sessionId } = owner;
+    const [{ dispatchGatewayMethod }, { captureSessionEntryCurrentCheckAsync }] = await Promise.all([
       import('openclaw/plugin-sdk/gateway-method-runtime'),
-      import('openclaw/plugin-sdk/session-store-runtime'),
+      import('openclaw/plugin-sdk/session-binding-runtime'),
     ]);
     assertRequestAvailable();
     const history = await dispatchGatewayMethod('chat.history', { sessionKey, agentId, limit: 1 });
@@ -176,25 +201,20 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
     const identity = object(history.payload);
     if (!history.ok || identity.sessionKey !== sessionKey || identity.sessionId !== sessionId)
       throw new Error('Diagram session changed');
-    const initial = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
-    if (initial?.sessionId !== sessionId) throw new Error('Diagram session changed');
-    const lifecycleRevision = initial.lifecycleRevision;
+    const { entry, source, release } = await captureSessionEntryCurrentCheckAsync({ sessionKey, agentId });
     const assertCurrent = () => {
-      assertAvailable();
-      const entry = getSessionEntry({ sessionKey, agentId, readConsistency: 'latest' });
-      if (entry?.sessionId !== sessionId || entry.lifecycleRevision !== lifecycleRevision)
-        throw new Error('Diagram owner changed');
+      owner.assertCurrent();
+      source();
     };
-    assertCurrent();
-    const owner: CanvasOwner = {
-      sessionKey,
-      sessionId,
-      agentId,
-      connectionId: client.connId,
-      viewId,
-      assertCurrent,
-    };
-    return { owner, dispatchGatewayMethod };
+    try {
+      assertRequestAvailable();
+      if (entry?.sessionId !== sessionId) throw new Error('Diagram session changed');
+      source();
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return { owner: { ...owner, assertCurrent }, dispatchGatewayMethod, release };
   }
 
   async function verifySource(
@@ -265,36 +285,33 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
     DRAWIO_CANVAS_METHOD,
     async invocation => {
       const { params, respond, signal } = invocation;
-      const preparationKey = JSON.stringify([
-        invocation.client?.connId,
-        params.sessionKey,
-        params.sessionId,
-        params.agentId,
-        params.viewId,
-      ]);
       const gatesPreparation =
         params.action === 'admit' ||
         params.action === 'prepare' ||
         (params.action === 'detach' && (!params.token || params.forgetSource === true));
-      const gate = {};
+      let preparation: { key: string } | undefined;
+      let releaseOwner: (() => void) | undefined;
       try {
         const viewId = text(params.viewId);
         if (!/^mcp-app-[A-Za-z0-9-]{1,100}$/.test(viewId)) throw new Error('Invalid diagram view');
+        const owner = requestOwner(invocation, viewId);
+        signal?.throwIfAborted();
         if (gatesPreparation) {
-          if (!preparations.has(preparationKey) && preparations.size >= 64)
-            throw new Error('Too many diagram preparations');
-          preparations.set(preparationKey, gate);
-        }
-        const { owner, dispatchGatewayMethod } = await ownerFor(invocation, viewId);
-        const assertPreparation = () => {
-          signal?.throwIfAborted();
           owner.assertCurrent();
-          if (gatesPreparation && preparations.get(preparationKey) !== gate)
-            throw new Error('Diagram preparation superseded');
-        };
-        assertPreparation();
+          const key = admissionKey(owner, '');
+          if (preparations.size >= 64 && !preparations.has(key))
+            throw new Error('Too many diagram preparations');
+          preparation = { key };
+          preparations.set(key, preparation);
+        }
         const token = text(params.token, 128);
         if (params.action === 'admit' || params.action === 'prepare') {
+          const assertPreparation = (current = owner) => {
+            signal?.throwIfAborted();
+            current.assertCurrent();
+            if (preparation && preparations.get(preparation.key) !== preparation)
+              throw new Error('Diagram preparation superseded');
+          };
           const diagramId =
             params.action === 'admit'
               ? id(params.diagramId)
@@ -309,38 +326,45 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
           )
             throw new Error('Not an admitted draw.io view');
           const key = admissionKey(owner, diagramId);
-          if (params.action === 'admit' && !state.admissions.has(key)) {
+          let admission = findDiagramAdmission(state.admissions, key);
+          if (params.action === 'admit' && !admission) {
             // Admission records only immutable provenance. Model selection can
             // retire native App interaction grants without changing this editor.
+            const { owner: preparedOwner, dispatchGatewayMethod, release } =
+              await prepareOwner(owner, assertPreparation);
+            releaseOwner = release;
+            const assertNativePreparation = () => assertPreparation(preparedOwner);
             const verified = await verifySource(
-              owner, dispatchGatewayMethod, diagramId, admitted, assertPreparation,
+              preparedOwner, dispatchGatewayMethod, diagramId, admitted, assertNativePreparation,
             );
             const source = Object.freeze({ ...verified });
-            assertPreparation();
-            for (const [previousKey, previous] of state.admissions) {
-              try {
-                previous.owner.assertCurrent();
-              } catch {
-                previous.dispose();
-                state.admissions.delete(previousKey);
-              }
-            }
+            if (state.admissions.size >= 64)
+              for (const previousKey of state.admissions.keys())
+                findDiagramAdmission(state.admissions, previousKey);
             if (state.admissions.size >= 64) throw new Error('Too many admitted diagram editors');
+            assertNativePreparation();
             const signal = invocation.client?.connectionSignal;
             const revoked = () => {
-              if (state.admissions.get(key) === admission) state.admissions.delete(key);
-              admission.dispose();
+              if (state.admissions.get(key) === accepted) {
+                state.admissions.delete(key);
+                accepted.dispose();
+              }
             };
-            const admission = {
-              owner,
+            const accepted = {
+              owner: preparedOwner,
               source,
-              dispose: () => signal?.removeEventListener('abort', revoked),
+              dispose: () => {
+                signal?.removeEventListener('abort', revoked);
+                release();
+              },
             };
-            state.admissions.set(key, admission);
+            state.admissions.set(key, accepted);
+            admission = accepted;
+            releaseOwner = undefined;
             signal?.addEventListener('abort', revoked, { once: true });
-            assertPreparation();
           }
-          const source = readAdmittedDiagramSource(owner, diagramId);
+          if (!admission) throw new Error('Diagram source is not admitted');
+          const source = admission.source;
           if (
             source.toolName !== admitted.toolName ||
             source.serverName !== admitted.serverName ||
@@ -348,7 +372,6 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
             source.sessionKey !== admitted.originSessionKey
           )
             throw new Error('Diagram source changed');
-          assertPreparation();
           if (params.action === 'admit') {
             respond(true, { admitted: true });
             return;
@@ -358,7 +381,7 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
           const current = snapshot(params.snapshot, validator);
           respond(true, {
             token: state.canvases.prepare(
-              owner,
+              admission.owner,
               source,
               current,
               token || undefined,
@@ -375,7 +398,7 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
           let result: Parameters<DiagramCanvasState['acknowledge']>[3];
           if (status === 'applied') {
             const validator = validateDiagram ?? (await loadValidator());
-            assertPreparation();
+            signal?.throwIfAborted();
             result = { status, snapshot: snapshot(ack.snapshot, validator) };
           } else {
             result = { status };
@@ -409,7 +432,9 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
       } catch {
         respond(false, undefined, unavailable);
       } finally {
-        if (preparations.get(preparationKey) === gate) preparations.delete(preparationKey);
+        releaseOwner?.();
+        if (preparation && preparations.get(preparation.key) === preparation)
+          preparations.delete(preparation.key);
       }
     },
     { scope: 'operator.admin' },
@@ -421,14 +446,15 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
       const { params, respond, signal } = invocation;
       let runId = '';
       let issued = false;
+      let releaseOwner: (() => void) | undefined;
       try {
-        const { owner, dispatchGatewayMethod } = await ownerFor(invocation, '');
+        const request = requestOwner(invocation, '');
         const send = object(params.send);
         runId = text(send.idempotencyKey, 256);
         if (
           !runId ||
-          send.sessionKey !== owner.sessionKey ||
-          send.sessionId !== owner.sessionId ||
+          send.sessionKey !== request.sessionKey ||
+          send.sessionId !== request.sessionId ||
           !Array.isArray(params.canvases)
         )
           throw new Error('Invalid prepared send');
@@ -438,9 +464,16 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
             throw new Error('Invalid prepared canvas');
           return entry as unknown as PreparedDiagramCanvas;
         });
+        const assertRequestCurrent = () => {
+          signal?.throwIfAborted();
+          request.assertCurrent();
+        };
+        assertRequestCurrent();
+        const { owner, dispatchGatewayMethod, release } = await prepareOwner(request, assertRequestCurrent);
+        releaseOwner = release;
         signal?.throwIfAborted();
-        state.canvases.freeze(owner, runId, prepared);
-        owner.assertCurrent();
+        state.canvases.freeze(owner, runId, prepared, release);
+        releaseOwner = undefined;
         issued = true;
         const result = await dispatchGatewayMethod('chat.send', send);
         if (!result.ok || object(result.payload).runId !== runId) {
@@ -454,6 +487,8 @@ export function registerDiagramEditing(api: OpenClawPluginApi) {
         respond(false, undefined, issued ? unavailable : {
           ...unavailable, details: { code: DRAWIO_SEND_NOT_ISSUED },
         });
+      } finally {
+        releaseOwner?.();
       }
     },
     { scope: 'operator.admin' },

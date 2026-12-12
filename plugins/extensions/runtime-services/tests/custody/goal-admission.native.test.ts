@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync,readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -13,7 +13,7 @@ import { registerSessionPolicyOwner } from '../../session-policy-owner';
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({}));
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({}));
 vi.mock('openclaw/plugin-sdk/routing', () => ({ parseAgentSessionKey: vi.fn() }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: vi.fn() }));
+vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: vi.fn() }));
 
 // Opt-in published-function conformance. No Gateway, model or user storage is opened.
 const runtimeRoot = process.env.OPENCLAW_NATIVE_PACKAGE_ROOT;

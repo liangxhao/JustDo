@@ -138,19 +138,18 @@ export function retainRunToolProgress(
   receiptsByOwner.set(owner, store);
 }
 
-export function readRetiredRunToolProgress(
+export function findRetiredRunToolProgress(
   owner: object,
   identity: RunToolProgressIdentity,
   isSourceCurrent: (source: RunToolProgressSource, standaloneAgent?: string) => boolean,
-  readCurrentRevision: () => string | null | undefined,
-): RetiredRunToolProgress | undefined {
+): Pick<TimedToolReceipt, 'revision' | 'view'> | undefined {
   const receipt = receiptsByOwner.get(owner)?.get(receiptKey(identity));
   if (!receipt || receipt.expiresAt <= Date.now()) return undefined;
   if (!receipt.source.active || receipt.source.signal?.aborted || !isSourceCurrent(receipt.source, receipt.standaloneAgent)) {
     forgetRetiredRunToolProgress(owner, identity);
     return undefined;
   }
-  return receipt.revision === readCurrentRevision() ? receipt.view : undefined;
+  return receipt;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

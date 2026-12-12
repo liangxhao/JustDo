@@ -1,16 +1,16 @@
-import { discussionChannel } from '../../discussion/discussion-channel';
-import agentTeamPlugin from '../..';
+import { withAppNative } from '@app-plugin/sdk/native';
 // Loaded only by the isolated Gateway probe, never by the application manifest.
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
-import { withAppNative } from '@app-plugin/sdk/native';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
-import { executeGroupDiscussion } from '../../discussion/discussion-execution';
+import agentTeamPlugin from '../..';
 import {
   teamDiscussionSessionKey,
   TeamDiscussionState,
 } from '../../contracts/teamDiscussion';
+import { discussionChannel } from '../../discussion/discussion-channel';
+import { executeGroupDiscussion } from '../../discussion/discussion-execution';
 
 const plugin = {
   kind: 'bundled-channel-entry' as const,
@@ -57,8 +57,8 @@ const plugin = {
     );
     api.registerGatewayMethod(
       'teamProbe.sessionPolicy',
-      ({ params, respond }) => {
-        const entry = getSessionEntry({
+      async ({ params, respond }) => {
+        const entry = await getSessionEntryAsync({
           sessionKey: String(params.key),
           readConsistency: 'latest',
         }) as
@@ -93,8 +93,8 @@ const plugin = {
         try {
           const roomId = 'fixture';
           const agentIds = ['alice', 'bob'];
-          const members = agentIds.map(agentId => {
-            const entry = getSessionEntry({
+          const members = await Promise.all(agentIds.map(async agentId => {
+            const entry = await getSessionEntryAsync({
               agentId,
               sessionKey: teamDiscussionSessionKey(roomId, agentId),
             });
@@ -113,7 +113,7 @@ const plugin = {
               sessionRoot: entry.sessionRoot,
               permissionMode: entry.permissionMode,
             };
-          });
+          }));
           const executions: unknown[] = [];
           const references: unknown[] = [];
           const outcomes: Array<{ agentId: string; outcome: string }> = [];

@@ -12,7 +12,7 @@ import { createCustodyClientFixture, createNativeLifecycleFixture } from './fixt
 import { prepareTeamPluginData } from './fixtures/pluginData';
 
 const native = vi.hoisted(() => ({ entries: new Map<string, any>(), delivery: undefined as any,
-  execute: vi.fn(), patch: vi.fn(), owner: { bind: vi.fn(), isCurrent: vi.fn(), reserve: vi.fn(), inspect: vi.fn(), enroll: vi.fn() } }));
+  execute: vi.fn(), patch: vi.fn(), capture: vi.fn(), owner: { bind: vi.fn(), isCurrent: vi.fn(), reserve: vi.fn(), inspect: vi.fn(), enroll: vi.fn() } }));
 const custody = createCustodyClientFixture();
 vi.mock('@runtime-services/sdk/custody-client', () => ({ createCustodyClient: () => custody }));
 vi.mock('@runtime-services/sdk/session-policy-owner-client', () => ({ createSessionPolicyOwnerClient: () => native.owner }));
@@ -20,14 +20,24 @@ vi.mock('../../discussion/discussion-execution', () => ({ executeGroupDiscussion
 vi.mock('../../discussion/discussion-summary', () => ({ registerDiscussionSummary: vi.fn() }));
 vi.mock('../../discussion/discussion-channel', () => ({ discussionChannel: {}, bindDiscussionTransport: () => () => {} }));
 vi.mock('openclaw/plugin-sdk/channel-inbound', () => ({ getGroupThreadDeliverySession: () => native.delivery }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () => {
+  const binding = (await import('./fixtures/sessionBinding')).sessionBindingFixture(input => native.entries.get(input.sessionKey));
+  return {
+    ...binding,
+    captureSessionEntryCurrentCheckAsync(input: { sessionKey: string }) {
+      native.capture(input.sessionKey);
+      return binding.captureSessionEntryCurrentCheckAsync(input);
+    },
+  };
+});
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: (input: any) => native.entries.get(input.sessionKey),
-  patchSessionEntry: async (input: any) => {
+  getSessionEntryAsync: (input: any) => native.entries.get(input.sessionKey),
+  prepareSessionEntryPatch: async (input: any) => {
     native.patch(input);
-    input.assertCommitAllowed();
+    input.authority.source();
     const entry = native.entries.get(input.sessionKey);
-    const patch = await input.update(entry);
-    input.assertCommitAllowed();
+    const patch = await input.prepare(entry);
+    input.authority.source();
     native.entries.set(input.sessionKey, { ...entry, ...patch });
   },
 }));
@@ -39,7 +49,7 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 beforeEach(() => {
   custody.reset(); native.entries.clear(); native.delivery = undefined;
-  native.execute.mockReset(); native.patch.mockReset();
+  native.execute.mockReset(); native.patch.mockReset(); native.capture.mockClear();
   for (const method of Object.values(native.owner)) method.mockReset();
 });
 
@@ -474,7 +484,13 @@ it('does not repair missing Required ownership for an existing subject', async (
 it('joins prompt ingress captured before native start with that exact execution and live participant', async () => {
   const f = await fixture();
   expect(f.hooks.has('before_agent_run')).toBe(false);
-  await f.prepare(); await f.start();
+  await f.prepare();
+  native.capture.mockClear();
+  await f.start();
+  expect(native.capture.mock.calls.map(([key]) => key)).toEqual([
+    f.source.sessionKey, f.identity.sessionKey, teamDiscussionSessionKey('room', 'bob'),
+  ]);
+  custody.writeExecutionReceipt.mockClear();
   const resolutions = f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve').length;
   await f.options.beforeParticipant('alice');
   expect(f.gateway.mock.calls.filter(([method]) => method === 'acpx.agentRuntimes.resolve')).toHaveLength(resolutions);
@@ -484,8 +500,11 @@ it('joins prompt ingress captured before native start with that exact execution 
   expect(before.executions).toEqual([]);
   f.options.onExecution({ ...f.identity, agentId: 'alice', discussionId: 'batch', outcome: 'running' });
   expect(await f.evaluate()).toBeUndefined();
+  f.options.onReference({ agentId: 'alice', sessionId: f.identity.sessionId, entryId: 'public-output' });
   f.options.onOutcome('alice', 'completed', f.identity.runId);
+  expect(custody.writeExecutionReceipt).toHaveBeenCalledOnce();
   expect(await f.evaluate()).toMatchObject({ allow: false });
+  expect(f.options.signal.aborted).toBe(false);
   await f.finish();
 });
 

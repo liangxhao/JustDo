@@ -1,10 +1,9 @@
 import probePaths from '../probe-paths.cjs';
-const { hostRoot, pluginRoot, hostRequire } = probePaths;
+const { hostRoot, hostRequire } = probePaths;
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
 import {
   cpSync,
   copyFileSync,
@@ -18,8 +17,6 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-const require = hostRequire;
 
 // Native peer -> organizer execution with synthetic content and a loopback model.
 // Never opens the user's state, calls a paid provider, or replays a real request.
@@ -87,7 +84,7 @@ writeFileSync(
 writeFileSync(
   path.join(plugin, 'index.mjs'),
   `
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 import { createSessionVisibilityChecker } from 'openclaw/plugin-sdk/session-visibility';
 export default { id: 'peer-return-probe', name: 'Peer return fixture', register(api) {
   let remove;
@@ -95,7 +92,7 @@ export default { id: 'peer-return-probe', name: 'Peer return fixture', register(
   api.registerService({ id: 'peer-return-probe', start() {
     remove = createSessionVisibilityChecker.registerScopedAccessProvider(request => {
       if (request.action !== 'send' || request.requesterSessionKey !== 'agent:writer:peer-return-probe' || request.targetSessionKey !== 'agent:main:peer-return-probe') return;
-      const entry = getSessionEntry({ agentId: 'main', sessionKey: request.targetSessionKey, readConsistency: 'latest' });
+      const entry = await getSessionEntryAsync({ agentId: 'main', sessionKey: request.targetSessionKey, readConsistency: 'latest' });
       if (entry?.sessionId) stats.grants++;
       return entry?.sessionId ? { expectedSessionId: entry.sessionId } : undefined;
     });

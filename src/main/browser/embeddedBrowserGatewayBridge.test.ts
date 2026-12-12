@@ -10,13 +10,17 @@ import {
   EMBEDDED_BROWSER_STOPPED_EVENT,
 } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
 import embeddedBrowserPlugin from '../../../plugins/extensions/embedded-browser/index';
+import { prepareTestSessionEntry } from '../../../tests/plugins/host/prepareTestSessionEntry';
 import type { ScheduledTask } from '../../shared/scheduledTask/types';
 import { mapGatewayJob } from '../scheduler/cronJobService';
 import { EmbeddedBrowserGatewayBridge } from './embeddedBrowserGatewayBridge';
 
 const nativeSdk = vi.hoisted(() => ({ getSessionEntry: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: nativeSdk.getSessionEntry,
+  getSessionEntryAsync: async () => nativeSdk.getSessionEntry(),
+}));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => prepareTestSessionEntry(nativeSdk.getSessionEntry),
 }));
 vi.mock('openclaw/plugin-sdk/media-store', () => ({ saveMediaBuffer: vi.fn() }));
 
@@ -1940,7 +1944,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   const stops: Array<() => void> = [];
   afterEach(() => stops.splice(0).forEach(stop => stop()));
 
-  const createBoundary = () => {
+  const createBoundary = async () => {
     const { options, bridge } = setup();
     const run = { ...userRun, runId: `boundary-run-${++sequence}` };
     nativeSdk.getSessionEntry.mockReturnValue({
@@ -2008,7 +2012,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
           toolAuthority: { allows: () => true, assertActive() {} },
         },
       );
-    prompt();
+    await prompt();
     const tool = factory.create({ ...run, assertInvocationCurrent() {} });
     const prepare = (toolCallId: string, signal?: AbortSignal) =>
       hooks.get('before_tool_call')!(
@@ -2046,7 +2050,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   ] as const)(
     'revokes a returned %s effect on native %s abort before any terminal',
     async (action, source) => {
-      const f = createBoundary();
+      const f = await createBoundary();
       const controller = new AbortController();
       f.prepare('armed', source === 'hook' ? controller.signal : undefined);
       const result = await f.tool.execute(
@@ -2081,7 +2085,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   );
 
   it('retains every concurrent call source after all responses return', async () => {
-    const f = createBoundary();
+    const f = await createBoundary();
     const first = new AbortController();
     const second = new AbortController();
     f.prepare('first', first.signal);
@@ -2113,7 +2117,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   });
 
   it('renews the plugin and Main admission only after a fresh authorized prompt while old armed effects stay retired', async () => {
-    const f = createBoundary();
+    const f = await createBoundary();
     const retiredSource = new AbortController();
     f.prepare('before-retry', retiredSource.signal);
     await f.tool.execute('before-retry', { action: 'dialog', accept: true, headless: true });
@@ -2124,7 +2128,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
     expect(retiredSignal.aborted).toBe(true);
     expect(() => f.effects[0]()).toThrow();
 
-    f.prompt();
+    await f.prompt();
     const currentSource = new AbortController();
     expect(f.prepare('after-retry', currentSource.signal)).toBeUndefined();
     const result = await f.tool.execute('after-retry', { action: 'status', headless: true });
@@ -2150,7 +2154,7 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   it.each([false, true])(
     'uses the exact native terminal after generation disposal to discard pages: %s',
     async aborted => {
-      const f = createBoundary();
+      const f = await createBoundary();
       const source = new AbortController();
       f.prepare('armed', source.signal);
       await f.tool.execute('armed', { action: 'dialog', accept: true, headless: true });
@@ -2170,11 +2174,11 @@ describe('plugin to Main cancellation after an armed browser result', () => {
   );
 
   it('does not let an old native source or retired service revoke a replacement registry', async () => {
-    const first = createBoundary();
+    const first = await createBoundary();
     const oldSource = new AbortController();
     first.prepare('old', oldSource.signal);
     await first.tool.execute('old', { action: 'dialog', accept: true, headless: true });
-    const second = createBoundary();
+    const second = await createBoundary();
     second.prepare('current');
     await second.tool.execute('current', { action: 'dialog', accept: true, headless: true });
     first.service.stop();

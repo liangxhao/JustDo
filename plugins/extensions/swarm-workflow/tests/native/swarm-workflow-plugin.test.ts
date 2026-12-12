@@ -85,6 +85,8 @@ async function fixture(options: { autoStart?: boolean; deferCapabilities?: boole
         ? {
             getSessionEntry: ({ sessionKey }: any) =>
               sessionKey === parentKey ? parent : undefined,
+            getSessionEntryAsync: async ({ sessionKey }: any) =>
+              sessionKey === parentKey ? parent : undefined,
           }
         : name === 'openclaw/plugin-sdk/gateway-method-runtime'
           ? { dispatchGatewayMethod: nativeDispatch }
@@ -1045,7 +1047,7 @@ it('does not reuse an older request when preparation history contains a newer us
   f.messages.push({ role: 'user', content: 'Cancel that request', idempotencyKey: 'new:user' });
   for (let index = 0; index < 25; index++)
     f.messages.push({ role: 'toolResult', content: `Preparation ${index}` });
-  const result = f.hooks.get('before_tool_call')(
+  const result = await f.hooks.get('before_tool_call')(
     { toolName: 'swarm_workflow_start', params: { goal: 'Inspect', mode: 'auto' } },
     context,
   );
@@ -1059,7 +1061,7 @@ it('does not reuse an older request when preparation history contains a newer us
     ((await f.request('swarmWorkflow.list', { parentKeys: [f.parentKey] })) as any).flows,
   ).toEqual([]);
 });
-it.each(['restart', 'identity', 'project', 'permissions', 'policy'])(
+it.each(['restart', 'identity', 'revision', 'project', 'permissions', 'policy'])(
   'rejects %s during source history lookup before issuing a native flow admission',
   async change => {
     vi.useFakeTimers();
@@ -1081,6 +1083,7 @@ it.each(['restart', 'identity', 'project', 'permissions', 'policy'])(
             logger: { error: vi.fn() },
           });
         } else if (change === 'identity') f.parent.sessionId = 'changed';
+        else if (change === 'revision') Object.assign(f.parent, { lifecycleRevision: 'successor' });
         else if (change === 'project') f.parent.sessionRoot = path.join(f.root, 'changed');
         else if (change === 'permissions') f.parent.permissionMode = 'read-only';
         else Object.assign(f.parent, { toolOverrides: { disabled: ['exec'] } });
@@ -1111,7 +1114,7 @@ it.each(['expired', 'project', 'permissions', 'policy', 'mode', 'request'])(
     if (change === 'mode') params.mode = 'review';
     if (change === 'request') params.sourceRequestId = 'other:user';
     expect(
-      f.hooks.get('before_tool_call')({ toolName: 'swarm_workflow_start', params }, context),
+      await f.hooks.get('before_tool_call')({ toolName: 'swarm_workflow_start', params }, context),
     ).toMatchObject({ block: true });
     if (change !== 'request')
       await expect(f.tool.execute('late-launch', params)).rejects.toThrow('before flow creation');
@@ -1428,7 +1431,7 @@ it('permits native preparation and Code Mode targets without substituting the se
   expect(before({ toolName: 'write' }, context)).toBeUndefined();
   expect(before({ toolName: 'sessions_spawn' }, context)).toBeUndefined();
   expect(
-    before(
+    await before(
       { toolName: 'swarm_workflow_start', params: { goal: 'Inspect', mode: 'auto' } },
       context,
     ),

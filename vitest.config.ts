@@ -41,6 +41,9 @@ export default defineConfig({
         if (source === 'openclaw/plugin-sdk/session-store-runtime') {
           return path.resolve(__dirname, 'tests/plugins/host/nativeSessionStore.ts');
         }
+        if (source === 'openclaw/plugin-sdk/session-binding-runtime') {
+          return path.resolve(__dirname, 'tests/plugins/host/nativeSessionBinding.ts');
+        }
         if (
           source === '@app-plugin/sdk/browser-runtime' ||
           /\/plugins\/sdk\/app-plugin-sdk\/browser-runtime(?:\.ts)?$/.test(

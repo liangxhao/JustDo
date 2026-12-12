@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: () => ({
-    sessionId: 'native-session-1',
-    lifecycleRevision: 'revision-1',
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => ({
+    entry: { sessionId: 'native-session-1', lifecycleRevision: 'revision-1' },
+    source() {},
+    release() {},
   }),
 }));
 
@@ -145,6 +146,7 @@ describe('AskUserQuestion tool timeout', () => {
         ...(timeoutEnabled === undefined ? {} : { timeoutEnabled }),
       });
       void execution.then(completed);
+      await vi.advanceTimersByTimeAsync(0);
       const request = list()[0];
       expect(request.waitPolicy).toEqual({
         mode: 'timeout',
@@ -180,6 +182,7 @@ describe('AskUserQuestion tool timeout', () => {
       );
 
       const next = tool.execute('call-next', { questions: [question] });
+      await vi.advanceTimersByTimeAsync(0);
       expect(list()).toHaveLength(1);
       service.stop();
       await next;
@@ -192,6 +195,7 @@ describe('AskUserQuestion tool timeout', () => {
     const execution = tool.execute('call-defaults', {
       questions: [{ ...question, defaultOptionIds: ['markdown'] }],
     });
+    await vi.advanceTimersByTimeAsync(0);
     const request = list()[0];
 
     await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -243,6 +247,7 @@ describe('AskUserQuestion tool timeout', () => {
         },
       ],
     });
+    await vi.advanceTimersByTimeAsync(0);
     expect(list()[0].waitPolicy).toMatchObject({ onTimeout: 'model-decides' });
 
     await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -287,6 +292,7 @@ describe('AskUserQuestion tool timeout', () => {
     const { tool, emit, list } = createHarness();
     const controller = new AbortController();
     const execution = tool.execute('call-abort', { questions: [question] }, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
     controller.abort();
 
     await expect(execution).resolves.toMatchObject({
@@ -307,6 +313,7 @@ describe('AskUserQuestion tool timeout', () => {
     const execution = tool.execute('call-human-answer', {
       questions: [question],
     });
+    await vi.waitFor(() => expect(list()).toHaveLength(1));
     resolve(list()[0].requestId, 'submit', {
       report_format: { selected: ['html'] },
     });
@@ -336,6 +343,7 @@ describe('AskUserQuestion tool timeout', () => {
     const execution = tool.execute('call-configured', {
       questions: [question],
     });
+    await vi.advanceTimersByTimeAsync(0);
     expect(list()[0]).toMatchObject({
       waitPolicy: { mode: 'timeout', timeoutMinutes: 2 },
       expiresAt: Date.now() + 2 * 60_000,

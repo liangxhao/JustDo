@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 
 import { registerManagedAgentHarnesses } from './agent-runtime-registration.js';
 import { runManagedAcpHarnessAttempt } from './harness/managed-harness-attempt.js';
-import { readRetiredRunToolProgress } from './run-tool-progress.js';
+import { findRetiredRunToolProgress, type RunToolProgressRequest } from './run-tool-progress.js';
 
 vi.mock('openclaw/plugin-sdk/agent-harness-runtime', () => ({
   AgentHarnessPreflightError: Error,
@@ -74,9 +74,10 @@ it('describes the first submitted tool call from a separate ACPX registration on
   const finishReplacement = Promise.withResolvers<void>();
   let replacement: ReturnType<AgentHarnessV2['runAttempt']> | undefined;
   let originalGeneration: string | undefined;
-  const readRevision = vi.fn(() => 'revision');
-  const readRetired = (owner: object) => readRetiredRunToolProgress(owner, identity,
-    source => Boolean(source.runtimeId && gateway.registry.isProgressEnabled(source.runtimeId)), () => 'revision');
+  const readProgress = (request: RunToolProgressRequest) =>
+    Array.from(gateway.registry.findRunToolProgress(request), run => run.toolProgress.snapshot(run));
+  const readRetired = (owner: object) => findRetiredRunToolProgress(owner, identity,
+    source => Boolean(source.runtimeId && gateway.registry.isProgressEnabled(source.runtimeId)))?.view;
 
   vi.mocked(runManagedAcpHarnessAttempt).mockImplementationOnce(async ({ onSubmissionStarted, toolProgress }) => {
     expect(gateway.registry.describeRun(identity).verifiedUseCases ?? []).not.toContain('discussion');
@@ -85,13 +86,12 @@ it('describes the first submitted tool call from a separate ACPX registration on
       kind: 'read' as const, status: 'in_progress', title: 'Read project instructions',
       rawInput: { path: 'project/AGENTS.md' } };
     toolProgress?.observe(update);
-    expect(gateway.registry.readRunToolProgress({ sessionKey: identity.sessionKey, sessionId: identity.sessionId }, readRevision))
+    expect(readProgress({ sessionKey: identity.sessionKey, sessionId: identity.sessionId }))
       .toEqual([{ sessionKey: identity.sessionKey, sessionId: identity.sessionId, runId: identity.runId,
         tools: [{ id: 1, kind: 'read', status: 'in_progress', title: 'Read project instructions',
           target: 'project/AGENTS.md', toolCallId: expect.stringMatching(/^acp-tool:/u),
           input: '{"path":"project/AGENTS.md"}', inputRevision: 1 }] }]);
-    expect(gateway.registry.readRunToolProgress({ ...identity, sessionId: 'other' }, readRevision)).toEqual([]);
-    expect(gateway.registry.readRunToolProgress(identity, () => 'stale-revision')).toEqual([]);
+    expect(readProgress({ ...identity, sessionId: 'other' })).toEqual([]);
     const submitting = executor.registry.describeRun(identity);
     expect(submitting).toMatchObject({ active: true, proven: true, lifecycleRevision: 'revision',
       modelRef: 'acp-claude/sonnet', verifiedUseCases: ['conversation', 'collaboration', 'discussion'] });
@@ -103,20 +103,20 @@ it('describes the first submitted tool call from a separate ACPX registration on
     const successorBackend = {};
     activeBackend = successorBackend;
     expect(gateway.registry.describeRun(identity)).toMatchObject({ active: false, proven: false });
-    expect(gateway.registry.readRunToolProgress(identity, readRevision)).toEqual([]);
+    expect(readProgress(identity)).toEqual([]);
     expect(previousBackend.registry.describeRun(identity)).toMatchObject({ active: false, proven: false });
     activeBackend = backend;
     enabled = false;
-    expect(gateway.registry.readRunToolProgress(identity, readRevision)).toEqual([]);
+    expect(readProgress(identity)).toEqual([]);
     enabled = true;
-    expect(gateway.registry.readRunToolProgress(identity, readRevision)).toHaveLength(1);
+    expect(readProgress(identity)).toHaveLength(1);
 
     toolProgress?.observe({ ...update, status: 'completed' });
     enabled = false;
     expect(gateway.registry.describeRun(identity)).toMatchObject({ active: false, proven: false });
     enabled = true;
     expect(gateway.registry.describeRun(identity)).toMatchObject({ active: false, proven: false });
-    expect(gateway.registry.readRunToolProgress(identity, readRevision)).toEqual([]);
+    expect(readProgress(identity)).toEqual([]);
     expect(toolProgress?.isCurrent()).toBe(false);
 
     activeBackend = successorBackend;
@@ -146,8 +146,7 @@ it('describes the first submitted tool call from a separate ACPX registration on
     await replacement;
   }
   expect(gateway.registry.describeRun(identity)).toMatchObject({ active: false, proven: false });
-  expect(gateway.registry.readRunToolProgress(identity, readRevision)).toEqual([]);
-  expect(readRevision).toHaveBeenCalledTimes(2);
+  expect(readProgress(identity)).toEqual([]);
   expect(readRetired(activeBackend)).toEqual({ sessionKey: identity.sessionKey, sessionId: identity.sessionId,
     runId: identity.runId, tools: [{ id: 1, kind: 'read', status: 'completed',
       title: 'Read confirmed tool', target: 'project/AGENTS.md',

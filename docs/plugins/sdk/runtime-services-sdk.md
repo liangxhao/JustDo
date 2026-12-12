@@ -13,11 +13,24 @@ and workflow rules belong to their consumers.
 admission must originate from the real native tool context and be revalidated
 before effects. Generic custody stores opaque input only in hidden, non-executable
 native sessions; its own ledger contains identities, hashes and lifecycle metadata.
+Await `custody-client.writeExecutionReceipt(...)` before issuing any effect that
+depends on the receipt. Runtime Services verifies the exact native subject
+incarnations before persisting the update under the same live writer lease.
+Metadata writers and the Runtime Services provider must use the same custody
+bridge version. Version 2 requires an awaited write and rejects version 1 clients
+before they can write. The provider serializes writes for one execution receipt
+and tracks exact announced runs during native validation. An in-flight terminal
+can settle that run only after its receipt is stored and the native incarnation
+is verified again. Existing ledger files remain readable.
 Business receipt stores are not part of this SDK.
 
 The native capability client binds to an authenticated Runtime Services instance.
 The capability protocol is version 2 and exposes only generic execution-lane
-occupancy. Missing or retired capabilities fail closed. Read tokens do not grant
+occupancy. The synchronous tool-factory projection reports clear only for an
+empty or released lane. A lane with an unreleased receipt remains occupied;
+the authenticated owner inspection awaits the native identity check before
+reporting an exact held receipt. Missing or retired capabilities fail closed.
+Read tokens do not grant
 write access. Writers separately prove their actual native registration through a
 single-use challenge on the original Gateway; leases retire with that registration
 and cannot cross provider scopes. Managed operations retain the original calling
@@ -91,10 +104,12 @@ and owner reference; retirement writes a separate permanent marker. Neither a
 same-ID native recovery nor a Gateway restart can recapture that old run under a
 fresh owner's generation. Missing captures, corrupt or disappearing run metadata,
 terminal runs and the bounded in-memory run registry fail closed. The current
-registry retains at most 4,096 run identities, including retired runs, per
-Required registration. At capacity, new managed runs receive a tool denial with
-a capacity reason until the Gateway restarts. Persistent captures and tombstones
-are looked up by exact run hash without directory scans and are not evicted to admit work.
+registry retains at most 4,096 active or unresolved run observations per Required
+registration. A durably retired run releases its observation and owner lease.
+The registration retains only its exact deny-only digest in case both files
+disappear. Persistent captures and tombstones survive restarts and are looked up
+by exact run hash without directory scans. At capacity, a new managed run is
+denied until a durable retirement frees a slot or the Gateway restarts.
 Persisted subjects still require fresh owner reconciliation after that restart.
 The fence does not interpret source policies, transcripts, tasks or any optional
 plugin's data.
@@ -109,8 +124,8 @@ The authenticated backend may call `runtimeServices.sessionPolicyOwner` with
 owner token or provider scope. This read-only readiness barrier waits only for an
 already persisted, exact retired subject. Actual successful enrollment publishes
 the notification after durable persistence and live-owner registration. The
-service then rechecks the subject, owner and calling authority before returning
-an active snapshot. Active subjects return immediately; unmanaged, unknown or
+service then checks the native subject once and revalidates the owner and caller
+before returning an active snapshot. Active subjects return immediately; unmanaged, unknown or
 identity-mismatched subjects fail immediately. No polling, source writes, input
 dispatch or replay occurs. Requests are cancelled by disconnect or service
 retirement, have a ten-second deadline and share a 256-waiter capacity limit.

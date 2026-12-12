@@ -7,7 +7,7 @@ import {
 import { createOwnerClient } from './owner-client.js';
 import type { OwnerNativeApi } from './owner-contract.js';
 
-export const CUSTODY_PROVIDER_KEY = 'runtime-services.custody-provider.v1';
+export const CUSTODY_PROVIDER_KEY = 'runtime-services.custody-provider.v2';
 export const custodyResourceId = (ownerId: string, scopeId: string): string =>
   createHash('sha256').update(JSON.stringify([ownerId, scopeId])).digest('hex');
 
@@ -43,7 +43,7 @@ function createCustodyClientInternal(api: OwnerNativeApi) {
     append: (input: CustodyAppend) => request<CustodyReceipt>(CUSTODY_RPC.append, input),
     read: (input: CustodyRead) => request<{ identity: CustodyIdentity; payload: string; entryId: string }>(CUSTODY_RPC.read, input),
     inspect: (input: CustodyRead) => request<CustodyReceipt>(CUSTODY_RPC.inspect, input),
-    writeExecutionReceipt(input: ExecutionReceiptUpdate) {
+    async writeExecutionReceipt(input: ExecutionReceiptUpdate) {
       const captured = lease();
       const providers: unknown = Reflect.get(globalThis, Symbol.for(CUSTODY_PROVIDER_KEY));
       if (!(providers instanceof Map)) throw new Error('Custody metadata provider is unavailable.');
@@ -52,7 +52,7 @@ function createCustodyClientInternal(api: OwnerNativeApi) {
       // This is a metadata write, never execution through a different plugin's executor.
       const run = api.lifecycle.runInBackgroundContext;
       if (!run) throw new Error('Custody requires a bound native background context.');
-      run(() => provider.writeExecutionReceipt(captured.token, input));
+      await run(() => provider.writeExecutionReceipt(captured.token, input));
       captured.assertCurrent();
     },
   });

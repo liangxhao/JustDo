@@ -49,11 +49,20 @@ export function connectCurrentDiagram(host: CanvasHost) {
   let preparationEpoch = 0;
   let disposed = false;
   let polling = false;
+  let notifiedWhilePolling = false;
+  let preparedRunActive = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
   const current = () => !disposed && host.current();
   const canPrepare = () => current() && host.canPrepare();
+  const stopFallback = () => {
+    clearInterval(timer);
+    timer = undefined;
+  };
   const retire = () => {
     epoch++;
     preparationEpoch++;
+    notifiedWhilePolling = false;
+    stopFallback();
     retireOnPrepare = true;
     if (token) retiredToken = token;
     token = '';
@@ -95,10 +104,15 @@ export function connectCurrentDiagram(host: CanvasHost) {
     token = prepared.token;
     retiredToken = '';
     retireOnPrepare = false;
+    startFallback();
     return { token, viewId: host.viewId(), priority: host.priority() };
   });
   const poll = async () => {
-    if (!token || !current() || polling) return;
+    if (!token || !current()) {
+      stopFallback();
+      return;
+    }
+    if (polling) return;
     const revision = epoch;
     const activeToken = token;
     const unchanged = () => current() && revision === epoch && token === activeToken;
@@ -131,25 +145,30 @@ export function connectCurrentDiagram(host: CanvasHost) {
       /* An unconfirmed dispatch remains unknown; never apply it again. */
     } finally {
       polling = false;
+      if (notifiedWhilePolling) {
+        notifiedWhilePolling = false;
+        void poll();
+      }
     }
   };
   const unsubscribe = host.subscribe(event => {
-    if (event.event === DRAWIO_CANVAS_EVENT) void poll();
+    if (event.event !== DRAWIO_CANVAS_EVENT) return;
+    if (polling) notifiedWhilePolling = true;
+    else void poll();
   });
   // Recover missed notifications only while a prepared run owns this canvas.
   // The view retains the original run across navigation until its exact terminal.
-  let timer: ReturnType<typeof setInterval> | undefined;
+  const startFallback = () => {
+    if (preparedRunActive && token && current()) timer ??= setInterval(() => void poll(), 3000);
+  };
   const stopRunActivity = host.onPreparedRunActivity?.(active => {
-    if (active) {
-      timer ??= setInterval(() => void poll(), 3000);
-    } else {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    preparedRunActive = active;
+    if (active) startFallback();
+    else stopFallback();
   });
   return () => {
     disposed = true;
-    clearInterval(timer);
+    stopFallback();
     stopRunActivity?.();
     unsubscribe();
     unregister();

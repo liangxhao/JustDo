@@ -21,7 +21,7 @@ import {
   runAgentHarnessToolInvocation,
 } from 'openclaw/plugin-sdk/agent-harness-tool-runtime';
 import { resolveSessionAgentId } from 'openclaw/plugin-sdk/agent-scope-runtime';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
 
 import { startRunToolBridge } from './run-tool-bridge.js';
 import { createRunToolGrant } from './run-tool-grant.js';
@@ -41,44 +41,43 @@ export async function prepareHostToolBridge(
   const createTools = input.hostCapabilities.createToolSurfaceAsync;
   if (!createTools || !input.agentId || !input.sessionKey || !input.runId)
     throw new Error('The native host cannot prepare exact run tools.');
-  const read = () =>
-    getSessionEntry({
-      agentId: input.agentId!,
-      sessionKey: input.sessionKey!,
-      readConsistency: 'latest',
-    });
-  const entry = read();
+  const controller = new AbortController();
+  const signal = input.abortSignal
+    ? AbortSignal.any([input.abortSignal, controller.signal])
+    : controller.signal;
+  const assertActive = () => {
+    assertRuntimePolicy();
+    input.hostCapabilities.assertActive();
+    signal.throwIfAborted();
+  };
+  assertActive();
+  const invalidPolicy = 'This ACP harness currently requires the exact full local session policy.';
+  if (input.permissionMode !== 'full' || input.sandbox?.enabled || input.requireWorkspaceOnly)
+    throw new Error(invalidPolicy);
+  const prepared = await captureSessionEntryCurrentCheckAsync({
+    agentId: input.agentId,
+    sessionKey: input.sessionKey,
+    fields: ['permissionMode', 'sessionRoot'],
+  });
+  const { entry } = prepared;
   if (
     !entry ||
     entry.sessionId !== input.sessionId ||
     !(entry.lifecycleRevision === null || typeof entry.lifecycleRevision === 'string') ||
     entry.permissionMode !== 'full' ||
-    input.permissionMode !== 'full' ||
-    entry.sessionRoot !== input.workspaceDir ||
-    input.sandbox?.enabled ||
-    input.requireWorkspaceOnly
+    entry.sessionRoot !== input.workspaceDir
   ) {
-    throw new Error('This ACP harness currently requires the exact full local session policy.');
+    prepared.release();
+    throw new Error(invalidPolicy);
   }
   const revision = entry.lifecycleRevision;
-  const controller = new AbortController();
-  const signal = input.abortSignal
-    ? AbortSignal.any([input.abortSignal, controller.signal])
-    : controller.signal;
   const assertCurrent = () => {
-    assertRuntimePolicy();
-    input.hostCapabilities.assertActive();
-    signal.throwIfAborted();
-    const current = read();
-    if (
-      !current ||
-      current.sessionId !== input.sessionId ||
-      current.lifecycleRevision !== revision ||
-      current.permissionMode !== 'full' ||
-      current.sessionRoot !== input.workspaceDir
-    ) {
+    assertActive();
+    try {
+      prepared.source();
+    } catch (cause) {
       controller.abort();
-      throw new Error('The admitted harness session policy changed.');
+      throw new Error('The admitted harness session policy changed.', { cause });
     }
   };
   const cleanups: Array<() => Promise<void>> = [];
@@ -93,6 +92,7 @@ export async function prepareHostToolBridge(
         ...(bridge ? [bridge.stop()] : []),
         ...cleanups.map(cleanup => Promise.resolve().then(cleanup)),
       ]);
+      prepared.release();
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
     })());

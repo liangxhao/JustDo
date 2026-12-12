@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import type { OwnerProvider, VerifiedOwner } from '../sdk/owner-contract';
 import {
@@ -51,7 +51,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
   const reservations = new SessionPolicyReservationStore(stateDir);
   const runStore = new SessionPolicyRunStore(stateDir);
   const leases = new Map<string, VerifiedOwner>();
-  const readiness = new Map<string, Set<() => void>>();
+  const readiness = new Map<string, Set<(publication?: SessionPolicyOwnerReceipt) => void>>();
   let readyWaiters = 0;
   let retired = false;
   const readReservation = (sessionKey: string) => {
@@ -89,19 +89,9 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
       run.unsubscribeOwner?.();
       run.unsubscribeOwner = undefined;
       run.lease = undefined;
-    } else if (runs.size < SESSION_POLICY_OWNER_RUN_CAPACITY)
-      runs.set(key, {
-        ...identity,
-        version: 1,
-        lifecycleRevision: null,
-        generation: 0,
-        owner: null,
-        retired: true,
-      });
+    }
     try {
-      // Keep permanent disk tombstones past capacity without growing this
-      // registration's bounded run/file observation caches.
-      runStore.retire(identity, runs.has(key));
+      if (runStore.retire(identity)) runs.delete(key);
     } catch {
       /* Missing durable certainty never permits a tool. */
     }
@@ -131,8 +121,8 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
       if (leases.get(owner.registrationId) === owner) leases.delete(owner.registrationId);
     });
   };
-  const nativeExact = (subject: SessionPolicySubject) => {
-    const entry = getSessionEntry({ sessionKey: subject.sessionKey, readConsistency: 'latest' });
+  const nativeExact = async (subject: SessionPolicySubject) => {
+    const entry = await getSessionEntryAsync({ sessionKey: subject.sessionKey, readConsistency: 'latest' });
     return (
       !!entry &&
       entry.archivedAt === undefined &&
@@ -140,11 +130,11 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
       (entry.lifecycleRevision ?? null) === subject.lifecycleRevision
     );
   };
-  const inspect = (subject: SessionPolicySubject): SessionPolicyOwnerSnapshot => {
+  const readSnapshot = (subject: SessionPolicySubject): SessionPolicyOwnerSnapshot => {
     const value = readPolicy(subject.sessionKey);
     if (!value.present) return { state: 'unmanaged', generation: 0 };
     const receipt = value.receipt;
-    if (!receipt || !sameSubject(receipt, subject) || !nativeExact(subject))
+    if (!receipt || !sameSubject(receipt, subject))
       return { state: 'unknown' };
     return {
       state: localOwner(receipt) ? 'active' : 'retired',
@@ -152,8 +142,14 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
       receipt,
     };
   };
-  const notifyReady = (sessionKey: string) => {
-    for (const check of [...(readiness.get(sessionKey) ?? [])]) check();
+  const inspect = async (subject: SessionPolicySubject): Promise<SessionPolicyOwnerSnapshot> => {
+    const before = readSnapshot(subject);
+    if (before.state === 'unknown' || before.state === 'unmanaged') return before;
+    if (!(await nativeExact(subject))) return { state: 'unknown' };
+    return readSnapshot(subject);
+  };
+  const notifyReady = (receipt: SessionPolicyOwnerReceipt) => {
+    for (const check of readiness.get(receipt.sessionKey) ?? []) check(receipt);
   };
   const awaitActive = (
     subject: SessionPolicySubject,
@@ -167,7 +163,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
       const signals = [
         ...new Set([signal, api.lifecycle.signal].filter((value): value is AbortSignal => !!value)),
       ];
-      const callbacks = readiness.get(subject.sessionKey) ?? new Set<() => void>();
+      const callbacks = readiness.get(subject.sessionKey) ?? new Set<(publication?: SessionPolicyOwnerReceipt) => void>();
       const finish = (error?: unknown) => {
         if (settled) return;
         settled = true;
@@ -181,10 +177,15 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
         else resolve();
       };
       const cancel = () => finish(new Error(DENIED));
-      const check = () => {
+      const check = (publication?: SessionPolicyOwnerReceipt) => {
         try {
           assertRequest();
-          const value = inspect(subject);
+          if (publication) {
+            if (sameSubject(publication, subject)) finish();
+            else cancel();
+            return;
+          }
+          const value = readSnapshot(subject);
           if (value.state === 'active') finish();
           else if (value.state !== 'retired') cancel();
         } catch {
@@ -208,6 +209,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
         const params = request.params;
         const assertRequest = () => {
           request.signal?.throwIfAborted();
+          const authority = request.hasCurrentClientAuthority?.();
           const owner =
             params.providerScope === owners.scope && typeof params.ownerToken === 'string'
               ? owners.resolve(params.ownerToken)
@@ -215,8 +217,8 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
           if (
             !live() ||
             request.client?.connect.client.mode !== 'backend' ||
-            request.hasCurrentClientAuthority?.() === false ||
-            (request.hasCurrentClientAuthority?.() !== true && !owner) ||
+            authority === false ||
+            (authority !== true && !owner) ||
             ((params.ownerToken !== undefined || params.providerScope !== undefined) && !owner)
           )
             throw new Error(DENIED);
@@ -231,9 +233,10 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
           if (canonicalAgentSessionKey(sessionKey) !== sessionKey) throw new Error(DENIED);
           const owner = params.providerScope === owners.scope && typeof params.ownerToken === 'string'
             ? owners.resolve(params.ownerToken) : undefined;
-          if (!owner || store.read(sessionKey).present || reservations.read(sessionKey).present ||
-              getSessionEntry({ sessionKey, readConsistency: 'latest' })) throw new Error(DENIED);
+          if (!owner || await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' })) throw new Error(DENIED);
+          assertRequest();
           owner.assertCurrent();
+          if (store.read(sessionKey).present) throw new Error(DENIED);
           const reservation: SessionPolicyOwnerReservation = { version: 1, id: randomUUID(), sessionKey,
             owner: { pluginId: owner.pluginId, registrationId: owner.registrationId, providerScope: owners.scope } };
           reservations.create(reservation);
@@ -274,22 +277,20 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
         )
           throw new Error(DENIED);
         if (params.operation === 'inspect') {
-          let snapshot = inspect(subject);
+          if (params.waitForActive === true && (
+            params.ownerToken !== undefined ||
+            params.providerScope !== undefined
+          )) throw new Error(DENIED);
+          let snapshot = await inspect(subject);
           if (params.waitForActive === true) {
             // Writers inspect immediately while restoring themselves. Only a
             // current backend without an owner token can wait for that work.
-            if (
-              params.ownerToken !== undefined ||
-              params.providerScope !== undefined ||
-              request.hasCurrentClientAuthority?.() !== true
-            )
-              throw new Error(DENIED);
             if (snapshot.state !== 'active' && snapshot.state !== 'retired')
               throw new Error(DENIED);
             if (snapshot.state === 'retired') {
               await awaitActive(subject, assertRequest, request.signal);
               assertRequest();
-              snapshot = inspect(subject);
+              snapshot = await inspect(subject);
               if (snapshot.state !== 'active') throw new Error(DENIED);
             }
           }
@@ -301,9 +302,10 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
           !owner ||
           !Number.isSafeInteger(params.expectedGeneration) ||
           Number(params.expectedGeneration) < 0 ||
-          !nativeExact(subject)
+          !(await nativeExact(subject))
         )
           throw new Error(DENIED);
+        assertRequest();
         owner.assertCurrent();
         const previous = store.read(subject.sessionKey);
         const pending = readReservation(subject.sessionKey);
@@ -328,7 +330,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
           old.owner.providerScope === owners.scope
         ) {
           remember(owner);
-          notifyReady(subject.sessionKey);
+          notifyReady(old);
           request.respond(true, old);
           return;
         }
@@ -347,7 +349,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
         owner.assertCurrent();
         store.write(next);
         remember(owner);
-        notifyReady(subject.sessionKey);
+        notifyReady(next);
         request.respond(true, next);
       } catch {
         request.respond(false, undefined, { code: 'UNAVAILABLE', message: DENIED });
@@ -356,50 +358,59 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
     { scope: 'operator.admin', profileAccess: 'independent' },
   );
 
-  const capturedRunCurrent = (
-    ctx: { sessionKey?: string; sessionId?: string; runId?: string },
+  const capturedRunCurrent = async (
+    ctx: { sessionId?: string; abortSignal?: AbortSignal },
     receipt: SessionPolicyOwnerReceipt | undefined,
+    run: ObservedRun | undefined,
   ) => {
-    const key = runKey(ctx);
-    const run = key && runs.get(key);
-    if (!run || run.retired) return false;
+    if (!run || run.retired || !run.lease || !receipt || !live() || ctx.abortSignal?.aborted ||
+        ctx.sessionId !== receipt.sessionId || run.generation !== receipt.generation ||
+        run.lifecycleRevision !== receipt.lifecycleRevision ||
+        run.owner?.registrationId !== receipt.owner.registrationId ||
+        run.owner.pluginId !== receipt.owner.pluginId || run.owner.providerScope !== receipt.owner.providerScope) return false;
+    try { if (!(await nativeExact(receipt))) return false; }
+    catch { return false; }
+    const latest = readPolicy(receipt.sessionKey).receipt;
+    if (ctx.abortSignal?.aborted || run.retired || !latest || latest.id !== receipt.id ||
+        latest.generation !== receipt.generation || !sameSubject(latest, receipt) ||
+        run.lease !== (latest.owner.providerScope === owners.scope
+          ? localOwner(latest)
+          : readSessionPolicyOwner(stateDir, latest))) return false;
     const persisted = runStore.read(run);
     return !!(
       persisted.capture &&
       !persisted.retired &&
-      receipt &&
       live() &&
-      run.lease &&
-      run.lease === readSessionPolicyOwner(stateDir, receipt) &&
-      ctx.sessionId === receipt.sessionId &&
-      run.generation === receipt.generation &&
-      run.lifecycleRevision === receipt.lifecycleRevision &&
-      run.owner?.registrationId === receipt.owner.registrationId &&
-      run.owner.pluginId === receipt.owner.pluginId &&
-      run.owner.providerScope === receipt.owner.providerScope &&
       persisted.capture.generation === run.generation &&
       persisted.capture.lifecycleRevision === run.lifecycleRevision &&
       persisted.capture.owner?.registrationId === run.owner.registrationId &&
       persisted.capture.owner.pluginId === run.owner.pluginId &&
-      persisted.capture.owner.providerScope === run.owner.providerScope &&
-      nativeExact(receipt)
+      persisted.capture.owner.providerScope === run.owner.providerScope
     );
   };
   // This public hook is an observation, never a grant. A missing observation
   // stays denied; rebinding a new policy owner cannot revive an older run.
   api.on(
     'before_prompt_build',
-    (_event, ctx) => {
-      if (!ctx.sessionKey) return;
+    async (_event, ctx) => {
+      if (!ctx.sessionKey || !live()) return;
+      ctx.hookInvocation?.assertActive();
       const value = readPolicy(ctx.sessionKey);
       if (!value.present) return;
       const key = runKey(ctx);
       if (!key || runs.has(key) || runs.size >= SESSION_POLICY_OWNER_RUN_CAPACITY) return;
       const identity = runIdentity(ctx)!;
       const receipt = value.receipt;
-      const lease = receipt && live() && ctx.sessionId === receipt.sessionId && nativeExact(receipt)
-        ? readSessionPolicyOwner(stateDir, receipt)
-        : undefined;
+      let lease: VerifiedOwner | undefined;
+      if (receipt && live() && ctx.sessionId === receipt.sessionId) {
+        try {
+          if (await nativeExact(receipt)) lease = readSessionPolicyOwner(stateDir, receipt);
+        } catch {
+          // An unreadable native subject cannot own this observation.
+        }
+        if (!live() || runs.has(key) || runs.size >= SESSION_POLICY_OWNER_RUN_CAPACITY) return;
+      }
+      ctx.hookInvocation?.assertActive();
       const capture: SessionPolicyRunCapture = {
         ...identity,
         version: 1,
@@ -410,6 +421,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
       };
       try {
         const persisted = runStore.capture(capture);
+        if (persisted.durablyRetired) return;
         // Only the registration which recorded the first observation owns its live lease.
         const observed: ObservedRun = {
           ...(persisted.capture ?? capture),
@@ -429,14 +441,14 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
   api.registerTrustedToolPolicy({
     id: SESSION_POLICY_OWNER_POLICY,
     description: 'Withhold tools from enrolled native subjects without their current proven policy owner.',
-    evaluate(_event, ctx) {
+    async evaluate(_event, ctx) {
       if (!ctx.sessionKey) return;
       const value = readPolicy(ctx.sessionKey);
       if (!value.present) return;
       const key = runKey(ctx);
-      const run = key && runs.get(key);
+      const run = key ? runs.get(key) : undefined;
       const identity = runIdentity(ctx);
-      if (capturedRunCurrent(ctx, value.receipt)) return;
+      if (await capturedRunCurrent(ctx, value.receipt, run)) return;
       if (identity) retireRun(identity);
       return {
         allow: false,
@@ -462,7 +474,7 @@ export function registerSessionPolicyOwner(api: OpenClawPluginApi, owners: Owner
     retired = true;
     unregisterReader();
     for (const run of runs.values()) retireRun(run);
-    for (const callbacks of [...readiness.values()]) for (const check of [...callbacks]) check();
+    for (const callbacks of readiness.values()) for (const check of callbacks) check();
     off();
   });
   return { inspect };

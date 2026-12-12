@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { buildSync } from 'esbuild';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { EXECUTION_ADMISSION_METHOD, EXECUTION_ADMISSION_MAINTENANCE_METHOD } from '../sdk/admission';
+import { EXECUTION_ADMISSION_MAINTENANCE_METHOD,EXECUTION_ADMISSION_METHOD } from '../sdk/admission';
 
 const require = createRequire(import.meta.url);
 const code = buildSync({ entryPoints: [path.resolve(import.meta.dirname, '../admission/index.ts')], bundle: true,
@@ -34,7 +34,7 @@ function fixture() {
   const stopEvents = vi.fn();
   const output = { exports: {} as Record<string, any> };
   vm.runInNewContext(code, { module: output, exports: output.exports, structuredClone,
-    require: (name: string) => name === 'openclaw/plugin-sdk/session-store-runtime' ? { getSessionEntry: () => native } : require(name) });
+    require: (name: string) => name === 'openclaw/plugin-sdk/session-store-runtime' ? { getSessionEntryAsync: async () => ({ ...native }) } : require(name) });
   const api = {
     lifecycle: { signal: new AbortController().signal, onDispose: (dispose: () => void) => { disposers.push(dispose); return () => undefined; } },
     runtime: { state: { resolveStateDir: () => directory }, events: { onAgentEvent: (callback: typeof event) => { event = callback; return stopEvents; } },
@@ -67,17 +67,24 @@ describe('generic exact execution admission', () => {
     const f = fixture();
     expect((await f.call('reserve', { expectedGeneration: 0, ownerToken: 'forged', ownerId: 'fixture-owner' })).ok).toBe(false);
     const result = await f.reserve(); expect(result.ok).toBe(true);
-    expect(f.service.read(f.source)).toMatchObject({ state: 'held', receipt: { owner: { pluginId: 'fixture-owner' } } });
+    expect(f.service.read(f.source)).toMatchObject({ state: 'unknown', generation: 1 });
+    expect((await f.call('inspect')).payload.snapshot).toMatchObject({ state: 'held', receipt: { owner: { pluginId: 'fixture-owner' } } });
     expect(f.policy()).toMatchObject({ allow: false });
     expect((await f.call('verify', result.payload.receipt)).ok).toBe(true);
     expect(f.policy()).toBeUndefined();
+  });
+  it('admits only one reservation when two requests await the same native incarnation', async () => {
+    const f = fixture();
+    const results = await Promise.all([f.reserve(), f.reserve()]);
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect((await f.call('inspect')).payload.snapshot).toMatchObject({ state: 'held', generation: 1 });
   });
   it('does not let owner or backend absence attestations erase a verified source input', async () => {
     const f = fixture(); const result = await f.reserve(); const receipt = result.payload.receipt;
     await f.call('verify', receipt);
     expect((await f.call('abandon', { ...receipt, neverSubmitted: true })).ok).toBe(false);
     expect((await f.call('abandon', { ...receipt, neverSubmitted: true }, true)).ok).toBe(false);
-    expect(f.service.read(f.source).state).toBe('held');
+    expect((await f.call('inspect')).payload.snapshot.state).toBe('held');
   });
   it('restricts only the enrolled original run after owner removal and keeps the launcher lane unknown', async () => {
     const f = fixture(); const result = await f.reserve(); await f.call('verify', result.payload.receipt);
@@ -126,7 +133,7 @@ describe('generic exact execution admission', () => {
     const f = fixture(); const result = await f.reserve(); const receipt = result.payload.receipt;
     expect((await f.call('revoke', { ...receipt, sessionId: 'replacement' }, true)).ok).toBe(false);
     expect((await f.call('revoke', { ...receipt, id: 'other' }, true)).ok).toBe(false);
-    expect(f.service.read(f.source).state).toBe('held');
+    expect((await f.call('inspect')).payload.snapshot.state).toBe('held');
   });
   it.each(['sessionId', 'lifecycleRevision'])('rejects old exact maintenance parameters after native %s changes', async field => {
     const f = fixture(); const result = await f.reserve(); const receipt = result.payload.receipt;

@@ -47,10 +47,12 @@ function headFingerprint(page: HistoryPage): string {
 /** Read the newest user through the public history API without assuming a stable offset snapshot. */
 export async function readLatestWorkflowUser({
   sessionKey,
+  sessionId,
   rpc,
   assertCurrent,
 }: {
   sessionKey: string;
+  sessionId: string;
   rpc: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   assertCurrent: () => void;
 }): Promise<Record<string, unknown> | undefined> {
@@ -66,10 +68,13 @@ export async function readLatestWorkflowUser({
     } finally {
       assertCurrent();
     }
-    return parsePage(value);
+    const page = parsePage(value);
+    if (page.sessionId !== undefined && page.sessionId !== sessionId)
+      throw new Error('Native workflow source history changed while reading the current request.');
+    return page;
   };
   let page = await read();
-  let latest = [...page.messages].reverse().find(message => message.role === 'user');
+  let latest = page.messages.findLast(message => message.role === 'user');
   if (latest || !page.hasMore) {
     assertCurrent();
     return latest;
@@ -99,7 +104,7 @@ export async function readLatestWorkflowUser({
     pages++;
     if (totalMessages(page) !== initialTotal)
       throw new Error('Native workflow source history changed while reading the current request.');
-    latest = [...page.messages].reverse().find(message => message.role === 'user');
+    latest = page.messages.findLast(message => message.role === 'user');
     // A concurrent append shifts every numeric offset. Recheck the live head
     // after each older page, including the page whose user would be returned.
     await checkHead();

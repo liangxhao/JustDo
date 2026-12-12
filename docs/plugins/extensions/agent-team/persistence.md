@@ -58,7 +58,9 @@ team_discussion_runs 的可空 initiator_agent_id 标识主助手通过工具发
 
 房间停止操作在同一事务内依据批次派生状态，只为 open/closing 批次写入 `stopped_at`。已经 settled/failed 的历史批次保持原终态与验收状态；重复停止及后续迟到回执不把旧历史改成停止，也不重新开放已 seal 的批次。
 
-SDK 准备的 `state/plugin-data/agent-team/summary-receipts/` 保存指纹、执行与可见输出 entryId；同一受管根下的 `discussion-receipts/` 增加公开输出引用。群公开正文和最终总结始终在原生 transcript，Main 不存消息副本。上述产品字段由当前完整 schema 声明，不再为旧中间房间补列；原有独立 main 会话不迁移。停止和 unknown 恢复边界见[Agent Team 契约](guide.md)。
+SDK 准备的 `state/plugin-data/agent-team/summary-receipts/` 保存指纹、执行与可见输出 entryId；同一受管根下的 `discussion-receipts/` 增加公开输出引用。群公开正文和最终总结始终在原生 transcript，Main 不存消息副本。 群聊与汇总通过原生 SQLite worker 读取会话，写入成员策略或公开历史时携带当前来源及会话的原生检查。原生 run-start 回调同步保留私有账本里的取消定位，Required 公共执行回执按同一批次顺序写入。新执行等待初始公共回执提交。公共回执写入失败时撤销本次继续执行的资格，并保留可供核对的私有记录。上述产品字段由当前完整 schema 声明，不再为旧中间房间补列；原有独立 main 会话不迁移。停止和 unknown 恢复边界见[Agent Team 契约](guide.md)。
+
+一次讨论准入共享同一来源的原生检查，每名受管成员读取一次原生策略后复用当前性检查。参与轮次关闭时释放短期终态标记，批次清理后释放成员检查。Required 执行回执登记新执行和清理进度，并独立监听精确的原生整轮终态。公开输出引用和 Agent Team 自身的终态投影只更新私有回执。
 
 ## 精确执行的独立验收
 

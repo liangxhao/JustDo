@@ -8,7 +8,7 @@ import { createSessionPolicyOwnerClient } from '@runtime-services/sdk/session-po
 import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import type { ReplyPayload } from 'openclaw/plugin-sdk/reply-payload';
 import type { SessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
-import { getSessionEntry, patchSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntryAsync, prepareSessionEntryPatch } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { assertNativeTeamRuntime } from '../collaboration/runtime-admission';
 import { parseDiscussionResources } from '../contracts/agentTeamSettings';
@@ -38,7 +38,10 @@ import { assertCanonicalDiscussionSessionKey, assertDiscussionMemberRuntimeAvail
 import { type DiscussionIngressIdentity,DiscussionMemberIngress } from './discussion-member-ingress';
 import {
   assertDiscussionRuntime,
+  captureDiscussionSession,
   captureDiscussionSourcePolicy,
+  composeDiscussionAuthority,
+  discussionExecutionPolicyFields,
   discussionExecutionPolicyFingerprint,
   discussionSessionPolicy,
   discussionSessionPolicyFingerprint,
@@ -94,7 +97,13 @@ interface ActiveDiscussion {
   settledRunIds: string[];
   cleanupComplete: boolean;
   publicReferences: { agentId: string; sessionId: string; entryId: string }[];
-  memberPolicies?: Map<string, { assertCurrent(): void; allowsTool(name: string): boolean; runtimeId: string }>;
+  memberPolicies?: Map<string, {
+    assertCurrent(): void;
+    allowsTool(name: string): boolean;
+    runtimeId: string;
+    sessionId: string;
+    lifecycleRevision: string;
+  }>;
   participantEpochs?: Map<string, string>;
   provenanceSourceKey?: string;
 }
@@ -114,29 +123,31 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
   const policyOwner = createSessionPolicyOwnerClient(api);
   let ledger: DiscussionLedger | undefined;
   let subjects: DiscussionSubjects | undefined;
-  const classifySubject = async (sessionKey: string, sessionId: string): Promise<boolean> => {
+  const readSubject = (sessionKey: string) => {
     const identity = parseTeamDiscussionSessionKey(sessionKey);
     if (!identity || !subjects || !ledger) throw new Error('teamDiscussionSessionChanged');
     const binding = subjects.read(sessionKey);
     const marked = ledger.isManagedRoom(identity.roomId);
     if (!!binding !== marked) throw new Error('teamDiscussionSessionChanged');
-    if (binding) { assertSubjectCurrent(binding); return true; }
+    return binding;
+  };
+  const assertLegacySubject = async (sessionKey: string, sessionId: string, agentId: string, observed?: SessionEntry) => {
     // Missing optional metadata cannot classify a previously guarded subject as
     // legacy. Ask the Required authority, including after a fresh hook instance.
-    const entry = getSessionEntry({ agentId: identity.agentId, sessionKey, readConsistency: 'latest' });
+    const read = () => getSessionEntryAsync({ agentId, sessionKey, readConsistency: 'latest' });
+    const entry = observed ?? await read();
     if (!entry || entry.sessionId !== sessionId || !entry.lifecycleRevision ||
         entry.agentRuntimeOverride && entry.agentRuntimeOverride !== AgentExecutionRuntimeId.OpenClaw)
       throw new Error('teamDiscussionSessionChanged');
-    assertDiscussionRuntime(api.runtime.config.current(), identity.agentId, entry);
+    assertDiscussionRuntime(api.runtime.config.current(), agentId, entry);
     if (!policyOwner.isCurrent() && !await policyOwner.bind()) throw new Error('teamDiscussionDisabled');
     const ownership = await policyOwner.inspect({ sessionKey, sessionId, lifecycleRevision: entry.lifecycleRevision });
-    if (ownership.state !== 'unmanaged' || subjects.read(sessionKey) || ledger.isManagedRoom(identity.roomId))
+    if (ownership.state !== 'unmanaged') throw new Error('teamDiscussionSessionChanged');
+    const current = await read();
+    if (readSubject(sessionKey) || !current || current.sessionId !== sessionId ||
+        current.lifecycleRevision !== entry.lifecycleRevision || current.agentRuntimeOverride !== entry.agentRuntimeOverride)
       throw new Error('teamDiscussionSessionChanged');
-    const current = getSessionEntry({ agentId: identity.agentId, sessionKey, readConsistency: 'latest' });
-    if (!current || current.sessionId !== sessionId || current.lifecycleRevision !== entry.lifecycleRevision ||
-        current.agentRuntimeOverride !== entry.agentRuntimeOverride) throw new Error('teamDiscussionSessionChanged');
-    assertDiscussionRuntime(api.runtime.config.current(), identity.agentId, current);
-    return false;
+    assertDiscussionRuntime(api.runtime.config.current(), agentId, current);
   };
   const preparing = new Map<string, Promise<void>>();
   const starting = new Map<string, StartingDiscussion>();
@@ -148,62 +159,99 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
   const ownerPreparations = new Map<string, Promise<void>>();
   const ownerReceipts = new Map<string, { id: string; generation: number }>();
   let removeRunEvents: (() => void) | undefined;
-  const assertSubjectCurrent = (subject: DiscussionSubject) => {
+  const prepareSubject = async (
+    subject: DiscussionSubject,
+    sourcePolicy?: Awaited<ReturnType<typeof captureDiscussionSourcePolicy>>,
+  ) => {
     assertCanonicalDiscussionSessionKey(subject.sessionKey);
-    if (stopped || !ledger?.isManagedRoom(subject.roomId) || ledger.isRoomClosed(subject.roomId) ||
-        JSON.stringify(subjects?.read(subject.sessionKey)) !== JSON.stringify(subject) ||
-        api.lifecycle.signal?.aborted !== false) throw new Error('teamDiscussionSessionChanged');
-    const entry = getSessionEntry({ sessionKey: subject.sessionKey, readConsistency: 'latest' });
-    if (!entry || entry.sessionId !== subject.sessionId || entry.lifecycleRevision !== subject.lifecycleRevision ||
-        entry.sessionRoot !== subject.sessionRoot || entry.permissionMode !== 'full' || entry.archivedAt !== undefined ||
-        entry.agentRuntimeOverride !== subject.runtimeId || `${entry.providerOverride}/${entry.modelOverride}` !== subject.modelRef ||
-        !api.runtime.config.current().agents?.entries?.[parseTeamDiscussionSessionKey(subject.sessionKey)!.agentId] ||
-        api.runtime.config.current().plugins?.entries?.['agent-team']?.enabled !== true)
-      throw new Error('teamDiscussionSessionChanged');
-    const room: Pick<TeamDiscussionRoom, 'cwd' | 'sourceSessionId' | 'summarySource'> = {
-      cwd: subject.sessionRoot, sourceSessionId: subject.source?.sourceSessionId, summarySource: subject.source };
-    const source = captureDiscussionSourcePolicy(api.runtime.config.current() as OpenClawConfig, room,
-      () => api.runtime.config.current() as OpenClawConfig);
-    source?.assertExecutionCurrent();
-    return { entry, room, source };
+    const revision = serviceRevision;
+    const agentId = parseTeamDiscussionSessionKey(subject.sessionKey)!.agentId;
+    const binding = JSON.stringify(subject);
+    const assertLocal = () => {
+      if (stopped || !ledger?.isManagedRoom(subject.roomId) || ledger.isRoomClosed(subject.roomId) ||
+          JSON.stringify(subjects?.read(subject.sessionKey)) !== binding ||
+          api.lifecycle.signal?.aborted !== false) throw new Error('teamDiscussionSessionChanged');
+      const config = api.runtime.config.current();
+      if (revision !== serviceRevision || !config.agents?.entries?.[agentId] ||
+          config.plugins?.entries?.['agent-team']?.enabled !== true)
+        throw new Error('teamDiscussionSessionChanged');
+    };
+    assertLocal();
+    const selected = await captureDiscussionSession({ agentId, sessionKey: subject.sessionKey }, [
+      ...discussionExecutionPolicyFields, 'sessionRoot', 'archivedAt', 'agentRuntimeOverride',
+      'providerOverride', 'modelOverride', 'authProfileOverride',
+    ]);
+    let source: Awaited<ReturnType<typeof captureDiscussionSourcePolicy>>;
+    const release = () => {
+      selected.release();
+      if (!sourcePolicy) source?.release();
+    };
+    try {
+      const entry = selected.entry;
+      if (!entry || entry.sessionId !== subject.sessionId || entry.lifecycleRevision !== subject.lifecycleRevision ||
+          entry.sessionRoot !== subject.sessionRoot || entry.permissionMode !== 'full' || entry.archivedAt !== undefined ||
+          entry.agentRuntimeOverride !== subject.runtimeId || String(entry.providerOverride) + '/' + String(entry.modelOverride) !== subject.modelRef)
+        throw new Error('teamDiscussionSessionChanged');
+      const room: Pick<TeamDiscussionRoom, 'cwd' | 'sourceSessionId' | 'summarySource'> = {
+        cwd: subject.sessionRoot, sourceSessionId: subject.source?.sourceSessionId, summarySource: subject.source };
+      source = sourcePolicy ?? await captureDiscussionSourcePolicy(api.runtime.config.current() as OpenClawConfig, room,
+        () => api.runtime.config.current() as OpenClawConfig, 'execute');
+      const assertCurrent = () => {
+        assertLocal();
+        selected.source();
+        source?.assertCurrent();
+      };
+      assertCurrent();
+      return { subject, entry, room, source, memberSource: selected.source, assertCurrent, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
   };
+  type PreparedSubject = Awaited<ReturnType<typeof prepareSubject>>;
   /** Policy ownership is metadata readiness, never runtime/model qualification. */
-  const enrollSubjectOwner = async (subject: DiscussionSubject, initial = false, assertAdmissionCurrent?: () => void) => {
+  const enrollSubjectOwner = async (
+    subject: DiscussionSubject,
+    initial = false,
+    assertAdmissionCurrent?: () => void,
+    prepared?: PreparedSubject,
+  ) => {
     const operationKey = JSON.stringify(subject);
     const previous = ownerPreparations.get(operationKey);
     if (previous) return previous;
     const revision = serviceRevision;
-    const assertCurrent = () => {
+    const assertAdmission = () => {
       assertAdmissionCurrent?.();
       if (revision !== serviceRevision) throw new Error('teamDiscussionDisabled');
-      return assertSubjectCurrent(subject);
     };
     const operation = (async () => {
-      const before = assertCurrent();
-      if (!policyOwner.isCurrent() && !await policyOwner.bind()) throw new Error('teamDiscussionDisabled');
-      assertCurrent();
-      const security = await managedDiscussionSecurity(api.runtime.config.current() as OpenClawConfig,
-        before.room, before.source, parseTeamDiscussionSessionKey(subject.sessionKey)!.agentId, before.entry);
-      before.source?.assertExecutionCurrent();
-      assertMemberSecurityApplied(before.entry, security.patch);
-      if ((security.patch.permissionMode ?? before.entry.permissionMode) !== 'full')
-        throw new Error('teamDiscussionSourcePolicyUnsupported');
-      assertCurrent();
-      const identity = { sessionKey: subject.sessionKey, sessionId: subject.sessionId, lifecycleRevision: subject.lifecycleRevision };
-      const snapshot = initial ? undefined : await policyOwner.inspect(identity);
-      assertCurrent();
-      if (snapshot && (snapshot.state === 'unmanaged' || snapshot.state === 'unknown' || snapshot.receipt.owner.pluginId !== api.id))
-        throw new Error('teamDiscussionSessionChanged');
-      const cached = ownerReceipts.get(subject.sessionKey);
-      if (snapshot?.state === 'active' && snapshot.receipt.id === cached?.id && snapshot.generation === cached.generation) return;
-      const receipt = await policyOwner.enroll({ ...identity,
-        expectedGeneration: snapshot && 'generation' in snapshot ? snapshot.generation : 0,
-        ...(initial ? { reservationId: subject.reservationId } : {}) });
-      assertCurrent();
-      if (receipt.owner.pluginId !== api.id || receipt.sessionKey !== subject.sessionKey ||
-          receipt.sessionId !== subject.sessionId || receipt.lifecycleRevision !== subject.lifecycleRevision)
-        throw new Error('teamDiscussionSessionChanged');
-      ownerReceipts.set(subject.sessionKey, { id: receipt.id, generation: receipt.generation });
+      assertAdmission();
+      const before = prepared ?? await prepareSubject(subject);
+      const assertCurrent = () => { assertAdmission(); before.assertCurrent(); };
+      try {
+        if (!policyOwner.isCurrent() && !await policyOwner.bind()) throw new Error('teamDiscussionDisabled');
+        const identity = { sessionKey: subject.sessionKey, sessionId: subject.sessionId, lifecycleRevision: subject.lifecycleRevision };
+        const snapshot = initial ? undefined : await policyOwner.inspect(identity);
+        assertCurrent();
+        if (snapshot && (snapshot.state === 'unmanaged' || snapshot.state === 'unknown' || snapshot.receipt.owner.pluginId !== api.id))
+          throw new Error('teamDiscussionSessionChanged');
+        const security = await managedDiscussionSecurity(api.runtime.config.current() as OpenClawConfig,
+          before.room, before.source, parseTeamDiscussionSessionKey(subject.sessionKey)!.agentId, before.entry);
+        assertCurrent();
+        assertMemberSecurityApplied(before.entry, security.patch);
+        if ((security.patch.permissionMode ?? before.entry.permissionMode) !== 'full')
+          throw new Error('teamDiscussionSourcePolicyUnsupported');
+        const cached = ownerReceipts.get(subject.sessionKey);
+        if (snapshot?.state === 'active' && snapshot.receipt.id === cached?.id && snapshot.generation === cached.generation) return;
+        const receipt = await policyOwner.enroll({ ...identity,
+          expectedGeneration: snapshot && 'generation' in snapshot ? snapshot.generation : 0,
+          ...(initial ? { reservationId: subject.reservationId } : {}) });
+        assertCurrent();
+        if (receipt.owner.pluginId !== api.id || receipt.sessionKey !== subject.sessionKey ||
+            receipt.sessionId !== subject.sessionId || receipt.lifecycleRevision !== subject.lifecycleRevision)
+          throw new Error('teamDiscussionSessionChanged');
+        ownerReceipts.set(subject.sessionKey, { id: receipt.id, generation: receipt.generation });
+      } finally { if (!prepared) before.release(); }
     })();
     ownerPreparations.set(operationKey, operation);
     try { await operation; }
@@ -252,40 +300,42 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
     if (!custody.isCurrent()) throw new Error('teamDiscussionDisabled');
     return { assertRequestCurrent };
   };
-  const sourcePolicy = (cfg: OpenClawConfig, room: TeamDiscussionRoom) =>
-    captureDiscussionSourcePolicy(cfg, room, () => api.runtime.config.current() as OpenClawConfig);
-  const assertPreparedMembers = (
+  const sourcePolicy = (cfg: OpenClawConfig, room: TeamDiscussionRoom, phase?: 'prepare' | 'execute') =>
+    captureDiscussionSourcePolicy(cfg, room, () => api.runtime.config.current() as OpenClawConfig, phase);
+  const assertPreparedMembers = async (
     room: TeamDiscussionRoom,
-    source: ReturnType<typeof sourcePolicy>,
-    prepared?: PreparedDiscussionMember[],
+    source: Awaited<ReturnType<typeof sourcePolicy>>,
+    prepared: PreparedDiscussionMember[] | undefined,
+    retained: Map<string, PreparedSubject>,
   ) => {
     const owned = room.members.filter(item => item.ownership !== 'source');
     const marked = ledger?.isManagedRoom(room.id) === true;
     const anchored = owned.some(member => !!subjects?.read(teamDiscussionSessionKey(room.id, member.agentId)));
     if (marked || anchored || prepared?.some(member => member.runtimeId))
       for (const member of owned) assertCanonicalDiscussionSessionKey(teamDiscussionSessionKey(room.id, member.agentId));
-    if (marked || anchored) {
-      if (!marked) throw new Error('teamDiscussionSessionChanged');
-      for (const member of owned) {
-        const key = teamDiscussionSessionKey(room.id, member.agentId);
-        const subject = subjects?.read(key);
-        const fixed = prepared?.find(item => item.agentId === member.agentId);
+    if (anchored && !marked) throw new Error('teamDiscussionSessionChanged');
+    for (const member of room.members) {
+      const { agentId } = member;
+      const sessionKey = discussionMemberSessionKey(room, agentId);
+      const fixed = prepared?.find(item => item.agentId === agentId);
+      const managed = fixed?.runtimeId ? fixed : undefined;
+      const frozenBuiltin = fixed?.frozenBuiltinModelRef ? fixed : undefined;
+      let entry: SessionEntry | undefined;
+      if (marked && member.ownership !== 'source') {
+        const subject = subjects?.read(sessionKey);
         if (!subject || (prepared !== undefined &&
-            (!fixed?.runtimeId || fixed.runtimeId !== subject.runtimeId || fixed.modelRef !== subject.modelRef ||
-             fixed.sessionId !== subject.sessionId || fixed.lifecycleRevision !== subject.lifecycleRevision)))
+            (!managed || managed.runtimeId !== subject.runtimeId || managed.modelRef !== subject.modelRef ||
+             managed.sessionId !== subject.sessionId || managed.lifecycleRevision !== subject.lifecycleRevision)))
           throw new Error('teamDiscussionSessionChanged');
         assertSubjectRoom(subject, room);
-        assertSubjectCurrent(subject);
+        const policy = await prepareSubject(subject, source);
+        retained.set(sessionKey, policy);
+        entry = policy.entry;
+      } else {
+        entry = member.ownership === 'source' && source
+          ? source.entry
+          : await getSessionEntryAsync({ agentId, sessionKey, readConsistency: 'latest' });
       }
-    }
-    for (const member of room.members) {
-      const entry = getSessionEntry({
-        agentId: member.agentId,
-        sessionKey: discussionMemberSessionKey(room, member.agentId),
-        readConsistency: 'latest',
-      });
-      const managed = prepared?.find(item => item.agentId === member.agentId && item.runtimeId);
-      const frozenBuiltin = prepared?.find(item => item.agentId === member.agentId && item.frozenBuiltinModelRef);
       if (
         !entry ||
         entry.sessionId !== member.sessionId ||
@@ -312,30 +362,22 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         throw new Error('teamDiscussionSessionChanged');
     }
   };
-  let managedPolicyRegistered = false;
-  const registerManagedPolicy = () => {
-    if (managedPolicyRegistered) return;
-    managedPolicyRegistered = true;
-    api.registerTrustedToolPolicy({
-      id: 'discussion-member-ceiling',
-      description: 'Bind each independent discussion tool to its live run and source safety ceiling.',
-      async evaluate(event, ctx) {
-        const subject = parseTeamDiscussionSessionKey(ctx.sessionKey);
-        if (!subject) return;
-        const deny = { allow: false, reason: 'The discussion member execution or source policy is no longer current.' };
-        try {
-          const result = await api.runtime.gateway.request<{ managed?: boolean }>(DiscussionMemberGateway.CheckRun, {
-            sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, toolName: event.toolName,
-          }, { scopes: ['operator.read'] });
-          if (typeof result?.managed !== 'boolean') return deny;
-          return;
-        } catch {
-          return deny;
-        }
-      },
-    });
-  };
-  registerManagedPolicy();
+  api.registerTrustedToolPolicy({
+    id: 'discussion-member-ceiling',
+    description: 'Bind each independent discussion tool to its live run and source safety ceiling.',
+    async evaluate(event, ctx) {
+      if (!parseTeamDiscussionSessionKey(ctx.sessionKey)) return;
+      const deny = { allow: false, reason: 'The discussion member execution or source policy is no longer current.' };
+      try {
+        const result = await api.runtime.gateway.request<{ managed?: boolean }>(DiscussionMemberGateway.CheckRun, {
+          sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, toolName: event.toolName,
+        }, { scopes: ['operator.read'] });
+        if (typeof result?.managed !== 'boolean') return deny;
+      } catch {
+        return deny;
+      }
+    },
+  });
   api.on('before_prompt_build', async (_event, ctx) => {
     const subject = parseTeamDiscussionSessionKey(ctx.sessionKey);
     if (!subject || !ctx.runId || !ctx.sessionId) return;
@@ -373,9 +415,9 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
   };
   api.registerChannel({ plugin: discussionChannel });
   let unbindTransport: (() => void) | undefined;
-  const persist = (run: ActiveDiscussion) => {
+  const persist = (run: ActiveDiscussion, localOnly = false) => {
     if (!ledger) throw new Error('teamDiscussionUnavailable');
-    ledger.write({
+    const receipt = {
       roomId: run.roomId,
       discussionId: run.discussionId,
       fingerprint: run.fingerprint,
@@ -385,7 +427,11 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
       settledRunIds: run.settledRunIds,
       cleanupComplete: run.cleanupComplete,
       publicReferences: run.publicReferences,
-    });
+    };
+    if (localOnly) { ledger.writeLocal(receipt); return; }
+    const write = ledger.write(receipt);
+    void write?.catch(() => run.controller.abort());
+    return write;
   };
   const snapshot = (
     run: Pick<ActiveDiscussion, 'roomId' | 'discussionId' | 'state' | 'executions'>,
@@ -410,12 +456,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
       removeRunEvents = api.runtime.events.onAgentEvent(event => {
         if (event.stream !== 'lifecycle' || event.data.executionSettled !== true ||
             !['end', 'error'].includes(String(event.data.phase)) || !event.sessionKey || !event.sessionId) return;
-        const identity = parseTeamDiscussionSessionKey(event.sessionKey);
-        if (!identity || !ledger?.isManagedRoom(identity.roomId)) return;
-        const entry = getSessionEntry({ sessionKey: event.sessionKey, readConsistency: 'latest' });
-        if (entry?.sessionId !== event.sessionId || !entry.lifecycleRevision) return;
-        memberIngress.retire({ sessionKey: event.sessionKey, sessionId: event.sessionId,
-          lifecycleRevision: entry.lifecycleRevision, runId: event.runId });
+        memberIngress.retireRun(event.sessionKey, event.sessionId, event.runId);
       });
       unbindTransport = bindDiscussionTransport(deliver);
     },
@@ -471,32 +512,33 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         const { assertRequestCurrent } = captureRequestGuards(request);
         assertRequestCurrent();
         const { params, respond } = request;
-        const subject = parseTeamDiscussionSessionKey(params.sessionKey);
-        if (!subject || !ledger) throw new Error('teamDiscussionSessionChanged');
+        const { sessionKey, sessionId, runId } = params;
+        const subject = parseTeamDiscussionSessionKey(sessionKey);
+        if (!subject || !ledger || typeof sessionKey !== 'string' ||
+            typeof sessionId !== 'string' || typeof runId !== 'string') throw new Error('teamDiscussionSessionChanged');
         stage = 'classification';
-        if (!await classifySubject(params.sessionKey as string, params.sessionId as string)) {
+        if (!readSubject(sessionKey)) {
+          await assertLegacySubject(sessionKey, sessionId, subject.agentId);
           assertRequestCurrent(); respond(true, { managed: false }); return;
         }
+        const run = [...runs.values()].find(candidate => candidate.roomId === subject.roomId &&
+          candidate.participantEpochs?.has(sessionKey));
+        const policy = run?.memberPolicies?.get(sessionKey);
+        const epoch = run?.participantEpochs?.get(sessionKey);
+        if (!run || !policy || !epoch || policy.sessionId !== sessionId ||
+            run.provenanceSourceKey !== params.sourceSessionKey) throw new Error('teamDiscussionSessionChanged');
         const { getGroupThreadDeliverySession } = await import('openclaw/plugin-sdk/channel-inbound');
         assertRequestCurrent();
         const delivery = getGroupThreadDeliverySession();
         stage = 'native-group-scope';
-        if (!policyOwner.isCurrent() || !delivery || delivery.agentId !== subject.agentId || delivery.sessionKey !== params.sessionKey ||
-            typeof params.sessionId !== 'string' || typeof params.runId !== 'string')
+        if (!policyOwner.isCurrent() || !delivery || delivery.agentId !== subject.agentId || delivery.sessionKey !== sessionKey)
           throw new Error('teamDiscussionSessionChanged');
-        const run = [...runs.values()].find(candidate => candidate.roomId === subject.roomId &&
-          candidate.memberPolicies?.has(params.sessionKey as string) && candidate.participantEpochs?.has(params.sessionKey as string));
         stage = 'participant-epoch';
-        if (!run || run.controller.signal.aborted || run.cleanupComplete ||
-            run.provenanceSourceKey !== params.sourceSessionKey) throw new Error('teamDiscussionSessionChanged');
-        const entry = getSessionEntry({ sessionKey: params.sessionKey as string, readConsistency: 'latest' });
-        stage = 'native-identity';
-        if (!entry?.lifecycleRevision || entry.sessionId !== params.sessionId) throw new Error('teamDiscussionSessionChanged');
-        run.memberPolicies!.get(params.sessionKey as string)!.assertCurrent();
+        if (run.controller.signal.aborted || run.cleanupComplete || run.participantEpochs?.get(sessionKey) !== epoch)
+          throw new Error('teamDiscussionSessionChanged');
         stage = 'source-policy';
-        assertRequestCurrent();
-        memberIngress.capture({ sessionKey: params.sessionKey as string, sessionId: params.sessionId,
-          lifecycleRevision: entry.lifecycleRevision, runId: params.runId }, run.participantEpochs!.get(params.sessionKey as string)!);
+        policy.assertCurrent();
+        memberIngress.capture({ sessionKey, sessionId, lifecycleRevision: policy.lifecycleRevision, runId }, epoch);
         respond(true, { managed: true });
       } catch {
         api.logger?.warn(`[AgentTeam] Discussion ingress rejected stage=${stage}`);
@@ -510,48 +552,55 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
     async request => {
       let run: ActiveDiscussion | undefined;
       let attemptedIdentity: DiscussionIngressIdentity | undefined;
+      let attemptedEpoch: string | undefined;
       let stage = 'service';
       try {
         const { assertRequestCurrent } = captureRequestGuards(request);
         assertRequestCurrent();
         const { params, respond } = request;
-        const subject = parseTeamDiscussionSessionKey(params.sessionKey);
-        if (!subject || !ledger) throw new Error('teamDiscussionSessionChanged');
+        const { sessionKey, sessionId, runId } = params;
+        const subject = parseTeamDiscussionSessionKey(sessionKey);
+        if (!subject || !ledger || typeof sessionKey !== 'string' ||
+            typeof sessionId !== 'string' || typeof runId !== 'string') throw new Error('teamDiscussionSessionChanged');
         stage = 'classification';
-        if (!await classifySubject(params.sessionKey as string, params.sessionId as string)) {
+        if (!readSubject(sessionKey)) {
+          await assertLegacySubject(sessionKey, sessionId, subject.agentId);
           assertRequestCurrent(); respond(true, { managed: false }); return;
         }
         if (!policyOwner.isCurrent()) throw new Error('teamDiscussionSessionChanged');
-        run = [...runs.values()].find(candidate => candidate.memberPolicies?.has(params.sessionKey as string) &&
-          candidate.executions.some(execution => execution.sessionKey === params.sessionKey &&
-            execution.sessionId === params.sessionId && execution.runId === params.runId));
-        const policy = run?.memberPolicies?.get(params.sessionKey as string);
-        const entry = getSessionEntry({ sessionKey: params.sessionKey as string, readConsistency: 'latest' });
-        const epoch = run?.participantEpochs?.get(params.sessionKey as string);
-        const identity = { sessionKey: params.sessionKey as string, sessionId: params.sessionId as string,
-          lifecycleRevision: entry?.lifecycleRevision ?? '', runId: params.runId as string };
-        if (typeof params.sessionId === 'string' && typeof params.runId === 'string' && entry?.sessionId === params.sessionId &&
-            entry.lifecycleRevision) attemptedIdentity = identity;
+        run = [...runs.values()].find(candidate => candidate.participantEpochs?.has(sessionKey) &&
+          candidate.executions.some(execution => execution.sessionKey === sessionKey &&
+            execution.sessionId === sessionId && execution.runId === runId));
+        const policy = run?.memberPolicies?.get(sessionKey);
+        const epoch = run?.participantEpochs?.get(sessionKey);
+        if (!run || !policy || !epoch || policy.sessionId !== sessionId) throw new Error('teamDiscussionSessionChanged');
+        const identity = { sessionKey, sessionId, lifecycleRevision: policy.lifecycleRevision, runId };
+        attemptedIdentity = identity;
+        attemptedEpoch = epoch;
         const assertCurrent = () => {
           assertRequestCurrent();
-          if (!run || !policy || !epoch || run.controller.signal.aborted || run.cleanupComplete ||
+          if (run!.controller.signal.aborted || run!.cleanupComplete || run!.participantEpochs?.get(sessionKey) !== epoch ||
               !memberIngress.allows(identity, epoch)) throw new Error('teamDiscussionSessionChanged');
           policy.assertCurrent();
         };
         stage = 'native-ingress-and-execution';
         assertCurrent();
         stage = 'runtime-producer';
-        if (policy!.runtimeId !== AgentExecutionRuntimeId.OpenClaw)
+        if (policy.runtimeId !== AgentExecutionRuntimeId.OpenClaw) {
           await assertNativeTeamRuntime(api, identity, AgentExecutionUseCase.Discussion);
-        assertCurrent();
+          assertCurrent();
+        }
         stage = 'tool-ceiling';
-        if (typeof params.toolName !== 'string' || !policy!.allowsTool(params.toolName))
+        if (typeof params.toolName !== 'string' || !policy.allowsTool(params.toolName))
           throw new Error('teamDiscussionSourcePolicyUnsupported');
         respond(true, { managed: true });
       } catch {
         api.logger?.warn(`[AgentTeam] Discussion tool rejected stage=${stage}`);
-        if (attemptedIdentity) memberIngress.retire(attemptedIdentity);
-        run?.controller.abort();
+        if (attemptedIdentity && attemptedEpoch) {
+          const live = memberIngress.allows(attemptedIdentity, attemptedEpoch);
+          memberIngress.retire(attemptedIdentity, attemptedEpoch);
+          if (live) run?.controller.abort();
+        }
         request.respond(false, undefined, { code: 'invalid_request', message: 'teamDiscussionSessionChanged' });
       }
     },
@@ -586,6 +635,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
     async request => {
       const { params, respond } = request;
       let release: (() => void) | undefined;
+      let source: Awaited<ReturnType<typeof sourcePolicy>>;
       const roomId = params.roomId;
       if (!isTeamDiscussionId(roomId) || ledger?.isRoomClosed(roomId)) {
         respond(false, undefined, { code: 'invalid_request', message: 'teamDiscussionNotFound' });
@@ -629,7 +679,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
           summarySource: params.summarySource,
           permissionMode: params.permissionMode,
         } as TeamDiscussionRoom;
-        const source = sourcePolicy(cfg, room);
+        source = await sourcePolicy(cfg, room);
         const executions = params.executionSelections === undefined ? undefined : parseDiscussionMemberExecutions(params.executionSelections);
         if (executions && (executions.length !== ids.length || executions.some(member => !ids.includes(member.agentId)) ||
             (room.summarySource && ids.includes(room.summarySource.agentId))))
@@ -645,9 +695,9 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         if (!previouslyManaged) {
           for (const agentId of ids) {
             const key = teamDiscussionSessionKey(roomId, agentId);
-            const entry = getSessionEntry({ agentId, sessionKey: key, readConsistency: 'latest' });
+            const entry = await getSessionEntryAsync({ agentId, sessionKey: key, readConsistency: 'latest' });
             if (entry?.sessionId && entry.lifecycleRevision) {
-              await classifySubject(key, entry.sessionId);
+              await assertLegacySubject(key, entry.sessionId, agentId, entry);
               assertActive(); source?.assertCurrent();
             }
           }
@@ -655,9 +705,15 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         if (heterogeneous) {
           if (!ledger || !subjects) throw new Error('teamDiscussionDisabled');
           if (!ledger.isManagedRoom(roomId)) {
-            if (executions!.some(member => !member.create || subjects!.read(teamDiscussionSessionKey(roomId, member.agentId)) ||
-                getSessionEntry({ agentId: member.agentId, sessionKey: teamDiscussionSessionKey(roomId, member.agentId), readConsistency: 'latest' })))
-              throw new Error('teamDiscussionSessionChanged');
+            for (const member of executions!) {
+              const key = teamDiscussionSessionKey(roomId, member.agentId);
+              if (!member.create || subjects.read(key) ||
+                  await getSessionEntryAsync({ agentId: member.agentId, sessionKey: key, readConsistency: 'latest' }))
+                throw new Error('teamDiscussionSessionChanged');
+            }
+            assertActive();
+            source?.assertCurrent();
+            if (ledger.isRoomClosed(roomId)) throw new Error('teamDiscussionDisabled');
             ledger.markManagedRoom(roomId);
           }
         }
@@ -700,7 +756,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
             const previousSubject = subjects?.read(key);
             if (previousSubject) assertSubjectRoom(previousSubject, room);
             if (heterogeneous && (!subjects || (!previousSubject && (!execution.create ||
-                getSessionEntry({ agentId, sessionKey: key, readConsistency: 'latest' })))))
+                await getSessionEntryAsync({ agentId, sessionKey: key, readConsistency: 'latest' })))))
               throw new Error('teamDiscussionSessionChanged');
             let reservationId = previousSubject?.reservationId;
             const prepare = heterogeneous ? prepareDiscussionMemberExecution : prepareFrozenBuiltinDiscussionMemberExecution;
@@ -730,7 +786,9 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
                 modelRef: prepared.executionBinding.modelRef, reservationId,
                 ...(room.summarySource ? { source: { ...room.summarySource, sourceSessionId: room.sourceSessionId! } } : {}) };
               const initial = subjects.reserve(subject);
-              await enrollSubjectOwner(subject, initial, assertActive);
+              const retainedSubject = await prepareSubject(subject, source);
+              try { await enrollSubjectOwner(subject, initial, assertActive, retainedSubject); }
+              finally { retainedSubject.release(); }
               assertActive(); source?.assertCurrent();
             }
             members.push(prepared);
@@ -748,7 +806,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
             );
           assertActive();
           source?.assertCurrent();
-          let entry = getSessionEntry({ agentId, sessionKey: key, readConsistency: 'latest' });
+          let entry = await getSessionEntryAsync({ agentId, sessionKey: key, readConsistency: 'latest' });
           if (
             !entry?.sessionId ||
             !entry.lifecycleRevision ||
@@ -759,28 +817,14 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
                 entry.lifecycleRevision !== identity.lifecycleRevision))
           )
             throw new Error('teamDiscussionSessionChanged');
-          const original = structuredClone(entry);
+          const original = entry;
           const policy = source ? discussionSessionPolicy(source.entry) : { permissionMode };
           if (source && entry.sandbox === 'required')
             throw new Error('teamDiscussionSourcePolicyUnsupported');
           const assertCurrent = () => {
             assertActive();
-            source?.assertCurrent();
-            const current = getSessionEntry({
-              agentId,
-              sessionKey: key,
-              readConsistency: 'latest',
-            });
-            if (
-              stopped ||
-              ledger?.isRoomClosed(roomId) ||
-              api.runtime.config.current().plugins?.entries?.['agent-team']?.enabled !== true ||
-              !current ||
-              current.sessionId !== original.sessionId ||
-              current.lifecycleRevision !== original.lifecycleRevision ||
-              current.sessionRoot !== params.cwd ||
-              current.archivedAt !== undefined
-            )
+            if (stopped || ledger?.isRoomClosed(roomId) ||
+                api.runtime.config.current().plugins?.entries?.['agent-team']?.enabled !== true)
               throw new Error('teamDiscussionSessionChanged');
           };
           if (
@@ -789,30 +833,32 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
                 JSON.stringify(entry![name as keyof typeof entry]) !== JSON.stringify(value),
             )
           ) {
-            await patchSessionEntry({
+            const originalPolicy = discussionSessionPolicyFingerprint(original);
+            entry = await prepareSessionEntryPatch({
               agentId,
               sessionKey: key,
               preserveActivity: true,
               requireWriteSuccess: true,
-              assertCommitAllowed: assertCurrent,
-              update: current => {
-                assertCurrent();
+              authority: { kind: 'source', source: composeDiscussionAuthority([source?.assertCurrent], assertCurrent) },
+              prepare: current => {
                 if (
                   current.sessionId !== original.sessionId ||
                   current.lifecycleRevision !== original.lifecycleRevision ||
-                  discussionSessionPolicyFingerprint(current) !==
-                    discussionSessionPolicyFingerprint(original)
+                  discussionSessionPolicyFingerprint(current) !== originalPolicy
                 )
                   throw new Error('teamDiscussionSessionChanged');
                 return structuredClone(policy);
               },
-            });
+            }) ?? undefined;
           }
           assertCurrent();
-          entry = getSessionEntry({ agentId, sessionKey: key, readConsistency: 'latest' });
+          source?.assertCurrent();
           if (
             !entry?.sessionId ||
+            entry.sessionId !== original.sessionId ||
             !entry.lifecycleRevision ||
+            entry.lifecycleRevision !== original.lifecycleRevision ||
+            entry.archivedAt !== undefined ||
             entry.permissionMode !== permissionMode ||
             entry.sessionRoot !== params.cwd ||
             Object.entries(policy).some(
@@ -837,6 +883,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
           message: error instanceof Error ? error.message : 'teamDiscussionInvalidInput',
         });
       } finally {
+        source?.release();
         release?.();
         preparing.delete(roomId);
       }
@@ -862,8 +909,8 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         await candidate?.promise;
         await preparing.get(params.roomId);
         assertActive();
-        const members = ids.map(agentId => {
-          const entry = getSessionEntry({
+        const members = await Promise.all(ids.map(async agentId => {
+          const entry = await getSessionEntryAsync({
             agentId,
             sessionKey: teamDiscussionSessionKey(params.roomId as string, agentId),
           });
@@ -872,7 +919,8 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
             sessionId: entry?.sessionId,
             lifecycleRevision: entry?.lifecycleRevision,
           };
-        });
+        }));
+        assertActive();
         respond(true, { members });
       } catch (error) {
         respond(false, undefined, {
@@ -885,7 +933,10 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
   );
   api.registerGatewayMethod(
     TeamDiscussionGateway.Validate,
-    ({ params, respond }) => {
+    async ({ params, respond }) => {
+      const revision = serviceRevision;
+      let source: Awaited<ReturnType<typeof sourcePolicy>>;
+      const retained = new Map<string, PreparedSubject>();
       try {
         const cfg = structuredClone(api.runtime.config.current()) as OpenClawConfig;
         if (stopped || cfg.plugins?.entries?.['agent-team']?.enabled !== true)
@@ -901,16 +952,22 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         );
         if (ids.some(id => !cfg.agents?.entries?.[id]))
           throw new Error('teamDiscussionInvalidMembers');
-        const source = sourcePolicy(cfg, room);
+        source = await sourcePolicy(cfg, room);
         if (api.runtime.channel.commands.isControlCommandMessage(send.message, cfg))
           throw new Error('teamDiscussionCommandsUnavailable');
-        assertPreparedMembers(room, source, params.members as PreparedDiscussionMember[] | undefined);
+        await assertPreparedMembers(room, source, params.members as PreparedDiscussionMember[] | undefined, retained);
+        if (stopped || revision !== serviceRevision || ledger?.isRoomClosed(room.id)) throw new Error('teamDiscussionDisabled');
+        source?.assertCurrent();
+        for (const policy of retained.values()) policy.assertCurrent();
         respond(true, { valid: true });
       } catch (error) {
         respond(true, {
           valid: false,
           error: error instanceof Error ? error.message : 'teamDiscussionInvalidInput',
         });
+      } finally {
+        for (const policy of retained.values()) policy.release();
+        source?.release();
       }
     },
     { scope: 'operator.admin' },
@@ -921,6 +978,9 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
       const { params, respond } = request;
       let candidate: StartingDiscussion | undefined;
       let candidateRoomId: string | undefined;
+      let source: Awaited<ReturnType<typeof sourcePolicy>>;
+      const retained = new Map<string, PreparedSubject>();
+      let admitted: ActiveDiscussion | undefined;
       const releaseCandidate = () => {
         if (!candidate) return;
         if (candidateRoomId && starting.get(candidateRoomId) === candidate) starting.delete(candidateRoomId);
@@ -996,20 +1056,20 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
         }
         if (!Array.isArray(params.members)) throw new Error('teamDiscussionInvalidMembers');
         const preparedMembers = params.members as PreparedDiscussionMember[];
-        const source = sourcePolicy(cfg, room);
+        source = await sourcePolicy(cfg, room, 'execute');
         const managedRoom = ledger?.isManagedRoom(room.id) === true;
         if (managedRoom || room.members.some(member => member.ownership !== 'source' &&
             !!subjects?.read(teamDiscussionSessionKey(room.id, member.agentId))) ||
             source || preparedMembers.some(member => member.runtimeId))
-          assertPreparedMembers(room, source, preparedMembers);
+          await assertPreparedMembers(room, source, preparedMembers, retained);
         for (const member of room.members.filter(item => !managedRoom && item.ownership !== 'source')) {
           const key = teamDiscussionSessionKey(room.id, member.agentId);
-          const entry = getSessionEntry({ agentId: member.agentId, sessionKey: key, readConsistency: 'latest' });
+          const entry = await getSessionEntryAsync({ agentId: member.agentId, sessionKey: key, readConsistency: 'latest' });
           // An absent native row cannot execute at the dispatcher boundary. An
           // existing guarded identity must never be downgraded by absent files
           // or by removing execution fields from the caller's projection.
           if (entry?.sessionId && entry.lifecycleRevision) {
-            await classifySubject(key, entry.sessionId);
+            await assertLegacySubject(key, entry.sessionId, member.agentId, entry);
             assertRequestCurrent();
           }
         }
@@ -1043,7 +1103,6 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
           throw new Error('teamExecutionSelectionInvalid');
         if (managed.length) {
           if (!ledger?.isManagedRoom(room.id)) throw new Error('teamExecutionSelectionInvalid');
-          registerManagedPolicy();
           run.memberPolicies = new Map();
           run.participantEpochs = new Map();
           run.provenanceSourceKey = teamDiscussionSessionKey(room.id, room.members.find(member => member.ownership !== 'source')!.agentId);
@@ -1051,49 +1110,39 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
             await verifyDiscussionMemberRuntime(api, member.runtimeId!, member.modelRef!, member.permissionMode, assertRequestCurrent);
             assertRequestCurrent();
             const key = teamDiscussionSessionKey(room.id, member.agentId);
-            const subject = subjects?.read(key);
-            if (!subject || subject.runtimeId !== member.runtimeId || subject.modelRef !== member.modelRef)
-              throw new Error('teamDiscussionSessionChanged');
-            assertSubjectRoom(subject, room);
-            await enrollSubjectOwner(subject, false, assertRequestCurrent);
+            const anchored = retained.get(key);
+            if (!anchored) throw new Error('teamDiscussionSessionChanged');
+            const { subject } = anchored;
+            await enrollSubjectOwner(subject, false, assertRequestCurrent, anchored);
+            const security = await managedDiscussionSecurity(cfg, anchored.room, anchored.source, member.agentId, anchored.entry);
             assertRequestCurrent();
-            const entry = getSessionEntry({ agentId: member.agentId, sessionKey: key, readConsistency: 'latest' });
-            if (!entry) throw new Error('teamDiscussionSessionChanged');
-            const anchored = assertSubjectCurrent(subject);
-            const security = await managedDiscussionSecurity(cfg, anchored.room, anchored.source, member.agentId, entry);
-            assertRequestCurrent();
-            assertMemberSecurityApplied(entry, security.patch);
-            const configPolicy = () => JSON.stringify([
-              api.runtime.config.current().tools,
-              api.runtime.config.current().agents?.entries?.[member.agentId]?.tools,
-              api.runtime.config.current().agents?.entries?.[member.agentId]?.sandbox,
+            assertMemberSecurityApplied(anchored.entry, security.patch);
+            const configPolicy = (config: ReturnType<typeof api.runtime.config.current>) => JSON.stringify([
+              config.tools, config.agents?.entries?.[member.agentId]?.tools, config.agents?.entries?.[member.agentId]?.sandbox,
             ]);
-            const expectedConfig = JSON.stringify([cfg.tools,
-              cfg.agents?.entries?.[member.agentId]?.tools, cfg.agents?.entries?.[member.agentId]?.sandbox]);
+            const expectedConfig = configPolicy(cfg);
             const assertCurrent = () => {
               assertServiceCurrent();
-              assertSubjectCurrent(subject);
-              source?.assertExecutionCurrent();
-              anchored.source?.assertExecutionCurrent();
-              const current = getSessionEntry({ agentId: member.agentId, sessionKey: key, readConsistency: 'latest' });
-              if (!current || current.sessionId !== member.sessionId || current.lifecycleRevision !== member.lifecycleRevision ||
-                  current.sessionRoot !== member.sessionRoot || fixedDiscussionMemberPolicy(current) !== member.policyFingerprint ||
-                  configPolicy() !== expectedConfig)
+              anchored.assertCurrent();
+              if (configPolicy(api.runtime.config.current()) !== expectedConfig)
                 throw new Error('teamDiscussionSessionChanged');
             };
             assertCurrent();
-            run.memberPolicies.set(key, { assertCurrent, allowsTool: security.allowsTool, runtimeId: member.runtimeId! });
+            run.memberPolicies.set(key, {
+              assertCurrent, allowsTool: security.allowsTool, runtimeId: member.runtimeId!,
+              sessionId: subject.sessionId, lifecycleRevision: subject.lifecycleRevision,
+            });
           }
         }
         assertRequestCurrent();
         let dispatchFailed = false;
         let unknownExecutionBoundary = false;
-        const finish = () => {
+        let enrollment: Promise<void> | undefined;
+        const finish = (publishCleanup = false) => {
           if (unknownExecutionBoundary) {
             run.state = 'unknown';
             run.cleanupComplete = false;
-            persist(run);
-            return;
+            return persist(run, true);
           }
           if (!run.cleanupComplete) return;
           run.state = run.executions.some(execution => !run.settledRunIds.includes(execution.runId))
@@ -1104,10 +1153,18 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
                   run.executions.some(execution => execution.outcome !== 'completed')
                 ? 'failed'
                 : 'completed';
-          persist(run);
+          return persist(run, !publishCleanup);
         };
-        persist(run);
+        try {
+          await persist(run);
+          assertRequestCurrent();
+        } catch (error) {
+          run.state = 'unknown';
+          persist(run, true);
+          throw error;
+        }
         runs.set(run.discussionId, run);
+        admitted = run;
         releaseCandidate();
         run.promise = executeGroupDiscussion({
           cfg: inheritDiscussionConfig(cfg, room, preparedMembers),
@@ -1118,13 +1175,11 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
           initiator,
           discussionId: run.discussionId,
           members: preparedMembers,
+          memberProofs: retained,
           channelRuntime: api.runtime.channel,
           onAgentEvent: api.runtime.events.onAgentEvent,
           signal: run.controller.signal,
-          assertSourceCurrent: () => {
-            assertServiceCurrent();
-            source?.assertExecutionCurrent();
-          },
+          assertSourceCurrent: composeDiscussionAuthority([source?.assertCurrent], assertServiceCurrent),
           sourceSessionPolicy: source
             ? discussionExecutionPolicyFingerprint(source.entry)
             : undefined,
@@ -1136,14 +1191,21 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
             await assertDiscussionMemberRuntimeAvailable(api, member.runtimeId!, member.modelRef!, member.permissionMode);
             policy.assertCurrent();
             const key = teamDiscussionSessionKey(room.id, agentId);
-            if (run.participantEpochs!.has(key)) throw new Error('teamDiscussionBusy');
-            run.participantEpochs!.set(key, randomUUID());
+            const epoch = randomUUID();
+            memberIngress.open({ sessionKey: key, sessionId: policy.sessionId, lifecycleRevision: policy.lifecycleRevision }, epoch);
+            run.participantEpochs!.set(key, epoch);
           } : undefined,
           afterParticipant: managed.length ? agentId => {
-            run.participantEpochs!.delete(teamDiscussionSessionKey(room.id, agentId));
+            const key = teamDiscussionSessionKey(room.id, agentId);
+            const epoch = run.participantEpochs!.get(key);
+            if (epoch) {
+              memberIngress.close(key, epoch);
+              run.participantEpochs!.delete(key);
+            }
           } : undefined,
           requireNativeRunIdentity: managed.length > 0,
           onUnobservedExecution: managed.length ? () => {
+            if (unknownExecutionBoundary) return;
             unknownExecutionBoundary = true;
             finish();
           } : undefined,
@@ -1152,30 +1214,28 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
           } : undefined,
           onExecution: execution => {
             run.executions.push(execution);
-            persist(run);
+            enrollment = persist(run);
             const epoch = run.participantEpochs?.get(execution.sessionKey);
             if (run.memberPolicies?.has(execution.sessionKey)) {
               const identity = { sessionKey: execution.sessionKey, sessionId: execution.sessionId,
                 lifecycleRevision: execution.lifecycleRevision!, runId: execution.runId };
               if (epoch) memberIngress.start(identity, epoch);
-              else memberIngress.retire(identity);
             }
           },
           onOutcome: (agentId, outcome, runId) => {
             const execution = run.executions.find(item => item.agentId === agentId && item.runId === runId);
             if (execution) {
-              memberIngress.retire({ sessionKey: execution.sessionKey, sessionId: execution.sessionId,
-                lifecycleRevision: execution.lifecycleRevision!, runId: execution.runId });
+              memberIngress.retireRun(execution.sessionKey, execution.sessionId, execution.runId);
               execution.outcome = outcome;
               if (!run.settledRunIds.includes(execution.runId))
                 run.settledRunIds.push(execution.runId);
-              persist(run);
-              finish();
+              if (run.cleanupComplete || unknownExecutionBoundary) finish();
+              else persist(run, true);
             }
           },
           onReference: ({ agentId, sessionId, entryId }) => {
             run.publicReferences.push({ agentId, sessionId, entryId });
-            persist(run);
+            persist(run, true);
           },
           registerOutbound: send => {
             outbound.set(room.id, send);
@@ -1187,20 +1247,32 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
           .catch(() => {
             dispatchFailed = true;
           })
-          .then(() => {
+          .then(async () => {
             run.cleanupComplete = !unknownExecutionBoundary;
-            finish();
+            try {
+              if (unknownExecutionBoundary) await enrollment;
+              else await finish(true);
+            } catch {
+              run.state = 'unknown';
+              run.cleanupComplete = false;
+              persist(run, true);
+            }
           });
-        respond(true, snapshot(run));
         // Keep the Gateway admission scope alive after the accepted response.
         // Detached work would inherit a closed scope and be rejected as draining.
-        await run.promise;
+        try { respond(true, snapshot(run)); }
+        finally { await run.promise; }
       } catch (error) {
         respond(false, undefined, {
           code: 'invalid_request',
           message: error instanceof Error ? error.message : 'teamDiscussionInvalidInput',
         });
       } finally {
+        admitted?.memberPolicies?.clear();
+        for (const [key, epoch] of admitted?.participantEpochs ?? []) memberIngress.close(key, epoch);
+        admitted?.participantEpochs?.clear();
+        for (const policy of retained.values()) policy.release();
+        source?.release();
         releaseCandidate();
       }
     },
@@ -1263,7 +1335,7 @@ export function registerDiscussionService(api: OpenClawPluginApi): void {
             state: 'cancelled' as const,
             executions: [],
           };
-          ledger.write(receipt);
+          await ledger.write(receipt);
           respond(true, snapshot(receipt));
           return;
         }

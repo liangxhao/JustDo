@@ -110,11 +110,11 @@ export function registerSpeechSynthesis(api: OpenClawPluginApi): void {
             },
           },
         };
-        const { resolveExplicitTtsOverrides, synthesizeSpeech } = await import(
+        const { resolveExplicitTtsOverridesAsync, synthesizeSpeech } = await import(
           'openclaw/plugin-sdk/tts-runtime'
         );
         assertCurrent();
-        const overrides = resolveExplicitTtsOverrides({
+        const overrides = await resolveExplicitTtsOverridesAsync({
           cfg: requestConfig,
           prefsPath,
           provider: 'openai',

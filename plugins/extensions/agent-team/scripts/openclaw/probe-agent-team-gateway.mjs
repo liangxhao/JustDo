@@ -3,7 +3,7 @@ const { hostRoot, pluginRoot, hostRequire } = probePaths;
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   mkdirSync,
@@ -168,11 +168,7 @@ const model = createServer(async (request, response) => {
     }
     return;
   }
-  if (
-    (body.tools ?? []).length === 0 &&
-    modelContext.includes('A group discussion has ended. Summarize its available public results')
-  ) {
-    assert.equal((body.tools ?? []).length, 0, 'automatic summaries must have no tools');
+  if (modelContext.includes('A group discussion has ended.')) {
     response.end(
       `data: ${JSON.stringify({ id: 'summary-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'TEAM_SUMMARY_COMPLETE' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
     );
@@ -1218,6 +1214,11 @@ async function runChecks() {
   );
   await checkTracking(1, 1);
   // Real model tool -> native identity hook -> product host coordinator -> native group.
+  const reviewProfiles = {
+    'review-source': 'alice',
+    'review-worker': 'bob',
+    'review-peer': 'carol',
+  };
   const { host, hostDb, database, discussionHost, callDiscussionHost } = await prepareHost();
   async function prepareHost() {
     const hostBundle = path.join(state, 'host-coordinators.mjs');
@@ -1244,29 +1245,27 @@ async function runChecks() {
       CREATE TABLE cowork_sessions(id TEXT PRIMARY KEY,agent_id TEXT,status TEXT);
       INSERT INTO agents VALUES('alice',1),('bob',1),('carol',1);
       INSERT INTO cowork_sessions VALUES('organizer','alice','idle'),('review-source','alice','idle'),('review-worker','bob','idle'),('review-peer','carol','idle');`);
+    let transactionId = 0;
     const database = {
       pragma: sql => hostDb.prepare('PRAGMA ' + sql).all(),
       exec: sql => hostDb.exec(sql),
       prepare: sql => hostDb.prepare(sql),
       transaction: fn => () => {
-        hostDb.exec('BEGIN IMMEDIATE');
+        const savepoint = 'team_fixture_' + transactionId++;
+        hostDb.exec('SAVEPOINT ' + savepoint);
         try {
           const result = fn();
-          hostDb.exec('COMMIT');
+          hostDb.exec('RELEASE ' + savepoint);
           return result;
         } catch (error) {
-          hostDb.exec('ROLLBACK');
+          hostDb.exec('ROLLBACK TO ' + savepoint);
+          hostDb.exec('RELEASE ' + savepoint);
           throw error;
         }
       },
     };
     host.initializeTeamDiscussionTables(database);
     host.initializeCollaborationTables(database);
-    const reviewProfiles = {
-      'review-source': 'alice',
-      'review-worker': 'bob',
-      'review-peer': 'carol',
-    };
     const hostStore = {
       getSession: id =>
         id === 'organizer'

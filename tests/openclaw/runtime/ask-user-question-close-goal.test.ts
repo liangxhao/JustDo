@@ -32,10 +32,11 @@ vi.mock('electron', () => ({
 vi.mock('../../../src/main/cowork/coworkLogger', () => ({
   coworkLog: vi.fn(),
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: () => ({
-    sessionId: 'native-session-1',
-    lifecycleRevision: 'revision-1',
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async () => ({
+    entry: { sessionId: 'native-session-1', lifecycleRevision: 'revision-1' },
+    source() {},
+    release() {},
   }),
 }));
 
@@ -275,6 +276,7 @@ test.each([
       return result;
     });
     try {
+      await vi.advanceTimersByTimeAsync(0);
       const pending = harness.list()[0];
       expect(pending.waitPolicy.mode).toBe(timeoutEnabled ? 'timeout' : 'required');
       const streamed = mocks.sendToRenderer.mock.calls.find(

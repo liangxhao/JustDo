@@ -2,11 +2,15 @@ import { createHash } from 'node:crypto';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sdk = vi.hoisted(() => ({ dispatch: vi.fn(), entry: vi.fn() }));
+import { prepareTestSessionEntry } from '../../../../tests/plugins/host/prepareTestSessionEntry';
+
+const sdk = vi.hoisted(() => ({ dispatch: vi.fn(), entry: vi.fn(), prepareEntry: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({
   dispatchGatewayMethod: sdk.dispatch,
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntry: sdk.entry }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: sdk.prepareEntry,
+}));
 vi.mock('openclaw/plugin-sdk/session-key-runtime', () => ({ isIncognitoSessionKey: () => false }));
 
 import {
@@ -30,6 +34,7 @@ let service: { start: (ctx: unknown) => void; stop: () => void };
 let live: boolean;
 let emitted: ReturnType<typeof vi.fn>;
 let connections: Map<string, AbortController>;
+let observeLifecycle: (event: Record<string, unknown>) => void;
 const blobStore = { registerIfAbsent: vi.fn(), lookup: vi.fn() };
 async function request(
   method: string,
@@ -84,6 +89,10 @@ beforeEach(() => {
   connections = new Map();
   blobStore.registerIfAbsent.mockResolvedValue(true);
   sdk.entry.mockReturnValue({ sessionId: scope.sessionId, lifecycleRevision: 'generation' });
+  sdk.prepareEntry.mockImplementation(async () => {
+    const prepared = prepareTestSessionEntry(sdk.entry);
+    return { ...prepared, release: vi.fn(prepared.release) };
+  });
   sdk.dispatch.mockImplementation(async (method, params) => {
     if (method === 'chat.history') return { ok: true, payload: { ...scope } };
     if (method === 'mcp.app.view')
@@ -107,6 +116,12 @@ beforeEach(() => {
     source: '/plugin/index.cjs',
     runtime: {
       config: { current: () => ({ mcp: { apps: { enabled: true } } }) },
+      events: {
+        onAgentEvent(listener: typeof observeLifecycle) {
+          observeLifecycle = listener;
+          return () => {};
+        },
+      },
       state: { openBlobStore: () => blobStore },
     },
     registerService: (value: typeof service) => {
@@ -380,12 +395,16 @@ describe('authenticated draw.io editing adapter', () => {
   it('freezes one exact native send and admits read/update only through trusted tool preparation', async () => {
     const { token } = await prepare();
     const send = { ...scope, idempotencyKey: 'run', message: 'Edit current diagram' };
+    expect(sdk.prepareEntry).toHaveBeenCalledTimes(1);
     await request(DRAWIO_SEND_METHOD, {
       ...scope,
       send,
       canvases: [{ token, viewId: 'mcp-app-original', selected: true }],
     });
     expect(sdk.dispatch).toHaveBeenCalledWith('chat.send', send);
+    const sendProof = await sdk.prepareEntry.mock.results[1].value;
+    observeLifecycle({ ...scope, runId: 'run', stream: 'lifecycle', data: { phase: 'end' } });
+    expect(sendProof.release).not.toHaveBeenCalled();
     const guard = vi.fn();
     const tool = factory.create({ ...scope, assertInvocationCurrent: guard });
     await expect(tool.execute('unprepared', { action: 'read', runId: 'run' })).rejects.toThrow(
@@ -444,6 +463,13 @@ describe('authenticated draw.io editing adapter', () => {
       runId: 'run',
       toolCallId: 'update',
     });
+    expect(sdk.prepareEntry).toHaveBeenCalledTimes(2);
+    expect(sdk.dispatch.mock.calls.filter(([method]) => method === 'chat.history')).toHaveLength(2);
+    observeLifecycle({
+      ...scope, runId: 'run', stream: 'lifecycle', data: { phase: 'end', executionSettled: true },
+    });
+    expect(sendProof.release).toHaveBeenCalledOnce();
+    await expect(prepareOnly({ token })).resolves.toEqual({ token });
     expect(
       (
         await request(DRAWIO_CANVAS_METHOD, {

@@ -7,7 +7,7 @@ const sdk = vi.hoisted(() => ({
   reply: vi.fn(),
   group: vi.fn(),
   append: vi.fn(),
-  getSessionEntry: vi.fn(),
+  getSessionEntryAsync: vi.fn(),
   identity: { agentId: 'alice', sessionKey: 'agent:alice:agent-team:group:room' },
 }));
 vi.mock('openclaw/plugin-sdk/channel-inbound', () => ({
@@ -21,23 +21,29 @@ vi.mock('openclaw/plugin-sdk/reply-runtime', () => ({
   dispatchReplyWithBufferedBlockDispatcher: sdk.reply,
   SILENT_REPLY_TOKEN: 'NO_REPLY',
 }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', async () =>
+  (await import('./native/fixtures/sessionBinding')).sessionBindingFixture(sdk.getSessionEntryAsync),
+);
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: sdk.getSessionEntry,
+  getSessionEntryAsync: sdk.getSessionEntryAsync,
 }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
-  appendSessionTranscriptMessageByIdentity: sdk.append,
+  appendSessionTranscriptMessageByIdentityStrict: async input => {
+    const result = await sdk.append(input);
+    return result ? { kind: 'result', result } : { kind: 'suppressed' };
+  },
 }));
 
 beforeEach(() => {
   vi.resetAllMocks();
-  sdk.getSessionEntry.mockImplementation(({ agentId }) => ({
+  sdk.getSessionEntryAsync.mockImplementation(({ agentId }) => ({
     sessionId: agentId,
     lifecycleRevision: 'rev',
     sessionRoot: '/project',
     permissionMode: 'read-only',
   }));
   sdk.append.mockImplementation(async params => {
-    params.beforeFreshMessageCommit();
+    params.preparation.source();
     return { messageId: 'public-reply' };
   });
 });

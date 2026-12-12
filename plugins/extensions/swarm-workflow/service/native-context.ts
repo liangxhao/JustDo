@@ -1,4 +1,4 @@
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { getSessionEntry, getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import { isSwarmWorkflowParentKey } from '../contracts/workflow';
 
@@ -8,3 +8,4 @@ export const object = (value: unknown): value is Record<string, unknown> =>
 export const entry = (key: string) =>
   getSessionEntry({ sessionKey: key, readConsistency: 'latest' }) as
     Record<string, unknown> | undefined;
+export const readEntry = (sessionKey: string) => getSessionEntryAsync({ sessionKey, readConsistency: 'latest' });

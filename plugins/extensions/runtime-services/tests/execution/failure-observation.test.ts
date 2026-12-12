@@ -27,8 +27,8 @@ const nativeLifecycle = { ...eventIdentity, stream: 'lifecycle', seq: 2, lifecyc
 const digest = (value: string) => createHash('sha256').update(normalizeExecutionFailureCopy(value) ?? '').digest('hex');
 
 function registeredObservation() {
-  vi.mocked(getSessionEntry).mockReturnValue(entry as ReturnType<typeof getSessionEntry>);
-  vi.mocked(getSessionEntryAsync).mockResolvedValue(entry as Awaited<ReturnType<typeof getSessionEntryAsync>>);
+  vi.mocked(getSessionEntry).mockClear().mockReturnValue(entry as ReturnType<typeof getSessionEntry>);
+  vi.mocked(getSessionEntryAsync).mockClear().mockResolvedValue(entry as Awaited<ReturnType<typeof getSessionEntryAsync>>);
   vi.mocked(readVisibleSessionTranscriptMessageEntries).mockClear().mockResolvedValue([]);
   let handler!: (value: { params: unknown; respond: ReturnType<typeof vi.fn> }) => Promise<void>;
   let emit!: (event: typeof nativeLifecycle & { data: Record<string, unknown> }) => void;
@@ -190,7 +190,20 @@ describe('narrow native execution failure observation', () => {
       ...identity, lifecycleRevision: replacement.lifecycleRevision, identityMatched: true, errorCode: null,
     });
     vi.mocked(getSessionEntry).mockReturnValue({ ...replacement, sessionId: 'different' } as ReturnType<typeof getSessionEntry>);
-    observation.emit({ ...nativeLifecycle, data: { ...settledError, ...contextOverflow } });
+    observation.emit({ ...nativeLifecycle, seq: 3, data: { ...settledError, ...contextOverflow } });
     expect((await observation.request(request)).mock.calls[0]?.[1]).not.toHaveProperty('terminalFailureCode');
+  });
+
+  it('reads a duplicate terminal once and serves the exact observation without transcript access', async () => {
+    const observation = registeredObservation();
+    const terminal = { ...nativeLifecycle, data: { ...settledError, ...contextOverflow } };
+    observation.emit(terminal);
+    observation.emit(terminal);
+    expect(await observation.request({ ...identity, endedAt })).toHaveBeenCalledExactlyOnceWith(true, {
+      ...identity, identityMatched: true, errorCode: null, terminalFailureCode: 'context_overflow',
+    });
+    expect(getSessionEntry).toHaveBeenCalledOnce();
+    expect(getSessionEntryAsync).toHaveBeenCalledOnce();
+    expect(readVisibleSessionTranscriptMessageEntries).not.toHaveBeenCalled();
   });
 });

@@ -459,7 +459,7 @@ ID、标题、归属、时间、置顶状态和关联，不在旧库上删表或
 重新指向当前目录，不假定正文总是 `<sessionId>.jsonl`。
 
 导入发生在最终规范 state 路径，Gateway 与外部聊天入口在此之前不能启动。
-导入后以原生 SDK 的公开 `getSessionEntry` 逐条校验原生 session ID 和 `spawnedBy`，
+导入后通过原生 SDK 的公开 `getSessionEntryAsync` 逐条等待并校验原生 session ID 和 `spawnedBy`，
 身份/关联缺失时不提交产品映射。Main 不用 SQL 读取或修复原生 transcript。
 退出时等待导入子进程退休，未知结果保持当前阶段，重启交由原生导入器核对。
 

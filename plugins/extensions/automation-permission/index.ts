@@ -120,7 +120,7 @@ const plugin = {
         if (!action) return;
 
         const sessionEntry = context.sessionKey
-          ? api.runtime.agent.session.getSessionEntry({
+          ? await api.runtime.agent.session.getSessionEntryAsync({
               sessionKey: context.sessionKey,
               ...(context.agentId ? { agentId: context.agentId } : {}),
               readConsistency: 'latest',

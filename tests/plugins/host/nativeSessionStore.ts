@@ -2,3 +2,7 @@
 export function getSessionEntry(): never {
   throw new Error('Native session entry reads require an explicit test fixture.');
 }
+
+export async function getSessionEntryAsync(): Promise<never> {
+  throw new Error('Native session entry reads require an explicit test fixture.');
+}

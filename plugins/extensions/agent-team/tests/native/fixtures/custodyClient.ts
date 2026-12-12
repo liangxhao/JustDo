@@ -5,11 +5,11 @@ import { vi } from 'vitest';
 export function createCustodyClientFixture() {
   const bind = vi.fn<() => Promise<boolean>>();
   const isCurrent = vi.fn<() => boolean>();
-  const writeExecutionReceipt = vi.fn<(receipt: ExecutionReceiptUpdate) => void>();
+  const writeExecutionReceipt = vi.fn<(receipt: ExecutionReceiptUpdate) => Promise<void>>();
   const reset = () => {
     bind.mockReset().mockResolvedValue(true);
     isCurrent.mockReset().mockReturnValue(true);
-    writeExecutionReceipt.mockReset();
+    writeExecutionReceipt.mockReset().mockResolvedValue();
   };
   reset();
   return { bind, isCurrent, writeExecutionReceipt, reset };

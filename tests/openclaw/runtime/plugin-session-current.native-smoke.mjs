@@ -34,7 +34,9 @@ async function native(prefix, symbol) {
   for (const file of files.filter(file => file.startsWith(prefix) && file.endsWith('.mjs'))) {
     const source = await fs.readFile(path.join(dist, file), 'utf8');
     if (!source.includes(`function ${symbol}(`)) continue;
-    const alias = source.slice(source.lastIndexOf('\nexport {'))
+    const exportsAt = Math.max(source.lastIndexOf('\nexport {'), source.lastIndexOf('export{'));
+    if (exportsAt < 0) continue;
+    const alias = source.slice(exportsAt)
       .match(new RegExp(`\\b${symbol}(?: as (\\w+))?\\s*[,}]`));
     if (alias) matches.push({ file, alias: alias[1] ?? symbol });
   }
@@ -44,11 +46,17 @@ async function native(prefix, symbol) {
   return value;
 }
 
-const capture = await native('session-binding-runtime-', 'captureSessionEntryCurrentCheck');
+const { captureSessionEntryCurrentCheckAsync: capture } = await import(
+  pathToFileURL(path.join(dist, 'plugin-sdk', 'session-binding-runtime.js')).href
+);
 const upsert = await native('session-accessor.sqlite-entry-', 'upsertSessionEntryCore');
 const closeAgents = await native('openclaw-agent-db-lifecycle-', 'closeOpenClawAgentDatabasesAsync');
 const closeState = await native('openclaw-state-db-cache-', 'closeOpenClawStateDatabaseAsync');
-const scope = { agentId: 'main', sessionKey: 'agent:main:fixture:owner-proof' };
+const scope = {
+  agentId: 'main',
+  sessionKey: 'agent:main:fixture:owner-proof',
+  storePath: path.join(state, 'agents', 'main', 'sessions', 'sessions.json'),
+};
 const entry = {
   sessionId: 'native-owner-session', lifecycleRevision: 'native-owner-revision',
   pluginOwnerId: 'owner-one', updatedAt: Date.now(), sessionRoot: state,
@@ -56,20 +64,28 @@ const entry = {
 const checks = [];
 try {
   await upsert(scope, entry);
-  const proof = await capture({ ...scope, expectedSessionEntry: { ...entry }, matchGeneration: false });
-  assert.equal(proof.isCurrent(), true);
-  assert.equal(typeof proof.assertCurrent.prepareSessionSource, 'function');
-  checks.push('full worker projection admits the exact owner with native source authority');
-  await upsert(scope, { ...entry, pluginOwnerId: 'owner-two' });
-  assert.equal(proof.isCurrent(), false);
-  assert.throws(() => proof.assertCurrent());
-  checks.push('owner-only native upsert invalidates the live guard with unchanged SID/revision');
-  await assert.rejects(capture({ ...scope, expectedSessionEntry: { ...entry } }));
+  const proof = await capture({ ...scope, fields: ['pluginOwnerId'], expected: entry, matchGeneration: false });
+  try {
+    assert.equal(await proof.isCurrent(), true);
+    assert.equal(typeof proof.source.prepareSessionSource, 'function');
+    checks.push('full worker projection admits the exact owner with native source authority');
+    await upsert(scope, { ...entry, pluginOwnerId: 'owner-two' });
+    assert.equal(await proof.isCurrent(), false);
+    assert.throws(() => proof.source());
+    checks.push('owner-only native upsert invalidates the live guard with unchanged SID/revision');
+  } finally {
+    proof.release();
+  }
+  await assert.rejects(capture({ ...scope, fields: ['pluginOwnerId'], expected: entry }));
   checks.push('initial worker read refuses a stale owner');
   await upsert(scope, entry);
-  const incarnation = await capture({ ...scope, expectedSessionEntry: { ...entry } });
-  await upsert(scope, { ...entry, lifecycleRevision: 'replacement-revision' });
-  assert.equal(incarnation.isCurrent(), false);
+  const incarnation = await capture({ ...scope, expected: entry });
+  try {
+    await upsert(scope, { ...entry, lifecycleRevision: 'replacement-revision' });
+    assert.equal(await incarnation.isCurrent(), false);
+  } finally {
+    incarnation.release();
+  }
   checks.push('lifecycle replacement invalidates the native live guard');
 } finally {
   try {

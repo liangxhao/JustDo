@@ -1,20 +1,41 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
+import type { AppExecutionSessionQuery } from '@app-plugin/sdk/execution-source';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import type { AppExecutionSessionQuery } from '@app-plugin/sdk/execution-source';
 import type { Flow } from '../contracts/flow';
 import { FlowStore } from '../data/store';
 import type { WorkflowContext } from '../service/context';
 import { readWorkflowExecutionSession } from '../service/execution-session';
 
-const native = vi.hoisted(() => ({ entries: new Map<string, Record<string, unknown>>() }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: ({ sessionKey }: { sessionKey: string }) => native.entries.get(sessionKey),
+const native = vi.hoisted(() => ({ entries: new Map<string, Record<string, unknown>>(), captures: vi.fn(), releases: vi.fn() }));
+vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
+  captureSessionEntryCurrentCheckAsync: async ({ sessionKey, fields = [], matchGeneration }: {
+    sessionKey: string;
+    fields?: string[];
+    matchGeneration?: boolean;
+  }) => {
+    native.captures(sessionKey);
+    const row = native.entries.get(sessionKey);
+    const entry = row && { ...row };
+    const keys = matchGeneration === false ? fields : ['sessionId', 'lifecycleRevision', ...fields];
+    return {
+      entry,
+      source: () => {
+        const current = native.entries.get(sessionKey);
+        if (keys.some(key => entry?.[key] !== current?.[key])) throw new Error('source changed');
+      },
+      release: () => native.releases(sessionKey),
+    };
+  },
 }));
 const cleanups: Array<() => void> = [];
-beforeEach(() => native.entries.clear());
+beforeEach(() => {
+  native.entries.clear();
+  native.captures.mockClear();
+  native.releases.mockClear();
+});
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()));
 
 function fixture(batch = false) {
@@ -145,6 +166,8 @@ it('proves the first tool before run acceptance from durable dispatch plus an ex
   });
   expect(JSON.stringify(resolved)).not.toContain('Private');
   expect(f.store.get(f.flow.id)!.revision).toBe(1);
+  expect(native.captures.mock.calls).toEqual([[f.query.sessionKey], [f.flow.parentKey]]);
+  expect(native.releases.mock.calls).toEqual([[f.flow.parentKey], [f.query.sessionKey]]);
 });
 
 it('resolves a real paged batch item rather than its parent stage and rejects a replaced attempt', async () => {
@@ -196,16 +219,16 @@ it.each(['foreign-run', 'reset-child', 'changed-parent', 'settled', 'unknown'] a
 
 it('rechecks incarnation and dispatch ownership after an awaited Native result', async () => {
   const f = fixture();
-  let complete!: (result: Awaited<ReturnType<typeof f.describeRun>>) => void;
-  f.describeRun.mockImplementation(
-    () =>
-      new Promise(resolve => {
-        complete = resolve;
-      }),
-  );
+  const started = Promise.withResolvers<void>();
+  const terminal = Promise.withResolvers<Awaited<ReturnType<typeof f.describeRun>>>();
+  f.describeRun.mockImplementation(() => {
+    started.resolve();
+    return terminal.promise;
+  });
   const resolving = readWorkflowExecutionSession(f.context, f.query);
+  await started.promise;
   native.entries.get(f.query.sessionKey)!.lifecycleRevision = 'replacement-revision';
-  complete({
+  terminal.resolve({
     runId: f.query.runId,
     sessionKey: f.query.sessionKey,
     state: 'running',
@@ -226,6 +249,17 @@ it('does not publish an association after the owning service generation retires'
     };
   });
   expect(await readWorkflowExecutionSession(f.context, f.query)).toBeNull();
+});
+
+it('releases the child proof and skips the parent and run reads when the caller retires', async () => {
+  const f = fixture();
+  let active = true;
+  native.captures.mockImplementationOnce(() => { active = false; });
+
+  expect(await readWorkflowExecutionSession(f.context, f.query, () => active)).toBeNull();
+  expect(native.captures.mock.calls).toEqual([[f.query.sessionKey]]);
+  expect(native.releases.mock.calls).toEqual([[f.query.sessionKey]]);
+  expect(f.describeRun).not.toHaveBeenCalled();
 });
 
 it('does not read an old store after the service adopts a replacement store', async () => {

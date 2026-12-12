@@ -28,9 +28,9 @@ import {
 } from '../../../../plugins/extensions/runtime-services/sdk/session-policy-owner';
 
 const sdk = vi.hoisted(() => ({
-  getSessionEntry: vi.fn(),
-  loadTranscriptEventsSync: vi.fn(),
-  resolveTranscriptSessionKeyBySessionId: vi.fn(),
+  getSessionEntryAsync: vi.fn(),
+  loadTranscriptEvents: vi.fn(),
+  resolveTranscriptSessionKeyBySessionIdAsync: vi.fn(),
   readVisibleSessionTranscriptMessageEntries: vi.fn(),
   redactSensitiveText: vi.fn((text: string) =>
     text.replace(/Bearer secret-token/g, 'Bearer [REDACTED]'),
@@ -72,9 +72,9 @@ vi.mock('openclaw/plugin-sdk/logging-core', () => ({
 }));
 
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: sdk.getSessionEntry,
-  loadTranscriptEventsSync: sdk.loadTranscriptEventsSync,
-  resolveTranscriptSessionKeyBySessionId: sdk.resolveTranscriptSessionKeyBySessionId,
+  getSessionEntryAsync: sdk.getSessionEntryAsync,
+  loadTranscriptEvents: sdk.loadTranscriptEvents,
+  resolveTranscriptSessionKeyBySessionIdAsync: sdk.resolveTranscriptSessionKeyBySessionIdAsync,
 }));
 vi.mock('openclaw/plugin-sdk/session-store-paths', () => ({
   resolveStorePath: vi.fn(),
@@ -95,7 +95,7 @@ vi.mock('openclaw/plugin-sdk/secret-ref-runtime', () => ({
   resolveSecretRefValues: sdk.resolveSecretRefValues,
 }));
 vi.mock('openclaw/plugin-sdk/tts-runtime', () => ({
-  resolveExplicitTtsOverrides: vi.fn(),
+  resolveExplicitTtsOverridesAsync: vi.fn(),
   synthesizeSpeech: vi.fn(),
 }));
 
@@ -458,7 +458,7 @@ describe('runtime services embeddings', () => {
 });
 
 test('reads only requested history details from the specified native session', async () => {
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
     {
       entryId: 'message-1',
@@ -471,7 +471,7 @@ test('reads only requested history details from the specified native session', a
       },
     },
   ]);
-  sdk.loadTranscriptEventsSync.mockReturnValue([
+  sdk.loadTranscriptEvents.mockReturnValue([
     {
       type: 'message',
       message: {
@@ -496,7 +496,7 @@ test('reads only requested history details from the specified native session', a
     respond,
   });
 
-  expect(sdk.loadTranscriptEventsSync).toHaveBeenCalledWith({
+  expect(sdk.loadTranscriptEvents).toHaveBeenCalledWith({
     sessionKey,
     sessionId: 'native-session-1',
   });
@@ -508,7 +508,7 @@ test('reads only requested history details from the specified native session', a
 });
 
 test('batches exact visible failure details with tool inputs and redacts only error text', async () => {
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
     {
       entryId: 'failure-1',
@@ -563,7 +563,7 @@ test('batches exact visible failure details with tool inputs and redacts only er
     sessionKey: 'session-1',
     sessionId: 'native-session-1',
   });
-  expect(sdk.loadTranscriptEventsSync).not.toHaveBeenCalled();
+  expect(sdk.loadTranscriptEvents).not.toHaveBeenCalled();
   expect(sdk.redactSensitiveText).toHaveBeenCalledWith('Bearer secret-token', { mode: 'tools' });
   expect(respond).toHaveBeenCalledWith(true, {
     toolInputs: { 'call-1': { name: 'read', input: { path: 'README.md' } } },
@@ -586,12 +586,12 @@ test('pins history details to the requested native instance across async reads',
     toolCallIds: ['call-1'],
   };
   const respond = vi.fn();
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'different-instance' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'different-instance' });
   await handler({ params, respond });
   expect(respond).toHaveBeenLastCalledWith(true, { status: 'changed' });
   expect(sdk.readVisibleSessionTranscriptMessageEntries).not.toHaveBeenCalled();
 
-  sdk.getSessionEntry.mockReturnValueOnce({ sessionId: params.sessionId });
+  sdk.getSessionEntryAsync.mockReturnValueOnce({ sessionId: params.sessionId });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValueOnce([
     {
       entryId: 'source-1',
@@ -604,7 +604,7 @@ test('pins history details to the requested native instance across async reads',
   await handler({ params, respond });
   expect(respond).toHaveBeenLastCalledWith(true, { status: 'changed' });
 
-  sdk.getSessionEntry.mockReturnValue({ sessionId: params.sessionId });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: params.sessionId });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValueOnce([
     {
       entryId: 'source-1',
@@ -636,7 +636,7 @@ test.each([
 ])(
   'reports the source failure content shape without returning it: %j',
   async (content, emptyContent) => {
-    sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+    sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
     sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
       {
         entryId: 'failure',
@@ -661,7 +661,7 @@ test.each([
 );
 
 test('bounds failure lookup batches and returned error text', async () => {
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
     {
       entryId: 'failure',
@@ -699,7 +699,7 @@ test('reports a native repeated-tool stop as a diagnostic without recovering it 
     openclawDelivery: { mediaUrls: ['output/report.pdf'] },
   };
   const originalWithMedia = structuredClone(withMedia);
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
     { entryId: 'failure', message },
     { entryId: 'failure-with-media', message: withMedia },
@@ -727,13 +727,13 @@ test('reports a native repeated-tool stop as a diagnostic without recovering it 
       partialContent: { runId: 'run-1', content: message.content, truncated: false },
     },
   });
-  expect(sdk.loadTranscriptEventsSync).not.toHaveBeenCalled();
+  expect(sdk.loadTranscriptEvents).not.toHaveBeenCalled();
   expect(message).toEqual(original);
   expect(withMedia).toEqual(originalWithMedia);
 });
 
 test('optionally projects exact failed reasoning and commentary with redaction and no private metadata', async () => {
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   const message = {
     role: 'assistant',
     stopReason: 'error',
@@ -784,7 +784,7 @@ test('optionally projects exact failed reasoning and commentary with redaction a
     /secret-token|private signature|private diagnostic|textSignature/,
   );
   expect(message).toEqual(original);
-  expect(sdk.loadTranscriptEventsSync).not.toHaveBeenCalled();
+  expect(sdk.loadTranscriptEvents).not.toHaveBeenCalled();
 });
 
 test('does not return partial content for hidden, unbound, mixed-tool or rebound sources', async () => {
@@ -795,7 +795,7 @@ test('does not return partial content for hidden, unbound, mixed-tool or rebound
     content: [{ type: 'thinking', thinking: 'Thought' }],
     __openclaw: { runId: 'run-1' },
   };
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
     { entryId: 'hidden', message: { ...base, display: false } },
     { entryId: 'unbound', message: { ...base, __openclaw: undefined } },
@@ -837,7 +837,7 @@ test('does not return partial content for hidden, unbound, mixed-tool or rebound
   for (const detail of Object.values(respond.mock.calls[0][1].failureDetails)) {
     expect(detail).not.toHaveProperty('partialContent');
   }
-  sdk.getSessionEntry
+  sdk.getSessionEntryAsync
     .mockReturnValueOnce({ sessionId: 'native-session-1' })
     .mockReturnValue({ sessionId: 'replacement-session' });
   await handler({
@@ -852,7 +852,7 @@ test('does not return partial content for hidden, unbound, mixed-tool or rebound
 });
 
 test('bounds partial content per message and per request and marks truncation', async () => {
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue(
     Array.from({ length: 6 }, (_, index) => ({
       entryId: `failure-${index}`,
@@ -893,7 +893,7 @@ test('bounds partial content per message and per request and marks truncation', 
 test('reads one native transcript message through advancing bounded chunks', async () => {
   const sessionKey = 'agent:main:justdo:session-1';
   const message = { role: 'toolResult', content: `head:${'x'.repeat(200)}:tail` };
-  sdk.getSessionEntry.mockReturnValue({ sessionId: 'native-session-1' });
+  sdk.getSessionEntryAsync.mockReturnValue({ sessionId: 'native-session-1' });
   sdk.readVisibleSessionTranscriptMessageEntries.mockResolvedValue([
     { entryId: 'message-1', message },
   ]);

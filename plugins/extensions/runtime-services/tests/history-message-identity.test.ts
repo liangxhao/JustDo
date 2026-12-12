@@ -5,8 +5,8 @@ vi.mock('openclaw/plugin-sdk/logging-core', () => ({
   redactSensitiveText: (value: string) => value,
 }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntry: native.session,
-  loadTranscriptEventsSync: vi.fn(),
+  getSessionEntryAsync: native.session,
+  loadTranscriptEvents: vi.fn(),
 }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
   readVisibleSessionTranscriptMessageEntries: native.transcript,
@@ -125,4 +125,17 @@ it('binds every chunk to the requested physical session and retires a transfer a
 
   expect(next).toHaveBeenCalledWith(true, { ok: false, unavailableReason: 'not_found' });
   expect(native.transcript).toHaveBeenCalledOnce();
+});
+
+it('keeps valid continuations at capacity when history transfers start concurrently', async () => {
+  const request = fixture();
+  const params = { sessionKey: 'key', sessionId: 'physical-original', messageId: 'message', maxChars: 5 };
+  const firstChunks = await Promise.all(Array.from({ length: 9 }, async () => (await request(params)).mock.calls[0][1]));
+  for (const [index, chunk] of firstChunks.entries()) {
+    const response = await request({ ...params, cursor: chunk.nextCursor, transferId: chunk.transferId });
+    expect(response).toHaveBeenCalledWith(true, index === 0
+      ? { ok: false, unavailableReason: 'not_found' }
+      : expect.objectContaining({ ok: true, nextCursor: 10 }));
+  }
+  expect(native.transcript).toHaveBeenCalledTimes(9);
 });
