@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,12 +60,40 @@ test('passes a server identity as data and projects only the native result', asy
   );
 });
 
-test.each([false, true])('data discovery loads only the required native modules (managed declarations: %s)', managed => {
+test.each([
+  { mode: 'data', managed: false },
+  { mode: 'data', managed: true },
+  { mode: 'config-sync-data', managed: true },
+])('$mode loads only the required native modules (managed declarations: $managed)', ({ mode, managed }) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-mcp-data-'));
   try {
     const dist = path.join(root, 'dist');
-    writeRuntimeConfigSdk(dist);
+    fs.mkdirSync(dist);
     const writeModule = (name: string, source: string) => fs.writeFileSync(path.join(dist, `${name}.mjs`), source);
+    let coldStorageDefaultSource;
+    if (mode === 'config-sync-data') {
+      const rootPath = path.join(root, 'openclaw.json');
+      const include = path.join(root, 'session.json');
+      const raw = JSON.stringify({ session: { $include: 'session.json' } });
+      const includedRaw = '{}';
+      const hash = (content: string) => createHash('sha256').update(content).digest('hex');
+      const includeSha256 = hash(`present\0${includedRaw}`);
+      fs.writeFileSync(rootPath, raw);
+      fs.writeFileSync(include, includedRaw);
+      const target = fs.realpathSync.native(include);
+      fs.writeFileSync(path.join(dist, 'io.runtime.js'), `export async function readConfigFileSnapshotForWrite() {
+        return ${JSON.stringify({
+          snapshot: { valid: true, config: {}, authoredConfig: { session: {} }, raw, path: rootPath },
+          writeOptions: { includeFileHashesForWrite: { [include]: includeSha256 }, includeFileTargetsForWrite: { [include]: target } },
+        })};
+      }`);
+      coldStorageDefaultSource = {
+        rootPath, rootTarget: fs.realpathSync.native(rootPath), rootSha256: hash(raw),
+        includes: [{ file: include, target, sha256: includeSha256 }],
+      };
+    } else {
+      writeRuntimeConfigSdk(dist);
+    }
     writeModule('control-plane-workspace-test', 'export const resolvePluginControlPlaneWorkspace = () => ({});');
     const declaration = { command: 'node', env: { PLUGIN_DATA: '${PLUGIN_DATA}' } };
     const nativePlugins = managed ? [
@@ -78,12 +107,13 @@ test.each([false, true])('data discovery loads only the required native modules 
     }`);
 
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', EXTENSION_MCP_SCRIPT], {
-      cwd: root, env: { ...process.env, JUSTDO_EXTENSION_MCP_MODE: 'data' }, encoding: 'utf8', windowsHide: true,
+      cwd: root, env: { ...process.env, JUSTDO_EXTENSION_MCP_MODE: mode }, encoding: 'utf8', windowsHide: true,
     });
 
-    expect(output).toBe(`JUSTDO_EXTENSION_MCP=${JSON.stringify({ bindings: managed ? [
-      { pluginId: 'selected', servers: { shared: { command: 'node', args: ['resolved'] } } },
-    ] : [] })}`);
+    expect(output).toBe(`JUSTDO_EXTENSION_MCP=${JSON.stringify({
+      bindings: managed ? [{ pluginId: 'selected', servers: { shared: { command: 'node', args: ['resolved'] } } }] : [],
+      coldStorageDefaultSource,
+    })}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

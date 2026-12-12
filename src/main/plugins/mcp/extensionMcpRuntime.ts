@@ -45,7 +45,8 @@ const isUpgradeProjectionIssue = ({ pathSegments, message }) => {
 const readAuthoredConfig = async () => {
   if (mode === 'config-sync-data') {
     try {
-      const { readConfigFileSnapshotForWrite } = await import('openclaw/plugin-sdk/config-mutation');
+      // The bundled config IO entry exposes the same reader without the mutation SDK.
+      const { readConfigFileSnapshotForWrite } = await import(pathToFileURL(path.join(dist, 'io.runtime.js')).href);
       return await readConfigFileSnapshotForWrite(configReadOptions);
     } catch {
       // Config metadata can still be read when native write ownership is unavailable.

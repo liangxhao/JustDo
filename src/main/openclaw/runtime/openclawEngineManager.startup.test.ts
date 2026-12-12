@@ -15,6 +15,7 @@ const fakeChild = (pid: number) => Object.assign(new EventEmitter(), {
   pid, exitCode: null as number | null, signalCode: null,
 });
 type FakeChild = ReturnType<typeof fakeChild>;
+type GatewayStart = { child: FakeChild; processGeneration: number };
 const nativeReady = () => Response.json({ ready: true, coreReady: true, failing: [] });
 const nativePending = () => Response.json({ ready: false, coreReady: false, failing: ['startup-sidecars'] }, { status: 503 });
 
@@ -28,7 +29,7 @@ function fixture() {
     gatewayProcessGeneration: number;
     gatewayConfigReloadMonitor: GatewayConfigReloadMonitor;
     gatewayRestartWait: AbortController;
-    coldStartingGateway?: { child: FakeChild; processGeneration: number };
+    coldStartingGateway?: GatewayStart;
     shutdownRequested: boolean;
     applicationShuttingDown: boolean;
     setStatus: (status: OpenClawEngineStatus) => void;
@@ -36,7 +37,7 @@ function fixture() {
     attachGatewayExitHandlers: (child: FakeChild) => void;
     doStartGateway: () => Promise<OpenClawEngineStatus>;
     completeGatewayStart: (options: {
-      child: FakeChild; processGeneration: number; lifecycleBeforeStart: number;
+      gatewayStart: GatewayStart; lifecycleBeforeStart: number;
       port: number; version: string; startedAt: number; signal: AbortSignal; timeoutMs?: number;
     }) => Promise<OpenClawEngineStatus>;
   };
@@ -46,11 +47,12 @@ function fixture() {
   const readiness = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => nativePending());
   const allowReadiness = () => readiness.mockImplementation(async () => nativeReady());
   const stop = vi.fn(async (_target: FakeChild) => {});
+  const gatewayStart = { child, processGeneration: 7 };
   Object.assign(internal, {
     status: { phase: EnginePhase.Starting, version: 'fixture', canRetry: false },
     gatewayProcess: child, gatewayProcessGeneration: 7,
     gatewayConfigReloadMonitor: monitor, gatewayRestartWait: controller,
-    coldStartingGateway: { child, processGeneration: 7 },
+    coldStartingGateway: gatewayStart,
     expectedGatewayExits: new WeakSet(),
     gatewayShutdown: { observe: vi.fn() },
     gatewayRestartAttempt: 0, startGatewayPromise: null, restartGatewayPromise: null,
@@ -61,7 +63,7 @@ function fixture() {
   manager.on('status', status => statuses.push(status));
   const line = (target: FakeChild, value: string) => internal.observeGatewayProcessLine(target, value);
   const start = (timeoutMs?: number) => internal.completeGatewayStart({
-    child, processGeneration: 7, lifecycleBeforeStart: monitor.getGatewayLifecycleGeneration(),
+    gatewayStart, lifecycleBeforeStart: monitor.getGatewayLifecycleGeneration(),
     port: 18789, version: 'fixture', startedAt: Date.now(), signal: controller.signal, timeoutMs,
   });
   return { manager, internal, child, monitor, controller, readiness, allowReadiness, stop, statuses, line, start };
@@ -153,10 +155,10 @@ test('measures current-child startup stages and finishes after execution admissi
 
   f.allowReadiness();
   f.line(f.child, '[gateway] ready');
-  await vi.advanceTimersByTimeAsync(200);
-  await vi.advanceTimersByTimeAsync(800);
+  await vi.advanceTimersByTimeAsync(0);
   expect(snapshot().steps.at(-1)?.stage).toBe(EngineStartupStage.VerifyingPermissions);
   expect(snapshot().outcome).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1_000);
   verification.resolve();
   await pending;
 
@@ -169,7 +171,7 @@ test('measures current-child startup stages and finishes after execution admissi
     [EngineStartupStage.WaitingForConfiguration]: 600,
     [EngineStartupStage.BootstrappingGateway]: 1000,
     [EngineStartupStage.PreparingGatewayConfiguration]: 2100,
-    [EngineStartupStage.VerifyingPermissions]: 800,
+    [EngineStartupStage.VerifyingPermissions]: 1000,
   });
 });
 
@@ -185,10 +187,11 @@ test('backs off and stops relaunching after five crashes even when each attempt 
     const generation = ++f.internal.gatewayProcessGeneration;
     currentChild = fakeChild(4100 + generation);
     f.internal.gatewayProcess = currentChild;
-    f.internal.coldStartingGateway = { child: currentChild, processGeneration: generation };
+    const gatewayStart = { child: currentChild, processGeneration: generation };
+    f.internal.coldStartingGateway = gatewayStart;
     f.internal.attachGatewayExitHandlers(currentChild);
     return f.internal.completeGatewayStart({
-      child: currentChild, processGeneration: generation,
+      gatewayStart,
       lifecycleBeforeStart: f.monitor.getGatewayLifecycleGeneration(),
       port: 18789, version: 'fixture', startedAt: Date.now(), signal: new AbortController().signal,
     });
@@ -275,19 +278,50 @@ test('an older admission failure cannot finish a native restart in the same proc
   });
 });
 
-test('a native console ready marker does not bypass native HTTP readiness', async () => {
+test('a current native ready marker advances the next HTTP readiness probe', async () => {
   const f = fixture();
   const pending = f.start();
 
+  await vi.advanceTimersByTimeAsync(900);
+  f.line(fakeChild(4102), '[gateway] ready');
+  f.line(f.child, '[unrelated] received [gateway] ready');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.readiness).toHaveBeenCalledTimes(1);
+
   f.line(f.child, '[gateway] ready');
   await vi.advanceTimersByTimeAsync(0);
+  expect(f.readiness).toHaveBeenCalledTimes(2);
   expect(f.manager.getStatus().phase).toBe(EnginePhase.Starting);
+  f.line(f.child, '[gateway] ready');
   f.allowReadiness();
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(99);
+  expect(f.readiness).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
 
   await expect(pending).resolves.toMatchObject({ phase: EnginePhase.Running });
   expect(f.statuses.filter(status => status.phase === EnginePhase.Running)).toHaveLength(1);
   expect(f.stop).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('a native ready marker during a probe requires fresh readiness without concurrent probes', async () => {
+  const f = fixture();
+  const readiness = Promise.withResolvers<Response>();
+  f.readiness.mockImplementationOnce(() => readiness.promise);
+  const pending = f.start();
+
+  await vi.advanceTimersByTimeAsync(300);
+  f.line(f.child, '[gateway] ready');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.readiness).toHaveBeenCalledTimes(1);
+
+  f.allowReadiness();
+  readiness.resolve(nativeReady());
+  await vi.advanceTimersByTimeAsync(1);
+
+  await expect(pending).resolves.toMatchObject({ phase: EnginePhase.Running });
+  expect(f.readiness).toHaveBeenCalledTimes(2);
+  expect(f.manager.getGatewayLifecycleGeneration()).toBe(1);
   expect(vi.getTimerCount()).toBe(0);
 });
 

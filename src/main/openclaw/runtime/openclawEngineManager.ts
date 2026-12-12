@@ -69,7 +69,6 @@ import {
   buildOpenClawCompileCacheEnvironment,
   buildOpenClawCompileCacheSetupSource,
   ensureOpenClawGatewayBundleLauncher,
-  GATEWAY_READY_MESSAGE,
   prepareWindowsRuntimeCleanup,
 } from './openclawGatewayBundleLauncher.cjs';
 import {
@@ -80,6 +79,11 @@ import {
 type GatewayProcess = UtilityProcess | ChildProcess;
 type GatewayExitListener = (code: number | null, signal: NodeJS.Signals | null) => void;
 type GatewayStartObservation = { attemptId?: number };
+type ColdGatewayStart = {
+  child: GatewayProcess;
+  processGeneration: number;
+  probeOnReady?: () => void;
+};
 
 const GATEWAY_PORT_SCAN_LIMIT = 80;
 const GATEWAY_BOOT_TIMEOUT_MS = 300 * 1000;
@@ -308,7 +312,7 @@ export class OpenClawEngineManager extends EventEmitter {
   private desiredVersion: string | null;
   private status: OpenClawEngineStatus;
   private gatewayProcess: GatewayProcess | null = null;
-  private coldStartingGateway?: { child: GatewayProcess; processGeneration: number };
+  private coldStartingGateway?: ColdGatewayStart;
   private startupProgressTracker?: EngineStartupProgressTracker;
   private readonly gatewayNetworkEnvironments = new WeakMap<object, Readonly<NodeJS.ProcessEnv>>();
   private readonly expectedGatewayExits = new WeakSet<object>();
@@ -1185,7 +1189,8 @@ export class OpenClawEngineManager extends EventEmitter {
     const processGeneration = ++this.gatewayProcessGeneration;
     attachWebFetchRouteBridge(child, () => this.gatewayProcess === child &&
       this.gatewayProcessGeneration === processGeneration && !this.shutdownRequested && !this.applicationShuttingDown);
-    this.coldStartingGateway = { child, processGeneration };
+    const gatewayStart = { child, processGeneration };
+    this.coldStartingGateway = gatewayStart;
     this.launchedGatewayEnvironmentGeneration = launchEnvironmentGeneration;
     const logMemory: GatewayMemoryLogger = (event, exit) =>
       sampleMemory?.(event, { pid: child.pid ?? null, processGeneration }, exit);
@@ -1206,17 +1211,16 @@ export class OpenClawEngineManager extends EventEmitter {
     });
 
     return this.completeGatewayStart({
-      child, processGeneration, lifecycleBeforeStart, port, version: runtime.version,
+      gatewayStart, lifecycleBeforeStart, port, version: runtime.version,
       startedAt: t0, signal: startSignal,
     });
   }
 
   private async completeGatewayStart({
-    child, processGeneration, lifecycleBeforeStart, port, version, startedAt, signal,
+    gatewayStart, lifecycleBeforeStart, port, version, startedAt, signal,
     timeoutMs = GATEWAY_BOOT_TIMEOUT_MS,
   }: {
-    child: GatewayProcess;
-    processGeneration: number;
+    gatewayStart: ColdGatewayStart;
     lifecycleBeforeStart: number;
     port: number;
     version: string;
@@ -1224,6 +1228,7 @@ export class OpenClawEngineManager extends EventEmitter {
     signal?: AbortSignal;
     timeoutMs?: number;
   }): Promise<OpenClawEngineStatus> {
+    const { child, processGeneration } = gatewayStart;
     const current = () => this.gatewayProcess === child &&
       this.gatewayProcessGeneration === processGeneration && isGatewayProcessAlive(child);
     const cancelled = () => this.shutdownRequested || this.applicationShuttingDown || signal?.aborted;
@@ -1233,10 +1238,9 @@ export class OpenClawEngineManager extends EventEmitter {
       this.status.phase === EnginePhase.Error;
     signal?.addEventListener('abort', abort, { once: true });
     child.once('exit', abort);
-    if (unavailable()) abort();
     try {
       const ready = await this.waitForGatewayReady({
-        port, timeoutMs, signal: observation.signal, lifecycleBeforeStart, unavailable,
+        gatewayStart, port, timeoutMs, signal: observation.signal, lifecycleBeforeStart, unavailable,
       });
       if (unavailable()) return this.getStatus();
       console.log(`[OpenClaw] startGateway: startup readiness returned (${Date.now() - startedAt}ms), ready=${ready}`);
@@ -1249,16 +1253,9 @@ export class OpenClawEngineManager extends EventEmitter {
         });
         return this.getStatus();
       }
-      if (this.coldStartingGateway?.child === child &&
-          this.coldStartingGateway.processGeneration === processGeneration)
-        this.coldStartingGateway = undefined;
+      if (this.coldStartingGateway === gatewayStart) this.coldStartingGateway = undefined;
       this.startupProgress.advance(this.startupProgress.activeId, EngineStartupStage.ConfirmingGatewayReadiness);
       console.log(`[OpenClaw] startGateway: gateway is running, total startup time: ${Date.now() - startedAt}ms`);
-      if ('send' in child && child.connected) {
-        child.send(GATEWAY_READY_MESSAGE, () => {
-          // Cache persistence is best-effort.
-        });
-      }
       this.setStatus({
         phase: EnginePhase.Running, version,
         message: `OpenClaw gateway is running on loopback:${port}.`, canRetry: false,
@@ -2024,12 +2021,12 @@ export class OpenClawEngineManager extends EventEmitter {
     }
   }
 
-  private async isGatewayReady(port: number, signal: AbortSignal): Promise<boolean> {
+  private async isGatewayReady(port: number, signal: AbortSignal, timeoutMs = 1_500): Promise<boolean> {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/readyz`, {
         redirect: 'error',
         cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(1_500)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       });
       if (response.status !== 200) return false;
       const readiness = await response.json() as { ready?: unknown; coreReady?: unknown } | null;
@@ -2039,7 +2036,8 @@ export class OpenClawEngineManager extends EventEmitter {
     }
   }
 
-  private waitForGatewayReady({ port, timeoutMs, signal, lifecycleBeforeStart, unavailable }: {
+  private waitForGatewayReady({ gatewayStart, port, timeoutMs, signal, lifecycleBeforeStart, unavailable }: {
+    gatewayStart: ColdGatewayStart;
     port: number;
     timeoutMs: number;
     signal: AbortSignal;
@@ -2051,18 +2049,22 @@ export class OpenClawEngineManager extends EventEmitter {
     let pollCount = 0;
     return new Promise(resolve => {
       let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let probeAfterReady = false;
+      let nextPoll: { timer: ReturnType<typeof setTimeout>; regularAt: number } | undefined;
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const finish = (ready: boolean) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        gatewayStart.probeOnReady = undefined;
+        clearTimeout(nextPoll?.timer);
         clearTimeout(deadlineTimer);
         signal.removeEventListener('abort', onAbort);
         resolve(ready);
       };
       const onAbort = () => finish(false);
-      const tick = async () => {
+      const tick = async (nextRegularProbeAt?: number) => {
+        clearTimeout(nextPoll?.timer);
+        nextPoll = undefined;
         if (settled) return;
         if (unavailable()) {
           finish(false);
@@ -2071,7 +2073,10 @@ export class OpenClawEngineManager extends EventEmitter {
 
         pollCount += 1;
         const lifecycleAtProbe = monitor.getGatewayLifecycleGeneration();
-        const ready = !monitor.isGatewayRestartPending() && await this.isGatewayReady(port, signal);
+        const earlyProbeTimeout = nextRegularProbeAt === undefined ? undefined :
+          Math.max(1, Math.ceil(nextRegularProbeAt - performance.now()));
+        const ready = !monitor.isGatewayRestartPending() &&
+          await this.isGatewayReady(port, signal, earlyProbeTimeout);
         if (settled) return;
         if (unavailable()) {
           finish(false);
@@ -2093,13 +2098,23 @@ export class OpenClawEngineManager extends EventEmitter {
           );
         }
 
-        timer = setTimeout(() => {
-          void tick();
-        }, GATEWAY_READINESS_POLL_INTERVAL_MS);
+        const regularProbeAt = nextRegularProbeAt ?? performance.now() + GATEWAY_READINESS_POLL_INTERVAL_MS;
+        const earlyProbeAt = probeAfterReady ? regularProbeAt : undefined;
+        probeAfterReady = false;
+        const delayMs = earlyProbeAt === undefined
+          ? Math.max(0, Math.ceil(regularProbeAt - performance.now()))
+          : 0;
+        nextPoll = { timer: setTimeout(() => { void tick(earlyProbeAt); }, delayMs), regularAt: regularProbeAt };
       };
 
       signal.addEventListener('abort', onAbort, { once: true });
       deadlineTimer = setTimeout(() => finish(false), timeoutMs);
+      // The current child's ready line can advance one probe on this schedule.
+      gatewayStart.probeOnReady = () => {
+        gatewayStart.probeOnReady = undefined;
+        if (nextPoll) void tick(nextPoll.regularAt);
+        else probeAfterReady = true;
+      };
       void tick();
     });
   }
@@ -2295,14 +2310,15 @@ export class OpenClawEngineManager extends EventEmitter {
 
   private observeGatewayProcessLine(child: GatewayProcess, line: string): void {
     if (this.gatewayProcess !== child) return;
-    const coldStarting = this.coldStartingGateway?.child === child &&
-      this.coldStartingGateway.processGeneration === this.gatewayProcessGeneration;
+    const pendingStart = this.coldStartingGateway;
+    const coldStart = pendingStart?.child === child && pendingStart.processGeneration === this.gatewayProcessGeneration
+      ? pendingStart : undefined;
     const wasRestarting = this.gatewayConfigReloadMonitor.isGatewayRestartPending();
-    const lifecycleBeforeLine = coldStarting
+    const lifecycleBeforeLine = coldStart
       ? this.gatewayConfigReloadMonitor.getGatewayLifecycleGeneration() : undefined;
     this.gatewayConfigReloadMonitor.observeLine(line);
     if (this.shutdownRequested || this.applicationShuttingDown) return;
-    if (coldStarting && this.status.phase === EnginePhase.Error) return;
+    if (coldStart && this.status.phase === EnginePhase.Error) return;
     const isRestarting = this.gatewayConfigReloadMonitor.isGatewayRestartPending();
     const observesStartup = !this.gatewayRestartWait?.signal.aborted && !this.expectedGatewayExits?.has(child);
     if (isRestarting && !wasRestarting) {
@@ -2314,7 +2330,7 @@ export class OpenClawEngineManager extends EventEmitter {
         canRetry: false,
         restarting: true,
       });
-    } else if (wasRestarting && !isRestarting && !coldStarting) {
+    } else if (wasRestarting && !isRestarting && !coldStart) {
       this.setStatus({
         phase: EnginePhase.Running,
         version: this.status.version,
@@ -2322,7 +2338,7 @@ export class OpenClawEngineManager extends EventEmitter {
         canRetry: false,
       });
     }
-    if (observesStartup && (coldStarting || isRestarting) && this.status.phase === EnginePhase.Starting) {
+    if (observesStartup && (coldStart || isRestarting) && this.status.phase === EnginePhase.Starting) {
       const nativeReady = lifecycleBeforeLine !== undefined &&
         lifecycleBeforeLine !== this.gatewayConfigReloadMonitor.getGatewayLifecycleGeneration();
       const observation = nativeReady
@@ -2330,6 +2346,7 @@ export class OpenClawEngineManager extends EventEmitter {
         : getGatewayStartupStage(line, this.startupProgress.activeStage);
       if (observation)
         this.startupProgress.advance(this.startupProgress.activeId, observation.stage, observation.observedAt);
+      if (nativeReady) coldStart?.probeOnReady?.();
     }
   }
 
