@@ -11,6 +11,7 @@ import PluginOperationFeedback from '@/features/plugins/shared/PluginOperationFe
 import { i18nService } from '@/services/i18n';
 
 import { MarketplaceAction } from './MarketplaceActions';
+import MarketplaceCategoryFilter from './MarketplaceCategoryFilter';
 import MarketplaceDetail from './MarketplaceDetail';
 import MarketplaceOperationFeedback from './MarketplaceOperationFeedback';
 import MarketplaceUnconfiguredNotice from './MarketplaceUnconfiguredNotice';
@@ -78,95 +79,86 @@ export function MarketplaceResults({
   };
   if (c.filter !== MarketplaceFilter.ALL) return null;
   return (
-    <div className="space-y-2.5" aria-busy={c.loading || c.source === undefined}>
+    <div className="space-y-2.5">
       {!c.query && (
         <h3 className="text-sm font-semibold text-foreground">
           {i18nService.t('marketplaceDiscoverTitle')}
         </h3>
       )}
       {!c.query && c.categories.length > 0 && (
-        <div
-          className="flex gap-2 overflow-x-auto"
-          aria-label={i18nService.t('marketplaceCategories')}
-        >
-          {c.categories.map(category => (
-            <button
-              key={category.id}
-              type="button"
-              aria-pressed={c.category === category.id}
-              onClick={() => c.setCategory(c.category === category.id ? '' : category.id)}
-              className="shrink-0 rounded-full border border-border px-3 py-1 text-xs"
-            >
-              {category.name}
-            </button>
-          ))}
-        </div>
-      )}
-      {(c.sourceError || c.searchError || detailError) && (
-        <div role="alert" className="text-sm text-red-600 dark:text-red-400">
-          {c.sourceError || c.searchError || detailError}
-          <button type="button" onClick={c.retry} className="ml-2 underline">
-            {i18nService.t('marketplaceRetry')}
-          </button>
-        </div>
-      )}
-      {c.source === null && !c.sourceError && (
-        <MarketplaceUnconfiguredNotice className="py-4 text-sm text-secondary" />
-      )}
-      <PluginCardGrid>
-        {c.visibleItems.map((item, index) => {
-          const local = c.localFor(item);
-          if (c.query && local && renderInstalled)
-            return (
-              <React.Fragment key={marketplaceKey(item)}>
-                {renderInstalled(local.id, index)}
-              </React.Fragment>
-            );
-          return (
-            <PluginCard
-              key={marketplaceKey(item)}
-              icon={icon}
-              artworkTone={getPluginArtworkTone('marketplace', index)}
-              title={item.name}
-              version={item.version}
-              description={item.description}
-              openLabel={`${i18nService.t('subtaskShowInfo')}: ${item.name}`}
-              onOpen={c.source?.supportsDetail ? () => void openDetail(item) : undefined}
-              actions={<MarketplaceAction controller={c} item={item} installOnly />}
-            />
-          );
-        })}
-      </PluginCardGrid>
-      {!c.loading &&
-        c.source &&
-        !c.searchError &&
-        !c.visibleItems.length &&
-        (!c.query || !hasLocalMatches) && (
-          <p className="py-3 text-sm text-secondary">
-            {i18nService.t(c.query ? 'marketplaceSearchEmpty' : 'marketplaceEmpty')}
-          </p>
-        )}
-      {c.cursor && (
-        <button
-          type="button"
-          disabled={c.loadingMore}
-          onClick={() => void c.loadMore()}
-          className="rounded-lg border border-border px-3 py-2 text-sm"
-        >
-          {i18nService.t(c.loadingMore ? 'marketplaceLoadingMore' : 'marketplaceLoadMore')}
-        </button>
-      )}
-      {detail && (
-        <MarketplaceDetail
-          selectedDetail={detail}
-          detailLoading={detailLoading}
-          controller={c}
-          onClose={() => {
-            generation.current += 1;
-            setDetail(null);
-          }}
+        <MarketplaceCategoryFilter
+          categories={c.categories}
+          selectedId={c.category}
+          onSelect={c.setCategory}
         />
       )}
+      <div className="space-y-2.5" aria-busy={c.loading || c.source === undefined}>
+        {(c.sourceError || c.searchError || detailError) && (
+          <div role="alert" className="text-sm text-red-600 dark:text-red-400">
+            {c.sourceError || c.searchError || detailError}
+            <button type="button" onClick={c.retry} className="ml-2 underline">
+              {i18nService.t('marketplaceRetry')}
+            </button>
+          </div>
+        )}
+        {c.source === null && !c.sourceError && (
+          <MarketplaceUnconfiguredNotice className="py-4 text-sm text-secondary" />
+        )}
+        <PluginCardGrid>
+          {c.visibleItems.map((item, index) => {
+            const local = c.localFor(item);
+            if (c.query && local && renderInstalled)
+              return (
+                <React.Fragment key={marketplaceKey(item)}>
+                  {renderInstalled(local.id, index)}
+                </React.Fragment>
+              );
+            return (
+              <PluginCard
+                key={marketplaceKey(item)}
+                icon={icon}
+                artworkTone={getPluginArtworkTone('marketplace', index)}
+                title={item.name}
+                version={item.version}
+                description={item.description}
+                openLabel={`${i18nService.t('subtaskShowInfo')}: ${item.name}`}
+                onOpen={c.source?.supportsDetail ? () => void openDetail(item) : undefined}
+                actions={<MarketplaceAction controller={c} item={item} installOnly />}
+              />
+            );
+          })}
+        </PluginCardGrid>
+        {!c.loading &&
+          c.source &&
+          !c.searchError &&
+          !c.visibleItems.length &&
+          (!c.query || !hasLocalMatches) && (
+            <p className="py-3 text-sm text-secondary">
+              {i18nService.t(c.query ? 'marketplaceSearchEmpty' : 'marketplaceEmpty')}
+            </p>
+          )}
+        {c.cursor && (
+          <button
+            type="button"
+            disabled={c.loadingMore}
+            onClick={() => void c.loadMore()}
+            className="rounded-lg border border-border px-3 py-2 text-sm"
+          >
+            {i18nService.t(c.loadingMore ? 'marketplaceLoadingMore' : 'marketplaceLoadMore')}
+          </button>
+        )}
+        {detail && (
+          <MarketplaceDetail
+            selectedDetail={detail}
+            detailLoading={detailLoading}
+            controller={c}
+            onClose={() => {
+              generation.current += 1;
+              setDetail(null);
+            }}
+          />
+        )}
+      </div>
     </div>
   );
 }

@@ -1,0 +1,19 @@
+.marketplace-category-filter {
+  container: marketplace-category-filter / inline-size;
+}
+
+.marketplace-category-filter button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--justdo-primary) 30%, transparent);
+}
+
+@container marketplace-category-filter (width < 36rem) {
+  button[data-category-shortcut]:not(:focus) {
+    display: none;
+  }
+}
+
+@container marketplace-category-filter (width >= 36rem) {
+  [data-compact-trigger]:not(:focus) {
+    display: none;
+  }
+}

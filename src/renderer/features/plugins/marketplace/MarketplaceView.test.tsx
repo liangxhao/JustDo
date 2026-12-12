@@ -1051,7 +1051,7 @@ test('keeps pagination accessible when every item on the first page is already i
   expect(await screen.findByText('Another plugin')).toBeTruthy();
 });
 
-test('clears recommendation categories when searching and omits unsupported details', async () => {
+test('searches a large category list locally and sends only the selected category to the marketplace', async () => {
   api.listSources.mockResolvedValue({
     success: true,
     sources: [
@@ -1065,12 +1065,77 @@ test('clears recommendation categories when searching and omits unsupported deta
       },
     ],
   });
+  api.listCategories.mockResolvedValue({
+    success: true,
+    result: {
+      categories: [
+        ...Array.from({ length: 99 }, (_, index) => ({
+          id: `category-${index}`,
+          name: `Category ${index + 1}`,
+        })),
+        { id: 'writing', name: 'Writing' },
+      ],
+    },
+  });
   const view = render(<Harness />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Writing' }));
+  await screen.findByText('Market writer');
+  const shortcuts = screen.getByRole('group', { name: 'marketplaceCategories' });
+  const more = within(shortcuts).getByRole('button', { name: 'marketplaceMoreCategories' });
+  const all = within(shortcuts).getByRole('button', {
+    name: 'marketplaceAllCategories',
+    pressed: true,
+  });
+  expect(within(shortcuts).queryByRole('button', { name: 'Writing' })).toBeNull();
+
+  fireEvent.click(more);
+  const input = screen.getByRole('combobox', { name: 'marketplaceSearchCategories' });
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value: 'no such category' } });
+  expect(screen.getByRole('status').textContent).toBe('marketplaceCategorySearchEmpty');
+  fireEvent.change(input, { target: { value: 'writ' } });
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  expect(api.search).toHaveBeenCalledTimes(1);
+  api.search.mockResolvedValueOnce({
+    success: true,
+    result: { items: [{ ...writer, name: 'Category writer' }], nextCursor: 'filtered-next' },
+  });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(document.activeElement).toBe(more);
+  expect(within(shortcuts).getByRole('button', { name: 'Writing', pressed: true })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'marketplaceDiscoverTitle' })).toBeTruthy();
+  await screen.findByText('Category writer');
+  expect(api.search).toHaveBeenCalledTimes(2);
+  expect(api.search).toHaveBeenLastCalledWith(expect.objectContaining({ categoryId: 'writing' }));
+
+  fireEvent.click(more);
+  expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('');
+  expect(screen.getByRole('option', { name: 'Category 1' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'Writing', selected: true })).toBeTruthy();
+  more.focus();
+  fireEvent.keyDown(more, { key: 'Escape' });
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(document.activeElement).toBe(more);
+  fireEvent.click(screen.getByRole('button', { name: 'marketplaceLoadMore' }));
   await waitFor(() =>
-    expect(api.search).toHaveBeenCalledWith(expect.objectContaining({ categoryId: 'writing' })),
+    expect(api.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ categoryId: 'writing', cursor: 'filtered-next' }),
+    ),
   );
+
+  fireEvent.click(all);
+  await waitFor(() =>
+    expect(api.search).toHaveBeenLastCalledWith({
+      kind: PluginKind.SKILL,
+      sourceId: 'enterprise',
+      query: undefined,
+      limit: 8,
+    }),
+  );
+
+  fireEvent.click(within(shortcuts).getByRole('button', { name: 'Category 1' }));
   view.rerender(<Harness query="notes" />);
+  expect(screen.queryByRole('group', { name: 'marketplaceCategories' })).toBeNull();
   await waitFor(() =>
     expect(api.search).toHaveBeenLastCalledWith({
       kind: PluginKind.SKILL,
@@ -1081,7 +1146,34 @@ test('clears recommendation categories when searching and omits unsupported deta
   );
   fireEvent.click(screen.getByRole('button', { name: 'subtaskShowInfo: Market writer' }));
   expect(api.detail).not.toHaveBeenCalled();
+  view.rerender(<Harness />);
+  await screen.findByRole('button', { name: 'marketplaceAllCategories', pressed: true });
 });
+
+test.each([false, true])(
+  'keeps plain recommendations with no categories (supportsCategories: %s)',
+  async supportsCategories => {
+    api.listSources.mockResolvedValue({
+      success: true,
+      sources: [
+        {
+          id: 'enterprise',
+          name: 'Enterprise',
+          supportedKinds: [PluginKind.SKILL],
+          supportsCategories,
+          supportsUpdates: false,
+          supportsDetail: false,
+        },
+      ],
+    });
+    api.listCategories.mockResolvedValue({ success: true, result: { categories: [] } });
+    render(<Harness />);
+    await screen.findByText('Market writer');
+    expect(screen.getByRole('heading', { name: 'marketplaceDiscoverTitle' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'marketplaceCategories' })).toBeNull();
+    expect(api.listCategories).toHaveBeenCalledTimes(supportsCategories ? 1 : 0);
+  },
+);
 
 test.each([{ readOnly: true }, { offline: true }])(
   'disables mutations when blocked: %o',
