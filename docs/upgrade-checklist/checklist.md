@@ -68,6 +68,8 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
       正常启动仅刷新 `lastOpenedIdentity`，保留 `completedIdentity`；维护路径成功后才提交
       完整交付回执。记录失败报错，未完成事务仍精确绑定目标。
       集中声明目标 owner 与支持的来源 schema，不以相邻版本 if 分支串接升级。
+      覆盖共享库版本已提交但参与者身份列尚未补齐的中断状态。用现有原生数据库升级探针
+      验证同一组备份与排他锁下恢复、保留身份及历史，随后由真实原生入口写入参与者记录。
 - [ ] 应用或 runtime 任一降低时先提示并等待用户选择“仍然启动”，确认后接回同一
       正常启动流程，验证受信主 frame、精确请求/目标、单次消费和退出取消。确认不能
       标记就绪或成为永久跳过；版本不可可靠比较、数据格式不支持及实际加载失败仍
@@ -115,8 +117,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 关闭视图停止本地交互和续租，视图及临时授权在剩余租约到期后回收。
 完整契约见 [MCP Apps 宿主](../features/chat/mcp-apps.md#公开生命周期能力的边界)。
 
-- [ ] v2026.12.6 已退役 039。后续升级按原生模型切换契约复验。
-      普通模型切换只更新当前会话，默认模型通过显式设置更新。用目标版本验证原 App 视图继续交互、
+- [ ] 普通模型切换只更新当前会话，默认模型通过显式设置更新。用目标版本验证原 App 视图继续交互、
       已准备的上下文由新模型消费一次，并单独记录默认模型热更新后的视图行为。
 - [ ] 重读目标版本 WS 派发、App view/disposer、SDK 与方法描述，核对公开续租、精确
       请求取消、可确认的最终视图释放和多窗口隔离。优先使用等价的公开能力，按补丁总账
@@ -184,6 +185,10 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       搜索按可见顺序定位。显示位置未确认时，提交仍沿用原生准入。
       消费与撤回竞争、回执不明时保留输入并后台核对；只有确认原输入已撤回且替换未发出时
       才提供手动恢复排队。见[待处理输入](../architecture/15-chat-rendering.md#原生待处理输入与排队发送)。
+- [ ] 挂起引导同时具有 `steerNow.status:available` 和握手能力 `chat.steerNow` 时显示「立即发送」。
+      桌面回归同目标双击合并、响应丢失后只读核对。普通 followup 保持原顺序。
+      用 `node tests/openclaw/runtime/pending-input-smoke.cjs <runtime-directory> --steer-now`
+      在目标包复验后台命令等待、重复请求去重、重连和独立 Stop。
 - [ ] 覆盖首条输入已接收但 transcript 尚未创建、发送与停止竞争、结果不明、重连及
       Gateway 重启。保留草稿与原请求身份，先核对原生事实；不能盲目重发或自动执行中断输入。
 - [ ] 主聊、侧聊、Goal、结构化待答和 Swarm 使用各自的提交规则。Team 模式提示随普通聊天提交。
@@ -218,6 +223,7 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 - [ ] 手动 `sessions.compact` 的 `operationId` 绑定一次提交，使用
       `sessions.compaction.status/abort` 核对与取消同一操作。覆盖排队、准备、运行、
       终态清理期间取消，以及取消早于迟到 admission。
+      独立 `/compact` 走同一操作入口。精确终态先到时验证可继续聊天，迟到 RPC 只补同一操作的展示。
 - [ ] 请求超时、断线、会话级 `no-active-run` 不构成操作终态，不重发压缩、不解除
       发送隔离。Gateway 重启后的未知结果明确提示未确认，并验证迟到提交取消围栏。
 - [ ] 验证自动压缩与活动模型 run、工具执行、停止、重连、Goal 续跑和跨会话转发并发。
@@ -231,7 +237,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       活动 run 只有经后继 `hasActiveRun/activeRunIds` 证明仍归属它时才重绑。
 - [ ] 核对 `totalTokens`、`contextTokens` 与 `contextBudgetStatus` 的实际口径和模型
       窗口有效性。当前占用分母优先用 `promptBudgetBeforeReserve`，不能以剩余预算或
-      预估值冒充；后继缺少用量时隐藏旧占用，不根据占用减少推断压缩成功。
+      预估值冒充。分子缺失时可用同一预算快照的 `estimatedPromptTokens`。同物理会话和模型
+      的活动轮次暂缺用量时，上一笔已知值只作带 `~` 的展示。终态、压缩、分支、重置和身份变化使旧值失效。
 - [ ] 对照内网维护请求的 purpose/human initiation、模型端点与凭据。
       手动 `/compact` 附加要求若目标 RPC 仍不支持，应继续明确拒绝，不能静默丢弃。
 
@@ -379,10 +386,12 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       输出、PTY 清理及 Gateway 进程实际退出。
 - [ ] 验证多终端、Windows 输入法、独立窗口与后台会话归属。不把 UI 选中终端推断为
       助手可识别的「当前终端」；terminal banner 变化仅作展示验收，不当作启动证据。
-- [ ] 记忆浏览、搜索、索引诊断和用户触发重建对照原生 memory 能力、助手归属、
-      embedding 端点/凭据及取消。索引状态使用原生 CLI，读取不触发重建；索引完整性
-      与 embedding 实时健康分开。强制重建仅在用户触发后执行，退出码为零还需回读
-      状态，不把关闭/仅关键词/未确认显示为无条件成功；不另建记忆库。
+- [ ] 记忆面板用当前助手调用认证 `memory.search` v2 与 `memory.status`，核对返回的助手和提供方身份。
+      验证部分覆盖、实际索引故障和 embedding 健康。仅预览经当前工作区校验的 Memory Core 文件命中，
+      有明确绝对工作区时离线仍可浏览本地文件。强制索引重建按[离线维护流程](../features/assistants/profiles-and-subagents.md#记忆与历史)单独验证。
+- [ ] 从扩展页分别启停 Knowledge 和 Memory Wiki，核对 Knowledge 切换当前提供方，Wiki 独立启用。
+      验证当前助手的目录、正文和分页，区分空库与读取失败。切换助手或页签后拒绝迟到结果，
+      两者均关闭时复验默认 Memory Core。
 
 参考：[Worktree](../features/workspace/worktree.md)、
 [共享终端/审阅 IPC](../architecture/03-process-model.md)、[执行引擎](../architecture/05-agent-engine.md)。
@@ -606,6 +615,8 @@ npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/t
 - [ ] Windows 企业认证使用安装版配置的同版本别名及当前 Chromium 进程，覆盖整页、
       跨源 iframe 和普通 URL 内嵌。托管 ref 保持独立。回归配置地址、HTTPS 来源及
       POST/预检约束，首屏不等认证进程，超时清理后由新连接恢复，失败时人工登录仍可用。
+- [ ] 用户手动触发的登录弹窗在同一 profile 下保留 `opener` 回调，来源跨文档导航或关闭后释放弹窗。
+      用 `node scripts/test/browser/verify-login-popup.cjs` 验证跨源回调及 Cookie 隔离，真实企业登录另验。
 - [ ] 上传、下载、PDF、剪贴板、摄像头/麦克风、定位/通知、HTTP auth 与证书错误
       保留来源确认、路径和取消边界；Agent 文件只使用真实工作区，下载拒绝覆盖并清理
       部分文件。本地与在线 PDF 统一验收 Chromium 原生查看器，检查内部流导航的精确放行及 PDF 工具栏打印。
@@ -711,8 +722,9 @@ npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/t
 - [ ] 文件树、选择页签、预览/编辑、路径面包屑、刷新/折叠、未保存关闭保护、
       Review/终端/侧聊/子智能体/Team/Workflow/资源列表分别保持原会话归属。
       导航 generation 淘汰旧读取，隐藏面板不丢当前合法草稿或错误状态。
-- [ ] 临时 `/btw` 侧聊保持独立内存 timeline，不写主 transcript；主聊引用、团队
-      引用、录制材料和 Widget 建议只在确认后进入相应草稿，不自动发送。
+- [ ] `/btw`、`/side`、工具页和选文引用均复用所属主会话的原生侧聊。
+      通过 `sessions.companion.state/ask/reset` 验证连续提问、收起与断线后读回、停止当前提问及关闭标签时清空。
+      问答保存在 Gateway 内存中，主会话历史保持独立。主聊引用、团队引用、录制材料和 Widget 建议经用户确认后进入草稿。
 - [ ] 工作区拆出/收回移动同一文档与工具实例，不重开 PTY、guest、Monaco、Lit 或
       Graph，不丢附件/群聊 @/表单。子文档无应用 preload，窗口 IPC/guest host 绑定
       当前 generation，异常销毁撤销旧授权。
@@ -783,7 +795,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 | owned execution（019）                             | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
 | 共享终端（020）                                    | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；桌面欢迎语替换需验证首次输出和原生重连回放                                                   |
 | 压缩/转发（022/原生）                              | operation-scoped 状态/取消覆盖准备与清理，自动恢复压缩生命周期；恢复调用者授权后仅退出源 transcript/CLI-history 写入 scope，目标保持自己的写入 claim                             |
-| 上下文与补答（031/043–045/053）                     | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)核对空响应请求级重试和仍保留的执行续跑 |
+| 上下文与补答（031/053）                            | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)核对空响应请求级重试和仍保留的执行续跑 |
 | 电脑提示/Windows 恢复（023/024）                   | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
 | SQLite 退休/历史发布（025/原生）                   | 分别验证原生核心库存储和独立扩展库关闭时的写入争用，保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布响应                              |
 | 流式交接（026/028/032/034）                        | attempt 级 finalize admission、消息 scope 与真实完成关联、长参数无正文进度及有界恢复；详见[流式专题](streaming-and-execution.md)                                                 |
@@ -791,7 +803,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 | MCP Apps（030/041）                           | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，选模复验目标原生契约，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                              |
 | 插件发布（033/040）                               | 同一事务、stage 与精确字节的有界 rename 恢复；在线卸载、停用和更新核对目标 rollback capture、其他 owner 与失败语义，详见[宿主专题](host-and-release.md)                          |
 | ACP、技能与子任务模型（036/037/038/049/050）       | ACP 完成后保留来源工具权利，按会话 cwd 解析技能，子任务模型校验使用有效插件清单；049/050 按[宿主专题](host-and-release.md)用目标原包核对等价能力 |
-| 子任务结算（042）                                  | 按[子任务结算补丁退役](#142-子任务结算补丁退役)验收结算派发 |
+| 子任务结算（原生）                                | 按[原生子任务结算](#142-原生子任务结算)验收结算派发 |
 
 - [ ] Workflow 结果预算按公开 `model_call_started` 的有效预算及精确 run/trace/attempt span
       核对。缺少本次观察时回归保守回退。
@@ -808,13 +820,8 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 升级时先回放目标原包，再按目标补丁集重建并复验，将逐项结论记录在目标版本补丁总账。
 从真实入口分别计数普通聊天、压缩摘要及隔离总结请求，并按精确运行身份核对原生整轮结果。
 
-- [ ] **043 原生前缀摘要。** 前缀摘要空答沿用请求级重试，耗尽时接受原生压缩结果。
-      用正常摘要验收原请求和工具配对的保留。
-- [ ] **044 原生上下文预算。** 对照目标原包的预算预检与压缩维护实现，验证软水位
-      以下及软水位与硬窗口之间的请求实际到达模型端点，覆盖安全边界上的维护压缩、真正超出完整窗口、
-      模型端实际返回上下文超限 HTTP 400，以及已有工具结果保留。
-- [ ] **045 原生裁剪进展。** 在目标原包验证已裁剪的持久分支
-      再次遇到瞬时估算超限时，零条变化转入有界压缩；真实裁剪后沿用当前结果正常继续。
+- [ ] 按[原生预算与前缀摘要](streaming-and-execution.md#工具轮预检后压缩摘要为空)回放。
+      在目标原包核对维护水位、硬窗口及裁剪无进展时的有界压缩。在最终冻结包核对请求级重试耗尽后的原生结果。
 - [ ] **029/031 格式纠正与准入。** 验证工具 JSON 纠错，以及仅生成推理或 `toolUse` 未形成
       结构化调用且满足原生安全判据时的整轮失败证据。核对 Goal 的原子准入和接收凭据，
       复验 Main 的[续跑规则](streaming-and-execution.md#已登记错误的自动续跑)。
@@ -829,14 +836,10 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
       回放 Exec 模型审查的 `exec_review`、会话 ID 和原生取消。普通对话、延后出队和子代理应带各自的 `agent` 会话身份，内部隐藏输入继续受 003 的权限控制。比较空答后的两次完整 POST，检查元数据与其他请求字段原样重发。
       让普通模型与 Exec 审查端点返回带可识别诊断的错误。核对聊天、回读、审批和工具历史的展示只包含必要的分类信息，审查失败继续请求人工确认。
 
-### 14.2 子任务结算补丁退役
+### 14.2 原生子任务结算
 
-v2026.12.6 已退役 042。后续升级先用目标原包核对原生结算。
-按删减后的补丁集重建 Gateway 并在最终产物复验，将结论及证据分别记入目标版本补丁总账。
-
-- [ ] **042 回报去重。** 验证已交付且无需续跑的批次及时结清，即使同级任务仍在运行也不会多派发一轮。
-      混合批次只补送仍应回报的结果，显式 `sessions_yield`、重启中断后的结果及派发准备期间的投递变化仍正确处理。
-      [补丁 042 与上游证据](../../scripts/patches/v2026.10.7/README.md#042-subagent-settlement-deduplication)
+- [ ] 在目标原包及最终 Gateway 复验回报去重。已交付且无需续跑的批次及时结清，同级任务继续运行。
+      混合批次只补送仍应回报的结果。核对显式 `sessions_yield`、重启中断及派发准备期间的投递变化。
 
 ## 15. 重建、构建产物与自动化回归
 
@@ -905,6 +908,7 @@ git diff --check
 | 技能发现/Code Mode   | `node scripts/test/openclaw/verify-native-skill-state-runtime.mjs <runtime-directory>` 验证真实隔离 Gateway 的技能发现、读取权限与 JSON 跨轮/重启保存；`node scripts/test/openclaw/verify-code-mode-runtime.mjs <runtime-directory>` 验证 QuickJS 资产及执行/等待/取消；开发 Node/随包 Node 分别运行 |
 | SQLite 关闭/恢复     | 先按目标版本适配 `scripts/test/openclaw/probe-sqlite-retirement.mjs`、`tests/openclaw/runtime/sqlite-retirement-lifecycle.native-smoke.mjs`；覆盖备份、回滚拒绝与成功、删除排他、退出租约及重启恢复；开发 Node/随包 Node 分别验证                                                                    |
 | 启动/历史升级        | `src/main/startup/routing/startupCoordinator.test.ts`、`src/main/startup/history/` 的 `historyRecovery`、`nativeHistoryRuntime`、`nativeHistoryFailure` 等测试；覆盖四类启动、备份完整性、导入身份和阶段恢复                                                                                         |
+| 原生身份库/修复模式  | `tests/openclaw/runtime/native-database-upgrade.native-probe.mjs`、`src/main/repair/` 的配置、产品库及交接测试 |
 | 定时任务             | scheduler `cronJobService`、`scheduledTaskResultSyncService`、`scheduledTaskSessionHistory`、结果 Store/IPC/UI，`tests/openclaw/runtime/scheduled-task-permissions.test.ts`                                                                                                                          |
 | 插件页生命周期       | `src/main/plugins/`、`src/main/ipc/plugins/`、`src/renderer/features/plugins/` 的安装、更新、卸载、归属、部分提交、状态刷新与迟到回包测试                                                                                                                                                            |
 | Team/Workflow        | `tests/openclaw/extensions/`、Renderer composer 及当前 plugin recovery/owned-run/cleanup 测试                                                                                                                                                                                                        |

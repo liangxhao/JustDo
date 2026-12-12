@@ -82,8 +82,9 @@
 
 - [ ] Gateway 连接、认证、roles/scopes、能力协商、generation、订阅与错误。
 - [ ] 聊天发送/历史/完整消息/流式 Thinking、Content、Tool、分页、重连与资源。
+- [ ] 待处理引导的 `chat.steerNow` 能力和持久回执，临时侧聊的 `sessions.companion.state/ask/reset`。
 - [ ] 会话 create/describe/list/patch/reset/fork/delete、助手与角色文件。
-- [ ] 执行 whole-run、子任务、Goal、压缩、取消、审批、计划与提问。按[自动续跑规则](streaming-and-execution.md#已登记错误的自动续跑)
+- [ ] 执行 whole-run、子任务、Goal、压缩、取消、审批与提问。按[自动续跑规则](streaming-and-execution.md#已登记错误的自动续跑)
       审计原生错误生产者与应用匹配器，每个登记规则单列目标版本结论和验收证据。
 - [ ] Agent Team 协作、讨论与 holding 的身份、收据和停用后收尾。主聊天中两种模式
       的首发均为带普通提示的 `chat.send`，沿用原生权限与 followup，真实业务提交
@@ -104,8 +105,9 @@
       节点投影、界面持续更新与切会话迟到通知。先验证节点可用工具，再验收交付阶段关闭
       工具，直接从已有证据产生摘要和交付件。
 - [ ] cron 定时任务 CRUD、运行、delivery、owner、分页和结果。
-- [ ] Workboard 卡片/评论/派发、memory/search、artifacts/progressCard。
-- [ ] Skill inventory/启停/导入、Workshop 版本/变更/归档/恢复。
+- [ ] Workboard 卡片/评论/派发、artifacts/progressCard。
+- [ ] `memory.search` v2、`memory.status`、Knowledge 与 Memory Wiki 的助手归属、分页和详情。
+- [ ] Skill inventory/启停/导入、Workshop 版本/变更/归档/恢复及草稿读取和审核。
 - [ ] Extension inventory/安装/启停/卸载、原生 staging 与预提交确认、App 代码信任及
       required/optional 插件状态。
 - [ ] 所有内置扩展的 SDK exports、注册、hooks、worker、工具和异步返回。

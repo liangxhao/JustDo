@@ -67,7 +67,7 @@
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[媒体与文件工具](../architecture/chat-runtime-presentation.md#5-媒体与文件工具)、
 [Chrome 历史](../plugins/chrome-extensions/chrome-assistant/side-panel.md#空历史与待处理输入)、
 [ACP 过程投影](../architecture/chat-runtime-presentation.md#acp-thinking-与工具进度)、
-[028 审计](../features/execution/session-diagnostics.md)、[补丁总账](../../scripts/patches/v2026.10.7/README.md)。
+[028 审计](../features/execution/session-diagnostics.md)、[补丁总账](../../scripts/patches/v2026.12.6/README.md)。
 
 ## 首发、重连与整轮结算
 
@@ -93,7 +93,7 @@
       从主会话提交普通新消息，核对新 run 与既有子任务的归属，以及活动摘要刷新时输入仍可提交。
 
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[自动重试](../features/execution/automatic-error-retry.md)、
-[助手与子任务](../features/assistants/profiles-and-subagents.md)、[补丁总账](../../scripts/patches/v2026.10.7/README.md)。
+[助手与子任务](../features/assistants/profiles-and-subagents.md)、[补丁总账](../../scripts/patches/v2026.12.6/README.md)。
 
 ## 已登记错误的自动续跑
 
@@ -106,7 +106,7 @@
 
 | 当前规则 | 目标版本逐项复核 | 需确认不触发续跑的场景 |
 | --- | --- | --- |
-| 工具重复上限 `tool_repeat_limit`（原生结束） | 核对目标 agent-core 的按参数计数、终态和历史诊断。v2026.12.6 退役原 `openclaw_repeated_tool_error` 续跑规则及其专用错误识别，已有历史走通用展示。 | 原生上限、同样参数但前次成功、其他运行的错误、用户或助手正文引用同一诊断，均不创建应用续跑。 |
+| 工具重复上限 `tool_repeat_limit`（原生结束） | 核对目标 agent-core 按参数计数，覆盖此前成功的相同工具调用、当前原生终态和历史诊断。 | 原生上限、其他运行的错误或正文引用同一诊断均不创建应用续跑。 |
 | 上下文溢出 `context_overflow` | 分别以模型 HTTP 400 `context_length_exceeded` 和工具结果后的[本地预算预检](#工具轮预检后压缩摘要为空)触发。核对整轮失败的 `phase:error`、`executionSettled:true`、`livenessState:blocked` 和结构化溢出原因。另测没有结构化原因且刚好匹配固定预检压缩提示的阻塞事件，核对同轮 `executionFailure` 的精确身份与错误码映射。 | 只有 HTTP 状态、报错正文或 `agent.wait` 失败。普通压缩失败、原生压缩已恢复、取消、超时或压缩后会话身份变更。 |
 | 会话读取许可失效 `session_reader_not_current` | 核对 `Session reader operation is no longer current. Retry the turn.` 及其已知前缀、包装。若只有 `chat.error`，以精确 `agent.wait` 已结束失败及 `sessions.describe` 的 SID、revision、`lastRunId` 补证；`executionFailure` 身份匹配且无结构化错误码时，核对当前分支最后的原始输入幂等键与其后同 run 的 `run-failed-before-reply` 精确回执。续跑仍关联原始输入。 | 只有错误气泡，缺原输入或原生自定义回执，历史正文伪装成回执，或较新输入、分支和 run 已接管。 |
 | 会话历史索引重建 `session_transcript_projection_rebuilding` | 核对本轮实时整轮失败的 `error` 精确为 `Session transcript projection is rebuilding: <sessionId>`，其中 SID 与本轮一致。若目标版增加原生恢复，分别验证原 run 恢复和原生仍以该错误结算。后者走共用额度，同一前驱只准入一个后继。 | 读取历史窗口变化 `Session transcript history window changed: <sessionId>`、其他 SID、普通历史查询失败、未结算、让出、超时或旧 run 被替换。 |
@@ -144,14 +144,11 @@
       结算，记录普通 `chat.send` 和后继 `agent` 的模型请求、精确 `executionFailure` 和
       `agent.wait`。对照仅压缩阶段超时与原生整轮超时，验证实际续跑判定。
 
-- [ ] 验证同一工具链的软、硬两种边界。锁定旧包用 30,000 token 模型窗口时，原生估算
-      28,813 token、预留后水位 22,500 token，工具完成后仍拦截普通请求。卸掉 044 前，
-      用目标运行包重复同一会话，确认端点收到带已有工具结果的普通请求。另以估算超过完整
-      窗口和端点实际返回 HTTP 400 分别验证原生恢复，覆盖上游 #200714 的压缩维护行为。
-- [ ] 验证瞬时消息估算建议截断、持久分支却已经裁剪的组合。锁定版本会把零条截断记录为
-      已处理，可能重复走同一路由。045 只修复无进展转压缩。用目标运行时核对上游 #199636
-      的持久上下文估算、有界恢复以及重读同一已保存输入后的工具执行次数。
-- [ ] 按[补丁退役](checklist.md#141-压缩与补答补丁退役)回放原生隔离总结、工具返回后的普通空答、
+- [ ] 验证同一工具链的软、硬两种边界。覆盖软水位以下、软水位与完整窗口之间以及超过完整窗口。
+      按原生维护条件核对普通请求是否带已有工具结果到达端点。独立回放端点返回真实 HTTP 400 的恢复。
+- [ ] 在瞬时估算建议截断、持久分支已经裁剪的组合中，核对零条变化进入有界压缩。
+      实际缩短后按当前结果继续，重读同一已保存输入时复核工具执行次数。
+- [ ] 按[压缩与补答](checklist.md#141-压缩与补答补丁退役)回放原生隔离总结、工具返回后的普通空答、
       普通子代理和输出截断。核对每次本地重试仍发送当前有效输入、工具定义及已保存结果，已完成工具只执行一次。
       对照隔离总结、带内容的截断和仅含推理的答复，记录目标包的原生输入、交付与终态，避免将其归为确证空流。
 - [ ] 用实际 LiteLLM 模型别名核对模型目录、JustDo 配置投影与后端公布的上下文上限。
@@ -211,6 +208,8 @@ SDK 用例另行验证 `dispatch_action → show_widget` 的 70 KiB HTML 参数�
       上限按目标版本总账核验并计入原生预算。覆盖普通 Completions 工具前 commentary
       后出现坏 JSON、显式 final 和未闭合流。区分 JSON producer 整批拒绝与 schema
       批次允许有效 siblings 执行；已完成工具不会重放，外层 attempt 不开启新纠正链。
+      从设置验证 `toolCallRecovery.maxRetries` 的 0、默认 5 和最大 10。预算在原生 run 开始时确定，
+      同轮跨压缩和 attempt 共享，模型空响应重试及 Main 执行续跑分别计数。
 - [ ] JSON/对象格式纠正仅准入原生事实确认的初始模型候选与完整响应，当前响应的已执行
       调用、已提交片段和执行批次均为零；有可见正文时逐块确认 commentary 身份。
       未完成流、refusal、已提交异步片段、取消、模型变更或已发生终止交付均不取得纠正机会；
