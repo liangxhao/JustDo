@@ -291,7 +291,10 @@ export const normalizeMemoryIndexStatus = (
   ) {
     throw new Error(t('memoryStatusUnavailable'));
   }
-  const message = typeof value.message === 'string' ? sanitizeMemoryDiagnostic(value.message) : '';
+  const message =
+    value.status !== 'ready' && typeof value.message === 'string'
+      ? sanitizeMemoryDiagnostic(value.message)
+      : '';
   const providerStatus: MemoryIndexStatus = {
     providerId: value.providerId,
     available: value.status !== 'unavailable',

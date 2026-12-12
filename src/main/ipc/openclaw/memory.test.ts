@@ -278,6 +278,24 @@ describe('memory Gateway IPC', () => {
     expect(requestGateway).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { ...nativeStatus(), message: 'Memory index is ready.' },
+    {
+      version: 2,
+      agentId: 'main',
+      providerId: 'knowledge',
+      status: 'ready',
+      message: "This agent's store is created on first authorized use.",
+    },
+  ])('keeps $providerId readiness text out of index diagnostics', async status => {
+    const get = registerHandlers(vi.fn().mockResolvedValue(status));
+
+    const result = await get(MemoryIpc.GetIndexStatus)({} as never);
+
+    expect(result).toMatchObject({ success: true, index: { available: true } });
+    expect(result).not.toHaveProperty('index.warning');
+  });
+
   it('reports provider health without inventing index metrics', async () => {
     const gateway = vi.fn().mockResolvedValue({
       version: 2,
