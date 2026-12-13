@@ -179,6 +179,7 @@ function questionReceipt(args: string, text: string) {
 
 const toolTitles: Record<string, [zh: string, en: string]> = {
   ask_user_question: ['交互问答', 'Question'],
+  todo_write: ['任务清单', 'Task Checklist'],
   read_file: ['读取文件', 'Read File'],
   write_file: ['写入文件', 'Write File'],
   edit_file: ['编辑文件', 'Edit File'],

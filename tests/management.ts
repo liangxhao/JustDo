@@ -144,11 +144,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     plugin(1);
     writeFileSync(resolve(directory, 'SKILL.md'), '---\nname: invoice\ndescription: Test skill\n---\nUse reference ABC963.');
     const registered = async (name: string, expected = true) =>
-      check('tool ' + name, "q('#import-plugin:enabled') && (await window.harness.state()).registeredTools?.includes('" + name + "') === " + expected, 25000);
+      check('tool ' + name, "q('#plugin-hub-search') && (await window.harness.state()).registeredTools?.includes('" + name + "') === " + expected, 25000);
     await click('#nav-plugins');
     await check('imports', "q('#import-plugin:enabled')");
     await click('#import-plugin');
     await registered('local_sample');
+    await click('#plugin-tab-skill');
+    await check('skill import on skill tab', "q('#import-skill:enabled') && !q('#import-plugin')");
     await click('#import-skill');
     await registered('load_skill');
     await click('#nav-home');
@@ -159,27 +161,51 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await reply(2);
     assert.ok((await state()).messages.at(-2)?.text.includes('ABC963'));
     await click('#nav-plugins');
-    await check('installed', "q('[data-extension=plugin] .update-extension:enabled')");
+    await check('installed', "q('[data-extension=plugin] .plugin-hub-card-opener')");
+    await click('[data-extension=plugin] .plugin-hub-card-opener');
+    await check('installed plugin details', "q('dialog[open] .update-extension:enabled')");
     plugin(2);
-    await click('[data-extension=plugin] .update-extension');
-    await check('update completes', "q('[data-extension=plugin] input:enabled') && q('#prompt:enabled')");
-    await click('[data-extension=plugin] input');
+    await click('.update-extension');
+    await check('update completes', "q('[data-extension=plugin] [role=switch]:enabled') && q('#prompt:enabled')");
+    await click('[data-extension=plugin] [role=switch]');
     await registered('local_sample', false);
-    await click('[data-extension=plugin] input');
+    await click('[data-extension=plugin] [role=switch]');
     await registered('local_sample');
-    await click('#add-mcp');
-    await check('server form', "q('#mcp-url')");
-    await run("input('#mcp-name', 'local')");
-    await run("input('#mcp-url', 'http://127.0.0.1:" + address.port + "/mcp')");
+    await click('#plugin-tab-mcp');
+    await check('MCP controls on MCP tab', "q('#add-mcp:enabled') && q('#transfer-mcp:enabled') && !q('#import-plugin')");
+    await click('#transfer-mcp');
+    const mcpURL = 'http://127.0.0.1:' + address.port + '/mcp';
+    const imports = JSON.stringify({ mcpServers: {
+      local: { type: 'http', url: mcpURL }, invalid: { url: 'https://user:password@model.example/mcp' },
+      localProgram: { command: 'node', args: ['fixture.mjs'] },
+    } });
+    await run(`input('#mcp-import-input', ${JSON.stringify(imports)})`);
+    await click('#preview-mcp-import');
+    await check('validated MCP import preview', "document.querySelectorAll('.extension-transfer-entries li').length === 1");
+    const beforeImport = await run<import('../src/protocol.js').ExtensionInfo[]>('window.harness.extensions()');
+    assert.ok(!beforeImport.some(item => item.kind === 'mcp'));
+    await click('.extension-transfer-entries button');
+    await check('MCP import opens editable draft', "q('#mcp-name')?.value === 'local' && q('#mcp-url')?.value === " + JSON.stringify(mcpURL));
     await click('#connect-mcp');
     await registered('mcp_local_echo');
     const originalService = (await run<import('../src/protocol.js').ExtensionInfo[]>('window.harness.extensions()')).find(e => e.kind === 'mcp')!;
-    await run("input('#extension-query','LOCAL')");
-    await check('filtered MCP', "q('.edit-mcp') && !q('[data-extension=skill]')");
-    await click('[data-extension=mcp] input');
+    await run("input('#plugin-hub-search','LOCAL')");
+    await check('filtered MCP', "q('.edit-mcp')");
+    await run("input('#plugin-hub-search','unmatched-mcp')");
+    await check('no irrelevant servers in search', "!q('.edit-mcp') && q('#add-mcp:enabled')");
+    await run("input('#plugin-hub-search','')");
+    await check('MCP probe is available', "q('.probe-mcp:enabled')");
+    const beforeProbe = await state();
+    await click('.probe-mcp');
+    await check('MCP tool list connection test', "q('.probe-mcp[data-probe=ok]')");
+    const afterProbe = await state();
+    assert.equal(calls, 0);
+    assert.equal(afterProbe.sessionId, beforeProbe.sessionId);
+    await click('[data-extension=mcp] [role=switch]');
     await registered('mcp_local_echo', false);
     await click('.edit-mcp');
     await check('MCP editor', "q('#mcp-name')?.value === 'local' && q('#mcp-url').value.endsWith('/mcp')");
+    await check('disabled MCP has no active connection to probe', "q('#test-mcp:disabled')");
     await run("input('#mcp-url', 'http://127.0.0.1:" + address.port + "/updated')");
     if (token) {
       await run("(() => {const el=q('#mcp-auth');el.value='Bearer';el.dispatchEvent(new Event('change',{bubbles:true}));})()");
@@ -187,7 +213,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       await run("input('#mcp-secret', '" + token + "')");
     }
     await click('#connect-mcp');
-    await check('edited MCP stays disabled', "!q('#mcp-url') && q('[data-extension=mcp] input:enabled:not(:checked)')");
+    await check('edited MCP stays disabled', "!q('#mcp-url') && q('[data-extension=mcp] [role=switch][aria-checked=false]:enabled')");
     const updated = (await run<import('../src/protocol.js').ExtensionInfo[]>('window.harness.extensions()')).filter(e => e.kind === 'mcp');
     assert.equal(updated.length, 1);
     assert.equal(updated[0].id, originalService.id);
@@ -196,7 +222,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       assert.ok(!JSON.stringify(updated).includes(token));
       assert.ok(!readFileSync(resolve(directory, 'extensions.json'), 'utf8').includes(token));
     }
-    await click('[data-extension=mcp] input');
+    await click('[data-extension=mcp] [role=switch]');
     await registered('mcp_local_echo');
     await capture('desktop-extensions.png');
     await click('#nav-home');
@@ -236,9 +262,15 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     mkdirSync(skill, { recursive: true });
     writeFileSync(resolve(skill, 'SKILL.md'), '---\nname: with-files\n---\nRead example.txt');
     writeFileSync(resolve(skill, 'example.txt'), 'Bundled example');
+    await click('#plugin-tab-skill');
+    await check('skill package controls', "q('#import-skill-dir:enabled')");
     await click('#import-skill-dir');
     await check('skill directory installed', "q('#import-skill-dir:enabled') && Array.from(document.querySelectorAll('[data-extension=skill] strong')).some(el=>el.textContent === 'with-files')");
-    await check('remove extensions', "q('[data-extension=mcp]')");
+    await click('#plugin-tab-mcp');
+    await check('remove MCP', "q('.edit-mcp')");
+    await click('.edit-mcp');
+    await run("(() => {const confirm=window.confirm;window.confirm=()=>true;try{q('.remove-extension').click();}finally{window.confirm=confirm;}})()");
+    await check('remove MCP disconnects tools', "!q('[data-extension=mcp]') && (await window.harness.state()).status === 'ready'");
     for (const item of await run<Array<{id:string}>>('window.harness.extensions()')) {
       await run("window.harness.install({type:'remove',id:'" + item.id + "'})");
       await check('reconnect after removal', "q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");

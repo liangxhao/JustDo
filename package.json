@@ -44,6 +44,7 @@
     "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-ask-user": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-todo": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
     "@deepseek-ai/dsh-user-questions": "0.3.0-rc.1",
     "@heroicons/react": "2.2.0",

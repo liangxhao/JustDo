@@ -16,7 +16,7 @@ import { writeDocument } from './replace-file.js';
 import { changeAssistants, readAssistants } from './assistants.js';
 import type { Assistant } from '../assistants.js';
 
-type ModelSettings = Pick<ModelInput, 'execution' | 'askEnabled' | 'drawEnabled' | 'browserEnabled'>;
+type ModelSettings = Pick<ModelInput, 'execution' | 'askEnabled' | 'drawEnabled' | 'browserEnabled' | 'todoEnabled'>;
 type StoredModel = LanguageModelEntry & ModelSettings & { assistantId?: string };
 type StoredProvider = Omit<LanguageProvider, 'hasKey' | 'models'> & {
   models: StoredModel[];
@@ -65,11 +65,11 @@ function openSecret(value?: string) {
   return value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : undefined;
 }
 
-function validateSettings({ execution, askEnabled, drawEnabled, browserEnabled }: ModelSettings): ModelSettings {
-  if ([askEnabled, drawEnabled, browserEnabled].some(value => value !== undefined && typeof value !== 'boolean'))
+function validateSettings({ execution, askEnabled, drawEnabled, browserEnabled, todoEnabled }: ModelSettings): ModelSettings {
+  if ([askEnabled, drawEnabled, browserEnabled, todoEnabled].some(value => value !== undefined && typeof value !== 'boolean'))
     throw new Error('Invalid tool settings');
   if (execution === undefined)
-    return { askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, browserEnabled: browserEnabled === true };
+    return { askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, browserEnabled: browserEnabled === true, todoEnabled: todoEnabled === true };
   if (!execution || typeof execution !== 'object' || Array.isArray(execution)) throw new Error('Invalid execution settings');
   const { contextWindow, timeoutSeconds, instructions, workspaceAccess } = execution;
   if ((contextWindow !== undefined && (!Number.isInteger(contextWindow) || contextWindow < 1024 || contextWindow > 10000000)) ||
@@ -78,7 +78,7 @@ function validateSettings({ execution, askEnabled, drawEnabled, browserEnabled }
       (workspaceAccess !== undefined && !['read', 'edit', 'command'].includes(workspaceAccess)))
     throw new Error('Invalid execution settings');
   return { execution: { contextWindow, timeoutSeconds, instructions: instructions?.trim() || undefined, workspaceAccess },
-    askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, browserEnabled: browserEnabled === true };
+    askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, browserEnabled: browserEnabled === true, todoEnabled: todoEnabled === true };
 }
 
 function parseConnection(value: ModelInput & { headers?: Record<string, string> }): Connection {
@@ -268,9 +268,9 @@ export class ModelProfile {
       workspace: this.folder, assistants: this.assistants, assistantId: this.assistant?.id, activeId: this.activeId,
       providers: this.providers.map(publicProvider),
       profiles: this.providers.flatMap(({ baseURL, encryptedKey, models }) =>
-        models.map(({ id, model, askEnabled, drawEnabled, browserEnabled, execution }) => ({
+        models.map(({ id, model, askEnabled, drawEnabled, browserEnabled, todoEnabled, execution }) => ({
           execution, id, baseURL, model, hasKey: !!encryptedKey, askEnabled: askEnabled !== false,
-          drawEnabled: drawEnabled !== false, browserEnabled: !!browserEnabled,
+          drawEnabled: drawEnabled !== false, browserEnabled: !!browserEnabled, todoEnabled: !!todoEnabled,
         }))),
       model: this.value?.model ?? '', baseURL: this.value?.baseURL ?? '',
       execution: this.value?.execution,
@@ -278,6 +278,7 @@ export class ModelProfile {
       askEnabled: this.value?.askEnabled !== false,
       drawEnabled: this.value?.drawEnabled !== false,
       browserEnabled: !!this.value?.browserEnabled,
+      todoEnabled: !!this.value?.todoEnabled,
     };
   }
 
@@ -326,7 +327,7 @@ export class ModelProfile {
         const policy = settings.get(model.id) ?? (old ? validateSettings(old)
           : validateSettings({ browserEnabled: true }));
         settings.delete(model.id);
-        return { ...model, ...policy, assistantId };
+        return { ...model, ...policy, todoEnabled: !!old?.todoEnabled, assistantId };
       });
       return { ...provider, encryptedKey, encryptedHeaders, headerNames, models };
     });
@@ -369,7 +370,8 @@ export class ModelProfile {
     const id = current?.model.id ?? randomUUID();
     const entry = {
       id, model, name: current?.model.model === model ? current.model.name : model, enabled: true,
-      ...validateSettings({ ...input, execution: input.execution ?? current?.model.execution }),
+      ...validateSettings({ ...input, todoEnabled: input.todoEnabled ?? current?.model.todoEnabled,
+        execution: input.execution ?? current?.model.execution }),
       assistantId: sameURL && current.model.model === model ? current.model.assistantId : undefined,
     };
     const provider: StoredProvider = {
@@ -435,6 +437,7 @@ export class ModelProfile {
         HARNESS_WORKSPACE: this.folder ?? '',
         HARNESS_ASK: this.value.askEnabled === false ? '0' : '1',
         HARNESS_BROWSER: this.value.browserEnabled ? '1' : '0',
+        HARNESS_TODO: this.value.todoEnabled ? '1' : '0',
         HARNESS_DRAWIO: this.value.drawEnabled === false ? '0' : '1',
         // The adapter requires a nonempty bearer value even on unauthenticated loopback.
         HARNESS_API_KEY: apiKey || randomUUID(),

@@ -411,10 +411,10 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       ['ask-user-question', false], ['ask-user-question', true], ['browser', false], ['browser', true],
     ] as const) {
       await click('#browser-tools');
-      const toggle = '[data-plugin-id=' + plugin + '] input';
+      const toggle = '[data-plugin-id=' + plugin + '] [role=switch]';
       await check('browser settings accessible', "q('" + toggle + ":enabled')?.checkVisibility()");
       await click(toggle);
-      await check('plugin registration changed: ' + plugin, "q('" + toggle + ":enabled')?.checked === " + enabled +
+      await check('plugin registration changed: ' + plugin, "q('" + toggle + ":enabled')?.getAttribute('aria-checked') === '" + enabled + "'" +
         " && q('[data-plugin-id=" + plugin + "]')?.dataset.registered === '" + enabled + "'" +
         " && q('#browser-tools')?.dataset.enabled === '" + (plugin !== 'browser' || enabled) + "'");
       await click('#nav-home');

@@ -1,10 +1,11 @@
 # DeepSeek Harness 插件
 
-## 当前能力
+## 系统内置
 
-| 插件页 | Host 注册 | 行为 |
+| 插件页 | 来源与 Host 注册 | 行为 |
 | --- | --- | --- |
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
+| 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
 | [浏览器操作](browser.md) | [本地工具](../../plugins/browser/tool.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
 | [电脑操控](computer.md) | [本地工具](../../plugins/computer/tool.ts) | Windows 主会话可选。设置中单独授权，逐次批准窗口截图和键鼠操作 |
 | [Draw.io](drawio/editor.md) | [本地工具](../../plugins/drawio/tool.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
@@ -14,13 +15,17 @@
 
 支持界面资源的 MCP 工具可从工作区应用列表打开，详见 [MCP Apps](../features/mcp-ui.md)。
 
+官方 Harness 还有文件、终端、技能、MCP 和子任务等包。DeepDesk 在工作目录、技能和 MCP 上使用自己的审批与接入层。随本应用装配的官方能力以插件页的系统内置项为准。[锁定版官方 Standard 预设](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/bundle/web-app/presets/standard.patch.yml)
+
 ## 管理工具
 
 勾选状态表示已保存的配置。每次创建或恢复会话后，Host 通过 `ctx.tools.getAll(handle.agent)` 获取当前 Agent 作用域中的工具名称。插件页按实际结果标注注册状态，并列出没有专用卡片的其他已注册工具。列表在会话打开时更新。
 
-在设置中连接模型后，可在空闲时独立切换交互问答和绘图。应用保存配置并重启 Host，恢复同一会话。关闭插件同时移除相应的工具注册和系统提示。关闭绘图前会检查未保存的画布。由环境变量指定模型时，开关随连接配置只读。
+在设置中连接模型后，可在空闲时独立切换交互问答、任务清单、绘图和浏览器操作。应用保存配置并重启 Host，恢复同一会话。关闭插件同时移除相应的工具注册和系统提示。关闭绘图前会检查未保存的画布。由环境变量指定模型时，开关随连接配置只读。
 
 ## 桌面端管理
+
+侧栏「插件」按插件、技能和 MCP 分类，统一搜索名称、说明和工具。点击卡片查看来源、运行状态和操作。已启用的 MCP 连接可在空闲时通过「测试连接」重新读取工具列表，复用当前连接与凭据。测试只请求工具元数据。已掉线的连接可以重新连接。MCP 分类提供 HTTP 端点的 JSON 导入和导出。导出包含名称和地址，导入逐项核对并补填凭据后保存。
 
 在插件页或[工具集成设置](../features/tool-settings.md#工具集成)使用“安装插件”“导入技能”或“添加 MCP 服务”。更改会重新加载 Host。工具名称以重新连接后的会话为准。停用或移除后，该扩展的工具从后续请求中退出，已产生的会话记录保留。扩展配置由 Main 保存到应用数据目录的 `extensions.json`，所有模型配置共用。
 
@@ -32,6 +37,8 @@
 | MCP | Streamable HTTP 服务或本地 stdio 程序 | 连接后列举工具，按服务名生成带前缀的工具。每次调用先展示服务、工具和 JSON 参数，用户允许后才发送。返回给模型的文本上限为 65,536 字符 |
 
 **本地插件具有 Node 进程权限，可访问文件、模型凭据和网络。** 仅安装可信来源的代码。更新时重新选择同类文件或目录并确认。停用保留安装内容，移除后不再加载，应用会在原 Host 退出后清理已替换的插件目录。
+
+上游的 Discover 使用独立插件索引，完整 bundle 通过其 Profile 安装和合成配置。DeepDesk 的离线入口接受下列文件与目录，要求有可执行的 Cordis 入口。[上游插件索引与安装](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/docs/user/guide/plugin-market.zh.md)
 
 ### 离线目录
 

@@ -430,7 +430,7 @@ export function Desktop() {
           if (disablingDraw) closeDrawing();
           setModel(next);
         });
-      }} onDraw={() => openDrawing()} onComputer={() => showSettings('computer')} onSettings={() => showSettings('model')} />}
+      }} onWorkspace={selectWorkspace} onDraw={() => openDrawing()} onComputer={() => showSettings('computer')} onSettings={() => showSettings('model')} />}
     {model.workspace && <dialog id="chat-workspace-dialog" ref={workspaceDialog} className="model-settings"
       aria-labelledby="folder-label">
       <WorkspaceControls model={model} disabled={locked} onChange={enabled => {

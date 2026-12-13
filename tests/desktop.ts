@@ -128,6 +128,10 @@ async function provider() {
     } else if (last.role === 'user' && content.includes('输出测试标识')) {
       fileCall = 'call_' + id;
       tool('run_command', { command: 'echo sample-command-819' });
+    } else if (last.role === 'user' && content.includes('验证官方任务清单')) {
+      assert.ok(tools.includes('todo_write'));
+      fileCall = 'call_' + id;
+      tool('todo_write', { todos: [{ content: '核对插件布局', status: 'completed' }, { content: '运行验收', status: 'in_progress' }] });
     } else if (last.role === 'user' && content.includes('调用外部服务')) {
       fileCall = 'call_' + id;
       tool('mcp_local_echo', { arguments: { word: 'sample' } });
@@ -359,10 +363,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#close-settings');
       await click('#nav-plugins');
       await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");
-      await check('registered plugins', "document.querySelectorAll('[data-registered=true]').length === 3 && q('[data-plugin-id=browser] input:enabled:checked')");
+      await check('registered plugins', "document.querySelectorAll('[data-registered=true]').length === 3 && q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=true]')");
       await capture('desktop-plugins.png');
-      await click('[data-plugin-id=browser] input');
-      await check('manual browser only', "q('[data-plugin-id=browser] input:enabled:not(:checked)') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
+      await click('[data-plugin-id=browser] [role=switch]');
+      await check('manual browser only', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
       await click('#nav-home');
       await send('询问报告类型');
       const thinking = "chat('.chat-group--streaming-thinking [data-thinking-body]')?.textContent";
@@ -399,7 +403,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const pendingCursor = readFileSync(cursor);
       await click('#nav-plugins');
       model.preparing.resume();
-      await check('waiting while browsing plugins', "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] input:disabled')");
+      await check('waiting while browsing plugins', "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] [role=switch]:disabled')");
       await click('#return-to-question');
       await check('visible answer form', "q('#pending-question')?.checkVisibility()");
       await check('DSH question', "q('#pending-question input[type=radio]')");
@@ -556,10 +560,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(recovered.at(-1)?.phase, Phase.Interrupted);
       assert.deepEqual(recovered.slice(1).map(row => row.text), expected);
       await click('#nav-plugins');
-      const ask = '[data-plugin-id=ask-user-question] input';
+      const ask = '[data-plugin-id=ask-user-question] [role=switch]';
       await check('manage questions', "q('" + ask + ":enabled')");
       await click(ask);
-      await check('no active tools', "q('[data-plugin-id=ask-user-question] input:enabled:not(:checked)') && (await window.harness.state()).registeredTools?.length === 0");
+      await check('no active tools', "q('[data-plugin-id=ask-user-question] [role=switch]:enabled[aria-checked=false]') && (await window.harness.state()).registeredTools?.length === 0");
       await restart();
       assert.equal((await state()).sessionId, initial.sessionId);
       await click('#nav-home');
@@ -567,8 +571,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(9), report);
       assert.deepEqual(model.tools, []);
       await click('#nav-plugins');
-      await click('[data-plugin-id=drawio] input');
-      await check('restore drawing only', "q('[data-plugin-id=drawio][data-registered=true] input:enabled')");
+      await click('[data-plugin-id=drawio] [role=switch]');
+      await check('restore drawing only', "q('[data-plugin-id=drawio][data-registered=true] [role=switch]:enabled')");
       await click('#nav-home');
       await send('只启用绘图');
       assert.equal(await reply(10), report);
@@ -725,9 +729,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
       await verifyModels({ run, click, check, directory, restart, capture });
       await click('#nav-plugins');
-      await check('browser preference persisted', "q('[data-plugin-id=browser] input:enabled:not(:checked)')");
-      await click('[data-plugin-id=browser] input');
-      await check('register browser plugin', "q('[data-plugin-id=browser][data-registered=true] input:enabled:checked')");
+      await check('browser preference persisted', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]')");
+      await click('[data-plugin-id=browser] [role=switch]');
+      await check('register browser plugin', "q('[data-plugin-id=browser][data-registered=true] [role=switch]:enabled[aria-checked=true]')");
       await click('#nav-home');
       await check('ready for browser session', "q('#new-session:enabled')");
       await click('#new-session');
@@ -777,6 +781,23 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply });
       await verifyMessageHistory({ run, click, check, send, reply, requestCount: () => model.requests });
+      await click('#nav-plugins');
+      const checklist = '[data-plugin-id=task-checklist] [role=switch]';
+      await check('official checklist is available but not enabled', "q('" + checklist + "[aria-checked=false]:enabled')");
+      const beforeChecklist = (await state()).sessionId;
+      await click(checklist);
+      await check('official checklist mounted', "q('" + checklist + "[aria-checked=true]:enabled') && " +
+        "(await window.harness.state()).registeredTools?.includes('todo_write')");
+      assert.equal((await state()).sessionId, beforeChecklist);
+      await click('#nav-home');
+      await send('验证官方任务清单');
+      await check('official checklist result', "q('#prompt:enabled') && (await window.harness.state()).outcome === 'completed' && " +
+        "(await window.harness.state()).messages.some(row => row.toolName === 'todo_write' && !row.isError && row.text.includes('1 in progress'))");
+      await click('#nav-plugins');
+      await click(checklist);
+      await check('official checklist removed', "q('" + checklist + "[aria-checked=false]:enabled') && " +
+        "!(await window.harness.state()).registeredTools?.includes('todo_write')");
+      assert.equal((await state()).sessionId, beforeChecklist);
     } else {
       const count = (await state()).messages.filter(row => row.role === 'thinking').length;
       console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');

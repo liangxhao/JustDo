@@ -435,19 +435,34 @@ try {
 } catch {
   failed();
 }
+const mcpProbes = new Set<string>();
 process.on('disconnect', () => void close());
 for (const command of startupCommands) dispatch(command);
 startupCommands = undefined;
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
   let accepted = true;
   switch (command.type) {
     case 'deviceAnswer': answerDevice(command); return;
+    case 'probeMcp': {
+      const service = appServices.get(command.appId);
+      const current = () => !closing && command.sessionId === state.sessionId && state.status === Status.Ready;
+      if (!service || !current()) return reply(false);
+      if (mcpProbes.has(command.appId)) return reply(false);
+      mcpProbes.add(command.appId);
+      const pending = service.probe();
+      void pending.then(tools => {
+        reply(current(), { mcpProbe: { status: 'ok', tools } });
+      }, () => {
+        reply(current(), { mcpProbe: { status: 'unavailable', tools: [] } });
+      }).finally(() => mcpProbes.delete(command.appId));
+      return;
+    }
     case 'appView':
     case 'appCall': {
       const service = appServices.get(command.appId);

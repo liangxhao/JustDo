@@ -37,6 +37,7 @@ export interface ModelSummary {
   askEnabled: boolean;
   drawEnabled: boolean;
   browserEnabled: boolean;
+  todoEnabled: boolean;
 }
 
 export interface ModelInfo extends ModelSummary {
@@ -58,6 +59,7 @@ export interface ModelInput {
   askEnabled?: boolean;
   drawEnabled?: boolean;
   browserEnabled?: boolean;
+  todoEnabled?: boolean;
 }
 
 export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string }
@@ -125,6 +127,8 @@ export interface PanelApp {
   tools: { name: string; label: string; description: string; ui?: boolean; viewKey?: string }[];
 }
 
+export type McpProbe = { status: 'ok' | 'unavailable'; tools: string[] };
+
 export interface McpOAuthConfig {
   issuer: string;
   clientId: string;
@@ -161,6 +165,7 @@ export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: { text: 
 
 export type Command =
   | DeviceAnswer
+  | { type: 'probeMcp'; appId: string; sessionId: string }
   | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
@@ -181,6 +186,7 @@ export interface Reply {
   attachmentRejected?: true;
   steerUnavailable?: true;
   appResult?: unknown;
+  mcpProbe?: McpProbe;
   preview?: Upload;
   matches?: SessionMatch[];
   document?: { title: string; markdown: string };
@@ -223,6 +229,7 @@ export const Channel = {
   Export: 'harness:export',
   Extensions: 'harness:extensions',
   Install: 'harness:install',
+  ProbeMcp: 'mcp:probe',
   Answer: 'harness:answer',
   ModelInfo: 'harness:model-info',
   Attach: 'harness:attach',

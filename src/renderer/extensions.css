@@ -1,27 +1,122 @@
-.extension-manager { margin: 30px 0 18px; border: 0; padding: 0; min-width: 0; }
-.extension-manager legend { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
-.extension-manager button, .extension-manager input:not([type=checkbox]) {
-  background: var(--surface); border: 1px solid var(--border); padding: 7px 12px;
-  color: var(--foreground); border-radius: 9px; font-size: 13px;
+.extension-manager { min-width: 0; }
+.tool-settings .extension-manager { margin-top: 14px; padding-bottom: 14px; }
+.extension-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.extension-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
+.extension-filters input { flex: 1 1 190px; min-width: 0; }
+.extension-filters select { flex: 0 0 auto; }
+.extension-empty { margin: 8px 0 12px; color: var(--text-secondary); font-size: 13px; }
+.extension-manager [role=alert], .plugin-hub-detail [role=alert] { color: var(--destructive); font-size: 13px; }
+
+.extension-warning { width: 14px; height: 14px; color: var(--destructive); flex: none; }
+.extension-manager .probe-mcp, .extension-manager .reconnect-mcp { color: var(--primary); }
+.extension-manager .probe-mcp[data-probe=unavailable], .extension-connection-status[data-probe-result=unavailable] { color: var(--destructive); }
+.probe-mcp[data-probe=pending] svg, .probe-mcp-detail[data-probe=pending] svg { animation: extension-refresh .8s linear infinite; }
+@keyframes extension-refresh { to { transform: rotate(360deg); } }
+
+.extension-connection-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
 }
-.extension-manager input:not([type=checkbox]) { display: block; width: 100%; margin-top: 4px; }
-.extension-manager input { accent-color: var(--primary); }
-.extension-manager button:hover:enabled { border-color: var(--primary); color: var(--primary); }
-.extension-manager :disabled { opacity: .65; }
-.extension-buttons, .extension-manager article, .extension-manager form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.extension-manager form { align-items: end; margin: 16px 0; }
-.extension-manager form label { flex: 1 1 180px; min-width: 0; }
-.extension-manager form select { display: block; width: 100%; padding: 7px 10px; margin-top: 4px; border-radius: 9px; font-size: 13px; color: var(--foreground); border: 1px solid var(--border); background: var(--surface); }
-.extension-manager article div { flex: 1; min-width: 180px; }
-.extension-manager form p { flex-basis: 100%; }
-.extension-manager article { margin-top: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 14px; overflow-wrap: anywhere; }
-.extension-manager label, .extension-manager p, .extension-manager small { font-size: 13px; color: var(--text-secondary); }
-.extension-manager p { margin-top: 10px; }
-.extension-manager [role=alert] { color: var(--destructive); }
-.extension-filters { display: flex; gap: 10px; margin-top: 15px; align-items: baseline; }
-.extension-filters select { padding: 7px 10px; font-size: 13px; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; }
-.extension-filters input { min-width: 0; }
-.mcp-auth-status { display: flex; gap: 10px; align-items: center; padding: 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
-.mcp-auth-status button { color: var(--primary); white-space: nowrap; padding: 7px; }
-.open-message-app { color: var(--primary); background: var(--surface); border: 1px solid var(--border); border-radius: 9px; margin: 6px 6px 0 0; padding: 7px 12px; font-size: 13px; overflow-wrap: anywhere; }
+.extension-connection-form label, .transfer-json-label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.extension-connection-form :is(input, select), .transfer-json-label textarea, .extension-filters :is(input, select) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+}
+.extension-filters select { width: auto; }
+.extension-connection-form :is(input, select):focus-visible,
+.transfer-json-label textarea:focus-visible, .extension-filters :is(input, select):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.extension-connection-form p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.extension-connection-form [role=alert] { color: var(--destructive); }
+.extension-connection-status {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.extension-connection-status[data-probe-result=ok] { color: var(--primary); }
+.extension-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.extension-tools { margin-top: 16px; }
+.extension-tools h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.extension-tools ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.extension-tools li {
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.extension-description { margin: 0 0 16px; overflow-wrap: anywhere; font-size: 13px; }
+.extension-detail-meta { display: grid; gap: 8px; margin: 0; font-size: 13px; }
+.extension-detail-meta div { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.extension-detail-meta dt { color: var(--text-secondary); }
+.extension-detail-meta dd { margin: 0; overflow-wrap: anywhere; }
+.mcp-auth-status {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.mcp-auth-status button { margin-left: auto; color: var(--primary); white-space: nowrap; padding: 7px; }
+
+.extension-transfer-tabs, .extension-transfer-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.extension-transfer-tabs { margin-bottom: 12px; }
+.extension-transfer-tabs button[aria-pressed=true] { color: var(--primary); border-color: currentColor; }
+.extension-transfer-controls { margin-top: 8px; }
+.transfer-json-label { margin-top: 10px; }
+.transfer-json-label textarea { resize: vertical; min-height: 90px; font-family: monospace; }
+.extension-transfer-entries { list-style: none; margin: 12px 0 0; padding: 0; }
+.extension-transfer-entries li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+}
+.extension-transfer-entries li div { display: grid; gap: 4px; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.extension-transfer-entries code { color: var(--text-secondary); }
+
+.open-message-app {
+  color: var(--primary);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin: 6px 6px 0 0;
+  padding: 7px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
 .open-message-app:hover { border-color: currentColor; }

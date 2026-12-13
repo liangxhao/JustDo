@@ -118,6 +118,7 @@ export async function verifyMcpOAuth({ run, click, check, send, reply, restart, 
   };
   try {
     await click('#nav-plugins');
+    await click('#plugin-tab-mcp');
     await check('OAuth MCP setup', "q('#add-mcp:enabled')");
     await click('#add-mcp');
     await run("input('#mcp-name','local')");
@@ -127,7 +128,7 @@ export async function verifyMcpOAuth({ run, click, check, send, reply, restart, 
     await run(`input('#mcp-issuer', ${JSON.stringify(issuer)})`);
     await run("input('#mcp-client','desktop-public-client')");
     await click('#connect-mcp');
-    await check('authorized MCP tools', "q('.revoke-mcp:enabled') && (await window.harness.state()).registeredTools?.includes('mcp_local_echo')", 25000);
+    await check('authorized MCP tools', "q('.edit-mcp:enabled') && (await window.harness.state()).registeredTools?.includes('mcp_local_echo')", 25000);
     await capture('desktop-oauth.png');
     assert.equal(redirects, 1);
     const files = readdirSync(directory).filter(name => name === 'extensions.json' || name.startsWith('mcp-auth-'));
@@ -146,6 +147,9 @@ export async function verifyMcpOAuth({ run, click, check, send, reply, restart, 
     await check('OAuth survives host restart', "(await window.harness.state()).registeredTools?.includes('mcp_local_echo')");
     assert.equal(redirects, 1);
     await click('#nav-plugins');
+    await click('#plugin-tab-mcp');
+    await check('authorized connection listed', "q('.edit-mcp:enabled')");
+    await click('.edit-mcp');
     await check('revoke available', "q('.revoke-mcp:enabled')");
     await run("(() => {const confirm=window.confirm;window.confirm=()=>true;try{q('.revoke-mcp').click();}finally{window.confirm=confirm;}})()");
     await check('OAuth revoked', "!q('.revoke-mcp') && (await window.harness.state()).status === 'ready' && !(await window.harness.state()).registeredTools?.includes('mcp_local_echo')");

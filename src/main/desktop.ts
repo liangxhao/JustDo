@@ -93,14 +93,14 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'>> {
+function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe'>> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
     function finish(reply?: Reply) {
       child.off('close', exited);
       child.off('message', receive);
       if (reply?.accepted && (child === host || side.owns(child))) accept({
-        ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document, appResult: reply.appResult,
+        ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document, appResult: reply.appResult, mcpProbe: reply.mcpProbe,
       });
       else if (child === host && (command.type === 'send' || command.type === 'steer') && reply?.attachmentRejected) reject(attachmentRejected);
       else if (child === host && command.type === 'steer' && reply?.steerUnavailable) reject(steerUnavailable);
@@ -121,7 +121,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
   const env: NodeJS.ProcessEnv = { ...selected.env, HARNESS_COMPUTER: !temporary && computerEnabled ? '1' : '0', DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
     HARNESS_PROXY: proxies.application(),
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
-  if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0' });
+  if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0', HARNESS_TODO: '0' });
   for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -436,6 +436,22 @@ function connectRenderer() {
   });
   listen(Channel.ModelInfo, () => models.info());
   listen(Channel.Extensions, () => extensions.list());
+  listen(Channel.ProbeMcp, async (id): Promise<import('../protocol.js').McpProbe> => {
+    const child = host;
+    const unavailable: import('../protocol.js').McpProbe = { status: 'unavailable', tools: [] };
+    if (typeof id !== 'string' || !child?.connected || closing || switching ||
+        !extensions.list().some(entry => entry.id === id && entry.enabled && entry.kind === 'mcp')) {
+      return unavailable;
+    }
+    try {
+      const active = await request(child, { type: 'read' });
+      if (active.status === Status.Ready && !closing && !switching && host === child) {
+        const result = await request(child, { type: 'probeMcp', appId: id, sessionId: active.sessionId });
+        if (!closing && !switching && host === child && result.mcpProbe) return result.mcpProbe;
+      }
+    } catch { /* The client may have disconnected or been replaced while testing. */ }
+    return unavailable;
+  });
   let cancelEpoch = 0;
   listen(Channel.Install, async change => {
     if ((change as { type?: unknown })?.type === 'cancelAuthorization') {

@@ -76,6 +76,8 @@ async function exercise(baseURL, restore) {
   if (model.fromEnv || model.model !== 'local' || model.baseURL !== baseURL || model.profiles.length !== 1)
     throw new Error('Connection was not saved');
   if (restore) {
+    await until('bundled checklist registration restored', async () =>
+      (await window.harness.state()).registeredTools?.includes('todo_write'));
     await until('restored native history', () => query('[data-chat]')?.textContent.includes('Offline check complete') &&
       query('[data-chat]')?.textContent.includes('Smoke check'));
     query('#nav-settings').click();
@@ -96,6 +98,13 @@ async function exercise(baseURL, restore) {
   await until('Draw.io', () => query('#drawio-canvas[data-ready=true]'));
   query('#drawio-close').click();
   await until('canvas closed', () => !query('#drawio-canvas') && query('#open-drawio')?.checkVisibility());
+  query('#nav-plugins').click();
+  const taskChecklist = '[data-plugin-id=task-checklist] [role=switch]';
+  await until('official checklist switch', () => query(taskChecklist + ':enabled[aria-checked=false]'));
+  query(taskChecklist).click();
+  await until('bundled official checklist', async () => query(taskChecklist + ':enabled[aria-checked=true]') &&
+    (await window.harness.state()).registeredTools?.includes('todo_write'));
+  query('#nav-home').click();
   return (await window.harness.state()).sessionId;
 }
 

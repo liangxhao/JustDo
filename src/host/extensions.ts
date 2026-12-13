@@ -58,6 +58,25 @@ function createTransport(entry: Installed, credentials: Credentials, signal: Abo
   });
 }
 
+// Reuse the current client and the same catalog limits for discovery and the
+// user-triggered connection check. The check never calls a tool or starts a server.
+async function listMcpTools(client: Client, signal: AbortSignal) {
+  const tools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
+  let cursor: string | undefined;
+  let budget = 65536;
+  for (let page = 0; page < 16; page++) {
+    const response = await client.listTools({ cursor }, { timeout: 8000, signal });
+    for (const tool of response.tools) {
+      budget -= Buffer.byteLength(JSON.stringify(tool));
+      if (budget < 0 || tools.length >= 64) throw new Error('MCP catalog limit');
+      tools.push(tool);
+    }
+    cursor = response.nextCursor;
+    if (!cursor) return tools;
+  }
+  throw new Error('MCP pagination limit');
+}
+
 async function connect(ctx: Context, entry: Installed, approve: Approve, credentials: Credentials) {
   const client = new Client({ name: 'desktop-client', version: '1.0.0' }, {
     capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
@@ -75,62 +94,56 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
   try {
     const transport = createTransport(entry, credentials, startup.signal);
     await client.connect(transport, { timeout: 8000, signal: startup.signal });
-    let cursor: string | undefined;
-    let pages = 0;
-    let budget = 65536;
     const seen = new Set<string>();
-    do {
-      if (++pages > 16) throw new Error('MCP pagination limit');
-      const response = await client.listTools({ cursor }, { timeout: 8000, signal: startup.signal });
-      for (const tool of response.tools) {
-        budget -= Buffer.byteLength(JSON.stringify(tool));
-        if (budget < 0 || seen.size >= 64) throw new Error('MCP catalog limit');
-        const name = ('mcp_' + entry.name + '_' + tool.name).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-        if (seen.has(name) || ctx.tools.get(name)) throw new Error('Duplicate tool');
-        seen.add(name);
-        const ui = tool._meta?.ui as { resourceUri?: unknown; visibility?: unknown } | undefined;
-        const uri = ui?.resourceUri ?? tool._meta?.['ui/resourceUri'];
-        const visible = (role: string) => ui?.visibility === undefined ||
-          (Array.isArray(ui.visibility) && ui.visibility.includes(role));
-        if (visible('app')) callable.add(tool.name);
-        if (!visible('model')) continue;
-        if (typeof uri === 'string' && uri.startsWith('ui://') && uri.length <= 2048) views.set(name, uri);
-        const viewKey = views.has(name) ? createHash('sha256')
-          .update(JSON.stringify([scope(entry), entry.encrypted, tool.name, uri])).digest('hex') : undefined;
-        app.tools.push({ name, label: tool.title || tool.name, description: tool.description?.slice(0, 500) ?? '', ui: !!viewKey, viewKey });
-        disposers.push(ctx.tools.register(defineTool({
-          name,
-          description: (tool.description || tool.name).slice(0, 1000),
-          parameters: { arguments: { type: 'object', additionalProperties: true, required: true,
-            description: 'Tool input JSON matching ' + JSON.stringify(tool.inputSchema) } },
-          output: viewKey ? {
-            schema: output.schema,
-            render: (_, value: string) => [{ type: 'text', text: JSON.parse(value).text }],
-            presentationMeta: (_, value: string) => {
-              const result = JSON.parse(value).result;
-              return result ? { mcpView: viewKey, result } : null;
-            },
-          } : output,
-          async execute(args, { signal }) {
-            const input = args.arguments;
-            if (!await approve(entry.name + ' · ' + tool.name + '\n' + entry.source, JSON.stringify(input, null, 2), signal, 'mcp'))
-              throw new Error('MCP call declined');
-            signal.throwIfAborted();
-            const result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal, timeout: 30000 });
-            if (result.isError) throw new Error('MCP tool failed');
-            const text = JSON.stringify(result.structuredContent ?? result.content ?? []).slice(0, 65536);
-            if (!viewKey) return text;
-            const bounded = Buffer.byteLength(JSON.stringify([input, result])) <= 65536;
-            return JSON.stringify({ text, result: bounded ? result : undefined });
+    for (const tool of await listMcpTools(client, startup.signal)) {
+      const name = ('mcp_' + entry.name + '_' + tool.name).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+      if (seen.has(name) || ctx.tools.get(name)) throw new Error('Duplicate tool');
+      seen.add(name);
+      const ui = tool._meta?.ui as { resourceUri?: unknown; visibility?: unknown } | undefined;
+      const uri = ui?.resourceUri ?? tool._meta?.['ui/resourceUri'];
+      const visible = (role: string) => ui?.visibility === undefined ||
+        (Array.isArray(ui.visibility) && ui.visibility.includes(role));
+      if (visible('app')) callable.add(tool.name);
+      if (!visible('model')) continue;
+      if (typeof uri === 'string' && uri.startsWith('ui://') && uri.length <= 2048) views.set(name, uri);
+      const viewKey = views.has(name) ? createHash('sha256')
+        .update(JSON.stringify([scope(entry), entry.encrypted, tool.name, uri])).digest('hex') : undefined;
+      app.tools.push({ name, label: tool.title || tool.name, description: tool.description?.slice(0, 500) ?? '', ui: !!viewKey, viewKey });
+      disposers.push(ctx.tools.register(defineTool({
+        name,
+        description: (tool.description || tool.name).slice(0, 1000),
+        parameters: { arguments: { type: 'object', additionalProperties: true, required: true,
+          description: 'Tool input JSON matching ' + JSON.stringify(tool.inputSchema) } },
+        output: viewKey ? {
+          schema: output.schema,
+          render: (_, value: string) => [{ type: 'text', text: JSON.parse(value).text }],
+          presentationMeta: (_, value: string) => {
+            const result = JSON.parse(value).result;
+            return result ? { mcpView: viewKey, result } : null;
           },
-        })));
-      }
-      cursor = response.nextCursor;
-    } while (cursor && !startup.signal.aborted);
+        } : output,
+        async execute(args, { signal }) {
+          const input = args.arguments;
+          if (!await approve(entry.name + ' · ' + tool.name + '\n' + entry.source, JSON.stringify(input, null, 2), signal, 'mcp'))
+            throw new Error('MCP call declined');
+          signal.throwIfAborted();
+          const result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal, timeout: 30000 });
+          if (result.isError) throw new Error('MCP tool failed');
+          const text = JSON.stringify(result.structuredContent ?? result.content ?? []).slice(0, 65536);
+          if (!viewKey) return text;
+          const bounded = Buffer.byteLength(JSON.stringify([input, result])) <= 65536;
+          return JSON.stringify({ text, result: bounded ? result : undefined });
+        },
+      })));
+    }
     startup.signal.throwIfAborted();
     ctx.effect(() => close, 'desktop.mcp');
     return {
       app,
+      async probe() {
+        const tools = await listMcpTools(client, AbortSignal.timeout(8000));
+        return [...new Set(tools.map(tool => tool.name.slice(0, 128)))];
+      },
       async load(tool: string, history?: { seq: number; events: Promise<readonly SessionEvent[]> }) {
         const uri = views.get(tool);
         const key = app.tools.find(item => item.name === tool)?.viewKey;

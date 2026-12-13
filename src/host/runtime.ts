@@ -13,6 +13,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import * as AskUser from '@deepseek-ai/dsh-tool-ask-user';
 import * as NativeTools from '@deepseek-ai/dsh-tool-registry-native';
+import * as Todo from '@deepseek-ai/dsh-tool-todo';
 import Tools from '@deepseek-ai/dsh-tools';
 import UserQuestions from '@deepseek-ai/dsh-user-questions';
 
@@ -60,6 +61,7 @@ export async function createRuntime(approve: Approve, operate: (kind: import('..
   await ctx.plugin(NativeTools);
   await ctx.plugin(AgentRegistry);
   await ctx.plugin(AgentLoop);
+  if (process.env.HARNESS_TODO === '1') await ctx.plugin(Todo, { allowParallelInProgress: false, reminder: { enabled: false } });
   if (enableAsk) {
     await ctx.plugin(UserQuestions);
     await ctx.plugin(AskUser);

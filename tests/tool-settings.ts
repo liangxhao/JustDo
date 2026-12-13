@@ -55,6 +55,6 @@ export async function verifyToolSettings({ run, click, check, capture }: Harness
   await click('#add-mcp');
   await check('MCP connection form', "q('#mcp-name')?.checkVisibility() && q('#mcp-url')?.checkVisibility()");
   await capture('desktop-settings-integrations.png');
-  await click('#add-mcp');
+  await click('#cancel-mcp-form');
   await close();
 }

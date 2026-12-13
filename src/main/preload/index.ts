@@ -42,6 +42,7 @@ const api: Window['harness'] = {
   groups: (sessionId, groups) => ipcRenderer.invoke(Channel.Groups, groups, sessionId),
   modelInfo: () => ipcRenderer.invoke(Channel.ModelInfo),
   extensions: () => ipcRenderer.invoke(Channel.Extensions),
+  probeMcp: id => ipcRenderer.invoke(Channel.ProbeMcp, id),
   install: change => ipcRenderer.invoke(Channel.Install, change),
   manage: (sessionId, targetId, action) => ipcRenderer.invoke(Channel.Manage, { sessionId, targetId, action }),
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),
