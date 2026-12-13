@@ -44,22 +44,4 @@
   background: var(--primary);
   color: var(--primary-foreground);
 }
-#schedules { width: min(490px, 90vw); overflow: auto; }
-#schedules form, #schedules article, #schedules .setting-row { margin-top: 12px; }
-#schedules textarea {
-  display: block;
-  width: 100%;
-  margin-top: 6px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  background: var(--background);
-  border-radius: 9px;
-  resize: vertical;
-}
-#schedules .setting-row { align-items: flex-end; flex-wrap: wrap; gap: 14px; }
-#schedules .setting-row label:last-child { padding-block: 8px; }
-#schedules article { padding-top: 12px; border-top: 1px solid var(--border); }
-#schedules article > div:first-child { overflow-wrap: anywhere; white-space: pre-wrap; }
-#schedules .schedule-actions { display: flex; gap: 4px; margin-top: 8px; justify-content: flex-end; }
-#schedules article button { color: var(--primary); font-size: 13px; padding: 5px 10px; }
-#schedules article button:last-child, #schedules [data-delivery=unknown], #rail-menu p { color: var(--destructive); }
+#rail-menu p { color: var(--destructive); }

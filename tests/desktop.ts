@@ -337,7 +337,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#pin-workspace');
       await click('#nav-more');
       await click('#nav-schedules');
-      await check('scheduling dialog', "q('#schedules[open] #schedule-text')");
+      await check('dedicated scheduling page', "q('#nav-schedules[aria-current=page]') && q('#schedule-task-list')?.checkVisibility() && !q('#prompt')?.checkVisibility()");
+      await capture('desktop-schedules-empty.png');
       await click('#schedule-close');
       await click('#nav-home');
       await check('collapse sidebar', "!q('#session-list')");
@@ -503,12 +504,17 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
       await check('disable drawing', "q('#prompt:enabled') && !q('#draw-new') && !q('#model-settings')");
       await click('#nav-schedules');
-      await check('schedule creation', "q('#schedules[open] #schedule-time')");
+      await check('schedule page is ready', "q('#schedule-new:enabled')");
+      await click('#schedule-new');
+      await check('schedule creation', "q('#schedule-editor[open] #schedule-time')");
+      await run("input('#schedule-name', '对话定时发送')");
       await run("input('#schedule-text', '普通对话')");
       await run("input('#schedule-time', new Date(Date.now() + 3500 - new Date().getTimezoneOffset()*60000).toISOString().slice(0,19))");
       await check('ready to schedule', "q('#schedule-save:enabled')");
       await click('#schedule-save');
-      await check('scheduled submission', "q('#schedules:not([open]) [data-delivery=sent]')");
+      await check('scheduler stays on its page after saving', "q('#schedule-task-list')?.checkVisibility() && !q('#schedule-editor[open]')");
+      await click('#nav-home');
+      await check('scheduled submission records an unread receipt', "q('#nav-schedules span')");
       assert.equal(await reply(4), report);
       assert.ok(model);
       assert.ok(model.tools.includes('ask_user_question'));
@@ -779,7 +785,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       }
       await verifyBrowserTools({ run, click, check, send, reply, capture });
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
-      await verifySchedules({ run, click, check, capture, reply });
+      await verifySchedules({ run, click, check, capture, reply, restart });
       await verifyMessageHistory({ run, click, check, send, reply, requestCount: () => model.requests });
       await click('#nav-plugins');
       const checklist = '[data-plugin-id=task-checklist] [role=switch]';

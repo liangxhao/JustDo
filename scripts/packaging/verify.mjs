@@ -85,6 +85,14 @@ async function exercise(baseURL, restore) {
     query('#settings-integrations').click();
     await until('installed plugin controls', () => query('#import-plugin:enabled') && query('#add-mcp:enabled'));
     query('#close-settings').click();
+    query('#nav-schedules').click();
+    await until('dedicated schedule page', () => query('#nav-schedules[aria-current=page]') &&
+      query('#schedule-task-list')?.checkVisibility() && query('#schedule-new:enabled'));
+    query('#schedule-new').click();
+    await until('scheduled task editor', () => query('#schedule-editor[open] #schedule-time'));
+    query('#schedule-editor').dispatchEvent(new window.Event('cancel', { cancelable: true }));
+    await until('close task editor', () => !query('#schedule-editor[open]'));
+    query('#schedule-close').click();
     return (await window.harness.state()).sessionId;
   }
   enter('#prompt', 'Smoke check');

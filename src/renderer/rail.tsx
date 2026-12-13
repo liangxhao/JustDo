@@ -1,21 +1,22 @@
 import './rail.css';
 
 import {
-  Cog6ToothIcon, EllipsisHorizontalIcon, FolderIcon, HomeIcon, PuzzlePieceIcon, ShareIcon,
+  ClockIcon, Cog6ToothIcon, EllipsisHorizontalIcon, FolderIcon, HomeIcon, PuzzlePieceIcon, ShareIcon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 
 import { i18nService } from './i18n';
-import { ScheduleButton, type ScheduleProps } from './schedule-dialog';
 
 const labels = {
   zh: {
     nav: '主导航', home: '首页', plugins: '插件', settings: '设置', more: '更多',
+    schedules: '定时任务', newResults: '条新记录', scheduleError: '定时任务存储不可用',
     pin: '固定到侧边栏', unpin: '取消固定', workspace: '工作区', draw: '新建 Draw.io 画布',
     failed: '无法保存固定入口，请检查本地存储。',
   },
   en: {
     nav: 'Main navigation', home: 'Home', plugins: 'Plugins', settings: 'Settings', more: 'More',
+    schedules: 'Scheduled tasks', newResults: 'new entries', scheduleError: 'Scheduled-task storage unavailable',
     pin: 'Pin to sidebar', unpin: 'Unpin', workspace: 'Workspace', draw: 'New Draw.io diagram',
     failed: 'Cannot save pinned items. Check local storage.',
   },
@@ -32,19 +33,24 @@ function readPins(): Feature[] {
   return [];
 }
 
-export interface RailProps extends ScheduleProps {
+export type DesktopPage = 'chat' | 'plugins' | 'schedules';
+
+export interface RailProps {
   visible: boolean;
-  plugins: boolean;
+  page: DesktopPage;
+  scheduleBadge: { unread: number; failed: boolean };
   onHome(): void;
   onPlugins(): void;
+  onSchedules(): void;
   onSettings(): void;
   onWorkspace(): void;
   onDraw?(): void;
 }
 
-export function Rail({ visible, plugins, onHome, onPlugins, onSettings, onWorkspace, onDraw,
-  state, canSchedule, onRun }: RailProps) {
+export function Rail({ visible, page, onHome, onPlugins, onSchedules, onSettings, onWorkspace, onDraw,
+  scheduleBadge: { unread, failed: scheduleFailed } }: RailProps) {
   const t = labels[i18nService.getLanguage()];
+  const scheduleLabel = scheduleFailed ? t.scheduleError : unread ? t.schedules + ' · ' + unread + ' ' + t.newResults : t.schedules;
   const [pins, setPins] = useState(readPins);
   const [failed, setFailed] = useState(false);
   const [more, showMore] = useState(false);
@@ -91,9 +97,13 @@ export function Rail({ visible, plugins, onHome, onPlugins, onSettings, onWorksp
   return <>
     <nav className="rail" aria-label={t.nav}>
       <button id="nav-home" title={t.home} aria-label={t.home} aria-expanded={visible} aria-controls="session-list"
-        aria-current={!plugins ? 'page' : undefined} onClick={onHome}><HomeIcon /></button>
-      <ScheduleButton key={state.sessionId} state={state} canSchedule={canSchedule} onRun={onRun} />
-      <button id="nav-plugins" title={t.plugins} aria-label={t.plugins} aria-current={plugins ? 'page' : undefined}
+        aria-current={page === 'chat' ? 'page' : undefined} onClick={onHome}><HomeIcon /></button>
+      <button type="button" id="nav-schedules" title={scheduleLabel} aria-label={scheduleLabel}
+        aria-current={page === 'schedules' ? 'page' : undefined} onClick={onSchedules}>
+        <ClockIcon strokeWidth={2} />
+        {(scheduleFailed || unread > 0) && <span aria-hidden="true">{scheduleFailed ? '!' : unread > 99 ? '99+' : unread}</span>}
+      </button>
+      <button id="nav-plugins" title={t.plugins} aria-label={t.plugins} aria-current={page === 'plugins' ? 'page' : undefined}
         onClick={onPlugins}><PuzzlePieceIcon strokeWidth={2} /></button>
       <button ref={trigger} id="nav-more" title={t.more} aria-label={t.more} aria-expanded={more}
         aria-haspopup="dialog" aria-controls={more ? 'rail-menu' : undefined}

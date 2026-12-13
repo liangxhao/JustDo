@@ -23,6 +23,9 @@ import { AssistantPicker } from './assistants';
 import { meetsSendShortcut } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
 import { Sidebar } from './sidebar';
+import type { DesktopPage } from './rail';
+import { SchedulePage } from './schedule-dialog';
+import { useSchedules } from './schedules';
 import { FileApproval, WorkspaceControls } from './workspace';
 import { Panel } from './panel';
 import { AppPermissionDialog } from './app-permission';
@@ -93,7 +96,9 @@ export function Desktop() {
   const [state, update] = useState<Snapshot>();
   const [model, setModel] = useState<ModelInfo>();
   const [settings, showSettings] = useState<false | 'general' | 'model' | 'computer'>(false);
-  const [plugins, showPlugins] = useState(false);
+  const [page, setPage] = useState<DesktopPage>('chat');
+  const plugins = page === 'plugins';
+  const showingChat = page === 'chat';
   const [workspace, showWorkspace] = useState(false);
   const [fileRequest, openFile] = useState<{ sessionId: string; path: string }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
@@ -204,10 +209,10 @@ export function Desktop() {
   }, [restarting, state?.sessionId]);
 
   useLayoutEffect(() => {
-    if (ready && !settings && !plugins && document.activeElement === document.body) {
+    if (ready && !settings && showingChat && document.activeElement === document.body) {
       prompt.current?.focus({ preventScroll: true });
     }
-  }, [settings, plugins, ready, state?.sessionId]);
+  }, [settings, showingChat, ready, state?.sessionId]);
 
   const draftId = state?.sessionId;
   const appendDraft = useCallback((text: string) => {
@@ -215,6 +220,25 @@ export function Desktop() {
     setDrafts(current => ({ ...current, [draftId]: [current[draftId], text].filter(Boolean).join('\n\n') }));
     prompt.current?.focus();
   }, [draftId]);
+
+  const scheduleSessionId = state?.sessionId ?? '';
+  const scheduleSessionTitle = state?.sessions?.find(item => item.id === scheduleSessionId)?.title ??
+    state?.messages.find(row => row.role === 'user')?.text ?? t.newChat;
+  const canRunSchedule = !!scheduleSessionId && ready && !settings && !plugins && !canvas && !queued &&
+    !drafts[scheduleSessionId] && !fileDrafts[scheduleSessionId]?.length && !state?.question && !state?.approval;
+  const scheduleController = useSchedules({
+    sessionId: scheduleSessionId,
+    sessionTitle: scheduleSessionTitle,
+    ready: canRunSchedule,
+    onRun: async (text, id) => {
+      if (id !== scheduleSessionId || !canRunSchedule || pending.current ||
+          document.querySelector('dialog[open], #cancel-dictation:not([data-phase=error])')) return false;
+      let accepted = false;
+      await perform(async () => { accepted = await api.send(text, id) === SendReceipt.Accepted; });
+      if (!accepted) throw new Error('Schedule submission unconfirmed');
+      return true;
+    },
+  });
 
   if (!state || !model) return <div className="splash">
     {failed ? <button onClick={() => window.location.reload()}>{t.reconnect}</button> : t.loading}
@@ -302,7 +326,7 @@ export function Desktop() {
   function openDrawing(xml?: string, title?: string) {
     if (pending.current || !canLeave()) return;
     dirty.current = false;
-    showPlugins(false);
+    setPage('chat');
     draw({ key: ++sequence.current, diagram: xml ? { xml, title: title?.trim() || t.diagram } : undefined });
   }
   function changeSession(action: () => Promise<void>) {
@@ -310,6 +334,12 @@ export function Desktop() {
     locate(undefined);
     closeDrawing();
     void perform(action);
+  }
+  function returnToChat() {
+    setPage('chat');
+    if (approval || question) requestAnimationFrame(() => document.querySelector<HTMLElement>(
+      approval ? '#deny-once' : '#pending-question input:enabled',
+    )?.focus());
   }
   function useMessageHistory(type: 'fork' | 'edit', messageId: string) {
     if (!ready || queued || pending.current || !canLeave()) return;
@@ -383,17 +413,9 @@ export function Desktop() {
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy}
       folder={model.workspace} onDelete={removeChats}
       rail={{
-        state, canSchedule: ready && !settings && !plugins && !canvas && !draft && !queued && !files.length,
-        onWorkspace: () => { if (canLeave()) { closeDrawing(); showPlugins(false); showWorkspace(true); } },
+        scheduleBadge: { unread: scheduleController.unread, failed: scheduleController.failed },
+        onWorkspace: () => { if (canLeave()) { closeDrawing(); setPage('chat'); showWorkspace(true); } },
         onDraw: model.drawEnabled ? () => openDrawing() : undefined,
-        onRun: async (text, id) => {
-          if (id !== sessionId || !ready || pending.current || settings || plugins || canvas ||
-              draft || queued || files.length || document.querySelector('dialog[open], #cancel-dictation:not([data-phase=error])')) return false;
-          let sent = false;
-          await perform(async () => { await api.send(text, id); sent = true; });
-          if (!sent) throw new Error('Schedule submission unconfirmed');
-          return true;
-        },
       }}
       hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
       deleted={state.deletedSessions ?? []}
@@ -404,8 +426,12 @@ export function Desktop() {
         if (action.type === 'duplicate') changeSession(manage);
         else void perform(manage);
       }}
-      plugins={plugins} minContent={canvas ? 680 : workspace ? 635 : 320}
-      onPlugins={visible => { if (plugins && waiting) return; showPlugins(visible); setNotice(''); }}
+      page={page} minContent={canvas ? 680 : workspace ? 635 : 320}
+      onPage={next => {
+        if (plugins && waiting) return;
+        setPage(next);
+        setNotice('');
+      }}
       onSettings={() => showSettings('general')}
       onNew={() => changeSession(() => api.newSession(sessionId))}
       onSelect={(id, hit) => {
@@ -414,13 +440,7 @@ export function Desktop() {
         else changeSession(async () => { await api.select(sessionId, id); locate(target); });
       }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
-    {plugins && <Catalog model={model} state={state} waiting={waiting}
-      onReturn={() => {
-        showPlugins(false);
-        requestAnimationFrame(() => document.querySelector<HTMLElement>(
-          approval ? '#deny-once' : '#pending-question input:enabled',
-        )?.focus());
-      }}
+    {plugins && <Catalog model={model} state={state} waiting={waiting} onReturn={returnToChat}
       onToggle={key => {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
         if (disablingDraw && !canLeave()) return;
@@ -431,6 +451,21 @@ export function Desktop() {
           setModel(next);
         });
       }} onWorkspace={selectWorkspace} onDraw={() => openDrawing()} onComputer={() => showSettings('computer')} onSettings={() => showSettings('model')} />}
+    {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId} sessionTitle={title}
+      canCreate={!!sessionId && configured && status !== Status.Starting}
+      canRun={canRunSchedule} awaitingUser={!!(question || approval)}
+      onClose={returnToChat}
+      canOpenSession={id => id === sessionId || (!locked && sessions.some(item => item.id === id))}
+      onOpenSession={id => {
+        if (id === sessionId) {
+          returnToChat();
+        } else if (!locked && sessions.some(item => item.id === id)) {
+          changeSession(async () => {
+            await api.select(sessionId, id);
+            setPage('chat');
+          });
+        }
+      }} />}
     {model.workspace && <dialog id="chat-workspace-dialog" ref={workspaceDialog} className="model-settings"
       aria-labelledby="folder-label">
       <WorkspaceControls model={model} disabled={locked} onChange={enabled => {
@@ -439,7 +474,7 @@ export function Desktop() {
       }} />
       <footer><button type="button" autoFocus onClick={() => workspaceDialog.current?.close()}>{t.cancel}</button></footer>
     </dialog>}
-    <main className="workbench" hidden={plugins}>
+    <main className="workbench" hidden={!showingChat}>
       <section className="room" data-home={!messages.length}>
         <header>
           {(messages.length > 0 || title !== t.newChat) && <strong title={title}>{title}</strong>}
@@ -545,7 +580,7 @@ export function Desktop() {
                 }, attachmentError())} />
                 {!messages.length && model.drawEnabled && !canvas && <button id="draw-new" title={t.newDrawing}
                   aria-label={t.newDrawing} onClick={() => openDrawing()}><ShareIcon /></button>}
-                {ready && !plugins && !settings && !canvas && <Dictation key={sessionId} append={appendDraft} />}
+                {ready && showingChat && !settings && !canvas && <Dictation key={sessionId} append={appendDraft} />}
                 <button id="open-settings" title={t.settings} onClick={() => showSettings('model')} data-configured={configured}>
                   <span>{model.model || t.configure}</span><ChevronDownIcon />
                 </button>
@@ -570,8 +605,8 @@ export function Desktop() {
       <Panel key={restarting ? browserOwner : sessionId} state={state} model={model} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
-        visible={!plugins && !canvas && !settings && !restarting} hidden={!workspace || !!canvas || restarting} onReveal={() => showWorkspace(true)}
-        onDraw={() => openDrawing()} onPlugins={() => showPlugins(true)}
+        visible={showingChat && !canvas && !settings && !restarting} hidden={!workspace || !!canvas || restarting} onReveal={() => showWorkspace(true)}
+        onDraw={() => openDrawing()} onPlugins={() => setPage('plugins')}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
           if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
           if (images) appendAttachments(images);
@@ -580,7 +615,7 @@ export function Desktop() {
         onWorkspace={changeWorkspace} />
       {canvas && <aside className="workspace" data-testid="right-workspace" data-drawing="true" aria-label={t.workspace}>
         <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
-          sessionId={sessionId} runId={runId} active={!plugins && !settings && status === Status.Running}
+          sessionId={sessionId} runId={runId} active={showingChat && !settings && status === Status.Running}
           onDirtyChange={value => { dirty.current = value; }} onClose={closeDrawing} />
       </aside>}
     </main>
@@ -592,9 +627,9 @@ export function Desktop() {
         closeDrawing();
         setModel(next);
         showSettings(false);
-        showPlugins(false);
+        setPage('chat');
       }}
-      onPlugins={() => { showSettings(false); showPlugins(true); }}
+      onPlugins={() => { showSettings(false); setPage('plugins'); }}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}
       onSave={async input => {
         const keepSession = 'type' in input && (
@@ -607,7 +642,7 @@ export function Desktop() {
         if (!keepSession) closeDrawing();
         setModel(next);
         showSettings(false);
-        showPlugins(false);
+        setPage('chat');
       }} />}
   </div>;
 }

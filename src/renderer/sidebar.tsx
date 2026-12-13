@@ -4,7 +4,7 @@ import {
 import { type ComponentProps, useEffect, useRef, useState } from 'react';
 
 import { i18nService } from './i18n';
-import { Rail } from './rail';
+import { Rail, type DesktopPage } from './rail';
 import { defaultShortcuts, keyBinding } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
 import type { ChatGroup, SessionAction, SessionMatch } from '../protocol.js';
@@ -36,7 +36,7 @@ const labels = {
 };
 
 type Rows = NonNullable<Snapshot['sessions']>;
-type RailActions = Omit<ComponentProps<typeof Rail>, 'visible' | 'plugins' | 'onHome' | 'onPlugins' | 'onSettings'>;
+type RailActions = Omit<ComponentProps<typeof Rail>, 'visible' | 'page' | 'onHome' | 'onPlugins' | 'onSchedules' | 'onSettings'>;
 interface SidebarProps {
   rail: RailActions;
   folder?: string;
@@ -48,9 +48,9 @@ interface SidebarProps {
   hasDraft(id: string): boolean;
   locked: boolean;
   busy: boolean;
-  plugins: boolean;
+  page: DesktopPage;
   minContent: number;
-  onPlugins(show: boolean): void;
+  onPage(page: DesktopPage): void;
   onSettings(): void;
   onNew(): void;
   onSelect(id: string, hit?: { messageId: string; query: string }): void;
@@ -61,8 +61,9 @@ function dayIndex(timestamp: number) {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
 }
 
-export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, minContent, folder, rail,
-  onPlugins, onSettings, onNew, onSelect, deleted, onManage, onDelete }: SidebarProps) {
+export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, minContent, folder, rail,
+  onPage, onSettings, onNew, onSelect, deleted, onManage, onDelete }: SidebarProps) {
+  const home = page === 'chat';
   const dialog = useRef<HTMLDialogElement>(null);
   const { shortcuts } = usePreferences();
   const searchKey = shortcuts.search ?? defaultShortcuts.search;
@@ -131,10 +132,10 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
     }).catch(() => { if (!stale) setError(true); });
     return () => { stale = true; };
   }, [sessionId, active]);
-  const term = finding && active && !plugins && !collapsed ? query.trim() : '';
+  const term = finding && active && home && !collapsed ? query.trim() : '';
   useEffect(() => {
     if (finding && (!active || !search.current?.open)) closeSearch();
-  }, [active, finding, plugins, collapsed, viewport]);
+  }, [active, finding, home, collapsed, viewport]);
   useEffect(() => {
     setHits(undefined);
     if (!term) return;
@@ -150,7 +151,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
   const minWidth = Math.min(180, maxWidth);
   const clamp = (next: number) => Math.max(minWidth, Math.min(next, maxWidth));
   const width = clamp(preferredWidth);
-  const visible = !plugins && !collapsed && maxWidth >= 140;
+  const visible = home && !collapsed && maxWidth >= 140;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat || e.isComposing || document.querySelector('dialog[open]')) return;
@@ -262,10 +263,10 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
     onSelect(hit.id, hit.messageId ? { messageId: hit.messageId, query: term } : undefined);
   }
   return <>
-    <Rail {...rail} visible={visible} plugins={plugins} onHome={() => {
-      setCollapsed(!plugins && !collapsed);
-      onPlugins(false);
-    }} onPlugins={() => onPlugins(true)} onSettings={onSettings} />
+    <Rail {...rail} visible={visible} page={page} onHome={() => {
+      setCollapsed(home && !collapsed);
+      onPage('chat');
+    }} onPlugins={() => onPage('plugins')} onSchedules={() => onPage('schedules')} onSettings={onSettings} />
     {visible && <aside id="session-list" style={{ width }}>
       <div role="separator" tabIndex={0} aria-label={t.resize} aria-orientation="vertical"
         aria-valuenow={width} aria-valuemin={minWidth} aria-valuemax={maxWidth}
