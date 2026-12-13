@@ -46,6 +46,14 @@ export class ExtensionStore {
         directory, oauth, authorized: !!grant, revocable }));
   }
 
+  enabledHttpEndpoints() {
+    try {
+      return readExtensions(this.filename)
+        .filter(item => item.kind === 'mcp' && item.enabled && !item.stdio)
+        .map(item => item.source);
+    } catch { return []; } // The Host reports invalid extension catalogs.
+  }
+
   cancelAuthorization() { this.tokens.cancel(); }
 
   async access(request: OAuthRequest) {

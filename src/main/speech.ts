@@ -47,7 +47,7 @@ function updateServices(previous: Services, update: SpeechUpdate): Services {
   return next;
 }
 
-async function request(service: Stored, controller: AbortController, data: unknown, kind: SpeechKind) {
+async function request(service: Stored, controller: AbortController, data: unknown, kind: SpeechKind, fetcher: typeof fetch) {
   const headers = new Headers();
   if (service.encrypted)
     headers.set('Authorization', 'Bearer ' + safeStorage.decryptString(Buffer.from(service.encrypted, 'base64')));
@@ -65,7 +65,7 @@ async function request(service: Stored, controller: AbortController, data: unkno
     body = JSON.stringify({ input: data, model: service.model, voice: service.voice, response_format: 'mp3' });
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(service.baseURL + (input ? '/audio/transcriptions' : '/audio/speech'),
+  const response = await fetcher(service.baseURL + (input ? '/audio/transcriptions' : '/audio/speech'),
     { method: 'POST', headers, body, redirect: 'error', signal: controller.signal });
   if (!response.ok || !response.body) throw new Error('Speech service unavailable');
   const mime = response.headers.get('content-type') ?? '';
@@ -88,7 +88,7 @@ async function request(service: Stored, controller: AbortController, data: unkno
 }
 
 export function connectSpeech(contents: WebContents, page: string, directory: string,
-  listen: (channel: string, handler: (input: unknown) => unknown) => void) {
+  listen: (channel: string, handler: (input: unknown) => unknown) => void, fetcher: typeof fetch = fetch) {
   const file = resolve(directory, 'speech.json');
   let services: Services = {};
   if (existsSync(file)) {
@@ -145,7 +145,7 @@ export function connectSpeech(contents: WebContents, page: string, directory: st
     jobs.set(kind, controller);
     const timer = setTimeout(() => controller.abort(), 60000);
     try {
-      return await request(service, controller, payload, kind);
+      return await request(service, controller, payload, kind, fetcher);
     } catch {
       if (jobs.get(kind) !== controller) return;
       throw new Error('Speech request failed');

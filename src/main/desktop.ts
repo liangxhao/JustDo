@@ -29,6 +29,8 @@ import { connectSpeech } from './speech.js';
 import { connectApplication } from './application-settings.js';
 import { PreferenceStore } from './preferences.js';
 import { loadProxySettings, ProxyLoadError } from './proxy.js';
+import { loadOutboundHeaders, OutboundHeaderLoadError } from './outbound-headers.js';
+import { matchOutboundHeaders, OutboundHeaderChannel } from '../outbound-headers.js';
 import { trustSystemCertificates } from '../network/trust.js';
 import type { McpUiDocument } from '../mcp-ui.js';
 import type { DeviceJob } from '../protocol.js';
@@ -61,6 +63,7 @@ let models: ModelProfile;
 let extensions: ExtensionStore;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
+let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
 
 function withBrand(state: SessionView): Snapshot {
@@ -116,24 +119,44 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
   });
 }
 
+const serviceFetch: typeof fetch = (input, init) => {
+  const target = input instanceof Request ? input.url : input;
+  const matches = matchOutboundHeaders(outboundHeaders.rules(), target);
+  if (!matches.length) return fetch(input, init);
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  for (const { name, value } of matches) {
+    if (!headers.has(name)) headers.set(name, value);
+  }
+  return fetch(input, { ...init, headers, redirect: 'error' });
+};
+
 function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, profile: string, temporary: boolean) {
   mkdirSync(profile, { recursive: true });
   const env: NodeJS.ProcessEnv = { ...selected.env, HARNESS_COMPUTER: !temporary && computerEnabled ? '1' : '0', DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
     HARNESS_PROXY: proxies.application(),
+    HARNESS_BOOTSTRAP: '1',
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
   if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0', HARNESS_TODO: '0' });
   for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  const rules = outboundHeaders.rules();
+  const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions'];
+  if (rules.length && !temporary) targets.push(...extensions.enabledHttpEndpoints());
+  const bootstrap = {
+    credentials: temporary ? {} : extensions.credentials(),
+    outboundHeaders: [...new Set(targets)].flatMap(target => {
+      const headers = matchOutboundHeaders(rules, target);
+      return headers.length ? [{ target, headers }] : [];
+    }),
+  };
   const child = fork(resolve(__dirname, 'host.mjs'), [], {
     execPath: app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE,
     execArgv: [], cwd: profile, env, windowsHide: true,
-    stdio: [temporary ? 'ignore' : 'pipe', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
+    stdio: ['pipe', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
   });
-  if (!temporary) {
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(JSON.stringify(extensions.credentials()));
-  }
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(JSON.stringify(bootstrap));
   proxies.connectHost(child);
   return child;
 }
@@ -225,7 +248,11 @@ function connectRenderer() {
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
   listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
-  listen(Channel.ModelProbe, input => models.probe(input));
+  listen(OutboundHeaderChannel, async update => {
+    if (update !== undefined) await reconfigure(() => outboundHeaders.save(update));
+    return outboundHeaders.current();
+  });
+  listen(Channel.ModelProbe, input => models.probe(input, serviceFetch));
   const browser = connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit(),
     async (sessionId, collect) => {
       const { key, current } = await attachmentDraft(sessionId);
@@ -573,6 +600,7 @@ async function start(test?: DesktopTest) {
   await app.whenReady();
   trustSystemCertificates();
   proxies = await loadProxySettings(workspace);
+  outboundHeaders = await loadOutboundHeaders(workspace);
   executor = test ? test.executor : createComputerExecutor();
   try {
     const { enabled, share } = JSON.parse(readFileSync(resolve(workspace, 'computer.json'), 'utf8'));
@@ -619,7 +647,7 @@ async function start(test?: DesktopTest) {
     });
   }
   win.webContents.on('will-navigate', event => event.preventDefault());
-  connectSpeech(win.webContents, pathToFileURL(page).href, workspace, listen);
+  connectSpeech(win.webContents, pathToFileURL(page).href, workspace, listen, serviceFetch);
   editor = createDrawioHost(win, workspace, testing);
   connectRenderer();
   launch();
@@ -642,6 +670,9 @@ async function start(test?: DesktopTest) {
 export function runDesktop(test?: DesktopTest) {
   void start(test).catch(error => {
     if (test) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
+    else if (error instanceof OutboundHeaderLoadError) dialog.showErrorBox(PRODUCT_NAME, app.getLocale().startsWith('zh')
+      ? '无法加载出站请求头规则。请检查以下文件或从备份恢复后重启。\n' + error.file
+      : 'Could not load outbound header rules. Check this file or restore it from a backup, then restart.\n' + error.file);
     else if (error instanceof ProxyLoadError) dialog.showErrorBox(PRODUCT_NAME, app.getLocale().startsWith('zh')
       ? '无法加载代理配置。请检查以下文件或从备份恢复后重启。\n' + error.message
       : 'Could not load proxy settings. Check this file or restore it from a backup, then restart.\n' + error.message);

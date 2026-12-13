@@ -154,32 +154,56 @@ test('stdio runs an offline Node server with configured environment and requires
   }
 });
 
-test('HTTP secrets stay bound to one exact endpoint and are not forwarded through redirects', async t => {
+test('HTTP MCP rule headers reach tools and resources on the configured endpoint only', async t => {
   const { ctx } = await fixture(t);
   const seen = [];
   const token = randomUUID();
+  const ui = 'ui://fixture/status';
+  const html = '<p>Fixture view</p>';
   const server = createServer(async (req, res) => {
-    seen.push({ path: req.url, auth: req.headers.authorization === 'Bearer ' + token });
+    const observed = { path: req.url, method: req.method, routing: req.headers['x-route'],
+      auth: req.url === '/good' ? req.headers['x-mcp-key'] === token : req.headers.authorization === 'Bearer ' + token };
+    seen.push(observed);
     if (req.url === '/redirect') return res.writeHead(302, { location: '/unexpected' }).end();
     if (req.method !== 'POST') return res.writeHead(405).end();
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
+    observed.method = body.method;
     if (body.id == null) return res.writeHead(202).end();
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(respond(body, true)));
+    const reply = respond(body, observed.auth);
+    if (req.url === '/good') {
+      if (body.method === 'initialize') reply.result.capabilities.resources = {};
+      if (body.method === 'tools/list') reply.result.tools[0]._meta = { ui: { resourceUri: ui } };
+      if (body.method === 'resources/read') reply.result = { contents: [{ uri: ui, mimeType: 'text/html', text: html }] };
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const base = 'http://127.0.0.1:' + server.address().port;
-  const entry = suffix => ({ ...connection({ name: suffix, url: base + '/' + suffix, auth: 'Bearer' }), kind: 'mcp', id: suffix });
-  const good = entry('good'), bad = entry('redirect');
+  const entry = (id, path = '/' + id, auth = 'Bearer') => ({ ...connection({ name: id, url: base + path, auth }), kind: 'mcp', id });
+  const good = entry('good', '/good', 'X-MCP-Key'), bad = entry('redirect'), adjacent = entry('adjacent', '/good/adjacent');
   const saved = credential({ secret: token }, good, undefined, text => JSON.parse(text));
   assert.throws(() => credential({}, { ...good, source: bad.source }, { ...good, encrypted: 'existing' }, () => ''));
-  const { extensionErrors } = await registerExtensions(ctx, [good, bad, entry('changed')], () => true, {
-    good: saved, redirect: { scope: scope(bad), value: token }, changed: saved,
-  });
+  const { extensionErrors, appServices } = await registerExtensions(ctx, [good, bad, adjacent, entry('changed')], () => true, {
+    good: saved, redirect: { scope: scope(bad), value: token }, adjacent: { scope: scope(adjacent), value: token }, changed: saved,
+  }, [
+    { target: good.source, headers: [{ name: 'x-route', value: 'managed' }, { name: 'x-mcp-key', value: 'fallback' }] },
+    { target: bad.source, headers: [{ name: 'x-route', value: 'managed' }] },
+  ]);
   assert.deepEqual(extensionErrors.sort(), ['changed', 'redirect']);
-  assert.ok(ctx.tools.get('mcp_good_status'));
-  assert.ok(seen.some(req => req.path === '/good'));
-  assert.ok(seen.every(req => req.auth && ['/good', '/redirect'].includes(req.path)));
+  const app = appServices.get('good');
+  assert.equal((await app.load('mcp_good_status')).html, html);
+  assert.deepEqual((await app.call('mcp_good_status', 'status', {})).content, [{ type: 'text', text: 'authenticated' }]);
+
+  const matched = seen.filter(req => req.path === '/good');
+  for (const method of ['initialize', 'tools/list', 'resources/read', 'tools/call']) {
+    assert.ok(matched.some(req => req.method === method));
+  }
+  assert.ok(matched.every(req => req.routing === 'managed'));
+  assert.ok(seen.some(req => req.path === '/redirect' && req.routing === 'managed'));
+  assert.ok(seen.some(req => req.path === '/good/adjacent' && req.method === 'tools/list'));
+  assert.ok(seen.filter(req => req.path === '/good/adjacent').every(req => req.routing === undefined));
+  assert.ok(seen.every(req => req.auth && ['/good', '/redirect', '/good/adjacent'].includes(req.path)));
 });

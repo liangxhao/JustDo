@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context } from '@deepseek-ai/cordis';
 import type { LlmFailure } from '@deepseek-ai/dsh-llm';
 import * as PiAI from '@deepseek-ai/dsh-llm-pi-ai';
 
 import type { SessionView } from '../protocol.js';
+import type { OutboundHeaderRule } from '../outbound-headers.js';
 
 export const COMPLETIONS_PROVIDER = 'desktop-internal';
 
@@ -60,25 +62,45 @@ export function modelFailure({ code, status }: LlmFailure): SessionView['failure
   return 'unknown';
 }
 
-function customHeaders(url: URL) {
+function customHeaders(): Record<string, string> | undefined {
   const raw = process.env.HARNESS_MODEL_HEADERS;
   delete process.env.HARNESS_MODEL_HEADERS;
   if (!raw) return;
-  let headers: Record<string, string>;
-  try { headers = JSON.parse(raw); } catch { throw new Error('Invalid model headers'); }
-
-  // Pi's adapter uses global fetch. Preserve the installed proxy dispatcher and
-  // forbid redirects on this route so custom credentials stay at this endpoint.
-  const completionURL = new URL(url.href.replace(/\/+$/, '') + '/chat/completions').href;
-  const dispatch = globalThis.fetch;
-  globalThis.fetch = (input, options) => {
-    const destination = typeof input === 'string' || input instanceof URL ? new URL(input).href : input.url;
-    return dispatch(input, destination === completionURL ? { ...options, redirect: 'error' } : options);
-  };
-  return headers;
+  try { return JSON.parse(raw); } catch { throw new Error('Invalid model headers'); }
 }
 
-export async function installModel(ctx: Context, options: import('../model-probe.js').ExecutionOptions) {
+function installRequestHeaders(ctx: Context, url: URL, rules: readonly OutboundHeaderRule[], hasCustomHeaders: boolean) {
+  const completionURL = new URL(url.href.replace(/\/$/, '') + '/chat/completions').href;
+  const outboundHeaders = rules.find(rule => rule.target === completionURL)?.headers ?? [];
+  if (!hasCustomHeaders && !outboundHeaders.length) return;
+
+  // Harness exposes a request-header event, but does not pass a custom fetch
+  // to Pi. Scope redirect protection to the marked inference call and preserve
+  // the installed proxy dispatcher for every request.
+  const guarded = new AsyncLocalStorage<boolean>();
+  const dispatch = globalThis.fetch;
+  const fetchWithoutRedirect: typeof fetch = (input, options) => {
+    if (!guarded.getStore()) return dispatch(input, options);
+    const destination = typeof input === 'string' || input instanceof URL ? URL.parse(input)?.href : input.url;
+    return dispatch(input, destination === completionURL ? { ...options, redirect: 'error' } : options);
+  };
+  globalThis.fetch = fetchWithoutRedirect;
+  ctx.effect(() => () => {
+    if (globalThis.fetch === fetchWithoutRedirect) globalThis.fetch = dispatch;
+    guarded.disable();
+  });
+  ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
+    const headers = next();
+    if (request.provider === COMPLETIONS_PROVIDER && URL.parse(request.baseURL)?.href === url.href) {
+      for (const { name, value } of outboundHeaders) if (!headers.has(name)) headers.set(name, value);
+      guarded.enterWith(true);
+    }
+    return headers;
+  });
+}
+
+export async function installModel(ctx: Context, options: import('../model-probe.js').ExecutionOptions,
+  rules: readonly OutboundHeaderRule[]) {
   const { HARNESS_BASE_URL: base, HARNESS_API_KEY: key, HARNESS_MODEL: modelId } = process.env;
   const model = modelId?.trim();
   const url = base && URL.parse(base);
@@ -87,13 +109,15 @@ export async function installModel(ctx: Context, options: import('../model-probe
     throw new Error('Set HARNESS_BASE_URL, HARNESS_API_KEY and HARNESS_MODEL to configure an internal model.');
   }
   const provider = COMPLETIONS_PROVIDER;
+  const headers = customHeaders();
+  installRequestHeaders(ctx, url, rules, !!headers);
   await ctx.plugin(PiAI, {
     providers: {
       [provider]: {
         api: 'openai-completions',
         apiKeyEnv: 'HARNESS_API_KEY',
         baseURL: url.href,
-        headers: customHeaders(url),
+        headers,
         models: [{ id: model, input: ['text', 'image'], contextWindow: options.contextWindow }],
         timeoutMs: options.timeoutSeconds && options.timeoutSeconds * 1000,
         retryPolicy: { mode: 'normal', maxRetries: 0 },

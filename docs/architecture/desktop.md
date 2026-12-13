@@ -17,7 +17,7 @@ flowchart LR
 - `scripts/start.mjs` 使用当前 Node 启动 Electron。构建由 `scripts/build.mjs` 和绘图插件准备脚本完成。Renderer 的代码、样式、图标和字体都在本地。
 - `src/main/desktop.ts` 负责单实例窗口、子进程、配置和 IPC。只接受当前主窗口本地入口发出的调用。窗口启用沙箱和上下文隔离，禁止任意导航和新窗口。Renderer 通过 `src/main/preload/index.ts` 暴露的有限接口工作。
 - `src/host/runtime.ts` 组装 Cordis 上下文、会话服务、Agent Loop、模型适配器和工具。Host 通过 Node 子进程 IPC 接收命令。主进程只转发当前 Host 的快照和对应请求的确认。
-- Main 保存已确认的离线插件目录快照、技能资料和 MCP 连接。手动填写的 HTTP 凭据和 stdio 环境变量经系统安全存储加密并绑定连接身份。主 Host 启动时通过一次性标准输入管道接收已启用连接的这些凭据，只向匹配服务使用。侧边聊天不会收到凭据，界面只读取非敏感配置。[插件接入](../plugins/harness.md)说明本地代码的权限和安装限制。
+- Main 保存已确认的离线插件目录快照、技能资料和 MCP 连接。手动填写的 HTTP 凭据和 stdio 环境变量经系统安全存储加密并绑定连接身份。主 Host 启动时通过一次性标准输入管道接收已启用连接的这些凭据，只向匹配服务使用。侧边聊天不会收到 MCP 凭据，界面只读取非敏感配置。[插件接入](../plugins/harness.md)说明本地代码的权限和安装限制。
 - [MCP OAuth](../plugins/harness.md#oauth-浏览器授权) 由 Main 按用户操作启动系统浏览器，仅在授权期间监听回环回调。每次授权生成独立身份，令牌与服务器元数据经系统安全存储加密后原子写入 `mcp-auth-<授权 ID>.json`。主 Host 通过进程 IPC 按需取得带版本的访问令牌，刷新令牌只留在 Main。Main 在返回前再次核对当前 Host、服务配置、启用状态及授权身份。临时侧聊没有取令牌的通道。
 - `src/protocol.ts` 定义命令、快照、阶段和通道。`src/renderer/` 管理界面、当前草稿、侧边栏、问答和画布。聊天组件按输入分轮，支持折叠推理和工具、流式正文、Markdown、代码、公式和 Mermaid。
 
@@ -39,6 +39,7 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 | `model.json` | 语言模型提供商、可用模型、当前模型 ID、工具权限、运行参数和助手库。每个模型记录所选助手。提供商密钥与自定义请求头的值由 Electron safeStorage 加密 |
 | `preferences.json` | [设置中心](../features/settings.md)的语言、休眠、外观、网页标签上限和应用内快捷键。Main 验证后按序写入。开机启动取自系统登录项 |
 | `speech.json` | [语音](../features/speech.md)服务的独立配置，密钥由系统安全存储加密 |
+| `outbound-headers.json` | [出站请求头规则](../features/outbound-headers.md)。Main 验证目标、按序原子写入，请求头值经系统安全存储加密并绑定规则身份、目标和字段名称 |
 | `worktree-location.json` | [Git 工作树](../features/worktrees.md)的存放位置。默认在数据根目录的 `worktrees/` 下创建独立检出 |
 | `profiles/<分区>/active.json` | 当前会话 ID、会话标题、更新时间、待确认的主输入与引导 ID、事件偏移 |
 | `profiles/<分区>/sessions/` | Harness JSONL 持久化服务管理的原生会话事件 |
@@ -84,7 +85,7 @@ Main 持有浏览器原生视图、本地 shell 和文件读写权限。文件�
 
 [内置浏览器](../plugins/browser.md)和[电脑操控](../plugins/computer.md)共用主会话审批通道。Host 只在有效工具调用内发起提案，Main 绑定当前子进程、会话、运行、工具种类和一次性编号，并保存原始目标和参数。界面只能确认或拒绝当前提案。Main 核对回显后消费编号并派发原始操作。Host 不得直接向 Renderer 请求执行输入。电脑权限独立于模型和工作目录，存储在数据目录的 `computer.json`。关闭后启动的 Host 不注册此工具。临时侧聊始终关闭。
 
-应用请求和内置网页分别读取[代理配置](../features/settings.md#应用代理与浏览器代理)。系统代理解析由 Main 负责，Host 仅按目标服务来源查询。更改应用代理时重新创建 Host。
+应用请求和内置网页分别读取[代理配置](../features/settings.md#应用代理与浏览器代理)。系统代理解析由 Main 负责，Host 仅按目标服务来源查询。更改应用代理时重新创建 Host。Main 为模型探测和语音请求匹配出站请求头。创建 Host 时经一次性标准输入管道传入当前模型和已启用 HTTP MCP 资源所需的请求头。侧边聊天只收到当前模型所需的请求头。Harness 的模型适配器和 HTTP MCP 连接分别在请求发出前补齐适用字段。
 
 ## 工作目录与审批
 

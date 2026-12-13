@@ -8,6 +8,7 @@ import type { ModelInfo, ModelChange } from '../protocol.js';
 import { i18nService } from './i18n';
 import { GeneralSettings, AppearanceSettings } from './preferences';
 import { ProxySettings } from './proxy-settings';
+import { OutboundHeaderSettings } from './outbound-header-settings';
 import { ShortcutSettings, BrowserSettings, IntegrationSettings } from './tool-settings';
 import { UsageSettings, StorageSettings, HelpSettings } from './application-settings';
 import { ModelSettings } from './model-settings';
@@ -36,6 +37,8 @@ const pages = [
 ] as const;
 
 type Page = typeof pages[number][0];
+const developerClicks = 10;
+const developerSearchTerms = /开发者|出站|请求头|\b(?:developer|outbound|headers?)\b/i;
 const copy = {
   zh: { back: '返回', settings: '设置', search: '搜索设置', empty: '没有匹配的设置', plugins: '返回插件管理',
     discard: '放弃尚未保存的配置更改？', groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
@@ -53,19 +56,28 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const label = lang === 'zh' ? 3 : 4;
   const [page, select] = useState<Page>(initial);
   const [query, search] = useState('');
+  const [generalTitleClicks, setGeneralTitleClicks] = useState(0);
   const [dirty, edit] = useState(false);
   const [editingRole, setEditingRole] = useState(false);
   const [editingSpeech, setEditingSpeech] = useState(false);
   const [appProxy, editAppProxy] = useState(false);
   const [browserProxy, editBrowserProxy] = useState(false);
+  const [editingHeaders, editHeaders] = useState(false);
   const editingProxy = appProxy || browserProxy;
-  const unsaved = dirty || editingRole || editingSpeech || editingProxy;
+  const unsaved = dirty || editingRole || editingSpeech || editingProxy || editingHeaders;
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [modelFooter, setModelFooter] = useState<HTMLDivElement | null>(null);
   const terms = query.toLowerCase().trim().split(/\s+/);
-  const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)));
+  const developerSearch = developerSearchTerms.test(query);
+  const developerVisible = page === 'general' && (generalTitleClicks >= developerClicks || developerSearch);
+  const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)) ||
+    (row[0] === 'general' && developerSearch));
+  const selectPage = (next: Page) => {
+    if (next !== 'general') setGeneralTitleClicks(0);
+    select(next);
+  };
   const leave = (action: () => void) => {
     if (!saving && (!unsaved || window.confirm(t.discard))) action();
   };
@@ -75,6 +87,10 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     return () => node.close();
   }, []);
   useEffect(() => { content.current?.scrollTo(0, 0); }, [page]);
+  useEffect(() => {
+    if (developerVisible) document.getElementById('outbound-header-settings')?.scrollIntoView({ block: 'nearest' });
+  }, [developerVisible]);
+  const title = pages.find(row => row[0] === page)?.[label];
   return <dialog ref={dialog} id="model-settings" aria-label={t.settings}
     onCancel={event => { if (event.target === event.currentTarget && !event.defaultPrevented) { event.preventDefault(); leave(onClose); } }}>
     <nav className="settings-nav" aria-label={t.settings}>
@@ -87,7 +103,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
         <input id="settings-search" type="search" placeholder={t.search} aria-label={t.search}
           value={query} onChange={event => search(event.target.value)}
           onKeyDown={event => {
-            if (event.key === 'Enter' && filtered.length && !event.nativeEvent.isComposing && !saving) select(filtered[0][0]);
+            if (event.key === 'Enter' && filtered.length && !event.nativeEvent.isComposing && !saving) selectPage(filtered[0][0]);
           }} />
       </div>
       <div className="settings-groups">
@@ -98,7 +114,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
             {items.map(row => {
               const [id, , Icon] = row;
               return <button key={id} id={'settings-' + id} aria-current={page === id ? 'page' : undefined}
-                disabled={saving} onClick={() => select(id)}><Icon />{row[label]}</button>;
+                disabled={saving} onClick={() => selectPage(id)}><Icon />{row[label]}</button>;
             })}
           </section>;
         })}
@@ -107,23 +123,26 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     <div className="settings-main">
       <div className="settings-scroll" data-page={page} ref={content} role="region" aria-labelledby="settings-title">
         <div className="settings-body">
-          <h1 id="settings-title">{pages.find(row => row[0] === page)?.[label]}</h1>
+          <h1 id="settings-title">{page === 'general' ? <button type="button" id="reveal-developer-settings"
+            onClick={() => setGeneralTitleClicks(count => Math.min(count + 1, developerClicks))}>{title}</button> : title}</h1>
           {page === 'general' && <GeneralSettings />}
           <ProxySettings active={page === 'general'} scope="application" edit={editAppProxy}
-            busy={busy || saving || dirty || editingRole || editingSpeech} lock={lock} />
+            busy={busy || saving || dirty || editingRole || editingSpeech || editingHeaders} lock={lock} />
+          {developerVisible && <OutboundHeaderSettings busy={busy || saving || dirty || editingRole || editingSpeech || editingProxy}
+            edit={editHeaders} lock={lock} />}
           {page === 'appearance' && <AppearanceSettings />}
           {page === 'shortcuts' && <ShortcutSettings />}
           <div hidden={page !== 'speech'}>
             <SpeechSettings editing={setEditingSpeech} lock={lock} />
           </div>
           <div hidden={page !== 'agents'}>
-            <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy} editing={setEditingRole}
+            <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy || editingHeaders} editing={setEditingRole}
               lock={lock} apply={onSave} />
           </div>
-          <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy} onSave={onSave} onSaving={lock}
-            dirty={dirty} edit={edit} onModel={select} onCancel={() => leave(onClose)} footer={modelFooter} />
+          <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders} onSave={onSave} onSaving={lock}
+            dirty={dirty} edit={edit} onModel={selectPage} onCancel={() => leave(onClose)} footer={modelFooter} />
           <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
-            busy={busy || saving} lock={lock} />
+            busy={busy || saving || editingHeaders} lock={lock} />
           {page === 'browser' && <BrowserSettings />}
           {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock} />}
           {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}

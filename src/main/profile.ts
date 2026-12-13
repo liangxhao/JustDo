@@ -282,7 +282,7 @@ export class ModelProfile {
     };
   }
 
-  async probe(value: unknown): Promise<ProbeResult> {
+  async probe(value: unknown, fetcher: typeof fetch = fetch): Promise<ProbeResult> {
     const input = value as ProbeInput;
     if (this.fromEnv || !input || !['list', 'test'].includes(input.action)) return { error: 'invalid' };
     try {
@@ -295,7 +295,7 @@ export class ModelProfile {
       const apiKey = current && input.apiKey === undefined ? openSecret(current.encryptedKey) : input.apiKey;
       const headers = mergeHeaders(current, headerPatch(input.headers));
       const connection = parseConnection({ baseURL, model: input.action === 'list' ? 'list' : input.model, apiKey, headers });
-      return await probeConnection(input.action, connection.baseURL, connection.model, connection.apiKey, connection.headers);
+      return await probeConnection(input.action, connection.baseURL, connection.model, connection.apiKey, connection.headers, fetcher);
     } catch {
       return { error: 'invalid' };
     }

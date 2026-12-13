@@ -22,12 +22,21 @@ import { installComputer } from '../../plugins/computer/tool.js';
 import { installBrowser } from '../../plugins/browser/tool.js';
 import { workspacePlugin } from '../../plugins/workspace/tool.js';
 import { installModel } from './model.js';
-import { type Approve, registerExtensions } from './extensions.js';
+import { type Approve, type Credentials, registerExtensions } from './extensions.js';
 import { readExtensions } from '../extensions/store.js';
+import type { OutboundHeaderRule } from '../outbound-headers.js';
+
+interface Bootstrap {
+  credentials: Credentials;
+  outboundHeaders: readonly OutboundHeaderRule[];
+}
 
 export async function createRuntime(approve: Approve, operate: (kind: import('../protocol.js').DeviceJob['kind'], input: unknown, signal: AbortSignal) => Promise<{ text: string; image?: string }>) {
   const extensions = readExtensions(process.env.HARNESS_EXTENSIONS).filter(row => row.enabled);
-  const credentials = process.env.HARNESS_EXTENSIONS ? await json(process.stdin) : {};
+  const bootstrap = process.env.HARNESS_BOOTSTRAP === '1';
+  delete process.env.HARNESS_BOOTSTRAP;
+  const { credentials, outboundHeaders }: Bootstrap = bootstrap
+    ? await json(process.stdin) as Bootstrap : { credentials: {}, outboundHeaders: [] };
   const folder = process.env.HARNESS_WORKSPACE;
   const options: import('../model-probe.js').ExecutionOptions = JSON.parse(process.env.HARNESS_EXECUTION ?? '{}');
   const enableAsk = process.env.HARNESS_ASK !== '0';
@@ -72,7 +81,7 @@ export async function createRuntime(approve: Approve, operate: (kind: import('..
   if (enableBrowser) installBrowser(ctx, async (input, signal) => (await operate('browser', input, signal)).text);
   if (computer) installComputer(ctx, (input, signal) => operate('computer', input, signal));
   if (folder) await ctx.plugin(workspacePlugin(folder, approve, options.workspaceAccess));
-  const agentOptions = await installModel(ctx, options);
-  const extensionsView = await registerExtensions(ctx, extensions, approve, credentials as import('./extensions.js').Credentials);
+  const agentOptions = await installModel(ctx, options, outboundHeaders);
+  const extensionsView = await registerExtensions(ctx, extensions, approve, credentials, outboundHeaders);
   return { ctx, agentOptions, ...extensionsView };
 }

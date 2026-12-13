@@ -14,6 +14,7 @@ import { bundlePath } from '../extensions/bundle.js';
 import { connection, environment, scope } from '../extensions/mcp.js';
 import { readView } from './mcp-history.js';
 import { oauthFetch } from './mcp-access.js';
+import type { OutboundHeaderRule } from '../outbound-headers.js';
 import type { PanelApp, SessionView } from '../protocol.js';
 
 export type Approve = (path: string, content: string, signal: AbortSignal,
@@ -26,7 +27,7 @@ const output = {
 
 export type Credentials = Record<string, { scope: string; value: string }>;
 
-function createTransport(entry: Installed, credentials: Credentials, signal: AbortSignal) {
+function createTransport(entry: Installed, credentials: Credentials, signal: AbortSignal, rules: readonly OutboundHeaderRule[]) {
   const { source, stdio, auth } = connection({ type: 'connect', name: entry.name, url: entry.source,
     stdio: entry.stdio, auth: entry.auth, oauth: entry.oauth });
   if (entry.source !== source) throw new Error('Invalid MCP connection');
@@ -42,17 +43,19 @@ function createTransport(entry: Installed, credentials: Credentials, signal: Abo
       env: secret ? environment(secret) : undefined, maxBufferSize: 4 * 1024 * 1024,
     });
   }
+  const outboundHeaders = rules.find(rule => rule.target === source)?.headers ?? [];
   return new StreamableHTTPClientTransport(new URL(source), {
     fetch: (url, init) => {
       const target = url instanceof Request ? url.url : String(url);
       if (target !== source) throw new Error('Unexpected MCP endpoint');
       const live = AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]);
-      if (authorized) return authorized(init ?? {}, live);
       const headers = new Headers(init?.headers);
       if (auth && secret) {
         if (auth === 'Bearer') headers.set('Authorization', 'Bearer ' + secret);
         else headers.set(auth, secret);
       }
+      for (const { name, value } of outboundHeaders) if (!headers.has(name)) headers.set(name, value);
+      if (authorized) return authorized({ ...init, headers }, live);
       return fetch(url, { ...init, headers, redirect: 'error', signal: live });
     },
   });
@@ -77,7 +80,7 @@ async function listMcpTools(client: Client, signal: AbortSignal) {
   throw new Error('MCP pagination limit');
 }
 
-async function connect(ctx: Context, entry: Installed, approve: Approve, credentials: Credentials) {
+async function connect(ctx: Context, entry: Installed, approve: Approve, credentials: Credentials, rules: readonly OutboundHeaderRule[]) {
   const client = new Client({ name: 'desktop-client', version: '1.0.0' }, {
     capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
   });
@@ -92,7 +95,7 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
     await client.close().catch(() => {});
   };
   try {
-    const transport = createTransport(entry, credentials, startup.signal);
+    const transport = createTransport(entry, credentials, startup.signal, rules);
     await client.connect(transport, { timeout: 8000, signal: startup.signal });
     const seen = new Set<string>();
     for (const tool of await listMcpTools(client, startup.signal)) {
@@ -175,7 +178,8 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
   }
 }
 
-export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve, credentials: Credentials = {}) {
+export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve,
+  credentials: Credentials = {}, rules: readonly OutboundHeaderRule[] = []) {
   const errors: string[] = [];
   const skills = entries.filter(row => row.kind === 'skill');
   if (skills.length) ctx.tools.register(defineTool({
@@ -238,7 +242,7 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
   }
   const apps = await Promise.all(entries.filter(entry => entry.kind === 'mcp').map(async entry => {
     try {
-      return await connect(ctx, entry, approve, credentials);
+      return await connect(ctx, entry, approve, credentials, rules);
     } catch {
       errors.push(entry.id);
     }

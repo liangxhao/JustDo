@@ -3,12 +3,12 @@ import type { ProbeInput, ProbeResult } from '../model-probe.js';
 
 // Only send a fixed, user-initiated test. Never return the provider body or headers to the UI.
 export async function probeConnection(action: ProbeInput['action'], baseURL: string, model: string,
-  apiKey?: string, headers?: Record<string, string>): Promise<ProbeResult> {
+  apiKey?: string, headers?: Record<string, string>, fetcher: typeof fetch = fetch): Promise<ProbeResult> {
   const list = action === 'list';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch(baseURL + (list ? '/models' : '/chat/completions'), {
+    const response = await fetcher(baseURL + (list ? '/models' : '/chat/completions'), {
       method: list ? 'GET' : 'POST', redirect: 'error', signal: controller.signal,
       headers: { ...headers, ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
         ...(!list && { 'Content-Type': 'application/json' }) },
