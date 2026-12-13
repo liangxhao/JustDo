@@ -1,7 +1,9 @@
 import { ArrowPathIcon, BookmarkIcon, TrashIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useEffect, useState } from 'react';
 
-import { browserSearchTemplateLimit, browserTabLimit, type BrowserState, type HistoryAction, validBrowserSearchTemplate } from '../browser.js';
+import {
+  browserSearchPresets, browserSearchTemplateLimit, browserTabLimit, type BrowserState, type HistoryAction, validBrowserSearchTemplate,
+} from '../browser.js';
 import {
   defaultShortcuts, keyBinding, sendShortcuts, shortcutActions, type ShortcutAction, type Shortcuts, validShortcuts,
 } from '../shortcuts.js';
@@ -23,7 +25,8 @@ const labels = {
     saveFailed: '保存失败，原设置未更改。请重试。',
     history: '最近访问', stored: '最近的 8 个网址保存在本机，所有会话共享。固定的网页优先保留。',
     limit: '浏览器标签页上限', limitNote: '仅限制新开的网页。调低上限时保留已有页面，其他工具不占名额。',
-    searchTemplate: '地址栏搜索服务', searchTemplateNote: '将 {query} 作为一个查询参数的值。留空关闭地址栏搜索。',
+    searchProvider: '搜索引擎', searchProviderUnset: '选择搜索引擎', searchProviderOff: '关闭搜索', searchProviderCustom: '自定义',
+    searchTemplate: '搜索服务地址', searchTemplateNote: '将 {query} 作为一个查询参数的值。',
     searchTemplateSave: '保存搜索服务', searchTemplateInvalid: '请输入不带凭据的 HTTP 或 HTTPS 地址，并在一个查询参数中使用 {query}。',
     filter: '搜索标题或网址', empty: '暂无访问记录', noMatches: '没有匹配的访问记录', loading: '正在加载…',
     pin: '固定', unpin: '取消固定', remove: '移除', failed: '无法读取或更新访问记录。请重试。',
@@ -41,7 +44,8 @@ const labels = {
     saveFailed: 'Could not save your changes. Try again.',
     history: 'Recently visited', stored: 'The last 8 sites are saved on this device and shared across chats. Pinned sites take priority.',
     limit: 'Browser tab limit', limitNote: 'Lowering the limit keeps open pages. Other tools do not count toward this limit.',
-    searchTemplate: 'Address bar search provider', searchTemplateNote: 'Use {query} as a query parameter value. Leave blank to disable search in the address bar.',
+    searchProvider: 'Search engine', searchProviderUnset: 'Choose a search engine', searchProviderOff: 'Search off', searchProviderCustom: 'Custom',
+    searchTemplate: 'Search provider URL', searchTemplateNote: 'Use {query} as a query parameter value.',
     searchTemplateSave: 'Save search provider', searchTemplateInvalid: 'Enter an HTTP or HTTPS URL without credentials and use {query} as a query parameter value.',
     filter: 'Search titles or URLs', empty: 'No recent visits', noMatches: 'No matching visits', loading: 'Loading…',
     pin: 'Pin', unpin: 'Unpin', remove: 'Remove', failed: 'Could not read or update browser history. Try again.',
@@ -142,21 +146,31 @@ export function ShortcutSettings() {
 }
 
 function BrowserSearchSettings() {
-  const t = labels[i18nService.getLanguage()];
+  const lang = i18nService.getLanguage();
+  const t = labels[lang];
   const { browserSearchTemplate } = usePreferences();
+  const preset = browserSearchPresets.find(item => item.template === browserSearchTemplate);
+  const storedMode = preset?.id ?? (browserSearchTemplate ? 'custom' : browserSearchTemplate === '' ? 'off' : '');
+  const [selection, select] = useState<string>();
   const [draft, edit] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [feedback, report] = useState<'invalid' | 'failed'>();
-  const value = draft ?? browserSearchTemplate;
-  const changed = value.trim() !== browserSearchTemplate;
+  const mode = selection ?? storedMode;
+  const custom = draft ?? (storedMode === 'custom' ? browserSearchTemplate ?? '' : '');
+  const template = mode === 'custom' ? custom.trim() : mode === 'off' ? '' :
+    browserSearchPresets.find(item => item.id === mode)?.template;
+  const changed = template !== undefined && template !== browserSearchTemplate;
   async function save() {
     if (!changed || saving) return;
-    const template = value.trim();
-    if (!validBrowserSearchTemplate(template)) { report('invalid'); return; }
+    if ((mode === 'custom' && !template) || !validBrowserSearchTemplate(template)) {
+      report('invalid');
+      return;
+    }
     setSaving(true);
     report(undefined);
     try {
       await savePreferences({ browserSearchTemplate: template });
+      select(undefined);
       edit(undefined);
     } catch {
       report('failed');
@@ -167,15 +181,22 @@ function BrowserSearchSettings() {
   return <form className="settings-row" id="browser-search-settings" noValidate
     onSubmit={event => { event.preventDefault(); void save(); }}>
     <div>
-      <strong><label htmlFor="browser-search-template">{t.searchTemplate}</label></strong>
-      <p id="browser-search-note">{t.searchTemplateNote}</p>
+      <strong><label htmlFor="browser-search-engine">{t.searchProvider}</label></strong>
+      {mode === 'custom' && <p id="browser-search-note">{t.searchTemplateNote}</p>}
       {feedback && <p role="alert">{feedback === 'invalid' ? t.searchTemplateInvalid : t.saveFailed}</p>}
     </div>
     <div className="browser-search-address">
-      <input id="browser-search-template" type="url" value={value} autoComplete="off" spellCheck={false}
+      <select id="browser-search-engine" value={mode} disabled={saving}
+        onChange={event => { select(event.target.value); report(undefined); }}>
+        <option value="" disabled>{t.searchProviderUnset}</option>
+        {browserSearchPresets.map(item => <option key={item.id} value={item.id}>{item.name[lang]}</option>)}
+        <option value="custom">{t.searchProviderCustom}</option>
+        <option value="off">{t.searchProviderOff}</option>
+      </select>
+      {mode === 'custom' && <input id="browser-search-template" type="url" value={custom} autoComplete="off" spellCheck={false}
         maxLength={browserSearchTemplateLimit} disabled={saving} placeholder="https://search.lan/search?q={query}"
-        aria-describedby="browser-search-note" aria-invalid={feedback === 'invalid'}
-        onChange={event => { edit(event.target.value); report(undefined); }} />
+        aria-label={t.searchTemplate} aria-describedby="browser-search-note" aria-invalid={feedback === 'invalid'}
+        onChange={event => { edit(event.target.value); report(undefined); }} />}
       <button id="browser-search-save" disabled={saving || !changed}>{t.searchTemplateSave}</button>
     </div>
   </form>;

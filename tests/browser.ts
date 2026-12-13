@@ -482,13 +482,54 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#panel-close');
     await waitFor('destroy closed browser', () => page.isDestroyed());
     await check('launcher restored after browser', "q('#launch-url')");
-    await run("input('#launch-url','浏览器 查找')");
-    await check('plain text typed in the launcher', "q('#launch-url').value === '浏览器 查找' && q('#launch-go:enabled')");
-    await click('#launch-go');
-    await check('text rejected without a configured search provider', "q('#launch-url[aria-invalid=true]')");
-    assert.deepEqual(searches, []);
+    const chooseSearch = (provider: string) => run("(() => { const select = q('#browser-search-engine'); select.value = " +
+      JSON.stringify(provider) + "; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    const presetRequests: URL[] = [];
+    // Exercise the actual embedded navigation and result loading without going online.
+    network.protocol.handle('https', request => {
+      const url = new URL(request.url);
+      if (url.pathname === '/s' || url.pathname === '/search') presetRequests.push(url);
+      return new Response('<title>搜索结果</title>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    });
+    try {
+      assert.equal(await run('(await window.harness.preferences()).browserSearchTemplate'), null);
+      await run("input('#launch-url','浏览器 查找')");
+      await click('#launch-go');
+      await check('first keyword offers search engines', "q('#launch-search-choices [data-search-provider=baidu]:enabled') && " +
+        "q('#launch-search-choices [data-search-provider=google]:enabled') && !q('#launch-url[aria-invalid=true]')");
+      assert.equal(presetRequests.length, 0);
+      assert.deepEqual(searches, []);
+      await capture('desktop-browser-search-engines.png');
+      await click('#launch-search-choices [data-search-provider=baidu]');
+      await check('Baidu results opened in the embedded browser', "q('#browser-url')?.value.startsWith('https://www.baidu.com/s?') && " +
+        "(await window.harness.browser.state()).title === '搜索结果'");
+      assert.equal(presetRequests.length, 1);
+      assert.equal(presetRequests[0].origin, 'https://www.baidu.com');
+      assert.equal(presetRequests[0].searchParams.get('wd'), '浏览器 查找');
+      const presetTab = (await state()).activeId;
+
+      await openProxy();
+      await check('first search saved its provider', "q('#browser-search-engine')?.value === 'baidu' && q('#browser-search-save:disabled')");
+      await chooseSearch('google');
+      await click('#browser-search-save');
+      await check('settings switched to Google', "q('#browser-search-save:disabled') && " +
+        "(await window.harness.preferences()).browserSearchTemplate === 'https://www.google.com/search?q={query}'");
+      await click('#close-settings');
+      await run("input('#browser-url','26')");
+      await click('#browser-go');
+      await check('Google search in existing tab', "q('#browser-url')?.value === 'https://www.google.com/search?q=26' && " +
+        "(await window.harness.browser.state()).title === '搜索结果'");
+      assert.equal(presetRequests.length, 2);
+      assert.equal(presetRequests[1].href, 'https://www.google.com/search?q=26');
+      assert.equal((await state()).activeId, presetTab);
+      await click('#panel-close');
+      await check('launcher restored after preset search', "q('#launch-url') && !q('[data-panel-tab=browser]')");
+    } finally {
+      network.protocol.unhandle('https');
+    }
 
     await openProxy();
+    await chooseSearch('custom');
     await run(`input('#browser-search-template', ${JSON.stringify(base + '{query}')})`);
     await click('#browser-search-save');
     await check('reject search template without a query parameter', "q('#browser-search-template[aria-invalid=true]')");
@@ -522,13 +563,17 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.deepEqual(searches, [term, '138']);
     await openProxy();
     assert.equal(await run("q('#browser-search-template').value"), template);
-    await run("input('#browser-search-template','')");
+    await chooseSearch('off');
     await click('#browser-search-save');
-    await check('clear configured search provider', "q('#browser-search-save:disabled') && " +
+    await check('disable configured search provider', "q('#browser-search-save:disabled') && " +
       "(await window.harness.preferences()).browserSearchTemplate === ''");
     await click('#close-settings');
     await click('#panel-close');
     await check('close the search tab', "q('#launch-url') && !q('[data-panel-tab=browser]')");
+    await run("input('#launch-url','暂停 搜索')");
+    await click('#launch-go');
+    await check('disabled search keeps only address navigation', "q('#launch-url[aria-invalid=true]') && !q('#launch-search-choices')");
+    assert.deepEqual(searches, [term, '138']);
   } finally {
     server.close();
     server.closeAllConnections();

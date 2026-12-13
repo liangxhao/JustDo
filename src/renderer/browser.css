@@ -12,6 +12,10 @@
 .web-address button { border-radius: 50%; }
 .web-address button:enabled:hover { background: var(--primary-muted); color: var(--primary); }
 .web-location [role=alert], .web-warning { color: var(--destructive); font-size: 12px; margin: 5px 4px; }
+.web-search-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 4px 0; font-size: 12px; }
+.web-search-choices span { color: var(--text-secondary); }
+.web-search-choices button { padding: 4px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); }
+.web-search-choices button:enabled:is(:hover, :focus-visible) { background: var(--primary-muted); color: var(--primary); }
 .web-empty { font-size: 12px; color: var(--text-secondary); }
 .web-sites { display: grid; gap: 4px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .web-site { position: relative; min-width: 0; border-radius: 12px; }

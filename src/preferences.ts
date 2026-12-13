@@ -16,7 +16,7 @@ export interface Appearance {
 
 export interface Preferences extends Appearance {
   browserTabLimit: number;
-  browserSearchTemplate: string;
+  browserSearchTemplate: string | null;
   language: Language | 'system';
   preventSleep: boolean;
   shortcuts: Shortcuts;
@@ -35,6 +35,6 @@ export const appearanceDefaults: Appearance = {
 
 export const preferenceDefaults: Preferences = {
   browserTabLimit: browserTabLimit.initial,
-  browserSearchTemplate: '',
+  browserSearchTemplate: null,
   ...appearanceDefaults, language: 'system', preventSleep: false, shortcuts: {},
 };

@@ -33,7 +33,7 @@ const flag = (value: unknown) => typeof value === 'boolean';
 const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
   browserTabLimit: value => typeof value === 'number' && Number.isInteger(value) &&
     value >= browserTabLimit.min && value <= browserTabLimit.max,
-  browserSearchTemplate: validBrowserSearchTemplate,
+  browserSearchTemplate: value => value === null || validBrowserSearchTemplate(value),
   language: oneOf('system', 'zh', 'en'),
   theme: oneOf('system', 'light', 'dark'),
   accent: oneOf('blue', 'violet', 'teal', 'orange'),

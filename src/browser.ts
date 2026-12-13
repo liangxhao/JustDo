@@ -105,6 +105,11 @@ export function webAddress(value: unknown): string | undefined {
 const searchTerm = '{query}';
 export const browserSearchTemplateLimit = 2048;
 
+export const browserSearchPresets = [
+  { id: 'baidu', name: { zh: '百度', en: 'Baidu' }, template: 'https://www.baidu.com/s?wd={query}' },
+  { id: 'google', name: { zh: 'Google', en: 'Google' }, template: 'https://www.google.com/search?q={query}' },
+] as const;
+
 export function validBrowserSearchTemplate(value: unknown): value is string {
   if (value === '') return true;
   if (typeof value !== 'string' || value.length > browserSearchTemplateLimit || /[\s#]/u.test(value) ||
@@ -113,16 +118,21 @@ export function validBrowserSearchTemplate(value: unknown): value is string {
   return queryStart >= 0 && value.slice(queryStart + 1).split('&').some(param => /^[^=]+=\{query\}$/.test(param));
 }
 
-export function resolveBrowserInput(value: string, template: string): string | undefined {
+export function resolveBrowserInput(value: string, template: string | null): { url: string } | { query: string } | undefined {
   const raw = value.trim();
   if (!raw || /^[/?#]/.test(raw) || /[\p{Cc}\\]/u.test(raw)) return;
-  if (/^[a-z][\w+.-]*:/i.test(raw) && !/^[\w.-]+:\d+(?:[/?#]|$)/i.test(raw)) return webAddress(raw);
+  const explicit = /^[a-z][\w+.-]*:/i.test(raw) && !/^[\w.-]+:\d+(?:[/?#]|$)/i.test(raw);
   const loopback = /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?=[:/?#]|$)/i.test(raw);
-  const address = webAddress((loopback ? 'http://' : 'https://') + raw);
-  // Hostnames, explicit ports and path-shaped inputs stay direct. Bare
-  // numbers become search terms instead of being expanded to IPv4 addresses.
-  if (!template || loopback || (!/\s/u.test(raw) && /[.:/?#@]/u.test(raw))) return address;
-  if (!validBrowserSearchTemplate(template)) return;
-  const encoded = new URLSearchParams({ q: raw }).toString().slice(2);
-  return webAddress(template.replace(searchTerm, encoded));
+  // Keep web addresses direct. Treat bare numbers as search terms rather than IPv4 shortcuts.
+  const keyword = !explicit && !loopback && (/\s/u.test(raw) || !/[.:/?#@]/u.test(raw));
+  if (keyword && template === null) return { query: raw };
+
+  let address = explicit ? raw : (loopback ? 'http://' : 'https://') + raw;
+  if (keyword && template) {
+    if (!validBrowserSearchTemplate(template)) return;
+    const encoded = new URLSearchParams({ q: raw }).toString().slice(2);
+    address = template.replace(searchTerm, encoded);
+  }
+  const url = webAddress(address);
+  if (url) return { url };
 }

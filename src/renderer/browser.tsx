@@ -4,9 +4,11 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { type BrowserState, type DemonstrationAction, type HistoryAction, resolveBrowserInput } from '../browser.js';
+import {
+  browserSearchPresets, type BrowserState, type DemonstrationAction, type HistoryAction, resolveBrowserInput,
+} from '../browser.js';
 import { i18nService } from './i18n';
-import { usePreferences } from './preferences-store';
+import { savePreferences, usePreferences } from './preferences-store';
 import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from './browser-demonstration';
 import { BrowserDownloadsDialog, downloadCopy } from './browser-downloads';
 import { covered } from './native-viewport';
@@ -16,6 +18,7 @@ import './browser.css';
 const labels = {
   zh: {
     placeholder: '输入网址', search: '输入网址或搜索', go: '访问', invalid: '请输入有效的 HTTP 或 HTTPS 地址，不要包含账号或密码。',
+    chooseSearch: '选择搜索引擎', searchSaveError: '无法保存搜索引擎，请重试。',
     recent: '最近访问', empty: '暂无访问记录', pin: '固定', unpin: '取消固定', remove: '移除', save: '无法保存最近访问记录。',
     back: '后退', forward: '前进', reload: '刷新', stop: '停止加载', load: '无法打开此网页，请检查网址和网络后刷新。',
     crash: '网页停止响应，请刷新重试。',
@@ -23,6 +26,7 @@ const labels = {
   },
   en: {
     placeholder: 'Enter a web address', search: 'Enter a web address or search', go: 'Go', invalid: 'Enter an HTTP or HTTPS address without credentials.',
+    chooseSearch: 'Choose a search engine', searchSaveError: 'Could not save the search engine. Try again.',
     recent: 'Recently visited', empty: 'No recent visits', pin: 'Pin', unpin: 'Unpin', remove: 'Remove', save: 'Could not save recent visits.',
     back: 'Back', forward: 'Forward', reload: 'Reload', stop: 'Stop loading', load: 'Check the address and your connection, then reload.',
     crash: 'Page unavailable. Reload to try again.',
@@ -44,34 +48,83 @@ export function useBrowser() {
 interface OpenSite { onOpen(url: string): void }
 
 function Location({ onOpen, url }: OpenSite & { url?: string }) {
-  const t = labels[i18nService.getLanguage()];
+  const lang = i18nService.getLanguage();
+  const t = labels[lang];
   const { browserSearchTemplate } = usePreferences();
-  const placeholder = browserSearchTemplate ? t.search : t.placeholder;
+  const searchEnabled = browserSearchTemplate !== '';
+  const placeholder = searchEnabled ? t.search : t.placeholder;
   const [draft, edit] = useState<string>();
-  const [invalid, setInvalid] = useState(false);
+  const [query, setQuery] = useState<string>();
+  const [error, setError] = useState<'address' | 'save'>();
+  const [saving, setSaving] = useState(false);
+  const savingSearch = useRef(false);
   const id = url === undefined ? 'launch' : 'browser';
   const value = draft ?? url ?? '';
-  useLayoutEffect(() => { edit(undefined); setInvalid(false); }, [url]);
-  return <div className="web-location">
-    <form className="web-address" onSubmit={event => {
-      event.preventDefault();
-      const target = resolveBrowserInput(value, browserSearchTemplate);
-      setInvalid(!target);
-      if (!target) return;
+  useLayoutEffect(() => {
+    edit(undefined);
+    setQuery(undefined);
+    setError(undefined);
+  }, [url]);
+
+  function reset() {
+    edit(undefined);
+    setQuery(undefined);
+    setError(undefined);
+  }
+
+  function submit() {
+    const target = resolveBrowserInput(value, browserSearchTemplate);
+    setError(target ? undefined : 'address');
+    setQuery(target && 'query' in target ? target.query : undefined);
+    if (target && 'url' in target) {
       edit(undefined);
-      onOpen(target);
-    }}>
+      onOpen(target.url);
+    }
+  }
+
+  async function chooseSearch(template: string, button: HTMLButtonElement) {
+    if (!query || savingSearch.current) return;
+    const target = resolveBrowserInput(query, template);
+    if (!target || !('url' in target)) return;
+    savingSearch.current = true;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await savePreferences({ browserSearchTemplate: template });
+      if (button.checkVisibility()) {
+        reset();
+        onOpen(target.url);
+      }
+    } catch {
+      setError('save');
+    } finally {
+      savingSearch.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <div className="web-location"
+    onBlur={event => {
+      if (url && !savingSearch.current && !event.currentTarget.contains(event.relatedTarget)) reset();
+    }}
+    onKeyDown={event => { if (event.key === 'Escape' && !saving) reset(); }}>
+    <form className="web-address" onSubmit={event => { event.preventDefault(); if (!saving) submit(); }}>
       {url === undefined ? <MagnifyingGlassIcon /> : <GlobeAltIcon />}
-      <input id={id + '-url'} type="text" inputMode={browserSearchTemplate ? 'search' : 'url'} spellCheck={false} autoComplete="off"
-        value={value} aria-label={placeholder} placeholder={placeholder} aria-invalid={invalid}
-        onFocus={event => event.target.select()} onChange={event => { edit(event.target.value); setInvalid(false); }}
-        onBlur={event => {
-          if (url && !event.currentTarget.form?.contains(event.relatedTarget)) { edit(undefined); setInvalid(false); }
-        }}
-        onKeyDown={event => { if (event.key === 'Escape') { edit(undefined); setInvalid(false); } }} />
-      <button id={id + '-go'} disabled={!value.trim()} aria-label={t.go} title={t.go}><ArrowRightIcon /></button>
+      <input id={id + '-url'} type="text" inputMode={searchEnabled ? 'search' : 'url'} spellCheck={false} autoComplete="off"
+        value={value} aria-label={placeholder} placeholder={placeholder} aria-invalid={error === 'address'} readOnly={saving}
+        onFocus={event => event.target.select()} onChange={event => {
+          edit(event.target.value);
+          setQuery(undefined);
+          setError(undefined);
+        }} />
+      <button id={id + '-go'} disabled={saving || !value.trim()} aria-label={t.go} title={t.go}><ArrowRightIcon /></button>
     </form>
-    {invalid && <p role="alert">{t.invalid}</p>}
+    {query && <div id={id + '-search-choices'} className="web-search-choices" role="group" aria-label={t.chooseSearch}>
+      <span role="status">{t.chooseSearch}</span>
+      {browserSearchPresets.map(preset => <button type="button" key={preset.id} data-search-provider={preset.id} disabled={saving}
+        onClick={event => void chooseSearch(preset.template, event.currentTarget)}>{preset.name[lang]}</button>)}
+    </div>}
+    {error && <p role="alert">{error === 'address' ? t.invalid : t.searchSaveError}</p>}
   </div>;
 }
 
