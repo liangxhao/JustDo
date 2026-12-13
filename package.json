@@ -16,7 +16,7 @@
   "scripts": {
     "package:win": "npm run build && node scripts/packaging/windows.mjs",
     "verify:win": "node scripts/packaging/verify.mjs",
-    "test:workspace": "node --test tests/workspace.mjs tests/computer.mjs tests/file-replacement.mjs tests/proxy.mjs",
+    "test:workspace": "node --test tests/workspace.mjs tests/computer.mjs tests/extensions.mjs tests/file-replacement.mjs tests/oauth.mjs tests/proxy.mjs tests/proxy-network.mjs",
     "setup:electron": "node node_modules/electron/install.js",
     "start": "node scripts/start.mjs",
     "dev": "npm run build && npm start",

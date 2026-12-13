@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { dialog } from 'electron';
-import { mcpHtml, verifyMcpUi } from './mcp-ui.js';
+import { mcpHtml, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -91,6 +92,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   assert.equal((await state()).sessionId, selected);
 
   let calls = 0;
+  const token = process.platform === 'win32' ? randomUUID() : '';
   const assets: string[] = [];
   const server = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url !== '/mcp' && req.url !== '/updated') {
@@ -105,6 +107,10 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       return;
     }
     if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    if (req.url === '/updated' && token && req.headers.authorization !== 'Bearer ' + token) {
+      res.writeHead(403).end();
+      return;
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -112,7 +118,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     const result = body.method === 'initialize' ? {
       protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'local', version: '1' },
     } : body.method === 'tools/list' ? {
-      tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { word: { type: 'string' } } } },
+      tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { word: { type: 'string' } } },
+        _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
         { name: 'form', inputSchema: { type: 'object' }, _meta: { ui: { resourceUri: 'ui://local/form.html' } } }],
     } : body.method === 'resources/read' ? {
       contents: [{ uri: 'ui://local/form.html', mimeType: 'text/html;profile=mcp-app', text: mcpHtml,
@@ -174,12 +181,21 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('.edit-mcp');
     await check('MCP editor', "q('#mcp-name')?.value === 'local' && q('#mcp-url').value.endsWith('/mcp')");
     await run("input('#mcp-url', 'http://127.0.0.1:" + address.port + "/updated')");
+    if (token) {
+      await run("(() => {const el=q('#mcp-auth');el.value='Bearer';el.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await check('MCP credential entry', "q('#mcp-secret')");
+      await run("input('#mcp-secret', '" + token + "')");
+    }
     await click('#connect-mcp');
     await check('edited MCP stays disabled', "!q('#mcp-url') && q('[data-extension=mcp] input:enabled:not(:checked)')");
     const updated = (await run<import('../src/protocol.js').ExtensionInfo[]>('window.harness.extensions()')).filter(e => e.kind === 'mcp');
     assert.equal(updated.length, 1);
     assert.equal(updated[0].id, originalService.id);
     assert.ok(updated[0].description.endsWith('/updated'));
+    if (token) {
+      assert.ok(!JSON.stringify(updated).includes(token));
+      assert.ok(!readFileSync(resolve(directory, 'extensions.json'), 'utf8').includes(token));
+    }
     await click('[data-extension=mcp] input');
     await registered('mcp_local_echo');
     await capture('desktop-extensions.png');
@@ -205,13 +221,29 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await reply(4);
     assert.equal(calls, 1);
     assert.ok((await state()).messages.at(-2)?.text.includes('echo-sample'));
+    await verifyMcpMessage({ click, check });
+    assert.equal(calls, 1);
     await click('#nav-plugins');
+    const folder = resolve(directory, 'plugin-package');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(resolve(folder, 'package.json'), '{"name":"local-directory","main":"index.mjs"}');
+    writeFileSync(resolve(folder, 'index.mjs'), "export { apply, inject } from './tool.mjs';");
+    writeFileSync(resolve(folder, 'tool.mjs'), readFileSync(resolve(directory, 'sample.mjs'), 'utf8')
+      .replace('local_sample', 'local_bundle'));
+    await click('#import-plugin-dir');
+    await registered('local_bundle');
+    const skill = resolve(directory, 'skill-package');
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(resolve(skill, 'SKILL.md'), '---\nname: with-files\n---\nRead example.txt');
+    writeFileSync(resolve(skill, 'example.txt'), 'Bundled example');
+    await click('#import-skill-dir');
+    await check('skill directory installed', "q('#import-skill-dir:enabled') && Array.from(document.querySelectorAll('[data-extension=skill] strong')).some(el=>el.textContent === 'with-files')");
     await check('remove extensions', "q('[data-extension=mcp]')");
     for (const item of await run<Array<{id:string}>>('window.harness.extensions()')) {
       await run("window.harness.install({type:'remove',id:'" + item.id + "'})");
       await check('reconnect after removal', "q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
     }
-    assert.deepEqual((await state()).registeredTools, ['create_diagram']);
+    assert.deepEqual((await state()).registeredTools?.toSorted(), ['create_diagram', 'read_diagram', 'update_diagram']);
     await click('#nav-home');
     await check('chat menu available', "q('.session-item [aria-current=page]')");
     await click(manage);

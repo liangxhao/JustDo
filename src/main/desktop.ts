@@ -6,8 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 
 import { createDrawioHost } from '../drawio/main.js';
+import { drawingControl } from '../drawio/control.js';
 import { ExtensionStore } from './extensions.js';
-import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, type SessionView, Status } from '../protocol.js';
+import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, SendReceipt, type SessionView, Status } from '../protocol.js';
 import { PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { Attachments } from './attachments.js';
@@ -28,6 +29,7 @@ import { connectSpeech } from './speech.js';
 import { connectApplication } from './application-settings.js';
 import { PreferenceStore } from './preferences.js';
 import { loadProxySettings, ProxyLoadError } from './proxy.js';
+import { trustSystemCertificates } from '../network/trust.js';
 import type { McpUiDocument } from '../mcp-ui.js';
 import type { DeviceJob } from '../protocol.js';
 
@@ -50,6 +52,7 @@ let host: ChildProcess | undefined;
 let terminal: ReturnType<typeof connectTerminal> | undefined;
 const side = new SideChat();
 let jobs: ReturnType<typeof deviceJobs>;
+let syncBrowser: (sessionId: string) => void;
 let ui: ReturnType<typeof connectMcpUi> | undefined;
 let uiOwner: string | undefined;
 let closing = false;
@@ -82,11 +85,13 @@ function forward(state: Snapshot) {
     uiOwner = undefined;
   }
   terminal?.sync(state.sessionId);
+  syncBrowser(state.sessionId);
   side.sync(state.sessionId);
   if (win && !win.isDestroyed()) win.webContents.send(Channel.Update, state);
 }
 
 let sequence = 0;
+const attachmentRejected = Symbol('attachment rejected before submitting');
 function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'>> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
@@ -96,6 +101,7 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
       if (reply?.accepted && (child === host || side.owns(child))) accept({
         ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document, appResult: reply.appResult,
       });
+      else if (child === host && command.type === 'send' && reply?.attachmentRejected) reject(attachmentRejected);
       else reject(new Error('Host did not accept this request'));
     }
     function receive(message: Reply | SessionView) {
@@ -114,14 +120,18 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     HARNESS_PROXY: proxies.application(),
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
   if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0' });
-  for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH']) {
+  for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const child = fork(resolve(__dirname, 'host.mjs'), [], {
     execPath: app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE,
     execArgv: [], cwd: profile, env, windowsHide: true,
-    stdio: ['ignore', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
+    stdio: [temporary ? 'ignore' : 'pipe', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
   });
+  if (!temporary) {
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(JSON.stringify(extensions.credentials()));
+  }
   proxies.connectHost(child);
   return child;
 }
@@ -137,10 +147,22 @@ function launch() {
   const startup = setTimeout(() => {
     if (host === child && !started) child.kill();
   }, 25000);
-  child.on('message', (state: SessionView | Reply | DeviceJob) => {
+  child.on('message', (state: SessionView | Reply | DeviceJob | import('../extensions/oauth.js').OAuthRequest) => {
     if (host !== child || 'requestId' in state || 'proxyLookup' in state) return;
+    if ('mcpTokenRequest' in state) {
+      const current = () => host === child && !closing && !switching;
+      const send = (access?: import('../extensions/oauth.js').OAuthAccess) => {
+        if (child.connected) child.send({ mcpTokenReply: state.mcpTokenRequest,
+          access: current() ? access : undefined } satisfies import('../extensions/oauth.js').OAuthReply, () => {});
+      };
+      if (current()) void extensions.access(state).then(send, () => send());
+      else send();
+      return;
+    }
     if ('deviceJob' in state) {
-      if (state.kind === 'computer' ? computerEnabled : selected.env.HARNESS_BROWSER === '1') void jobs.handle(child, state);
+      if (state.kind === 'computer' ? computerEnabled :
+          state.kind === 'drawio' ? selected.env.HARNESS_DRAWIO === '1' :
+            state.kind === 'browser' && selected.env.HARNESS_BROWSER === '1') void jobs.handle(child, state);
       return;
     }
     jobs.sync(child, state);
@@ -202,21 +224,29 @@ function connectRenderer() {
   listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(Channel.ModelProbe, input => models.probe(input));
-  jobs = deviceJobs(connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit()),
-    computerControl(win, executor, testing, () => ({ zh: preferences.language() === 'zh', share: shareFeedback })));
+  const browser = connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit(),
+    async (sessionId, collect) => {
+      const { key, current } = await attachmentDraft(sessionId);
+      const entries = current() && collect();
+      return entries ? attachments.admit(key, entries) : undefined;
+    });
+  syncBrowser = browser.sync;
+  jobs = deviceJobs(browser,
+    computerControl(win, executor, testing, () => ({ zh: preferences.language() === 'zh', share: shareFeedback })),
+    drawingControl(win, listen, () => preferences.language()));
   const confirm = appPermission(win, listen);
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
-    async load({ sessionId, appId, tool }) {
+    async load({ sessionId, appId, tool, seq }) {
       if (closing || switching || !host?.connected) throw new Error('No app host');
       uiOwner = sessionId;
-      const result = await request(host, { type: 'appView', sessionId, appId, tool });
+      const result = await request(host, { type: 'appView', sessionId, appId, tool, seq });
       return result.appResult as McpUiDocument;
     },
     async call({ sessionId, appId, tool }, server, name, args, signal) {
       const child = host;
       const entry = extensions.list().find(item => item.id === appId && item.enabled && item.kind === 'mcp');
-      if (!child?.connected || !entry || closing || switching || uiOwner !== sessionId ||
+      if (!child?.connected || !entry || entry.description !== server || closing || switching || uiOwner !== sessionId ||
           !await confirm(server, name, args, signal) || signal.aborted ||
           closing || switching || child !== host || uiOwner !== sessionId) throw new Error('App call declined');
       return (await request(child, { type: 'appCall', sessionId, appId, tool, name, args })).appResult;
@@ -251,6 +281,16 @@ function connectRenderer() {
   const attachments = new Attachments();
   win.webContents.on('did-finish-load', () => attachments.clear());
   const owner = (id: string) => models.partition() + ':' + id;
+  async function attachmentDraft(sessionId: unknown) {
+    const child = host;
+    if (switching || closing || !child?.connected || typeof sessionId !== 'string') throw new Error('Not connected');
+    const key = owner(sessionId);
+    const current = () => !switching && !closing && child === host && child.connected && owner(sessionId) === key;
+    const active = await request(child, { type: 'read' });
+    if (!current() || active.sessionId !== sessionId ||
+        (active.status !== Status.Ready && active.status !== Status.Running)) throw new Error('No active draft');
+    return { key, current };
+  }
   listen(Channel.Groups, async (value, id) => {
     const directory = models.launch(workspace)?.directory;
     if (!directory || switching || !host?.connected || typeof id !== 'string' || !id) throw new Error('Inactive session');
@@ -261,10 +301,13 @@ function connectRenderer() {
   });
   listen(Channel.Read, () => host?.connected ? request(host, { type: 'read' }) : offline());
   listen(Channel.Attach, async sessionId => {
-    if (switching || !host?.connected || typeof sessionId !== 'string') throw new Error('Not connected');
-    const active = await request(host, { type: 'read' });
-    if (active.status !== Status.Ready || active.sessionId !== sessionId || switching) throw new Error('Not ready');
-    return attachments.pick(win, owner(sessionId), testing ? resolve(workspace, 'attachments') : undefined);
+    const { key, current } = await attachmentDraft(sessionId);
+    return attachments.pick(win, key, current, testing ? resolve(workspace, 'attachments') : undefined);
+  });
+  listen(Channel.ImportAttachments, async (sessionId, files) => {
+    const { key, current } = await attachmentDraft(sessionId);
+    if (!current()) throw new Error('Attachment session changed');
+    return attachments.admit(key, files);
   });
   listen(Channel.Detach, token => {
     if (typeof token !== 'string') throw new Error('Invalid attachment');
@@ -279,14 +322,20 @@ function connectRenderer() {
     return result.preview;
   });
   listen(Channel.Send, async (value, sessionId) => {
-    const { text, tokens } = (value ?? {}) as { text: string; tokens: string[] };
-    if (switching || !host?.connected || typeof text !== 'string' ||
+    const { text, tokens, afterRunId } = (value ?? {}) as { text: string; tokens: string[]; afterRunId?: string };
+    if (switching || closing || !host?.connected || typeof text !== 'string' ||
+        (afterRunId !== undefined && (typeof afterRunId !== 'string' || !afterRunId)) ||
         typeof sessionId !== 'string') throw new Error('Cannot send input');
     const uploads = attachments.resolve(owner(sessionId), tokens);
     if (!uploads || (!text.trim() && !uploads.length)) return false;
-    await request(host, { type: 'send', text: text.trim(), sessionId, uploads });
+    try {
+      await request(host, { type: 'send', text: text.trim(), sessionId, uploads, afterRunId });
+    } catch (error) {
+      if (error === attachmentRejected) return SendReceipt.InvalidAttachments;
+      throw error;
+    }
     for (const token of tokens) attachments.discard(token);
-    return true;
+    return SendReceipt.Accepted;
   });
   listen(Channel.Stop, async runId => {
     if (host?.connected && typeof runId === 'string') {
@@ -366,8 +415,19 @@ function connectRenderer() {
   });
   listen(Channel.ModelInfo, () => models.info());
   listen(Channel.Extensions, () => extensions.list());
+  let cancelEpoch = 0;
   listen(Channel.Install, async change => {
-    await reconfigure(() => extensions.change(win, change));
+    if ((change as { type?: unknown })?.type === 'cancelAuthorization') {
+      cancelEpoch++;
+      extensions.cancelAuthorization();
+      return extensions.list();
+    }
+    const epoch = cancelEpoch;
+    await reconfigure(() => {
+      if ((change as { auth?: unknown })?.auth === 'OAuth' && epoch !== cancelEpoch)
+        throw new Error('Authorization cancelled');
+      return extensions.change(win, change);
+    });
     return extensions.list();
   });
   listen(Channel.Approve, async payload => {
@@ -409,6 +469,7 @@ function connectRenderer() {
       }
       if (!await change()) return models.info();
       await shutdown();
+      extensions.cleanup();
       await files.sync();
       if (closing) throw new Error('Closing');
       forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
@@ -430,6 +491,7 @@ function connectRenderer() {
 async function quit(code: number) {
   if (closing) return;
   closing = true;
+  extensions?.cancelAuthorization();
   editor?.close();
   try {
     await Promise.all([shutdown(), preferences?.close(), flushFileWrites()]);
@@ -470,6 +532,7 @@ async function start(test?: DesktopTest) {
     }
   });
   await app.whenReady();
+  trustSystemCertificates();
   proxies = await loadProxySettings(workspace);
   executor = test ? test.executor : createComputerExecutor();
   try {
@@ -505,7 +568,7 @@ async function start(test?: DesktopTest) {
     const zh = preferences.language() === 'zh';
     const result = dialog.showMessageBoxSync(win, {
       type: 'warning', title: PRODUCT_NAME,
-      message: zh ? '当前图表尚未保存，确定放弃更改并关闭吗？' : 'Discard unsaved diagram changes and close?',
+      message: zh ? '有未保存的更改，确定放弃并关闭吗？' : 'Discard unsaved changes and close?',
       buttons: zh ? ['继续编辑', '放弃更改'] : ['Keep editing', 'Discard changes'],
       defaultId: 0, cancelId: 0,
     });

@@ -4,7 +4,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { type ModelInfo, type PanelApp, Status } from '../protocol.js';
+import { type ModelInfo, type PanelApp, type SelectedAttachment, Status } from '../protocol.js';
 import { defaultShortcuts, keyBinding } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
 import { AddressBar, BrowserPanel, RecentSites, useBrowser } from './browser';
@@ -44,6 +44,8 @@ const labels = {
 const tools = { review: Square2StackIcon, terminal: CommandLineIcon, files: FolderIcon, chat: ChatBubbleLeftEllipsisIcon };
 type Tab = keyof typeof tools | 'browser' | 'app';
 interface Props {
+  fileRequest?: { path: string };
+  onFileOpened(): void;
   state: Snapshot;
   model: ModelInfo;
   locked: boolean;
@@ -53,7 +55,7 @@ interface Props {
   onDraw(): void;
   onPlugins(): void;
   onWorkspace(enabled: boolean): void;
-  onDraft(value: string): void;
+  onDraft(value: string, images?: SelectedAttachment[]): void;
 }
 
 function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'state' | 'model' | 'locked' | 'onDraw' | 'onPlugins'> & {
@@ -108,14 +110,23 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
 let pagesReleased = Promise.resolve(true);
 const releasePages = () => window.harness.browser.action('dispose').then(() => true, () => false);
 
-export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw, onPlugins, onWorkspace, onDraft }: Props) {
+export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw, onPlugins, onWorkspace, onDraft,
+  fileRequest, onFileOpened }: Props) {
   const t = labels[i18nService.getLanguage()];
   const { shortcuts, browserTabLimit } = usePreferences();
   const browser = useBrowser();
   const [active, setActive] = useState<Tab | 'home'>('home');
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const [file, selectFile] = useState<{ path: string }>();
+  useLayoutEffect(() => {
+    if (!fileRequest) return;
+    selectFile(fileRequest);
+    open('files');
+    onFileOpened();
+  }, [fileRequest, onFileOpened]);
   const [appId, setAppId] = useState('');
   const [uiTool, setUiTool] = useState('');
+  const [viewSeq, setViewSeq] = useState<number>();
   useLayoutEffect(() => {
     if (state.sessionId) return;
     // Only the native browser survives a Host restart. Other tabs own closed resources.
@@ -146,6 +157,23 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
     setTabs(list => list.includes(tab) ? list : [...list, tab]);
     setActive(tab);
   };
+  useEffect(() => {
+    if (locked || !visible || state.status !== Status.Ready || !state.apps?.length) return;
+    function launch(event: Event) {
+      const row = state.messages.find(item => item.id === (event as CustomEvent).detail);
+      if (!row?.mcpView || !row.toolName) return;
+      const app = state.apps?.find(item => item.tools.some(tool =>
+        tool.name === row.toolName && tool.viewKey === row.mcpView?.key));
+      if (!app) return;
+      setAppId(app.id);
+      setUiTool(row.toolName);
+      setViewSeq(row.mcpView.seq);
+      onReveal();
+      open('app');
+    }
+    window.addEventListener('open-message-app', launch);
+    return () => window.removeEventListener('open-message-app', launch);
+  }, [locked, visible, state.status, state.apps, state.messages, onReveal]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (!visible || event.defaultPrevented || event.repeat || event.isComposing ||
@@ -183,6 +211,7 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
     }
   };
   const close = (tab: Tab) => {
+    if (tab === 'files') selectFile(undefined);
     if (tab === 'app') setUiTool('');
     setTabs(list => list.filter(item => item !== tab));
     if (tab === active) setActive('home');
@@ -267,14 +296,17 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
     {tabs.map(tab => <div key={tab} hidden={tab !== active} className="panel-page" data-tool={tab}>
       {requiresFolder(tab) && !model.workspace ? active === tab && <div className="panel-prompt"><p>{t.folder}</p>{controls}</div> :
         tab === 'browser' ? <BrowserPanel state={browser} active={visible && !hidden && active === tab}
-          enabled={!!state.registeredTools?.includes('browser_snapshot')} onPlugins={onPlugins} /> :
-        tab === 'files' ? <Files workspace={model.workspace} /> :
+          enabled={!!state.registeredTools?.includes('browser_snapshot')} sessionId={state.sessionId} onPlugins={onPlugins} onDraft={(value, images) => {
+            maximize(false);
+            onDraft(value, images);
+          }} /> :
+        tab === 'files' ? <Files workspace={model.workspace} request={file} /> :
         tab === 'review' ? <Review workspace={model.workspace} /> :
         tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} /> :
         tab === 'chat' ? <SideChat model={model.model} /> :
         current && uiTool ? <>
           <button id="back-to-app" onClick={() => setUiTool('')}>‹ {t.back} · {current.name}</button>
-          <McpUi target={{ sessionId: state.sessionId, appId, tool: uiTool }}
+          <McpUi target={{ sessionId: state.sessionId, appId, tool: uiTool, seq: viewSeq }}
             active={visible && !hidden && active === tab} />
         </> :
         <section className="panel-prompt"><h2>{current?.name}</h2><p>{t.explain}</p>
@@ -283,7 +315,7 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
             {tool.description && <p>{tool.description}</p>}
             <div>
               {tool.ui && <button id={tool === firstView ? 'open-mcp-ui' : undefined}
-                disabled={locked} onClick={() => setUiTool(tool.name)}>{t.launch}</button>}
+                disabled={locked} onClick={() => { setViewSeq(undefined); setUiTool(tool.name); }}>{t.launch}</button>}
               <button disabled={locked} data-app-tool={tool.name}
                 onClick={() => { maximize(false); onDraft(t.use + ' ' + tool.name + ' '); }}>{t.draft}</button>
             </div>

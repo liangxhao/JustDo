@@ -8,6 +8,7 @@ import { formatPatch, structuredPatch, type StructuredPatchHunk } from 'diff';
 import { Fragment, memo, useEffect, useMemo, useState } from 'react';
 
 import type { FileChange } from '../files.js';
+import { FileActions } from './file-actions';
 import { useLanguage } from './i18n';
 
 const labels = {
@@ -75,19 +76,25 @@ function Directory(props: Branch) {
   </>;
 }
 
-function Preview(source: Source) {
+function Preview({ done, ...source }: Source & { done(next: string): void }) {
   const t = labels[useLanguage()];
   const data = useRead(source, window.harness.files.preview);
   if (!data) return <p>{data === null ? t.unavailable : t.loading}</p>;
-  if (data.type === 'image') return <img src={data.url} alt={source.path} />;
-  if (data.type === 'text' && data.text) return <pre id="file-text">{data.text}</pre>;
-  return <p>{data.type === 'text' ? t.blank : t[data.type]}</p>;
+  return <>
+    <FileActions file={data} workspace={source.workspace} path={source.path} done={done} />
+    {data.type === 'image' ? <img src={data.url} alt={source.path} /> :
+      data.type === 'text' && data.text ? <pre id="file-text">{data.text}</pre> :
+      <p>{data.type === 'text' ? t.blank : t[data.type]}</p>}
+  </>;
 }
 
-const Explorer = memo(function Explorer({ workspace }: { workspace: string }) {
+const Explorer = memo(function Explorer({ workspace, request }: { workspace: string; request?: { path: string } }) {
   const t = labels[useLanguage()];
   const [revision, refresh] = useState(0);
   const [selected, select] = useState('');
+  useEffect(() => {
+    if (request) { select(request.path); refresh(current => current + 1); }
+  }, [request]);
   return <section className="file-panel">
     <div className="file-toolbar">
       <FolderOpenIcon /><strong title={workspace}>{workspace}</strong>
@@ -103,14 +110,15 @@ const Explorer = memo(function Explorer({ workspace }: { workspace: string }) {
           <DocumentTextIcon /><strong title={selected}>{selected}</strong>
           <button title={t.close} aria-label={t.close} onClick={() => select('')}><XMarkIcon /></button>
         </div>
-        <div key={selected} className="file-content"><Preview workspace={workspace} revision={revision} path={selected} /></div>
+        <div key={selected + ':' + revision} className="file-content"><Preview workspace={workspace} revision={revision}
+          path={selected} done={path => { select(path); refresh(revision + 1); }} /></div>
       </div>}
     </div>
   </section>;
 });
 
-export function Files({ workspace }: { workspace?: string }) {
-  return workspace ? <Explorer workspace={workspace} key={workspace} /> : null;
+export function Files({ workspace, request }: { workspace?: string; request?: { path: string } }) {
+  return workspace ? <Explorer workspace={workspace} key={workspace} request={request} /> : null;
 }
 
 function patchFor({ path, before, after, status }: FileChange, t: typeof labels.zh) {

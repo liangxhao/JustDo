@@ -59,6 +59,7 @@ function preview(request: BrowserRequest, target: string, zh: boolean, address: 
 // This interface stays private to Main. The ordinary desktop bridge cannot
 // prepare, approve or execute a model request.
 export function browserTools(options: {
+  onExecute?(page: WebContents): void;
   current(): WebContents | undefined;
   address(value: unknown): string | undefined;
   navigate(url: string): boolean;
@@ -66,6 +67,7 @@ export function browserTools(options: {
   zh: boolean;
 }) {
   let scope = randomUUID();
+  let actions = 0;
   const pending = new Map<string, Pending>();
 
   function invalidate() {
@@ -89,6 +91,7 @@ export function browserTools(options: {
     const code = source + '(' + JSON.stringify({ ...task, request, approved, expires }) + ')';
     let timer: NodeJS.Timeout | undefined;
     let output: unknown;
+    actions++;
     try {
       output = await Promise.race([
         page.executeJavaScriptInIsolatedWorld(1002, [{ code }], false),
@@ -97,6 +100,7 @@ export function browserTools(options: {
     } catch {
       throw new Error(mutation ? dispatchUnknown : stale);
     } finally {
+      actions--;
       clearTimeout(timer);
     }
     if (typeof output !== 'string') throw new Error(stale);
@@ -122,6 +126,7 @@ export function browserTools(options: {
     const entry = pending.get(id);
     pending.delete(id);
     if (!entry || !valid(entry)) throw new Error(stale);
+    options.onExecute?.(entry.page);
     const output = await perform(entry, true);
     const { request } = entry.task;
     if (request.action !== 'snapshot' && request.action !== 'navigate') return output;
@@ -133,5 +138,5 @@ export function browserTools(options: {
     return output;
   }
 
-  return { prepare, execute, cancel(id: string) { pending.delete(id); }, invalidate };
+  return { prepare, execute, cancel(id: string) { pending.delete(id); }, invalidate, automating: () => actions > 0 };
 }

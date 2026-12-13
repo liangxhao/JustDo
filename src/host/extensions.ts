@@ -1,10 +1,19 @@
 import { registerHooks } from 'node:module';
+import { createHash } from 'node:crypto';
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
+import { dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Context, Fiber } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import type { Installed } from '../extensions/store.js';
+import { bundlePath } from '../extensions/bundle.js';
+import { connection, environment, scope } from '../extensions/mcp.js';
+import { readView } from './mcp-history.js';
+import { oauthFetch } from './mcp-access.js';
 import type { PanelApp, SessionView } from '../protocol.js';
 
 export type Approve = (path: string, content: string, signal: AbortSignal,
@@ -15,7 +24,41 @@ const output = {
   render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
 };
 
-async function connect(ctx: Context, entry: Installed, approve: Approve) {
+export type Credentials = Record<string, { scope: string; value: string }>;
+
+function createTransport(entry: Installed, credentials: Credentials, signal: AbortSignal) {
+  const { source, stdio, auth } = connection({ type: 'connect', name: entry.name, url: entry.source,
+    stdio: entry.stdio, auth: entry.auth, oauth: entry.oauth });
+  if (entry.source !== source) throw new Error('Invalid MCP connection');
+  const saved = credentials[entry.id];
+  const secret = auth && saved?.scope === scope(entry) ? saved.value : undefined;
+  const authorized = auth === 'OAuth' && entry.grant ? oauthFetch(entry) : undefined;
+  if (auth && !authorized && !secret) throw new Error('Missing MCP credentials');
+  if (stdio) {
+    const node = stdio.command === 'node';
+    return new StdioClientTransport({
+      command: node ? process.execPath : stdio.command, args: stdio.args, stderr: 'ignore',
+      cwd: stdio.cwd || dirname(node ? stdio.args[0] : stdio.command),
+      env: secret ? environment(secret) : undefined, maxBufferSize: 4 * 1024 * 1024,
+    });
+  }
+  return new StreamableHTTPClientTransport(new URL(source), {
+    fetch: (url, init) => {
+      const target = url instanceof Request ? url.url : String(url);
+      if (target !== source) throw new Error('Unexpected MCP endpoint');
+      const live = AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]);
+      if (authorized) return authorized(init ?? {}, live);
+      const headers = new Headers(init?.headers);
+      if (auth && secret) {
+        if (auth === 'Bearer') headers.set('Authorization', 'Bearer ' + secret);
+        else headers.set(auth, secret);
+      }
+      return fetch(url, { ...init, headers, redirect: 'error', signal: live });
+    },
+  });
+}
+
+async function connect(ctx: Context, entry: Installed, approve: Approve, credentials: Credentials) {
   const client = new Client({ name: 'desktop-client', version: '1.0.0' }, {
     capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
   });
@@ -30,10 +73,7 @@ async function connect(ctx: Context, entry: Installed, approve: Approve) {
     await client.close().catch(() => {});
   };
   try {
-    const transport = new StreamableHTTPClientTransport(new URL(entry.source), {
-      fetch: (url, init) => fetch(url, { ...init, redirect: 'error',
-        signal: AbortSignal.any([startup.signal, ...(init?.signal ? [init.signal] : [])]) }),
-    });
+    const transport = createTransport(entry, credentials, startup.signal);
     await client.connect(transport, { timeout: 8000, signal: startup.signal });
     let cursor: string | undefined;
     let pages = 0;
@@ -55,13 +95,22 @@ async function connect(ctx: Context, entry: Installed, approve: Approve) {
         if (visible('app')) callable.add(tool.name);
         if (!visible('model')) continue;
         if (typeof uri === 'string' && uri.startsWith('ui://') && uri.length <= 2048) views.set(name, uri);
-        app.tools.push({ name, label: tool.title || tool.name, description: tool.description?.slice(0, 500) ?? '', ui: views.has(name) });
+        const viewKey = views.has(name) ? createHash('sha256')
+          .update(JSON.stringify([scope(entry), entry.encrypted, tool.name, uri])).digest('hex') : undefined;
+        app.tools.push({ name, label: tool.title || tool.name, description: tool.description?.slice(0, 500) ?? '', ui: !!viewKey, viewKey });
         disposers.push(ctx.tools.register(defineTool({
           name,
           description: (tool.description || tool.name).slice(0, 1000),
           parameters: { arguments: { type: 'object', additionalProperties: true, required: true,
             description: 'Tool input JSON matching ' + JSON.stringify(tool.inputSchema) } },
-          output,
+          output: viewKey ? {
+            schema: output.schema,
+            render: (_, value: string) => [{ type: 'text', text: JSON.parse(value).text }],
+            presentationMeta: (_, value: string) => {
+              const result = JSON.parse(value).result;
+              return result ? { mcpView: viewKey, result } : null;
+            },
+          } : output,
           async execute(args, { signal }) {
             const input = args.arguments;
             if (!await approve(entry.name + ' · ' + tool.name + '\n' + entry.source, JSON.stringify(input, null, 2), signal, 'mcp'))
@@ -69,7 +118,10 @@ async function connect(ctx: Context, entry: Installed, approve: Approve) {
             signal.throwIfAborted();
             const result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal, timeout: 30000 });
             if (result.isError) throw new Error('MCP tool failed');
-            return JSON.stringify(result.structuredContent ?? result.content ?? result).slice(0, 65536);
+            const text = JSON.stringify(result.structuredContent ?? result.content ?? []).slice(0, 65536);
+            if (!viewKey) return text;
+            const bounded = Buffer.byteLength(JSON.stringify([input, result])) <= 65536;
+            return JSON.stringify({ text, result: bounded ? result : undefined });
           },
         })));
       }
@@ -79,9 +131,11 @@ async function connect(ctx: Context, entry: Installed, approve: Approve) {
     ctx.effect(() => close, 'desktop.mcp');
     return {
       app,
-      async load(tool: string) {
+      async load(tool: string, history?: { seq: number; events: Promise<readonly SessionEvent[]> }) {
         const uri = views.get(tool);
-        if (!uri) throw new Error('Unknown app');
+        const key = app.tools.find(item => item.name === tool)?.viewKey;
+        if (!uri || !key) throw new Error('Unknown app');
+        const restored = history ? readView(await history.events, history.seq, tool, key) : undefined;
         const response = await client.readResource({ uri }, { timeout: 12000 });
         const resource = response.contents.find(item => item.uri === uri);
         if (!resource || !/^text\/html(?:\s*;|$)/i.test(resource.mimeType ?? '')) throw new Error('Invalid resource');
@@ -89,9 +143,9 @@ async function connect(ctx: Context, entry: Installed, approve: Approve) {
         if (!html || Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error('Invalid document');
         const ui = resource._meta?.ui as { csp?: { resourceDomains?: unknown } } | undefined;
         const domains = ui?.csp?.resourceDomains;
-        const origin = new URL(entry.source).origin;
+        const origin = entry.stdio ? undefined : new URL(entry.source).origin;
         const declared = Array.isArray(domains) && domains.some(value => value === origin || value === origin + '/');
-        return { html, server: entry.source, callable: [...callable], resourceOrigin: declared ? origin : undefined };
+        return { ...restored, html, server: entry.source, callable: [...callable], resourceOrigin: declared ? origin : undefined };
       },
       async call(tool: string, name: string, args: Record<string, unknown>) {
         if (!views.has(tool) || !callable.has(name)) throw new Error('Tool unavailable to app');
@@ -108,27 +162,36 @@ async function connect(ctx: Context, entry: Installed, approve: Approve) {
   }
 }
 
-export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve) {
+export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve, credentials: Credentials = {}) {
   const errors: string[] = [];
   const skills = entries.filter(row => row.kind === 'skill');
   if (skills.length) ctx.tools.register(defineTool({
     name: 'load_skill',
     description: 'Read the instructions of an installed skill by name. Available skills: ' +
       skills.map(row => row.name + ' — ' + row.description).join('\n'),
-    parameters: { name: { type: 'string', required: true } },
+    parameters: { name: { type: 'string', required: true },
+      file: { type: 'string', description: 'Optional exact relative path from the skill file list.' } },
     output,
-    async execute({ name }) {
+    async execute({ name, file }) {
       const skill = skills.find(row => row.name === name);
       if (!skill) throw new Error('Unknown skill');
-      return skill.source;
+      if (file !== undefined && file !== 'SKILL.md') {
+        if (!skill.materials || !Object.hasOwn(skill.materials, file)) throw new Error('Unknown skill file');
+        return skill.materials[file];
+      }
+      const names = Object.keys(skill.materials ?? {});
+      return names.length ? skill.source + '\n\nAvailable files (load_skill file): ' + JSON.stringify(names) : skill.source;
     },
   }));
 
+  const roots: string[] = [];
   if (entries.some(entry => entry.kind === 'plugin')) {
-    // Single-file plugins share the Host's Harness packages, even in a packaged app.
+    // Installed plugins share the Host's Harness packages, even in a packaged app.
     const hooks = registerHooks({
       resolve(specifier, context, next) {
-        return next(specifier, context.parentURL?.startsWith('data:') && specifier.startsWith('@deepseek-ai/')
+        const parent = context.parentURL ?? '';
+        return next(specifier, (parent.startsWith('data:') || roots.some(prefix => parent.startsWith(prefix))) &&
+          specifier.startsWith('@deepseek-ai/')
           ? { ...context, parentURL: import.meta.url } : context);
       },
     });
@@ -137,7 +200,13 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
   const plugins = new Map<string, Fiber>();
   for (const item of entries.filter(entry => entry.kind === 'plugin')) {
     try {
-      const module = await import('data:text/javascript;base64,' + Buffer.from(item.source).toString('base64'));
+      let location: string;
+      if (item.bundle) {
+        const root = dirname(process.env.HARNESS_EXTENSIONS!);
+        roots.push(pathToFileURL(bundlePath(root, item.bundle)).href + '/');
+        location = pathToFileURL(bundlePath(root, item.bundle, item.source)).href;
+      } else location = 'data:text/javascript;base64,' + Buffer.from(item.source).toString('base64');
+      const module = await import(location);
       const plugin = module.default ?? module;
       if (typeof plugin !== 'function' && typeof plugin?.apply !== 'function') throw new Error('Missing plugin entry');
       plugins.set(item.id, await ctx.plugin(plugin));
@@ -156,7 +225,7 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
   }
   const apps = await Promise.all(entries.filter(entry => entry.kind === 'mcp').map(async entry => {
     try {
-      return await connect(ctx, entry, approve);
+      return await connect(ctx, entry, approve, credentials);
     } catch {
       errors.push(entry.id);
     }

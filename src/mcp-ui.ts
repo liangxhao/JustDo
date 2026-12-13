@@ -10,6 +10,7 @@ export interface McpUiTarget {
   sessionId: string;
   appId: string;
   tool: string;
+  seq?: number;
 }
 
 export interface McpUiDocument {

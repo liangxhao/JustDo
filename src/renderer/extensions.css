@@ -10,7 +10,9 @@
 .extension-manager :disabled { opacity: .65; }
 .extension-buttons, .extension-manager article, .extension-manager form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .extension-manager form { align-items: end; margin: 16px 0; }
-.extension-manager form label:nth-child(2), .extension-manager article div { flex: 1; min-width: 180px; }
+.extension-manager form label { flex: 1 1 180px; min-width: 0; }
+.extension-manager form select { display: block; width: 100%; padding: 7px 10px; margin-top: 4px; border-radius: 9px; font-size: 13px; color: var(--foreground); border: 1px solid var(--border); background: var(--surface); }
+.extension-manager article div { flex: 1; min-width: 180px; }
 .extension-manager form p { flex-basis: 100%; }
 .extension-manager article { margin-top: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 14px; overflow-wrap: anywhere; }
 .extension-manager label, .extension-manager p, .extension-manager small { font-size: 13px; color: var(--text-secondary); }
@@ -19,3 +21,7 @@
 .extension-filters { display: flex; gap: 10px; margin-top: 15px; align-items: baseline; }
 .extension-filters select { padding: 7px 10px; font-size: 13px; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; }
 .extension-filters input { min-width: 0; }
+.mcp-auth-status { display: flex; gap: 10px; align-items: center; padding: 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.mcp-auth-status button { color: var(--primary); white-space: nowrap; padding: 7px; }
+.open-message-app { color: var(--primary); background: var(--surface); border: 1px solid var(--border); border-radius: 9px; margin: 6px 6px 0 0; padding: 7px 12px; font-size: 13px; overflow-wrap: anywhere; }
+.open-message-app:hover { border-color: currentColor; }

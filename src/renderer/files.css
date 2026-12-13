@@ -60,6 +60,17 @@
   user-select: text;
 }
 .file-content pre { padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-actions { position: sticky; top: 0; background: var(--surface); flex-wrap: wrap; }
+#file-trash, #file-action [role=alert] { color: var(--destructive); }
+#file-action { margin: auto; padding: 18px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); color: inherit; width: min(90vw, 440px); }
+#file-action[data-action=save] { width: min(90vw, 920px); }
+#file-action::backdrop { background: rgb(0 0 0 / 36%); }
+#file-action form { display: grid; gap: 12px; overflow-wrap: anywhere; min-width: 0; }
+#file-action :is(textarea,input) { min-width: 0; padding: 11px; background: var(--background); border: 1px solid var(--border); border-radius: 8px; }
+#file-editor { font: 14px/1.6 Consolas, monospace; resize: vertical; height: 58vh; tab-size: 4; }
+#file-action footer { display: flex; justify-content: flex-end; gap: 10px; }
+#file-action button { padding: 7px 14px; border-radius: 8px; }
+#file-action button:disabled { opacity: .55; }
 @container file-panel (min-width: 650px) {
   .file-browser { flex-direction: row; }
   .file-tree:has(+ .file-preview) { border: 0; border-right: 1px solid var(--border); }

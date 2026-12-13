@@ -1,3 +1,5 @@
+import type { SelectedAttachment } from './protocol.js';
+
 export const BrowserChannel = {
   State: 'browser:state',
   Update: 'browser:update',
@@ -6,6 +8,10 @@ export const BrowserChannel = {
   Action: 'browser:action',
   Layout: 'browser:layout',
   History: 'browser:history',
+  Download: 'browser:download',
+  Demonstration: 'browser:demonstration',
+  Picture: 'browser:picture',
+  Pictures: 'browser:pictures',
 } as const;
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
@@ -13,6 +19,40 @@ export type BrowserVisit = { url: string; title: string; pinned: boolean };
 export const browserTabLimit = { min: 1, max: 50, initial: 20 } as const;
 export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop' | 'close' | 'select' | 'dispose';
 export type HistoryAction = 'pin' | 'unpin' | 'delete';
+export type DownloadAction = 'cancel' | 'pause' | 'resume' | 'reveal';
+export interface BrowserDownload {
+  id: string;
+  filename: string;
+  received: number;
+  total: number;
+  resumable?: boolean;
+  pending?: boolean;
+  status: 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
+}
+export interface BrowserStep {
+  id: number;
+  kind: 'page' | 'click' | 'scroll' | 'note' | 'picture';
+  address: string;
+  text: string;
+}
+export const demoLimit = { steps: 100, requests: 80, pictures: 4 } as const;
+export interface BrowserExchange {
+  id: number;
+  step?: number;
+  method: string;
+  status: number;
+  milliseconds: number;
+  site: number;
+}
+export interface BrowserRecording {
+  recording: boolean;
+  pictures: boolean;
+  network: boolean;
+  steps: BrowserStep[];
+  requests: BrowserExchange[];
+}
+export type DemonstrationAction = 'stop' | 'clear' | 'capture' |
+  { type: 'start'; pictures: boolean; network: boolean } | { type: 'remove'; id: number };
 
 export interface BrowserState {
   tabs: { id: string; title: string; url: string }[];
@@ -25,6 +65,8 @@ export interface BrowserState {
   canForward: boolean;
   error?: 'load' | 'crash';
   recent: BrowserVisit[];
+  downloads: BrowserDownload[];
+  demonstration: BrowserRecording;
 }
 
 export interface BrowserBridge {
@@ -35,6 +77,10 @@ export interface BrowserBridge {
   action(action: BrowserAction, id?: string): Promise<void>;
   layout(id: string, bounds: BrowserBounds | null): Promise<void>;
   history(url: string, action: HistoryAction): Promise<void>;
+  download(id: string, action: DownloadAction): Promise<boolean>;
+  demonstration(id: string, action: DemonstrationAction): Promise<boolean>;
+  picture(id: string, step: number): Promise<string | undefined>;
+  pictures(id: string, sessionId: string, steps: number[]): Promise<SelectedAttachment[] | undefined>;
 }
 
 // Canonical HTTP(S) URLs only. Relative addresses and protocol conversion

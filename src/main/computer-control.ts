@@ -76,5 +76,8 @@ export function computerControl(win: BrowserWindow, executor: ReturnType<typeof 
       throw error;
     }
   }
-  return { prepare, execute, reset };
+  function cancel(id: string) {
+    if (pending?.id === id) reset();
+  }
+  return { prepare, execute, reset, cancel };
 }

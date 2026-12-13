@@ -65,6 +65,7 @@ function reveal(root: HTMLElement, hit: Range) {
 }
 
 type Props = {
+  jump?: { messageId: string; query: string };
   view: RefObject<HTMLDivElement>;
   expanded: boolean;
   toggle(): void;
@@ -73,7 +74,7 @@ type Props = {
   hasProcess: boolean;
 };
 
-export function ChatActions({ view, expanded, toggle, query, change, hasProcess }: Props) {
+export function ChatActions({ view, jump, expanded, toggle, query, change, hasProcess }: Props) {
   const t = labels[useLanguage()];
   const { shortcuts } = usePreferences();
   const [visible, show] = useState(false);
@@ -83,6 +84,8 @@ export function ChatActions({ view, expanded, toggle, query, change, hasProcess 
   const [position, move] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const lastHit = useRef<{ position: number; message?: string }>();
+  const destination = useRef<Props['jump']>();
+  const visited = useRef<Props['jump']>();
   const count = Math.min(hits.length, LIMIT);
   const active = Math.max(0, Math.min(position, count - 1));
   const search = (value: string) => { change(value); move(0); };
@@ -96,6 +99,15 @@ export function ChatActions({ view, expanded, toggle, query, change, hasProcess 
     input.current?.select();
   };
   useLayoutEffect(() => { mount(document.getElementById('chat-actions')); }, []);
+  useLayoutEffect(() => {
+    if (!jump || visited.current === jump) return;
+    visited.current = jump;
+    destination.current = jump;
+    show(true);
+    setExact(false);
+    change(jump.query);
+    move(0);
+  }, [jump, change]);
   const available = !Object.values(shortcuts).includes('Ctrl+F');
   useEffect(() => {
     if (!available) return;
@@ -114,7 +126,25 @@ export function ChatActions({ view, expanded, toggle, query, change, hasProcess 
     const root = view.current;
     lastHit.current = undefined;
     if (!root || !query) { update([]); return; }
-    const collect = () => update(matches(root, query, exact));
+    const collect = () => {
+      const rows = matches(root, query, exact);
+      const target = destination.current;
+      if (target && target.query === query) {
+        destination.current = undefined;
+        const index = rows.findIndex(row => row.startContainer.parentElement?.closest<HTMLElement>('[data-message-id]')
+          ?.dataset.messageId === target.messageId);
+        if (index >= 0 && index < LIMIT) move(index);
+        else {
+          // A raw tool name or Markdown syntax may have no literal rendered match.
+          const message = root.querySelector<HTMLElement>('[data-message-id="' + CSS.escape(target.messageId) + '"]');
+          if (message) {
+            message.scrollIntoView({ block: 'center' });
+            message.animate([{ background: 'var(--primary-muted)' }, { background: 'transparent' }], 1800);
+          }
+        }
+      }
+      update(rows);
+    };
     collect();
     const observer = new MutationObserver(changes => {
       if (changes.some(({ target, addedNodes, removedNodes }) => {
@@ -126,7 +156,7 @@ export function ChatActions({ view, expanded, toggle, query, change, hasProcess 
     });
     observer.observe(root, { subtree: true, childList: true, characterData: true });
     return () => observer.disconnect();
-  }, [query, exact, view]);
+  }, [query, exact, view, jump]);
   useLayoutEffect(() => {
     const hit = hits[active];
     if (!hit || !view.current) { lastHit.current = undefined; return; }

@@ -52,3 +52,4 @@
   background: var(--surface-raised);
 }
 #drawio-canvas iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
+#drawio-canvas #drawio-revert { color: var(--primary); margin-inline-start: 8px; text-decoration: underline; }

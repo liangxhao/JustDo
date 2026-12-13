@@ -15,6 +15,7 @@ import { reportedUsage } from './usage.js';
 import { createRuntime } from './runtime.js';
 import { configureProxy } from './proxy.js';
 import { answerDevice, operate } from './device.js';
+import { answerOAuth } from './mcp-access.js';
 import { admit, preview, userContent } from './attachments.js';
 import { exportMarkdown, forkData, searchSessions, storedMessages } from './session-history.js';
 
@@ -22,8 +23,9 @@ import { exportMarkdown, forkData, searchSessions, storedMessages } from './sess
 // commands. Deliver those commands exactly once after opening the session.
 type HostCommand = Command & { requestId?: number };
 let startupCommands: HostCommand[] | undefined = [];
-process.on('message', (command: HostCommand | import('../network/proxy.js').ProxyRoute) => {
+process.on('message', (command: HostCommand | import('../network/proxy.js').ProxyRoute | import('../extensions/oauth.js').OAuthReply) => {
   if ('proxyRoute' in command) return;
+  if ('mcpTokenReply' in command) return answerOAuth(command);
   if (startupCommands) startupCommands.push(command);
   else dispatch(command);
 });
@@ -107,6 +109,7 @@ let searchId = 0;
 
 function publish(update: Partial<SessionView>) {
   state = { ...state, ...update };
+  if (state.status !== Status.Ready) state.settledRunId = undefined;
   if (update.sessions) state.deletedSessions = entries.filter(row => row.deleted).map(({ id, title }) => ({ id, title }));
   if (process.connected) process.send?.(state);
 }
@@ -342,6 +345,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   projection = undefined;
   publish({
     messages: project(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
+    settledRunId: outcome === 'completed' ? runId : undefined,
     registeredTools: outcome ? state.registeredTools : undefined,
     sessions: outcome ? persist(entry) : sessions, status: outcome ? Status.Ready : Status.Unknown,
   });
@@ -388,7 +392,7 @@ startupCommands = undefined;
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'attachmentRejected'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -400,7 +404,9 @@ function dispatch(command: HostCommand) {
       const service = appServices.get(command.appId);
       const current = () => !closing && command.sessionId === state.sessionId;
       if (!service || !current() || state.status !== Status.Ready) return reply(false);
-      const result = command.type === 'appView' ? service.load(command.tool) :
+      if (command.type === 'appView' && command.seq !== undefined && !handle) return reply(false);
+      const result = command.type === 'appView' ? service.load(command.tool, command.seq === undefined ? undefined :
+        { seq: command.seq, events: handle!.agent.session.readEvents() }) :
         service.call(command.tool, command.name, command.args);
       void result.then(appResult => current() ? reply(true, { appResult }) : reply(false)).catch(() => reply(false));
       return;
@@ -440,7 +446,8 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'send': {
-      if (command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle) {
+      if (command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle ||
+          (command.afterRunId !== undefined && command.afterRunId !== state.settledRunId)) {
         accepted = false;
         break;
       }
@@ -454,7 +461,7 @@ function dispatch(command: HostCommand) {
           return turn;
         }, () => {
           publish({ status: Status.Ready });
-          reply(false);
+          reply(false, { attachmentRejected: true });
         });
         return;
       }

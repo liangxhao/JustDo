@@ -1,10 +1,12 @@
 import {
-  ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, BookmarkIcon, GlobeAltIcon, SparklesIcon, MagnifyingGlassIcon, XMarkIcon,
+  ArrowDownTrayIcon, ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, BookmarkIcon, ClipboardDocumentListIcon, GlobeAltIcon,
+  SparklesIcon, MagnifyingGlassIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { type BrowserState, type HistoryAction, webAddress } from '../browser.js';
+import { type BrowserDownload, type BrowserState, type DemonstrationAction, type DownloadAction, type HistoryAction, webAddress } from '../browser.js';
 import { i18nService } from './i18n';
+import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from './browser-demonstration';
 import { covered } from './native-viewport';
 import './browser.css';
 
@@ -158,13 +160,62 @@ function useViewport(active: boolean, id?: string) {
   return ref;
 }
 
-export function BrowserPanel({ state, active, enabled, onPlugins }: {
-  state?: BrowserState; active: boolean; enabled: boolean; onPlugins(): void;
+const downloadCopy = {
+  zh: {
+    title: '下载', empty: '暂无下载记录', close: '关闭', paused: '已暂停', completed: '已完成', cancelled: '已取消',
+    progressing: '下载中', interrupted: '已中断', pause: '暂停', resume: '继续', cancel: '取消',
+    reveal: '显示所在文件夹', failed: '无法处理该下载，请检查文件或下载状态。',
+  },
+  en: {
+    title: 'Downloads', empty: 'No downloads yet', close: 'Close', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled',
+    progressing: 'Downloading', interrupted: 'Interrupted', pause: 'Pause', resume: 'Resume', cancel: 'Cancel',
+    reveal: 'Show in folder', failed: 'Could not perform this action. Check the file or download status.',
+  },
+};
+
+function Downloads({ items, close }: { items: BrowserDownload[]; close(): void }) {
+  const t = downloadCopy[i18nService.getLanguage()];
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [failed, report] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  async function act(id: string, action: DownloadAction) {
+    report(!await window.harness.browser.download(id, action).catch(() => false));
+  }
+  return <dialog ref={dialog} id="browser-downloads" aria-label={t.title} onClose={close}>
+    <header><h2>{t.title}</h2><button aria-label={t.close} onClick={() => dialog.current?.close()}><XMarkIcon /></button></header>
+    <div className="browser-download-list">
+      {!items.length && <p>{t.empty}</p>}
+      {items.map(item => <article key={item.id} data-download-status={item.status}>
+        <strong title={item.filename}>{item.filename}</strong>
+        <p>{t[item.status]}{item.total > 0 && item.status === 'progressing' &&
+          ' · ' + Math.min(100, Math.floor(100 * item.received / item.total)) + '%'}</p>
+        <div>
+          {item.status === 'progressing' && <button onClick={() => void act(item.id, 'pause')}>{t.pause}</button>}
+          {item.pending && item.resumable && ['paused', 'interrupted'].includes(item.status) &&
+            <button onClick={() => void act(item.id, 'resume')}>{t.resume}</button>}
+          {item.pending && <button onClick={() => void act(item.id, 'cancel')}>{t.cancel}</button>}
+          {item.status === 'completed' && <button onClick={() => void act(item.id, 'reveal')}>{t.reveal}</button>}
+        </div>
+      </article>)}
+    </div>
+    {failed && <p role="alert">{t.failed}</p>}
+  </dialog>;
+}
+
+export function BrowserPanel({ state, active, enabled, onPlugins, onDraft, sessionId }: {
+  state?: BrowserState; active: boolean; enabled: boolean; onPlugins(): void; onDraft: DemoDraft; sessionId: string;
 }) {
   const t = labels[i18nService.getLanguage()];
   const api = window.harness.browser;
   const id = state?.activeId;
-  const viewport = useViewport(active, id);
+  const [downloadsOpen, showDownloads] = useState(false);
+  const [demoOpen, showDemo] = useState(false);
+  const downloadsTitle = downloadCopy[i18nService.getLanguage()].title;
+  const demonstration = state?.demonstration;
+  const demoTitle = demonstrationCopy[i18nService.getLanguage()][demonstration?.recording ? 'stop' : 'title'];
+  const demo = (action: DemonstrationAction) => id
+    ? api.demonstration(id, action).catch(() => false) : Promise.resolve(false);
+  const viewport = useViewport(active && !downloadsOpen && !demoOpen, id);
   const reload = state?.loading ? t.stop : t.reload;
   return <div className="web-panel">
     <div className="web-toolbar">
@@ -175,11 +226,22 @@ export function BrowserPanel({ state, active, enabled, onPlugins }: {
       <button id="browser-reload" title={reload} aria-label={reload} disabled={!state?.url}
         onClick={() => api.action(state?.loading ? 'stop' : 'reload', id)}>{state?.loading ? <XMarkIcon /> : <ArrowPathIcon />}</button>
       <Location key={id} url={state?.url ?? ''} onOpen={url => { if (id) void api.navigate(url, id); }} />
+      <button id="browser-download-button" title={downloadsTitle} aria-label={downloadsTitle}
+        onClick={() => showDownloads(true)}><ArrowDownTrayIcon /></button>
+      <button id="browser-demo-button" title={demoTitle} aria-label={demoTitle} data-recording={!!demonstration?.recording}
+        disabled={!id} onClick={() => {
+          if (demonstration?.recording) void demo('stop').then(ok => { if (ok) showDemo(true); });
+          else showDemo(true);
+        }}><ClipboardDocumentListIcon /></button>
       <button id="browser-tools" data-enabled={enabled} title={enabled ? t.enabled : t.disabled}
         aria-label={enabled ? t.enabled : t.disabled} onClick={onPlugins}><SparklesIcon /></button>
     </div>
+    {demonstration?.recording && active && <Capture key={id} data={demonstration} act={demo} />}
     <div id="browser-viewport" ref={viewport} aria-busy={!!state?.loading}>
       {state?.error && <p role="alert">{t[state.error]}</p>}
     </div>
+    {downloadsOpen && active && <Downloads items={state?.downloads ?? []} close={() => showDownloads(false)} />}
+    {demoOpen && active && id && demonstration && <Demonstration key={id} id={id} sessionId={sessionId}
+      data={demonstration} act={demo} onDraft={onDraft} close={() => showDemo(false)} />}
   </div>;
 }

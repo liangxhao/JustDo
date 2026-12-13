@@ -6,6 +6,7 @@ import { SparklesIcon } from '@heroicons/react/24/solid';
 import { Phase, type AnswerItem, type MessagePhase, type QuestionBatch } from '../../protocol.js';
 import { useLanguage } from '../i18n';
 import { CopyButton, Markdown } from './markdown';
+import { FileScope, toolFile } from './file-links';
 
 type Row = Snapshot['messages'][number];
 
@@ -144,6 +145,7 @@ function questionReceipt(args: string, text: string) {
 }
 
 function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: string }) {
+  const path = toolFile(useContext(FileScope), row);
   const { zh, labels } = usePhaseLabels();
   const phase = toolPhase(row, active);
   const live = pending(phase);
@@ -165,6 +167,7 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
     <span className="process-summary__tool-input">{input}</span>
   </>;
   const raw = <>
+    {path && <button type="button" data-file-path={path}>{zh ? '打开文件' : 'Open file'} · {path}</button>}
     {row.args && <ToolContent className="process-summary__tool-args"
       text={row.args} title={zh ? '工具参数' : 'Arguments'} />}
     {row.text && <ToolContent className="process-summary__tool-result"

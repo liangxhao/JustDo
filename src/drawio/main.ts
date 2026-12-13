@@ -87,7 +87,7 @@ function decode(input: unknown) {
 }
 
 export function createDrawioHost(win: BrowserWindow, profile: string, testing: boolean):
-  Omit<DrawioBridge, 'save'> & { save(input: unknown): Promise<boolean>; close(): void } {
+  Pick<DrawioBridge, 'url' | 'open'> & { save(input: unknown): Promise<boolean>; close(): void } {
   let assets: Promise<Assets> | undefined;
   let closed = false;
   let editorUrl: string | undefined;

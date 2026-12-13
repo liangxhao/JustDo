@@ -155,7 +155,8 @@ function text(value: unknown): value is string {
 }
 
 function target(value: unknown): value is McpUiTarget {
-  return object(value) && text(value.sessionId) && text(value.appId) && text(value.tool);
+  return object(value) && text(value.sessionId) && text(value.appId) && text(value.tool) &&
+    (value.seq === undefined || (typeof value.seq === 'number' && Number.isSafeInteger(value.seq) && value.seq >= 0));
 }
 
 function bounds(value: unknown): value is McpUiBounds {

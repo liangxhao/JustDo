@@ -74,10 +74,12 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   );
 }
 
-const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote }: {
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote, apps }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; onQuote?: Quote;
+  apps?: Snapshot['apps'];
 }) {
   const { user, rows } = turn;
+  const zh = useLanguage() === 'zh';
   const last = rows.at(-1);
   const start = active ? 0 : answerStart(rows);
   const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
@@ -98,6 +100,16 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
           <div className="chat-avatar"><SparklesIcon width={16} /></div>
           <div className="chat-content">
             <Timeline rows={rows} active={active} turnId={turn.id} start={start} />
+            {apps?.length ? rows.map(row => {
+              const view = row.mcpView;
+              if (!view) return null;
+              const app = apps.find(item => item.tools.some(tool => tool.name === row.toolName && tool.viewKey === view.key));
+              const tool = app?.tools.find(item => item.name === row.toolName);
+              return app && tool && <button className="open-message-app" key={row.id} type="button" data-mcp-result={row.id}
+                onClick={() => window.dispatchEvent(new CustomEvent('open-message-app', { detail: row.id }))}>
+                {zh ? '在应用中查看' : 'Open in app'} · {app.name} / {tool.label}
+              </button>;
+            }) : null}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} text={answer} onQuote={onQuote} />}
           </div>
@@ -107,7 +119,9 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
   );
 });
 
-export function Conversation({ state, onQuote }: { state: Snapshot; onQuote?: Quote }) {
+export function Conversation({ state, onQuote, jump }: {
+  state: Snapshot; onQuote?: Quote; jump?: { messageId: string; query: string };
+}) {
   const zh = useLanguage() === 'zh';
   const turns = useMemo(() => turnsOf(state.messages), [state.messages]);
   const latest = turns.at(-1)?.id;
@@ -152,11 +166,12 @@ export function Conversation({ state, onQuote }: { state: Snapshot; onQuote?: Qu
         <div className="chat-list"><ProcessMode.Provider value={mode}>
           {turns.map(turn => (
             <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={running && !!state.runId && turn.user?.id === state.runId}
+              apps={onQuote && state.status === Status.Ready ? state.apps : undefined}
               stopping={state.status === Status.Stopping} onQuote={onQuote} />
           ))}
         </ProcessMode.Provider></div>
       </div>
-      {onQuote && <ChatActions view={view} expanded={expanded} toggle={() => expand(!expanded)}
+      {onQuote && <ChatActions view={view} jump={jump} expanded={expanded} toggle={() => expand(!expanded)}
         query={query} hasProcess={hasProcess} change={text => {
           const el = view.current!;
           if (!query && text) beforeSearch.current = el.scrollTop;

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { app, BrowserWindow, session, WebContentsView } from 'electron';
+import { app, BaseWindow, BrowserWindow, session, WebContentsView } from 'electron';
 
 import type { BrowserState } from '../src/browser.js';
 import type { ProxyConfig } from '../src/proxy.js';
@@ -26,8 +26,68 @@ async function waitFor(label: string, ready: () => boolean) {
   }
 }
 
+async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow, origin: string) {
+  const provider = createServer((req, res) => {
+    if (req.url !== '/callback') return res.end('<title>Awaiting login</title>');
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<script>document.cookie = "verifiedPopup=done; Path=/; SameSite=Lax";' +
+      'window.opener.postMessage({shared:document.cookie.includes("verifyPage=ready"), node:typeof require,' +
+      'bridge:typeof window.harness}, ' + JSON.stringify(origin) + ');window.close();</script>');
+  }).listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const base = 'http://127.0.0.1:' + address.port;
+  const baseline = BaseWindow.getAllWindows().length;
+  const open = (path: string) => 'window.open(' + JSON.stringify(base + path) + ', "_blank", "popup,width=450,height=500")';
+  // The desktop fixture stays hidden and does not take the user's focus.
+  const hostFocus = owner.isFocused;
+  const pageFocus = page.isFocused;
+  let focused = false;
+  owner.isFocused = () => focused;
+  page.isFocused = () => focused;
+  async function input() {
+    const event = once(page, 'before-mouse-event');
+    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 12, y: 12 });
+    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 12, y: 12 });
+    assert.equal((await event)[1].type, 'mouseDown');
+  }
+  try {
+    await input();
+    assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
+    focused = true;
+    assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
+    await input();
+    const reply = await page.executeJavaScript(`
+      new Promise((accept, reject) => {
+        document.cookie = 'verifyPage=ready; SameSite=Lax; Path=/';
+        const child = ${open('/callback')};
+        if (!child) return reject(new Error('Expected native login popup'));
+        setTimeout(() => reject(new Error('Login callback timed out')), 3000);
+        window.addEventListener('message', event => {
+          if (event.origin === '${base}' && event.source === child) accept(event.data);
+        }, { once: true });
+      })
+    `, true);
+    assert.deepEqual(reply, { shared: true, node: 'undefined', bridge: 'undefined' });
+    await waitFor('provider closes login popup', () => BaseWindow.getAllWindows().length === baseline);
+    assert.equal(await page.executeJavaScript("document.cookie.includes('verifiedPopup=done')"), true);
+    assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
+    await input();
+    assert.equal(await page.executeJavaScript(open('/pending') + ' !== null', true), true);
+    await waitFor('login popup opens', () => BaseWindow.getAllWindows().length === baseline + 1);
+  } finally {
+    owner.isFocused = hostFocus;
+    page.isFocused = pageFocus;
+    provider.close();
+    provider.closeAllConnections();
+  }
+  return () => waitFor('tab change closes login popup', () => BaseWindow.getAllWindows().length === baseline);
+}
+
 export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let visits = 0;
+  let downloadRequests = 0;
   const target = 'http://portal.invalid/proxy';
   const password = randomUUID();
   const basic = 'Basic ' + Buffer.from('browser:' + password).toString('base64');
@@ -36,6 +96,12 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let leaked = false;
   let proxied = 0;
   const server = createServer((req, res) => {
+    if (req.url === '/fixture-download') {
+      downloadRequests++;
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="fixture.txt"' });
+      res.end('browser download fixture');
+      return;
+    }
     if (req.url === '/2') visits++;
     if (req.url === '/site-login') {
       siteChallenges++;
@@ -99,6 +165,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#close-settings');
     assert.equal(await network.resolveProxy(target), 'PROXY 127.0.0.1:' + endpoint.port);
     assert.equal(await network.resolveProxy(base), 'DIRECT');
+    assert.equal(await network.resolveProxy('http://internal-host/'), 'DIRECT');
     assert.equal(await network.resolveProxy('http://skip.invalid/'), 'DIRECT');
     assert.equal(await network.resolveProxy('https://host.lan.invalid/'), 'DIRECT');
     // The same host and port acting as a website must not receive proxy credentials.
@@ -159,11 +226,48 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     };
     await waitFor('browser has a viewport', () => view.getVisible() && view.getBounds().width > 0 && view.getBounds().height > 0);
     assert.equal(await page.executeJavaScript('typeof window.harness + typeof require + typeof process'), 'undefinedundefinedundefined');
+    const owner = windows.find(item => item.contentView.children.includes(view));
+    assert.ok(owner);
+    const download = "(() => {const a=document.createElement('a');a.href='/fixture-download';a.download='fixture.txt';a.click();})()";
+    await page.executeJavaScript(download, true);
+    await waitFor('page requested a download without a trusted gesture', () => downloadRequests === 1);
+    await check('unrequested download was not accepted', "!(await window.harness.browser.state()).downloads.length");
+    const gesture = once(page, 'before-mouse-event');
+    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 2, y: 2 });
+    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 2, y: 2 });
+    await gesture;
+    await page.executeJavaScript(download, true);
+    await check('file downloaded to isolated profile', "(await window.harness.browser.state()).downloads.some(item => item.filename === 'fixture.txt' && item.status === 'completed' && item.received === 24)");
+    await click('#browser-download-button');
+    await check('downloads show the completed file', "q('#browser-downloads[open] [data-download-status=completed]')?.textContent.includes('fixture.txt')");
+    await waitFor('download overlay hides the webpage', () => !view.getVisible());
+    await click('#browser-downloads header button');
+    await waitFor('webpage restored after closing downloads', () => view.getVisible());
+    await click('#browser-demo-button');
+    await check('start recording', "q('#browser-start-demonstration:enabled')");
+    await click('#browser-start-demonstration');
+    await waitFor('recording restores the visible webpage', () => view.getVisible());
+    await check('recorded current page', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'page')");
+    assert.equal(await run("window.harness.browser.demonstration('" + firstId + "', 'capture')"), false);
+    await page.executeJavaScript("const sample=document.createElement('button');sample.textContent='演示按钮';sample.style='position:fixed;top:0;left:0;width:140px;height:40px';document.body.append(sample);void 0");
+    owner.focus();
+    page.focus();
+    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 12, y: 12 });
+    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 12, y: 12 });
+    await check('recorded visible button', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'click' && step.text === '演示按钮')");
+    await click('#browser-demo-button');
+    await check('recorded actions displayed', "q('#browser-demonstration[open] li:last-child')?.textContent.includes('演示按钮')");
+    await click('#browser-demonstration footer button:last-child');
+    await check('recorded steps added to the draft', "q('#prompt').value.includes('演示按钮')");
+    await run("input('#prompt','')");
+    await waitFor('webpage restored after recording', () => view.getVisible());
+    const popupClosed = await verifyLoginPopup(page, owner, new URL(base).origin);
     for (const address of ['file:///local', 'javascript:void(0)', 'https://user:pass@localhost/']) {
       assert.equal(await run('window.harness.browser.navigate(' + JSON.stringify(address) + ', "' + firstId + '")'), false);
     }
     assert.equal(page.getURL(), base + '1');
     await page.executeJavaScript("document.body.dataset.marker='original';document.querySelector('#next').click()", true);
+    await popupClosed();
     await loaded(2);
     const popup = windows.flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
       child instanceof WebContentsView && child.webContents.getURL() === base + '2');
@@ -176,6 +280,18 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await page.executeJavaScript("document.querySelector('#next').click()", true);
     assert.equal((await state()).tabs.length, 2);
     await capture('desktop-browser-tabs.png');
+    // Hidden WebContentsViews have no surface to capture. Keep the window
+    // transparent through teardown so later MCP views remain composited.
+    popupPage.setBackgroundThrottling(false);
+    owner.setOpacity(0);
+    owner.setIgnoreMouseEvents(true);
+    owner.setSkipTaskbar(true);
+    owner.showInactive();
+    try {
+      await verifyEvidence({ run, click, check, capture }, popupPage, page, popup);
+    } finally {
+      popupPage.setBackgroundThrottling(true);
+    }
     await changeLimit(1);
     assert.equal((await state()).tabs.length, 2);
     await click(firstTab);
@@ -464,4 +580,68 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     server.close();
     server.closeAllConnections();
   }
+}
+async function verifyEvidence({ run, click, check, capture }: Harness, page: Electron.WebContents,
+  background: Electron.WebContents, view: WebContentsView) {
+  const state = () => run<BrowserState['demonstration']>('(await window.harness.browser.state()).demonstration');
+  const sensitive = 'local-only-' + randomUUID();
+  const request = (web: Electron.WebContents, method: string) => web.executeJavaScript(
+    "fetch('/" + sensitive + "?code=" + sensitive + "', {method:'" + method + "', headers:{'X-Private':'" + sensitive +
+    "'},body:'" + sensitive + "'}).then(response=>response.status)");
+  await click('#browser-demo-button');
+  await check('recording off by default', "q('#browser-allow-pictures:not(:checked)') && q('#browser-allow-network:not(:checked)')");
+  await click('#browser-clear-demo');
+  await check('previous demo cleared', "!q('#browser-demonstration li')");
+  await click('#browser-allow-pictures');
+  await click('#browser-allow-network');
+  await click('#browser-start-demonstration');
+  await waitFor('visible demonstration page', () => view.getVisible());
+  await check('capture control after opt-in', "q('#browser-capture:enabled')");
+  assert.equal(await request(background, 'PUT'), 200);
+  assert.equal(await request(page, 'POST'), 200);
+  await check('foreground request captured', "(await window.harness.browser.state()).demonstration.requests.some(row => row.method === 'POST')");
+  const { requests } = await state();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].status, 200);
+  assert.ok(!JSON.stringify(requests).includes(sensitive));
+  await page.executeJavaScript("const password=document.createElement('input');password.type='password';document.body.append(password);void 0");
+  await click('#browser-capture');
+  await check('sensitive view refused', "q('#browser-recording [role=alert]')");
+  assert.equal((await state()).steps.filter(row => row.kind === 'picture').length, 0);
+  await page.executeJavaScript('password.remove()');
+  await delay(250); // Allow the resized viewport to submit its first frame.
+  for (let count = 1; count <= 4; count++) {
+    await click('#browser-capture');
+    await check('current viewport image ' + count,
+      "(await window.harness.browser.state()).demonstration.steps.filter(row=>row.kind==='picture').length===" + count);
+  }
+  await check('screenshot limit', "q('#browser-capture:disabled')");
+  await click('#browser-demo-button');
+  await check('review image and sanitized request', "q('[data-request]') && q('[data-step=picture] img')?.naturalWidth > 0 && q('#browser-include-pictures:enabled')");
+  await request(page, 'PUT');
+  assert.equal((await state()).requests.length, 1);
+  assert.equal(await run("q('#browser-include-pictures').checked || q('#browser-include-requests').checked"), false);
+  const rows = (await state()).steps.filter(step => step.kind === 'picture');
+  for (const { id } of rows.slice(0, 3)) {
+    await click('[data-remove-evidence="' + id + '"]');
+    await check('remove screenshot', "!q('[data-remove-evidence=\"" + id + "\"]')");
+  }
+  await check('retained image ready', "q('#browser-include-pictures:enabled')");
+  await click('#browser-include-pictures');
+  await click('#browser-include-requests');
+  await capture('desktop-browser-review.png');
+  await click('#browser-add-demo');
+  await check('attach only reviewed image and request', "q('#prompt')?.value.includes('POST') && q('[data-attachments=draft] img')?.naturalWidth > 0");
+  assert.equal(await run("document.querySelectorAll('[data-attachments=draft] img').length"), 1);
+  assert.ok(!await run<boolean>("q('#prompt').value.includes('" + sensitive + "')"));
+  await click('[data-attachments=draft] [data-remove]');
+  await run("input('#prompt','')");
+  await click('#browser-demo-button');
+  await check('review after adding draft', "q('[data-request] [data-remove-evidence]')");
+  await click('[data-request] [data-remove-evidence]');
+  await check('remove request', "!q('[data-request]')");
+  await click('#browser-clear-demo');
+  await check('clear demo', "!q('#browser-demonstration li')");
+  await click('#browser-demonstration header button');
+  await waitFor('return to browser after review', () => view.getVisible());
 }

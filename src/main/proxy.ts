@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { safeStorage, session } from 'electron';
 
 import { ProxyChannel, type ProxyConfig, type ProxyScope, type ProxySettings, normalizeProxy } from '../proxy.js';
-import { type ProxyLookup, type ProxyRoute, applyApplicationProxy } from '../network/proxy.js';
+import { type ProxyLookup, type ProxyRoute, applyApplicationProxy, proxyTarget } from '../network/proxy.js';
 import { applyBrowserProxy } from './browser.js';
 import { withJsonFile } from './replace-file.js';
 
@@ -57,16 +57,16 @@ function authorization(config: Stored) {
   return username ? 'Basic ' + Buffer.from(username + ':' + password).toString('base64') : undefined;
 }
 
-async function systemRoute(origin: string): Promise<string> {
-  const url = typeof origin === 'string' && URL.parse(origin);
-  if (!url || url.origin !== origin || !['https:', 'http:'].includes(url.protocol))
+async function systemRoute(target: string): Promise<string> {
+  const url = typeof target === 'string' && URL.parse(target);
+  if (!url || proxyTarget(url) !== target)
     throw new Error('Invalid proxy lookup');
   // Separate from the embedded browser's user-selected proxy and cookies.
   const isolated = session.fromPartition('application-proxy');
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      isolated.resolveProxy(origin + '/'),
+      isolated.resolveProxy(target),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('System proxy lookup timed out')), 10000);
       }),
@@ -116,8 +116,8 @@ export async function loadProxySettings(workspace: string) {
         const respond = (route?: string) => {
           if (child.connected) child.send({ proxyRoute: message.proxyLookup, route } satisfies ProxyRoute, () => {});
         };
-        if (system && message.origin !== null) void systemRoute(message.origin).then(respond, () => respond());
-        else if (credential && message.origin === null) {
+        if (system && message.target !== null) void systemRoute(message.target).then(respond, () => respond());
+        else if (credential && message.target === null) {
           child.off('message', lookup);
           respond(credential);
         } else respond();

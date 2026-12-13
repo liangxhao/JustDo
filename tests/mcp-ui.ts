@@ -41,6 +41,9 @@ addEventListener('message', ({ data, source }) => {
     post({ method: 'ui/notifications/initialized' });
   } else if (data.method === 'ui/notifications/tool-input') {
     call.disabled = false;
+    if (data.params?.arguments?.word) document.querySelector('#word').value = data.params.arguments.word;
+  } else if (data.method === 'ui/notifications/tool-result') {
+    result.textContent = data.params.content[0].text;
   } else if (data.id === id) {
     result.textContent = data.error ? '已拒绝' : data.result.content[0].text;
   }
@@ -145,4 +148,20 @@ export async function verifyMcpUi({ run, click, check, capture, assets }: Harnes
   await click('#back-to-app');
   await check('MCP app actions restored', "q('#open-mcp-ui')");
   await waitFor('MCP view destroyed', () => reopenedPage.isDestroyed() && !views().includes(reopened));
+}
+
+export async function verifyMcpMessage({ click, check }: Pick<Harness, 'click' | 'check'>) {
+  const views = () => BrowserWindow.getAllWindows().flatMap(win => win.contentView.children);
+  const existing = new Set(views());
+  await check('MCP message viewer', "q('[data-mcp-result]')?.checkVisibility()");
+  await click('[data-mcp-result]');
+  await check('message app opened', "q('#mcp-ui-viewport[data-status=ready]')?.checkVisibility()");
+  const view = views().find((v): v is WebContentsView => !existing.has(v) && v instanceof WebContentsView);
+  assert.ok(view);
+  await waitFor('message application input and result', async () => {
+    const frame = view.webContents.mainFrame.frames[0];
+    return !!frame && await frame.executeJavaScript(
+      "document.querySelector('#word')?.value === 'sample' && document.querySelector('#result')?.textContent === 'echo-sample'") === true;
+  });
+  await click('#panel-close');
 }

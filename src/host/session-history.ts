@@ -43,19 +43,19 @@ export async function searchSessions(entries: Entry[], query: string, read: (id:
   if (!key) return matches;
   for (const { id, title } of entries) {
     if (!current()) return [];
-    if (snippet(title, key) !== undefined) {
-      matches.push({ id, snippet: '' });
-      continue;
-    }
+    const titleMatch = snippet(title, key) !== undefined;
+    let hit: SessionMatch | undefined;
     const messages = await read(id);
     for (const row of messages) {
       const fields = [row.text, row.toolName, row.args, ...(row.attachments?.map(file => file.name) ?? [])];
       const match = fields.map(field => field && snippet(field, key)).find(Boolean);
       if (match) {
-        matches.push({ id, snippet: match });
+        hit = { id, snippet: match, messageId: row.id };
         break;
       }
     }
+    if (hit) matches.push(hit);
+    else if (titleMatch) matches.push({ id, snippet: '' });
   }
   return matches;
 }

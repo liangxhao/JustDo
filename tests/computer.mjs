@@ -108,8 +108,8 @@ test('a device ticket requires the matching run and approval, expires on stop an
   const manager = deviceJobs({ cancel() {} }, {
     async prepare() { return { id: 'ticket', path: target.label, content: JSON.stringify(screenshot) }; },
     async execute(id) { calls.push(id); return { text: 'Approved', image }; },
-    reset() {},
-  });
+    reset() {}, cancel() {},
+  }, { reset() {} });
   const owner = { runId: 'current', sessionId: 'one', kind: 'computer' };
   const session = { ...owner, status: 'running' };
   const prepare = async (edits = {}) => {

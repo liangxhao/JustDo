@@ -62,6 +62,11 @@ export interface ModelInput {
 export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string } | import('./assistants.js').AssistantChange;
 
 export const MAX_ATTACHMENTS = 4;
+export const ATTACHMENT_IMAGE_BYTES = 4 * 1024 * 1024;
+export const ATTACHMENT_TEXT_BYTES = 64 * 1024;
+export interface AttachmentInput { name: string; bytes: ArrayBuffer }
+export const SendReceipt = { Accepted: 'accepted', InvalidAttachments: 'invalid-attachments' } as const;
+export type SendReceipt = typeof SendReceipt[keyof typeof SendReceipt];
 export type Attachment = { name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp' };
 export type Upload = Attachment & { data: string };
 export type SelectedAttachment = Upload & { token: string };
@@ -76,7 +81,7 @@ export interface SessionView {
   runId?: string;
   sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
   question?: QuestionBatch;
-  approval?: { id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | 'browser' | 'computer'; before?: string };
+  approval?: { id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | DeviceJob['kind']; before?: string };
   extensionErrors?: string[];
   failure?: 'connection' | 'auth' | 'model' | 'limit' | 'unknown';
   messages: Array<{
@@ -92,20 +97,29 @@ export interface SessionView {
     args?: string;
     isError?: boolean;
     diagramXml?: string;
+    mcpView?: { key: string; seq: number };
   }>;
   outcome?: 'completed' | 'aborted' | 'error' | 'blocked';
+  settledRunId?: string;
 }
 
 export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
   { type: 'delete' | 'restore' | 'duplicate' };
-export type SessionMatch = { id: string; snippet: string };
+export type SessionMatch = { id: string; snippet: string; messageId?: string };
 
 export interface AppPermission { id: string; server: string; name: string; content: string }
 
 export interface PanelApp {
   id: string;
   name: string;
-  tools: { name: string; label: string; description: string; ui?: boolean }[];
+  tools: { name: string; label: string; description: string; ui?: boolean; viewKey?: string }[];
+}
+
+export interface McpOAuthConfig {
+  issuer: string;
+  clientId: string;
+  scopes?: string;
+  port?: number;
 }
 
 export interface ExtensionInfo {
@@ -114,27 +128,36 @@ export interface ExtensionInfo {
   kind: 'plugin' | 'skill' | 'mcp';
   enabled: boolean;
   description: string;
+  directory?: boolean;
+  stdio?: { command: string; args: string[]; cwd?: string };
+  auth?: string;
+  oauth?: McpOAuthConfig;
+  authorized?: boolean;
+  revocable?: boolean;
 }
 
 export type ExtensionChange =
-  | { type: 'import'; kind: 'plugin' | 'skill'; id?: string }
-  | { type: 'connect'; name: string; url: string; id?: string }
+  | { type: 'import'; kind: 'plugin' | 'skill'; id?: string; directory?: boolean }
+  | { type: 'connect'; name: string; url: string; id?: string; stdio?: ExtensionInfo['stdio']; auth?: string; secret?: string; oauth?: McpOAuthConfig }
+  | { type: 'cancelAuthorization' }
+  | { type: 'revoke'; id: string }
+  | { type: 'reconnect'; id: string }
   | { type: 'toggle' | 'remove'; id: string };
 
-export type DeviceJob = { deviceJob: string; kind: 'computer' | 'browser'; runId: string; sessionId: string } &
+export type DeviceJob = { deviceJob: string; kind: 'computer' | 'browser' | 'drawio'; runId: string; sessionId: string } &
   ({ step: 'prepare'; input: unknown } | { step: 'execute' | 'cancel'; ticket: string });
 export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: { text: string; image?: string };
   proposal?: { id: string; path: string; content: string } };
 
 export type Command =
   | DeviceAnswer
-  | { type: 'appView'; sessionId: string; appId: string; tool: string }
+  | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en' }
   | { type: 'read' }
-  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[] }
+  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
   | { type: 'preview'; sessionId: string; messageId: string; index: number }
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
@@ -144,6 +167,7 @@ export type Command =
   | { type: 'close' };
 
 export interface Reply {
+  attachmentRejected?: true;
   appResult?: unknown;
   preview?: Upload;
   matches?: SessionMatch[];
@@ -189,6 +213,7 @@ export const Channel = {
   Answer: 'harness:answer',
   ModelInfo: 'harness:model-info',
   Attach: 'harness:attach',
+  ImportAttachments: 'harness:import-attachments',
   Detach: 'harness:detach',
   Preview: 'harness:preview',
   Configure: 'harness:configure',

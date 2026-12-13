@@ -7,7 +7,7 @@ import { i18nService } from './i18n';
 import { Rail } from './rail';
 import { defaultShortcuts, keyBinding } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
-import type { ChatGroup, SessionAction } from '../protocol.js';
+import type { ChatGroup, SessionAction, SessionMatch } from '../protocol.js';
 import './sidebar.css';
 
 const labels = {
@@ -53,7 +53,7 @@ interface SidebarProps {
   onPlugins(show: boolean): void;
   onSettings(): void;
   onNew(): void;
-  onSelect(id: string): void;
+  onSelect(id: string, hit?: { messageId: string; query: string }): void;
 }
 
 function dayIndex(timestamp: number) {
@@ -83,7 +83,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [selection, setSelection] = useState<string[]>();
   const [byFolder, setByFolder] = useState(() => localStorage.getItem('sidebar.groupBy') === 'workspace');
-  const [hits, setHits] = useState<Array<{id: string; snippet: string}>>();
+  const [hits, setHits] = useState<SessionMatch[]>();
   const chosen = sessions.find(row => row.id === target);
   const submit = (action: SessionAction) => {
     if (!chosen || locked) return;
@@ -257,6 +257,10 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
   const index = groups.findIndex(group => group.id === editing?.id);
   const titles = new Map(finding ? sessions.map(row => [row.id, row.title]) : []);
   const results = !finding ? [] : term ? hits : sessions.map(row => ({ id: row.id, snippet: '' }));
+  function openResult(hit: SessionMatch) {
+    closeSearch();
+    onSelect(hit.id, hit.messageId ? { messageId: hit.messageId, query: term } : undefined);
+  }
   return <>
     <Rail {...rail} visible={visible} plugins={plugins} onHome={() => {
       setCollapsed(!plugins && !collapsed);
@@ -317,7 +321,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
       <dialog className="model-settings find-chats" ref={search} onCancel={closeSearch}>
         <form onSubmit={event => {
           event.preventDefault();
-          if (results?.length && !locked) { closeSearch(); onSelect(results[0].id); }
+          if (results?.length && !locked) openResult(results[0]);
         }}>
           <label className="search"><MagnifyingGlassIcon />
             <input id="session-search" type="search" value={query} placeholder={t.search} aria-label={t.search}
@@ -330,7 +334,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, plugins, 
         </form>
         {!results ? <p>{t.searching}</p> : !results.length ? <p>{t.empty}</p> : results.map(hit =>
           <button type="button" className="search-hit" key={hit.id} disabled={locked}
-            onClick={() => { closeSearch(); onSelect(hit.id); }}>
+            onClick={() => openResult(hit)}>
             {titles.get(hit.id) || t.newChat}<small>{hit.snippet}</small>
           </button>)}
       </dialog>

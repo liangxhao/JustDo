@@ -1,8 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-import { Channel } from '../../protocol.js';
+import { Channel, SendReceipt } from '../../protocol.js';
 import { ProxyChannel } from '../../proxy.js';
 import { browser } from './browser.js';
+import { watch, commit } from './drawio.js';
 import { files } from './files.js';
 import { terminal } from './terminal.js';
 import { mcpUi } from './mcp-ui.js';
@@ -55,6 +56,7 @@ const api: Window['harness'] = {
     if (!await ipcRenderer.invoke(Channel.Answer, { runId, questionId, answers })) throw new Error('Answer rejected');
   },
   drawio: {
+    watch, commit,
     url: () => ipcRenderer.invoke(Channel.DrawURL),
     open: () => ipcRenderer.invoke(Channel.DrawOpen),
     save: input => ipcRenderer.invoke(Channel.DrawSave, input),
@@ -66,10 +68,13 @@ const api: Window['harness'] = {
     return () => { ipcRenderer.removeListener(Channel.Update, update); };
   },
   attach: sessionId => ipcRenderer.invoke(Channel.Attach, sessionId),
+  importAttachments: (sessionId, files) => ipcRenderer.invoke(Channel.ImportAttachments, sessionId, files),
   detach: token => ipcRenderer.invoke(Channel.Detach, token),
   preview: (sessionId, messageId, index) => ipcRenderer.invoke(Channel.Preview, { sessionId, messageId, index }),
-  send: async (text, sessionId, tokens = []) => {
-    if (!await ipcRenderer.invoke(Channel.Send, { text, tokens }, sessionId)) throw new Error('Invalid message or attachments');
+  send: async (text, sessionId, tokens = [], afterRunId) => {
+    const receipt: unknown = await ipcRenderer.invoke(Channel.Send, { text, tokens, afterRunId }, sessionId);
+    if (receipt === SendReceipt.Accepted || receipt === SendReceipt.InvalidAttachments) return receipt;
+    throw new Error('Invalid message or attachments');
   },
   stop: (runId) => ipcRenderer.invoke(Channel.Stop, runId),
   newSession: (sessionId) => ipcRenderer.invoke(Channel.New, null, sessionId),

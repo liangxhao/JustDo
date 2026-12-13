@@ -46,7 +46,8 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
     sent = body.model === 'local-vision' && req.headers.authorization === 'Bearer ' + key &&
       JSON.stringify(body.messages[0]).includes('settings-verification') &&
       Array.isArray(parts) && parts.some(part => part.text?.includes(text)) &&
-      parts.some(part => part.image_url?.url?.startsWith('data:image/')) &&
+      parts.some(part => part.text?.includes('拖放的文本附件')) &&
+      parts.filter(part => part.image_url?.url?.startsWith('data:image/')).length === 2 &&
       !JSON.stringify(parts).includes('discarded-content') && !JSON.stringify(parts).includes(directory);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end('data: ' + JSON.stringify({
@@ -121,6 +122,21 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
     await click('.attachment-preview button');
     await click('[data-remove="2"]');
     await check('remove file', "!q('[data-remove=\"2\"]') && q('#send button:enabled')");
+    await assert.rejects(run("window.harness.importAttachments((await window.harness.state()).sessionId, [{name:'../fake.png',bytes:new ArrayBuffer(16)}])"));
+    await run(`(() => {
+      const files = new DataTransfer();
+      files.items.add(new File(['拖放的文本附件'], 'drop.txt', {type:'text/plain'}));
+      q('#prompt').dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, dataTransfer:files }));
+    })()`);
+    await check('dropped attachment', "q('[data-attachments=draft]')?.textContent.includes('drop.txt')");
+    const clipboardImage = readFileSync(resolve(files, '2-image.png')).toString('base64');
+    await run(`(() => {
+      const data = Uint8Array.from(atob(${JSON.stringify(clipboardImage)}), char => char.charCodeAt(0));
+      const files = new DataTransfer();
+      files.items.add(new File([data], 'clipboard.png', {type:'image/png'}));
+      q('#prompt').dispatchEvent(new ClipboardEvent('paste', { bubbles:true, cancelable:true, clipboardData:files }));
+    })()`);
+    await check('clipboard image attached', "q('[data-attachments=draft]')?.textContent.includes('clipboard.png') && q('#send button:enabled')");
     await click('#send button');
     await check('attachment completion', "q('#prompt:enabled') && chat('[data-attachments=history]') && " +
       "!q('[data-attachments=draft]') && (await window.harness.state()).outcome === 'completed'");

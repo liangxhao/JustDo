@@ -29,7 +29,7 @@ interface Props {
   active: boolean;
 }
 
-function Resource({ target: { sessionId, appId, tool }, active }: Props) {
+function Resource({ target: { sessionId, appId, tool, seq }, active }: Props) {
   const t = labels[i18nService.getLanguage()];
   const ref = useRef<HTMLDivElement>(null);
   const permission = useRef<HTMLDialogElement>(null);
@@ -43,7 +43,7 @@ function Resource({ target: { sessionId, appId, tool }, active }: Props) {
     const remove = api.failed(key => { if (key === id) fail(); });
     setStatus('loading');
     setState(null);
-    void api.open(id, { sessionId, appId, tool }).then(result => {
+    void api.open(id, { sessionId, appId, tool, seq }).then(result => {
       if (!current) return;
       setState(result);
       setStatus(result ? 'ready' : 'failed');
@@ -53,7 +53,7 @@ function Resource({ target: { sessionId, appId, tool }, active }: Props) {
       remove();
       void api.close(id);
     };
-  }, [api, id, sessionId, appId, tool]);
+  }, [api, id, sessionId, appId, tool, seq]);
 
   // A native child view is above the entire renderer. Hide it for modal
   // overlays, inactive tabs and collapsed panels without reloading the app.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { linkSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { shell } from 'electron';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -27,10 +28,51 @@ export async function verifyFiles({ run, click, check, capture, directory }: Har
     assert.equal(await run("window.harness.files.preview((await window.harness.modelInfo()).workspace, '" + path + "')"), null);
   }
   assert.equal(await run("window.harness.files.list('other', '')"), null);
+  await click('#file-edit');
+  await check('edit file', "q('#file-action[open] #file-editor')");
+  await run("input('#file-editor', '旧草稿')");
   writeFileSync(sample, '外部修改');
+  await click('#file-commit');
+  await check('stale save retains draft', "q('#file-action [role=alert]') && q('#file-editor')?.value === '旧草稿'");
+  assert.equal(readFileSync(sample, 'utf8'), '外部修改');
+  await run("input('#file-editor', '<b>仅文本预览</b>')");
+  await click('#file-cancel');
   await click('#files-refresh');
   await check('refresh open preview', "q('#file-text')?.textContent === '外部修改'");
   await capture('desktop-files.png');
+  await click('#file-edit');
+  await run("input('#file-editor', '手动保存')");
+  await click('#file-commit');
+  await check('save edited file', "!q('#file-action') && q('#file-text')?.textContent === '手动保存'");
+  assert.equal(readFileSync(sample, 'utf8'), '手动保存');
+  const taken = resolve(folder, '资料', '已存在.txt');
+  writeFileSync(taken, '保留');
+  await click('#file-rename');
+  await run("input('#file-name', '已存在.txt')");
+  await click('#file-commit');
+  await check('reject existing filename', "q('#file-action [role=alert]')");
+  assert.equal(readFileSync(taken, 'utf8'), '保留');
+  unlinkSync(taken);
+  await run("input('#file-name', '改名.html')");
+  await click('#file-commit');
+  await check('renamed preview', "!q('#file-action') && q('#file-text')?.textContent === '手动保存' && q('[data-file=\"资料/改名.html\"]')");
+  const recycled = resolve(directory, 'recycled.html');
+  const trash = shell.trashItem;
+  try {
+    // Exercise the confirmation and path checks without modifying the user's recycling bin.
+    shell.trashItem = async path => {
+      assert.equal(path, resolve(folder, '资料', '改名.html'));
+      renameSync(path, recycled);
+    };
+    await click('#file-trash');
+    await check('trash confirmation', "q('#file-action[open][data-action=trash]')");
+    await click('#file-commit');
+    await check('trash refresh', "!q('#file-action') && !q('[data-file=\"资料/改名.html\"]')");
+    assert.equal(readFileSync(recycled, 'utf8'), '手动保存');
+    renameSync(recycled, sample);
+  } finally {
+    shell.trashItem = trash;
+  }
   await click('#panel-close');
   await check('return to launcher', "q('#tool-review')");
   await click('#tool-review');

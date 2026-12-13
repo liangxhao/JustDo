@@ -6,6 +6,7 @@ import { Phase, type SessionView } from '../protocol.js';
 import { diagramXml } from '../../plugins/drawio/tool.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from './model.js';
 import { userContent } from './attachments.js';
+import { viewKey } from './mcp-history.js';
 
 type Row = SessionView['messages'][number];
 type Step = { turn: number; step: number };
@@ -261,7 +262,9 @@ export class MessageProjection {
       if (call && !event.sourceEventSeqs?.includes(call.seq)) return false;
       if (!call && error?.code !== 'TOOL_NOT_STARTED') return false;
       const text = message.content.map(block => block.type === 'text' ? block.text : '').join('');
+      const view = call && !message.isError ? viewKey(event.data.meta) : undefined;
       this.rows[index] = {
+        mcpView: view ? { key: view, seq: event.seq } : undefined,
         ...this.rows[index], phase: resultPhase(event.data), argumentChars: undefined,
         text: message.isError ? error?.code ?? '' : text, isError: message.isError,
         diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),

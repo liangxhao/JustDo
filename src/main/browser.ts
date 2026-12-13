@@ -6,7 +6,11 @@ import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
 import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, webAddress } from '../browser.js';
 import type { ProxyConfig } from '../proxy.js';
+import type { SelectedAttachment } from '../protocol.js';
 import { browserTools } from './browser-tools.js';
+import { browserPopup } from './browser-popup.js';
+import { browserDownloads } from './browser-downloads.js';
+import { browserDemonstration } from './browser-demonstration.js';
 import { withJsonFile } from './replace-file.js';
 
 type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
@@ -21,7 +25,7 @@ export async function applyBrowserProxy(value: ProxyConfig) {
   // A changed account or an unauthenticated route must never reuse an earlier challenge.
   await isolated.clearAuthCache();
   await isolated.setProxy(value.mode === 'manual' ? {
-    mode: 'fixed_servers', proxyRules: value.url, proxyBypassRules: value.bypass,
+    mode: 'fixed_servers', proxyRules: value.url, proxyBypassRules: ['<local>', value.bypass].filter(Boolean).join(','),
   } : { mode: value.mode });
   // Chromium otherwise reuses sockets opened through the previous route.
   await isolated.closeAllConnections();
@@ -78,37 +82,80 @@ interface Tab {
   url: string;
   title: string;
   view?: WebContentsView;
+  popup?: ReturnType<typeof browserPopup>;
   error?: BrowserState['error'];
 }
 
-export function connectBrowser(win: BrowserWindow, listen: Listen, testing: boolean, language: () => string, tabLimit: () => number) {
+type AdmitPictures = (session: string, collect: () => { name: string; bytes: ArrayBuffer }[] | undefined) =>
+  Promise<SelectedAttachment[] | undefined>;
+
+export function connectBrowser(win: BrowserWindow, listen: Listen, testing: boolean, language: () => string, tabLimit: () => number,
+  admitPictures: AdmitPictures) {
   const file = resolve(app.getPath('userData'), 'browser-visits.json');
   const isolated = session.fromPartition(partition);
   isolated.setPermissionRequestHandler((_sender, _permission, respond) => respond(false));
   isolated.setPermissionCheckHandler(() => false);
   isolated.setDevicePermissionHandler(() => false);
-  isolated.on('will-download', event => event.preventDefault());
-  isolated.webRequest.onBeforeRequest((details, next) => {
-    const frame = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
-    next({ cancel: frame && !webAddress(details.url) });
-  });
 
   let recent = readVisits(file);
   const tabs = new Map<string, Tab>();
   let active: Tab | undefined;
   let bounds: BrowserBounds | undefined;
   let capacity = false;
+  const downloadIntents = new WeakMap<Electron.WebContents, { until: number; target?: string }>();
+  const grantDownload = (page: Electron.WebContents, target?: string) => {
+    downloadIntents.set(page, { until: performance.now() + (target ? 15000 : 3500), target });
+  };
+  function visiblePage() {
+    const view = active?.view;
+    if (!view?.getVisible() || win.isDestroyed() || win.isMinimized() || (!testing && !win.isVisible())) return;
+    if (!view.webContents.isDestroyed()) return view.webContents;
+  }
+  let sessionId = '';
+  const demonstration = browserDemonstration({
+    win, requests: isolated.webRequest, current: () => (testing || win.isFocused()) ? visiblePage() : undefined,
+    address: url => visit(url, '', false)?.url, publish, zh: () => language() === 'zh',
+  });
+  isolated.webRequest.onBeforeRequest((details, next) => {
+    const frame = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+    if (!frame) demonstration.begin(details);
+    next({ cancel: frame && !webAddress(details.url) });
+  });
   const tools = browserTools({
+    onExecute: page => downloadIntents.delete(page),
     testing, get zh() { return language() === 'zh'; },
     navigate: address => !!active && navigate(active, address),
     address: value => visit(value, '', false)?.url,
     current() {
-      const view = active?.view;
-      if (!active || !view || !bounds || active.error || win.isDestroyed() || win.isMinimized() || (!testing && !win.isVisible()) ||
-          !view.getVisible()) return;
-      const page = view.webContents;
-      if (!page.isDestroyed() && !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
+      const page = visiblePage();
+      if (page && active && bounds && !active.error && !demonstration.isRecording() &&
+          !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
     },
+  });
+  const downloads = browserDownloads(isolated, (page, initialURL) => {
+    const view = active?.view;
+    const intent = downloadIntents.get(page);
+    downloadIntents.delete(page);
+    return !!intent && intent.until > performance.now() && view?.webContents === page &&
+      (intent.target ? webAddress(initialURL) === intent.target : view.getVisible()) &&
+      !win.isDestroyed() && !win.isMinimized() && (testing || win.isFocused()) && !tools.automating();
+  }, publish, testing ? app.getPath('userData') : undefined);
+  listen(BrowserChannel.Download, (id, action) => downloads.act(id, action));
+  listen(BrowserChannel.Demonstration, (id, action) => {
+    if (!active || id !== active.id || tools.automating()) return false;
+    if (action === 'capture') return demonstration.capture();
+    if (!demonstration.act(action)) return false;
+    if (demonstration.isRecording()) tools.invalidate();
+    return true;
+  });
+  listen(BrowserChannel.Picture, (id, step) => active?.id === id && active ? demonstration.preview(step) : undefined);
+  listen(BrowserChannel.Pictures, async (id, input) => {
+    const source = input as { sessionId?: string; steps?: unknown };
+    if (!active || id !== active.id || !sessionId || source?.sessionId !== sessionId) return;
+    try {
+      return await admitPictures(sessionId, () => active?.id === id && sessionId === source.sessionId
+        ? demonstration.collect(source.steps) : undefined);
+    } catch { return; }
   });
 
   function snapshot(): BrowserState {
@@ -116,7 +163,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     const history = page?.navigationHistory;
     return {
       tabs: [...tabs.values()].map(({ id, url, title }) => ({ id, url, title })),
-      activeId: active?.id, capacity, recent,
+      activeId: active?.id, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
       url: active?.url ?? '', title: active?.title ?? '', error: active?.error,
       loading: !!page?.isLoadingMainFrame(),
       canBack: !!history?.canGoBack(), canForward: !!history?.canGoForward(),
@@ -161,8 +208,15 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
         visible = true;
       }
     }
-    if (!visible && view.getVisible()) tools.invalidate();
+    if (!visible && view.getVisible()) {
+      tools.invalidate();
+      demonstration.invalidate();
+      downloadIntents.delete(view.webContents);
+      active?.popup?.close();
+    }
+    const revealed = visible && !view.getVisible();
     view.setVisible(visible);
+    if (revealed && !view.webContents.isLoadingMainFrame()) demonstration.page(view.webContents);
     view.webContents.setAudioMuted(!visible);
     if (!visible && view.webContents.isFocused()) win.webContents.focus();
   }
@@ -177,6 +231,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     active = tab;
   }
   function release(tab: Tab) {
+    tab.popup?.close();
+    tab.popup = undefined;
     const view = tab.view;
     tab.view = undefined;
     if (!view) return;
@@ -184,6 +240,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
   }
   function dispose() {
+    demonstration.clear();
     select(undefined);
     for (const tab of tabs.values()) release(tab);
     tabs.clear();
@@ -198,21 +255,38 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     current.setVisible(false);
     win.contentView.addChildView(current);
     const page = current.webContents;
-    page.setAudioMuted(true);
-    let answered: symbol | undefined;
-    page.on('login', (event, _details, info, respond) => {
-      event.preventDefault();
-      const auth = proxyLogin;
-      if (tab.view !== current || page.isDestroyed() || page.session !== isolated ||
-          !info.isProxy || info.scheme.toLowerCase() !== 'basic' || !auth || answered === auth.id ||
-          info.host.toLowerCase().replace(/^\[|\]$/g, '') !== auth.host || info.port !== auth.port) {
-        respond();
-        return;
-      }
-      // Chromium caches accepted credentials. A repeated challenge must not loop.
-      answered = auth.id;
-      respond(auth.username, auth.password);
+    function userInput() {
+      if (visiblePage() === page && (testing || (win.isFocused() && page.isFocused())) && !tools.automating())
+        grantDownload(page);
+    }
+    page.on('before-mouse-event', (_event, input) => {
+      if (input.type === 'mouseDown' && input.button === 'left') userInput();
     });
+    page.on('before-input-event', (_event, input) => {
+      if (input.type === 'keyDown' && !input.isAutoRepeat && (input.key === 'Enter' || input.key === ' ')) userInput();
+    });
+    demonstration.bind(page);
+    page.setAudioMuted(true);
+    function authenticate(contents: Electron.WebContents) {
+      let answered: symbol | undefined;
+      contents.on('login', (event, _details, info, respond) => {
+        event.preventDefault();
+        const auth = proxyLogin;
+        if (tab.view !== current || contents.isDestroyed() || contents.session !== isolated ||
+            !info.isProxy || info.scheme.toLowerCase() !== 'basic' || !auth || answered === auth.id ||
+            info.host.toLowerCase().replace(/^\[|\]$/g, '') !== auth.host || info.port !== auth.port) {
+          respond();
+          return;
+        }
+        // Chromium caches accepted credentials. A repeated challenge must not loop.
+        answered = auth.id;
+        respond(auth.username, auth.password);
+      });
+    }
+    authenticate(page);
+    const allowed = () => tab === active && tab.view === current && current.getVisible() &&
+      !win.isDestroyed() && !win.isMinimized() && (testing || win.isVisible());
+    const popup = tab.popup = browserPopup(win, page, allowed, tools.automating, authenticate);
     page.on('destroyed', () => {
       if (tab.view !== current) return;
       if (tab === active) tools.invalidate();
@@ -222,9 +296,9 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       publish();
     });
     page.setWindowOpenHandler(details => {
+      const response = popup.handle(details);
+      if (response) return response;
       const address = webAddress(details.url);
-      const allowed = () => tab === active && tab.view === current && current.getVisible() &&
-        !win.isDestroyed() && !win.isMinimized() && (testing || win.isVisible());
       if (address && !details.postBody && allowed()) {
         queueMicrotask(() => { if (allowed()) open(address, details.disposition === 'background-tab'); });
       }
@@ -235,7 +309,10 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     page.on('will-prevent-unload', event => event.preventDefault());
     page.on('did-start-navigation', event => {
       if (tab.view !== current || !event.isMainFrame) return;
-      if (tab === active) tools.invalidate();
+      if (tab === active) {
+        tools.invalidate();
+        demonstration.invalidate();
+      }
       const address = webAddress(event.url);
       if (!address) return;
       tab.url = address;
@@ -251,6 +328,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       tab.url = address;
       tab.title = page.getTitle();
       remember(tab);
+      demonstration.page(page);
       publish();
     }
     page.on('did-finish-load', committed);
@@ -278,7 +356,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     });
     return current;
   }
-  function navigate(tab: Tab, value: unknown) {
+  function navigate(tab: Tab, value: unknown, fromAddressBar = false) {
     const address = webAddress(value);
     if (!address) return false;
     if (tab === active) tools.invalidate();
@@ -286,11 +364,12 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     tab.url = address;
     tab.error = undefined;
     if (tab === active) position();
+    if (fromAddressBar) grantDownload(view.webContents, address);
     // did-fail-load reports failures. A superseding navigation also rejects this promise.
     void view.webContents.loadURL(address).catch(() => {});
     return true;
   }
-  function open(value: unknown, background = false) {
+  function open(value: unknown, background = false, fromAddressBar = false) {
     const url = webAddress(value);
     if (!url || win.isDestroyed()) return false;
     if (tabs.size >= tabLimit()) {
@@ -301,14 +380,14 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     const tab: Tab = { id: randomUUID(), url, title: '' };
     tabs.set(tab.id, tab);
     if (!background) select(tab);
-    navigate(tab, url);
+    navigate(tab, url, fromAddressBar);
     publish();
     return true;
   }
 
   listen(BrowserChannel.State, snapshot);
-  listen(BrowserChannel.Open, url => open(url));
-  listen(BrowserChannel.Navigate, (url, id) => !!active && active.id === id && navigate(active, url));
+  listen(BrowserChannel.Open, url => open(url, false, true));
+  listen(BrowserChannel.Navigate, (url, id) => !!active && active.id === id && navigate(active, url, true));
   listen(BrowserChannel.Layout, (id, value) => {
     if (!active || id !== active.id) return;
     bounds = viewport(value);
@@ -334,6 +413,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       tabs.delete(tab.id);
       release(tab);
       capacity = false;
+      if (!tabs.size && demonstration.isRecording()) demonstration.act('stop');
       publish();
       return;
     }
@@ -361,11 +441,20 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     });
   });
   win.on('closed', dispose);
+  win.on('blur', demonstration.invalidate);
+  win.on('hide', demonstration.invalidate);
+  win.on('minimize', demonstration.invalidate);
   win.on('hide', tools.invalidate);
   win.on('minimize', tools.invalidate);
   win.webContents.on('render-process-gone', dispose);
   win.webContents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument) dispose();
   });
-  return { prepare: tools.prepare, execute: tools.execute, cancel: tools.cancel };
+  function sync(id: string) {
+    if (sessionId === id) return;
+    sessionId = id;
+    demonstration.clear();
+    publish();
+  }
+  return { prepare: tools.prepare, execute: tools.execute, cancel: tools.cancel, sync };
 }

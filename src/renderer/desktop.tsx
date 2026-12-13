@@ -8,10 +8,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import logo from '../../resources/icons/logo.png';
 import type { Diagram } from '../drawio/contracts.js';
-import { type ModelInfo, type SelectedAttachment, Status } from '../protocol.js';
+import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, type SelectedAttachment, SendReceipt, Status } from '../protocol.js';
 import { AttachButton, attachmentError, AttachmentList } from './attachments';
 import { Catalog } from './catalog';
 import { Conversation } from './conversation';
+import { FileScope } from './chat/file-links';
 import { Dictation } from './speech';
 import { DrawioCanvas } from './drawio';
 import { ComposerColumn, NewPanelIcon, ProjectPicker } from './home';
@@ -28,6 +29,7 @@ import { AppPermissionDialog } from './app-permission';
 
 const labels = {
   zh: {
+    queue: '排到下一轮', queued: '回答完成后发送', unqueue: '撤回到草稿', held: '本轮未正常完成，排队消息已退回原对话草稿。',
     newChat: '新对话', workspace: '工作区', plugins: '插件', settings: '设置', configure: '设置模型',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
@@ -44,6 +46,7 @@ const labels = {
     },
   },
   en: {
+    queue: 'Queue next', queued: 'Send after reply', unqueue: 'Return to draft', held: 'The reply did not finish. The queued message is back in its original draft.',
     newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins', settings: 'Settings', configure: 'Set up model',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
@@ -78,20 +81,81 @@ export function Desktop() {
   const [settings, showSettings] = useState<false | 'general' | 'model' | 'computer'>(false);
   const [plugins, showPlugins] = useState(false);
   const [workspace, showWorkspace] = useState(false);
+  const [fileRequest, openFile] = useState<{ sessionId: string; path: string }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
   const [waiting, setWaiting] = useState(false);
   const [browserOwner, keepBrowser] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [queued, setQueued] = useState<{ sessionId: string; runId: string; text: string; files: SelectedAttachment[] }>();
+  const consumed = useRef<typeof queued>();
   const [fileDrafts, setFileDrafts] = useState<Record<string, SelectedAttachment[]>>({});
   const [greeting] = useState(greetingIndex);
+  const [jump, locate] = useState<{ sessionId: string; messageId: string; query: string }>();
   const prompt = useRef<HTMLTextAreaElement>(null);
   const dirty = useRef(false);
   const sequence = useRef(0);
   const pending = useRef(false);
   const configured = !!model?.model;
   const ready = configured && state?.status === Status.Ready && !waiting;
+
+  const perform = useCallback(async (action: () => Promise<void>, failure = t.failed) => {
+    if (pending.current) return;
+    pending.current = true;
+    setNotice('');
+    setWaiting(true);
+    try {
+      await action();
+    } catch {
+      setNotice(failure);
+    } finally {
+      pending.current = false;
+      setWaiting(false);
+    }
+  }, [t.failed]);
+
+  const restoreDraft = useCallback((message: NonNullable<typeof queued>) => {
+    setDrafts(current => ({ ...current, [message.sessionId]: [message.text, current[message.sessionId]].filter(Boolean).join('\n\n') }));
+    if (message.files.length) setFileDrafts(current => ({
+      ...current, [message.sessionId]: [...message.files, ...(current[message.sessionId] ?? [])],
+    }));
+  }, []);
+  const withdraw = useCallback(() => {
+    if (!queued || consumed.current === queued) return;
+    consumed.current = queued;
+    setQueued(undefined);
+    restoreDraft(queued);
+  }, [queued, restoreDraft]);
+  useLayoutEffect(() => {
+    if (!queued) { consumed.current = undefined; return; }
+    if (consumed.current === queued || !state) return;
+    const same = state.sessionId === queued.sessionId;
+    if (same && state.status === Status.Running && state.runId === queued.runId) return;
+    if (!same || state.status !== Status.Ready || state.settledRunId !== queued.runId || state.outcome !== 'completed') {
+      withdraw();
+      setNotice(t.held);
+      return;
+    }
+    if (waiting || pending.current) return;
+    // Consume before IPC, including when the delivery receipt is lost.
+    consumed.current = queued;
+    setQueued(undefined);
+    void perform(async () => {
+      const tokens = queued.files.map(file => file.token);
+      let unused = false;
+      try {
+        if (await api.send(queued.text, queued.sessionId, tokens, queued.runId) === SendReceipt.InvalidAttachments) {
+          unused = true;
+          restoreDraft(queued);
+          setNotice(attachmentError());
+        }
+      } finally {
+        // A missing receipt cannot distinguish rejection from acceptance.
+        if (!unused) await Promise.allSettled(tokens.map(token => api.detach(token)));
+      }
+    }, t.unknown);
+  }, [queued, state, waiting, perform, t.unknown, t.held, withdraw, restoreDraft, api]);
 
   useEffect(() => {
     const unsubscribe = api.subscribe(update);
@@ -146,6 +210,9 @@ export function Desktop() {
     messages.find(row => row.role === 'user')?.text || t.newChat;
   const draft = drafts[sessionId] ?? '';
   const files = fileDrafts[sessionId] ?? [];
+  const queuedHere = queued?.sessionId === sessionId ? queued : undefined;
+  const attachmentCount = files.length + (queuedHere?.files.length ?? 0);
+  const canAttach = configured && !waiting && (ready || status === Status.Running);
   const canSubmit = ready && (!!draft.trim() || files.length > 0);
   const busy = status === Status.Running || status === Status.Stopping;
   const locked = !configured || waiting || busy || status === Status.Starting;
@@ -153,25 +220,28 @@ export function Desktop() {
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
   const diagrams = model.drawEnabled ? messages.filter(row => row.role === 'tool' && !row.isError && row.diagramXml) : [];
 
-  async function perform(action: () => Promise<void>, failure = t.failed) {
-    if (pending.current) return;
-    pending.current = true;
-    setNotice('');
-    setWaiting(true);
-    try {
-      await action();
-    } catch {
-      setNotice(failure);
-    } finally {
-      pending.current = false;
-      setWaiting(false);
-    }
+  function appendAttachments(added: SelectedAttachment[]) {
+    if (added.length) setFileDrafts(current => ({ ...current, [sessionId]: [...(current[sessionId] ?? []), ...added] }));
+  }
+
+  function importAttachments(items: FileList) {
+    if (!canAttach || pending.current) return;
+    void perform(async () => {
+      const incoming = Array.from(items);
+      if (incoming.length + attachmentCount > MAX_ATTACHMENTS ||
+          incoming.some(file => !file.size || file.size > ATTACHMENT_IMAGE_BYTES)) throw new Error('Attachment limit');
+      const bytes = await Promise.all(incoming.map(async file => ({ name: file.name, bytes: await file.arrayBuffer() })));
+      appendAttachments(await api.importAttachments(sessionId, bytes));
+    }, attachmentError());
   }
 
   function submit() {
     if (!canSubmit) return;
     void perform(async () => {
-      await api.send(draft.trim(), sessionId, files.map(file => file.token));
+      if (await api.send(draft.trim(), sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
+        setNotice(attachmentError());
+        return;
+      }
       if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
       setDrafts(current => current[sessionId] === draft ? { ...current, [sessionId]: '' } : current);
     });
@@ -190,6 +260,7 @@ export function Desktop() {
   }
   function changeSession(action: () => Promise<void>) {
     if (pending.current || !canLeave()) return;
+    locate(undefined);
     closeDrawing();
     void perform(action);
   }
@@ -217,12 +288,12 @@ export function Desktop() {
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy}
       folder={model.workspace} onDelete={removeChats}
       rail={{
-        state, canSchedule: ready && !settings && !plugins && !canvas && !draft && !files.length,
+        state, canSchedule: ready && !settings && !plugins && !canvas && !draft && !queued && !files.length,
         onWorkspace: () => { if (canLeave()) { closeDrawing(); showPlugins(false); showWorkspace(true); } },
         onDraw: model.drawEnabled ? () => openDrawing() : undefined,
         onRun: async (text, id) => {
           if (id !== sessionId || !ready || pending.current || settings || plugins || canvas ||
-              draft || files.length || document.querySelector('dialog[open], #cancel-dictation:not([data-phase=error])')) return false;
+              draft || queued || files.length || document.querySelector('dialog[open], #cancel-dictation:not([data-phase=error])')) return false;
           let sent = false;
           await perform(async () => { await api.send(text, id); sent = true; });
           if (!sent) throw new Error('Schedule submission unconfirmed');
@@ -242,7 +313,11 @@ export function Desktop() {
       onPlugins={visible => { if (plugins && waiting) return; showPlugins(visible); setNotice(''); }}
       onSettings={() => showSettings('general')}
       onNew={() => changeSession(() => api.newSession(sessionId))}
-      onSelect={id => { if (id !== sessionId) changeSession(() => api.select(sessionId, id)); }} />
+      onSelect={(id, hit) => {
+        const target = hit && { ...hit, sessionId: id };
+        if (id === sessionId) locate(target);
+        else changeSession(async () => { await api.select(sessionId, id); locate(target); });
+      }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
     {plugins && <Catalog model={model} state={state} waiting={waiting}
       onReturn={() => {
@@ -283,7 +358,16 @@ export function Desktop() {
             <img src={logo} alt={state.productName} />
             <h2>{t.greetings[greeting]}</h2>
             <p>{configured ? t.help : t.setup}</p>
-          </div> : <div className="messages"><Conversation key={sessionId} state={state} onQuote={appendDraft} /></div>}
+          </div> : <div className="messages" onClick={event => {
+            const path = (event.target as Element).closest<HTMLElement>('button[data-file-path]')?.dataset.filePath;
+            if (!path || !model.workspace || !canLeave()) return;
+            closeDrawing();
+            showWorkspace(true);
+            openFile({ sessionId, path });
+          }}><FileScope.Provider value={model.workspace}>
+            <Conversation key={sessionId} state={state} onQuote={appendDraft}
+              jump={jump?.sessionId === sessionId ? jump : undefined} />
+          </FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
             {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
               {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
@@ -307,26 +391,43 @@ export function Desktop() {
               {!messages.length && <ProjectPicker path={model.workspace} disabled={locked || !!canvas}
                 open={!!workspace && !canvas} toggle={() => showWorkspace(!workspace)} />}
             </div>
-            <div className="input-box">
+            <div className="input-box" onDragOver={event => {
+              if (!event.dataTransfer.types.includes('Files')) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = canAttach && attachmentCount < MAX_ATTACHMENTS ? 'copy' : 'none';
+            }} onDrop={event => {
+              if (!event.dataTransfer.files.length) return;
+              event.preventDefault();
+              importAttachments(event.dataTransfer.files);
+            }}>
+              {queuedHere && <div id="queued-input">
+                <span title={[queuedHere.text, ...queuedHere.files.map(file => file.name)].filter(Boolean).join(' · ')}>
+                  {t.queued} · {[queuedHere.text, ...queuedHere.files.map(file => file.name)].filter(Boolean).join(' · ')}
+                </span>
+                <button type="button" onClick={withdraw}>{t.unqueue}</button>
+              </div>}
               {files.length > 0 && <AttachmentList files={files} disabled={waiting}
                 remove={token => void perform(async () => {
                   await api.detach(token);
-                  setFileDrafts(current => ({ ...current, [sessionId]: files.filter(file => file.token !== token) }));
+                  setFileDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ?? []).filter(file => file.token !== token) }));
                 })} />}
-              <textarea key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1} value={draft} disabled={!ready}
-                placeholder={t.draft} aria-label={t.draft} onChange={event => {
+              <textarea key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1} value={draft} disabled={!ready && !busy}
+                placeholder={t.draft} aria-label={t.draft} onPaste={event => {
+                  if (!event.clipboardData.files.length) return;
+                  event.preventDefault();
+                  importAttachments(event.clipboardData.files);
+                }} onChange={event => {
                   const text = event.target.value;
                   setDrafts(current => ({ ...current, [sessionId]: text }));
                 }} onKeyDown={event => {
-                  if (!meetsSendShortcut(event, shortcuts) || event.defaultPrevented ||
+                  if (busy || !meetsSendShortcut(event, shortcuts) || event.defaultPrevented ||
                     event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                   event.preventDefault();
                   if (!event.repeat) submit();
                 }} />
               <div className="controls">
-                <AttachButton count={files.length} disabled={!ready} onClick={() => void perform(async () => {
-                  const added = await api.attach(sessionId);
-                  if (added.length) setFileDrafts(current => ({ ...current, [sessionId]: [...files, ...added] }));
+                <AttachButton count={attachmentCount} disabled={!canAttach} onClick={() => void perform(async () => {
+                  appendAttachments(await api.attach(sessionId));
                 }, attachmentError())} />
                 {!messages.length && model.drawEnabled && !canvas && <button id="draw-new" title={t.newDrawing}
                   aria-label={t.newDrawing} onClick={() => openDrawing()}><ShareIcon /></button>}
@@ -337,9 +438,16 @@ export function Desktop() {
                 {status === Status.Starting && <span>{t.starting}</span>}
                 {state.outcome === 'aborted' && <span>{t.stopped}</span>}
                 {status === Status.Stopping && <span>{t.stopping}</span>}
+                {status === Status.Running && runId && !queued &&
+                  <button id="queue-next" type="button" disabled={waiting || (!draft.trim() && !files.length)} onClick={() => {
+                    setQueued({ sessionId, runId, text: draft.trim(), files });
+                    setDrafts(current => ({ ...current, [sessionId]: '' }));
+                    if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
+                    prompt.current?.focus();
+                  }}>{t.queue}</button>}
                 {busy ? <span id="stop">
                   <button title={t.stop} aria-label={t.stop} disabled={!runId || waiting || status === Status.Stopping}
-                    onClick={() => runId && void perform(() => api.stop(runId))}><i /></button>
+                    onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }}><i /></button>
                 </span> : <span id="send">
                   <button title={t.send} aria-label={t.send} disabled={!canSubmit} onClick={submit}>
                     <ArrowUpIcon />
@@ -351,10 +459,13 @@ export function Desktop() {
         </div>
       </section>
       <Panel key={restarting ? browserOwner : sessionId} state={state} model={model} locked={locked}
+        fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
+        onFileOpened={() => openFile(undefined)}
         visible={!plugins && !canvas && !settings && !restarting} hidden={!workspace || !!canvas || restarting} onReveal={() => showWorkspace(true)}
         onDraw={() => openDrawing()} onPlugins={() => showPlugins(true)}
-        onDraft={value => {
-          setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
+        onDraft={(value: string, images?: SelectedAttachment[]) => {
+          if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
+          if (images) appendAttachments(images);
           requestAnimationFrame(() => prompt.current?.focus());
         }}
         onWorkspace={enabled => {
@@ -367,6 +478,7 @@ export function Desktop() {
         }} />
       {canvas && <aside className="workspace" data-testid="right-workspace" data-drawing="true" aria-label={t.workspace}>
         <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
+          sessionId={sessionId} runId={runId} active={!plugins && !settings && status === Status.Running}
           onDirtyChange={value => { dirty.current = value; }} onClose={closeDrawing} />
       </aside>}
     </main>

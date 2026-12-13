@@ -29,6 +29,7 @@ export async function operate(kind: DeviceJob['kind'], input: unknown, signal: A
   confirm: (path: string, content: string, ticket: string) => Promise<boolean>) {
   const owner = { kind, sessionId, runId };
   const { proposal } = await exchange({ ...owner, deviceJob: randomUUID(), step: 'prepare', input }, signal);
+  if (!proposal && kind === 'drawio') throw new Error('No matching active canvas or version. Ask the user to open the diagram and request a fresh read.');
   if (!proposal) throw new Error(kind === 'computer' ? 'No valid external window or approved screenshot. Stop and ask the user.' : 'No valid visible page or target. Open the browser and request a fresh snapshot.');
   const ticket = proposal.id;
   if (!await confirm(proposal.path, proposal.content, ticket) || signal.aborted) {

@@ -34,9 +34,10 @@ interface Window {
     state(): Promise<Snapshot>;
     subscribe(listener: (snapshot: Snapshot) => void): () => void;
     attach(sessionId: string): Promise<import('../protocol.js').SelectedAttachment[]>;
+    importAttachments(sessionId: string, files: import('../protocol.js').AttachmentInput[]): Promise<import('../protocol.js').SelectedAttachment[]>;
     detach(token: string): Promise<void>;
     preview(sessionId: string, messageId: string, index: number): Promise<import('../protocol.js').Upload>;
-    send(text: string, sessionId: string, tokens?: string[]): Promise<void>;
+    send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('../protocol.js').SendReceipt>;
     stop(runId: string): Promise<void>;
     newSession(sessionId: string): Promise<void>;
   };

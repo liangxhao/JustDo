@@ -3,6 +3,10 @@ import type { ExtensionInfo } from '../protocol.js';
 
 export interface Installed extends ExtensionInfo {
   source: string;
+  bundle?: string;
+  materials?: Record<string, string>;
+  encrypted?: string;
+  grant?: string;
 }
 
 export function readExtensions(filename?: string): Installed[] {

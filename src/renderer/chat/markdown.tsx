@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { FileScope, relativeFile } from './file-links';
 import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
@@ -51,9 +52,48 @@ md.use(texmath, {
 });
 // Chat is offline. Never fetch images, follow model-supplied URLs or load raw HTML.
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
-md.renderer.rules.link_open = (tokens, i) =>
-  '<span class="chat-link" title="' + md.utils.escapeHtml(tokens[i].attrGet('href') ?? '') + '">';
-md.renderer.rules.link_close = () => '</span>';
+function pathButton(path: string) {
+  const safe = md.utils.escapeHtml(path);
+  return '<button type="button" data-file-path="' + safe + '" title="' + safe + '">';
+}
+md.renderer.rules.link_open = (tokens, i, _options, env) => {
+  const url = tokens[i].attrGet('href') ?? '';
+  let path: string | undefined;
+  try { path = relativeFile(env.workspace, decodeURIComponent(url)); } catch { /* Invalid URL. */ }
+  env.link = path ? 'button' : 'span';
+  return path ? pathButton(path) : '<span class="chat-link" title="' + md.utils.escapeHtml(url) + '">';
+};
+md.renderer.rules.link_close = (_tokens, _i, _options, env) => {
+  const close = '</' + env.link + '>';
+  env.link = undefined;
+  return close;
+};
+const inlineCode = md.renderer.rules.code_inline!;
+md.renderer.rules.code_inline = (tokens, i, options, env, renderer) => {
+  const code = inlineCode(tokens, i, options, env, renderer);
+  const source = tokens[i].content;
+  const path = !env.link && /(?:[\\/]|\.[a-z0-9]{1,12}(?:[:#]\S+)?$)/i.test(source) && relativeFile(env.workspace, source);
+  return path ? pathButton(path) + code + '</button>' : code;
+};
+md.renderer.rules.text = (tokens, i, _options, env) => {
+  const text = tokens[i].content;
+  const escape = md.utils.escapeHtml;
+  if (!env.workspace || env.link || !text.includes('.')) return escape(text);
+  // Only infer standalone filenames or paths with a directory. Explicit links
+  // and inline code above also work for filenames containing spaces.
+  const trimmed = text.trim();
+  let html = '';
+  let from = 0;
+  for (const hit of text.matchAll(/[^\s"'“”‘’，。、；：！？（）()<>[\]{},;!?]+/gu)) {
+    const label = hit[0].replace(/\.$/, '');
+    if ((label !== trimmed && !/[\\/]/.test(label)) || !/\.[a-z][a-z0-9]{0,11}(?:#L\d+|:\d+(?::\d+)?)?$/i.test(label)) continue;
+    const path = relativeFile(env.workspace, label);
+    if (!path) continue;
+    html += escape(text.slice(from, hit.index)) + pathButton(path) + escape(label) + '</button>';
+    from = hit.index + label.length;
+  }
+  return html + escape(text.slice(from));
+};
 
 let chartId = 0;
 function Chart({ source }: { source: string }) {
@@ -129,8 +169,8 @@ const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
   );
 });
 
-function markdown(text: string, streaming: boolean) {
-  const env = {};
+function markdown(text: string, streaming: boolean, workspace?: string) {
+  const env = { workspace };
   const tokens = md.parse(text, env);
   const nodes: ReactNode[] = [];
   let start = 0;
@@ -155,8 +195,9 @@ function markdown(text: string, streaming: boolean) {
 }
 
 export const Markdown = memo(function Markdown({ text, streaming }: { text: string; streaming: boolean }) {
+  const workspace = useContext(FileScope);
   try {
-    return <>{markdown(text, streaming)}</>;
+    return <>{markdown(text, streaming, workspace)}</>;
   } catch {
     return <div className="chat-plain">{text}</div>;
   }

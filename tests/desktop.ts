@@ -9,8 +9,10 @@ import { type BrowserWindow, dialog } from 'electron';
 
 import { Phase, Status } from '../src/protocol.js';
 import { verifyManagement } from './management.js';
+import { diagramTools, reviseDiagram, verifyDrawing } from './drawio.js';
 import { verifyBrowser, verifyBrowserTools } from './browser.js';
 import { verifyProxy } from './proxy.js';
+import { verifyMcpOAuth } from './mcp-oauth.js';
 import { verifyPanel } from './panel.js';
 import { verifyToolSettings } from './tool-settings.js';
 import { verifyPreferences } from './preferences.js';
@@ -21,6 +23,7 @@ import { verifyWorktrees } from './worktrees.js';
 import { verifySchedules } from './schedules.js';
 import { verifyAssistants } from './assistants.js';
 import { verifyFiles } from './files.js';
+import { verifyChatNavigation } from './chat-navigation.js';
 import { verifyTerminal } from './terminal.js';
 import { verifyModels } from './models.js';
 
@@ -61,9 +64,12 @@ async function provider() {
   const preparing = pause();
   const answering = pause();
   const interleaved = pause();
+  const followup = pause();
+  const badFollowup = pause();
   let requests = 0;
   let tools: string[] = [];
   let fileCall = '';
+  let canvasCall = '';
   let fileResult = '';
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -90,6 +96,18 @@ async function provider() {
     if (tools.includes('computer') && content.includes('data:image/')) {
       fileCall = 'call_' + id;
       tool('computer', { action: 'click', x: 8, y: 7 });
+    } else if (last.role === 'user' && content.includes('修改当前采购图')) {
+      canvasCall = 'call_' + id;
+      tool('read_diagram', {});
+    } else if (last.role === 'tool' && last.tool_call_id === canvasCall) {
+      const change = reviseDiagram(last.content);
+      if (change) {
+        fileCall = 'call_' + id;
+        tool('update_diagram', change);
+      } else {
+        emit({ content: '未读取图表' });
+        emit({}, 'stop');
+      }
     } else if (last.role === 'user' && content.includes('check-role')) {
       const system = JSON.stringify(body.messages[0]);
       emit({ content: ['Editor', 'Reviewer'].filter(role => system.includes('test-role-' + role)).join('+') || 'none' });
@@ -142,6 +160,20 @@ async function provider() {
       await answering.wait;
       emit({ content: '摘要\n</think>\n\n已选择摘要' });
       emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('拒绝排队附件测试')) {
+      emit({ content: '等待附件排队' });
+      await badFollowup.wait;
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('排队测试')) {
+      emit({ content: '排队响应中' });
+      if (content.includes('中断')) return;
+      await followup.wait;
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('验证后续轮')) {
+      emit({ content: content.includes('排队附件正文')
+        ? '定位的专属文本 [项目文件](项目记录.txt) [上级文件](../outside.txt)'
+        : '缺少排队附件' });
+      emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('核对顺序')) {
       // The compatible adapter can reuse one block index for nonadjacent deltas.
       emit({ reasoning_content: '检查数量。', reasoning_opaque: 'test-opaque-field' });
@@ -172,12 +204,12 @@ async function provider() {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   return {
-    url: 'http://127.0.0.1:' + address.port + '/v1', first, second, preparing, answering, interleaved,
+    url: 'http://127.0.0.1:' + address.port + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup,
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
     close() {
-      for (const step of [first, second, preparing, answering, interleaved]) step.resume();
+      for (const step of [first, second, preparing, answering, interleaved, followup, badFollowup]) step.resume();
       server.close();
       server.closeAllConnections();
     },
@@ -440,7 +472,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(4), report);
       assert.ok(model);
       assert.ok(model.tools.includes('ask_user_question'));
-      assert.ok(!model.tools.includes('create_diagram'));
+      assert.ok(diagramTools.every(name => !model.tools.includes(name)));
       await send('核对顺序');
       await check('second content segment', "chat('.chat-group--streaming .chat-bubble__text')?.textContent.includes('每件五元。')");
       const expected = ['检查数量。', '共两件。', '检查单价。', '每件五元。'];
@@ -504,7 +536,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#nav-home');
       await send('只启用绘图');
       assert.equal(await reply(10), report);
-      assert.deepEqual(model.tools, ['create_diagram']);
+      assert.deepEqual(model.tools.toSorted(), diagramTools);
 
       const original = await state();
       const folder = resolve(directory, 'workspace');
@@ -521,7 +553,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.notEqual(connected.sessionId, original.sessionId);
       assert.deepEqual(connected.messages, []);
       assert.ok(!connected.sessions?.some(row => row.id === original.sessionId));
-      const toolNames = ['create_diagram', 'edit_file', 'list_files', 'read_file', 'run_command', 'search_files', 'write_file'];
+      const toolNames = [...diagramTools, 'edit_file', 'list_files', 'read_file', 'run_command', 'search_files', 'write_file'].toSorted();
       assert.deepEqual(connected.registeredTools?.toSorted(), toolNames);
 
       for (const [index, test] of fileCases.entries()) {
@@ -588,6 +620,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await reply(fileCases.length + 2);
       assert.ok(model.fileResult.includes('sample-command-819'));
       await verifyFiles({ run, click, check, capture, directory });
+      await verifyChatNavigation({ run, click, check, capture, send, reply, resume: model.followup.resume, resumeBad: model.badFollowup.resume });
       await verifyTerminal({ run, click, check, capture, directory });
       const beforeSide = await state();
       await click('#tool-chat');
@@ -626,11 +659,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const disconnected = await state();
       assert.equal(disconnected.sessionId, original.sessionId);
       assert.deepEqual(disconnected.messages, original.messages);
-      assert.deepEqual(disconnected.registeredTools, ['create_diagram']);
+      assert.deepEqual(disconnected.registeredTools?.toSorted(), diagramTools);
       assert.equal(model.requests, requests, 'Restoring a working folder must not replay actions');
       await send('断开工作目录后继续');
       assert.equal(await reply(11), report);
-      assert.deepEqual(model.tools, ['create_diagram']);
+      assert.deepEqual(model.tools.toSorted(), diagramTools);
       await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
       await verifyModels({ run, click, check, directory, restart });
       await click('#nav-plugins');
@@ -642,6 +675,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#new-session');
       await check('new browser session', "q('#prompt:enabled') && !root && q('#launch-url')");
       await verifyProxy({ run, click, check, send, reply, capture });
+      await verifyMcpOAuth({ run, click, check, send, reply, restart, capture, directory });
+      await verifyDrawing({ run, click, check, send, reply, capture, directory });
       if (process.platform === 'win32') {
         const toggle = async (enabled: boolean) => {
           await click('#nav-settings');

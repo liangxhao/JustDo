@@ -9,6 +9,10 @@ export const browser: BrowserBridge = {
   action: (action, id) => ipcRenderer.invoke(BrowserChannel.Action, action, id),
   layout: (id, bounds) => ipcRenderer.invoke(BrowserChannel.Layout, id, bounds),
   history: (url, action) => ipcRenderer.invoke(BrowserChannel.History, url, action),
+  download: (id, action) => ipcRenderer.invoke(BrowserChannel.Download, id, action),
+  demonstration: (id, action) => ipcRenderer.invoke(BrowserChannel.Demonstration, id, action),
+  picture: (id, step) => ipcRenderer.invoke(BrowserChannel.Picture, id, step),
+  pictures: (id, sessionId, steps) => ipcRenderer.invoke(BrowserChannel.Pictures, id, { sessionId, steps }),
   subscribe(listener) {
     const update = (_event: Electron.IpcRendererEvent, state: BrowserState) => listener(state);
     ipcRenderer.on(BrowserChannel.Update, update);

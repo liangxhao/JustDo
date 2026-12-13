@@ -2,6 +2,7 @@ export const FileChannel = {
   List: 'workspace:list',
   Preview: 'workspace:preview',
   Review: 'workspace:review',
+  Change: 'workspace:change',
 } as const;
 
 export interface FolderPage {
@@ -9,10 +10,15 @@ export interface FolderPage {
   limited: boolean;
 }
 
-export type FilePreview =
+export type FilePreview = { version: string } & (
   | { type: 'text'; text: string }
   | { type: 'image'; url: string }
-  | { type: 'binary' | 'large' };
+  | { type: 'binary' | 'large' });
+
+export type FileEdit = { path: string; version: string } & (
+  | { type: 'save'; text: string }
+  | { type: 'rename'; name: string }
+  | { type: 'trash' });
 
 export interface FileChange {
   path: string;
@@ -30,4 +36,5 @@ export interface FilesBridge {
   list(workspace: string, path: string): Promise<FolderPage | null>;
   preview(workspace: string, path: string): Promise<FilePreview | null>;
   review(workspace: string): Promise<FileReview | null>;
+  change(workspace: string, edit: FileEdit): Promise<boolean>;
 }
