@@ -1,6 +1,6 @@
 import {
   ArrowsPointingInIcon, ArrowsPointingOutIcon, ChatBubbleLeftEllipsisIcon, CommandLineIcon,
-  ExclamationTriangleIcon, FolderIcon, PlusIcon, PuzzlePieceIcon, ShareIcon, Square2StackIcon, Squares2X2Icon, XMarkIcon,
+  ExclamationTriangleIcon, FolderIcon, PlusIcon, ShareIcon, Square2StackIcon, Squares2X2Icon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -22,10 +22,10 @@ const labels = {
     browserFailed: '无法打开网页，请重试。若仍无法打开，请重新启动应用。',
     capacity: (limit: number) => '网页标签已达上限（' + limit + '）。请关闭部分标签，或在浏览器设置中提高上限。',
     loading: '正在加载应用…', failed: '部分应用连接失败', check: '检查插件设置',
-    count: (n: number) => n + ' 个工具', drawing: '新建图表', settings: '管理应用和工具',
+    count: (n: number) => n + ' 个工具',
     launch: '打开应用界面', back: '返回工具列表',
     home: '新标签页', close: '关闭标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端',
-    files: '文件', chat: '侧边聊天', apps: '应用', plugins: '插件', expand: '展开面板', shrink: '还原面板',
+    files: '文件', chat: '侧边聊天', apps: '应用', expand: '展开面板', shrink: '还原面板',
     resize: '调整右侧栏宽度', folder: '请先选择工作目录', app: '应用工具', draft: '添加到输入框',
     explain: '选择操作后补充要求并发送。调用服务前仍需确认。', use: '请调用工具',
   },
@@ -33,10 +33,10 @@ const labels = {
     browserFailed: 'Cannot open this page. Try again or restart the app.',
     capacity: (limit: number) => 'Browser tab limit reached (' + limit + '). Close a tab or raise the limit in Browser settings.',
     loading: 'Loading apps…', failed: 'Some apps could not connect', check: 'Check plugin settings',
-    count: (n: number) => n === 1 ? '1 tool' : n + ' tools', drawing: 'New diagram', settings: 'Manage apps and tools',
+    count: (n: number) => n === 1 ? '1 tool' : n + ' tools',
     launch: 'Open app view', back: 'Back to tools',
     home: 'New tab', close: 'Close tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal',
-    files: 'Files', chat: 'Side chat', apps: 'Apps', plugins: 'Plugins', expand: 'Expand panel', shrink: 'Restore panel',
+    files: 'Files', chat: 'Side chat', apps: 'Apps', expand: 'Expand panel', shrink: 'Restore panel',
     resize: 'Resize right panel', folder: 'Choose a working folder first', app: 'App tools', draft: 'Add to prompt',
     explain: 'Choose an action, add instructions and send. Calls require confirmation.', use: 'Use tool',
   },
@@ -89,8 +89,8 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
         <p role="alert"><ExclamationTriangleIcon />{failed}</p>
         <button onClick={onPlugins}>{t.check}</button>
       </div>}
-      {model.drawEnabled && <button id="open-drawio" onClick={onDraw} title={'Draw.io\n' + t.drawing}>
-        <ShareIcon /><span>Draw.io</span><small>{t.drawing}</small>
+      {model.drawEnabled && <button id="open-drawio" onClick={onDraw} title="Draw.io">
+        <ShareIcon aria-hidden="true" /><span>Draw.io</span>
       </button>}
       {state.apps?.map(app => {
         const summary = t.count(app.tools.length);
@@ -99,9 +99,6 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
           <Squares2X2Icon /><span>{app.name}</span><small>{summary}</small>
         </button>;
       })}
-      <button id="panel-plugins" onClick={onPlugins} title={t.settings}>
-        <PuzzlePieceIcon /><span>{t.plugins}</span><small>{t.settings}</small>
-      </button>
     </div>
   </section>;
 }

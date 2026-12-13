@@ -10,6 +10,10 @@ interface Harness {
 export async function verifyPanel({ run, click, check, capture }: Harness) {
   const keys = await run<string[]>("Array.from(document.querySelectorAll('.panel-tools button'), button => button.id)");
   assert.deepEqual(keys, ['tool-review', 'tool-terminal', 'tool-files', 'tool-chat']);
+  const apps = await run<string[]>("Array.from(document.querySelectorAll('.panel-apps > button'), button => button.id)");
+  assert.deepEqual(apps, ['open-drawio']);
+  await check('Draw.io shows only its icon and name', "q('#open-drawio svg') && " +
+    "q('#open-drawio').textContent.trim() === 'Draw.io' && q('#open-drawio').title === 'Draw.io'");
   await check('launcher sections and shortcuts', `
     q('.panel-tools') && q('.panel-apps') && q('.web-sites') && !q('.panel-launcher .workspace-folder') &&
     q('.panel-tools').compareDocumentPosition(q('.panel-apps')) & Node.DOCUMENT_POSITION_FOLLOWING &&
